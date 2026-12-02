@@ -1,0 +1,294 @@
+# DAW Plan
+
+Working title: `daw` (rename before Phase 1 ends).
+
+## Vision
+
+A modern, lightweight DAW for Windows, macOS and Linux.
+
+* **Design is Reaper:** the data model, workflow and philosophy. Universal tracks, items and takes on a linear timeline, per-track FX chains, any-to-any routing, envelopes, small install, fast startup, low CPU, everything is an action, scriptable, text project files.
+* **Look is FL Studio style:** the visual feel only. Polished dark theme, saturated colour-coded tracks and items, chunky readable transport toolbar, browser panel on the left, a mixer drawn as rich strips with visible insert slots and routing wires, modern piano roll visuals, smooth animation. No patterns, channel rack or step sequencer.
+* **Own visual identity.** We take the general aesthetic, not FL's skin, icons, artwork or naming. That keeps us clear of trade dress problems and gives the app its own character.
+
+## Stack (latest as of 2026-12-02)
+
+| Concern | Crate | Version |
+| --- | --- | --- |
+| Toolchain | rustc / cargo | 1.100.0, edition 2024 |
+| GUI | Rune UI (`anomalyco/rune`), git dep pinned to a `dev` rev | `a7a6f355` |
+| Audio I/O | `cpal` | 0.18.2 |
+| RT queues | `rtrb` | 0.4.1 |
+| RT shared state | `triple_buffer` | 9.0.1 |
+| Deferred RT drops | `basedrop` | 0.1.3 |
+| RT alloc guard (debug) | `assert_no_alloc` | 1.1.2 |
+| Non-RT channels | `crossbeam-channel` | 0.5.17 |
+| Decode | `symphonia` | 0.6.1 |
+| Resample | `rubato` | 5.1.0 |
+| WAV write | `hound` | 3.5.1 |
+| FFT (analysers, spectral) | `rustfft` | 6.4.1 |
+| MIDI I/O | `midir` | 0.11.2 |
+| CLAP hosting | `clack-host` + `clack-extensions` | 0.2.0 |
+| VST3 hosting | `vst3` | 0.3.0 |
+| VST2 hosting | own clean-room FFI in `daw-plugins::vst2` | n/a |
+| AU hosting (macOS) | `objc2-audio-toolbox`, `objc2-avf-audio`, `objc2-core-audio`, `objc2-app-kit` | 0.3.2 |
+| Objective-C runtime | `objc2` | 0.6.5 |
+| Plugin windows | `winit` + `raw-window-handle` | 0.30.13 / 0.6.2 |
+| Scripting | `rune` (the scripting language) | 0.14.2 |
+| Project files | `serde` + `ron` | 1.0.229 / 0.12.3 |
+| Errors / logs | `thiserror`, `anyhow`, `tracing` | 2.0.21, 1.0.105, 0.1.44 |
+
+### Notes on the stack
+
+* **Name clash.** Rune UI's lib name is `rune`, and so is the scripting language crate. Rename in `Cargo.toml`:
+  ```toml
+  rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
+  rune-script = { package = "rune", version = "0.14.2" }
+  ```
+  Only `daw-ui` depends on `rune-ui` and only `daw-script` depends on `rune-script`, so the clash never meets in one crate.
+* **Rune UI is pre-release** and not on crates.io. Pin one rev, copy its `[patch.crates-io]` block into the workspace root, bump deliberately. Keep it isolated in `daw-ui` so churn never reaches the engine.
+* **Plugin formats.** CLAP, VST2, VST3 and AU (macOS) all sit behind one `PluginFormat` / `PluginInstance` trait pair, so the engine, mixer and UI never know which format they are talking to.
+  * **CLAP:** `clack-host`.
+  * **VST3:** `vst3` bindings (the SDK is MIT since 3.8).
+  * **VST2:** the existing Rust crates are unmaintained (`vst` last released 2023, `vst2-sys` 2021). The ABI is small (`AEffect`, dispatcher opcodes, host callback), so we write our own minimal clean-room bindings. Steinberg stopped licensing the VST2 SDK in 2018, so no SDK headers go in the repo and support sits behind a `vst2` cargo feature. Get legal advice before any commercial release that ships it.
+  * **AU:** AUv2 through AudioToolbox (`AudioComponentFindNext`, `AudioUnitRender`) and AUv3 through `AVAudioUnit`. AUv3 runs out of process by default on macOS, which gives free crash isolation. Editors come from `kAudioUnitProperty_CocoaUI` (v2) or `requestViewController` (v3) and are hosted in an `NSView`.
+* **Plugin editor windows.** Rune UI does not document embedding foreign child windows (HWND, NSView, X11). Plugin GUIs therefore live in their own top-level `winit` windows that we create and hand to the plugin via `raw-window-handle`. This works on every platform and decouples plugins from the UI framework.
+
+## Cross-platform targets
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Audio backend | WASAPI (shared + exclusive), ASIO (`cpal` `asio` feature) | CoreAudio | ALSA, JACK (PipeWire via its ALSA/JACK layers) |
+| MIDI | WinMM / WinRT via `midir` | CoreMIDI | ALSA seq, JACK |
+| Plugin formats | CLAP, VST2, VST3 | CLAP, VST2, VST3, AUv2, AUv3 | CLAP, VST2, VST3 |
+| Plugin search paths | `%COMMONPROGRAMFILES%\CLAP`, `\VST3`, user VST2 folders | `/Library/Audio/Plug-Ins/{CLAP,VST,VST3,Components}` and `~/` equivalents | `~/.clap`, `/usr/lib/clap`, `~/.vst`, `~/.vst3`, `/usr/lib/vst3` |
+| Plugin editor parent | HWND | NSView | X11 window (XWayland on Wayland desktops) |
+| GPU | D3D12 | Metal | Vulkan |
+| Packaging | MSI + portable zip | signed, notarised `.app` in `.dmg` | AppImage, Flatpak, tarball |
+
+Rules that keep it portable:
+
+* No `cfg(target_os)` outside `daw-platform`, `daw-engine::backend` and `daw-plugins::window`.
+* CI builds and tests on all three OSes from day one.
+* File paths in project files are stored relative to the project and normalised to `/`.
+* ASIO needs the Steinberg SDK and LLVM at build time, so it is an opt-in feature, not a default.
+
+## Architecture
+
+### Threads
+
+```mermaid
+flowchart LR
+  UI[UI thread<br/>Rune UI] -- commands --> CTRL[Controller<br/>non-RT]
+  CTRL -- compiled graph / RT commands<br/>rtrb --> RT[Audio thread<br/>cpal callback]
+  RT -- meters, playhead<br/>triple_buffer --> UI
+  RT -- old graphs, garbage<br/>rtrb --> GC[Collector<br/>non-RT]
+  CTRL --> DISK[Disk I/O<br/>streaming, peaks, recording]
+  DISK -- prefetched buffers --> RT
+  CTRL --> SCAN[Plugin scanner<br/>child process]
+```
+
+* **Audio thread:** no allocation, locks, syscalls or logging. Enforced with `assert_no_alloc` in debug builds.
+* **Graph changes:** the controller compiles a new immutable `RenderGraph` off the RT thread and sends it over `rtrb`. The RT thread swaps pointers at a block boundary and sends the old one back to be dropped elsewhere.
+* **Parameter changes and transport:** small `RtCommand` enums over `rtrb`.
+* **Feedback to UI:** meters, playhead, CPU load via `triple_buffer`, surfaced in the UI through Rune's `Live<T>` so they repaint without re-running view functions.
+* **Disk:** audio items stream from disk with read-ahead; recording writes through a ring buffer to a disk thread.
+
+### Data model (Reaper)
+
+* **Project** holds tracks, tempo/time signature map, markers, regions, a media pool.
+* **Track** is universal: no audio/MIDI/bus track types. Any track can hold audio and MIDI items, be a folder parent, act as a bus, have an FX chain, sends and receives, and up to 64 channels. A track is also its mixer strip, so there is one routing model.
+* **Item** sits on a track at a position with a length. Holds one or more **takes** (audio or MIDI), with one active. Non-destructive: offset, fades, rate, pitch, gain, loop source. MIDI sources can optionally be pooled so duplicates stay linked.
+* **FX chain** per track, per take and on the master, plus input FX for monitoring.
+* **Envelopes:** per-parameter automation on tracks and takes, sample-accurate via block splitting at event boundaries.
+* **Routing:** sends, receives, parent/child folder sends, sidechain via extra channel pairs, hardware outputs per track.
+* **Undo:** every edit is a `Command` with apply/revert; undo history is saved with the project.
+* **Project file:** RON, human readable, diffable, stable key order. Plugin state is base64 blobs in a side section.
+
+### Workspace layout
+
+```
+crates/
+  daw-core      model, commands, undo, serialisation, tempo map (no audio/UI deps)
+  daw-engine    RT graph, transport, mixing, PDC, cpal backends
+  daw-dsp       built-in effects and instruments
+  daw-media     decode, resample, peak cache, disk streaming, render to file
+  daw-midi      MIDI I/O, MIDI item ops, quantise, scales
+  daw-plugins   format-agnostic host traits, scanning, editor windows
+    clap        clack-host backend
+    vst2        clean-room FFI backend (feature `vst2`)
+    vst3        vst3 crate backend
+    au          AUv2 + AUv3 backend (macOS only)
+  daw-script    Rune scripting API and action bindings
+  daw-platform  paths, config dirs, OS integration
+  daw-ui        Rune UI app: views, widgets, theme
+  daw-app       binary, wiring, CLI flags
+tools/
+  daw-scan      out-of-process plugin scanner
+  daw-render    headless renderer for tests and batch export
+```
+
+`daw-core` and `daw-engine` are fully testable headless. Golden-file tests render a project offline and compare to reference output.
+
+## UI layout (Reaper structure, FL-style look, original skin)
+
+```
++---------------------------------------------------------------------+
+| Toolbar: transport, tempo, time sig, snap/grid, CPU/RAM, tools      |
++-----------+----------------+----------------------------------------+
+| Browser   | Track control  | Arrange view: timeline, items, takes,  |
+| media     | panels (name,  | envelopes, markers, regions            |
+| plugins   | arm, M/S, vol, |                                        |
+| presets   | pan, FX, I/O)  |                                        |
+| projects  |                |                                        |
++-----------+----------------+----------------------------------------+
+| Docker: mixer | MIDI editor | FX chain | routing matrix | ...       |
++---------------------------------------------------------------------+
+```
+
+* Reaper's structure: track panel plus arrange view, with a bottom docker that holds the mixer, MIDI editor and other windows as tabs.
+* Every panel dockable, detachable into its own window (Rune multi-window), saved as screensets.
+* MIDI editor: piano roll with ghost notes from other items, scale highlighting, per-note expression (CLAP note expressions, MPE), CC lanes, chord tools.
+## Visual design
+
+Goal: the best looking DAW on the market, without ever costing the audio engine a dropout.
+
+### Principles
+* **GPU first.** Everything is drawn by Rune UI on wgpu (D3D12, Metal, Vulkan). No CPU rasterised waveforms or meters.
+* **Motion with meaning.** Animation explains change (where an item went, what got selected, what is playing). Nothing moves just to move.
+* **Audio drives the visuals.** Meters, waveforms, the playhead and analysers react to the actual signal in real time.
+* **Scalable quality.** Every effect has Off / Low / High tiers, plus a battery mode and the OS reduced-motion setting respected.
+* **Hard budget.** The UI never takes locks or CPU time from the audio thread; frames that miss budget drop effects before they drop frames.
+
+### Rendering layers
+| Layer | How |
+| --- | --- |
+| Layout, text, controls | Rune `El` tree, Taffy layout, Parley text |
+| Live values (meters, playhead, knobs under automation) | Rune `Live<T>` fed from the engine's `triple_buffer`, repainting without re-running views |
+| Waveforms, MIDI notes, envelopes | Rune shapes and memoised canvases for simple cases; custom GPU pass for dense views |
+| Shader effects | Rune `Compositor<S>` custom passes and `El::effect` (as in its `rune-fx`, `rune-light` and `gpu-compute` examples), WGSL shaders |
+| Analysers | wgpu compute shaders over FFT data from `rustfft` |
+
+`wgpu` is whatever version the pinned Rune rev uses (via its `[patch.crates-io]` block); we never pull a second copy.
+
+### Signature visuals
+* **Spectral waveforms.** Waveforms tinted by frequency content (low, mid, high bands baked into the peak cache), so a kick, a vocal and a hi-hat look different at a glance. Smooth anti-aliased rendering from a mip-mapped peak texture at any zoom.
+* **Living playhead.** Soft glow and a subtle trail; items light up as the playhead passes through them.
+* **Meters with physics.** GPU-drawn meters with smooth ballistics, peak hold, a gentle bloom near 0 dBFS and a clip flash.
+* **Glass panels.** Frosted, translucent docker and floating windows (Rune's frosted-bar approach), with depth shadows.
+* **Routing wires.** Animated, signal-coloured cables in the routing view and mixer; brightness follows signal level.
+* **Fluid editing.** Spring animations on drag, drop, snap, split and track reorder. Matched transitions when an item opens in the MIDI editor (Rune's matched example). Undo animates the change back.
+* **Analysers everywhere.** Live spectrum behind the EQ curve, spectrogram view, vectorscope, loudness history, all compute-shader driven.
+* **Ambient background.** Optional, very low-cost audio-reactive shader behind the arrange view, off by default.
+* **Track colour system.** Saturated palette with automatic contrast, colour carried through items, mixer strips, meters and wires.
+
+### Theme engine
+* Theme is data: colour tokens, metrics, fonts, motion curves, effect tiers.
+* Themes can ship their own WGSL effect passes (backgrounds, meter styles), sandboxed to GPU-only inputs.
+* Hot reload of themes and shaders while the app runs, so designing a theme is instant feedback.
+
+### Design process
+* Build the design system (tokens, components, motion specs) in Phase 0 alongside the spikes.
+* A `daw-ui` gallery binary showing every component and effect, rendered headless with Rune's `--snap` for visual regression tests in CI.
+
+## Phases
+
+Each phase ends with a runnable build on all three OSes and a short demo checklist.
+
+### Phase 0: Foundations and spikes (go/no-go)
+* Workspace, `rust-toolchain.toml` (1.100.0), clippy, rustfmt, `cargo-deny`, CI matrix (windows, macos, ubuntu).
+* **Rune UI spike:** an arrange view with 50 tracks and 2,000 items scrolling and zooming at display refresh rate, a waveform canvas, a draggable note grid, keyboard shortcuts, file drop, a second window. Plus one custom WGSL `Compositor` pass (glowing playhead), one compute shader (spectrum), a frosted panel and spring-animated drag, all at full refresh rate on a mid-range laptop GPU.
+* **Design system v0:** colour tokens, type scale, core components, motion curves, gallery binary.
+* **Audio spike:** `cpal` sine and file playback on WASAPI, CoreAudio and ALSA/JACK; measure round trip latency.
+* **Plugin spike:** load one plugin per format (CLAP, VST2, VST3 on all OSes, AUv2 and AUv3 on macOS), process audio, open its editor in a `winit` window. This proves the shared trait shape before Phase 5 builds on it.
+* Exit: decide on Rune UI. If it fails the spike, fallback options get evaluated before Phase 1, not mid project.
+
+### Phase 1: Engine core
+* Transport, tempo map, sample-position timeline (`i64` samples).
+* RT graph: tracks, gain/pan, summing, master, metering.
+* Command bus, graph compile and swap, deferred drop.
+* Audio item playback with disk streaming and resampling.
+* Device settings: backend, device, sample rate, buffer size.
+* `daw-render` headless offline render with golden tests.
+* Exit: play a 32 track project from disk with no xruns at 128 samples.
+
+### Phase 2: Arrangement and project
+* Arrange view and track panels: tracks, folders, items, takes, move, trim, split, fades, crossfades, colours, snapping, zoom, markers, regions, time selection, loop.
+* Peak cache with spectral band data, GPU waveform rendering.
+* Motion pass: spring drag/drop, snap, split and reorder animations, living playhead.
+* Browser panel with preview playback.
+* Undo/redo, save/load (RON), autosave and crash recovery.
+* Exit: build, edit, save and reopen an audio arrangement.
+
+### Phase 3: Recording, MIDI and instruments
+* Audio recording: record arm, input monitoring, punch in/out, loop recording into takes, latency compensation for recorded material.
+* MIDI input/output, recording with count-in, MIDI items, optional pooled MIDI sources.
+* MIDI editor with the features above.
+* Take lanes and comping.
+* Built-in instruments: sampler (one-shot and multi-sample) and a simple subtractive synth.
+* Exit: record a drum part and a melody as MIDI, record a vocal in loop takes, comp the best take.
+
+### Phase 4: Mixer, routing and automation
+* Mixer view (same tracks, FL-style strip visuals), FX chains, sends/receives, folder routing, sidechain, multi-channel tracks.
+* Routing matrix and animated, signal-driven routing wires.
+* GPU meters with bloom and peak hold; compute-shader spectrum, spectrogram, vectorscope and loudness views.
+* Plugin delay compensation across the graph.
+* Built-in FX: EQ, compressor, gate, delay, reverb, limiter, saturation, analyser.
+* Track and take envelopes, automation items, record modes (trim/read, read, touch, latch, write).
+* Exit: mix a full song using only built-ins.
+
+### Phase 5: Plugin hosting
+Built in this order, each one landing behind the shared trait before the next starts:
+1. **CLAP** via `clack-host`: the cleanest API, so it sets the trait shape (note expressions, thread pool, param modulation).
+2. **VST3** via `vst3`: COM style interfaces, separate controller/processor, parameter queues.
+3. **AU** (macOS): AUv2 via AudioToolbox, AUv3 via `AVAudioUnit`, both from the AU component registry.
+4. **VST2** (feature `vst2`): clean-room FFI, 32-bit float and 64-bit double processing, chunk state.
+
+Across all formats:
+* Out-of-process scanner (`daw-scan`) with a cache and blocklist, so a bad plugin cannot kill the app at scan time. AU validation runs here too.
+* Parameter automation, state save/restore, presets, latency reporting, sidechain and multi-bus I/O, MIDI and note events, editor windows.
+* Plugin browser groups by vendor and category and hides duplicates when one plugin ships in several formats (prefer CLAP, then VST3, then AU, then VST2, user-configurable).
+* Optional per-plugin sandboxing (run in a child process) as a later stretch.
+* Exit: one project using third-party plugins in every format saves, reopens and renders identically on each OS.
+
+### Phase 6: Actions, scripting and customisation (the Reaper soul)
+* Every operation is a named action; action list with search.
+* Rebindable keymaps, mouse modifiers, macros (action chains).
+* Rune scripting: project API, custom actions, generators, simple script-driven panels.
+* Theme engine with custom WGSL effect passes and hot reload; saved layouts, toolbar customisation.
+* Exit: a user script that adds a new action and binds it to a key.
+
+### Phase 7: Render and performance
+* Render dialog: master, stems, regions, selected items, formats (WAV, FLAC, MP3/OGG via external encoder if needed), render queue.
+* Multithreaded graph processing with a worker pool and dependency scheduling.
+* Anticipative processing for tracks not record-armed, track freeze/unfreeze.
+* Time stretch and pitch shift for audio items.
+* UI performance pass: frame time budget per view, automatic effect tier drop under load, battery mode.
+* Exit: a 200 track, 500 plugin benchmark project plays at 256 samples on a mid-range machine, with the UI at full refresh rate on High effects.
+
+### Phase 8: Release
+* Installers and packages per OS, code signing, notarisation.
+* Portable mode (settings next to the binary).
+* Crash reporting (local, opt-in), docs, sample projects.
+
+## Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Rune UI pre-release churn or missing features | Isolated to `daw-ui`, rev pinned, Phase 0 spike as a gate |
+| RT safety regressions | `assert_no_alloc` in debug, RT code in a small audited module, stress tests with tiny buffers |
+| Plugin crashes | Out-of-process scanner first, optional sandboxed hosting later |
+| `vst3` and `clack-host` are young | CLAP first; every format behind one `PluginInstance` trait |
+| VST2 licensing | Clean-room bindings, no SDK headers, `vst2` feature flag, legal check before commercial release |
+| AU only testable on macOS | macOS CI runners run AU tests; `au` module compiled only on macOS |
+| Rune custom GPU pass API is thinly documented | Phase 0 shader spike as a gate; dense views can fall back to Rune shapes/canvases |
+| Visual effects stealing CPU/GPU from audio | UI and audio share no locks, effect tiers, frame budget monitor, effects off when CPU load is high |
+| Older or integrated GPUs | Low tier is plain and flat; WARP software fallback on Windows |
+| Linux audio fragmentation | ALSA and JACK in CI; PipeWire covered by its compatibility layers |
+| Wayland and plugin editors | Plugins expect X11; run editor windows under XWayland |
+| Scope | Each phase ships something usable; no phase starts before the previous exit criteria pass |
+
+## Open decisions
+
+1. Product name.
+2. Licence (the VST3 SDK is MIT since 3.8, so MIT/Apache is open to us; GPL only if we want copyleft).
+3. Whether Phase 0 targets Windows first and brings macOS/Linux up to parity per phase, or holds every phase to all three (recommended: all three, CI enforced).
