@@ -11,7 +11,7 @@ mod record;
 mod render;
 mod stream;
 
-pub use analyser::{Analysis, BANDS};
+pub use analyser::{Analysis, BANDS, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS};
 pub use processor::{Feed, LiveMidi, Processor};
@@ -60,6 +60,7 @@ struct Parts {
     engine: Engine,
     processor: Processor,
     taps: rtrb::Consumer<f32>,
+    watch_taps: rtrb::Consumer<f32>,
     analysis_in: triple_buffer::Input<Analysis>,
 }
 
@@ -69,6 +70,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (gc_tx, garbage) = rtrb::RingBuffer::new(64);
     let (feed_in, feed) = triple_buffer::triple_buffer(&Feed::default());
     let (taps_tx, taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
+    let (watch_tx, watch_taps) = rtrb::RingBuffer::new(info.sample_rate as usize / 2);
     let (analysis_in, analysis) = triple_buffer::triple_buffer(&Analysis::default());
     let ring = info.sample_rate as usize * record::MAX_INPUTS;
     let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
@@ -77,7 +79,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
     let (out_tx, out_rx) = rtrb::RingBuffer::new(4096);
-    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, input: mix_rx, midi_in, midi_rec: rec_tx, midi_out: out_tx };
+    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, input: mix_rx, midi_in, midi_rec: rec_tx, midi_out: out_tx };
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
     let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx));
     let engine = Engine {
@@ -104,7 +106,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         midi_out: None,
         midi_out_ring: Some(out_rx),
     };
-    Parts { engine, processor, taps, analysis_in }
+    Parts { engine, processor, taps, watch_taps, analysis_in }
 }
 
 impl Engine {
@@ -127,7 +129,7 @@ impl Engine {
             input: None,
             input_error: None,
         });
-        let Parts { mut engine, processor, taps, analysis_in } = parts(project, info);
+        let Parts { mut engine, processor, taps, watch_taps, analysis_in } = parts(project, info);
         let slot: driver::Slot = Arc::new(Mutex::new(Some(processor)));
         let opened = probe.as_ref().map(|p| driver::open(p, &slot, engine.shared.clone()));
         engine.driver = match opened {
@@ -159,7 +161,7 @@ impl Engine {
             engine.threads.push(handle);
         }
         engine.streamer = Some(stream::Streamer::spawn(engine.shared.clone(), rate));
-        engine.threads.push(analyser::spawn(rate, taps, analysis_in, engine.shared.clone()));
+        engine.threads.push(analyser::spawn(rate, taps, watch_taps, analysis_in, engine.shared.clone()));
         let shared = engine.shared.clone();
         engine.threads.push(
             std::thread::Builder::new()
@@ -289,6 +291,22 @@ impl Engine {
 
     pub fn analysis(&mut self) -> &Analysis {
         self.analysis.read()
+    }
+
+    /// Follow one effect's output for [`Analysis::watch`] and [`Engine::changes`]: the
+    /// track's position (`None` for the master) and the effect's slot in its chain.
+    pub fn watch(&self, target: Option<(Option<usize>, usize)>) {
+        let code = target.map_or(0, |(track, slot)| processor::watch_code(track, slot));
+        if self.shared.watch.swap(code, Ordering::Relaxed) != code {
+            self.shared.change_count.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// The watched effect's gain changes in dB: one per multiband band, one for the other
+    /// dynamics, none for the rest.
+    pub fn changes(&self) -> Vec<f32> {
+        let n = (self.shared.change_count.load(Ordering::Relaxed) as usize).min(daw_dsp::METERS);
+        self.shared.changes[..n].iter().map(|c| f32::from_bits(c.load(Ordering::Relaxed))).collect()
     }
 
     /// Start writing input to the plan's tracks. The transport must be rolling for audio to
@@ -535,6 +553,31 @@ mod tests {
         engine.sync(&p, |_| Some(source.clone()));
         let echo = run(&mut proc, 24_000);
         assert!(peak(&echo[..2 * 18_000]) > 0.1, "the echo of the first hit survives the edit");
+    }
+
+    #[test]
+    fn a_watched_effect_reports_its_gain_changes() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 1.0));
+        let mut m = daw_core::fx::Multiband::default();
+        m.add(10.0);
+        m.bands[0].low = 10.0;
+        m.bands[0].high = 30_000.0;
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::Multiband(m)));
+        p.tracks.push(t);
+        let source = clip(48_000, 0.5);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(source.clone()));
+        assert!(engine.changes().is_empty());
+        engine.watch(Some((Some(0), 0)));
+        engine.play();
+        run(&mut proc, 4800);
+        let changes = engine.changes();
+        assert_eq!(changes.len(), daw_dsp::METERS);
+        assert!(changes[0] < -3.0, "{changes:?}");
+        engine.watch(None);
+        assert!(engine.changes().is_empty());
     }
 
     fn clip(frames: usize, value: f32) -> Arc<Clip> {

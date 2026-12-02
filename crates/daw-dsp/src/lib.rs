@@ -3,11 +3,16 @@
 
 mod biquad;
 mod dynamics;
+mod multiband;
 mod space;
 
 use daw_core::fx::Builtin;
 
-pub use biquad::{Biquad, eq_response};
+pub use biquad::{Biquad, band_response, eq_response};
+pub use multiband::regions;
+
+/// How many gain readings [`Fx::changes`] can give.
+pub const METERS: usize = daw_core::fx::MB_BANDS;
 
 /// One built-in effect, ready to run at a sample rate and tempo.
 pub struct Fx {
@@ -18,7 +23,8 @@ pub struct Fx {
 }
 
 enum Kind {
-    Eq(biquad::EqFx),
+    Eq(Box<biquad::EqFx>),
+    Multiband(Box<multiband::MultibandFx>),
     Compressor(dynamics::Compressor),
     Gate(dynamics::Gate),
     Delay(space::Delay),
@@ -30,7 +36,8 @@ enum Kind {
 impl Fx {
     pub fn new(settings: &Builtin, rate: f32, bpm: f32) -> Fx {
         let kind = match settings {
-            Builtin::Eq(_) => Kind::Eq(biquad::EqFx::default()),
+            Builtin::Eq(_) => Kind::Eq(Box::default()),
+            Builtin::Multiband(_) => Kind::Multiband(Box::default()),
             Builtin::Compressor(_) => Kind::Compressor(dynamics::Compressor::default()),
             Builtin::Gate(_) => Kind::Gate(dynamics::Gate::default()),
             Builtin::Delay(_) => Kind::Delay(space::Delay::new(rate, bpm)),
@@ -52,6 +59,7 @@ impl Fx {
         let (rate, bpm) = (self.rate, self.bpm);
         match (&mut self.kind, settings) {
             (Kind::Eq(k), Builtin::Eq(s)) => k.configure(s, rate),
+            (Kind::Multiband(k), Builtin::Multiband(s)) => k.configure(s, rate),
             (Kind::Compressor(k), Builtin::Compressor(s)) => k.configure(s, rate),
             (Kind::Gate(k), Builtin::Gate(s)) => k.configure(s, rate),
             (Kind::Delay(k), Builtin::Delay(s)) => k.configure(s, rate, bpm),
@@ -78,6 +86,7 @@ impl Fx {
     pub fn process(&mut self, buf: &mut [f32]) {
         match &mut self.kind {
             Kind::Eq(k) => k.process(buf),
+            Kind::Multiband(k) => k.process(buf),
             Kind::Compressor(k) => k.process(buf),
             Kind::Gate(k) => k.process(buf),
             Kind::Delay(k) => k.process(buf),
@@ -95,14 +104,25 @@ impl Fx {
         }
     }
 
-    /// Gain reduction in dB at the end of the last block, for the dynamics effects.
-    pub fn reduction_db(&self) -> f32 {
-        match &self.kind {
-            Kind::Compressor(k) => k.reduction_db(),
-            Kind::Gate(k) => k.reduction_db(),
-            Kind::Limiter(k) => k.reduction_db(),
-            _ => 0.0,
-        }
+    /// Gain changes in dB at the end of the last block: one per band for the multiband, one
+    /// for the other dynamics effects, none for the rest.
+    pub fn changes(&self) -> ([f32; METERS], usize) {
+        let mut out = [0.0; METERS];
+        let one = |out: &mut [f32; METERS], v: f32| {
+            out[0] = v;
+            1
+        };
+        let n = match &self.kind {
+            Kind::Multiband(k) => {
+                out = k.changes();
+                METERS
+            }
+            Kind::Compressor(k) => one(&mut out, k.reduction_db()),
+            Kind::Gate(k) => one(&mut out, k.reduction_db()),
+            Kind::Limiter(k) => one(&mut out, k.reduction_db()),
+            _ => 0,
+        };
+        (out, n)
     }
 }
 
@@ -159,7 +179,7 @@ mod tests {
         let mut next = vec![0.0; 2 * 4800];
         new.process(&mut next);
         assert!(rms(&next) > 1e-4, "the tail carries on");
-        let mut eq = Fx::new(&Builtin::new("EQ").unwrap(), RATE, 120.0);
+        let mut eq = Fx::new(&Builtin::new("Multiband").unwrap(), RATE, 120.0);
         assert!(!eq.adopt(&mut new));
     }
 

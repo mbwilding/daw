@@ -234,9 +234,10 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Routing matrix and animated, signal-driven routing wires.
 * GPU meters with bloom and peak hold; compute-shader spectrum, spectrogram, vectorscope and loudness views.
 * Plugin delay compensation across the graph.
-* Built-in FX: EQ, compressor, gate, delay, reverb, limiter, saturation, analyser.
+* Built-in FX modelled on FabFilter's workflow, with our own look: a 24-band EQ (all shapes, cut slopes to 96 dB/oct, L/R/M/S per band, nodes dragged over a live spectrum) and region-based multiband dynamics first, then compressor, gate, delay, reverb, limiter and saturation editors to match.
 * Track and take envelopes, automation items, record modes (trim/read, read, touch, latch, write).
 * Exit: mix a full song using only built-ins.
+* Status: built-ins run in track and master chains and keep their state across edits; the FX tab has a rack, the EQ and multiband editors with live spectrum and gain change, and knob panels for the rest. Next: sends, automation, then the remaining FabFilter-style editors.
 
 ### Phase 5: Plugin hosting
 Built in this order, each one landing behind the shared trait before the next starts:

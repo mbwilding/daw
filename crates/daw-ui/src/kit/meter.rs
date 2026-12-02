@@ -10,12 +10,15 @@ use std::cell::{Cell, RefCell};
 pub enum Axis {
     Vertical,
     Horizontal,
+    /// A bar hanging from the top.
+    Down,
 }
 
 fn offset(axis: Axis, size: f32, v: f32) -> [f32; 2] {
     match axis {
         Axis::Vertical => [0.0, size * (1.0 - v)],
         Axis::Horizontal => [-size * (1.0 - v), 0.0],
+        Axis::Down => [0.0, -size * (1.0 - v)],
     }
 }
 

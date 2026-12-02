@@ -23,6 +23,11 @@ pub struct Lives {
     pub correlation: LiveText,
     pub lane_width: Cell<f32>,
     pub piano_size: Cell<[f32; 2]>,
+    pub fx_size: Cell<[f32; 2]>,
+    /// The watched effect's output spectrum, and its gain changes down and up.
+    pub fx_spectrum: Vec<Level>,
+    pub fx_down: Vec<Level>,
+    pub fx_up: Vec<Level>,
     pub view: Cell<f64>,
     tracks: RefCell<HashMap<TrackId, Rc<Meter>>>,
 }
@@ -48,6 +53,10 @@ impl Lives {
             correlation: LiveText::new("+0.00".to_string()),
             lane_width: Cell::new(920.0),
             piano_size: Cell::new([900.0, 160.0]),
+            fx_size: Cell::new([1000.0, 196.0]),
+            fx_spectrum: (0..daw_engine::WATCH_BANDS).map(|_| Level::default()).collect(),
+            fx_down: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
+            fx_up: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
             view: Cell::new(0.0),
             tracks: RefCell::new(HashMap::new()),
         }
@@ -92,5 +101,19 @@ impl Lives {
             self.correlation.set(format!("{:+.2}", a.correlation));
         }
         moving
+    }
+
+    /// Show the watched effect's spectrum and gain changes, or clear them.
+    pub fn apply_watch(&self, watch: Option<(&[f32], &[f32])>) {
+        let (spectrum, changes) = watch.unwrap_or((&[], &[]));
+        for (k, level) in self.fx_spectrum.iter().enumerate() {
+            level.set(spectrum.get(k).copied().unwrap_or(0.0));
+        }
+        let full = crate::views::fx::CHANGE_DB;
+        for (k, (down, up)) in self.fx_down.iter().zip(&self.fx_up).enumerate() {
+            let c = changes.get(k).copied().unwrap_or(0.0);
+            down.set((-c).max(0.0) / full);
+            up.set(c.max(0.0) / full);
+        }
     }
 }

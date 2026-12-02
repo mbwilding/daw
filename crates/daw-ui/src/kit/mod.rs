@@ -13,6 +13,6 @@ pub mod tabs;
 pub use button::{chip, ghost_button, icon_button, text_button, unavailable};
 pub use control::{Gesture, NumberRange, drag_number, fader, mini_fader, pan_knob, pan_text};
 pub use icon::Icon;
-pub use meter::{Level, Meter, Palette};
+pub use meter::{Axis, Level, Meter, Palette};
 pub use surface::{caption, card, dot, empty_state, hairline, label, pill, stat, vrule, well};
 pub use tabs::{segmented, tab_bar};

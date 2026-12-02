@@ -8,7 +8,7 @@ use rune_ui::{Color, El, col, el, row, text};
 const SPECTRUM_H: f32 = 150.0;
 const MASTER_H: f32 = 170.0;
 
-fn hsl(h: f32, s: f32, l: f32) -> Color {
+pub(crate) fn hsl(h: f32, s: f32, l: f32) -> Color {
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let hp = h / 60.0;
     let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
@@ -69,11 +69,6 @@ fn analyser(s: &State) -> El {
     row().grow(1.0).min_h(0.0).gap(16.0).padding(16.0).pt(14.0).child(spectrum).child(loudness)
 }
 
-fn fx_chain(s: &State) -> El {
-    let instrument = (!s.fx_master).then(|| s.selected.and_then(|id| s.project.track(id))).flatten().map(|t| super::instrument::panel(s, t));
-    row().grow(1.0).min_h(0.0).gap(16.0).padding(14.0).children(instrument).child(super::fx::panel(s))
-}
-
 fn routing(s: &State) -> El {
     let Some(t) = s.selected.and_then(|id| s.project.track(id)) else {
         return empty_state(icon::ROUTE, "No track selected", "Select a track to see where its signal goes.");
@@ -103,7 +98,7 @@ pub fn view(s: &State) -> El {
         Dock::Mixer => mixer::compact(s),
         Dock::Analyser => analyser(s),
         Dock::Midi => super::piano::view(s),
-        Dock::Fx => fx_chain(s),
+        Dock::Fx => super::fx::panel(s),
         Dock::Routing => routing(s),
     };
     col()
@@ -111,7 +106,7 @@ pub fn view(s: &State) -> El {
         .w_full()
         .h(match s.dock {
             Dock::Midi => 360.0,
-            Dock::Fx => 380.0,
+            Dock::Fx => 410.0,
             _ => 280.0,
         })
         .fill(SIDE.alpha(0.84))

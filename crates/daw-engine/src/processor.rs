@@ -75,6 +75,17 @@ pub(crate) struct Shared {
     /// The output clock against `epoch`: frames processed, and when the first of the latest
     /// buffer plays, in nanoseconds.
     pub out_anchor: Anchor,
+    /// The effect whose output the UI follows: [`watch_code`], or 0 for none.
+    pub watch: AtomicU64,
+    /// The watched effect's gain changes in dB as f32 bits, and how many it has.
+    pub changes: [AtomicU32; daw_dsp::METERS],
+    pub change_count: AtomicU32,
+}
+
+/// Packs a watched effect: the track's position (`None` for the master) and the chain slot.
+pub(crate) fn watch_code(track: Option<usize>, slot: usize) -> u64 {
+    let node = track.map_or(1, |t| t as u64 + 2);
+    (node << 32) | slot as u64
 }
 
 impl Shared {
@@ -100,6 +111,9 @@ impl Shared {
             midi_recording: AtomicBool::new(false),
             epoch: Instant::now(),
             out_anchor: Anchor::default(),
+            watch: AtomicU64::new(0),
+            changes: Default::default(),
+            change_count: AtomicU32::new(0),
         })
     }
 }
@@ -137,12 +151,33 @@ impl Click {
     }
 }
 
+/// Run a chain in place, sending the watched effect's output and gain changes to the UI.
+fn run_chain(chain: &mut [(usize, daw_dsp::Fx)], buf: &mut [f32], watch: u64, node: u64, taps: &mut rtrb::Producer<f32>, shared: &Shared) {
+    for (k, fx) in chain.iter_mut() {
+        fx.process(buf);
+        if watch != node | *k as u64 {
+            continue;
+        }
+        if taps.slots() >= buf.len() / 2 {
+            for f in buf.as_chunks::<2>().0 {
+                let _ = taps.push(0.5 * (f[0] + f[1]));
+            }
+        }
+        let (changes, count) = fx.changes();
+        for (slot, v) in shared.changes.iter().zip(changes) {
+            slot.store(v.to_bits(), Ordering::Relaxed);
+        }
+        shared.change_count.store(count as u32, Ordering::Relaxed);
+    }
+}
+
 /// The audio thread's ends of the queues to and from the rest of the engine.
 pub(crate) struct Ports {
     pub commands: rtrb::Consumer<Command>,
     pub garbage: rtrb::Producer<Garbage>,
     pub feed: triple_buffer::Input<Feed>,
     pub taps: rtrb::Producer<f32>,
+    pub watch_taps: rtrb::Producer<f32>,
     pub input: rtrb::Consumer<f32>,
     pub midi_in: rtrb::Consumer<LiveMidi>,
     pub midi_rec: rtrb::Producer<(i64, [u8; 3])>,
@@ -157,6 +192,7 @@ pub struct Processor {
     garbage: rtrb::Producer<Garbage>,
     feed: triple_buffer::Input<Feed>,
     taps: rtrb::Producer<f32>,
+    watch_taps: rtrb::Producer<f32>,
     shared: Arc<Shared>,
     sample_rate: f32,
     playing: bool,
@@ -188,7 +224,7 @@ pub struct Processor {
 
 impl Processor {
     pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
-        let Ports { commands, garbage, feed, taps, input, midi_in, midi_rec, midi_out } = ports;
+        let Ports { commands, garbage, feed, taps, watch_taps, input, midi_in, midi_rec, midi_out } = ports;
         let len = (CLICK_SECS * sample_rate) as usize;
         Self {
             graph,
@@ -197,6 +233,7 @@ impl Processor {
             garbage,
             feed,
             taps,
+            watch_taps,
             shared,
             sample_rate,
             playing: false,
@@ -541,6 +578,7 @@ impl Processor {
                 }
             }
         }
+        let watch = self.shared.watch.load(Ordering::Relaxed);
         for k in 0..g.nodes.len() {
             let node = &mut g.nodes[k];
             let gain = if node.audible { node.gain } else { [0.0; 2] };
@@ -548,9 +586,7 @@ impl Processor {
             let mut peak = [0.0f32; 2];
             {
                 let buf = &mut g.buffers[slot][..n * 2];
-                for (_, fx) in node.fx.iter_mut() {
-                    fx.process(buf);
-                }
+                run_chain(&mut node.fx, buf, watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
                 for frame in buf.as_chunks_mut::<2>().0 {
                     frame[0] *= gain[0];
                     frame[1] *= gain[1];
@@ -582,9 +618,7 @@ impl Processor {
             }
         }
 
-        for (_, fx) in g.master_fx.iter_mut() {
-            fx.process(mix);
-        }
+        run_chain(&mut g.master_fx, &mut mix[..n * 2], watch, watch_code(None, 0), &mut self.watch_taps, &self.shared);
         let mut triggers = [(usize::MAX, false); 8];
         if self.playing && g.metronome && g.beat_samples > 1.0 {
             let mut beat = (self.pos as f64 / g.beat_samples).ceil() as i64;

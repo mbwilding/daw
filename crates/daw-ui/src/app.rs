@@ -45,6 +45,13 @@ pub struct State {
     pub dock: Dock,
     /// The FX tab shows the master's chain rather than the selected track's.
     pub fx_master: bool,
+    /// The effect the FX tab shows, `None` for the track's instrument.
+    pub fx_focus: Option<usize>,
+    pub eq_band: Option<usize>,
+    pub eq_range: f32,
+    pub eq_grab: Option<crate::views::eq::EqGrab>,
+    pub mb_band: Option<usize>,
+    pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub selected: Option<TrackId>,
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
@@ -94,6 +101,12 @@ impl State {
             screen: Screen::Arrange,
             dock: Dock::Mixer,
             fx_master: false,
+            fx_focus: Some(0),
+            eq_band: None,
+            eq_range: 18.0,
+            eq_grab: None,
+            mb_band: None,
+            mb_grab: None,
             selected: None,
             renaming: None,
             rename: TextEdit::new(""),
@@ -556,6 +569,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     if s.engine.is_some() {
         s.rec_span = s.recording_span();
     }
+    let watch = s.watch_target();
     let Some(engine) = s.engine.as_mut() else {
         s.lane_seen = lane;
         s.lives.place_playhead(&s.project, s.cursor, s.bars);
@@ -566,6 +580,8 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let rate = engine.sample_rate();
     let mut feed = engine.feed().clone();
     let analysis = engine.analysis().clone();
+    engine.watch(watch);
+    let changes = engine.changes();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
         for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {
@@ -593,6 +609,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.lives.place_playhead(&s.project, secs, s.bars);
     s.lane_seen = lane;
     let moving = s.lives.apply(&s.project, Some(&feed), Some(&analysis), feed.generation == generation, dt);
+    s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..])));
     if let Some(e) = s.engine.as_ref() {
         e.keep_awake(moving && !feed.playing);
     }
@@ -664,6 +681,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
     }
+    if let Some(size) = cx.layout_size("fx-display") {
+        s.lives.fx_size.set(size);
+    }
     let sizes = views::Sizes {
         toolbar: cx.layout_size("toolbar").map(|[w, _]| w).unwrap_or(1440.0),
         arrange_h: cx.layout_size("arrange").map(|[_, h]| h).unwrap_or(560.0),
@@ -674,6 +694,34 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 const HEADLESS_FLAGS: [&str; 8] = ["--snap", "--trace", "--tree", "--frames", "--strip", "--first-pixels", "--list-scenes", "--video"];
+
+fn fx_scene(s: &mut State) {
+    use daw_core::fx::{Builtin, EqBand, FilterShape, Placement};
+    crate::demo::items(s);
+    let id = s.project.tracks[1].id;
+    s.selected = Some(id);
+    s.add_fx(Some(id), "EQ");
+    s.add_fx(Some(id), "Multiband");
+    s.add_fx(Some(id), "Compressor");
+    let mut fx = s.chain(Some(id)).to_vec();
+    if let Some(Builtin::Eq(e)) = fx[0].builtin.as_mut() {
+        e.add(EqBand { slope: 24, ..EqBand::at(28.0, 0.0) });
+        e.add(EqBand { q: 0.8, ..EqBand::at(120.0, 3.5) });
+        e.add(EqBand { q: 2.5, ..EqBand::at(420.0, -5.0) });
+        e.add(EqBand { q: 1.4, placement: Placement::Mid, ..EqBand::at(2800.0, 2.5) });
+        e.add(EqBand { shape: FilterShape::HighShelf, q: 0.7, ..EqBand::at(9000.0, -2.0) });
+    }
+    if let Some(Builtin::Multiband(m)) = fx[1].builtin.as_mut() {
+        m.add(90.0);
+        m.add(2500.0);
+        m.bands[1].range_db = 6.0;
+    }
+    fx[2].bypass = true;
+    s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+    s.dock = Dock::Fx;
+    s.fx_focus = Some(0);
+    s.eq_band = Some(2);
+}
 
 fn demo_tracks(s: &mut State) {
     for _ in 0..6 {
@@ -714,23 +762,11 @@ pub fn run(options: Options) {
                 s.recovery = Some(crate::autosave::Recovery { name: "Night drive".into(), original: Some(PathBuf::from("Night drive.daw")), saved: std::time::SystemTime::now() - std::time::Duration::from_secs(600) });
             }),
             ("midi", crate::demo::midi),
-            ("fx", |s| {
-                crate::demo::items(s);
-                let id = s.project.tracks[1].id;
-                s.selected = Some(id);
-                s.add_fx(Some(id), "EQ");
-                s.add_fx(Some(id), "Compressor");
-                s.add_fx(Some(id), "Reverb");
-                let mut fx = s.chain(Some(id)).to_vec();
-                if let Some(b) = fx[0].builtin.as_mut() {
-                    b.set(0, 60.0);
-                    b.set(5, 4.5);
-                    b.set(4, 900.0);
-                    b.set(11, -3.0);
-                }
-                fx[2].bypass = true;
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
-                s.dock = Dock::Fx;
+            ("fx", fx_scene),
+            ("fx-mb", |s| {
+                fx_scene(s);
+                s.fx_focus = Some(1);
+                s.mb_band = Some(1);
             }),
             ("midi-tools", |s| {
                 crate::demo::midi(s);

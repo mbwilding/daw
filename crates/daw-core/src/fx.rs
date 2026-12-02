@@ -56,28 +56,252 @@ impl Param {
     }
 }
 
+/// Which part of a stereo signal a band works on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    #[default]
+    Stereo,
+    Left,
+    Right,
+    Mid,
+    Side,
+}
+
+impl Placement {
+    pub const ALL: [Placement; 5] = [Placement::Stereo, Placement::Left, Placement::Right, Placement::Mid, Placement::Side];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Placement::Stereo => "Stereo",
+            Placement::Left => "Left",
+            Placement::Right => "Right",
+            Placement::Mid => "Mid",
+            Placement::Side => "Side",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterShape {
+    #[default]
+    Bell,
+    LowShelf,
+    LowCut,
+    HighShelf,
+    HighCut,
+    Notch,
+    BandPass,
+    TiltShelf,
+}
+
+impl FilterShape {
+    pub const ALL: [FilterShape; 8] = [FilterShape::Bell, FilterShape::LowShelf, FilterShape::LowCut, FilterShape::HighShelf, FilterShape::HighCut, FilterShape::Notch, FilterShape::BandPass, FilterShape::TiltShelf];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FilterShape::Bell => "Bell",
+            FilterShape::LowShelf => "Low shelf",
+            FilterShape::LowCut => "Low cut",
+            FilterShape::HighShelf => "High shelf",
+            FilterShape::HighCut => "High cut",
+            FilterShape::Notch => "Notch",
+            FilterShape::BandPass => "Band pass",
+            FilterShape::TiltShelf => "Tilt shelf",
+        }
+    }
+
+    /// Whether the band's gain does anything.
+    pub fn has_gain(self) -> bool {
+        matches!(self, FilterShape::Bell | FilterShape::LowShelf | FilterShape::HighShelf | FilterShape::TiltShelf)
+    }
+
+    pub fn has_slope(self) -> bool {
+        matches!(self, FilterShape::LowCut | FilterShape::HighCut)
+    }
+}
+
+/// Cut slopes in dB per octave.
+pub const SLOPES: [u8; 9] = [6, 12, 18, 24, 30, 36, 48, 72, 96];
+
+/// Bands that are saved only when placed, keyed by their index.
+trait Slot: Copy + Default {
+    fn used(&self) -> bool;
+    fn mark(&mut self);
+}
+
+mod placed {
+    use super::Slot;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer, B: Slot + Serialize, const N: usize>(bands: &[B; N], s: S) -> Result<S::Ok, S::Error> {
+        bands.iter().enumerate().filter(|(_, b)| b.used()).collect::<Vec<_>>().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, B: Slot + Deserialize<'de>, const N: usize>(d: D) -> Result<[B; N], D::Error> {
+        let mut out = [B::default(); N];
+        for (i, b) in Vec::<(usize, B)>::deserialize(d)? {
+            if let Some(slot) = out.get_mut(i) {
+                *slot = b;
+                slot.mark();
+            }
+        }
+        Ok(out)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Band {
+pub struct EqBand {
+    /// Placed on the display. An unused band is hidden and silent.
+    #[serde(skip)]
+    pub used: bool,
+    pub on: bool,
+    pub shape: FilterShape,
     pub freq: f32,
     pub gain_db: f32,
     pub q: f32,
+    /// dB per octave, for the cuts.
+    pub slope: u8,
+    pub placement: Placement,
 }
 
-/// Low cut, low shelf, two bells, high shelf and high cut.
+impl Default for EqBand {
+    fn default() -> Self {
+        EqBand { used: false, on: true, shape: FilterShape::Bell, freq: 1000.0, gain_db: 0.0, q: 1.0, slope: 12, placement: Placement::Stereo }
+    }
+}
+
+impl Slot for EqBand {
+    fn used(&self) -> bool {
+        self.used
+    }
+
+    fn mark(&mut self) {
+        self.used = true;
+    }
+}
+
+impl EqBand {
+    /// A band placed at `freq`, shaped as a cut near either end of the range and a bell
+    /// elsewhere.
+    pub fn at(freq: f32, gain_db: f32) -> EqBand {
+        let shape = if freq < 30.0 {
+            FilterShape::LowCut
+        } else if freq > 15_000.0 {
+            FilterShape::HighCut
+        } else {
+            FilterShape::Bell
+        };
+        let q = if shape.has_slope() { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
+        EqBand { used: true, shape, freq, gain_db: if shape.has_gain() { gain_db } else { 0.0 }, q, ..EqBand::default() }
+    }
+
+    /// Whether the band changes the sound.
+    pub fn active(&self) -> bool {
+        self.used && self.on && (!self.shape.has_gain() || self.gain_db.abs() > 0.01)
+    }
+}
+
+pub const EQ_BANDS: usize = 24;
+
+/// A parametric EQ of up to 24 bands, each any shape, slope and stereo placement.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Eq {
-    pub low_cut: f32,
-    pub bands: [Band; 4],
-    pub high_cut: f32,
+    #[serde(with = "placed")]
+    pub bands: [EqBand; EQ_BANDS],
+    #[serde(default)]
+    pub output_db: f32,
 }
 
 impl Default for Eq {
     fn default() -> Self {
-        Eq {
-            low_cut: 20.0,
-            bands: [Band { freq: 100.0, gain_db: 0.0, q: 0.7 }, Band { freq: 500.0, gain_db: 0.0, q: 1.0 }, Band { freq: 2500.0, gain_db: 0.0, q: 1.0 }, Band { freq: 8000.0, gain_db: 0.0, q: 0.7 }],
-            high_cut: 20_000.0,
-        }
+        Eq { bands: [EqBand::default(); EQ_BANDS], output_db: 0.0 }
+    }
+}
+
+impl Eq {
+    /// Place a band in the first free slot.
+    pub fn add(&mut self, band: EqBand) -> Option<usize> {
+        let i = self.bands.iter().position(|b| !b.used)?;
+        self.bands[i] = EqBand { used: true, ..band };
+        Some(i)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DynamicsMode {
+    #[default]
+    Compress,
+    Expand,
+}
+
+/// One region of the multiband: dynamics applied to the frequencies between `low` and `high`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DynBand {
+    #[serde(skip)]
+    pub used: bool,
+    pub on: bool,
+    pub mode: DynamicsMode,
+    pub low: f32,
+    pub high: f32,
+    pub threshold_db: f32,
+    pub ratio: f32,
+    /// The most the gain may change: below 0 turns the band down, above 0 lifts it.
+    pub range_db: f32,
+    pub attack_ms: f32,
+    pub release_ms: f32,
+    pub knee_db: f32,
+    pub gain_db: f32,
+}
+
+impl Default for DynBand {
+    fn default() -> Self {
+        DynBand { used: false, on: true, mode: DynamicsMode::Compress, low: 100.0, high: 400.0, threshold_db: -24.0, ratio: 2.0, range_db: -12.0, attack_ms: 10.0, release_ms: 150.0, knee_db: 6.0, gain_db: 0.0 }
+    }
+}
+
+impl Slot for DynBand {
+    fn used(&self) -> bool {
+        self.used
+    }
+
+    fn mark(&mut self) {
+        self.used = true;
+    }
+}
+
+pub const MB_BANDS: usize = 6;
+
+/// Dynamics in up to six frequency regions, with untouched gaps between them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Multiband {
+    #[serde(with = "placed")]
+    pub bands: [DynBand; MB_BANDS],
+    #[serde(default)]
+    pub output_db: f32,
+    #[serde(default = "one")]
+    pub mix: f32,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+impl Default for Multiband {
+    fn default() -> Self {
+        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0 }
+    }
+}
+
+impl Multiband {
+    /// Place a band an octave wide around `freq`, in the first free slot.
+    pub fn add(&mut self, freq: f32) -> Option<usize> {
+        let i = self.bands.iter().position(|b| !b.used)?;
+        let half = std::f32::consts::SQRT_2;
+        self.bands[i] = DynBand { used: true, low: (freq / half).max(10.0), high: (freq * half).min(30_000.0), ..DynBand::default() };
+        Some(i)
     }
 }
 
@@ -173,8 +397,10 @@ impl Default for Saturation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::large_enum_variant)]
 pub enum Builtin {
     Eq(Eq),
+    Multiband(Multiband),
     Compressor(Compressor),
     Gate(Gate),
     Delay(Delay),
@@ -183,22 +409,29 @@ pub enum Builtin {
     Saturation(Saturation),
 }
 
-const EQ: [Param; 14] = [
-    p("Low cut", 20.0, 1000.0, 20.0, Unit::Hz, true),
-    p("Low freq", 20.0, 1000.0, 100.0, Unit::Hz, true),
-    p("Low gain", -18.0, 18.0, 0.0, Unit::Db, false),
-    p("Low Q", 0.3, 4.0, 0.7, Unit::Plain, true),
-    p("Mid 1 freq", 40.0, 8000.0, 500.0, Unit::Hz, true),
-    p("Mid 1 gain", -18.0, 18.0, 0.0, Unit::Db, false),
-    p("Mid 1 Q", 0.2, 12.0, 1.0, Unit::Plain, true),
-    p("Mid 2 freq", 100.0, 16_000.0, 2500.0, Unit::Hz, true),
-    p("Mid 2 gain", -18.0, 18.0, 0.0, Unit::Db, false),
-    p("Mid 2 Q", 0.2, 12.0, 1.0, Unit::Plain, true),
-    p("High freq", 1000.0, 20_000.0, 8000.0, Unit::Hz, true),
-    p("High gain", -18.0, 18.0, 0.0, Unit::Db, false),
-    p("High Q", 0.3, 4.0, 0.7, Unit::Plain, true),
-    p("High cut", 1000.0, 20_000.0, 20_000.0, Unit::Hz, true),
+const EQ_BAND: [Param; 3] = [p("Freq", 10.0, 30_000.0, 1000.0, Unit::Hz, true), p("Gain", -30.0, 30.0, 0.0, Unit::Db, false), p("Q", 0.025, 40.0, 1.0, Unit::Plain, true)];
+const MB_BAND: [Param; 9] = [
+    p("Low", 10.0, 30_000.0, 100.0, Unit::Hz, true),
+    p("High", 10.0, 30_000.0, 400.0, Unit::Hz, true),
+    p("Threshold", -60.0, 0.0, -24.0, Unit::Db, false),
+    p("Ratio", 1.0, 100.0, 2.0, Unit::Ratio, true),
+    p("Range", -48.0, 24.0, -12.0, Unit::Db, false),
+    p("Attack", 0.1, 500.0, 10.0, Unit::Ms, true),
+    p("Release", 5.0, 5000.0, 150.0, Unit::Ms, true),
+    p("Knee", 0.0, 30.0, 6.0, Unit::Db, false),
+    p("Gain", -30.0, 30.0, 0.0, Unit::Db, false),
 ];
+
+/// Per band parameters named "Band 3 Freq" and so on, then the effect's own.
+fn banded(bands: usize, each: &[Param], tail: &[Param]) -> Vec<Param> {
+    let mut out: Vec<Param> = (0..bands).flat_map(|b| each.iter().map(move |p| Param { name: Box::leak(format!("Band {} {}", b + 1, p.name).into_boxed_str()), ..*p })).collect();
+    out.extend_from_slice(tail);
+    out
+}
+
+static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(EQ_BANDS, &EQ_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false)]));
+static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false)]));
+
 const COMPRESSOR: [Param; 6] = [
     p("Threshold", -60.0, 0.0, -18.0, Unit::Db, false),
     p("Ratio", 1.0, 20.0, 4.0, Unit::Ratio, true),
@@ -232,12 +465,13 @@ const LIMITER: [Param; 3] = [p("Gain", 0.0, 24.0, 0.0, Unit::Db, false), p("Ceil
 const SATURATION: [Param; 4] = [p("Drive", 0.0, 36.0, 9.0, Unit::Db, false), p("Tone", 0.0, 1.0, 0.5, Unit::Percent, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), p("Output", -24.0, 12.0, 0.0, Unit::Db, false)];
 
 impl Builtin {
-    pub const KINDS: [&'static str; 7] = ["EQ", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation"];
+    pub const KINDS: [&'static str; 8] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation"];
 
     /// A built-in by name from [`Builtin::KINDS`], at its defaults.
     pub fn new(kind: &str) -> Option<Builtin> {
         Some(match kind {
             "EQ" => Builtin::Eq(Eq::default()),
+            "Multiband" => Builtin::Multiband(Multiband::default()),
             "Compressor" => Builtin::Compressor(Compressor::default()),
             "Gate" => Builtin::Gate(Gate::default()),
             "Delay" => Builtin::Delay(Delay::default()),
@@ -251,6 +485,7 @@ impl Builtin {
     pub fn kind(&self) -> &'static str {
         match self {
             Builtin::Eq(_) => "EQ",
+            Builtin::Multiband(_) => "Multiband",
             Builtin::Compressor(_) => "Compressor",
             Builtin::Gate(_) => "Gate",
             Builtin::Delay(_) => "Delay",
@@ -263,6 +498,7 @@ impl Builtin {
     pub fn params(&self) -> &'static [Param] {
         match self {
             Builtin::Eq(_) => &EQ,
+            Builtin::Multiband(_) => &MULTIBAND,
             Builtin::Compressor(_) => &COMPRESSOR,
             Builtin::Gate(_) => &GATE,
             Builtin::Delay(_) => &DELAY,
@@ -275,8 +511,15 @@ impl Builtin {
     fn fields(&mut self) -> Vec<&mut f32> {
         match self {
             Builtin::Eq(e) => {
-                let [a, b, c, d] = &mut e.bands;
-                vec![&mut e.low_cut, &mut a.freq, &mut a.gain_db, &mut a.q, &mut b.freq, &mut b.gain_db, &mut b.q, &mut c.freq, &mut c.gain_db, &mut c.q, &mut d.freq, &mut d.gain_db, &mut d.q, &mut e.high_cut]
+                let mut v: Vec<&mut f32> = e.bands.iter_mut().flat_map(|b| [&mut b.freq, &mut b.gain_db, &mut b.q]).collect();
+                v.push(&mut e.output_db);
+                v
+            }
+            Builtin::Multiband(m) => {
+                let mut v: Vec<&mut f32> = m.bands.iter_mut().flat_map(|b| [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db]).collect();
+                v.push(&mut m.output_db);
+                v.push(&mut m.mix);
+                v
             }
             Builtin::Compressor(c) => vec![&mut c.threshold_db, &mut c.ratio, &mut c.attack_ms, &mut c.release_ms, &mut c.knee_db, &mut c.makeup_db],
             Builtin::Gate(g) => vec![&mut g.threshold_db, &mut g.attack_ms, &mut g.hold_ms, &mut g.release_ms, &mut g.range_db],
@@ -319,5 +562,20 @@ mod tests {
         let mut c = Builtin::new("Compressor").unwrap();
         c.set(1, 100.0);
         assert_eq!(c.get(1), Some(20.0));
+        assert_eq!(Builtin::new("EQ").unwrap().params()[4].name, "Band 2 Gain");
+    }
+
+    #[test]
+    fn only_placed_bands_are_saved_and_they_come_back_in_their_slots() {
+        let mut e = Eq::default();
+        e.add(EqBand::at(20.0, 0.0));
+        e.bands[5] = EqBand { used: true, gain_db: 4.0, placement: Placement::Side, ..EqBand::default() };
+        let json = ron::to_string(&Builtin::Eq(e)).unwrap();
+        assert_eq!(json.matches("shape").count(), 2);
+        let back: Builtin = ron::from_str(&json).unwrap();
+        assert_eq!(back, Builtin::Eq(e));
+        let Builtin::Eq(back) = back else { unreachable!() };
+        assert_eq!(back.bands[0].shape, FilterShape::LowCut);
+        assert!(back.bands[5].used && !back.bands[1].used);
     }
 }

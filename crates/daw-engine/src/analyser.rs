@@ -7,6 +7,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub const BANDS: usize = 64;
+/// Bands of the watched effect's spectrum, spaced evenly in log frequency over this range.
+pub const WATCH_BANDS: usize = 160;
+pub const WATCH_LOW: f32 = 10.0;
+pub const WATCH_HIGH: f32 = 30_000.0;
 const FFT: usize = 4096;
 const FLOOR_DB: f32 = -72.0;
 
@@ -18,11 +22,13 @@ pub struct Analysis {
     pub integrated: f32,
     pub peak_db: f32,
     pub correlation: f32,
+    /// The watched effect's output, 0 to 1 over the analyser's floor.
+    pub watch: [f32; WATCH_BANDS],
 }
 
 impl Default for Analysis {
     fn default() -> Self {
-        Self { spectrum: [0.0; BANDS], momentary: f32::NEG_INFINITY, short_term: f32::NEG_INFINITY, integrated: f32::NEG_INFINITY, peak_db: f32::NEG_INFINITY, correlation: 0.0 }
+        Self { spectrum: [0.0; BANDS], momentary: f32::NEG_INFINITY, short_term: f32::NEG_INFINITY, integrated: f32::NEG_INFINITY, peak_db: f32::NEG_INFINITY, correlation: 0.0, watch: [0.0; WATCH_BANDS] }
     }
 }
 
@@ -193,11 +199,74 @@ impl Meter {
     }
 }
 
-pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
+/// A spectrum alone, for the watched effect. A 4.5 dB per octave tilt keeps a mix level.
+pub(crate) struct Spectrum {
+    ring: Vec<f32>,
+    at: usize,
+    fft: Arc<dyn rustfft::Fft<f32>>,
+    scratch: Vec<Complex<f32>>,
+    window: Vec<f32>,
+    /// For each band: its FFT bins, the bin at its centre, and its tilt in dB.
+    bins: Vec<(usize, usize, f32, f32)>,
+}
+
+impl Spectrum {
+    pub fn new(sample_rate: f64) -> Self {
+        let n = 2 * FFT;
+        let hz = sample_rate as f32 / n as f32;
+        let last = n / 2 - 1;
+        let bins = (0..WATCH_BANDS)
+            .map(|b| {
+                let edge = |t: f32| WATCH_LOW * (WATCH_HIGH / WATCH_LOW).powf(t);
+                let (lo, hi) = (edge(b as f32 / WATCH_BANDS as f32), edge((b + 1) as f32 / WATCH_BANDS as f32));
+                let centre = (lo * hi).sqrt();
+                let (a, z) = ((lo / hz) as usize, (hi / hz).ceil() as usize);
+                (a.min(last), z.clamp(a.min(last) + 1, last + 1), (centre / hz).min(last as f32), 4.5 * (centre / 1000.0).log2())
+            })
+            .collect();
+        Self {
+            ring: vec![0.0; n],
+            at: 0,
+            fft: rustfft::FftPlanner::new().plan_fft_forward(n),
+            scratch: vec![Complex::default(); n],
+            window: (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect(),
+            bins,
+        }
+    }
+
+    pub fn push(&mut self, s: f32) {
+        self.ring[self.at] = s;
+        self.at = (self.at + 1) % self.ring.len();
+    }
+
+    pub fn run(&mut self, out: &mut [f32; WATCH_BANDS]) {
+        let n = self.ring.len();
+        for i in 0..n {
+            self.scratch[i] = Complex::new(self.ring[(self.at + i) % n] * self.window[i], 0.0);
+        }
+        self.fft.process(&mut self.scratch);
+        let full_scale = n as f32 / 4.0;
+        for (b, &(lo, hi, centre, tilt)) in self.bins.iter().enumerate() {
+            let mag = if hi - lo > 1 {
+                self.scratch[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max)
+            } else {
+                let (i, t) = (centre.floor() as usize, centre.fract());
+                self.scratch[i].norm() * (1.0 - t) + self.scratch[(i + 1).min(n / 2)].norm() * t
+            } / full_scale;
+            let db = if mag > 1e-9 { 20.0 * mag.log10() + tilt } else { FLOOR_DB };
+            let level = ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0);
+            let old = out[b];
+            out[b] = if level > old { level } else { old * 0.8 + level * 0.2 };
+        }
+    }
+}
+
+pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_taps: rtrb::Consumer<f32>, mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("analyser".into())
         .spawn(move || {
             let mut meter = Meter::new(sample_rate);
+            let mut watched = Spectrum::new(sample_rate);
             let mut last = Analysis::default();
             while !shared.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(16));
@@ -209,11 +278,27 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut out: tr
                     meter.push(l, r);
                     got = true;
                 }
+                let mut heard = false;
+                while let Ok(s) = watch_taps.pop() {
+                    watched.push(s);
+                    heard = true;
+                }
+                if heard {
+                    watched.run(&mut meter.out.watch);
+                } else if meter.out.watch.iter().any(|v| *v > 0.0) {
+                    meter.out.watch.iter_mut().for_each(|v| *v = if *v > 0.004 { *v * 0.8 } else { 0.0 });
+                    heard = true;
+                }
+                if heard && !got {
+                    out.write(meter.out.clone());
+                    shared.fresh.store(true, Ordering::Release);
+                    continue;
+                }
                 if !got {
                     continue;
                 }
                 meter.spectrum();
-                let changed = meter.out.spectrum.iter().zip(&last.spectrum).any(|(a, b)| (a - b).abs() > 0.002)
+                let changed = heard || meter.out.spectrum.iter().zip(&last.spectrum).any(|(a, b)| (a - b).abs() > 0.002)
                     || meter.out.momentary.to_bits() != last.momentary.to_bits()
                     || meter.out.peak_db.to_bits() != last.peak_db.to_bits();
                 if changed {
