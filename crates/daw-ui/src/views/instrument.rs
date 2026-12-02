@@ -45,7 +45,7 @@ impl State {
     }
 }
 
-fn knob(key: String, label: &str, shown: String, value: f64, range: NumberRange, on: impl Fn(&mut State, f64, Gesture) + 'static) -> El {
+pub(crate) fn knob(key: String, label: &str, shown: String, value: f64, range: NumberRange, on: impl Fn(&mut State, f64, Gesture) + 'static) -> El {
     let face = col().w(64.0).gap(3.0).py(6.0).px(6.0).radius(8.0).fill(white(0.035)).border(1.0, white(0.07)).hover_fill(white(0.07)).child(text(label.to_string()).font(TINY).color(FAINT)).child(text(shown).font(MONO).color(TEXT));
     kit::drag_number(&key, value, range, face, label, on)
 }

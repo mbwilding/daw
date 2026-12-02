@@ -7,7 +7,7 @@ mod space;
 
 use daw_core::fx::Builtin;
 
-pub use biquad::Biquad;
+pub use biquad::{Biquad, eq_response};
 
 /// One built-in effect, ready to run at a sample rate and tempo.
 pub struct Fx {

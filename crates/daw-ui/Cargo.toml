@@ -9,4 +9,5 @@ daw-core.workspace = true
 daw-engine.workspace = true
 daw-media.workspace = true
 daw-midi.workspace = true
+daw-dsp.workspace = true
 rune-ui.workspace = true

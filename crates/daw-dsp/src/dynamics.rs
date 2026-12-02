@@ -39,7 +39,7 @@ impl Compressor {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             let level = 20.0 * frame[0].abs().max(frame[1].abs()).max(1e-9).log10();
             let target = self.curve(level);
             let a = if target < self.env { self.attack } else { self.release };
@@ -76,7 +76,7 @@ impl Gate {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             if frame[0].abs().max(frame[1].abs()) >= self.threshold {
                 self.held = self.hold;
             } else if self.held > 0 {
@@ -126,7 +126,7 @@ impl Limiter {
 
     pub fn process(&mut self, buf: &mut [f32]) {
         let n = self.delay.len();
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             let x = [frame[0] * self.input, frame[1] * self.input];
             let peak = x[0].abs().max(x[1].abs());
             let leaving = std::mem::replace(&mut self.needed[self.at], if peak > self.ceiling { self.ceiling / peak } else { 1.0 });
@@ -164,7 +164,7 @@ impl Saturation {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             for (c, x) in frame.iter_mut().enumerate() {
                 let y = (*x * self.drive).tanh();
                 self.low[c] += self.lp * (y - self.low[c]);

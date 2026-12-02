@@ -2,6 +2,7 @@ pub mod arrange;
 pub mod audio;
 pub mod browser;
 pub mod dock;
+pub mod fx;
 pub mod menus;
 pub mod instrument;
 pub mod mixer;

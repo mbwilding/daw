@@ -70,18 +70,8 @@ fn analyser(s: &State) -> El {
 }
 
 fn fx_chain(s: &State) -> El {
-    let Some(t) = s.selected.and_then(|id| s.project.track(id)) else {
-        return empty_state(icon::PLUG, "No track selected", "Select a track to see its FX chain.");
-    };
-    let fx = if t.fx.is_empty() {
-        col().w(260.0).gap(6.0).padding(4.0).child(kit::caption("FX")).child(text("No plugins yet: CLAP, VST3, AU and VST hosting arrives in a later phase.").font(SMALL).color(FAINT).wrap())
-    } else {
-        col().gap(10.0).children(t.fx.iter().map(|f| {
-            let c = mixer::format_color(f.format);
-            row().h(40.0).px(12.0).gap(8.0).center_y().radius(10.0).fill(white(0.04)).border(1.0, white(0.08)).child(kit::dot(c, 7.0)).child(text(f.name.clone()).font(BODY).color(TEXT_2))
-        }))
-    };
-    row().grow(1.0).min_h(0.0).gap(16.0).padding(14.0).child(super::instrument::panel(s, t)).child(fx)
+    let instrument = (!s.fx_master).then(|| s.selected.and_then(|id| s.project.track(id))).flatten().map(|t| super::instrument::panel(s, t));
+    row().grow(1.0).min_h(0.0).gap(16.0).padding(14.0).children(instrument).child(super::fx::panel(s))
 }
 
 fn routing(s: &State) -> El {
@@ -119,7 +109,11 @@ pub fn view(s: &State) -> El {
     col()
         .key("docker")
         .w_full()
-        .h(if s.dock == Dock::Midi { 360.0 } else { 280.0 })
+        .h(match s.dock {
+            Dock::Midi => 360.0,
+            Dock::Fx => 380.0,
+            _ => 280.0,
+        })
         .fill(SIDE.alpha(0.84))
         .backdrop_blur(20.0)
         .shadow(-18.0, 40.0, SHADOW)

@@ -33,7 +33,7 @@ impl Delay {
 
     pub fn process(&mut self, buf: &mut [f32]) {
         let n = self.buf.len();
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             let read = self.buf[(self.at + n - self.time) % n];
             for c in 0..2 {
                 self.low[c] += self.lp * (read[c] - self.low[c]);
@@ -131,7 +131,7 @@ impl Reverb {
 
     pub fn process(&mut self, buf: &mut [f32]) {
         let n = self.pre.len();
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             let x = [frame[0], frame[1]];
             self.pre[self.pre_at] = x;
             let delayed = self.pre[(self.pre_at + n - self.pre_len) % n];

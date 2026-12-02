@@ -43,6 +43,8 @@ pub struct State {
     pub lives: Lives,
     pub screen: Screen,
     pub dock: Dock,
+    /// The FX tab shows the master's chain rather than the selected track's.
+    pub fx_master: bool,
     pub selected: Option<TrackId>,
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
@@ -91,6 +93,7 @@ impl State {
             lives: Lives::new(),
             screen: Screen::Arrange,
             dock: Dock::Mixer,
+            fx_master: false,
             selected: None,
             renaming: None,
             rename: TextEdit::new(""),
@@ -711,6 +714,24 @@ pub fn run(options: Options) {
                 s.recovery = Some(crate::autosave::Recovery { name: "Night drive".into(), original: Some(PathBuf::from("Night drive.daw")), saved: std::time::SystemTime::now() - std::time::Duration::from_secs(600) });
             }),
             ("midi", crate::demo::midi),
+            ("fx", |s| {
+                crate::demo::items(s);
+                let id = s.project.tracks[1].id;
+                s.selected = Some(id);
+                s.add_fx(Some(id), "EQ");
+                s.add_fx(Some(id), "Compressor");
+                s.add_fx(Some(id), "Reverb");
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(b) = fx[0].builtin.as_mut() {
+                    b.set(0, 60.0);
+                    b.set(5, 4.5);
+                    b.set(4, 900.0);
+                    b.set(11, -3.0);
+                }
+                fx[2].bypass = true;
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.dock = Dock::Fx;
+            }),
             ("midi-tools", |s| {
                 crate::demo::midi(s);
                 let Some(r) = s.item else { return };

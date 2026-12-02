@@ -51,6 +51,18 @@ impl Biquad {
         self.active = true;
     }
 
+    /// The gain at `freq`, in dB.
+    pub fn magnitude_db(&self, freq: f32, rate: f32) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        let w = 2.0 * PI * freq / rate;
+        let (c1, s1, c2, s2) = (w.cos(), w.sin(), (2.0 * w).cos(), (2.0 * w).sin());
+        let (nr, ni) = (self.b[0] + self.b[1] * c1 + self.b[2] * c2, -(self.b[1] * s1 + self.b[2] * s2));
+        let (dr, di) = (1.0 + self.a[0] * c1 + self.a[1] * c2, -(self.a[0] * s1 + self.a[1] * s2));
+        10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di).max(1e-30)).max(1e-30).log10()
+    }
+
     #[inline]
     pub fn tick(&mut self, ch: usize, x: f32) -> f32 {
         let z = &mut self.z[ch];
@@ -64,11 +76,18 @@ impl Biquad {
         if !self.active {
             return;
         }
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             frame[0] = self.tick(0, frame[0]);
             frame[1] = self.tick(1, frame[1]);
         }
     }
+}
+
+/// The EQ's gain in dB at each of `freqs`.
+pub fn eq_response(e: &Eq, rate: f32, freqs: &[f32]) -> Vec<f32> {
+    let mut fx = EqFx::default();
+    fx.configure(e, rate);
+    freqs.iter().map(|&f| fx.filters.iter().map(|b| b.magnitude_db(f, rate)).sum()).collect()
 }
 
 #[derive(Default)]
@@ -128,6 +147,8 @@ mod tests {
         assert!(through(&e, 8000.0) < 1.0);
         e.bands[3].gain_db = -6.0;
         assert!((through(&e, 16_000.0) + 6.0).abs() < 1.0);
+        let drawn = eq_response(&e, RATE, &[1000.0, 16_000.0]);
+        assert!((drawn[0] - through(&e, 1000.0)).abs() < 0.3 && (drawn[1] - through(&e, 16_000.0)).abs() < 0.5);
         e.low_cut = 500.0;
         assert!(through(&e, 50.0) < -30.0);
         e.high_cut = 2000.0;
