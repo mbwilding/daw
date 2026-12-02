@@ -1,0 +1,10 @@
+[package]
+name = "daw-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+ron = "0.12.3"
+thiserror = "2.0.21"

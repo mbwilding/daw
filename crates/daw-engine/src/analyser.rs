@@ -1,0 +1,266 @@
+//! Master bus analysis off the audio thread: spectrum, EBU R128 loudness, peak and phase.
+
+use crate::processor::Shared;
+use rustfft::num_complex::Complex;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+pub const BANDS: usize = 64;
+const FFT: usize = 4096;
+const FLOOR_DB: f32 = -72.0;
+
+#[derive(Clone, Debug)]
+pub struct Analysis {
+    pub spectrum: [f32; BANDS],
+    pub momentary: f32,
+    pub short_term: f32,
+    pub integrated: f32,
+    pub peak_db: f32,
+    pub correlation: f32,
+}
+
+impl Default for Analysis {
+    fn default() -> Self {
+        Self { spectrum: [0.0; BANDS], momentary: f32::NEG_INFINITY, short_term: f32::NEG_INFINITY, integrated: f32::NEG_INFINITY, peak_db: f32::NEG_INFINITY, correlation: 0.0 }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    z: [f64; 2],
+}
+
+impl Biquad {
+    fn run(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.z[0];
+        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+/// The ITU-R BS.1770 K-weighting pre-filter and RLB high pass, for any sample rate.
+fn k_weighting(fs: f64) -> [Biquad; 2] {
+    let (f0, g, q) = (1681.974450955533, 3.999843853973347, 0.7071752369554196);
+    let k = (std::f64::consts::PI * f0 / fs).tan();
+    let vh = 10f64.powf(g / 20.0);
+    let vb = vh.powf(0.4996667741545416);
+    let a0 = 1.0 + k / q + k * k;
+    let shelf = Biquad {
+        b: [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0],
+        a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
+        z: [0.0; 2],
+    };
+    let (f0, q) = (38.13547087602444, 0.5003270373238773);
+    let k = (std::f64::consts::PI * f0 / fs).tan();
+    let a0 = 1.0 + k / q + k * k;
+    let high_pass = Biquad { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], z: [0.0; 2] };
+    [shelf, high_pass]
+}
+
+fn lufs(mean_square: f64) -> f32 {
+    if mean_square <= 1e-12 { f32::NEG_INFINITY } else { (-0.691 + 10.0 * mean_square.log10()) as f32 }
+}
+
+pub(crate) struct Meter {
+    filters: [[Biquad; 2]; 2],
+    sub_len: usize,
+    sub_count: usize,
+    sub_energy: f64,
+    sub_peak: f32,
+    sub_lr: [f64; 3],
+    subs: Vec<f64>,
+    peaks: Vec<f32>,
+    blocks: Vec<f64>,
+    ring: Vec<f32>,
+    ring_at: usize,
+    fft: Arc<dyn rustfft::Fft<f32>>,
+    scratch: Vec<Complex<f32>>,
+    window: Vec<f32>,
+    edges: [usize; BANDS + 1],
+    pub out: Analysis,
+}
+
+impl Meter {
+    pub fn new(sample_rate: f64) -> Self {
+        let k = k_weighting(sample_rate);
+        let window = (0..FFT).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos()).collect();
+        let mut edges = [0usize; BANDS + 1];
+        for (i, e) in edges.iter_mut().enumerate() {
+            let f = 20.0 * 1000f64.powf(i as f64 / BANDS as f64);
+            *e = ((f / sample_rate * FFT as f64).round() as usize).clamp(1, FFT / 2);
+        }
+        Self {
+            filters: [k, k],
+            sub_len: (sample_rate / 10.0) as usize,
+            sub_count: 0,
+            sub_energy: 0.0,
+            sub_peak: 0.0,
+            sub_lr: [0.0; 3],
+            subs: Vec::new(),
+            peaks: Vec::new(),
+            blocks: Vec::new(),
+            ring: vec![0.0; FFT],
+            ring_at: 0,
+            fft: rustfft::FftPlanner::new().plan_fft_forward(FFT),
+            scratch: vec![Complex::default(); FFT],
+            window,
+            edges,
+            out: Analysis::default(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.blocks.clear();
+        self.peaks.clear();
+        self.subs.clear();
+        self.out.integrated = f32::NEG_INFINITY;
+    }
+
+    pub fn push(&mut self, l: f32, r: f32) {
+        self.ring[self.ring_at] = 0.5 * (l + r);
+        self.ring_at = (self.ring_at + 1) % FFT;
+        let wl = self.filters[0].iter_mut().fold(l as f64, |x, f| f.run(x));
+        let wr = self.filters[1].iter_mut().fold(r as f64, |x, f| f.run(x));
+        self.sub_energy += wl * wl + wr * wr;
+        self.sub_peak = self.sub_peak.max(l.abs()).max(r.abs());
+        self.sub_lr[0] += (l * r) as f64;
+        self.sub_lr[1] += (l * l) as f64;
+        self.sub_lr[2] += (r * r) as f64;
+        self.sub_count += 1;
+        if self.sub_count >= self.sub_len {
+            self.close_sub();
+        }
+    }
+
+    fn close_sub(&mut self) {
+        self.subs.push(self.sub_energy / self.sub_count as f64);
+        if self.subs.len() > 30 {
+            self.subs.remove(0);
+        }
+        self.peaks.push(self.sub_peak);
+        if self.peaks.len() > 20 {
+            self.peaks.remove(0);
+        }
+        let [lr, ll, rr] = self.sub_lr;
+        let c = if ll > 1e-9 && rr > 1e-9 { (lr / (ll * rr).sqrt()) as f32 } else { 0.0 };
+        self.out.correlation = self.out.correlation * 0.7 + c * 0.3;
+        self.sub_energy = 0.0;
+        self.sub_peak = 0.0;
+        self.sub_lr = [0.0; 3];
+        self.sub_count = 0;
+
+        let mean = |xs: &[f64]| xs.iter().sum::<f64>() / xs.len().max(1) as f64;
+        if self.subs.len() >= 4 {
+            let m = mean(&self.subs[self.subs.len() - 4..]);
+            self.out.momentary = lufs(m);
+            self.blocks.push(m);
+        }
+        self.out.short_term = if self.subs.len() >= 30 { lufs(mean(&self.subs)) } else { f32::NEG_INFINITY };
+        self.out.integrated = self.integrated();
+        let peak = self.peaks.iter().copied().fold(0.0f32, f32::max);
+        self.out.peak_db = if peak > 1e-6 { 20.0 * peak.log10() } else { f32::NEG_INFINITY };
+    }
+
+    fn integrated(&self) -> f32 {
+        let gated: Vec<f64> = self.blocks.iter().copied().filter(|&e| lufs(e) > -70.0).collect();
+        if gated.is_empty() {
+            return f32::NEG_INFINITY;
+        }
+        let relative = lufs(gated.iter().sum::<f64>() / gated.len() as f64) - 10.0;
+        let kept: Vec<f64> = gated.into_iter().filter(|&e| lufs(e) > relative).collect();
+        if kept.is_empty() { f32::NEG_INFINITY } else { lufs(kept.iter().sum::<f64>() / kept.len() as f64) }
+    }
+
+    pub fn spectrum(&mut self) {
+        for i in 0..FFT {
+            let s = self.ring[(self.ring_at + i) % FFT];
+            self.scratch[i] = Complex::new(s * self.window[i], 0.0);
+        }
+        self.fft.process(&mut self.scratch);
+        let full_scale = FFT as f32 / 4.0;
+        for b in 0..BANDS {
+            let (lo, hi) = (self.edges[b], self.edges[b + 1].max(self.edges[b] + 1).min(FFT / 2));
+            let mag = self.scratch[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max) / full_scale;
+            let db = if mag > 1e-9 { 20.0 * mag.log10() } else { FLOOR_DB };
+            let level = ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0);
+            let old = self.out.spectrum[b];
+            self.out.spectrum[b] = if level > old { level } else { old * 0.86 + level * 0.14 };
+        }
+    }
+}
+
+pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("analyser".into())
+        .spawn(move || {
+            let mut meter = Meter::new(sample_rate);
+            let mut last = Analysis::default();
+            while !shared.stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(16));
+                if shared.reset_analysis.swap(false, Ordering::Relaxed) {
+                    meter.reset();
+                }
+                let mut got = false;
+                while let (Ok(l), Ok(r)) = (taps.pop(), taps.pop()) {
+                    meter.push(l, r);
+                    got = true;
+                }
+                if !got {
+                    continue;
+                }
+                meter.spectrum();
+                let changed = meter.out.spectrum.iter().zip(&last.spectrum).any(|(a, b)| (a - b).abs() > 0.002)
+                    || meter.out.momentary.to_bits() != last.momentary.to_bits()
+                    || meter.out.peak_db.to_bits() != last.peak_db.to_bits();
+                if changed {
+                    out.write(meter.out.clone());
+                    last = meter.out.clone();
+                    shared.fresh.store(true, Ordering::Release);
+                }
+            }
+        })
+        .expect("spawn analyser thread")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(meter: &mut Meter, fs: f64, freq: f64, amp: f32, secs: f64) {
+        for i in 0..(secs * fs) as usize {
+            let s = amp * (std::f64::consts::TAU * freq * i as f64 / fs).sin() as f32;
+            meter.push(s, s);
+        }
+    }
+
+    #[test]
+    fn full_scale_1k_sine_reads_about_zero_lufs_stereo() {
+        let mut m = Meter::new(48_000.0);
+        sine(&mut m, 48_000.0, 1000.0, 1.0, 4.0);
+        assert!((m.out.short_term - 0.0).abs() < 0.3, "{}", m.out.short_term);
+        assert!((m.out.integrated - 0.0).abs() < 0.3, "{}", m.out.integrated);
+        assert!(m.out.peak_db.abs() < 0.1);
+        assert!(m.out.correlation > 0.95);
+    }
+
+    #[test]
+    fn spectrum_peaks_near_the_tone() {
+        let mut m = Meter::new(48_000.0);
+        sine(&mut m, 48_000.0, 1000.0, 0.5, 0.2);
+        m.spectrum();
+        let top = (0..BANDS).max_by(|&a, &b| m.out.spectrum[a].total_cmp(&m.out.spectrum[b])).unwrap();
+        let centre = 20.0 * 1000f64.powf((top as f64 + 0.5) / BANDS as f64);
+        assert!((800.0..1250.0).contains(&centre), "band centre {centre}");
+    }
+
+    #[test]
+    fn silence_is_gated() {
+        let mut m = Meter::new(44_100.0);
+        sine(&mut m, 44_100.0, 1000.0, 0.0, 1.0);
+        assert_eq!(m.out.integrated, f32::NEG_INFINITY);
+    }
+}

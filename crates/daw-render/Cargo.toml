@@ -1,0 +1,10 @@
+[package]
+name = "daw-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+daw-core.workspace = true
+daw-engine.workspace = true
+daw-media.workspace = true

@@ -1,0 +1,773 @@
+//! The audio engine: a controller on the caller's thread, a real-time processor on the audio
+//! thread, and an analyser thread for the master bus.
+
+mod analyser;
+mod driver;
+mod graph;
+mod instrument;
+mod processor;
+mod record;
+mod render;
+mod stream;
+
+pub use analyser::{Analysis, BANDS};
+pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
+pub use graph::{MAX_BLOCK, MAX_TRACKS};
+pub use processor::{Feed, LiveMidi, Processor};
+pub use record::{MAX_INPUTS, RecordPlan, RecordTarget, Recording};
+pub use render::{TAIL_SECS, render};
+
+use daw_core::Project;
+use daw_media::Clip;
+use processor::{Command, Garbage, Shared};
+use std::path::Path;
+use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+const FALLBACK_RATE: u32 = 48_000;
+
+pub struct Engine {
+    commands: rtrb::Producer<Command>,
+    queued: VecDeque<Command>,
+    garbage: rtrb::Consumer<Garbage>,
+    feed: triple_buffer::Output<Feed>,
+    analysis: triple_buffer::Output<Analysis>,
+    shared: Arc<Shared>,
+    info: DeviceInfo,
+    generation: u64,
+    driver: Option<driver::Driver>,
+    streamer: Option<stream::Streamer>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    input: Option<cpal::Stream>,
+    capture: Option<record::Capture>,
+    tap: record::Tap,
+    session: Option<record::Session>,
+    midi_in: Arc<Mutex<rtrb::Producer<LiveMidi>>>,
+    midi_rec: rtrb::Consumer<(i64, [u8; 3])>,
+    midi_taken: Vec<(i64, [u8; 3])>,
+    midi_ports: Vec<midir::MidiInputConnection<()>>,
+    midi_names: Vec<String>,
+}
+
+struct Parts {
+    engine: Engine,
+    processor: Processor,
+    taps: rtrb::Consumer<f32>,
+    analysis_in: triple_buffer::Input<Analysis>,
+}
+
+fn parts(project: &Project, info: DeviceInfo) -> Parts {
+    let shared = Shared::new();
+    let (commands, rx) = rtrb::RingBuffer::new(256);
+    let (gc_tx, garbage) = rtrb::RingBuffer::new(64);
+    let (feed_in, feed) = triple_buffer::triple_buffer(&Feed::default());
+    let (taps_tx, taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
+    let (analysis_in, analysis) = triple_buffer::triple_buffer(&Analysis::default());
+    let ring = info.sample_rate as usize * record::MAX_INPUTS;
+    let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
+    let (mix_tx, mix_rx) = rtrb::RingBuffer::new(ring / 4);
+    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None));
+    let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
+    let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
+    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, input: mix_rx, midi_in, midi_rec: rec_tx };
+    let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
+    let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx));
+    let engine = Engine {
+        commands,
+        queued: VecDeque::new(),
+        garbage,
+        feed,
+        analysis,
+        shared,
+        info,
+        generation: 1,
+        driver: None,
+        streamer: None,
+        threads: Vec::new(),
+        input: None,
+        capture,
+        tap: Arc::new(Mutex::new(disk_rx)),
+        session: None,
+        midi_in: Arc::new(Mutex::new(midi_tx)),
+        midi_rec,
+        midi_taken: Vec::new(),
+        midi_ports: Vec::new(),
+        midi_names: Vec::new(),
+    };
+    Parts { engine, processor, taps, analysis_in }
+}
+
+impl Engine {
+    /// Open the output device `audio` names, falling back to the default, or run on a timer
+    /// if there is none. `wake` is called from a background thread whenever new meters or
+    /// analysis are ready.
+    pub fn start(project: &Project, audio: &daw_core::AudioSettings, wake: Wake) -> Engine {
+        let (probe, error) = match driver::probe(audio) {
+            Ok(p) => (Some(p), None),
+            Err(e) => (None, Some(e)),
+        };
+        let fallback = probe.as_ref().and_then(|p| p.fallback.clone());
+        let info = probe.as_ref().map(|p| p.info.clone()).unwrap_or(DeviceInfo {
+            host: "None".into(),
+            name: "No audio device".into(),
+            sample_rate: FALLBACK_RATE,
+            channels: 2,
+            error,
+            note: None,
+            input: None,
+            input_error: None,
+        });
+        let Parts { mut engine, processor, taps, analysis_in } = parts(project, info);
+        let slot: driver::Slot = Arc::new(Mutex::new(Some(processor)));
+        let opened = probe.as_ref().map(|p| driver::open(p, &slot, engine.shared.clone()));
+        engine.driver = match opened {
+            Some(Ok(d)) => Some(d),
+            other => {
+                if let Some(Err(e)) = other {
+                    engine.info.error = Some(e);
+                    engine.info.name = "No audio device".into();
+                }
+                slot.lock().unwrap().take().map(|p| driver::null(p, engine.info.sample_rate, engine.shared.clone()))
+            }
+        };
+        engine.info.note = fallback;
+        if let (Some(p), Some(driver::Driver::Device(_))) = (probe.as_ref(), engine.driver.as_ref()) {
+            let capture = engine.capture.take().expect("capture is unused before the input opens");
+            match driver::open_input(p, audio, capture, engine.shared.clone()) {
+                Ok((stream, info)) => {
+                    engine.input = Some(stream);
+                    engine.info.input = Some(info);
+                }
+                Err(e) => engine.info.input_error = Some(e),
+            }
+        }
+        engine.open_midi();
+        let rate = engine.info.sample_rate as f64;
+        engine.streamer = Some(stream::Streamer::spawn(engine.shared.clone(), rate));
+        engine.threads.push(analyser::spawn(rate, taps, analysis_in, engine.shared.clone()));
+        let shared = engine.shared.clone();
+        engine.threads.push(
+            std::thread::Builder::new()
+                .name("engine-notify".into())
+                .spawn(move || {
+                    while !shared.stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(8));
+                        if shared.fresh.swap(false, Ordering::Acquire) || shared.awake.load(Ordering::Relaxed) {
+                            wake();
+                        }
+                    }
+                })
+                .expect("spawn notifier thread"),
+        );
+        engine
+    }
+
+    /// An engine with no driver: the caller runs the processor, as tests and offline renders do.
+    pub fn offline(project: &Project, sample_rate: u32) -> (Engine, Processor) {
+        let info = DeviceInfo { host: "Offline".into(), name: "Offline".into(), sample_rate, channels: 2, error: None, note: None, input: None, input_error: None };
+        let Parts { engine, processor, .. } = parts(project, info);
+        (engine, processor)
+    }
+
+    /// Start the disk thread for an offline engine, so streamed clips load as the caller's
+    /// processor plays them, as a live engine's would.
+    pub fn stream_from_disk(&mut self) {
+        if self.streamer.is_none() {
+            self.streamer = Some(stream::Streamer::spawn(self.shared.clone(), self.sample_rate()));
+        }
+    }
+
+    pub fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    pub fn sample_rate(&self) -> f64 {
+        self.info.sample_rate as f64
+    }
+
+    /// Frames per callback as the device actually delivers them, once audio has started.
+    pub fn buffer_frames(&self) -> Option<u32> {
+        Some(self.shared.frames.load(Ordering::Relaxed)).filter(|&f| f > 0)
+    }
+
+    /// Keep waking the UI even with nothing new, while it still has meters falling.
+    pub fn keep_awake(&self, on: bool) {
+        self.shared.awake.store(on, Ordering::Relaxed);
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Recompile the render graph from the project and hand it to the audio thread. `clips`
+    /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
+    pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
+        self.generation += 1;
+        let g = graph::compile(project, self.sample_rate(), self.generation, &clips);
+        self.shared.monitoring.store(g.monitoring, Ordering::Relaxed);
+        self.shared.metering.store(g.armed, Ordering::Relaxed);
+        if let Some(s) = &self.streamer {
+            s.graph(&g);
+        }
+        self.send(Command::Graph(Box::new(g)));
+    }
+
+    /// Audition a clip straight to the output, past the master fader, or stop with `None`.
+    pub fn preview(&mut self, clip: Option<Arc<Clip>>) {
+        if let Some(s) = &self.streamer {
+            s.preview(clip.clone());
+        }
+        self.send(Command::Preview(clip));
+    }
+
+    pub fn play(&mut self) {
+        self.send(Command::Play);
+    }
+
+    pub fn pause(&mut self) {
+        self.send(Command::Pause);
+    }
+
+    pub fn stop(&mut self) {
+        self.send(Command::Stop);
+    }
+
+    pub fn seek(&mut self, secs: f64) {
+        let pos = (secs.max(0.0) * self.sample_rate()).round() as i64;
+        if let Some(s) = &self.streamer {
+            s.seek(pos);
+        }
+        self.send(Command::Seek(pos));
+    }
+
+    fn send(&mut self, command: Command) {
+        self.queued.push_back(command);
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        while let Some(c) = self.queued.pop_front() {
+            if let Err(rtrb::PushError::Full(c)) = self.commands.push(c) {
+                self.queued.push_front(c);
+                break;
+            }
+        }
+        while self.garbage.pop().is_ok() {}
+    }
+
+    /// Drop retired graphs and resend anything the queue refused. Returns whether new data is
+    /// waiting in the feed or analysis.
+    pub fn poll(&mut self) -> bool {
+        self.flush();
+        self.drain_midi();
+        self.feed.updated() || self.analysis.updated()
+    }
+
+    pub fn feed(&mut self) -> &Feed {
+        self.feed.read()
+    }
+
+    pub fn analysis(&mut self) -> &Analysis {
+        self.analysis.read()
+    }
+
+    /// Start writing input to the plan's tracks. The transport must be rolling for audio to
+    /// arrive; call `play` alongside.
+    pub fn record(&mut self, plan: RecordPlan) -> Result<(), String> {
+        if self.session.is_some() {
+            return Err("already recording".into());
+        }
+        if plan.targets.is_empty() {
+            return Err("no armed tracks".into());
+        }
+        self.shared.overruns.store(0, Ordering::Relaxed);
+        self.session = Some(record::Session::start(self.shared.clone(), self.tap.clone(), plan, self.info.sample_rate));
+        Ok(())
+    }
+
+    /// Stop writing. The files arrive from `recordings` shortly after.
+    pub fn stop_recording(&mut self) {
+        self.shared.recording.store(false, Ordering::Release);
+        if let Some(s) = &self.session {
+            s.stop();
+        }
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// Where the audio being recorded starts on the timeline, in frames, once it has started.
+    pub fn record_start(&self) -> Option<i64> {
+        let at = self.shared.rec_start.load(Ordering::Acquire);
+        (self.session.is_some() && at != i64::MIN).then_some(at)
+    }
+
+    /// Finished recordings, once, after `stop_recording`.
+    pub fn recordings(&mut self) -> Option<Result<Vec<Recording>, String>> {
+        let done = self.session.as_mut()?.finished()?;
+        self.session = None;
+        Some(done)
+    }
+
+    /// Blocks of input dropped because the disk fell behind, during this recording.
+    pub fn overruns(&self) -> u64 {
+        self.shared.overruns.load(Ordering::Relaxed)
+    }
+
+    /// Input peaks per channel since the last call.
+    pub fn input_peaks(&self) -> [f32; MAX_INPUTS] {
+        std::array::from_fn(|c| f32::from_bits(self.shared.input_peaks[c].swap(0, Ordering::Relaxed)))
+    }
+
+    /// Listen to every MIDI input port.
+    fn open_midi(&mut self) {
+        let Ok(probe) = midir::MidiInput::new("daw") else { return };
+        let ports = probe.ports();
+        for port in ports {
+            let name = probe.port_name(&port).unwrap_or_else(|_| "MIDI input".into());
+            let Ok(input) = midir::MidiInput::new("daw") else { continue };
+            let ring = self.midi_in.clone();
+            let shared = self.shared.clone();
+            let connected = input.connect(
+                &port,
+                "daw-in",
+                move |_, bytes, _| {
+                    if let [status, a, b, ..] = *bytes
+                        && let Ok(mut r) = ring.lock()
+                    {
+                        let _ = r.push(LiveMidi { track: 0, message: [status, a, b] });
+                        shared.fresh.store(true, Ordering::Release);
+                    }
+                },
+                (),
+            );
+            if let Ok(c) = connected {
+                self.midi_ports.push(c);
+                self.midi_names.push(name);
+            }
+        }
+    }
+
+    /// The MIDI input ports being listened to.
+    pub fn midi_inputs(&self) -> &[String] {
+        &self.midi_names
+    }
+
+    /// Play a MIDI message on one track's instrument, as the piano roll's keys do.
+    pub fn send_midi(&self, track: daw_core::TrackId, message: [u8; 3]) {
+        if let Ok(mut r) = self.midi_in.lock() {
+            let _ = r.push(LiveMidi { track: track.0, message });
+        }
+    }
+
+    /// Keep live MIDI played while the transport rolls, until `take_midi`.
+    pub fn record_midi(&mut self, on: bool) {
+        self.shared.midi_recording.store(on, Ordering::Relaxed);
+        if on {
+            self.midi_taken.clear();
+            while self.midi_rec.pop().is_ok() {}
+        }
+    }
+
+    /// The note ons and offs played since `record_midi(true)`, with their timeline frames.
+    pub fn take_midi(&mut self) -> Vec<(i64, [u8; 3])> {
+        self.drain_midi();
+        std::mem::take(&mut self.midi_taken)
+    }
+
+    fn drain_midi(&mut self) {
+        while let Ok(e) = self.midi_rec.pop() {
+            self.midi_taken.push(e);
+        }
+    }
+
+    /// Input channels the device delivers, once it has started.
+    pub fn input_channels(&self) -> usize {
+        self.shared.in_channels.load(Ordering::Relaxed) as usize
+    }
+
+    pub fn secs(&mut self) -> f64 {
+        let rate = self.sample_rate();
+        self.feed.read().pos as f64 / rate
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Relaxed);
+        self.stop_recording();
+        self.input = None;
+        self.midi_ports.clear();
+        self.session = None;
+        match self.driver.take() {
+            Some(driver::Driver::Null(Some(h))) => {
+                let _ = h.join();
+            }
+            other => drop(other),
+        }
+        if let Some(mut s) = self.streamer.take() {
+            s.stop();
+        }
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daw_core::Edit;
+
+    pub(super) fn run(p: &mut Processor, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        p.process(&mut out, 2);
+        out
+    }
+
+    pub(super) fn peak(buf: &[f32]) -> f32 {
+        buf.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn metronome_clicks_only_while_playing() {
+        let project = Project::default();
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        assert_eq!(peak(&run(&mut p, 2048)), 0.0);
+        engine.play();
+        let out = run(&mut p, 2048);
+        assert!(peak(&out[..200]) > 0.05);
+        assert_eq!(engine.feed().pos, 2048);
+        assert!(engine.feed().playing);
+    }
+
+    #[test]
+    fn stop_returns_to_where_play_started() {
+        let project = Project::default();
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.seek(1.0);
+        engine.play();
+        run(&mut p, 4800);
+        assert_eq!(engine.feed().pos, 48_000 + 4800);
+        engine.stop();
+        run(&mut p, 64);
+        assert_eq!(engine.feed().pos, 48_000);
+    }
+
+    #[test]
+    fn loop_wraps_the_playhead() {
+        let project = Project { loop_range: (0.0, 0.01), looping: true, metronome: false, ..Default::default() };
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.play();
+        run(&mut p, 700);
+        assert_eq!(engine.feed().pos, 700 - 480);
+    }
+
+    #[test]
+    fn master_fader_silences_the_click() {
+        let mut project = Project::default();
+        Edit::MasterVolume { db: -150.0 }.apply(&mut project).unwrap();
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.play();
+        assert_eq!(peak(&run(&mut p, 2048)), 0.0);
+        let mut project = project.clone();
+        project.master.volume_db = 0.0;
+        engine.sync(&project, |_| None);
+        engine.seek(0.0);
+        assert!(peak(&run(&mut p, 2048)) > 0.05);
+        let generation = engine.generation();
+        assert_eq!(engine.feed().generation, generation);
+    }
+
+    fn clip(frames: usize, value: f32) -> Arc<Clip> {
+        Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![value; frames], vec![value; frames]]))
+    }
+
+    fn with_item(position: f64, offset: f64, length: f64) -> Project {
+        let mut project = Project { metronome: false, ..Default::default() };
+        let mut t = project.new_track();
+        let mut item = daw_core::Item::audio("dc.wav", position, length);
+        item.offset = offset;
+        t.items.push(item);
+        project.tracks.push(t);
+        project
+    }
+
+    #[test]
+    fn items_play_where_they_sit() {
+        let project = with_item(0.01, 0.0, 0.01);
+        let c = clip(48_000, 0.5);
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.sync(&project, |_| Some(c.clone()));
+        engine.play();
+        let out = run(&mut p, 1200);
+        assert_eq!(peak(&out[..960]), 0.0);
+        let centre = 0.5 * daw_core::mix::pan_gains(0.0)[0];
+        assert!((out[720 * 2] - centre).abs() < 1e-4, "{}", out[720 * 2]);
+        assert_eq!(peak(&out[960 * 2..]), 0.0);
+        assert!(out[480 * 2] < centre && out[480 * 2] >= 0.0, "fades in");
+        assert!(engine.feed().tracks[0][0] > 0.3);
+    }
+
+    #[test]
+    fn fades_shape_the_item() {
+        let mut project = with_item(0.0, 0.0, 0.02);
+        project.tracks[0].items[0].fade_in = 0.01;
+        let c = clip(48_000, 0.5);
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.sync(&project, |_| Some(c.clone()));
+        engine.play();
+        let out = run(&mut p, 960);
+        let full = 0.5 * daw_core::mix::pan_gains(0.0)[0];
+        let half = out[240 * 2] / full;
+        assert!((half - (std::f32::consts::FRAC_PI_4).sin()).abs() < 0.01, "{half}");
+        assert!((out[700 * 2] - full).abs() < 1e-4);
+    }
+
+    #[test]
+    fn offset_reads_past_the_clip_end_as_silence() {
+        let project = with_item(0.0, 0.99, 1.0);
+        let c = clip(48_000, 0.5);
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.sync(&project, |_| Some(c.clone()));
+        engine.play();
+        let out = run(&mut p, 1024);
+        assert!(peak(&out[..400]) > 0.3);
+        assert_eq!(peak(&out[480 * 2..]), 0.0);
+    }
+
+    #[test]
+    fn folder_items_pass_through_the_folder_fader() {
+        let mut project = with_item(0.0, 0.0, 1.0);
+        let child = project.tracks[0].id;
+        let mut folder = project.new_track();
+        folder.volume_db = -150.0;
+        let folder_id = folder.id;
+        project.tracks.insert(0, folder);
+        project.track_mut(child).unwrap().parent = Some(folder_id);
+        let c = clip(48_000, 0.5);
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.sync(&project, |_| Some(c.clone()));
+        engine.play();
+        assert_eq!(peak(&run(&mut p, 1024)), 0.0);
+        project.track_mut(folder_id).unwrap().volume_db = 0.0;
+        project.track_mut(child).unwrap().items[0].muted = true;
+        engine.sync(&project, |_| Some(c.clone()));
+        assert_eq!(peak(&run(&mut p, 1024)), 0.0);
+    }
+
+    #[test]
+    fn preview_plays_while_stopped_and_ends() {
+        let project = Project::default();
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.preview(Some(clip(300, 0.5)));
+        let out = run(&mut p, 512);
+        assert!((out[0] - 0.5 * processor::PREVIEW_GAIN).abs() < 1e-6);
+        assert_eq!(peak(&out[300 * 2..]), 0.0);
+        assert!(!engine.feed().previewing);
+        assert_eq!(engine.feed().pos, 0);
+    }
+
+    #[test]
+    fn render_covers_the_project_and_its_tail() {
+        let project = with_item(0.5, 0.0, 0.5);
+        let c = clip(48_000, 0.5);
+        let mut last = 0.0;
+        let out = render(&project, 48_000, |_| Some(c.clone()), |p| last = p);
+        assert_eq!(out.len(), ((1.0 + TAIL_SECS) * 48_000.0) as usize * 2);
+        assert_eq!(last, 1.0);
+        assert_eq!(peak(&out[..24_000 * 2]), 0.0, "no metronome");
+        assert!(peak(&out[30_000 * 2..40_000 * 2]) > 0.3);
+    }
+
+    #[test]
+    fn track_peaks_reach_the_feed() {
+        let mut project = Project::default();
+        let t = project.new_track();
+        project.tracks.push(t);
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        run(&mut p, 256);
+        let feed = engine.feed().clone();
+        assert_eq!(feed.tracks[0], [0.0, 0.0]);
+        assert!(feed.load >= 0.0);
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use super::tests::{peak, run};
+
+    #[test]
+    fn missing_pages_play_silence_and_count_as_misses() {
+        let frames = daw_media::PAGE * 2;
+        let path = std::env::temp_dir().join(format!("daw-miss-{}.pcm", std::process::id()));
+        std::fs::write(&path, (0..frames * 2).flat_map(|_| 0.5f32.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let clip = Arc::new(Clip::from_cache("x.wav", 48_000, frames, daw_media::Peaks::default(), &path).unwrap());
+        let mut project = Project { metronome: false, ..Default::default() };
+        let mut t = project.new_track();
+        t.items.push(daw_core::Item::audio("x.wav", 0.0, clip.secs()));
+        project.tracks.push(t);
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        let c = clip.clone();
+        engine.sync(&project, move |_| Some(c.clone()));
+        engine.play();
+        let mut out = vec![0.0; 512];
+        p.process(&mut out, 2);
+        assert!(out.iter().all(|&s| s == 0.0));
+        assert!(engine.feed().misses > 0);
+        clip.ensure(0..frames).unwrap();
+        p.process(&mut out, 2);
+        assert!(out[200] > 0.3);
+        drop((engine, p, clip));
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn recording(engine: &mut Engine) -> Vec<Recording> {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(r) = engine.recordings() {
+                return r.unwrap();
+            }
+            assert!(started.elapsed().as_secs() < 5, "recording never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn armed(engine: &Engine) {
+        let started = std::time::Instant::now();
+        while !engine.shared.recording.load(Ordering::Acquire) {
+            assert!(started.elapsed().as_secs() < 5);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn read_wav(path: &Path) -> Vec<f32> {
+        hound::WavReader::open(path).unwrap().into_samples::<f32>().map(Result::unwrap).collect()
+    }
+
+    fn target(dir: &Path, track: daw_core::TrackId, stereo: bool) -> RecordTarget {
+        RecordTarget { track, left: 0, right: stereo.then_some(1), dir: dir.to_path_buf(), name: "Vox".into() }
+    }
+
+    #[test]
+    fn recorded_audio_lands_where_the_capture_started() {
+        let dir = std::env::temp_dir().join(format!("daw-rec-{}", std::process::id()));
+        let mut p = Project::default();
+        let t = p.new_track();
+        let id = t.id;
+        p.tracks.push(t);
+        let (mut engine, _proc) = Engine::offline(&p, 48_000);
+        let mut capture = engine.capture.take().unwrap();
+        let ramp: Vec<f32> = (0..4800).flat_map(|i| [i as f32 / 4800.0, -1.0]).collect();
+        capture.input(&ramp[..2], 2, || None);
+        engine.record(RecordPlan { targets: vec![target(&dir, id, false)], from: 1000, looping: None }).unwrap();
+        armed(&engine);
+        capture.input(&ramp[..200], 2, || None);
+        for block in ramp[200..].chunks(512) {
+            capture.input(block, 2, || Some(900));
+        }
+        engine.stop_recording();
+        capture.input(&[], 2, || None);
+        let r = recording(&mut engine);
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].track, r[0].position), (id, 1000));
+        let got = read_wav(&r[0].files[0]);
+        assert_eq!(got.len() as i64, r[0].length);
+        assert_eq!(got.len(), 4800 - 100 - 100);
+        assert!((got[0] - 200.0 / 4800.0).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn loop_recording_makes_a_file_per_pass_aligned_to_the_loop() {
+        let dir = std::env::temp_dir().join(format!("daw-loop-{}", std::process::id()));
+        let mut p = Project::default();
+        let t = p.new_track();
+        let id = t.id;
+        p.tracks.push(t);
+        let (mut engine, _proc) = Engine::offline(&p, 48_000);
+        let mut capture = engine.capture.take().unwrap();
+        capture.input(&[0.0, 0.0], 2, || None);
+        engine.record(RecordPlan { targets: vec![target(&dir, id, true)], from: 0, looping: Some((0, 4800)) }).unwrap();
+        armed(&engine);
+        let ramp: Vec<f32> = (0..12_000).flat_map(|i| [i as f32, 0.5]).collect();
+        for block in ramp.chunks(1024) {
+            capture.input(block, 2, || Some(2400));
+        }
+        engine.stop_recording();
+        capture.input(&[], 2, || None);
+        let r = recording(&mut engine);
+        assert_eq!((r[0].position, r[0].length, r[0].files.len()), (0, 4800, 3));
+        let first = read_wav(&r[0].files[0]);
+        assert_eq!((first[0], first[2400 * 2], first.len()), (0.0, 0.0, 4800 * 2));
+        assert_eq!(read_wav(&r[0].files[1])[0], 2400.0);
+        assert_eq!(read_wav(&r[0].files[2])[2], 7201.0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn monitored_input_plays_through_an_armed_track() {
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.armed = true;
+        t.monitor = true;
+        t.input = daw_core::Input { channel: 1, stereo: false };
+        p.tracks.push(t);
+        p.metronome = false;
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        let mut capture = engine.capture.take().unwrap();
+        capture.input(&[0.0, 0.0], 2, || None);
+        assert!(run(&mut proc, 64).iter().all(|&s| s == 0.0));
+        let input: Vec<f32> = (0..512).flat_map(|_| [0.0, 0.5]).collect();
+        capture.input(&input, 2, || None);
+        let out = run(&mut proc, 256);
+        assert!(peak(&out) > 0.3, "{}", peak(&out));
+        assert!(engine.input_peaks()[1] == 0.5);
+    }
+
+    #[test]
+    fn midi_items_play_through_the_track_instrument_and_stop_cleanly() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
+        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100 };
+        t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.play();
+        assert_eq!(peak(&run(&mut proc, 24_000)), 0.0, "silent before the note at beat 1");
+        assert!(peak(&run(&mut proc, 4_800)) > 0.05);
+        engine.stop();
+        run(&mut proc, 48_000);
+        assert!(peak(&run(&mut proc, 256)) < 1e-5, "released on stop");
+    }
+
+    #[test]
+    fn live_midi_reaches_armed_instrument_tracks_and_is_kept_while_recording() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
+        t.armed = true;
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.record_midi(true);
+        engine.seek(1.0);
+        engine.play();
+        run(&mut proc, 480);
+        engine.midi_in.lock().unwrap().push(LiveMidi { track: 0, message: [0x90, 60, 100] }).unwrap();
+        assert!(peak(&run(&mut proc, 4800)) > 0.05);
+        engine.midi_in.lock().unwrap().push(LiveMidi { track: 0, message: [0x80, 60, 0] }).unwrap();
+        run(&mut proc, 64);
+        engine.poll();
+        assert_eq!(engine.take_midi(), vec![(48_480, [0x90, 60, 100]), (48_000 + 480 + 4800, [0x80, 60, 0])]);
+    }
+}

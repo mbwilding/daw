@@ -210,6 +210,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Device settings: backend, device, sample rate, buffer size.
 * `daw-render` headless offline render with golden tests.
 * Exit: play a 32 track project from disk with no xruns at 128 samples.
+* Status: done. Files over 30 s stream from a disk cache of decoded audio. The 32 track, 128 sample exit test still needs a benchmark run on real hardware.
 
 ### Phase 2: Arrangement and project
 * Arrange view and track panels: tracks, folders, items, takes, move, trim, split, fades, crossfades, colours, snapping, zoom, markers, regions, time selection, loop.
@@ -218,6 +219,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Browser panel with preview playback.
 * Undo/redo, save/load (RON), autosave and crash recovery.
 * Exit: build, edit, save and reopen an audio arrangement.
+* Status: done except takes UI, colours per item, spectral peak data and GPU waveforms. Items, crossfades, markers, time selection, zoom, autosave with recovery and the motion pass are in.
 
 ### Phase 3: Recording, MIDI and instruments
 * Audio recording: record arm, input monitoring, punch in/out, loop recording into takes, latency compensation for recorded material.

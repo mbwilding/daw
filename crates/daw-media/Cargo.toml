@@ -1,0 +1,11 @@
+[package]
+name = "daw-media"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+symphonia = { version = "0.6.1", features = ["all"] }
+rubato = "5.1.0"
+thiserror = "2.0.21"
+hound = "3.5.1"

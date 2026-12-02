@@ -1,0 +1,114 @@
+/// Frames per bucket at the finest level.
+pub const BASE: usize = 64;
+
+/// Min, max and brightness of both channels together, at levels of 64, 128, 256 ... frames per
+/// bucket, so a waveform at any zoom reads from a level close to one bucket per column.
+#[derive(Clone, Debug, Default)]
+pub struct Peaks {
+    levels: Vec<Vec<[f32; 2]>>,
+    bright: Vec<Vec<u8>>,
+}
+
+/// One column of a drawn waveform.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Column {
+    pub lo: f32,
+    pub hi: f32,
+    /// Roughly where the energy sits, from 0 (lows) to 1 (highs).
+    pub bright: f32,
+}
+
+/// Brightness from the zero crossing rate: about 80 Hz maps to 0 and 8 kHz to 1, on a log scale.
+fn brightness(crossings: usize, frames: usize, rate: u32) -> u8 {
+    if frames < 2 {
+        return 0;
+    }
+    let hz = crossings as f32 / (frames - 1) as f32 * rate as f32 / 2.0;
+    let x = ((hz.max(80.0) / 80.0).log2() / 100f32.log2()).clamp(0.0, 1.0);
+    (x * 255.0).round() as u8
+}
+
+impl Peaks {
+    pub fn build(planes: &[Vec<f32>; 2], rate: u32) -> Self {
+        let (mut base, mut bright) = (Vec::new(), Vec::new());
+        for (l, r) in planes[0].chunks(BASE).zip(planes[1].chunks(BASE)) {
+            base.push(l.iter().chain(r).fold([f32::MAX, f32::MIN], |[lo, hi], &s| [lo.min(s), hi.max(s)]));
+            let mono = l.iter().zip(r).map(|(a, b)| a + b);
+            let mut last = 0.0f32;
+            let mut crossings = 0;
+            for (k, s) in mono.enumerate() {
+                if k > 0 && (s >= 0.0) != (last >= 0.0) && (s - last).abs() > 1e-4 {
+                    crossings += 1;
+                }
+                last = s;
+            }
+            bright.push(brightness(crossings, l.len(), rate));
+        }
+        Self::from_base(base, bright)
+    }
+
+    /// Rebuild the coarser levels from the finest.
+    pub fn from_base(base: Vec<[f32; 2]>, bright: Vec<u8>) -> Self {
+        let mut levels = vec![base];
+        let mut bright = vec![bright];
+        while levels.last().is_some_and(|l| l.len() > 1) {
+            let next = levels.last().unwrap().chunks(2).map(|p| p.iter().fold([f32::MAX, f32::MIN], |[lo, hi], b| [lo.min(b[0]), hi.max(b[1])])).collect();
+            levels.push(next);
+            let b = bright.last().unwrap().chunks(2).map(|p| (p.iter().map(|&v| v as u32).sum::<u32>() / p.len() as u32) as u8).collect();
+            bright.push(b);
+        }
+        Self { levels, bright }
+    }
+
+    pub fn base(&self) -> &[[f32; 2]] {
+        self.levels.first().map_or(&[], Vec::as_slice)
+    }
+
+    pub fn base_bright(&self) -> &[u8] {
+        self.bright.first().map_or(&[], Vec::as_slice)
+    }
+
+    /// `columns` min/max pairs covering `frames` frames from `start`.
+    pub fn columns(&self, start: f64, frames: f64, columns: usize) -> Vec<[f32; 2]> {
+        self.detail(start, frames, columns).into_iter().map(|c| [c.lo, c.hi]).collect()
+    }
+
+    /// Like `columns`, with each column's brightness.
+    pub fn detail(&self, start: f64, frames: f64, columns: usize) -> Vec<Column> {
+        let per_col = frames / columns.max(1) as f64;
+        let top = self.levels.len().saturating_sub(1);
+        let level = ((per_col / BASE as f64).max(1.0).log2().floor() as usize).min(top);
+        let Some(data) = self.levels.get(level) else { return vec![Column::default(); columns] };
+        let bright = self.bright.get(level).map_or(&[][..], Vec::as_slice);
+        let bucket = (BASE << level) as f64;
+        (0..columns)
+            .map(|c| {
+                let a = ((start + c as f64 * per_col) / bucket).floor().max(0.0) as usize;
+                let b = (((start + (c + 1) as f64 * per_col) / bucket).ceil() as usize).max(a + 1);
+                let span = &data[a.min(data.len())..b.min(data.len())];
+                if span.is_empty() {
+                    return Column::default();
+                }
+                let [lo, hi] = span.iter().fold([f32::MAX, f32::MIN], |[lo, hi], p| [lo.min(p[0]), hi.max(p[1])]);
+                let tones = &bright[a.min(bright.len())..b.min(bright.len())];
+                let bright = if tones.is_empty() { 0.0 } else { tones.iter().map(|&v| v as f32).sum::<f32>() / tones.len() as f32 / 255.0 };
+                Column { lo, hi, bright }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highs_are_brighter_than_lows() {
+        let rate = 48_000;
+        let tone = |hz: f32| -> Vec<f32> { (0..rate as usize).map(|i| (i as f32 * std::f32::consts::TAU * hz / rate as f32).sin()).collect() };
+        let low = Peaks::build(&[tone(100.0), tone(100.0)], rate);
+        let high = Peaks::build(&[tone(6000.0), tone(6000.0)], rate);
+        let (l, h) = (low.detail(0.0, rate as f64, 4)[1].bright, high.detail(0.0, rate as f64, 4)[1].bright);
+        assert!(l < 0.15 && h > 0.85, "{l} {h}");
+    }
+}

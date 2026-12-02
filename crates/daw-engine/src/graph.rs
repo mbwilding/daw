@@ -1,0 +1,156 @@
+use crate::instrument::Voices;
+use daw_core::{Project, TrackId, mix};
+use daw_media::Clip;
+use std::path::Path;
+use std::sync::Arc;
+
+pub const MAX_TRACKS: usize = 1024;
+pub const MAX_BLOCK: usize = 256;
+
+pub type Buffer = [f32; MAX_BLOCK * 2];
+
+/// A note starting (velocity above 0) or stopping, at a timeline frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MidiEvent {
+    pub frame: i64,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+
+pub struct Node {
+    pub track: TrackId,
+    pub slot: usize,
+    pub gain: [f32; 2],
+    pub parent: Option<usize>,
+    pub audible: bool,
+    pub items: Vec<Region>,
+    /// Input channels heard through the track: left, and right when stereo.
+    pub input: Option<(usize, Option<usize>)>,
+    pub instrument: Option<Box<Voices>>,
+    /// The track's notes in time order, offs before ons at the same frame.
+    pub midi: Vec<MidiEvent>,
+    /// Armed with an instrument, so it plays MIDI input.
+    pub live: bool,
+}
+
+/// An item ready to play: where it sits on the timeline and where it reads its clip, in frames.
+#[derive(Clone, Debug)]
+pub struct Region {
+    pub start: i64,
+    pub end: i64,
+    pub offset: i64,
+    pub gain: f32,
+    pub fade_in: f32,
+    pub fade_out: f32,
+    pub clip: Arc<Clip>,
+}
+
+/// An immutable render plan compiled off the audio thread. Nodes run deepest first, so a
+/// folder's children are summed into its buffer before the folder applies its own fader.
+pub struct Graph {
+    pub generation: u64,
+    pub nodes: Vec<Node>,
+    pub buffers: Vec<Buffer>,
+    pub master: [f32; 2],
+    pub beat_samples: f64,
+    pub beats_per_bar: u32,
+    pub metronome: bool,
+    pub looping: bool,
+    pub loop_range: (i64, i64),
+    pub monitoring: bool,
+    pub armed: bool,
+}
+
+pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Graph {
+    let count = project.tracks.len().min(MAX_TRACKS);
+    let mut nodes: Vec<(usize, Node)> = project.tracks[..count]
+        .iter()
+        .enumerate()
+        .map(|(slot, t)| {
+            let g = mix::db_to_gain(t.volume_db);
+            let [l, r] = mix::pan_gains(t.pan);
+            let parent = t.parent.and_then(|p| project.index_of(p)).filter(|&p| p < count);
+            let frames = |secs: f64| (secs * sample_rate).round() as i64;
+            let items = t
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| !i.muted && i.length > 0.0)
+                .filter_map(|(k, i)| {
+                    let clip = clips(i.audio_path()?).filter(|c| c.rate as f64 == sample_rate)?;
+                    let (fi, fo) = t.fades(k);
+                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, clip })
+                })
+                .collect();
+            let instrument = t.instrument.as_ref().map(|i| Box::new(Voices::new(i, sample_rate as f32, clips)));
+            for c in instrument.iter().flat_map(|v| v.clips()).filter(|c| c.is_streamed()) {
+                let _ = c.ensure(0..c.frames());
+            }
+            let mut midi = Vec::new();
+            if instrument.is_some() {
+                let beat = project.tempo.beat_secs();
+                for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
+                    let Some(notes) = i.notes() else { continue };
+                    let origin = i.position - i.offset;
+                    for n in notes {
+                        let start = (origin + n.start * beat).max(i.position);
+                        let end = (origin + (n.start + n.length) * beat).min(i.end());
+                        if end <= start {
+                            continue;
+                        }
+                        midi.push(MidiEvent { frame: frames(start), pitch: n.pitch, velocity: n.velocity.max(1) });
+                        midi.push(MidiEvent { frame: frames(end), pitch: n.pitch, velocity: 0 });
+                    }
+                }
+                midi.sort_by_key(|e| (e.frame, e.velocity > 0));
+            }
+            let live = t.armed && instrument.is_some();
+            let input = (t.armed && t.monitor && instrument.is_none()).then(|| {
+                let c = t.input.channel as usize;
+                (c, t.input.stereo.then_some(c + 1))
+            });
+            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live })
+        })
+        .collect();
+    nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
+    let g = mix::db_to_gain(project.master.volume_db);
+    let [l, r] = mix::pan_gains(project.master.pan);
+    let beat_samples = project.tempo.beat_secs() * sample_rate;
+    let (a, b) = project.loop_range;
+    let monitoring = nodes.iter().any(|n| n.1.input.is_some());
+    Graph {
+        monitoring,
+        armed: project.tracks.iter().any(|t| t.armed),
+        generation,
+        nodes: nodes.into_iter().map(|(_, n)| n).collect(),
+        buffers: vec![[0.0; MAX_BLOCK * 2]; count],
+        master: [g * l, g * r],
+        beat_samples,
+        beats_per_bar: project.tempo.num.max(1),
+        metronome: project.metronome,
+        looping: project.looping && b > a,
+        loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn children_are_processed_before_their_folder() {
+        let mut p = Project::default();
+        for _ in 0..3 {
+            let t = p.new_track();
+            p.tracks.push(t);
+        }
+        let (folder, child, grandchild) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
+        p.track_mut(child).unwrap().parent = Some(folder);
+        p.track_mut(grandchild).unwrap().parent = Some(child);
+        let g = compile(&p, 48_000.0, 1, &|_| None);
+        let order: Vec<usize> = g.nodes.iter().map(|n| n.slot).collect();
+        assert_eq!(order, vec![2, 1, 0]);
+        assert_eq!(g.nodes[0].parent, Some(1));
+        assert_eq!(g.nodes[2].parent, None);
+    }
+}

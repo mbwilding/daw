@@ -1,4 +1,5 @@
-use rune_ui::{Color, El, LineCap, Shadow, Shape, TextStyle, canvas, el, text};
+use daw_core::Rgb;
+use rune_ui::{Color, Shadow, TextStyle};
 
 pub const fn decode(c: f32) -> f32 {
     if c <= 0.04045 {
@@ -45,6 +46,15 @@ pub const AMBER_TEXT: Color = hex(0xFFD37A);
 pub const MUTE: Color = hex(0xFFB547);
 pub const REC: Color = hex(0xFF4D5E);
 pub const TEAL: Color = hex(0x2FD6B4);
+pub const VIOLET: Color = hex(0xB07CFF);
+pub const ORANGE: Color = hex(0xFF8A4C);
+pub const MENU: Color = hex(0xAEB6C6);
+pub const SUBTLE: Color = hex(0x4A5263);
+pub const STRIP: Color = hex(0x12161E);
+pub const STRIP_MASTER: Color = hex(0x1A1F2A);
+pub const KNOB: Color = hex(0x1C2029);
+pub const THUMB_TOP: Color = hex(0x3A4150);
+pub const SHADOW: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.4 };
 
 pub const LABEL: TextStyle = TextStyle::new(10.5, 650.0).tracking(0.9);
 pub const BODY: TextStyle = TextStyle::new(13.0, 450.0);
@@ -56,46 +66,14 @@ pub const MONO_MID: TextStyle = TextStyle::new(15.0, 620.0).mono().features("'tn
 pub const MONO_BIG: TextStyle = TextStyle::new(20.0, 640.0).mono().features("'tnum' 1");
 pub const MONO_HUGE: TextStyle = TextStyle::new(34.0, 640.0).mono().features("'tnum' 1");
 pub const TITLE: TextStyle = TextStyle::new(17.0, 720.0).tracking(-0.3);
+pub const SUB: TextStyle = TextStyle::new(10.0, 500.0);
+pub const SCALE: TextStyle = TextStyle::new(8.0, 500.0).mono();
+pub const READOUT: TextStyle = TextStyle::new(12.0, 640.0).mono().features("'tnum' 1");
 
 pub fn glow(color: Color, blur: f32, alpha: f32) -> Shadow {
     Shadow { blur, color: color.alpha(alpha), ..Shadow::default() }
 }
 
-pub fn label(s: &str) -> El {
-    text(s.to_uppercase()).font(LABEL).color(FAINT)
-}
-
-pub fn hairline() -> El {
-    el().w_full().h(1.0).fill(white(0.06))
-}
-
-pub fn icon(paths: &[&str], size: f32, color: Color) -> El {
-    let mut shape = Shape::new();
-    for d in paths {
-        shape = shape.stroke_svg(d, 2.0, LineCap::Round, color);
-    }
-    canvas(shape.view_box(24.0, 24.0)).size(size, size)
-}
-
-pub fn icon_fill(paths: &[&str], size: f32, color: Color) -> El {
-    let mut shape = Shape::new();
-    for d in paths {
-        shape = shape.fill_svg(d, color);
-    }
-    canvas(shape.view_box(24.0, 24.0)).size(size, size)
-}
-
-pub mod paths {
-    pub const TO_START: [&str; 2] = ["M6 5v14", "M18 6l-8 6 8 6z"];
-    pub const STOP: [&str; 1] = ["M7.5 5h9a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 16.5v-9A2.5 2.5 0 0 1 7.5 5z"];
-    pub const PLAY: [&str; 1] = ["M8 5l11 7-11 7z"];
-    pub const PAUSE: [&str; 2] = ["M7.5 5h1a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 8.5 19h-1A1.5 1.5 0 0 1 6 17.5v-11A1.5 1.5 0 0 1 7.5 5z", "M15.5 5h1a1.5 1.5 0 0 1 1.5 1.5v11a1.5 1.5 0 0 1-1.5 1.5h-1a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 15.5 5z"];
-    pub const RECORD: [&str; 1] = ["M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14z"];
-    pub const LOOP: [&str; 4] = ["M17 2l4 4-4 4", "M3 11V9a3 3 0 0 1 3-3h15", "M7 22l-4-4 4-4", "M21 13v2a3 3 0 0 1-3 3H3"];
-    pub const SEARCH: [&str; 2] = ["M11 4a7 7 0 1 1 0 14a7 7 0 1 1 0-14z", "M20 20l-3.5-3.5"];
-    pub const FOLDER: [&str; 1] = ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"];
-    pub const PLUS: [&str; 2] = ["M12 5v14", "M5 12h14"];
-    pub const LINES: [&str; 3] = ["M4 7h16", "M4 12h10", "M4 17h6"];
-    pub const CHEVRON: [&str; 1] = ["M6 9l6 6 6-6"];
-    pub const ENVELOPE: [&str; 1] = ["M3 17l5-6 4 3 5-7 4 4"];
+pub const fn rgb(c: Rgb) -> Color {
+    hex(c.0)
 }

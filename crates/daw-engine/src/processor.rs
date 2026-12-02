@@ -1,0 +1,607 @@
+use crate::graph::{Graph, MAX_BLOCK, MAX_TRACKS};
+use crate::record::{Anchor, MAX_INPUTS};
+use daw_media::{Clip, PAGE};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
+
+pub enum Command {
+    Graph(Box<Graph>),
+    Play,
+    Pause,
+    Stop,
+    Seek(i64),
+    Preview(Option<Arc<Clip>>),
+}
+
+/// A MIDI message for live tracks, or for one track when `track` isn't zero.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveMidi {
+    pub track: u64,
+    pub message: [u8; 3],
+}
+
+/// Anything the audio thread lets go of, sent back to be dropped elsewhere.
+pub enum Garbage {
+    Graph(#[allow(dead_code)] Box<Graph>),
+    Clip(#[allow(dead_code)] Arc<Clip>),
+}
+
+/// What the audio thread reports to the UI. Peaks are the maximum since the UI last read.
+#[derive(Clone, Debug)]
+pub struct Feed {
+    pub generation: u64,
+    pub pos: i64,
+    pub playing: bool,
+    pub tracks: Vec<[f32; 2]>,
+    pub master: [f32; 2],
+    pub load: f32,
+    pub previewing: bool,
+    /// Blocks where a streamed page wasn't loaded in time, since the engine started.
+    pub misses: u64,
+}
+
+impl Default for Feed {
+    fn default() -> Self {
+        Self { generation: 0, pos: 0, playing: false, tracks: vec![[0.0; 2]; MAX_TRACKS], master: [0.0; 2], load: 0.0, previewing: false, misses: 0 }
+    }
+}
+
+pub(crate) struct Shared {
+    pub fresh: AtomicBool,
+    pub stop: AtomicBool,
+    pub awake: AtomicBool,
+    pub reset_analysis: AtomicBool,
+    pub frames: AtomicU32,
+    pub pos: AtomicI64,
+    pub preview_at: AtomicUsize,
+    /// Counts finished process calls, so the disk thread knows when evicted pages are unused.
+    pub cycles: AtomicU64,
+    pub anchor: Anchor,
+    pub in_channels: AtomicU32,
+    /// Input peaks as f32 bits, the maximum since the UI last read.
+    pub input_peaks: [AtomicU32; MAX_INPUTS],
+    pub monitoring: AtomicBool,
+    /// Some track is armed, so input levels are worth waking the UI for.
+    pub metering: AtomicBool,
+    pub recording: AtomicBool,
+    pub capturing: AtomicBool,
+    pub rec_start: AtomicI64,
+    pub overruns: AtomicU64,
+    /// Keep live MIDI played while rolling, for recording.
+    pub midi_recording: AtomicBool,
+}
+
+impl Shared {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            fresh: AtomicBool::new(true),
+            stop: AtomicBool::new(false),
+            awake: AtomicBool::new(false),
+            reset_analysis: AtomicBool::new(false),
+            frames: AtomicU32::new(0),
+            pos: AtomicI64::new(0),
+            preview_at: AtomicUsize::new(0),
+            cycles: AtomicU64::new(0),
+            anchor: Anchor::default(),
+            in_channels: AtomicU32::new(0),
+            input_peaks: Default::default(),
+            monitoring: AtomicBool::new(false),
+            metering: AtomicBool::new(false),
+            recording: AtomicBool::new(false),
+            capturing: AtomicBool::new(false),
+            rec_start: AtomicI64::new(i64::MIN),
+            overruns: AtomicU64::new(0),
+            midi_recording: AtomicBool::new(false),
+        })
+    }
+}
+
+const CLICK_SECS: f32 = 0.035;
+pub(crate) const PREVIEW_GAIN: f32 = 0.7;
+
+/// An equal power fade from 0 to 1 over `x` in 0..1, flat past 1.
+#[inline]
+fn curve(x: f32) -> f32 {
+    if x >= 1.0 { 1.0 } else { (x.max(0.0) * std::f32::consts::FRAC_PI_2).sin() }
+}
+
+struct Click {
+    at: usize,
+    len: usize,
+    freq: f32,
+    sample_rate: f32,
+}
+
+impl Click {
+    fn trigger(&mut self, downbeat: bool) {
+        self.at = 0;
+        self.freq = if downbeat { 1760.0 } else { 1320.0 };
+    }
+
+    fn next(&mut self) -> f32 {
+        if self.at >= self.len {
+            return 0.0;
+        }
+        let t = self.at as f32;
+        self.at += 1;
+        let phase = t * std::f32::consts::TAU * self.freq / self.sample_rate;
+        phase.sin() * (-t / (0.008 * self.sample_rate)).exp() * 0.35
+    }
+}
+
+/// The audio thread's ends of the queues to and from the rest of the engine.
+pub(crate) struct Ports {
+    pub commands: rtrb::Consumer<Command>,
+    pub garbage: rtrb::Producer<Garbage>,
+    pub feed: triple_buffer::Input<Feed>,
+    pub taps: rtrb::Producer<f32>,
+    pub input: rtrb::Consumer<f32>,
+    pub midi_in: rtrb::Consumer<LiveMidi>,
+    pub midi_rec: rtrb::Producer<(i64, [u8; 3])>,
+}
+
+/// The audio thread's half of the engine. Never allocates, locks or blocks.
+pub struct Processor {
+    graph: Box<Graph>,
+    spare: Option<Garbage>,
+    commands: rtrb::Consumer<Command>,
+    garbage: rtrb::Producer<Garbage>,
+    feed: triple_buffer::Input<Feed>,
+    taps: rtrb::Producer<f32>,
+    shared: Arc<Shared>,
+    sample_rate: f32,
+    playing: bool,
+    pos: i64,
+    start_pos: i64,
+    click: Click,
+    mix: [f32; MAX_BLOCK * 2],
+    peaks: Vec<[f32; 2]>,
+    master_peak: [f32; 2],
+    load: f32,
+    was_active: bool,
+    fade: f32,
+    preview: Option<Arc<Clip>>,
+    preview_at: usize,
+    misses: u64,
+    input: rtrb::Consumer<f32>,
+    in_buf: [f32; MAX_BLOCK * MAX_INPUTS],
+    in_ch: usize,
+    primed: bool,
+    rendered_from: i64,
+    midi_in: rtrb::Consumer<LiveMidi>,
+    midi_rec: rtrb::Producer<(i64, [u8; 3])>,
+}
+
+impl Processor {
+    pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
+        let Ports { commands, garbage, feed, taps, input, midi_in, midi_rec } = ports;
+        let len = (CLICK_SECS * sample_rate) as usize;
+        Self {
+            graph,
+            spare: None,
+            commands,
+            garbage,
+            feed,
+            taps,
+            shared,
+            sample_rate,
+            playing: false,
+            pos: 0,
+            start_pos: 0,
+            click: Click { at: len, len, freq: 0.0, sample_rate },
+            mix: [0.0; MAX_BLOCK * 2],
+            peaks: vec![[0.0; 2]; MAX_TRACKS],
+            master_peak: [0.0; 2],
+            load: 0.0,
+            was_active: true,
+            fade: (0.003 * sample_rate).max(1.0),
+            preview: None,
+            preview_at: 0,
+            misses: 0,
+            input,
+            in_buf: [0.0; MAX_BLOCK * MAX_INPUTS],
+            in_ch: 0,
+            primed: false,
+            rendered_from: 0,
+            midi_in,
+            midi_rec,
+        }
+    }
+
+    /// Whether the transport is rolling, and where the last `process` call started rendering,
+    /// after any seek it applied.
+    pub fn transport(&self) -> (bool, i64) {
+        (self.playing, self.rendered_from)
+    }
+
+    /// Keep the monitoring ring a callback or two deep, so input and output clocks drifting
+    /// apart costs an occasional skip rather than growing latency.
+    fn input_backlog(&mut self, frames: usize) {
+        let ch = (self.shared.in_channels.load(Ordering::Relaxed) as usize).min(MAX_INPUTS);
+        self.in_ch = ch;
+        let have = self.input.slots();
+        let wanted = if self.graph.monitoring && ch > 0 { frames * ch * 4 } else { 0 };
+        if have > wanted {
+            let skip = if wanted == 0 { have } else { have - frames * ch * 2 };
+            if let Ok(c) = self.input.read_chunk(skip - skip % ch.max(1)) {
+                c.commit_all();
+            }
+        }
+        if wanted == 0 {
+            self.primed = false;
+        } else if !self.primed && self.input.slots() >= frames * ch {
+            self.primed = true;
+        }
+    }
+
+    fn release_all(&mut self) {
+        for v in self.graph.nodes.iter_mut().filter_map(|n| n.instrument.as_mut()) {
+            v.release_all();
+        }
+    }
+
+    fn live_midi(&mut self) {
+        let record = self.playing && self.shared.midi_recording.load(Ordering::Relaxed);
+        while let Ok(m) = self.midi_in.pop() {
+            let [status, pitch, velocity] = m.message;
+            let kind = status & 0xF0;
+            if record && m.track == 0 && matches!(kind, 0x80 | 0x90) {
+                let _ = self.midi_rec.push((self.pos, m.message));
+            }
+            for node in self.graph.nodes.iter_mut().filter(|n| if m.track == 0 { n.live } else { n.track.0 == m.track }) {
+                let Some(v) = node.instrument.as_mut() else { continue };
+                match kind {
+                    0x90 if velocity > 0 => v.note_on(pitch & 0x7F, velocity & 0x7F),
+                    0x80 | 0x90 => v.note_off(pitch & 0x7F),
+                    0xB0 if pitch == 120 || pitch == 123 => v.release_all(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn read_input(&mut self, n: usize) {
+        let want = n * self.in_ch;
+        let buf = &mut self.in_buf[..want];
+        if self.primed
+            && self.input.slots() >= want
+            && let Ok(c) = self.input.read_chunk(want)
+        {
+            let (a, b) = c.as_slices();
+            buf[..a.len()].copy_from_slice(a);
+            buf[a.len()..].copy_from_slice(b);
+            c.commit_all();
+            return;
+        }
+        self.primed = false;
+        buf.fill(0.0);
+    }
+
+    /// Fill an interleaved output buffer with `channels` channels.
+    pub fn process(&mut self, out: &mut [f32], channels: usize) {
+        let started = Instant::now();
+        let channels = channels.max(1);
+        let frames = out.len() / channels;
+        self.shared.frames.store(frames as u32, Ordering::Relaxed);
+        self.commands();
+        self.rendered_from = self.pos;
+        self.input_backlog(frames);
+        self.live_midi();
+        if self.feed.consumed() {
+            self.peaks[..self.graph.buffers.len()].iter_mut().for_each(|p| *p = [0.0; 2]);
+            self.master_peak = [0.0; 2];
+        }
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(MAX_BLOCK);
+            self.block(n);
+            let dst = &mut out[done * channels..(done + n) * channels];
+            for (i, frame) in dst.chunks_exact_mut(channels).enumerate() {
+                let (l, r) = (self.mix[i * 2], self.mix[i * 2 + 1]);
+                if channels == 1 {
+                    frame[0] = 0.5 * (l + r);
+                } else {
+                    frame[0] = l;
+                    frame[1] = r;
+                    frame[2..].iter_mut().for_each(|s| *s = 0.0);
+                }
+            }
+            done += n;
+        }
+        let budget = frames as f32 / self.sample_rate;
+        if budget > 0.0 {
+            self.load = self.load * 0.9 + 0.1 * (started.elapsed().as_secs_f32() / budget);
+        }
+        self.publish();
+        self.shared.cycles.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn commands(&mut self) {
+        if let Some(old) = self.spare.take()
+            && let Err(rtrb::PushError::Full(old)) = self.garbage.push(old)
+        {
+            self.spare = Some(old);
+        }
+        while let Ok(command) = self.commands.peek() {
+            if matches!(command, Command::Graph(_) | Command::Preview(_)) && self.spare.is_some() {
+                break;
+            }
+            match self.commands.pop() {
+                Ok(Command::Graph(mut graph)) => {
+                    for node in graph.nodes.iter_mut() {
+                        let Some(new) = node.instrument.as_mut() else { continue };
+                        if let Some(old) = self.graph.nodes.iter_mut().find(|o| o.track == node.track).and_then(|o| o.instrument.as_mut()) {
+                            new.adopt(old);
+                        }
+                    }
+                    let old = std::mem::replace(&mut self.graph, graph);
+                    self.discard(Garbage::Graph(old));
+                }
+                Ok(Command::Preview(clip)) => {
+                    self.preview_at = 0;
+                    if let Some(old) = std::mem::replace(&mut self.preview, clip) {
+                        self.discard(Garbage::Clip(old));
+                    }
+                }
+                Ok(Command::Play) => {
+                    if !self.playing {
+                        self.playing = true;
+                        self.start_pos = self.pos;
+                        self.shared.reset_analysis.store(true, Ordering::Relaxed);
+                    }
+                }
+                Ok(Command::Pause) => {
+                    self.playing = false;
+                    self.release_all();
+                }
+                Ok(Command::Stop) => {
+                    self.playing = false;
+                    self.pos = self.start_pos;
+                    self.release_all();
+                }
+                Ok(Command::Seek(pos)) => {
+                    self.release_all();
+                    self.pos = pos.max(0);
+                    self.start_pos = self.pos;
+                    self.click.at = self.click.len;
+                }
+                Err(_) => break,
+            }
+            self.was_active = true;
+        }
+    }
+
+    fn discard(&mut self, g: Garbage) {
+        if let Err(rtrb::PushError::Full(g)) = self.garbage.push(g) {
+            self.spare = Some(g);
+        }
+    }
+
+    fn block(&mut self, n: usize) {
+        let (looping, (a, b)) = (self.graph.looping, self.graph.loop_range);
+        if self.playing && looping && self.pos < b && self.pos + n as i64 > b {
+            let first = (b - self.pos) as usize;
+            self.segment(0, first);
+            self.release_all();
+            self.pos = a;
+            self.segment(first, n - first);
+        } else {
+            self.segment(0, n);
+        }
+    }
+
+    fn segment(&mut self, offset: usize, n: usize) {
+        if n == 0 {
+            return;
+        }
+        let g = &mut *self.graph;
+        for buf in g.buffers.iter_mut() {
+            buf[..n * 2].fill(0.0);
+        }
+        if g.monitoring && self.in_ch > 0 {
+            self.read_input(n);
+        }
+        let g = &mut *self.graph;
+        let mix = &mut self.mix[offset * 2..(offset + n) * 2];
+        mix.fill(0.0);
+        if self.playing {
+            let (pos, end, fade) = (self.pos, self.pos + n as i64, self.fade);
+            for node in &g.nodes {
+                let buf = &mut g.buffers[node.slot];
+                for r in &node.items {
+                    if r.end <= pos || r.start >= end {
+                        continue;
+                    }
+                    let (fi, fo) = (r.fade_in.max(fade), r.fade_out.max(fade));
+                    let frames = r.clip.frames();
+                    let (mut t, stop) = (r.start.max(pos), r.end.min(end));
+                    while t < stop {
+                        let src = (r.offset + t - r.start) as usize;
+                        if src >= frames {
+                            break;
+                        }
+                        let at = src % PAGE;
+                        let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
+                        match r.clip.page(src / PAGE) {
+                            Some(page) => {
+                                for k in 0..run {
+                                    let tk = t + k;
+                                    let gain = r.gain * curve((tk - r.start) as f32 / fi) * curve((r.end - 1 - tk) as f32 / fo);
+                                    let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
+                                    buf[i] += page.0[j] * gain;
+                                    buf[i + 1] += page.0[j + 1] * gain;
+                                }
+                            }
+                            None => self.misses += 1,
+                        }
+                        t += run;
+                    }
+                }
+            }
+        }
+        {
+            let playing = self.playing;
+            let (pos, end) = (self.pos, self.pos + n as i64);
+            let buffers = &mut g.buffers;
+            for node in g.nodes.iter_mut() {
+                let Some(v) = node.instrument.as_mut() else { continue };
+                let buf = &mut buffers[node.slot][..n * 2];
+                let mut at = 0usize;
+                if playing {
+                    let first = node.midi.partition_point(|e| e.frame < pos);
+                    for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
+                        let k = (e.frame - pos) as usize;
+                        if k > at {
+                            v.render(&mut buf[at * 2..k * 2]);
+                            at = k;
+                        }
+                        if e.velocity > 0 { v.note_on(e.pitch, e.velocity) } else { v.note_off(e.pitch) }
+                    }
+                }
+                v.render(&mut buf[at * 2..]);
+            }
+        }
+        if g.monitoring && self.in_ch > 0 {
+            let ch = self.in_ch;
+            for node in &g.nodes {
+                let Some((l, r)) = node.input else { continue };
+                let r = r.unwrap_or(l);
+                if l >= ch || r >= ch {
+                    continue;
+                }
+                let buf = &mut g.buffers[node.slot];
+                for i in 0..n {
+                    buf[i * 2] += self.in_buf[i * ch + l];
+                    buf[i * 2 + 1] += self.in_buf[i * ch + r];
+                }
+            }
+        }
+        for k in 0..g.nodes.len() {
+            let node = &g.nodes[k];
+            let gain = if node.audible { node.gain } else { [0.0; 2] };
+            let (slot, parent) = (node.slot, node.parent);
+            let mut peak = [0.0f32; 2];
+            {
+                let buf = &mut g.buffers[slot][..n * 2];
+                for frame in buf.as_chunks_mut::<2>().0 {
+                    frame[0] *= gain[0];
+                    frame[1] *= gain[1];
+                    peak[0] = peak[0].max(frame[0].abs());
+                    peak[1] = peak[1].max(frame[1].abs());
+                }
+            }
+            let held = &mut self.peaks[slot];
+            held[0] = held[0].max(peak[0]);
+            held[1] = held[1].max(peak[1]);
+            match parent {
+                Some(p) if p != slot => {
+                    let (src, dst) = if slot < p {
+                        let (lo, hi) = g.buffers.split_at_mut(p);
+                        (&lo[slot], &mut hi[0])
+                    } else {
+                        let (lo, hi) = g.buffers.split_at_mut(slot);
+                        (&hi[0], &mut lo[p])
+                    };
+                    for i in 0..n * 2 {
+                        dst[i] += src[i];
+                    }
+                }
+                _ => {
+                    for (i, s) in mix.iter_mut().enumerate() {
+                        *s += g.buffers[slot][i];
+                    }
+                }
+            }
+        }
+
+        let mut triggers = [(usize::MAX, false); 8];
+        if self.playing && g.metronome && g.beat_samples > 1.0 {
+            let mut beat = (self.pos as f64 / g.beat_samples).ceil() as i64;
+            let mut k = 0;
+            while k < triggers.len() {
+                let at = (beat as f64 * g.beat_samples).round() as i64 - self.pos;
+                if at >= n as i64 {
+                    break;
+                }
+                if at >= 0 {
+                    triggers[k] = (at as usize, beat % g.beats_per_bar as i64 == 0);
+                    k += 1;
+                }
+                beat += 1;
+            }
+        }
+        let mut next = 0;
+        for (i, frame) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            while next < triggers.len() && triggers[next].0 == i {
+                self.click.trigger(triggers[next].1);
+                next += 1;
+            }
+            let s = self.click.next();
+            frame[0] += s;
+            frame[1] += s;
+        }
+
+        let master = g.master;
+        let at = self.preview_at;
+        let audition = self.preview.as_ref().map_or(0, |c| n.min(c.frames().saturating_sub(at)));
+        let mut page = None;
+        for (i, frame) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            frame[0] *= master[0];
+            frame[1] *= master[1];
+            if i < audition
+                && let Some(c) = &self.preview
+            {
+                let src = at + i;
+                if i == 0 || src.is_multiple_of(PAGE) {
+                    page = c.page(src / PAGE);
+                    if page.is_none() {
+                        self.misses += 1;
+                    }
+                }
+                if let Some(p) = page {
+                    let j = (src % PAGE) * 2;
+                    frame[0] += p.0[j] * PREVIEW_GAIN;
+                    frame[1] += p.0[j + 1] * PREVIEW_GAIN;
+                }
+            }
+            self.master_peak[0] = self.master_peak[0].max(frame[0].abs());
+            self.master_peak[1] = self.master_peak[1].max(frame[1].abs());
+            let _ = self.taps.push(frame[0]);
+            let _ = self.taps.push(frame[1]);
+        }
+        if self.playing {
+            self.pos += n as i64;
+        }
+        if let Some(c) = &self.preview {
+            self.preview_at += audition;
+            if self.preview_at >= c.frames() && self.spare.is_none() {
+                let done = self.preview.take().map(Garbage::Clip);
+                if let Some(g) = done {
+                    self.discard(g);
+                }
+            }
+        }
+    }
+
+    fn publish(&mut self) {
+        let count = self.graph.buffers.len();
+        let active = self.playing || self.preview.is_some() || self.master_peak.iter().any(|&p| p > 1e-5) || self.peaks[..count].iter().any(|p| p[0] > 1e-5 || p[1] > 1e-5);
+        let feed = self.feed.input_buffer_mut();
+        feed.generation = self.graph.generation;
+        feed.pos = self.pos;
+        feed.playing = self.playing;
+        feed.tracks[..count].copy_from_slice(&self.peaks[..count]);
+        feed.master = self.master_peak;
+        feed.load = self.load;
+        feed.previewing = self.preview.is_some();
+        feed.misses = self.misses;
+        self.feed.publish();
+        self.shared.pos.store(self.pos, Ordering::Relaxed);
+        self.shared.preview_at.store(self.preview_at, Ordering::Relaxed);
+        if active || self.was_active {
+            self.shared.fresh.store(true, Ordering::Release);
+        }
+        self.was_active = active;
+    }
+}

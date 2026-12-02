@@ -1,0 +1,439 @@
+use crate::tempo::Tempo;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TrackId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Rgb(pub u32);
+
+/// Stays with an item through moves and edits. Zero means not yet given one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ItemId(pub u64);
+
+pub const PALETTE: [Rgb; 8] = [
+    Rgb(0xFF8A4C),
+    Rgb(0xFF5C8A),
+    Rgb(0xFFC23D),
+    Rgb(0xB07CFF),
+    Rgb(0x5B8CFF),
+    Rgb(0x2FD6B4),
+    Rgb(0xA3E05C),
+    Rgb(0x5FE0F0),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginFormat {
+    Builtin,
+    Clap,
+    Vst3,
+    Au,
+    Vst2,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FxSlot {
+    pub name: String,
+    pub format: PluginFormat,
+    pub bypass: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackSend {
+    pub to: TrackId,
+    pub level_db: f32,
+    pub pre_fader: bool,
+}
+
+/// A MIDI note. `start` and `length` are in beats from the start of its source.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub start: f64,
+    pub length: f64,
+    pub pitch: u8,
+    pub velocity: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Source {
+    Audio { path: PathBuf },
+    Midi { notes: Vec<Note> },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    pub name: String,
+    pub source: Source,
+}
+
+impl Take {
+    pub fn midi(notes: Vec<Note>) -> Self {
+        Take { name: "MIDI".into(), source: Source::Midi { notes } }
+    }
+
+    pub fn audio(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        Take { name, source: Source::Audio { path } }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    #[serde(default)]
+    pub id: ItemId,
+    pub position: f64,
+    pub length: f64,
+    /// Seconds into the source where the item starts playing.
+    #[serde(default)]
+    pub offset: f64,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+    pub takes: Vec<Take>,
+    pub active_take: usize,
+    pub muted: bool,
+    /// Overrides the track colour.
+    #[serde(default)]
+    pub color: Option<Rgb>,
+}
+
+impl Item {
+    pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
+        let path = path.into();
+        Self { id: ItemId(0), position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None }
+    }
+
+    pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
+        Self { takes: vec![Take::midi(notes)], ..Self::audio("", position, length) }
+    }
+
+    pub fn notes(&self) -> Option<&[Note]> {
+        match &self.take()?.source {
+            Source::Midi { notes } => Some(notes),
+            Source::Audio { .. } => None,
+        }
+    }
+
+    pub fn notes_mut(&mut self) -> Option<&mut Vec<Note>> {
+        match &mut self.takes.get_mut(self.active_take)?.source {
+            Source::Midi { notes } => Some(notes),
+            Source::Audio { .. } => None,
+        }
+    }
+
+    pub fn take(&self) -> Option<&Take> {
+        self.takes.get(self.active_take)
+    }
+
+    pub fn audio_path(&self) -> Option<&std::path::Path> {
+        match &self.take()?.source {
+            Source::Audio { path } => Some(path),
+            Source::Midi { .. } => None,
+        }
+    }
+
+    pub fn end(&self) -> f64 {
+        self.position + self.length
+    }
+
+    /// The two halves either side of `at`, if it falls inside. The fade in stays on the left
+    /// and the fade out on the right.
+    pub fn split(&self, at: f64) -> Option<(Item, Item)> {
+        if !(self.position < at && at < self.end()) {
+            return None;
+        }
+        let mut left = self.clone();
+        left.length = at - self.position;
+        left.fade_in = left.fade_in.min(left.length);
+        left.fade_out = 0.0;
+        let mut right = self.clone();
+        right.id = ItemId(0);
+        right.position = at;
+        right.offset += at - self.position;
+        right.length = self.end() - at;
+        right.fade_in = 0.0;
+        right.fade_out = right.fade_out.min(right.length);
+        Some((left, right))
+    }
+}
+
+/// Which input channels a track records: `channel` alone, or it and the next as a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Input {
+    pub channel: u16,
+    pub stereo: bool,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Input { channel: 0, stereo: true }
+    }
+}
+
+impl Input {
+    pub fn label(&self) -> String {
+        if self.stereo { format!("In {}/{}", self.channel + 1, self.channel + 2) } else { format!("In {}", self.channel + 1) }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: TrackId,
+    pub name: String,
+    pub color: Rgb,
+    pub volume_db: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub solo: bool,
+    pub armed: bool,
+    /// Show each item's takes stacked, for comping.
+    #[serde(default)]
+    pub lanes: bool,
+    /// Plays the track's MIDI. Armed tracks with one record MIDI rather than audio.
+    #[serde(default)]
+    pub instrument: Option<crate::instrument::Instrument>,
+    /// Hear the input through the track while armed.
+    #[serde(default)]
+    pub monitor: bool,
+    #[serde(default)]
+    pub input: Input,
+    pub parent: Option<TrackId>,
+    pub collapsed: bool,
+    pub items: Vec<Item>,
+    pub fx: Vec<FxSlot>,
+    pub sends: Vec<TrackSend>,
+}
+
+impl Track {
+    /// The fades item `index` plays with: its own, lengthened to cross any item that overlaps
+    /// its start or end. An item wholly inside another doesn't cross it.
+    pub fn fades(&self, index: usize) -> (f64, f64) {
+        let Some(i) = self.items.get(index) else { return (0.0, 0.0) };
+        let (mut fi, mut fo) = (i.fade_in, i.fade_out);
+        for (k, j) in self.items.iter().enumerate() {
+            if k == index || j.muted || i.muted {
+                continue;
+            }
+            if j.position < i.position && i.position < j.end() && j.end() < i.end() {
+                fi = fi.max(j.end() - i.position);
+            }
+            if i.position < j.position && j.position < i.end() && i.end() < j.end() {
+                fo = fo.max(i.end() - j.position);
+            }
+        }
+        let total = fi + fo;
+        if total > i.length && total > 0.0 {
+            let k = i.length / total;
+            (fi * k, fo * k)
+        } else {
+            (fi, fo)
+        }
+    }
+
+    pub fn new(id: TrackId, name: impl Into<String>, color: Rgb) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            color,
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            armed: false,
+            lanes: false,
+            instrument: None,
+            monitor: false,
+            input: Input::default(),
+            parent: None,
+            collapsed: false,
+            items: Vec::new(),
+            fx: Vec::new(),
+            sends: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Master {
+    pub volume_db: f32,
+    pub pan: f32,
+    pub fx: Vec<FxSlot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Region {
+    pub name: String,
+    pub start: f64,
+    pub end: f64,
+    pub color: Rgb,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub position: f64,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
+    pub tempo: Tempo,
+    pub tracks: Vec<Track>,
+    pub master: Master,
+    pub regions: Vec<Region>,
+    /// Kept in time order.
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+    pub loop_range: (f64, f64),
+    pub looping: bool,
+    pub metronome: bool,
+    pub next_id: u64,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            name: "Untitled".into(),
+            tempo: Tempo::default(),
+            tracks: Vec::new(),
+            master: Master { volume_db: 0.0, pan: 0.0, fx: Vec::new() },
+            regions: Vec::new(),
+            markers: Vec::new(),
+            loop_range: (0.0, 8.0),
+            looping: false,
+            metronome: true,
+            next_id: 1,
+        }
+    }
+}
+
+impl Project {
+    pub fn alloc_id(&mut self) -> TrackId {
+        let id = TrackId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    pub fn new_track(&mut self) -> Track {
+        let id = self.alloc_id();
+        let n = self.tracks.len();
+        Track::new(id, format!("Track {}", n + 1), PALETTE[n % PALETTE.len()])
+    }
+
+    pub fn index_of(&self, id: TrackId) -> Option<usize> {
+        self.tracks.iter().position(|t| t.id == id)
+    }
+
+    pub fn track(&self, id: TrackId) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn depth(&self, id: TrackId) -> usize {
+        let mut depth = 0;
+        let mut at = self.track(id).and_then(|t| t.parent);
+        while let Some(p) = at {
+            depth += 1;
+            at = self.track(p).and_then(|t| t.parent);
+            if depth > self.tracks.len() {
+                break;
+            }
+        }
+        depth
+    }
+
+    pub fn is_ancestor(&self, ancestor: TrackId, of: TrackId) -> bool {
+        let mut at = self.track(of).and_then(|t| t.parent);
+        let mut guard = 0;
+        while let Some(p) = at {
+            if p == ancestor {
+                return true;
+            }
+            guard += 1;
+            if guard > self.tracks.len() {
+                break;
+            }
+            at = self.track(p).and_then(|t| t.parent);
+        }
+        false
+    }
+
+    pub fn is_folder(&self, id: TrackId) -> bool {
+        self.tracks.iter().any(|t| t.parent == Some(id))
+    }
+
+    pub fn children(&self, id: TrackId) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().filter(move |t| t.parent == Some(id))
+    }
+
+    pub fn hidden(&self, id: TrackId) -> bool {
+        let mut at = self.track(id).and_then(|t| t.parent);
+        let mut guard = 0;
+        while let Some(p) = at {
+            let Some(t) = self.track(p) else { break };
+            if t.collapsed {
+                return true;
+            }
+            guard += 1;
+            if guard > self.tracks.len() {
+                break;
+            }
+            at = t.parent;
+        }
+        false
+    }
+
+    pub fn end(&self) -> f64 {
+        self.tracks.iter().flat_map(|t| &t.items).map(|i| i.position + i.length).fold(0.0, f64::max)
+    }
+
+    pub fn alloc_item(&mut self) -> ItemId {
+        let id = ItemId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// Give every item without an id, or with one already used, a fresh one.
+    pub fn assign_item_ids(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let mut next = self.next_id.max(self.tracks.iter().flat_map(|t| &t.items).map(|i| i.id.0 + 1).max().unwrap_or(1));
+        for t in &mut self.tracks {
+            for i in &mut t.items {
+                if i.id.0 == 0 || !seen.insert(i.id) {
+                    i.id = ItemId(next);
+                    seen.insert(i.id);
+                    next += 1;
+                }
+            }
+        }
+        self.next_id = next.max(self.next_id);
+    }
+
+    /// The track and index of the item with `id`.
+    pub fn find_item(&self, id: ItemId) -> Option<(TrackId, usize)> {
+        self.tracks.iter().find_map(|t| t.items.iter().position(|i| i.id == id).map(|k| (t.id, k)))
+    }
+
+    /// Where a marker at `position` belongs to keep markers in time order.
+    pub fn marker_index(&self, position: f64) -> usize {
+        self.markers.partition_point(|m| m.position <= position)
+    }
+
+    /// Every audio file the project plays.
+    pub fn media(&self) -> impl Iterator<Item = &std::path::Path> {
+        let samples = self.tracks.iter().filter_map(|t| match &t.instrument {
+            Some(crate::instrument::Instrument::Sampler(s)) => Some(s.zones.iter().map(|z| z.path.as_path())),
+            _ => None,
+        });
+        self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten())
+    }
+}

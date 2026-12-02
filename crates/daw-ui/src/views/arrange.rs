@@ -1,0 +1,864 @@
+use super::menus;
+use crate::app::{Dock, State};
+use crate::media::{DragMode, ItemDrag, ItemRef, MediaDrag};
+use crate::kit::{self, chip, ghost_button, icon, label};
+use crate::theme::*;
+use daw_core::{Edit, Item, Project, Track, TrackId, mix};
+use daw_media::{Clip, Status};
+use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, memo, row, text};
+use std::f32::consts::PI;
+
+pub const PANEL_W: f32 = 272.0;
+const HEADER_H: f32 = 48.0;
+const ROW_H: f32 = 76.0;
+
+/// Live followers of the pointer or playhead land at once instead of easing.
+fn exact(e: El) -> El {
+    e.motion(Spring::NONE)
+}
+
+fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
+    let handled = s.wheel(e.x, e.dx, e.dy, ruler, e.mods.cmd || e.mods.ctrl, e.mods.shift);
+    if handled {
+        tx.instant();
+    }
+    handled
+}
+
+/// Points across the lane for a bar number, after scrolling.
+fn bar_x(s: &State, bar: f64) -> f32 {
+    ((bar - s.view) / s.bars as f64) as f32 * s.lives.lane_width.get()
+}
+
+/// Points across the lane for a time on the timeline.
+fn pos_x(s: &State, secs: f64) -> f32 {
+    bar_x(s, s.project.tempo.to_bars(secs))
+}
+
+/// Points wide for a duration.
+fn len_w(s: &State, secs: f64) -> f32 {
+    (s.project.tempo.to_bars(secs) / s.bars as f64) as f32 * s.lives.lane_width.get()
+}
+
+const MARKER: Color = REC;
+
+/// Where marker `index` shows, following a drag.
+fn marker_at(s: &State, index: usize) -> f64 {
+    let at = s.project.markers.get(index).map_or(0.0, |m| m.position);
+    match s.marker_drag {
+        Some((i, dx)) if i == index => {
+            let t = s.project.tempo;
+            let delta = t.bar_start((dx / s.lives.lane_width.get().max(1.0) * s.bars) as f64);
+            t.snap(at + delta, s.grid).max(0.0)
+        }
+        _ => at,
+    }
+}
+
+fn marker_flag(s: &State, index: usize) -> El {
+    let name = &s.project.markers[index].name;
+    let label = if name.is_empty() { (index + 1).to_string() } else { format!("{} {name}", index + 1) };
+    row()
+        .key(format!("marker-{index}"))
+        .motion(if s.marker_drag.is_some_and(|(i, _)| i == index) { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
+        .absolute(pos_x(s, marker_at(s, index)), 4.0)
+        .h(16.0)
+        .px(5.0)
+        .center_y()
+        .radius(4.0)
+        .fill(MARKER.alpha(if s.marker_drag.is_some_and(|(i, _)| i == index) { 1.0 } else { 0.85 }))
+        .hover_fill(MARKER)
+        .role("button")
+        .label(format!("Marker {}: click to go there, drag to move, right click for options", index + 1))
+        .child(text(label).font(TINY).color(INK))
+        .on_drag(move |s: &mut State, d: &mut Drag, _| match d.phase {
+            Phase::Down => s.marker_drag = Some((index, 0.0)),
+            Phase::Move => s.marker_drag = Some((index, d.dx)),
+            Phase::Up => {
+                let at = marker_at(s, index);
+                s.marker_drag = None;
+                if d.cancelled() {
+                    return;
+                }
+                if d.dx.abs() < 3.0 {
+                    s.goto_marker(index);
+                } else {
+                    s.move_marker(index, at);
+                }
+            }
+        })
+        .on_secondary_press(move |_: &mut State, at, tx| {
+            let menu = PopupMenu::new().item(PopupItem::new("go", "Go to marker")).separator().item(PopupItem::new("delete", "Delete marker"));
+            tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
+                Some("go") => s.goto_marker(index),
+                Some("delete") => s.delete_marker(index),
+                _ => {}
+            });
+        })
+}
+
+/// The time selection's left and right edges in lane points, clipped to the lane.
+fn selection_x(s: &State) -> Option<(f32, f32)> {
+    let (a, b) = s.selection?;
+    let lane = s.lives.lane_width.get();
+    let (x0, x1) = (pos_x(s, a).max(0.0), pos_x(s, b).min(lane));
+    (x1 > x0).then_some((x0, x1))
+}
+
+fn ruler(s: &State, lane: f32) -> El {
+    let p = &s.project;
+    let bars = s.bars;
+    let mut r = el().key("ruler").grow(1.0).h(HEADER_H).clip_rounded(0.0).fill(hex(0x0A0C11).alpha(0.6)).role("slider").label("Timeline: drag to move the playhead, Ctrl and scroll to zoom");
+    if let Some((x0, x1)) = selection_x(s) {
+        r = r.child(exact(el().key("ruler-selection").absolute(x0, 0.0).size(x1 - x0, HEADER_H).fill(CYAN.alpha(0.08))));
+    }
+    for g in &p.regions {
+        let (x, w) = (pos_x(s, g.start) + 2.0, len_w(s, g.end - g.start) - 4.0);
+        let c = rgb(g.color);
+        r = r.child(
+            row()
+                .absolute(x, 4.0)
+                .size(w.max(8.0), 18.0)
+                .px(8.0)
+                .center_y()
+                .radius(5.0)
+                .fill(c.alpha(0.15))
+                .child(el().absolute(0.0, 0.0).size(w.max(8.0), 2.0).radius(1.0).fill(c))
+                .child(text(g.name.clone()).font(TINY).color(c.mix(white(1.0), 0.55))),
+        );
+    }
+    let (a, b) = (pos_x(s, p.loop_range.0), pos_x(s, p.loop_range.1));
+    let loop_bar = el().absolute(a, 25.0).size((b - a).max(2.0), 4.0).radius(2.0);
+    r = r.child(if p.looping { loop_bar.fill(AMBER).box_shadow(glow(AMBER, 12.0, 0.7)) } else { loop_bar.fill(AMBER.alpha(0.22)) });
+    let per = lane / bars;
+    let step = [1usize, 2, 4, 8, 16, 32, 64].into_iter().find(|k| per * *k as f32 >= 28.0).unwrap_or(128);
+    let first = (s.view.floor() as usize / step) * step;
+    let last = (s.view + bars as f64).ceil() as usize;
+    for bar in (first..=last).step_by(step) {
+        let major = bar % (step * 4) == 0;
+        r = r.child(
+            row()
+                .absolute(bar_x(s, bar as f64), 30.0)
+                .h(14.0)
+                .gap(4.0)
+                .child(el().w(1.0).h_full().fill(white(if major { 0.25 } else { 0.08 })))
+                .child(text((bar + 1).to_string()).font(MONO).color(if major { TEXT_2 } else { GHOST })),
+        );
+    }
+    if per >= 120.0 {
+        let beats = p.tempo.num.max(1) as usize;
+        for bar in first..=last {
+            for k in 1..beats {
+                let x = bar_x(s, bar as f64 + k as f64 / beats as f64);
+                r = r.child(el().absolute(x, 38.0).size(1.0, 6.0).fill(white(0.08)));
+            }
+        }
+    }
+    let (first, last) = (p.tempo.bar_start(s.view), p.tempo.bar_start(s.view + bars as f64));
+    for (index, m) in p.markers.iter().enumerate() {
+        if (first..=last).contains(&m.position) || s.marker_drag.is_some_and(|(i, _)| i == index) {
+            r = r.child(marker_flag(s, index));
+        }
+    }
+    r.on_drag(move |s: &mut State, d: &mut Drag, _| {
+        if matches!(d.phase, Phase::Down | Phase::Move) {
+            let at = secs_at(s, d.x.clamp(0.0, d.w));
+            s.seek(at);
+        }
+    })
+    .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, true))
+}
+
+fn grid(p: &Project, lane: f32, height: f32, view: f64, bars: f32) -> Shape {
+    let mut s = Shape::new();
+    let per_bar = p.tempo.num.max(1) as usize;
+    let per = lane / bars;
+    let first = (view * per_bar as f64).floor() as usize;
+    let last = ((view + bars as f64) * per_bar as f64).ceil() as usize;
+    for beat in first..=last {
+        let bar = beat as f64 / per_bar as f64;
+        let x = (((bar - view) / bars as f64) as f32 * lane).round() + 0.5;
+        let major = beat % (per_bar * 4) == 0;
+        let downbeat = beat % per_bar == 0;
+        if !downbeat && per < 40.0 || downbeat && !major && per < 8.0 {
+            continue;
+        }
+        let a = if major { 0.07 } else if downbeat { 0.045 } else { 0.018 };
+        s = s.line([x, 0.0], [x, height], 1.0, LineCap::Butt, white(a));
+    }
+    s.view_box(lane, height)
+}
+
+fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
+    let p = &s.project;
+    let id = t.id;
+    let color = rgb(t.color);
+    let folder = p.is_folder(id);
+    let selected = s.selected == Some(id);
+    let meter = s.lives.track(id);
+
+    let name: El = if s.renaming == Some(id) {
+        kit::field::inline("rename", &s.rename, |s: &mut State| &mut s.rename).on_submit(|s: &mut State, _| s.finish_rename()).on_escape(|s: &mut State, _| s.renaming = None)
+    } else {
+        text(t.name.clone()).font(NAME).color(if audible { TEXT } else { DIM }).truncate().grow(1.0).min_w(0.0).role("button").label(format!("{}: double click to rename", t.name)).on_double_press_tx(move |s: &mut State, tx: &mut Tx| s.start_rename(id, tx))
+    };
+
+    let toggles = row()
+        .gap(4.0)
+        .child(
+            chip(&format!("arm-{}", id.0), "R", t.armed, REC, &format!("Arm {} for recording ({}); right click for inputs", t.name, t.input.label()), 24.0)
+                .on_press(move |s: &mut State| toggle(s, id, "Arm"))
+                .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
+        )
+        .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER, &format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
+        .child(chip(&format!("mute-{}", id.0), "M", t.mute, MUTE, &format!("Mute {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Mute")))
+        .child(chip(&format!("solo-{}", id.0), "S", t.solo, CYAN, &format!("Solo {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Solo")))
+        .child(
+            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN, &format!("{} FX chain", t.name), 30.0).on_press(move |s: &mut State| {
+                s.selected = Some(id);
+                s.dock = Dock::Fx;
+            }),
+        );
+
+    let lead: El = if folder {
+        let collapsed = t.collapsed;
+        row()
+            .size(18.0, 18.0)
+            .center()
+            .radius(5.0)
+            .hover_fill(white(0.08))
+            .role("button")
+            .label(if collapsed { "Expand folder" } else { "Collapse folder" })
+            .on_press(move |s: &mut State| s.edit("Fold", Edit::Collapse { id, on: !collapsed }))
+            .child(if collapsed { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN }.el(13.0, DIM))
+    } else {
+        el().w(18.0)
+    };
+    let title = row().gap(6.0).center_y().child(lead).children(folder.then(|| icon::FOLDER.el(15.0, color))).child(name);
+    let meter_row = row()
+        .gap(10.0)
+        .center_y()
+        .pl(24.0)
+        .child(kit::meter::horizontal(&meter.mono, 140.0 - depth as f32 * 14.0, 6.0, color))
+        .child(text("−∞").key(format!("db-{}", id.0)).font(MONO).color(FAINT).w(44.0).live_text(&meter.readout));
+
+    row()
+        .w(PANEL_W)
+        .h_full()
+        .fill(if selected { white(0.035) } else { PANEL.alpha(0.55) })
+        .child(el().w(4.0).h_full().fill(color).opacity(if audible { 1.0 } else { 0.35 }).box_shadow(glow(color, if selected { 18.0 } else { 10.0 }, 0.8)))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .pl(6.0 + depth as f32 * 14.0)
+                .pr(10.0)
+                .py(8.0)
+                .gap(6.0)
+                .justify_center()
+                .child(row().gap(8.0).center_y().child(title.grow(1.0).min_w(0.0)).child(toggles))
+                .child(meter_row),
+        )
+}
+
+fn toggle(s: &mut State, id: daw_core::TrackId, what: &str) {
+    let Some(t) = s.project.track(id) else { return };
+    let edit = match what {
+        "Arm" => Edit::Arm { id, on: !t.armed },
+        "Mute" => Edit::Mute { id, on: !t.mute },
+        "Monitor" => Edit::Monitor { id, on: !t.monitor },
+        _ => Edit::Solo { id, on: !t.solo },
+    };
+    s.edit(what, edit);
+}
+
+/// Choose which input channels a track records, and whether to hear them.
+fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let Some(t) = s.project.track(id).cloned() else { return };
+    let channels = s.engine.as_ref().and_then(|e| e.info().input.as_ref().map(|i| i.channels as usize)).unwrap_or(2).max(1);
+    let label = |input: daw_core::Input| input.label();
+    let mono = (0..channels).map(|c| daw_core::Input { channel: c as u16, stereo: false });
+    let stereo = (0..channels.saturating_sub(1)).step_by(2).map(|c| daw_core::Input { channel: c as u16, stereo: true });
+    let inputs: Vec<daw_core::Input> = stereo.chain(mono).collect();
+    let picks = inputs.iter().map(|i| (format!("in-{}-{}", i.channel, i.stereo), label(*i)));
+    let current = format!("in-{}-{}", t.input.channel, t.input.stereo);
+    let name = s.engine.as_ref().and_then(|e| e.info().input.as_ref().map(|i| i.name.clone())).unwrap_or_else(|| "No input device".into());
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("device", name).enabled(false))
+        .separator()
+        .item(PopupItem::new("arm", "Armed").checked(t.armed))
+        .item(PopupItem::new("monitor", "Monitor input").checked(t.monitor))
+        .separator()
+        .submenu("Input", PopupMenu::picker(picks, &current));
+    tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
+        Some("arm") => toggle(s, id, "Arm"),
+        Some("monitor") => toggle(s, id, "Monitor"),
+        Some(p) => {
+            if let Some(input) = inputs.iter().find(|i| format!("in-{}-{}", i.channel, i.stereo) == p) {
+                s.edit("Input", Edit::SetInput { id, input: *input });
+            }
+        }
+        None => {}
+    });
+}
+
+/// The grid-snapped time under `x` points into the lane.
+fn secs_at(s: &State, x: f32) -> f64 {
+    let lane = s.lives.lane_width.get().max(1.0);
+    let t = s.project.tempo;
+    t.snap(t.bar_start(s.view + (x / lane * s.bars) as f64), s.grid).max(0.0)
+}
+
+/// The waveform for the part of `item` between `from` and `to`, as fractions of its length.
+fn waveform(clip: &Clip, item: &Item, (from, to): (f64, f64), w: f32, h: f32, color: Color) -> Shape {
+    let cols = (w.round() as usize).clamp(2, 4096);
+    let rate = clip.rate as f64;
+    let peaks = clip.peaks.detail((item.offset + item.length * from) * rate, item.length * (to - from) * rate, cols);
+    let (mid, half, step) = (h / 2.0, h / 2.0 - 1.0, w / (cols - 1) as f32);
+    let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
+    let mut pts: Vec<[f32; 2]> = peaks.iter().enumerate().map(|(i, p)| [i as f32 * step, y(p.hi).min(y(p.lo) - 0.6)]).collect();
+    pts.extend(peaks.iter().enumerate().rev().map(|(i, p)| [i as f32 * step, y(p.lo)]));
+    let mut shape = Shape::new().fill_path(&Path::new().polygon(pts).close(), color);
+    // Highs tint toward white, column by column, over the silhouette.
+    let mut run_start = 0;
+    let level = |b: f32| ((b - 0.35).max(0.0) / 0.65 * 4.0).round() as u8;
+    for i in 1..=peaks.len() {
+        let same = i < peaks.len() && level(peaks[i].bright) == level(peaks[run_start].bright);
+        if same {
+            continue;
+        }
+        let k = level(peaks[run_start].bright);
+        if k > 0 {
+            let span = &peaks[run_start..i];
+            let x0 = run_start as f32 * step;
+            let mut band: Vec<[f32; 2]> = span.iter().enumerate().map(|(j, p)| [x0 + j as f32 * step, y(p.hi * 0.92)]).collect();
+            band.extend(span.iter().enumerate().rev().map(|(j, p)| [x0 + j as f32 * step, y(p.lo * 0.92)]));
+            if band.len() == 2 {
+                band.insert(1, [x0 + step, band[0][1]]);
+                band.push([x0 + step, band[2][1]]);
+            }
+            shape = shape.fill_path(&Path::new().polygon(band).close(), white(0.2 * k as f32));
+        }
+        run_start = i;
+    }
+    shape.view_box(w, h)
+}
+
+fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) -> El {
+    let item = &t.items[index];
+    let id = item.id.0;
+    let r = ItemRef { track: t.id, index };
+    let tint = item.color.unwrap_or(t.color);
+    let color = rgb(tint);
+    let selected = s.item == Some(r);
+    let dragging = s.item_drag.filter(|d| d.item == r);
+    let shown = dragging.map_or_else(|| item.clone(), |d| drag_result(s, d, item, rows).1);
+    let item = &shown;
+    let x = pos_x(s, item.position);
+    let w = len_w(s, item.length).max(6.0);
+    let h = ROW_H - 10.0;
+    let name = item.take().map(|t| t.name.clone()).unwrap_or_default();
+    let name = if item.takes.len() > 1 { format!("{name} · take {}/{}", item.active_take + 1, item.takes.len()) } else { name };
+    let live = audible && !item.muted;
+    let status = item.audio_path().and_then(|path| s.media.status(path));
+    let wave_h = h - 18.0;
+    let body: El = if let Some(notes) = item.notes() {
+        let tone = if live { color.mix(white(1.0), 0.35) } else { color.alpha(0.5) };
+        let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
+        let (item, beat) = (item.clone(), s.project.tempo.beat_secs());
+        el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, move || canvas(mini_roll(&item, beat, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h)))
+    } else {
+        match status {
+        Some(Status::Ready(clip)) => {
+            let lane = s.lives.lane_width.get();
+            let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
+            let span = (a as f64 / w as f64, b as f64 / w as f64);
+            let vw = (b - a).max(1.0);
+            let key = (vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames());
+            let tone = if live { color.mix(white(1.0), 0.2) } else { color.alpha(0.5) };
+            let item = item.clone();
+            el().w_full().h(wave_h).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip, &item, span, vw, wave_h, tone)).absolute(a, 0.0).size(vw, wave_h)))
+        }
+        Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC).truncate()),
+        _ => row().grow(1.0).px(8.0).center_y().child(text("Loading…").font(TINY).color(TEXT_2)),
+        }
+    };
+    let is_midi = item.notes().is_some();
+    let body = if t.lanes && item.takes.len() > 1 { take_lanes(s, r, item, w, wave_h, color, live) } else { body };
+    let rows_owned = rows.to_vec();
+    col()
+        .key(format!("item-{id}"))
+        .motion(if dragging.is_some() { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
+        .transition(Transition::opacity().combined(Transition::scale(0.96)))
+        .absolute(x, 5.0)
+        .size(w, h)
+        .radius(7.0)
+        .clip_rounded(7.0)
+        .fill(color.alpha(if live { 0.22 } else { 0.08 }))
+        .border(if selected { 1.5 } else { 1.0 }, if selected { white(0.9) } else { color.alpha(if live { 0.6 } else { 0.3 }) })
+        .opacity(if dragging.is_some() { 0.85 } else { 1.0 })
+        .role("button")
+        .label(format!("{name}: drag to move, right click for options"))
+        .child(
+            row()
+                .w_full()
+                .h(18.0)
+                .pl(14.0 + (-x).clamp(0.0, (w - 54.0).max(0.0)))
+                .pr(8.0)
+                .gap(6.0)
+                .center_y()
+                .fill(color.alpha(if live { 0.85 } else { 0.35 }))
+                .child(text(name).font(TINY).color(INK).truncate())
+                .children(item.muted.then(|| text("M").font(TINY).color(INK))),
+        )
+        .child(body)
+        .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { t.fades(index) }, w, h, color))
+        .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
+        .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, len_w(s, item.fade_in).min(w - 10.0).max(0.0), rows)))
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, (w - len_w(s, item.fade_out) - 10.0).max(0.0), rows)))
+        .on_drag(drag_handler(r, DragMode::Move, rows_owned))
+        .on_double_press(move |s: &mut State| {
+            s.item = Some(r);
+            if is_midi {
+                s.dock = crate::app::Dock::Midi;
+            }
+        })
+        .on_secondary_press(move |s: &mut State, at, tx| item_menu(s, r, at, tx))
+}
+
+/// Every take of an item stacked in its body. Pressing one plays it, or with a time selection,
+/// plays it just there.
+fn take_lanes(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: Color, live: bool) -> El {
+    let n = item.takes.len();
+    let lane_h = h / n as f32;
+    let lane = s.lives.lane_width.get();
+    let x = pos_x(s, item.position);
+    let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
+    let vw = (b - a).max(1.0);
+    let span = (a as f64 / w as f64, b as f64 / w as f64);
+    col().w_full().h(h).children(item.takes.iter().enumerate().map(|(k, take)| {
+        let active = k == item.active_take;
+        let tone = if active && live { color.mix(white(1.0), 0.2) } else { color.alpha(0.35) };
+        let mut strip = el().w_full().h(lane_h).fill(if active { color.alpha(0.16) } else { white(0.0) }).border(if active { 1.0 } else { 0.0 }, color.alpha(0.5));
+        if let daw_core::Source::Audio { path } = &take.source
+            && let Some(Status::Ready(clip)) = s.media.status(path)
+            && lane_h >= 6.0
+        {
+            let mut one = item.clone();
+            one.active_take = k;
+            let key = (vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames());
+            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, move || canvas(waveform(&clip, &one, span, vw, lane_h, tone)).absolute(a, 0.0).size(vw, lane_h)));
+        }
+        strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT } else { FAINT }).absolute(a + 4.0, 0.0));
+        strip.role("button").label(format!("Take {}: {}", k + 1, take.name)).on_press(move |s: &mut State| s.comp(r, k))
+    }))
+}
+
+/// A MIDI item's notes squeezed into its body, spread over the pitches it uses.
+fn mini_roll(item: &Item, beat: f64, w: f32, h: f32, color: Color) -> Shape {
+    let notes = item.notes().unwrap_or(&[]);
+    let mut sh = Shape::new();
+    let (lo, hi) = notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.pitch), hi.max(n.pitch)));
+    if notes.is_empty() {
+        return sh.view_box(w, h);
+    }
+    let span = (hi.saturating_sub(lo) as f32 + 1.0).max(12.0);
+    let row = ((h - 6.0) / span).clamp(1.5, 6.0);
+    let mid = (lo as f32 + hi as f32) / 2.0;
+    let per = w as f64 / item.length.max(1e-6);
+    for n in notes {
+        let x0 = ((n.start * beat - item.offset) * per) as f32;
+        let x1 = (((n.start + n.length) * beat - item.offset) * per) as f32;
+        if x1 <= 0.0 || x0 >= w {
+            continue;
+        }
+        let y = h / 2.0 - (n.pitch as f32 - mid) * row - row / 2.0;
+        sh = sh.rect([x0.max(0.0), y, (x1.min(w) - x0.max(0.0)).max(1.5), (row - 0.5).max(1.0)], color);
+    }
+    sh.view_box(w, h)
+}
+
+const EDGE: f32 = 6.0;
+
+/// Shading over the faded parts of an item, following the fade curve.
+fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Color) -> El {
+    let shade = INK.alpha(0.45);
+    let line = color.mix(white(1.0), 0.6);
+    let span = |secs: f64| (secs / item.length.max(1e-9)) as f32 * w;
+    let (fi, fo) = (span(fade_in), span(fade_out));
+    let mut shape = Shape::new();
+    let steps = 24;
+    let curve = |k: usize| ((k as f32 / steps as f32) * std::f32::consts::FRAC_PI_2).sin();
+    if fi > 1.0 {
+        let edge: Vec<[f32; 2]> = (0..=steps).map(|k| [fi * k as f32 / steps as f32, h - h * curve(k)]).collect();
+        let mut area = edge.clone();
+        area.push([0.0, 0.0]);
+        shape = shape.fill_path(&Path::new().polygon(area).close(), shade).stroke(edge, 1.5, line);
+    }
+    if fo > 1.0 {
+        let edge: Vec<[f32; 2]> = (0..=steps).map(|k| [w - fo * k as f32 / steps as f32, h - h * curve(k)]).collect();
+        let mut area = edge.clone();
+        area.push([w, 0.0]);
+        shape = shape.fill_path(&Path::new().polygon(area).close(), shade).stroke(edge, 1.5, line);
+    }
+    canvas(shape.view_box(w.max(1.0), h)).absolute(0.0, 0.0).size(w.max(1.0), h)
+}
+
+fn fade_handle(r: ItemRef, mode: DragMode, x: f32, rows: &[TrackId]) -> El {
+    el().absolute(x, 0.0)
+        .size(10.0, 10.0)
+        .radius(3.0)
+        .fill(white(0.28))
+        .border(1.0, INK.alpha(0.4))
+        .hover_fill(white(0.9))
+        .cursor(Cursor::ResizeEw)
+        .role("slider")
+        .label(if mode == DragMode::FadeIn { "Fade in" } else { "Fade out" })
+        .on_drag(drag_handler(r, mode, rows.to_vec()))
+}
+
+fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &[TrackId]) -> El {
+    el().absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.to_vec()))
+}
+
+fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 'static {
+    move |s: &mut State, d: &mut Drag, _| match d.phase {
+        Phase::Down => {
+            s.item = Some(r);
+            s.selected = Some(r.track);
+            s.item_drag = Some(ItemDrag { item: r, mode, dx: 0.0, dy: 0.0 });
+        }
+        Phase::Move => s.item_drag = Some(ItemDrag { item: r, mode, dx: d.dx, dy: if mode == DragMode::Move { d.dy } else { 0.0 } }),
+        Phase::Up => {
+            let Some(drag) = s.item_drag.take() else { return };
+            if d.cancelled() || (drag.dx.abs() < 3.0 && drag.dy.abs() < 3.0) {
+                return;
+            }
+            let Some(item) = s.item(r).cloned() else { return };
+            let (to, next) = drag_result(s, drag, &item, &rows);
+            match mode {
+                DragMode::Move => s.move_item(r, to, next.position),
+                DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
+                _ => s.set_item("Trim item", r, next),
+            }
+        }
+    }
+}
+
+/// What a drag would make of an item: the track under the pointer and the moved or trimmed item.
+fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackId, Item) {
+    let lane = s.lives.lane_width.get().max(1.0);
+    let t = s.project.tempo;
+    let delta = t.bar_start((d.dx / lane * s.bars) as f64);
+    let min = t.beat_secs() / 16.0;
+    let source = item.audio_path().and_then(|p| s.media.get(p)).map_or(f64::MAX, |c| c.secs());
+    let mut next = item.clone();
+    match d.mode {
+        DragMode::Move => next.position = t.snap(item.position + delta, s.grid).max(0.0),
+        DragMode::TrimStart => {
+            let earliest = (item.position - item.offset).max(0.0);
+            let start = t.snap(item.position + delta, s.grid).clamp(earliest, item.end() - min);
+            next.offset = item.offset + (start - item.position);
+            next.position = start;
+            next.length = item.end() - start;
+        }
+        DragMode::TrimEnd => {
+            let latest = item.position + (source - item.offset).max(min);
+            let end = t.snap(item.end() + delta, s.grid).clamp(item.position + min, latest);
+            next.length = end - item.position;
+        }
+        DragMode::FadeIn => next.fade_in = (item.fade_in + delta).clamp(0.0, item.length - item.fade_out),
+        DragMode::FadeOut => next.fade_out = (item.fade_out - delta).clamp(0.0, item.length - item.fade_in),
+    }
+    next.fade_in = next.fade_in.min(next.length);
+    next.fade_out = next.fade_out.min(next.length - next.fade_in);
+    let from = rows.iter().position(|&id| id == d.item.track).unwrap_or(0) as i64;
+    let to = (from + (d.dy / ROW_H).round() as i64).clamp(0, rows.len() as i64 - 1) as usize;
+    (rows.get(to).copied().unwrap_or(d.item.track), next)
+}
+
+const COLOUR_NAMES: [&str; 8] = ["Orange", "Pink", "Yellow", "Violet", "Blue", "Teal", "Lime", "Cyan"];
+
+fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) {
+    s.item = Some(r);
+    s.selected = Some(r.track);
+    let Some(item) = s.item(r).cloned() else { return };
+    let current = item.color.map_or("track".to_string(), |c| c.0.to_string());
+    let colours = PopupMenu::picker(std::iter::once(("track".to_string(), "Track colour".to_string())).chain(daw_core::PALETTE.iter().zip(COLOUR_NAMES).map(|(c, n)| (c.0.to_string(), n.to_string()))), &current);
+    let takes = item.takes.iter().enumerate().fold(PopupMenu::new(), |m, (k, t)| m.item(PopupItem::new(format!("take-{k}"), format!("{} {}", k + 1, t.name)).checked(k == item.active_take)));
+    let browsed = s.browser.selected.clone().filter(|p| daw_media::is_audio(p));
+    let takes = takes
+        .separator()
+        .item(PopupItem::new("add-take", browsed.as_ref().and_then(|p| p.file_name()).map_or("Add take from the browser".to_string(), |n| format!("Add {} as a take", n.to_string_lossy()))).enabled(browsed.is_some()))
+        .item(PopupItem::new("delete-take", "Delete active take").enabled(item.takes.len() > 1));
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("split", "Split at edit cursor"))
+        .item(PopupItem::new("mute", "Mute").checked(item.muted))
+        .submenu(format!("Takes ({})", item.takes.len()), takes)
+        .submenu("Colour", colours)
+        .separator()
+        .item(PopupItem::new("delete", "Delete"));
+    tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
+        Some("split") => s.split_at_cursor(),
+        Some("mute") => s.toggle_item_mute(r),
+        Some("delete") => s.delete_item(r),
+        Some("add-take") => {
+            if let Some(p) = browsed.clone() {
+                s.add_take(r, p);
+            }
+        }
+        Some("delete-take") => s.delete_take(r),
+        Some("track") => s.set_item_color(r, None),
+        Some(id) if id.starts_with("take-") => {
+            if let Ok(k) = id[5..].parse() {
+                s.set_take(r, k);
+            }
+        }
+        Some(id) => {
+            if let Ok(c) = id.parse() {
+                s.set_item_color(r, Some(daw_core::Rgb(c)));
+            }
+        }
+        None => {}
+    });
+}
+
+fn hover(s: &mut State, track: Option<TrackId>, h: &PayloadHover, x_offset: f32) {
+    s.drop_hover = match (h.phase(), h.point()) {
+        (PayloadHoverPhase::Leave, _) | (_, None) => None,
+        (_, Some(pt)) => Some((track, secs_at(s, pt.x - x_offset))),
+    };
+}
+
+fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
+    let p = &s.project;
+    let id = t.id;
+    let color = rgb(t.color);
+    let target = s.item_drag.filter(|d| d.item.track != id).and_then(|d| s.item(d.item).map(|i| drag_result(s, d, i, rows).0)) == Some(id);
+    let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(if target { color.alpha(0.08) } else { white(0.0) });
+    if p.is_folder(id) {
+        l = l.child(el().absolute(0.0, ROW_H / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
+    }
+    let (first, last) = (s.project.tempo.bar_start(s.view), s.project.tempo.bar_start(s.view + s.bars as f64));
+    let dragged = s.item_drag.map(|d| d.item);
+    for (index, item) in t.items.iter().enumerate() {
+        if item.end() >= first && item.position <= last || dragged == Some(ItemRef { track: id, index }) {
+            l = l.child(item_el(s, t, index, audible, rows));
+        }
+    }
+    if let Some((Some(over), at)) = s.drop_hover
+        && over == id
+    {
+        l = l.child(exact(el().absolute(pos_x(s, at), 2.0).size(2.0, ROW_H - 4.0).fill(CYAN).box_shadow(glow(CYAN, 10.0, 0.8))));
+    }
+    if let (Some((a, b)), Some(rec)) = (s.rec_span, s.recording.as_ref())
+        && rec.tracks.contains(&id)
+    {
+        let (x0, x1) = (pos_x(s, a), pos_x(s, b));
+        let label = if rec.looping.is_some() { "Recording takes" } else { "Recording" };
+        l = l.child(exact(
+            row()
+                .key(format!("rec-{}", id.0))
+                .absolute(x0, 2.0)
+                .size((x1 - x0).max(2.0), ROW_H - 4.0)
+                .radius(6.0)
+                .fill(PANEL.mix(REC, 0.22).alpha(0.88))
+                .border(1.0, REC.alpha(0.7))
+                .opacity(1.0)
+                .box_shadow(glow(REC, 14.0, 0.5))
+                .px(8.0)
+                .py(4.0)
+                .child(text(label).font(SMALL).color(REC).truncate()),
+        ));
+    }
+    l.on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, false))
+    .on_drag(move |s: &mut State, d: &mut Drag, _| match d.phase {
+        Phase::Down => {
+            s.selected = Some(id);
+            s.item = None;
+            let at = secs_at(s, d.x);
+            s.seek(at);
+        }
+        Phase::Move if d.dx.abs() > 3.0 => {
+            let (a, b) = (secs_at(s, d.x - d.dx), secs_at(s, d.x));
+            s.selection = Some((a.min(b), a.max(b)));
+        }
+        Phase::Move => {}
+        Phase::Up if d.dx.abs() > 3.0 && !d.cancelled() => {
+            let range = s.selection;
+            s.set_selection(range);
+            if let Some((a, _)) = s.selection {
+                s.seek(a);
+            }
+        }
+        Phase::Up => {
+            if d.dx.abs() <= 3.0 {
+                s.selection = None;
+            }
+        }
+    })
+    .on_payload_drop_as(move |s: &mut State, m: &MediaDrag, pt: PointerEvent, _| {
+        s.drop_hover = None;
+        let at = secs_at(s, pt.x);
+        s.add_media(std::slice::from_ref(&m.0), Some(id), at);
+    })
+    .on_payload_hover(move |s: &mut State, h: &PayloadHover, _| hover(s, Some(id), h, 0.0))
+    .on_drop_files(move |s: &mut State, files, tx| {
+        let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x));
+        s.add_media(files, Some(id), at);
+    })
+    .accepts_files(daw_media::is_audio)
+}
+
+fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
+    let id = t.id;
+    let audible = mix::audible(&s.project, id);
+    let depth = s.project.depth(id);
+    row()
+        .key(format!("track-{}", id.0))
+        .w_full()
+        .h(ROW_H)
+        .on_press(move |s: &mut State| {
+            s.selected = Some(id);
+            s.item = None;
+        })
+        .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
+        .child(header(s, t, depth, audible))
+        .child(lane(s, t, audible, rows))
+        .child(el().absolute(0.0, ROW_H - 1.0).w_full().h(1.0).fill(white(0.05)))
+}
+
+fn snap_button(s: &State) -> El {
+    let grid = s.grid;
+    row()
+        .key("snap")
+        .h(28.0)
+        .px(9.0)
+        .gap(6.0)
+        .center_y()
+        .radius(8.0)
+        .fill(white(0.04))
+        .border(1.0, white(0.08))
+        .hover_fill(white(0.09))
+        .role("button")
+        .label("Grid")
+        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+            let menu = PopupMenu::picker([("4", "1/4"), ("8", "1/8"), ("16", "1/16"), ("32", "1/32")], &grid.to_string());
+            tx.popup_menu(menu, "snap", |s: &mut State, picked, _| {
+                if let Some(v) = picked.and_then(|v| v.parse().ok()) {
+                    s.grid = v;
+                }
+            });
+        })
+        .child(text("Snap").font(SMALL).color(TEXT_2))
+        .child(text(format!("1/{grid}")).font(MONO).color(AMBER_TEXT))
+}
+
+pub fn view(s: &State, height: f32) -> El {
+    let p = &s.project;
+    let width = s.lives.lane_width.get();
+    let header_row = row()
+        .w_full()
+        .h(HEADER_H)
+        .child(
+            row()
+                .w(PANEL_W)
+                .h_full()
+                .px(12.0)
+                .center_y()
+                .justify_between()
+                .child(row().gap(10.0).center_y().child(label("Tracks")).child(snap_button(s)))
+                .child(ghost_button("add-track", icon::PLUS, 28.0, "Add track (Ctrl+T)").on_press(|s: &mut State| s.add_track())),
+        )
+        .child(ruler(s, width));
+
+    let visible: Vec<&Track> = p.tracks.iter().filter(|t| !p.hidden(t.id)).collect();
+    let rows: Vec<TrackId> = visible.iter().map(|t| t.id).collect();
+    let rows_h = visible.len() as f32 * ROW_H;
+    let tail = el()
+        .key("arrange-empty")
+        .w_full()
+        .grow(1.0)
+        .min_h(ROW_H)
+        .role("button")
+        .label("Double click to add a track")
+        .on_double_press(|s: &mut State| s.add_track())
+        .on_press(|s: &mut State| {
+            s.selected = None;
+            s.item = None;
+        })
+        .on_payload_drop_as(|s: &mut State, m: &MediaDrag, pt: PointerEvent, _| {
+            s.drop_hover = None;
+            let at = secs_at(s, pt.x - PANEL_W);
+            s.add_media(std::slice::from_ref(&m.0), None, at);
+        })
+        .on_payload_hover(|s: &mut State, h: &PayloadHover, _| hover(s, None, h, PANEL_W))
+        .on_drop_files(|s: &mut State, files, tx| {
+            let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x - PANEL_W));
+            s.add_media(files, None, at);
+        })
+        .accepts_files(daw_media::is_audio);
+    let new_track_hint = matches!(s.drop_hover, Some((None, _)));
+    let tail = if p.tracks.is_empty() {
+        tail.child(
+            row().w_full().h_full().child(el().w(PANEL_W)).child(
+                kit::empty_state(icon::WAVE, "No tracks yet", "Double click here or press Ctrl+T to add one.").child(kit::text_button("first-track", "Add track", Some(CYAN)).on_press(|s: &mut State| s.add_track())),
+            ),
+        )
+    } else if new_track_hint {
+        tail.child(
+            row()
+                .absolute(PANEL_W + 12.0, 12.0)
+                .h(28.0)
+                .px(12.0)
+                .center_y()
+                .radius(8.0)
+                .fill(CYAN.alpha(0.12))
+                .border(1.0, CYAN.alpha(0.5))
+                .child(text("Drop to add a new track").font(SMALL).color(CYAN_TEXT)),
+        )
+    } else {
+        tail
+    };
+    let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(visible.iter().map(|t| track_row(s, t, &rows))).child(tail);
+
+    let grid_h = (height - HEADER_H - 1.0).max(rows_h);
+    let bars = s.bars;
+    let grid_key = (width as i32, grid_h as i32, s.view.to_bits(), bars.to_bits(), p.tempo.num);
+    let playing = s.playing;
+    let play_color = CYAN;
+    let head = Shape::new().fill(vec![[0.0, 0.0], [14.0, 0.0], [7.0, 12.0]], play_color).view_box(14.0, 12.0);
+    let playhead = el()
+        .key("playhead")
+        .pin(Some(PANEL_W - 140.0), Some(0.0), None, Some(0.0))
+        .w(154.0)
+        .live_offset(&s.lives.playhead)
+        .child(el().pin(Some(0.0), Some(HEADER_H), None, Some(0.0)).w(140.0).linear_gradient(PI / 2.0, [(0.0, play_color.alpha(0.0)), (1.0, play_color.alpha(0.09))]).opacity(if playing { 1.0 } else { 0.0 }))
+        .child(el().pin(Some(139.0), Some(30.0), None, Some(0.0)).w(2.0).fill(play_color).box_shadow(glow(play_color, 14.0, 0.9)).shadow(0.0, 36.0, play_color.alpha(0.45)))
+        .child(canvas(head).absolute(133.0, 30.0).size(14.0, 12.0));
+    let cursor_x = PANEL_W + pos_x(s, s.cursor);
+
+    el().key("arrange")
+        .grow(1.0)
+        .w_full()
+        .min_h(0.0)
+        .clip_rounded(0.0)
+        .child(memo("grid", grid_key, || canvas(grid(p, width, grid_h, s.view, bars)).absolute(PANEL_W, HEADER_H).size(width, grid_h)))
+        .children(selection_x(s).map(|(x0, x1)| {
+            el().key("selection")
+                .motion(Spring::NONE)
+                .absolute(PANEL_W + x0, HEADER_H)
+                .size(x1 - x0, grid_h)
+                .fill(CYAN.alpha(0.06))
+                .child(el().absolute(0.0, 0.0).size(1.0, grid_h).fill(CYAN.alpha(0.5)))
+                .child(el().absolute(x1 - x0 - 1.0, 0.0).size(1.0, grid_h).fill(CYAN.alpha(0.5)))
+        }))
+        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(white(0.07))).child(rows))
+        .children((0..p.markers.len()).filter_map(|i| {
+            let x = pos_x(s, marker_at(s, i));
+            (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, HEADER_H).size(1.0, grid_h).fill(MARKER.alpha(0.4))))
+        }))
+        .children((cursor_x >= PANEL_W).then(|| exact(el().key("edit-cursor").absolute(cursor_x, HEADER_H).size(1.0, grid_h).fill(white(0.22)))))
+        .child(playhead)
+}

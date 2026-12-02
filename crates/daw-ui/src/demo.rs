@@ -1,0 +1,88 @@
+//! Synthesised clips for headless scenes, so screenshots show real waveforms without files.
+
+use crate::app::State;
+use daw_media::Clip;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+const RATE: u32 = 48_000;
+
+fn clip(name: &str, secs: f64, f: impl Fn(f64, &mut u32) -> f32) -> Arc<Clip> {
+    let frames = (secs * RATE as f64) as usize;
+    let mut seed = 0x9E37_79B9u32;
+    let mono: Vec<f32> = (0..frames).map(|i| f(i as f64 / RATE as f64, &mut seed)).collect();
+    Arc::new(Clip::from_planes(PathBuf::from(format!("demo/{name}.wav")), RATE, [mono.clone(), mono]))
+}
+
+fn noise(seed: &mut u32) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 17;
+    *seed ^= *seed << 5;
+    *seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+}
+
+pub fn items(s: &mut State) {
+    let beat = s.project.tempo.beat_secs();
+    let tau = std::f64::consts::TAU;
+    let drums = clip("Drums", 16.0, move |t, seed| {
+        let b = t % beat;
+        let kick = (tau * (50.0 + 90.0 * (-b * 30.0).exp()) * b).sin() * (-b * 8.0).exp();
+        let h = (t + beat / 2.0) % beat;
+        (kick * 0.9 + noise(seed) as f64 * 0.25 * (-h * 40.0).exp()) as f32
+    });
+    let bass = clip("Bass", 16.0, move |t, _| {
+        let note = [55.0, 55.0, 65.4, 49.0][((t / (beat * 4.0)) as usize) % 4];
+        ((tau * note * t).sin() * 0.6 * (0.6 + 0.4 * (-(t % beat) * 6.0).exp())) as f32
+    });
+    let pad = clip("Pad", 12.0, move |t, _| {
+        let swell = (t / 12.0 * std::f64::consts::PI).sin();
+        ([220.0, 277.2, 329.6].iter().map(|f| (tau * f * t).sin()).sum::<f64>() * 0.22 * swell) as f32
+    });
+    let vox = clip("Vocal", 6.0, move |t, seed| {
+        let phrase = ((t * 1.7).sin().abs() * (t * 0.6).sin().abs()).powf(0.6);
+        ((tau * 196.0 * t).sin() * 0.5 + noise(seed) as f64 * 0.12) as f32 * phrase as f32
+    });
+    let bar = s.project.tempo.bar_secs();
+    for (c, at) in [(drums, 0.0), (bass, 0.0), (pad, bar * 2.0), (vox, bar * 4.0)] {
+        let path = c.path.clone();
+        s.media.insert(c);
+        s.selected = s.project.tracks.last().map(|t| t.id);
+        s.add_media(&[path], None, at);
+    }
+    let vox_track = s.project.tracks[3].id;
+    let second = s.project.track(vox_track).map(|t| t.items[0].clone()).unwrap();
+    s.add_media(&[second.audio_path().unwrap().to_path_buf()], Some(vox_track), bar * 10.0);
+    let r = crate::media::ItemRef { track: vox_track, index: 1 };
+    s.add_take(r, PathBuf::from("demo/Pad.wav"));
+    s.set_take(r, 0);
+    s.set_item_color(r, Some(daw_core::PALETTE[5]));
+    s.cursor = bar * 6.0;
+}
+
+/// The items demo plus a synth track with a chord progression open in the piano roll.
+pub fn midi(s: &mut State) {
+    items(s);
+    s.add_track();
+    let id = s.project.tracks.last().map(|t| t.id).expect("a track was added");
+    s.edit("Rename", daw_core::Edit::Rename { id, name: "Keys".into() });
+    s.selected = Some(id);
+    s.cursor = 0.0;
+    s.new_midi_item();
+    let chords: [[u8; 3]; 4] = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
+    let mut notes = Vec::new();
+    for (bar, chord) in chords.iter().enumerate() {
+        for (k, &p) in chord.iter().enumerate() {
+            notes.push(daw_core::Note { start: bar as f64 * 2.0, length: 1.75, pitch: p, velocity: 70 + 15 * k as u8 });
+        }
+        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 0.5, length: 0.25, pitch: chord[2] + 12, velocity: 110 });
+        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 1.0, length: 0.5, pitch: chord[1] + 12, velocity: 90 });
+    }
+    if let Some(r) = s.item
+        && let Some(mut item) = s.item(r).cloned()
+    {
+        if let Some(list) = item.notes_mut() {
+            *list = notes;
+        }
+        s.set_item("Notes", r, item);
+    }
+}

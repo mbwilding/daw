@@ -1,0 +1,151 @@
+//! Draggable value controls. Each reports a gesture so the caller can make a whole drag one
+//! undo step.
+
+use super::scale;
+use crate::theme::*;
+use rune_ui::{Color, Drag, El, LineCap, Phase, Shape, canvas, el, row};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gesture {
+    Begin,
+    Update,
+    Commit,
+    Cancel,
+    /// A single complete change, from a key or a double click.
+    Step,
+}
+
+type OnChange<S, T> = Rc<dyn Fn(&mut S, T, Gesture)>;
+
+fn drag<S: 'static, T: Copy + 'static>(e: El, start: f32, from: impl Fn(f32, &Drag) -> T + 'static, initial: T, on: OnChange<S, T>) -> El {
+    e.on_drag(move |s: &mut S, d: &mut Drag, _| match d.phase {
+        Phase::Down => {
+            d.data = start;
+            on(s, initial, Gesture::Begin);
+        }
+        Phase::Move => on(s, from(d.data, d), Gesture::Update),
+        Phase::Up if d.cancelled() => on(s, initial, Gesture::Cancel),
+        Phase::Up => on(s, from(d.data, d), Gesture::Commit),
+    })
+}
+
+/// A vertical volume fader on the shared meter scale. `height` is the thumb's travel.
+pub fn fader<S: 'static>(key: &str, db: f32, height: f32, color: Color, aria: &str, on: impl Fn(&mut S, f32, Gesture) + 'static) -> El {
+    let on: OnChange<S, f32> = Rc::new(on);
+    let top = scale::db_to_top(db);
+    let y = top * height;
+    let (step, reset) = (on.clone(), on.clone());
+    let body = el()
+        .key(key)
+        .grow(1.0)
+        .h(height)
+        .role("slider")
+        .focusable(true)
+        .label(format!("{aria} {}", scale::db_text(db)))
+        .child(el().absolute(0.0, 0.0).w_full().h(height).center().child(el().w(4.0).h_full().radius(2.0).fill(white(0.08))))
+        .child(el().absolute(0.0, y).w_full().h(height - y).center().child(el().w(4.0).h_full().radius(2.0).fill(color.alpha(0.55))))
+        .child(
+            el().absolute(0.0, y - 9.0).w_full().h(18.0).center().child(
+                row()
+                    .size(34.0, 18.0)
+                    .radius(5.0)
+                    .gradient(THUMB_TOP, KNOB)
+                    .border(1.0, white(0.25))
+                    .shadow(4.0, 10.0, SHADOW)
+                    .center()
+                    .child(el().w(22.0).h(2.0).fill(color).box_shadow(glow(color, 6.0, 1.0))),
+            ),
+        )
+        .on_step(move |s: &mut S, delta, _| step(s, (db.max(-60.0) + delta as f32 * 0.5).min(daw_core::mix::MAX_DB), Gesture::Step))
+        .on_double_press(move |s: &mut S| reset(s, 0.0, Gesture::Step));
+    drag(body, top, |start, d| scale::top_to_db((start + d.dy / d.h.max(1.0)).clamp(0.0, 1.0)), db, on)
+}
+
+/// A compact fader for docked strips.
+pub fn mini_fader<S: 'static>(key: &str, db: f32, height: f32, color: Color, aria: &str, on: impl Fn(&mut S, f32, Gesture) + 'static) -> El {
+    let on: OnChange<S, f32> = Rc::new(on);
+    let top = scale::db_to_top(db);
+    let y = top * height;
+    let (step, reset) = (on.clone(), on.clone());
+    let body = el()
+        .key(key)
+        .grow(1.0)
+        .h(height)
+        .role("slider")
+        .focusable(true)
+        .label(format!("{aria} {}", scale::db_text(db)))
+        .child(el().absolute(0.0, 0.0).w_full().h(height).center().child(el().w(3.0).h_full().radius(2.0).fill(white(0.08))))
+        .child(el().absolute(0.0, y).w_full().h(height - y).center().child(el().w(3.0).h_full().radius(2.0).fill(color.alpha(0.55))))
+        .child(
+            el().absolute(0.0, y - 7.0).w_full().h(14.0).center().child(
+                row().size(26.0, 14.0).radius(4.0).gradient(THUMB_TOP, KNOB).border(1.0, white(0.25)).center().child(el().w(16.0).h(2.0).fill(color).box_shadow(glow(color, 5.0, 1.0))),
+            ),
+        )
+        .on_step(move |s: &mut S, delta, _| step(s, (db.max(-60.0) + delta as f32 * 0.5).min(daw_core::mix::MAX_DB), Gesture::Step))
+        .on_double_press(move |s: &mut S| reset(s, 0.0, Gesture::Step));
+    drag(body, top, |start, d| scale::top_to_db((start + d.dy / d.h.max(1.0)).clamp(0.0, 1.0)), db, on)
+}
+
+fn arc(a0: f32, a1: f32, r: f32) -> Vec<[f32; 2]> {
+    (0..=32)
+        .map(|k| {
+            let a = a0 + (a1 - a0) * k as f32 / 32.0;
+            [20.0 + r * a.cos(), 20.0 + r * a.sin()]
+        })
+        .collect()
+}
+
+/// A pan knob from -1 (left) to 1 (right). Drag up or down to turn it.
+pub fn pan_knob<S: 'static>(key: &str, pan: f32, color: Color, aria: &str, on: impl Fn(&mut S, f32, Gesture) + 'static) -> El {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let on: OnChange<S, f32> = Rc::new(on);
+    let start = PI * 0.75;
+    let top = -FRAC_PI_2;
+    let value = top + pan * PI * 0.75;
+    let mut s = Shape::new().stroke(arc(start, start + PI * 1.5, 15.0), 4.0, white(0.08));
+    if pan.abs() > 0.001 {
+        s = s.stroke(arc(top.min(value), top.max(value), 15.0), 4.0, color);
+    }
+    s = s.fill(arc(0.0, TAU, 9.0), KNOB).line([20.0, 20.0], [20.0 + 9.0 * value.cos(), 20.0 + 9.0 * value.sin()], 2.0, LineCap::Round, TEXT);
+    let (step, reset) = (on.clone(), on.clone());
+    let body = canvas(s.view_box(40.0, 40.0))
+        .key(key)
+        .size(40.0, 40.0)
+        .role("slider")
+        .focusable(true)
+        .label(format!("{aria} {}", pan_text(pan)))
+        .help(aria)
+        .on_step(move |s: &mut S, delta, _| step(s, (pan + delta as f32 * 0.05).clamp(-1.0, 1.0), Gesture::Step))
+        .on_double_press(move |s: &mut S| reset(s, 0.0, Gesture::Step));
+    drag(body, pan, |start, d| (start - d.dy / 120.0).clamp(-1.0, 1.0), pan, on)
+}
+
+pub fn pan_text(pan: f32) -> String {
+    if pan.abs() < 0.005 { "C".into() } else { format!("{}{:.0}", if pan < 0.0 { "L" } else { "R" }, pan.abs() * 100.0) }
+}
+
+/// How a dragged number moves: change per point of travel, limits, and the double click value.
+#[derive(Clone, Copy, Debug)]
+pub struct NumberRange {
+    pub per_point: f64,
+    pub min: f64,
+    pub max: f64,
+    pub reset: f64,
+}
+
+/// A number edited by dragging up or down, such as tempo.
+pub fn drag_number<S: 'static>(key: &str, value: f64, r: NumberRange, face: El, aria: &str, on: impl Fn(&mut S, f64, Gesture) + 'static) -> El {
+    let NumberRange { per_point, min, max, reset: reset_to } = r;
+    let on: OnChange<S, f64> = Rc::new(on);
+    let (step, reset) = (on.clone(), on.clone());
+    let body = face
+        .key(key)
+        .role("slider")
+        .focusable(true)
+        .label(aria)
+        .help(format!("{aria}: drag up or down, double click to reset"))
+        .on_step(move |s: &mut S, delta, _| step(s, (value + delta as f64).clamp(min, max), Gesture::Step))
+        .on_double_press(move |s: &mut S| reset(s, reset_to, Gesture::Step));
+    drag(body, value as f32, move |start, d| ((start as f64 - d.dy as f64 * per_point).clamp(min, max) * 100.0).round() / 100.0, value, on)
+}

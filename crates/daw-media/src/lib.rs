@@ -1,0 +1,139 @@
+//! Media: decoding and resampling audio files, waveform peaks, and a background loading pool.
+
+mod clip;
+mod decode;
+mod peaks;
+mod pool;
+mod write;
+
+pub use clip::{Clip, PAGE, Page, Pinned};
+pub use decode::{STREAM_ABOVE_SECS, decode, load, prune_cache};
+pub use peaks::{Column, Peaks};
+pub use pool::{Pool, Status, Wake};
+pub use write::{WavFormat, write_wav};
+
+pub const AUDIO_EXTENSIONS: [&str; 10] = ["wav", "wave", "flac", "mp3", "ogg", "oga", "aif", "aiff", "m4a", "caf"];
+
+#[derive(Debug, thiserror::Error)]
+pub enum MediaError {
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("unsupported format: {0}")]
+    Unsupported(String),
+    #[error("could not decode: {0}")]
+    Decode(String),
+}
+
+pub fn is_audio(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| AUDIO_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn wav(path: &std::path::Path, rate: u32, channels: u16, frames: usize, f: impl Fn(usize, u16) -> f32) {
+        let data_len = frames as u32 * channels as u32 * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&channels.to_le_bytes());
+        b.extend_from_slice(&rate.to_le_bytes());
+        b.extend_from_slice(&(rate * channels as u32 * 2).to_le_bytes());
+        b.extend_from_slice(&(channels * 2).to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        for i in 0..frames {
+            for c in 0..channels {
+                b.extend_from_slice(&((f(i, c) * 32767.0) as i16).to_le_bytes());
+            }
+        }
+        std::fs::write(path, b).unwrap();
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("daw-media-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn decodes_stereo_at_the_same_rate() {
+        let path = temp("stereo.wav");
+        wav(&path, 48_000, 2, 4800, |i, c| if c == 0 { 0.5 } else { -0.25 * (i % 2) as f32 });
+        let clip = decode(&path, 48_000).unwrap();
+        assert_eq!(clip.frames(), 4800);
+        assert!((clip.frame(100).unwrap()[0] - 0.5).abs() < 1e-3);
+        assert!((clip.frame(101).unwrap()[1] + 0.25).abs() < 1e-3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn mono_is_resampled_to_both_sides() {
+        let path = temp("mono.wav");
+        let tone = |i: usize, _| (i as f32 * std::f32::consts::TAU * 440.0 / 44_100.0).sin() * 0.8;
+        wav(&path, 44_100, 1, 44_100, tone);
+        let clip = decode(&path, 48_000).unwrap();
+        assert!((clip.frames() as i64 - 48_000).abs() < 64, "{} frames", clip.frames());
+        assert_eq!(clip.source_rate, 44_100);
+        assert!((0..clip.frames()).all(|i| clip.frame(i).is_some_and(|[l, r]| l == r)));
+        let peak = (2000..46_000).fold(0.0f32, |m, i| m.max(clip.frame(i).unwrap()[0].abs()));
+        assert!((peak - 0.8).abs() < 0.02, "peak {peak}");
+        let cols = clip.peaks.columns(0.0, clip.frames() as f64, 10);
+        assert!(cols.iter().all(|[lo, hi]| *hi > 0.7 && *lo < -0.7));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn written_wavs_decode_back() {
+        for format in [WavFormat::Float32, WavFormat::Int24, WavFormat::Int16] {
+            let path = temp(&format!("{format:?}.wav"));
+            let data: Vec<f32> = (0..2000).map(|i| if i % 2 == 0 { 0.5 } else { -0.25 }).collect();
+            write_wav(&path, 44_100, &data, format).unwrap();
+            let clip = decode(&path, 44_100).unwrap();
+            assert_eq!(clip.frames(), 1000);
+            let [l, r] = clip.frame(10).unwrap();
+            assert!((l - 0.5).abs() < 1e-3 && (r + 0.25).abs() < 1e-3, "{format:?}");
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn long_files_stream_from_the_cache() {
+        let path = temp("long.wav");
+        let dir = temp("cache");
+        let _ = std::fs::remove_dir_all(&dir);
+        let frames = PAGE * 3 + 100;
+        wav(&path, 48_000, 2, frames, |i, c| if c == 0 { (i % 100) as f32 / 200.0 } else { -0.25 });
+        STREAM_ABOVE_SECS.store(0, std::sync::atomic::Ordering::Relaxed);
+        let clip = load(&path, 48_000, Some(&dir)).unwrap();
+        assert!(clip.is_streamed());
+        assert_eq!(clip.frames(), frames);
+        assert_eq!(clip.frame(PAGE + 7), None, "nothing loaded yet");
+        clip.ensure(PAGE..PAGE * 2 + 1).unwrap();
+        assert!(!clip.resident(0) && clip.resident(1) && clip.resident(2) && !clip.resident(3));
+        let [l, r] = clip.frame(PAGE + 7).unwrap();
+        assert!((l - ((PAGE + 7) % 100) as f32 / 200.0).abs() < 1e-3 && (r + 0.25).abs() < 1e-3);
+        clip.ensure(0..frames).unwrap();
+        assert!(clip.frame(frames - 1).is_some());
+        // SAFETY: nothing else reads this clip.
+        assert!(unsafe { clip.evict(1) }.is_some());
+        assert!(!clip.resident(1));
+        let again = load(&path, 48_000, Some(&dir)).unwrap();
+        assert!(again.is_streamed());
+        assert_eq!(again.peaks.base(), clip.peaks.base());
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn junk_is_an_error() {
+        let path = temp("junk.wav");
+        std::fs::write(&path, b"not audio").unwrap();
+        assert!(decode(&path, 48_000).is_err());
+        let _ = std::fs::remove_file(path);
+    }
+}

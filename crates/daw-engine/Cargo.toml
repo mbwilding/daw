@@ -1,0 +1,16 @@
+[package]
+name = "daw-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+daw-core.workspace = true
+daw-media.workspace = true
+cpal = "0.18.2"
+rtrb = "0.4.1"
+triple_buffer = "9.0.1"
+rustfft = "6.4.1"
+assert_no_alloc = "1.1.2"
+hound = "3.5.1"
+midir = "0.11.2"

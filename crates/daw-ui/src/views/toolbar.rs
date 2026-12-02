@@ -1,0 +1,112 @@
+use super::menus;
+use crate::app::{Screen, State};
+use crate::kit::{self, icon, icon_button, pill, segmented, vrule};
+use crate::theme::*;
+use daw_core::{Edit, tempo};
+use rune_ui::{El, PopupMenu, Tx, col, el, row, text};
+
+fn logo() -> El {
+    row().size(38.0, 38.0).center().gap(2.0).radius(11.0).gradient(hex(0x1A2030), hex(0x0E1118)).border(1.0, white(0.1)).children(
+        [(CYAN, 10.0), (VIOLET, 18.0), (TEAL, 13.0), (hex(0xFF5C8A), 7.0)].into_iter().map(|(c, h)| el().size(3.0, h).radius(1.5).fill(c).box_shadow(glow(c, 6.0, 0.8))),
+    )
+}
+
+fn menu_bar(full: bool) -> El {
+    if !full {
+        return row()
+            .key("menu-all")
+            .size(34.0, 34.0)
+            .center()
+            .radius(8.0)
+            .hover_fill(white(0.06))
+            .role("button")
+            .label("Menu")
+            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+                let menu = menus::MENUS.iter().fold(PopupMenu::new(), |m, name| m.submenu(*name, menus::build(s, name)));
+                tx.popup_menu(menu, "menu-all", |s: &mut State, picked, tx| {
+                    if let Some(id) = picked {
+                        menus::pick(s, id, tx);
+                    }
+                });
+            })
+            .child(icon::MENU.el(16.0, MENU));
+    }
+    row().children(menus::MENUS.iter().map(|&name| {
+        let key = format!("menu-{name}");
+        let anchor = key.clone();
+        row()
+            .key(key)
+            .px(7.0)
+            .py(6.0)
+            .radius(6.0)
+            .hover_fill(white(0.06))
+            .role("button")
+            .label(name)
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| menus::open(s, name, anchor.clone(), tx))
+            .child(text(name).font(BODY).color(MENU))
+    }))
+}
+
+fn transport(s: &State) -> El {
+    let playing = s.playing;
+    row()
+        .gap(6.0)
+        .child(icon_button("to-start", icon::TO_START, [40.0, 40.0], None, "Go to start").on_press(|s: &mut State| s.seek(0.0)))
+        .child(icon_button("stop", icon::STOP, [40.0, 40.0], None, "Stop").on_press(|s: &mut State| s.stop()))
+        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, [52.0, 40.0], playing.then_some(CYAN), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.set_playing(!s.playing)))
+        .child(icon_button("record", icon::RECORD, [40.0, 40.0], s.is_recording().then_some(REC), if s.is_recording() { "Stop recording (R)" } else { "Record (R)" }).on_press(|s: &mut State| s.toggle_record()))
+        .child(icon_button("loop", icon::LOOP, [40.0, 40.0], s.project.looping.then_some(AMBER), "Loop").on_press(|s: &mut State| s.toggle_loop()))
+        .child(icon_button("metronome", icon::METRONOME, [40.0, 40.0], s.project.metronome.then_some(VIOLET), "Metronome").on_press(|s: &mut State| s.toggle_metronome()))
+}
+
+fn time(s: &State) -> El {
+    let bpm = s.project.tempo.bpm;
+    let tempo_face = col().gap(4.0).child(text(format!("{bpm:.2}")).font(MONO_MID).color(TEXT)).child(text(format!("BPM · {}/{}", s.project.tempo.num, s.project.tempo.den)).font(TINY).color(FAINT));
+    row()
+        .gap(16.0)
+        .py(7.0)
+        .px(16.0)
+        .radius(11.0)
+        .fill(WELL)
+        .border(1.0, white(0.07))
+        .center_y()
+        .child(col().gap(4.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT).live_text(&s.lives.bbt)).child(text("00:00.000").key("clock").font(MONO).color(FAINT).live_text(&s.lives.clock)))
+        .child(vrule(34.0))
+        .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", |s: &mut State, bpm, g| s.gesture("Tempo", Edit::Tempo { bpm }, g)))
+}
+
+fn status(s: &State, width: f32) -> El {
+    let (summary, ok) = s.device_summary();
+    let cpu = row()
+        .gap(6.0)
+        .center_y()
+        .child(text("CPU").font(MONO).color(DIM))
+        .child(kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL))
+        .child(text("0%").key("cpu").font(MONO).color(DIM).w(32.0).live_text(&s.lives.cpu));
+    let mut p = pill().key("status").role("button").label("Audio device settings").hover_fill(white(0.06)).on_press(|s: &mut State| s.open_audio_settings());
+    if width >= 1240.0 || !ok {
+        p = p.child(text(summary).font(MONO).color(if ok { DIM } else { AMBER_TEXT }));
+    }
+    p.child(cpu)
+}
+
+pub fn view(s: &State, width: f32) -> El {
+    let dirty = if s.history.dirty() { " •" } else { "" };
+    row()
+        .key("toolbar")
+        .w_full()
+        .px(16.0)
+        .py(9.0)
+        .gap(12.0)
+        .center_y()
+        .fill(PANEL.alpha(0.78))
+        .backdrop_blur(18.0)
+        .child(row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT)).child(text("/").font(BODY).color(SUBTLE)).child(text(format!("{}{dirty}", s.project.name)).font(BODY).color(TEXT_2).max_w(200.0).truncate()))
+        .child(menu_bar(width >= 1560.0))
+        .child(el().grow(1.0))
+        .child(segmented(&[(Screen::Arrange, "Arrange"), (Screen::Mixer, "Mixer")], s.screen, |s: &mut State, v| s.screen = v))
+        .child(transport(s))
+        .child(time(s))
+        .child(el().grow(1.0))
+        .child(status(s, width))
+}

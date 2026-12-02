@@ -1,0 +1,732 @@
+use crate::kit::Gesture;
+use crate::lives::Lives;
+use crate::media::{ItemDrag, ItemRef, Pending};
+use crate::views::{self, browser::Browser};
+use daw_core::{Edit, History, Project, Settings, TrackId, file};
+use daw_engine::Engine;
+use daw_media::Pool;
+use rune_ui::{AppSpec, Cx, El, FileDialogOptions, Key, KeyEvent, TextEdit, Tx, Waker};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Screen {
+    Arrange,
+    Mixer,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Dock {
+    Mixer,
+    Midi,
+    Fx,
+    Routing,
+    Analyser,
+}
+
+#[derive(Default, Debug)]
+pub struct Options {
+    pub project: Option<PathBuf>,
+}
+
+static OPTIONS: OnceLock<Options> = OnceLock::new();
+static WINDOWED: AtomicBool = AtomicBool::new(false);
+
+pub struct State {
+    pub project: Project,
+    pub history: History,
+    pub path: Option<PathBuf>,
+    pub engine: Option<Engine>,
+    pub lives: Lives,
+    pub screen: Screen,
+    pub dock: Dock,
+    pub selected: Option<TrackId>,
+    pub renaming: Option<TrackId>,
+    pub rename: TextEdit,
+    pub grid: u32,
+    pub bars: f32,
+    /// The first bar in view.
+    pub view: f64,
+    pub cursor: f64,
+    pub playing: bool,
+    pub browser: Browser,
+    pub notice: Option<String>,
+    pub media: Pool,
+    pub media_seen: u64,
+    pub pending: Vec<Pending>,
+    pub item: Option<ItemRef>,
+    pub item_drag: Option<ItemDrag>,
+    pub drop_hover: Option<(Option<TrackId>, f64)>,
+    pub selection: Option<(f64, f64)>,
+    /// A marker being dragged and how far, in points.
+    pub marker_drag: Option<(usize, f32)>,
+    pub preview: Option<(PathBuf, bool)>,
+    pub preview_playing: bool,
+    pub waker: Option<Waker>,
+    pub rendering: Option<std::sync::mpsc::Receiver<Result<(PathBuf, f64), String>>>,
+    pub settings: Settings,
+    pub audio_dialog: Option<views::audio::AudioDialog>,
+    pub recovery: Option<crate::autosave::Recovery>,
+    pub autosave: crate::autosave::Autosave,
+    pub recording: Option<crate::recording::Rec>,
+    pub piano: crate::views::piano::Piano,
+    /// What to draw as being recorded, in seconds.
+    pub rec_span: Option<(f64, f64)>,
+    gesture: Option<(String, Edit)>,
+    last_t: f64,
+    lane_seen: f32,
+    title: String,
+}
+
+impl State {
+    pub(crate) fn new() -> Self {
+        let mut s = Self {
+            project: Project::default(),
+            history: History::default(),
+            path: None,
+            engine: None,
+            lives: Lives::new(),
+            screen: Screen::Arrange,
+            dock: Dock::Mixer,
+            selected: None,
+            renaming: None,
+            rename: TextEdit::new(""),
+            grid: 16,
+            bars: 32.0,
+            view: 0.0,
+            cursor: 0.0,
+            playing: false,
+            browser: Browser::new(),
+            notice: None,
+            media: Pool::new(48_000, workers(), None, Arc::new(|| {})),
+            media_seen: 0,
+            pending: Vec::new(),
+            item: None,
+            item_drag: None,
+            drop_hover: None,
+            selection: None,
+            marker_drag: None,
+            preview: None,
+            preview_playing: false,
+            waker: None,
+            rendering: None,
+            settings: Settings::default(),
+            audio_dialog: None,
+            recovery: None,
+            autosave: Default::default(),
+            recording: None,
+            piano: Default::default(),
+            rec_span: None,
+            gesture: None,
+            last_t: 0.0,
+            lane_seen: 0.0,
+            title: String::new(),
+        };
+        if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
+            s.open_path(&path);
+        }
+        s
+    }
+
+    pub fn sync(&mut self) {
+        for path in self.project.media() {
+            self.media.request(path);
+        }
+        if let Some(e) = self.engine.as_mut() {
+            let media = &self.media;
+            e.sync(&self.project, |p| media.get(p));
+        }
+    }
+
+    pub fn edit(&mut self, label: &str, edit: Edit) {
+        match self.history.apply(&mut self.project, label, edit) {
+            Ok(()) => self.sync(),
+            Err(e) => self.notice = Some(e.to_string()),
+        }
+    }
+
+    /// Apply a continuous change, such as a fader drag, as one undo step.
+    pub fn gesture(&mut self, label: &str, edit: Edit, g: Gesture) {
+        match g {
+            Gesture::Step => return self.edit(label, edit),
+            Gesture::Begin => {
+                if let Ok(inverse) = edit.apply(&mut self.project) {
+                    self.gesture = Some((label.to_string(), inverse));
+                }
+                return;
+            }
+            Gesture::Update => {
+                let _ = edit.apply(&mut self.project);
+            }
+            Gesture::Commit => {
+                let _ = edit.apply(&mut self.project);
+                if let Some((label, inverse)) = self.gesture.take() {
+                    self.history.record(label, inverse);
+                }
+            }
+            Gesture::Cancel => {
+                if let Some((_, inverse)) = self.gesture.take() {
+                    let _ = inverse.apply(&mut self.project);
+                }
+            }
+        }
+        self.sync();
+    }
+
+    pub fn touch(&mut self) {
+        self.history.touch();
+        self.sync();
+    }
+
+    pub fn add_track(&mut self) {
+        let mut track = self.project.new_track();
+        let (index, parent) = match self.selected.and_then(|id| self.project.index_of(id)) {
+            Some(i) => (i + 1, self.project.tracks[i].parent),
+            None => (self.project.tracks.len(), None),
+        };
+        track.parent = parent;
+        let id = track.id;
+        self.edit("Add track", Edit::InsertTrack { index, track: Box::new(track) });
+        self.selected = Some(id);
+    }
+
+    pub fn delete_track(&mut self, id: TrackId) {
+        let next = self.project.index_of(id).and_then(|i| self.project.tracks.get(i + 1).or(i.checked_sub(1).and_then(|j| self.project.tracks.get(j)))).map(|t| t.id);
+        let edit = Edit::remove_track(&self.project, id);
+        self.edit("Delete track", edit);
+        if self.item.is_some_and(|r| r.track == id) {
+            self.item = None;
+        }
+        if self.selected == Some(id) {
+            self.selected = next;
+        }
+    }
+
+    /// Put a track inside the folder of the track above it.
+    pub fn indent(&mut self, id: TrackId) {
+        let Some(i) = self.project.index_of(id).filter(|&i| i > 0) else { return };
+        let above = self.project.tracks[i - 1].id;
+        let depth = self.project.depth(id);
+        let mut parent = Some(above);
+        while let Some(p) = parent {
+            if self.project.depth(p) <= depth {
+                break;
+            }
+            parent = self.project.track(p).and_then(|t| t.parent);
+        }
+        if parent.is_some() && parent != Some(id) {
+            self.edit("Move into folder", Edit::Parent { id, parent });
+        }
+    }
+
+    pub fn outdent(&mut self, id: TrackId) {
+        if let Some(p) = self.project.track(id).and_then(|t| t.parent) {
+            let parent = self.project.track(p).and_then(|t| t.parent);
+            self.edit("Move out of folder", Edit::Parent { id, parent });
+        }
+    }
+
+    pub fn start_rename(&mut self, id: TrackId, tx: &mut Tx) {
+        if let Some(t) = self.project.track(id) {
+            self.rename = TextEdit::new(t.name.clone());
+            self.renaming = Some(id);
+            tx.focus("rename", false);
+        }
+    }
+
+    pub fn finish_rename(&mut self) {
+        if let Some(id) = self.renaming.take() {
+            let name = self.rename.text.trim().to_string();
+            if !name.is_empty() && self.project.track(id).is_some_and(|t| t.name != name) {
+                self.edit("Rename track", Edit::Rename { id, name });
+            }
+        }
+    }
+
+    pub fn set_playing(&mut self, on: bool) {
+        if !on && self.is_recording() {
+            return self.stop_record();
+        }
+        if let Some(e) = self.engine.as_mut() {
+            if on { e.play() } else { e.pause() }
+        }
+        self.playing = on;
+    }
+
+    pub fn stop(&mut self) {
+        if self.is_recording() {
+            return self.stop_record();
+        }
+        if let Some(e) = self.engine.as_mut() {
+            e.stop();
+        }
+        self.playing = false;
+        self.lives.place_playhead(&self.project, self.cursor, self.bars);
+    }
+
+    pub fn seek(&mut self, secs: f64) {
+        let secs = secs.max(0.0);
+        self.cursor = secs;
+        if let Some(e) = self.engine.as_mut() {
+            e.seek(secs);
+        }
+        self.lives.place_playhead(&self.project, secs, self.bars);
+    }
+
+    pub fn toggle_loop(&mut self) {
+        self.project.looping = !self.project.looping;
+        self.touch();
+    }
+
+    pub fn toggle_metronome(&mut self) {
+        self.project.metronome = !self.project.metronome;
+        self.touch();
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(label) = self.history.undo(&mut self.project) {
+            self.notice = Some(format!("Undid {label}"));
+            self.after_history();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(label) = self.history.redo(&mut self.project) {
+            self.notice = Some(format!("Redid {label}"));
+            self.after_history();
+        }
+    }
+
+    fn after_history(&mut self) {
+        if self.selected.is_some_and(|id| self.project.track(id).is_none()) {
+            self.selected = None;
+        }
+        if self.item.is_some_and(|r| self.item(r).is_none()) {
+            self.item = None;
+        }
+        self.sync();
+    }
+
+    /// Zoom by `factor` keeping the bar at `anchor` points into the lane still.
+    pub fn zoom(&mut self, factor: f32, anchor: f32) {
+        let lane = self.lives.lane_width.get().max(1.0);
+        let at = self.view + (anchor / lane * self.bars) as f64;
+        self.bars = (self.bars * factor).clamp(0.5, 1024.0);
+        self.view = (at - (anchor / lane * self.bars) as f64).max(0.0);
+        self.after_view();
+    }
+
+    pub fn scroll(&mut self, points: f32) {
+        let lane = self.lives.lane_width.get().max(1.0);
+        self.view = (self.view + (points / lane * self.bars) as f64).max(0.0);
+        self.after_view();
+    }
+
+    /// Fit the whole project, or 32 bars when it is shorter.
+    pub fn zoom_to_fit(&mut self) {
+        let end = self.project.tempo.to_bars(self.project.end()) as f32;
+        self.bars = ((end * 1.05 + 1.0).ceil()).max(32.0);
+        self.view = 0.0;
+        self.after_view();
+    }
+
+    fn after_view(&mut self) {
+        self.lives.view.set(self.view);
+        let secs = if self.playing { self.engine.as_mut().map_or(self.cursor, |e| e.secs()) } else { self.cursor };
+        self.lives.place_playhead(&self.project, secs, self.bars);
+    }
+
+    /// A wheel over the timeline: zoom with the command key, scroll sideways with shift or a
+    /// sideways swipe. Plain vertical scrolling is left to the track list unless `ruler`.
+    pub fn wheel(&mut self, x: f32, dx: f32, dy: f32, ruler: bool, zoom: bool, shift: bool) -> bool {
+        if zoom {
+            self.zoom((dy * 0.004).exp(), x);
+        } else if shift && dx == 0.0 {
+            self.scroll(-dy);
+        } else if dx.abs() > dy.abs() {
+            self.scroll(-dx);
+        } else if ruler {
+            self.zoom((dy * 0.004).exp(), x);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    pub fn new_project(&mut self) {
+        self.replace(Project::default(), None);
+    }
+
+    pub fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
+        self.replace(project, path);
+    }
+
+    pub fn open_audio_settings(&mut self) {
+        self.audio_dialog = Some(views::audio::AudioDialog::new(&self.settings.audio));
+    }
+
+    /// Save the dialog's choices and reopen the audio device with them.
+    pub fn save_settings(&mut self) {
+        if let Some(path) = crate::dirs::settings()
+            && let Err(e) = self.settings.save(&path)
+        {
+            self.notice = Some(format!("Could not save settings: {e}"));
+        }
+    }
+
+    pub fn apply_audio(&mut self) {
+        let Some(d) = self.audio_dialog.take() else { return };
+        self.settings.audio = d.draft;
+        self.save_settings();
+        self.restart_audio();
+    }
+
+    pub fn restart_audio(&mut self) {
+        let Some(wake) = self.waker.clone() else { return };
+        self.preview = None;
+        self.playing = false;
+        self.engine = None;
+        let engine = Engine::start(&self.project, &self.settings.audio, wake.clone());
+        let rate = engine.info().sample_rate;
+        if rate != self.media.rate() {
+            self.media = Pool::new(rate, workers(), crate::dirs::cache(), wake);
+            self.media_seen = 0;
+            self.requeue_pending();
+        }
+        self.notice = Some(match (&engine.info().error, &engine.info().note) {
+            (Some(e), _) => format!("Audio: {e}"),
+            (None, Some(n)) => format!("Audio: {n}"),
+            (None, None) => format!("Audio: {} at {:.1} kHz", engine.info().name, rate as f32 / 1000.0),
+        });
+        self.engine = Some(engine);
+        self.sync();
+        let at = self.cursor;
+        self.seek(at);
+    }
+
+    fn replace(&mut self, project: Project, path: Option<PathBuf>) {
+        if let Some(e) = self.engine.as_mut() {
+            e.stop();
+            e.seek(0.0);
+        }
+        self.project = project;
+        self.path = path;
+        self.history = History::default();
+        self.selected = self.project.tracks.first().map(|t| t.id);
+        self.renaming = None;
+        self.item = None;
+        self.item_drag = None;
+        self.selection = None;
+        self.marker_drag = None;
+        self.pending.clear();
+        self.playing = false;
+        self.cursor = 0.0;
+        self.sync();
+        self.zoom_to_fit();
+        self.lives.place_playhead(&self.project, 0.0, self.bars);
+    }
+
+    pub fn open_path(&mut self, path: &Path) {
+        match file::load(path) {
+            Ok(mut p) => {
+                p.name = project_name(path);
+                self.replace(p, Some(path.to_path_buf()));
+                self.notice = Some(format!("Opened {}", path.display()));
+            }
+            Err(e) => self.notice = Some(format!("Could not open {}: {e}", path.display())),
+        }
+    }
+
+    pub fn open(&mut self, tx: &mut Tx) {
+        tx.open_file(dialog("Open project", self.path.as_deref()), |s: &mut State, r, _| {
+            if let Ok(Some(path)) = r {
+                s.open_path(&path);
+            }
+        });
+    }
+
+    pub fn save(&mut self, tx: &mut Tx) {
+        match self.path.clone() {
+            Some(path) => self.save_to(&path),
+            None => self.save_as(tx),
+        }
+    }
+
+    pub fn save_as(&mut self, tx: &mut Tx) {
+        let mut options = dialog("Save project", self.path.as_deref());
+        options.file_name = Some(format!("{}.{}", self.project.name, file::EXTENSION));
+        tx.save_file(options, |s: &mut State, r, _| {
+            if let Ok(Some(mut path)) = r {
+                if path.extension().is_none() {
+                    path.set_extension(file::EXTENSION);
+                }
+                s.save_to(&path);
+            }
+        });
+    }
+
+    fn save_to(&mut self, path: &Path) {
+        self.project.name = project_name(path);
+        match file::save(&self.project, path) {
+            Ok(()) => {
+                self.path = Some(path.to_path_buf());
+                self.history.mark_saved();
+                self.notice = Some(format!("Saved {}", path.display()));
+            }
+            Err(e) => self.notice = Some(format!("Could not save: {e}")),
+        }
+    }
+
+    pub fn device_summary(&self) -> (String, bool) {
+        match self.engine.as_ref() {
+            Some(e) if e.info().error.is_none() => {
+                let rate = e.info().sample_rate as f32 / 1000.0;
+                let rate = if rate.fract() == 0.0 { format!("{rate:.0}") } else { format!("{rate:.1}") };
+                match e.buffer_frames() {
+                    Some(f) => (format!("{rate} kHz · {f} · {:.1} ms", f as f32 / e.info().sample_rate as f32 * 1000.0), true),
+                    None => (format!("{rate} kHz"), true),
+                }
+            }
+            Some(_) => ("No audio device".into(), false),
+            None => ("Audio off".into(), false),
+        }
+    }
+
+    fn window_title(&self) -> String {
+        format!("{}{} · daw", self.project.name, if self.history.dirty() { " •" } else { "" })
+    }
+}
+
+fn project_name(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
+}
+
+fn dialog(title: &str, near: Option<&Path>) -> FileDialogOptions {
+    FileDialogOptions {
+        title: title.into(),
+        directory: near.and_then(|p| p.parent()).map(Path::to_path_buf).or_else(crate::views::browser::documents),
+        filters: vec![("daw project".into(), vec![file::EXTENSION.into()])],
+        ..FileDialogOptions::default()
+    }
+}
+
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(1, 4)
+}
+
+fn setup(s: &mut State, wake: Waker) {
+    if !WINDOWED.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some(path) = crate::dirs::settings() {
+        s.settings = Settings::load(&path);
+    }
+    let engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
+    s.media = Pool::new(engine.info().sample_rate, workers(), crate::dirs::cache(), wake.clone());
+    s.waker = Some(wake);
+    s.media_seen = 0;
+    s.requeue_pending();
+    if let Some(e) = engine.info().error.as_ref().or(engine.info().note.as_ref()) {
+        s.notice = Some(format!("Audio: {e}"));
+    }
+    s.autosave.enabled = true;
+    s.check_recovery();
+    s.engine = Some(engine);
+    s.sync();
+}
+
+fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let dt = if s.last_t > 0.0 { (t - s.last_t).clamp(0.0, 0.25) as f32 } else { 0.0 };
+    s.last_t = t;
+    let title = s.window_title();
+    if title != s.title {
+        tx.set_title(title.clone());
+        s.title = title;
+    }
+    let lane = s.lives.lane_width.get();
+    s.autosave_tick();
+    s.fit_piano();
+    let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll();
+    if s.engine.is_some() {
+        s.rec_span = s.recording_span();
+    }
+    let Some(engine) = s.engine.as_mut() else {
+        s.lane_seen = lane;
+        s.lives.place_playhead(&s.project, s.cursor, s.bars);
+        return rebuild;
+    };
+    engine.poll();
+    let generation = engine.generation();
+    let rate = engine.sample_rate();
+    let mut feed = engine.feed().clone();
+    let analysis = engine.analysis().clone();
+    if s.project.tracks.iter().any(|t| t.armed) {
+        let input = engine.input_peaks();
+        for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {
+            let l = t.input.channel as usize;
+            let r = if t.input.stereo { l + 1 } else { l };
+            if let (Some(slot), Some(&a), Some(&b)) = (feed.tracks.get_mut(i), input.get(l), input.get(r)) {
+                *slot = [slot[0].max(a), slot[1].max(b)];
+            }
+        }
+    }
+    if feed.playing != s.playing && !s.is_recording() {
+        s.playing = feed.playing;
+        rebuild = true;
+    }
+    rebuild |= s.preview_feed(feed.previewing);
+    let secs = feed.pos as f64 / rate;
+    if feed.playing {
+        let bar = s.project.tempo.to_bars(secs);
+        if bar > s.view + s.bars as f64 * 0.98 || bar < s.view {
+            s.view = (bar - s.bars as f64 * 0.02).max(0.0);
+            s.lives.view.set(s.view);
+            rebuild = true;
+        }
+    }
+    s.lives.place_playhead(&s.project, secs, s.bars);
+    s.lane_seen = lane;
+    let moving = s.lives.apply(&s.project, Some(&feed), Some(&analysis), feed.generation == generation, dt);
+    if let Some(e) = s.engine.as_ref() {
+        e.keep_awake(moving && !feed.playing);
+    }
+    rebuild
+}
+
+fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let m = e.mods;
+    match &e.key {
+        Key::Text(t) if t == " " && !m.cmd => s.set_playing(!s.playing),
+        Key::Enter if s.renaming.is_none() => s.stop(),
+        Key::Home => s.seek(0.0),
+        Key::Delete | Key::Backspace => {
+            if let Some(r) = s.item {
+                s.delete_item(r);
+            } else if let Some(id) = s.selected {
+                s.delete_track(id);
+            }
+        }
+        Key::Text(t) if t.eq_ignore_ascii_case("s") && !m.cmd && !m.ctrl => s.split_at_cursor(),
+        Key::Text(t) if (t == "=" || t == "+") && !m.cmd => {
+            tx.instant();
+            let at = s.lives.lane_width.get() * ((s.project.tempo.to_bars(s.cursor) - s.view) as f32 / s.bars);
+            s.zoom(0.5, at.clamp(0.0, s.lives.lane_width.get()));
+        }
+        Key::Text(t) if t == "-" && !m.cmd => {
+            tx.instant();
+            let at = s.lives.lane_width.get() * ((s.project.tempo.to_bars(s.cursor) - s.view) as f32 / s.bars);
+            s.zoom(2.0, at.clamp(0.0, s.lives.lane_width.get()));
+        }
+        Key::Text(t) if t.eq_ignore_ascii_case("f") && !m.cmd => {
+            tx.instant();
+            s.zoom_to_fit();
+        }
+        Key::Text(t) if t.eq_ignore_ascii_case("m") && !m.cmd && !m.ctrl && !m.shift => s.add_marker(),
+        Key::Text(t) if !m.cmd && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() && t != "0" => s.goto_marker((t.as_bytes()[0] - b'1') as usize),
+        Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
+        Key::Escape if s.selection.is_some() => s.selection = None,
+        _ if e.is_command('z') && m.shift => s.redo(),
+        _ if e.is_command('z') => s.undo(),
+        _ if e.is_command('y') => s.redo(),
+        _ if e.is_command('s') && m.shift => s.save_as(tx),
+        _ if e.is_command('s') => s.save(tx),
+        _ if e.is_command('o') => s.open(tx),
+        _ if e.is_command('r') => s.render(tx),
+        _ if e.is_command(',') => s.open_audio_settings(),
+        _ if e.is_command('n') => s.new_project(),
+        _ if e.is_command('t') => s.add_track(),
+        Key::Text(t) if t.eq_ignore_ascii_case("l") && !m.cmd => s.toggle_loop(),
+        Key::Text(t) if t.eq_ignore_ascii_case("r") && !m.cmd && !m.ctrl => s.toggle_record(),
+        Key::Text(t) if t.eq_ignore_ascii_case("m") && m.ctrl && m.shift => s.toggle_metronome(),
+        _ => return false,
+    }
+    true
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if let Some([w, _]) = cx.layout_size("ruler") {
+        s.lives.lane_width.set(w);
+    }
+    if let Some(size) = cx.layout_size("piano-grid") {
+        s.lives.piano_size.set(size);
+    }
+    let sizes = views::Sizes {
+        toolbar: cx.layout_size("toolbar").map(|[w, _]| w).unwrap_or(1440.0),
+        arrange_h: cx.layout_size("arrange").map(|[_, h]| h).unwrap_or(560.0),
+        mixer: cx.layout_size("mixer"),
+        fader_h: cx.layout_size("fader-well").map(|[_, h]| h - 16.0),
+    };
+    views::root(s, sizes)
+}
+
+const HEADLESS_FLAGS: [&str; 8] = ["--snap", "--trace", "--tree", "--frames", "--strip", "--first-pixels", "--list-scenes", "--video"];
+
+fn demo_tracks(s: &mut State) {
+    for _ in 0..6 {
+        s.selected = s.project.tracks.last().map(|t| t.id);
+        s.add_track();
+    }
+    let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+    for &id in &ids[1..3] {
+        s.indent(id);
+    }
+    s.selected = Some(ids[3]);
+}
+
+pub fn run(options: Options) {
+    let _ = OPTIONS.set(options);
+    WINDOWED.store(!std::env::args().any(|a| HEADLESS_FLAGS.contains(&a.as_str())), Ordering::Relaxed);
+    rune_ui::run(AppSpec::<State> {
+        scenes: &[
+            ("tracks", demo_tracks),
+            ("mixer", |s| {
+                demo_tracks(s);
+                s.screen = Screen::Mixer;
+            }),
+            ("analyser", |s| s.dock = Dock::Analyser),
+            ("items", crate::demo::items),
+            ("items-mixer", |s| {
+                crate::demo::items(s);
+                s.screen = Screen::Mixer;
+            }),
+            ("empty-mixer", |s| s.screen = Screen::Mixer),
+            ("audio-settings", |s| {
+                crate::demo::items(s);
+                s.open_audio_settings();
+            }),
+            ("recovery", |s| {
+                crate::demo::items(s);
+                s.recovery = Some(crate::autosave::Recovery { name: "Night drive".into(), original: Some(PathBuf::from("Night drive.daw")), saved: std::time::SystemTime::now() - std::time::Duration::from_secs(600) });
+            }),
+            ("midi", crate::demo::midi),
+            ("comp", |s| {
+                crate::demo::items(s);
+                let vocal = s.project.tracks[3].id;
+                s.edit("Lanes", daw_core::Edit::Lanes { id: vocal, on: true });
+                let r = crate::media::ItemRef { track: vocal, index: 1 };
+                let start = s.item(r).map_or(0.0, |i| i.position);
+                s.selection = Some((start + 1.0, start + 2.0));
+                s.comp(r, 1);
+            }),
+            ("instrument", |s| {
+                crate::demo::midi(s);
+                s.dock = Dock::Fx;
+            }),
+            ("recording", |s| {
+                crate::demo::items(s);
+                let vocal = s.project.tracks[3].id;
+                s.edit("Arm", daw_core::Edit::Arm { id: vocal, on: true });
+                s.edit("Monitor", daw_core::Edit::Monitor { id: vocal, on: true });
+                s.recording = Some(crate::recording::Rec { from: 12.0, looping: None, tracks: vec![vocal], midi: Vec::new(), audio: true, cursor: 12.0, stopping: false, stopped_at: 0, events: Vec::new() });
+                s.rec_span = Some((12.0, 21.0));
+                s.playing = true;
+            }),
+        ],
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        min_size: Some((1100.0, 720.0)),
+        ..AppSpec::new("daw", (1440.0, 900.0), State::new, view)
+    });
+}

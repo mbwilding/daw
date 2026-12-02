@@ -5,5 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+daw-core.workspace = true
+daw-engine.workspace = true
+daw-media.workspace = true
 rune-ui.workspace = true
-triple_buffer = "9.0.1"
