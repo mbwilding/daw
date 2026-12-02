@@ -9,12 +9,32 @@ pub const MAX_BLOCK: usize = 256;
 
 pub type Buffer = [f32; MAX_BLOCK * 2];
 
-/// A note starting (velocity above 0) or stopping, at a timeline frame.
+/// A MIDI message at a timeline frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MidiEvent {
     pub frame: i64,
-    pub pitch: u8,
-    pub velocity: u8,
+    pub message: [u8; 3],
+}
+
+impl MidiEvent {
+    pub fn note(frame: i64, pitch: u8, velocity: u8) -> Self {
+        MidiEvent { frame, message: if velocity > 0 { [0x90, pitch, velocity] } else { [0x80, pitch, 0] } }
+    }
+
+    /// Note offs first, then controllers, then note ons.
+    fn order(&self) -> (i64, u8) {
+        let rank = match self.message[0] & 0xF0 {
+            0x80 => 0,
+            0x90 if self.message[2] == 0 => 0,
+            0x90 => 2,
+            _ => 1,
+        };
+        (self.frame, rank)
+    }
+
+    pub fn is_controller(&self) -> bool {
+        matches!(self.message[0] & 0xF0, 0xB0 | 0xE0)
+    }
 }
 
 pub struct Node {
@@ -27,7 +47,7 @@ pub struct Node {
     /// Input channels heard through the track: left, and right when stereo.
     pub input: Option<(usize, Option<usize>)>,
     pub instrument: Option<Box<Voices>>,
-    /// The track's notes in time order, offs before ons at the same frame.
+    /// The track's notes and controllers in time order, offs before ons at the same frame.
     pub midi: Vec<MidiEvent>,
     /// Armed with an instrument, so it plays MIDI input.
     pub live: bool,
@@ -98,11 +118,17 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                         if end <= start {
                             continue;
                         }
-                        midi.push(MidiEvent { frame: frames(start), pitch: n.pitch, velocity: n.velocity.max(1) });
-                        midi.push(MidiEvent { frame: frames(end), pitch: n.pitch, velocity: 0 });
+                        midi.push(MidiEvent::note(frames(start), n.pitch, n.velocity.max(1)));
+                        midi.push(MidiEvent::note(frames(end), n.pitch, 0));
+                    }
+                    for c in i.cc() {
+                        let at = origin + c.beat * beat;
+                        if at >= i.position - 1e-9 && at < i.end() {
+                            midi.push(MidiEvent { frame: frames(at.max(i.position)), message: c.message() });
+                        }
                     }
                 }
-                midi.sort_by_key(|e| (e.frame, e.velocity > 0));
+                midi.sort_by_key(MidiEvent::order);
             }
             let live = t.armed && instrument.is_some();
             let input = (t.armed && t.monitor && instrument.is_none()).then(|| {

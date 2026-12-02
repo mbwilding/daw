@@ -923,6 +923,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "daw-midi"
+version = "0.1.0"
+dependencies = [
+ "daw-core",
+]
+
+[[package]]
 name = "daw-render"
 version = "0.1.0"
 dependencies = [
@@ -938,6 +945,7 @@ dependencies = [
  "daw-core",
  "daw-engine",
  "daw-media",
+ "daw-midi",
  "rune",
 ]
 

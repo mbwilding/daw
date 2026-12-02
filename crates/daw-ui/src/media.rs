@@ -103,6 +103,15 @@ impl State {
         self.project.track(r.track)?.items.get(r.index)
     }
 
+    /// Copy the item to right after itself; a pooled copy of MIDI stays linked to the original.
+    pub fn duplicate_item(&mut self, r: ItemRef, pooled: bool) {
+        if let Some(edit) = Edit::duplicate(&self.project, r.track, r.index, pooled) {
+            let end = self.item(r).map_or(0.0, |i| i.end());
+            self.edit(if pooled { "Duplicate pooled" } else { "Duplicate item" }, edit);
+            self.item = self.project.track(r.track).and_then(|t| t.items.iter().position(|i| (i.position - end).abs() < 1e-9)).map(|index| ItemRef { track: r.track, index });
+        }
+    }
+
     pub fn delete_item(&mut self, r: ItemRef) {
         if self.item(r).is_some() {
             self.edit("Delete item", Edit::RemoveItem { track: r.track, index: r.index });
@@ -161,8 +170,10 @@ impl State {
 
     /// Replace an item after a trim, keeping it where it is.
     pub fn set_item(&mut self, label: &str, r: ItemRef, item: Item) {
-        if self.item(r).is_some_and(|old| *old != item) {
-            self.edit(label, Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) });
+        if self.item(r).is_some_and(|old| *old != item)
+            && let Some(edit) = Edit::set_item(&self.project, r.track, r.index, item)
+        {
+            self.edit(label, edit);
         }
     }
 

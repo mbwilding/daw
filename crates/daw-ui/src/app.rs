@@ -626,6 +626,11 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if !m.cmd && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() && t != "0" => s.goto_marker((t.as_bytes()[0] - b'1') as usize),
         Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
         Key::Escape if s.selection.is_some() => s.selection = None,
+        _ if e.is_command('d') => {
+            if let Some(r) = s.item {
+                s.duplicate_item(r, m.shift);
+            }
+        }
         _ if e.is_command('z') && m.shift => s.redo(),
         _ if e.is_command('z') => s.undo(),
         _ if e.is_command('y') => s.redo(),

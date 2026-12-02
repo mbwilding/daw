@@ -595,6 +595,8 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
     let menu = PopupMenu::new()
         .item(PopupItem::new("split", "Split at edit cursor"))
         .item(PopupItem::new("mute", "Mute").checked(item.muted))
+        .item(PopupItem::new("duplicate", "Duplicate"))
+        .item(PopupItem::new("duplicate-pooled", if item.pool().is_some() { "Duplicate pooled (linked)" } else { "Duplicate pooled" }).enabled(item.notes().is_some()))
         .submenu(format!("Takes ({})", item.takes.len()), takes)
         .submenu("Colour", colours)
         .separator()
@@ -602,6 +604,8 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
     tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
         Some("split") => s.split_at_cursor(),
         Some("mute") => s.toggle_item_mute(r),
+        Some("duplicate") => s.duplicate_item(r, false),
+        Some("duplicate-pooled") => s.duplicate_item(r, true),
         Some("delete") => s.delete_item(r),
         Some("add-take") => {
             if let Some(p) = browsed.clone() {

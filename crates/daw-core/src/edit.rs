@@ -1,4 +1,4 @@
-use crate::project::{Input, Item, Marker, Project, Rgb, Track, TrackId};
+use crate::project::{Input, Item, ItemId, Marker, Project, Rgb, Source, Track, TrackId};
 use crate::tempo::{MAX_BPM, MIN_BPM};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +71,72 @@ impl Edit {
         rest.remove(index);
         let to = rest.partition_point(|m| m.position <= marker.position);
         Some(Edit::Batch(vec![Edit::RemoveMarker { index }, Edit::InsertMarker { index: to, marker }]))
+    }
+
+    /// Replace item `index` on `track` with `item`. When its MIDI is pooled, every take in the
+    /// pool gets the same notes and controllers.
+    pub fn set_item(p: &Project, track: TrackId, index: usize, item: Item) -> Option<Edit> {
+        let pool = item.pool();
+        if pool.is_none() {
+            p.track(track)?.items.get(index)?;
+            return Some(Edit::SetItem { track, index, item: Box::new(item) });
+        }
+        let (notes, cc) = (item.notes().map(<[_]>::to_vec), item.cc().to_vec());
+        let mut edits = Vec::new();
+        for t in &p.tracks {
+            let mut items = t.items.clone();
+            let mut changed = false;
+            if t.id == track {
+                *items.get_mut(index)? = item.clone();
+                changed = true;
+            }
+            if let (Some(pool), Some(notes)) = (pool, &notes) {
+                for (k, other) in items.iter_mut().enumerate() {
+                    if t.id == track && k == index {
+                        continue;
+                    }
+                    for take in &mut other.takes {
+                        if let Source::Midi { notes: n, cc: c, pool: Some(q) } = &mut take.source
+                            && *q == pool
+                        {
+                            *n = notes.clone();
+                            *c = cc.clone();
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                edits.push(Edit::SetItems { track: t.id, items });
+            }
+        }
+        Some(if edits.len() == 1 { edits.pop().expect("one edit") } else { Edit::Batch(edits) })
+    }
+
+    /// A copy of item `index` placed right after it. A pooled copy of a MIDI item shares its
+    /// notes with the original.
+    pub fn duplicate(p: &Project, track: TrackId, index: usize, pooled: bool) -> Option<Edit> {
+        let t = p.track(track)?;
+        let mut original = t.items.get(index)?.clone();
+        let mut edits = Vec::new();
+        if pooled && original.notes().is_some() && original.pool().is_none() {
+            let id = original.id.0;
+            if let Some(Source::Midi { pool, .. }) = original.takes.get_mut(original.active_take).map(|t| &mut t.source) {
+                *pool = Some(id);
+            }
+            let mut items = t.items.clone();
+            items[index] = original.clone();
+            edits.push(Edit::SetItems { track, items });
+        }
+        let mut copy = original.clone();
+        copy.id = ItemId(0);
+        copy.position = original.end();
+        if !pooled && let Some(Source::Midi { pool, .. }) = copy.takes.get_mut(copy.active_take).map(|t| &mut t.source) {
+            *pool = None;
+        }
+        let at = t.items.iter().position(|i| i.position > original.position).unwrap_or(t.items.len());
+        edits.push(Edit::InsertItem { track, index: at, item: Box::new(copy) });
+        Some(Edit::Batch(edits))
     }
 
     /// Make `take` play for the part of item `index` between `a` and `b`, splitting it there;
@@ -434,6 +500,24 @@ mod tests {
         let mut ids: Vec<_> = q.tracks.iter().flat_map(|t| &t.items).map(|i| i.id).collect();
         ids.dedup();
         assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn pooled_copies_share_their_notes() {
+        let mut p = with_tracks(2);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100 };
+        Edit::InsertItem { track: a, index: 0, item: Box::new(Item::midi(0.0, 2.0, vec![note(60)])) }.apply(&mut p).unwrap();
+        Edit::duplicate(&p, a, 0, true).unwrap().apply(&mut p).unwrap();
+        Edit::duplicate(&p, a, 0, false).unwrap().apply(&mut p).unwrap();
+        let pooled = p.tracks[0].items[2].clone();
+        Edit::InsertItem { track: b, index: 0, item: Box::new(pooled) }.apply(&mut p).unwrap();
+        let mut edited = p.tracks[0].items[0].clone();
+        edited.notes_mut().unwrap().push(note(64));
+        Edit::set_item(&p, a, 0, edited).unwrap().apply(&mut p).unwrap();
+        let counts = |t: usize| p.tracks[t].items.iter().map(|i| (i.position, i.notes().unwrap().len())).collect::<Vec<_>>();
+        assert_eq!(counts(0), vec![(0.0, 2), (2.0, 1), (2.0, 2)]);
+        assert_eq!(counts(1), vec![(2.0, 2)]);
     }
 
     #[test]

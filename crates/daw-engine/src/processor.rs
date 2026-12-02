@@ -241,21 +241,30 @@ impl Processor {
         }
     }
 
+    /// Set each instrument's controllers to their values at the playhead, so a jump into the
+    /// middle of a bend or a held pedal plays as it would from the start.
+    fn chase(&mut self) {
+        let pos = self.pos;
+        for node in self.graph.nodes.iter_mut() {
+            let Some(v) = node.instrument.as_mut() else { continue };
+            v.reset_controllers();
+            let end = node.midi.partition_point(|e| e.frame < pos);
+            for e in node.midi[..end].iter().filter(|e| e.is_controller()) {
+                v.message(e.message);
+            }
+        }
+    }
+
     fn live_midi(&mut self) {
         let record = self.playing && self.shared.midi_recording.load(Ordering::Relaxed);
         while let Ok(m) = self.midi_in.pop() {
-            let [status, pitch, velocity] = m.message;
-            let kind = status & 0xF0;
-            if record && m.track == 0 && matches!(kind, 0x80 | 0x90) {
+            let kind = m.message[0] & 0xF0;
+            if record && m.track == 0 && matches!(kind, 0x80 | 0x90 | 0xB0 | 0xE0) {
                 let _ = self.midi_rec.push((self.pos, m.message));
             }
             for node in self.graph.nodes.iter_mut().filter(|n| if m.track == 0 { n.live } else { n.track.0 == m.track }) {
-                let Some(v) = node.instrument.as_mut() else { continue };
-                match kind {
-                    0x90 if velocity > 0 => v.note_on(pitch & 0x7F, velocity & 0x7F),
-                    0x80 | 0x90 => v.note_off(pitch & 0x7F),
-                    0xB0 if pitch == 120 || pitch == 123 => v.release_all(),
-                    _ => {}
+                if let Some(v) = node.instrument.as_mut() {
+                    v.message(m.message);
                 }
             }
         }
@@ -348,6 +357,7 @@ impl Processor {
                     if !self.playing {
                         self.playing = true;
                         self.start_pos = self.pos;
+                        self.chase();
                         self.shared.reset_analysis.store(true, Ordering::Relaxed);
                     }
                 }
@@ -364,6 +374,7 @@ impl Processor {
                     self.release_all();
                     self.pos = pos.max(0);
                     self.start_pos = self.pos;
+                    self.chase();
                     self.click.at = self.click.len;
                 }
                 Err(_) => break,
@@ -385,6 +396,7 @@ impl Processor {
             self.segment(0, first);
             self.release_all();
             self.pos = a;
+            self.chase();
             self.segment(first, n - first);
         } else {
             self.segment(0, n);
@@ -456,7 +468,7 @@ impl Processor {
                             v.render(&mut buf[at * 2..k * 2]);
                             at = k;
                         }
-                        if e.velocity > 0 { v.note_on(e.pitch, e.velocity) } else { v.note_off(e.pitch) }
+                        v.message(e.message);
                     }
                 }
                 v.render(&mut buf[at * 2..]);

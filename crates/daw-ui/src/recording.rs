@@ -2,7 +2,7 @@
 //! recordings into items and takes.
 
 use crate::app::State;
-use daw_core::{Edit, Item, Note, Take, TrackId};
+use daw_core::{Edit, Item, Source, Take, TrackId};
 use daw_engine::{RecordPlan, RecordTarget, Recording};
 use std::path::PathBuf;
 
@@ -22,53 +22,6 @@ pub struct Rec {
     /// The playhead when recording stopped, in frames.
     pub stopped_at: i64,
     pub events: Vec<(i64, [u8; 3])>,
-}
-
-/// Turn note ons and offs into notes, one list per loop pass, in beats from `origin`. Without
-/// a loop there is one pass ending at `end`; with one, the playhead jumping back starts a new
-/// pass and notes still held close at the loop end.
-pub fn passes(events: &[(i64, [u8; 3])], from: i64, origin: i64, end: i64, loop_end: Option<i64>, frames_per_beat: f64) -> Vec<Vec<Note>> {
-    let mut passes = vec![Vec::new()];
-    let mut held: [Option<(i64, u8)>; 128] = [None; 128];
-    let mut last = i64::MIN;
-    let beats = |f: i64| (f - origin) as f64 / frames_per_beat;
-    let close = |notes: &mut Vec<Note>, held: &mut [Option<(i64, u8)>; 128], at: i64| {
-        for (pitch, h) in held.iter_mut().enumerate() {
-            if let Some((start, velocity)) = h.take()
-                && at > start
-            {
-                notes.push(Note { start: beats(start), length: (at - start) as f64 / frames_per_beat, pitch: pitch as u8, velocity });
-            }
-        }
-    };
-    for &(frame, [status, pitch, velocity]) in events {
-        if let Some(b) = loop_end
-            && frame < last
-        {
-            close(passes.last_mut().expect("one pass"), &mut held, b);
-            passes.push(Vec::new());
-        }
-        last = frame;
-        if frame < from && passes.len() == 1 {
-            continue;
-        }
-        let pitch = (pitch & 0x7F) as usize;
-        let on = status & 0xF0 == 0x90 && velocity > 0;
-        if let Some((start, v)) = held[pitch].take()
-            && frame > start
-        {
-            passes.last_mut().expect("one pass").push(Note { start: beats(start), length: (frame - start) as f64 / frames_per_beat, pitch: pitch as u8, velocity: v });
-        }
-        if on {
-            held[pitch] = Some((frame, velocity & 0x7F));
-        }
-    }
-    close(passes.last_mut().expect("one pass"), &mut held, loop_end.unwrap_or(end));
-    for p in &mut passes {
-        p.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-    }
-    passes.retain(|p| !p.is_empty());
-    passes
 }
 
 impl State {
@@ -209,12 +162,12 @@ impl State {
             Some((a, b)) => (frames(a), (a, b - a), Some(frames(b))),
             None => (from, (rec.from, (rec.stopped_at - from).max(0) as f64 / rate), None),
         };
-        let takes = passes(&rec.events, from, origin, rec.stopped_at, loop_end, per_beat);
+        let takes = daw_midi::passes(&rec.events, from, origin, rec.stopped_at, loop_end, per_beat);
         if takes.is_empty() || length <= 0.0 {
             return Vec::new();
         }
         let mut item = Item::midi(position, length, Vec::new());
-        item.takes = takes.into_iter().map(Take::midi).collect();
+        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None } }).collect();
         item.active_take = item.takes.len() - 1;
         let Some(item) = self.punched(item, rec) else { return Vec::new() };
         rec.midi.iter().filter_map(|&track| self.layered(track, item.clone())).collect()
@@ -363,17 +316,4 @@ mod tests {
         let i = &s.project.track(id).unwrap().items[0];
         assert_eq!((i.position, i.length, i.offset), (1.5, 0.5, 0.5));
     }
-
-    #[test]
-    fn played_notes_become_one_take_per_loop_pass() {
-        let ev = |f: i64, on: bool, p: u8| (f, [if on { 0x90 } else { 0x80 }, p, if on { 100 } else { 0 }]);
-        let events = vec![ev(50, true, 60), ev(100, true, 60), ev(150, false, 60), ev(390, true, 64), ev(20, false, 64), ev(40, true, 67), ev(90, false, 67)];
-        let p = passes(&events, 100, 0, 0, Some(400), 100.0);
-        assert_eq!(p.len(), 2);
-        assert_eq!(p[0].iter().map(|n| (n.start, n.length, n.pitch)).collect::<Vec<_>>(), vec![(1.0, 0.5, 60), (3.9, 0.1, 64)]);
-        assert_eq!(p[1].iter().map(|n| (n.start, n.length, n.pitch)).collect::<Vec<_>>(), vec![(0.4, 0.5, 67)]);
-        let once = passes(&[ev(200, true, 48)], 100, 100, 500, None, 100.0);
-        assert_eq!((once[0][0].start, once[0][0].length), (1.0, 3.0));
-    }
-
 }

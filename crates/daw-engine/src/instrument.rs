@@ -72,6 +72,8 @@ impl Adsr {
 #[derive(Clone, Copy, Debug, Default)]
 struct Voice {
     held: bool,
+    /// Released while the sustain pedal is down.
+    sustained: bool,
     pitch: u8,
     velocity: f32,
     age: u64,
@@ -119,6 +121,24 @@ pub struct Voices {
     rate: f32,
     gain: f32,
     clock: u64,
+    controls: Controls,
+}
+
+/// Controller state: the mod wheel opens the synth's filter, volume and expression scale the
+/// level, the pitch wheel bends two semitones each way.
+#[derive(Clone, Copy, Debug)]
+struct Controls {
+    sustain: bool,
+    bend: f32,
+    modulation: f32,
+    volume: f32,
+    expression: f32,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Controls { sustain: false, bend: 0.0, modulation: 0.0, volume: 1.0, expression: 1.0 }
+    }
 }
 
 fn poly_blep(t: f32, dt: f32) -> f32 {
@@ -173,7 +193,7 @@ impl Voices {
                 s.gain_db,
             ),
         };
-        Voices { kind, voices: [Voice::default(); VOICES], rate, gain: mix::db_to_gain(gain_db), clock: 0 }
+        Voices { kind, voices: [Voice::default(); VOICES], rate, gain: mix::db_to_gain(gain_db), clock: 0, controls: Controls::default() }
     }
 
     pub fn clips(&self) -> impl Iterator<Item = &Arc<Clip>> {
@@ -193,6 +213,7 @@ impl Voices {
         }
         std::mem::swap(&mut self.voices, &mut old.voices);
         self.clock = old.clock;
+        self.controls = old.controls;
         if let Kind::Sampler { zones, .. } = &self.kind {
             for v in &mut self.voices {
                 if v.zone >= zones.len() {
@@ -231,8 +252,46 @@ impl Voices {
 
     pub fn note_off(&mut self, pitch: u8) {
         let one_shot = matches!(self.kind, Kind::Sampler { one_shot: true, .. });
+        let sustain = self.controls.sustain;
         for v in self.voices.iter_mut().filter(|v| v.held && v.pitch == pitch) {
             v.held = false;
+            if sustain {
+                v.sustained = true;
+            } else if !one_shot {
+                v.amp.stage = Stage::Release;
+                v.filter.stage = Stage::Release;
+            }
+        }
+    }
+
+    /// Play a note, controller or pitch bend message.
+    pub fn message(&mut self, [status, a, b]: [u8; 3]) {
+        let (a, b) = (a & 0x7F, b & 0x7F);
+        match status & 0xF0 {
+            0x90 if b > 0 => self.note_on(a, b),
+            0x80 | 0x90 => self.note_off(a),
+            0xE0 => self.controls.bend = (((b as i32) << 7 | a as i32) - 8192) as f32 / 8192.0 * 2.0,
+            0xB0 => match a {
+                1 => self.controls.modulation = b as f32 / 127.0,
+                7 => self.controls.volume = (b as f32 / 127.0).powi(2),
+                11 => self.controls.expression = (b as f32 / 127.0).powi(2),
+                64 => self.set_sustain(b >= 64),
+                120 | 123 => self.release_all(),
+                121 => self.reset_controllers(),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn set_sustain(&mut self, on: bool) {
+        self.controls.sustain = on;
+        if on {
+            return;
+        }
+        let one_shot = matches!(self.kind, Kind::Sampler { one_shot: true, .. });
+        for v in self.voices.iter_mut().filter(|v| v.sustained) {
+            v.sustained = false;
             if !one_shot {
                 v.amp.stage = Stage::Release;
                 v.filter.stage = Stage::Release;
@@ -240,10 +299,17 @@ impl Voices {
         }
     }
 
+    /// Back to no pedal, no bend and full level, as before a transport jump replays them.
+    pub fn reset_controllers(&mut self) {
+        self.set_sustain(false);
+        self.controls = Controls::default();
+    }
+
     /// Release every held note, as when the transport stops or jumps.
     pub fn release_all(&mut self) {
         for v in self.voices.iter_mut().filter(|v| v.active()) {
             v.held = false;
+            v.sustained = false;
             v.amp.stage = Stage::Release;
             v.filter.stage = Stage::Release;
         }
@@ -252,13 +318,16 @@ impl Voices {
     /// Add `out.len() / 2` frames of the voices into interleaved stereo `out`.
     pub fn render(&mut self, out: &mut [f32]) {
         let rate = self.rate;
-        let gain = self.gain;
+        let c = self.controls;
+        let gain = self.gain * c.volume * c.expression;
+        let bend = (c.bend / 12.0).exp2();
         match &self.kind {
             Kind::Synth(p) => {
                 let nyquist = rate * 0.45;
                 let detune = (p.detune / 1200.0).exp2();
+                let cutoff = p.cutoff * (c.modulation * 4.0).exp2();
                 for v in self.voices.iter_mut().filter(|v| v.active()) {
-                    let f = hz(v.pitch as f32);
+                    let f = hz(v.pitch as f32) * bend;
                     let dt = [f / rate, f * detune / rate];
                     let vel = v.velocity * v.velocity;
                     for frame in out.as_chunks_mut::<2>().0 {
@@ -269,7 +338,7 @@ impl Voices {
                             s += osc(p.wave, v.phase[o], dt[o]);
                             v.phase[o] = (v.phase[o] + dt[o]).fract();
                         }
-                        let fc = (p.cutoff * (p.filter_env * fe * (0.5 + 0.5 * v.velocity)).exp2()).min(nyquist);
+                        let fc = (cutoff * (p.filter_env * fe * (0.5 + 0.5 * v.velocity)).exp2()).min(nyquist);
                         let g = (std::f32::consts::PI * fc / rate).tan();
                         let a1 = 1.0 / (1.0 + g * (g + p.k));
                         let v1 = a1 * (v.ic[0] + g * (s * 0.5 - v.ic[1]));
@@ -290,7 +359,7 @@ impl Voices {
                         v.amp.stage = Stage::Idle;
                         continue;
                     };
-                    let step = v.step * clip.rate as f64 / rate as f64;
+                    let step = v.step * bend as f64 * clip.rate as f64 / rate as f64;
                     let frames = clip.frames();
                     let level = v.velocity * gain;
                     for frame in out.as_chunks_mut::<2>().0 {
@@ -318,6 +387,11 @@ impl Voices {
     }
 
     #[cfg(test)]
+    pub fn bend(&self) -> f32 {
+        self.controls.bend
+    }
+
+    #[cfg(test)]
     pub fn sounding(&self) -> usize {
         self.voices.iter().filter(|v| v.active()).count()
     }
@@ -340,6 +414,28 @@ mod tests {
         v.render(&mut tail);
         assert_eq!(v.sounding(), 0);
         assert!(tail[tail.len() - 200..].iter().all(|s| s.abs() < 1e-6));
+    }
+
+    #[test]
+    fn the_sustain_pedal_holds_released_notes_until_it_lifts() {
+        let mut v = Voices::new(&Instrument::Synth(Default::default()), 48_000.0, &|_| None);
+        let mut buf = vec![0.0; 2 * 4800];
+        v.message([0xB0, 64, 127]);
+        v.message([0x90, 60, 100]);
+        v.message([0x80, 60, 0]);
+        v.render(&mut buf);
+        let quiet = |buf: &[f32]| buf[buf.len() - 200..].iter().all(|s| s.abs() < 1e-4);
+        assert!(!quiet(&buf));
+        v.message([0xB0, 64, 0]);
+        for _ in 0..20 {
+            buf.fill(0.0);
+            v.render(&mut buf);
+        }
+        assert!(quiet(&buf));
+        v.message([0xE0, 0x7F, 0x7F]);
+        assert!((v.bend() - 2.0).abs() < 1e-3);
+        v.message([0xB0, 121, 0]);
+        assert_eq!(v.bend(), 0.0);
     }
 
     #[test]

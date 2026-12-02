@@ -55,10 +55,55 @@ pub struct Note {
     pub velocity: u8,
 }
 
+/// A controller value at a beat from the start of its source. Controllers 0 to 127 are MIDI
+/// CCs; [`Cc::PITCH_BEND`] is the pitch wheel, centred at 64.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cc {
+    pub beat: f64,
+    pub controller: u8,
+    pub value: u8,
+}
+
+impl Cc {
+    pub const MOD: u8 = 1;
+    pub const VOLUME: u8 = 7;
+    pub const EXPRESSION: u8 = 11;
+    pub const SUSTAIN: u8 = 64;
+    pub const PITCH_BEND: u8 = 128;
+
+    /// The MIDI message this sends.
+    pub fn message(&self) -> [u8; 3] {
+        if self.controller == Cc::PITCH_BEND {
+            let v = (self.value.min(127) as u16) << 7 | if self.value >= 64 { (self.value as u16 - 64) * 2 } else { 0 };
+            [0xE0, (v & 0x7F) as u8, (v >> 7) as u8]
+        } else {
+            [0xB0, self.controller & 0x7F, self.value.min(127)]
+        }
+    }
+
+    /// Reads a controller or pitch bend message.
+    pub fn from_message(beat: f64, [status, a, b]: [u8; 3]) -> Option<Cc> {
+        match status & 0xF0 {
+            0xB0 => Some(Cc { beat, controller: a & 0x7F, value: b & 0x7F }),
+            0xE0 => Some(Cc { beat, controller: Cc::PITCH_BEND, value: b & 0x7F }),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Source {
-    Audio { path: PathBuf },
-    Midi { notes: Vec<Note> },
+    Audio {
+        path: PathBuf,
+    },
+    Midi {
+        notes: Vec<Note>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cc: Vec<Cc>,
+        /// Takes sharing a pool share their notes: editing one edits them all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pool: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,7 +114,7 @@ pub struct Take {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes } }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None } }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -114,15 +159,34 @@ impl Item {
 
     pub fn notes(&self) -> Option<&[Note]> {
         match &self.take()?.source {
-            Source::Midi { notes } => Some(notes),
+            Source::Midi { notes, .. } => Some(notes),
             Source::Audio { .. } => None,
         }
     }
 
     pub fn notes_mut(&mut self) -> Option<&mut Vec<Note>> {
+        self.midi_mut().map(|(n, _)| n)
+    }
+
+    pub fn cc(&self) -> &[Cc] {
+        match self.take().map(|t| &t.source) {
+            Some(Source::Midi { cc, .. }) => cc,
+            _ => &[],
+        }
+    }
+
+    pub fn midi_mut(&mut self) -> Option<(&mut Vec<Note>, &mut Vec<Cc>)> {
         match &mut self.takes.get_mut(self.active_take)?.source {
-            Source::Midi { notes } => Some(notes),
+            Source::Midi { notes, cc, .. } => Some((notes, cc)),
             Source::Audio { .. } => None,
+        }
+    }
+
+    /// The pool the active take's MIDI is shared through.
+    pub fn pool(&self) -> Option<u64> {
+        match self.take().map(|t| &t.source) {
+            Some(Source::Midi { pool, .. }) => *pool,
+            _ => None,
         }
     }
 

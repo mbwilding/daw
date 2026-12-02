@@ -10,6 +10,6 @@ pub mod tempo;
 
 pub use edit::{Edit, EditError, History};
 pub use instrument::{Envelope, Instrument, Sampler, Synth, Wave, Zone, note_name, parse_note};
-pub use project::{FxSlot, Input, Item, ItemId, Marker, Note, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
+pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, Note, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
 pub use settings::{RecordSettings, AudioSettings, Settings};
 pub use tempo::{Tempo, clock};
