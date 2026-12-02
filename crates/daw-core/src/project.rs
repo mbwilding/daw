@@ -226,6 +226,14 @@ impl Item {
     }
 }
 
+/// An external MIDI port and channel, 0 to 15.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MidiOut {
+    pub port: String,
+    #[serde(default)]
+    pub channel: u8,
+}
+
 /// Which input channels a track records: `channel` alone, or it and the next as a pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Input {
@@ -258,6 +266,9 @@ pub struct Track {
     /// Show each item's takes stacked, for comping.
     #[serde(default)]
     pub lanes: bool,
+    /// Sends the track's MIDI to an external port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_out: Option<MidiOut>,
     /// Plays the track's MIDI. Armed tracks with one record MIDI rather than audio.
     #[serde(default)]
     pub instrument: Option<crate::instrument::Instrument>,
@@ -310,6 +321,7 @@ impl Track {
             solo: false,
             armed: false,
             lanes: false,
+            midi_out: None,
             instrument: None,
             monitor: false,
             input: Input::default(),

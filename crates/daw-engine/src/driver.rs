@@ -255,6 +255,8 @@ where
                     out.iter_mut().for_each(|s| *s = T::EQUILIBRIUM);
                     return;
                 };
+                let ts = info.timestamp();
+                p.set_output_delay(ts.playback.duration_since(ts.callback).as_nanos() as u64);
                 assert_no_alloc::assert_no_alloc(|| {
                     let mut from = None;
                     for chunk in out.chunks_mut(scratch.len()) {

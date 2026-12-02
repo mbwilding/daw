@@ -5,6 +5,7 @@ mod analyser;
 mod driver;
 mod graph;
 mod instrument;
+mod midi_out;
 mod processor;
 mod record;
 mod render;
@@ -51,6 +52,8 @@ pub struct Engine {
     midi_taken: Vec<(i64, [u8; 3])>,
     midi_ports: Vec<midir::MidiInputConnection<()>>,
     midi_names: Vec<String>,
+    midi_out: Option<midi_out::Sender>,
+    midi_out_ring: Option<rtrb::Consumer<midi_out::OutMidi>>,
 }
 
 struct Parts {
@@ -73,7 +76,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None));
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
-    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, input: mix_rx, midi_in, midi_rec: rec_tx };
+    let (out_tx, out_rx) = rtrb::RingBuffer::new(4096);
+    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, input: mix_rx, midi_in, midi_rec: rec_tx, midi_out: out_tx };
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
     let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx));
     let engine = Engine {
@@ -97,6 +101,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         midi_taken: Vec::new(),
         midi_ports: Vec::new(),
         midi_names: Vec::new(),
+        midi_out: None,
+        midi_out_ring: Some(out_rx),
     };
     Parts { engine, processor, taps, analysis_in }
 }
@@ -147,6 +153,11 @@ impl Engine {
         }
         engine.open_midi();
         let rate = engine.info.sample_rate as f64;
+        if let Some(ring) = engine.midi_out_ring.take() {
+            let (sender, handle) = midi_out::Sender::spawn(engine.shared.clone(), rate, ring);
+            engine.midi_out = Some(sender);
+            engine.threads.push(handle);
+        }
         engine.streamer = Some(stream::Streamer::spawn(engine.shared.clone(), rate));
         engine.threads.push(analyser::spawn(rate, taps, analysis_in, engine.shared.clone()));
         let shared = engine.shared.clone();
@@ -207,7 +218,12 @@ impl Engine {
     /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
     pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
         self.generation += 1;
-        let g = graph::compile(project, self.sample_rate(), self.generation, &clips);
+        let mut g = graph::compile(project, self.sample_rate(), self.generation, &clips);
+        if let Some(sender) = self.midi_out.as_mut() {
+            for node in &mut g.nodes {
+                node.out = project.track(node.track).and_then(|t| t.midi_out.as_ref()).and_then(|o| Some((sender.port(&o.port)?, o.channel)));
+            }
+        }
         self.shared.monitoring.store(g.monitoring, Ordering::Relaxed);
         self.shared.metering.store(g.armed, Ordering::Relaxed);
         if let Some(s) = &self.streamer {
@@ -351,6 +367,16 @@ impl Engine {
                 self.midi_names.push(name);
             }
         }
+    }
+
+    /// MIDI output ports a track can send to.
+    pub fn midi_outputs() -> Vec<String> {
+        midi_out::available()
+    }
+
+    /// Whether output `name` is open, after a sync that uses it.
+    pub fn midi_output_open(&self, name: &str) -> bool {
+        self.midi_out.as_ref().is_some_and(|s| s.is_open(name))
     }
 
     /// The MIDI input ports being listened to.
@@ -748,6 +774,28 @@ mod stream_tests {
         engine.stop();
         run(&mut proc, 48_000);
         assert!(peak(&run(&mut proc, 256)) < 1e-5, "released on stop");
+    }
+
+    #[test]
+    fn midi_out_is_stamped_on_the_audio_clock_and_silenced_on_stop() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 2 });
+        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 60, velocity: 100 };
+        t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.midi_out = Some(midi_out::Sender::fake(vec!["Other".into(), "Synth".into()]));
+        let mut ring = engine.midi_out_ring.take().unwrap();
+        engine.sync(&p, |_| None);
+        run(&mut proc, 1000);
+        engine.play();
+        run(&mut proc, 48_000);
+        engine.stop();
+        run(&mut proc, 64);
+        let sent: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();
+        let at = |clock: i64, message: [u8; 3]| midi_out::OutMidi { port: 1, clock, message };
+        assert_eq!(sent, vec![at(1000 + 24_000, [0x92, 60, 100]), at(1000 + 48_000, [0xB2, 123, 0]), at(1000 + 48_000, [0xB2, 64, 0])]);
     }
 
     #[test]

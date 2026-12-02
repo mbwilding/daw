@@ -51,6 +51,8 @@ pub struct Node {
     pub midi: Vec<MidiEvent>,
     /// Armed with an instrument, so it plays MIDI input.
     pub live: bool,
+    /// The external port and channel the track's MIDI goes to, set by the engine.
+    pub out: Option<(u8, u8)>,
 }
 
 /// An item ready to play: where it sits on the timeline and where it reads its clip, in frames.
@@ -107,7 +109,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 let _ = c.ensure(0..c.frames());
             }
             let mut midi = Vec::new();
-            if instrument.is_some() {
+            if instrument.is_some() || t.midi_out.is_some() {
                 let beat = project.tempo.beat_secs();
                 for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
                     let Some(notes) = i.notes() else { continue };
@@ -130,12 +132,12 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 }
                 midi.sort_by_key(MidiEvent::order);
             }
-            let live = t.armed && instrument.is_some();
+            let live = t.armed && (instrument.is_some() || t.midi_out.is_some());
             let input = (t.armed && t.monitor && instrument.is_none()).then(|| {
                 let c = t.input.channel as usize;
                 (c, t.input.stereo.then_some(c + 1))
             });
-            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live })
+            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None })
         })
         .collect();
     nodes.sort_by_key(|n| std::cmp::Reverse(n.0));

@@ -1,4 +1,5 @@
 use crate::graph::{Graph, MAX_BLOCK, MAX_TRACKS};
+use crate::midi_out::OutMidi;
 use crate::record::{Anchor, MAX_INPUTS};
 use daw_media::{Clip, PAGE};
 use std::sync::Arc;
@@ -70,6 +71,10 @@ pub(crate) struct Shared {
     pub overruns: AtomicU64,
     /// Keep live MIDI played while rolling, for recording.
     pub midi_recording: AtomicBool,
+    pub epoch: Instant,
+    /// The output clock against `epoch`: frames processed, and when the first of the latest
+    /// buffer plays, in nanoseconds.
+    pub out_anchor: Anchor,
 }
 
 impl Shared {
@@ -93,6 +98,8 @@ impl Shared {
             rec_start: AtomicI64::new(i64::MIN),
             overruns: AtomicU64::new(0),
             midi_recording: AtomicBool::new(false),
+            epoch: Instant::now(),
+            out_anchor: Anchor::default(),
         })
     }
 }
@@ -139,6 +146,7 @@ pub(crate) struct Ports {
     pub input: rtrb::Consumer<f32>,
     pub midi_in: rtrb::Consumer<LiveMidi>,
     pub midi_rec: rtrb::Producer<(i64, [u8; 3])>,
+    pub midi_out: rtrb::Producer<OutMidi>,
 }
 
 /// The audio thread's half of the engine. Never allocates, locks or blocks.
@@ -171,11 +179,16 @@ pub struct Processor {
     rendered_from: i64,
     midi_in: rtrb::Consumer<LiveMidi>,
     midi_rec: rtrb::Producer<(i64, [u8; 3])>,
+    midi_out: rtrb::Producer<OutMidi>,
+    /// Frames processed since the stream started.
+    clock: i64,
+    /// How long after the callback its audio plays, in nanoseconds.
+    out_delay: u64,
 }
 
 impl Processor {
     pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
-        let Ports { commands, garbage, feed, taps, input, midi_in, midi_rec } = ports;
+        let Ports { commands, garbage, feed, taps, input, midi_in, midi_rec, midi_out } = ports;
         let len = (CLICK_SECS * sample_rate) as usize;
         Self {
             graph,
@@ -206,7 +219,20 @@ impl Processor {
             rendered_from: 0,
             midi_in,
             midi_rec,
+            midi_out,
+            clock: 0,
+            out_delay: 0,
         }
+    }
+
+    /// Set how far behind the callback its audio plays, so MIDI out lines up with it.
+    pub fn set_output_delay(&mut self, nanos: u64) {
+        self.out_delay = nanos;
+    }
+
+    fn send_out(&mut self, (port, channel): (u8, u8), at: usize, message: [u8; 3]) {
+        let status = if message[0] >= 0xF0 { message[0] } else { (message[0] & 0xF0) | (channel & 0x0F) };
+        let _ = self.midi_out.push(OutMidi { port, clock: self.clock + at as i64, message: [status, message[1], message[2]] });
     }
 
     /// Whether the transport is rolling, and where the last `process` call started rendering,
@@ -235,9 +261,16 @@ impl Processor {
         }
     }
 
-    fn release_all(&mut self) {
+    /// Stop every sounding note, `at` frames into the current block.
+    fn release_all(&mut self, at: usize) {
         for v in self.graph.nodes.iter_mut().filter_map(|n| n.instrument.as_mut()) {
             v.release_all();
+        }
+        for i in 0..self.graph.nodes.len() {
+            if let Some(out) = self.graph.nodes[i].out {
+                self.send_out(out, at, [0xB0, 123, 0]);
+                self.send_out(out, at, [0xB0, 64, 0]);
+            }
         }
     }
 
@@ -262,9 +295,16 @@ impl Processor {
             if record && m.track == 0 && matches!(kind, 0x80 | 0x90 | 0xB0 | 0xE0) {
                 let _ = self.midi_rec.push((self.pos, m.message));
             }
-            for node in self.graph.nodes.iter_mut().filter(|n| if m.track == 0 { n.live } else { n.track.0 == m.track }) {
+            for i in 0..self.graph.nodes.len() {
+                let node = &mut self.graph.nodes[i];
+                if !(if m.track == 0 { node.live } else { node.track.0 == m.track }) {
+                    continue;
+                }
                 if let Some(v) = node.instrument.as_mut() {
                     v.message(m.message);
+                }
+                if let Some(out) = node.out {
+                    self.send_out(out, 0, m.message);
                 }
             }
         }
@@ -295,6 +335,7 @@ impl Processor {
         self.shared.frames.store(frames as u32, Ordering::Relaxed);
         self.commands();
         self.rendered_from = self.pos;
+        self.shared.out_anchor.set(self.clock, self.shared.epoch.elapsed().as_nanos() as u64 + self.out_delay);
         self.input_backlog(frames);
         self.live_midi();
         if self.feed.consumed() {
@@ -305,6 +346,7 @@ impl Processor {
         while done < frames {
             let n = (frames - done).min(MAX_BLOCK);
             self.block(n);
+            self.clock += n as i64;
             let dst = &mut out[done * channels..(done + n) * channels];
             for (i, frame) in dst.chunks_exact_mut(channels).enumerate() {
                 let (l, r) = (self.mix[i * 2], self.mix[i * 2 + 1]);
@@ -363,15 +405,15 @@ impl Processor {
                 }
                 Ok(Command::Pause) => {
                     self.playing = false;
-                    self.release_all();
+                    self.release_all(0);
                 }
                 Ok(Command::Stop) => {
                     self.playing = false;
                     self.pos = self.start_pos;
-                    self.release_all();
+                    self.release_all(0);
                 }
                 Ok(Command::Seek(pos)) => {
-                    self.release_all();
+                    self.release_all(0);
                     self.pos = pos.max(0);
                     self.start_pos = self.pos;
                     self.chase();
@@ -394,7 +436,7 @@ impl Processor {
         if self.playing && looping && self.pos < b && self.pos + n as i64 > b {
             let first = (b - self.pos) as usize;
             self.segment(0, first);
-            self.release_all();
+            self.release_all(first);
             self.pos = a;
             self.chase();
             self.segment(first, n - first);
@@ -456,22 +498,30 @@ impl Processor {
             let playing = self.playing;
             let (pos, end) = (self.pos, self.pos + n as i64);
             let buffers = &mut g.buffers;
+            let (clock, midi_out) = (self.clock + offset as i64, &mut self.midi_out);
             for node in g.nodes.iter_mut() {
-                let Some(v) = node.instrument.as_mut() else { continue };
                 let buf = &mut buffers[node.slot][..n * 2];
                 let mut at = 0usize;
                 if playing {
                     let first = node.midi.partition_point(|e| e.frame < pos);
                     for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
                         let k = (e.frame - pos) as usize;
-                        if k > at {
-                            v.render(&mut buf[at * 2..k * 2]);
-                            at = k;
+                        if let Some(v) = node.instrument.as_mut() {
+                            if k > at {
+                                v.render(&mut buf[at * 2..k * 2]);
+                                at = k;
+                            }
+                            v.message(e.message);
                         }
-                        v.message(e.message);
+                        if let Some((port, channel)) = node.out {
+                            let status = (e.message[0] & 0xF0) | (channel & 0x0F);
+                            let _ = midi_out.push(OutMidi { port, clock: clock + k as i64, message: [status, e.message[1], e.message[2]] });
+                        }
                     }
                 }
-                v.render(&mut buf[at * 2..]);
+                if let Some(v) = node.instrument.as_mut() {
+                    v.render(&mut buf[at * 2..]);
+                }
             }
         }
         if g.monitoring && self.in_ch > 0 {

@@ -69,7 +69,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     Some(daw_core::Instrument::Sampler(_)) => "inst-sampler",
                 }),
                 has,
-            ),
+            )
+            .submenu_enabled("MIDI output", midi_out_menu(track), has),
         "Options" => PopupMenu::new()
             .item(item("loop", "Loop").checked(s.project.looping))
             .item(item("metronome", "Metronome").checked(s.project.metronome))
@@ -82,6 +83,20 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .submenu("Grid", PopupMenu::picker([("4", "1/4"), ("8", "1/8"), ("16", "1/16"), ("32", "1/32")], &s.grid.to_string())),
         _ => PopupMenu::new(),
     }
+}
+
+/// Ports the track's MIDI can go to, and its channel.
+fn midi_out_menu(track: Option<&daw_core::Track>) -> PopupMenu {
+    let current = track.and_then(|t| t.midi_out.as_ref());
+    let mut ports = daw_engine::Engine::midi_outputs();
+    if let Some(o) = current.filter(|o| !ports.contains(&o.port)) {
+        ports.push(o.port.clone());
+    }
+    let selected = current.map_or("out-none".to_string(), |o| format!("out:{}", o.port));
+    let options = std::iter::once(("out-none".to_string(), "None".to_string())).chain(ports.into_iter().map(|p| (format!("out:{p}"), p)));
+    let channel = current.map_or(0, |o| o.channel);
+    let channels = PopupMenu::picker((0..16u8).map(|c| (format!("ch:{c}"), format!("Channel {}", c + 1))), &format!("ch:{channel}"));
+    PopupMenu::picker(options, &selected).separator().submenu_enabled("Channel", channels, current.is_some())
 }
 
 pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
@@ -139,6 +154,16 @@ pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
                 "arm" => s.edit("Arm", Edit::Arm { id: t.id, on: !t.armed }),
                 "monitor" => s.edit("Monitor", Edit::Monitor { id: t.id, on: !t.monitor }),
                 "lanes" => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
+                "out-none" => s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: None }),
+                _ if id.starts_with("out:") => {
+                    let channel = t.midi_out.as_ref().map_or(0, |o| o.channel);
+                    s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: Some(daw_core::MidiOut { port: id[4..].to_string(), channel }) });
+                }
+                _ if id.starts_with("ch:") => {
+                    if let (Some(o), Ok(channel)) = (t.midi_out.clone(), id[3..].parse()) {
+                        s.edit("MIDI channel", Edit::SetMidiOut { id: t.id, out: Some(daw_core::MidiOut { channel, ..o }) });
+                    }
+                }
                 "inst-none" | "inst-synth" | "inst-sampler" => {
                     let instrument = match id {
                         "inst-synth" => Some(Box::new(daw_core::Instrument::Synth(Default::default()))),
