@@ -6,19 +6,20 @@ pub enum FileError {
     #[error("could not read or write the project: {0}")]
     Io(#[from] std::io::Error),
     #[error("could not write the project: {0}")]
-    Encode(#[from] ron::Error),
+    Encode(serde_yaml_ng::Error),
     #[error("the project file is not valid: {0}")]
-    Decode(#[from] ron::error::SpannedError),
+    Decode(String),
 }
 
 pub const EXTENSION: &str = "daw";
 
+/// The project as YAML.
 pub fn to_string(project: &Project) -> Result<String, FileError> {
-    Ok(ron::ser::to_string_pretty(project, ron::ser::PrettyConfig::default())?)
+    serde_yaml_ng::to_string(project).map_err(FileError::Encode)
 }
 
 pub fn from_str(text: &str) -> Result<Project, FileError> {
-    Ok(ron::from_str(text)?)
+    serde_yaml_ng::from_str(text).map_err(|e| FileError::Decode(e.to_string()))
 }
 
 pub fn save(project: &Project, path: &Path) -> Result<(), FileError> {
@@ -41,7 +42,7 @@ mod tests {
     use crate::project::{FxSlot, PluginFormat, TrackSend};
 
     #[test]
-    fn project_round_trips_through_ron() {
+    fn project_round_trips_through_yaml() {
         let mut p = Project::default();
         let mut a = p.new_track();
         let b = p.new_track();
@@ -50,7 +51,14 @@ mod tests {
         p.tracks.push(a);
         p.tracks.push(b);
         p.tempo.bpm = 128.0;
+        let mut eq = crate::fx::Eq::default();
+        eq.add(crate::fx::EqBand { placement: crate::fx::Placement::Side, ..crate::fx::EqBand::at(2500.0, -3.0) });
+        p.master.fx.push(FxSlot::builtin(crate::Builtin::Eq(eq)));
+        p.master.volume_db = f32::NEG_INFINITY;
+        p.loop_range = (1.5, 9.25);
         let text = to_string(&p).unwrap();
+        assert!(text.starts_with("name:"), "{text}");
+        assert!(text.contains("color: '#") && text.contains("- band: 1"), "{text}");
         assert_eq!(from_str(&text).unwrap(), p);
     }
 

@@ -230,8 +230,9 @@ fn ruler_drag(s: &mut State, d: &mut Drag) {
             let (a, b) = s.project.loop_range;
             let (ax, bx) = (pos_x(s, a), pos_x(s, b));
             let on_bar = (LOOP_Y - 8.0..=LOOP_Y + LOOP_H + 8.0).contains(&d.y);
+            let at = secs_at(s, x);
             s.loop_drag = Some(if !s.project.has_loop() {
-                LoopDrag::Create { from: secs_at(s, x) }
+                LoopDrag::Create { from: at }
             } else if (x - bx).abs() <= EDGE {
                 LoopDrag::Edge { fixed: a }
             } else if (x - ax).abs() <= EDGE {
@@ -239,8 +240,11 @@ fn ruler_drag(s: &mut State, d: &mut Drag) {
             } else if on_bar && x > ax && x < bx {
                 LoopDrag::Move { range: (a, b) }
             } else {
-                LoopDrag::Create { from: secs_at(s, x) }
+                LoopDrag::Create { from: at }
             });
+            if let Some(LoopDrag::Create { from }) = s.loop_drag {
+                s.seek(from);
+            }
         }
         Phase::Move if d.dx.abs() > 3.0 => {
             let at = secs_at(s, x);
@@ -263,14 +267,18 @@ fn ruler_drag(s: &mut State, d: &mut Drag) {
                 return;
             }
             if d.dx.abs() <= 3.0 {
-                if let LoopDrag::Create { from } = drag {
-                    s.seek(from);
+                if !matches!(drag, LoopDrag::Create { .. }) {
+                    let at = secs_at(s, x);
+                    s.seek(at);
                 }
                 return;
             }
             let range = s.project.loop_range;
             s.project.loop_range = (0.0, 0.0);
             s.set_loop(Some(range).filter(|(a, b)| b - a > 1e-6));
+            if matches!(drag, LoopDrag::Create { .. }) {
+                s.seek(range.0);
+            }
         }
     }
 }
@@ -978,7 +986,26 @@ pub fn view(s: &State, height: f32) -> El {
         .live_offset(&s.lives.playhead)
         .child(el().pin(Some(0.0), Some(HEADER_H), None, Some(0.0)).w(140.0).linear_gradient(PI / 2.0, [(0.0, play_color.alpha(0.0)), (1.0, play_color.alpha(0.09))]).opacity(if playing { 1.0 } else { 0.0 }))
         .child(el().pin(Some(139.0), Some(30.0), None, Some(0.0)).w(2.0).fill(play_color).box_shadow(glow(play_color, 14.0, 0.9)).shadow(0.0, 36.0, play_color.alpha(0.45)))
-        .child(canvas(head).absolute(133.0, 30.0).size(14.0, 12.0));
+        .child(
+            el().key("playhead-handle")
+                .absolute(126.0, 26.0)
+                .size(28.0, 20.0)
+                .cursor(if s.scrub.is_some() { Cursor::Grabbing } else { Cursor::Grab })
+                .role("slider")
+                .label("Playhead: drag to move")
+                .child(canvas(head).absolute(7.0, 4.0).size(14.0, 12.0))
+                .on_drag(|s: &mut State, d: &mut Drag, _| match d.phase {
+                    Phase::Down => s.scrub = Some(s.lives.playhead.get()[0]),
+                    Phase::Move => {
+                        if let Some(x0) = s.scrub {
+                            let lane = s.lives.lane_width.get();
+                            let at = secs_at(s, (x0 + d.dx).clamp(0.0, lane));
+                            s.seek(at);
+                        }
+                    }
+                    Phase::Up => s.scrub = None,
+                }),
+        );
     let cursor_x = PANEL_W + pos_x(s, s.cursor);
 
     el().key("arrange")

@@ -31,5 +31,5 @@ pub fn cache() -> Option<PathBuf> {
 }
 
 pub fn settings() -> Option<PathBuf> {
-    data().map(|d| d.join("settings.ron"))
+    data().map(|d| d.join("settings.yaml"))
 }

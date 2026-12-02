@@ -37,14 +37,14 @@ pub struct RecordSettings {
 impl Settings {
     /// Read settings, or the defaults if the file is missing or unreadable.
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default()
+        std::fs::read_to_string(path).ok().and_then(|t| serde_yaml_ng::from_str(&t).ok()).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> Result<(), crate::file::FileError> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())?;
+        let text = serde_yaml_ng::to_string(self).map_err(crate::file::FileError::Encode)?;
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)?;
@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_default_when_missing() {
-        let path = std::env::temp_dir().join(format!("daw-settings-{}.ron", std::process::id()));
+        let path = std::env::temp_dir().join(format!("daw-settings-{}.yaml", std::process::id()));
         assert_eq!(Settings::load(&path), Settings::default());
         let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false } };
         s.save(&path).unwrap();

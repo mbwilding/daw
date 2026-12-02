@@ -135,15 +135,23 @@ mod placed {
     use super::Slot;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+    /// A placed band and its number, counted from 1 as the editors show it.
+    #[derive(Serialize, Deserialize)]
+    struct Placed<B> {
+        band: usize,
+        #[serde(flatten)]
+        settings: B,
+    }
+
     pub fn serialize<S: Serializer, B: Slot + Serialize, const N: usize>(bands: &[B; N], s: S) -> Result<S::Ok, S::Error> {
-        bands.iter().enumerate().filter(|(_, b)| b.used()).collect::<Vec<_>>().serialize(s)
+        bands.iter().enumerate().filter(|(_, b)| b.used()).map(|(i, b)| Placed { band: i + 1, settings: *b }).collect::<Vec<_>>().serialize(s)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>, B: Slot + Deserialize<'de>, const N: usize>(d: D) -> Result<[B; N], D::Error> {
         let mut out = [B::default(); N];
-        for (i, b) in Vec::<(usize, B)>::deserialize(d)? {
-            if let Some(slot) = out.get_mut(i) {
-                *slot = b;
+        for p in Vec::<Placed<B>>::deserialize(d)? {
+            if let Some(slot) = p.band.checked_sub(1).and_then(|i| out.get_mut(i)) {
+                *slot = p.settings;
                 slot.mark();
             }
         }
@@ -570,9 +578,9 @@ mod tests {
         let mut e = Eq::default();
         e.add(EqBand::at(20.0, 0.0));
         e.bands[5] = EqBand { used: true, gain_db: 4.0, placement: Placement::Side, ..EqBand::default() };
-        let json = ron::to_string(&Builtin::Eq(e)).unwrap();
-        assert_eq!(json.matches("shape").count(), 2);
-        let back: Builtin = ron::from_str(&json).unwrap();
+        let text = serde_yaml_ng::to_string(&Builtin::Eq(e)).unwrap();
+        assert_eq!(text.matches("shape").count(), 2);
+        let back: Builtin = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back, Builtin::Eq(e));
         let Builtin::Eq(back) = back else { unreachable!() };
         assert_eq!(back.bands[0].shape, FilterShape::LowCut);

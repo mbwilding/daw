@@ -73,6 +73,8 @@ pub struct State {
     /// A marker being dragged and how far, in points.
     pub marker_drag: Option<(usize, f32)>,
     pub loop_drag: Option<crate::views::arrange::LoopDrag>,
+    /// Where in the lane the playhead was when its handle was grabbed.
+    pub scrub: Option<f32>,
     pub preview: Option<(PathBuf, bool)>,
     pub preview_playing: bool,
     pub waker: Option<Waker>,
@@ -127,6 +129,7 @@ impl State {
             selection: None,
             marker_drag: None,
             loop_drag: None,
+            scrub: None,
             preview: None,
             preview_playing: false,
             waker: None,
