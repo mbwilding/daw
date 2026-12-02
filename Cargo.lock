@@ -998,12 +998,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "daw-dsp"
+version = "0.1.0"
+dependencies = [
+ "daw-core",
+]
+
+[[package]]
 name = "daw-engine"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "cpal",
  "daw-core",
+ "daw-dsp",
  "daw-media",
  "hound",
  "midir",

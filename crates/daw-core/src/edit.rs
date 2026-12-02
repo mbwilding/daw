@@ -20,6 +20,8 @@ pub enum Edit {
     Color { id: TrackId, color: Rgb },
     Parent { id: TrackId, parent: Option<TrackId> },
     Collapse { id: TrackId, on: bool },
+    /// Replace the FX chain of a track, or of the master with `None`.
+    SetFx { owner: Option<TrackId>, fx: Vec<crate::project::FxSlot> },
     MasterVolume { db: f32 },
     MasterPan { pan: f32 },
     Tempo { bpm: f64 },
@@ -235,6 +237,13 @@ impl Edit {
                     p.track(to).ok_or(EditError::NoTrack(to))?;
                 }
                 swap(p, id, |t| &mut t.parent, parent, |id, parent| Edit::Parent { id, parent })?
+            }
+            Edit::SetFx { owner, fx } => {
+                let chain = match owner {
+                    Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx,
+                    None => &mut p.master.fx,
+                };
+                Edit::SetFx { owner, fx: std::mem::replace(chain, fx) }
             }
             Edit::MasterVolume { db } => {
                 let old = std::mem::replace(&mut p.master.volume_db, db.clamp(crate::mix::MIN_DB, crate::mix::MAX_DB));

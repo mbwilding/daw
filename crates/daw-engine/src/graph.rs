@@ -53,6 +53,22 @@ pub struct Node {
     pub live: bool,
     /// The external port and channel the track's MIDI goes to, set by the engine.
     pub out: Option<(u8, u8)>,
+    /// Active built-in effects, each with its slot in the track's chain.
+    pub fx: Vec<(usize, daw_dsp::Fx)>,
+}
+
+/// The built-ins of a chain that aren't bypassed, ready to run.
+pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64) -> Vec<(usize, daw_dsp::Fx)> {
+    slots.iter().enumerate().filter(|(_, s)| !s.bypass).filter_map(|(k, s)| Some((k, daw_dsp::Fx::new(s.builtin.as_ref()?, rate as f32, bpm as f32)))).collect()
+}
+
+/// Hand running effect state from `old` to the same slots in `new`.
+pub fn adopt_chain(new: &mut [(usize, daw_dsp::Fx)], old: &mut [(usize, daw_dsp::Fx)]) {
+    for (k, fx) in new.iter_mut() {
+        if let Some((_, o)) = old.iter_mut().find(|(j, _)| j == k) {
+            fx.adopt(o);
+        }
+    }
 }
 
 /// An item ready to play: where it sits on the timeline and where it reads its clip, in frames.
@@ -81,6 +97,7 @@ pub struct Graph {
     pub loop_range: (i64, i64),
     pub monitoring: bool,
     pub armed: bool,
+    pub master_fx: Vec<(usize, daw_dsp::Fx)>,
 }
 
 pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Graph {
@@ -137,7 +154,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 let c = t.input.channel as usize;
                 (c, t.input.stereo.then_some(c + 1))
             });
-            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None })
+            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx: chain(&t.fx, sample_rate, project.tempo.bpm) })
         })
         .collect();
     nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
@@ -158,6 +175,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         metronome: project.metronome,
         looping: project.looping && b > a,
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
+        master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm),
     }
 }
 

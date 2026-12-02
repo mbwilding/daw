@@ -1,0 +1,8 @@
+[package]
+name = "daw-dsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+daw-core.workspace = true

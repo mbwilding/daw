@@ -13,6 +13,7 @@ daw-core = { path = "crates/daw-core" }
 daw-engine = { path = "crates/daw-engine" }
 daw-media = { path = "crates/daw-media" }
 daw-midi = { path = "crates/daw-midi" }
+daw-dsp = { path = "crates/daw-dsp" }
 daw-ui = { path = "crates/daw-ui" }
 
 [patch.crates-io]

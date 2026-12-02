@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 daw-core.workspace = true
+daw-dsp.workspace = true
 daw-media.workspace = true
 cpal = "0.18.2"
 rtrb = "0.4.1"

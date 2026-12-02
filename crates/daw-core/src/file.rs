@@ -45,7 +45,7 @@ mod tests {
         let mut p = Project::default();
         let mut a = p.new_track();
         let b = p.new_track();
-        a.fx.push(FxSlot { name: "EQ".into(), format: PluginFormat::Clap, bypass: false });
+        a.fx.push(FxSlot { name: "EQ".into(), format: PluginFormat::Clap, bypass: false, builtin: None });
         a.sends.push(TrackSend { to: b.id, level_db: -6.0, pre_fader: false });
         p.tracks.push(a);
         p.tracks.push(b);

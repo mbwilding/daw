@@ -2,6 +2,7 @@
 
 pub mod edit;
 pub mod file;
+pub mod fx;
 pub mod instrument;
 pub mod mix;
 pub mod project;
@@ -9,6 +10,7 @@ pub mod settings;
 pub mod tempo;
 
 pub use edit::{Edit, EditError, History};
+pub use fx::Builtin;
 pub use instrument::{Envelope, Instrument, Sampler, Synth, Wave, Zone, note_name, parse_note};
 pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
 pub use settings::{RecordSettings, AudioSettings, Settings};

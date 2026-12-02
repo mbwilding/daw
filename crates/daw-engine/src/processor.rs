@@ -381,11 +381,13 @@ impl Processor {
             match self.commands.pop() {
                 Ok(Command::Graph(mut graph)) => {
                     for node in graph.nodes.iter_mut() {
-                        let Some(new) = node.instrument.as_mut() else { continue };
-                        if let Some(old) = self.graph.nodes.iter_mut().find(|o| o.track == node.track).and_then(|o| o.instrument.as_mut()) {
+                        let Some(old) = self.graph.nodes.iter_mut().find(|o| o.track == node.track) else { continue };
+                        if let (Some(new), Some(old)) = (node.instrument.as_mut(), old.instrument.as_mut()) {
                             new.adopt(old);
                         }
+                        crate::graph::adopt_chain(&mut node.fx, &mut old.fx);
                     }
+                    crate::graph::adopt_chain(&mut graph.master_fx, &mut self.graph.master_fx);
                     let old = std::mem::replace(&mut self.graph, graph);
                     self.discard(Garbage::Graph(old));
                 }
@@ -540,12 +542,15 @@ impl Processor {
             }
         }
         for k in 0..g.nodes.len() {
-            let node = &g.nodes[k];
+            let node = &mut g.nodes[k];
             let gain = if node.audible { node.gain } else { [0.0; 2] };
             let (slot, parent) = (node.slot, node.parent);
             let mut peak = [0.0f32; 2];
             {
                 let buf = &mut g.buffers[slot][..n * 2];
+                for (_, fx) in node.fx.iter_mut() {
+                    fx.process(buf);
+                }
                 for frame in buf.as_chunks_mut::<2>().0 {
                     frame[0] *= gain[0];
                     frame[1] *= gain[1];
@@ -577,6 +582,9 @@ impl Processor {
             }
         }
 
+        for (_, fx) in g.master_fx.iter_mut() {
+            fx.process(mix);
+        }
         let mut triggers = [(usize::MAX, false); 8];
         if self.playing && g.metronome && g.beat_samples > 1.0 {
             let mut beat = (self.pos as f64 / g.beat_samples).ceil() as i64;

@@ -510,6 +510,33 @@ mod tests {
         assert_eq!(engine.feed().generation, generation);
     }
 
+    #[test]
+    fn built_in_fx_run_on_tracks_and_the_master_and_keep_their_tails_across_edits() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 0.01));
+        let mut delay = daw_core::Builtin::new("Delay").unwrap();
+        delay.set(1, 0.0);
+        delay.set(3, 0.5);
+        t.fx.push(daw_core::FxSlot::builtin(delay));
+        p.tracks.push(t);
+        let mut limiter = daw_core::Builtin::new("Limiter").unwrap();
+        limiter.set(1, -12.0);
+        p.master.fx.push(daw_core::FxSlot::builtin(limiter));
+        let source = clip(480, 1.0);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(source.clone()));
+        engine.play();
+        let first = run(&mut proc, 12_000);
+        let ceiling = daw_core::mix::db_to_gain(-12.0);
+        assert!(peak(&first) <= ceiling + 1e-4 && peak(&first) > ceiling * 0.9, "{}", peak(&first));
+        delay.set(3, 0.6);
+        p.tracks[0].fx[0] = daw_core::FxSlot::builtin(delay);
+        engine.sync(&p, |_| Some(source.clone()));
+        let echo = run(&mut proc, 24_000);
+        assert!(peak(&echo[..2 * 18_000]) > 0.1, "the echo of the first hit survives the edit");
+    }
+
     fn clip(frames: usize, value: f32) -> Arc<Clip> {
         Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![value; frames], vec![value; frames]]))
     }
