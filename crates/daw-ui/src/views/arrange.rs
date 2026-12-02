@@ -49,7 +49,7 @@ fn marker_at(s: &State, index: usize) -> f64 {
         Some((i, dx)) if i == index => {
             let t = s.project.tempo;
             let delta = t.bar_start((dx / s.lives.lane_width.get().max(1.0) * s.bars) as f64);
-            t.snap(at + delta, s.grid).max(0.0)
+            snap(s, at + delta)
         }
         _ => at,
     }
@@ -130,10 +130,36 @@ fn ruler(s: &State, lane: f32) -> El {
     if p.has_loop() {
         let (a, b) = (pos_x(s, p.loop_range.0), pos_x(s, p.loop_range.1));
         let tone = if p.looping { AMBER } else { AMBER.alpha(0.6) };
-        let loop_bar = el().key("loop-bar").absolute(a, LOOP_Y).size((b - a).max(2.0), LOOP_H).radius(2.0);
-        r = r.child(if p.looping { loop_bar.fill(AMBER).box_shadow(glow(AMBER, 12.0, 0.7)) } else { loop_bar.fill(AMBER.alpha(0.45)) });
-        for x in [a, b] {
-            r = r.child(el().absolute(x - 1.0, LOOP_Y - 5.0).size(2.0, LOOP_H + 10.0).radius(1.0).fill(tone));
+        let loop_bar = el().absolute(0.0, 6.0).size((b - a).max(2.0), LOOP_H).radius(2.0);
+        let loop_bar = if p.looping { loop_bar.fill(AMBER).box_shadow(glow(AMBER, 12.0, 0.7)) } else { loop_bar.fill(AMBER.alpha(0.45)) };
+        let held = |x0: f32, y0: f32| move |s: &mut State, d: &mut Drag, _: &mut Tx| {
+            d.x += x0;
+            d.y += y0;
+            d.w = s.lives.lane_width.get();
+            ruler_drag(s, d);
+        };
+        let grabbing = matches!(s.loop_drag, Some(LoopDrag::Move { .. }));
+        r = r.child(
+            el().key("loop-bar")
+                .absolute(a, LOOP_Y - 6.0)
+                .size((b - a).max(2.0), LOOP_H + 12.0)
+                .cursor(if grabbing { Cursor::Grabbing } else { Cursor::Grab })
+                .role("slider")
+                .label("Loop: drag to move")
+                .child(loop_bar)
+                .on_drag(held(a, LOOP_Y - 6.0)),
+        );
+        for (k, x) in [a, b].into_iter().enumerate() {
+            r = r.child(
+                el().key(format!("loop-edge-{k}"))
+                    .absolute(x - EDGE, 0.0)
+                    .size(2.0 * EDGE, HEADER_H)
+                    .cursor(Cursor::ResizeEw)
+                    .role("slider")
+                    .label(if k == 0 { "Loop start: drag to move" } else { "Loop end: drag to move" })
+                    .child(el().absolute(EDGE - 1.0, LOOP_Y - 5.0).size(2.0, LOOP_H + 10.0).radius(1.0).fill(tone))
+                    .on_drag(held(x - EDGE, 0.0)),
+            );
         }
     }
     let per = lane / bars;
@@ -249,21 +275,53 @@ fn ruler_drag(s: &mut State, d: &mut Drag) {
     }
 }
 
-fn grid(p: &Project, lane: f32, height: f32, view: f64, bars: f32) -> Shape {
+/// The closest grid lines may sit, in points.
+const MIN_STEP: f32 = 12.0;
+
+/// The snap step in bars: the grid setting, coarsened to beats then bars until its lines are
+/// at least [`MIN_STEP`] apart, so snapping follows the lines on screen, as in Reaper.
+pub fn snap_bars(p: &Project, grid: u32, lane: f32, bars: f32) -> f64 {
+    let px = (lane / bars.max(0.01)) as f64;
+    let (num, den) = (p.tempo.num.max(1) as f64, p.tempo.den.max(1) as f64);
+    let beat = 1.0 / num;
+    let mut step = (den / (grid.max(1) as f64 * num)).min(beat);
+    while step * px < MIN_STEP as f64 && step < 1024.0 {
+        step = if step < beat - 1e-9 {
+            (step * 2.0).min(beat)
+        } else if step < 1.0 - 1e-9 {
+            1.0
+        } else {
+            step * 2.0
+        };
+    }
+    step
+}
+
+/// `secs` on the nearest line of the grid as shown.
+fn snap(s: &State, secs: f64) -> f64 {
+    let t = s.project.tempo;
+    let step = snap_bars(&s.project, s.grid, s.lives.lane_width.get(), s.bars);
+    t.bar_start((t.to_bars(secs) / step).round() * step).max(0.0)
+}
+
+fn grid(p: &Project, lane: f32, height: f32, view: f64, bars: f32, step: f64) -> Shape {
     let mut s = Shape::new();
-    let per_bar = p.tempo.num.max(1) as usize;
-    let per = lane / bars;
-    let first = (view * per_bar as f64).floor() as usize;
-    let last = ((view + bars as f64) * per_bar as f64).ceil() as usize;
-    for beat in first..=last {
-        let bar = beat as f64 / per_bar as f64;
+    let beat = 1.0 / p.tempo.num.max(1) as f64;
+    let on = |v: f64, k: f64| ((v / k).round() * k - v).abs() < 1e-6;
+    let first = (view / step).floor() as i64;
+    let last = ((view + bars as f64) / step).ceil() as i64;
+    for i in first..=last {
+        let bar = i as f64 * step;
         let x = (((bar - view) / bars as f64) as f32 * lane).round() + 0.5;
-        let major = beat % (per_bar * 4) == 0;
-        let downbeat = beat % per_bar == 0;
-        if !downbeat && per < 40.0 || downbeat && !major && per < 8.0 {
-            continue;
-        }
-        let a = if major { 0.07 } else if downbeat { 0.045 } else { 0.018 };
+        let a = if on(bar, 4.0) {
+            0.075
+        } else if on(bar, 1.0) {
+            0.05
+        } else if on(bar, beat) {
+            0.03
+        } else {
+            0.016
+        };
         s = s.line([x, 0.0], [x, height], 1.0, LineCap::Butt, white(a));
     }
     s.view_box(lane, height)
@@ -385,8 +443,7 @@ fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, t
 /// The grid-snapped time under `x` points into the lane.
 fn secs_at(s: &State, x: f32) -> f64 {
     let lane = s.lives.lane_width.get().max(1.0);
-    let t = s.project.tempo;
-    t.snap(t.bar_start(s.view + (x / lane * s.bars) as f64), s.grid).max(0.0)
+    snap(s, s.project.tempo.bar_start(s.view + (x / lane * s.bars) as f64))
 }
 
 /// The waveform for the part of `item` between `from` and `to`, as fractions of its length.
@@ -635,17 +692,17 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
     let source = item.audio_path().and_then(|p| s.media.get(p)).map_or(f64::MAX, |c| c.secs());
     let mut next = item.clone();
     match d.mode {
-        DragMode::Move => next.position = t.snap(item.position + delta, s.grid).max(0.0),
+        DragMode::Move => next.position = snap(s, item.position + delta),
         DragMode::TrimStart => {
             let earliest = (item.position - item.offset).max(0.0);
-            let start = t.snap(item.position + delta, s.grid).clamp(earliest, item.end() - min);
+            let start = snap(s, item.position + delta).clamp(earliest, item.end() - min);
             next.offset = item.offset + (start - item.position);
             next.position = start;
             next.length = item.end() - start;
         }
         DragMode::TrimEnd => {
             let latest = item.position + (source - item.offset).max(min);
-            let end = t.snap(item.end() + delta, s.grid).clamp(item.position + min, latest);
+            let end = snap(s, item.end() + delta).clamp(item.position + min, latest);
             next.length = end - item.position;
         }
         DragMode::FadeIn => next.fade_in = (item.fade_in + delta).clamp(0.0, item.length - item.fade_out),
@@ -909,7 +966,8 @@ pub fn view(s: &State, height: f32) -> El {
 
     let grid_h = (height - HEADER_H - 1.0).max(rows_h);
     let bars = s.bars;
-    let grid_key = (width as i32, grid_h as i32, s.view.to_bits(), bars.to_bits(), p.tempo.num);
+    let step = snap_bars(p, s.grid, width, bars);
+    let grid_key = (width as i32, grid_h as i32, s.view.to_bits(), bars.to_bits(), step.to_bits());
     let playing = s.playing;
     let play_color = CYAN;
     let head = Shape::new().fill(vec![[0.0, 0.0], [14.0, 0.0], [7.0, 12.0]], play_color).view_box(14.0, 12.0);
@@ -928,7 +986,7 @@ pub fn view(s: &State, height: f32) -> El {
         .w_full()
         .min_h(0.0)
         .clip_rounded(0.0)
-        .child(memo("grid", grid_key, || canvas(grid(p, width, grid_h, s.view, bars)).absolute(PANEL_W, HEADER_H).size(width, grid_h)))
+        .child(memo("grid", grid_key, || canvas(grid(p, width, grid_h, s.view, bars, step)).absolute(PANEL_W, HEADER_H).size(width, grid_h)))
         .children(selection_x(s).map(|(x0, x1)| {
             el().key("selection")
                 .motion(Spring::NONE)
@@ -945,4 +1003,22 @@ pub fn view(s: &State, height: f32) -> El {
         }))
         .children((cursor_x >= PANEL_W).then(|| exact(el().key("edit-cursor").absolute(cursor_x, HEADER_H).size(1.0, grid_h).fill(white(0.22)))))
         .child(playhead)
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::*;
+
+    #[test]
+    fn the_snap_step_coarsens_to_what_the_grid_shows() {
+        let mut p = Project::default();
+        let at = |p: &Project, px: f32| snap_bars(p, 16, px, 1.0);
+        assert_eq!(at(&p, 400.0), 1.0 / 16.0);
+        assert_eq!(at(&p, 60.0), 0.25, "beats");
+        assert_eq!(at(&p, 20.0), 1.0, "bars");
+        assert_eq!(at(&p, 4.0), 4.0);
+        p.tempo.num = 3;
+        assert!((at(&p, 40.0) - 1.0 / 3.0).abs() < 1e-9, "a beat of 3/4, never part way through a bar");
+        assert_eq!(at(&p, 15.0), 1.0);
+    }
 }
