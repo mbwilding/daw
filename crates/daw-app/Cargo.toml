@@ -1,0 +1,12 @@
+[package]
+name = "daw-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "daw"
+path = "src/main.rs"
+
+[dependencies]
+daw-ui.workspace = true

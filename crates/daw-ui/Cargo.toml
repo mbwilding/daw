@@ -1,0 +1,9 @@
+[package]
+name = "daw-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rune-ui.workspace = true
+triple_buffer = "9.0.1"
