@@ -595,6 +595,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if views::piano::on_key(s, e) {
+        return true;
+    }
     let m = e.mods;
     match &e.key {
         Key::Text(t) if t == " " && !m.cmd => s.set_playing(!s.playing),
@@ -705,6 +708,22 @@ pub fn run(options: Options) {
                 s.recovery = Some(crate::autosave::Recovery { name: "Night drive".into(), original: Some(PathBuf::from("Night drive.daw")), saved: std::time::SystemTime::now() - std::time::Duration::from_secs(600) });
             }),
             ("midi", crate::demo::midi),
+            ("midi-tools", |s| {
+                crate::demo::midi(s);
+                let Some(r) = s.item else { return };
+                if let Some(mut item) = s.item(r).cloned() {
+                    if let Some((_, cc)) = item.midi_mut() {
+                        *cc = (0..32).map(|k| daw_core::Cc { beat: k as f64 * 0.25, controller: 1, value: (64.0 + 50.0 * (k as f64 * 0.4).sin()) as u8 }).collect();
+                    }
+                    s.set_item("CC", r, item);
+                }
+                s.duplicate_item(r, true);
+                s.item = Some(r);
+                s.piano.scale = Some(daw_midi::Key { root: 9, scale: daw_midi::Scale::Minor });
+                s.piano.chord = daw_midi::Chord::Triad;
+                s.piano.lane = crate::views::piano::Lane::Cc(1);
+                s.piano.selected = vec![0, 1, 2];
+            }),
             ("comp", |s| {
                 crate::demo::items(s);
                 let vocal = s.project.tracks[3].id;

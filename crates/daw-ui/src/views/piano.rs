@@ -1,18 +1,34 @@
-//! The piano roll for the selected MIDI item: click to add a note and drag to stretch it, drag
-//! notes to move them, drag their right edge to resize, right click to delete. The strip
-//! underneath sets velocities.
+//! The piano roll for the selected MIDI item. Click to add a note (or a chord) and drag to
+//! stretch it; drag notes to move them and their right edge to resize; Shift clicks add to the
+//! selection and Shift drags on empty space select a box; right click deletes. Below the grid
+//! a lane edits velocities or a controller.
 
 use crate::app::{Dock, State};
-use crate::kit::{empty_state, icon, text_button};
+use crate::kit::{chip, empty_state, icon, text_button};
 use crate::media::ItemRef;
 use crate::theme::*;
-use daw_core::{Item, Note, note_name};
-use rune_ui::{Drag, El, Phase, Shape, WheelEvent, canvas, col, el, row, text};
+use daw_core::{Cc, Item, Note, note_name};
+use daw_midi::{Chord, Key as MusicKey, Scale};
+use rune_ui::{Drag, El, Key, KeyEvent, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
 pub const KEYS_W: f32 = 52.0;
 pub const ROW: f32 = 11.0;
-pub const VEL_H: f32 = 46.0;
+pub const LANE_H: f32 = 64.0;
 const EDGE: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    Velocity,
+    Cc(u8),
+}
+
+const LANES: [(Lane, &str); 6] = [(Lane::Velocity, "Velocity"), (Lane::Cc(Cc::MOD), "Mod wheel"), (Lane::Cc(Cc::EXPRESSION), "Expression"), (Lane::Cc(Cc::VOLUME), "Volume"), (Lane::Cc(Cc::SUSTAIN), "Sustain"), (Lane::Cc(Cc::PITCH_BEND), "Pitch bend")];
+
+impl Lane {
+    fn name(self) -> &'static str {
+        LANES.iter().find(|(l, _)| *l == self).map_or("CC", |(_, n)| n)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NoteMode {
@@ -24,12 +40,21 @@ pub enum NoteMode {
 #[derive(Clone, Debug)]
 pub struct NoteDrag {
     pub item: ItemRef,
-    pub index: usize,
+    /// The note under the pointer, which the others follow.
+    pub lead: usize,
+    pub group: Vec<usize>,
     pub mode: NoteMode,
-    pub original: Note,
+    pub original: Vec<Note>,
     pub notes: Vec<Note>,
-    pub sounding: Option<u8>,
+    pub sounding: Vec<u8>,
     pub label: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct CcDrag {
+    pub item: ItemRef,
+    pub cc: Vec<Cc>,
+    pub last: Option<(f64, u8)>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,16 +62,24 @@ pub struct Piano {
     /// The lowest pitch in view.
     pub low: u8,
     pub drag: Option<NoteDrag>,
+    pub cc_drag: Option<CcDrag>,
+    /// A box being dragged out to select notes: grid points `[x0, y0, x1, y1]`.
+    pub marquee: Option<[f32; 4]>,
+    pub selected: Vec<usize>,
     pub velocity: u8,
     /// A key on the keyboard held down to audition.
     pub key: Option<u8>,
     /// The item the view was last fitted to.
     pub fitted: Option<daw_core::ItemId>,
+    pub scale: Option<MusicKey>,
+    pub chord: Chord,
+    pub ghosts: bool,
+    pub lane: Lane,
 }
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, velocity: 100, key: None, fitted: None }
+        Piano { low: 48, drag: None, cc_drag: None, marquee: None, selected: Vec::new(), velocity: 100, key: None, fitted: None, scale: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity }
     }
 }
 
@@ -129,91 +162,228 @@ fn hit(f: &Frame, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
     })
 }
 
-fn sound(s: &State, r: ItemRef, pitch: Option<u8>, velocity: u8) {
-    if let (Some(e), Some(p)) = (s.engine.as_ref(), pitch) {
-        e.send_midi(r.track, if velocity > 0 { [0x90, p, velocity] } else { [0x80, p, 0] });
+fn sound(s: &State, r: ItemRef, pitch: u8, velocity: u8) {
+    if let Some(e) = s.engine.as_ref() {
+        e.send_midi(r.track, if velocity > 0 { [0x90, pitch, velocity] } else { [0x80, pitch, 0] });
     }
 }
 
-fn grid_drag(s: &mut State, d: &mut Drag) {
+fn sound_all(s: &State, r: ItemRef, pitches: &[u8], velocity: u8) {
+    for &p in pitches {
+        sound(s, r, p, velocity);
+    }
+}
+
+fn grid_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
     let f = frame(s, &item, [d.w, d.h]);
     match d.phase {
         Phase::Down => {
             let list = item.notes().unwrap_or(&[]).to_vec();
             let (x, y) = (d.start_x, d.start_y);
-            let (drag, created) = match hit(&f, &list, x, y) {
-                Some((index, edge)) => (NoteDrag { item: r, index, mode: if edge { NoteMode::Resize } else { NoteMode::Move }, original: list[index], notes: list, sounding: None, label: if edge { "Resize note" } else { "Move note" } }, false),
+            let shift = tx.mods().shift;
+            let drag = match hit(&f, &list, x, y) {
+                Some((index, edge)) => {
+                    if shift {
+                        if let Some(k) = s.piano.selected.iter().position(|&i| i == index) {
+                            s.piano.selected.remove(k);
+                            return;
+                        }
+                        s.piano.selected.push(index);
+                    } else if !s.piano.selected.contains(&index) {
+                        s.piano.selected = vec![index];
+                    }
+                    let mode = if edge { NoteMode::Resize } else { NoteMode::Move };
+                    NoteDrag { item: r, lead: index, group: s.piano.selected.clone(), mode, original: list.clone(), notes: list, sounding: Vec::new(), label: if edge { "Resize notes" } else { "Move notes" } }
+                }
+                None if shift => {
+                    s.piano.marquee = Some([x, y, x, y]);
+                    return;
+                }
                 None => {
                     let start = snap_down(s, &f, f.beat_at(x)).max(0.0);
-                    let note = Note { start, length: step(s), pitch: f.pitch_at(y), velocity: s.piano.velocity };
-                    let mut list = list;
-                    list.push(note);
-                    (NoteDrag { item: r, index: list.len() - 1, mode: NoteMode::Resize, original: note, notes: list, sounding: None, label: "Add note" }, true)
+                    let pitches = daw_midi::chord(f.pitch_at(y), s.piano.chord, s.piano.scale);
+                    let mut notes = list.clone();
+                    let first = notes.len();
+                    notes.extend(pitches.iter().map(|&pitch| Note { start, length: step(s), pitch, velocity: s.piano.velocity }));
+                    let group: Vec<usize> = (first..notes.len()).collect();
+                    s.piano.selected = group.clone();
+                    NoteDrag { item: r, lead: first, group, mode: NoteMode::Resize, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
                 }
             };
-            let pitch = drag.notes[drag.index].pitch;
-            let velocity = drag.notes[drag.index].velocity;
-            if created || drag.mode == NoteMode::Move {
-                sound(s, r, Some(pitch), velocity);
-            }
-            s.piano.drag = Some(NoteDrag { sounding: (created || drag.mode == NoteMode::Move).then_some(pitch), ..drag });
+            let created = drag.label.starts_with("Add");
+            let sounding: Vec<u8> = if created || drag.mode == NoteMode::Move { drag.group.iter().filter_map(|&i| drag.notes.get(i).map(|n| n.pitch)).collect() } else { Vec::new() };
+            sound_all(s, r, &sounding, s.piano.velocity);
+            s.piano.drag = Some(NoteDrag { sounding, ..drag });
         }
         Phase::Move => {
+            if let Some(m) = s.piano.marquee.as_mut() {
+                m[2] = d.x;
+                m[3] = d.y;
+                return;
+            }
             let step = step(s);
             let Some(mut drag) = s.piano.drag.take() else { return };
-            let o = drag.original;
+            let lead = drag.original[drag.lead];
             let moved = (d.dx / f.per_beat) as f64;
-            let mut note = o;
             match drag.mode {
                 NoteMode::Move => {
-                    note.start = snap(s, &f, o.start + moved).max(0.0);
-                    note.pitch = (o.pitch as i32 - (d.dy / ROW).round() as i32).clamp(0, 127) as u8;
+                    let shift = snap(s, &f, lead.start + moved).max(0.0) - lead.start;
+                    let earliest = drag.group.iter().map(|&i| drag.original[i].start).fold(f64::MAX, f64::min);
+                    let shift = shift.max(-earliest);
+                    let (lo, hi) = drag.group.iter().fold((127i32, 0i32), |(lo, hi), &i| (lo.min(drag.original[i].pitch as i32), hi.max(drag.original[i].pitch as i32)));
+                    let rows = (-(d.dy / ROW).round() as i32).clamp(-lo, 127 - hi);
+                    for &i in &drag.group {
+                        let o = drag.original[i];
+                        drag.notes[i].start = o.start + shift;
+                        drag.notes[i].pitch = (o.pitch as i32 + rows) as u8;
+                    }
                 }
-                NoteMode::Resize => note.length = (snap(s, &f, o.start + o.length + moved) - o.start).max(step),
+                NoteMode::Resize => {
+                    let stretch = (snap(s, &f, lead.start + lead.length + moved) - lead.start).max(step) - lead.length;
+                    for &i in &drag.group {
+                        drag.notes[i].length = (drag.original[i].length + stretch).max(step);
+                    }
+                }
                 NoteMode::Velocity => {}
             }
-            if let Some(n) = drag.notes.get_mut(drag.index) {
-                *n = note;
-            }
-            if drag.sounding.is_some_and(|p| p != note.pitch) {
-                sound(s, r, drag.sounding, 0);
-                sound(s, r, Some(note.pitch), note.velocity);
-                drag.sounding = Some(note.pitch);
+            let now: Vec<u8> = if drag.sounding.is_empty() { Vec::new() } else { drag.group.iter().map(|&i| drag.notes[i].pitch).collect() };
+            if now != drag.sounding {
+                sound_all(s, r, &drag.sounding, 0);
+                sound_all(s, r, &now, drag.notes[drag.lead].velocity);
+                drag.sounding = now;
             }
             s.piano.drag = Some(drag);
         }
-        Phase::Up => finish(s, d.cancelled()),
+        Phase::Up => {
+            if let Some([x0, y0, x1, y1]) = s.piano.marquee.take() {
+                let (a, b) = (f.beat_at(x0.min(x1)), f.beat_at(x0.max(x1)));
+                let (hi, lo) = (f.pitch_at(y0.min(y1)), f.pitch_at(y0.max(y1)));
+                for (i, n) in item.notes().unwrap_or(&[]).iter().enumerate() {
+                    if n.start < b && n.start + n.length > a && (lo..=hi).contains(&n.pitch) && !s.piano.selected.contains(&i) {
+                        s.piano.selected.push(i);
+                    }
+                }
+                return;
+            }
+            finish(s, d.cancelled());
+        }
     }
+}
+
+/// Save notes edited by a drag or a command, keeping the selection on the same notes.
+fn store(s: &mut State, r: ItemRef, label: &str, mut notes: Vec<Note>, selected: Vec<usize>) {
+    let Some(mut item) = s.item(r).cloned() else { return };
+    let moved = daw_midi::sort(&mut notes);
+    s.piano.selected = selected.into_iter().filter_map(|i| moved.get(i).copied()).collect();
+    if let Some(list) = item.notes_mut() {
+        *list = notes;
+    }
+    s.set_item(label, r, item);
 }
 
 fn finish(s: &mut State, cancelled: bool) {
     let Some(drag) = s.piano.drag.take() else { return };
-    sound(s, drag.item, drag.sounding, 0);
+    sound_all(s, drag.item, &drag.sounding, 0);
     if cancelled {
         return;
     }
-    if let Some(mut item) = s.item(drag.item).cloned() {
-        if let Some(n) = drag.notes.get(drag.index) {
-            s.piano.velocity = n.velocity;
-        }
-        if let Some(list) = item.notes_mut() {
-            *list = drag.notes;
-            list.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-        }
-        s.set_item(drag.label, drag.item, item);
+    if let Some(n) = drag.notes.get(drag.lead) {
+        s.piano.velocity = n.velocity;
     }
+    let selected = s.piano.selected.clone();
+    store(s, drag.item, drag.label, drag.notes, selected);
 }
 
 fn delete_at(s: &mut State, x: f32, y: f32, size: [f32; 2]) {
     let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
     let f = frame(s, &item, size);
-    let Some((index, _)) = hit(&f, item.notes().unwrap_or(&[]), x, y) else { return };
-    let mut item = item;
-    if let Some(list) = item.notes_mut() {
-        list.remove(index);
+    let notes = item.notes().unwrap_or(&[]);
+    let Some((index, _)) = hit(&f, notes, x, y) else { return };
+    let doomed = if s.piano.selected.contains(&index) { s.piano.selected.clone() } else { vec![index] };
+    let kept = notes.iter().enumerate().filter(|(i, _)| !doomed.contains(i)).map(|(_, n)| *n).collect();
+    store(s, r, "Delete notes", kept, Vec::new());
+}
+
+/// The selected notes, or every note when none are.
+fn chosen(s: &State, count: usize) -> Vec<usize> {
+    if s.piano.selected.is_empty() { (0..count).collect() } else { s.piano.selected.iter().copied().filter(|&i| i < count).collect() }
+}
+
+impl State {
+    fn edit_notes(&mut self, label: &str, f: impl FnOnce(&mut Vec<Note>, &[usize], &Frame) -> bool) {
+        let Some((r, item)) = target(self).map(|(r, i)| (r, i.clone())) else { return };
+        let f2 = frame(self, &item, self.lives.piano_size.get());
+        let mut notes = item.notes().unwrap_or(&[]).to_vec();
+        let which = chosen(self, notes.len());
+        if which.is_empty() || !f(&mut notes, &which, &f2) {
+            return;
+        }
+        let selected = self.piano.selected.clone();
+        store(self, r, label, notes, selected);
     }
-    s.set_item("Delete note", r, item);
+
+    pub fn quantise_notes(&mut self) {
+        let step = step(self);
+        self.edit_notes("Quantise", |n, w, f| {
+            daw_midi::quantise(n, w, step, f.anchor, 1.0);
+            true
+        });
+    }
+
+    pub fn legato_notes(&mut self) {
+        self.edit_notes("Legato", |n, w, _| {
+            daw_midi::legato(n, w);
+            true
+        });
+    }
+
+    fn transpose_notes(&mut self, semitones: i32) {
+        let key = self.piano.scale;
+        self.edit_notes("Transpose", |n, w, _| daw_midi::transpose(n, w, semitones, key));
+    }
+
+    fn nudge_notes(&mut self, steps: f64) {
+        let by = step(self) * steps;
+        self.edit_notes("Nudge", |n, w, _| {
+            if w.iter().any(|&i| n[i].start + by < 0.0) {
+                return false;
+            }
+            for &i in w {
+                n[i].start += by;
+            }
+            true
+        });
+    }
+
+    fn delete_notes(&mut self) {
+        let Some((r, item)) = target(self).map(|(r, i)| (r, i.clone())) else { return };
+        let doomed = std::mem::take(&mut self.piano.selected);
+        let kept = item.notes().unwrap_or(&[]).iter().enumerate().filter(|(i, _)| !doomed.contains(i)).map(|(_, n)| *n).collect();
+        store(self, r, "Delete notes", kept, Vec::new());
+    }
+}
+
+/// Keys the piano roll takes while it is open: Delete, arrows to transpose (Shift for
+/// octaves) and nudge, Q to quantise, the select all shortcut and Escape.
+pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
+    if s.dock != Dock::Midi || target(s).is_none() {
+        return false;
+    }
+    let m = e.mods;
+    let any = !s.piano.selected.is_empty();
+    match &e.key {
+        Key::Delete | Key::Backspace if any => s.delete_notes(),
+        Key::Up if !m.cmd => s.transpose_notes(if m.shift { 12 } else { 1 }),
+        Key::Down if !m.cmd => s.transpose_notes(if m.shift { -12 } else { -1 }),
+        Key::Left if any && !m.cmd => s.nudge_notes(-1.0),
+        Key::Right if any && !m.cmd => s.nudge_notes(1.0),
+        Key::Escape if any => s.piano.selected.clear(),
+        Key::Text(t) if t.eq_ignore_ascii_case("q") && !m.cmd && !m.ctrl => s.quantise_notes(),
+        _ if e.is_command('a') => s.piano.selected = (0..target(s).and_then(|(_, i)| i.notes()).map_or(0, |n| n.len())).collect(),
+        _ => return false,
+    }
+    true
 }
 
 fn velocity_drag(s: &mut State, d: &mut Drag) {
@@ -225,19 +395,79 @@ fn velocity_drag(s: &mut State, d: &mut Drag) {
             let list = item.notes().unwrap_or(&[]).to_vec();
             let x = d.start_x;
             let Some(index) = list.iter().enumerate().filter(|(_, n)| f.x(n.start) <= x + 4.0).max_by(|a, b| a.1.start.total_cmp(&b.1.start)).map(|(i, _)| i) else { return };
+            let group = if s.piano.selected.contains(&index) { s.piano.selected.clone() } else { vec![index] };
             let mut notes = list.clone();
-            notes[index].velocity = level(d.start_y);
-            s.piano.drag = Some(NoteDrag { item: r, index, mode: NoteMode::Velocity, original: list[index], notes, sounding: None, label: "Velocity" });
+            for &i in &group {
+                notes[i].velocity = level(d.start_y);
+            }
+            s.piano.drag = Some(NoteDrag { item: r, lead: index, group, mode: NoteMode::Velocity, original: list, notes, sounding: Vec::new(), label: "Velocity" });
         }
         Phase::Move => {
-            if let Some(drag) = s.piano.drag.as_mut()
-                && let Some(n) = drag.notes.get_mut(drag.index)
-            {
-                n.velocity = level(d.y);
+            if let Some(drag) = s.piano.drag.as_mut() {
+                for &i in &drag.group {
+                    drag.notes[i].velocity = level(d.y);
+                }
             }
         }
         Phase::Up => finish(s, d.cancelled()),
     }
+}
+
+fn cc_value(y: f32, h: f32) -> u8 {
+    ((1.0 - (y - 4.0) / (h - 8.0)).clamp(0.0, 1.0) * 127.0).round() as u8
+}
+
+/// Paint controller values along the drag, one per grid step, filling the steps a fast drag
+/// skips over.
+fn cc_drag(s: &mut State, d: &mut Drag, controller: u8) {
+    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
+    let f = frame(s, &item, [d.w, 1.0]);
+    let step = step(s);
+    let (x, y) = if d.phase == Phase::Down { (d.start_x, d.start_y) } else { (d.x, d.y) };
+    match d.phase {
+        Phase::Down | Phase::Move => {
+            if d.phase == Phase::Down {
+                s.piano.cc_drag = Some(CcDrag { item: r, cc: item.cc().to_vec(), last: None });
+            }
+            let beat = snap_down(s, &f, f.beat_at(x)).clamp(f.origin.max(0.0), f.origin + f.beats);
+            let value = cc_value(y, d.h);
+            let Some(drag) = s.piano.cc_drag.as_mut() else { return };
+            let (from, from_value) = drag.last.unwrap_or((beat, value));
+            let count = ((beat - from).abs() / step).round() as i64;
+            for k in 0..=count {
+                let t = if count == 0 { 1.0 } else { k as f64 / count as f64 };
+                let b = from + (beat - from) * t;
+                let v = (from_value as f64 + (value as f64 - from_value as f64) * t).round() as u8;
+                drag.cc.retain(|c| c.controller != controller || (c.beat - b).abs() > step * 0.5 - 1e-9);
+                drag.cc.push(Cc { beat: b, controller, value: v });
+            }
+            drag.last = Some((beat, value));
+        }
+        Phase::Up => {
+            let Some(mut drag) = s.piano.cc_drag.take() else { return };
+            if d.cancelled() {
+                return;
+            }
+            drag.cc.sort_by(|a, b| a.beat.total_cmp(&b.beat).then(a.controller.cmp(&b.controller)));
+            if let Some(mut item) = s.item(drag.item).cloned() {
+                if let Some((_, cc)) = item.midi_mut() {
+                    *cc = drag.cc;
+                }
+                s.set_item("Draw controller", drag.item, item);
+            }
+        }
+    }
+}
+
+fn cc_erase(s: &mut State, x: f32, w: f32, controller: u8) {
+    let Some((r, mut item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
+    let f = frame(s, &item, [w, 1.0]);
+    let step = step(s);
+    let at = snap_down(s, &f, f.beat_at(x));
+    if let Some((_, cc)) = item.midi_mut() {
+        cc.retain(|c| c.controller != controller || c.beat < at - 1e-9 || c.beat >= at + step - 1e-9);
+    }
+    s.set_item("Erase controller", r, item);
 }
 
 fn keys_drag(s: &mut State, d: &mut Drag) {
@@ -247,14 +477,22 @@ fn keys_drag(s: &mut State, d: &mut Drag) {
         Phase::Down | Phase::Move => {
             let pitch = f.pitch_at(d.y);
             if s.piano.key != Some(pitch) {
-                sound(s, r, s.piano.key, 0);
-                sound(s, r, Some(pitch), s.piano.velocity);
+                let pitches = daw_midi::chord(pitch, s.piano.chord, s.piano.scale);
+                if let Some(old) = s.piano.key {
+                    for p in daw_midi::chord(old, s.piano.chord, s.piano.scale) {
+                        sound(s, r, p, 0);
+                    }
+                }
+                sound_all(s, r, &pitches, s.piano.velocity);
                 s.piano.key = Some(pitch);
             }
         }
         Phase::Up => {
-            let key = s.piano.key.take();
-            sound(s, r, key, 0);
+            if let Some(key) = s.piano.key.take() {
+                for p in daw_midi::chord(key, s.piano.chord, s.piano.scale) {
+                    sound(s, r, p, 0);
+                }
+            }
         }
     }
 }
@@ -267,7 +505,30 @@ fn scroll(s: &mut State, e: WheelEvent) -> bool {
     true
 }
 
-fn roll(s: &State, item: &Item, notes: &[Note], color: rune_ui::Color, [w, h]: [f32; 2]) -> Shape {
+/// Notes of the track's other MIDI items, at the same timeline positions.
+fn ghosts(s: &State, r: ItemRef, item: &Item, f: &Frame) -> Vec<Note> {
+    let beat = s.project.tempo.beat_secs();
+    let Some(t) = s.project.track(r.track) else { return Vec::new() };
+    let (lo, hi) = (f.origin, f.origin + f.beats);
+    t.items
+        .iter()
+        .enumerate()
+        .filter(|(k, other)| *k != r.index && other.id != item.id && !other.muted)
+        .flat_map(|(_, other)| {
+            let shift = (other.position - other.offset) / beat - f.anchor;
+            let (a, b) = (other.offset / beat, (other.offset + other.length) / beat);
+            other.notes().unwrap_or(&[]).iter().filter(move |n| n.start < b && n.start + n.length > a).map(move |n| {
+                let start = n.start.max(a);
+                let end = (n.start + n.length).min(b);
+                Note { start: start + shift, length: end - start, ..*n }
+            })
+        })
+        .filter(|n| n.start < hi && n.start + n.length > lo)
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], color: rune_ui::Color, [w, h]: [f32; 2]) -> Shape {
     let f = frame(s, item, [w, h]);
     let mut sh = Shape::new();
     for k in 0..f.rows {
@@ -277,8 +538,12 @@ fn roll(s: &State, item: &Item, notes: &[Note], color: rune_ui::Color, [w, h]: [
         }
         let y = k as f32 * ROW;
         let p = pitch as u8;
-        if black(p) {
-            sh = sh.rect([0.0, y, w, ROW], white(0.018));
+        match s.piano.scale {
+            Some(key) if (p + 12 - key.root % 12).is_multiple_of(12) => sh = sh.rect([0.0, y, w, ROW], color.alpha(0.09)),
+            Some(key) if key.contains(p) => sh = sh.rect([0.0, y, w, ROW], white(0.03)),
+            Some(_) => {}
+            None if black(p) => sh = sh.rect([0.0, y, w, ROW], white(0.018)),
+            None => {}
         }
         if p.is_multiple_of(12) {
             sh = sh.rect([0.0, y + ROW - 1.0, w, 1.0], white(0.07));
@@ -297,32 +562,71 @@ fn roll(s: &State, item: &Item, notes: &[Note], color: rune_ui::Color, [w, h]: [
         }
         b += step;
     }
-    for n in notes {
-        if n.pitch > f.top || (n.pitch as i32) < f.top as i32 - f.rows as i32 + 1 {
-            continue;
+    let visible = |n: &Note| n.pitch <= f.top && n.pitch as i32 > f.top as i32 - f.rows as i32;
+    if s.piano.ghosts {
+        for n in ghosts(s, r, item, &f).iter().filter(|n| visible(n)) {
+            let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
+            sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), ROW - 2.0], 3.0, white(0.07));
         }
+    }
+    for (i, n) in notes.iter().enumerate().filter(|(_, n)| visible(n)) {
         let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
         let y = f.y(n.pitch);
+        let picked = selected.contains(&i);
         let a = 0.45 + 0.55 * n.velocity as f32 / 127.0;
-        sh = sh.rounded_rect([x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), ROW - 2.0], 3.0, color.mix(white(1.0), 0.15).alpha(a));
+        let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), ROW - 2.0];
+        if picked {
+            sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, white(0.9));
+        }
+        sh = sh.rounded_rect(rect, 3.0, if picked { color.mix(white(1.0), 0.45) } else { color.mix(white(1.0), 0.15).alpha(a) });
         sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, ROW - 2.0], white(0.6));
+    }
+    if let Some([x0, y0, x1, y1]) = s.piano.marquee {
+        let rect = [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()];
+        sh = sh.rect(rect, CYAN.alpha(0.12));
+        sh = sh.rect([rect[0], rect[1], rect[2], 1.0], CYAN.alpha(0.7)).rect([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], CYAN.alpha(0.7));
+        sh = sh.rect([rect[0], rect[1], 1.0, rect[3]], CYAN.alpha(0.7)).rect([rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]], CYAN.alpha(0.7));
     }
     sh.view_box(w, h)
 }
 
-fn velocities(s: &State, item: &Item, notes: &[Note], color: rune_ui::Color, w: f32) -> Shape {
+fn velocities(s: &State, item: &Item, notes: &[Note], selected: &[usize], color: rune_ui::Color, w: f32) -> Shape {
     let f = frame(s, item, [w, 1.0]);
     let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], white(0.06));
-    for n in notes {
+    for (i, n) in notes.iter().enumerate() {
         let x = f.x(n.start);
-        let hgt = (VEL_H - 8.0) * n.velocity as f32 / 127.0;
-        sh = sh.rect([x, VEL_H - 4.0 - hgt, 3.0, hgt], color.alpha(0.85));
-        sh = sh.rect([x - 2.0, VEL_H - 4.0 - hgt, 7.0, 2.0], white(0.7));
+        let hgt = (LANE_H - 8.0) * n.velocity as f32 / 127.0;
+        let tone = if selected.contains(&i) { color.mix(white(1.0), 0.45) } else { color.alpha(0.85) };
+        sh = sh.rect([x, LANE_H - 4.0 - hgt, 3.0, hgt], tone);
+        sh = sh.rect([x - 2.0, LANE_H - 4.0 - hgt, 7.0, 2.0], white(0.7));
     }
-    sh.view_box(w, VEL_H)
+    sh.view_box(w, LANE_H)
 }
 
-fn keyboard(f: &Frame, h: f32, held: Option<u8>) -> El {
+/// A controller drawn as steps: each value holds until the next.
+fn controller(s: &State, item: &Item, cc: &[Cc], number: u8, color: rune_ui::Color, w: f32) -> Shape {
+    let f = frame(s, item, [w, 1.0]);
+    let y = |v: u8| LANE_H - 4.0 - (LANE_H - 8.0) * v as f32 / 127.0;
+    let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], white(0.06));
+    if number == Cc::PITCH_BEND {
+        sh = sh.rect([0.0, y(64), w, 1.0], white(0.12));
+    }
+    let points: Vec<&Cc> = cc.iter().filter(|c| c.controller == number).collect();
+    for (k, c) in points.iter().enumerate() {
+        let x0 = f.x(c.beat).max(0.0);
+        let x1 = points.get(k + 1).map_or(w, |n| f.x(n.beat)).min(w);
+        if x1 <= 0.0 || x0 >= w {
+            continue;
+        }
+        let top = y(c.value);
+        sh = sh.rect([x0, top, (x1 - x0).max(1.0), LANE_H - 4.0 - top], color.alpha(0.22));
+        sh = sh.rect([x0, top - 1.0, (x1 - x0).max(1.0), 2.0], color.mix(white(1.0), 0.3));
+        sh = sh.rounded_rect([x0 - 2.5, top - 2.5, 5.0, 5.0], 2.5, white(0.85));
+    }
+    sh.view_box(w, LANE_H)
+}
+
+fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>) -> El {
     let mut sh = Shape::new().rect([0.0, 0.0, KEYS_W, h], hex(0xC9CCD4));
     let mut labels = Vec::new();
     for k in 0..f.rows {
@@ -352,11 +656,53 @@ fn keyboard(f: &Frame, h: f32, held: Option<u8>) -> El {
         if black(p) {
             sh = sh.rounded_rect_corners([0.0, y + 0.5, KEYS_W * 0.6, ROW - 1.0], [0.0, 2.5, 2.5, 0.0], if held == Some(p) { CYAN } else { hex(0x16181E) });
         }
+        if key.is_some_and(|k| k.contains(p)) {
+            sh = sh.rounded_rect([KEYS_W - 6.0, y + ROW / 2.0 - 2.0, 4.0, 4.0], 2.0, VIOLET);
+        }
         if p.is_multiple_of(12) {
-            labels.push(text(note_name(p)).font(TINY).color(INK).absolute(KEYS_W - 24.0, y - 1.0));
+            labels.push(text(note_name(p)).font(TINY).color(INK).absolute(KEYS_W - 28.0, y - 1.0));
         }
     }
     el().size(KEYS_W, h).child(canvas(sh.view_box(KEYS_W, h)).absolute(0.0, 0.0).size(KEYS_W, h)).children(labels)
+}
+
+fn key_menu(s: &mut State, tx: &mut Tx) {
+    let current = s.piano.scale.map_or("none".to_string(), |k| format!("{}-{}", k.root, k.scale.name()));
+    let roots = |scale: Scale| (0..12u8).fold(PopupMenu::new(), |m, root| m.item(PopupItem::new(format!("{root}-{}", scale.name()), daw_midi::PITCH_CLASSES[root as usize]).checked(current == format!("{root}-{}", scale.name()))));
+    let menu = Scale::ALL.iter().fold(PopupMenu::new().item(PopupItem::new("none", "No key").checked(current == "none")).separator(), |m, &sc| m.submenu(sc.name(), roots(sc)));
+    tx.popup_menu(menu, "piano-key", |s: &mut State, picked, _| {
+        let Some(id) = picked else { return };
+        s.piano.scale = id.split_once('-').and_then(|(root, name)| Some(MusicKey { root: root.parse().ok()?, scale: *Scale::ALL.iter().find(|sc| sc.name() == name)? }));
+    });
+}
+
+fn lane_menu(s: &mut State, tx: &mut Tx) {
+    let current = format!("{:?}", s.piano.lane);
+    let menu = LANES.iter().fold(PopupMenu::new(), |m, (lane, name)| m.item(PopupItem::new(format!("{lane:?}"), *name).checked(format!("{lane:?}") == current)));
+    tx.popup_menu(menu, "piano-lane", |s: &mut State, picked, _| {
+        if let Some(lane) = picked.and_then(|id| LANES.iter().find(|(l, _)| format!("{l:?}") == id)) {
+            s.piano.lane = lane.0;
+        }
+    });
+}
+
+fn toolbar(s: &State, item: &Item, count: usize) -> El {
+    let key_label = s.piano.scale.map_or("No key".to_string(), |k| k.name());
+    let chords = row().gap(3.0).children(Chord::ALL.iter().map(|&c| chip(&format!("chord-{}", c.name()), c.name(), s.piano.chord == c, VIOLET, &format!("Place {}", c.name()), 46.0).on_press(move |s: &mut State| s.piano.chord = c)));
+    let selected = s.piano.selected.len();
+    let what = if selected > 0 { format!("{selected} of {count} selected") } else { format!("{count} notes") };
+    let pooled = if item.pool().is_some() { " · pooled" } else { "" };
+    row()
+        .h(30.0)
+        .px(14.0)
+        .gap(10.0)
+        .center_y()
+        .child(text(format!("{} · {what}{pooled}", item.take().map(|t| t.name.as_str()).unwrap_or("MIDI"))).font(SMALL).color(TEXT_2).min_w(150.0))
+        .child(text_button("piano-key", &key_label, s.piano.scale.map(|_| VIOLET)).on_press_tx(|s: &mut State, tx: &mut Tx| key_menu(s, tx)))
+        .child(chords)
+        .child(text_button("quantise", "Quantise", None).on_press(|s: &mut State| s.quantise_notes()))
+        .child(text_button("legato", "Legato", None).on_press(|s: &mut State| s.legato_notes()))
+        .child(chip("ghosts", "Ghosts", s.piano.ghosts, CYAN, "Show the track's other MIDI items", 58.0).on_press(|s: &mut State| s.piano.ghosts = !s.piano.ghosts))
 }
 
 pub fn view(s: &State) -> El {
@@ -368,34 +714,51 @@ pub fn view(s: &State) -> El {
     let (w, h) = (w.max(10.0), h.max(ROW));
     let color = rgb(item.color.or(s.project.track(r.track).map(|t| t.color)).unwrap_or(daw_core::PALETTE[0]));
     let shown = notes(s, r, item);
+    let selected = &s.piano.selected;
     let f = frame(s, item, [w, h]);
     let instrument = s.project.track(r.track).and_then(|t| t.instrument.as_ref()).map(|i| i.name());
-    let header = row()
-        .h(26.0)
-        .px(14.0)
-        .gap(10.0)
-        .center_y()
-        .child(text(format!("{} · {} notes", item.take().map(|t| t.name.as_str()).unwrap_or("MIDI"), shown.len())).font(SMALL).color(TEXT_2))
-        .child(el().grow(1.0))
-        .child(text(instrument.map_or("No instrument: right click the track to add one".to_string(), |n| format!("Plays through {n}"))).font(TINY).color(FAINT));
+    let header = toolbar(s, item, shown.len()).child(el().grow(1.0)).child(text(instrument.map_or("No instrument: right click the track to add one".to_string(), |n| format!("Plays through {n}"))).font(TINY).color(FAINT));
     let grid = el()
         .key("piano-grid")
         .grow(1.0)
         .h_full()
         .min_w(0.0)
-        .child(canvas(roll(s, item, shown, color, [w, h])).absolute(0.0, 0.0).size(w, h))
-        .on_drag(|s: &mut State, d: &mut Drag, _| grid_drag(s, d))
+        .child(canvas(roll(s, r, item, shown, selected, color, [w, h])).absolute(0.0, 0.0).size(w, h))
+        .on_drag(grid_drag)
         .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, _| delete_at(s, at.x, at.y, [at.w, at.h]))
         .on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e));
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
+        .child(keyboard(&f, h, s.piano.key, s.piano.scale).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
         .child(grid);
-    let vel = row()
-        .h(VEL_H)
-        .child(row().w(KEYS_W).h_full().center().child(text("Vel").font(TINY).color(FAINT)))
-        .child(el().key("piano-vel").grow(1.0).h_full().min_w(0.0).child(canvas(velocities(s, item, shown, color, w)).absolute(0.0, 0.0).size(w, VEL_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)));
+    let strip = match s.piano.lane {
+        Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).child(canvas(velocities(s, item, shown, selected, color, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
+        Lane::Cc(n) => {
+            let cc = match &s.piano.cc_drag {
+                Some(d) if d.item == r => d.cc.as_slice(),
+                _ => item.cc(),
+            };
+            el().key("piano-cc")
+                .grow(1.0)
+                .h_full()
+                .min_w(0.0)
+                .child(canvas(controller(s, item, cc, n, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
+                .on_drag(move |s: &mut State, d: &mut Drag, _| cc_drag(s, d, n))
+                .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| cc_erase(s, at.x, at.w, n))
+        }
+    };
+    let picker = col()
+        .key("piano-lane")
+        .w(KEYS_W)
+        .h_full()
+        .center()
+        .role("button")
+        .label("Choose the lane")
+        .hover_fill(white(0.05))
+        .child(text(s.piano.lane.name()).font(TINY).color(TEXT_2).wrap())
+        .on_press_tx(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
+    let vel = row().h(LANE_H).child(picker).child(strip);
     col().grow(1.0).min_h(0.0).child(header).child(lane).child(vel)
 }
 
@@ -416,7 +779,9 @@ impl State {
             (lo + hi) / 2 - rows / 2
         };
         self.piano.low = low.clamp(0, 127 - rows + 1).max(0) as u8;
-        self.piano.fitted = Some(id);
+        if self.piano.fitted.replace(id).is_some() {
+            self.piano.selected.clear();
+        }
     }
 
     /// Make an empty two bar MIDI item at the edit cursor on the selected track, giving the
@@ -438,5 +803,41 @@ impl State {
         self.selected = Some(id);
         self.item = Some(ItemRef { track: id, index });
         self.dock = Dock::Midi;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pitches(s: &State) -> Vec<(f64, u8)> {
+        target(s).unwrap().1.notes().unwrap().iter().map(|n| (n.start, n.pitch)).collect()
+    }
+
+    #[test]
+    fn commands_change_the_selected_notes_and_keep_them_selected() {
+        let mut s = State::new();
+        s.add_track();
+        s.new_midi_item();
+        let r = s.item.unwrap();
+        let mut item = s.item(r).unwrap().clone();
+        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90 }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90 }];
+        s.set_item("Notes", r, item);
+        s.piano.selected = vec![2, 0];
+        s.piano.scale = Some(MusicKey { root: 0, scale: Scale::Major });
+        s.transpose_notes(1);
+        assert_eq!(pitches(&s), vec![(0.1, 62), (1.0, 64), (2.0, 69)]);
+        s.quantise_notes();
+        assert_eq!(pitches(&s)[0], (0.0, 62));
+        s.nudge_notes(-1.0);
+        assert_eq!(pitches(&s)[0], (0.0, 62), "nothing moves before the item start");
+        s.piano.selected = vec![2];
+        s.nudge_notes(-8.0);
+        assert_eq!(pitches(&s), vec![(0.0, 62), (0.0, 69), (1.0, 64)]);
+        assert_eq!(s.piano.selected, vec![1]);
+        s.delete_notes();
+        assert_eq!(pitches(&s), vec![(0.0, 62), (1.0, 64)]);
+        s.undo();
+        assert_eq!(pitches(&s).len(), 3);
     }
 }
