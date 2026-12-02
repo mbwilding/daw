@@ -8,7 +8,7 @@ use crate::theme::*;
 use daw_core::fx::{Builtin, Param};
 use daw_core::{Edit, FxSlot, TrackId};
 use daw_engine::{WATCH_HIGH, WATCH_LOW};
-use rune_ui::{Color, El, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, row, text};
+use rune_ui::{Color, El, ElementShader, PopupItem, PopupMenu, Shape, ShaderSpec, ShaderUniforms, Tx, canvas, col, el, row, text};
 
 pub const RACK_W: f32 = 200.0;
 /// The gain change meters' full scale, in dB.
@@ -103,6 +103,10 @@ fn hz_label(f: f32) -> String {
     if f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f}") }
 }
 
+thread_local! {
+    static SPECTRUM: ShaderSpec = ShaderSpec::new(include_str!("spectrum.wgsl"));
+}
+
 /// The frequency and gain grid, its labels, and the live spectrum of the effect's output.
 pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers: Vec<El>) -> El {
     let [w, h] = size;
@@ -133,7 +137,8 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
         v += step;
     }
     grid = grid.rect([0.0, h / 2.0, w, 1.0], white(0.09));
-    let spectrum = row().absolute(0.0, 0.0).size(w, h).items_end().children(s.lives.fx_spectrum.iter().map(|l| meter::column(l, h, white(0.16)).radius(0.0)));
+    let uniforms = s.lives.fx_curve.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    let spectrum = el().absolute(0.0, 0.0).size(w, h).fill(white(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms));
     el().key(key)
         .w_full()
         .h(h)
@@ -141,8 +146,8 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
         .clip_rounded(10.0)
         .fill(WELL.alpha(0.9))
         .border(1.0, white(0.06))
-        .child(spectrum)
         .child(canvas(grid.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
+        .child(spectrum)
         .children(labels)
         .children(layers)
 }

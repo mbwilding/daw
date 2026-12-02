@@ -24,13 +24,18 @@ pub struct Lives {
     pub lane_width: Cell<f32>,
     pub piano_size: Cell<[f32; 2]>,
     pub fx_size: Cell<[f32; 2]>,
-    /// The watched effect's output spectrum, and its gain changes down and up.
-    pub fx_spectrum: Vec<Level>,
+    /// The watched effect's output spectrum as [`CURVE`] heights, four to a slot, and its gain
+    /// changes down and up.
+    pub fx_curve: [Live<[f32; 4]>; CURVE / 4],
+    fx_held: RefCell<[f32; CURVE]>,
     pub fx_down: Vec<Level>,
     pub fx_up: Vec<Level>,
     pub view: Cell<f64>,
     tracks: RefCell<HashMap<TrackId, Rc<Meter>>>,
 }
+
+/// How many points the effect spectrum's curve passes through.
+pub const CURVE: usize = 64;
 
 fn lufs_text(v: f32) -> String {
     if v.is_finite() { format!("{v:.1}").replace('-', "−") } else { "−∞".into() }
@@ -54,7 +59,8 @@ impl Lives {
             lane_width: Cell::new(920.0),
             piano_size: Cell::new([900.0, 160.0]),
             fx_size: Cell::new([1000.0, 196.0]),
-            fx_spectrum: (0..daw_engine::WATCH_BANDS).map(|_| Level::default()).collect(),
+            fx_curve: std::array::from_fn(|_| Live::new([0.0; 4])),
+            fx_held: RefCell::new([0.0; CURVE]),
             fx_down: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
             fx_up: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
             view: Cell::new(0.0),
@@ -106,8 +112,21 @@ impl Lives {
     /// Show the watched effect's spectrum and gain changes, or clear them.
     pub fn apply_watch(&self, watch: Option<(&[f32], &[f32])>) {
         let (spectrum, changes) = watch.unwrap_or((&[], &[]));
-        for (k, level) in self.fx_spectrum.iter().enumerate() {
-            level.set(spectrum.get(k).copied().unwrap_or(0.0));
+        let mut held = self.fx_held.borrow_mut();
+        let n = spectrum.len() as f32;
+        for (k, h) in held.iter_mut().enumerate() {
+            let at = k as f32 / (CURVE - 1) as f32 * n - 0.5;
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for j in (at - 2.5).ceil() as i32..=(at + 2.5).floor() as i32 {
+                let w = (-((j as f32 - at) / 1.4).powi(2)).exp();
+                sum += spectrum.get(j.clamp(0, n as i32 - 1) as usize).copied().unwrap_or(0.0) * w;
+                weight += w;
+            }
+            let v = if weight > 0.0 { sum / weight } else { 0.0 };
+            *h += (v - *h) * if v > *h { 0.55 } else { 0.14 };
+        }
+        for (slot, live) in self.fx_curve.iter().enumerate() {
+            live.set(std::array::from_fn(|i| held[slot * 4 + i]));
         }
         let full = crate::views::fx::CHANGE_DB;
         for (k, (down, up)) in self.fx_down.iter().zip(&self.fx_up).enumerate() {

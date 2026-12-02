@@ -726,6 +726,18 @@ fn fx_scene(s: &mut State) {
     s.dock = Dock::Fx;
     s.fx_focus = Some(0);
     s.eq_band = Some(2);
+    let n = daw_engine::WATCH_BANDS;
+    let music: Vec<f32> = (0..n)
+        .map(|i| {
+            let u = i as f32 / n as f32;
+            let body = 0.62 - 0.32 * u - 0.5 * (0.08 - u).max(0.0) * 6.0 - 0.9 * (u - 0.86).max(0.0) * 3.0;
+            let wobble = 0.05 * (u * 61.0).sin() + 0.03 * (u * 173.0).sin() + 0.02 * (u * 431.0).cos();
+            (body + wobble + 0.12 * (-((u - 0.33) / 0.05).powi(2)).exp()).clamp(0.0, 1.0)
+        })
+        .collect();
+    for _ in 0..40 {
+        s.lives.apply_watch(Some((&music, &[])));
+    }
 }
 
 fn demo_tracks(s: &mut State) {
