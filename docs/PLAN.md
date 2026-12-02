@@ -218,7 +218,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Browser panel with preview playback.
 * Undo/redo, save/load (RON), autosave and crash recovery.
 * Exit: build, edit, save and reopen an audio arrangement.
-* Status: done except takes UI, colours per item, spectral peak data and GPU waveforms. Items, crossfades, markers, time selection, zoom, autosave with recovery and the motion pass are in.
+* Status: done except GPU waveforms, which still draw as memoised canvases. Takes, per item colours and peak brightness from the zero crossing rate are in, alongside items, crossfades, markers, time selection, zoom, autosave with recovery and the motion pass.
 
 ### Phase 3: Recording, MIDI and instruments
 * Audio recording: record arm, input monitoring, punch in/out, loop recording into takes, latency compensation for recorded material.
@@ -227,6 +227,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Take lanes and comping.
 * Built-in instruments: sampler (one-shot and multi-sample) and a simple subtractive synth.
 * Exit: record a drum part and a melody as MIDI, record a vocal in loop takes, comp the best take.
+* Status: done except per-note expression (CLAP note expressions and MPE), which waits for plugin hosting in Phase 5. Audio recording places takes where the input was captured, covering both device latencies. MIDI records notes and controllers per loop pass, plays out to external ports on the audio clock, and can be pooled. The piano roll has selection, group edits, scales, chords, quantise, ghost notes and controller lanes. The synth and sampler respond to mod wheel, volume, expression, sustain and pitch bend.
 
 ### Phase 4: Mixer, routing and automation
 * Mixer view (same tracks, FL-style strip visuals), FX chains, sends/receives, folder routing, sidechain, multi-channel tracks.
