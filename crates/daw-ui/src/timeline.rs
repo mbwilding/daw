@@ -42,6 +42,17 @@ impl State {
         }
     }
 
+    /// Set the loop points, and the time selection with them, as in Reaper.
+    pub fn set_loop(&mut self, range: Option<(f64, f64)>) {
+        let range = range.map(|(a, b)| (a.min(b).max(0.0), a.max(b).max(0.0))).filter(|(a, b)| b - a > 1e-6);
+        self.selection = range;
+        let next = range.unwrap_or((0.0, 0.0));
+        if self.project.loop_range != next {
+            self.project.loop_range = next;
+            self.touch();
+        }
+    }
+
     /// Set the time selection. The loop follows it, as in Reaper.
     pub fn set_selection(&mut self, range: Option<(f64, f64)>) {
         self.selection = range.filter(|(a, b)| b - a > 1e-6);

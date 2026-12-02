@@ -108,7 +108,7 @@ fn selection_x(s: &State) -> Option<(f32, f32)> {
 fn ruler(s: &State, lane: f32) -> El {
     let p = &s.project;
     let bars = s.bars;
-    let mut r = el().key("ruler").grow(1.0).h(HEADER_H).clip_rounded(0.0).fill(hex(0x0A0C11).alpha(0.6)).role("slider").label("Timeline: drag to move the playhead, Ctrl and scroll to zoom");
+    let mut r = el().key("ruler").grow(1.0).h(HEADER_H).clip_rounded(0.0).fill(hex(0x0A0C11).alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, Ctrl and scroll to zoom");
     if let Some((x0, x1)) = selection_x(s) {
         r = r.child(exact(el().key("ruler-selection").absolute(x0, 0.0).size(x1 - x0, HEADER_H).fill(CYAN.alpha(0.08))));
     }
@@ -127,9 +127,15 @@ fn ruler(s: &State, lane: f32) -> El {
                 .child(text(g.name.clone()).font(TINY).color(c.mix(white(1.0), 0.55))),
         );
     }
-    let (a, b) = (pos_x(s, p.loop_range.0), pos_x(s, p.loop_range.1));
-    let loop_bar = el().absolute(a, 25.0).size((b - a).max(2.0), 4.0).radius(2.0);
-    r = r.child(if p.looping { loop_bar.fill(AMBER).box_shadow(glow(AMBER, 12.0, 0.7)) } else { loop_bar.fill(AMBER.alpha(0.22)) });
+    if p.has_loop() {
+        let (a, b) = (pos_x(s, p.loop_range.0), pos_x(s, p.loop_range.1));
+        let tone = if p.looping { AMBER } else { AMBER.alpha(0.6) };
+        let loop_bar = el().key("loop-bar").absolute(a, LOOP_Y).size((b - a).max(2.0), LOOP_H).radius(2.0);
+        r = r.child(if p.looping { loop_bar.fill(AMBER).box_shadow(glow(AMBER, 12.0, 0.7)) } else { loop_bar.fill(AMBER.alpha(0.45)) });
+        for x in [a, b] {
+            r = r.child(el().absolute(x - 1.0, LOOP_Y - 5.0).size(2.0, LOOP_H + 10.0).radius(1.0).fill(tone));
+        }
+    }
     let per = lane / bars;
     let step = [1usize, 2, 4, 8, 16, 32, 64].into_iter().find(|k| per * *k as f32 >= 28.0).unwrap_or(128);
     let first = (s.view.floor() as usize / step) * step;
@@ -160,13 +166,87 @@ fn ruler(s: &State, lane: f32) -> El {
             r = r.child(marker_flag(s, index));
         }
     }
-    r.on_drag(move |s: &mut State, d: &mut Drag, _| {
-        if matches!(d.phase, Phase::Down | Phase::Move) {
-            let at = secs_at(s, d.x.clamp(0.0, d.w));
-            s.seek(at);
+    r.on_drag(|s: &mut State, d: &mut Drag, _| ruler_drag(s, d))
+        .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
+            let has = s.project.has_loop();
+            let menu = PopupMenu::new()
+                .item(PopupItem::new("loop", "Repeat").checked(s.project.looping))
+                .separator()
+                .item(PopupItem::new("clear", "Remove loop points").enabled(has))
+                .item(PopupItem::new("select", "Select loop").enabled(has));
+            tx.popup_menu(menu, at, |s: &mut State, picked, _| match picked {
+                Some("loop") => s.toggle_loop(),
+                Some("clear") => s.set_loop(None),
+                Some("select") => s.selection = Some(s.project.loop_range),
+                _ => {}
+            });
+        })
+        .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, true))
+}
+
+const LOOP_Y: f32 = 24.0;
+const LOOP_H: f32 = 5.0;
+
+/// What a drag in the ruler does, as in Reaper: a click moves the cursor, a drag sets loop
+/// points, and the loop's edges and bar can be dragged.
+#[derive(Clone, Copy, Debug)]
+pub enum LoopDrag {
+    Create { from: f64 },
+    /// An edge, held against the other one.
+    Edge { fixed: f64 },
+    Move { range: (f64, f64) },
+}
+
+fn ruler_drag(s: &mut State, d: &mut Drag) {
+    let x = d.x.clamp(0.0, d.w);
+    match d.phase {
+        Phase::Down => {
+            let (a, b) = s.project.loop_range;
+            let (ax, bx) = (pos_x(s, a), pos_x(s, b));
+            let on_bar = (LOOP_Y - 8.0..=LOOP_Y + LOOP_H + 8.0).contains(&d.y);
+            s.loop_drag = Some(if !s.project.has_loop() {
+                LoopDrag::Create { from: secs_at(s, x) }
+            } else if (x - bx).abs() <= EDGE {
+                LoopDrag::Edge { fixed: a }
+            } else if (x - ax).abs() <= EDGE {
+                LoopDrag::Edge { fixed: b }
+            } else if on_bar && x > ax && x < bx {
+                LoopDrag::Move { range: (a, b) }
+            } else {
+                LoopDrag::Create { from: secs_at(s, x) }
+            });
         }
-    })
-    .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, true))
+        Phase::Move if d.dx.abs() > 3.0 => {
+            let at = secs_at(s, x);
+            let next = match s.loop_drag {
+                Some(LoopDrag::Create { from: fixed } | LoopDrag::Edge { fixed }) => (fixed.min(at), fixed.max(at)),
+                Some(LoopDrag::Move { range }) => {
+                    let start = secs_at(s, x - d.dx);
+                    let shift = (at - start).max(-range.0);
+                    (range.0 + shift, range.1 + shift)
+                }
+                None => return,
+            };
+            s.project.loop_range = next;
+            s.selection = Some(next).filter(|(a, b)| b - a > 1e-6);
+        }
+        Phase::Move => {}
+        Phase::Up => {
+            let Some(drag) = s.loop_drag.take() else { return };
+            if d.cancelled() {
+                return;
+            }
+            if d.dx.abs() <= 3.0 {
+                if let LoopDrag::Create { from } = drag {
+                    s.seek(from);
+                }
+                return;
+            }
+            let range = s.project.loop_range;
+            s.project.loop_range = (0.0, 0.0);
+            s.set_loop(Some(range).filter(|(a, b)| b - a > 1e-6));
+        }
+    }
 }
 
 fn grid(p: &Project, lane: f32, height: f32, view: f64, bars: f32) -> Shape {

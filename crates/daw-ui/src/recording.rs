@@ -78,7 +78,7 @@ impl State {
         let frames = |secs: f64| (secs * rate).round() as i64;
         let cursor = self.cursor;
         let (a, b) = self.project.loop_range;
-        let looping = (self.project.looping && b > a && cursor < b).then_some((a, b));
+        let looping = (self.project.looping && self.project.has_loop() && cursor < b).then_some((a, b));
         let from = looping.map_or(cursor, |(a, _)| cursor.max(a));
         let start = if self.settings.record.count_in { (cursor - self.project.tempo.bar_secs()).max(0.0) } else { cursor };
         let mut tracks: Vec<TrackId> = targets.iter().map(|t| t.track).collect();

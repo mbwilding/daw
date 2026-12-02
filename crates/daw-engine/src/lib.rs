@@ -513,6 +513,23 @@ mod tests {
     }
 
     #[test]
+    fn repeat_without_loop_points_wraps_at_the_end_of_the_project() {
+        let mut project = Project { looping: true, metronome: false, ..Default::default() };
+        let mut t = project.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 0.01));
+        project.tracks.push(t);
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.play();
+        run(&mut p, 480);
+        run(&mut p, 100);
+        assert_eq!(engine.feed().pos, 100, "a loop end on a block boundary still wraps");
+        project.looping = false;
+        engine.sync(&project, |_| None);
+        run(&mut p, 1000);
+        assert_eq!(engine.feed().pos, 1100);
+    }
+
+    #[test]
     fn master_fader_silences_the_click() {
         let mut project = Project::default();
         Edit::MasterVolume { db: -150.0 }.apply(&mut project).unwrap();

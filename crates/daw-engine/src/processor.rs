@@ -472,7 +472,8 @@ impl Processor {
 
     fn block(&mut self, n: usize) {
         let (looping, (a, b)) = (self.graph.looping, self.graph.loop_range);
-        if self.playing && looping && self.pos < b && self.pos + n as i64 > b {
+        let looping = looping && !(self.graph.loop_whole && self.shared.recording.load(Ordering::Relaxed));
+        if self.playing && looping && self.pos < b && self.pos + n as i64 >= b {
             let first = (b - self.pos) as usize;
             self.segment(0, first);
             self.release_all(first);

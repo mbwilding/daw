@@ -95,6 +95,8 @@ pub struct Graph {
     pub metronome: bool,
     pub looping: bool,
     pub loop_range: (i64, i64),
+    /// Repeat covers the whole project rather than loop points, so recording runs on past it.
+    pub loop_whole: bool,
     pub monitoring: bool,
     pub armed: bool,
     pub master_fx: Vec<(usize, daw_dsp::Fx)>,
@@ -161,7 +163,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     let g = mix::db_to_gain(project.master.volume_db);
     let [l, r] = mix::pan_gains(project.master.pan);
     let beat_samples = project.tempo.beat_secs() * sample_rate;
-    let (a, b) = project.loop_range;
+    let repeat = project.repeat_range();
+    let ((a, b), whole) = repeat.unwrap_or(((0.0, 0.0), false));
     let monitoring = nodes.iter().any(|n| n.1.input.is_some());
     Graph {
         monitoring,
@@ -173,8 +176,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         beat_samples,
         beats_per_bar: project.tempo.num.max(1),
         metronome: project.metronome,
-        looping: project.looping && b > a,
+        looping: repeat.is_some(),
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
+        loop_whole: whole,
         master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm),
     }
 }

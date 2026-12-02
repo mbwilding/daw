@@ -72,6 +72,7 @@ pub struct State {
     pub selection: Option<(f64, f64)>,
     /// A marker being dragged and how far, in points.
     pub marker_drag: Option<(usize, f32)>,
+    pub loop_drag: Option<crate::views::arrange::LoopDrag>,
     pub preview: Option<(PathBuf, bool)>,
     pub preview_playing: bool,
     pub waker: Option<Waker>,
@@ -125,6 +126,7 @@ impl State {
             drop_hover: None,
             selection: None,
             marker_drag: None,
+            loop_drag: None,
             preview: None,
             preview_playing: false,
             waker: None,

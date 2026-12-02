@@ -390,7 +390,7 @@ impl Default for Project {
             master: Master { volume_db: 0.0, pan: 0.0, fx: Vec::new() },
             regions: Vec::new(),
             markers: Vec::new(),
-            loop_range: (0.0, 8.0),
+            loop_range: (0.0, 0.0),
             looping: false,
             metronome: true,
             next_id: 1,
@@ -479,6 +479,24 @@ impl Project {
 
     pub fn end(&self) -> f64 {
         self.tracks.iter().flat_map(|t| &t.items).map(|i| i.position + i.length).fold(0.0, f64::max)
+    }
+
+    /// Whether loop points are set.
+    pub fn has_loop(&self) -> bool {
+        self.loop_range.1 - self.loop_range.0 > 1e-6
+    }
+
+    /// What repeat plays over, as in Reaper: the loop points, or with none the whole project.
+    /// The flag is true for the whole project.
+    pub fn repeat_range(&self) -> Option<((f64, f64), bool)> {
+        if !self.looping {
+            None
+        } else if self.has_loop() {
+            Some((self.loop_range, false))
+        } else {
+            let end = self.end();
+            (end > 1e-6).then_some(((0.0, end), true))
+        }
     }
 
     pub fn alloc_item(&mut self) -> ItemId {
