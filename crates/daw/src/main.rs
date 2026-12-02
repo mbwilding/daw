@@ -1,0 +1,142 @@
+mod render;
+
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use rune_ui::tooling::{FlagSpec, FlagValue, flags};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[cfg(debug_assertions)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+/// A digital audio workstation.
+#[derive(Parser, Debug)]
+#[command(name = "daw", version, args_conflicts_with_subcommands = true)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    /// A project to open.
+    project: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Render a project to a WAV file without a window or an audio device.
+    Render {
+        /// The project to render.
+        project: PathBuf,
+        /// The WAV file to write.
+        out: PathBuf,
+        /// Sample rate in Hz.
+        #[arg(long, default_value_t = 48_000)]
+        rate: u32,
+        /// Sample format.
+        #[arg(long, value_enum, default_value_t = Format::F32)]
+        format: Format,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum Format {
+    /// 32-bit float.
+    F32,
+    /// 24-bit integer.
+    #[value(name = "24")]
+    I24,
+    /// 16-bit integer.
+    #[value(name = "16")]
+    I16,
+}
+
+fn rune_flag(arg: &str) -> Option<&'static FlagSpec> {
+    flags().iter().find(|f| f.name != "--help" && (f.name == arg || f.short.is_some_and(|s| s != "-h" && s == arg)))
+}
+
+/// Separate Rune's tooling flags (`--snap`, `--scene` and the rest) from the app's own.
+fn split(argv: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let (mut ours, mut rune) = (Vec::new(), Vec::new());
+    let mut it = argv.into_iter().peekable();
+    while let Some(a) = it.next() {
+        let Some(flag) = rune_flag(&a) else {
+            ours.push(a);
+            continue;
+        };
+        rune.push(a);
+        let takes = match flag.value {
+            FlagValue::Required(_) => true,
+            FlagValue::Optional(_) => it.peek().is_some_and(|v| !v.starts_with('-')),
+            _ => false,
+        };
+        if takes && let Some(v) = it.next() {
+            rune.push(v);
+        }
+    }
+    (ours, rune)
+}
+
+fn tooling_help() -> String {
+    let lines: Vec<String> = flags()
+        .iter()
+        .filter(|f| f.name != "--help")
+        .map(|f| {
+            let usage = match f.value {
+                FlagValue::Required(v) => format!("{} {v}", f.name),
+                FlagValue::Optional(v) => format!("{} [{v}]", f.name),
+                _ => f.name.to_string(),
+            };
+            format!("  {usage:<28} {}", f.description)
+        })
+        .collect();
+    if lines.is_empty() { String::new() } else { format!("UI tooling (headless snapshots and traces):\n{}", lines.join("\n")) }
+}
+
+fn main() -> ExitCode {
+    let mut argv: Vec<String> = std::env::args().collect();
+    let program = argv.remove(0);
+    let (ours, rune) = split(argv);
+    let matches = Cli::command().after_long_help(tooling_help()).get_matches_from(std::iter::once(program).chain(ours));
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(e) => e.exit(),
+    };
+    match cli.command {
+        Some(Command::Render { project, out, rate, format }) => match render::run(&project, &out, rate, format) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
+        None => {
+            daw_ui::run(daw_ui::Options { project: cli.project, rune });
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn rune_flags_are_split_from_ours() {
+        let (ours, rune) = split(s(&["song.daw", "--snap", "out.png", "--scene", "items", "--size", "1600x960"]));
+        assert_eq!(ours, s(&["song.daw"]));
+        assert_eq!(rune, s(&["--snap", "out.png", "--scene", "items", "--size", "1600x960"]));
+        let (ours, rune) = split(s(&["render", "a.daw", "b.wav", "--rate", "44100", "--format", "24"]));
+        assert_eq!((ours.len(), rune.len()), (7, 0));
+    }
+
+    #[test]
+    fn the_command_line_parses() {
+        Cli::command().debug_assert();
+        let cli = Cli::try_parse_from(["daw", "render", "a.daw", "b.wav", "--format", "16"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Render { rate: 48_000, format: Format::I16, .. })));
+        let cli = Cli::try_parse_from(["daw", "song.daw"]).unwrap();
+        assert_eq!(cli.project, Some(PathBuf::from("song.daw")));
+    }
+}

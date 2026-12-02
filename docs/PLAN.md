@@ -121,10 +121,9 @@ crates/
   daw-script    Rune scripting API and action bindings
   daw-platform  paths, config dirs, OS integration
   daw-ui        Rune UI app: views, widgets, theme
-  daw-app       binary, wiring, CLI flags
+  daw           the one binary: the app, plus subcommands such as `daw render` (clap)
 tools/
   daw-scan      out-of-process plugin scanner
-  daw-render    headless renderer for tests and batch export
 ```
 
 `daw-core` and `daw-engine` are fully testable headless. Golden-file tests render a project offline and compare to reference output.
@@ -208,7 +207,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Command bus, graph compile and swap, deferred drop.
 * Audio item playback with disk streaming and resampling.
 * Device settings: backend, device, sample rate, buffer size.
-* `daw-render` headless offline render with golden tests.
+* `daw render` headless offline render with golden tests.
 * Exit: play a 32 track project from disk with no xruns at 128 samples.
 * Status: done. Files over 30 s stream from a disk cache of decoded audio. The 32 track, 128 sample exit test still needs a benchmark run on real hardware.
 

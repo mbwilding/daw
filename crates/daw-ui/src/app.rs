@@ -28,6 +28,8 @@ pub enum Dock {
 #[derive(Default, Debug)]
 pub struct Options {
     pub project: Option<PathBuf>,
+    /// Arguments for Rune itself, such as `--snap out.png --scene items`.
+    pub rune: Vec<String>,
 }
 
 static OPTIONS: OnceLock<Options> = OnceLock::new();
@@ -683,9 +685,10 @@ fn demo_tracks(s: &mut State) {
 }
 
 pub fn run(options: Options) {
+    let rune = options.rune.clone();
+    WINDOWED.store(!rune.iter().any(|a| HEADLESS_FLAGS.contains(&a.as_str())), Ordering::Relaxed);
     let _ = OPTIONS.set(options);
-    WINDOWED.store(!std::env::args().any(|a| HEADLESS_FLAGS.contains(&a.as_str())), Ordering::Relaxed);
-    rune_ui::run(AppSpec::<State> {
+    let spec = AppSpec::<State> {
         scenes: &[
             ("tracks", demo_tracks),
             ("mixer", |s| {
@@ -752,5 +755,6 @@ pub fn run(options: Options) {
         on_key: Some(on_key),
         min_size: Some((1100.0, 720.0)),
         ..AppSpec::new("daw", (1440.0, 900.0), State::new, view)
-    });
+    };
+    rune_ui::App::new(spec).args(rune).run();
 }
