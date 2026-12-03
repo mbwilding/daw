@@ -32,6 +32,8 @@ pub struct Lives {
     fx_held: RefCell<[f32; CURVE]>,
     pub fx_down: Vec<Level>,
     pub fx_up: Vec<Level>,
+    /// The watched effect's output loudness: momentary, short-term, integrated and true peak.
+    pub fx_loudness: [LiveText; 4],
     /// The watched dynamics' recent past, oldest first, four to a slot: input levels, 0 to 1
     /// over [`HISTORY_DB`], and gain reductions, 0 to 1 over [`REDUCTION_DB`].
     pub fx_history: [Live<[f32; 4]>; HISTORY / 4],
@@ -97,6 +99,7 @@ impl Lives {
             fx_held: RefCell::new([0.0; CURVE]),
             fx_down: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
             fx_up: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
+            fx_loudness: std::array::from_fn(|_| LiveText::new("−∞".to_string())),
             fx_history: std::array::from_fn(|_| Live::new([0.0; 4])),
             fx_reduction: std::array::from_fn(|_| Live::new([0.0; 4])),
             history: RefCell::new(History { input: vec![0.0; HISTORY], reduction: vec![0.0; HISTORY], smoothed: -200.0, ..History::default() }),
@@ -155,6 +158,9 @@ impl Lives {
             self.integrated.set(format!("{} LUFS", lufs_text(a.integrated)));
             self.peak.set(if a.peak_db.is_finite() { format!("{} dB", lufs_text(a.peak_db)) } else { "−∞".into() });
             self.correlation.set(format!("{:+.2}", a.correlation));
+            for (live, v) in self.fx_loudness.iter().zip(a.watch_loudness) {
+                live.set(lufs_text(v));
+            }
         }
         moving
     }
@@ -179,7 +185,7 @@ impl Lives {
         for (slot, live) in self.fx_curve.iter().enumerate() {
             live.set(std::array::from_fn(|i| held[slot * 4 + i]));
         }
-        let full = crate::views::fx::CHANGE_DB;
+        let full = crate::views::fxkit::CHANGE_DB;
         for (k, (down, up)) in self.fx_down.iter().zip(&self.fx_up).enumerate() {
             let c = changes.get(k).copied().unwrap_or(0.0);
             down.set((-c).max(0.0) / full);

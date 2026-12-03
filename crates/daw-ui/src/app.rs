@@ -1207,6 +1207,11 @@ fn builtin_scene(s: &mut State, kind: &str) {
         let change = -14.0 * hit.powf(0.6);
         s.lives.apply_watch(Some((&[], &[change], level)));
     }
+    if kind == "Limiter" {
+        for (live, v) in s.lives.fx_loudness.iter().zip(["−9.6", "−10.4", "−11.2", "−0.3"]) {
+            live.set(v.to_string());
+        }
+    }
 }
 
 fn fx_scene(s: &mut State) {
@@ -1487,6 +1492,17 @@ pub fn run(options: Options) {
             ("fx-saturation", |s| builtin_scene(s, "Saturation")),
             ("fx-delay", |s| builtin_scene(s, "Delay")),
             ("fx-reverb", |s| builtin_scene(s, "Reverb")),
+            ("fx-deesser", |s| builtin_scene(s, "De-esser")),
+            ("fx-eq-dynamic", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Eq(e)) = fx[0].builtin.as_mut() {
+                    e.bands[2] = daw_core::fx::EqBand { dynamic: true, threshold_db: -24.0, range_db: -8.0, ..e.bands[2] };
+                    e.auto_gain = true;
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+            }),
             ("fx-plugin", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;

@@ -215,9 +215,9 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
         if watch != node | *k as u64 {
             continue;
         }
-        if let Some(taps) = taps.as_mut().filter(|t| t.slots() >= buf.len() / 2) {
-            for f in buf.as_chunks::<2>().0 {
-                let _ = taps.push(0.5 * (f[0] + f[1]));
+        if let Some(taps) = taps.as_mut().filter(|t| t.slots() >= buf.len()) {
+            for &s in buf.iter() {
+                let _ = taps.push(s);
             }
         }
         let (changes, count) = fx.map_or(([0.0; daw_dsp::METERS], 0), |f| f.changes());

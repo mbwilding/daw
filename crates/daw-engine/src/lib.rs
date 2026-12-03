@@ -123,7 +123,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (gc_tx, garbage) = rtrb::RingBuffer::new(64);
     let (feed_in, feed) = triple_buffer::triple_buffer(&Feed::default());
     let (taps_tx, taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
-    let (watch_tx, watch_taps) = rtrb::RingBuffer::new(info.sample_rate as usize / 2);
+    let (watch_tx, watch_taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
     let (analysis_in, analysis) = triple_buffer::triple_buffer(&Analysis::default());
     let ring = info.sample_rate as usize * record::MAX_INPUTS;
     let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
@@ -998,7 +998,7 @@ mod tests {
         engine.play();
         run(&mut proc, 4800);
         let changes = engine.changes();
-        assert_eq!(changes.len(), daw_dsp::METERS);
+        assert_eq!(changes.len(), daw_core::fx::MB_BANDS);
         assert!(changes[0] < -3.0, "{changes:?}");
         engine.watch(None);
         assert!(engine.changes().is_empty());

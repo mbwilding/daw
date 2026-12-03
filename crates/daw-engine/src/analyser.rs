@@ -25,11 +25,14 @@ pub struct Analysis {
     pub correlation: f32,
     /// The watched effect's output, 0 to 1 over the analyser's floor.
     pub watch: [f32; WATCH_BANDS],
+    /// The watched effect's output loudness: momentary, short-term and integrated, and its
+    /// true peak in dB.
+    pub watch_loudness: [f32; 4],
 }
 
 impl Default for Analysis {
     fn default() -> Self {
-        Self { spectrum: [0.0; BANDS], momentary: f32::NEG_INFINITY, short_term: f32::NEG_INFINITY, integrated: f32::NEG_INFINITY, peak_db: f32::NEG_INFINITY, correlation: 0.0, watch: [0.0; WATCH_BANDS] }
+        Self { spectrum: [0.0; BANDS], momentary: f32::NEG_INFINITY, short_term: f32::NEG_INFINITY, integrated: f32::NEG_INFINITY, peak_db: f32::NEG_INFINITY, correlation: 0.0, watch: [0.0; WATCH_BANDS], watch_loudness: [f32::NEG_INFINITY; 4] }
     }
 }
 
@@ -72,16 +75,104 @@ fn lufs(mean_square: f64) -> f32 {
     if mean_square <= 1e-12 { f32::NEG_INFINITY } else { (-0.691 + 10.0 * mean_square.log10()) as f32 }
 }
 
-pub(crate) struct Meter {
+/// EBU R128 loudness and true peak of a stereo signal, in 100 ms steps.
+pub(crate) struct Loudness {
     filters: [[Biquad; 2]; 2],
     sub_len: usize,
     sub_count: usize,
     sub_energy: f64,
     sub_peak: f32,
-    sub_lr: [f64; 3],
     subs: Vec<f64>,
     peaks: Vec<f32>,
     blocks: Vec<f64>,
+    true_peak: daw_dsp::TruePeak,
+    pub momentary: f32,
+    pub short_term: f32,
+    pub integrated: f32,
+    pub peak_db: f32,
+}
+
+impl Loudness {
+    pub fn new(sample_rate: f64) -> Self {
+        let k = k_weighting(sample_rate);
+        Self {
+            filters: [k, k],
+            sub_len: (sample_rate / 10.0) as usize,
+            sub_count: 0,
+            sub_energy: 0.0,
+            sub_peak: 0.0,
+            subs: Vec::new(),
+            peaks: Vec::new(),
+            blocks: Vec::new(),
+            true_peak: daw_dsp::TruePeak::default(),
+            momentary: f32::NEG_INFINITY,
+            short_term: f32::NEG_INFINITY,
+            integrated: f32::NEG_INFINITY,
+            peak_db: f32::NEG_INFINITY,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.blocks.clear();
+        self.peaks.clear();
+        self.subs.clear();
+        self.integrated = f32::NEG_INFINITY;
+    }
+
+    /// Returns whether a 100 ms step just finished.
+    pub fn push(&mut self, l: f32, r: f32) -> bool {
+        let wl = self.filters[0].iter_mut().fold(l as f64, |x, f| f.run(x));
+        let wr = self.filters[1].iter_mut().fold(r as f64, |x, f| f.run(x));
+        self.sub_energy += wl * wl + wr * wr;
+        let [a, b] = self.true_peak.push([l, r]);
+        self.sub_peak = self.sub_peak.max(a).max(b);
+        self.sub_count += 1;
+        if self.sub_count < self.sub_len {
+            return false;
+        }
+        self.subs.push(self.sub_energy / self.sub_count as f64);
+        if self.subs.len() > 30 {
+            self.subs.remove(0);
+        }
+        self.peaks.push(self.sub_peak);
+        if self.peaks.len() > 20 {
+            self.peaks.remove(0);
+        }
+        self.sub_energy = 0.0;
+        self.sub_peak = 0.0;
+        self.sub_count = 0;
+        let mean = |xs: &[f64]| xs.iter().sum::<f64>() / xs.len().max(1) as f64;
+        if self.subs.len() >= 4 {
+            let m = mean(&self.subs[self.subs.len() - 4..]);
+            self.momentary = lufs(m);
+            self.blocks.push(m);
+        }
+        self.short_term = if self.subs.len() >= 30 { lufs(mean(&self.subs)) } else { f32::NEG_INFINITY };
+        self.integrated = self.gated();
+        let peak = self.peaks.iter().copied().fold(0.0f32, f32::max);
+        self.peak_db = if peak > 1e-6 { 20.0 * peak.log10() } else { f32::NEG_INFINITY };
+        true
+    }
+
+    fn gated(&self) -> f32 {
+        let gated: Vec<f64> = self.blocks.iter().copied().filter(|&e| lufs(e) > -70.0).collect();
+        if gated.is_empty() {
+            return f32::NEG_INFINITY;
+        }
+        let relative = lufs(gated.iter().sum::<f64>() / gated.len() as f64) - 10.0;
+        let kept: Vec<f64> = gated.into_iter().filter(|&e| lufs(e) > relative).collect();
+        if kept.is_empty() { f32::NEG_INFINITY } else { lufs(kept.iter().sum::<f64>() / kept.len() as f64) }
+    }
+
+    /// Momentary, short-term and integrated loudness, and the true peak.
+    pub fn readings(&self) -> [f32; 4] {
+        [self.momentary, self.short_term, self.integrated, self.peak_db]
+    }
+}
+
+pub(crate) struct Meter {
+    loudness: Loudness,
+    sub_lr: [f64; 3],
     ring: Vec<f32>,
     ring_at: usize,
     fft: Arc<dyn rustfft::Fft<f32>>,
@@ -93,7 +184,6 @@ pub(crate) struct Meter {
 
 impl Meter {
     pub fn new(sample_rate: f64) -> Self {
-        let k = k_weighting(sample_rate);
         let window = (0..FFT).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos()).collect();
         let mut edges = [0usize; BANDS + 1];
         for (i, e) in edges.iter_mut().enumerate() {
@@ -101,15 +191,8 @@ impl Meter {
             *e = ((f / sample_rate * FFT as f64).round() as usize).clamp(1, FFT / 2);
         }
         Self {
-            filters: [k, k],
-            sub_len: (sample_rate / 10.0) as usize,
-            sub_count: 0,
-            sub_energy: 0.0,
-            sub_peak: 0.0,
+            loudness: Loudness::new(sample_rate),
             sub_lr: [0.0; 3],
-            subs: Vec::new(),
-            peaks: Vec::new(),
-            blocks: Vec::new(),
             ring: vec![0.0; FFT],
             ring_at: 0,
             fft: rustfft::FftPlanner::new().plan_fft_forward(FFT),
@@ -121,65 +204,23 @@ impl Meter {
     }
 
     pub fn reset(&mut self) {
-        self.blocks.clear();
-        self.peaks.clear();
-        self.subs.clear();
+        self.loudness.reset();
         self.out.integrated = f32::NEG_INFINITY;
     }
 
     pub fn push(&mut self, l: f32, r: f32) {
         self.ring[self.ring_at] = 0.5 * (l + r);
         self.ring_at = (self.ring_at + 1) % FFT;
-        let wl = self.filters[0].iter_mut().fold(l as f64, |x, f| f.run(x));
-        let wr = self.filters[1].iter_mut().fold(r as f64, |x, f| f.run(x));
-        self.sub_energy += wl * wl + wr * wr;
-        self.sub_peak = self.sub_peak.max(l.abs()).max(r.abs());
         self.sub_lr[0] += (l * r) as f64;
         self.sub_lr[1] += (l * l) as f64;
         self.sub_lr[2] += (r * r) as f64;
-        self.sub_count += 1;
-        if self.sub_count >= self.sub_len {
-            self.close_sub();
+        if self.loudness.push(l, r) {
+            let [lr, ll, rr] = self.sub_lr;
+            let c = if ll > 1e-9 && rr > 1e-9 { (lr / (ll * rr).sqrt()) as f32 } else { 0.0 };
+            self.out.correlation = self.out.correlation * 0.7 + c * 0.3;
+            self.sub_lr = [0.0; 3];
+            [self.out.momentary, self.out.short_term, self.out.integrated, self.out.peak_db] = self.loudness.readings();
         }
-    }
-
-    fn close_sub(&mut self) {
-        self.subs.push(self.sub_energy / self.sub_count as f64);
-        if self.subs.len() > 30 {
-            self.subs.remove(0);
-        }
-        self.peaks.push(self.sub_peak);
-        if self.peaks.len() > 20 {
-            self.peaks.remove(0);
-        }
-        let [lr, ll, rr] = self.sub_lr;
-        let c = if ll > 1e-9 && rr > 1e-9 { (lr / (ll * rr).sqrt()) as f32 } else { 0.0 };
-        self.out.correlation = self.out.correlation * 0.7 + c * 0.3;
-        self.sub_energy = 0.0;
-        self.sub_peak = 0.0;
-        self.sub_lr = [0.0; 3];
-        self.sub_count = 0;
-
-        let mean = |xs: &[f64]| xs.iter().sum::<f64>() / xs.len().max(1) as f64;
-        if self.subs.len() >= 4 {
-            let m = mean(&self.subs[self.subs.len() - 4..]);
-            self.out.momentary = lufs(m);
-            self.blocks.push(m);
-        }
-        self.out.short_term = if self.subs.len() >= 30 { lufs(mean(&self.subs)) } else { f32::NEG_INFINITY };
-        self.out.integrated = self.integrated();
-        let peak = self.peaks.iter().copied().fold(0.0f32, f32::max);
-        self.out.peak_db = if peak > 1e-6 { 20.0 * peak.log10() } else { f32::NEG_INFINITY };
-    }
-
-    fn integrated(&self) -> f32 {
-        let gated: Vec<f64> = self.blocks.iter().copied().filter(|&e| lufs(e) > -70.0).collect();
-        if gated.is_empty() {
-            return f32::NEG_INFINITY;
-        }
-        let relative = lufs(gated.iter().sum::<f64>() / gated.len() as f64) - 10.0;
-        let kept: Vec<f64> = gated.into_iter().filter(|&e| lufs(e) > relative).collect();
-        if kept.is_empty() { f32::NEG_INFINITY } else { lufs(kept.iter().sum::<f64>() / kept.len() as f64) }
     }
 
     pub fn spectrum(&mut self) {
@@ -268,6 +309,8 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_t
         .spawn(move || {
             let mut meter = Meter::new(sample_rate);
             let mut watched = Spectrum::new(sample_rate);
+            let mut watched_loudness = Loudness::new(sample_rate);
+            let mut following = shared.watch.load(Ordering::Relaxed);
             let mut last = Analysis::default();
             while !shared.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(16));
@@ -279,9 +322,18 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_t
                     meter.push(l, r);
                     got = true;
                 }
+                let now = shared.watch.load(Ordering::Relaxed);
+                if now != following {
+                    following = now;
+                    watched_loudness = Loudness::new(sample_rate);
+                    meter.out.watch_loudness = [f32::NEG_INFINITY; 4];
+                }
                 let mut heard = false;
-                while let Ok(s) = watch_taps.pop() {
-                    watched.push(s);
+                while let (Ok(l), Ok(r)) = (watch_taps.pop(), watch_taps.pop()) {
+                    watched.push(0.5 * (l + r));
+                    if watched_loudness.push(l, r) {
+                        meter.out.watch_loudness = watched_loudness.readings();
+                    }
                     heard = true;
                 }
                 if heard {

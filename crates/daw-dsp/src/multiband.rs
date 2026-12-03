@@ -3,86 +3,125 @@
 //! without a band, and bands at rest, pass untouched.
 
 use crate::biquad::{Biquad, Shape};
-use crate::{coeff, db};
-use daw_core::fx::{DynBand, DynamicsMode, MB_BANDS, Multiband};
+use crate::db;
+use crate::detect::{Ballistics, Curve, Lookahead, split, to_db};
+use daw_core::fx::{DynBand, MB_BANDS, Multiband, Placement};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 const EDGES: usize = 2 * MB_BANDS;
+const SEGMENTS: usize = EDGES + 1;
 
 #[derive(Clone, Copy, Default)]
 struct Band {
-    mode: DynamicsMode,
-    threshold: f32,
-    ratio: f32,
-    range: f32,
-    knee: f32,
-    attack: f32,
-    release: f32,
+    curve: Curve,
+    env: Ballistics,
     gain: f32,
-    /// The current gain change in dB.
-    env: f32,
+    placement: Placement,
+    keyed: bool,
 }
 
 impl Band {
     fn configure(&mut self, b: &DynBand, rate: f32) {
-        self.mode = b.mode;
-        self.threshold = b.threshold_db;
-        self.ratio = b.ratio.max(1.0);
-        self.range = b.range_db;
-        self.knee = b.knee_db.max(0.0);
-        self.attack = coeff(b.attack_ms, rate);
-        self.release = coeff(b.release_ms, rate);
+        self.curve = Curve { threshold: b.threshold_db, ratio: b.ratio.max(1.0), knee: b.knee_db.max(0.0), range: b.range_db, mode: b.mode };
+        self.env.set(b.attack_ms, b.release_ms, 0.0, rate);
         self.gain = b.gain_db;
-    }
-
-    /// How far `x` dB is past 0, rounded over the knee.
-    fn past(&self, x: f32) -> f32 {
-        let w = self.knee;
-        if w > 0.0 && x.abs() <= w / 2.0 {
-            (x + w / 2.0).powi(2) / (2.0 * w)
-        } else {
-            x.max(0.0)
-        }
-    }
-
-    fn target(&self, level_db: f32) -> f32 {
-        let over = level_db - self.threshold;
-        let r = self.ratio;
-        let down = self.range < 0.0;
-        let g = match (self.mode, down) {
-            (DynamicsMode::Compress, true) => (1.0 / r - 1.0) * self.past(over),
-            (DynamicsMode::Compress, false) => (1.0 - 1.0 / r) * self.past(-over),
-            (DynamicsMode::Expand, true) => -(r - 1.0) * self.past(-over),
-            (DynamicsMode::Expand, false) => (r - 1.0) * self.past(over),
-        };
-        if down { g.max(self.range) } else { g.min(self.range) }
+        self.placement = b.placement;
+        self.keyed = b.keyed;
     }
 
     #[inline]
-    fn gain(&mut self, peak: f32) -> f32 {
-        let target = self.target(20.0 * peak.max(1e-9).log10());
-        let a = if target.abs() > self.env.abs() { self.attack } else { self.release };
-        self.env = a * self.env + (1.0 - a) * target;
-        db(self.env + self.gain)
+    fn gain(&mut self, heard: [f32; 2]) -> f32 {
+        let (work, _) = split(self.placement, heard);
+        let target = self.curve.gain(to_db(work[0].abs().max(work[1].abs())));
+        db(self.env.follow(target) + self.gain)
+    }
+}
+
+/// Splits a signal into the segments between the crossover edges.
+#[derive(Clone)]
+struct Splitter {
+    /// Two low passes then two high passes per edge.
+    splits: [[Biquad; 4]; EDGES],
+    /// For each segment, the allpass of every edge above it.
+    allpass: [[Biquad; EDGES]; SEGMENTS],
+    edges: usize,
+}
+
+impl Default for Splitter {
+    fn default() -> Self {
+        Splitter { splits: [[Biquad::default(); 4]; EDGES], allpass: [[Biquad::default(); EDGES]; SEGMENTS], edges: 0 }
+    }
+}
+
+impl Splitter {
+    fn configure(&mut self, edges: &[f32], rate: f32) {
+        for (k, &f) in edges.iter().enumerate() {
+            let [a, b, c, d] = &mut self.splits[k];
+            a.set(Shape::LowPass, f, FRAC_1_SQRT_2, 0.0, rate);
+            b.set(Shape::LowPass, f, FRAC_1_SQRT_2, 0.0, rate);
+            c.set(Shape::HighPass, f, FRAC_1_SQRT_2, 0.0, rate);
+            d.set(Shape::HighPass, f, FRAC_1_SQRT_2, 0.0, rate);
+            for seg in &mut self.allpass[..k] {
+                seg[k].set(Shape::AllPass, f, FRAC_1_SQRT_2, 0.0, rate);
+            }
+        }
+        if edges.len() != self.edges {
+            self.splits.iter_mut().flatten().for_each(Biquad::reset);
+            self.allpass.iter_mut().flatten().for_each(Biquad::reset);
+        }
+        self.edges = edges.len();
+    }
+
+    #[inline]
+    fn split(&mut self, f: [f32; 2], out: &mut [[f32; 2]; SEGMENTS]) {
+        let n = self.edges;
+        let mut rest = f;
+        for (k, seg_out) in out.iter_mut().enumerate().take(n + 1) {
+            let mut seg = if k < n {
+                let [a, b, c, d] = &mut self.splits[k];
+                let low = [b.tick(0, a.tick(0, rest[0])), b.tick(1, a.tick(1, rest[1]))];
+                rest = [d.tick(0, c.tick(0, rest[0])), d.tick(1, c.tick(1, rest[1]))];
+                low
+            } else {
+                rest
+            };
+            for ap in self.allpass[k].iter_mut().take(n).skip(k + 1) {
+                seg = [ap.tick(0, seg[0]), ap.tick(1, seg[1])];
+            }
+            *seg_out = seg;
+        }
     }
 }
 
 pub struct MultibandFx {
-    /// Two low passes then two high passes per edge.
-    splits: [[Biquad; 4]; EDGES],
-    /// For each segment, the allpass of every edge above it.
-    allpass: [[Biquad; EDGES]; EDGES + 1],
-    edges: usize,
+    audio: Splitter,
+    /// The undelayed input split again, when looking ahead.
+    ahead: Splitter,
+    key: Splitter,
+    look: Lookahead,
     /// The band each segment belongs to, low to high; a gap has none.
-    owners: [Option<usize>; EDGES + 1],
+    owners: [Option<usize>; SEGMENTS],
     bands: [Band; MB_BANDS],
+    solo: Option<usize>,
+    keyed: bool,
     mix: f32,
     output: f32,
 }
 
-impl Default for MultibandFx {
-    fn default() -> Self {
-        MultibandFx { splits: [[Biquad::default(); 4]; EDGES], allpass: [[Biquad::default(); EDGES]; EDGES + 1], edges: 0, owners: [None; EDGES + 1], bands: [Band::default(); MB_BANDS], mix: 1.0, output: 1.0 }
+impl MultibandFx {
+    pub fn new(rate: f32) -> Self {
+        MultibandFx {
+            audio: Splitter::default(),
+            ahead: Splitter::default(),
+            key: Splitter::default(),
+            look: Lookahead::new(rate),
+            owners: [None; SEGMENTS],
+            bands: [Band::default(); MB_BANDS],
+            solo: None,
+            keyed: false,
+            mix: 1.0,
+            output: 1.0,
+        }
     }
 }
 
@@ -101,11 +140,25 @@ pub fn regions(m: &Multiband) -> Vec<(usize, f32, f32)> {
 }
 
 impl MultibandFx {
+    /// Runs on the audio thread when only settings change, so it works without allocating.
     pub fn configure(&mut self, m: &Multiband, rate: f32) {
         let mut edges = [0.0f32; EDGES];
         let mut n = 0;
-        let mut owners = [None; EDGES + 1];
-        for (i, lo, hi) in regions(m) {
+        let mut owners = [None; SEGMENTS];
+        let mut on: [(usize, f32, f32); MB_BANDS] = [(0, 0.0, 0.0); MB_BANDS];
+        let mut count = 0;
+        for (i, b) in m.bands.iter().enumerate().filter(|(_, b)| b.used && b.on) {
+            on[count] = (i, b.low.min(b.high), b.high.max(b.low));
+            count += 1;
+        }
+        on[..count].sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+        let mut top = 0.0f32;
+        for &(i, lo, hi) in &on[..count] {
+            let lo = lo.max(top);
+            if hi <= lo * 1.01 {
+                continue;
+            }
+            top = hi;
             if lo > 15.0 && (n == 0 || (lo - edges[n - 1]).abs() > 0.5) {
                 edges[n] = lo;
                 n += 1;
@@ -116,54 +169,70 @@ impl MultibandFx {
                 n += 1;
             }
         }
-        for (k, &f) in edges[..n].iter().enumerate() {
-            let [a, b, c, d] = &mut self.splits[k];
-            a.set(Shape::LowPass, f, FRAC_1_SQRT_2, 0.0, rate);
-            b.set(Shape::LowPass, f, FRAC_1_SQRT_2, 0.0, rate);
-            c.set(Shape::HighPass, f, FRAC_1_SQRT_2, 0.0, rate);
-            d.set(Shape::HighPass, f, FRAC_1_SQRT_2, 0.0, rate);
-            for seg in &mut self.allpass[..k] {
-                seg[k].set(Shape::AllPass, f, FRAC_1_SQRT_2, 0.0, rate);
-            }
-        }
-        if n != self.edges {
-            self.splits.iter_mut().flatten().for_each(Biquad::reset);
-            self.allpass.iter_mut().flatten().for_each(Biquad::reset);
-        }
-        self.edges = n;
+        self.audio.configure(&edges[..n], rate);
+        self.ahead.configure(&edges[..n], rate);
+        self.key.configure(&edges[..n], rate);
         self.owners = owners;
         for (band, b) in self.bands.iter_mut().zip(&m.bands) {
             band.configure(b, rate);
         }
+        self.solo = m.soloed();
+        self.keyed = m.keyed();
+        self.look.set(m.lookahead_ms, rate);
         self.mix = m.mix.clamp(0.0, 1.0);
         self.output = db(m.output_db);
     }
 
+    pub fn latency(&self) -> usize {
+        self.look.latency()
+    }
+
     pub fn process(&mut self, buf: &mut [f32]) {
-        let n = self.edges;
-        for f in buf.as_chunks_mut::<2>().0 {
-            let mut rest = *f;
+        self.process_keyed(buf, None);
+    }
+
+    pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
+        let n = self.audio.edges;
+        let ahead = self.look.latency() > 0;
+        let keyed = self.keyed && key.is_some();
+        let mut segs = [[0.0f32; 2]; SEGMENTS];
+        let mut heard = [[0.0f32; 2]; SEGMENTS];
+        let mut keys = [[0.0f32; 2]; SEGMENTS];
+        for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let input = *f;
+            self.audio.split(self.look.push(input), &mut segs);
+            if ahead {
+                self.ahead.split(input, &mut heard);
+            }
+            if let Some(k) = key.filter(|_| keyed) {
+                self.key.split([k[2 * i], k[2 * i + 1]], &mut keys);
+            }
             let mut flat = [0.0f32; 2];
             let mut out = [0.0f32; 2];
             for k in 0..=n {
-                let mut seg = if k < n {
-                    let [a, b, c, d] = &mut self.splits[k];
-                    let low = [b.tick(0, a.tick(0, rest[0])), b.tick(1, a.tick(1, rest[1]))];
-                    rest = [d.tick(0, c.tick(0, rest[0])), d.tick(1, c.tick(1, rest[1]))];
-                    low
-                } else {
-                    rest
-                };
-                for ap in self.allpass[k].iter_mut().take(n).skip(k + 1) {
-                    seg = [ap.tick(0, seg[0]), ap.tick(1, seg[1])];
-                }
-                let g = match self.owners[k] {
-                    Some(i) => self.bands[i].gain(seg[0].abs().max(seg[1].abs())),
+                let seg = segs[k];
+                let owner = self.owners[k];
+                let g = match owner {
+                    Some(b) => {
+                        let band = &mut self.bands[b];
+                        let det = if band.keyed && keyed {
+                            keys[k]
+                        } else if ahead {
+                            heard[k]
+                        } else {
+                            seg
+                        };
+                        band.gain(det)
+                    }
                     None => 1.0,
                 };
+                if self.solo.is_some() && owner != self.solo {
+                    continue;
+                }
+                let (work, rest) = split(owner.map_or(Placement::Stereo, |b| self.bands[b].placement), seg);
                 for c in 0..2 {
                     flat[c] += seg[c];
-                    out[c] += seg[c] * g;
+                    out[c] += rest[c] + work[c] * g;
                 }
             }
             f[0] = (flat[0] + (out[0] - flat[0]) * self.mix) * self.output;
@@ -173,7 +242,7 @@ impl MultibandFx {
 
     /// Each band's gain change in dB.
     pub fn changes(&self) -> [f32; MB_BANDS] {
-        std::array::from_fn(|i| self.bands[i].env)
+        std::array::from_fn(|i| self.bands[i].env.env)
     }
 }
 
@@ -187,7 +256,7 @@ mod tests {
     }
 
     fn run(m: &Multiband, input: &[f32]) -> Vec<f32> {
-        let mut fx = MultibandFx::default();
+        let mut fx = MultibandFx::new(RATE);
         fx.configure(m, RATE);
         let mut buf = input.to_vec();
         fx.process(&mut buf);
@@ -217,6 +286,28 @@ mod tests {
         m.bands[2].range_db = 6.0;
         let quiet = run(&m, &sine(100.0, 0.01, 48_000));
         assert!(peak(&quiet[48_000..]) > 0.015, "upward compression lifts a quiet band");
+    }
+
+    #[test]
+    fn solo_placement_and_lookahead() {
+        let mut m = Multiband::default();
+        m.bands[0] = DynBand { threshold_db: 0.0, ..region(80.0, 300.0) };
+        m.bands[1] = DynBand { threshold_db: 0.0, solo: true, ..region(2000.0, 6000.0) };
+        let low = run(&m, &sine(100.0, 0.5, 48_000));
+        assert!(peak(&low[48_000..]) < 0.05, "a solo leaves only its band");
+        let high = run(&m, &sine(3500.0, 0.5, 48_000));
+        assert!(peak(&high[48_000..]) > 0.35, "its own band plays: {}", peak(&high[48_000..]));
+        let mut side = Multiband::default();
+        side.bands[0] = DynBand { placement: Placement::Side, ..region(50.0, 200.0) };
+        let mono = run(&side, &sine(100.0, 1.0, 48_000));
+        assert!((to_db(peak(&mono[48_000..]))).abs() < 0.2, "nothing in the side to turn down");
+        let mut ahead = Multiband { lookahead_ms: 2.0, ..Default::default() };
+        ahead.bands[0] = region(50.0, 200.0);
+        let mut fx = MultibandFx::new(RATE);
+        fx.configure(&ahead, RATE);
+        assert_eq!(fx.latency(), 96);
+        let out = run(&ahead, &sine(100.0, 1.0, 48_000));
+        assert!(to_db(peak(&out[48_000..])) < -7.0);
     }
 
     #[test]

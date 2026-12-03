@@ -188,11 +188,66 @@ pub struct EqBand {
     /// dB per octave, for the cuts.
     pub slope: u8,
     pub placement: Placement,
+    /// Move the gain with the level around the band's frequency.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dynamic: bool,
+    /// Where a dynamic band starts to move.
+    #[serde(default = "eq_threshold")]
+    pub threshold_db: f32,
+    /// How far a dynamic band's gain moves, below 0 down and above 0 up, from its set gain.
+    #[serde(default = "eq_range")]
+    pub range_db: f32,
+    #[serde(default = "eq_attack")]
+    pub attack_ms: f32,
+    #[serde(default = "eq_release")]
+    pub release_ms: f32,
+    /// A dynamic band listens to the slot's sidechain key instead of its own input.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keyed: bool,
+    /// Play only what this band shapes, to find what to cut or lift.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub solo: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn eq_threshold() -> f32 {
+    -30.0
+}
+
+fn eq_range() -> f32 {
+    -6.0
+}
+
+fn eq_attack() -> f32 {
+    5.0
+}
+
+fn eq_release() -> f32 {
+    120.0
 }
 
 impl Default for EqBand {
     fn default() -> Self {
-        EqBand { used: false, on: true, shape: FilterShape::Bell, freq: 1000.0, gain_db: 0.0, q: 1.0, slope: 12, placement: Placement::Stereo }
+        EqBand {
+            used: false,
+            on: true,
+            shape: FilterShape::Bell,
+            freq: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+            slope: 12,
+            placement: Placement::Stereo,
+            dynamic: false,
+            threshold_db: eq_threshold(),
+            range_db: eq_range(),
+            attack_ms: eq_attack(),
+            release_ms: eq_release(),
+            keyed: false,
+            solo: false,
+        }
     }
 }
 
@@ -223,7 +278,12 @@ impl EqBand {
 
     /// Whether the band changes the sound.
     pub fn active(&self) -> bool {
-        self.used && self.on && (!self.shape.has_gain() || self.gain_db.abs() > 0.01)
+        self.used && self.on && (!self.shape.has_gain() || self.gain_db.abs() > 0.01 || self.is_dynamic())
+    }
+
+    /// Whether the band's gain follows the level.
+    pub fn is_dynamic(&self) -> bool {
+        self.dynamic && self.shape.has_gain()
     }
 }
 
@@ -237,15 +297,28 @@ pub struct Eq {
     pub bands: [EqBand; EQ_BANDS],
     #[serde(default)]
     pub output_db: f32,
+    /// Turn the output down by about as much as the bands lift it on average.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_gain: bool,
 }
 
 impl Default for Eq {
     fn default() -> Self {
-        Eq { bands: [EqBand::default(); EQ_BANDS], output_db: 0.0 }
+        Eq { bands: [EqBand::default(); EQ_BANDS], output_db: 0.0, auto_gain: false }
     }
 }
 
 impl Eq {
+    /// The band soloed to listen to, if any.
+    pub fn soloed(&self) -> Option<usize> {
+        self.bands.iter().position(|b| b.used && b.on && b.solo)
+    }
+
+    /// Whether any band listens to the sidechain key.
+    pub fn keyed(&self) -> bool {
+        self.bands.iter().any(|b| b.used && b.on && b.is_dynamic() && b.keyed)
+    }
+
     /// Place a band in the first free slot.
     pub fn add(&mut self, band: EqBand) -> Option<usize> {
         let i = self.bands.iter().position(|b| !b.used)?;
@@ -279,11 +352,36 @@ pub struct DynBand {
     pub release_ms: f32,
     pub knee_db: f32,
     pub gain_db: f32,
+    /// Which part of the stereo signal the band works on.
+    #[serde(default)]
+    pub placement: Placement,
+    /// Play only this band.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub solo: bool,
+    /// Listen to the slot's sidechain key, through the band's filters, instead of the input.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keyed: bool,
 }
 
 impl Default for DynBand {
     fn default() -> Self {
-        DynBand { used: false, on: true, mode: DynamicsMode::Compress, low: 100.0, high: 400.0, threshold_db: -24.0, ratio: 2.0, range_db: -12.0, attack_ms: 10.0, release_ms: 150.0, knee_db: 6.0, gain_db: 0.0 }
+        DynBand {
+            used: false,
+            on: true,
+            mode: DynamicsMode::Compress,
+            low: 100.0,
+            high: 400.0,
+            threshold_db: -24.0,
+            ratio: 2.0,
+            range_db: -12.0,
+            attack_ms: 10.0,
+            release_ms: 150.0,
+            knee_db: 6.0,
+            gain_db: 0.0,
+            placement: Placement::Stereo,
+            solo: false,
+            keyed: false,
+        }
     }
 }
 
@@ -309,6 +407,9 @@ pub struct Multiband {
     pub output_db: f32,
     #[serde(default = "one")]
     pub mix: f32,
+    /// How far ahead the bands hear the sound, so they can act before a peak.
+    #[serde(default)]
+    pub lookahead_ms: f32,
 }
 
 fn one() -> f32 {
@@ -317,7 +418,7 @@ fn one() -> f32 {
 
 impl Default for Multiband {
     fn default() -> Self {
-        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0 }
+        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0 }
     }
 }
 
@@ -329,6 +430,211 @@ impl Multiband {
         self.bands[i] = DynBand { used: true, low: (freq / half).max(10.0), high: (freq * half).min(30_000.0), ..DynBand::default() };
         Some(i)
     }
+
+    /// The band soloed to listen to, if any.
+    pub fn soloed(&self) -> Option<usize> {
+        self.bands.iter().position(|b| b.used && b.on && b.solo)
+    }
+
+    pub fn keyed(&self) -> bool {
+        self.bands.iter().any(|b| b.used && b.on && b.keyed)
+    }
+}
+
+/// How a compressor's detector and timing behave, after the classic designs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompressorStyle {
+    /// Peak detection, even timing: does what the knobs say.
+    #[default]
+    Clean,
+    /// Feedback from the output, as older hardware did.
+    Classic,
+    /// Releases slower the more it has compressed, like an optical cell.
+    Opto,
+    /// Smoothed level and a soft knee that follows the voice.
+    Vocal,
+    /// Averaged level and gentle timing for a whole mix.
+    Mastering,
+    /// Feedback with averaged level, to glue a group together.
+    Bus,
+    /// Lets the start of each hit through before clamping down.
+    Punch,
+    /// Release that lunges back, for audible pumping.
+    Pumping,
+}
+
+impl CompressorStyle {
+    pub const ALL: [CompressorStyle; 8] = [Self::Clean, Self::Classic, Self::Opto, Self::Vocal, Self::Mastering, Self::Bus, Self::Punch, Self::Pumping];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clean => "Clean",
+            Self::Classic => "Classic",
+            Self::Opto => "Opto",
+            Self::Vocal => "Vocal",
+            Self::Mastering => "Mastering",
+            Self::Bus => "Bus",
+            Self::Punch => "Punch",
+            Self::Pumping => "Pumping",
+        }
+    }
+}
+
+/// How a limiter shapes its gain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LimiterStyle {
+    /// Smooth gain that adapts its release to the material.
+    #[default]
+    Transparent,
+    /// Lets transients through a little longer before catching them.
+    Punchy,
+    /// Releases quickly after short peaks to keep the movement.
+    Dynamic,
+    /// Fast release and a soft clip before the limiter, for loudness.
+    Aggressive,
+    /// Slow release with no overshoot.
+    Safe,
+}
+
+impl LimiterStyle {
+    pub const ALL: [LimiterStyle; 5] = [Self::Transparent, Self::Punchy, Self::Dynamic, Self::Aggressive, Self::Safe];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Transparent => "Transparent",
+            Self::Punchy => "Punchy",
+            Self::Dynamic => "Dynamic",
+            Self::Aggressive => "Aggressive",
+            Self::Safe => "Safe",
+        }
+    }
+}
+
+/// Triangular dither for the limiter's output, at a bit depth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Dither {
+    #[default]
+    Off,
+    Bits16,
+    Bits24,
+}
+
+impl Dither {
+    pub const ALL: [Dither; 3] = [Dither::Off, Dither::Bits16, Dither::Bits24];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Dither::Off => "No dither",
+            Dither::Bits16 => "Dither to 16 bits",
+            Dither::Bits24 => "Dither to 24 bits",
+        }
+    }
+
+    pub fn bits(self) -> Option<u32> {
+        match self {
+            Dither::Off => None,
+            Dither::Bits16 => Some(16),
+            Dither::Bits24 => Some(24),
+        }
+    }
+}
+
+/// What a de-esser listens for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeEssMode {
+    /// One voice: compares the band with the rest of the voice, so loud and quiet words are
+    /// treated alike.
+    #[default]
+    Voice,
+    /// Anything: the band's own level against the threshold.
+    Allround,
+}
+
+impl DeEssMode {
+    pub const ALL: [DeEssMode; 2] = [DeEssMode::Voice, DeEssMode::Allround];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DeEssMode::Voice => "Voice",
+            DeEssMode::Allround => "Allround",
+        }
+    }
+}
+
+/// What a de-esser turns down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeEssBand {
+    /// Only the band it listens to.
+    #[default]
+    Split,
+    /// The whole signal.
+    Wide,
+}
+
+impl DeEssBand {
+    pub const ALL: [DeEssBand; 2] = [DeEssBand::Split, DeEssBand::Wide];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DeEssBand::Split => "Split band",
+            DeEssBand::Wide => "Wide band",
+        }
+    }
+}
+
+/// Sibilance control: turns down a band of high frequencies when it gets loud.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DeEsser {
+    pub threshold_db: f32,
+    /// The most it turns down, in dB.
+    pub range_db: f32,
+    /// The band it listens to and works on.
+    pub low_hz: f32,
+    pub high_hz: f32,
+    #[serde(default)]
+    pub lookahead_ms: f32,
+    /// How much the channels share one gain: 1 for both alike.
+    #[serde(default = "one")]
+    pub link: f32,
+    pub release_ms: f32,
+    #[serde(default)]
+    pub mode: DeEssMode,
+    #[serde(default)]
+    pub band: DeEssBand,
+    /// Play only what it takes out.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub listen: bool,
+}
+
+impl Default for DeEsser {
+    fn default() -> Self {
+        DeEsser { threshold_db: -24.0, range_db: 12.0, low_hz: 5500.0, high_hz: 16_000.0, lookahead_ms: 5.0, link: 1.0, release_ms: 60.0, mode: DeEssMode::Voice, band: DeEssBand::Split, listen: false }
+    }
+}
+
+fn off_low() -> f32 {
+    10.0
+}
+
+fn off_high() -> f32 {
+    30_000.0
+}
+
+fn full_range() -> f32 {
+    60.0
+}
+
+fn gate_ratio() -> f32 {
+    100.0
+}
+
+fn limiter_lookahead() -> f32 {
+    1.5
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -339,11 +645,60 @@ pub struct Compressor {
     pub release_ms: f32,
     pub knee_db: f32,
     pub makeup_db: f32,
+    #[serde(default)]
+    pub style: CompressorStyle,
+    /// The most it turns down, in dB.
+    #[serde(default = "full_range")]
+    pub range_db: f32,
+    /// How long it holds its gain before releasing.
+    #[serde(default)]
+    pub hold_ms: f32,
+    #[serde(default)]
+    pub lookahead_ms: f32,
+    /// Release faster after short peaks and slower after long ones.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_release: bool,
+    /// Low cut on what the detector hears, so bass doesn't drive it.
+    #[serde(default = "off_low")]
+    pub key_low: f32,
+    /// High cut on what the detector hears.
+    #[serde(default = "off_high")]
+    pub key_high: f32,
+    /// How much the channels share one gain: 1 for both alike.
+    #[serde(default = "one")]
+    pub link: f32,
+    /// Compress the whole stereo signal, one channel, or its mid or side.
+    #[serde(default)]
+    pub placement: Placement,
+    /// Dry and compressed together: 1 for all compressed.
+    #[serde(default = "one")]
+    pub mix: f32,
+    /// Lift the output by about as much as it turns down.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_gain: bool,
 }
 
 impl Default for Compressor {
     fn default() -> Self {
-        Compressor { threshold_db: -18.0, ratio: 4.0, attack_ms: 10.0, release_ms: 120.0, knee_db: 6.0, makeup_db: 0.0 }
+        Compressor {
+            threshold_db: -18.0,
+            ratio: 4.0,
+            attack_ms: 10.0,
+            release_ms: 120.0,
+            knee_db: 6.0,
+            makeup_db: 0.0,
+            style: CompressorStyle::Clean,
+            range_db: full_range(),
+            hold_ms: 0.0,
+            lookahead_ms: 0.0,
+            auto_release: false,
+            key_low: off_low(),
+            key_high: off_high(),
+            link: 1.0,
+            placement: Placement::Stereo,
+            mix: 1.0,
+            auto_gain: false,
+        }
     }
 }
 
@@ -354,11 +709,44 @@ pub struct Gate {
     pub hold_ms: f32,
     pub release_ms: f32,
     pub range_db: f32,
+    /// How steeply it turns down below the threshold: 100 shuts like a gate, lower expands.
+    #[serde(default = "gate_ratio")]
+    pub ratio: f32,
+    #[serde(default)]
+    pub knee_db: f32,
+    /// How far under the threshold it must fall before closing again, so it doesn't chatter.
+    #[serde(default)]
+    pub hysteresis_db: f32,
+    #[serde(default)]
+    pub lookahead_ms: f32,
+    #[serde(default = "off_low")]
+    pub key_low: f32,
+    #[serde(default = "off_high")]
+    pub key_high: f32,
+    /// Turn down while the key is loud instead, to duck.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub duck: bool,
+    #[serde(default = "one")]
+    pub mix: f32,
 }
 
 impl Default for Gate {
     fn default() -> Self {
-        Gate { threshold_db: -45.0, attack_ms: 1.0, hold_ms: 30.0, release_ms: 120.0, range_db: -80.0 }
+        Gate {
+            threshold_db: -45.0,
+            attack_ms: 1.0,
+            hold_ms: 30.0,
+            release_ms: 120.0,
+            range_db: -80.0,
+            ratio: gate_ratio(),
+            knee_db: 0.0,
+            hysteresis_db: 0.0,
+            lookahead_ms: 0.0,
+            key_low: off_low(),
+            key_high: off_high(),
+            duck: false,
+            mix: 1.0,
+        }
     }
 }
 
@@ -399,11 +787,26 @@ pub struct Limiter {
     pub gain_db: f32,
     pub ceiling_db: f32,
     pub release_ms: f32,
+    #[serde(default)]
+    pub style: LimiterStyle,
+    /// How long the gain takes to come down ahead of a peak, within the look-ahead.
+    #[serde(default)]
+    pub attack_ms: f32,
+    #[serde(default = "limiter_lookahead")]
+    pub lookahead_ms: f32,
+    /// How much the channels share one gain: 1 for both alike.
+    #[serde(default = "one")]
+    pub link: f32,
+    /// Catch the peaks between samples too, so the converted sound stays under the ceiling.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub true_peak: bool,
+    #[serde(default)]
+    pub dither: Dither,
 }
 
 impl Default for Limiter {
     fn default() -> Self {
-        Limiter { gain_db: 0.0, ceiling_db: -0.3, release_ms: 60.0 }
+        Limiter { gain_db: 0.0, ceiling_db: -0.3, release_ms: 60.0, style: LimiterStyle::Transparent, attack_ms: 0.0, lookahead_ms: limiter_lookahead(), link: 1.0, true_peak: false, dither: Dither::Off }
     }
 }
 
@@ -433,8 +836,15 @@ pub enum Builtin {
     Reverb(Reverb),
     Limiter(Limiter),
     Saturation(Saturation),
+    DeEsser(DeEsser),
 }
 
+const EQ_DYN: [Param; 4] = [
+    p("Threshold", -60.0, 0.0, -30.0, Unit::Db, false),
+    p("Range", -24.0, 24.0, -6.0, Unit::Db, false),
+    p("Attack", 0.1, 200.0, 5.0, Unit::Ms, true),
+    p("Release", 5.0, 2000.0, 120.0, Unit::Ms, true),
+];
 const EQ_BAND: [Param; 3] = [p("Freq", 10.0, 30_000.0, 1000.0, Unit::Hz, true), p("Gain", -30.0, 30.0, 0.0, Unit::Db, false), p("Q", 0.025, 40.0, 1.0, Unit::Plain, true)];
 const MB_BAND: [Param; 9] = [
     p("Low", 10.0, 30_000.0, 100.0, Unit::Hz, true),
@@ -455,23 +865,49 @@ fn banded(bands: usize, each: &[Param], tail: &[Param]) -> Vec<Param> {
     out
 }
 
-static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(EQ_BANDS, &EQ_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false)]));
-static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false)]));
+/// Parameters added after the first release go after the old ones, so saved automation keeps
+/// pointing at the same parameter.
+static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
+    let mut v = banded(EQ_BANDS, &EQ_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false)]);
+    v.extend(banded(EQ_BANDS, &EQ_DYN, &[]));
+    v
+});
+static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), LOOKAHEAD]));
 
-const COMPRESSOR: [Param; 6] = [
+const LOOKAHEAD: Param = p("Lookahead", 0.0, 20.0, 0.0, Unit::Ms, false);
+const KEY_LOW: Param = p("Key low cut", 10.0, 30_000.0, 10.0, Unit::Hz, true);
+const KEY_HIGH: Param = p("Key high cut", 10.0, 30_000.0, 30_000.0, Unit::Hz, true);
+const LINK: Param = p("Link", 0.0, 1.0, 1.0, Unit::Percent, false);
+const MIX: Param = p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false);
+
+const COMPRESSOR: [Param; 13] = [
     p("Threshold", -60.0, 0.0, -18.0, Unit::Db, false),
     p("Ratio", 1.0, 20.0, 4.0, Unit::Ratio, true),
     p("Attack", 0.1, 200.0, 10.0, Unit::Ms, true),
     p("Release", 5.0, 2000.0, 120.0, Unit::Ms, true),
     p("Knee", 0.0, 24.0, 6.0, Unit::Db, false),
     p("Makeup", 0.0, 24.0, 0.0, Unit::Db, false),
+    p("Range", 0.0, 60.0, 60.0, Unit::Db, false),
+    p("Hold", 0.0, 500.0, 0.0, Unit::Ms, false),
+    LOOKAHEAD,
+    KEY_LOW,
+    KEY_HIGH,
+    LINK,
+    MIX,
 ];
-const GATE: [Param; 5] = [
+const GATE: [Param; 12] = [
     p("Threshold", -80.0, 0.0, -45.0, Unit::Db, false),
     p("Attack", 0.05, 50.0, 1.0, Unit::Ms, true),
     p("Hold", 0.0, 500.0, 30.0, Unit::Ms, false),
     p("Release", 5.0, 2000.0, 120.0, Unit::Ms, true),
     p("Range", -80.0, 0.0, -80.0, Unit::Db, false),
+    p("Ratio", 1.0, 100.0, 100.0, Unit::Ratio, true),
+    p("Knee", 0.0, 24.0, 0.0, Unit::Db, false),
+    p("Hysteresis", 0.0, 24.0, 0.0, Unit::Db, false),
+    LOOKAHEAD,
+    KEY_LOW,
+    KEY_HIGH,
+    MIX,
 ];
 const DELAY: [Param; 5] = [
     p("Time", 0.0625, 4.0, 0.75, Unit::Beats, true),
@@ -487,11 +923,27 @@ const REVERB: [Param; 5] = [
     p("Width", 0.0, 1.0, 1.0, Unit::Percent, false),
     p("Mix", 0.0, 1.0, 0.25, Unit::Percent, false),
 ];
-const LIMITER: [Param; 3] = [p("Gain", 0.0, 24.0, 0.0, Unit::Db, false), p("Ceiling", -24.0, 0.0, -0.3, Unit::Db, false), p("Release", 1.0, 1000.0, 60.0, Unit::Ms, true)];
+const LIMITER: [Param; 6] = [
+    p("Gain", 0.0, 24.0, 0.0, Unit::Db, false),
+    p("Ceiling", -24.0, 0.0, -0.3, Unit::Db, false),
+    p("Release", 1.0, 1000.0, 60.0, Unit::Ms, true),
+    p("Attack", 0.0, 10.0, 0.0, Unit::Ms, false),
+    p("Lookahead", 0.1, 20.0, 1.5, Unit::Ms, true),
+    LINK,
+];
+const DE_ESSER: [Param; 7] = [
+    p("Threshold", -60.0, 0.0, -24.0, Unit::Db, false),
+    p("Range", 0.0, 24.0, 12.0, Unit::Db, false),
+    p("Low", 1000.0, 20_000.0, 5500.0, Unit::Hz, true),
+    p("High", 1000.0, 30_000.0, 16_000.0, Unit::Hz, true),
+    p("Lookahead", 0.0, 15.0, 5.0, Unit::Ms, false),
+    LINK,
+    p("Release", 5.0, 500.0, 60.0, Unit::Ms, true),
+];
 const SATURATION: [Param; 4] = [p("Drive", 0.0, 36.0, 9.0, Unit::Db, false), p("Tone", 0.0, 1.0, 0.5, Unit::Percent, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), p("Output", -24.0, 12.0, 0.0, Unit::Db, false)];
 
 impl Builtin {
-    pub const KINDS: [&'static str; 8] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation"];
+    pub const KINDS: [&'static str; 9] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation", "De-esser"];
 
     /// A built-in by name from [`Builtin::KINDS`], at its defaults.
     pub fn new(kind: &str) -> Option<Builtin> {
@@ -504,13 +956,32 @@ impl Builtin {
             "Reverb" => Builtin::Reverb(Reverb::default()),
             "Limiter" => Builtin::Limiter(Limiter::default()),
             "Saturation" => Builtin::Saturation(Saturation::default()),
+            "De-esser" => Builtin::DeEsser(DeEsser::default()),
             _ => return None,
         })
     }
 
     /// Whether another track's sound can drive it, as a sidechain.
     pub fn keyable(&self) -> bool {
-        matches!(self, Builtin::Compressor(_) | Builtin::Gate(_))
+        matches!(self, Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Eq(_) | Builtin::Multiband(_))
+    }
+
+    /// What decides how long it delays its output: a change to this rebuilds the graph so
+    /// the delay is compensated.
+    pub fn latency_key(&self) -> (u32, bool) {
+        (self.lookahead_ms().to_bits(), matches!(self, Builtin::Limiter(l) if l.true_peak))
+    }
+
+    /// How far ahead it hears the sound, which delays its output.
+    pub fn lookahead_ms(&self) -> f32 {
+        match self {
+            Builtin::Compressor(c) => c.lookahead_ms,
+            Builtin::Gate(g) => g.lookahead_ms,
+            Builtin::Limiter(l) => l.lookahead_ms,
+            Builtin::Multiband(m) => m.lookahead_ms,
+            Builtin::DeEsser(d) => d.lookahead_ms,
+            _ => 0.0,
+        }
     }
 
     pub fn kind(&self) -> &'static str {
@@ -523,6 +994,7 @@ impl Builtin {
             Builtin::Reverb(_) => "Reverb",
             Builtin::Limiter(_) => "Limiter",
             Builtin::Saturation(_) => "Saturation",
+            Builtin::DeEsser(_) => "De-esser",
         }
     }
 
@@ -536,6 +1008,7 @@ impl Builtin {
             Builtin::Reverb(_) => &REVERB,
             Builtin::Limiter(_) => &LIMITER,
             Builtin::Saturation(_) => &SATURATION,
+            Builtin::DeEsser(_) => &DE_ESSER,
         }
     }
 
@@ -547,8 +1020,12 @@ impl Builtin {
                 if i < n {
                     let b = &mut e.bands[i / 3];
                     [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(i % 3)
+                } else if i == n {
+                    Some(&mut e.output_db)
                 } else {
-                    (i == n).then_some(&mut e.output_db)
+                    let j = i - n - 1;
+                    let b = e.bands.get_mut(j / 4)?;
+                    [&mut b.threshold_db, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms].into_iter().nth(j % 4)
                 }
             }
             Builtin::Multiband(m) => {
@@ -557,15 +1034,47 @@ impl Builtin {
                     let b = &mut m.bands[i / 9];
                     [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db].into_iter().nth(i % 9)
                 } else {
-                    [&mut m.output_db, &mut m.mix].into_iter().nth(i - n)
+                    [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms].into_iter().nth(i - n)
                 }
             }
-            Builtin::Compressor(c) => [&mut c.threshold_db, &mut c.ratio, &mut c.attack_ms, &mut c.release_ms, &mut c.knee_db, &mut c.makeup_db].into_iter().nth(i),
-            Builtin::Gate(g) => [&mut g.threshold_db, &mut g.attack_ms, &mut g.hold_ms, &mut g.release_ms, &mut g.range_db].into_iter().nth(i),
+            Builtin::Compressor(c) => [
+                &mut c.threshold_db,
+                &mut c.ratio,
+                &mut c.attack_ms,
+                &mut c.release_ms,
+                &mut c.knee_db,
+                &mut c.makeup_db,
+                &mut c.range_db,
+                &mut c.hold_ms,
+                &mut c.lookahead_ms,
+                &mut c.key_low,
+                &mut c.key_high,
+                &mut c.link,
+                &mut c.mix,
+            ]
+            .into_iter()
+            .nth(i),
+            Builtin::Gate(g) => [
+                &mut g.threshold_db,
+                &mut g.attack_ms,
+                &mut g.hold_ms,
+                &mut g.release_ms,
+                &mut g.range_db,
+                &mut g.ratio,
+                &mut g.knee_db,
+                &mut g.hysteresis_db,
+                &mut g.lookahead_ms,
+                &mut g.key_low,
+                &mut g.key_high,
+                &mut g.mix,
+            ]
+            .into_iter()
+            .nth(i),
             Builtin::Delay(d) => [&mut d.beats, &mut d.feedback, &mut d.tone, &mut d.mix, &mut d.ping_pong].into_iter().nth(i),
             Builtin::Reverb(r) => [&mut r.size, &mut r.damping, &mut r.predelay_ms, &mut r.width, &mut r.mix].into_iter().nth(i),
-            Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms].into_iter().nth(i),
+            Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link].into_iter().nth(i),
             Builtin::Saturation(s) => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db].into_iter().nth(i),
+            Builtin::DeEsser(d) => [&mut d.threshold_db, &mut d.range_db, &mut d.low_hz, &mut d.high_hz, &mut d.lookahead_ms, &mut d.link, &mut d.release_ms].into_iter().nth(i),
         }
     }
 
@@ -608,6 +1117,19 @@ mod tests {
         c.set(1, 100.0);
         assert_eq!(c.get(1), Some(20.0));
         assert_eq!(Builtin::new("EQ").unwrap().params()[4].name, "Band 2 Gain");
+        let eq = Builtin::new("EQ").unwrap();
+        assert_eq!(eq.params()[3 * EQ_BANDS].name, "Output", "new parameters go after the old ones");
+        assert_eq!(eq.params()[3 * EQ_BANDS + 1 + 4 * 2 + 1].name, "Band 3 Range");
+    }
+
+    #[test]
+    fn effects_saved_before_their_new_controls_load_at_the_new_defaults() {
+        let old = "!Compressor\nthreshold_db: -20.0\nratio: 3.0\nattack_ms: 5.0\nrelease_ms: 80.0\nknee_db: 0.0\nmakeup_db: 2.0\n";
+        let Builtin::Compressor(c) = serde_yaml_ng::from_str::<Builtin>(old).unwrap() else { panic!() };
+        assert_eq!((c.threshold_db, c.range_db, c.mix, c.link, c.key_low), (-20.0, 60.0, 1.0, 1.0, 10.0));
+        let old = "!Limiter\ngain_db: 3.0\nceiling_db: -1.0\nrelease_ms: 50.0\n";
+        let Builtin::Limiter(l) = serde_yaml_ng::from_str::<Builtin>(old).unwrap() else { panic!() };
+        assert_eq!(l.lookahead_ms, 1.5);
     }
 
     #[test]

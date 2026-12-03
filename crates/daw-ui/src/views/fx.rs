@@ -1,15 +1,14 @@
 //! The FX tab: the chain of the selected track or the master as a rack, and the focused
 //! effect's editor beside it.
 
-use super::instrument::knob;
 use crate::app::State;
+use super::fxkit::sidechain;
 use crate::kit::{Gesture, NumberRange, chip, text_button};
 use crate::theme::*;
-use daw_core::fx::{Builtin, Param};
+use daw_core::fx::Builtin;
 use daw_core::{Edit, FxSlot, PluginFormat, TrackId};
 use daw_engine::daw_host::{self, PluginInfo};
-use daw_engine::{WATCH_HIGH, WATCH_LOW};
-use rune_ui::{Color, El, ElementShader, PopupItem, PopupMenu, Shape, ShaderSpec, ShaderUniforms, Tx, canvas, col, el, row, text};
+use rune_ui::{Color, El, PopupItem, PopupMenu, Tx, col, el, row, text};
 
 pub const RACK_W: f32 = 200.0;
 const PARAMS_PER_ROW: usize = 8;
@@ -57,8 +56,6 @@ impl PluginPanel {
         PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, values, params }
     }
 }
-/// The gain change meters' full scale, in dB.
-pub const CHANGE_DB: f32 = 24.0;
 
 impl State {
     /// The chain being edited: the master's, or the selected track's.
@@ -254,142 +251,6 @@ impl State {
     }
 }
 
-pub fn freq_x(f: f32, w: f32) -> f32 {
-    (f / WATCH_LOW).ln() / (WATCH_HIGH / WATCH_LOW).ln() * w
-}
-
-pub fn x_freq(x: f32, w: f32) -> f32 {
-    WATCH_LOW * (WATCH_HIGH / WATCH_LOW).powf((x / w.max(1.0)).clamp(0.0, 1.0))
-}
-
-pub fn band_color(i: usize) -> Color {
-    super::dock::hsl(((i * 47) as f32 + 165.0) % 360.0, 0.85, 0.64)
-}
-
-/// Fill between a line and a level, as triangles, so a line that dips and rises fills cleanly.
-pub fn under(sh: Shape, line: &[[f32; 2]], base: f32, color: Color) -> Shape {
-    sh.triangles(super::arrange::strip(line.iter().map(|p| (p[0], p[1].min(base), p[1].max(base)))), [color])
-}
-
-pub fn circle(sh: Shape, c: [f32; 2], r: f32, color: Color) -> Shape {
-    sh.fill((0..24).map(|i| {
-        let a = i as f32 / 24.0 * std::f32::consts::TAU;
-        [c[0] + r * a.cos(), c[1] + r * a.sin()]
-    }).collect::<Vec<_>>(), color)
-}
-
-pub fn ring(sh: Shape, c: [f32; 2], r: f32, width: f32, color: Color) -> Shape {
-    sh.stroke((0..=24).map(|i| {
-        let a = i as f32 / 24.0 * std::f32::consts::TAU;
-        [c[0] + r * a.cos(), c[1] + r * a.sin()]
-    }).collect::<Vec<_>>(), width, color)
-}
-
-fn hz_label(f: f32) -> String {
-    if f >= 1000.0 { format!("{}k", f / 1000.0) } else { format!("{f}") }
-}
-
-thread_local! {
-    static SPECTRUM: ShaderSpec = ShaderSpec::new(include_str!("spectrum.wgsl"));
-}
-
-/// The frequency and gain grid, its labels, and the live spectrum of the effect's output.
-pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers: Vec<El>) -> El {
-    let [w, h] = size;
-    let y = |v: f32| h / 2.0 - v / db * (h / 2.0);
-    let mut grid = Shape::new();
-    let mut labels = Vec::new();
-    for decade in [10.0f32, 100.0, 1000.0, 10_000.0] {
-        for m in 1..10 {
-            let f = decade * m as f32;
-            if !(WATCH_LOW..=WATCH_HIGH).contains(&f) {
-                continue;
-            }
-            let x = freq_x(f, w);
-            let major = matches!(m, 1 | 2 | 5);
-            grid = grid.rect([x, 0.0, 1.0, h], fg(if m == 1 { 0.07 } else { 0.03 }));
-            if major && f > WATCH_LOW {
-                labels.push(text(hz_label(f)).font(SCALE).color(GHOST()).absolute(x + 3.0, h - 12.0));
-            }
-        }
-    }
-    let mut v = step;
-    while v < db {
-        for g in [v, -v] {
-            grid = grid.rect([0.0, y(g), w, 1.0], fg(0.035));
-        }
-        labels.push(text(format!("{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 16.0, y(v) - 10.0));
-        labels.push(text(format!("−{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 18.0, y(-v) + 2.0));
-        v += step;
-    }
-    grid = grid.rect([0.0, h / 2.0, w, 1.0], fg(0.09));
-    let uniforms = s.lives.fx_curve.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
-    let spectrum = el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms));
-    el().key(key)
-        .w_full()
-        .h(h)
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .fill(WELL().alpha(0.9))
-        .border(1.0, fg(0.06))
-        .child(canvas(grid.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
-        .child(spectrum)
-        .children(labels)
-        .children(layers)
-}
-
-/// A knob for one of a built-in's parameters.
-pub fn param_knob(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize) -> El {
-    let p: Param = b.params()[index];
-    let value = b.get(index).unwrap_or(p.default);
-    let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
-    let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
-    let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ")).map_or(p.name, |(_, n)| n);
-    knob(key, name, p.format(value), p.normalise(value) as f64, range, move |s: &mut State, v, g| {
-        s.change_builtin(owner, slot, name, g, |b| b.set(index, p.denormalise(v as f32)));
-    })
-}
-
-/// Which track drives the effect in `slot`: its own sound, or another track's.
-pub fn sidechain(s: &State, id: TrackId, slot: usize) -> El {
-    let p = &s.project;
-    let current = s.chain(Some(id)).get(slot).and_then(|x| x.sidechain);
-    let name = current.and_then(|k| p.track(k)).map_or("Its own sound".to_string(), |t| t.name.clone());
-    let options: Vec<(String, String)> = std::iter::once(("own".to_string(), "Its own sound".to_string()))
-        .chain(p.tracks.iter().filter(|t| t.id != id && !p.feeds(id, t.id)).map(|t| (t.id.0.to_string(), t.name.clone())))
-        .collect();
-    let chosen = current.map_or("own".to_string(), |k| k.0.to_string());
-    let anchor = format!("fx-key-{}-{slot}", id.0);
-    col().gap(6.0).child(text("Key").font(TINY).color(FAINT())).child(
-        row()
-            .key(anchor.clone())
-            .w(220.0)
-            .h(28.0)
-            .px(10.0)
-            .center_y()
-            .justify_between()
-            .radius(7.0)
-            .fill(fg(0.04))
-            .border(1.0, if current.is_some() { CYAN().alpha(0.5) } else { fg(0.1) })
-            .hover_fill(fg(0.08))
-            .role("button")
-            .label(format!("Sidechain key: {name}"))
-            .child(text(name).font(SMALL).color(TEXT()).truncate())
-            .child(crate::kit::icon::CHEVRON_DOWN.el(11.0, DIM()))
-            .on_press_tx(move |_: &mut State, tx: &mut Tx| {
-                tx.popup_menu(PopupMenu::picker(options.clone(), &chosen), anchor.clone(), move |s: &mut State, picked, _| {
-                    let Some(picked) = picked else { return };
-                    let key = picked.parse().ok().map(TrackId);
-                    s.change_chain(Some(id), "Sidechain", Gesture::Step, |fx| {
-                        if let Some(x) = fx.get_mut(slot) {
-                            x.sidechain = key;
-                        }
-                    });
-                });
-            }),
-    )
-}
-
 /// The instrument plugins that can play a track, opened under the button keyed `anchor`.
 pub fn instrument_menu(s: &State, id: TrackId, anchor: &str, tx: &mut Tx) {
     let list: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| p.instrument && daw_host::supports(p.format)).collect();
@@ -582,13 +443,14 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(b @ Builtin::Saturation(_)) => super::dynamics::saturation(s, owner, k, b),
         Some(b @ Builtin::Delay(_)) => super::space::delay(s, owner, k, b),
         Some(b @ Builtin::Reverb(_)) => super::space::reverb(s, owner, k, b),
+        Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
     };
     let title = row()
         .gap(8.0)
         .center_y()
         .child(text(f.name.clone()).font(NAME).color(if f.bypass { FAINT() } else { TEXT() }))
         .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())));
-    col().grow(1.0).min_w(0.0).gap(8.0).child(title).child(body)
+    col().grow(1.0).min_w(0.0).min_h(0.0).gap(8.0).child(title).child(col().key("fx-editor").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body))
 }
 
 pub fn panel(s: &State) -> El {

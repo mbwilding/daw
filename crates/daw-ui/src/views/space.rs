@@ -1,8 +1,7 @@
 //! Graphical editors for the delay and reverb: the echoes or the decay laid out in time, with
 //! handles to drag.
 
-use super::dynamics::{H, grab, knob_row};
-use super::fx::{circle, ring, under};
+use super::fxkit::{H, circle, grab, knob_row, ring, under};
 use crate::app::State;
 use crate::theme::*;
 use daw_core::TrackId;

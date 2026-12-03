@@ -1,6 +1,6 @@
 //! Biquad filters from the RBJ cookbook, and the EQ built from them.
 
-use daw_core::fx::{EQ_BANDS, Eq, EqBand, FilterShape, Placement};
+use daw_core::fx::{DynamicsMode, EQ_BANDS, Eq, EqBand, FilterShape, Placement};
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,7 +22,7 @@ pub enum Shape {
 pub struct Biquad {
     b: [f32; 3],
     a: [f32; 2],
-    z: [[f32; 2]; 2],
+    pub(crate) z: [[f32; 2]; 2],
     pub active: bool,
 }
 
@@ -110,6 +110,12 @@ struct BandFilter {
 
 impl BandFilter {
     fn configure(&mut self, b: &EqBand, rate: f32) {
+        self.configure_at(b, b.gain_db, rate);
+    }
+
+    /// Set the band up as `b` with its gain at `gain_db`, keeping the running state.
+    fn configure_at(&mut self, b: &EqBand, gain_db: f32, rate: f32) {
+        let b = &EqBand { gain_db, ..*b };
         let old = self.count;
         let s = &mut self.sections;
         self.count = match b.shape {
@@ -212,20 +218,71 @@ pub fn eq_response(e: &Eq, rate: f32, freqs: &[f32], placed: impl Fn(Placement) 
     sum
 }
 
+/// What a dynamic band listens to and how its gain moves.
+#[derive(Clone, Copy, Default)]
+struct Dynamic {
+    on: bool,
+    keyed: bool,
+    listen: Biquad,
+    curve: crate::detect::Curve,
+    env: crate::detect::Ballistics,
+    /// The gain change last set on the filter, to retune only when it moves.
+    set: f32,
+    settings: EqBand,
+}
+
+/// What the soloed band lets through: its own region of the spectrum.
+fn solo_filter(b: &EqBand, rate: f32) -> Biquad {
+    let mut f = Biquad::default();
+    match b.shape {
+        FilterShape::LowShelf | FilterShape::LowCut => f.set(Shape::LowPass, b.freq, FRAC_1_SQRT_2, 0.0, rate),
+        FilterShape::HighShelf | FilterShape::HighCut => f.set(Shape::HighPass, b.freq, FRAC_1_SQRT_2, 0.0, rate),
+        _ => f.set(Shape::BandPass, b.freq, b.q.max(0.3), 0.0, rate),
+    }
+    f
+}
+
+/// Frames worked through at a time, so dynamic bands retune their filters this often.
+const CHUNK: usize = 16;
+
 pub struct EqFx {
     bands: [BandFilter; EQ_BANDS],
     active: [bool; EQ_BANDS],
+    dynamic: [Dynamic; EQ_BANDS],
+    any_dynamic: bool,
+    solo: Option<Biquad>,
     output: f32,
+    rate: f32,
 }
 
 impl Default for EqFx {
     fn default() -> Self {
-        EqFx { bands: [BandFilter::default(); EQ_BANDS], active: [false; EQ_BANDS], output: 1.0 }
+        EqFx { bands: [BandFilter::default(); EQ_BANDS], active: [false; EQ_BANDS], dynamic: [Dynamic::default(); EQ_BANDS], any_dynamic: false, solo: None, output: 1.0, rate: 48_000.0 }
     }
 }
 
+/// The output change in dB that makes up for the bands' average lift or cut, over a spread of
+/// frequencies weighted to the middle of the range.
+fn auto_gain(bands: &[BandFilter; EQ_BANDS], active: &[bool; EQ_BANDS], rate: f32) -> f32 {
+    const POINTS: usize = 32;
+    let mut sum = 0.0;
+    let mut weight = 0.0;
+    for i in 0..POINTS {
+        let t = i as f32 / (POINTS - 1) as f32;
+        let f = 40.0 * 400f32.powf(t);
+        let w = 1.0 - (2.0 * t - 1.0).powi(2) * 0.6;
+        let g: f32 = bands.iter().zip(active).filter(|(_, on)| **on).map(|(b, _)| b.magnitude_db(f, rate)).sum();
+        sum += g.clamp(-30.0, 30.0) * w;
+        weight += w;
+    }
+    -sum / weight * 0.5
+}
+
 impl EqFx {
+    /// Runs on the audio thread when only settings change, so it works without allocating.
     pub fn configure(&mut self, e: &Eq, rate: f32) {
+        self.rate = rate;
+        self.any_dynamic = false;
         for (k, b) in e.bands.iter().enumerate() {
             let on = b.active();
             if on {
@@ -235,19 +292,93 @@ impl EqFx {
                 self.bands[k].configure(b, rate);
             }
             self.active[k] = on;
+            let d = &mut self.dynamic[k];
+            d.on = on && b.is_dynamic();
+            if d.on {
+                self.any_dynamic = true;
+                d.keyed = b.keyed;
+                let (shape, q) = match b.shape {
+                    FilterShape::LowShelf => (Shape::LowPass, FRAC_1_SQRT_2),
+                    FilterShape::HighShelf => (Shape::HighPass, FRAC_1_SQRT_2),
+                    _ => (Shape::BandPass, b.q.max(0.3)),
+                };
+                d.listen.set(shape, b.freq, q, 0.0, rate);
+                let mode = if b.range_db < 0.0 { DynamicsMode::Compress } else { DynamicsMode::Expand };
+                d.curve = crate::detect::Curve { threshold: b.threshold_db, ratio: 2.0, knee: 6.0, range: b.range_db, mode };
+                d.env.set(b.attack_ms, b.release_ms, 0.0, rate);
+                d.settings = *b;
+                d.set = 0.0;
+                if d.env.env != 0.0 {
+                    self.bands[k].configure_at(b, b.gain_db + d.env.env, rate);
+                    d.set = d.env.env;
+                }
+            } else {
+                d.env.reset();
+            }
         }
-        self.output = crate::db(e.output_db);
+        self.solo = e.soloed().map(|i| {
+            let mut f = solo_filter(&e.bands[i], rate);
+            if let Some(old) = self.solo {
+                f.z = old.z;
+            }
+            f
+        });
+        let auto = if e.auto_gain { auto_gain(&self.bands, &self.active, rate) } else { 0.0 };
+        self.output = crate::db(e.output_db + auto);
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        for (band, _) in self.bands.iter_mut().zip(self.active).filter(|(_, on)| *on) {
-            band.process(buf);
+        self.process_keyed(buf, None);
+    }
+
+    /// Run the EQ, with dynamic bands that ask for it listening to `key`.
+    pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
+        if let Some(solo) = self.solo.as_mut() {
+            for f in buf.as_chunks_mut::<2>().0 {
+                *f = [solo.tick(0, f[0]), solo.tick(1, f[1])];
+            }
+            return;
+        }
+        let rate = self.rate;
+        for (c, chunk) in buf.chunks_mut(2 * CHUNK).enumerate() {
+            if self.any_dynamic {
+                let keys = key.map(|k| &k[c * 2 * CHUNK..(c * 2 * CHUNK + chunk.len()).min(k.len())]);
+                for (k, d) in self.dynamic.iter_mut().enumerate().filter(|(_, d)| d.on) {
+                    let heard = match keys {
+                        Some(kb) if d.keyed => kb,
+                        _ => &*chunk,
+                    };
+                    let mut loudest = 0.0f32;
+                    for f in heard.as_chunks::<2>().0 {
+                        let v = [d.listen.tick(0, f[0]), d.listen.tick(1, f[1])];
+                        loudest = loudest.max(v[0].abs()).max(v[1].abs());
+                    }
+                    let target = d.curve.gain(crate::detect::to_db(loudest));
+                    let frames = chunk.len() / 2;
+                    let mut env = d.env.env;
+                    for _ in 0..frames {
+                        env = d.env.follow(target);
+                    }
+                    if (env - d.set).abs() > 0.05 {
+                        self.bands[k].configure_at(&d.settings, d.settings.gain_db + env, rate);
+                        d.set = env;
+                    }
+                }
+            }
+            for (band, _) in self.bands.iter_mut().zip(self.active).filter(|(_, on)| *on) {
+                band.process(chunk);
+            }
         }
         if self.output != 1.0 {
             for s in buf.iter_mut() {
                 *s *= self.output;
             }
         }
+    }
+
+    /// Each dynamic band's gain change in dB as it is now.
+    pub fn changes(&self) -> [f32; EQ_BANDS] {
+        std::array::from_fn(|i| if self.dynamic[i].on { self.dynamic[i].env.env } else { 0.0 })
     }
 }
 
@@ -307,6 +438,37 @@ mod tests {
         let mut n = Eq::default();
         n.add(EqBand { q: 4.0, ..band(FilterShape::Notch, 1000.0, 0.0) });
         assert!(through(&n, 1000.0)[0] < -30.0 && through(&n, 4000.0)[0].abs() < 0.5);
+    }
+
+    #[test]
+    fn a_dynamic_band_moves_with_the_level_and_solo_plays_only_the_band() {
+        let mut e = Eq::default();
+        e.add(EqBand { dynamic: true, threshold_db: -30.0, range_db: -12.0, attack_ms: 1.0, ..band(FilterShape::Bell, 1000.0, 0.0) });
+        let loud = through(&e, 1000.0)[0];
+        assert!(loud < -8.0, "a loud tone at the band turns it down: {loud}");
+        let quiet = {
+            let mut fx = EqFx::default();
+            fx.configure(&e, RATE);
+            let mut buf: Vec<f32> = sine(1000.0, 0.001, 48_000);
+            fx.process(&mut buf);
+            to_db(rms(&buf[48_000..]) / (0.001 * FRAC_1_SQRT_2))
+        };
+        assert!(quiet.abs() < 0.3, "under the threshold it stays flat: {quiet}");
+        assert!(through(&e, 8000.0)[0].abs() < 1.0, "away from the band nothing moves");
+        let mut s = Eq::default();
+        s.add(EqBand { solo: true, q: 4.0, ..band(FilterShape::Bell, 1000.0, 6.0) });
+        assert!(through(&s, 1000.0)[0].abs() < 0.5 && through(&s, 100.0)[0] < -20.0);
+    }
+
+    #[test]
+    fn auto_gain_makes_up_for_a_broad_lift() {
+        let mut e = Eq::default();
+        e.add(band(FilterShape::Bell, 1000.0, 9.0));
+        e.bands[0].q = 0.3;
+        let plain = through(&e, 1000.0)[0];
+        e.auto_gain = true;
+        let made_up = through(&e, 1000.0)[0];
+        assert!(made_up < plain - 1.0, "{plain} {made_up}");
     }
 
     #[test]

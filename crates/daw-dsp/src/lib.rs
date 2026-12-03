@@ -2,6 +2,8 @@
 //! built, and can take over another instance's state so edits don't cut tails off.
 
 mod biquad;
+mod deesser;
+pub mod detect;
 mod dynamics;
 mod multiband;
 mod space;
@@ -11,10 +13,11 @@ use daw_core::fx::Builtin;
 pub use biquad::{Biquad, band_response, eq_response};
 pub use multiband::regions;
 pub use dynamics::compression_db;
+pub use detect::TruePeak;
 pub use space::{reverb_damping, reverb_decay, reverb_size};
 
-/// How many gain readings [`Fx::changes`] can give.
-pub const METERS: usize = daw_core::fx::MB_BANDS;
+/// How many gain readings [`Fx::changes`] can give: one per EQ band at most.
+pub const METERS: usize = daw_core::fx::EQ_BANDS;
 
 /// One built-in effect, ready to run at a sample rate and tempo.
 pub struct Fx {
@@ -27,25 +30,27 @@ pub struct Fx {
 enum Kind {
     Eq(Box<biquad::EqFx>),
     Multiband(Box<multiband::MultibandFx>),
-    Compressor(dynamics::Compressor),
-    Gate(dynamics::Gate),
+    Compressor(Box<dynamics::Compressor>),
+    Gate(Box<dynamics::Gate>),
     Delay(space::Delay),
     Reverb(Box<space::Reverb>),
-    Limiter(dynamics::Limiter),
+    Limiter(Box<dynamics::Limiter>),
     Saturation(dynamics::Saturation),
+    DeEsser(Box<deesser::DeEsserFx>),
 }
 
 impl Fx {
     pub fn new(settings: &Builtin, rate: f32, bpm: f32) -> Fx {
         let kind = match settings {
             Builtin::Eq(_) => Kind::Eq(Box::default()),
-            Builtin::Multiband(_) => Kind::Multiband(Box::default()),
-            Builtin::Compressor(_) => Kind::Compressor(dynamics::Compressor::default()),
-            Builtin::Gate(_) => Kind::Gate(dynamics::Gate::default()),
+            Builtin::Multiband(_) => Kind::Multiband(Box::new(multiband::MultibandFx::new(rate))),
+            Builtin::Compressor(_) => Kind::Compressor(Box::new(dynamics::Compressor::new(rate))),
+            Builtin::Gate(_) => Kind::Gate(Box::new(dynamics::Gate::new(rate))),
             Builtin::Delay(_) => Kind::Delay(space::Delay::new(rate, bpm)),
             Builtin::Reverb(_) => Kind::Reverb(Box::new(space::Reverb::new(rate))),
-            Builtin::Limiter(_) => Kind::Limiter(dynamics::Limiter::new(rate)),
+            Builtin::Limiter(_) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate))),
             Builtin::Saturation(_) => Kind::Saturation(dynamics::Saturation::default()),
+            Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
         };
         let mut fx = Fx { settings: *settings, rate, bpm, kind };
         fx.configure(settings);
@@ -68,6 +73,7 @@ impl Fx {
             (Kind::Reverb(k), Builtin::Reverb(s)) => k.configure(s, rate),
             (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
             (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
+            (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
             _ => return,
         }
         self.settings = *settings;
@@ -90,6 +96,8 @@ impl Fx {
         match &mut self.kind {
             Kind::Compressor(k) => k.process_keyed(buf, Some(key)),
             Kind::Gate(k) => k.process_keyed(buf, Some(key)),
+            Kind::Eq(k) => k.process_keyed(buf, Some(key)),
+            Kind::Multiband(k) => k.process_keyed(buf, Some(key)),
             _ => self.process(buf),
         }
     }
@@ -104,6 +112,7 @@ impl Fx {
             Kind::Reverb(k) => k.process(buf),
             Kind::Limiter(k) => k.process(buf),
             Kind::Saturation(k) => k.process(buf),
+            Kind::DeEsser(k) => k.process(buf),
         }
     }
 
@@ -111,12 +120,16 @@ impl Fx {
     pub fn latency(&self) -> usize {
         match &self.kind {
             Kind::Limiter(k) => k.latency(),
+            Kind::Compressor(k) => k.latency(),
+            Kind::Gate(k) => k.latency(),
+            Kind::Multiband(k) => k.latency(),
+            Kind::DeEsser(k) => k.latency(),
             _ => 0,
         }
     }
 
-    /// Gain changes in dB at the end of the last block: one per band for the multiband, one
-    /// for the other dynamics effects, none for the rest.
+    /// Gain changes in dB at the end of the last block: one per band for the multiband and the
+    /// EQ, one for the other dynamics effects, none for the rest.
     pub fn changes(&self) -> ([f32; METERS], usize) {
         let mut out = [0.0; METERS];
         let one = |out: &mut [f32; METERS], v: f32| {
@@ -125,9 +138,14 @@ impl Fx {
         };
         let n = match &self.kind {
             Kind::Multiband(k) => {
+                out[..daw_core::fx::MB_BANDS].copy_from_slice(&k.changes());
+                daw_core::fx::MB_BANDS
+            }
+            Kind::Eq(k) => {
                 out = k.changes();
                 METERS
             }
+            Kind::DeEsser(k) => one(&mut out, k.reduction_db()),
             Kind::Compressor(k) => one(&mut out, k.reduction_db()),
             Kind::Gate(k) => one(&mut out, k.reduction_db()),
             Kind::Limiter(k) => one(&mut out, k.reduction_db()),
@@ -165,9 +183,7 @@ pub(crate) mod test {
         buf.iter().fold(0.0f32, |m, s| m.max(s.abs()))
     }
 
-    pub fn to_db(x: f32) -> f32 {
-        20.0 * x.max(1e-9).log10()
-    }
+    pub use crate::detect::to_db;
 }
 
 #[cfg(test)]
