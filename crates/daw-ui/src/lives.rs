@@ -119,7 +119,7 @@ impl Lives {
             let (mut sum, mut weight) = (0.0, 0.0);
             for j in (at - 2.5).ceil() as i32..=(at + 2.5).floor() as i32 {
                 let w = (-((j as f32 - at) / 1.4).powi(2)).exp();
-                sum += spectrum.get(j.clamp(0, n as i32 - 1) as usize).copied().unwrap_or(0.0) * w;
+                sum += spectrum.get(j.min(n as i32 - 1).max(0) as usize).copied().unwrap_or(0.0) * w;
                 weight += w;
             }
             let v = if weight > 0.0 { sum / weight } else { 0.0 };
