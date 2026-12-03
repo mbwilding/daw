@@ -1,0 +1,146 @@
+//! Hosts external plugins. Each format supplies a driver for its raw calls. Everything around
+//! them is shared here: saved settings, parameters across threads, the audio layout, scanning
+//! and editor windows.
+
+mod audio;
+mod catalog;
+mod editor;
+mod library;
+mod plugin;
+mod queue;
+mod threads;
+
+#[cfg(feature = "clap")]
+mod clap;
+#[cfg(feature = "vst2")]
+mod vst2;
+#[cfg(feature = "vst3")]
+mod vst3;
+#[cfg(all(feature = "au", target_os = "macos"))]
+mod au;
+
+pub use audio::{Event, Processor};
+pub use catalog::{Catalog, Failed, candidates, describe, scan, search_paths};
+pub use daw_core::PluginFormat as Format;
+pub use plugin::{Plugin, load};
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// A plugin found on disk.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginInfo {
+    pub format: Format,
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vendor: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instrument: bool,
+}
+
+impl PluginInfo {
+    /// How the project refers to this plugin.
+    pub fn reference(&self) -> daw_core::PluginRef {
+        daw_core::PluginRef::new(self.id.clone(), self.vendor.clone(), Some(self.path.clone()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamInfo {
+    pub id: u32,
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    /// How many steps it has, or zero when it is continuous.
+    pub steps: u32,
+    pub hidden: bool,
+}
+
+impl ParamInfo {
+    pub fn normalise(&self, v: f64) -> f64 {
+        if self.max > self.min { ((v - self.min) / (self.max - self.min)).clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    pub fn denormalise(&self, t: f64) -> f64 {
+        let t = t.clamp(0.0, 1.0);
+        let t = if self.steps > 0 { (t * self.steps as f64).round() / self.steps as f64 } else { t };
+        self.min + (self.max - self.min) * t
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) fn err<T>(msg: impl Into<String>) -> Result<T> {
+    Err(Error(msg.into()))
+}
+
+/// Whether this build can host a format on this platform.
+pub fn supports(format: Format) -> bool {
+    match format {
+        Format::Builtin => true,
+        Format::Clap => cfg!(feature = "clap"),
+        Format::Vst3 => cfg!(feature = "vst3"),
+        Format::Vst2 => cfg!(feature = "vst2"),
+        Format::Au => cfg!(all(feature = "au", target_os = "macos")),
+    }
+}
+
+/// The formats this build hosts, besides the built-ins.
+pub fn formats() -> Vec<Format> {
+    [Format::Clap, Format::Vst3, Format::Vst2, Format::Au].into_iter().filter(|&f| supports(f)).collect()
+}
+
+/// What a plugin did on its own since the last idle.
+#[derive(Default)]
+pub(crate) struct Idle {
+    /// Parameter changes it made on the main thread: the id, the value to show and the value
+    /// to pass on to the audio half.
+    pub edits: Vec<(u32, f64, f64)>,
+    /// Its state changed in a way the parameters may not show.
+    pub dirty: bool,
+    /// Its parameter list changed.
+    pub rescan: bool,
+}
+
+/// A format's raw calls on the main thread. Only [`Plugin`] uses these.
+pub(crate) trait Driver {
+    fn params(&mut self) -> Vec<ParamInfo>;
+    fn value(&mut self, id: u32) -> Option<f64>;
+    /// Set a parameter from the main thread, and return the value to send the audio half,
+    /// which gets every change through the queue once it runs.
+    fn set_value(&mut self, id: u32, value: f64, active: bool) -> f64;
+    /// A value the audio half reported, as the main thread shows it.
+    fn plain(&mut self, _id: u32, audio: f64) -> f64 {
+        audio
+    }
+    fn text(&mut self, id: u32, value: f64) -> Option<String>;
+    fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>>;
+    fn load(&mut self, parts: &[(String, Vec<u8>)]) -> Result<()>;
+    fn activate(&mut self, rate: f64, max_frames: u32, queue: queue::AudioEnd) -> Result<Box<dyn audio::Audio>>;
+    fn latency(&mut self) -> u32 {
+        0
+    }
+    /// Run work the plugin asked for on the main thread.
+    fn idle(&mut self) -> Idle {
+        Idle::default()
+    }
+    fn editor(&mut self) -> Option<&mut dyn editor::Editable> {
+        None
+    }
+}

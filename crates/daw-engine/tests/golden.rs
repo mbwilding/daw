@@ -26,7 +26,7 @@ fn track(p: &mut Project, items: Vec<Item>) -> daw_core::TrackId {
 
 fn check(name: &str, project: &Project, clips: &[Arc<Clip>]) {
     let by_path: HashMap<PathBuf, Arc<Clip>> = clips.iter().map(|c| (c.path.clone(), c.clone())).collect();
-    let out = daw_engine::render(project, RATE, |p| by_path.get(p).cloned(), |_| {});
+    let out = daw_engine::render(project, RATE, &Default::default(), |p| by_path.get(p).cloned(), |_| {});
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden").join(format!("{name}.wav"));
     if std::env::var_os("DAW_BLESS").is_some() {
         write_wav(&file, RATE, &out, WavFormat::Float32).unwrap();

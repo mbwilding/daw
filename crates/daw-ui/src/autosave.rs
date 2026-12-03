@@ -45,6 +45,7 @@ impl State {
             return;
         }
         self.autosave.at = Some(Instant::now());
+        self.capture_plugins();
         let Some((project, path)) = files() else { return };
         let _ = project.parent().map(std::fs::create_dir_all);
         let original = self.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();

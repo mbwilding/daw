@@ -26,7 +26,8 @@ pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), 
         }
     }
     let mut shown = 0;
-    let audio = daw_engine::render(&loaded, rate, |p| clips.get(p).cloned(), |p| {
+    let catalog = daw_ui::plugins::catalog_path().map(|p| daw_engine::daw_host::Catalog::load(&p)).unwrap_or_default();
+    let audio = daw_engine::render(&loaded, rate, &catalog, |p| clips.get(p).cloned(), |p| {
         let pct = (p * 100.0) as i32;
         if pct >= shown + 10 {
             shown = pct;

@@ -7,6 +7,7 @@ mod dirs;
 mod demo;
 mod lives;
 mod media;
+pub mod plugins;
 mod recording;
 mod timeline;
 pub mod kit;

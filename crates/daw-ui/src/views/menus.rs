@@ -79,6 +79,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
             .separator()
             .item(shortcut(item("audio-settings", "Audio device…"), "Cmd+,"))
+            .item(item("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plugins…" } else { "Rescan plugins" }).enabled(s.plugin_scan.is_none()))
             .separator()
             .submenu("Grid", PopupMenu::picker([("4", "1/4"), ("8", "1/8"), ("16", "1/16"), ("32", "1/32")], &s.grid.to_string())),
         _ => PopupMenu::new(),
@@ -112,6 +113,7 @@ pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
         "quit" => tx.quit(),
         "undo" => s.undo(),
         "audio-settings" => s.open_audio_settings(),
+        "rescan-plugins" => s.rescan_plugins(),
         "split" => s.split_at_cursor(),
         "clear-selection" => s.selection = None,
         "add-marker" => s.add_marker(),

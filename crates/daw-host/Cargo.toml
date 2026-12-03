@@ -1,0 +1,28 @@
+[package]
+name = "daw-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["clap", "vst3", "vst2", "au"]
+clap = ["dep:clap-sys"]
+vst3 = ["dep:vst3"]
+vst2 = ["dep:daw-vst2-sys"]
+au = []
+
+[dependencies]
+daw-core.workspace = true
+libloading = "0.9"
+rtrb = "0.4.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_yaml_ng = "0.10.0"
+clap-sys = { version = "0.6", optional = true }
+vst3 = { version = "0.3", optional = true }
+daw-vst2-sys = { path = "../daw-vst2-sys", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_Com"] }
+
+[dev-dependencies]
+serde_yaml_ng = "0.10.0"

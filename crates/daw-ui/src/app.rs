@@ -92,6 +92,10 @@ pub struct State {
     pub piano: crate::views::piano::Piano,
     /// What to draw as being recorded, in seconds.
     pub rec_span: Option<(f64, f64)>,
+    /// The installed plugins, as last scanned.
+    pub catalog: daw_engine::daw_host::Catalog,
+    pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
+    pub plugin_panel: Option<views::fx::PluginPanel>,
     gesture: Option<(String, Edit)>,
     last_t: f64,
     lane_seen: f32,
@@ -149,6 +153,9 @@ impl State {
             recording: None,
             piano: Default::default(),
             rec_span: None,
+            catalog: Default::default(),
+            plugin_scan: None,
+            plugin_panel: None,
             gesture: None,
             last_t: 0.0,
             lane_seen: 0.0,
@@ -171,6 +178,7 @@ impl State {
     }
 
     pub fn edit(&mut self, label: &str, edit: Edit) {
+        self.capture_plugins();
         match self.history.apply(&mut self.project, label, edit) {
             Ok(()) => self.sync(),
             Err(e) => self.notice = Some(e.to_string()),
@@ -182,6 +190,7 @@ impl State {
         match g {
             Gesture::Step => return self.edit(label, edit),
             Gesture::Begin => {
+                self.capture_plugins();
                 if let Ok(inverse) = edit.apply(&mut self.project) {
                     self.gesture = Some((label.to_string(), inverse));
                 }
@@ -445,8 +454,10 @@ impl State {
         let Some(wake) = self.waker.clone() else { return };
         self.preview = None;
         self.playing = false;
+        self.capture_plugins();
         self.engine = None;
-        let engine = Engine::start(&self.project, &self.settings.audio, wake.clone());
+        let mut engine = Engine::start(&self.project, &self.settings.audio, wake.clone());
+        engine.set_catalog(self.catalog.clone());
         let rate = engine.info().sample_rate;
         if rate != self.media.rate() {
             self.media = Pool::new(rate, workers(), crate::dirs::cache(), wake);
@@ -526,6 +537,7 @@ impl State {
     }
 
     fn save_to(&mut self, path: &Path) {
+        self.capture_plugins();
         self.project.name = project_name(path);
         match file::save(&self.project, path) {
             Ok(()) => {
@@ -581,7 +593,12 @@ fn setup(s: &mut State, wake: Waker) {
     if let Some(path) = crate::dirs::settings() {
         s.settings = Settings::load(&path);
     }
-    let engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
+    let mut engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
+    match crate::plugins::catalog_path().filter(|p| p.exists()) {
+        Some(path) => s.catalog = daw_engine::daw_host::Catalog::load(&path),
+        None => s.rescan_plugins(),
+    }
+    engine.set_catalog(s.catalog.clone());
     s.media = Pool::new(engine.info().sample_rate, workers(), crate::dirs::cache(), wake.clone());
     s.waker = Some(wake);
     s.media_seen = 0;
@@ -606,7 +623,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll();
+    let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -619,6 +636,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         return rebuild;
     };
     engine.poll();
+    if engine.plugins_changed() {
+        s.history.touch();
+    }
+    let editors = engine.editors_open();
+    rebuild |= s.plugin_panel_poll();
+    let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
     let rate = engine.sample_rate();
     let mut feed = engine.feed().clone();
@@ -654,7 +677,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let moving = s.lives.apply(&s.project, Some(&feed), Some(&analysis), feed.generation == generation, dt);
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..])));
     if let Some(e) = s.engine.as_ref() {
-        e.keep_awake((moving || routing) && !feed.playing);
+        e.keep_awake(((moving || routing) && !feed.playing) || editors);
     }
     rebuild
 }
@@ -818,6 +841,24 @@ pub fn run(options: Options) {
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
+            ("fx-plugin", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let r = daw_core::PluginRef::new("5A1D00014441575447414E3100000001", "Northside Audio", None);
+                let key = r.instance;
+                let mut fx = s.chain(Some(id)).to_vec();
+                fx.push(daw_core::FxSlot::plugin("Tape Echo", daw_core::PluginFormat::Vst3, r));
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.fx_focus = Some(3);
+                let params = [("Time", "375 ms", 0.42), ("Feedback", "38 %", 0.38), ("Wow", "0.20", 0.2), ("Flutter", "0.12", 0.12), ("Saturation", "4.5 dB", 0.55), ("Low cut", "120 Hz", 0.3), ("High cut", "6.2 kHz", 0.7), ("Mix", "28 %", 0.28), ("Tape age", "Worn", 0.66), ("Sync", "On", 1.0), ("Ping pong", "Off", 0.0)];
+                s.plugin_panel = Some(crate::views::fx::PluginPanel {
+                    key,
+                    has_editor: true,
+                    editor_open: false,
+                    values: Vec::new(),
+                    params: params.iter().enumerate().map(|(index, &(name, text, value))| crate::views::fx::PanelParam { index, name: name.into(), text: text.into(), value, default: 0.5 }).collect(),
+                });
+            }),
             ("fx-mb", |s| {
                 fx_scene(s);
                 s.fx_focus = Some(1);

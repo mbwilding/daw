@@ -17,12 +17,13 @@ pub use graph::{MAX_BLOCK, MAX_TRACKS};
 pub use processor::{Feed, LiveMidi, Processor};
 pub use record::{MAX_INPUTS, RecordPlan, RecordTarget, Recording};
 pub use render::{TAIL_SECS, render};
+pub use daw_host;
 
 use daw_core::Project;
 use daw_media::Clip;
 use processor::{Command, Garbage, Shared};
 use std::path::Path;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -54,6 +55,27 @@ pub struct Engine {
     midi_names: Vec<String>,
     midi_out: Option<midi_out::Sender>,
     midi_out_ring: Option<rtrb::Consumer<midi_out::OutMidi>>,
+    catalog: daw_host::Catalog,
+    /// Hosted plugins by their slot's instance key, each running in the graph.
+    plugins: HashMap<u64, daw_host::Plugin>,
+    /// Why a plugin slot couldn't start, by instance key, until the catalog changes.
+    failed: HashMap<u64, String>,
+    /// Plugins changed since their settings were last written to the project.
+    stale: HashSet<u64>,
+    plugins_changed: bool,
+}
+
+/// Load a slot's plugin, bring back its saved settings and start it.
+fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, rate: f64) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
+    let r = slot.plugin.as_ref().ok_or("not a plugin")?;
+    if !daw_host::supports(slot.format) {
+        return Err(format!("{} plugins can't be hosted here", slot.format.label()));
+    }
+    let info = catalog.resolve(slot.format, r).ok_or_else(|| format!("{} isn't installed", slot.name))?;
+    let mut p = daw_host::load(&info).map_err(|e| e.0)?;
+    p.restore(r).map_err(|e| e.0)?;
+    let run = p.activate(rate, graph::MAX_BLOCK as u32).map_err(|e| e.0)?;
+    Ok((p, run))
 }
 
 struct Parts {
@@ -75,7 +97,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let ring = info.sample_rate as usize * record::MAX_INPUTS;
     let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
     let (mix_tx, mix_rx) = rtrb::RingBuffer::new(ring / 4);
-    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None));
+    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None, &mut |_| None));
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
     let (out_tx, out_rx) = rtrb::RingBuffer::new(4096);
@@ -105,6 +127,11 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         midi_names: Vec::new(),
         midi_out: None,
         midi_out_ring: Some(out_rx),
+        catalog: daw_host::Catalog::default(),
+        plugins: HashMap::new(),
+        failed: HashMap::new(),
+        stale: HashSet::new(),
+        plugins_changed: false,
     };
     Parts { engine, processor, taps, watch_taps, analysis_in }
 }
@@ -220,7 +247,31 @@ impl Engine {
     /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
     pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
         self.generation += 1;
-        let mut g = graph::compile(project, self.sample_rate(), self.generation, &clips);
+        let rate = self.sample_rate();
+        let (hosted, failed, catalog) = (&mut self.plugins, &mut self.failed, &self.catalog);
+        let mut seen = HashSet::new();
+        let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot| {
+            let key = slot.plugin.as_ref()?.instance;
+            if !seen.insert(key) || failed.contains_key(&key) {
+                return None;
+            }
+            if hosted.contains_key(&key) {
+                return Some(None);
+            }
+            match start_plugin(catalog, slot, rate) {
+                Ok((plugin, run)) => {
+                    hosted.insert(key, plugin);
+                    Some(Some(run))
+                }
+                Err(e) => {
+                    failed.insert(key, e);
+                    None
+                }
+            }
+        });
+        hosted.retain(|k, _| seen.contains(k));
+        failed.retain(|k, _| seen.contains(k));
+        self.stale.retain(|k| seen.contains(k));
         if let Some(sender) = self.midi_out.as_mut() {
             for node in &mut g.nodes {
                 node.out = project.track(node.track).and_then(|t| t.midi_out.as_ref()).and_then(|o| Some((sender.port(&o.port)?, o.channel)));
@@ -277,12 +328,65 @@ impl Engine {
         while self.garbage.pop().is_ok() {}
     }
 
-    /// Drop retired graphs and resend anything the queue refused. Returns whether new data is
-    /// waiting in the feed or analysis.
+    /// Drop retired graphs, resend anything the queue refused and run hosted plugins' main
+    /// thread work. Returns whether new data is waiting in the feed or analysis.
     pub fn poll(&mut self) -> bool {
         self.flush();
         self.drain_midi();
+        for (&key, p) in self.plugins.iter_mut() {
+            p.idle();
+            if p.take_dirty() {
+                self.stale.insert(key);
+                self.plugins_changed = true;
+            }
+        }
         self.feed.updated() || self.analysis.updated()
+    }
+
+    /// The plugins that can be hosted, as last scanned.
+    pub fn catalog(&self) -> &daw_host::Catalog {
+        &self.catalog
+    }
+
+    /// Use a new list of installed plugins. Slots that failed to load try again on the next sync.
+    pub fn set_catalog(&mut self, catalog: daw_host::Catalog) {
+        self.catalog = catalog;
+        self.failed.clear();
+    }
+
+    /// The running plugin in a slot, by its instance key.
+    pub fn plugin(&mut self, key: u64) -> Option<&mut daw_host::Plugin> {
+        self.plugins.get_mut(&key)
+    }
+
+    /// Whether any plugin has its own window open, so the caller keeps polling for it.
+    pub fn editors_open(&self) -> bool {
+        self.plugins.values().any(|p| p.editor_open())
+    }
+
+    /// Why a plugin slot isn't running, if it tried and failed.
+    pub fn plugin_error(&self, key: u64) -> Option<&str> {
+        self.failed.get(&key).map(String::as_str)
+    }
+
+    /// Whether any plugin's settings changed since the last call, from its own window or
+    /// automation, so the project has unsaved changes.
+    pub fn plugins_changed(&mut self) -> bool {
+        std::mem::take(&mut self.plugins_changed)
+    }
+
+    /// Write the settings of every plugin that changed into the project, ready to save.
+    /// Returns whether any did.
+    pub fn capture(&mut self, project: &mut Project) -> bool {
+        let mut any = false;
+        let slots = project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()).chain(project.master.fx.iter_mut());
+        for r in slots.filter_map(|s| s.plugin.as_mut()) {
+            let Some(p) = self.plugins.get_mut(&r.instance) else { continue };
+            if (self.stale.remove(&r.instance) | p.take_dirty()) && p.capture(r).is_ok() {
+                any = true;
+            }
+        }
+        any
     }
 
     pub fn feed(&mut self) -> &Feed {
@@ -705,7 +809,7 @@ mod tests {
         let project = with_item(0.5, 0.0, 0.5);
         let c = clip(48_000, 0.5);
         let mut last = 0.0;
-        let out = render(&project, 48_000, |_| Some(c.clone()), |p| last = p);
+        let out = render(&project, 48_000, &Default::default(), |_| Some(c.clone()), |p| last = p);
         assert_eq!(out.len(), ((1.0 + TAIL_SECS) * 48_000.0) as usize * 2);
         assert_eq!(last, 1.0);
         assert_eq!(peak(&out[..24_000 * 2]), 0.0, "no metronome");

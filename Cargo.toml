@@ -15,6 +15,7 @@ daw-media = { path = "crates/daw-media" }
 daw-midi = { path = "crates/daw-midi" }
 daw-dsp = { path = "crates/daw-dsp" }
 daw-ui = { path = "crates/daw-ui" }
+daw-host = { path = "crates/daw-host" }
 
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }

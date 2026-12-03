@@ -47,6 +47,20 @@ pub enum PluginFormat {
     Vst2,
 }
 
+impl PluginFormat {
+    pub const ALL: [PluginFormat; 5] = [PluginFormat::Builtin, PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Au, PluginFormat::Vst2];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PluginFormat::Builtin => "Built-in",
+            PluginFormat::Clap => "CLAP",
+            PluginFormat::Vst3 => "VST3",
+            PluginFormat::Au => "AU",
+            PluginFormat::Vst2 => "VST",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FxSlot {
     pub name: String,
@@ -55,11 +69,18 @@ pub struct FxSlot {
     /// The settings of a built-in effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin: Option<crate::fx::Builtin>,
+    /// The external plugin, for every format but the built-ins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<crate::plugin::PluginRef>,
 }
 
 impl FxSlot {
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        FxSlot { name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b) }
+        FxSlot { name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None }
+    }
+
+    pub fn plugin(name: impl Into<String>, format: PluginFormat, plugin: crate::plugin::PluginRef) -> Self {
+        FxSlot { name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin) }
     }
 }
 

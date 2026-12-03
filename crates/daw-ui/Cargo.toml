@@ -11,3 +11,4 @@ daw-media.workspace = true
 daw-midi.workspace = true
 daw-dsp.workspace = true
 rune-ui.workspace = true
+serde_yaml_ng = "0.10.0"

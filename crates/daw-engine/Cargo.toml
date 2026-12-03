@@ -8,6 +8,7 @@ rust-version.workspace = true
 daw-core.workspace = true
 daw-dsp.workspace = true
 daw-media.workspace = true
+daw-host.workspace = true
 cpal = "0.18.2"
 rtrb = "0.4.1"
 triple_buffer = "9.0.1"

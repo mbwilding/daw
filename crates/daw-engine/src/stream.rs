@@ -186,7 +186,7 @@ mod tests {
         let shared = crate::processor::Shared::new();
         let mut s = Streamer::spawn(shared.clone(), 48_000.0);
         let c = clip.clone();
-        s.graph(&compile(&project, 48_000.0, 1, &move |_| Some(c.clone())));
+        s.graph(&compile(&project, 48_000.0, 1, &move |_| Some(c.clone()), &mut |_| None));
         assert!(until(|| clip.resident(0) && clip.resident(5)), "pages ahead of the playhead load");
         assert!(!clip.resident(pages - 1));
         let far = (PAGE * (pages - 3)) as i64;

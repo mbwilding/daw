@@ -309,7 +309,9 @@ impl State {
             self.notice = Some("A render is already running".into());
             return;
         }
+        self.capture_plugins();
         let project = self.project.clone();
+        let catalog = self.catalog.clone();
         let rate = self.media.rate();
         let mut clips = std::collections::HashMap::new();
         let mut waiting = 0;
@@ -330,7 +332,7 @@ impl State {
         std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
-                let out = daw_engine::render(&project, rate, |p| clips.get(p).cloned(), |_| {});
+                let out = daw_engine::render(&project, rate, &catalog, |p| clips.get(p).cloned(), |_| {});
                 let result = daw_media::write_wav(&path, rate, &out, daw_media::WavFormat::Int24).map(|_| (path, out.len() as f64 / 2.0 / rate as f64)).map_err(|e| e.to_string());
                 let _ = done.send(result);
                 if let Some(w) = wake {

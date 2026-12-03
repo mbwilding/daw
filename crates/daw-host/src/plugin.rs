@@ -1,0 +1,224 @@
+//! A loaded plugin on the main thread, the same whatever its format.
+
+use crate::audio::Processor;
+use crate::editor::Window;
+use crate::queue::{self, MainEnd};
+use crate::{Driver, Error, Format, ParamInfo, PluginInfo, Result, err, threads};
+use daw_core::plugin::{Blob, Params, PluginRef, param_names};
+
+pub struct Plugin {
+    info: PluginInfo,
+    window: Option<Window>,
+    queue: Option<MainEnd>,
+    /// Changes made before the plugin ran, for its audio half once it does.
+    pending: Vec<(u32, f64)>,
+    params: Vec<ParamInfo>,
+    names: Vec<String>,
+    values: Vec<f64>,
+    dirty: bool,
+    driver: Box<dyn Driver>,
+}
+
+/// Load a plugin, ready to restore and activate. Call on the main thread.
+pub fn load(info: &PluginInfo) -> Result<Plugin> {
+    threads::mark_main();
+    let driver: Box<dyn Driver> = match info.format {
+        #[cfg(feature = "clap")]
+        Format::Clap => Box::new(crate::clap::Driver::open(info)?),
+        #[cfg(feature = "vst2")]
+        Format::Vst2 => Box::new(crate::vst2::Driver::open(info)?),
+        #[cfg(feature = "vst3")]
+        Format::Vst3 => Box::new(crate::vst3::Driver::open(info)?),
+        #[cfg(all(feature = "au", target_os = "macos"))]
+        Format::Au => Box::new(crate::au::Driver::open(info)?),
+        f => return err(format!("{f:?} plugins can't be hosted in this build")),
+    };
+    let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver };
+    p.refresh();
+    Ok(p)
+}
+
+fn tidy(v: f64) -> f64 {
+    (v * 1e6).round() / 1e6
+}
+
+impl Plugin {
+    pub fn info(&self) -> &PluginInfo {
+        &self.info
+    }
+
+    pub fn params(&self) -> &[ParamInfo] {
+        &self.params
+    }
+
+    /// Each parameter's name as the project saves it.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    pub fn values(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// Read the parameter list and values from the plugin again.
+    pub fn refresh(&mut self) {
+        self.params = self.driver.params();
+        self.names = param_names(self.params.iter().map(|p| (p.id, p.name.as_str())));
+        self.values = self.params.iter().map(|p| self.driver.value(p.id).unwrap_or(p.default)).collect();
+    }
+
+    /// A parameter's value as the plugin shows it.
+    pub fn text(&mut self, index: usize) -> String {
+        let (Some(p), Some(&v)) = (self.params.get(index), self.values.get(index)) else { return String::new() };
+        self.driver.text(p.id, v).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("{v:.2}"))
+    }
+
+    pub fn set(&mut self, index: usize, value: f64) {
+        let Some(p) = self.params.get(index) else { return };
+        let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
+        let id = p.id;
+        self.values[index] = v;
+        let audio = self.driver.set_value(id, v, self.queue.is_some());
+        match self.queue.as_mut() {
+            Some(q) => q.send(id, audio),
+            None => {
+                self.pending.retain(|&(i, _)| i != id);
+                self.pending.push((id, audio));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Bring back what the project saved: the plugin's own state first, then any parameter
+    /// whose saved value differs from what that state gave, so edits to the file take effect.
+    pub fn restore(&mut self, r: &PluginRef) -> Result<()> {
+        let parts = r.state.iter().map(|(k, b)| Ok((k.clone(), b.to_bytes().map_err(Error)?))).collect::<Result<Vec<_>>>()?;
+        if !parts.is_empty() {
+            self.driver.load(&parts)?;
+        }
+        self.refresh();
+        for (name, v) in &r.params.0 {
+            let Some(i) = self.names.iter().position(|n| n == name) else { continue };
+            let span = (self.params[i].max - self.params[i].min).abs().max(1e-9);
+            if (self.values[i] - v).abs() > span * 1e-5 {
+                self.set(i, *v);
+            }
+        }
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Write the plugin's current state and parameter values into the project's reference.
+    pub fn capture(&mut self, r: &mut PluginRef) -> Result<()> {
+        let parts = self.driver.save()?;
+        for (i, p) in self.params.iter().enumerate() {
+            if let Some(v) = self.driver.value(p.id) {
+                self.values[i] = v;
+            }
+        }
+        r.state = parts.into_iter().map(|(k, b)| (k, Blob::from_bytes(&b))).collect();
+        r.params = Params(self.params.iter().zip(&self.names).zip(&self.values).filter(|((p, _), _)| !p.hidden).map(|((_, n), &v)| (n.clone(), tidy(v))).collect());
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Start processing at a sample rate, for blocks of up to `max_frames`.
+    pub fn activate(&mut self, rate: f64, max_frames: u32) -> Result<Processor> {
+        if self.queue.is_some() {
+            return err("the plugin is already running");
+        }
+        let (mut main, audio) = queue::pair();
+        let a = self.driver.activate(rate, max_frames.max(1), audio)?;
+        for (id, v) in self.pending.drain(..) {
+            main.send(id, v);
+        }
+        self.queue = Some(main);
+        Ok(Processor::new(a, max_frames.max(1) as usize))
+    }
+
+    pub fn latency(&mut self) -> u32 {
+        self.driver.latency()
+    }
+
+    /// Run the plugin's main thread work and pick up changes it made. Returns whether any
+    /// parameter changed. Call often, from the main thread.
+    pub fn idle(&mut self) -> bool {
+        let idle = self.driver.idle();
+        if idle.rescan {
+            self.refresh();
+        }
+        let mut changed = idle.dirty || idle.rescan;
+        for (id, v, audio) in idle.edits {
+            changed |= self.note(id, v);
+            if let Some(q) = self.queue.as_mut() {
+                q.send(id, audio);
+            }
+        }
+        let reported: Vec<(u32, f64)> = self.queue.as_mut().map(|q| q.received().collect()).unwrap_or_default();
+        for (id, audio) in reported {
+            let v = self.driver.plain(id, audio);
+            changed |= self.note(id, v);
+        }
+        if self.window.as_ref().is_some_and(|w| w.closed()) {
+            self.close_editor();
+        } else if let Some((w, h)) = self.driver.editor().and_then(|e| e.requested_size())
+            && let Some(win) = &self.window {
+                win.resize(w, h);
+            }
+        self.dirty |= changed;
+        changed
+    }
+
+    fn note(&mut self, id: u32, v: f64) -> bool {
+        match self.params.iter().position(|p| p.id == id) {
+            Some(i) if self.values[i] != v => {
+                self.values[i] = v;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether anything changed since the last capture.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    pub fn has_editor(&mut self) -> bool {
+        self.driver.editor().is_some()
+    }
+
+    pub fn editor_open(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// Show the plugin's own window, or bring it to the front.
+    pub fn open_editor(&mut self, title: &str) -> Result<()> {
+        if let Some(w) = &self.window {
+            w.focus();
+            return Ok(());
+        }
+        let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
+        let window = Window::new(title)?;
+        let (w, h) = editor.attach(window.parent())?;
+        window.resize(w, h);
+        window.show();
+        self.window = Some(window);
+        Ok(())
+    }
+
+    pub fn close_editor(&mut self) {
+        if let Some(w) = self.window.take() {
+            if let Some(e) = self.driver.editor() {
+                e.detach();
+            }
+            drop(w);
+        }
+    }
+}
+
+impl Drop for Plugin {
+    fn drop(&mut self) {
+        self.close_editor();
+    }
+}

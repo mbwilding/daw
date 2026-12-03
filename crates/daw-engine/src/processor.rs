@@ -152,9 +152,19 @@ impl Click {
 }
 
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
-fn run_chain(chain: &mut [(usize, daw_dsp::Fx)], buf: &mut [f32], watch: u64, node: u64, taps: &mut rtrb::Producer<f32>, shared: &Shared) {
-    for (k, fx) in chain.iter_mut() {
-        fx.process(buf);
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], watch: u64, node: u64, taps: &mut rtrb::Producer<f32>, shared: &Shared) {
+    for (k, stage) in chain.iter_mut() {
+        let fx = match stage {
+            crate::graph::Stage::Builtin(fx) => {
+                fx.process(buf);
+                Some(fx)
+            }
+            crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
+                assert_no_alloc::permit_alloc(|| p.process(buf, &[]));
+                None
+            }
+            crate::graph::Stage::Plugin { .. } => continue,
+        };
         if watch != node | *k as u64 {
             continue;
         }
@@ -163,7 +173,7 @@ fn run_chain(chain: &mut [(usize, daw_dsp::Fx)], buf: &mut [f32], watch: u64, no
                 let _ = taps.push(0.5 * (f[0] + f[1]));
             }
         }
-        let (changes, count) = fx.changes();
+        let (changes, count) = fx.map_or(([0.0; daw_dsp::METERS], 0), |f| f.changes());
         for (slot, v) in shared.changes.iter().zip(changes) {
             slot.store(v.to_bits(), Ordering::Relaxed);
         }
@@ -428,6 +438,7 @@ impl Processor {
                         crate::graph::adopt_chain(&mut node.fx, &mut old.fx);
                     }
                     crate::graph::adopt_chain(&mut graph.master_fx, &mut self.graph.master_fx);
+                    graph.adopt_plugins(&mut self.graph);
                     let old = std::mem::replace(&mut self.graph, graph);
                     self.discard(Garbage::Graph(old));
                 }

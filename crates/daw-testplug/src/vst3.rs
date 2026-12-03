@@ -1,0 +1,311 @@
+use crate::{GAIN, GAIN_RANGE, MODE, Settings};
+use std::cell::Cell;
+use std::ffi::{c_char, c_void};
+use std::sync::Arc;
+use vst3::Steinberg::Vst::*;
+use vst3::Steinberg::*;
+use vst3::{Class, ComPtr, ComRef, ComWrapper, uid};
+
+fn copy8(src: &str, dst: &mut [c_char]) {
+    for (d, b) in dst.iter_mut().zip(src.bytes().chain(std::iter::once(0))) {
+        *d = b as c_char;
+    }
+}
+
+fn copy16(src: &str, dst: &mut [TChar]) {
+    for (d, c) in dst.iter_mut().zip(src.encode_utf16().chain(std::iter::once(0))) {
+        *d = c as TChar;
+    }
+}
+
+fn plain(id: u32, n: f64) -> f64 {
+    match id {
+        GAIN => GAIN_RANGE.0 + (GAIN_RANGE.1 - GAIN_RANGE.0) * n,
+        _ => (n * 2.0).round(),
+    }
+}
+
+fn normal(id: u32, v: f64) -> f64 {
+    match id {
+        GAIN => (v - GAIN_RANGE.0) / (GAIN_RANGE.1 - GAIN_RANGE.0),
+        _ => v / 2.0,
+    }
+}
+
+unsafe fn read_all(stream: *mut IBStream) -> String {
+    let Some(s) = (unsafe { ComRef::from_raw(stream) }) else { return String::new() };
+    let mut out = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        let mut n = 0;
+        unsafe { s.read(buf.as_mut_ptr() as *mut c_void, buf.len() as i32, &mut n) };
+        if n <= 0 {
+            break;
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+struct Processor {
+    settings: Arc<Settings>,
+}
+
+impl Class for Processor {
+    type Interfaces = (IComponent, IAudioProcessor);
+}
+
+impl Processor {
+    const CID: TUID = uid(0x5A1D0001, 0x44415754, 0x47414E31, 0x00000001);
+}
+
+impl IPluginBaseTrait for Processor {
+    unsafe fn initialize(&self, _: *mut FUnknown) -> tresult {
+        kResultOk
+    }
+    unsafe fn terminate(&self) -> tresult {
+        kResultOk
+    }
+}
+
+impl IComponentTrait for Processor {
+    unsafe fn getControllerClassId(&self, cid: *mut TUID) -> tresult {
+        unsafe { *cid = Controller::CID };
+        kResultOk
+    }
+    unsafe fn setIoMode(&self, _: IoMode) -> tresult {
+        kResultOk
+    }
+    unsafe fn getBusCount(&self, media: MediaType, _: BusDirection) -> i32 {
+        (media == MediaTypes_::kAudio as MediaType) as i32
+    }
+    unsafe fn getBusInfo(&self, media: MediaType, dir: BusDirection, index: i32, bus: *mut BusInfo) -> tresult {
+        if media != MediaTypes_::kAudio as MediaType || index != 0 {
+            return kInvalidArgument;
+        }
+        let bus = unsafe { &mut *bus };
+        bus.mediaType = media;
+        bus.direction = dir;
+        bus.channelCount = 2;
+        copy16("Main", &mut bus.name);
+        bus.busType = BusTypes_::kMain as BusType;
+        bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
+        kResultOk
+    }
+    unsafe fn getRoutingInfo(&self, _: *mut RoutingInfo, _: *mut RoutingInfo) -> tresult {
+        kNotImplemented
+    }
+    unsafe fn activateBus(&self, _: MediaType, _: BusDirection, _: i32, _: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn setActive(&self, _: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        if self.settings.load(&unsafe { read_all(state) }) { kResultOk } else { kResultFalse }
+    }
+    unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        let Some(s) = (unsafe { ComRef::from_raw(state) }) else { return kInvalidArgument };
+        let text = self.settings.save();
+        let mut n = 0;
+        unsafe { s.write(text.as_ptr() as *mut c_void, text.len() as i32, &mut n) };
+        kResultOk
+    }
+}
+
+impl IAudioProcessorTrait for Processor {
+    unsafe fn setBusArrangements(&self, inputs: *mut SpeakerArrangement, n_in: i32, outputs: *mut SpeakerArrangement, n_out: i32) -> tresult {
+        if n_in == 1 && n_out == 1 && unsafe { *inputs == SpeakerArr::kStereo && *outputs == SpeakerArr::kStereo } { kResultTrue } else { kResultFalse }
+    }
+    unsafe fn getBusArrangement(&self, _: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
+        if index != 0 {
+            return kInvalidArgument;
+        }
+        unsafe { *arr = SpeakerArr::kStereo };
+        kResultOk
+    }
+    unsafe fn canProcessSampleSize(&self, size: i32) -> tresult {
+        if size == SymbolicSampleSizes_::kSample32 { kResultOk } else { kNotImplemented }
+    }
+    unsafe fn getLatencySamples(&self) -> u32 {
+        0
+    }
+    unsafe fn setupProcessing(&self, _: *mut ProcessSetup) -> tresult {
+        kResultOk
+    }
+    unsafe fn setProcessing(&self, _: TBool) -> tresult {
+        kResultOk
+    }
+    unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        let d = unsafe { &*data };
+        if let Some(changes) = unsafe { ComRef::from_raw(d.inputParameterChanges) } {
+            for i in 0..unsafe { changes.getParameterCount() } {
+                let Some(q) = (unsafe { ComRef::from_raw(changes.getParameterData(i)) }) else { continue };
+                let id = unsafe { q.getParameterId() };
+                let (mut offset, mut value) = (0, 0.0);
+                if unsafe { q.getPoint(q.getPointCount() - 1, &mut offset, &mut value) } == kResultOk {
+                    self.settings.set(id, plain(id, value));
+                }
+            }
+        }
+        if d.numInputs < 1 || d.numOutputs < 1 {
+            return kResultOk;
+        }
+        let g = self.settings.factor();
+        let n = d.numSamples as usize;
+        unsafe {
+            let (i, o) = (&*d.inputs, &*d.outputs);
+            for c in 0..2 {
+                let src = std::slice::from_raw_parts(*i.__field0.channelBuffers32.add(c), n);
+                let dst = std::slice::from_raw_parts_mut(*o.__field0.channelBuffers32.add(c), n);
+                for (d, s) in dst.iter_mut().zip(src) {
+                    *d = s * g;
+                }
+            }
+        }
+        kResultOk
+    }
+    unsafe fn getTailSamples(&self) -> u32 {
+        0
+    }
+}
+
+struct Controller {
+    values: [Cell<f64>; 2],
+}
+
+impl Class for Controller {
+    type Interfaces = (IEditController,);
+}
+
+impl Controller {
+    const CID: TUID = uid(0x5A1D0002, 0x44415754, 0x47414E31, 0x00000002);
+}
+
+impl IPluginBaseTrait for Controller {
+    unsafe fn initialize(&self, _: *mut FUnknown) -> tresult {
+        kResultOk
+    }
+    unsafe fn terminate(&self) -> tresult {
+        kResultOk
+    }
+}
+
+impl IEditControllerTrait for Controller {
+    unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
+        let s = Settings::default();
+        if !s.load(&unsafe { read_all(state) }) {
+            return kResultFalse;
+        }
+        for id in [GAIN, MODE] {
+            self.values[id as usize].set(normal(id, s.get(id)));
+        }
+        kResultOk
+    }
+    unsafe fn setState(&self, _: *mut IBStream) -> tresult {
+        kResultOk
+    }
+    unsafe fn getState(&self, _: *mut IBStream) -> tresult {
+        kResultOk
+    }
+    unsafe fn getParameterCount(&self) -> i32 {
+        2
+    }
+    unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
+        let info = unsafe { &mut *info };
+        let (name, steps) = match index {
+            0 => ("Gain", 0),
+            1 => ("Mode", 2),
+            _ => return kInvalidArgument,
+        };
+        info.id = index as u32;
+        copy16(name, &mut info.title);
+        copy16(name, &mut info.shortTitle);
+        copy16("", &mut info.units);
+        info.stepCount = steps;
+        info.defaultNormalizedValue = normal(index as u32, 0.0);
+        info.unitId = 0;
+        info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate;
+        kResultOk
+    }
+    unsafe fn getParamStringByValue(&self, id: u32, n: f64, s: *mut String128) -> tresult {
+        copy16(&Settings::text(id, plain(id, n)), unsafe { &mut *s });
+        kResultOk
+    }
+    unsafe fn getParamValueByString(&self, _: u32, _: *mut TChar, _: *mut f64) -> tresult {
+        kNotImplemented
+    }
+    unsafe fn normalizedParamToPlain(&self, id: u32, n: f64) -> f64 {
+        plain(id, n)
+    }
+    unsafe fn plainParamToNormalized(&self, id: u32, v: f64) -> f64 {
+        normal(id, v)
+    }
+    unsafe fn getParamNormalized(&self, id: u32) -> f64 {
+        self.values.get(id as usize).map_or(0.0, |v| v.get())
+    }
+    unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
+        match self.values.get(id as usize) {
+            Some(v) => {
+                v.set(value);
+                kResultOk
+            }
+            None => kInvalidArgument,
+        }
+    }
+    unsafe fn setComponentHandler(&self, _: *mut IComponentHandler) -> tresult {
+        kResultOk
+    }
+    unsafe fn createView(&self, _: FIDString) -> *mut IPlugView {
+        std::ptr::null_mut()
+    }
+}
+
+struct Factory;
+
+impl Class for Factory {
+    type Interfaces = (IPluginFactory,);
+}
+
+impl IPluginFactoryTrait for Factory {
+    unsafe fn getFactoryInfo(&self, info: *mut PFactoryInfo) -> tresult {
+        let info = unsafe { &mut *info };
+        copy8("daw", &mut info.vendor);
+        copy8("", &mut info.url);
+        copy8("", &mut info.email);
+        info.flags = PFactoryInfo_::FactoryFlags_::kUnicode;
+        kResultOk
+    }
+    unsafe fn countClasses(&self) -> i32 {
+        2
+    }
+    unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
+        let info = unsafe { &mut *info };
+        let (cid, category) = match index {
+            0 => (Processor::CID, "Audio Module Class"),
+            1 => (Controller::CID, "Component Controller Class"),
+            _ => return kInvalidArgument,
+        };
+        info.cid = cid;
+        info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances;
+        copy8(category, &mut info.category);
+        copy8("Test Gain", &mut info.name);
+        kResultOk
+    }
+    unsafe fn createInstance(&self, cid: FIDString, iid: FIDString, obj: *mut *mut c_void) -> tresult {
+        let made: Option<ComPtr<FUnknown>> = match unsafe { *(cid as *const TUID) } {
+            Processor::CID => ComWrapper::new(Processor { settings: Arc::default() }).to_com_ptr(),
+            Controller::CID => ComWrapper::new(Controller { values: [Cell::new(normal(GAIN, 0.0)), Cell::new(0.0)] }).to_com_ptr(),
+            _ => None,
+        };
+        match made {
+            Some(p) => unsafe { ((*(*p.as_ptr()).vtbl).queryInterface)(p.as_ptr(), iid as *mut TUID, obj) },
+            None => kInvalidArgument,
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
+    ComWrapper::new(Factory).to_com_ptr::<IPluginFactory>().map_or(std::ptr::null_mut(), |p| p.into_raw())
+}

@@ -1,0 +1,79 @@
+//! A gain plugin exported as CLAP, VST2 and VST3 from one library, for the host's tests.
+//! Gain is in dB; Mode is a stepped switch that does nothing but round trip.
+
+mod clap;
+mod vst2;
+mod vst3;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const GAIN: u32 = 0;
+pub const MODE: u32 = 1;
+pub const GAIN_RANGE: (f64, f64) = (-60.0, 12.0);
+pub const MODES: [&str; 3] = ["Clean", "Warm", "Hot"];
+
+/// The plugin's settings, shared between its threads.
+#[derive(Default)]
+pub struct Settings {
+    gain: AtomicU64,
+    mode: AtomicU64,
+}
+
+impl Settings {
+    pub fn get(&self, id: u32) -> f64 {
+        match id {
+            GAIN => f64::from_bits(self.gain.load(Ordering::Relaxed)),
+            MODE => f64::from_bits(self.mode.load(Ordering::Relaxed)),
+            _ => 0.0,
+        }
+    }
+
+    pub fn set(&self, id: u32, v: f64) {
+        match id {
+            GAIN => self.gain.store(v.clamp(GAIN_RANGE.0, GAIN_RANGE.1).to_bits(), Ordering::Relaxed),
+            MODE => self.mode.store(v.round().clamp(0.0, 2.0).to_bits(), Ordering::Relaxed),
+            _ => {}
+        }
+    }
+
+    pub fn text(id: u32, v: f64) -> String {
+        match id {
+            GAIN => format!("{v:.1} dB"),
+            _ => MODES[(v.round() as usize).min(2)].to_string(),
+        }
+    }
+
+    pub fn save(&self) -> String {
+        format!("gain={}\nmode={}\n", self.get(GAIN), self.get(MODE))
+    }
+
+    pub fn load(&self, text: &str) -> bool {
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("gain", v)) => self.set(GAIN, v.parse().unwrap_or(0.0)),
+                Some(("mode", v)) => self.set(MODE, v.parse().unwrap_or(0.0)),
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    pub fn factor(&self) -> f32 {
+        10f32.powf(self.get(GAIN) as f32 / 20.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_through_text() {
+        let s = Settings::default();
+        s.set(GAIN, -6.0);
+        s.set(MODE, 2.0);
+        let r = Settings::default();
+        assert!(r.load(&s.save()));
+        assert_eq!((r.get(GAIN), r.get(MODE)), (-6.0, 2.0));
+    }
+}

@@ -9,14 +9,16 @@ pub const TAIL_SECS: f64 = 1.0;
 const CHUNK: usize = 4096;
 
 /// Render the whole project to interleaved stereo, faster than real time, with the
-/// metronome and loop off. `progress` hears 0 to 1 as it goes.
-pub fn render(project: &Project, rate: u32, clips: impl Fn(&Path) -> Option<Arc<Clip>>, mut progress: impl FnMut(f32)) -> Vec<f32> {
+/// metronome and loop off. Plugins load from `catalog` with the settings the project saved.
+/// `progress` hears 0 to 1 as it goes.
+pub fn render(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, mut progress: impl FnMut(f32)) -> Vec<f32> {
     let project = Project { metronome: false, looping: false, ..project.clone() };
     let frames = ((project.end() + TAIL_SECS) * rate as f64).ceil() as usize;
-    let plan = crate::graph::compile(&project, rate as f64, 0, &clips);
+    let plan = crate::graph::compile(&project, rate as f64, 0, &clips, &mut |_| None);
     let regions: Vec<_> = plan.nodes.iter().flat_map(|n| &n.items).collect();
     let _pins: Vec<_> = regions.iter().map(|r| r.clip.pin()).collect();
     let (mut engine, mut processor) = Engine::offline(&project, rate);
+    engine.set_catalog(catalog.clone());
     engine.sync(&project, clips);
     engine.play();
     let mut out = vec![0.0f32; frames * 2];

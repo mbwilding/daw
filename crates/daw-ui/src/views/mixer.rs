@@ -1,6 +1,6 @@
 use super::{DragFrom, menus};
 use crate::app::State;
-use crate::kit::{self, Gesture, Meter, Palette, caption, chip, icon, meter, scale, unavailable};
+use crate::kit::{self, Gesture, Meter, Palette, caption, chip, icon, meter, scale};
 use crate::theme::*;
 use daw_core::{Edit, FxSlot, PluginFormat, Project, Track, TrackId};
 use rune_ui::{Color, Drag, El, LineCap, Path, Shape, Tx, canvas, col, el, memo, row, text};
@@ -128,13 +128,13 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
                 .child(row().gap(6.0).center_y().child(el().size(18.0, 2.0).fill(TEXT_2)).child(text("Output").font(SMALL).color(DIM)))
                 .child(row().gap(6.0).center_y().child(el().size(18.0, 1.0).fill(DIM)).child(text("Send").font(SMALL).color(DIM)))
                 .child(el().w(8.0))
-                .children([("Built-in", PluginFormat::Builtin), ("CLAP", PluginFormat::Clap), ("VST3", PluginFormat::Vst3), ("AU", PluginFormat::Au), ("VST", PluginFormat::Vst2)].into_iter().map(|(n, f)| legend(n, format_color(f)))),
+                .children(PluginFormat::ALL.into_iter().filter(|&f| daw_engine::daw_host::supports(f)).map(|f| legend(f.label(), format_color(f)))),
         )
 }
 
-fn insert_list(fx: &[FxSlot], owner: &str) -> El {
+fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>) -> El {
     col().gap(4.0).h(4.0 * 28.0 + 14.0).child(caption("Inserts")).children(fx.iter().map(|f| {
-        let c = format_color(f.format);
+        let c = if s.plugin_problem(f).is_some() { GHOST } else { format_color(f.format) };
         row()
             .h(24.0)
             .px(7.0)
@@ -147,7 +147,19 @@ fn insert_list(fx: &[FxSlot], owner: &str) -> El {
             .child(kit::dot(c, 6.0))
             .child(text(f.name.clone()).font(SMALL).color(TEXT_2).truncate())
     }))
-    .child(unavailable(row().h(24.0).center().radius(6.0).border(1.0, white(0.07)).role("button").label(format!("Add insert to {owner}")).child(text("+").font(SMALL).color(GHOST)), "Plugin hosting is coming in a later phase"))
+    .child(
+        row()
+            .key(format!("insert-add-{}", id.map_or(0, |t| t.0)))
+            .h(24.0)
+            .center()
+            .radius(6.0)
+            .border(1.0, white(0.07))
+            .hover_fill(white(0.05))
+            .role("button")
+            .label(format!("Add insert to {owner}"))
+            .child(text("+").font(SMALL).color(GHOST))
+            .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::add_menu(s, id, tx)),
+    )
 }
 
 fn send_list(p: &Project, t: Option<&Track>, color: Color) -> El {
@@ -239,7 +251,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .border(1.0, if selected { color.alpha(0.66) } else { white(0.07) })
         .child(el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)))
         .child(col().gap(2.0).child(text(name.clone()).font(NAME).color(TEXT).truncate()).child(text(sub).font(SUB).color(FAINT).truncate()))
-        .child(insert_list(fx, &name))
+        .child(insert_list(s, fx, &name, id))
         .child(send_list(&s.project, track, color))
         .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2).w(30.0)))
         .child(fader_area)

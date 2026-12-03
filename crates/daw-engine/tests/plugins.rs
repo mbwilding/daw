@@ -1,0 +1,104 @@
+//! Hosted plugins in the engine's chains, using the test gain plugin as CLAP.
+
+use daw_core::{FxSlot, Item, PluginFormat, PluginRef, Project};
+use daw_engine::daw_host::{self, Catalog, Format};
+use daw_engine::{Engine, Processor};
+use daw_media::Clip;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+fn installed() -> PathBuf {
+    let release = !cfg!(debug_assertions);
+    let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+    let mut cmd = std::process::Command::new(env!("CARGO"));
+    cmd.args(["build", "-p", "daw-testplug"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+    if release {
+        cmd.arg("--release");
+    }
+    assert!(cmd.status().unwrap().success(), "couldn't build the test plugin");
+    let name = if cfg!(windows) { "daw_testplug.dll" } else if cfg!(target_os = "macos") { "libdaw_testplug.dylib" } else { "libdaw_testplug.so" };
+    let lib = target.join(if release { "release" } else { "debug" }).join(name);
+    let dir = std::env::temp_dir().join("daw-engine-tests").join(std::process::id().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Test Gain.clap");
+    std::fs::copy(lib, &path).unwrap();
+    path
+}
+
+fn level(p: &mut Processor) -> f32 {
+    let mut out = vec![0.0; 1024 * 2];
+    p.process(&mut out, 2);
+    out[1000]
+}
+
+#[test]
+fn plugins_run_in_chains_and_keep_their_instance_across_edits() {
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], failed: Vec::new() };
+
+    let mut project = Project { metronome: false, ..Default::default() };
+    for _ in 0..2 {
+        let mut t = project.new_track();
+        t.items.push(Item::audio("dc.wav", 0.0, 1.0));
+        project.tracks.push(t);
+    }
+    project.tracks[1].volume_db = -200.0;
+    let mut r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+    r.params.0.push(("Gain".into(), -6.0));
+    let key = r.instance;
+    let mut slot = FxSlot::plugin(&info.name, PluginFormat::Clap, r);
+    slot.bypass = true;
+    project.tracks[0].fx.push(slot);
+
+    let source = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![1.0; 48_000], vec![1.0; 48_000]]));
+    let (mut engine, mut proc) = Engine::offline(&project, 48_000);
+    engine.set_catalog(catalog);
+    engine.sync(&project, |_| Some(source.clone()));
+    engine.play();
+    let dry = level(&mut proc);
+    assert!(dry > 0.1);
+    assert!(engine.plugin(key).is_some(), "a bypassed plugin still loads");
+
+    project.tracks[0].fx[0].bypass = false;
+    engine.sync(&project, |_| Some(source.clone()));
+    let wet = level(&mut proc);
+    assert!((wet / dry - 0.501).abs() < 0.01, "the saved gain applies: {}", wet / dry);
+
+    engine.plugin(key).unwrap().set(0, -20.0);
+    engine.poll();
+    let quieter = level(&mut proc);
+    assert!((quieter / dry - 0.1).abs() < 0.005, "a change reaches the running plugin: {}", quieter / dry);
+
+    let moved = project.tracks[0].fx.remove(0);
+    project.tracks[1].fx.push(moved);
+    project.tracks[1].volume_db = 0.0;
+    project.tracks[0].volume_db = -200.0;
+    engine.sync(&project, |_| Some(source.clone()));
+    let after = level(&mut proc);
+    assert!((after / dry - 0.1).abs() < 0.005, "the same instance runs on its new track: {}", after / dry);
+
+    engine.capture(&mut project);
+    let saved = project.tracks[1].fx[0].plugin.as_ref().unwrap();
+    assert_eq!(saved.params.get("Gain"), Some(-20.0));
+    assert!(!saved.state.is_empty());
+
+    project.tracks[1].fx.clear();
+    engine.sync(&project, |_| Some(source.clone()));
+    level(&mut proc);
+    engine.poll();
+    assert!(engine.plugin(key).is_none());
+}
+
+#[test]
+fn a_plugin_that_isnt_installed_passes_audio_through_and_says_why() {
+    let mut project = Project { metronome: false, ..Default::default() };
+    let r = PluginRef::new("com.example.gone", "", None);
+    let key = r.instance;
+    project.master.fx.push(FxSlot::plugin("Gone", PluginFormat::Clap, r));
+    let (mut engine, _proc) = Engine::offline(&project, 48_000);
+    engine.sync(&project, |_| None);
+    assert!(engine.plugin(key).is_none());
+    assert!(engine.plugin_error(key).unwrap().contains("isn't installed"));
+}

@@ -53,20 +53,65 @@ pub struct Node {
     pub live: bool,
     /// The external port and channel the track's MIDI goes to, set by the engine.
     pub out: Option<(u8, u8)>,
-    /// Active built-in effects, each with its slot in the track's chain.
-    pub fx: Vec<(usize, daw_dsp::Fx)>,
+    /// The track's effects, each with its slot in the chain.
+    pub fx: Vec<(usize, Stage)>,
 }
 
-/// The built-ins of a chain that aren't bypassed, ready to run.
-pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64) -> Vec<(usize, daw_dsp::Fx)> {
-    slots.iter().enumerate().filter(|(_, s)| !s.bypass).filter_map(|(k, s)| Some((k, daw_dsp::Fx::new(s.builtin.as_ref()?, rate as f32, bpm as f32)))).collect()
+/// One effect in a chain.
+#[allow(clippy::large_enum_variant)]
+pub enum Stage {
+    Builtin(daw_dsp::Fx),
+    /// A hosted plugin. It stays in the graph while bypassed so it keeps running state, and
+    /// `run` is only filled for a new instance: a running one moves over from the old graph.
+    Plugin { key: u64, bypass: bool, run: Option<daw_host::Processor> },
 }
 
-/// Hand running effect state from `old` to the same slots in `new`.
-pub fn adopt_chain(new: &mut [(usize, daw_dsp::Fx)], old: &mut [(usize, daw_dsp::Fx)]) {
-    for (k, fx) in new.iter_mut() {
-        if let Some((_, o)) = old.iter_mut().find(|(j, _)| j == k) {
+/// Makes a processor for a newly added plugin slot. `None` leaves the slot out, for a plugin
+/// that failed to load, `Some(None)` keeps one that is already running.
+pub type Plugins<'a> = dyn FnMut(&daw_core::FxSlot) -> Option<Option<daw_host::Processor>> + 'a;
+
+/// A chain's effects ready to run: built-ins that aren't bypassed, and every plugin.
+pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64, plugins: &mut Plugins) -> Vec<(usize, Stage)> {
+    slots
+        .iter()
+        .enumerate()
+        .filter_map(|(k, s)| match &s.plugin {
+            Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s)? })),
+            None if s.bypass => None,
+            None => Some((k, Stage::Builtin(daw_dsp::Fx::new(s.builtin.as_ref()?, rate as f32, bpm as f32)))),
+        })
+        .collect()
+}
+
+/// Hand running built-in state from `old` to the same slots in `new`.
+pub fn adopt_chain(new: &mut [(usize, Stage)], old: &mut [(usize, Stage)]) {
+    for (k, stage) in new.iter_mut() {
+        let Stage::Builtin(fx) = stage else { continue };
+        if let Some((_, Stage::Builtin(o))) = old.iter_mut().find(|(j, s)| j == k && matches!(s, Stage::Builtin(_))) {
             fx.adopt(o);
+        }
+    }
+}
+
+impl Graph {
+    fn stages(&mut self) -> impl Iterator<Item = &mut Stage> {
+        self.nodes.iter_mut().flat_map(|n| n.fx.iter_mut()).chain(self.master_fx.iter_mut()).map(|(_, s)| s)
+    }
+
+    /// Move running plugins from the graph being replaced, wherever they sit now, and stop
+    /// the ones left behind so they can be dropped off the audio thread.
+    pub fn adopt_plugins(&mut self, old: &mut Graph) {
+        for stage in self.stages() {
+            let Stage::Plugin { key, run: run @ None, .. } = stage else { continue };
+            *run = old.stages().find_map(|s| match s {
+                Stage::Plugin { key: k, run, .. } if k == key && run.is_some() => run.take(),
+                _ => None,
+            });
+        }
+        for stage in old.stages() {
+            if let Stage::Plugin { run: Some(p), .. } = stage {
+                p.stop();
+            }
         }
     }
 }
@@ -99,10 +144,10 @@ pub struct Graph {
     pub loop_whole: bool,
     pub monitoring: bool,
     pub armed: bool,
-    pub master_fx: Vec<(usize, daw_dsp::Fx)>,
+    pub master_fx: Vec<(usize, Stage)>,
 }
 
-pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Graph {
+pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Graph {
     let count = project.tracks.len().min(MAX_TRACKS);
     let mut nodes: Vec<(usize, Node)> = project.tracks[..count]
         .iter()
@@ -156,7 +201,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 let c = t.input.channel as usize;
                 (c, t.input.stereo.then_some(c + 1))
             });
-            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx: chain(&t.fx, sample_rate, project.tempo.bpm) })
+            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx: chain(&t.fx, sample_rate, project.tempo.bpm, plugins) })
         })
         .collect();
     nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
@@ -179,7 +224,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         looping: repeat.is_some(),
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
         loop_whole: whole,
-        master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm),
+        master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm, plugins),
     }
 }
 
@@ -197,7 +242,7 @@ mod tests {
         let (folder, child, grandchild) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
         p.track_mut(child).unwrap().parent = Some(folder);
         p.track_mut(grandchild).unwrap().parent = Some(child);
-        let g = compile(&p, 48_000.0, 1, &|_| None);
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
         let order: Vec<usize> = g.nodes.iter().map(|n| n.slot).collect();
         assert_eq!(order, vec![2, 1, 0]);
         assert_eq!(g.nodes[0].parent, Some(1));

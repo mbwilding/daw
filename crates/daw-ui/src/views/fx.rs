@@ -6,11 +6,53 @@ use crate::app::State;
 use crate::kit::{Gesture, NumberRange, chip, meter, text_button};
 use crate::theme::*;
 use daw_core::fx::{Builtin, Param};
-use daw_core::{Edit, FxSlot, TrackId};
+use daw_core::{Edit, FxSlot, PluginFormat, TrackId};
+use daw_engine::daw_host::{self, PluginInfo};
 use daw_engine::{WATCH_HIGH, WATCH_LOW};
 use rune_ui::{Color, El, ElementShader, PopupItem, PopupMenu, Shape, ShaderSpec, ShaderUniforms, Tx, canvas, col, el, row, text};
 
 pub const RACK_W: f32 = 200.0;
+const PARAMS_PER_ROW: usize = 8;
+const MAX_PARAMS: usize = 256;
+
+/// What the editor shows of the focused plugin, read on poll since reading needs the plugin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginPanel {
+    pub key: u64,
+    pub has_editor: bool,
+    pub editor_open: bool,
+    pub(crate) values: Vec<f64>,
+    pub params: Vec<PanelParam>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PanelParam {
+    pub index: usize,
+    pub name: String,
+    pub text: String,
+    /// From 0 to 1 across the parameter's range.
+    pub value: f64,
+    pub default: f64,
+}
+
+impl PluginPanel {
+    fn read(key: u64, p: &mut daw_host::Plugin, old: Option<&PluginPanel>) -> PluginPanel {
+        let (has_editor, editor_open) = (p.has_editor(), p.editor_open());
+        let values = p.values().to_vec();
+        if let Some(o) = old.filter(|o| o.key == key && o.values == values) {
+            return PluginPanel { has_editor, editor_open, ..o.clone() };
+        }
+        let infos = p.params().to_vec();
+        let params = infos
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| !i.hidden)
+            .take(MAX_PARAMS)
+            .map(|(index, i)| PanelParam { index, name: i.name.clone(), text: p.text(index), value: i.normalise(values[index]), default: i.normalise(i.default) })
+            .collect();
+        PluginPanel { key, has_editor, editor_open, values, params }
+    }
+}
 /// The gain change meters' full scale, in dB.
 pub const CHANGE_DB: f32 = 24.0;
 
@@ -40,6 +82,50 @@ impl State {
                 f(b);
             }
         })
+    }
+
+    pub fn add_plugin(&mut self, owner: Option<TrackId>, format: PluginFormat, id: &str) {
+        let Some(info) = self.catalog.plugins.iter().find(|p| p.format == format && p.id == id).cloned() else { return };
+        self.change_chain(owner, &format!("Add {}", info.name), Gesture::Step, |fx| fx.push(FxSlot::plugin(info.name.clone(), info.format, info.reference())));
+        self.fx_focus = Some(self.chain(owner).len().saturating_sub(1));
+    }
+
+    /// The instance key of the plugin in a chain's slot.
+    fn plugin_key(&self, owner: Option<TrackId>, slot: usize) -> Option<u64> {
+        Some(self.chain(owner).get(slot)?.plugin.as_ref()?.instance)
+    }
+
+    /// Read the focused plugin's parameters again. Returns whether anything shown changed.
+    pub fn plugin_panel_poll(&mut self) -> bool {
+        let key = (self.dock == crate::app::Dock::Fx).then(|| self.fx_owner()).flatten().and_then(|o| self.plugin_key(o, self.focused_fx(o)?));
+        let old = self.plugin_panel.take();
+        let next = key.and_then(|key| Some(PluginPanel::read(key, self.engine.as_mut()?.plugin(key)?, old.as_ref())));
+        let changed = next != old;
+        self.plugin_panel = next;
+        changed
+    }
+
+    pub fn set_plugin_param(&mut self, key: u64, index: usize, value: f64) {
+        let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
+        let Some(v) = p.params().get(index).map(|i| i.denormalise(value)) else { return };
+        p.set(index, v);
+        self.plugin_panel_poll();
+    }
+
+    pub fn open_plugin_editor(&mut self, owner: Option<TrackId>, slot: usize) {
+        let Some(key) = self.plugin_key(owner, slot) else { return };
+        let place = owner.and_then(|id| self.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
+        let title = format!("{} · {place}", self.chain(owner)[slot].name);
+        let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return };
+        if let Err(e) = p.open_editor(&title) {
+            self.notice = Some(format!("Couldn't open the plugin's window: {}", e.0));
+        }
+        self.plugin_panel_poll();
+    }
+
+    /// Why a plugin slot isn't running, if it isn't.
+    pub fn plugin_problem(&self, slot: &FxSlot) -> Option<&str> {
+        self.engine.as_ref()?.plugin_error(slot.plugin.as_ref()?.instance)
     }
 
     pub fn add_fx(&mut self, owner: Option<TrackId>, kind: &str) {
@@ -189,13 +275,82 @@ fn knobs(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
     row().gap(24.0).child(grid).children(reduction)
 }
 
-fn add_menu(owner: Option<TrackId>, tx: &mut Tx) {
-    let menu = Builtin::KINDS.iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(*k, *k)));
+fn plugin_item(p: &PluginInfo) -> PopupItem {
+    PopupItem::new(format!("plugin|{:?}|{}", p.format, p.id), p.name.clone())
+}
+
+/// One format's plugins, split by vendor once there are too many to scan by eye.
+fn plugin_menu(list: &[&PluginInfo]) -> PopupMenu {
+    if list.len() <= 16 {
+        return PopupMenu::new().items(list.iter().map(|p| plugin_item(p)));
+    }
+    let mut vendors: std::collections::BTreeMap<String, Vec<&PluginInfo>> = Default::default();
+    for p in list {
+        vendors.entry(if p.vendor.trim().is_empty() { "Other".into() } else { p.vendor.clone() }).or_default().push(p);
+    }
+    vendors.into_iter().fold(PopupMenu::new(), |m, (v, ps)| m.submenu(v, PopupMenu::new().items(ps.into_iter().map(plugin_item))))
+}
+
+pub fn add_menu(s: &State, owner: Option<TrackId>, tx: &mut Tx) {
+    let mut menu = Builtin::KINDS.iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(*k, *k)));
+    let usable: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| !p.instrument && daw_host::supports(p.format)).collect();
+    if !usable.is_empty() {
+        menu = menu.separator();
+    }
+    for f in PluginFormat::ALL.into_iter().filter(|&f| f != PluginFormat::Builtin) {
+        let list: Vec<&PluginInfo> = usable.iter().copied().filter(|p| p.format == f).collect();
+        if !list.is_empty() {
+            menu = menu.submenu(f.label(), plugin_menu(&list));
+        }
+    }
+    let scanning = s.plugin_scan.is_some();
+    menu = menu.separator().item(PopupItem::new("rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }).enabled(!scanning));
     tx.popup_menu(menu, "fx-add", move |s: &mut State, picked, _| {
-        if let Some(kind) = picked {
-            s.add_fx(owner, kind);
+        let Some(picked) = picked else { return };
+        if picked == "rescan" {
+            return s.rescan_plugins();
+        }
+        match picked.split_once('|').map(|(_, rest)| rest.split_once('|')) {
+            Some(Some((format, id))) => {
+                if let Some(f) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) {
+                    s.add_plugin(owner, f, id);
+                }
+            }
+            _ => s.add_fx(owner, picked),
         }
     });
+}
+
+fn plugin_knob(key: u64, p: &PanelParam) -> El {
+    let index = p.index;
+    let face = col()
+        .w(84.0)
+        .gap(3.0)
+        .py(6.0)
+        .px(6.0)
+        .radius(8.0)
+        .fill(white(0.035))
+        .border(1.0, white(0.07))
+        .hover_fill(white(0.07))
+        .child(text(p.name.clone()).font(TINY).color(FAINT).truncate())
+        .child(text(p.text.clone()).font(MONO).color(TEXT).truncate());
+    let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.default };
+    crate::kit::drag_number(&format!("plugin-{key}-{index}"), p.value, range, face, &p.name, move |s: &mut State, v, _| s.set_plugin_param(key, index, v))
+}
+
+fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El {
+    if let Some(problem) = s.plugin_problem(f) {
+        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT)).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT));
+    }
+    let r = f.plugin.as_ref();
+    let vendor = r.map(|r| r.vendor.clone()).filter(|v| !v.is_empty());
+    let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT).grow(1.0);
+    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return about };
+    let key = panel.key;
+    let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL)).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
+    let rows = panel.params.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|p| plugin_knob(key, p))));
+    let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(8.0).center_y().child(about).children(window)).child(params)
 }
 
 fn rack_row(key: String, name: String, sub: Option<String>, color: Color, on: bool, focused: bool) -> El {
@@ -230,7 +385,8 @@ fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let slots = chain.iter().enumerate().map(|(k, f)| {
         let color = super::mixer::format_color(f.format);
         let focused = focus == Some(k);
-        let item = rack_row(format!("fx-slot-{k}"), f.name.clone(), None, color, !f.bypass, focused).on_press(move |s: &mut State| s.fx_focus = Some(k));
+        let sub = s.plugin_problem(f).map(|_| "Not loaded".to_string());
+        let item = rack_row(format!("fx-slot-{k}"), f.name.clone(), sub, color, !f.bypass, focused).on_press(move |s: &mut State| s.fx_focus = Some(k));
         let power = text_button(&format!("fx-on-{k}"), if f.bypass { "○" } else { "●" }, (!f.bypass).then_some(color)).on_press(move |s: &mut State| {
             s.change_chain(owner, "Bypass", Gesture::Step, |fx| {
                 if let Some(x) = fx.get_mut(k) {
@@ -266,7 +422,7 @@ fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         .child(header)
         .children(instrument)
         .child(col().key("fx-rack").grow(1.0).min_h(0.0).gap(5.0).scroll(rune_ui::ScrollSpec::default()).children(slots))
-        .child(text_button("fx-add", "+ Add effect", Some(TEAL)).on_press_tx(move |_: &mut State, tx: &mut Tx| add_menu(owner, tx)))
+        .child(text_button("fx-add", "+ Add effect", Some(TEAL)).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, tx)))
 }
 
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
@@ -278,7 +434,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     };
     let Some(f) = s.chain(owner).get(k) else { return el() };
     let body = match &f.builtin {
-        None => text("Plugin hosting arrives in a later phase.").font(SMALL).color(FAINT),
+        None => plugin_body(s, owner, k, f),
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
         Some(Builtin::Multiband(m)) => super::multiband::view(s, owner, k, m),
         Some(b) => knobs(s, owner, k, b),

@@ -34,6 +34,9 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Format::F32)]
         format: Format,
     },
+    /// List the plugins in one file, for a scan that keeps each plugin in its own process.
+    #[command(hide = true)]
+    ScanPlugin { format: String, path: PathBuf },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -107,6 +110,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Command::ScanPlugin { format, path }) => daw_ui::plugins::scan_one(&format, &path),
         None => {
             daw_ui::run(daw_ui::Options { project: cli.project, rune });
             ExitCode::SUCCESS

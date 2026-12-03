@@ -1,0 +1,706 @@
+//! CLAP plugins.
+
+use crate::audio::{Audio, Event, Io};
+use crate::editor::{Editable, Parent};
+use crate::library::{self, field, text};
+use crate::queue::AudioEnd;
+use crate::{Error, Format, Idle, ParamInfo, PluginInfo, Result, err, threads};
+use clap_sys::audio_buffer::clap_audio_buffer;
+use clap_sys::entry::clap_plugin_entry;
+use clap_sys::events::*;
+use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::gui::*;
+use clap_sys::ext::latency::*;
+use clap_sys::ext::log::*;
+use clap_sys::ext::params::*;
+use clap_sys::ext::state::*;
+use clap_sys::ext::thread_check::*;
+use clap_sys::factory::plugin_factory::*;
+use clap_sys::host::clap_host;
+use clap_sys::id::clap_id;
+use clap_sys::plugin::*;
+use clap_sys::process::*;
+use clap_sys::stream::*;
+use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+struct Entry {
+    entry: *const clap_plugin_entry,
+    _lib: libloading::Library,
+}
+
+unsafe impl Send for Entry {}
+unsafe impl Sync for Entry {}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(deinit) = (*self.entry).deinit {
+                deinit();
+            }
+        }
+    }
+}
+
+static ENTRIES: Mutex<Vec<(PathBuf, Weak<Entry>)>> = Mutex::new(Vec::new());
+
+/// The library's entry, initialised once however many instances share it.
+fn entry(path: &Path) -> Result<Arc<Entry>> {
+    let mut cache = ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|(_, w)| w.strong_count() > 0);
+    if let Some(e) = cache.iter().find(|(p, _)| p == path).and_then(|(_, w)| w.upgrade()) {
+        return Ok(e);
+    }
+    let lib = library::open(path)?;
+    let entry = unsafe { lib.get::<*const clap_plugin_entry>(b"clap_entry\0") }.map(|s| *s).map_err(|_| Error("not a CLAP plugin".into()))?;
+    let e = unsafe { &*entry };
+    if !clap_version_is_compatible(e.clap_version) {
+        return err("made for an incompatible version of CLAP");
+    }
+    let c = CString::new(path.to_string_lossy().as_bytes()).unwrap_or_default();
+    if !unsafe { e.init.is_some_and(|f| f(c.as_ptr())) } {
+        return err("the plugin failed to start");
+    }
+    let e = Arc::new(Entry { entry, _lib: lib });
+    cache.push((path.to_path_buf(), Arc::downgrade(&e)));
+    Ok(e)
+}
+
+fn factory(e: &Entry) -> Result<&clap_plugin_factory> {
+    let f = unsafe { (*e.entry).get_factory.map(|g| g(CLAP_PLUGIN_FACTORY_ID.as_ptr())) }.unwrap_or(std::ptr::null()) as *const clap_plugin_factory;
+    if f.is_null() { err("the plugin has no plugin factory") } else { Ok(unsafe { &*f }) }
+}
+
+unsafe fn features(mut p: *const *const c_char) -> Vec<String> {
+    let mut out = Vec::new();
+    while !p.is_null() && unsafe { !(*p).is_null() } {
+        out.push(unsafe { text(*p) });
+        p = unsafe { p.add(1) };
+    }
+    out
+}
+
+pub fn describe(path: &Path) -> Result<Vec<PluginInfo>> {
+    let e = entry(path)?;
+    let f = factory(&e)?;
+    let count = unsafe { f.get_plugin_count.map_or(0, |c| c(f)) };
+    let mut out = Vec::new();
+    for i in 0..count {
+        let d = unsafe { f.get_plugin_descriptor.map_or(std::ptr::null(), |g| g(f, i)) };
+        let Some(d) = (unsafe { d.as_ref() }) else { continue };
+        let features = unsafe { features(d.features) };
+        out.push(PluginInfo {
+            format: Format::Clap,
+            id: unsafe { text(d.id) },
+            name: unsafe { text(d.name) },
+            vendor: unsafe { text(d.vendor) },
+            version: unsafe { text(d.version) },
+            path: path.to_path_buf(),
+            instrument: features.iter().any(|f| f == "instrument"),
+        });
+    }
+    Ok(out)
+}
+
+/// What the plugin asked of us, from whichever thread.
+#[derive(Default)]
+struct Requests {
+    callback: AtomicBool,
+    flush: AtomicBool,
+    rescan: AtomicBool,
+    dirty: AtomicBool,
+    resize: AtomicU64,
+}
+
+struct Host {
+    raw: clap_host,
+    requests: Requests,
+}
+
+static NAME: &CStr = c"daw";
+
+fn requests<'a>(host: *const clap_host) -> Option<&'a Requests> {
+    unsafe { host.as_ref().and_then(|h| (h.host_data as *const Requests).as_ref()) }
+}
+
+unsafe extern "C" fn get_extension(_: *const clap_host, id: *const c_char) -> *const c_void {
+    let id = unsafe { CStr::from_ptr(id) };
+    if id == CLAP_EXT_THREAD_CHECK {
+        &THREAD_CHECK as *const _ as _
+    } else if id == CLAP_EXT_LOG {
+        &LOG as *const _ as _
+    } else if id == CLAP_EXT_PARAMS {
+        &PARAMS as *const _ as _
+    } else if id == CLAP_EXT_STATE {
+        &STATE as *const _ as _
+    } else if id == CLAP_EXT_LATENCY {
+        &LATENCY as *const _ as _
+    } else if id == CLAP_EXT_GUI {
+        &GUI as *const _ as _
+    } else if id == CLAP_EXT_AUDIO_PORTS {
+        &AUDIO_PORTS as *const _ as _
+    } else {
+        std::ptr::null()
+    }
+}
+
+unsafe extern "C" fn request_restart(_: *const clap_host) {}
+unsafe extern "C" fn request_process(_: *const clap_host) {}
+unsafe extern "C" fn request_callback(h: *const clap_host) {
+    if let Some(r) = requests(h) {
+        r.callback.store(true, Ordering::Release);
+    }
+}
+
+unsafe extern "C" fn is_main_thread(_: *const clap_host) -> bool {
+    threads::is_main()
+}
+unsafe extern "C" fn is_audio_thread(_: *const clap_host) -> bool {
+    threads::is_audio()
+}
+static THREAD_CHECK: clap_host_thread_check = clap_host_thread_check { is_main_thread: Some(is_main_thread), is_audio_thread: Some(is_audio_thread) };
+
+unsafe extern "C" fn log(_: *const clap_host, severity: clap_log_severity, msg: *const c_char) {
+    if severity >= CLAP_LOG_WARNING {
+        eprintln!("[clap] {}", unsafe { text(msg) });
+    }
+}
+static LOG: clap_host_log = clap_host_log { log: Some(log) };
+
+unsafe extern "C" fn rescan(h: *const clap_host, _: clap_param_rescan_flags) {
+    if let Some(r) = requests(h) {
+        r.rescan.store(true, Ordering::Release);
+    }
+}
+unsafe extern "C" fn clear(_: *const clap_host, _: clap_id, _: clap_param_clear_flags) {}
+unsafe extern "C" fn request_flush(h: *const clap_host) {
+    if let Some(r) = requests(h) {
+        r.flush.store(true, Ordering::Release);
+    }
+}
+static PARAMS: clap_host_params = clap_host_params { rescan: Some(rescan), clear: Some(clear), request_flush: Some(request_flush) };
+
+unsafe extern "C" fn mark_dirty(h: *const clap_host) {
+    if let Some(r) = requests(h) {
+        r.dirty.store(true, Ordering::Release);
+    }
+}
+static STATE: clap_host_state = clap_host_state { mark_dirty: Some(mark_dirty) };
+
+unsafe extern "C" fn latency_changed(_: *const clap_host) {}
+static LATENCY: clap_host_latency = clap_host_latency { changed: Some(latency_changed) };
+
+unsafe extern "C" fn resize_hints_changed(_: *const clap_host) {}
+unsafe extern "C" fn request_resize(h: *const clap_host, w: u32, height: u32) -> bool {
+    requests(h).inspect(|r| r.resize.store((w as u64) << 32 | height as u64, Ordering::Release)).is_some()
+}
+unsafe extern "C" fn request_show(_: *const clap_host) -> bool {
+    false
+}
+unsafe extern "C" fn request_hide(_: *const clap_host) -> bool {
+    false
+}
+unsafe extern "C" fn closed(_: *const clap_host, _: bool) {}
+static GUI: clap_host_gui = clap_host_gui { resize_hints_changed: Some(resize_hints_changed), request_resize: Some(request_resize), request_show: Some(request_show), request_hide: Some(request_hide), closed: Some(closed) };
+
+unsafe extern "C" fn rescan_flag_supported(_: *const clap_host, _: u32) -> bool {
+    false
+}
+unsafe extern "C" fn ports_rescan(_: *const clap_host, _: u32) {}
+static AUDIO_PORTS: clap_host_audio_ports = clap_host_audio_ports { is_rescan_flag_supported: Some(rescan_flag_supported), rescan: Some(ports_rescan) };
+
+/// One plugin instance, shared by its main thread and audio thread halves. Whichever lets
+/// go last shuts it down, which the engine arranges to be on the main thread.
+struct Instance {
+    plugin: *const clap_plugin,
+    params: *const clap_plugin_params,
+    state: *const clap_plugin_state,
+    ports: *const clap_plugin_audio_ports,
+    latency: *const clap_plugin_latency,
+    gui: *const clap_plugin_gui,
+    active: AtomicBool,
+    gui_open: AtomicBool,
+    host: Box<Host>,
+    _entry: Arc<Entry>,
+}
+
+unsafe impl Send for Instance {}
+unsafe impl Sync for Instance {}
+
+impl Instance {
+    fn p(&self) -> &clap_plugin {
+        unsafe { &*self.plugin }
+    }
+
+    unsafe fn ext<T>(plugin: *const clap_plugin, id: &CStr) -> *const T {
+        unsafe { (*plugin).get_extension.map_or(std::ptr::null(), |g| g(plugin, id.as_ptr())) as *const T }
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        unsafe {
+            if self.gui_open.load(Ordering::Acquire)
+                && let Some(destroy) = self.gui.as_ref().and_then(|g| g.destroy)
+            {
+                destroy(self.plugin);
+            }
+            if self.active.load(Ordering::Acquire)
+                && let Some(deactivate) = self.p().deactivate
+            {
+                deactivate(self.plugin);
+            }
+            if let Some(destroy) = self.p().destroy {
+                destroy(self.plugin);
+            }
+        }
+    }
+}
+
+pub struct Driver {
+    inst: Arc<Instance>,
+}
+
+/// Events for the plugin, in time order.
+struct Events {
+    list: Vec<*const clap_event_header>,
+}
+
+unsafe extern "C" fn events_size(list: *const clap_input_events) -> u32 {
+    unsafe { (&*((*list).ctx as *const Events)).list.len() as u32 }
+}
+
+unsafe extern "C" fn events_get(list: *const clap_input_events, index: u32) -> *const clap_event_header {
+    unsafe { (&*((*list).ctx as *const Events)).list.get(index as usize).copied().unwrap_or(std::ptr::null()) }
+}
+
+fn event_list(events: &Events) -> clap_input_events {
+    clap_input_events { ctx: events as *const Events as *mut c_void, size: Some(events_size), get: Some(events_get) }
+}
+
+/// Parameter changes the plugin sends back while flushing on the main thread.
+unsafe extern "C" fn collect(list: *const clap_output_events, e: *const clap_event_header) -> bool {
+    unsafe {
+        if (*e).space_id == CLAP_CORE_EVENT_SPACE_ID && (*e).type_ == CLAP_EVENT_PARAM_VALUE {
+            let v = &*(e as *const clap_event_param_value);
+            (*((*list).ctx as *mut Vec<(u32, f64)>)).push((v.param_id, v.value));
+        }
+    }
+    true
+}
+
+unsafe extern "C" fn report(list: *const clap_output_events, e: *const clap_event_header) -> bool {
+    unsafe {
+        if (*e).space_id == CLAP_CORE_EVENT_SPACE_ID && (*e).type_ == CLAP_EVENT_PARAM_VALUE {
+            let v = &*(e as *const clap_event_param_value);
+            (*((*list).ctx as *mut AudioEnd)).report(v.param_id, v.value);
+        }
+    }
+    true
+}
+
+fn param_event(id: u32, value: f64, time: u32) -> clap_event_param_value {
+    clap_event_param_value {
+        header: clap_event_header { size: size_of::<clap_event_param_value>() as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_: CLAP_EVENT_PARAM_VALUE, flags: 0 },
+        param_id: id,
+        cookie: std::ptr::null_mut(),
+        note_id: -1,
+        port_index: -1,
+        channel: -1,
+        key: -1,
+        value,
+    }
+}
+
+unsafe extern "C" fn write(s: *const clap_ostream, buf: *const c_void, size: u64) -> i64 {
+    unsafe {
+        let out = &mut *((*s).ctx as *mut Vec<u8>);
+        out.extend_from_slice(std::slice::from_raw_parts(buf as *const u8, size as usize));
+    }
+    size as i64
+}
+
+unsafe extern "C" fn read(s: *const clap_istream, buf: *mut c_void, size: u64) -> i64 {
+    unsafe {
+        let src = &mut *((*s).ctx as *mut &[u8]);
+        let n = (size as usize).min(src.len());
+        std::ptr::copy_nonoverlapping(src.as_ptr(), buf as *mut u8, n);
+        *src = &src[n..];
+        n as i64
+    }
+}
+
+impl Driver {
+    pub fn open(info: &PluginInfo) -> Result<Driver> {
+        let e = entry(&info.path)?;
+        let f = factory(&e)?;
+        let mut host = Box::new(Host {
+            raw: clap_host {
+                clap_version: CLAP_VERSION,
+                host_data: std::ptr::null_mut(),
+                name: NAME.as_ptr(),
+                vendor: NAME.as_ptr(),
+                url: c"".as_ptr(),
+                version: c"0.1".as_ptr(),
+                get_extension: Some(get_extension),
+                request_restart: Some(request_restart),
+                request_process: Some(request_process),
+                request_callback: Some(request_callback),
+            },
+            requests: Requests::default(),
+        });
+        host.raw.host_data = &host.requests as *const Requests as *mut c_void;
+        let id = CString::new(info.id.as_bytes()).map_err(|_| Error("bad plugin id".into()))?;
+        let plugin = unsafe { f.create_plugin.map_or(std::ptr::null(), |c| c(f, &host.raw, id.as_ptr())) };
+        if plugin.is_null() {
+            return err(format!("the library has no plugin {}", info.id));
+        }
+        if !unsafe { (*plugin).init.is_some_and(|i| i(plugin)) } {
+            unsafe {
+                if let Some(d) = (*plugin).destroy {
+                    d(plugin);
+                }
+            }
+            return err("the plugin failed to start");
+        }
+        let inst = unsafe {
+            Instance {
+                plugin,
+                params: Instance::ext(plugin, CLAP_EXT_PARAMS),
+                state: Instance::ext(plugin, CLAP_EXT_STATE),
+                ports: Instance::ext(plugin, CLAP_EXT_AUDIO_PORTS),
+                latency: Instance::ext(plugin, CLAP_EXT_LATENCY),
+                gui: Instance::ext(plugin, CLAP_EXT_GUI),
+                active: AtomicBool::new(false),
+                gui_open: AtomicBool::new(false),
+                host,
+                _entry: e,
+            }
+        };
+        Ok(Driver { inst: Arc::new(inst) })
+    }
+
+    fn params_ext(&self) -> Option<&clap_plugin_params> {
+        unsafe { self.inst.params.as_ref() }
+    }
+
+    fn flush(&self, events: &[clap_event_param_value]) -> Vec<(u32, f64)> {
+        let mut changes = Vec::new();
+        let Some(flush) = self.params_ext().and_then(|p| p.flush) else { return changes };
+        let list = Events { list: events.iter().map(|e| &e.header as *const _).collect() };
+        let inp = event_list(&list);
+        let out = clap_output_events { ctx: &mut changes as *mut _ as *mut c_void, try_push: Some(collect) };
+        unsafe { flush(self.inst.plugin, &inp, &out) };
+        changes
+    }
+
+    fn ports(&self, is_input: bool) -> Vec<(u32, bool)> {
+        let Some(p) = (unsafe { self.inst.ports.as_ref() }) else { return vec![(2, true)] };
+        let n = unsafe { p.count.map_or(0, |c| c(self.inst.plugin, is_input)) };
+        (0..n)
+            .filter_map(|i| {
+                let mut info: clap_audio_port_info = unsafe { std::mem::zeroed() };
+                unsafe { p.get?(self.inst.plugin, i, is_input, &mut info) }.then_some((info.channel_count, info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0))
+            })
+            .collect()
+    }
+}
+
+impl crate::Driver for Driver {
+    fn params(&mut self) -> Vec<ParamInfo> {
+        let Some(p) = self.params_ext() else { return Vec::new() };
+        let n = unsafe { p.count.map_or(0, |c| c(self.inst.plugin)) };
+        (0..n)
+            .filter_map(|i| {
+                let mut info: clap_param_info = unsafe { std::mem::zeroed() };
+                if !unsafe { p.get_info?(self.inst.plugin, i, &mut info) } {
+                    return None;
+                }
+                let stepped = info.flags & CLAP_PARAM_IS_STEPPED != 0;
+                Some(ParamInfo {
+                    id: info.id,
+                    name: field(&info.name),
+                    min: info.min_value,
+                    max: info.max_value,
+                    default: info.default_value,
+                    steps: if stepped { ((info.max_value - info.min_value).round() as u32).max(1) } else { 0 },
+                    hidden: info.flags & (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY) != 0,
+                })
+            })
+            .collect()
+    }
+
+    fn value(&mut self, id: u32) -> Option<f64> {
+        let get = self.params_ext()?.get_value?;
+        let mut v = 0.0;
+        unsafe { get(self.inst.plugin, id, &mut v) }.then_some(v)
+    }
+
+    fn set_value(&mut self, id: u32, value: f64, active: bool) -> f64 {
+        if !active {
+            self.flush(&[param_event(id, value, 0)]);
+        }
+        value
+    }
+
+    fn text(&mut self, id: u32, value: f64) -> Option<String> {
+        let f = self.params_ext()?.value_to_text?;
+        let mut buf = [0 as c_char; 256];
+        unsafe { f(self.inst.plugin, id, value, buf.as_mut_ptr(), buf.len() as u32) }.then(|| field(&buf))
+    }
+
+    fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>> {
+        let Some(save) = (unsafe { self.inst.state.as_ref() }).and_then(|s| s.save) else { return Ok(Vec::new()) };
+        let mut bytes = Vec::new();
+        let s = clap_ostream { ctx: &mut bytes as *mut _ as *mut c_void, write: Some(write) };
+        if unsafe { save(self.inst.plugin, &s) } { Ok(vec![("state".into(), bytes)]) } else { err("the plugin couldn't save its state") }
+    }
+
+    fn load(&mut self, parts: &[(String, Vec<u8>)]) -> Result<()> {
+        let Some((_, bytes)) = parts.iter().find(|(k, _)| k == "state") else { return Ok(()) };
+        let Some(load) = (unsafe { self.inst.state.as_ref() }).and_then(|s| s.load) else { return err("the plugin can't load saved state") };
+        let mut src: &[u8] = bytes;
+        let s = clap_istream { ctx: &mut src as *mut _ as *mut c_void, read: Some(read) };
+        if unsafe { load(self.inst.plugin, &s) } { Ok(()) } else { err("the plugin couldn't load its saved state") }
+    }
+
+    fn activate(&mut self, rate: f64, max_frames: u32, queue: AudioEnd) -> Result<Box<dyn Audio>> {
+        let ins = self.ports(true);
+        let outs = self.ports(false);
+        let ok = unsafe { self.inst.p().activate.is_some_and(|a| a(self.inst.plugin, rate, 1, max_frames)) };
+        if !ok {
+            return err("the plugin couldn't start processing");
+        }
+        self.inst.active.store(true, Ordering::Release);
+        Ok(Box::new(ClapAudio::new(self.inst.clone(), queue, &ins, &outs, max_frames as usize)))
+    }
+
+    fn latency(&mut self) -> u32 {
+        unsafe { self.inst.latency.as_ref().and_then(|l| l.get).map_or(0, |g| g(self.inst.plugin)) }
+    }
+
+    fn idle(&mut self) -> Idle {
+        let r = &self.inst.host.requests;
+        if r.callback.swap(false, Ordering::AcqRel)
+            && let Some(f) = self.inst.p().on_main_thread
+        {
+            unsafe { f(self.inst.plugin) };
+        }
+        let mut idle = Idle { dirty: r.dirty.swap(false, Ordering::AcqRel), rescan: r.rescan.swap(false, Ordering::AcqRel), ..Idle::default() };
+        if r.flush.swap(false, Ordering::AcqRel) && !self.inst.active.load(Ordering::Acquire) {
+            idle.edits = self.flush(&[]).into_iter().map(|(id, v)| (id, v, v)).collect();
+        }
+        idle
+    }
+
+    fn editor(&mut self) -> Option<&mut dyn Editable> {
+        let gui = unsafe { self.inst.gui.as_ref() }?;
+        let supported = gui.is_api_supported.is_some_and(|f| unsafe { f(self.inst.plugin, api().as_ptr(), false) });
+        if supported { Some(self) } else { None }
+    }
+}
+
+fn api() -> &'static CStr {
+    if cfg!(windows) {
+        CLAP_WINDOW_API_WIN32
+    } else if cfg!(target_os = "macos") {
+        CLAP_WINDOW_API_COCOA
+    } else {
+        CLAP_WINDOW_API_X11
+    }
+}
+
+impl Editable for Driver {
+    fn attach(&mut self, parent: Parent) -> Result<(u32, u32)> {
+        let gui = unsafe { self.inst.gui.as_ref() }.ok_or_else(|| Error("no editor".into()))?;
+        let p = self.inst.plugin;
+        unsafe {
+            if !gui.create.is_some_and(|c| c(p, api().as_ptr(), false)) {
+                return err("the plugin couldn't open its window");
+            }
+            self.inst.gui_open.store(true, Ordering::Release);
+            let specific = match parent {
+                Parent::Win32(h) => clap_window_handle { win32: h },
+                Parent::Cocoa(v) => clap_window_handle { cocoa: v },
+                Parent::X11(x) => clap_window_handle { x11: x as _ },
+            };
+            let window = clap_window { api: api().as_ptr(), specific };
+            if !gui.set_parent.is_some_and(|s| s(p, &window)) {
+                self.detach();
+                return err("the plugin couldn't attach its window");
+            }
+            let (mut w, mut h) = (0, 0);
+            if !gui.get_size.is_some_and(|g| g(p, &mut w, &mut h)) {
+                (w, h) = (640, 480);
+            }
+            if let Some(show) = gui.show {
+                show(p);
+            }
+            Ok((w.max(1), h.max(1)))
+        }
+    }
+
+    fn detach(&mut self) {
+        let Some(gui) = (unsafe { self.inst.gui.as_ref() }) else { return };
+        if self.inst.gui_open.swap(false, Ordering::AcqRel) {
+            unsafe {
+                if let Some(hide) = gui.hide {
+                    hide(self.inst.plugin);
+                }
+                if let Some(destroy) = gui.destroy {
+                    destroy(self.inst.plugin);
+                }
+            }
+        }
+    }
+
+    fn requested_size(&mut self) -> Option<(u32, u32)> {
+        let packed = self.inst.host.requests.resize.swap(0, Ordering::AcqRel);
+        (packed != 0).then_some(((packed >> 32) as u32, packed as u32))
+    }
+}
+
+/// One audio port's buffers, and the pointers the plugin reads them through.
+struct Port {
+    bufs: Vec<Box<[f32]>>,
+    ptrs: Vec<*mut f32>,
+}
+
+impl Port {
+    fn new(channels: u32, frames: usize) -> Port {
+        let mut bufs: Vec<Box<[f32]>> = (0..channels).map(|_| vec![0.0; frames].into_boxed_slice()).collect();
+        let ptrs = bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        Port { bufs, ptrs }
+    }
+}
+
+const MAX_EVENTS: usize = 1024;
+
+struct ClapAudio {
+    inst: Arc<Instance>,
+    queue: AudioEnd,
+    started: bool,
+    ins: Vec<Port>,
+    outs: Vec<Port>,
+    main_in: Option<usize>,
+    main_out: Option<usize>,
+    in_bufs: Vec<clap_audio_buffer>,
+    out_bufs: Vec<clap_audio_buffer>,
+    params: Vec<clap_event_param_value>,
+    midi: Vec<clap_event_midi>,
+    events: Events,
+    steady: i64,
+}
+
+unsafe impl Send for ClapAudio {}
+
+/// The main port among a plugin's ports, or the first.
+fn main_port(ports: &[(u32, bool)]) -> Option<usize> {
+    ports.iter().position(|p| p.1).or((!ports.is_empty()).then_some(0))
+}
+
+impl ClapAudio {
+    fn new(inst: Arc<Instance>, queue: AudioEnd, ins: &[(u32, bool)], outs: &[(u32, bool)], frames: usize) -> Self {
+        let (main_in, main_out) = (main_port(ins), main_port(outs));
+        let mut ins: Vec<Port> = ins.iter().map(|&(c, _)| Port::new(c, frames)).collect();
+        let mut outs: Vec<Port> = outs.iter().map(|&(c, _)| Port::new(c, frames)).collect();
+        let buffer = |p: &mut Port| clap_audio_buffer { data32: p.ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: p.ptrs.len() as u32, latency: 0, constant_mask: 0 };
+        let in_bufs = ins.iter_mut().map(buffer).collect();
+        let out_bufs = outs.iter_mut().map(buffer).collect();
+        ClapAudio {
+            inst,
+            queue,
+            started: false,
+            ins,
+            outs,
+            main_in,
+            main_out,
+            in_bufs,
+            out_bufs,
+            params: Vec::with_capacity(MAX_EVENTS),
+            midi: Vec::with_capacity(MAX_EVENTS),
+            events: Events { list: Vec::with_capacity(MAX_EVENTS * 2) },
+            steady: 0,
+        }
+    }
+}
+
+impl Audio for ClapAudio {
+    fn process(&mut self, io: Io, events: &[Event]) {
+        let Io { input, output, frames } = io;
+        let [out_l, out_r] = output;
+        if !self.started {
+            self.started = unsafe { self.inst.p().start_processing.is_none_or(|s| s(self.inst.plugin)) };
+        }
+        if let Some(port) = self.main_in.and_then(|i| self.ins.get_mut(i)) {
+            match port.bufs.len() {
+                0 => {}
+                1 => port.bufs[0][..frames].iter_mut().enumerate().for_each(|(i, s)| *s = 0.5 * (input[0][i] + input[1][i])),
+                _ => {
+                    port.bufs[0][..frames].copy_from_slice(input[0]);
+                    port.bufs[1][..frames].copy_from_slice(input[1]);
+                }
+            }
+        }
+        self.params.clear();
+        self.midi.clear();
+        self.events.list.clear();
+        while self.params.len() < MAX_EVENTS
+            && let Some((id, v)) = self.queue.next()
+        {
+            self.params.push(param_event(id, v, 0));
+        }
+        for e in events.iter().take(MAX_EVENTS) {
+            self.midi.push(clap_event_midi {
+                header: clap_event_header { size: size_of::<clap_event_midi>() as u32, time: e.frame.min(frames.saturating_sub(1) as u32), space_id: CLAP_CORE_EVENT_SPACE_ID, type_: CLAP_EVENT_MIDI, flags: 0 },
+                port_index: 0,
+                data: e.data,
+            });
+        }
+        self.events.list.extend(self.params.iter().map(|e| &e.header as *const _));
+        self.events.list.extend(self.midi.iter().map(|e| &e.header as *const _));
+        let ok = self.started && {
+            let inp = event_list(&self.events);
+            let out = clap_output_events { ctx: &mut self.queue as *mut AudioEnd as *mut c_void, try_push: Some(report) };
+            let process = clap_process {
+                steady_time: self.steady,
+                frames_count: frames as u32,
+                transport: std::ptr::null(),
+                audio_inputs: self.in_bufs.as_ptr(),
+                audio_outputs: self.out_bufs.as_mut_ptr(),
+                audio_inputs_count: self.in_bufs.len() as u32,
+                audio_outputs_count: self.out_bufs.len() as u32,
+                in_events: &inp,
+                out_events: &out,
+            };
+            let status = unsafe { self.inst.p().process.map_or(CLAP_PROCESS_ERROR, |p| p(self.inst.plugin, &process)) };
+            status != CLAP_PROCESS_ERROR
+        };
+        self.steady += frames as i64;
+        match self.main_out.and_then(|i| self.outs.get(i)).filter(|_| ok) {
+            Some(port) if port.bufs.len() >= 2 => {
+                out_l.copy_from_slice(&port.bufs[0][..frames]);
+                out_r.copy_from_slice(&port.bufs[1][..frames]);
+            }
+            Some(port) if port.bufs.len() == 1 => {
+                out_l.copy_from_slice(&port.bufs[0][..frames]);
+                out_r.copy_from_slice(&port.bufs[0][..frames]);
+            }
+            _ => {
+                out_l.copy_from_slice(input[0]);
+                out_r.copy_from_slice(input[1]);
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        if std::mem::take(&mut self.started)
+            && let Some(stop) = self.inst.p().stop_processing
+        {
+            unsafe { stop(self.inst.plugin) };
+        }
+    }
+}
