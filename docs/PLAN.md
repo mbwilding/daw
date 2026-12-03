@@ -278,6 +278,18 @@ Across all formats:
 * Crash reporting (local, opt-in), docs, sample projects.
 * Status: CI builds zips for Windows x64 and arm64, macOS arm64 and Linux x64 and arm64, and publishes them as a GitHub release when the Release workflow is run by hand. A `portable` file beside the binary keeps settings and caches in a `data` folder next to it. A panic writes a crash report locally with a backtrace and recent log lines, mentioned once on the next start and opened from Help. File > Open the example song builds a 16 bar song from the built-in synth and effects, with a kick ducking the bass and pad through sidechained compressors and a reverb bus, so it plays with nothing beside the binary. Releases also carry installers: an Inno Setup `-setup.exe` for each Windows build, a `.dmg` of `daw.app` for macOS and a `.deb` for each Linux build. Windows signing, macOS Developer ID signing under the hardened runtime and notarisation run when their secrets are set, and are skipped otherwise.
 
+### Phase 9: Studio grade dynamics and EQ, Reaper stretch markers
+The built-ins grow to the depth of the FabFilter Pro range, in their own look: the same jobs and controls, not copies of their screens or names.
+* Shared parts first: one detector, gain computer, envelope, look-ahead and sidechain filter in `daw-dsp` that every dynamics effect uses, and shared editor components (band header, pickers, knob groups, displays, the settings accessor) so every editor looks and behaves the same.
+* EQ (Pro-Q): every band can be dynamic, with threshold, range, attack, release and an optional external key; bands can be soloed to hear them; EQ match takes a reference track's spectrum and places bands to match it; auto gain.
+* Compressor (Pro-C): styles (clean, classic, opto, vocal, mastering, bus, punch, pumping), range, hold, look-ahead, auto release, sidechain high and low cut, stereo link, mid and side, dry/wet mix and auto gain.
+* Gate (Pro-G): gate and expander with ratio, hysteresis, look-ahead, sidechain filters, a duck mode that flips it, and mix.
+* Limiter (Pro-L): styles, attack, release, look-ahead, true peak ceiling with oversampling, channel link, dither, and loudness metering (short-term and integrated LUFS, true peak).
+* Multiband (Pro-MB): per band look-ahead, mid or side placement, solo and an external key per band.
+* De-esser (Pro-DS), a new built-in: single voice or all-round mode, threshold, range, the band it listens to (split or wide), look-ahead, stereo link and listening to what it takes out.
+* Stretch markers that look and act like Reaper's: a line through the item with a rate handle at its top, rates written by each stretched stretch, markers coloured red where the audio plays faster and blue where slower, Reaper's default mouse modifiers for moving a marker (ignoring snap, moving the contents under it, moving a pair) and for dragging its rate (rippling, keeping later markers, moving the contents, both sides), Alt+click to remove, double click to reset the rate, Shift+W to add one at the cursor, all set from Options > Mouse modifiers.
+* Exit: every editor is built from the shared components, each effect's new controls are reachable over MCP through the `edit` schema, and old projects open with their effects sounding as before.
+
 ## Risks
 
 | Risk | Mitigation |
