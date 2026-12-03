@@ -270,7 +270,7 @@ pub fn root(s: &State, z: Sizes) -> El {
                     .radius(10.0)
                     .clip_rounded(10.0)
                     .fill(PANEL().alpha(0.92))
-                    .backdrop_blur(18.0)
+                    .backdrop_blur(crate::theme::blur(18.0))
                     .border(1.0, fg(0.1))
                     .shadow(10.0, 30.0, SHADOW())
                     .role("status")

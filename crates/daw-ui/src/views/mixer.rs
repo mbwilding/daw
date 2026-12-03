@@ -348,7 +348,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .padding(if docked { 8.0 } else { 10.0 })
         .radius(14.0)
         .fill(if master { STRIP_MASTER().alpha(0.82) } else { STRIP().alpha(0.74) })
-        .backdrop_blur(14.0)
+        .backdrop_blur(crate::theme::blur(14.0))
         .border(1.0, if s.device_hover == Some(target) { CYAN().alpha(0.8) } else if selected { color.alpha(0.66) } else { fg(0.07) })
         .child(el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)))
         .child(col().gap(2.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))

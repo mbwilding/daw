@@ -20,7 +20,7 @@ pub fn vrule(h: f32) -> El {
 
 /// A raised glass panel.
 pub fn card() -> El {
-    col().radius(14.0).fill(STRIP().alpha(0.74)).backdrop_blur(14.0).border(1.0, fg(0.07))
+    col().radius(14.0).fill(STRIP().alpha(0.74)).backdrop_blur(crate::theme::blur(14.0)).border(1.0, fg(0.07))
 }
 
 /// A recessed dark well for meters, spectra and readouts.

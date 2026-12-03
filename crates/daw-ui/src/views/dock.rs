@@ -306,14 +306,14 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
                 .on_press(|s: &mut State| s.toggle_dock()),
         );
     if !shown {
-        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(20.0).child(kit::hairline()).child(tabs.pb(6.0));
+        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(crate::theme::blur(20.0)).child(kit::hairline()).child(tabs.pb(6.0));
     }
     col()
         .key("docker")
         .w_full()
         .h(s.settings.sizes.dock(s.dock))
         .fill(SIDE().alpha(0.84))
-        .backdrop_blur(20.0)
+        .backdrop_blur(crate::theme::blur(20.0))
         .shadow(-18.0, 40.0, SHADOW())
         .child(edge(s.dock))
         .child(tabs)

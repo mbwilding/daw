@@ -173,7 +173,15 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     daw_core::Theme::Light => "theme-light",
                 }),
             )
-            .submenu("Colours", colours_menu(s)),
+            .submenu("Colours", colours_menu(s))
+            .submenu(
+                "Effects",
+                PopupMenu::picker([("effects-auto", "Automatic"), ("effects-full", "Full"), ("effects-low", "Low, to save power")], match s.settings.effects {
+                    daw_core::settings::Effects::Auto => "effects-auto",
+                    daw_core::settings::Effects::Full => "effects-full",
+                    daw_core::settings::Effects::Low => "effects-low",
+                }),
+            ),
         "Help" => PopupMenu::new().item(keyed(s, item("actions", "Actions and keys…"))).item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
@@ -252,6 +260,7 @@ pub enum Cmd {
     AutoMode(daw_core::Mode),
     Output(Option<u16>),
     Palette(Option<String>),
+    Effects(daw_core::settings::Effects),
     Macro(String),
     MacroRecord,
     TakeEnvelope,
@@ -319,6 +328,9 @@ impl Cmd {
             "record" => Cmd::Record,
             g if g.starts_with("grid-") => Cmd::Grid(crate::grid::Grid::parse(&g[5..])?),
             "snap" => Cmd::Snap,
+            "effects-auto" => Cmd::Effects(daw_core::settings::Effects::Auto),
+            "effects-full" => Cmd::Effects(daw_core::settings::Effects::Full),
+            "effects-low" => Cmd::Effects(daw_core::settings::Effects::Low),
             "theme-system" => Cmd::Theme(daw_core::Theme::System),
             "theme-dark" => Cmd::Theme(daw_core::Theme::Dark),
             "theme-light" => Cmd::Theme(daw_core::Theme::Light),
@@ -509,6 +521,12 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Snap => s.snap = !s.snap,
         Cmd::Theme(t) => {
             s.settings.theme = t;
+            s.save_settings();
+        }
+        Cmd::Effects(e) => {
+            s.settings.effects = e;
+            s.effects_dropped = false;
+            s.frame_pace = (0, 0.0);
             s.save_settings();
         }
         Cmd::Palette(p) => {

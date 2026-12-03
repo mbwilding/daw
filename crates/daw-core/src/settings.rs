@@ -26,6 +26,9 @@ pub struct Settings {
     pub record: RecordSettings,
     #[serde(default)]
     pub theme: Theme,
+    /// How much blur and glow the window draws.
+    #[serde(default, skip_serializing_if = "Effects::is_auto")]
+    pub effects: Effects,
     /// A colours file in the themes folder, by name, laid over the theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
@@ -72,6 +75,24 @@ pub struct Settings {
     /// "mod+shift+s", or none to leave an action without keys.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// How much blur and glow the window draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Effects {
+    /// Full, until playback can't keep up, then low.
+    #[default]
+    Auto,
+    Full,
+    /// No blur or glow, which is lighter on the graphics card and the battery.
+    Low,
+}
+
+impl Effects {
+    pub fn is_auto(&self) -> bool {
+        *self == Effects::Auto
+    }
 }
 
 /// Actions run one after another, by command id, under a name.

@@ -72,6 +72,10 @@ pub struct State {
     pub colours: Option<crate::palette::Watch>,
     /// The actions run so far while a macro records.
     pub macro_steps: Option<Vec<String>>,
+    /// Frames counted while playing, and the time they took, to judge whether effects should drop.
+    pub frame_pace: (u32, f32),
+    /// Effects dropped to low because playback couldn't keep up.
+    pub effects_dropped: bool,
     /// The browser's width or the dock's height when a drag to resize it began.
     pub resize_from: Option<f32>,
     /// Snapshots only: draw this panel's own window in place of the main one.
@@ -202,6 +206,8 @@ impl State {
             actions: None,
             colours: None,
             macro_steps: None,
+            frame_pace: (0, 0.0),
+            effects_dropped: false,
             resize_from: None,
             snap_window: None,
             save_name: TextEdit::new(""),
@@ -956,7 +962,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.notice_tick(t);
+    let mut rebuild = s.notice_tick(t) | s.pace_effects(dt);
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.palette_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;

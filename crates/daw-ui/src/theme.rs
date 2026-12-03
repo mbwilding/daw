@@ -167,7 +167,28 @@ pub const SCALE: TextStyle = TextStyle::new(8.0, 500.0).mono();
 pub const READOUT: TextStyle = TextStyle::new(12.0, 640.0).mono().features("'tnum' 1");
 
 pub fn glow(color: Color, blur: f32, alpha: f32) -> Shadow {
+    if low_effects() {
+        return Shadow { color: color.alpha(0.0), ..Shadow::default() };
+    }
     Shadow { blur, color: color.alpha(alpha), ..Shadow::default() }
+}
+
+static LOW_EFFECTS: AtomicBool = AtomicBool::new(false);
+
+/// Draw without blur and glow from now on, or with them.
+pub fn set_low_effects(on: bool) {
+    if LOW_EFFECTS.swap(on, Ordering::Relaxed) != on {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn low_effects() -> bool {
+    LOW_EFFECTS.load(Ordering::Relaxed)
+}
+
+/// A backdrop blur's strength, or none with low effects.
+pub fn blur(sigma: f32) -> f32 {
+    if low_effects() { 0.0 } else { sigma }
 }
 
 pub const fn rgb(c: Rgb) -> Color {

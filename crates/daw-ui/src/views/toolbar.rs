@@ -112,7 +112,7 @@ pub fn view(s: &State, width: f32) -> El {
         .gap(12.0)
         .center_y()
         .fill(PANEL().alpha(0.78))
-        .backdrop_blur(18.0)
+        .backdrop_blur(crate::theme::blur(18.0))
         .child(row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(format!("{}{dirty}", s.project.name)).font(BODY).color(TEXT_2()).max_w(200.0).truncate()))
         .child(menu_bar(width >= 1560.0))
         .child(el().grow(1.0))

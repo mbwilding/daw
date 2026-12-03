@@ -81,7 +81,36 @@ pub fn template() -> String {
     format!("# Colours for daw's dark and light themes, as #RRGGBB or #RRGGBBAA. Remove any to keep the\n# built-in one. Saving this file changes the open window straight away.\n{body}")
 }
 
+/// Frames below this rate while playing drop automatic effects to low.
+const SLOW_FPS: f32 = 30.0;
+const PACE_FRAMES: u32 = 120;
+
 impl State {
+    /// Follow the effects setting, dropping automatic effects when playback stutters.
+    pub fn pace_effects(&mut self, dt: f32) -> bool {
+        use daw_core::settings::Effects;
+        if self.settings.effects == Effects::Auto && !self.effects_dropped && self.playing && dt > 0.0 && dt < 0.1 {
+            let (n, sum) = &mut self.frame_pace;
+            *n += 1;
+            *sum += dt;
+            if *n >= PACE_FRAMES {
+                if *sum / *n as f32 > 1.0 / SLOW_FPS {
+                    self.effects_dropped = true;
+                    self.notice = Some("Blur and glow are off so playback stays smooth; Options > Effects brings them back".into());
+                }
+                self.frame_pace = (0, 0.0);
+            }
+        }
+        let low = match self.settings.effects {
+            Effects::Auto => self.effects_dropped,
+            Effects::Full => false,
+            Effects::Low => true,
+        };
+        let changed = crate::theme::low_effects() != low;
+        crate::theme::set_low_effects(low);
+        changed
+    }
+
     /// Load the colours file the settings name when it's new or has changed.
     pub fn palette_poll(&mut self) -> bool {
         let Some(name) = self.settings.palette.clone() else {
@@ -141,6 +170,23 @@ mod tests {
         assert_eq!(colours.len(), TOKENS.len() * 2);
         assert!(crate::theme::customise(&colours).is_empty());
         crate::theme::customise(&[]);
+    }
+
+    #[test]
+    fn automatic_effects_drop_when_playback_stutters_and_come_back_when_asked() {
+        let mut s = State::new();
+        s.playing = true;
+        for _ in 0..PACE_FRAMES {
+            s.pace_effects(1.0 / 60.0);
+        }
+        assert!(!s.effects_dropped, "60 fps keeps them");
+        for _ in 0..PACE_FRAMES {
+            s.pace_effects(1.0 / 20.0);
+        }
+        assert!(s.effects_dropped && crate::theme::low_effects());
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::Effects(daw_core::settings::Effects::Full));
+        s.pace_effects(1.0 / 60.0);
+        assert!(!crate::theme::low_effects());
     }
 
     #[test]
