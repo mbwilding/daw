@@ -37,6 +37,10 @@ impl<'de> Deserialize<'de> for Rgb {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ItemId(pub u64);
 
+/// The shortest and tallest a track's row can be, in points.
+pub const MIN_TRACK_H: f32 = 44.0;
+pub const MAX_TRACK_H: f32 = 400.0;
+
 pub const PALETTE: [Rgb; 8] = [
     Rgb(0xFF8A4C),
     Rgb(0xFF5C8A),
@@ -501,6 +505,9 @@ pub struct Track {
     /// Show the automation lanes under the track.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_automation: bool,
+    /// How tall the track's row is in the arrange view, in points, or the default height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
 }
 
 impl Track {
@@ -551,6 +558,7 @@ impl Track {
             sends: Vec::new(),
             automation: Vec::new(),
             show_automation: false,
+            height: None,
         }
     }
 }

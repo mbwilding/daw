@@ -136,8 +136,8 @@ pub fn images(s: &mut State) {
     s.drop_file = video_path;
 }
 
-/// The items demo with stretch markers on the drums' hits, one dragged late, and the vocal
-/// slowed down.
+/// The items demo with stretch markers on the drums' hits, one dragged late, the vocal slowed
+/// down, and the drums made taller and the bass shorter.
 pub fn stretch(s: &mut State) {
     items(s);
     let drums = crate::media::ItemRef { track: s.project.tracks[0].id, index: 0 };
@@ -150,9 +150,12 @@ pub fn stretch(s: &mut State) {
         s.set_item("Move stretch marker", drums, item);
     }
     s.item = Some(drums);
-    s.bars = 6.0;
+    s.bars = 1.5;
     let vox = crate::media::ItemRef { track: s.project.tracks[3].id, index: 0 };
     s.stretch_command(vox, "rate-0.75");
+    let (d, b) = (s.project.tracks[0].id, s.project.tracks[1].id);
+    s.edit("Track height", daw_core::Edit::Height { id: d, height: Some(140.0) });
+    s.edit("Track height", daw_core::Edit::Height { id: b, height: Some(48.0) });
 }
 
 /// A file dragged over the bass track before anything is known of it, and one dropped on the

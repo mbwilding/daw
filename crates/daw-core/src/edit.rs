@@ -21,6 +21,8 @@ pub enum Edit {
     Color { id: TrackId, color: Rgb },
     Parent { id: TrackId, parent: Option<TrackId> },
     Collapse { id: TrackId, on: bool },
+    /// Set how tall a track's row is in the arrange view, in points, or `None` for the default.
+    Height { id: TrackId, height: Option<f32> },
     /// Replace the FX chain of a track, or of the master with `None`.
     SetFx { owner: Option<TrackId>, fx: Vec<crate::project::FxSlot> },
     MasterVolume { db: f32 },
@@ -305,6 +307,7 @@ impl Edit {
             Edit::Rename { id, name } => swap(p, id, |t| &mut t.name, name, |id, name| Edit::Rename { id, name })?,
             Edit::Color { id, color } => swap(p, id, |t| &mut t.color, color, |id, color| Edit::Color { id, color })?,
             Edit::Collapse { id, on } => swap(p, id, |t| &mut t.collapsed, on, |id, on| Edit::Collapse { id, on })?,
+            Edit::Height { id, height } => swap(p, id, |t| &mut t.height, height.map(|h| h.clamp(crate::project::MIN_TRACK_H, crate::project::MAX_TRACK_H)), |id, height| Edit::Height { id, height })?,
             Edit::Parent { id, parent } => {
                 if let Some(to) = parent {
                     if to == id || p.is_ancestor(id, to) {
@@ -515,6 +518,16 @@ mod tests {
             p.tracks.push(t);
         }
         p
+    }
+
+    #[test]
+    fn a_track_height_stays_in_range_and_undoes() {
+        let mut p = with_tracks(1);
+        let id = p.tracks[0].id;
+        let undo = Edit::Height { id, height: Some(9000.0) }.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[0].height, Some(crate::project::MAX_TRACK_H));
+        undo.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[0].height, None);
     }
 
     #[test]

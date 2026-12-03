@@ -4,7 +4,7 @@ use super::devices::{DeviceDrag, Target};
 use crate::grid::Grid;
 use daw_core::tempo::{Line, Step};
 use crate::media::{DragMode, ItemDrag, ItemRef, MediaDrag};
-use crate::kit::{self, chip, ghost_button, icon, label};
+use crate::kit::{self, Gesture, chip, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::{Edit, Item, Project, Track, TrackId, mix};
 use daw_media::Status;
@@ -26,15 +26,23 @@ fn take_rows(t: &Track) -> usize {
 /// How much taller a track is while one of its MIDI items is edited in place.
 fn inline_extra(s: &State, t: &Track) -> f32 {
     let open = s.piano.inline.is_some_and(|id| t.items.iter().any(|i| i.id == id && i.notes().is_some()));
-    if open { super::piano::INLINE_BODY_H - WAVE_H } else { 0.0 }
+    if open { (super::piano::INLINE_BODY_H - wave_h(t)).max(0.0) } else { 0.0 }
 }
 
-/// An item's body under its name bar, at the normal track height.
-const WAVE_H: f32 = ROW_H - 10.0 - 18.0;
 
 /// A track's height in the arrange view, taller by its take lanes and an inline editor.
 fn row_h(s: &State, t: &Track) -> f32 {
-    ROW_H + take_rows(t) as f32 * TAKE_H + inline_extra(s, t)
+    base_h(t) + take_rows(t) as f32 * TAKE_H + inline_extra(s, t)
+}
+
+/// The track's own row height, without take lanes or an open piano roll.
+fn base_h(t: &Track) -> f32 {
+    t.height.unwrap_or(ROW_H)
+}
+
+/// How tall the track's items draw their waveforms.
+fn wave_h(t: &Track) -> f32 {
+    base_h(t) - 10.0 - 18.0
 }
 
 /// A track's whole height: its items, then any automation lanes.
@@ -461,7 +469,7 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
                 .gap(6.0)
                 .justify_center()
                 .child(row().gap(8.0).center_y().child(title.grow(1.0).min_w(0.0)).child(toggles))
-                .child(meter_row),
+                .children((base_h(t) >= 64.0).then_some(meter_row)),
         )
 }
 
@@ -618,9 +626,11 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
     let h = row_h(s, t) - 10.0;
     let name = item.take().map(|t| t.name.clone()).unwrap_or_default();
     let name = if item.takes.len() > 1 { format!("{name} · take {}/{}", item.active_take + 1, item.takes.len()) } else { name };
+    let name = if item.audio_path().is_some() && item.rate != 1.0 { format!("{name} · {}", rate_text(item.rate)) } else { name };
+    let name = if item.audio_path().is_some() && item.pitch != 0.0 { format!("{name} · {:+} st", item.pitch) } else { name };
     let live = audible && !item.muted;
     let status = item.audio_path().and_then(|path| s.media.status(path));
-    let wave_h = WAVE_H;
+    let wave_h = wave_h(t);
     let inline = s.piano.inline == Some(item.id);
     let lane = s.lives.lane_width.get();
     let visible = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
@@ -697,6 +707,7 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
                 .children(item.muted.then(|| text("M").font(TINY).color(INK()))),
         )
         .child(body)
+        .children(stretch_rates(s, item, w))
         .children(stretch_markers(s, r, item, w, wave_h, rows))
         .children(lanes)
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { t.fades(index) }, w, h, color))
@@ -849,6 +860,45 @@ fn fade_handle(r: ItemRef, mode: DragMode, x: f32, rows: &[TrackId]) -> El {
         .role("slider")
         .label(if mode == DragMode::FadeIn { "Fade in" } else { "Fade out" })
         .on_drag(drag_handler(r, mode, rows.to_vec()))
+}
+
+/// A playback rate as Reaper shows one: up to three decimals, then ×.
+fn rate_text(rate: f64) -> String {
+    let t = format!("{rate:.3}");
+    format!("{}×", t.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// Each stretched stretch between markers labelled with its playback rate, where there's room:
+/// cyan where it plays faster than the source, amber where slower.
+fn stretch_rates(s: &State, item: &Item, w: f32) -> Vec<El> {
+    if item.audio_path().is_none() || item.stretch.len() < 2 {
+        return Vec::new();
+    }
+    let (a, b) = (item.offset, item.offset + item.length);
+    item.stretch
+        .windows(2)
+        .enumerate()
+        .filter_map(|(k, pair)| {
+            let [m, n] = [pair[0], pair[1]];
+            let speed = (n.source - m.source) / (n.pos - m.pos);
+            let (p0, p1) = (m.pos.max(a), n.pos.min(b));
+            let (x0, x1) = (len_w(s, p0 - a), len_w(s, p1 - a).min(w));
+            if p1 <= p0 || x1 - x0 < 46.0 || (speed - 1.0).abs() < 0.0005 {
+                return None;
+            }
+            let tone = if speed > 1.0 { CYAN_TEXT() } else { AMBER_TEXT() };
+            Some(
+                row().key(format!("stretch-rate-{}-{k}", item.id.0))
+                    .absolute(x0 + 6.0, 20.0)
+                    .h(14.0)
+                    .px(4.0)
+                    .center_y()
+                    .radius(4.0)
+                    .fill(PANEL().alpha(0.7))
+                    .child(text(rate_text(speed)).font(TINY).color(tone)),
+            )
+        })
+        .collect()
 }
 
 /// The item's stretch markers inside it: a line through the waveform with a handle to drag it,
@@ -1067,7 +1117,8 @@ fn badge(what: &str, pct: Option<f32>, x: f32) -> El {
 
 /// A file dragged from the browser, or dropped and still loading, as it would land at `at`: an
 /// item with its waveform (as much as has loaded), video thumbnails or picture.
-fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f32, y: f32) -> El {
+fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f32, y: f32, row_h: f32) -> El {
+    let wave_h = row_h - 10.0 - 18.0;
     let image = daw_media::is_image(path);
     let known = if image { Some(crate::media::IMAGE_SECS) } else { s.media.length(path) };
     let length = known.unwrap_or(2.0);
@@ -1076,25 +1127,25 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     let (x, w) = (pos_x(s, at), len_w(s, length).max(if known.is_some() { 6.0 } else { 120.0 }));
     let lane = s.lives.lane_width.get();
     let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
-    let thumbs = (image || daw_media::is_video(path)).then(|| s.thumbs.get(path)).flatten().map(|strip| thumbnails(&strip, &item, w, (a, b), WAVE_H, if image { 0.9 } else { 0.5 }));
+    let thumbs = (image || daw_media::is_video(path)).then(|| s.thumbs.get(path)).flatten().map(|strip| thumbnails(&strip, &item, w, (a, b), wave_h, if image { 0.9 } else { 0.5 }));
     let peaks = s.media.get(path).map(|c| (std::sync::Arc::new(c.peaks.clone()), c.rate)).or_else(|| s.media.partial(path)).filter(|_| !image && b - a >= 1.0);
     let wave = peaks.map(|(peaks, rate)| {
         let span = (a as f64 / w as f64, b as f64 / w as f64);
-        canvas(waveform(&peaks, rate, &item, span, b - a, WAVE_H, CYAN().alpha(0.8))).absolute(a, 0.0).size(b - a, WAVE_H)
+        canvas(waveform(&peaks, rate, &item, span, b - a, wave_h, CYAN().alpha(0.8))).absolute(a, 0.0).size(b - a, wave_h)
     });
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     exact(
         col()
             .key(key)
             .absolute(x + x_offset, y)
-            .size(w, ROW_H - 10.0)
+            .size(w, row_h - 10.0)
             .radius(7.0)
             .clip_rounded(7.0)
             .fill(CYAN().alpha(0.14))
             .border(1.0, CYAN().alpha(0.7))
             .opacity(0.85)
             .child(row().h(18.0).px(6.0).center_y().child(text(name).font(TINY).color(CYAN_TEXT()).truncate()))
-            .child(el().w_full().h(WAVE_H).children(thumbs).children(wave).children(loading.then(|| loading_badge(s.media.progress(path), a)))),
+            .child(el().w_full().h(wave_h).children(thumbs).children(wave).children(loading.then(|| loading_badge(s.media.progress(path), a)))),
     )
 }
 
@@ -1105,7 +1156,7 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
     let target = s.item_drag.filter(|d| d.item.track != id).and_then(|d| s.item(d.item).map(|i| drag_result(s, d, i, rows).0)) == Some(id);
     let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(if target { color.alpha(0.08) } else { fg(0.0) });
     if p.is_folder(id) {
-        l = l.child(el().absolute(0.0, ROW_H / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
+        l = l.child(el().absolute(0.0, base_h(t) / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
     }
     let (first, last) = (s.project.tempo.bar_start(s.view), s.project.tempo.bar_start(s.view + s.bars as f64));
     let dragged = s.item_drag.map(|d| d.item);
@@ -1118,19 +1169,19 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
         && over == id
     {
         l = l.child(match &s.drop_file {
-            Some(path) => drop_ghost(s, "drop-ghost", path, at, 0.0, 5.0),
-            None => exact(el().absolute(pos_x(s, at), 2.0).size(2.0, ROW_H - 4.0).fill(CYAN()).box_shadow(glow(CYAN(), 10.0, 0.8))),
+            Some(path) => drop_ghost(s, "drop-ghost", path, at, 0.0, 5.0, base_h(t)),
+            None => exact(el().absolute(pos_x(s, at), 2.0).size(2.0, base_h(t) - 4.0).fill(CYAN()).box_shadow(glow(CYAN(), 10.0, 0.8))),
         });
     }
     for (k, p) in s.pending.iter().enumerate().filter(|(_, p)| p.track == Some(id)) {
-        l = l.child(drop_ghost(s, &format!("pending-{k}"), &p.path, p.position, 0.0, 5.0));
+        l = l.child(drop_ghost(s, &format!("pending-{k}"), &p.path, p.position, 0.0, 5.0, base_h(t)));
     }
     if let Some(w) = s.swipe.filter(|w| w.track == id) {
         let (x0, x1) = (pos_x(s, w.span.0), pos_x(s, w.span.1));
         l = l.child(exact(
             el().key(format!("swipe-{}", id.0))
                 .motion(Spring::NONE)
-                .absolute(x0, ROW_H - 5.0 + w.take as f32 * TAKE_H)
+                .absolute(x0, base_h(t) - 5.0 + w.take as f32 * TAKE_H)
                 .size((x1 - x0).max(2.0), TAKE_H)
                 .radius(4.0)
                 .fill(fg(0.16))
@@ -1142,12 +1193,12 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
     {
         let (x0, x1) = (pos_x(s, a), pos_x(s, b));
         let label = if rec.looping.is_some() { "Recording takes" } else { "Recording" };
-        let wave_h = ROW_H - 4.0 - 24.0;
+        let wave_h = base_h(t) - 4.0 - 24.0;
         l = l.child(exact(
             el()
                 .key(format!("rec-{}", id.0))
                 .absolute(x0, 2.0)
-                .size((x1 - x0).max(2.0), ROW_H - 4.0)
+                .size((x1 - x0).max(2.0), base_h(t) - 4.0)
                 .radius(6.0)
                 .clip_rounded(6.0)
                 .fill(PANEL().mix(REC(), 0.22).alpha(0.88))
@@ -1216,11 +1267,47 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
         .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
         .child(lane(s, t, audible, rows))
         .child(el().absolute(0.0, row_h(s, t) - 1.0).w_full().h(1.0).fill(fg(0.05)))
+        .child(resize_handle(s, t))
         .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h(s, t)).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
     let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
     let row = if autos.is_empty() { row } else { col().key(format!("track-box-{}", id.0)).w_full().child(row).children(autos) };
     super::hide(s, row, id, super::DragFrom::Arrange)
+}
+
+/// The strip along a track's bottom edge: drag it to make the track taller or shorter, double
+/// click it for the default height.
+fn resize_handle(s: &State, t: &Track) -> El {
+    let id = t.id;
+    let bottom = row_h(s, t);
+    let active = s.track_resize.is_some_and(|(r, _)| r == id);
+    el().key(format!("track-resize-{}", id.0))
+        .absolute(0.0, bottom - 4.0)
+        .w_full()
+        .h(7.0)
+        .fill(if active { CYAN().alpha(0.5) } else { fg(0.0) })
+        .hover_fill(fg(0.12))
+        .cursor(Cursor::ResizeNs)
+        .role("slider")
+        .label(format!("{} height: drag to resize, double click for the default", t.name))
+        .on_drag(move |s: &mut State, d: &mut Drag, _| {
+            let Some(t) = s.project.track(id) else { return };
+            match d.phase {
+                Phase::Down => {
+                    s.track_resize = Some((id, base_h(t)));
+                    s.gesture("Track height", Edit::Height { id, height: t.height }, Gesture::Begin);
+                }
+                Phase::Move => {
+                    let Some((_, from)) = s.track_resize else { return };
+                    s.gesture("Track height", Edit::Height { id, height: Some(from + d.dy) }, Gesture::Update);
+                }
+                Phase::Up => {
+                    s.track_resize = None;
+                    s.gesture("Track height", Edit::Height { id, height: t.height }, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit });
+                }
+            }
+        })
+        .on_double_press(move |s: &mut State| s.edit("Track height", Edit::Height { id, height: None }))
 }
 
 /// The tempo track under the ruler: its name and the tempo at the cursor, then its line.
@@ -1363,12 +1450,12 @@ pub fn view(s: &State, height: f32) -> El {
                 .border(1.0, CYAN().alpha(0.5))
                 .child(text("Drop to add a new track").font(SMALL).color(CYAN_TEXT())),
         )
-        .children(s.drop_hover.zip(s.drop_file.as_ref()).map(|((_, at), path)| drop_ghost(s, "drop-ghost", path, at, PANEL_W, 48.0)))
+        .children(s.drop_hover.zip(s.drop_file.as_ref()).map(|((_, at), path)| drop_ghost(s, "drop-ghost", path, at, PANEL_W, 48.0, ROW_H)))
     } else {
         tail
     };
     let below = if new_track_hint { 48.0 + ROW_H } else { 12.0 };
-    let tail = tail.children(s.pending.iter().filter(|p| p.track.is_none()).enumerate().map(|(k, p)| drop_ghost(s, &format!("pending-new-{k}"), &p.path, p.position, PANEL_W, below + k as f32 * ROW_H)));
+    let tail = tail.children(s.pending.iter().filter(|p| p.track.is_none()).enumerate().map(|(k, p)| drop_ghost(s, &format!("pending-new-{k}"), &p.path, p.position, PANEL_W, below + k as f32 * ROW_H, ROW_H)));
     let ghost = s.float().filter(|f| f.from == super::DragFrom::Arrange).and_then(|f| {
         let t = p.track(f.id)?;
         let at = (f.place * ROW_H).clamp(0.0, (rows.len().max(1) - 1) as f32 * ROW_H);

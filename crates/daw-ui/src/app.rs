@@ -149,6 +149,8 @@ pub struct State {
     gesture: Option<(String, Edit)>,
     last_t: f64,
     lane_seen: f32,
+    /// The track whose height is being dragged, and its height when the drag began.
+    pub track_resize: Option<(TrackId, f32)>,
     title: String,
 }
 
@@ -243,6 +245,7 @@ impl State {
             gesture: None,
             last_t: 0.0,
             lane_seen: 0.0,
+            track_resize: None,
             title: String::new(),
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
