@@ -56,7 +56,9 @@ runs:
       env:
         VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
       run: |
+        $PSNativeCommandUseErrorActionPreference = $true
         New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-        cargo install cargo-vcpkg --locked
+        # Not --locked: its lock pins winapi 0.3.5, which doesn't build for arm64.
+        cargo install cargo-vcpkg
         cargo ffmpeg
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/vcpkg/buildtrees, target/vcpkg/packages

@@ -43,7 +43,7 @@ jobs:
     env:
       DAW_VERSION: ${{ needs.version.outputs.version }}
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - { name: Windows x64, os: windows-latest, asset: windows-x64 }
