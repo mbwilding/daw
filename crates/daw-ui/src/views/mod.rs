@@ -14,6 +14,7 @@ pub mod toolbar;
 use crate::app::{Screen, State};
 use crate::kit::hairline;
 use crate::theme::*;
+use daw_core::{Project, TrackId};
 use rune_ui::{Drag, El, Phase, col, el, row, text};
 
 /// Where a track drag started, which draws its ghost.
@@ -24,43 +25,111 @@ pub enum DragFrom {
     Dock,
 }
 
-/// A track being dragged to a new place.
+/// A track being dragged to a new place. The others make room for it as it goes.
 #[derive(Clone, Copy, Debug)]
 pub struct TrackDrag {
-    pub id: daw_core::TrackId,
+    pub id: TrackId,
     pub from: DragFrom,
-    /// The gap among shown tracks it would drop in.
-    pub gap: usize,
-    /// Where its ghost starts along the list, and how long it is, in points.
-    pub at: f32,
+    /// The slot it would land in among the shown tracks it isn't carrying.
+    pub slot: usize,
+    /// Where it started along the list, how far it has moved, its length and the spacing of
+    /// the list, in points.
+    pub origin: f32,
+    pub moved: f32,
     pub size: f32,
+    pub pitch: f32,
+}
+
+impl TrackDrag {
+    /// Where it is now, in slots.
+    pub fn place(&self) -> f32 {
+        (self.origin + self.moved) / self.pitch
+    }
+}
+
+/// A track drawn above the others, following the pointer or settling into its slot.
+#[derive(Clone, Copy, Debug)]
+pub struct Float {
+    pub id: TrackId,
+    pub from: DragFrom,
+    pub place: f32,
+    pub size: f32,
+    pub pitch: f32,
+}
+
+pub fn shown(p: &Project) -> Vec<TrackId> {
+    p.tracks.iter().filter(|t| !p.hidden(t.id)).map(|t| t.id).collect()
+}
+
+fn carried(p: &Project, id: TrackId) -> impl Fn(&TrackId) -> bool + '_ {
+    move |&t| t == id || p.is_ancestor(id, t)
+}
+
+/// The shown tracks in the order they are drawn: as they would be after the drop while a
+/// track is dragged.
+pub fn order(s: &State) -> Vec<TrackId> {
+    let all = shown(&s.project);
+    let Some(d) = s.track_drag else { return all };
+    let (block, mut rest): (Vec<TrackId>, Vec<TrackId>) = all.into_iter().partition(carried(&s.project, d.id));
+    let at = d.slot.min(rest.len());
+    rest.splice(at..at, block);
+    rest
+}
+
+/// The gap among all shown tracks that a drag's slot drops into.
+fn gap(p: &Project, d: &TrackDrag) -> usize {
+    let all = shown(p);
+    let inside = carried(p, d.id);
+    let rest: Vec<TrackId> = all.iter().copied().filter(|t| !inside(t)).collect();
+    rest.get(d.slot).and_then(|t| all.iter().position(|x| x == t)).unwrap_or(all.len())
+}
+
+/// How deep the dragged track would sit after the drop.
+pub fn drop_depth(p: &Project, d: &TrackDrag) -> usize {
+    let all = shown(p);
+    match gap(p, d).checked_sub(1).map(|k| all[k]) {
+        Some(a) if !carried(p, d.id)(&a) => p.depth(a) + usize::from(p.is_folder(a) && p.track(a).is_some_and(|t| !t.collapsed)),
+        Some(_) => p.depth(d.id),
+        None => 0,
+    }
+}
+
+impl State {
+    pub fn float(&self) -> Option<Float> {
+        if let Some(d) = self.track_drag {
+            return Some(Float { id: d.id, from: d.from, place: d.place(), size: d.size, pitch: d.pitch });
+        }
+        let f = self.settling?;
+        Some(Float { place: self.slots.get(&f.id).copied().unwrap_or(0.0), ..f })
+    }
+
+    /// Whether this track is drawn floating, so its place in the list stays empty.
+    pub fn floating(&self, id: TrackId) -> bool {
+        self.float().is_some_and(|f| f.id == id)
+    }
 }
 
 /// Drag the shown track at `index` to a new place in a list laid out every `pitch` points,
 /// down the screen in the arrange view and across it in the mixers.
-pub fn reorder(s: &mut State, d: &mut Drag, id: daw_core::TrackId, index: usize, pitch: f32, from: DragFrom) {
-    let (at, moved, size) = if from == DragFrom::Arrange { (d.y, d.dy, d.h) } else { (d.x, d.dx, d.w) };
+pub fn reorder(s: &mut State, d: &mut Drag, id: TrackId, index: usize, pitch: f32, from: DragFrom) {
+    let (moved, size) = if from == DragFrom::Arrange { (d.dy, d.h) } else { (d.dx, d.w) };
     match d.phase {
-        Phase::Down => {
-            d.data = index as f32 * pitch + at;
-            s.selected = Some(id);
-        }
+        Phase::Down => s.selected = Some(id),
         Phase::Move if moved.abs() > 4.0 || s.track_drag.is_some() => {
-            let shown = s.project.tracks.iter().filter(|t| !s.project.hidden(t.id)).count();
-            let gap = ((d.data + moved) / pitch).round().clamp(0.0, shown as f32) as usize;
-            s.track_drag = Some(TrackDrag { id, from, gap, at: index as f32 * pitch + moved, size });
+            let origin = s.track_drag.filter(|t| t.id == id).map_or(index as f32 * pitch, |t| t.origin);
+            let mut t = TrackDrag { id, from, slot: 0, origin, moved, size, pitch };
+            let room = shown(&s.project).iter().filter(|x| !carried(&s.project, id)(x)).count();
+            t.slot = t.place().round().clamp(0.0, room as f32) as usize;
+            s.settling = None;
+            s.track_drag = Some(t);
         }
         Phase::Move => {}
         Phase::Up => {
-            if let Some(t) = s.track_drag.take()
-                && !d.cancelled()
-                && let Some(e) = daw_core::Edit::move_track_to(&s.project, t.id, t.gap)
+            let Some(t) = s.track_drag.take() else { return };
+            s.settling = Some(Float { id, from, place: 0.0, size: t.size, pitch: t.pitch });
+            if !d.cancelled()
+                && let Some(e) = daw_core::Edit::move_track_to(&s.project, id, gap(&s.project, &t))
             {
-                if from == DragFrom::Mixer {
-                    let slots = s.project.tracks.iter().filter(|x| !s.project.hidden(x.id)).enumerate();
-                    let left = slots.map(|(i, x)| (x.id, if x.id == t.id { t.at / pitch } else { i as f32 })).collect();
-                    s.route_from = Some((s.frame_time(), left));
-                }
                 s.edit("Move track", e);
             }
         }

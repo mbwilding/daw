@@ -43,9 +43,6 @@ impl Geo {
     }
 }
 
-/// How long the routing takes to follow strips to their new places.
-pub const ROUTE_SECS: f64 = 0.3;
-
 pub fn format_color(f: PluginFormat) -> Color {
     match f {
         PluginFormat::Builtin => TEAL,
@@ -99,18 +96,10 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
     let n = shown.len();
     let (width, band_h) = (g.width(n), g.band_h);
     let mut band = el().key("routing").w(width).h(band_h).radius(16.0).clip_rounded(16.0).fill(SIDE.alpha(0.72)).border(1.0, white(0.06));
-    let dragged = s.track_drag.filter(|d| d.from == DragFrom::Mixer).and_then(|d| Some((shown.iter().position(|t| t.id == d.id)?, d.at.clamp(0.0, width - g.w) + g.w / 2.0)));
-    let eased = s.route_from.as_ref().map(|(start, left)| {
-        let k = ((s.frame_time() - start) / ROUTE_SECS).clamp(0.0, 1.0) as f32;
-        (1.0 - (1.0 - k).powi(3), left)
-    });
-    let centre = |slot: Option<usize>| match (slot, dragged, &eased) {
-        (Some(i), Some((j, x)), _) if i == j => x,
-        (Some(i), _, Some((k, left))) => {
-            let from = left.iter().find(|(id, _)| *id == shown[i].id).map_or(i as f32, |&(_, f)| f);
-            g.centre_at(from + (i as f32 - from) * k)
-        }
-        _ => g.centre(slot, n),
+    let last = n.saturating_sub(1) as f32;
+    let centre = |slot: Option<usize>| match slot {
+        Some(i) => g.centre_at(s.slots.get(&shown[i].id).map_or(i as f32, |x| x.clamp(0.0, last))),
+        None => g.centre(None, n),
     };
     for (k, w) in wires(shown).iter().enumerate() {
         let (x0, x1) = (centre(Some(w.from)), centre(w.to));
@@ -270,6 +259,11 @@ fn shown(p: &Project) -> Vec<&Track> {
     p.tracks.iter().filter(|t| !p.hidden(t.id)).collect()
 }
 
+/// The shown tracks in the order they are drawn, making room for one being dragged.
+fn drawn(s: &State) -> Vec<&Track> {
+    super::order(s).into_iter().filter_map(|id| s.project.track(id)).collect()
+}
+
 fn master_spec<'a>(s: &'a State, key: &str) -> StripSpec<'a> {
     let p = &s.project;
     StripSpec {
@@ -289,16 +283,16 @@ fn master_spec<'a>(s: &'a State, key: &str) -> StripSpec<'a> {
 
 pub fn view(s: &State, g: Geo) -> El {
     let p = &s.project;
-    let tracks = shown(p);
+    let tracks = drawn(s);
     let metres: Vec<_> = tracks.iter().map(|t| s.lives.track(t.id)).collect();
-    let strips = tracks.iter().zip(&metres).map(|(t, m)| drag_marks(s, strip(s, track_spec(t, m, t.id.0.to_string(), subtitle(p, t)), g.w, g), Some(t.id), GAP));
+    let strips = tracks.iter().zip(&metres).map(|(t, m)| hide(s, strip(s, track_spec(t, m, t.id.0.to_string(), subtitle(p, t)), g.w, g), t.id, DragFrom::Mixer));
     let mut strip_row = row()
         .gap(GAP)
         .grow(1.0)
         .min_h(0.0)
         .items_stretch()
         .children(strips.collect::<Vec<_>>())
-        .child(drag_marks(s, strip(s, master_spec(s, "master"), g.master_w, g), None, GAP))
+        .child(strip(s, master_spec(s, "master"), g.master_w, g))
         .children(ghost(s, 0.0, 0.0, 0.0, Some(g)));
     if tracks.is_empty() {
         strip_row = strip_row.child(
@@ -355,17 +349,12 @@ fn compact_strip(s: &State, spec: StripSpec) -> El {
     if selected { card.box_shadow(glow(color, 18.0, 0.16)) } else { card }
 }
 
-/// Dim the strip being dragged, and mark the gap before this strip (the master for the end)
-/// where it would drop.
-fn drag_marks(s: &State, card: El, id: Option<TrackId>, gap: f32) -> El {
-    let Some(d) = s.track_drag else { return card };
-    let shown = shown(&s.project);
-    let index = match id {
-        Some(t) => shown.iter().position(|x| x.id == t),
-        None => Some(shown.len()),
-    };
-    let card = if id == Some(d.id) { card.opacity(0.3) } else { card };
-    if index == Some(d.gap) { card.child(el().key("strip-drop").pin(Some(-gap / 2.0 - 1.0), Some(0.0), None, Some(0.0)).w(2.0).radius(1.0).fill(CYAN)) } else { card }
+/// Leave the place of a strip floating in this view empty, and dim one floating in another.
+fn hide(s: &State, card: El, id: TrackId, view: DragFrom) -> El {
+    match s.float() {
+        Some(f) if f.id == id => card.opacity(if f.from == view { 0.0 } else { 0.3 }),
+        _ => card,
+    }
 }
 
 fn track_spec<'a>(t: &'a Track, meter: &'a Meter, key: String, sub: String) -> StripSpec<'a> {
@@ -387,10 +376,10 @@ fn track_spec<'a>(t: &'a Track, meter: &'a Meter, key: String, sub: String) -> S
 /// A see-through copy of the strip being dragged, following the pointer. `x0` and `y0` are
 /// where the first strip starts; without `g` it is a docked strip.
 fn ghost(s: &State, x0: f32, y0: f32, bottom: f32, g: Option<Geo>) -> Option<El> {
-    let d = s.track_drag.filter(|d| d.from == if g.is_some() { DragFrom::Mixer } else { DragFrom::Dock })?;
-    let t = s.project.track(d.id)?;
-    let meter = s.lives.track(d.id);
-    let key = format!("ghost-{}", d.id.0);
+    let f = s.float().filter(|f| f.from == if g.is_some() { DragFrom::Mixer } else { DragFrom::Dock })?;
+    let t = s.project.track(f.id)?;
+    let meter = s.lives.track(f.id);
+    let key = format!("ghost-{}", f.id.0);
     let card = match g {
         Some(g) => strip(s, track_spec(t, &meter, key, subtitle(&s.project, t)), g.w, g),
         None => compact_strip(s, track_spec(t, &meter, key, String::new())),
@@ -399,8 +388,8 @@ fn ghost(s: &State, x0: f32, y0: f32, bottom: f32, g: Option<Geo>) -> Option<El>
         row()
             .key("strip-ghost")
             .motion(rune_ui::Spring::NONE)
-            .pin(Some(x0 + d.at.max(0.0)), Some(y0), None, Some(bottom))
-            .w(d.size)
+            .pin(Some(x0 + (f.place * f.pitch).max(0.0)), Some(y0), None, Some(bottom))
+            .w(f.size)
             .radius(if g.is_some() { 14.0 } else { 10.0 })
             .fill(PANEL)
             .opacity(0.96)
@@ -411,10 +400,9 @@ fn ghost(s: &State, x0: f32, y0: f32, bottom: f32, g: Option<Geo>) -> Option<El>
 
 /// The mixer docked under the arrange view.
 pub fn compact(s: &State) -> El {
-    let p = &s.project;
-    let tracks = shown(p);
+    let tracks = drawn(s);
     let metres: Vec<_> = tracks.iter().map(|t| s.lives.track(t.id)).collect();
-    let strips: Vec<El> = tracks.iter().zip(&metres).map(|(t, m)| drag_marks(s, compact_strip(s, track_spec(t, m, t.id.0.to_string(), String::new())), Some(t.id), 6.0)).collect();
+    let strips: Vec<El> = tracks.iter().zip(&metres).map(|(t, m)| hide(s, compact_strip(s, track_spec(t, m, t.id.0.to_string(), String::new())), t.id, DragFrom::Dock)).collect();
     row()
         .key("dock-mixer")
         .w_full()
@@ -425,6 +413,6 @@ pub fn compact(s: &State) -> El {
         .pt(12.0)
         .scroll_x()
         .children(strips)
-        .child(drag_marks(s, compact_strip(s, master_spec(s, "master")), None, 6.0))
+        .child(compact_strip(s, master_spec(s, "master")))
         .children(ghost(s, 16.0, 12.0, 16.0, None))
 }

@@ -76,8 +76,10 @@ pub struct State {
     /// Where in the lane the playhead was when its handle was grabbed.
     pub scrub: Option<f32>,
     pub track_drag: Option<views::TrackDrag>,
-    /// When the mixer's routing started easing after a move, and the slot each track left.
-    pub route_from: Option<(f64, Vec<(TrackId, f32)>)>,
+    /// A dropped track gliding into its slot.
+    pub settling: Option<views::Float>,
+    /// Where each shown track is drawn, in slots, easing toward its place in the list.
+    pub slots: std::collections::HashMap<TrackId, f32>,
     pub preview: Option<(PathBuf, bool)>,
     pub preview_playing: bool,
     pub waker: Option<Waker>,
@@ -134,7 +136,8 @@ impl State {
             loop_drag: None,
             scrub: None,
             track_drag: None,
-            route_from: None,
+            settling: None,
+            slots: Default::default(),
             preview: None,
             preview_playing: false,
             waker: None,
@@ -231,12 +234,35 @@ impl State {
         }
     }
 
-    /// Put a track inside the folder of the track above it.
-    /// The time of the frame being built, in seconds.
-    pub fn frame_time(&self) -> f64 {
-        self.last_t
+    /// Move each track's drawn slot toward its place, the dragged one with the pointer. Returns
+    /// whether any is still on its way.
+    fn ease_slots(&mut self, dt: f32) -> bool {
+        let order = views::order(self);
+        let k = 1.0 - (-dt * 18.0).exp();
+        let mut moving = false;
+        self.slots.retain(|id, _| order.contains(id));
+        for (i, &id) in order.iter().enumerate() {
+            let target = i as f32;
+            let x = self.slots.entry(id).or_insert(target);
+            match self.track_drag {
+                Some(d) if d.id == id => *x = d.place(),
+                _ if (*x - target).abs() > 0.003 => {
+                    *x += (target - *x) * k;
+                    moving = true;
+                }
+                _ => *x = target,
+            }
+        }
+        if let Some(f) = self.settling
+            && order.iter().position(|&t| t == f.id).is_none_or(|i| self.slots.get(&f.id) == Some(&(i as f32)))
+        {
+            self.settling = None;
+            moving = true;
+        }
+        moving || self.settling.is_some()
     }
 
+    /// Put a track inside the folder of the track above it.
     pub fn indent(&mut self, id: TrackId) {
         let Some(i) = self.project.index_of(id).filter(|&i| i > 0) else { return };
         let above = self.project.tracks[i - 1].id;
@@ -581,10 +607,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll();
-    let routing = s.route_from.is_some();
-    if s.route_from.as_ref().is_some_and(|(start, _)| t - start > views::mixer::ROUTE_SECS) {
-        s.route_from = None;
-    }
+    let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
         s.rec_span = s.recording_span();
