@@ -1,5 +1,6 @@
 pub mod arrange;
 pub mod audio;
+pub mod curve;
 pub mod browser;
 pub mod devices;
 pub mod dock;

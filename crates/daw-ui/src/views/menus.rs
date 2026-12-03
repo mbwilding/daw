@@ -45,6 +45,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(shortcut(item("toggle-browser", "Browser"), "Cmd+B").checked(!s.settings.hide_browser))
             .item(shortcut(item("toggle-dock", "Bottom panel"), "Cmd+J").checked(!s.settings.hide_dock))
+            .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
             .separator()
             .item(shortcut(item("zoom-in", "Zoom in"), "="))
             .item(shortcut(item("zoom-out", "Zoom out"), "-"))
@@ -134,6 +135,7 @@ pub enum Cmd {
     Screen(Screen),
     ToggleBrowser,
     ToggleDock,
+    ToggleTempo,
     Dock(Dock),
     Zoom(f32),
     ZoomFit,
@@ -184,6 +186,7 @@ impl Cmd {
             "dock-analyser" => Cmd::Dock(Dock::Analyser),
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
+            "toggle-tempo" => Cmd::ToggleTempo,
             "zoom-in" => Cmd::Zoom(0.5),
             "zoom-out" => Cmd::Zoom(2.0),
             "zoom-fit" => Cmd::ZoomFit,
@@ -266,6 +269,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Dock(d) => s.show_dock(d),
         Cmd::ToggleBrowser => s.toggle_browser(),
         Cmd::ToggleDock => s.toggle_dock(),
+        Cmd::ToggleTempo => s.toggle_tempo(),
         Cmd::Zoom(by) => {
             s.zoom(by, s.lives.lane_width.get() / 2.0);
             return Ran::Ui(Ui::Instant);

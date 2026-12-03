@@ -60,8 +60,12 @@ fn transport(s: &State) -> El {
 }
 
 fn time(s: &State) -> El {
-    let bpm = s.project.tempo.bpm;
-    let tempo_face = col().gap(4.0).child(text(format!("{bpm:.2}")).font(MONO_MID).color(TEXT())).child(text(format!("BPM · {}/{}", s.project.tempo.num, s.project.tempo.den)).font(TINY).color(FAINT()));
+    let t = &s.project.tempo;
+    let points = t.points();
+    let index = points.partition_point(|p| p.at <= t.qn_at(s.cursor)).saturating_sub(1);
+    let (num, den) = t.signature(t.to_bars(s.cursor).floor());
+    let tempo_face = col().gap(4.0).child(text(format!("{:.2}", t.bpm_at(s.cursor))).font(MONO_MID).color(TEXT())).child(text(format!("BPM · {num}/{den}")).font(TINY).color(FAINT()));
+    let bpm = points[index].value;
     row()
         .gap(16.0)
         .py(7.0)
@@ -72,7 +76,15 @@ fn time(s: &State) -> El {
         .center_y()
         .child(col().gap(4.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT()).live_text(&s.lives.bbt)).child(text("00:00.000").key("clock").font(MONO).color(FAINT()).live_text(&s.lives.clock)))
         .child(vrule(34.0))
-        .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", |s: &mut State, bpm, g| s.gesture("Tempo", Edit::Tempo { bpm }, g)))
+        .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", move |s: &mut State, bpm, g| {
+            let mut t = s.project.tempo.clone();
+            let mut points = t.points();
+            if let Some(p) = points.get_mut(index) {
+                p.value = bpm;
+            }
+            t.set_points(points);
+            s.gesture("Tempo", Edit::SetTempo { tempo: Box::new(t) }, g)
+        }))
 }
 
 fn status(s: &State, width: f32) -> El {

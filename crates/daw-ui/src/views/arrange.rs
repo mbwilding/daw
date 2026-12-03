@@ -15,6 +15,7 @@ const HEADER_H: f32 = 48.0;
 const ROW_H: f32 = 76.0;
 /// Each take's lane under a track that shows its takes.
 const TAKE_H: f32 = 30.0;
+const TEMPO_H: f32 = 64.0;
 
 /// How many take lanes a track shows: none unless it shows take lanes and has takes to comp.
 fn take_rows(t: &Track) -> usize {
@@ -336,7 +337,7 @@ pub fn step_of(p: &Project, grid: Grid, lane: f32, bars: f32, view: f64) -> Step
 }
 
 /// `secs` on the nearest line of the grid as shown, when snapping is on.
-fn snap(s: &State, secs: f64) -> f64 {
+pub fn snap(s: &State, secs: f64) -> f64 {
     if !s.snap {
         return secs.max(0.0);
     }
@@ -1023,6 +1024,27 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
     super::hide(s, row, id, super::DragFrom::Arrange)
 }
 
+/// The tempo track under the ruler: its name and the tempo at the cursor, then its line.
+fn tempo_track(s: &State, width: f32) -> El {
+    let t = &s.project.tempo;
+    let at = s.cursor;
+    let (num, den) = t.signature(t.to_bars(at).floor());
+    let head = row()
+        .w(PANEL_W)
+        .h_full()
+        .px(16.0)
+        .center_y()
+        .justify_between()
+        .fill(SIDE().alpha(0.4))
+        .child(col().gap(3.0).child(text("Tempo").font(NAME).color(TEXT())).child(text(format!("{:.2} BPM · {num}/{den}", t.bpm_at(at))).font(MONO).color(FAINT())))
+        .child(ghost_button("tempo-hide", icon::CLOSE, 24.0, "Hide the tempo track").on_press(|s: &mut State| s.toggle_tempo()));
+    col()
+        .key("tempo-track")
+        .w_full()
+        .child(row().w_full().h(TEMPO_H).child(head).child(super::curve::lane(s, super::curve::LaneId::Tempo, "tempo-lane", width, TEMPO_H)))
+        .child(el().w_full().h(1.0).fill(fg(0.07)))
+}
+
 fn snap_button(s: &State) -> El {
     let grid = s.grid;
     let on = s.snap;
@@ -1162,7 +1184,9 @@ pub fn view(s: &State, height: f32) -> El {
     });
     let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(visible.iter().map(|t| track_row(s, t, &rows))).child(tail).children(ghost);
 
-    let grid_h = (height - HEADER_H - 1.0).max(rows_h);
+    let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
+    let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
+    let grid_h = (height - HEADER_H - 1.0).max(rows_h + tempo_h);
     let bars = s.bars;
     let step = step_of(p, s.grid, width, bars, s.view);
     let grid_key = (width as i32, grid_h as i32, s.view.to_bits(), bars.to_bits(), step_key(step), tempo_key(&p.tempo));
@@ -1211,7 +1235,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .child(el().absolute(0.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
                 .child(el().absolute(x1 - x0 - 1.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
         }))
-        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).child(rows))
+        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(tempo_lane).child(rows))
         .children((0..p.markers.len()).filter_map(|i| {
             let x = pos_x(s, marker_at(s, i));
             (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, HEADER_H).size(1.0, grid_h).fill(REC().alpha(0.4))))

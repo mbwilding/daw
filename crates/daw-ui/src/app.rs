@@ -78,6 +78,7 @@ pub struct State {
     pub pending: Vec<Pending>,
     pub item: Option<ItemRef>,
     pub item_drag: Option<ItemDrag>,
+    pub curve_drag: Option<views::curve::CurveDrag>,
     pub swipe: Option<Swipe>,
     pub drop_hover: Option<(Option<TrackId>, f64)>,
     /// Where a dragged effect or instrument would land.
@@ -157,6 +158,7 @@ impl State {
             pending: Vec::new(),
             item: None,
             item_drag: None,
+            curve_drag: None,
             swipe: None,
             drop_hover: None,
             device_hover: None,
@@ -381,6 +383,11 @@ impl State {
 
     pub fn toggle_browser(&mut self) {
         self.settings.hide_browser = !self.settings.hide_browser;
+        self.save_settings();
+    }
+
+    pub fn toggle_tempo(&mut self) {
+        self.settings.show_tempo = !self.settings.show_tempo;
         self.save_settings();
     }
 
@@ -989,6 +996,20 @@ pub fn run(options: Options) {
                 crate::demo::items(s);
                 s.settings.hide_browser = true;
                 s.settings.hide_dock = true;
+            }),
+            ("tempo", |s| {
+                crate::demo::items(s);
+                s.settings.show_tempo = true;
+                let mut t = s.project.tempo.clone();
+                t.set_points(vec![
+                    daw_core::Point::new(0.0, 120.0).shaped(daw_core::Shape::Square),
+                    daw_core::Point::new(16.0, 120.0),
+                    daw_core::Point { tension: 0.6, ..daw_core::Point::new(32.0, 150.0).shaped(daw_core::Shape::Bezier) },
+                    daw_core::Point::new(48.0, 90.0).shaped(daw_core::Shape::Slow),
+                    daw_core::Point::new(64.0, 128.0).shaped(daw_core::Shape::Square),
+                ]);
+                t.signatures.push(daw_core::Signature { bar: 20, num: 7, den: 8 });
+                s.edit("Tempo", daw_core::Edit::SetTempo { tempo: Box::new(t) });
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
