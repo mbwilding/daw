@@ -13,8 +13,10 @@ use clap_sys::ext::gui::*;
 use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
 use clap_sys::ext::params::*;
+use clap_sys::ext::posix_fd_support::*;
 use clap_sys::ext::state::*;
 use clap_sys::ext::thread_check::*;
+use clap_sys::ext::timer_support::*;
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
@@ -24,7 +26,7 @@ use clap_sys::stream::*;
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 struct Entry {
@@ -113,6 +115,14 @@ struct Requests {
     rescan: AtomicBool,
     dirty: AtomicBool,
     resize: AtomicU64,
+    /// The plugin, once created, for the timers and file descriptors it asks us to watch.
+    plugin: AtomicUsize,
+}
+
+impl Requests {
+    fn owner(&self) -> usize {
+        self as *const Requests as usize
+    }
 }
 
 struct Host {
@@ -142,6 +152,10 @@ unsafe extern "C" fn get_extension(_: *const clap_host, id: *const c_char) -> *c
         &GUI as *const _ as _
     } else if id == CLAP_EXT_AUDIO_PORTS {
         &AUDIO_PORTS as *const _ as _
+    } else if id == CLAP_EXT_TIMER_SUPPORT {
+        &TIMERS as *const _ as _
+    } else if cfg!(unix) && id == CLAP_EXT_POSIX_FD_SUPPORT {
+        &FDS as *const _ as _
     } else {
         std::ptr::null()
     }
@@ -212,6 +226,45 @@ unsafe extern "C" fn rescan_flag_supported(_: *const clap_host, _: u32) -> bool 
 unsafe extern "C" fn ports_rescan(_: *const clap_host, _: u32) {}
 static AUDIO_PORTS: clap_host_audio_ports = clap_host_audio_ports { is_rescan_flag_supported: Some(rescan_flag_supported), rescan: Some(ports_rescan) };
 
+unsafe extern "C" fn register_timer(h: *const clap_host, period_ms: u32, timer_id: *mut clap_id) -> bool {
+    let Some(r) = requests(h).filter(|_| threads::is_main() && !timer_id.is_null()) else { return false };
+    let plugin = r.plugin.load(Ordering::Acquire) as *const clap_plugin;
+    let slot = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let id = slot.clone();
+    let rid = crate::runloop::timer(r.owner(), period_ms as u64, move || unsafe {
+        let ext: *const clap_plugin_timer_support = Instance::ext(plugin, CLAP_EXT_TIMER_SUPPORT);
+        if let Some(on) = ext.as_ref().and_then(|e| e.on_timer) {
+            on(plugin, id.get());
+        }
+    });
+    slot.set(rid as u32);
+    unsafe { *timer_id = rid as u32 };
+    true
+}
+unsafe extern "C" fn unregister_timer(h: *const clap_host, timer_id: clap_id) -> bool {
+    requests(h).is_some() && crate::runloop::remove(timer_id as u64)
+}
+static TIMERS: clap_host_timer_support = clap_host_timer_support { register_timer: Some(register_timer), unregister_timer: Some(unregister_timer) };
+
+unsafe extern "C" fn register_fd(h: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+    let Some(r) = requests(h).filter(|_| threads::is_main()) else { return false };
+    let plugin = r.plugin.load(Ordering::Acquire) as *const clap_plugin;
+    crate::runloop::fd(r.owner(), fd, flags, move |got| unsafe {
+        let ext: *const clap_plugin_posix_fd_support = Instance::ext(plugin, CLAP_EXT_POSIX_FD_SUPPORT);
+        if let Some(on) = ext.as_ref().and_then(|e| e.on_fd) {
+            on(plugin, fd, got);
+        }
+    });
+    true
+}
+unsafe extern "C" fn modify_fd(h: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
+    requests(h).is_some_and(|r| crate::runloop::set_fd_flags(r.owner(), fd, flags))
+}
+unsafe extern "C" fn unregister_fd(h: *const clap_host, fd: i32) -> bool {
+    requests(h).is_some_and(|r| crate::runloop::remove_fd(r.owner(), fd))
+}
+static FDS: clap_host_posix_fd_support = clap_host_posix_fd_support { register_fd: Some(register_fd), modify_fd: Some(modify_fd), unregister_fd: Some(unregister_fd) };
+
 /// One plugin instance, shared by its main thread and audio thread halves. Whichever lets
 /// go last shuts it down, which the engine arranges to be on the main thread.
 struct Instance {
@@ -242,6 +295,7 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
+        crate::runloop::remove_owner(self.host.requests.owner());
         unsafe {
             if self.gui_open.load(Ordering::Acquire)
                 && let Some(destroy) = self.gui.as_ref().and_then(|g| g.destroy)
@@ -358,7 +412,9 @@ impl Driver {
         if plugin.is_null() {
             return err(format!("the library has no plugin {}", info.id));
         }
+        host.requests.plugin.store(plugin as usize, Ordering::Release);
         if !unsafe { (*plugin).init.is_some_and(|i| i(plugin)) } {
+            crate::runloop::remove_owner(host.requests.owner());
             unsafe {
                 if let Some(d) = (*plugin).destroy {
                     d(plugin);

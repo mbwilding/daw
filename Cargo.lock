@@ -1275,6 +1275,7 @@ dependencies = [
  "clap-sys",
  "daw-core",
  "daw-vst2-sys",
+ "libc",
  "libloading 0.9.1",
  "log",
  "objc2 0.6.5",

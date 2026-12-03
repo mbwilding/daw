@@ -427,14 +427,83 @@ fn stream(bytes: Vec<u8>) -> (ComWrapper<Stream>, ComPtr<IBStream>) {
     (s, p)
 }
 
-/// The window frame the plugin's editor sits in, for its size requests.
-#[derive(Default)]
+/// The window frame the plugin's editor sits in, for its size requests and, on Linux, the
+/// run loop its editor asks to call it back from.
 struct Frame {
     resize: AtomicU64,
+    owner: usize,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    watches: Mutex<Vec<(usize, u64)>>,
 }
 
+impl Default for Frame {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        Frame { resize: AtomicU64::new(0), owner: NEXT.fetch_add(1, Ordering::Relaxed) << 1 | 1, watches: Mutex::new(Vec::new()) }
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        crate::runloop::remove_owner(self.owner);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 impl Class for Frame {
     type Interfaces = (IPlugFrame,);
+}
+
+#[cfg(target_os = "linux")]
+impl Class for Frame {
+    type Interfaces = (IPlugFrame, Linux::IRunLoop);
+}
+
+#[cfg(target_os = "linux")]
+impl Frame {
+    fn watch(&self, handler: usize, id: u64) {
+        self.watches.lock().unwrap_or_else(|e| e.into_inner()).push((handler, id));
+    }
+
+    fn unwatch(&self, handler: usize) -> tresult {
+        let mut w = self.watches.lock().unwrap_or_else(|e| e.into_inner());
+        let mut found = false;
+        w.retain(|&(h, id)| {
+            let gone = h == handler;
+            if gone {
+                found |= crate::runloop::remove(id);
+            }
+            !gone
+        });
+        if found { kResultOk } else { kInvalidArgument }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Linux::IRunLoopTrait for Frame {
+    unsafe fn registerEventHandler(&self, handler: *mut Linux::IEventHandler, fd: Linux::FileDescriptor) -> tresult {
+        use Linux::IEventHandlerTrait;
+        let Some(h) = (unsafe { ComRef::from_raw(handler) }).map(|r| r.to_com_ptr()) else { return kInvalidArgument };
+        let id = crate::runloop::fd(self.owner, fd, crate::runloop::READ, move |_| unsafe { h.onFDIsSet(fd) });
+        self.watch(handler as usize, id);
+        kResultOk
+    }
+
+    unsafe fn unregisterEventHandler(&self, handler: *mut Linux::IEventHandler) -> tresult {
+        self.unwatch(handler as usize)
+    }
+
+    unsafe fn registerTimer(&self, handler: *mut Linux::ITimerHandler, milliseconds: Linux::TimerInterval) -> tresult {
+        use Linux::ITimerHandlerTrait;
+        let Some(h) = (unsafe { ComRef::from_raw(handler) }).map(|r| r.to_com_ptr()) else { return kInvalidArgument };
+        let id = crate::runloop::timer(self.owner, milliseconds, move || unsafe { h.onTimer() });
+        self.watch(handler as usize, id);
+        kResultOk
+    }
+
+    unsafe fn unregisterTimer(&self, handler: *mut Linux::ITimerHandler) -> tresult {
+        self.unwatch(handler as usize)
+    }
 }
 
 impl IPlugFrameTrait for Frame {

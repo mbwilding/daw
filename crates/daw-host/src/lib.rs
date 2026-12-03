@@ -8,6 +8,7 @@ mod editor;
 mod library;
 mod plugin;
 mod queue;
+mod runloop;
 mod threads;
 
 #[cfg(feature = "clap")]
