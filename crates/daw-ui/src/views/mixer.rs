@@ -32,11 +32,19 @@ impl Geo {
 
     fn centre(&self, i: Option<usize>, n: usize) -> f32 {
         match i {
-            Some(i) => i as f32 * (self.w + GAP) + self.w / 2.0,
+            Some(i) => self.centre_at(i as f32),
             None => n as f32 * (self.w + GAP) + self.master_w / 2.0,
         }
     }
+
+    /// The middle of a strip at a slot that may be between two while it moves.
+    fn centre_at(&self, slot: f32) -> f32 {
+        slot * (self.w + GAP) + self.w / 2.0
+    }
 }
+
+/// How long the routing takes to follow strips to their new places.
+pub const ROUTE_SECS: f64 = 0.3;
 
 pub fn format_color(f: PluginFormat) -> Color {
     match f {
@@ -92,8 +100,16 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
     let (width, band_h) = (g.width(n), g.band_h);
     let mut band = el().key("routing").w(width).h(band_h).radius(16.0).clip_rounded(16.0).fill(SIDE.alpha(0.72)).border(1.0, white(0.06));
     let dragged = s.track_drag.filter(|d| d.from == DragFrom::Mixer).and_then(|d| Some((shown.iter().position(|t| t.id == d.id)?, d.at.clamp(0.0, width - g.w) + g.w / 2.0)));
-    let centre = |slot: Option<usize>| match (slot, dragged) {
-        (Some(i), Some((j, x))) if i == j => x,
+    let eased = s.route_from.as_ref().map(|(start, left)| {
+        let k = ((s.frame_time() - start) / ROUTE_SECS).clamp(0.0, 1.0) as f32;
+        (1.0 - (1.0 - k).powi(3), left)
+    });
+    let centre = |slot: Option<usize>| match (slot, dragged, &eased) {
+        (Some(i), Some((j, x)), _) if i == j => x,
+        (Some(i), _, Some((k, left))) => {
+            let from = left.iter().find(|(id, _)| *id == shown[i].id).map_or(i as f32, |&(_, f)| f);
+            g.centre_at(from + (i as f32 - from) * k)
+        }
         _ => g.centre(slot, n),
     };
     for (k, w) in wires(shown).iter().enumerate() {

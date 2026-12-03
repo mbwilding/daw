@@ -76,6 +76,8 @@ pub struct State {
     /// Where in the lane the playhead was when its handle was grabbed.
     pub scrub: Option<f32>,
     pub track_drag: Option<views::TrackDrag>,
+    /// When the mixer's routing started easing after a move, and the slot each track left.
+    pub route_from: Option<(f64, Vec<(TrackId, f32)>)>,
     pub preview: Option<(PathBuf, bool)>,
     pub preview_playing: bool,
     pub waker: Option<Waker>,
@@ -132,6 +134,7 @@ impl State {
             loop_drag: None,
             scrub: None,
             track_drag: None,
+            route_from: None,
             preview: None,
             preview_playing: false,
             waker: None,
@@ -229,6 +232,11 @@ impl State {
     }
 
     /// Put a track inside the folder of the track above it.
+    /// The time of the frame being built, in seconds.
+    pub fn frame_time(&self) -> f64 {
+        self.last_t
+    }
+
     pub fn indent(&mut self, id: TrackId) {
         let Some(i) = self.project.index_of(id).filter(|&i| i > 0) else { return };
         let above = self.project.tracks[i - 1].id;
@@ -573,6 +581,11 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll();
+    let routing = s.route_from.is_some();
+    if s.route_from.as_ref().is_some_and(|(start, _)| t - start > views::mixer::ROUTE_SECS) {
+        s.route_from = None;
+    }
+    rebuild |= routing;
     if s.engine.is_some() {
         s.rec_span = s.recording_span();
     }
@@ -618,7 +631,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let moving = s.lives.apply(&s.project, Some(&feed), Some(&analysis), feed.generation == generation, dt);
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..])));
     if let Some(e) = s.engine.as_ref() {
-        e.keep_awake(moving && !feed.playing);
+        e.keep_awake((moving || routing) && !feed.playing);
     }
     rebuild
 }

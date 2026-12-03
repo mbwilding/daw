@@ -56,6 +56,11 @@ pub fn reorder(s: &mut State, d: &mut Drag, id: daw_core::TrackId, index: usize,
                 && !d.cancelled()
                 && let Some(e) = daw_core::Edit::move_track_to(&s.project, t.id, t.gap)
             {
+                if from == DragFrom::Mixer {
+                    let slots = s.project.tracks.iter().filter(|x| !s.project.hidden(x.id)).enumerate();
+                    let left = slots.map(|(i, x)| (x.id, if x.id == t.id { t.at / pitch } else { i as f32 })).collect();
+                    s.route_from = Some((s.frame_time(), left));
+                }
                 s.edit("Move track", e);
             }
         }
