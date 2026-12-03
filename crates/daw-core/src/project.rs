@@ -747,6 +747,12 @@ impl Project {
         order
     }
 
+    /// Whether the track plays MIDI: through a built-in instrument, an instrument plugin in its
+    /// chain or an external MIDI port.
+    pub fn plays_midi(&self, id: TrackId) -> bool {
+        self.track(id).is_some_and(|t| t.instrument.is_some() || t.midi_out.is_some() || t.fx.iter().any(|s| s.plugin.as_ref().is_some_and(|p| p.instrument)))
+    }
+
     pub fn is_folder(&self, id: TrackId) -> bool {
         self.tracks.iter().any(|t| t.parent == Some(id))
     }

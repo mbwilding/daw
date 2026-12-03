@@ -32,6 +32,9 @@ pub struct PluginRef {
     /// The plugin's own saved state, in named parts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub state: BTreeMap<String, Blob>,
+    /// It makes sound from MIDI, so it goes first in the chain and plays the track's notes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub instrument: bool,
     /// Which running instance this is, so edits keep it alive. Never saved.
     #[serde(skip, default = "fresh_instance")]
     pub instance: u64,
@@ -45,7 +48,7 @@ impl PartialEq for PluginRef {
 
 impl PluginRef {
     pub fn new(id: impl Into<String>, vendor: impl Into<String>, path: Option<PathBuf>) -> Self {
-        PluginRef { id: id.into(), vendor: vendor.into(), path, params: Params::default(), state: BTreeMap::new(), instance: fresh_instance() }
+        PluginRef { id: id.into(), vendor: vendor.into(), path, params: Params::default(), state: BTreeMap::new(), instrument: false, instance: fresh_instance() }
     }
 
     /// A copy that runs as its own instance.

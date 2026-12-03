@@ -135,16 +135,22 @@ pub fn panel(_s: &State, t: &Track) -> El {
     let body = match &t.instrument {
         None => {
             let id = t.id;
+            let plugin = t.fx.iter().find(|s| s.plugin.as_ref().is_some_and(|p| p.instrument));
+            let note = match plugin {
+                Some(p) => format!("{} plays this track's MIDI, first in its chain.", p.name),
+                None => "No instrument. Add one to play MIDI on this track.".into(),
+            };
             return col()
                 .w(300.0)
                 .gap(8.0)
                 .child(kit::caption("Instrument"))
-                .child(text("No instrument. Add one to play MIDI on this track.").font(SMALL).color(FAINT()).wrap())
+                .child(text(note).font(SMALL).color(FAINT()).wrap())
                 .child(
                     row()
                         .gap(8.0)
                         .child(text_button("add-synth", "Synth", Some(VIOLET())).on_press(move |s: &mut State| s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synth(Default::default()))) })))
-                        .child(text_button("add-sampler", "Sampler", Some(CYAN())).on_press(move |s: &mut State| s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Sampler(Default::default()))) }))),
+                        .child(text_button("add-sampler", "Sampler", Some(CYAN())).on_press(move |s: &mut State| s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Sampler(Default::default()))) })))
+                        .child(text_button("add-instrument-plugin", "Plugin…", None).on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::instrument_menu(s, id, "add-instrument-plugin", tx))),
                 );
         }
         Some(Instrument::Synth(s)) => synth_panel(t.id, s),

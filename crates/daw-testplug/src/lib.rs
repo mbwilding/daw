@@ -1,5 +1,6 @@
 //! A gain plugin exported as CLAP, VST2 and VST3 from one library, for the host's tests.
-//! Gain is in dB; Mode is a stepped switch that does nothing but round trip.
+//! Gain is in dB; Mode is a stepped switch that does nothing but round trip. As CLAP it also
+//! adds a quarter to its output for every MIDI note held, so tests can hear notes arrive.
 
 mod clap;
 mod vst2;
@@ -17,6 +18,7 @@ pub const MODES: [&str; 3] = ["Clean", "Warm", "Hot"];
 pub struct Settings {
     gain: AtomicU64,
     mode: AtomicU64,
+    held: std::sync::atomic::AtomicI32,
 }
 
 impl Settings {

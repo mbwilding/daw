@@ -86,7 +86,22 @@ impl State {
 
     pub fn add_plugin(&mut self, owner: Option<TrackId>, format: PluginFormat, id: &str) {
         let Some(info) = self.catalog.plugins.iter().find(|p| p.format == format && p.id == id).cloned() else { return };
-        self.change_chain(owner, &format!("Add {}", info.name), Gesture::Step, |fx| fx.push(FxSlot::plugin(info.name.clone(), info.format, info.reference())));
+        let slot = FxSlot::plugin(info.name.clone(), info.format, info.reference());
+        if info.instrument
+            && let Some(id) = owner
+        {
+            let mut edits = Vec::new();
+            if self.project.track(id).is_some_and(|t| t.instrument.is_some()) {
+                edits.push(Edit::SetInstrument { id, instrument: None });
+            }
+            let mut fx: Vec<FxSlot> = self.chain(owner).iter().filter(|s| !s.plugin.as_ref().is_some_and(|p| p.instrument)).cloned().collect();
+            fx.insert(0, slot);
+            edits.push(Edit::SetFx { owner, fx });
+            self.edit(&format!("Add {}", info.name), Edit::Batch(edits));
+            self.fx_focus = Some(0);
+            return;
+        }
+        self.change_chain(owner, &format!("Add {}", info.name), Gesture::Step, |fx| fx.push(slot));
         self.fx_focus = Some(self.chain(owner).len().saturating_sub(1));
     }
 
@@ -287,6 +302,18 @@ fn knobs(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
             .child(text(format!("0 to −{CHANGE_DB:.0} dB")).font(SCALE).color(GHOST()))
     });
     row().gap(24.0).child(grid).children(reduction)
+}
+
+/// The instrument plugins that can play a track, opened under the button keyed `anchor`.
+pub fn instrument_menu(s: &State, id: TrackId, anchor: &str, tx: &mut Tx) {
+    let list: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| p.instrument && daw_host::supports(p.format)).collect();
+    let menu = if list.is_empty() { PopupMenu::new().item(PopupItem::new("none", "No instrument plugins found").enabled(false)) } else { plugin_menu(&list) };
+    tx.popup_menu(menu, anchor, move |s: &mut State, picked, _| {
+        let Some(Some((format, plugin))) = picked.and_then(|p| p.split_once('|')).map(|(_, rest)| rest.split_once('|')) else { return };
+        if let Some(f) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) {
+            s.add_plugin(Some(id), f, plugin);
+        }
+    });
 }
 
 fn plugin_item(p: &PluginInfo) -> PopupItem {

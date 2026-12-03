@@ -46,7 +46,7 @@ pub struct PluginInfo {
 impl PluginInfo {
     /// How the project refers to this plugin.
     pub fn reference(&self) -> daw_core::PluginRef {
-        daw_core::PluginRef::new(self.id.clone(), self.vendor.clone(), Some(self.path.clone()))
+        daw_core::PluginRef { instrument: self.instrument, ..daw_core::PluginRef::new(self.id.clone(), self.vendor.clone(), Some(self.path.clone())) }
     }
 }
 

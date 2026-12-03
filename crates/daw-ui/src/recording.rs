@@ -54,10 +54,11 @@ impl State {
             };
             self.edit("Arm", Edit::Arm { id, on: true });
         }
-        let midi: Vec<TrackId> = self.project.tracks.iter().filter(|t| t.armed && t.instrument.is_some()).map(|t| t.id).collect();
+        let p = &self.project;
+        let midi: Vec<TrackId> = p.tracks.iter().filter(|t| t.armed && p.plays_midi(t.id)).map(|t| t.id).collect();
         let dir = self.record_dir();
         let mut targets = Vec::new();
-        for t in self.project.tracks.iter().filter(|t| t.armed && t.instrument.is_none()) {
+        for t in self.project.tracks.iter().filter(|t| t.armed && !midi.contains(&t.id)) {
             let Some(input) = &input else {
                 self.notice = Some(input_error.clone().map_or("No audio input".into(), |e| format!("No audio input: {e}")));
                 continue;

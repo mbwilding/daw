@@ -175,7 +175,8 @@ impl Click {
 }
 
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], watch: u64, node: u64, taps: &mut rtrb::Producer<f32>, shared: &Shared) {
+#[allow(clippy::too_many_arguments)]
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], events: &[daw_host::Event], watch: u64, node: u64, taps: &mut rtrb::Producer<f32>, shared: &Shared) {
     for (k, stage) in chain.iter_mut() {
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
@@ -183,7 +184,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], watch:
                 Some(fx)
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
-                assert_no_alloc::permit_alloc(|| p.process(buf, &[]));
+                assert_no_alloc::permit_alloc(|| p.process(buf, events));
                 None
             }
             crate::graph::Stage::Plugin { .. } => continue,
@@ -338,6 +339,11 @@ impl Processor {
         for v in self.graph.nodes.iter_mut().filter_map(|n| n.instrument.as_mut()) {
             v.release_all();
         }
+        for node in self.graph.nodes.iter_mut().filter(|n| n.events.capacity() >= 2) {
+            node.events.truncate(node.events.capacity() - 2);
+            node.events.push(daw_host::Event { frame: 0, data: [0xB0, 64, 0] });
+            node.events.push(daw_host::Event { frame: 0, data: [0xB0, 123, 0] });
+        }
         for i in 0..self.graph.nodes.len() {
             if let Some(out) = self.graph.nodes[i].out {
                 self.send_out(out, at, [0xB0, 123, 0]);
@@ -374,6 +380,9 @@ impl Processor {
                 }
                 if let Some(v) = node.instrument.as_mut() {
                     v.message(m.message);
+                }
+                if node.events.len() < node.events.capacity() {
+                    node.events.push(daw_host::Event { frame: 0, data: m.message });
                 }
                 if let Some(out) = node.out {
                     self.send_out(out, 0, m.message);
@@ -591,6 +600,9 @@ impl Processor {
                             }
                             v.message(e.message);
                         }
+                        if node.events.len() < node.events.capacity() {
+                            node.events.push(daw_host::Event { frame: k as u32, data: e.message });
+                        }
                         if let Some((port, channel)) = node.out {
                             let status = (e.message[0] & 0xF0) | (channel & 0x0F);
                             let _ = midi_out.push(OutMidi { port, clock: clock + k as i64, message: [status, e.message[1], e.message[2]] });
@@ -630,7 +642,8 @@ impl Processor {
             };
             let (slot, parent) = (node.slot, node.parent);
             let mut peak = [0.0f32; 2];
-            run_chain(&mut node.fx, &mut g.buffers[slot][..n * 2], watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
+            run_chain(&mut node.fx, &mut g.buffers[slot][..n * 2], &node.events, watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
+            node.events.clear();
             if node.audible {
                 for s in node.sends.iter().filter(|s| s.pre) {
                     mix_into(&mut g.buffers, slot, s.slot, n, s.gain);
@@ -666,7 +679,7 @@ impl Processor {
             }
         }
 
-        run_chain(&mut g.master_fx, &mut mix[..n * 2], watch, watch_code(None, 0), &mut self.watch_taps, &self.shared);
+        run_chain(&mut g.master_fx, &mut mix[..n * 2], &[], watch, watch_code(None, 0), &mut self.watch_taps, &self.shared);
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
         if self.playing && g.metronome && rolling && g.sample_rate > 0.0 {

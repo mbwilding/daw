@@ -7,7 +7,13 @@ use daw_media::Clip;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The test plugin built and copied in as a CLAP, once for every test in the run.
 fn installed() -> PathBuf {
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(install).clone()
+}
+
+fn install() -> PathBuf {
     let release = !cfg!(debug_assertions);
     let target = std::env::var_os("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
     let mut cmd = std::process::Command::new(env!("CARGO"));
@@ -101,4 +107,25 @@ fn a_plugin_that_isnt_installed_passes_audio_through_and_says_why() {
     engine.sync(&project, |_| None);
     assert!(engine.plugin(key).is_none());
     assert!(engine.plugin_error(key).unwrap().contains("isn't installed"));
+}
+
+#[test]
+fn an_instrument_plugin_plays_the_tracks_notes() {
+    let path = installed();
+    let mut info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    info.instrument = true;
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let mut project = Project { metronome: false, ..Default::default() };
+    let mut t = project.new_track();
+    let note = daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0 };
+    t.items.push(Item::midi(0.0, 2.0, vec![note]));
+    t.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, info.reference()));
+    project.tracks.push(t);
+    let out = daw_engine::render(&project, 48_000, &catalog, |_| None, |_| {});
+    let at = |secs: f64| out[(secs * 48_000.0) as usize * 2];
+    assert_eq!(at(0.25), 0.0, "silent before the note");
+    assert!((at(0.75) - 0.25 * daw_core::mix::pan_gains(0.0)[0]).abs() < 1e-4, "one note held: {}", at(0.75));
+    assert_eq!(at(1.25), 0.0, "silent after it");
+    let first = out.as_chunks::<2>().0.iter().position(|f| f[0] != 0.0).unwrap();
+    assert_eq!(first, 24_000, "it starts on the beat");
 }

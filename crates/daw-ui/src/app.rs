@@ -660,6 +660,14 @@ impl State {
             e.seek(0.0);
         }
         self.project = project;
+        for slot in self.project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()) {
+            let format = slot.format;
+            if let Some(p) = slot.plugin.as_mut()
+                && !p.instrument
+            {
+                p.instrument = self.catalog.plugins.iter().any(|c| c.format == format && c.id == p.id && c.instrument);
+            }
+        }
         self.path = path;
         self.history = History::default();
         self.selected = self.project.tracks.first().map(|t| t.id);

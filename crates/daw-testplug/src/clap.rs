@@ -56,35 +56,74 @@ unsafe extern "C" fn start(_: *const clap_plugin) -> bool {
 unsafe extern "C" fn stop(_: *const clap_plugin) {}
 unsafe extern "C" fn reset(_: *const clap_plugin) {}
 
-fn apply(s: &Settings, events: *const clap_input_events) {
-    let Some(ev) = (unsafe { events.as_ref() }) else { return };
-    let n = unsafe { ev.size.map_or(0, |f| f(events)) };
-    for i in 0..n {
-        let e = unsafe { ev.get.map_or(std::ptr::null(), |f| f(events, i)) };
-        let Some(h) = (unsafe { e.as_ref() }) else { continue };
-        if h.space_id == CLAP_CORE_EVENT_SPACE_ID && h.type_ == CLAP_EVENT_PARAM_VALUE {
-            let v = unsafe { &*(e as *const clap_event_param_value) };
-            s.set(v.param_id, v.value);
+/// Apply parameter changes, and return the MIDI messages with their frames.
+fn apply(s: &Settings, events: *const clap_input_events) -> impl Iterator<Item = (u32, [u8; 3])> {
+    let ev = unsafe { events.as_ref() };
+    let n = ev.map_or(0, |ev| unsafe { ev.size.map_or(0, |f| f(events)) });
+    (0..n).filter_map(move |i| {
+        let e = unsafe { ev?.get.map_or(std::ptr::null(), |f| f(events, i)) };
+        let h = unsafe { e.as_ref() }?;
+        if h.space_id != CLAP_CORE_EVENT_SPACE_ID {
+            return None;
         }
+        match h.type_ {
+            CLAP_EVENT_PARAM_VALUE => {
+                let v = unsafe { &*(e as *const clap_event_param_value) };
+                s.set(v.param_id, v.value);
+                None
+            }
+            CLAP_EVENT_MIDI => Some((h.time, unsafe { (*(e as *const clap_event_midi)).data })),
+            _ => None,
+        }
+    })
+}
+
+/// How a MIDI message changes the number of notes held.
+fn held_change(held: i32, m: [u8; 3]) -> i32 {
+    match (m[0] & 0xF0, m[2]) {
+        (0x90, v) if v > 0 => held + 1,
+        (0x80, _) | (0x90, _) => (held - 1).max(0),
+        (0xB0, _) if m[1] == 123 => 0,
+        _ => held,
     }
 }
 
 unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> clap_process_status {
     let s = &this(p).settings;
     let pr = unsafe { &*pr };
-    apply(s, pr.in_events);
+    let mut midi = [(0u32, [0u8; 3]); 64];
+    let mut count = 0;
+    for m in apply(s, pr.in_events) {
+        if count < midi.len() {
+            midi[count] = m;
+            count += 1;
+        }
+    }
     let g = s.factor();
     let n = pr.frames_count as usize;
+    let mut held = [0i32; 2];
     unsafe {
         let (i, o) = (&*pr.audio_inputs, &*pr.audio_outputs);
         for c in 0..o.channel_count.min(i.channel_count) as usize {
             let src = std::slice::from_raw_parts(*i.data32.add(c), n);
             let dst = std::slice::from_raw_parts_mut(*o.data32.add(c), n);
-            for (d, s) in dst.iter_mut().zip(src) {
-                *d = s * g;
+            let mut h = s.held.load(std::sync::atomic::Ordering::Relaxed);
+            let mut next = 0;
+            for (f, (d, x)) in dst.iter_mut().zip(src).enumerate() {
+                while next < count && midi[next].0 as usize <= f {
+                    h = held_change(h, midi[next].1);
+                    next += 1;
+                }
+                *d = x * g + h as f32 * 0.25;
             }
+            while next < count {
+                h = held_change(h, midi[next].1);
+                next += 1;
+            }
+            held[c.min(1)] = h;
         }
     }
+    s.held.store(held[0], std::sync::atomic::Ordering::Relaxed);
     CLAP_PROCESS_CONTINUE
 }
 
@@ -138,7 +177,7 @@ unsafe extern "C" fn text_to_value(_: *const clap_plugin, _: clap_id, text: *con
     }
 }
 unsafe extern "C" fn flush(p: *const clap_plugin, inp: *const clap_input_events, _: *const clap_output_events) {
-    apply(&this(p).settings, inp);
+    apply(&this(p).settings, inp).for_each(drop);
 }
 static PARAMS: clap_plugin_params = clap_plugin_params { count: Some(params_count), get_info: Some(param_info), get_value: Some(param_value), value_to_text: Some(value_to_text), text_to_value: Some(text_to_value), flush: Some(flush) };
 

@@ -59,7 +59,13 @@ pub struct Node {
     pub pan: f32,
     pub auto: Vec<Auto>,
     pub sends: Vec<Send>,
+    /// MIDI for the track's plugins in the block being worked out, with room set aside so the
+    /// audio thread never grows it. Empty with no room when the track has no plugins.
+    pub events: Vec<daw_host::Event>,
 }
+
+/// How many MIDI events a track's plugins can hear in one block.
+pub const EVENTS: usize = 1024;
 
 /// A copy of a track's sound into a track worked out after it.
 pub struct Send {
@@ -287,7 +293,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 let _ = c.ensure(0..c.frames());
             }
             let mut midi = Vec::new();
-            if instrument.is_some() || t.midi_out.is_some() {
+            let has_plugins = t.fx.iter().any(|s| s.plugin.is_some());
+            let plugin_instrument = t.fx.iter().any(|s| !s.bypass && s.plugin.as_ref().is_some_and(|p| p.instrument));
+            if instrument.is_some() || t.midi_out.is_some() || has_plugins {
                 let tempo = &project.tempo;
                 for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
                     let Some(notes) = i.notes() else { continue };
@@ -309,8 +317,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 }
                 midi.sort_by_key(MidiEvent::order);
             }
-            let live = t.armed && (instrument.is_some() || t.midi_out.is_some());
-            let input = (t.armed && t.monitor && instrument.is_none()).then(|| {
+            let live = t.armed && (instrument.is_some() || t.midi_out.is_some() || plugin_instrument);
+            let input = (t.armed && t.monitor && instrument.is_none() && !plugin_instrument).then(|| {
                 let c = t.input.channel as usize;
                 (c, t.input.stereo.then_some(c + 1))
             });
@@ -327,7 +335,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }) })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);

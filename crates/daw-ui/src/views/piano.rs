@@ -992,7 +992,7 @@ impl State {
         let at = t.bar_start(bar);
         let length = t.bar_start(bar + 2.0) - at;
         let mut edits = Vec::new();
-        if self.project.track(id).is_some_and(|t| t.instrument.is_none()) {
+        if !self.project.plays_midi(id) {
             edits.push(daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synth(Default::default()))) });
         }
         let index = self.project.track(id).map_or(0, |t| t.items.len());
