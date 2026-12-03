@@ -35,6 +35,8 @@ pub enum DragMode {
     FadeOut,
     /// A stretch marker, by its index.
     Marker(usize),
+    /// The rate of the stretch before a stretch marker, dragged at the marker's top.
+    Rate(usize),
 }
 
 /// An item being dragged, with pointer travel in points.
@@ -225,6 +227,18 @@ impl State {
         let pos = item.time_to_take(at);
         self.change_item("Add stretch marker", r, |i| {
             i.add_stretch_marker(pos);
+        });
+    }
+
+    /// Play the stretch before marker `k` at the source's own speed again, rippling the rest.
+    pub fn reset_stretch_rate(&mut self, r: ItemRef, k: usize) {
+        let Some(item) = self.item(r) else { return };
+        let Some(rate) = daw_core::stretch::rate_before(&item.stretch, k) else { return };
+        let how = daw_core::RateEdit { ripple: true, ..Default::default() };
+        let Some((markers, moved)) = daw_core::stretch::edit_rate_within(&item.stretch, k, 1.0 / rate, how) else { return };
+        self.change_item("Reset stretch rate", r, |i| {
+            i.stretch = markers;
+            i.length = (i.length + moved).max(0.001);
         });
     }
 

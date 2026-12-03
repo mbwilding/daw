@@ -4,6 +4,7 @@ use super::devices::{DeviceDrag, Target};
 use crate::grid::Grid;
 use daw_core::tempo::{Line, Step};
 use crate::media::{DragMode, ItemDrag, ItemRef, MediaDrag};
+use crate::mouse::Act;
 use crate::kit::{self, Gesture, chip, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::{Edit, Item, Project, Track, TrackId, mix};
@@ -967,8 +968,26 @@ fn rate_text(rate: f64) -> String {
     format!("{}×", t.trim_end_matches('0').trim_end_matches('.'))
 }
 
-/// Each stretched stretch between markers labelled with its playback rate, where there's room:
-/// cyan where it plays faster than the source, amber where slower.
+/// How far a rate is from the source's own speed before it counts as stretched.
+const UNSTRETCHED: f64 = 0.0005;
+
+/// The colour of a stretch played at `speed`: red faster than the source, blue slower, as in
+/// Reaper, or none when it plays as recorded.
+fn speed_color(speed: f64) -> Option<rune_ui::Color> {
+    if (speed - 1.0).abs() < UNSTRETCHED {
+        None
+    } else if speed > 1.0 {
+        Some(STRETCH_FAST())
+    } else {
+        Some(STRETCH_SLOW())
+    }
+}
+
+/// Height of the band at a stretch marker's top that drags its rate.
+const RATE_GRIP: f32 = 14.0;
+
+/// Each stretch between markers that plays faster or slower than the source: a line along its
+/// top in red or blue and its rate beside the marker that starts it, where there's room.
 fn stretch_rates(s: &State, item: &Item, w: f32) -> Vec<El> {
     if item.audio_path().is_none() || item.stretch.len() < 2 {
         return Vec::new();
@@ -982,41 +1001,36 @@ fn stretch_rates(s: &State, item: &Item, w: f32) -> Vec<El> {
             let speed = (n.source - m.source) / (n.pos - m.pos);
             let (p0, p1) = (m.pos.max(a), n.pos.min(b));
             let (x0, x1) = (len_w(s, p0 - a), len_w(s, p1 - a).min(w));
-            if p1 <= p0 || x1 - x0 < 46.0 || (speed - 1.0).abs() < 0.0005 {
+            let tone = speed_color(speed)?;
+            if p1 <= p0 || x1 - x0 < 3.0 {
                 return None;
             }
-            let tone = if speed > 1.0 { CYAN_TEXT() } else { AMBER_TEXT() };
-            Some(
-                row().key(format!("stretch-rate-{}-{k}", item.id.0))
-                    .absolute(x0 + 6.0, 20.0)
-                    .h(14.0)
-                    .px(4.0)
-                    .center_y()
-                    .radius(4.0)
-                    .fill(PANEL().alpha(0.7))
-                    .child(text(rate_text(speed)).font(TINY).color(tone)),
-            )
+            let label = (x1 - x0 >= 46.0).then(|| row().absolute(6.0, 3.0).h(14.0).px(4.0).center_y().radius(4.0).fill(PANEL().alpha(0.75)).child(text(rate_text(speed)).font(TINY).color(tone)));
+            Some(el().key(format!("stretch-rate-{}-{k}", item.id.0)).absolute(x0, 18.0).size(x1 - x0, 20.0).child(el().absolute(0.0, 0.0).size(x1 - x0, 2.0).fill(tone.alpha(0.9))).children(label))
         })
         .collect()
 }
 
-/// The item's stretch markers inside it: a line through the waveform with a handle to drag it,
-/// which stretches the audio either side. Double click one to remove it. Markers closer than a
-/// handle's width to the last one shown wait for a closer zoom.
+/// The item's stretch markers, as Reaper draws them: a line through the waveform with a tab at
+/// its top, red or blue for the stretches beside it. Drag the line to move it and the top to
+/// change the rate before it, each as Options > Mouse modifiers sets for the keys held;
+/// Alt+click removes one and a double click plays the stretch before it at the source's speed
+/// again. Markers closer than a tab's width to the last one shown wait for a closer zoom.
 fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &[TrackId]) -> Vec<El> {
     if item.audio_path().is_none() {
         return Vec::new();
     }
     let gap = daw_core::stretch::MIN_GAP;
+    let held = |k: usize| s.item_drag.filter(|d| d.item == r).map(|d| d.mode).filter(|m| matches!(m, DragMode::Marker(j) | DragMode::Rate(j) if *j == k));
     let mut last = f32::MIN;
+    let speed = |j: usize| daw_core::stretch::rate_before(&item.stretch, j).unwrap_or(1.0);
     item.stretch
         .iter()
         .enumerate()
         .filter(|(_, m)| m.pos > item.offset + gap && m.pos < item.offset + item.length - gap)
         .filter(|(k, m)| {
             let x = len_w(s, m.pos - item.offset);
-            let grabbed = s.item_drag.is_some_and(|d| d.item == r && d.mode == DragMode::Marker(*k));
-            let show = grabbed || x - last >= 12.0;
+            let show = held(*k).is_some() || x - last >= 12.0;
             if show {
                 last = x;
             }
@@ -1024,18 +1038,34 @@ fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &[T
         })
         .map(|(k, m)| {
             let x = len_w(s, m.pos - item.offset);
-            let grabbed = s.item_drag.is_some_and(|d| d.item == r && d.mode == DragMode::Marker(k));
-            let tone = if grabbed { fg(0.95) } else { AMBER().alpha(0.9) };
-            el().key(format!("stretch-{}-{k}", item.id.0))
-                .absolute((x - 4.0).clamp(0.0, (w - 9.0).max(0.0)), 18.0)
-                .size(9.0, h)
-                .cursor(if grabbed { Cursor::Grabbing } else { Cursor::ResizeEw })
+            let held = held(k);
+            let (before, after) = (speed(k), speed(k + 1));
+            let most = if (before.ln()).abs() >= (after.ln()).abs() { before } else { after };
+            let tone = if held.is_some() { fg(0.95) } else { speed_color(most).unwrap_or(fg(0.7)) };
+            let left = (x - 5.0).clamp(0.0, (w - 11.0).max(0.0));
+            let tab = Shape::new().triangles([[0.0, 0.0], [11.0, 0.0], [5.5, 8.0]], [tone]);
+            let rate = el()
+                .absolute(0.0, 0.0)
+                .size(11.0, RATE_GRIP)
+                .cursor(Cursor::ResizeNs)
                 .role("slider")
-                .label("Stretch marker: drag to stretch, double click to remove")
-                .child(el().absolute(4.0, 0.0).size(1.0, h).fill(tone))
-                .child(el().absolute(0.0, h - 9.0).size(9.0, 9.0).radius(2.0).fill(tone).border(1.0, INK().alpha(0.4)))
-                .on_drag(drag_handler(r, DragMode::Marker(k), rows.to_vec()))
-                .on_double_press(move |s: &mut State| s.remove_stretch_marker(r, k))
+                .label("Stretch marker rate: drag up for faster, down for slower")
+                .child(canvas(tab.view_box(11.0, 8.0)).absolute(0.0, 0.0).size(11.0, 8.0))
+                .on_drag(drag_handler(r, DragMode::Rate(k), rows.to_vec()));
+            let line = el()
+                .absolute(0.0, RATE_GRIP)
+                .size(11.0, (h - RATE_GRIP).max(0.0))
+                .cursor(if held == Some(DragMode::Marker(k)) { Cursor::Grabbing } else { Cursor::ResizeEw })
+                .role("slider")
+                .label("Stretch marker: drag to move, Alt+click to remove, double click to reset its rate")
+                .on_drag(drag_handler(r, DragMode::Marker(k), rows.to_vec()));
+            el().key(format!("stretch-{}-{k}", item.id.0))
+                .absolute(left, 18.0)
+                .size(11.0, h)
+                .child(el().absolute(x - left - 0.5, 0.0).size(1.5, h).fill(tone))
+                .child(rate)
+                .child(line)
+                .on_double_press(move |s: &mut State| s.reset_stretch_rate(r, k))
         })
         .collect()
 }
@@ -1046,10 +1076,12 @@ fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &[TrackId]) -> El {
 
 fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 'static {
     move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
-        use crate::mouse::{self, Act};
+        use crate::mouse;
         let place = match mode {
             DragMode::Move => Some("item"),
-            DragMode::TrimStart | DragMode::TrimEnd | DragMode::Marker(_) => Some("edge"),
+            DragMode::TrimStart | DragMode::TrimEnd => Some("edge"),
+            DragMode::Marker(_) => Some("stretch"),
+            DragMode::Rate(_) => Some("stretch-rate"),
             DragMode::FadeIn | DragMode::FadeOut => None,
         };
         let act = place.map_or(Act::Trim, |p| mouse::act(&s.settings, p, mouse::combo(tx.mods())));
@@ -1060,13 +1092,20 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut 
                 s.item_drag = Some(ItemDrag { item: r, mode, act, dx: 0.0, dy: 0.0 });
             }
             Phase::Move => {
-                let dx = if act == Act::TrackOnly { 0.0 } else { d.dx };
-                let dy = if mode == DragMode::Move && act != Act::TimeOnly { d.dy } else { 0.0 };
+                let rate = matches!(mode, DragMode::Rate(_));
+                let dx = if act == Act::TrackOnly || rate { 0.0 } else { d.dx };
+                let dy = if (mode == DragMode::Move && act != Act::TimeOnly) || rate { d.dy } else { 0.0 };
                 s.item_drag = Some(ItemDrag { item: r, mode, act, dx, dy });
             }
             Phase::Up => {
                 let Some(drag) = s.item_drag.take() else { return };
-                if d.cancelled() || (drag.dx.abs() < 3.0 && drag.dy.abs() < 3.0) {
+                if d.cancelled() {
+                    return;
+                }
+                if drag.dx.abs() < 3.0 && drag.dy.abs() < 3.0 {
+                    if let (DragMode::Marker(k) | DragMode::Rate(k), true) = (mode, tx.mods().alt) {
+                        s.remove_stretch_marker(r, k);
+                    }
                     return;
                 }
                 let Some(item) = s.item(r).cloned() else { return };
@@ -1076,6 +1115,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut 
                     DragMode::Move => s.move_item(r, to, next.position),
                     DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
                     DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
+                    DragMode::Rate(_) => s.set_item("Stretch marker rate", r, next),
                     _ => s.set_item("Trim item", r, next),
                 }
             }
@@ -1111,10 +1151,28 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
         DragMode::FadeOut => next.fade_out = (item.fade_out - (shift(item.end()) - item.end())).clamp(0.0, item.length - item.fade_in),
         DragMode::Marker(k) => {
             if let Some(m) = item.stretch.get(k) {
-                let gap = daw_core::stretch::MIN_GAP;
-                let lo = k.checked_sub(1).map_or(f64::MIN, |j| item.stretch[j].pos + gap);
-                let hi = item.stretch.get(k + 1).map_or(f64::MAX, |n| n.pos - gap);
-                next.stretch[k].pos = item.time_to_take(snap(shift(item.take_to_time(m.pos)))).clamp(lo, hi);
+                use daw_core::stretch::{move_contents, move_pair};
+                let to = item.time_to_take(snap(shift(item.take_to_time(m.pos))));
+                match d.act {
+                    Act::Contents => {
+                        let by = item.time_to_take(shift(item.take_to_time(m.pos))) - m.pos;
+                        next.stretch = move_contents(&item.stretch, k, by, item.rate).unwrap_or_else(|| item.stretch.clone());
+                    }
+                    Act::Pair | Act::PairFree => next.stretch = move_pair(&item.stretch, k, to).unwrap_or_else(|| item.stretch.clone()),
+                    _ => {
+                        let gap = daw_core::stretch::MIN_GAP;
+                        let lo = k.checked_sub(1).map_or(f64::MIN, |j| item.stretch[j].pos + gap);
+                        let hi = item.stretch.get(k + 1).map_or(f64::MAX, |n| n.pos - gap);
+                        next.stretch[k].pos = to.clamp(lo, hi);
+                    }
+                }
+            }
+        }
+        DragMode::Rate(k) => {
+            let factor = (-d.dy as f64 * 0.006).exp();
+            if let Some((markers, moved)) = daw_core::stretch::edit_rate_within(&item.stretch, k, factor, d.act.rate_edit()) {
+                next.stretch = markers;
+                next.length = (item.length + moved).max(min);
             }
         }
     }
@@ -1722,5 +1780,37 @@ mod tests {
         assert_eq!(s.project.tracks[0].items[0].position, start, "the original stays");
         let ids: std::collections::HashSet<_> = s.project.tracks[0].items.iter().map(|i| i.id).collect();
         assert_eq!(ids.len(), count + 1);
+    }
+
+    #[test]
+    fn stretch_markers_drag_as_reapers_do() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.lives.lane_width.set(1000.0);
+        s.snap = false;
+        let r = ItemRef { track: s.project.tracks[0].id, index: 0 };
+        let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let mut item = Item::audio("a.wav", 0.0, 8.0);
+        item.id = s.project.tracks[0].items[0].id;
+        item.add_stretch_marker(2.0);
+        item.add_stretch_marker(4.0);
+        s.project.tracks[0].items[0] = item.clone();
+        let drag = |mode, act, dx, dy| drag_result(&s, ItemDrag { item: r, mode, act, dx, dy }, &item, &rows).1;
+        let faster = drag(DragMode::Rate(1), Act::RateRipple, 0.0, -100.0);
+        assert!(faster.stretch[1].pos < 2.0 && faster.length < 8.0, "a faster stretch pulls the rest of the item in");
+        assert!((faster.stretch[2].pos - faster.stretch[1].pos - 2.0).abs() < 1e-9, "later stretches keep their length");
+        let kept = drag(DragMode::Rate(1), Act::Rate, 0.0, -100.0);
+        assert_eq!((kept.stretch[2], kept.length), (item.stretch[2], 8.0));
+        let contents = drag(DragMode::Marker(1), Act::Contents, 50.0, 0.0);
+        assert_eq!(contents.stretch[1].pos, 2.0);
+        assert!(contents.stretch[1].source < 2.0, "the sound slides right under the marker");
+        let pair = drag(DragMode::Marker(1), Act::PairFree, 50.0, 0.0);
+        assert!(pair.stretch[1].pos > 2.0 && (pair.stretch[2].pos - pair.stretch[1].pos - 2.0).abs() < 1e-9);
+        s.reset_stretch_rate(r, 1);
+        s.project.tracks[0].items[0] = faster.clone();
+        s.reset_stretch_rate(r, 1);
+        let back = &s.project.tracks[0].items[0];
+        assert!((daw_core::stretch::rate_before(&back.stretch, 1).unwrap() - 1.0).abs() < 1e-9);
+        assert!((back.length - 8.0).abs() < 1e-9);
     }
 }

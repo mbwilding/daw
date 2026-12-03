@@ -145,6 +145,8 @@ tokens! {
     STRIP_MASTER = 0x1A1F2A, 0xECEFF4;
     KNOB = 0x1C2029, 0xE3E7ED;
     THUMB_TOP = 0x3A4150, 0xC6CCD6;
+    STRETCH_FAST = 0xFF5C5C, 0xD62828;
+    STRETCH_SLOW = 0x5C9DFF, 0x2466D6;
 }
 
 #[allow(non_snake_case)]

@@ -37,5 +37,5 @@ pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Plugin
 pub use settings::{RecordSettings, AudioSettings, Settings, Theme};
 pub use automation::{AutoItem, Lane, Mode, Target};
 pub use curve::{Curve, Point, Shape};
-pub use stretch::{StretchMarker, Warp};
+pub use stretch::{RateEdit, StretchMarker, Warp};
 pub use tempo::{Signature, Tempo, clock};

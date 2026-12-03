@@ -14,10 +14,43 @@ pub enum Act {
     TrackOnly,
     Trim,
     TrimFree,
+    Marker,
+    MarkerFree,
+    Contents,
+    Pair,
+    PairFree,
+    RateRipple,
+    Rate,
+    RateContents,
+    RateContentsRipple,
+    RateBothRipple,
+    RateBoth,
+    RateBothContents,
 }
 
 impl Act {
-    pub const ALL: [Act; 8] = [Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree, Act::TimeOnly, Act::TrackOnly, Act::Trim, Act::TrimFree];
+    pub const ALL: [Act; 20] = [
+        Act::Move,
+        Act::MoveFree,
+        Act::Copy,
+        Act::CopyFree,
+        Act::TimeOnly,
+        Act::TrackOnly,
+        Act::Trim,
+        Act::TrimFree,
+        Act::Marker,
+        Act::MarkerFree,
+        Act::Contents,
+        Act::Pair,
+        Act::PairFree,
+        Act::RateRipple,
+        Act::Rate,
+        Act::RateContents,
+        Act::RateContentsRipple,
+        Act::RateBothRipple,
+        Act::RateBoth,
+        Act::RateBothContents,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -29,6 +62,18 @@ impl Act {
             Act::TrackOnly => "track-only",
             Act::Trim => "trim",
             Act::TrimFree => "trim-free",
+            Act::Marker => "marker",
+            Act::MarkerFree => "marker-free",
+            Act::Contents => "contents",
+            Act::Pair => "pair",
+            Act::PairFree => "pair-free",
+            Act::RateRipple => "rate-ripple",
+            Act::Rate => "rate",
+            Act::RateContents => "rate-contents",
+            Act::RateContentsRipple => "rate-contents-ripple",
+            Act::RateBothRipple => "rate-both-ripple",
+            Act::RateBoth => "rate-both",
+            Act::RateBothContents => "rate-both-contents",
         }
     }
 
@@ -42,6 +87,18 @@ impl Act {
             Act::TrackOnly => "Move to another track only",
             Act::Trim => "Trim",
             Act::TrimFree => "Trim, ignoring snap",
+            Act::Marker => "Move stretch marker",
+            Act::MarkerFree => "Move stretch marker, ignoring snap",
+            Act::Contents => "Move the contents under the marker",
+            Act::Pair => "Move stretch marker pair",
+            Act::PairFree => "Move stretch marker pair, ignoring snap",
+            Act::RateRipple => "Edit rate, ripple markers",
+            Act::Rate => "Edit rate",
+            Act::RateContents => "Edit rate, move contents under marker",
+            Act::RateContentsRipple => "Edit rate, move contents under marker, ripple markers",
+            Act::RateBothRipple => "Edit rates on both sides, ripple markers",
+            Act::RateBoth => "Edit rates on both sides",
+            Act::RateBothContents => "Edit rates on both sides, move contents under marker",
         }
     }
 
@@ -50,7 +107,21 @@ impl Act {
     }
 
     pub fn free(self) -> bool {
-        matches!(self, Act::MoveFree | Act::CopyFree | Act::TrimFree)
+        matches!(self, Act::MoveFree | Act::CopyFree | Act::TrimFree | Act::MarkerFree | Act::PairFree)
+    }
+
+    /// How dragging a stretch marker's rate changes the markers.
+    pub fn rate_edit(self) -> daw_core::RateEdit {
+        let (both, contents, ripple) = match self {
+            Act::Rate => (false, false, false),
+            Act::RateContents => (false, true, false),
+            Act::RateContentsRipple => (false, true, true),
+            Act::RateBothRipple => (true, false, true),
+            Act::RateBoth => (true, false, false),
+            Act::RateBothContents => (true, true, false),
+            _ => (false, false, true),
+        };
+        daw_core::RateEdit { both, contents, ripple }
     }
 
     pub fn copies(self) -> bool {
@@ -59,9 +130,11 @@ impl Act {
 }
 
 /// The places a drag can start: id, name, and what it can do there.
-pub const PLACES: [(&str, &str, &[Act]); 2] = [
+pub const PLACES: [(&str, &str, &[Act]); 4] = [
     ("item", "Dragging an item", &[Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree, Act::TimeOnly, Act::TrackOnly]),
-    ("edge", "Dragging an item's edge or stretch marker", &[Act::Trim, Act::TrimFree]),
+    ("edge", "Dragging an item's edge", &[Act::Trim, Act::TrimFree]),
+    ("stretch", "Dragging a stretch marker", &[Act::Marker, Act::MarkerFree, Act::Contents, Act::Pair, Act::PairFree]),
+    ("stretch-rate", "Dragging a stretch marker's rate, at its top", &[Act::RateRipple, Act::Rate, Act::RateContents, Act::RateContentsRipple, Act::RateBothRipple, Act::RateBoth, Act::RateBothContents]),
 ];
 
 /// The sets of keys that can change a drag, by id.
@@ -75,6 +148,17 @@ fn default(place: &str, combo: &str) -> Act {
         ("item", "alt") => Act::TimeOnly,
         ("item", "alt+shift") => Act::TrackOnly,
         ("item", _) => Act::Move,
+        ("stretch", "shift" | "mod+shift") => Act::MarkerFree,
+        ("stretch", "alt" | "mod+alt") => Act::Contents,
+        ("stretch", "alt+shift") => Act::Pair,
+        ("stretch", _) => Act::Marker,
+        ("stretch-rate", "shift") => Act::Rate,
+        ("stretch-rate", "mod") => Act::RateContents,
+        ("stretch-rate", "mod+shift") => Act::RateContentsRipple,
+        ("stretch-rate", "alt") => Act::RateBothRipple,
+        ("stretch-rate", "alt+shift") => Act::RateBoth,
+        ("stretch-rate", "mod+alt") => Act::RateBothContents,
+        ("stretch-rate", _) => Act::RateRipple,
         (_, "shift") => Act::TrimFree,
         _ => Act::Trim,
     }
@@ -156,5 +240,9 @@ mod tests {
         assert_eq!(parse_id("mouse:edge:mod:trim-free"), Some(("edge", "mod", Act::TrimFree)));
         assert_eq!(parse_id("mouse:edge:mod:copy"), None, "an edge can't copy");
         assert_eq!(combo(Mods { cmd: true, shift: true, ..Default::default() }), "mod+shift");
+        assert_eq!((act(&s, "stretch", "alt"), act(&s, "stretch", "alt+shift")), (Act::Contents, Act::Pair));
+        assert_eq!(act(&s, "stretch-rate", "none").rate_edit(), daw_core::RateEdit { ripple: true, ..Default::default() });
+        assert_eq!(act(&s, "stretch-rate", "mod").rate_edit(), daw_core::RateEdit { contents: true, ..Default::default() });
+        assert_eq!(parse_id("mouse:stretch:none:trim"), None);
     }
 }

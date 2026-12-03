@@ -137,12 +137,135 @@ pub fn quantise(markers: &[StretchMarker], snap: impl Fn(f64) -> f64) -> Vec<Str
     out
 }
 
+/// How dragging a marker's rate changes the markers, as Reaper's rate modifiers do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RateEdit {
+    /// Change the stretch after the marker too.
+    pub both: bool,
+    /// Keep the markers where they are and slide the source under them.
+    pub contents: bool,
+    /// Carry every later marker along by as much, so their stretches keep their rates.
+    pub ripple: bool,
+}
+
+fn rate(a: StretchMarker, b: StretchMarker) -> f64 {
+    (b.source - a.source) / (b.pos - a.pos)
+}
+
+/// `markers` with the rate of the stretch before marker `k` (and after it, for `both`) times
+/// `factor`, and how far the take after them moved. `None` when that would cross a marker.
+pub fn edit_rate(markers: &[StretchMarker], k: usize, factor: f64, how: RateEdit) -> Option<(Vec<StretchMarker>, f64)> {
+    let n = markers.len();
+    if k == 0 || k >= n || !factor.is_finite() || factor <= 0.0 {
+        return None;
+    }
+    let last = if how.both && k + 1 < n { k + 1 } else { k };
+    let mut out = markers.to_vec();
+    for j in k..=last {
+        let r = (rate(markers[j - 1], markers[j]) * factor).clamp(MIN_RATE, MAX_RATE);
+        if how.contents {
+            out[j].source = out[j - 1].source + r * (markers[j].pos - markers[j - 1].pos);
+        } else {
+            out[j].pos = out[j - 1].pos + (markers[j].source - markers[j - 1].source) / r;
+        }
+    }
+    let moved = if how.contents { out[last].source - markers[last].source } else { out[last].pos - markers[last].pos };
+    if how.ripple {
+        for m in &mut out[last + 1..] {
+            if how.contents {
+                m.source += moved;
+            } else {
+                m.pos += moved;
+            }
+        }
+    }
+    let apart = out.windows(2).all(|w| w[1].pos - w[0].pos >= MIN_GAP && w[1].source - w[0].source >= MIN_GAP * MIN_RATE);
+    apart.then_some((out, if how.contents || !how.ripple { 0.0 } else { moved }))
+}
+
+/// [`edit_rate`] taken as far towards `factor` as it can go without crossing a marker.
+pub fn edit_rate_within(markers: &[StretchMarker], k: usize, factor: f64, how: RateEdit) -> Option<(Vec<StretchMarker>, f64)> {
+    if let Some(done) = edit_rate(markers, k, factor, how) {
+        return Some(done);
+    }
+    let (mut ok, mut bad) = (0.0f64, factor.ln());
+    for _ in 0..40 {
+        let mid = (ok + bad) / 2.0;
+        if edit_rate(markers, k, mid.exp(), how).is_some() {
+            ok = mid;
+        } else {
+            bad = mid;
+        }
+    }
+    edit_rate(markers, k, ok.exp(), how)
+}
+
+/// `markers` with marker `k` playing the source that was `by` seconds before it, so the sound
+/// slides under it by `by`.
+pub fn move_contents(markers: &[StretchMarker], k: usize, by: f64, rate_outside: f64) -> Option<Vec<StretchMarker>> {
+    let w = Warp::new(markers, rate_outside, 0.0, true);
+    let m = *markers.get(k)?;
+    let lo = k.checked_sub(1).map_or(f64::MIN, |j| markers[j].source + MIN_GAP * MIN_RATE);
+    let hi = markers.get(k + 1).map_or(f64::MAX, |n| n.source - MIN_GAP * MIN_RATE);
+    let mut out = markers.to_vec();
+    out[k].source = w.source_at(m.pos - by).clamp(lo, hi);
+    Some(out)
+}
+
+/// `markers` with marker `k` and the one after it moved together to put `k` at `pos`, keeping
+/// the stretch between them as it is.
+pub fn move_pair(markers: &[StretchMarker], k: usize, pos: f64) -> Option<Vec<StretchMarker>> {
+    let (a, b) = (*markers.get(k)?, *markers.get(k + 1)?);
+    let lo = k.checked_sub(1).map_or(f64::MIN, |j| markers[j].pos + MIN_GAP);
+    let hi = markers.get(k + 2).map_or(f64::MAX, |n| n.pos - MIN_GAP - (b.pos - a.pos));
+    let by = pos.clamp(lo, hi.max(lo)) - a.pos;
+    let mut out = markers.to_vec();
+    out[k].pos += by;
+    out[k + 1].pos += by;
+    Some(out)
+}
+
+/// The rate of the stretch before marker `k`.
+pub fn rate_before(markers: &[StretchMarker], k: usize) -> Option<f64> {
+    (k > 0 && k < markers.len()).then(|| rate(markers[k - 1], markers[k]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn m(pos: f64, source: f64) -> StretchMarker {
         StretchMarker { pos, source }
+    }
+
+    #[test]
+    fn rate_edits_follow_reapers_modifiers() {
+        let ms = [m(0.0, 0.0), m(1.0, 1.0), m(2.0, 2.0), m(3.0, 3.0)];
+        let (ripple, moved) = edit_rate(&ms, 1, 2.0, RateEdit { ripple: true, ..Default::default() }).unwrap();
+        assert_eq!(ripple, [m(0.0, 0.0), m(0.5, 1.0), m(1.5, 2.0), m(2.5, 3.0)]);
+        assert_eq!(moved, -0.5);
+        let (kept, moved) = edit_rate(&ms, 1, 2.0, RateEdit::default()).unwrap();
+        assert_eq!((kept[1], kept[2], moved), (m(0.5, 1.0), m(2.0, 2.0), 0.0));
+        assert_eq!(rate_before(&kept, 2), Some(2.0 / 3.0), "the next stretch takes up the change");
+        let (contents, _) = edit_rate(&ms, 1, 1.5, RateEdit { contents: true, ..Default::default() }).unwrap();
+        assert_eq!((contents[1], contents[2]), (m(1.0, 1.5), m(2.0, 2.0)));
+        assert!(edit_rate(&ms, 1, 3.0, RateEdit { contents: true, ..Default::default() }).is_none(), "can't run past the next marker");
+        let (stopped, _) = edit_rate_within(&ms, 1, 3.0, RateEdit { contents: true, ..Default::default() }).unwrap();
+        assert!(stopped[1].source > 1.99 && stopped[1].source < 2.0);
+        let (both, moved) = edit_rate(&ms, 1, 0.5, RateEdit { both: true, ripple: true, ..Default::default() }).unwrap();
+        assert_eq!((both[1], both[2], both[3], moved), (m(2.0, 1.0), m(4.0, 2.0), m(5.0, 3.0), 2.0));
+        assert!(edit_rate(&ms, 0, 2.0, RateEdit::default()).is_none());
+    }
+
+    #[test]
+    fn contents_slide_under_a_marker_and_pairs_move_together() {
+        let ms = [m(0.0, 0.0), m(1.0, 1.0), m(2.0, 2.0), m(4.0, 4.0)];
+        let slid = move_contents(&ms, 1, 0.25, 1.0).unwrap();
+        assert_eq!(slid[1], m(1.0, 0.75));
+        let pair = move_pair(&ms, 1, 1.5).unwrap();
+        assert_eq!((pair[1], pair[2]), (m(1.5, 1.0), m(2.5, 2.0)));
+        let stopped = move_pair(&ms, 1, 9.0).unwrap();
+        assert!(stopped[2].pos <= 4.0 - MIN_GAP + 1e-12);
     }
 
     #[test]
