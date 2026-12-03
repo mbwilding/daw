@@ -1,0 +1,50 @@
+# daw
+
+A digital audio workstation for Windows, macOS and Linux, built in Rust. It hosts CLAP, VST3, AU and VST2 plugins, and ships as a single `daw` executable.
+
+## Building
+
+You need a recent stable Rust (see `rust-version` in `Cargo.toml`). FFmpeg is linked into the executable for audio formats, video and rendering to video, and how it gets there depends on the OS.
+
+### Windows
+
+FFmpeg is built with vcpkg into `target/vcpkg`. You need the Visual Studio C++ build tools, Git, and LLVM (for libclang).
+
+```
+cargo install cargo-vcpkg   # once per machine
+cargo ffmpeg                # once per checkout, and again after cargo clean
+cargo build
+```
+
+`cargo ffmpeg` clones the pinned vcpkg and builds FFmpeg. The first time takes about ten minutes; after that, vcpkg's binary cache (in `%LOCALAPPDATA%\vcpkg\archives`) restores it in seconds. The vcpkg commit is pinned in `crates/daw/Cargo.toml` and the FFmpeg features in `crates/daw-media/Cargo.toml`.
+
+### macOS and Linux
+
+`cargo build` downloads FFmpeg's source and compiles it into the executable, so there's no separate step. You need Git, a C compiler, `make`, `nasm` and libclang:
+
+- macOS: the Xcode command line tools, then `brew install nasm llvm`
+- Debian and Ubuntu: `sudo apt install build-essential git nasm libclang-dev pkg-config libasound2-dev`
+
+These builds don't include an H.264 encoder, so renders to video use MPEG-4 Part 2 there.
+
+## Running
+
+```
+cargo run                          # open the app
+cargo run -- song.daw              # open a project
+cargo run -- render song.daw out.wav --rate 48000 --format 24
+cargo run -- render song.daw out.mp4
+```
+
+`render` works without a window or audio device. A `.mp4`, `.mov` or `.mkv` output gets the timeline's video pictures with the mix.
+
+## Driving it from Claude
+
+`daw mcp` serves MCP over stdio and drives the open window live, so every change shows as it happens. `.mcp.json` registers it with Claude Code; build first, then connect with `/mcp`. With no window open the tools say so, and it only runs headless when asked (the `headless` tool, or `daw mcp --headless`).
+
+## Tests
+
+```
+cargo test --workspace
+cargo clippy --workspace --all-targets
+```

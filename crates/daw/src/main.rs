@@ -25,7 +25,7 @@ enum Command {
     Render {
         /// The project to render.
         project: PathBuf,
-        /// The WAV file to write.
+        /// The file to write: .wav, or .mp4, .mov or .mkv for video.
         out: PathBuf,
         /// Sample rate in Hz.
         #[arg(long, default_value_t = 48_000)]
@@ -34,12 +34,12 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Format::F32)]
         format: Format,
     },
-    /// Serve MCP over stdin and stdout, so an AI can drive the daw: through the open window when
-    /// there is one, so its changes show live, otherwise headless.
+    /// Serve MCP over stdin and stdout, so an AI can drive the open window live. It runs
+    /// headless only with --headless or when asked through its headless tool.
     Mcp {
         /// A project to open when running headless.
         project: Option<PathBuf>,
-        /// Run headless even when a window is open.
+        /// Run headless from the start, without the window.
         #[arg(long)]
         headless: bool,
     },
