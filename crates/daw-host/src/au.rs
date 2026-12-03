@@ -385,7 +385,7 @@ impl AuAudio {
 
 impl Audio for AuAudio {
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, frames } = io;
+        let Io { input, output, frames, .. } = io;
         let [out_l, out_r] = output;
         let u = self.inst.unit;
         while let Some((id, v)) = self.queue.next() {

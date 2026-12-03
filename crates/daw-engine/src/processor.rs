@@ -186,16 +186,17 @@ impl Click {
 #[allow(clippy::too_many_arguments)]
 fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), events: &[daw_host::Event], watch: u64, node: u64, mut taps: Option<&mut rtrb::Producer<f32>>, shared: &Shared) {
     for (k, stage) in chain.iter_mut() {
+        let key = keys.0.iter().find(|key| key.stage == *k).and_then(|key| keys.1.get(key.from)?.as_deref()).map(|key| &key[..buf.len()]);
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
-                match keys.0.iter().find(|key| key.stage == *k).and_then(|key| keys.1.get(key.from)?.as_deref()) {
-                    Some(key) => fx.process_keyed(buf, &key[..buf.len()]),
+                match key {
+                    Some(key) => fx.process_keyed(buf, key),
                     None => fx.process(buf),
                 }
                 Some(fx)
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
-                assert_no_alloc::permit_alloc(|| p.process(buf, events));
+                assert_no_alloc::permit_alloc(|| p.process_keyed(buf, events, key));
                 None
             }
             crate::graph::Stage::Plugin { .. } => continue,

@@ -21,6 +21,8 @@ pub struct PluginPanel {
     pub key: u64,
     pub has_editor: bool,
     pub editor_open: bool,
+    /// The plugin has a sidechain input.
+    pub keyed: bool,
     pub(crate) values: Vec<f64>,
     pub params: Vec<PanelParam>,
 }
@@ -37,10 +39,10 @@ pub struct PanelParam {
 
 impl PluginPanel {
     fn read(key: u64, p: &mut daw_host::Plugin, old: Option<&PluginPanel>) -> PluginPanel {
-        let (has_editor, editor_open) = (p.has_editor(), p.editor_open());
+        let (has_editor, editor_open, keyed) = (p.has_editor(), p.editor_open(), p.keyed());
         let values = p.values().to_vec();
         if let Some(o) = old.filter(|o| o.key == key && o.values == values) {
-            return PluginPanel { has_editor, editor_open, ..o.clone() };
+            return PluginPanel { has_editor, editor_open, keyed, ..o.clone() };
         }
         let infos = p.params().to_vec();
         let params = infos
@@ -50,7 +52,7 @@ impl PluginPanel {
             .take(MAX_PARAMS)
             .map(|(index, i)| PanelParam { index, name: i.name.clone(), text: p.text(index), value: i.normalise(values[index]), default: i.normalise(i.default) })
             .collect();
-        PluginPanel { key, has_editor, editor_open, values, params }
+        PluginPanel { key, has_editor, editor_open, keyed, values, params }
     }
 }
 /// The gain change meters' full scale, in dB.
@@ -434,9 +436,10 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return about };
     let key = panel.key;
     let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
+    let key_picker = owner.filter(|_| panel.keyed).map(|id| sidechain(s, id, slot));
     let rows = panel.params.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|p| plugin_knob(key, p))));
     let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT()) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(8.0).center_y().child(about).children(window)).child(params)
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(window)).child(params)
 }
 
 fn rack_row(key: String, name: String, sub: Option<String>, color: Color, on: bool, focused: bool) -> El {

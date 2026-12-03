@@ -1441,6 +1441,7 @@ pub fn run(options: Options) {
                     key,
                     has_editor: true,
                     editor_open: false,
+                    keyed: true,
                     values: Vec::new(),
                     params: params.iter().enumerate().map(|(index, &(name, text, value))| crate::views::fx::PanelParam { index, name: name.into(), text: text.into(), value, default: 0.5 }).collect(),
                 });

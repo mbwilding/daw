@@ -104,9 +104,10 @@ unsafe extern "C" fn process(e: *mut AEffect, inputs: *const *const f32, outputs
     for c in 0..2 {
         unsafe {
             let src = std::slice::from_raw_parts(*inputs.add(c), n);
+            let key = std::slice::from_raw_parts(*inputs.add(c + 2), n);
             let dst = std::slice::from_raw_parts_mut(*outputs.add(c), n);
-            for (d, s) in dst.iter_mut().zip(src) {
-                *d = s * g;
+            for ((d, s), k) in dst.iter_mut().zip(src).zip(key) {
+                *d = s * g + k;
             }
         }
     }
@@ -125,7 +126,7 @@ pub unsafe extern "C" fn VSTPluginMain(_host: v::HostCallback) -> *mut AEffect {
             get_parameter,
             num_programs: 1,
             num_params: 2,
-            num_inputs: 2,
+            num_inputs: 4,
             num_outputs: 2,
             flags: v::flags::CAN_REPLACING | v::flags::PROGRAM_CHUNKS,
             host_data: 0,

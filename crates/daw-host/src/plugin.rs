@@ -19,6 +19,7 @@ pub struct Plugin {
     driver: Box<dyn Driver>,
     opened: Option<std::time::Instant>,
     pictured: bool,
+    keyed: bool,
 }
 
 /// How long an editor gets to draw itself before its picture is taken.
@@ -38,7 +39,7 @@ pub fn load(info: &PluginInfo) -> Result<Plugin> {
         Format::Au => Box::new(crate::au::Driver::open(info)?),
         f => return err(format!("{f:?} plugins can't be hosted in this build")),
     };
-    let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver, opened: None, pictured: false };
+    let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver, opened: None, pictured: false, keyed: false };
     p.refresh();
     Ok(p)
 }
@@ -152,7 +153,14 @@ impl Plugin {
             main.send(id, v);
         }
         self.queue = Some(main);
-        Ok(Processor::new(a, max_frames.max(1) as usize))
+        let p = Processor::new(a, max_frames.max(1) as usize);
+        self.keyed = p.keyed();
+        Ok(p)
+    }
+
+    /// Whether the running plugin has a sidechain input for a key.
+    pub fn keyed(&self) -> bool {
+        self.keyed
     }
 
     pub fn latency(&mut self) -> u32 {

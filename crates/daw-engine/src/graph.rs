@@ -556,7 +556,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .fx
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| s.builtin.as_ref().is_some_and(|b| b.keyable()))
+                .filter(|(_, s)| s.plugin.is_some() || s.builtin.as_ref().is_some_and(|b| b.keyable()))
                 .filter_map(|(k, s)| {
                     let from = project.index_of(s.sidechain?).filter(|&j| j < count && j != slot && rank[j] < rank[slot])?;
                     Some(Key { stage: k, from })

@@ -101,6 +101,11 @@ fn exercise(format: Format) {
 
     let mut audio = plugin.activate(48_000.0, 256).unwrap();
     assert!((run(&mut audio, 1.0) - 0.501).abs() < 0.01);
+    assert!(plugin.keyed() && audio.keyed(), "the sidechain input is found");
+    let mut buf = vec![1.0; 128];
+    audio.process_keyed(&mut buf, &[], Some(&[0.25; 128]));
+    assert!((buf[64] - 0.751).abs() < 0.01, "the key reaches the sidechain: {}", buf[64]);
+    assert!((run(&mut audio, 1.0) - 0.501).abs() < 0.01, "and leaves with it");
 
     plugin.set(0, db(-20.0));
     assert!((run(&mut audio, 1.0) - 0.1).abs() < 0.01, "a change while running reaches the audio thread");

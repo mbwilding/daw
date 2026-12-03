@@ -76,20 +76,24 @@ impl IComponentTrait for Processor {
     unsafe fn setIoMode(&self, _: IoMode) -> tresult {
         kResultOk
     }
-    unsafe fn getBusCount(&self, media: MediaType, _: BusDirection) -> i32 {
-        (media == MediaTypes_::kAudio as MediaType) as i32
+    unsafe fn getBusCount(&self, media: MediaType, dir: BusDirection) -> i32 {
+        match (media == MediaTypes_::kAudio as MediaType, dir == BusDirections_::kInput as BusDirection) {
+            (false, _) => 0,
+            (true, true) => 2,
+            (true, false) => 1,
+        }
     }
     unsafe fn getBusInfo(&self, media: MediaType, dir: BusDirection, index: i32, bus: *mut BusInfo) -> tresult {
-        if media != MediaTypes_::kAudio as MediaType || index != 0 {
+        if media != MediaTypes_::kAudio as MediaType || index < 0 || index >= unsafe { self.getBusCount(media, dir) } {
             return kInvalidArgument;
         }
         let bus = unsafe { &mut *bus };
         bus.mediaType = media;
         bus.direction = dir;
         bus.channelCount = 2;
-        copy16("Main", &mut bus.name);
-        bus.busType = BusTypes_::kMain as BusType;
-        bus.flags = BusInfo_::BusFlags_::kDefaultActive as u32;
+        copy16(if index == 0 { "Main" } else { "Sidechain" }, &mut bus.name);
+        bus.busType = if index == 0 { BusTypes_::kMain as BusType } else { BusTypes_::kAux as BusType };
+        bus.flags = if index == 0 { BusInfo_::BusFlags_::kDefaultActive as u32 } else { 0 };
         kResultOk
     }
     unsafe fn getRoutingInfo(&self, _: *mut RoutingInfo, _: *mut RoutingInfo) -> tresult {
@@ -115,10 +119,10 @@ impl IComponentTrait for Processor {
 
 impl IAudioProcessorTrait for Processor {
     unsafe fn setBusArrangements(&self, inputs: *mut SpeakerArrangement, n_in: i32, outputs: *mut SpeakerArrangement, n_out: i32) -> tresult {
-        if n_in == 1 && n_out == 1 && unsafe { *inputs == SpeakerArr::kStereo && *outputs == SpeakerArr::kStereo } { kResultTrue } else { kResultFalse }
+        if n_in >= 1 && n_out == 1 && unsafe { *inputs == SpeakerArr::kStereo && *outputs == SpeakerArr::kStereo } { kResultTrue } else { kResultFalse }
     }
-    unsafe fn getBusArrangement(&self, _: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
-        if index != 0 {
+    unsafe fn getBusArrangement(&self, dir: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
+        if index < 0 || index >= unsafe { self.getBusCount(MediaTypes_::kAudio as MediaType, dir) } {
             return kInvalidArgument;
         }
         unsafe { *arr = SpeakerArr::kStereo };
@@ -160,6 +164,13 @@ impl IAudioProcessorTrait for Processor {
                 let dst = std::slice::from_raw_parts_mut(*o.__field0.channelBuffers32.add(c), n);
                 for (d, s) in dst.iter_mut().zip(src) {
                     *d = s * g;
+                }
+                if d.numInputs >= 2 {
+                    let k = &*d.inputs.add(1);
+                    if (c as i32) < k.numChannels {
+                        let key = std::slice::from_raw_parts(*k.__field0.channelBuffers32.add(c), n);
+                        dst.iter_mut().zip(key).for_each(|(d, k)| *d += k);
+                    }
                 }
             }
         }

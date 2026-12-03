@@ -637,6 +637,11 @@ impl crate::Driver for Driver {
         let comp = &self.inst.component;
         let audio = MediaTypes_::kAudio as MediaType;
         let (input, output) = (BusDirections_::kInput as BusDirection, BusDirections_::kOutput as BusDirection);
+        let aux = (0..unsafe { comp.getBusCount(audio, input) }).find(|&i| {
+            let mut info: BusInfo = unsafe { std::mem::zeroed() };
+            unsafe { comp.getBusInfo(audio, input, i, &mut info) };
+            info.busType == BusTypes_::kAux as BusType
+        });
         let buses = |dir| -> Vec<(bool, SpeakerArrangement)> {
             (0..unsafe { comp.getBusCount(audio, dir) })
                 .map(|i| {
@@ -668,7 +673,8 @@ impl crate::Driver for Driver {
         }
         for (dir, list) in [(input, &ins), (output, &outs)] {
             for (i, &(main, _)) in list.iter().enumerate() {
-                unsafe { comp.activateBus(audio, dir, i as i32, main as TBool) };
+                let on = main || (dir == input && aux == Some(i as i32));
+                unsafe { comp.activateBus(audio, dir, i as i32, on as TBool) };
             }
         }
         if unsafe { comp.getBusCount(MediaTypes_::kEvent as MediaType, input) } > 0 {
@@ -683,7 +689,9 @@ impl crate::Driver for Driver {
         }
         self.inst.active.store(true, Ordering::Release);
         let channels = |list: &[(bool, SpeakerArrangement)]| list.iter().map(|&(m, a)| (a.count_ones(), m)).collect::<Vec<_>>();
-        Ok(Box::new(Vst3Audio::new(self.inst.clone(), queue, &channels(&ins), &channels(&outs), max_frames as usize, rate)))
+        let mut a = Vst3Audio::new(self.inst.clone(), queue, &channels(&ins), &channels(&outs), max_frames as usize, rate);
+        a.key_bus = aux.map(|i| i as usize).filter(|&i| ins.get(i).is_some_and(|b| b.1.count_ones() > 0));
+        Ok(Box::new(a))
     }
 
     fn latency(&mut self) -> u32 {
@@ -907,6 +915,8 @@ struct Vst3Audio {
     outs: Vec<Bus>,
     main_in: Option<usize>,
     main_out: Option<usize>,
+    /// The aux input bus that takes a sidechain key.
+    key_bus: Option<usize>,
     in_buses: Vec<AudioBusBuffers>,
     out_buses: Vec<AudioBusBuffers>,
     changes: ComWrapper<Changes>,
@@ -935,6 +945,7 @@ impl Vst3Audio {
         Vst3Audio {
             main_in: main(ins),
             main_out: main(outs),
+            key_bus: None,
             inst,
             queue,
             started: false,
@@ -970,12 +981,19 @@ impl Vst3Audio {
 }
 
 impl Audio for Vst3Audio {
+    fn keyed(&self) -> bool {
+        self.key_bus.is_some()
+    }
+
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, frames } = io;
+        let Io { input, output, key, frames } = io;
         let [out_l, out_r] = output;
         if !self.started {
             unsafe { self.inst.processor.setProcessing(1) };
             self.started = true;
+        }
+        if let Some(bus) = self.key_bus.and_then(|i| self.ins.get_mut(i)) {
+            crate::audio::fill(&mut bus.bufs, key, frames);
         }
         self.changes.used.set(0);
         self.out_changes.used.set(0);

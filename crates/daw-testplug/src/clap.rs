@@ -116,6 +116,13 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
                 }
                 *d = x * g + h as f32 * 0.25;
             }
+            if pr.audio_inputs_count >= 2 {
+                let k = &*pr.audio_inputs.add(1);
+                if (c as u32) < k.channel_count {
+                    let key = std::slice::from_raw_parts(*k.data32.add(c), n);
+                    dst.iter_mut().zip(key).for_each(|(d, k)| *d += k);
+                }
+            }
             while next < count {
                 h = held_change(h, midi[next].1);
                 next += 1;
@@ -199,17 +206,17 @@ unsafe extern "C" fn load(p: *const clap_plugin, s: *const clap_istream) -> bool
 }
 static STATE: clap_plugin_state = clap_plugin_state { save: Some(save), load: Some(load) };
 
-unsafe extern "C" fn ports_count(_: *const clap_plugin, _: bool) -> u32 {
-    1
+unsafe extern "C" fn ports_count(_: *const clap_plugin, input: bool) -> u32 {
+    if input { 2 } else { 1 }
 }
-unsafe extern "C" fn port_get(_: *const clap_plugin, index: u32, _: bool, info: *mut clap_audio_port_info) -> bool {
-    if index != 0 {
+unsafe extern "C" fn port_get(_: *const clap_plugin, index: u32, input: bool, info: *mut clap_audio_port_info) -> bool {
+    if index > input as u32 {
         return false;
     }
     let info = unsafe { &mut *info };
-    info.id = 0;
+    info.id = index;
     info.name = [0; _];
-    info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+    info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
     info.channel_count = 2;
     info.port_type = CLAP_PORT_STEREO.as_ptr();
     info.in_place_pair = CLAP_INVALID_ID;

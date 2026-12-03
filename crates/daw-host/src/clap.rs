@@ -587,6 +587,8 @@ struct ClapAudio {
     outs: Vec<Port>,
     main_in: Option<usize>,
     main_out: Option<usize>,
+    /// The first input port past the main one, which takes a sidechain key.
+    key_port: Option<usize>,
     in_bufs: Vec<clap_audio_buffer>,
     out_bufs: Vec<clap_audio_buffer>,
     params: Vec<clap_event_param_value>,
@@ -605,6 +607,7 @@ fn main_port(ports: &[(u32, bool)]) -> Option<usize> {
 impl ClapAudio {
     fn new(inst: Arc<Instance>, queue: AudioEnd, ins: &[(u32, bool)], outs: &[(u32, bool)], frames: usize) -> Self {
         let (main_in, main_out) = (main_port(ins), main_port(outs));
+        let key_port = ins.iter().enumerate().position(|(i, p)| Some(i) != main_in && p.0 > 0);
         let mut ins: Vec<Port> = ins.iter().map(|&(c, _)| Port::new(c, frames)).collect();
         let mut outs: Vec<Port> = outs.iter().map(|&(c, _)| Port::new(c, frames)).collect();
         let buffer = |p: &mut Port| clap_audio_buffer { data32: p.ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: p.ptrs.len() as u32, latency: 0, constant_mask: 0 };
@@ -618,6 +621,7 @@ impl ClapAudio {
             outs,
             main_in,
             main_out,
+            key_port,
             in_bufs,
             out_bufs,
             params: Vec::with_capacity(MAX_EVENTS),
@@ -629,11 +633,18 @@ impl ClapAudio {
 }
 
 impl Audio for ClapAudio {
+    fn keyed(&self) -> bool {
+        self.key_port.is_some()
+    }
+
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, frames } = io;
+        let Io { input, output, key, frames } = io;
         let [out_l, out_r] = output;
         if !self.started {
             self.started = unsafe { self.inst.p().start_processing.is_none_or(|s| s(self.inst.plugin)) };
+        }
+        if let Some(port) = self.key_port.and_then(|i| self.ins.get_mut(i)) {
+            crate::audio::fill(&mut port.bufs, key, frames);
         }
         if let Some(port) = self.main_in.and_then(|i| self.ins.get_mut(i)) {
             match port.bufs.len() {

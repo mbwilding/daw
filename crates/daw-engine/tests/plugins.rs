@@ -129,3 +129,27 @@ fn an_instrument_plugin_plays_the_tracks_notes() {
     let first = out.as_chunks::<2>().0.iter().position(|f| f[0] != 0.0).unwrap();
     assert_eq!(first, 24_000, "it starts on the beat");
 }
+
+#[test]
+fn a_plugin_hears_its_sidechain_key_from_another_track() {
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let mut project = Project { metronome: false, ..Default::default() };
+    for _ in 0..2 {
+        let mut t = project.new_track();
+        t.items.push(Item::audio("dc.wav", 0.0, 1.0));
+        project.tracks.push(t);
+    }
+    project.tracks[0].mute = true;
+    let mut r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+    r.params.0.push(("Gain".into(), -200.0));
+    let mut slot = FxSlot::plugin(&info.name, PluginFormat::Clap, r);
+    slot.sidechain = Some(project.tracks[0].id);
+    project.tracks[1].fx.push(slot);
+    let source = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.5; 48_000], vec![0.5; 48_000]]));
+    let out = daw_engine::render(&project, 48_000, &catalog, |_| Some(source.clone()), |_| {});
+    let at = out[24_000 * 2];
+    let expected = 0.5 * daw_core::mix::pan_gains(0.0)[0];
+    assert!((at - expected).abs() < 0.01, "the muted track's sound comes through the plugin's sidechain: {at}");
+}
