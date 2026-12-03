@@ -12,7 +12,8 @@ pub const WATCH_BANDS: usize = 160;
 pub const WATCH_LOW: f32 = 10.0;
 pub const WATCH_HIGH: f32 = 30_000.0;
 const FFT: usize = 4096;
-const FLOOR_DB: f32 = -72.0;
+/// The quietest level the spectrum shows; its bands run from here to 0 dB.
+pub const FLOOR_DB: f32 = -72.0;
 
 #[derive(Clone, Debug)]
 pub struct Analysis {

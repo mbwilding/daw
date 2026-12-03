@@ -457,6 +457,12 @@ pub struct Project {
     pub loop_range: (f64, f64),
     pub looping: bool,
     pub metronome: bool,
+    /// The song's key: the piano roll shades its notes and builds chords from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<crate::scale::Key>,
+    /// New and moved notes land on the key's notes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_snap: bool,
     pub next_id: u64,
 }
 
@@ -472,6 +478,8 @@ impl Default for Project {
             loop_range: (0.0, 0.0),
             looping: false,
             metronome: true,
+            key: None,
+            key_snap: false,
             next_id: 1,
         }
     }

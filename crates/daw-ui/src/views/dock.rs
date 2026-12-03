@@ -5,7 +5,6 @@ use crate::theme::*;
 use daw_engine::BANDS;
 use rune_ui::{Color, El, PopupItem, PopupMenu, Tx, col, el, row, text};
 
-const SPECTRUM_H: f32 = 150.0;
 const MASTER_H: f32 = 170.0;
 
 pub(crate) fn hsl(h: f32, s: f32, l: f32) -> Color {
@@ -24,21 +23,40 @@ pub(crate) fn hsl(h: f32, s: f32, l: f32) -> Color {
     Color { r: decode(r + m), g: decode(g + m), b: decode(b + m), a: 1.0 }
 }
 
+const SPECTRUM_DB: [f32; 7] = [0.0, -12.0, -24.0, -36.0, -48.0, -60.0, -72.0];
+const SPECTRUM_HZ: [(f32, &str); 10] = [(20.0, "20"), (50.0, "50"), (100.0, "100"), (200.0, "200"), (500.0, "500"), (1000.0, "1k"), (2000.0, "2k"), (5000.0, "5k"), (10_000.0, "10k"), (20_000.0, "20k")];
+const AXIS_W: f32 = 30.0;
+
 fn analyser(s: &State) -> El {
     let lives = &s.lives;
-    let bars = row().h(SPECTRUM_H).gap(3.0).items_end().children((0..BANDS).map(|i| {
+    let [w, h] = lives.spectrum_size.get();
+    let h = h.max(40.0);
+    let floor = daw_engine::SPECTRUM_FLOOR_DB;
+    let y_of = |db: f32| (db / floor).clamp(0.0, 1.0) * h;
+    let grid = SPECTRUM_DB.iter().map(|&db| el().absolute(0.0, y_of(db).min(h - 1.0)).w_full().h(1.0).fill(fg(if db == 0.0 { 0.08 } else { 0.04 })));
+    let bars = row().absolute(0.0, 0.0).w_full().h(h).gap(3.0).items_end().children((0..BANDS).map(|i| {
         let f = i as f32 / (BANDS - 1) as f32;
-        meter::column(&lives.spectrum[i], SPECTRUM_H, hsl((20.0 - f * 190.0 + 360.0) % 360.0, 0.92, 0.62))
+        meter::column(&lives.spectrum[i], h, hsl((20.0 - f * 190.0 + 360.0) % 360.0, 0.92, 0.62))
+    }));
+    let area = el().key("spectrum-area").grow(1.0).min_w(0.0).min_h(0.0).clip_rounded(3.0).children(grid).child(bars);
+    let db_axis = el().w(AXIS_W).h_full().children(SPECTRUM_DB.iter().map(|&db| {
+        let label = if db == 0.0 { "0".to_string() } else { format!("{db:.0}") };
+        text(label).font(MONO).color(GHOST()).absolute(0.0, (y_of(db) - 7.0).clamp(-2.0, h - 12.0)).w(AXIS_W - 6.0).align(rune_ui::Align::End)
+    }));
+    let hz_axis = el().h(14.0).ml(AXIS_W + 8.0).children(SPECTRUM_HZ.iter().map(|&(hz, name)| {
+        let x = (hz / 20.0).log10() / 3.0 * w;
+        text(name).font(MONO).color(GHOST()).absolute((x - 14.0).clamp(0.0, (w - 28.0).max(0.0)), 0.0).w(28.0).align(rune_ui::Align::Center)
     }));
     let spectrum = well()
         .grow(1.0)
         .min_w(0.0)
+        .min_h(0.0)
         .gap(8.0)
         .py(12.0)
         .px(14.0)
-        .child(row().justify_between().child(text("Master · Spectrum").font(SMALL).color(TEXT_2())).child(text("4096 pt · Hann").font(MONO).color(FAINT())))
-        .child(bars)
-        .child(row().justify_between().children(["20", "100", "500", "1k", "5k", "10k", "20k"].into_iter().map(|f| text(f).font(MONO).color(GHOST()))));
+        .child(row().justify_between().child(text("Master · Spectrum").font(SMALL).color(TEXT_2())).child(text("dB · 4096 pt · Hann").font(MONO).color(FAINT())))
+        .child(row().grow(1.0).min_h(0.0).gap(8.0).child(db_axis).child(area))
+        .child(hz_axis);
     let loudness = row()
         .w(340.0)
         .gap(14.0)
@@ -66,7 +84,7 @@ fn analyser(s: &State) -> El {
                 ),
         )
         .child(meter::stereo_labelled(&lives.master, MASTER_H, 12.0, &kit::Palette::master()));
-    row().grow(1.0).min_h(0.0).gap(16.0).padding(16.0).pt(14.0).child(spectrum).child(loudness)
+    row().grow(1.0).min_h(0.0).gap(16.0).padding(16.0).pt(14.0).items_stretch().child(spectrum).child(loudness)
 }
 
 fn routing(s: &State) -> El {

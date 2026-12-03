@@ -38,6 +38,8 @@ pub enum Edit {
     SetItems { track: TrackId, items: Vec<Item> },
     InsertMarker { index: usize, marker: Marker },
     RemoveMarker { index: usize },
+    /// Set the song's key, or none, and whether notes snap to it.
+    SetKey { key: Option<crate::scale::Key>, snap: bool },
     Batch(Vec<Edit>),
 }
 
@@ -404,6 +406,12 @@ impl Edit {
                     return Err(EditError::NoMarker(index));
                 }
                 Edit::InsertMarker { index, marker: p.markers.remove(index) }
+            }
+            Edit::SetKey { key, snap } => {
+                let old = Edit::SetKey { key: p.key, snap: p.key_snap };
+                p.key = key;
+                p.key_snap = snap && key.is_some();
+                old
             }
             Edit::Batch(steps) => {
                 let mut undo = Vec::with_capacity(steps.len());

@@ -981,6 +981,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             }
         }
         Key::Text(t) if t.eq_ignore_ascii_case("s") && !m.cmd && !m.ctrl => s.split_at_cursor(),
+        Key::Text(t) if t.eq_ignore_ascii_case("e") && !m.cmd && !m.ctrl && !m.shift => s.toggle_inline(),
         Key::Text(t) if (t == "=" || t == "+") && !m.cmd => {
             tx.instant();
             let at = s.lives.lane_width.get() * ((s.project.tempo.to_bars(s.cursor) - s.view) as f32 / s.bars);
@@ -1052,6 +1053,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(size) = cx.layout_size("piano-grid") {
         s.lives.piano_size.set(size);
+    }
+    if let Some(size) = cx.layout_size("spectrum-area") {
+        s.lives.spectrum_size.set(size);
     }
     if let Some(size) = cx.layout_size("fx-display") {
         s.lives.fx_size.set(size);
@@ -1132,7 +1136,12 @@ pub fn run(options: Options) {
                 demo_tracks(s);
                 s.screen = Screen::Mixer;
             }),
-            ("analyser", |s| s.dock = Dock::Analyser),
+            ("analyser", |s| {
+                s.dock = Dock::Analyser;
+                for (i, l) in s.lives.spectrum.iter().enumerate() {
+                    l.set((0.85 - i as f32 * 0.009 - ((i as f32 * 0.7).sin() * 0.06)).clamp(0.0, 1.0));
+                }
+            }),
             ("items", crate::demo::items),
             ("items-mixer", |s| {
                 crate::demo::items(s);
@@ -1293,10 +1302,20 @@ pub fn run(options: Options) {
                 }
                 s.duplicate_item(r, true);
                 s.item = Some(r);
-                s.piano.scale = Some(daw_midi::Key { root: 9, scale: daw_midi::Scale::Minor });
+                s.project.key = Some(daw_midi::Key { root: 9, scale: daw_midi::Scale::Minor });
+                s.project.key_snap = true;
                 s.piano.chord = daw_midi::Chord::Triad;
                 s.piano.lane = crate::views::piano::Lane::Cc(1);
                 s.piano.selected = vec![0, 1, 2];
+            }),
+            ("inline", |s| {
+                crate::demo::midi(s);
+                s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });
+                s.project.key_snap = true;
+                s.dock = Dock::Analyser;
+                s.toggle_inline();
+                s.piano.selected = vec![1];
+                s.bars = 6.0;
             }),
             ("comp", |s| {
                 crate::demo::items(s);

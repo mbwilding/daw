@@ -12,6 +12,7 @@ pub mod layout;
 pub mod mix;
 pub mod plugin;
 pub mod project;
+pub mod scale;
 pub mod settings;
 pub mod tempo;
 pub mod yaml;

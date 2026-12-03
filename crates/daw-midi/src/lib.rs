@@ -3,77 +3,7 @@
 
 use daw_core::{Cc, Note};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Scale {
-    Major,
-    Minor,
-    Dorian,
-    Phrygian,
-    Lydian,
-    Mixolydian,
-    HarmonicMinor,
-    MajorPentatonic,
-    MinorPentatonic,
-    Blues,
-}
-
-impl Scale {
-    pub const ALL: [Scale; 10] = [Scale::Major, Scale::Minor, Scale::Dorian, Scale::Phrygian, Scale::Lydian, Scale::Mixolydian, Scale::HarmonicMinor, Scale::MajorPentatonic, Scale::MinorPentatonic, Scale::Blues];
-
-    pub fn steps(self) -> &'static [u8] {
-        match self {
-            Scale::Major => &[0, 2, 4, 5, 7, 9, 11],
-            Scale::Minor => &[0, 2, 3, 5, 7, 8, 10],
-            Scale::Dorian => &[0, 2, 3, 5, 7, 9, 10],
-            Scale::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
-            Scale::Lydian => &[0, 2, 4, 6, 7, 9, 11],
-            Scale::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
-            Scale::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
-            Scale::MajorPentatonic => &[0, 2, 4, 7, 9],
-            Scale::MinorPentatonic => &[0, 3, 5, 7, 10],
-            Scale::Blues => &[0, 3, 5, 6, 7, 10],
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Scale::Major => "Major",
-            Scale::Minor => "Minor",
-            Scale::Dorian => "Dorian",
-            Scale::Phrygian => "Phrygian",
-            Scale::Lydian => "Lydian",
-            Scale::Mixolydian => "Mixolydian",
-            Scale::HarmonicMinor => "Harmonic minor",
-            Scale::MajorPentatonic => "Major pentatonic",
-            Scale::MinorPentatonic => "Minor pentatonic",
-            Scale::Blues => "Blues",
-        }
-    }
-}
-
-/// A scale on a root, 0 for C up to 11 for B.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Key {
-    pub root: u8,
-    pub scale: Scale,
-}
-
-pub const PITCH_CLASSES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-
-impl Key {
-    pub fn contains(&self, pitch: u8) -> bool {
-        self.scale.steps().contains(&((pitch + 12 - self.root % 12) % 12))
-    }
-
-    pub fn name(&self) -> String {
-        format!("{} {}", PITCH_CLASSES[(self.root % 12) as usize], self.scale.name())
-    }
-
-    /// The nearest pitch in the key, rounding down on a tie.
-    pub fn nearest(&self, pitch: u8) -> u8 {
-        (0..=6i32).flat_map(|d| [-d, d]).map(|d| pitch as i32 + d).find(|&p| (0..=127).contains(&p) && self.contains(p as u8)).unwrap_or(pitch as i32) as u8
-    }
-}
+pub use daw_core::scale::{Key, PITCH_CLASSES, Scale};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Chord {

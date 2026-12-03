@@ -36,7 +36,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(shortcut(item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into())), "Cmd+Shift+Z").enabled(s.history.redo_label().is_some()))
             .separator()
             .item(shortcut(item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" }), "S"))
-            .item(shortcut(item("clear-selection", "Clear time selection"), "Escape").enabled(s.selection.is_some())),
+            .item(shortcut(item("clear-selection", "Clear time selection"), "Escape").enabled(s.selection.is_some()))
+            .separator()
+            .item(shortcut(item("edit-inline", "Edit MIDI notes in place"), "E").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some())),
         "View" => {
             let m = PopupMenu::new()
                 .item(item("arrange", "Arrange").checked(s.screen == Screen::Arrange))
@@ -156,6 +158,7 @@ pub enum Cmd {
     AddTrack,
     Loop,
     Metronome,
+    EditInline,
     MetronomeSettings,
     CountIn,
     FileType,
@@ -222,6 +225,7 @@ impl Cmd {
             "add-track" | "track-add" => Cmd::AddTrack,
             "loop" => Cmd::Loop,
             "metronome" => Cmd::Metronome,
+            "edit-inline" => Cmd::EditInline,
             "metronome-settings" => Cmd::MetronomeSettings,
             "count-in" => Cmd::CountIn,
             "file-type" => Cmd::FileType,
@@ -361,6 +365,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AddTrack => s.add_track(),
         Cmd::Loop => s.toggle_loop(),
         Cmd::Metronome => s.toggle_metronome(),
+        Cmd::EditInline => s.toggle_inline(),
         Cmd::MetronomeSettings => s.metronome_open = true,
         Cmd::FileType => s.toggle_file_type(),
         Cmd::CountIn => {

@@ -1,6 +1,6 @@
 //! The piano roll for the selected MIDI item. Click to add a note (or a chord) and drag to
 //! stretch it; drag notes to move them and their right edge to resize; Shift clicks add to the
-//! selection and Shift drags on empty space select a box; right click deletes. Below the grid
+//! selection and Shift drags on empty space select a box; double or right click deletes. Below the grid
 //! a lane edits velocities or a controller.
 
 use crate::app::{Dock, State};
@@ -15,6 +15,17 @@ pub const KEYS_W: f32 = 52.0;
 pub const ROW: f32 = 11.0;
 pub const LANE_H: f32 = 64.0;
 const EDGE: f32 = 6.0;
+/// A row's height when an item's notes are edited in the arrange view.
+pub const INLINE_ROW: f32 = 8.0;
+/// How tall the inline editor's grid is.
+pub const INLINE_BODY_H: f32 = 200.0;
+
+/// Where notes are edited: the MIDI editor panel, or inside the item in the arrange view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Roll {
+    Dock,
+    Inline,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
@@ -65,21 +76,26 @@ pub struct Piano {
     pub cc_drag: Option<CcDrag>,
     /// A box being dragged out to select notes: grid points `[x0, y0, x1, y1]`.
     pub marquee: Option<[f32; 4]>,
+    pub marquee_roll: Roll,
+    /// The MIDI item whose notes are edited in the arrange view, and its lowest pitch shown.
+    pub inline: Option<daw_core::ItemId>,
+    pub inline_low: u8,
     pub selected: Vec<usize>,
     pub velocity: u8,
     /// A key on the keyboard held down to audition.
     pub key: Option<u8>,
     /// The item the view was last fitted to.
     pub fitted: Option<daw_core::ItemId>,
-    pub scale: Option<MusicKey>,
     pub chord: Chord,
+    /// The note the last click added, so a double click there keeps it.
+    pub added: Option<Note>,
     pub ghosts: bool,
     pub lane: Lane,
 }
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, marquee: None, selected: Vec::new(), velocity: 100, key: None, fitted: None, scale: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity }
+        Piano { low: 48, drag: None, cc_drag: None, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity }
     }
 }
 
@@ -98,15 +114,24 @@ struct Frame {
     rows: usize,
     /// Timeline beats at the source's start, for snapping to the arrange grid.
     anchor: f64,
+    row: f32,
 }
 
-fn frame(s: &State, item: &Item, [w, h]: [f32; 2]) -> Frame {
+fn frame(s: &State, item: &Item, size: [f32; 2]) -> Frame {
+    frame_in(s, item, size, Roll::Dock)
+}
+
+fn frame_in(s: &State, item: &Item, [w, h]: [f32; 2], roll: Roll) -> Frame {
     let t = &s.project.tempo;
     let origin = item.note_qn(t, item.position);
     let beats = (item.note_qn(t, item.end()) - origin).max(1e-6);
-    let rows = ((h / ROW).floor() as usize).max(1);
-    let top = (s.piano.low as usize + rows - 1).min(127) as u8;
-    Frame { origin, beats, per_beat: w / beats as f32, top, rows, anchor: t.qn_at(item.position - item.offset) }
+    let (row, low) = match roll {
+        Roll::Dock => (ROW, s.piano.low),
+        Roll::Inline => (INLINE_ROW, s.piano.inline_low),
+    };
+    let rows = ((h / row).floor() as usize).max(1);
+    let top = (low as usize + rows - 1).min(127) as u8;
+    Frame { origin, beats, per_beat: w / beats as f32, top, rows, anchor: t.qn_at(item.position - item.offset), row }
 }
 
 impl Frame {
@@ -115,7 +140,7 @@ impl Frame {
     }
 
     fn y(&self, pitch: u8) -> f32 {
-        (self.top as f32 - pitch as f32) * ROW
+        (self.top as f32 - pitch as f32) * self.row
     }
 
     fn beat_at(&self, x: f32) -> f64 {
@@ -123,7 +148,7 @@ impl Frame {
     }
 
     fn pitch_at(&self, y: f32) -> u8 {
-        (self.top as i32 - (y / ROW).floor() as i32).clamp(0, 127) as u8
+        (self.top as i32 - (y / self.row).floor() as i32).clamp(0, 127) as u8
     }
 }
 
@@ -162,6 +187,14 @@ fn notes<'a>(s: &'a State, r: ItemRef, item: &'a Item) -> &'a [Note] {
     }
 }
 
+/// `pitch`, moved to the nearest note of the key when notes snap to it.
+fn in_key(s: &State, pitch: u8) -> u8 {
+    match s.project.key {
+        Some(k) if s.project.key_snap => k.nearest(pitch),
+        _ => pitch,
+    }
+}
+
 fn hit(f: &Frame, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
     let pitch = f.pitch_at(y);
     notes.iter().enumerate().rev().find_map(|(i, n)| {
@@ -183,13 +216,27 @@ fn sound_all(s: &State, r: ItemRef, pitches: &[u8], velocity: u8) {
 }
 
 fn grid_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
+    grid_drag_in(s, d, tx, Roll::Dock);
+}
+
+fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
     let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame(s, &item, [d.w, d.h]);
+    let f = frame_in(s, &item, [d.w, d.h], roll);
     match d.phase {
         Phase::Down => {
             let list = item.notes().unwrap_or(&[]).to_vec();
             let (x, y) = (d.start_x, d.start_y);
             let shift = tx.mods().shift;
+            if d.clicks >= 2 && !shift {
+                if let Some((index, _)) = hit(&f, &list, x, y)
+                    && s.piano.added.take() != Some(list[index])
+                {
+                    let kept = list.iter().enumerate().filter(|&(i, _)| i != index).map(|(_, n)| *n).collect();
+                    store(s, r, "Delete note", kept, Vec::new());
+                }
+                return;
+            }
+            s.piano.added = None;
             let drag = match hit(&f, &list, x, y) {
                 Some((index, edge)) => {
                     if shift {
@@ -206,11 +253,12 @@ fn grid_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 }
                 None if shift => {
                     s.piano.marquee = Some([x, y, x, y]);
+                    s.piano.marquee_roll = roll;
                     return;
                 }
                 None => {
                     let start = snap_down(s, &f, f.beat_at(x)).max(0.0);
-                    let pitches = daw_midi::chord(f.pitch_at(y), s.piano.chord, s.piano.scale);
+                    let pitches = daw_midi::chord(in_key(s, f.pitch_at(y)), s.piano.chord, s.project.key);
                     let mut notes = list.clone();
                     let first = notes.len();
                     notes.extend(pitches.iter().map(|&pitch| Note { start, length: step(s), pitch, velocity: s.piano.velocity }));
@@ -240,11 +288,12 @@ fn grid_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                     let earliest = drag.group.iter().map(|&i| drag.original[i].start).fold(f64::MAX, f64::min);
                     let shift = shift.max(-earliest);
                     let (lo, hi) = drag.group.iter().fold((127i32, 0i32), |(lo, hi), &i| (lo.min(drag.original[i].pitch as i32), hi.max(drag.original[i].pitch as i32)));
-                    let rows = (-(d.dy / ROW).round() as i32).clamp(-lo, 127 - hi);
+                    let rows = (-(d.dy / f.row).round() as i32).clamp(-lo, 127 - hi);
                     for &i in &drag.group {
                         let o = drag.original[i];
                         drag.notes[i].start = o.start + shift;
-                        drag.notes[i].pitch = (o.pitch as i32 + rows) as u8;
+                        let pitch = (o.pitch as i32 + rows) as u8;
+                        drag.notes[i].pitch = if rows == 0 { pitch } else { in_key(s, pitch) };
                     }
                 }
                 NoteMode::Resize => {
@@ -298,14 +347,18 @@ fn finish(s: &mut State, cancelled: bool) {
     }
     if let Some(n) = drag.notes.get(drag.lead) {
         s.piano.velocity = n.velocity;
+        s.piano.added = drag.label.starts_with("Add").then_some(*n);
+    }
+    if drag.notes == drag.original && !drag.label.starts_with("Add") {
+        return;
     }
     let selected = s.piano.selected.clone();
     store(s, drag.item, drag.label, drag.notes, selected);
 }
 
-fn delete_at(s: &mut State, x: f32, y: f32, size: [f32; 2]) {
+fn delete_at(s: &mut State, x: f32, y: f32, size: [f32; 2], roll: Roll) {
     let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame(s, &item, size);
+    let f = frame_in(s, &item, size, roll);
     let notes = item.notes().unwrap_or(&[]);
     let Some((index, _)) = hit(&f, notes, x, y) else { return };
     let doomed = if s.piano.selected.contains(&index) { s.piano.selected.clone() } else { vec![index] };
@@ -347,7 +400,7 @@ impl State {
     }
 
     fn transpose_notes(&mut self, semitones: i32) {
-        let key = self.piano.scale;
+        let key = self.project.key.filter(|_| self.project.key_snap);
         self.edit_notes("Transpose", |n, w, _| daw_midi::transpose(n, w, semitones, key));
     }
 
@@ -375,12 +428,15 @@ impl State {
 /// Keys the piano roll takes while it is open: Delete, arrows to transpose (Shift for
 /// octaves) and nudge, Q to quantise, the select all shortcut and Escape.
 pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
-    if s.dock != Dock::Midi || target(s).is_none() {
+    let Some(open) = target(s).map(|(_, i)| i.id) else { return false };
+    let inline = s.piano.inline == Some(open);
+    if s.dock != Dock::Midi && !inline {
         return false;
     }
     let m = e.mods;
     let any = !s.piano.selected.is_empty();
     match &e.key {
+        Key::Escape if inline && !any => s.piano.inline = None,
         Key::Delete | Key::Backspace if any => s.delete_notes(),
         Key::Up if !m.cmd => s.transpose_notes(if m.shift { 12 } else { 1 }),
         Key::Down if !m.cmd => s.transpose_notes(if m.shift { -12 } else { -1 }),
@@ -485,9 +541,9 @@ fn keys_drag(s: &mut State, d: &mut Drag) {
         Phase::Down | Phase::Move => {
             let pitch = f.pitch_at(d.y);
             if s.piano.key != Some(pitch) {
-                let pitches = daw_midi::chord(pitch, s.piano.chord, s.piano.scale);
+                let pitches = daw_midi::chord(pitch, s.piano.chord, s.project.key);
                 if let Some(old) = s.piano.key {
-                    for p in daw_midi::chord(old, s.piano.chord, s.piano.scale) {
+                    for p in daw_midi::chord(old, s.piano.chord, s.project.key) {
                         sound(s, r, p, 0);
                     }
                 }
@@ -497,7 +553,7 @@ fn keys_drag(s: &mut State, d: &mut Drag) {
         }
         Phase::Up => {
             if let Some(key) = s.piano.key.take() {
-                for p in daw_midi::chord(key, s.piano.chord, s.piano.scale) {
+                for p in daw_midi::chord(key, s.piano.chord, s.project.key) {
                     sound(s, r, p, 0);
                 }
             }
@@ -536,25 +592,26 @@ fn ghosts(s: &State, r: ItemRef, item: &Item, f: &Frame) -> Vec<Note> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], color: rune_ui::Color, [w, h]: [f32; 2]) -> Shape {
-    let f = frame(s, item, [w, h]);
+fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], color: rune_ui::Color, [w, h]: [f32; 2], view: Roll) -> Shape {
+    let f = frame_in(s, item, [w, h], view);
+    let row = f.row;
     let mut sh = Shape::new();
     for k in 0..f.rows {
         let pitch = f.top as i32 - k as i32;
         if pitch < 0 {
             break;
         }
-        let y = k as f32 * ROW;
+        let y = k as f32 * row;
         let p = pitch as u8;
-        match s.piano.scale {
-            Some(key) if (p + 12 - key.root % 12).is_multiple_of(12) => sh = sh.rect([0.0, y, w, ROW], color.alpha(0.09)),
-            Some(key) if key.contains(p) => sh = sh.rect([0.0, y, w, ROW], fg(0.03)),
+        match s.project.key {
+            Some(key) if (p + 12 - key.root % 12).is_multiple_of(12) => sh = sh.rect([0.0, y, w, row], color.alpha(0.09)),
+            Some(key) if key.contains(p) => sh = sh.rect([0.0, y, w, row], fg(0.03)),
             Some(_) => {}
-            None if black(p) => sh = sh.rect([0.0, y, w, ROW], fg(0.018)),
+            None if black(p) => sh = sh.rect([0.0, y, w, row], fg(0.018)),
             None => {}
         }
         if p.is_multiple_of(12) {
-            sh = sh.rect([0.0, y + ROW - 1.0, w, 1.0], fg(0.07));
+            sh = sh.rect([0.0, y + row - 1.0, w, 1.0], fg(0.07));
         }
     }
     let step = step(s);
@@ -576,7 +633,7 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
     if s.piano.ghosts {
         for n in ghosts(s, r, item, &f).iter().filter(|n| visible(n)) {
             let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
-            sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), ROW - 2.0], 3.0, fg(0.07));
+            sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0], 3.0, fg(0.07));
         }
     }
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| visible(n)) {
@@ -584,14 +641,14 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
         let y = f.y(n.pitch);
         let picked = selected.contains(&i);
         let a = 0.45 + 0.55 * n.velocity as f32 / 127.0;
-        let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), ROW - 2.0];
+        let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0];
         if picked {
             sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, fg(0.9));
         }
         sh = sh.rounded_rect(rect, 3.0, if picked { color.mix(fg(1.0), 0.45) } else { color.mix(fg(1.0), 0.15).alpha(a) });
-        sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, ROW - 2.0], fg(0.6));
+        sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, row - 2.0], fg(0.6));
     }
-    if let Some([x0, y0, x1, y1]) = s.piano.marquee {
+    if let Some([x0, y0, x1, y1]) = s.piano.marquee.filter(|_| s.piano.marquee_roll == view) {
         let rect = [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()];
         sh = sh.rect(rect, CYAN().alpha(0.12));
         sh = sh.rect([rect[0], rect[1], rect[2], 1.0], CYAN().alpha(0.7)).rect([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], CYAN().alpha(0.7));
@@ -676,13 +733,40 @@ fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>) -> El {
     el().size(KEYS_W, h).child(canvas(sh.view_box(KEYS_W, h)).absolute(0.0, 0.0).size(KEYS_W, h)).children(labels)
 }
 
-fn key_menu(s: &mut State, tx: &mut Tx) {
-    let current = s.piano.scale.map_or("none".to_string(), |k| format!("{}-{}", k.root, k.scale.name()));
-    let roots = |scale: Scale| (0..12u8).fold(PopupMenu::new(), |m, root| m.item(PopupItem::new(format!("{root}-{}", scale.name()), daw_midi::PITCH_CLASSES[root as usize]).checked(current == format!("{root}-{}", scale.name()))));
-    let menu = Scale::ALL.iter().fold(PopupMenu::new().item(PopupItem::new("none", "No key").checked(current == "none")).separator(), |m, &sc| m.submenu(sc.name(), roots(sc)));
-    tx.popup_menu(menu, "piano-key", |s: &mut State, picked, _| {
+impl State {
+    /// Set the song's key and whether notes snap to it, as one undo step.
+    pub fn set_key(&mut self, key: Option<MusicKey>, snap: bool) {
+        if key != self.project.key || snap != self.project.key_snap {
+            self.edit("Key", daw_core::Edit::SetKey { key, snap });
+        }
+    }
+}
+
+fn root_menu(s: &mut State, tx: &mut Tx) {
+    let current = s.project.key.map(|k| k.root % 12);
+    let menu = (0..12u8).fold(PopupMenu::new(), |m, root| m.item(PopupItem::new(root.to_string(), daw_midi::PITCH_CLASSES[root as usize]).checked(current == Some(root))));
+    tx.popup_menu(menu, "piano-root", |s: &mut State, picked, _| {
+        let Some(root) = picked.and_then(|id| id.parse::<u8>().ok()) else { return };
+        let scale = s.project.key.map_or(Scale::Major, |k| k.scale);
+        s.set_key(Some(MusicKey { root, scale }), s.project.key_snap);
+    });
+}
+
+fn scale_menu(s: &mut State, tx: &mut Tx) {
+    let current = s.project.key.map(|k| k.scale);
+    let item = |sc: Scale| PopupItem::new(sc.name(), sc.name()).checked(current == Some(sc));
+    let mut menu = PopupMenu::new().item(PopupItem::new("none", "No key").checked(current.is_none())).separator();
+    for (group, scales) in Scale::GROUPS {
+        if *group == "common" {
+            menu = scales.iter().fold(menu, |m, &sc| m.item(item(sc))).separator();
+        } else {
+            menu = menu.submenu(*group, scales.iter().fold(PopupMenu::new(), |m, &sc| m.item(item(sc))));
+        }
+    }
+    tx.popup_menu(menu, "piano-scale", |s: &mut State, picked, _| {
         let Some(id) = picked else { return };
-        s.piano.scale = id.split_once('-').and_then(|(root, name)| Some(MusicKey { root: root.parse().ok()?, scale: *Scale::ALL.iter().find(|sc| sc.name() == name)? }));
+        let key = Scale::ALL.iter().find(|sc| sc.name() == id).map(|&scale| MusicKey { root: s.project.key.map_or(0, |k| k.root), scale });
+        s.set_key(key, s.project.key_snap);
     });
 }
 
@@ -697,7 +781,10 @@ fn lane_menu(s: &mut State, tx: &mut Tx) {
 }
 
 fn toolbar(s: &State, item: &Item, count: usize) -> El {
-    let key_label = s.piano.scale.map_or("No key".to_string(), |k| k.name());
+    let key = s.project.key;
+    let root_label = key.map_or("C", |k| daw_midi::PITCH_CLASSES[(k.root % 12) as usize]);
+    let scale_label = key.map_or("No key", |k| k.scale.name());
+    let snap = s.project.key_snap && key.is_some();
     let chords = row().gap(3.0).children(Chord::ALL.iter().map(|&c| chip(&format!("chord-{}", c.name()), c.name(), s.piano.chord == c, VIOLET(), &format!("Place {}", c.name()), 46.0).on_press(move |s: &mut State| s.piano.chord = c)));
     let selected = s.piano.selected.len();
     let what = if selected > 0 { format!("{selected} of {count} selected") } else { format!("{count} notes") };
@@ -708,7 +795,19 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .gap(10.0)
         .center_y()
         .child(text(format!("{} · {what}{pooled}", item.take().map(|t| t.name.as_str()).unwrap_or("MIDI"))).font(SMALL).color(TEXT_2()).min_w(150.0))
-        .child(text_button("piano-key", &key_label, s.piano.scale.map(|_| VIOLET())).on_press_tx(|s: &mut State, tx: &mut Tx| key_menu(s, tx)))
+        .child(
+            row()
+                .gap(4.0)
+                .center_y()
+                .child(text_button("piano-root", root_label, key.map(|_| VIOLET())).help("The key's root note").on_press_tx(|s: &mut State, tx: &mut Tx| root_menu(s, tx)))
+                .child(text_button("piano-scale", scale_label, key.map(|_| VIOLET())).help("The key's scale").on_press_tx(|s: &mut State, tx: &mut Tx| scale_menu(s, tx)))
+                .child(
+                    chip("piano-key-snap", "Snap", snap, VIOLET(), "Snap new and moved notes to the key", 50.0).on_press(|s: &mut State| match s.project.key {
+                        Some(k) => s.set_key(Some(k), !s.project.key_snap),
+                        None => s.notice = Some("Pick a scale first to snap notes to it".into()),
+                    }),
+                ),
+        )
         .child(chords)
         .child(text_button("quantise", "Quantise", None).on_press(|s: &mut State| s.quantise_notes()))
         .child(text_button("legato", "Legato", None).on_press(|s: &mut State| s.legato_notes()))
@@ -736,14 +835,14 @@ pub fn view(s: &State) -> El {
         .grow(1.0)
         .h_full()
         .min_w(0.0)
-        .child(canvas(roll(s, r, item, shown, selected, color, [w, h])).absolute(0.0, 0.0).size(w, h))
+        .child(canvas(roll(s, r, item, shown, selected, color, [w, h], Roll::Dock)).absolute(0.0, 0.0).size(w, h))
         .on_drag(grid_drag)
-        .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, _| delete_at(s, at.x, at.y, [at.w, at.h]))
+        .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, _| delete_at(s, at.x, at.y, [at.w, at.h], Roll::Dock))
         .on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e));
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.piano.scale).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
+        .child(keyboard(&f, h, s.piano.key, s.project.key).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
         .child(grid);
     let strip = match s.piano.lane {
         Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).child(canvas(velocities(s, item, shown, selected, color, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
@@ -775,7 +874,66 @@ pub fn view(s: &State) -> El {
     col().grow(1.0).min_h(0.0).child(header).child(lane).child(vel)
 }
 
+/// The selected MIDI item's notes, edited inside the item in the arrange view with the MIDI
+/// editor's own drawing and gestures.
+pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: rune_ui::Color) -> El {
+    let shown = notes(s, r, item);
+    let selected: &[usize] = if s.item == Some(r) { &s.piano.selected } else { &[] };
+    let f = frame_in(s, item, [w, h], Roll::Inline);
+    let labels = (0..f.rows).filter_map(|k| {
+        let p = f.top as i32 - k as i32;
+        (p >= 0 && (p as u8).is_multiple_of(12)).then(|| text(note_name(p as u8)).font(TINY).color(FAINT()).absolute(3.0, k as f32 * INLINE_ROW - 3.0))
+    });
+    el().key(format!("inline-{}", item.id.0))
+        .w(w)
+        .h(h)
+        .fill(INK().alpha(0.35))
+        .cursor(rune_ui::Cursor::Crosshair)
+        .role("group")
+        .label("Notes: click to add, drag to move or stretch, double or right click to delete, E or Escape to close")
+        .child(canvas(roll(s, r, item, shown, selected, color, [w, h], Roll::Inline)).absolute(0.0, 0.0).size(w, h))
+        .children(labels)
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            if d.phase == Phase::Down && s.item != Some(r) {
+                s.item = Some(r);
+                s.selected = Some(r.track);
+                s.piano.selected.clear();
+            }
+            grid_drag_in(s, d, tx, Roll::Inline);
+        })
+        .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| {
+            s.item = Some(r);
+            delete_at(s, at.x, at.y, [at.w, at.h], Roll::Inline);
+        })
+        .on_wheel(|s: &mut State, e: WheelEvent, _| {
+            let rows = if e.dy.abs() >= INLINE_ROW { (e.dy / INLINE_ROW).round() as i32 } else { e.dy.signum() as i32 };
+            s.piano.inline_low = (s.piano.inline_low as i32 + rows).clamp(0, 100) as u8;
+            true
+        })
+}
+
 impl State {
+    /// Edit the selected MIDI item's notes inside it in the arrange view, as Reaper's inline
+    /// editor does, or close that editor.
+    pub fn toggle_inline(&mut self) {
+        let Some((_, item)) = target(self) else {
+            if self.piano.inline.take().is_none() {
+                self.notice = Some("Select a MIDI item to edit its notes in place".into());
+            }
+            return;
+        };
+        let id = item.id;
+        if self.piano.inline == Some(id) {
+            self.piano.inline = None;
+            return;
+        }
+        let rows = (INLINE_BODY_H / INLINE_ROW).floor() as i32;
+        let notes = item.notes().unwrap_or(&[]);
+        let mid = if notes.is_empty() { 60 } else { notes.iter().map(|n| n.pitch as i32).sum::<i32>() / notes.len() as i32 };
+        self.piano.inline_low = (mid - rows / 2).clamp(0, 127 - rows + 1).max(0) as u8;
+        self.piano.inline = Some(id);
+    }
+
     /// When a different MIDI item opens, scroll the roll so its notes are in view.
     pub fn fit_piano(&mut self) {
         let Some((_, item)) = target(self) else { return };
@@ -839,7 +997,7 @@ mod tests {
         *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90 }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90 }];
         s.set_item("Notes", r, item);
         s.piano.selected = vec![2, 0];
-        s.piano.scale = Some(MusicKey { root: 0, scale: Scale::Major });
+        s.set_key(Some(MusicKey { root: 0, scale: Scale::Major }), true);
         s.transpose_notes(1);
         assert_eq!(pitches(&s), vec![(0.1, 62), (1.0, 64), (2.0, 69)]);
         s.quantise_notes();
@@ -854,5 +1012,23 @@ mod tests {
         assert_eq!(pitches(&s), vec![(0.0, 62), (1.0, 64)]);
         s.undo();
         assert_eq!(pitches(&s).len(), 3);
+    }
+
+    #[test]
+    fn the_key_is_saved_with_the_song_and_e_opens_the_selected_item_in_place() {
+        let mut s = State::new();
+        s.add_track();
+        s.new_midi_item();
+        let key = MusicKey { root: 9, scale: Scale::HarmonicMinor };
+        s.set_key(Some(key), true);
+        assert_eq!((s.project.key, s.project.key_snap), (Some(key), true));
+        assert_eq!(in_key(&s, 67), 68, "G lands on G# in A harmonic minor");
+        s.undo();
+        assert_eq!(s.project.key, None);
+        s.toggle_inline();
+        let id = target(&s).unwrap().1.id;
+        assert_eq!(s.piano.inline, Some(id));
+        s.toggle_inline();
+        assert_eq!(s.piano.inline, None);
     }
 }

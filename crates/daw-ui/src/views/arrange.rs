@@ -23,19 +23,28 @@ fn take_rows(t: &Track) -> usize {
     if t.lanes && most > 1 { most } else { 0 }
 }
 
-/// A track's height in the arrange view, taller by its take lanes.
-fn row_h(t: &Track) -> f32 {
-    ROW_H + take_rows(t) as f32 * TAKE_H
+/// How much taller a track is while one of its MIDI items is edited in place.
+fn inline_extra(s: &State, t: &Track) -> f32 {
+    let open = s.piano.inline.is_some_and(|id| t.items.iter().any(|i| i.id == id && i.notes().is_some()));
+    if open { super::piano::INLINE_BODY_H - WAVE_H } else { 0.0 }
+}
+
+/// An item's body under its name bar, at the normal track height.
+const WAVE_H: f32 = ROW_H - 10.0 - 18.0;
+
+/// A track's height in the arrange view, taller by its take lanes and an inline editor.
+fn row_h(s: &State, t: &Track) -> f32 {
+    ROW_H + take_rows(t) as f32 * TAKE_H + inline_extra(s, t)
 }
 
 /// A track's whole height: its items, then any automation lanes.
-fn track_h(t: &Track) -> f32 {
-    row_h(t) + super::automation::height(t)
+fn track_h(s: &State, t: &Track) -> f32 {
+    row_h(s, t) + super::automation::height(t)
 }
 
 /// The row under a point `dy` below the middle of row `from`, among rows of their own heights.
-fn row_at(p: &Project, rows: &[TrackId], from: usize, dy: f32) -> usize {
-    let heights: Vec<f32> = rows.iter().map(|&id| p.track(id).map_or(ROW_H, track_h)).collect();
+fn row_at(s: &State, rows: &[TrackId], from: usize, dy: f32) -> usize {
+    let heights: Vec<f32> = rows.iter().map(|&id| s.project.track(id).map_or(ROW_H, |t| track_h(s, t))).collect();
     let top: f32 = heights[..from.min(heights.len())].iter().sum();
     let y = top + heights.get(from).copied().unwrap_or(ROW_H) / 2.0 + dy;
     let mut edge = 0.0;
@@ -582,13 +591,16 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
     let item = &shown;
     let x = pos_x(s, item.position);
     let w = len_w(s, item.length).max(6.0);
-    let h = row_h(t) - 10.0;
+    let h = row_h(s, t) - 10.0;
     let name = item.take().map(|t| t.name.clone()).unwrap_or_default();
     let name = if item.takes.len() > 1 { format!("{name} · take {}/{}", item.active_take + 1, item.takes.len()) } else { name };
     let live = audible && !item.muted;
     let status = item.audio_path().and_then(|path| s.media.status(path));
-    let wave_h = ROW_H - 10.0 - 18.0;
-    let body: El = if let Some(notes) = item.notes() {
+    let wave_h = WAVE_H;
+    let inline = s.piano.inline == Some(item.id);
+    let body: El = if inline && item.notes().is_some() {
+        super::piano::inline_view(s, r, item, w, super::piano::INLINE_BODY_H, color)
+    } else if let Some(notes) = item.notes() {
         let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
         let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
         let (item, tempo) = (item.clone(), s.project.tempo.clone());
@@ -852,7 +864,7 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
     next.fade_in = next.fade_in.min(next.length);
     next.fade_out = next.fade_out.min(next.length - next.fade_in);
     let from = rows.iter().position(|&id| id == d.item.track).unwrap_or(0) as i64;
-    let to = row_at(&s.project, rows, from as usize, d.dy);
+    let to = row_at(s, rows, from as usize, d.dy);
     (rows.get(to).copied().unwrap_or(d.item.track), next)
 }
 
@@ -871,6 +883,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("add-take", browsed.as_ref().and_then(|p| p.file_name()).map_or("Add take from the browser".to_string(), |n| format!("Add {} as a take", n.to_string_lossy()))).enabled(browsed.is_some()))
         .item(PopupItem::new("delete-take", "Delete active take").enabled(item.takes.len() > 1));
     let menu = PopupMenu::new()
+        .item(PopupItem::new("edit-inline", "Edit notes in place    E").checked(s.piano.inline == Some(item.id)).enabled(item.notes().is_some()))
         .item(PopupItem::new("split", "Split at edit cursor"))
         .item(PopupItem::new("mute", "Mute").checked(item.muted))
         .item(PopupItem::new("duplicate", "Duplicate"))
@@ -880,6 +893,10 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .separator()
         .item(PopupItem::new("delete", "Delete"));
     tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
+        Some("edit-inline") => {
+            s.item = Some(r);
+            s.toggle_inline();
+        }
         Some("split") => s.split_at_cursor(),
         Some("mute") => s.toggle_item_mute(r),
         Some("duplicate") => s.duplicate_item(r, false),
@@ -1016,7 +1033,7 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
     let row = row()
         .key(format!("track-{}", id.0))
         .w_full()
-        .h(row_h(t))
+        .h(row_h(s, t))
         .on_press(move |s: &mut State| {
             s.selected = Some(id);
             s.item = None;
@@ -1024,8 +1041,8 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
         .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
         .child(lane(s, t, audible, rows))
-        .child(el().absolute(0.0, row_h(t) - 1.0).w_full().h(1.0).fill(fg(0.05)))
-        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h(t)).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
+        .child(el().absolute(0.0, row_h(s, t) - 1.0).w_full().h(1.0).fill(fg(0.05)))
+        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h(s, t)).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
     let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
     let row = if autos.is_empty() { row } else { col().key(format!("track-box-{}", id.0)).w_full().child(row).children(autos) };
@@ -1108,7 +1125,7 @@ pub fn view(s: &State, height: f32) -> El {
 
     let rows: Vec<TrackId> = super::order(s);
     let visible: Vec<&Track> = rows.iter().filter_map(|&id| p.track(id)).collect();
-    let rows_h: f32 = visible.iter().map(|t| track_h(t)).sum();
+    let rows_h: f32 = visible.iter().map(|t| track_h(s, t)).sum();
     let tail = el()
         .key("arrange-empty")
         .w_full()
@@ -1182,7 +1199,7 @@ pub fn view(s: &State, height: f32) -> El {
         Some(exact(
             el().key("track-ghost")
                 .absolute(0.0, at)
-                .size(PANEL_W, row_h(t))
+                .size(PANEL_W, row_h(s, t))
                 .fill(PANEL())
                 .border(1.0, CYAN().alpha(0.35))
                 .shadow(0.0, 18.0, SHADOW())

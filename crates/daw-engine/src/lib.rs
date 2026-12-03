@@ -11,7 +11,7 @@ mod record;
 mod render;
 mod stream;
 
-pub use analyser::{Analysis, BANDS, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
+pub use analyser::{Analysis, BANDS, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS};
 pub use processor::{Feed, LiveMidi, Processor};
