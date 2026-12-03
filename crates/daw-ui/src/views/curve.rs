@@ -5,8 +5,8 @@
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
-use daw_core::{Edit, Point, Shape as Ease, Tempo, TrackId};
-use rune_ui::{Color, Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, el, text};
+use daw_core::{AutoItem, Edit, Point, Shape as Ease, Tempo, TrackId};
+use rune_ui::{Color, Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, el, row, text};
 
 /// Which line a lane edits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,6 +16,17 @@ pub enum LaneId {
     Auto(TrackId, usize),
     /// An item's playing take's volume envelope.
     Take(TrackId, daw_core::ItemId),
+    /// An automation item's pattern: the track, its lane and the item, by place.
+    AutoItem(TrackId, usize, usize),
+}
+
+/// An automation item being moved, or resized from its end.
+#[derive(Clone, Copy, Debug)]
+pub struct ItemGrab {
+    lane: LaneId,
+    resize: bool,
+    position: f64,
+    length: f64,
 }
 
 /// What a lane's points measure along the timeline.
@@ -57,11 +68,39 @@ const HIT: f32 = 8.0;
 const SIGNATURES: [(u32, u32); 9] = [(2, 4), (3, 4), (4, 4), (5, 4), (7, 4), (6, 8), (7, 8), (9, 8), (12, 8)];
 
 impl State {
+    pub fn auto_item(&self, id: TrackId, lane: usize, k: usize) -> Option<&AutoItem> {
+        self.project.track(id)?.automation.get(lane)?.items.get(k)
+    }
+
+    /// Change a track's automation item `k` on lane `i` with `f`, and every item pooled with it
+    /// when `pooled`.
+    fn auto_items_edit(&self, id: TrackId, i: usize, k: usize, pooled: bool, f: impl Fn(&mut AutoItem)) -> Edit {
+        let pool = self.auto_item(id, i, k).and_then(|it| it.pool).filter(|_| pooled);
+        let mut edits = Vec::new();
+        for t in &self.project.tracks {
+            let mut lanes = t.automation.clone();
+            let mut changed = false;
+            for (li, l) in lanes.iter_mut().enumerate() {
+                for (ki, it) in l.items.iter_mut().enumerate() {
+                    if (t.id == id && li == i && ki == k) || (pool.is_some() && it.pool == pool) {
+                        f(it);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                edits.push(Edit::SetAutomation { id: t.id, lanes });
+            }
+        }
+        Edit::Batch(edits)
+    }
+
     pub fn lane_points(&self, lane: LaneId) -> Vec<Point> {
         match lane {
             LaneId::Tempo => self.project.tempo.points(),
             LaneId::Auto(id, i) => self.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.curve.points.clone()).unwrap_or_default(),
             LaneId::Take(id, item) => self.project.track(id).and_then(|t| t.items.iter().find(|i| i.id == item)).and_then(|i| i.volume_envelope()).map(|c| c.points).unwrap_or_default(),
+            LaneId::AutoItem(id, i, k) => self.auto_item(id, i, k).map(|it| it.pattern.points.iter().map(|p| Point { at: it.position + p.at, ..*p }).collect()).unwrap_or_default(),
         }
     }
 
@@ -76,7 +115,7 @@ impl State {
                 let hi = pts.iter().map(|p| p.value).fold(180.0, f64::max);
                 Spec { min: (lo / 20.0).floor() * 20.0, max: (hi / 20.0).ceil() * 20.0, axis: Axis::Qn, fixed_first: true, color: VIOLET(), toggle: false, rest: None }
             }
-            LaneId::Auto(id, i) => self.auto_spec(id, i),
+            LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _) => self.auto_spec(id, i),
             LaneId::Take(id, item) => {
                 let t = self.project.track(id);
                 let color = t.and_then(|t| t.items.iter().find(|i| i.id == item).map(|i| rgb(i.color.unwrap_or(t.color)))).unwrap_or(VIOLET());
@@ -106,6 +145,11 @@ impl State {
                 let points = points.into_iter().map(|p| Point { at: p.at.clamp(a, b), ..p }).collect();
                 it.set_volume_envelope(Some(&daw_core::Curve::new(points)));
                 ("Edit take volume", Edit::SetItem { track: id, index, item: Box::new(it) })
+            }
+            LaneId::AutoItem(id, i, k) => {
+                let Some(pos) = self.auto_item(id, i, k).map(|it| it.position) else { return ("Edit automation item", Edit::Batch(Vec::new())) };
+                let pattern = daw_core::Curve::new(points.into_iter().map(|p| Point { at: (p.at - pos).max(0.0), ..p }).collect());
+                ("Edit automation item", self.auto_items_edit(id, i, k, true, |it| it.pattern = pattern.clone()))
             }
         }
     }
@@ -153,25 +197,29 @@ fn at_of(s: &State, axis: Axis, bar: f64) -> f64 {
     }
 }
 
+/// How a lane maps positions and values to points: `w` is the width the view's bars span, and
+/// `shown` the part drawn, starting `x0` in.
 struct Frame {
     w: f32,
     h: f32,
     view: f64,
     bars: f64,
     spec: Spec,
+    x0: f32,
+    shown: f32,
 }
 
 impl Frame {
     fn new(s: &State, spec: Spec, w: f32, h: f32) -> Frame {
-        Frame { w, h, view: s.view, bars: s.bars.max(0.01) as f64, spec }
+        Frame { w, h, view: s.view, bars: s.bars.max(0.01) as f64, spec, x0: 0.0, shown: w }
     }
 
     fn x(&self, t: &Tempo, at: f64) -> f32 {
-        ((bar_of(t, self.spec.axis, at) - self.view) / self.bars) as f32 * self.w
+        ((bar_of(t, self.spec.axis, at) - self.view) / self.bars) as f32 * self.w - self.x0
     }
 
     fn bar(&self, x: f32) -> f64 {
-        self.view + (x / self.w.max(1.0)) as f64 * self.bars
+        self.view + ((x + self.x0) / self.w.max(1.0)) as f64 * self.bars
     }
 
     fn y(&self, v: f64) -> f32 {
@@ -203,12 +251,25 @@ impl Frame {
     }
 }
 
+/// The frame for `lane` drawn `w` wide: an automation item's starts at the item.
+fn frame(s: &State, lane: LaneId, spec: Spec, w: f32, h: f32) -> Frame {
+    let mut f = Frame::new(s, spec, w, h);
+    if let LaneId::AutoItem(id, i, k) = lane
+        && let Some(it) = s.auto_item(id, i, k)
+    {
+        f.w = s.lives.lane_width.get().max(1.0);
+        f.x0 = f.x(&s.project.tempo, it.position);
+    }
+    f
+}
+
 /// The stretch a position falls in: the index of the point before it.
 fn stretch(pts: &[Point], at: f64) -> Option<usize> {
     pts.partition_point(|p| p.at <= at).checked_sub(1)
 }
 
-fn draw(s: &State, f: &Frame, pts: &[Point], selected: Option<usize>) -> Shape {
+/// The line through `pts`, with handles on the first `dots` of them.
+fn draw(s: &State, f: &Frame, pts: &[Point], dots: usize, selected: Option<usize>) -> Shape {
     let t = &s.project.tempo;
     let c = f.spec.color;
     let mut line: Vec<[f32; 2]> = Vec::new();
@@ -220,7 +281,7 @@ fn draw(s: &State, f: &Frame, pts: &[Point], selected: Option<usize>) -> Shape {
         line.push([xa, ya]);
         let Some(b) = pts.get(i + 1) else { continue };
         let xb = f.x(t, b.at);
-        if xb < 0.0 || xa > f.w {
+        if xb < 0.0 || xa > f.shown {
             continue;
         }
         match a.shape {
@@ -236,12 +297,12 @@ fn draw(s: &State, f: &Frame, pts: &[Point], selected: Option<usize>) -> Shape {
         }
     }
     if let Some(last) = pts.last() {
-        line.push([f.w.max(f.x(t, last.at)), f.y(last.value)]);
+        line.push([f.shown.max(f.x(t, last.at)), f.y(last.value)]);
     }
     let mut sh = Shape::new();
     if let (true, Some(v)) = (pts.is_empty(), f.spec.rest) {
         let y = f.y(v).round() + 0.5;
-        sh = sh.line([0.0, y], [f.w, y], 1.0, rune_ui::LineCap::Butt, c.alpha(0.35));
+        sh = sh.line([0.0, y], [f.shown, y], 1.0, rune_ui::LineCap::Butt, c.alpha(0.35));
     }
     if line.len() > 1 {
         let mut area = line.clone();
@@ -249,9 +310,9 @@ fn draw(s: &State, f: &Frame, pts: &[Point], selected: Option<usize>) -> Shape {
         area.push([line[0][0], f.h]);
         sh = sh.fill(area, c.alpha(0.1)).stroke(line, 1.5, c.alpha(0.9));
     }
-    for (i, p) in pts.iter().enumerate() {
+    for (i, p) in pts.iter().enumerate().take(dots) {
         let at = [f.x(t, p.at), f.y(p.value)];
-        if at[0] < -HIT || at[0] > f.w + HIT {
+        if at[0] < -HIT || at[0] > f.shown + HIT {
             continue;
         }
         let r = if selected == Some(i) { 5.0 } else { 4.0 };
@@ -260,7 +321,7 @@ fn draw(s: &State, f: &Frame, pts: &[Point], selected: Option<usize>) -> Shape {
             sh = sh.fill(circle(h, 4.0), c.alpha(0.9)).fill(circle(h, 2.5), BG());
         }
     }
-    sh.view_box(f.w, f.h)
+    sh.view_box(f.shown, f.h)
 }
 
 fn circle([x, y]: [f32; 2], r: f32) -> Vec<[f32; 2]> {
@@ -269,7 +330,7 @@ fn circle([x, y]: [f32; 2], r: f32) -> Vec<[f32; 2]> {
 
 fn drag(s: &mut State, lane: LaneId, d: &mut Drag) {
     let spec = s.lane_spec(lane);
-    let f = Frame::new(s, spec, d.w, d.h);
+    let f = frame(s, lane, spec, d.w, d.h);
     match d.phase {
         Phase::Down => {
             let base = s.lane_points(lane);
@@ -353,7 +414,7 @@ fn shape_menu(current: Option<Point>, can_delete: bool) -> PopupMenu {
 
 fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
     let spec = s.lane_spec(lane);
-    let f = Frame::new(s, spec, e.w, e.h);
+    let f = frame(s, lane, spec, e.w, e.h);
     let pts = s.lane_points(lane);
     let t = &s.project.tempo;
     let point = f.hit(t, &pts, e.x, e.y);
@@ -372,6 +433,10 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
         sig = sig.separator().item(PopupItem::new("sig-remove", "Remove change").enabled(own));
         menu = menu.separator().submenu(format!("Time signature from bar {}", bar + 1), sig);
     }
+    if let LaneId::Auto(..) = lane {
+        let label = if s.selection.is_some_and(|(a, b)| b > a) { "Insert automation item over the selection" } else { "Insert automation item" };
+        menu = menu.separator().item(PopupItem::new("auto-item-insert", label));
+    }
     tx.popup_menu(menu, e.window(), move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         let mut pts = s.lane_points(lane);
@@ -385,6 +450,10 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
             if let Some(p) = index.and_then(|i| pts.get_mut(i)) {
                 p.shape = shape;
                 s.lane_set(lane, pts, Gesture::Step);
+            }
+        } else if picked == "auto-item-insert" {
+            if let LaneId::Auto(id, i) = lane {
+                s.insert_auto_item(id, i, at);
             }
         } else if picked == "sig-remove" {
             s.set_signature(bar, None);
@@ -405,16 +474,26 @@ fn key_surface(lane: LaneId) -> &'static str {
 /// The lane itself, `w` by `h`, across the timeline as the arrange view shows it.
 pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
     let spec = s.lane_spec(lane);
-    let f = Frame::new(s, spec, w, h);
+    let f = frame(s, lane, spec, w, h);
     let pts = s.lane_points(lane);
     let selected = s.curve_drag.as_ref().filter(|c| c.lane == lane).map(|c| c.index);
+    let drawn = match lane {
+        LaneId::AutoItem(id, i, k) => s.auto_item(id, i, k).map_or_else(Vec::new, |it| {
+            let mut p = it.points();
+            if let Some(v) = it.value_at(it.end() - 1e-6).filter(|_| p.last().is_some_and(|l| l.at < it.end() - 1e-6)) {
+                p.push(Point::new(it.end(), v));
+            }
+            p
+        }),
+        _ => pts.clone(),
+    };
     let e = el()
         .key(key.to_string())
         .size(w, h)
         .clip_rounded(0.0)
         .role("slider")
         .label("Click to add a point, drag to move one, double click to remove it, right click for its shape")
-        .child(canvas(draw(s, &f, &pts, selected)).absolute(0.0, 0.0).size(w, h))
+        .child(canvas(draw(s, &f, &drawn, pts.len(), selected)).absolute(0.0, 0.0).size(w, h))
         .on_drag(move |s: &mut State, d: &mut Drag, _| drag(s, lane, d))
         .on_secondary_press_local(move |s: &mut State, e: PointerEvent, tx: &mut Tx| context(s, lane, e, tx))
         .cursor(match s.curve_drag.as_ref().filter(|c| c.lane == lane) {
@@ -424,7 +503,7 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         });
     let mut e = crate::cursor::hover(e, key_surface(lane), move |s, p| {
         let (spec, pts) = (s.lane_spec(lane), s.lane_points(lane));
-        let (f, t) = (Frame::new(s, spec, p.w, p.h), &s.project.tempo);
+        let (f, t) = (frame(s, lane, spec, p.w, p.h), &s.project.tempo);
         if (0..pts.len()).any(|i| f.handle(t, &pts, i).is_some_and(|[x, y]| (x - p.x).hypot(y - p.y) <= HIT)) {
             Cursor::ResizeNs
         } else if f.hit(t, &pts, p.x, p.y).is_some() {
@@ -440,7 +519,11 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         let (a, b) = (f.x(t, i.position).clamp(0.0, w), f.x(t, i.end()).clamp(0.0, w));
         e = e.child(el().absolute(0.0, 0.0).size(a, h).fill(BG().alpha(0.72))).child(el().absolute(b, 0.0).size(w - b, h).fill(BG().alpha(0.72)));
     }
-    if let (LaneId::Auto(..) | LaneId::Take(..), Some(p)) = (lane, selected.and_then(|i| pts.get(i))) {
+    if let LaneId::Auto(id, i) = lane {
+        let count = s.project.track(id).and_then(|t| t.automation.get(i)).map_or(0, |l| l.items.len());
+        e = e.children((0..count).filter_map(|k| item_box(s, id, i, k, w, h)));
+    }
+    if let (LaneId::Auto(..) | LaneId::Take(..) | LaneId::AutoItem(..), Some(p)) = (lane, selected.and_then(|i| pts.get(i))) {
         let x = f.x(&s.project.tempo, p.at);
         e = e.child(text(s.auto_text(lane, p.value)).font(TINY).color(TEXT()).absolute((x + 8.0).min(w - 70.0), (f.y(p.value) - 18.0).clamp(1.0, h - 14.0)));
     }
@@ -463,9 +546,190 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
     e
 }
 
+const TAB_H: f32 = 13.0;
+
+/// Automation item `k` of lane `i` over the lane: its pattern to edit, a tab to move it and
+/// open its menu, and an end to drag longer, repeating the pattern.
+fn item_box(s: &State, id: TrackId, i: usize, k: usize, w: f32, h: f32) -> Option<El> {
+    let it = s.auto_item(id, i, k)?;
+    let spec = s.lane_spec(LaneId::Auto(id, i));
+    let f = Frame::new(s, spec, w, h);
+    let t = &s.project.tempo;
+    let (a, b) = (f.x(t, it.position), f.x(t, it.end()));
+    if b < 0.0 || a > w {
+        return None;
+    }
+    let iw = (b - a).max(6.0);
+    let me = LaneId::AutoItem(id, i, k);
+    let key = format!("auto-item-{}-{i}-{k}", id.0);
+    let grabbed = s.item_grab.is_some_and(|g| g.lane == me);
+    let mut body = el()
+        .key(key.clone())
+        .absolute(a, 0.0)
+        .size(iw, h)
+        .radius(4.0)
+        .clip_rounded(4.0)
+        .fill(BG().alpha(0.92))
+        .border(if grabbed { 1.5 } else { 1.0 }, spec.color.alpha(if grabbed { 1.0 } else { 0.6 }))
+        .child(lane(s, me, &format!("{key}-curve"), iw, h).absolute(0.0, 0.0));
+    let mut start = it.position + it.span;
+    while it.span > 0.0 && start < it.end() - 1e-6 {
+        body = body.child(el().absolute(f.x(t, start) - a, TAB_H).size(1.0, h - TAB_H).fill(spec.color.alpha(0.3)));
+        start += it.span;
+    }
+    let name = it.pool.map_or_else(|| "Automation item".to_string(), |p| format!("Pool {p}"));
+    body = body
+        .child(
+            row()
+                .key(format!("{key}-tab"))
+                .absolute(0.0, 0.0)
+                .h(TAB_H)
+                .max_w(iw)
+                .px(5.0)
+                .center_y()
+                .fill(spec.color.alpha(0.8))
+                .radius(3.0)
+                .cursor(if grabbed { Cursor::Grabbing } else { Cursor::Grab })
+                .role("button")
+                .label("Drag to move this automation item, right click for its options")
+                .child(text(name).font(TINY).color(INK()).truncate())
+                .on_drag(move |s: &mut State, d: &mut Drag, _| grab(s, me, false, d))
+                .on_secondary_press(move |s: &mut State, at, tx| item_menu(s, me, at, tx)),
+        )
+        .child(el().absolute(iw - 5.0, 0.0).size(5.0, h).cursor(Cursor::ResizeEw).role("slider").label("Drag to make the item longer, repeating its pattern").on_drag(move |s: &mut State, d: &mut Drag, _| grab(s, me, true, d)));
+    Some(body)
+}
+
+fn grab(s: &mut State, lane: LaneId, resize: bool, d: &mut Drag) {
+    let LaneId::AutoItem(id, i, k) = lane else { return };
+    let label = if resize { "Resize automation item" } else { "Move automation item" };
+    match d.phase {
+        Phase::Down => {
+            let Some(it) = s.auto_item(id, i, k) else { return };
+            s.item_grab = Some(ItemGrab { lane, resize, position: it.position, length: it.length });
+            let edit = s.auto_items_edit(id, i, k, false, |_| {});
+            s.gesture(label, edit, Gesture::Begin);
+        }
+        Phase::Move => {
+            let Some(g) = s.item_grab.filter(|g| g.lane == lane) else { return };
+            let t = &s.project.tempo;
+            let moved = (d.dx / s.lives.lane_width.get().max(1.0) * s.bars) as f64;
+            let edit = if g.resize {
+                let end = at_of(s, Axis::Secs, t.to_bars(g.position + g.length) + moved);
+                s.auto_items_edit(id, i, k, false, |it| it.length = (end - g.position).max(0.01))
+            } else {
+                let at = at_of(s, Axis::Secs, t.to_bars(g.position) + moved);
+                s.auto_items_edit(id, i, k, false, |it| it.position = at)
+            };
+            s.gesture(label, edit, Gesture::Update);
+        }
+        Phase::Up => {
+            s.item_grab = None;
+            let edit = s.auto_items_edit(id, i, k, false, |_| {});
+            let moved = d.dx.abs() > 2.0 && !d.cancelled();
+            s.gesture(label, edit, if moved { Gesture::Commit } else { Gesture::Cancel });
+        }
+    }
+}
+
+fn item_menu(s: &mut State, lane: LaneId, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let LaneId::AutoItem(id, i, k) = lane else { return };
+    let Some(it) = s.auto_item(id, i, k) else { return };
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("dup", "Duplicate"))
+        .item(PopupItem::new("dup-pooled", if it.pool.is_some() { "Duplicate pooled (linked)" } else { "Duplicate pooled" }))
+        .item(PopupItem::new("unpool", "Unlink from its pool").enabled(it.pool.is_some()))
+        .item(PopupItem::new("fit", "Stop repeating the pattern").enabled(it.span < it.length - 1e-6))
+        .separator()
+        .item(PopupItem::new("glue", "Glue into the lane"))
+        .item(PopupItem::new("remove", "Remove"));
+    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+        let Some(picked) = picked else { return };
+        let Some(mut lanes) = s.project.track(id).map(|t| t.automation.clone()) else { return };
+        let Some(l) = lanes.get_mut(i).filter(|l| k < l.items.len()) else { return };
+        let label = match picked {
+            "dup" | "dup-pooled" => {
+                let mut copy = l.items[k].clone();
+                if picked == "dup-pooled" {
+                    let pool = copy.pool.unwrap_or_else(|| s.next_auto_pool());
+                    l.items[k].pool = Some(pool);
+                    copy.pool = Some(pool);
+                } else {
+                    copy.pool = None;
+                }
+                copy.position = l.items[k].end();
+                l.items.push(copy);
+                "Duplicate automation item"
+            }
+            "unpool" => {
+                l.items[k].pool = None;
+                "Unlink automation item"
+            }
+            "fit" => {
+                l.items[k].length = l.items[k].span;
+                "Stop repeating"
+            }
+            "glue" => {
+                l.glue(k);
+                "Glue automation item"
+            }
+            "remove" => {
+                l.items.remove(k);
+                "Remove automation item"
+            }
+            _ => return,
+        };
+        s.edit(label, Edit::SetAutomation { id, lanes });
+    });
+}
+
+impl State {
+    /// A pool number no automation item uses yet.
+    fn next_auto_pool(&self) -> u32 {
+        self.project.tracks.iter().flat_map(|t| t.automation.iter().flat_map(|l| l.items.iter().filter_map(|i| i.pool))).max().map_or(1, |p| p + 1)
+    }
+
+    /// Put an automation item on lane `i` over the time selection, or else a bar from `at`,
+    /// starting as a copy of the line there.
+    pub fn insert_auto_item(&mut self, id: TrackId, i: usize, at: f64) {
+        let t = &self.project.tempo;
+        let (a, b) = self.selection.filter(|(a, b)| b > a).unwrap_or((at, t.bar_start(t.to_bars(at) + 1.0)));
+        let rest = self.lane_spec(LaneId::Auto(id, i)).rest.unwrap_or(0.0);
+        let Some(mut lanes) = self.project.track(id).map(|t| t.automation.clone()) else { return };
+        let Some(l) = lanes.get_mut(i) else { return };
+        l.items.push(AutoItem::from_curve(&l.curve, a, b, rest));
+        self.edit("Insert automation item", Edit::SetAutomation { id, lanes });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_item_starts_as_the_line_and_its_pool_shares_each_edit() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.add_lane(id, daw_core::Target::Volume);
+        let lane = LaneId::Auto(id, 0);
+        s.lane_set(lane, vec![Point::new(0.0, -12.0), Point::new(8.0, 0.0)], Gesture::Step);
+        s.selection = Some((2.0, 4.0));
+        s.insert_auto_item(id, 0, 0.0);
+        let it = s.auto_item(id, 0, 0).unwrap().clone();
+        assert_eq!((it.position, it.length), (2.0, 2.0));
+        assert_eq!(it.value_at(2.0), Some(-9.0), "it starts as the line was");
+        let mut lanes = s.project.track(id).unwrap().automation.clone();
+        lanes[0].items[0].pool = Some(1);
+        let copy = daw_core::AutoItem { position: 6.0, ..lanes[0].items[0].clone() };
+        lanes[0].items.push(copy);
+        s.set_automation(id, lanes);
+        s.lane_set(LaneId::AutoItem(id, 0, 0), vec![Point::new(2.0, -30.0), Point::new(3.0, 0.0)], Gesture::Step);
+        let l = &s.project.track(id).unwrap().automation[0];
+        assert_eq!(l.items[1].pattern, l.items[0].pattern, "the pooled copy follows");
+        assert_eq!(l.value_at(6.0), Some(-30.0));
+        assert_eq!(l.value_at(5.0), Some(-4.5), "the line between them");
+    }
 
     #[test]
     fn a_point_falls_in_the_stretch_before_it() {

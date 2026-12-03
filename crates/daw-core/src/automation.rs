@@ -1,7 +1,7 @@
 //! Automation: lines over time that move a track's volume, pan, mute or an effect's
 //! parameters while it plays.
 
-use crate::curve::Curve;
+use crate::curve::{Curve, Point};
 use serde::{Deserialize, Serialize};
 
 /// What a lane moves.
@@ -75,15 +75,146 @@ pub struct Lane {
     /// Ignored while playing, kept to come back to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// Automation items, each playing its own pattern in place of the line where it sits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<AutoItem>,
+}
+
+/// A stretch of a lane that plays its own pattern in place of the lane's line, repeating it
+/// when the item is longer than the pattern.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AutoItem {
+    /// Seconds on the timeline.
+    pub position: f64,
+    pub length: f64,
+    /// How long the pattern runs before it repeats, in seconds.
+    pub span: f64,
+    /// Points at seconds from the item's start.
+    #[serde(default)]
+    pub pattern: Curve,
+    /// Items in the same pool share their pattern: editing one changes them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<u32>,
+}
+
+impl AutoItem {
+    /// An item over `position` to `end` whose pattern copies `curve` there.
+    pub fn from_curve(curve: &Curve, position: f64, end: f64, rest: f64) -> AutoItem {
+        let length = (end - position).max(0.001);
+        let at = |secs: f64| curve.value_at(secs).unwrap_or(rest);
+        let mut points = vec![Point::new(0.0, at(position))];
+        points.extend(curve.points.iter().filter(|p| p.at > position && p.at < end).map(|p| Point { at: p.at - position, ..*p }));
+        points.push(Point::new(length, at(end)));
+        AutoItem { position, length, span: length, pattern: Curve::new(points), pool: None }
+    }
+
+    pub fn end(&self) -> f64 {
+        self.position + self.length
+    }
+
+    pub fn value_at(&self, secs: f64) -> Option<f64> {
+        if secs < self.position || secs >= self.end() || self.span <= 0.0 {
+            return None;
+        }
+        self.pattern.value_at((secs - self.position) % self.span)
+    }
+
+    /// The pattern's points on the timeline, every repeat of them that starts inside the item.
+    pub fn points(&self) -> Vec<Point> {
+        let repeats = if self.span > 0.0 { (self.length / self.span).ceil().max(1.0) as usize } else { 1 };
+        (0..repeats)
+            .flat_map(|k| self.pattern.points.iter().map(move |p| Point { at: self.position + k as f64 * self.span + p.at, ..*p }))
+            .filter(|p| p.at <= self.end() + 1e-9)
+            .collect()
+    }
 }
 
 impl Lane {
     pub fn new(target: Target) -> Lane {
-        Lane { target, curve: Curve::default(), off: false }
+        Lane { target, curve: Curve::default(), off: false, items: Vec::new() }
     }
 
-    /// The value at `secs`, when the lane is on and has points.
+    /// The value at `secs`, when the lane is on and has points: an automation item's where
+    /// one sits, the line's elsewhere.
     pub fn value_at(&self, secs: f64) -> Option<f64> {
-        if self.off { None } else { self.curve.value_at(secs) }
+        if self.off {
+            return None;
+        }
+        self.items.iter().rev().find_map(|i| i.value_at(secs)).or_else(|| self.curve.value_at(secs))
+    }
+
+    /// Whether the lane has nothing to play.
+    pub fn is_empty(&self) -> bool {
+        self.curve.is_empty() && self.items.iter().all(|i| i.pattern.is_empty())
+    }
+
+    /// Write item `k` into the line and remove it, so the line plays what it did.
+    pub fn glue(&mut self, k: usize) {
+        if k >= self.items.len() {
+            return;
+        }
+        let item = self.items.remove(k);
+        let (a, b) = (item.position, item.end());
+        let edge = 1e-4;
+        let base = std::mem::take(&mut self.curve);
+        let mut pts: Vec<Point> = base.points.iter().filter(|p| p.at < a - edge).copied().collect();
+        if let Some(v) = base.value_at(a).filter(|_| a > edge) {
+            pts.push(Point::new(a - edge, v));
+        }
+        pts.extend(item.points().into_iter().filter(|p| p.at < b - edge));
+        if let Some(v) = item.value_at(b - edge) {
+            pts.push(Point::new(b - edge, v));
+        }
+        if let Some(v) = base.value_at(b) {
+            pts.push(Point::new(b, v));
+        }
+        pts.extend(base.points.iter().filter(|p| p.at > b).copied());
+        self.curve = Curve::new(pts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lane() -> Lane {
+        let mut l = Lane::new(Target::Volume);
+        l.curve = Curve::new(vec![Point::new(0.0, -6.0), Point::new(20.0, -6.0)]);
+        l.items.push(AutoItem { position: 4.0, length: 5.0, span: 2.0, pattern: Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, -20.0)]), pool: None });
+        l
+    }
+
+    #[test]
+    fn an_item_plays_its_pattern_over_the_line_and_repeats_it() {
+        let l = lane();
+        assert_eq!(l.value_at(2.0), Some(-6.0));
+        assert_eq!(l.value_at(4.0), Some(0.0));
+        assert_eq!(l.value_at(5.0), Some(-10.0));
+        assert_eq!(l.value_at(7.0), Some(-10.0), "the second repeat");
+        assert_eq!(l.value_at(9.0), Some(-6.0), "the line again after it");
+        assert_eq!(l.items[0].points().len(), 5, "three starts and two ends fit in five seconds");
+    }
+
+    #[test]
+    fn gluing_an_item_keeps_the_sound_and_leaves_only_the_line() {
+        let before = lane();
+        let mut l = before.clone();
+        l.glue(0);
+        assert!(l.items.is_empty());
+        for k in 0..200 {
+            let secs = k as f64 * 0.1 + 0.05;
+            let (a, b) = (before.value_at(secs).unwrap(), l.value_at(secs).unwrap());
+            assert!((a - b).abs() < 0.05, "{secs}: {a} then {b}");
+        }
+    }
+
+    #[test]
+    fn an_item_copies_the_line_beneath_it() {
+        let mut c = Curve::new(vec![Point::new(0.0, 0.0), Point::new(10.0, 10.0)]);
+        c.insert(Point::new(5.0, 2.0));
+        let i = AutoItem::from_curve(&c, 4.0, 6.0, 0.0);
+        assert_eq!(i.pattern.points.len(), 3);
+        assert_eq!(i.value_at(5.0), Some(2.0));
+        assert!((i.value_at(4.0).unwrap() - 1.6).abs() < 1e-9);
     }
 }

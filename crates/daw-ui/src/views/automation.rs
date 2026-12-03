@@ -104,7 +104,7 @@ impl State {
         if let LaneId::Take(..) = lane {
             return if v <= daw_core::automation::VOLUME_MIN { "−∞ dB".into() } else { format!("{v:+.1} dB") };
         }
-        let LaneId::Auto(id, i) = lane else { return format!("{v:.1}") };
+        let (LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _)) = lane else { return format!("{v:.1}") };
         let Some(t) = self.project.track(id) else { return String::new() };
         match t.automation.get(i).map(|l| l.target) {
             Some(Target::Volume) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),

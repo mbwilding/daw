@@ -398,6 +398,16 @@ impl Edit {
                         l.curve.points.iter_mut().for_each(|q| q.value = q.value.clamp(lo, hi));
                     }
                     l.curve.points.iter_mut().for_each(|q| q.at = q.at.max(0.0));
+                    for i in &mut l.items {
+                        i.position = i.position.max(0.0);
+                        i.length = i.length.max(0.001);
+                        i.span = i.span.max(0.001);
+                        i.pattern.sort();
+                        i.pattern.points.iter_mut().for_each(|q| q.at = q.at.clamp(0.0, i.span));
+                        if let Some((lo, hi)) = l.target.range() {
+                            i.pattern.points.iter_mut().for_each(|q| q.value = q.value.clamp(lo, hi));
+                        }
+                    }
                 }
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
                 Edit::SetAutomation { id, lanes: std::mem::replace(&mut t.automation, lanes) }

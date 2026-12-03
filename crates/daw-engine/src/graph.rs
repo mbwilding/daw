@@ -308,7 +308,7 @@ impl Node {
 fn autos(t: &daw_core::Track, fx: &[(usize, Stage)]) -> Vec<Auto> {
     t.automation
         .iter()
-        .filter(|l| !l.off && !l.curve.is_empty())
+        .filter(|l| !l.off && !l.is_empty())
         .filter_map(|l| {
             let param = match l.target {
                 daw_core::Target::Param { fx: id, param } => {
@@ -633,7 +633,7 @@ mod tests {
         t.fx = vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap())];
         daw_core::FxSlot::number(&mut t.fx);
         let fx = t.fx[0].id;
-        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false };
+        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new() };
         t.automation = vec![
             lane(Target::Volume, vec![Point::new(0.0, 0.0), Point::new(1.0, -6.0)]),
             lane(Target::Mute, vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(2.0, 1.0)]),

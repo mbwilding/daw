@@ -113,6 +113,7 @@ pub struct State {
     pub item: Option<ItemRef>,
     pub item_drag: Option<ItemDrag>,
     pub curve_drag: Option<views::curve::CurveDrag>,
+    pub item_grab: Option<views::curve::ItemGrab>,
     pub swipe: Option<Swipe>,
     pub drop_hover: Option<(Option<TrackId>, f64)>,
     /// The file being dragged from the browser, for its ghost on the timeline.
@@ -228,6 +229,7 @@ impl State {
             item: None,
             item_drag: None,
             curve_drag: None,
+            item_grab: None,
             swipe: None,
             drop_hover: None,
             drop_file: None,
@@ -1381,7 +1383,7 @@ pub fn run(options: Options) {
                 let id = s.project.tracks[1].id;
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx: vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap())] });
                 let fx = s.project.tracks[1].fx[0].id;
-                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false };
+                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new() };
                 let lanes = vec![
                     lane(Target::Volume, vec![Point::new(0.0, -12.0).shaped(Shape::Slow), Point::new(4.0, 0.0), Point::new(10.0, 0.0).shaped(Shape::FastEnd), Point::new(16.0, -40.0)]),
                     lane(Target::Pan, Vec::new()),
@@ -1394,6 +1396,20 @@ pub fn run(options: Options) {
                 s.edit("Mode", daw_core::Edit::AutoMode { id, mode: daw_core::Mode::Touch });
                 let pad = s.project.tracks[2].id;
                 s.edit("Mode", daw_core::Edit::AutoMode { id: pad, mode: daw_core::Mode::Write });
+            }),
+            ("auto-items", |s| {
+                use daw_core::{AutoItem, Curve, Lane, Point, Shape, Target};
+                crate::demo::items(s);
+                let id = s.project.tracks[1].id;
+                let mut vol = Lane::new(Target::Volume);
+                vol.curve = Curve::new(vec![Point::new(0.0, -6.0).shaped(Shape::Slow), Point::new(3.0, 0.0), Point::new(14.0, -3.0)]);
+                let pump = Curve::new(vec![Point::new(0.0, -30.0).shaped(Shape::FastStart), Point::new(0.5, 0.0)]);
+                vol.items.push(AutoItem { position: 4.0, length: 4.0, span: 0.5, pattern: pump.clone(), pool: Some(1) });
+                vol.items.push(AutoItem { position: 10.0, length: 2.0, span: 0.5, pattern: pump, pool: Some(1) });
+                let mut pan = Lane::new(Target::Pan);
+                pan.items.push(AutoItem { position: 2.0, length: 6.0, span: 2.0, pattern: Curve::new(vec![Point::new(0.0, -0.8).shaped(Shape::Slow), Point::new(1.0, 0.8).shaped(Shape::Slow), Point::new(2.0, -0.8)]), pool: None });
+                s.set_automation(id, vec![vol, pan]);
+                s.toggle_automation(id);
             }),
             ("save-as", |s| {
                 crate::demo::items(s);
