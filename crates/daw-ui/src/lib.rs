@@ -9,6 +9,7 @@ mod lives;
 pub mod mcp;
 mod pinch;
 mod media;
+pub mod pictures;
 pub mod plugins;
 mod recording;
 mod timeline;

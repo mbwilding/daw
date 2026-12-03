@@ -56,7 +56,7 @@ pub fn all() -> Vec<Tool> {
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("file", "New project, open or save a project file, or render the project to a WAV file.", file),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
-        tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders.", plugins),
+        tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
         tool("plugin_params", "Read a loaded plugin's parameters, set some, or open its own window.", plugin_params),
         tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
@@ -420,7 +420,7 @@ fn plugins(s: &mut State, a: PluginsArgs, _: &mut Ctx) -> Result<Value, String> 
         .plugins
         .iter()
         .filter(|p| q.is_empty() || [&p.name, &p.vendor, &p.id].iter().any(|f| f.to_lowercase().contains(&q)))
-        .map(|p| json!({ "format": p.format, "id": p.id, "name": p.name, "vendor": p.vendor, "instrument": p.instrument, "path": p.path }))
+        .map(|p| json!({ "format": p.format, "id": p.id, "name": p.name, "vendor": p.vendor, "instrument": p.instrument, "path": p.path, "picture": crate::pictures::path(p.format, &p.id).filter(|f| f.exists()) }))
         .collect();
     Ok(json!({ "scanning": s.plugin_scan.is_some(), "failed": s.catalog.failed.len(), "plugins": list }))
 }

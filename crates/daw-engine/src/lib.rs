@@ -366,6 +366,12 @@ impl Engine {
         self.plugins.values().any(|p| p.editor_open())
     }
 
+    /// Pictures of plugin windows that have been open long enough to have drawn themselves,
+    /// by instance key.
+    pub fn take_pictures(&mut self) -> Vec<(u64, daw_host::Picture)> {
+        self.plugins.iter_mut().filter(|(_, p)| p.editor_open()).filter_map(|(&k, p)| p.take_picture().map(|pic| (k, pic))).collect()
+    }
+
     /// Why a plugin slot isn't running, if it tried and failed.
     pub fn plugin_error(&self, key: u64) -> Option<&str> {
         self.failed.get(&key).map(String::as_str)

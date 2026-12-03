@@ -12,6 +12,14 @@ pub(crate) enum Parent {
     X11(u64),
 }
 
+/// What a plugin's window looked like, as RGBA rows top to bottom.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// A format's editor calls.
 pub(crate) trait Editable {
     /// Attach the editor to `parent` and return the size it wants.
@@ -24,7 +32,11 @@ pub(crate) trait Editable {
 }
 
 #[cfg(windows)]
-pub(crate) use win32::Window;
+pub(crate) use win32::{Window, pump};
+
+/// Handle the thread's waiting window messages.
+#[cfg(not(windows))]
+pub(crate) fn pump() {}
 #[cfg(windows)]
 pub use win32::set_dark;
 
@@ -45,6 +57,10 @@ impl Window {
     }
     pub fn resize(&self, _w: u32, _h: u32) {}
     pub fn show(&self) {}
+    pub fn show_hidden(&self) {}
+    pub fn capture(&self) -> Option<super::Picture> {
+        None
+    }
     pub fn focus(&self) {}
     pub fn closed(&self) -> bool {
         true
@@ -82,6 +98,17 @@ mod win32 {
         }
         for &hwnd in OPEN.lock().unwrap_or_else(|e| e.into_inner()).iter() {
             paint_title(hwnd as HWND, dark);
+        }
+    }
+
+    /// Handle the thread's waiting window messages.
+    pub fn pump() {
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
     }
 
@@ -158,6 +185,58 @@ mod win32 {
             unsafe {
                 ShowWindow(self.hwnd, SW_SHOW);
                 SetForegroundWindow(self.hwnd);
+            }
+        }
+
+        /// Show the window where it can draw but can't be seen or clicked: almost transparent,
+        /// never focused and kept off the taskbar.
+        pub fn show_hidden(&self) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT};
+            unsafe {
+                let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex as isize);
+                SetLayeredWindowAttributes(self.hwnd, 0, 1, LWA_ALPHA);
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+
+        /// What the editor shows now, GPU drawn parts included.
+        pub fn capture(&self) -> Option<super::Picture> {
+            use windows_sys::Win32::Graphics::Gdi::*;
+            use windows_sys::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+            const PW_CLIENTONLY: PRINT_WINDOW_FLAGS = 1;
+            const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = 2;
+            unsafe {
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                GetClientRect(self.hwnd, &mut r);
+                let (w, h) = ((r.right - r.left).max(0), (r.bottom - r.top).max(0));
+                if w < 8 || h < 8 {
+                    return None;
+                }
+                let screen = GetDC(self.hwnd);
+                let dc = CreateCompatibleDC(screen);
+                let mut info: BITMAPINFO = std::mem::zeroed();
+                info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                info.bmiHeader.biWidth = w;
+                info.bmiHeader.biHeight = -h;
+                info.bmiHeader.biPlanes = 1;
+                info.bmiHeader.biBitCount = 32;
+                let mut bits = std::ptr::null_mut();
+                let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+                let mut out = None;
+                if !bitmap.is_null() && !bits.is_null() {
+                    let old = SelectObject(dc, bitmap);
+                    if PrintWindow(self.hwnd, dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0 {
+                        let bgra = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+                        let rgba = bgra.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+                        out = Some(super::Picture { width: w as u32, height: h as u32, rgba });
+                    }
+                    SelectObject(dc, old);
+                    DeleteObject(bitmap);
+                }
+                DeleteDC(dc);
+                ReleaseDC(self.hwnd, screen);
+                out.filter(|p: &super::Picture| p.rgba.as_chunks::<4>().0.iter().any(|c| c[..3] != p.rgba[..3]))
             }
         }
 

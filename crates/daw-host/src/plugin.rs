@@ -17,7 +17,12 @@ pub struct Plugin {
     values: Vec<f64>,
     dirty: bool,
     driver: Box<dyn Driver>,
+    opened: Option<std::time::Instant>,
+    pictured: bool,
 }
+
+/// How long an editor gets to draw itself before its picture is taken.
+pub const PICTURE_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Load a plugin, ready to restore and activate. Call on the main thread.
 pub fn load(info: &PluginInfo) -> Result<Plugin> {
@@ -33,7 +38,7 @@ pub fn load(info: &PluginInfo) -> Result<Plugin> {
         Format::Au => Box::new(crate::au::Driver::open(info)?),
         f => return err(format!("{f:?} plugins can't be hosted in this build")),
     };
-    let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver };
+    let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver, opened: None, pictured: false };
     p.refresh();
     Ok(p)
 }
@@ -204,7 +209,39 @@ impl Plugin {
         window.resize(w, h);
         window.show();
         self.window = Some(window);
+        self.opened = Some(std::time::Instant::now());
         Ok(())
+    }
+
+    /// A picture of the plugin's window, once it has been open long enough to have drawn
+    /// itself. Gives one per plugin.
+    pub fn take_picture(&mut self) -> Option<crate::Picture> {
+        if self.pictured || !self.opened.is_some_and(|t| t.elapsed() >= PICTURE_AFTER) {
+            return None;
+        }
+        let picture = self.window.as_ref()?.capture()?;
+        self.pictured = true;
+        Some(picture)
+    }
+
+    /// Open the plugin's window where nobody sees it, let it draw for `wait`, and take its
+    /// picture.
+    pub fn picture_hidden(&mut self, wait: std::time::Duration) -> Result<crate::Picture> {
+        let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
+        let window = Window::new(&self.info.name)?;
+        let (w, h) = editor.attach(window.parent())?;
+        window.resize(w, h);
+        window.show_hidden();
+        self.window = Some(window);
+        let start = std::time::Instant::now();
+        while start.elapsed() < wait {
+            crate::editor::pump();
+            self.idle();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        let picture = self.window.as_ref().and_then(|w| w.capture());
+        self.close_editor();
+        picture.ok_or_else(|| crate::Error("the plugin's window stayed blank".into()))
     }
 
     pub fn close_editor(&mut self) {

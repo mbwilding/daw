@@ -22,8 +22,8 @@ mod au;
 pub use audio::{Event, Processor};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
-pub use editor::set_dark;
-pub use plugin::{Plugin, load};
+pub use editor::{Picture, set_dark};
+pub use plugin::{PICTURE_AFTER, Plugin, load};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

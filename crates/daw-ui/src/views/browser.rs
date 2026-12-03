@@ -47,6 +47,8 @@ pub struct Browser {
     pub search: TextEdit,
     pub error: Option<String>,
     pub tab: Tab,
+    /// The effect or instrument last clicked.
+    pub device: Option<devices::Kind>,
     /// Every audio file and project under the places, found in the background.
     pub index: Option<Arc<Vec<Entry>>>,
     indexing: Option<Receiver<Vec<Entry>>>,
@@ -133,7 +135,7 @@ fn listable(path: &Path, dir: bool) -> bool {
 
 impl Browser {
     pub fn new() -> Self {
-        let mut b = Self { dir: None, entries: Vec::new(), selected: None, search: TextEdit::new(""), error: None, tab: Tab::Media, index: None, indexing: None };
+        let mut b = Self { dir: None, entries: Vec::new(), selected: None, search: TextEdit::new(""), error: None, tab: Tab::Media, device: None, index: None, indexing: None };
         if let Some((_, p)) = places().into_iter().next() {
             b.go(p);
         }
@@ -348,7 +350,7 @@ fn results(s: &State, q: &str) -> El {
     let found = b.find(s, q);
     let rows = |es: &[Entry]| es.iter().map(|e| entry_row(e, b.selected.as_ref() == Some(&e.path), s.previewing(&e.path), true)).collect::<Vec<_>>();
     let sounds = section("Sounds", rows(&found.media));
-    let plugins = section("Effects and instruments", found.devices.iter().map(devices::row_el).collect());
+    let plugins = section("Effects and instruments", found.devices.iter().map(|d| devices::row_el(s, d)).collect());
     let projects = section("Projects", rows(&found.projects));
     let mut order = vec![sounds, plugins, projects];
     match b.tab {
@@ -363,9 +365,9 @@ fn results(s: &State, q: &str) -> El {
 
 fn plugins(s: &State) -> El {
     let all = devices::all(s);
-    let builtin: Vec<El> = all.iter().filter(|d| d.format == daw_core::PluginFormat::Builtin).map(devices::row_el).collect();
-    let effects: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && !d.instrument).map(devices::row_el).collect();
-    let instruments: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && d.instrument).map(devices::row_el).collect();
+    let builtin: Vec<El> = all.iter().filter(|d| d.format == daw_core::PluginFormat::Builtin).map(|d| devices::row_el(s, d)).collect();
+    let effects: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && !d.instrument).map(|d| devices::row_el(s, d)).collect();
+    let instruments: Vec<El> = all.iter().filter(|d| d.format != daw_core::PluginFormat::Builtin && d.instrument).map(|d| devices::row_el(s, d)).collect();
     let scanning = s.plugin_scan.is_some();
     let rescan = kit::text_button("browser-rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }, None).on_press(|s: &mut State| s.rescan_plugins());
     list(
@@ -398,12 +400,13 @@ pub fn view(s: &State) -> El {
         )
         .child(tabs(b.tab));
     let panel = col().key("browser").w(272.0).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
+    let device_card = || b.device.as_ref().and_then(|k| devices::all(s).into_iter().find(|d| &d.kind == k)).map(|d| devices::card(s, &d));
     if !q.is_empty() {
-        return panel.child(results(s, &q));
+        return panel.child(results(s, &q)).children(device_card());
     }
     match b.tab {
         Tab::Media => {}
-        Tab::Plugins => return panel.child(plugins(s)),
+        Tab::Plugins => return panel.child(plugins(s)).children(device_card()),
         Tab::Projects => return panel.child(projects(s)),
     }
     let current = b.dir.clone();

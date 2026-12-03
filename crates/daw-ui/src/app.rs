@@ -80,6 +80,8 @@ pub struct State {
     pub drop_hover: Option<(Option<TrackId>, f64)>,
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
+    pub pictures: crate::pictures::Pictures,
+    pub picture_run: Option<std::sync::mpsc::Receiver<crate::pictures::Progress>>,
     pub selection: Option<(f64, f64)>,
     /// A marker being dragged and how far, in points.
     pub marker_drag: Option<(usize, f32)>,
@@ -155,6 +157,8 @@ impl State {
             swipe: None,
             drop_hover: None,
             device_hover: None,
+            pictures: Default::default(),
+            picture_run: None,
             selection: None,
             marker_drag: None,
             loop_drag: None,
@@ -714,7 +718,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll();
+    let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -732,6 +736,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     let editors = engine.editors_open();
     rebuild |= s.plugin_panel_poll();
+    if editors {
+        rebuild |= s.keep_editor_pictures();
+    }
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
     let rate = engine.sample_rate();
@@ -965,6 +972,14 @@ pub fn run(options: Options) {
                 s.browser.index = Some(std::sync::Arc::new(Vec::new()));
                 s.browser.search = rune_ui::TextEdit::new("comp");
                 s.device_hover = Some(crate::views::devices::Target::Track(s.project.tracks[1].id));
+            }),
+            ("pictures", |s| {
+                crate::demo::items(s);
+                s.browser.tab = crate::views::browser::Tab::Plugins;
+                for (id, name) in [("gyAe", "GComp"), ("gyAi", "GBand")] {
+                    s.catalog.plugins.push(daw_engine::daw_host::PluginInfo { format: daw_core::PluginFormat::Vst2, id: id.into(), name: name.into(), vendor: "GVST".into(), version: String::new(), path: format!("C:/Program Files/VSTPlugins/gvst/{name}.dll").into(), instrument: false });
+                }
+                s.browser.device = Some(crate::views::devices::Kind::Plugin { format: daw_core::PluginFormat::Vst2, id: "gyAe".into() });
             }),
             ("folded", |s| {
                 crate::demo::items(s);

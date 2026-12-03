@@ -1,0 +1,243 @@
+//! Pictures of plugins' own windows, kept between runs to show in the browser.
+
+use daw_core::PluginFormat;
+use daw_engine::daw_host::{self, Picture, PluginInfo};
+use rune_ui::Pixels;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+pub const SUBCOMMAND: &str = "snap-plugin";
+const MAX_W: u32 = 640;
+const PATIENCE: Duration = Duration::from_secs(30);
+
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+pub fn path(format: PluginFormat, id: &str) -> Option<PathBuf> {
+    crate::dirs::data().map(|d| d.join("pictures").join(format!("{format:?}-{:016x}.png", fnv(id))))
+}
+
+/// `p` scaled down by whole steps until it's at most `MAX_W` wide, averaging each block.
+fn shrink(p: Picture) -> Picture {
+    let step = p.width.div_ceil(MAX_W).max(1);
+    if step == 1 {
+        return p;
+    }
+    let (w, h) = (p.width / step, (p.height / step).max(1));
+    let step_y = step.min(p.height);
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 4];
+            for dy in 0..step_y {
+                for dx in 0..step {
+                    let i = (((y * step + dy) * p.width + x * step + dx) * 4) as usize;
+                    for (c, s) in sum.iter_mut().enumerate() {
+                        *s += p.rgba[i + c] as u32;
+                    }
+                }
+            }
+            rgba.extend(sum.map(|s| (s / (step * step_y)) as u8));
+        }
+    }
+    Picture { width: w, height: h, rgba }
+}
+
+pub fn save(format: PluginFormat, id: &str, picture: Picture) -> Result<PathBuf, String> {
+    let path = path(format, id).ok_or("no folder to keep pictures in")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let p = shrink(picture);
+    let file = std::io::BufWriter::new(std::fs::File::create(&path).map_err(|e| e.to_string())?);
+    let mut enc = png::Encoder::new(file, p.width, p.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header().and_then(|mut w| w.write_image_data(&p.rgba)).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn load(path: &Path) -> Option<Pixels> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
+    }
+    buf.truncate(info.buffer_size());
+    Some(Pixels::from_rgba(info.width, info.height, buf))
+}
+
+/// Pictures read from disk as they're first shown.
+#[derive(Default)]
+pub struct Pictures {
+    cache: RefCell<HashMap<String, Option<Pixels>>>,
+}
+
+impl Pictures {
+    pub fn get(&self, format: PluginFormat, id: &str) -> Option<Pixels> {
+        let key = format!("{format:?}|{id}");
+        self.cache.borrow_mut().entry(key).or_insert_with(|| path(format, id).and_then(|p| load(&p))).clone()
+    }
+
+    pub fn forget(&self, format: PluginFormat, id: &str) {
+        self.cache.borrow_mut().remove(&format!("{format:?}|{id}"));
+    }
+}
+
+/// `daw snap-plugin`: load one plugin, open its window out of sight and keep a picture of it.
+pub fn snap_one(format: &str, path: &Path, id: &str) -> ExitCode {
+    let fail = |m: &str| {
+        print!("{m}");
+        ExitCode::from(2)
+    };
+    let Some(format) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) else { return fail("unknown format") };
+    let info = match daw_host::describe(format, path) {
+        Ok(found) => match found.into_iter().find(|p| p.id == id) {
+            Some(i) => i,
+            None => return fail("no plugin with that id in the file"),
+        },
+        Err(e) => return fail(&e.0),
+    };
+    let mut plugin = match daw_host::load(&info) {
+        Ok(p) => p,
+        Err(e) => return fail(&e.0),
+    };
+    let _running = plugin.activate(48_000.0, 512).ok();
+    match plugin.picture_hidden(daw_host::PICTURE_AFTER) {
+        Ok(picture) => match save(format, id, picture) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => fail(&e),
+        },
+        Err(e) => fail(&e.0),
+    }
+}
+
+fn snap_apart(p: &PluginInfo) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe)
+        .arg(SUBCOMMAND)
+        .arg(format!("{:?}", p.format))
+        .arg(&p.path)
+        .arg(&p.id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) if s.success() => return Ok(()),
+            Ok(Some(_)) => return Err("couldn't take its picture".into()),
+            Ok(None) if started.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("took too long".into());
+            }
+        }
+    }
+}
+
+pub enum Progress {
+    Took(PluginFormat, String),
+    Done { took: usize, failed: usize },
+}
+
+/// Take pictures of `plugins` one at a time, each in its own process so a crash only loses
+/// that one.
+pub fn take_all(plugins: Vec<PluginInfo>) -> Receiver<Progress> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("plugin-pictures".into())
+        .spawn(move || {
+            let (mut took, mut failed) = (0, 0);
+            for p in plugins {
+                if snap_apart(&p).is_ok() {
+                    took += 1;
+                    let _ = tx.send(Progress::Took(p.format, p.id.clone()));
+                } else {
+                    failed += 1;
+                }
+            }
+            let _ = tx.send(Progress::Done { took, failed });
+        })
+        .expect("spawn plugin pictures");
+    rx
+}
+
+impl crate::app::State {
+    /// Take pictures, in the background, of every effect plugin that hasn't got one.
+    pub fn take_plugin_pictures(&mut self) {
+        if self.picture_run.is_some() {
+            return;
+        }
+        let todo: Vec<PluginInfo> = self.catalog.plugins.iter().filter(|p| !p.instrument && daw_host::supports(p.format) && path(p.format, &p.id).is_some_and(|f| !f.exists())).cloned().collect();
+        if todo.is_empty() {
+            self.notice = Some("Every plugin has a picture already".into());
+            return;
+        }
+        self.notice = Some(format!("Taking pictures of {} plugin(s)…", todo.len()));
+        self.picture_run = Some(take_all(todo));
+    }
+
+    /// Show pictures as they're taken. Returns whether any were.
+    pub fn pictures_poll(&mut self) -> bool {
+        let Some(rx) = &self.picture_run else { return false };
+        let mut any = false;
+        while let Ok(p) = rx.try_recv() {
+            any = true;
+            match p {
+                Progress::Took(f, id) => self.pictures.forget(f, &id),
+                Progress::Done { took, failed } => {
+                    self.picture_run = None;
+                    self.notice = Some(match failed {
+                        0 => format!("Took {took} plugin picture(s)"),
+                        f => format!("Took {took} plugin picture(s); {f} couldn't be taken"),
+                    });
+                    break;
+                }
+            }
+        }
+        any
+    }
+
+    /// Keep pictures of plugin windows the user has open. Returns whether any were kept.
+    pub fn keep_editor_pictures(&mut self) -> bool {
+        let Some(engine) = self.engine.as_mut() else { return false };
+        let taken = engine.take_pictures();
+        let mut any = false;
+        for (key, picture) in taken {
+            let p = &self.project;
+            let slot = p.tracks.iter().flat_map(|t| t.fx.iter()).chain(p.master.fx.iter()).find(|s| s.plugin.as_ref().is_some_and(|r| r.instance == key));
+            let Some((format, id)) = slot.and_then(|s| Some((s.format, s.plugin.as_ref()?.id.clone()))) else { continue };
+            if save(format, &id, picture).is_ok() {
+                self.pictures.forget(format, &id);
+                any = true;
+            }
+        }
+        any
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_shrink_by_averaging_blocks() {
+        let rgba = (0..1280 * 4).flat_map(|i| if i % 2 == 0 { [0, 0, 0, 255] } else { [200, 100, 50, 255] }).collect();
+        let p = shrink(Picture { width: 1280, height: 4, rgba });
+        assert_eq!((p.width, p.height, p.rgba.len()), (640, 2, 640 * 2 * 4));
+        assert!(p.rgba.as_chunks::<4>().0.iter().all(|c| *c == [100, 50, 25, 255]));
+        let small = shrink(Picture { width: 1300, height: 1, rgba: vec![9; 1300 * 4] });
+        assert_eq!((small.width, small.height), (433, 1));
+    }
+}

@@ -83,6 +83,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(shortcut(item("audio-settings", "Audio device…"), "Cmd+,"))
             .item(item("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plugins…" } else { "Rescan plugins" }).enabled(s.plugin_scan.is_none()))
+            .item(item("plugin-pictures", if s.picture_run.is_some() { "Taking plugin pictures…" } else { "Take plugin pictures" }).enabled(s.picture_run.is_none()))
             .separator()
             .submenu("Grid", PopupMenu::picker([("4", "1/4"), ("8", "1/8"), ("16", "1/16"), ("32", "1/32")], &s.grid.to_string()))
             .submenu(
@@ -124,6 +125,7 @@ pub enum Cmd {
     Redo,
     AudioSettings,
     RescanPlugins,
+    PluginPictures,
     Split,
     ClearSelection,
     AddMarker,
@@ -169,6 +171,7 @@ impl Cmd {
             "redo" => Cmd::Redo,
             "audio-settings" => Cmd::AudioSettings,
             "rescan-plugins" => Cmd::RescanPlugins,
+            "plugin-pictures" => Cmd::PluginPictures,
             "split" => Cmd::Split,
             "clear-selection" => Cmd::ClearSelection,
             "add-marker" => Cmd::AddMarker,
@@ -251,6 +254,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Redo => s.redo(),
         Cmd::AudioSettings => s.open_audio_settings(),
         Cmd::RescanPlugins => s.rescan_plugins(),
+        Cmd::PluginPictures => s.take_plugin_pictures(),
         Cmd::Split => s.split_at_cursor(),
         Cmd::ClearSelection => s.selection = None,
         Cmd::AddMarker => s.add_marker(),

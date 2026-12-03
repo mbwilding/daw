@@ -7,7 +7,7 @@ use crate::theme::*;
 use daw_core::fx::Builtin;
 use daw_core::{Edit, Instrument, PluginFormat, TrackId};
 use daw_engine::daw_host;
-use rune_ui::{El, PayloadHover, col, row, text};
+use rune_ui::{El, PayloadHover, col, el, row, text};
 
 pub const INSTRUMENTS: [&str; 2] = ["Synth", "Sampler"];
 
@@ -82,7 +82,35 @@ pub fn all(s: &State) -> Vec<Device> {
     out
 }
 
-pub fn row_el(d: &Device) -> El {
+impl Device {
+    /// A picture of the plugin's own window, if one has been taken.
+    pub fn picture(&self, s: &State) -> Option<rune_ui::Pixels> {
+        match &self.kind {
+            Kind::Plugin { format, id } => s.pictures.get(*format, id),
+            _ => None,
+        }
+    }
+}
+
+/// The selected device's picture and how to use it, for the foot of the browser.
+pub fn card(s: &State, d: &Device) -> El {
+    let picture = d.picture(s);
+    let hint = match (&d.kind, &picture, d.blocked) {
+        (_, _, Some(why)) => why.to_string(),
+        (Kind::Plugin { .. }, None, _) => "No picture yet. Open its window once, or use Options › Take plugin pictures.".into(),
+        _ => "Drag onto a track, a mixer strip or below the tracks, or double click to add it to the selected track.".into(),
+    };
+    crate::kit::card()
+        .key("device-card")
+        .gap(10.0)
+        .padding(12.0)
+        .children(picture.map(|p| el().w_full().radius(8.0).border(1.0, fg(0.08)).pixels(&p)))
+        .child(text(d.name.clone()).font(NAME).color(TEXT()).truncate())
+        .children((!d.vendor.is_empty()).then(|| text(format!("{} · {}", d.vendor, d.format.label())).font(SUB).color(FAINT()).truncate()))
+        .child(text(hint).font(SUB).color(FAINT()).wrap())
+}
+
+pub fn row_el(s: &State, d: &Device) -> El {
     let (glyph, color) = match (&d.kind, d.instrument) {
         (Kind::Effect(_) | Kind::Instrument(_), false) => (icon::ENVELOPE, TEAL()),
         (_, true) => (icon::PIANO, VIOLET()),
@@ -95,6 +123,7 @@ pub fn row_el(d: &Device) -> El {
         _ => "Built-in effect".into(),
     };
     let usable = d.blocked.is_none();
+    let selected = s.browser.device.as_ref() == Some(&d.kind);
     let mut r = row()
         .key(format!("device-{}", d.key()))
         .h(40.0)
@@ -109,7 +138,16 @@ pub fn row_el(d: &Device) -> El {
             None => format!("{}: drag onto a track, or double click to add it to the selected track", d.name),
         })
         .opacity(if usable { 1.0 } else { 0.45 })
-        .child(glyph.el(16.0, color))
+        .fill(if selected { CYAN().alpha(0.08) } else { fg(0.0) })
+        .border(1.0, if selected { CYAN().alpha(0.35) } else { fg(0.0) })
+        .on_press({
+            let kind = d.kind.clone();
+            move |s: &mut State| s.browser.device = Some(kind.clone())
+        })
+        .child(match d.picture(s) {
+            Some(p) => el().size(36.0, 26.0).radius(5.0).border(1.0, fg(0.1)).pixels_fit(&p, rune_ui::SurfaceFit::Fill),
+            None => el().size(36.0, 26.0).center().child(glyph.el(16.0, color)),
+        })
         .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(d.name.clone()).font(BODY).color(TEXT()).truncate()).child(text(d.blocked.unwrap_or(&sub).to_string()).font(SUB).color(FAINT()).truncate()));
     if usable {
         let kind = d.kind.clone();

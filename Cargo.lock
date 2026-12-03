@@ -1086,6 +1086,7 @@ dependencies = [
  "daw-media",
  "daw-midi",
  "libc",
+ "png 0.18.1",
  "rune",
  "schemars",
  "serde",

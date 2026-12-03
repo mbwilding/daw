@@ -46,6 +46,9 @@ enum Command {
     /// List the plugins in one file, for a scan that keeps each plugin in its own process.
     #[command(hide = true)]
     ScanPlugin { format: String, path: PathBuf },
+    /// Open one plugin's window out of sight and keep a picture of it.
+    #[command(hide = true)]
+    SnapPlugin { format: String, path: PathBuf, id: String },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -121,6 +124,7 @@ fn main() -> ExitCode {
         },
         Some(Command::Mcp { project, headless }) => daw_ui::mcp::serve(project, headless),
         Some(Command::ScanPlugin { format, path }) => daw_ui::plugins::scan_one(&format, &path),
+        Some(Command::SnapPlugin { format, path, id }) => daw_ui::pictures::snap_one(&format, &path, &id),
         None => {
             daw_ui::run(daw_ui::Options { project: cli.project, rune });
             ExitCode::SUCCESS
