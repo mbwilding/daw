@@ -12,6 +12,7 @@ pub mod menus;
 pub mod instrument;
 pub mod mixer;
 pub mod piano;
+pub mod save;
 pub mod toolbar;
 
 use crate::app::{Screen, State};
@@ -200,6 +201,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.audio_dialog {
         root = root.child(audio::view(s, d));
+    }
+    if let Some(d) = &s.save_dialog {
+        root = root.child(save::view(s, d));
     }
     if let Some(notice) = &s.notice {
         root = root.child(

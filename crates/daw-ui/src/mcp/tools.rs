@@ -332,12 +332,15 @@ fn comp(s: &mut State, a: CompArgs, _: &mut Ctx) -> Result<Value, String> {
 }
 
 #[derive(Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum FileAction {
     New,
     Open,
     /// Save, to `path` or the project's own file.
     Save,
+    /// Save as Reaper's Save As does: `path` is the folder, `name` the project's name, with
+    /// `subfolder` and `media` set as in the window, defaulting to what was used last.
+    SaveAs,
     /// Render to a 24-bit WAV at `path`, in the background; get_state shows when it's done.
     Render,
 }
@@ -347,6 +350,16 @@ pub struct FileArgs {
     action: FileAction,
     #[serde(default)]
     path: Option<PathBuf>,
+    /// For save_as: the project's name. Defaults to its current name.
+    #[serde(default)]
+    name: Option<String>,
+    /// For save_as: put the project in a folder of its own, named after it.
+    #[serde(default)]
+    subfolder: Option<bool>,
+    /// For save_as: leave the media where it is, or copy or move it into the project's
+    /// Audio folder.
+    #[serde(default)]
+    media: Option<daw_core::gather::MediaMode>,
 }
 
 fn file(s: &mut State, a: FileArgs, _: &mut Ctx) -> Result<Value, String> {
@@ -359,6 +372,12 @@ fn file(s: &mut State, a: FileArgs, _: &mut Ctx) -> Result<Value, String> {
                 path.set_extension(daw_core::file::EXTENSION);
             }
             s.try_save(&path)?;
+        }
+        FileAction::SaveAs => {
+            let folder = a.path.ok_or("save_as needs a path: the folder to save in")?;
+            let last = s.settings.save_as;
+            let name = a.name.unwrap_or_else(|| s.project.name.clone());
+            s.save_project_as(&folder, &name, a.subfolder.unwrap_or(last.subfolder), a.media.unwrap_or(last.media))?;
         }
         FileAction::Render => {
             if s.project.end() <= 0.0 {

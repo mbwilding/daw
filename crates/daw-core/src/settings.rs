@@ -35,6 +35,23 @@ pub struct Settings {
     /// The tempo track shows under the ruler.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_tempo: bool,
+    /// How Save As was last set.
+    #[serde(default)]
+    pub save_as: SaveAsSettings,
+}
+
+/// Save As's choices, remembered from the last time, as Reaper does.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SaveAsSettings {
+    /// Put the project in a folder of its own, named after it.
+    pub subfolder: bool,
+    pub media: crate::gather::MediaMode,
+}
+
+impl Default for SaveAsSettings {
+    fn default() -> Self {
+        SaveAsSettings { subfolder: true, media: crate::gather::MediaMode::Copy }
+    }
 }
 
 /// Light or dark, or whichever the system uses.
@@ -81,7 +98,7 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let path = std::env::temp_dir().join(format!("daw-settings-{}.yaml", std::process::id()));
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true };
+        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move } };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);

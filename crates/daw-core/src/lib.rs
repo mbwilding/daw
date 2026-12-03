@@ -6,6 +6,7 @@ pub mod curve;
 pub mod edit;
 pub mod file;
 pub mod fx;
+pub mod gather;
 pub mod instrument;
 pub mod mix;
 pub mod plugin;

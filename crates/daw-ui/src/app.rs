@@ -63,6 +63,8 @@ pub struct State {
     pub selected: Option<TrackId>,
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
+    pub save_dialog: Option<views::save::SaveDialog>,
+    pub save_name: TextEdit,
     pub grid: crate::grid::Grid,
     /// Times move to the grid's lines.
     pub snap: bool,
@@ -145,6 +147,8 @@ impl State {
             selected: None,
             renaming: None,
             rename: TextEdit::new(""),
+            save_dialog: None,
+            save_name: TextEdit::new(""),
             grid: Default::default(),
             snap: true,
             bars: 32.0,
@@ -583,10 +587,19 @@ impl State {
 
     pub fn open(&mut self, tx: &mut Tx) {
         tx.open_file(dialog("Open project", self.path.as_deref()), |s: &mut State, r, _| {
-            if let Ok(Some(path)) = r {
+            if let Some(path) = s.chosen(r) {
                 s.open_path(&path);
             }
         });
+    }
+
+    /// The path a file dialog gave, or `None` when cancelled. A dialog that couldn't show
+    /// says why.
+    pub fn chosen(&mut self, r: Result<Option<PathBuf>, rune_ui::FileDialogError>) -> Option<PathBuf> {
+        r.unwrap_or_else(|e| {
+            self.notice = Some(format!("Couldn't show the file dialog: {e}"));
+            None
+        })
     }
 
     pub fn save(&mut self, tx: &mut Tx) {
@@ -597,16 +610,7 @@ impl State {
     }
 
     pub fn save_as(&mut self, tx: &mut Tx) {
-        let mut options = dialog("Save project", self.path.as_deref());
-        options.file_name = Some(format!("{}.{}", self.project.name, file::EXTENSION));
-        tx.save_file(options, |s: &mut State, r, _| {
-            if let Ok(Some(mut path)) = r {
-                if path.extension().is_none() {
-                    path.set_extension(file::EXTENSION);
-                }
-                s.save_to(&path);
-            }
-        });
+        self.open_save_dialog(tx);
     }
 
     fn save_to(&mut self, path: &Path) {
@@ -840,6 +844,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t.eq_ignore_ascii_case("m") && !m.cmd && !m.ctrl && !m.shift => s.add_marker(),
         Key::Text(t) if !m.cmd && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() && t != "0" => s.goto_marker((t.as_bytes()[0] - b'1') as usize),
         Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
+        Key::Escape if s.save_dialog.is_some() => s.save_dialog = None,
         Key::Escape if s.selection.is_some() => s.selection = None,
         _ if e.is_command('d') => {
             if let Some(r) = s.item {
@@ -1031,6 +1036,12 @@ pub fn run(options: Options) {
                 s.toggle_automation(id);
                 let drums = s.project.tracks[0].id;
                 s.add_lane(drums, Target::Mute);
+            }),
+            ("save-as", |s| {
+                crate::demo::items(s);
+                s.project.name = "Night drive".into();
+                s.save_name = TextEdit::new("Night drive");
+                s.save_dialog = Some(crate::views::save::SaveDialog { folder: PathBuf::from("C:/Users/you/Documents/Projects"), subfolder: true, media: daw_core::gather::MediaMode::Copy });
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),

@@ -238,6 +238,27 @@ mod tests {
     }
 
     #[test]
+    fn save_as_gathers_the_media_into_a_folder_of_its_own() {
+        let root = std::env::temp_dir().join(format!("daw-mcp-save-as-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let wav = root.join("kick.wav");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id.0;
+        let item = daw_core::Item::audio(&wav, 0.0, 1.0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": id, "index": 0, "item": item } } })).0);
+        let (err, text) = call(&mut s, "file", json!({ "action": "save_as", "path": root, "name": "Night", "subfolder": true, "media": "copy" }));
+        assert!(!err, "{text}");
+        let dir = root.join("Night");
+        assert!(dir.join("Night.daw").is_file());
+        assert_eq!(s.project.tracks[0].items[0].audio_path(), Some(dir.join("Audio").join("kick.wav").as_path()));
+        assert!(wav.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn every_menu_command_can_be_listed() {
         let mut s = State::new();
         let (err, text) = call(&mut s, "command", json!({}));

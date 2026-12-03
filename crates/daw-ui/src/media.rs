@@ -295,7 +295,7 @@ impl State {
             ..Default::default()
         };
         tx.save_file(options, |s: &mut State, r, _| {
-            if let Ok(Some(mut path)) = r {
+            if let Some(mut path) = s.chosen(r) {
                 if path.extension().is_none() {
                     path.set_extension("wav");
                 }
