@@ -47,6 +47,31 @@ pub enum EditError {
     NoMarker(usize),
 }
 
+/// An item cut so `take` plays between `a` and `b`, or all of it when they don't overlap it.
+fn comp_pieces(item: &Item, take: usize, (a, b): (f64, f64)) -> Vec<Item> {
+    let (a, b) = (a.max(item.position), b.min(item.end()));
+    let mut pieces = Vec::new();
+    if b <= a {
+        let mut whole = item.clone();
+        whole.active_take = take;
+        pieces.push(whole);
+        return pieces;
+    }
+    let mut rest = item.clone();
+    if let Some((left, right)) = rest.split(a) {
+        pieces.push(left);
+        rest = right;
+    }
+    let (mut mid, right) = match rest.split(b) {
+        Some((m, r)) => (m, Some(r)),
+        None => (rest, None),
+    };
+    mid.active_take = take;
+    pieces.push(mid);
+    pieces.extend(right);
+    pieces
+}
+
 impl Edit {
     /// Remove a track and lift its children to its parent, as one undoable step.
     pub fn remove_track(project: &Project, id: TrackId) -> Edit {
@@ -181,35 +206,37 @@ impl Edit {
 
     /// Make `take` play for the part of item `index` between `a` and `b`, splitting it there;
     /// without an overlap, for the whole item.
-    pub fn comp(p: &Project, track: TrackId, index: usize, take: usize, (a, b): (f64, f64)) -> Option<Edit> {
+    pub fn comp(p: &Project, track: TrackId, index: usize, take: usize, span: (f64, f64)) -> Option<Edit> {
         let t = p.track(track)?;
         let item = t.items.get(index)?;
         if take >= item.takes.len() {
             return None;
         }
-        let (a, b) = (a.max(item.position), b.min(item.end()));
-        let mut pieces = Vec::new();
-        if b <= a {
-            let mut whole = item.clone();
-            whole.active_take = take;
-            pieces.push(whole);
-        } else {
-            let mut rest = item.clone();
-            if let Some((left, right)) = rest.split(a) {
-                pieces.push(left);
-                rest = right;
-            }
-            let (mut mid, right) = match rest.split(b) {
-                Some((m, r)) => (m, Some(r)),
-                None => (rest, None),
-            };
-            mid.active_take = take;
-            pieces.push(mid);
-            pieces.extend(right);
-        }
         let mut items = t.items.clone();
-        items.splice(index..=index, pieces);
+        items.splice(index..=index, comp_pieces(item, take, span));
         Some(Edit::SetItems { track, items })
+    }
+
+    /// Make `take` play between `a` and `b` on every item of the track that has it, splitting
+    /// them at the edges: swiping across a take lane.
+    pub fn comp_span(p: &Project, track: TrackId, take: usize, (a, b): (f64, f64)) -> Option<Edit> {
+        let t = p.track(track)?;
+        let (a, b) = (a.min(b), a.max(b));
+        let mut changed = false;
+        let items = t
+            .items
+            .iter()
+            .flat_map(|item| {
+                if take < item.takes.len() && item.position < b && a < item.end() {
+                    let pieces = comp_pieces(item, take, (a, b));
+                    changed |= pieces.len() != 1 || pieces[0].active_take != item.active_take;
+                    pieces
+                } else {
+                    vec![item.clone()]
+                }
+            })
+            .collect();
+        changed.then_some(Edit::SetItems { track, items })
     }
 
     /// Split every item on `track` that crosses any of `at`, as one step.
@@ -581,6 +608,22 @@ mod tests {
         assert_eq!(got, vec![(0.0, 1.0, 0.0, 0), (1.0, 1.0, 1.0, 1), (2.0, 2.0, 2.0, 0)]);
         Edit::comp(&p, id, 2, 1, (9.0, 9.5)).unwrap().apply(&mut p).unwrap();
         assert_eq!(p.track(id).unwrap().items[2].active_take, 1);
+    }
+
+    #[test]
+    fn swiping_a_take_comps_across_every_piece_it_crosses() {
+        let mut p = with_tracks(1);
+        let id = p.tracks[0].id;
+        let mut item = Item::audio("a.wav", 0.0, 4.0);
+        item.takes.push(crate::project::Take::audio("b.wav"));
+        item.takes.push(crate::project::Take::audio("c.wav"));
+        Edit::InsertItem { track: id, index: 0, item: Box::new(item) }.apply(&mut p).unwrap();
+        Edit::comp_span(&p, id, 1, (2.5, 1.0)).unwrap().apply(&mut p).unwrap();
+        Edit::comp_span(&p, id, 2, (1.5, 3.0)).unwrap().apply(&mut p).unwrap();
+        let got: Vec<_> = p.track(id).unwrap().items.iter().map(|i| (i.position, i.length, i.active_take)).collect();
+        assert_eq!(got, vec![(0.0, 1.0, 0), (1.0, 0.5, 1), (1.5, 1.0, 2), (2.5, 0.5, 2), (3.0, 1.0, 0)]);
+        assert!(Edit::comp_span(&p, id, 2, (1.5, 3.0)).is_none(), "nothing changes the second time");
+        assert!(Edit::comp_span(&p, id, 5, (0.0, 4.0)).is_none(), "a take no item has");
     }
 
     #[test]

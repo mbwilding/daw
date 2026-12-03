@@ -46,7 +46,7 @@ impl State {
 }
 
 pub(crate) fn knob(key: String, label: &str, shown: String, value: f64, range: NumberRange, on: impl Fn(&mut State, f64, Gesture) + 'static) -> El {
-    let face = col().w(64.0).gap(3.0).py(6.0).px(6.0).radius(8.0).fill(white(0.035)).border(1.0, white(0.07)).hover_fill(white(0.07)).child(text(label.to_string()).font(TINY).color(FAINT)).child(text(shown).font(MONO).color(TEXT));
+    let face = col().w(64.0).gap(3.0).py(6.0).px(6.0).radius(8.0).fill(fg(0.035)).border(1.0, fg(0.07)).hover_fill(fg(0.07)).child(text(label.to_string()).font(TINY).color(FAINT())).child(text(shown).font(MONO).color(TEXT()));
     kit::drag_number(&key, value, range, face, label, on)
 }
 
@@ -60,7 +60,7 @@ fn synth_panel(id: TrackId, s: &Synth) -> El {
     let d = Synth::default();
     let cutoff = ((s.cutoff / 20.0) as f64).log2() / CUTOFF_OCTAVES;
     let waves = row().gap(4.0).children(Wave::ALL.iter().map(|&w| {
-        chip(&format!("wave-{}-{}", id.0, w.name()), w.name(), s.wave == w, VIOLET, &format!("{} wave", w.name()), 62.0).on_press(move |st: &mut State| st.synth(id, Gesture::Step, |x| x.wave = w))
+        chip(&format!("wave-{}-{}", id.0, w.name()), w.name(), s.wave == w, VIOLET(), &format!("{} wave", w.name()), 62.0).on_press(move |st: &mut State| st.synth(id, Gesture::Step, |x| x.wave = w))
     }));
     let env = |name: &'static str, e: daw_core::Envelope, filter: bool| {
         let set = move |st: &mut State, g: Gesture, f: &dyn Fn(&mut daw_core::Envelope)| st.synth(id, g, |x| f(if filter { &mut x.filter } else { &mut x.amp }));
@@ -68,7 +68,7 @@ fn synth_panel(id: TrackId, s: &Synth) -> El {
         row()
             .gap(6.0)
             .center_y()
-            .child(text(name).font(TINY).color(FAINT).w(40.0))
+            .child(text(name).font(TINY).color(FAINT()).w(40.0))
             .child(knob(k(&format!("{name}-a")), "Attack", secs(e.attack), e.attack as f64, r(0.005, 0.0, 5.0, de.attack as f64), move |st, v, g| set(st, g, &|e| e.attack = v as f32)))
             .child(knob(k(&format!("{name}-d")), "Decay", secs(e.decay), e.decay as f64, r(0.01, 0.0, 5.0, de.decay as f64), move |st, v, g| set(st, g, &|e| e.decay = v as f32)))
             .child(knob(k(&format!("{name}-s")), "Sustain", format!("{:.0}%", e.sustain * 100.0), e.sustain as f64, r(0.005, 0.0, 1.0, de.sustain as f64), move |st, v, g| set(st, g, &|e| e.sustain = v as f32)))
@@ -100,13 +100,13 @@ fn sampler_panel(id: TrackId, s: &Sampler) -> El {
             .px(8.0)
             .center_y()
             .radius(6.0)
-            .fill(white(0.03))
-            .child(text(range).font(MONO).color(CYAN_TEXT).w(150.0))
-            .child(text(name).font(SMALL).color(TEXT_2).truncate().grow(1.0).min_w(0.0))
+            .fill(fg(0.03))
+            .child(text(range).font(MONO).color(CYAN_TEXT()).w(150.0))
+            .child(text(name).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
             .child(
                 text("Remove")
                     .font(TINY)
-                    .color(FAINT)
+                    .color(FAINT())
                     .role("button")
                     .label("Remove sample")
                     .on_press(move |st: &mut State| {
@@ -124,10 +124,10 @@ fn sampler_panel(id: TrackId, s: &Sampler) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(chip(&format!("oneshot-{}", id.0), "One-shot", s.one_shot, AMBER, "Play samples to the end, one key each", 76.0).on_press(move |st: &mut State| st.sampler(id, |x| x.one_shot = !x.one_shot)))
-                .child(text_button("add-sample", "Add browser selection", Some(CYAN)).on_press(|st: &mut State| st.add_sample_from_browser())),
+                .child(chip(&format!("oneshot-{}", id.0), "One-shot", s.one_shot, AMBER(), "Play samples to the end, one key each", 76.0).on_press(move |st: &mut State| st.sampler(id, |x| x.one_shot = !x.one_shot)))
+                .child(text_button("add-sample", "Add browser selection", Some(CYAN())).on_press(|st: &mut State| st.add_sample_from_browser())),
         )
-        .children(s.zones.is_empty().then(|| text("Select a sample in the browser and add it. One-shot maps a key each from C1 up; otherwise samples split the keyboard by the note in their name.").font(SMALL).color(FAINT).wrap()))
+        .children(s.zones.is_empty().then(|| text("Select a sample in the browser and add it. One-shot maps a key each from C1 up; otherwise samples split the keyboard by the note in their name.").font(SMALL).color(FAINT()).wrap()))
         .child(zones)
 }
 
@@ -139,12 +139,12 @@ pub fn panel(_s: &State, t: &Track) -> El {
                 .w(300.0)
                 .gap(8.0)
                 .child(kit::caption("Instrument"))
-                .child(text("No instrument. Add one to play MIDI on this track.").font(SMALL).color(FAINT).wrap())
+                .child(text("No instrument. Add one to play MIDI on this track.").font(SMALL).color(FAINT()).wrap())
                 .child(
                     row()
                         .gap(8.0)
-                        .child(text_button("add-synth", "Synth", Some(VIOLET)).on_press(move |s: &mut State| s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synth(Default::default()))) })))
-                        .child(text_button("add-sampler", "Sampler", Some(CYAN)).on_press(move |s: &mut State| s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Sampler(Default::default()))) }))),
+                        .child(text_button("add-synth", "Synth", Some(VIOLET())).on_press(move |s: &mut State| s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synth(Default::default()))) })))
+                        .child(text_button("add-sampler", "Sampler", Some(CYAN())).on_press(move |s: &mut State| s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Sampler(Default::default()))) }))),
                 );
         }
         Some(Instrument::Synth(s)) => synth_panel(t.id, s),

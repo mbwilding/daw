@@ -43,16 +43,16 @@ pub fn fader<S: 'static>(key: &str, db: f32, height: f32, color: Color, aria: &s
         .role("slider")
         .focusable(true)
         .label(format!("{aria} {}", scale::db_text(db)))
-        .child(el().absolute(0.0, 0.0).w_full().h(height).center().child(el().w(4.0).h_full().radius(2.0).fill(white(0.08))))
+        .child(el().absolute(0.0, 0.0).w_full().h(height).center().child(el().w(4.0).h_full().radius(2.0).fill(fg(0.08))))
         .child(el().absolute(0.0, y).w_full().h(height - y).center().child(el().w(4.0).h_full().radius(2.0).fill(color.alpha(0.55))))
         .child(
             el().absolute(0.0, y - 9.0).w_full().h(18.0).center().child(
                 row()
                     .size(34.0, 18.0)
                     .radius(5.0)
-                    .gradient(THUMB_TOP, KNOB)
-                    .border(1.0, white(0.25))
-                    .shadow(4.0, 10.0, SHADOW)
+                    .gradient(THUMB_TOP(), KNOB())
+                    .border(1.0, fg(0.25))
+                    .shadow(4.0, 10.0, SHADOW())
                     .center()
                     .child(el().w(22.0).h(2.0).fill(color).box_shadow(glow(color, 6.0, 1.0))),
             ),
@@ -75,11 +75,11 @@ pub fn mini_fader<S: 'static>(key: &str, db: f32, height: f32, color: Color, ari
         .role("slider")
         .focusable(true)
         .label(format!("{aria} {}", scale::db_text(db)))
-        .child(el().absolute(0.0, 0.0).w_full().h(height).center().child(el().w(3.0).h_full().radius(2.0).fill(white(0.08))))
+        .child(el().absolute(0.0, 0.0).w_full().h(height).center().child(el().w(3.0).h_full().radius(2.0).fill(fg(0.08))))
         .child(el().absolute(0.0, y).w_full().h(height - y).center().child(el().w(3.0).h_full().radius(2.0).fill(color.alpha(0.55))))
         .child(
             el().absolute(0.0, y - 7.0).w_full().h(14.0).center().child(
-                row().size(26.0, 14.0).radius(4.0).gradient(THUMB_TOP, KNOB).border(1.0, white(0.25)).center().child(el().w(16.0).h(2.0).fill(color).box_shadow(glow(color, 5.0, 1.0))),
+                row().size(26.0, 14.0).radius(4.0).gradient(THUMB_TOP(), KNOB()).border(1.0, fg(0.25)).center().child(el().w(16.0).h(2.0).fill(color).box_shadow(glow(color, 5.0, 1.0))),
             ),
         )
         .on_step(move |s: &mut S, delta, _| step(s, (db.max(-60.0) + delta as f32 * 0.5).min(daw_core::mix::MAX_DB), Gesture::Step))
@@ -103,11 +103,11 @@ pub fn pan_knob<S: 'static>(key: &str, pan: f32, color: Color, aria: &str, on: i
     let start = PI * 0.75;
     let top = -FRAC_PI_2;
     let value = top + pan * PI * 0.75;
-    let mut s = Shape::new().stroke(arc(start, start + PI * 1.5, 15.0), 4.0, white(0.08));
+    let mut s = Shape::new().stroke(arc(start, start + PI * 1.5, 15.0), 4.0, fg(0.08));
     if pan.abs() > 0.001 {
         s = s.stroke(arc(top.min(value), top.max(value), 15.0), 4.0, color);
     }
-    s = s.fill(arc(0.0, TAU, 9.0), KNOB).line([20.0, 20.0], [20.0 + 9.0 * value.cos(), 20.0 + 9.0 * value.sin()], 2.0, LineCap::Round, TEXT);
+    s = s.fill(arc(0.0, TAU, 9.0), KNOB()).line([20.0, 20.0], [20.0 + 9.0 * value.cos(), 20.0 + 9.0 * value.sin()], 2.0, LineCap::Round, TEXT());
     let (step, reset) = (on.clone(), on.clone());
     let body = canvas(s.view_box(40.0, 40.0))
         .key(key)

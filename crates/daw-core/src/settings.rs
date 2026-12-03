@@ -24,6 +24,18 @@ pub struct Settings {
     pub audio: AudioSettings,
     #[serde(default)]
     pub record: RecordSettings,
+    #[serde(default)]
+    pub theme: Theme,
+}
+
+/// Light or dark, or whichever the system uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Dark,
+    Light,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -60,7 +72,7 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let path = std::env::temp_dir().join(format!("daw-settings-{}.yaml", std::process::id()));
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false } };
+        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);

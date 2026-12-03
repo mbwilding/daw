@@ -173,13 +173,13 @@ fn curves(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> Shape 
     }
     let total = daw_dsp::eq_response(e, RATE, &freqs, |_| true);
     let line: Vec<[f32; 2]> = xs.iter().zip(&total).map(|(&x, &g)| [x, y(g)]).collect();
-    sh = sh.stroke(line, 2.0, TEXT.alpha(0.92));
+    sh = sh.stroke(line, 2.0, TEXT().alpha(0.92));
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.used) {
-        let c = if b.on { band_color(i) } else { GHOST };
+        let c = if b.on { band_color(i) } else { GHOST() };
         let at = [freq_x(b.freq, w), node_y(b, h, range)];
         sh = circle(sh, at, 8.0, c.alpha(if b.on { 0.95 } else { 0.6 }));
         if selected == Some(i) {
-            sh = ring(sh, at, 11.5, 2.0, TEXT);
+            sh = ring(sh, at, 11.5, 2.0, TEXT());
         }
     }
     sh
@@ -196,7 +196,7 @@ fn node_labels(e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
                 p => format!("{}{}", i + 1, &p.name()[..1]),
             };
             let x = freq_x(b.freq, w) - if label.len() > 1 { 6.0 } else { 3.0 };
-            text(label).font(SCALE).color(INK).absolute(x, node_y(b, h, range) - 5.5)
+            text(label).font(SCALE).color(INK()).absolute(x, node_y(b, h, range) - 5.5)
         })
         .collect()
 }
@@ -209,12 +209,12 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let b = Builtin::Eq(*e);
     let output = param_knob(owner, slot, &b, 3 * EQ_BANDS);
     let range = s.eq_range;
-    let scale = chip("eq-range", &format!("±{range:.0} dB"), false, TEAL, "Display range", 62.0).on_press(move |s: &mut State| {
+    let scale = chip("eq-range", &format!("±{range:.0} dB"), false, TEAL(), "Display range", 62.0).on_press(move |s: &mut State| {
         let k = RANGES.iter().position(|r| *r == s.eq_range).unwrap_or(2);
         s.eq_range = RANGES[(k + 1) % RANGES.len()];
     });
     let Some(i) = s.eq_band.filter(|&i| e.bands[i].used) else {
-        let hint = text("Double-click to add a band · drag to move, Shift for fine · scroll for Q · right-click for shape").font(SMALL).color(FAINT).grow(1.0);
+        let hint = text("Double-click to add a band · drag to move, Shift for fine · scroll for Q · right-click for shape").font(SMALL).color(FAINT()).grow(1.0);
         return row().gap(10.0).center_y().child(hint).child(scale).child(output);
     };
     let band = e.bands[i];
@@ -246,7 +246,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let head = col()
         .gap(5.0)
         .w(118.0)
-        .child(row().gap(6.0).center_y().child(crate::kit::dot(if band.on { c } else { GHOST }, 8.0)).child(text(format!("Band {}", i + 1)).font(NAME).color(TEXT)))
+        .child(row().gap(6.0).center_y().child(crate::kit::dot(if band.on { c } else { GHOST() }, 8.0)).child(text(format!("Band {}", i + 1)).font(NAME).color(TEXT())))
         .child(row().gap(4.0).child(chip("eq-band-on", if band.on { "On" } else { "Off" }, band.on, c, "Enable band", 38.0).on_press(move |s: &mut State| apply_menu(s, owner, slot, i, "toggle"))).child(text_button("eq-band-del", "✕", None).on_press(move |s: &mut State| apply_menu(s, owner, slot, i, "delete"))));
     let pickers = col()
         .gap(5.0)

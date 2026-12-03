@@ -117,11 +117,11 @@ pub struct Palette {
 
 impl Palette {
     pub fn of(color: Color) -> Self {
-        Self { low: color, mid: color.mix(TEXT, 0.35) }
+        Self { low: color, mid: color.mix(TEXT(), 0.35) }
     }
 
     pub fn master() -> Self {
-        Self { low: TEAL, mid: CYAN }
+        Self { low: TEAL(), mid: CYAN() }
     }
 }
 
@@ -131,10 +131,10 @@ fn bar(level: &Level, hold: Option<&Level>, w: f32, h: f32, p: &Palette) -> El {
         .h(h)
         .radius(w.min(4.0) / 1.5)
         .clip_rounded(w.min(4.0) / 1.5)
-        .fill(white(0.05))
-        .child(el().absolute(0.0, 0.0).size(w, h).linear_gradient(0.0, [(0.0, p.low), (0.7, p.mid), (0.88, AMBER), (1.0, REC)]).live_offset(&level.bind(Axis::Vertical, h)));
+        .fill(fg(0.05))
+        .child(el().absolute(0.0, 0.0).size(w, h).linear_gradient(0.0, [(0.0, p.low), (0.7, p.mid), (0.88, AMBER()), (1.0, REC())]).live_offset(&level.bind(Axis::Vertical, h)));
     if let Some(hold) = hold {
-        b = b.child(el().absolute(0.0, 0.0).size(w, 2.0).fill(TEXT).live_offset(&hold.bind(Axis::Vertical, h)));
+        b = b.child(el().absolute(0.0, 0.0).size(w, 2.0).fill(TEXT()).live_offset(&hold.bind(Axis::Vertical, h)));
     }
     b
 }
@@ -147,17 +147,17 @@ pub fn stereo(m: &Meter, h: f32, w: f32, gap: f32, p: &Palette) -> El {
 /// Two labelled bars for a master section.
 pub fn stereo_labelled(m: &Meter, h: f32, w: f32, p: &Palette) -> El {
     row().gap(6.0).children((0..2).map(|k| {
-        col().gap(6.0).items_center().child(bar(&m.level[k], Some(&m.hold[k]), w, h, p)).child(text(if k == 0 { "L" } else { "R" }).font(MONO).color(FAINT))
+        col().gap(6.0).items_center().child(bar(&m.level[k], Some(&m.hold[k]), w, h, p)).child(text(if k == 0 { "L" } else { "R" }).font(MONO).color(FAINT()))
     }))
 }
 
 /// A thin horizontal bar of the louder channel, for track headers.
 pub fn horizontal(level: &Level, w: f32, h: f32, color: Color) -> El {
-    el().w(w).h(h).radius(h / 2.0).clip_rounded(h / 2.0).fill(white(0.06)).child(
+    el().w(w).h(h).radius(h / 2.0).clip_rounded(h / 2.0).fill(fg(0.06)).child(
         el().absolute(0.0, 0.0)
             .size(w, h)
             .radius(h / 2.0)
-            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, color.alpha(0.85)), (0.8, color.mix(TEXT, 0.4)), (1.0, AMBER)])
+            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, color.alpha(0.85)), (0.8, color.mix(TEXT(), 0.4)), (1.0, AMBER())])
             .live_offset(&level.bind(Axis::Horizontal, w)),
     )
 }

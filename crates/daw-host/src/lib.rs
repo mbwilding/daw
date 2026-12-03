@@ -22,6 +22,7 @@ mod au;
 pub use audio::{Event, Processor};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
+pub use editor::set_dark;
 pub use plugin::{Plugin, load};
 
 use serde::{Deserialize, Serialize};

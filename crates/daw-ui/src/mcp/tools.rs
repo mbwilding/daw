@@ -53,6 +53,7 @@ pub fn all() -> Vec<Tool> {
         tool("redo", "Redo the last undone change.", redo),
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`.", command),
+        tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("file", "New project, open or save a project file, or render the project to a WAV file.", file),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders.", plugins),
@@ -121,6 +122,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
                 "solo": t.solo,
                 "armed": t.armed,
                 "monitor": t.monitor,
+                "take_lanes": t.lanes,
                 "instrument": t.instrument.as_ref().map(|i| i.name()),
                 "sends": t.sends,
                 "items": t.items.iter().enumerate().map(|(index, i)| json!({
@@ -131,6 +133,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
                     "length": i.length,
                     "muted": i.muted,
                     "takes": i.takes.len(),
+                    "active_take": i.active_take,
                 })).collect::<Vec<_>>(),
                 "fx": chain_json(s, Some(t.id)),
             })
@@ -153,6 +156,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         "selected_track": s.selected.map(|t| t.0),
         "screen": format!("{:?}", s.screen),
         "dock": format!("{:?}", s.dock),
+        "visible_bars": { "from": s.view + 1.0, "count": s.bars },
         "notice": s.notice,
         "undo": s.history.undo_label(),
         "redo": s.history.redo_label(),
@@ -283,6 +287,31 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         Ran::Ui(Ui::Rename(_)) => return Err("use edit with Rename".into()),
     }
     Ok(json!({ "done": id, "notice": s.notice }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CompArgs {
+    track: u64,
+    take: usize,
+    /// The stretch in seconds as [start, end].
+    #[serde(default)]
+    span: Option<(f64, f64)>,
+    /// One item's index on the track, to switch all of it instead.
+    #[serde(default)]
+    item: Option<usize>,
+}
+
+fn comp(s: &mut State, a: CompArgs, _: &mut Ctx) -> Result<Value, String> {
+    let id = track(s, Some(a.track))?.ok_or("no track")?;
+    let e = match (a.span, a.item) {
+        (Some(span), None) => Edit::comp_span(&s.project, id, a.take, span),
+        (None, Some(index)) => Edit::comp(&s.project, id, index, a.take, (0.0, 0.0)),
+        _ => return Err("pass either span or item".into()),
+    }
+    .ok_or("nothing to change: no item there has that take, or it already plays")?;
+    s.try_edit("Comp", e).map_err(|e| e.to_string())?;
+    let items: Vec<Value> = s.project.track(id).map_or(&[][..], |t| &t.items).iter().map(|i| json!({ "position": i.position, "length": i.length, "active_take": i.active_take })).collect();
+    Ok(json!({ "items": items }))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -534,6 +563,9 @@ pub struct View {
     /// The time selection in seconds as [start, end], or [0, 0] to clear it.
     #[serde(default)]
     time_selection: Option<(f64, f64)>,
+    /// Show these bars in the arrange view, as [first, last], counted from 1.
+    #[serde(default)]
+    bars: Option<(f64, f64)>,
 }
 
 fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
@@ -568,7 +600,13 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
     if let Some((start, end)) = a.time_selection {
         s.selection = (end > start).then_some((start.max(0.0), end));
     }
-    Ok(json!({ "screen": format!("{:?}", s.screen), "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "cursor": s.cursor, "time_selection": s.selection }))
+    if let Some((first, last)) = a.bars {
+        if !(first >= 1.0 && last > first) {
+            return Err("bars must start at 1 or later and end after they start".into());
+        }
+        s.show_bars(first - 1.0, last - first);
+    }
+    Ok(json!({ "screen": format!("{:?}", s.screen), "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
 }
 
 #[derive(Deserialize, JsonSchema)]

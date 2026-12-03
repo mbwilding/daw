@@ -3,7 +3,7 @@ use crate::app::State;
 use crate::kit::{self, Gesture, Meter, Palette, caption, chip, icon, meter, scale};
 use crate::theme::*;
 use daw_core::{Edit, FxSlot, PluginFormat, Project, Track, TrackId};
-use rune_ui::{Color, Drag, El, LineCap, Path, Shape, Tx, canvas, col, el, memo, row, text};
+use rune_ui::{Color, Drag, El, LineCap, Path, Shape, Tx, canvas, col, el, row, text};
 
 const GAP: f32 = 8.0;
 pub const FADER_H: f32 = 196.0;
@@ -66,11 +66,11 @@ impl Geo {
 
 pub fn format_color(f: PluginFormat) -> Color {
     match f {
-        PluginFormat::Builtin => TEAL,
-        PluginFormat::Clap => CYAN,
-        PluginFormat::Vst3 => VIOLET,
-        PluginFormat::Au => AMBER,
-        PluginFormat::Vst2 => ORANGE,
+        PluginFormat::Builtin => TEAL(),
+        PluginFormat::Clap => CYAN(),
+        PluginFormat::Vst3 => VIOLET(),
+        PluginFormat::Au => AMBER(),
+        PluginFormat::Vst2 => ORANGE(),
     }
 }
 
@@ -116,7 +116,7 @@ fn wire_shape(w: &Wire, x0: f32, x1: f32, g: Geo, n: usize) -> Shape {
 fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
     let n = shown.len();
     let (width, band_h) = (g.width(n), g.band_h);
-    let mut band = el().key("routing").w(width).h(band_h).radius(16.0).clip_rounded(16.0).fill(SIDE.alpha(0.72)).border(1.0, white(0.06));
+    let mut band = el().key("routing").w(width).h(band_h).radius(16.0).clip_rounded(16.0).fill(SIDE().alpha(0.72)).border(1.0, fg(0.06));
     let last = n.saturating_sub(1) as f32;
     let centre = |slot: Option<usize>| match slot {
         Some(i) => g.centre_at(s.slots.get(&shown[i].id).map_or(i as f32, |x| x.clamp(0.0, last))),
@@ -129,7 +129,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
         band = band.child(memo(format!("wire-{k}"), key, || canvas(wire_shape(w, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h)).live_opacity(&meter.activity));
     }
     let nodes = (0..=n).fold(Shape::new(), |sh, i| {
-        let (slot, color) = if i < n { (Some(i), rgb(shown[i].color)) } else { (None, TEXT) };
+        let (slot, color) = if i < n { (Some(i), rgb(shown[i].color)) } else { (None, TEXT()) };
         let (x, y) = (centre(slot), band_h - 12.0);
         let ring: Vec<[f32; 2]> = (0..24)
             .map(|k| {
@@ -137,17 +137,17 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
                 [x + a.cos() * 5.0, y + a.sin() * 5.0]
             })
             .collect();
-        sh.fill(ring.clone(), BG).stroke(ring.into_iter().chain([[x + 5.0, y]]).collect::<Vec<_>>(), 2.0, color)
+        sh.fill(ring.clone(), BG()).stroke(ring.into_iter().chain([[x + 5.0, y]]).collect::<Vec<_>>(), 2.0, color)
     });
-    let legend = |name: &str, c: Color| row().gap(6.0).center_y().child(kit::dot(c, 6.0)).child(text(name.to_string()).font(SMALL).color(DIM));
+    let legend = |name: &str, c: Color| row().gap(6.0).center_y().child(kit::dot(c, 6.0)).child(text(name.to_string()).font(SMALL).color(DIM()));
     band.child(canvas(nodes.view_box(width, band_h)).absolute(0.0, 0.0).size(width, band_h))
         .child(kit::label("Routing").absolute(14.0, 12.0))
         .child(
             row()
                 .pin(None, Some(12.0), Some(16.0), None)
                 .gap(14.0)
-                .child(row().gap(6.0).center_y().child(el().size(18.0, 2.0).fill(TEXT_2)).child(text("Output").font(SMALL).color(DIM)))
-                .child(row().gap(6.0).center_y().child(el().size(18.0, 1.0).fill(DIM)).child(text("Send").font(SMALL).color(DIM)))
+                .child(row().gap(6.0).center_y().child(el().size(18.0, 2.0).fill(TEXT_2())).child(text("Output").font(SMALL).color(DIM())))
+                .child(row().gap(6.0).center_y().child(el().size(18.0, 1.0).fill(DIM())).child(text("Send").font(SMALL).color(DIM())))
                 .child(el().w(8.0))
                 .children(PluginFormat::ALL.into_iter().filter(|&f| daw_engine::daw_host::supports(f)).map(|f| legend(f.label(), format_color(f)))),
         )
@@ -155,14 +155,14 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
 
 fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Geo) -> El {
     let slots = fx.iter().enumerate().map(|(k, f)| {
-        let c = if s.plugin_problem(f).is_some() { GHOST } else { format_color(f.format) };
+        let c = if s.plugin_problem(f).is_some() { GHOST() } else { format_color(f.format) };
         let plugin = f.plugin.is_some();
         row()
             .key(g.key(&format!("insert-{}-{k}", id.map_or(0, |t| t.0))))
             .h(24.0)
             .role("button")
             .label(format!("{} on {owner}", f.name))
-            .hover_fill(white(0.06))
+            .hover_fill(fg(0.06))
             .on_press(move |s: &mut State| s.show_fx(id, k))
             .on_double_press(move |s: &mut State| {
                 if plugin {
@@ -173,11 +173,11 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .gap(7.0)
             .center_y()
             .radius(6.0)
-            .fill(white(0.035))
-            .border(1.0, white(0.07))
+            .fill(fg(0.035))
+            .border(1.0, fg(0.07))
             .opacity(if f.bypass { 0.5 } else { 1.0 })
             .child(kit::dot(c, 6.0))
-            .child(text(f.name.clone()).font(SMALL).color(TEXT_2).truncate())
+            .child(text(f.name.clone()).font(SMALL).color(TEXT_2()).truncate())
     });
     let add_key = g.key(&format!("insert-add-{}", id.map_or(0, |t| t.0)));
     let add = row()
@@ -185,11 +185,11 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .h(24.0)
             .center()
             .radius(6.0)
-            .border(1.0, white(0.07))
-            .hover_fill(white(0.05))
+            .border(1.0, fg(0.07))
+            .hover_fill(fg(0.05))
             .role("button")
             .label(format!("Add insert to {owner}"))
-            .child(text("+").font(SMALL).color(GHOST))
+            .child(text("+").font(SMALL).color(GHOST()))
             .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::add_menu(s, id, &add_key, tx));
     let list = col().key(g.key(&format!("inserts-{}", id.map_or(0, |t| t.0)))).gap(4.0).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(slots).child(add);
     col().gap(4.0).h(g.inserts as f32 * 28.0 + 14.0).child(caption("Inserts")).child(list)
@@ -202,15 +202,15 @@ fn send_list(p: &Project, t: Option<&Track>, color: Color) -> El {
         let name = p.track(snd.to).map(|t| t.name.clone()).unwrap_or_else(|| "?".into());
         col()
             .gap(3.0)
-            .child(row().justify_between().child(text(name).font(MONO).color(DIM).truncate()).child(text(format!("{:.0}", snd.level_db)).font(MONO).color(DIM)))
-            .child(el().w_full().h(4.0).radius(2.0).fill(white(0.06)).child(el().w_frac(frac).h_full().radius(2.0).fill(color).box_shadow(glow(color, 6.0, 0.8))))
+            .child(row().justify_between().child(text(name).font(MONO).color(DIM()).truncate()).child(text(format!("{:.0}", snd.level_db)).font(MONO).color(DIM())))
+            .child(el().w_full().h(4.0).radius(2.0).fill(fg(0.06)).child(el().w_frac(frac).h_full().radius(2.0).fill(color).box_shadow(glow(color, 6.0, 0.8))))
     }))
 }
 
 fn fader_scale(h: f32) -> El {
     scale::MARKS.iter().fold(el().w(22.0).h(h), |c, (db, at)| {
         let txt = if *db <= -60.0 { "−∞".to_string() } else if *db > 0.0 { format!("+{db:.0}") } else { format!("{db:.0}") };
-        c.child(text(txt).font(SCALE).color(GHOST).absolute(0.0, at * h - 5.0))
+        c.child(text(txt).font(SCALE).color(GHOST()).absolute(0.0, at * h - 5.0))
     })
 }
 
@@ -256,23 +256,23 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .grow(1.0)
         .min_h(if docked { 56.0 } else { FADER_H + 16.0 })
         .radius(10.0)
-        .fill(WELL)
-        .border(1.0, white(0.05))
+        .fill(WELL())
+        .border(1.0, fg(0.05))
         .child(row().pin(Some(4.0), Some(8.0), Some(4.0), Some(8.0)).gap(6.0).children((h >= SCALE_MIN_H).then(|| fader_scale(h))).child(fader).child(meter::stereo(m, h, if master { 12.0 } else { 7.0 }, 3.0, &palette)));
     let readout = row()
         .justify_between()
-        .child(text(scale::db_text(db)).font(READOUT).color(TEXT))
-        .child(text("−∞").key(g.key(&format!("peak-{key}"))).font(MONO).color(FAINT).w(40.0).live_text(&m.readout));
+        .child(text(scale::db_text(db)).font(READOUT).color(TEXT()))
+        .child(text("−∞").key(g.key(&format!("peak-{key}"))).font(MONO).color(FAINT()).w(40.0).live_text(&m.readout));
     let buttons: El = match track {
         Some(t) => {
             let tid = t.id;
             let (mute, solo) = (t.mute, t.solo);
             row()
                 .gap(4.0)
-                .child(chip(&g.key(&format!("strip-mute-{key}")), "M", mute, MUTE, &format!("Mute {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.edit("Mute", Edit::Mute { id: tid, on: !mute })))
-                .child(chip(&g.key(&format!("strip-solo-{key}")), "S", solo, CYAN, &format!("Solo {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.edit("Solo", Edit::Solo { id: tid, on: !solo })))
+                .child(chip(&g.key(&format!("strip-mute-{key}")), "M", mute, MUTE(), &format!("Mute {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.edit("Mute", Edit::Mute { id: tid, on: !mute })))
+                .child(chip(&g.key(&format!("strip-solo-{key}")), "S", solo, CYAN(), &format!("Solo {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.edit("Solo", Edit::Solo { id: tid, on: !solo })))
         }
-        None => row().h(24.0).center().child(text("Out 1/2").font(MONO).color(GHOST)),
+        None => row().h(24.0).center().child(text("Out 1/2").font(MONO).color(GHOST())),
     };
     let mut card = col()
         .key(g.key(&format!("strip-{key}")))
@@ -280,14 +280,14 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .gap(if docked { 6.0 } else { 12.0 })
         .padding(if docked { 8.0 } else { 10.0 })
         .radius(14.0)
-        .fill(if master { STRIP_MASTER.alpha(0.82) } else { STRIP.alpha(0.74) })
+        .fill(if master { STRIP_MASTER().alpha(0.82) } else { STRIP().alpha(0.74) })
         .backdrop_blur(14.0)
-        .border(1.0, if selected { color.alpha(0.66) } else { white(0.07) })
+        .border(1.0, if selected { color.alpha(0.66) } else { fg(0.07) })
         .child(el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)))
-        .child(col().gap(2.0).child(text(name.clone()).font(NAME).color(TEXT).truncate()).child(text(sub).font(SUB).color(FAINT).truncate()))
+        .child(col().gap(2.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
         .child(insert_list(s, fx, &name, id, g))
         .children(g.sends.then(|| send_list(&s.project, track, color)))
-        .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2).w(30.0)))
+        .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
         .child(fader_area)
         .child(readout)
         .child(buttons);
@@ -298,7 +298,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
             .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, tid, at, tx))
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, tid, index, width + GAP, g.from));
     }
-    if selected { card.box_shadow(glow(color, 30.0, 0.19)) } else { card.shadow(10.0, 30.0, SHADOW) }
+    if selected { card.box_shadow(glow(color, 30.0, 0.19)) } else { card.shadow(10.0, 30.0, SHADOW()) }
 }
 
 fn shown(p: &Project) -> Vec<&Track> {
@@ -317,7 +317,7 @@ fn master_spec<'a>(s: &'a State, key: &str) -> StripSpec<'a> {
         id: None,
         name: "Master".into(),
         sub: "Output".into(),
-        color: TEXT,
+        color: TEXT(),
         db: p.master.volume_db,
         pan: p.master.pan,
         meter: &s.lives.master,
@@ -332,7 +332,7 @@ pub fn view(s: &State, g: Geo) -> El {
     let mut strip_row = row().gap(GAP).grow(1.0).min_h(0.0).items_stretch().children(strips(s, g)).children(ghost(s, 0.0, 0.0, 0.0, g));
     if tracks.is_empty() {
         strip_row = strip_row.child(
-            kit::empty_state(icon::ROUTE, "Only the master so far", "Tracks you add show up here as channel strips.").grow(0.0).w(360.0).child(kit::text_button("mixer-add", "Add track", Some(CYAN)).on_press(|s: &mut State| s.add_track())),
+            kit::empty_state(icon::ROUTE, "Only the master so far", "Tracks you add show up here as channel strips.").grow(0.0).w(360.0).child(kit::text_button("mixer-add", "Add track", Some(CYAN())).on_press(|s: &mut State| s.add_track())),
         );
     }
     col()
@@ -375,9 +375,9 @@ fn ghost(s: &State, x0: f32, y0: f32, bottom: f32, g: Geo) -> Option<El> {
             .pin(Some(x0 + (f.place * f.pitch).max(0.0)), Some(y0), None, Some(bottom))
             .w(f.size)
             .radius(14.0)
-            .fill(PANEL)
+            .fill(PANEL())
             .opacity(0.96)
-            .shadow(0.0, 30.0, SHADOW)
+            .shadow(0.0, 30.0, SHADOW())
             .child(card.grow(1.0)),
     )
 }

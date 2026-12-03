@@ -159,7 +159,7 @@ pub fn root(s: &State, z: Sizes) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(browser::view(s))
-            .child(el().w(1.0).h_full().fill(white(0.06)))
+            .child(el().w(1.0).h_full().fill(fg(0.06)))
             .child(col().grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))),
         Screen::Mixer => mixer::view(s, mixer::Geo::fit(z.mixer, z.fader_h, s.project.tracks.len())),
     };
@@ -167,9 +167,9 @@ pub fn root(s: &State, z: Sizes) -> El {
         .key("root")
         .w_full()
         .h_full()
-        .fill(BG)
+        .fill(BG())
         .radial_gradient([0.78, -0.12], [1100.0, 520.0], [(0.0, hex(0x5B8CFF).alpha(0.10)), (1.0, hex(0x5B8CFF).alpha(0.0))])
-        .child(el().absolute(0.0, 0.0).w_full().h_full().radial_gradient([0.06, 1.12], [900.0, 480.0], [(0.0, TEAL.alpha(0.07)), (1.0, TEAL.alpha(0.0))]))
+        .child(el().absolute(0.0, 0.0).w_full().h_full().radial_gradient([0.06, 1.12], [900.0, 480.0], [(0.0, TEAL().alpha(0.07)), (1.0, TEAL().alpha(0.0))]))
         .child(col().w_full().h_full().child(toolbar::view(s, z.toolbar)).child(hairline()).child(body));
     if let Some(r) = &s.recovery {
         let what = match &r.original {
@@ -185,12 +185,12 @@ pub fn root(s: &State, z: Sizes) -> El {
                     .px(16.0)
                     .center_y()
                     .radius(12.0)
-                    .fill(PANEL.alpha(0.96))
-                    .border(1.0, AMBER.alpha(0.5))
-                    .shadow(10.0, 30.0, SHADOW)
+                    .fill(PANEL().alpha(0.96))
+                    .border(1.0, AMBER().alpha(0.5))
+                    .shadow(10.0, 30.0, SHADOW())
                     .role("alert")
-                    .child(text(format!("Unsaved changes to {what} were kept from {}.", crate::autosave::ago(r.saved))).font(BODY).color(TEXT))
-                    .child(crate::kit::text_button("recover", "Recover", Some(AMBER)).on_press(|s: &mut State| s.recover()))
+                    .child(text(format!("Unsaved changes to {what} were kept from {}.", crate::autosave::ago(r.saved))).font(BODY).color(TEXT()))
+                    .child(crate::kit::text_button("recover", "Recover", Some(AMBER())).on_press(|s: &mut State| s.recover()))
                     .child(crate::kit::text_button("discard-recovery", "Discard", None).on_press(|s: &mut State| s.discard_recovery())),
             ),
         );
@@ -208,13 +208,13 @@ pub fn root(s: &State, z: Sizes) -> El {
                     .px(14.0)
                     .center_y()
                     .radius(10.0)
-                    .fill(PANEL.alpha(0.92))
+                    .fill(PANEL().alpha(0.92))
                     .backdrop_blur(18.0)
-                    .border(1.0, white(0.1))
-                    .shadow(10.0, 30.0, SHADOW)
+                    .border(1.0, fg(0.1))
+                    .shadow(10.0, 30.0, SHADOW())
                     .role("status")
-                    .child(text(notice.clone()).font(SMALL).color(TEXT_2).max_w(520.0).truncate())
-                    .child(row().px(6.0).py(2.0).radius(5.0).hover_fill(white(0.08)).role("button").label("Dismiss").on_press(|s: &mut State| s.notice = None).child(text("Dismiss").font(SMALL).color(DIM))),
+                    .child(text(notice.clone()).font(SMALL).color(TEXT_2()).max_w(520.0).truncate())
+                    .child(row().px(6.0).py(2.0).radius(5.0).hover_fill(fg(0.08)).role("button").label("Dismiss").on_press(|s: &mut State| s.notice = None).child(text("Dismiss").font(SMALL).color(DIM()))),
             ),
         );
     }

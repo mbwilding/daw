@@ -10,13 +10,13 @@ pub fn search<S: 'static>(key: &str, edit: &TextEdit, placeholder: &str, access:
         .gap(8.0)
         .center_y()
         .radius(10.0)
-        .fill(hex(0x06080C))
-        .border(1.0, white(0.08))
-        .child(icon::SEARCH.el(15.0, hex(0x7C8599)))
-        .child(text_input(edit, BODY).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT).placeholder(placeholder, GHOST).label(placeholder).on_edit(access))
+        .fill(WELL())
+        .border(1.0, fg(0.08))
+        .child(icon::SEARCH.el(15.0, FAINT()))
+        .child(text_input(edit, BODY).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT()).placeholder(placeholder, GHOST()).label(placeholder).on_edit(access))
 }
 
 /// An inline single line editor, used for renaming in place.
 pub fn inline<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
-    text_input(edit, NAME).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT).px(6.0).py(3.0).radius(6.0).fill(WELL).border(1.0, CYAN.alpha(0.6)).on_edit(access)
+    text_input(edit, NAME).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT()).px(6.0).py(3.0).radius(6.0).fill(WELL()).border(1.0, CYAN().alpha(0.6)).on_edit(access)
 }

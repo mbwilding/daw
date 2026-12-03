@@ -45,13 +45,13 @@ fn picker(key: &str, value: String, options: Vec<(String, String)>, current: Str
         .center_y()
         .justify_between()
         .radius(8.0)
-        .fill(white(0.04))
-        .border(1.0, white(0.1))
-        .hover_fill(white(0.08))
+        .fill(fg(0.04))
+        .border(1.0, fg(0.1))
+        .hover_fill(fg(0.08))
         .role("button")
         .label(value.clone())
-        .child(text(value).font(BODY).color(TEXT).truncate())
-        .child(kit::icon::CHEVRON_DOWN.el(12.0, DIM))
+        .child(text(value).font(BODY).color(TEXT()).truncate())
+        .child(kit::icon::CHEVRON_DOWN.el(12.0, DIM()))
         .on_press_tx(move |_: &mut State, tx: &mut Tx| {
             tx.popup_menu(PopupMenu::picker(options.clone(), &current), anchor.clone(), move |s: &mut State, picked, _| {
                 if let (Some(id), Some(d)) = (picked, s.audio_dialog.as_mut()) {
@@ -62,7 +62,7 @@ fn picker(key: &str, value: String, options: Vec<(String, String)>, current: Str
 }
 
 fn field(name: &str, control: El) -> El {
-    row().w_full().gap(16.0).center_y().justify_between().child(text(name.to_string()).font(BODY).color(TEXT_2)).child(control)
+    row().w_full().gap(16.0).center_y().justify_between().child(text(name.to_string()).font(BODY).color(TEXT_2())).child(control)
 }
 
 const DEFAULT: &str = "default";
@@ -99,13 +99,13 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .padding(20.0)
         .gap(14.0)
         .radius(14.0)
-        .fill(PANEL.alpha(0.97))
-        .border(1.0, white(0.1))
-        .shadow(20.0, 60.0, SHADOW)
+        .fill(PANEL().alpha(0.97))
+        .border(1.0, fg(0.1))
+        .shadow(20.0, 60.0, SHADOW())
         .role("dialog")
         .label("Audio device")
         .on_press(|_: &mut State| {})
-        .child(text("Audio device").font(TITLE).color(TEXT))
+        .child(text("Audio device").font(TITLE).color(TEXT()))
         .child(label("Output"))
         .child(field("Audio system", picker("audio-host", host_name, hosts, d.draft.host.clone().unwrap_or(DEFAULT.into()), |d, id| {
             d.draft.host = (id != DEFAULT).then(|| id.to_string());
@@ -114,16 +114,16 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .child(field("Device", picker("audio-device", device_name, devices, d.draft.device.clone().unwrap_or(DEFAULT.into()), |d, id| d.draft.device = (id != DEFAULT).then(|| id.to_string()))))
         .child(field("Sample rate", picker("audio-rate", rate_name, rates, d.draft.sample_rate.map_or(DEFAULT.into(), |r| r.to_string()), |d, id| d.draft.sample_rate = id.parse().ok())))
         .child(field("Buffer size", picker("audio-buffer", buffer_name, buffers, buffer.to_string(), |d, id| d.draft.buffer = id.parse().ok())))
-        .child(text(running).font(SMALL).color(DIM))
-        .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT)))
-        .child(text("Smaller buffers lower latency but need more CPU headroom. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST).wrap().max_w(440.0))
+        .child(text(running).font(SMALL).color(DIM()))
+        .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT())))
+        .child(text("Smaller buffers lower latency but need more CPU headroom. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))
         .child(
             row()
                 .w_full()
                 .gap(10.0)
                 .justify_end()
                 .child(kit::text_button("audio-cancel", "Cancel", None).on_press(|s: &mut State| s.audio_dialog = None))
-                .child(kit::text_button("audio-apply", "Apply", Some(CYAN)).on_press(|s: &mut State| s.apply_audio())),
+                .child(kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())),
         );
     el().key("audio-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.audio_dialog = None).child(card)
 }

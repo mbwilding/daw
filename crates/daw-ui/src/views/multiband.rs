@@ -147,7 +147,7 @@ fn band_menu(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Optio
 fn regions(m: &Multiband, selected: Option<usize>, w: f32, h: f32) -> Shape {
     let mut sh = Shape::new();
     for (i, b) in m.bands.iter().enumerate().filter(|(_, b)| b.used) {
-        let c = if b.on { band_color(i) } else { GHOST };
+        let c = if b.on { band_color(i) } else { GHOST() };
         let sel = selected == Some(i);
         let (lo, hi) = (freq_x(b.low, w), freq_x(b.high, w));
         sh = sh.rect([lo, 0.0, hi - lo, h], c.alpha(if sel { 0.13 } else { 0.06 }));
@@ -185,7 +185,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
     let b = Builtin::Multiband(*m);
     let globals = row().gap(6.0).child(param_knob(owner, slot, &b, PARAMS * MB_BANDS + 1)).child(param_knob(owner, slot, &b, PARAMS * MB_BANDS));
     let Some(i) = s.mb_band.filter(|&i| m.bands[i].used) else {
-        let hint = text("Double-click to add a band · drag it to move and set its range · drag its edges to resize · right-click to compress or expand").font(SMALL).color(FAINT).grow(1.0).wrap();
+        let hint = text("Double-click to add a band · drag it to move and set its range · drag its edges to resize · right-click to compress or expand").font(SMALL).color(FAINT()).grow(1.0).wrap();
         return row().gap(10.0).center_y().child(hint).child(globals);
     };
     let band = m.bands[i];
@@ -193,7 +193,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
     let head = col()
         .gap(5.0)
         .w(118.0)
-        .child(row().gap(6.0).center_y().child(crate::kit::dot(if band.on { c } else { GHOST }, 8.0)).child(text(format!("Band {}", i + 1)).font(NAME).color(TEXT)))
+        .child(row().gap(6.0).center_y().child(crate::kit::dot(if band.on { c } else { GHOST() }, 8.0)).child(text(format!("Band {}", i + 1)).font(NAME).color(TEXT())))
         .child(
             row()
                 .gap(4.0)

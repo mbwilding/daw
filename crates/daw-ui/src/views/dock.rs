@@ -36,33 +36,33 @@ fn analyser(s: &State) -> El {
         .gap(8.0)
         .py(12.0)
         .px(14.0)
-        .child(row().justify_between().child(text("Master · Spectrum").font(SMALL).color(TEXT_2)).child(text("4096 pt · Hann").font(MONO).color(FAINT)))
+        .child(row().justify_between().child(text("Master · Spectrum").font(SMALL).color(TEXT_2())).child(text("4096 pt · Hann").font(MONO).color(FAINT())))
         .child(bars)
-        .child(row().justify_between().children(["20", "100", "500", "1k", "5k", "10k", "20k"].into_iter().map(|f| text(f).font(MONO).color(GHOST))));
+        .child(row().justify_between().children(["20", "100", "500", "1k", "5k", "10k", "20k"].into_iter().map(|f| text(f).font(MONO).color(GHOST()))));
     let loudness = row()
         .w(340.0)
         .gap(14.0)
         .py(12.0)
         .px(14.0)
         .radius(14.0)
-        .fill(WELL)
-        .border(1.0, white(0.06))
+        .fill(WELL())
+        .border(1.0, fg(0.06))
         .child(
             col()
                 .grow(1.0)
                 .gap(12.0)
-                .child(stat("Short-term", row().gap(6.0).items_end().child(text("−∞").key("lufs").font(MONO_HUGE).color(TEXT).w(120.0).live_text(&lives.short_term)).child(text("LUFS").font(SMALL).color(FAINT))))
+                .child(stat("Short-term", row().gap(6.0).items_end().child(text("−∞").key("lufs").font(MONO_HUGE).color(TEXT()).w(120.0).live_text(&lives.short_term)).child(text("LUFS").font(SMALL).color(FAINT()))))
                 .child(
                     row()
                         .gap(12.0)
-                        .child(stat("Integrated", text("−∞").key("lufs-i").font(MONO_MID).color(TEXT).w(130.0).live_text(&lives.integrated)).grow(1.0))
-                        .child(stat("Peak", text("−∞").key("peak").font(MONO_MID).color(TEXT).w(90.0).live_text(&lives.peak)).grow(1.0)),
+                        .child(stat("Integrated", text("−∞").key("lufs-i").font(MONO_MID).color(TEXT()).w(130.0).live_text(&lives.integrated)).grow(1.0))
+                        .child(stat("Peak", text("−∞").key("peak").font(MONO_MID).color(TEXT()).w(90.0).live_text(&lives.peak)).grow(1.0)),
                 )
                 .child(
                     row()
                         .gap(12.0)
-                        .child(stat("Momentary", text("−∞").key("lufs-m").font(MONO_MID).color(TEXT).w(90.0).live_text(&lives.momentary)).grow(1.0))
-                        .child(stat("Phase", text("+0.00").key("phase").font(MONO_MID).color(hex(0x7EEBD4)).w(90.0).live_text(&lives.correlation)).grow(1.0)),
+                        .child(stat("Momentary", text("−∞").key("lufs-m").font(MONO_MID).color(TEXT()).w(90.0).live_text(&lives.momentary)).grow(1.0))
+                        .child(stat("Phase", text("+0.00").key("phase").font(MONO_MID).color(TEAL()).w(90.0).live_text(&lives.correlation)).grow(1.0)),
                 ),
         )
         .child(meter::stereo_labelled(&lives.master, MASTER_H, 12.0, &kit::Palette::master()));
@@ -74,7 +74,7 @@ fn routing(s: &State) -> El {
         return empty_state(icon::ROUTE, "No track selected", "Select a track to see where its signal goes.");
     };
     let out = t.parent.and_then(|p| s.project.track(p)).map(|p| p.name.clone()).unwrap_or_else(|| "Master".into());
-    let line = |from: &str, to: String, c: Color| row().gap(10.0).center_y().child(kit::dot(c, 7.0)).child(text(from.to_string()).font(BODY).color(TEXT_2)).child(text("→").font(BODY).color(GHOST)).child(text(to).font(BODY).color(TEXT));
+    let line = |from: &str, to: String, c: Color| row().gap(10.0).center_y().child(kit::dot(c, 7.0)).child(text(from.to_string()).font(BODY).color(TEXT_2())).child(text("→").font(BODY).color(GHOST())).child(text(to).font(BODY).color(TEXT()));
     let color = rgb(t.color);
     col()
         .grow(1.0)
@@ -84,7 +84,7 @@ fn routing(s: &State) -> El {
         .child(line(&t.name, out, color))
         .child(kit::caption("Sends"))
         .children(t.sends.iter().map(|snd| line(&t.name, format!("{} at {:.1} dB", s.project.track(snd.to).map(|x| x.name.as_str()).unwrap_or("?"), snd.level_db), color)))
-        .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT)))
+        .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT())))
 }
 
 pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
@@ -110,9 +110,9 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
             Dock::Mixer => 440.0,
             _ => 280.0,
         })
-        .fill(SIDE.alpha(0.84))
+        .fill(SIDE().alpha(0.84))
         .backdrop_blur(20.0)
-        .shadow(-18.0, 40.0, SHADOW)
+        .shadow(-18.0, 40.0, SHADOW())
         .child(kit::hairline())
         .child(tabs)
         .child(kit::hairline())

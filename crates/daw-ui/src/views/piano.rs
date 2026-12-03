@@ -540,13 +540,13 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
         let p = pitch as u8;
         match s.piano.scale {
             Some(key) if (p + 12 - key.root % 12).is_multiple_of(12) => sh = sh.rect([0.0, y, w, ROW], color.alpha(0.09)),
-            Some(key) if key.contains(p) => sh = sh.rect([0.0, y, w, ROW], white(0.03)),
+            Some(key) if key.contains(p) => sh = sh.rect([0.0, y, w, ROW], fg(0.03)),
             Some(_) => {}
-            None if black(p) => sh = sh.rect([0.0, y, w, ROW], white(0.018)),
+            None if black(p) => sh = sh.rect([0.0, y, w, ROW], fg(0.018)),
             None => {}
         }
         if p.is_multiple_of(12) {
-            sh = sh.rect([0.0, y + ROW - 1.0, w, 1.0], white(0.07));
+            sh = sh.rect([0.0, y + ROW - 1.0, w, 1.0], fg(0.07));
         }
     }
     let step = step(s);
@@ -558,7 +558,7 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
         let bar = (t / per_bar - (t / per_bar).round()).abs() < 1e-6;
         let beat = (t - t.round()).abs() < 1e-6;
         if bar || beat || step as f32 * f.per_beat >= 6.0 {
-            sh = sh.rect([x, 0.0, 1.0, h], white(if bar { 0.1 } else if beat { 0.05 } else { 0.022 }));
+            sh = sh.rect([x, 0.0, 1.0, h], fg(if bar { 0.1 } else if beat { 0.05 } else { 0.022 }));
         }
         b += step;
     }
@@ -566,7 +566,7 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
     if s.piano.ghosts {
         for n in ghosts(s, r, item, &f).iter().filter(|n| visible(n)) {
             let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
-            sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), ROW - 2.0], 3.0, white(0.07));
+            sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), ROW - 2.0], 3.0, fg(0.07));
         }
     }
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| visible(n)) {
@@ -576,29 +576,29 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
         let a = 0.45 + 0.55 * n.velocity as f32 / 127.0;
         let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), ROW - 2.0];
         if picked {
-            sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, white(0.9));
+            sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, fg(0.9));
         }
-        sh = sh.rounded_rect(rect, 3.0, if picked { color.mix(white(1.0), 0.45) } else { color.mix(white(1.0), 0.15).alpha(a) });
-        sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, ROW - 2.0], white(0.6));
+        sh = sh.rounded_rect(rect, 3.0, if picked { color.mix(fg(1.0), 0.45) } else { color.mix(fg(1.0), 0.15).alpha(a) });
+        sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, ROW - 2.0], fg(0.6));
     }
     if let Some([x0, y0, x1, y1]) = s.piano.marquee {
         let rect = [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()];
-        sh = sh.rect(rect, CYAN.alpha(0.12));
-        sh = sh.rect([rect[0], rect[1], rect[2], 1.0], CYAN.alpha(0.7)).rect([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], CYAN.alpha(0.7));
-        sh = sh.rect([rect[0], rect[1], 1.0, rect[3]], CYAN.alpha(0.7)).rect([rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]], CYAN.alpha(0.7));
+        sh = sh.rect(rect, CYAN().alpha(0.12));
+        sh = sh.rect([rect[0], rect[1], rect[2], 1.0], CYAN().alpha(0.7)).rect([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], CYAN().alpha(0.7));
+        sh = sh.rect([rect[0], rect[1], 1.0, rect[3]], CYAN().alpha(0.7)).rect([rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]], CYAN().alpha(0.7));
     }
     sh.view_box(w, h)
 }
 
 fn velocities(s: &State, item: &Item, notes: &[Note], selected: &[usize], color: rune_ui::Color, w: f32) -> Shape {
     let f = frame(s, item, [w, 1.0]);
-    let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], white(0.06));
+    let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], fg(0.06));
     for (i, n) in notes.iter().enumerate() {
         let x = f.x(n.start);
         let hgt = (LANE_H - 8.0) * n.velocity as f32 / 127.0;
-        let tone = if selected.contains(&i) { color.mix(white(1.0), 0.45) } else { color.alpha(0.85) };
+        let tone = if selected.contains(&i) { color.mix(fg(1.0), 0.45) } else { color.alpha(0.85) };
         sh = sh.rect([x, LANE_H - 4.0 - hgt, 3.0, hgt], tone);
-        sh = sh.rect([x - 2.0, LANE_H - 4.0 - hgt, 7.0, 2.0], white(0.7));
+        sh = sh.rect([x - 2.0, LANE_H - 4.0 - hgt, 7.0, 2.0], fg(0.7));
     }
     sh.view_box(w, LANE_H)
 }
@@ -607,9 +607,9 @@ fn velocities(s: &State, item: &Item, notes: &[Note], selected: &[usize], color:
 fn controller(s: &State, item: &Item, cc: &[Cc], number: u8, color: rune_ui::Color, w: f32) -> Shape {
     let f = frame(s, item, [w, 1.0]);
     let y = |v: u8| LANE_H - 4.0 - (LANE_H - 8.0) * v as f32 / 127.0;
-    let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], white(0.06));
+    let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], fg(0.06));
     if number == Cc::PITCH_BEND {
-        sh = sh.rect([0.0, y(64), w, 1.0], white(0.12));
+        sh = sh.rect([0.0, y(64), w, 1.0], fg(0.12));
     }
     let points: Vec<&Cc> = cc.iter().filter(|c| c.controller == number).collect();
     for (k, c) in points.iter().enumerate() {
@@ -620,8 +620,8 @@ fn controller(s: &State, item: &Item, cc: &[Cc], number: u8, color: rune_ui::Col
         }
         let top = y(c.value);
         sh = sh.rect([x0, top, (x1 - x0).max(1.0), LANE_H - 4.0 - top], color.alpha(0.22));
-        sh = sh.rect([x0, top - 1.0, (x1 - x0).max(1.0), 2.0], color.mix(white(1.0), 0.3));
-        sh = sh.rounded_rect([x0 - 2.5, top - 2.5, 5.0, 5.0], 2.5, white(0.85));
+        sh = sh.rect([x0, top - 1.0, (x1 - x0).max(1.0), 2.0], color.mix(fg(1.0), 0.3));
+        sh = sh.rounded_rect([x0 - 2.5, top - 2.5, 5.0, 5.0], 2.5, fg(0.85));
     }
     sh.view_box(w, LANE_H)
 }
@@ -640,7 +640,7 @@ fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>) -> El {
             continue;
         }
         if held == Some(p) {
-            sh = sh.rect([0.0, y, KEYS_W, ROW], CYAN);
+            sh = sh.rect([0.0, y, KEYS_W, ROW], CYAN());
         }
         if matches!(p % 12, 0 | 5) {
             sh = sh.rect([0.0, y + ROW - 0.5, KEYS_W, 1.0], hex(0x8A8F9C));
@@ -654,13 +654,13 @@ fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>) -> El {
         let p = pitch as u8;
         let y = k as f32 * ROW;
         if black(p) {
-            sh = sh.rounded_rect_corners([0.0, y + 0.5, KEYS_W * 0.6, ROW - 1.0], [0.0, 2.5, 2.5, 0.0], if held == Some(p) { CYAN } else { hex(0x16181E) });
+            sh = sh.rounded_rect_corners([0.0, y + 0.5, KEYS_W * 0.6, ROW - 1.0], [0.0, 2.5, 2.5, 0.0], if held == Some(p) { CYAN() } else { hex(0x16181E) });
         }
         if key.is_some_and(|k| k.contains(p)) {
-            sh = sh.rounded_rect([KEYS_W - 6.0, y + ROW / 2.0 - 2.0, 4.0, 4.0], 2.0, VIOLET);
+            sh = sh.rounded_rect([KEYS_W - 6.0, y + ROW / 2.0 - 2.0, 4.0, 4.0], 2.0, VIOLET());
         }
         if p.is_multiple_of(12) {
-            labels.push(text(note_name(p)).font(TINY).color(INK).absolute(KEYS_W - 28.0, y - 1.0));
+            labels.push(text(note_name(p)).font(TINY).color(INK()).absolute(KEYS_W - 28.0, y - 1.0));
         }
     }
     el().size(KEYS_W, h).child(canvas(sh.view_box(KEYS_W, h)).absolute(0.0, 0.0).size(KEYS_W, h)).children(labels)
@@ -688,7 +688,7 @@ fn lane_menu(s: &mut State, tx: &mut Tx) {
 
 fn toolbar(s: &State, item: &Item, count: usize) -> El {
     let key_label = s.piano.scale.map_or("No key".to_string(), |k| k.name());
-    let chords = row().gap(3.0).children(Chord::ALL.iter().map(|&c| chip(&format!("chord-{}", c.name()), c.name(), s.piano.chord == c, VIOLET, &format!("Place {}", c.name()), 46.0).on_press(move |s: &mut State| s.piano.chord = c)));
+    let chords = row().gap(3.0).children(Chord::ALL.iter().map(|&c| chip(&format!("chord-{}", c.name()), c.name(), s.piano.chord == c, VIOLET(), &format!("Place {}", c.name()), 46.0).on_press(move |s: &mut State| s.piano.chord = c)));
     let selected = s.piano.selected.len();
     let what = if selected > 0 { format!("{selected} of {count} selected") } else { format!("{count} notes") };
     let pooled = if item.pool().is_some() { " · pooled" } else { "" };
@@ -697,18 +697,18 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
         .px(14.0)
         .gap(10.0)
         .center_y()
-        .child(text(format!("{} · {what}{pooled}", item.take().map(|t| t.name.as_str()).unwrap_or("MIDI"))).font(SMALL).color(TEXT_2).min_w(150.0))
-        .child(text_button("piano-key", &key_label, s.piano.scale.map(|_| VIOLET)).on_press_tx(|s: &mut State, tx: &mut Tx| key_menu(s, tx)))
+        .child(text(format!("{} · {what}{pooled}", item.take().map(|t| t.name.as_str()).unwrap_or("MIDI"))).font(SMALL).color(TEXT_2()).min_w(150.0))
+        .child(text_button("piano-key", &key_label, s.piano.scale.map(|_| VIOLET())).on_press_tx(|s: &mut State, tx: &mut Tx| key_menu(s, tx)))
         .child(chords)
         .child(text_button("quantise", "Quantise", None).on_press(|s: &mut State| s.quantise_notes()))
         .child(text_button("legato", "Legato", None).on_press(|s: &mut State| s.legato_notes()))
-        .child(chip("ghosts", "Ghosts", s.piano.ghosts, CYAN, "Show the track's other MIDI items", 58.0).on_press(|s: &mut State| s.piano.ghosts = !s.piano.ghosts))
+        .child(chip("ghosts", "Ghosts", s.piano.ghosts, CYAN(), "Show the track's other MIDI items", 58.0).on_press(|s: &mut State| s.piano.ghosts = !s.piano.ghosts))
 }
 
 pub fn view(s: &State) -> El {
     let Some((r, item)) = target(s) else {
         let hint = if s.item.is_some() { "The selected item is audio. Select a MIDI item, or make one." } else { "Select a MIDI item, or make one at the edit cursor." };
-        return col().grow(1.0).center().gap(12.0).child(empty_state(icon::PIANO, "No MIDI item open", hint)).child(text_button("new-midi", "New MIDI item", Some(VIOLET)).on_press(|s: &mut State| s.new_midi_item()));
+        return col().grow(1.0).center().gap(12.0).child(empty_state(icon::PIANO, "No MIDI item open", hint)).child(text_button("new-midi", "New MIDI item", Some(VIOLET())).on_press(|s: &mut State| s.new_midi_item()));
     };
     let [w, h] = s.lives.piano_size.get();
     let (w, h) = (w.max(10.0), h.max(ROW));
@@ -720,7 +720,7 @@ pub fn view(s: &State) -> El {
     let mut through: Vec<String> = track.and_then(|t| t.instrument.as_ref()).map(|i| i.name().to_string()).into_iter().collect();
     through.extend(track.and_then(|t| t.midi_out.as_ref()).map(|o| format!("{} ch {}", o.port, o.channel + 1)));
     let routing = if through.is_empty() { "No instrument or MIDI output: set one in the Track menu".to_string() } else { format!("Plays through {}", through.join(" and ")) };
-    let header = toolbar(s, item, shown.len()).child(el().grow(1.0)).child(text(routing).font(TINY).color(FAINT).truncate().min_w(0.0));
+    let header = toolbar(s, item, shown.len()).child(el().grow(1.0)).child(text(routing).font(TINY).color(FAINT()).truncate().min_w(0.0));
     let grid = el()
         .key("piano-grid")
         .grow(1.0)
@@ -758,8 +758,8 @@ pub fn view(s: &State) -> El {
         .center()
         .role("button")
         .label("Choose the lane")
-        .hover_fill(white(0.05))
-        .child(text(s.piano.lane.name()).font(TINY).color(TEXT_2).wrap())
+        .hover_fill(fg(0.05))
+        .child(text(s.piano.lane.name()).font(TINY).color(TEXT_2()).wrap())
         .on_press_tx(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
     let vel = row().h(LANE_H).child(picker).child(strip);
     col().grow(1.0).min_h(0.0).child(header).child(lane).child(vel)

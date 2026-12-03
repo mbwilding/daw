@@ -81,7 +81,15 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(shortcut(item("audio-settings", "Audio device…"), "Cmd+,"))
             .item(item("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plugins…" } else { "Rescan plugins" }).enabled(s.plugin_scan.is_none()))
             .separator()
-            .submenu("Grid", PopupMenu::picker([("4", "1/4"), ("8", "1/8"), ("16", "1/16"), ("32", "1/32")], &s.grid.to_string())),
+            .submenu("Grid", PopupMenu::picker([("4", "1/4"), ("8", "1/8"), ("16", "1/16"), ("32", "1/32")], &s.grid.to_string()))
+            .submenu(
+                "Theme",
+                PopupMenu::picker([("theme-system", "Follow the system"), ("theme-dark", "Dark"), ("theme-light", "Light")], match s.settings.theme {
+                    daw_core::Theme::System => "theme-system",
+                    daw_core::Theme::Dark => "theme-dark",
+                    daw_core::Theme::Light => "theme-light",
+                }),
+            ),
         _ => PopupMenu::new(),
     }
 }
@@ -128,6 +136,7 @@ pub enum Cmd {
     Punch,
     Record,
     Grid(u32),
+    Theme(daw_core::Theme),
     Rename,
     Delete,
     Indent,
@@ -173,6 +182,9 @@ impl Cmd {
             "punch" => Cmd::Punch,
             "record" => Cmd::Record,
             "4" | "8" | "16" | "32" => Cmd::Grid(id.parse().ok()?),
+            "theme-system" => Cmd::Theme(daw_core::Theme::System),
+            "theme-dark" => Cmd::Theme(daw_core::Theme::Dark),
+            "theme-light" => Cmd::Theme(daw_core::Theme::Light),
             "rename" => Cmd::Rename,
             "delete" => Cmd::Delete,
             "indent" => Cmd::Indent,
@@ -259,6 +271,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::Record => s.toggle_record(),
         Cmd::Grid(g) => s.grid = g,
+        Cmd::Theme(t) => {
+            s.settings.theme = t;
+            s.save_settings();
+        }
         cmd => {
             let Some(t) = s.selected.and_then(|id| s.project.track(id)).cloned() else { return Ran::NoTrack };
             match cmd {

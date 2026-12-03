@@ -25,6 +25,12 @@ pub(crate) trait Editable {
 
 #[cfg(windows)]
 pub(crate) use win32::Window;
+#[cfg(windows)]
+pub use win32::set_dark;
+
+/// Give plugin windows dark or light title bars to match the app.
+#[cfg(not(windows))]
+pub fn set_dark(_dark: bool) {}
 
 #[cfg(not(windows))]
 pub(crate) struct Window;
@@ -49,13 +55,35 @@ impl Window {
 mod win32 {
     use super::Parent;
     use crate::Result;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const CLASS: &str = "daw-plugin-editor";
+
+    static DARK: AtomicBool = AtomicBool::new(true);
+    static OPEN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    fn paint_title(hwnd: HWND, dark: bool) {
+        let on: i32 = dark.into();
+        unsafe {
+            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&on as *const i32).cast(), 4);
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+
+    /// Give plugin windows, open now or later, dark or light title bars.
+    pub fn set_dark(dark: bool) {
+        if DARK.swap(dark, Ordering::Relaxed) == dark {
+            return;
+        }
+        for &hwnd in OPEN.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            paint_title(hwnd as HWND, dark);
+        }
+    }
 
     pub struct Window {
         hwnd: HWND,
@@ -107,6 +135,8 @@ mod win32 {
                 }
                 let closed = Arc::new(AtomicBool::new(false));
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::as_ptr(&closed) as isize);
+                paint_title(hwnd, DARK.load(Ordering::Relaxed));
+                OPEN.lock().unwrap_or_else(|e| e.into_inner()).push(hwnd as isize);
                 Ok(Window { hwnd, closed })
             }
         }
@@ -142,6 +172,7 @@ mod win32 {
 
     impl Drop for Window {
         fn drop(&mut self) {
+            OPEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|&h| h != self.hwnd as isize);
             unsafe {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 DestroyWindow(self.hwnd);

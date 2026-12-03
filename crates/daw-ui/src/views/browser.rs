@@ -100,20 +100,20 @@ fn place_row(name: &'static str, path: PathBuf, current: bool, color: rune_ui::C
         .gap(10.0)
         .center_y()
         .radius(8.0)
-        .fill(if current { white(0.05) } else { white(0.0) })
-        .hover_fill(white(0.05))
+        .fill(if current { fg(0.05) } else { fg(0.0) })
+        .hover_fill(fg(0.05))
         .role("button")
         .label(format!("Open {name}"))
         .on_press(move |s: &mut State| s.browser.go(path.clone()))
         .child(icon::FOLDER.el(16.0, color))
-        .child(text(name).font(BODY).color(if current { TEXT } else { TEXT_2 }))
+        .child(text(name).font(BODY).color(if current { TEXT() } else { TEXT_2() }))
 }
 
 fn entry_row(e: &Entry, selected: bool, playing: bool) -> El {
     let path = e.path.clone();
     let dir = e.dir;
     let is_project = !dir && path.extension().is_some_and(|x| x == daw_core::file::EXTENSION);
-    let (glyph, color) = if dir { (icon::FOLDER, hex(0x5B8CFF)) } else if is_project { (icon::FILE, CYAN) } else { (icon::WAVE, ORANGE) };
+    let (glyph, color) = if dir { (icon::FOLDER, hex(0x5B8CFF)) } else if is_project { (icon::FILE, CYAN()) } else { (icon::WAVE, ORANGE()) };
     let open = path.clone();
     let audio = !dir && !is_project;
     let mut r = row()
@@ -123,9 +123,9 @@ fn entry_row(e: &Entry, selected: bool, playing: bool) -> El {
         .gap(10.0)
         .center_y()
         .radius(9.0)
-        .fill(if selected { CYAN.alpha(0.08) } else { white(0.0) })
-        .border(1.0, if selected { CYAN.alpha(0.35) } else { white(0.0) })
-        .hover_fill(white(0.04))
+        .fill(if selected { CYAN().alpha(0.08) } else { fg(0.0) })
+        .border(1.0, if selected { CYAN().alpha(0.35) } else { fg(0.0) })
+        .hover_fill(fg(0.04))
         .role("button")
         .label(e.name.clone())
         .on_press(move |s: &mut State| {
@@ -154,10 +154,10 @@ fn entry_row(e: &Entry, selected: bool, playing: bool) -> El {
                 .gap(2.0)
                 .grow(1.0)
                 .min_w(0.0)
-                .child(text(e.name.clone()).font(BODY).color(TEXT).truncate())
-                .children((!dir).then(|| text(size_text(e.size)).font(MONO).color(FAINT))),
+                .child(text(e.name.clone()).font(BODY).color(TEXT()).truncate())
+                .children((!dir).then(|| text(size_text(e.size)).font(MONO).color(FAINT()))),
         )
-        .children(playing.then(|| text("▶").font(SMALL).color(CYAN)));
+        .children(playing.then(|| text("▶").font(SMALL).color(CYAN())));
     if audio {
         r = r.drag_payload(crate::media::MediaDrag(e.path.clone())).drag_preview_label(e.name.clone());
     }
@@ -167,7 +167,7 @@ fn entry_row(e: &Entry, selected: bool, playing: bool) -> El {
 pub fn view(s: &State) -> El {
     let b = &s.browser;
     let current = b.dir.clone();
-    let colors = [ORANGE, TEAL, VIOLET, hex(0x5B8CFF)];
+    let colors = [ORANGE(), TEAL(), VIOLET(), hex(0x5B8CFF)];
     let places = col().gap(2.0).child(caption("Places").pb(4.0)).children(places().into_iter().zip(colors).map(|((name, path), c)| {
         let on = current.as_ref() == Some(&path);
         place_row(name, path, on, c)
@@ -192,7 +192,7 @@ pub fn view(s: &State) -> El {
         .h_full()
         .gap(14.0)
         .padding(14.0)
-        .fill(SIDE.alpha(0.72))
+        .fill(SIDE().alpha(0.72))
         .child(kit::field::search("browser-search", &b.search, "Search this folder", |s: &mut State| &mut s.browser.search))
         .child(places)
         .child(heading)
@@ -203,9 +203,9 @@ pub fn view(s: &State) -> El {
             card()
                 .gap(10.0)
                 .padding(12.0)
-                .child(text(sel.name.clone()).font(NAME).color(TEXT).truncate())
-                .child(row().gap(18.0).child(stat("Format", text(ext).font(MONO).color(TEXT_2))).child(stat("Size", text(size_text(sel.size)).font(MONO).color(TEXT_2))))
-                .child(text("Click to preview. Drag onto a track, or double click to add at the edit cursor.").font(SUB).color(FAINT).wrap()),
+                .child(text(sel.name.clone()).font(NAME).color(TEXT()).truncate())
+                .child(row().gap(18.0).child(stat("Format", text(ext).font(MONO).color(TEXT_2()))).child(stat("Size", text(size_text(sel.size)).font(MONO).color(TEXT_2()))))
+                .child(text("Click to preview. Drag onto a track, or double click to add at the edit cursor.").font(SUB).color(FAINT()).wrap()),
         );
     }
     panel

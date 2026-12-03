@@ -35,6 +35,14 @@ pub struct Options {
 static OPTIONS: OnceLock<Options> = OnceLock::new();
 static WINDOWED: AtomicBool = AtomicBool::new(false);
 
+/// A drag across a take lane, choosing that take for a stretch of the track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swipe {
+    pub track: TrackId,
+    pub take: usize,
+    pub span: (f64, f64),
+}
+
 pub struct State {
     pub project: Project,
     pub history: History,
@@ -68,6 +76,7 @@ pub struct State {
     pub pending: Vec<Pending>,
     pub item: Option<ItemRef>,
     pub item_drag: Option<ItemDrag>,
+    pub swipe: Option<Swipe>,
     pub drop_hover: Option<(Option<TrackId>, f64)>,
     pub selection: Option<(f64, f64)>,
     /// A marker being dragged and how far, in points.
@@ -101,6 +110,8 @@ pub struct State {
     pub plugin_panel: Option<views::fx::PluginPanel>,
     /// Requests from MCP clients, while the window listens for them.
     pub mcp: Option<crate::mcp::Inbox>,
+    pinch_hooked: bool,
+    shown_theme: Option<daw_core::Theme>,
     gesture: Option<(String, Edit)>,
     last_t: f64,
     lane_seen: f32,
@@ -139,6 +150,7 @@ impl State {
             pending: Vec::new(),
             item: None,
             item_drag: None,
+            swipe: None,
             drop_hover: None,
             selection: None,
             marker_drag: None,
@@ -164,6 +176,8 @@ impl State {
             plugin_scan_quiet: false,
             plugin_panel: None,
             mcp: None,
+            pinch_hooked: false,
+            shown_theme: None,
             gesture: None,
             last_t: 0.0,
             lane_seen: 0.0,
@@ -395,6 +409,13 @@ impl State {
         let at = self.view + (anchor / lane * self.bars) as f64;
         self.bars = (self.bars * factor).clamp(0.5, 1024.0);
         self.view = (at - (anchor / lane * self.bars) as f64).max(0.0);
+        self.after_view();
+    }
+
+    /// Show `count` bars from bar `from`, both counted from 0.
+    pub fn show_bars(&mut self, from: f64, count: f64) {
+        self.bars = (count as f32).clamp(0.5, 1024.0);
+        self.view = from.max(0.0);
         self.after_view();
     }
 
@@ -650,6 +671,17 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.set_title(title.clone());
         s.title = title;
     }
+    if !s.pinch_hooked {
+        s.pinch_hooked = crate::pinch::install();
+    }
+    if s.shown_theme != Some(s.settings.theme) {
+        s.shown_theme = Some(s.settings.theme);
+        tx.set_color_scheme(match s.settings.theme {
+            daw_core::Theme::System => rune_ui::ColorScheme::System,
+            daw_core::Theme::Dark => rune_ui::ColorScheme::Dark,
+            daw_core::Theme::Light => rune_ui::ColorScheme::Light,
+        });
+    }
     let asked = crate::mcp::answer(s, tx);
     tick(s, t) | asked
 }
@@ -791,6 +823,16 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = match s.settings.theme {
+        daw_core::Theme::System => cx.system_dark(),
+        daw_core::Theme::Dark => true,
+        daw_core::Theme::Light => false,
+    };
+    if crate::theme::is_light() == dark {
+        crate::theme::set_light(!dark);
+        daw_engine::daw_host::set_dark(dark);
+    }
+    cx.foreground(crate::theme::TEXT());
     if let Some([w, _]) = cx.layout_size("ruler") {
         s.lives.lane_width.set(w);
     }
@@ -937,9 +979,19 @@ pub fn run(options: Options) {
                 let vocal = s.project.tracks[3].id;
                 s.edit("Lanes", daw_core::Edit::Lanes { id: vocal, on: true });
                 let r = crate::media::ItemRef { track: vocal, index: 1 };
+                if let Some(mut item) = s.item(r).cloned() {
+                    let first = item.takes[0].clone();
+                    item.takes.push(daw_core::Take { name: "Take 3".into(), ..first });
+                    s.set_item("Take", r, item);
+                }
                 let start = s.item(r).map_or(0.0, |i| i.position);
-                s.selection = Some((start + 1.0, start + 2.0));
-                s.comp(r, 1);
+                s.comp(r, 0);
+                if let Some(e) = daw_core::Edit::comp_span(&s.project, vocal, 1, (start + 1.0, start + 2.0)) {
+                    s.edit("Comp", e);
+                }
+                s.swipe = Some(Swipe { track: vocal, take: 2, span: (start + 2.5, start + 3.5) });
+                let bar = s.project.tempo.to_bars(start);
+                s.show_bars(bar - 0.25, 3.0);
             }),
             ("instrument", |s| {
                 crate::demo::midi(s);

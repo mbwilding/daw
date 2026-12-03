@@ -7,6 +7,7 @@ mod dirs;
 mod demo;
 mod lives;
 pub mod mcp;
+mod pinch;
 mod media;
 pub mod plugins;
 mod recording;

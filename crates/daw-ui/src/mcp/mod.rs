@@ -184,6 +184,14 @@ mod tests {
         assert_eq!(state["undo"], "Quieter");
         assert_eq!(state["redo"], "Add EQ");
 
+        let mut item = daw_core::Item::audio("a.wav", 0.0, 4.0);
+        item.takes.push(daw_core::Take::audio("b.wav"));
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": id, "index": 0, "item": item } } })).0);
+        let (err, text) = call(&mut s, "comp", json!({ "track": id, "take": 1, "span": [1.0, 2.0] }));
+        assert!(!err, "{text}");
+        assert_eq!(s.project.tracks[0].items.iter().map(|i| i.active_take).collect::<Vec<_>>(), vec![0, 1, 0]);
+        assert!(call(&mut s, "comp", json!({ "track": id, "take": 1, "span": [1.0, 2.0] })).0);
+
         assert!(call(&mut s, "edit", json!({ "edit": { "Volume": { "id": 999, "db": 0.0 } } })).0);
         assert!(call(&mut s, "add_effect", json!({ "kind": "Nope" })).0);
         assert!(call(&mut s, "command", json!({ "id": "nope" })).0);

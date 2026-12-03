@@ -221,31 +221,31 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
             }
             let x = freq_x(f, w);
             let major = matches!(m, 1 | 2 | 5);
-            grid = grid.rect([x, 0.0, 1.0, h], white(if m == 1 { 0.07 } else { 0.03 }));
+            grid = grid.rect([x, 0.0, 1.0, h], fg(if m == 1 { 0.07 } else { 0.03 }));
             if major && f > WATCH_LOW {
-                labels.push(text(hz_label(f)).font(SCALE).color(GHOST).absolute(x + 3.0, h - 12.0));
+                labels.push(text(hz_label(f)).font(SCALE).color(GHOST()).absolute(x + 3.0, h - 12.0));
             }
         }
     }
     let mut v = step;
     while v < db {
         for g in [v, -v] {
-            grid = grid.rect([0.0, y(g), w, 1.0], white(0.035));
+            grid = grid.rect([0.0, y(g), w, 1.0], fg(0.035));
         }
-        labels.push(text(format!("{v:.0}")).font(SCALE).color(GHOST).absolute(w - 16.0, y(v) - 10.0));
-        labels.push(text(format!("−{v:.0}")).font(SCALE).color(GHOST).absolute(w - 18.0, y(-v) + 2.0));
+        labels.push(text(format!("{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 16.0, y(v) - 10.0));
+        labels.push(text(format!("−{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 18.0, y(-v) + 2.0));
         v += step;
     }
-    grid = grid.rect([0.0, h / 2.0, w, 1.0], white(0.09));
+    grid = grid.rect([0.0, h / 2.0, w, 1.0], fg(0.09));
     let uniforms = s.lives.fx_curve.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
-    let spectrum = el().absolute(0.0, 0.0).size(w, h).fill(white(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms));
+    let spectrum = el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms));
     el().key(key)
         .w_full()
         .h(h)
         .radius(10.0)
         .clip_rounded(10.0)
-        .fill(WELL.alpha(0.9))
-        .border(1.0, white(0.06))
+        .fill(WELL().alpha(0.9))
+        .border(1.0, fg(0.06))
         .child(canvas(grid.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
         .child(spectrum)
         .children(labels)
@@ -282,9 +282,9 @@ fn knobs(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
     let dynamics = matches!(b, Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_));
     let reduction = dynamics.then(|| {
         col().gap(6.0)
-            .child(text("Gain reduction").font(TINY).color(FAINT))
-            .child(row().w(220.0).h(10.0).radius(5.0).clip_rounded(5.0).fill(white(0.05)).child(meter::horizontal(&s.lives.fx_down[0], 220.0, 10.0, AMBER)))
-            .child(text(format!("0 to −{CHANGE_DB:.0} dB")).font(SCALE).color(GHOST))
+            .child(text("Gain reduction").font(TINY).color(FAINT()))
+            .child(row().w(220.0).h(10.0).radius(5.0).clip_rounded(5.0).fill(fg(0.05)).child(meter::horizontal(&s.lives.fx_down[0], 220.0, 10.0, AMBER())))
+            .child(text(format!("0 to −{CHANGE_DB:.0} dB")).font(SCALE).color(GHOST()))
     });
     row().gap(24.0).child(grid).children(reduction)
 }
@@ -344,27 +344,27 @@ fn plugin_knob(key: u64, p: &PanelParam) -> El {
         .py(6.0)
         .px(6.0)
         .radius(8.0)
-        .fill(white(0.035))
-        .border(1.0, white(0.07))
-        .hover_fill(white(0.07))
-        .child(text(p.name.clone()).font(TINY).color(FAINT).truncate())
-        .child(text(p.text.clone()).font(MONO).color(TEXT).truncate());
+        .fill(fg(0.035))
+        .border(1.0, fg(0.07))
+        .hover_fill(fg(0.07))
+        .child(text(p.name.clone()).font(TINY).color(FAINT()).truncate())
+        .child(text(p.text.clone()).font(MONO).color(TEXT()).truncate());
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.default };
     crate::kit::drag_number(&format!("plugin-{key}-{index}"), p.value, range, face, &p.name, move |s: &mut State, v, _| s.set_plugin_param(key, index, v))
 }
 
 fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El {
     if let Some(problem) = s.plugin_problem(f) {
-        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT)).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT));
+        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT()));
     }
     let r = f.plugin.as_ref();
     let vendor = r.map(|r| r.vendor.clone()).filter(|v| !v.is_empty());
-    let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT).grow(1.0);
+    let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
     let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return about };
     let key = panel.key;
-    let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL)).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
+    let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
     let rows = panel.params.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|p| plugin_knob(key, p))));
-    let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
+    let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT()) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
     col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(8.0).center_y().child(about).children(window)).child(params)
 }
 
@@ -376,12 +376,12 @@ fn rack_row(key: String, name: String, sub: Option<String>, color: Color, on: bo
         .gap(8.0)
         .center_y()
         .radius(8.0)
-        .fill(if focused { color.alpha(0.14) } else { white(0.025) })
-        .border(1.0, if focused { color.alpha(0.45) } else { white(0.05) })
-        .hover_fill(white(0.06))
-        .child(crate::kit::dot(if on { color } else { GHOST }, 7.0))
-        .child(text(name).font(BODY).color(if on { TEXT } else { FAINT }).grow(1.0))
-        .children(sub.map(|t| text(t).font(TINY).color(GHOST)))
+        .fill(if focused { color.alpha(0.14) } else { fg(0.025) })
+        .border(1.0, if focused { color.alpha(0.45) } else { fg(0.05) })
+        .hover_fill(fg(0.06))
+        .child(crate::kit::dot(if on { color } else { GHOST() }, 7.0))
+        .child(text(name).font(BODY).color(if on { TEXT() } else { FAINT() }).grow(1.0))
+        .children(sub.map(|t| text(t).font(TINY).color(GHOST())))
 }
 
 fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
@@ -391,10 +391,10 @@ fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         .gap(6.0)
         .center_y()
         .child(crate::kit::caption(&format!("FX · {name}")).grow(1.0))
-        .child(chip("fx-master", "Master", s.fx_master, AMBER, "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master));
+        .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master));
     let instrument = owner.and_then(|id| s.project.track(id)).map(|t| {
         let label = t.instrument.as_ref().map_or("None".to_string(), |i| i.name().to_string());
-        rack_row("fx-instrument".into(), "Instrument".into(), Some(label), VIOLET, t.instrument.is_some(), focus.is_none()).on_press(|s: &mut State| s.fx_focus = None)
+        rack_row("fx-instrument".into(), "Instrument".into(), Some(label), VIOLET(), t.instrument.is_some(), focus.is_none()).on_press(|s: &mut State| s.fx_focus = None)
     });
     let count = chain.len();
     let slots = chain.iter().enumerate().map(|(k, f)| {
@@ -437,14 +437,14 @@ fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         .child(header)
         .children(instrument)
         .child(col().key("fx-rack").grow(1.0).min_h(0.0).gap(5.0).scroll(rune_ui::ScrollSpec::default()).children(slots))
-        .child(text_button("fx-add", "+ Add effect", Some(TEAL)).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx)))
+        .child(text_button("fx-add", "+ Add effect", Some(TEAL())).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx)))
 }
 
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let Some(k) = focus else {
         return match owner.and_then(|id| s.project.track(id)) {
             Some(t) => super::instrument::panel(s, t),
-            None => text("Add an effect to the master.").font(SMALL).color(FAINT),
+            None => text("Add an effect to the master.").font(SMALL).color(FAINT()),
         };
     };
     let Some(f) = s.chain(owner).get(k) else { return el() };
@@ -457,8 +457,8 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let title = row()
         .gap(8.0)
         .center_y()
-        .child(text(f.name.clone()).font(NAME).color(if f.bypass { FAINT } else { TEXT }))
-        .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT)));
+        .child(text(f.name.clone()).font(NAME).color(if f.bypass { FAINT() } else { TEXT() }))
+        .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())));
     col().grow(1.0).min_w(0.0).gap(8.0).child(title).child(body)
 }
 
