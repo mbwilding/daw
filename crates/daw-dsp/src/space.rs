@@ -90,6 +90,30 @@ const COMBS: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
 const ALLPASSES: [usize; 4] = [556, 441, 341, 225];
 const SPREAD: usize = 23;
 
+/// Seconds the reverb's tail takes to fall 60 dB at `size`, for its lows and, with
+/// `damping` taking the top off each pass, its highs.
+pub fn reverb_decay(size: f32, damping: f32) -> (f32, f32) {
+    let pass = COMBS.iter().sum::<usize>() as f32 / COMBS.len() as f32 / 44_100.0;
+    let g = 0.7 + 0.28 * size.clamp(0.0, 1.0);
+    let rt = |g: f32| -3.0 * pass / g.max(1e-3).log10();
+    (rt(g), rt(g * (1.0 - 0.4 * damping.clamp(0.0, 1.0))))
+}
+
+/// The size whose lows take `secs` to fall 60 dB: [`reverb_decay`] backwards.
+pub fn reverb_size(secs: f32) -> f32 {
+    let pass = COMBS.iter().sum::<usize>() as f32 / COMBS.len() as f32 / 44_100.0;
+    let g = 10f32.powf(-3.0 * pass / secs.max(1e-3));
+    ((g - 0.7) / 0.28).clamp(0.0, 1.0)
+}
+
+/// The damping at `size` whose highs take `secs` to fall 60 dB.
+pub fn reverb_damping(size: f32, secs: f32) -> f32 {
+    let pass = COMBS.iter().sum::<usize>() as f32 / COMBS.len() as f32 / 44_100.0;
+    let g = 0.7 + 0.28 * size.clamp(0.0, 1.0);
+    let high = 10f32.powf(-3.0 * pass / secs.max(1e-3));
+    ((1.0 - high / g) / 0.4).clamp(0.0, 1.0)
+}
+
 /// A Schroeder–Moorer reverb in the Freeverb arrangement, with a predelay.
 pub struct Reverb {
     combs: [Vec<Comb>; 2],

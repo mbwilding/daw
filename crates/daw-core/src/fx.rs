@@ -25,6 +25,22 @@ pub struct Param {
     pub log: bool,
 }
 
+/// A length in beats as a note value, such as 3/16 for three quarters of a beat, or in beats
+/// when it isn't a whole number of 64ths.
+fn note_value(beats: f32) -> String {
+    let n = (beats * 16.0).round() as u32;
+    if n == 0 || (beats * 16.0 - n as f32).abs() > 1e-3 {
+        return format!("{beats:.3} beats");
+    }
+    let mut d = 64;
+    let mut n = n;
+    while n.is_multiple_of(2) && d > 1 {
+        n /= 2;
+        d /= 2;
+    }
+    if d == 1 { format!("{n}/1") } else { format!("{n}/{d}") }
+}
+
 const fn p(name: &'static str, min: f32, max: f32, default: f32, unit: Unit, log: bool) -> Param {
     Param { name, min, max, default, unit, log }
 }
@@ -50,7 +66,7 @@ impl Param {
             Unit::Ms => format!("{value:.1} ms"),
             Unit::Ratio => format!("{value:.1}:1"),
             Unit::Percent => format!("{:.0}%", value * 100.0),
-            Unit::Beats => format!("{value:.3} beats"),
+            Unit::Beats => note_value(value),
             Unit::Plain => format!("{value:.2}"),
         }
     }
@@ -570,6 +586,11 @@ impl Builtin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delay_times_read_as_note_values() {
+        assert_eq!([0.0625, 0.75, 1.0, 1.5, 4.0, 0.7].map(note_value), ["1/64", "3/16", "1/4", "3/8", "1/1", "0.700 beats"]);
+    }
 
     #[test]
     fn every_builtin_lists_a_param_per_field_starting_at_its_default() {

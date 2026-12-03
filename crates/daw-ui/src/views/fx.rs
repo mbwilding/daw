@@ -3,7 +3,7 @@
 
 use super::instrument::knob;
 use crate::app::State;
-use crate::kit::{Gesture, NumberRange, chip, meter, text_button};
+use crate::kit::{Gesture, NumberRange, chip, text_button};
 use crate::theme::*;
 use daw_core::fx::{Builtin, Param};
 use daw_core::{Edit, FxSlot, PluginFormat, TrackId};
@@ -266,6 +266,11 @@ pub fn band_color(i: usize) -> Color {
     super::dock::hsl(((i * 47) as f32 + 165.0) % 360.0, 0.85, 0.64)
 }
 
+/// Fill between a line and a level, as triangles, so a line that dips and rises fills cleanly.
+pub fn under(sh: Shape, line: &[[f32; 2]], base: f32, color: Color) -> Shape {
+    sh.triangles(super::arrange::strip(line.iter().map(|p| (p[0], p[1].min(base), p[1].max(base)))), [color])
+}
+
 pub fn circle(sh: Shape, c: [f32; 2], r: f32, color: Color) -> Shape {
     sh.fill((0..24).map(|i| {
         let a = i as f32 / 24.0 * std::f32::consts::TAU;
@@ -345,37 +350,8 @@ pub fn param_knob(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize
     })
 }
 
-/// Which parameters stack in each column of the simpler effects' panels.
-fn columns(b: &Builtin) -> &'static [&'static [usize]] {
-    match b {
-        Builtin::Eq(_) | Builtin::Multiband(_) => &[],
-        Builtin::Compressor(_) => &[&[0, 1, 4], &[2, 3, 5]],
-        Builtin::Gate(_) => &[&[0, 4], &[1, 2, 3]],
-        Builtin::Delay(_) => &[&[0, 1, 2], &[3, 4]],
-        Builtin::Reverb(_) => &[&[0, 1, 2], &[3, 4]],
-        Builtin::Limiter(_) => &[&[0, 1, 2]],
-        Builtin::Saturation(_) => &[&[0, 1], &[2, 3]],
-    }
-}
-
-fn knobs(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
-    let grid = row().gap(6.0).children(columns(b).iter().map(|group| col().gap(6.0).children(group.iter().map(|&i| param_knob(owner, slot, b, i)))));
-    let dynamics = matches!(b, Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_));
-    let reduction = dynamics.then(|| {
-        col().gap(6.0)
-            .child(text("Gain reduction").font(TINY).color(FAINT()))
-            .child(row().w(220.0).h(10.0).radius(5.0).clip_rounded(5.0).fill(fg(0.05)).child(meter::horizontal(&s.lives.fx_down[0], 220.0, 10.0, AMBER())))
-            .child(text(format!("0 to −{CHANGE_DB:.0} dB")).font(SCALE).color(GHOST()))
-    });
-    let key = match owner {
-        Some(id) if b.keyable() => Some(sidechain(s, id, slot)),
-        _ => None,
-    };
-    row().gap(24.0).child(grid).children(reduction.map(|r| r.children(key)))
-}
-
 /// Which track drives the effect in `slot`: its own sound, or another track's.
-fn sidechain(s: &State, id: TrackId, slot: usize) -> El {
+pub fn sidechain(s: &State, id: TrackId, slot: usize) -> El {
     let p = &s.project;
     let current = s.chain(Some(id)).get(slot).and_then(|x| x.sidechain);
     let name = current.and_then(|k| p.track(k)).map_or("Its own sound".to_string(), |t| t.name.clone());
@@ -597,11 +573,15 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         };
     };
     let Some(f) = s.chain(owner).get(k) else { return el() };
+    s.lives.fx_graph.set([0.0, -60.0, 0.0]);
     let body = match &f.builtin {
         None => plugin_body(s, owner, k, f),
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
         Some(Builtin::Multiband(m)) => super::multiband::view(s, owner, k, m),
-        Some(b) => knobs(s, owner, k, b),
+        Some(b @ (Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_))) => super::dynamics::view(s, owner, k, b),
+        Some(b @ Builtin::Saturation(_)) => super::dynamics::saturation(s, owner, k, b),
+        Some(b @ Builtin::Delay(_)) => super::space::delay(s, owner, k, b),
+        Some(b @ Builtin::Reverb(_)) => super::space::reverb(s, owner, k, b),
     };
     let title = row()
         .gap(8.0)

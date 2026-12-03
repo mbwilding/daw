@@ -700,9 +700,7 @@ fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[usize], kind:
         let mut xs: Vec<f32> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).collect();
         xs.push(b);
         let path: Vec<[f32; 2]> = xs.iter().map(|&x| [x, expr_y(range, line.value_at(f.beat_at(x) - n.start))]).collect();
-        let mut fill = path.clone();
-        fill.extend([[b, base], [a, base]]);
-        sh = sh.fill(fill, tone.alpha(0.18)).stroke(path, 1.5, tone);
+        sh = super::fx::under(sh, &path, base, tone.alpha(0.18)).stroke(path, 1.5, tone);
         let spaced = line.points.windows(2).all(|w| f.x(w[1].at) - f.x(w[0].at) >= 10.0);
         for p in line.points.iter().filter(|_| spaced) {
             let x = f.x(n.start + p.at);

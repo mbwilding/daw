@@ -7,6 +7,7 @@ pub mod curve;
 pub mod browser;
 pub mod devices;
 pub mod dock;
+pub mod dynamics;
 pub mod eq;
 pub mod fx;
 pub mod multiband;
@@ -18,6 +19,7 @@ pub mod panels;
 pub mod piano;
 pub mod render;
 pub mod save;
+pub mod space;
 pub mod toolbar;
 
 use crate::app::{Screen, State};

@@ -48,6 +48,8 @@ pub struct State {
     pub eq_band: Option<usize>,
     pub eq_range: f32,
     pub eq_grab: Option<crate::views::eq::EqGrab>,
+    /// A built-in effect's display handle being dragged, and the effect as it was before.
+    pub fx_grab: Option<(u8, daw_core::Builtin)>,
     pub mb_band: Option<usize>,
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub selected: Option<TrackId>,
@@ -202,6 +204,7 @@ impl State {
             eq_band: None,
             eq_range: 18.0,
             eq_grab: None,
+            fx_grab: None,
             mb_band: None,
             mb_grab: None,
             selected: None,
@@ -1036,6 +1039,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let analysis = engine.analysis().clone();
     engine.watch(watch);
     let changes = engine.changes();
+    let watched_input = engine.watched_input();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
         for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {
@@ -1078,7 +1082,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if s.settings.ambient {
         s.lives.set_pulse(&s.project, secs, feed.playing);
     }
-    s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..])));
+    s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..], watched_input)));
     if let Some(e) = s.engine.as_ref() {
         e.keep_awake(((moving || routing) && !feed.playing) || editors);
     }
@@ -1187,6 +1191,24 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 const HEADLESS_FLAGS: [&str; 8] = ["--snap", "--trace", "--tree", "--frames", "--strip", "--first-pixels", "--list-scenes", "--video"];
 
+/// One built-in on the bass, open in the FX tab, with a drum loop's level and gain changes
+/// played into its displays.
+fn builtin_scene(s: &mut State, kind: &str) {
+    crate::demo::items(s);
+    let id = s.project.tracks[1].id;
+    s.selected = Some(id);
+    s.add_fx(Some(id), kind);
+    s.dock = Dock::Fx;
+    s.fx_focus = Some(0);
+    for k in 0..200 {
+        let t = k as f32 / 20.0;
+        let hit = (-(t.fract() * 6.0)).exp();
+        let level = 0.03 + 0.9 * hit * (0.7 + 0.3 * (t * 0.7).sin());
+        let change = -14.0 * hit.powf(0.6);
+        s.lives.apply_watch(Some((&[], &[change], level)));
+    }
+}
+
 fn fx_scene(s: &mut State) {
     use daw_core::fx::{Builtin, EqBand, FilterShape, Placement};
     crate::demo::items(s);
@@ -1223,7 +1245,7 @@ fn fx_scene(s: &mut State) {
         })
         .collect();
     for _ in 0..40 {
-        s.lives.apply_watch(Some((&music, &[])));
+        s.lives.apply_watch(Some((&music, &[], 0.0)));
     }
 }
 
@@ -1459,6 +1481,12 @@ pub fn run(options: Options) {
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
+            ("fx-compressor", |s| builtin_scene(s, "Compressor")),
+            ("fx-gate", |s| builtin_scene(s, "Gate")),
+            ("fx-limiter", |s| builtin_scene(s, "Limiter")),
+            ("fx-saturation", |s| builtin_scene(s, "Saturation")),
+            ("fx-delay", |s| builtin_scene(s, "Delay")),
+            ("fx-reverb", |s| builtin_scene(s, "Reverb")),
             ("fx-plugin", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;

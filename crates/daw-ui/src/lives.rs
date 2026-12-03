@@ -32,6 +32,15 @@ pub struct Lives {
     fx_held: RefCell<[f32; CURVE]>,
     pub fx_down: Vec<Level>,
     pub fx_up: Vec<Level>,
+    /// The watched dynamics' recent past, oldest first, four to a slot: input levels, 0 to 1
+    /// over [`HISTORY_DB`], and gain reductions, 0 to 1 over [`REDUCTION_DB`].
+    pub fx_history: [Live<[f32; 4]>; HISTORY / 4],
+    pub fx_reduction: [Live<[f32; 4]>; HISTORY / 4],
+    history: RefCell<History>,
+    /// Where the input sits on a dynamics editor's transfer curve, as an offset, and what the
+    /// editor last drew: its side, lowest dB and the gain before its detector.
+    pub fx_dot: Live<[f32; 2]>,
+    pub fx_graph: Cell<[f32; 3]>,
     pub view: Cell<f64>,
     /// For background shaders: the master level, its balance, the position in beats and 1
     /// while playing.
@@ -41,6 +50,25 @@ pub struct Lives {
 
 /// How many points the effect spectrum's curve passes through.
 pub const CURVE: usize = 64;
+
+/// Points in a dynamics editor's history of each of input level and gain reduction.
+pub const HISTORY: usize = 64;
+/// The decibels a history shows, from 0 down.
+pub const HISTORY_DB: f32 = 60.0;
+/// The gain reduction a history's full height shows.
+pub const REDUCTION_DB: f32 = 24.0;
+/// UI frames each history point covers.
+const HISTORY_FRAMES: u32 = 3;
+
+#[derive(Default)]
+struct History {
+    input: Vec<f32>,
+    reduction: Vec<f32>,
+    frames: u32,
+    loudest: f32,
+    deepest: f32,
+    smoothed: f32,
+}
 
 fn lufs_text(v: f32) -> String {
     if v.is_finite() { format!("{v:.1}").replace('-', "−") } else { "−∞".into() }
@@ -69,6 +97,11 @@ impl Lives {
             fx_held: RefCell::new([0.0; CURVE]),
             fx_down: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
             fx_up: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
+            fx_history: std::array::from_fn(|_| Live::new([0.0; 4])),
+            fx_reduction: std::array::from_fn(|_| Live::new([0.0; 4])),
+            history: RefCell::new(History { input: vec![0.0; HISTORY], reduction: vec![0.0; HISTORY], smoothed: -200.0, ..History::default() }),
+            fx_dot: Live::new([-100.0, -100.0]),
+            fx_graph: Cell::new([0.0, -60.0, 0.0]),
             view: Cell::new(0.0),
             pulse: Live::new([0.0; 4]),
             tracks: RefCell::new(HashMap::new()),
@@ -126,9 +159,10 @@ impl Lives {
         moving
     }
 
-    /// Show the watched effect's spectrum and gain changes, or clear them.
-    pub fn apply_watch(&self, watch: Option<(&[f32], &[f32])>) {
-        let (spectrum, changes) = watch.unwrap_or((&[], &[]));
+    /// Show the watched effect's spectrum, gain changes and input peak, or clear them.
+    pub fn apply_watch(&self, watch: Option<(&[f32], &[f32], f32)>) {
+        let (spectrum, changes, input) = watch.unwrap_or((&[], &[], 0.0));
+        self.follow_dynamics(input, changes.first().copied().unwrap_or(0.0));
         let mut held = self.fx_held.borrow_mut();
         let n = spectrum.len() as f32;
         for (k, h) in held.iter_mut().enumerate() {
@@ -151,5 +185,39 @@ impl Lives {
             down.set((-c).max(0.0) / full);
             up.set(c.max(0.0) / full);
         }
+    }
+
+    /// Move the transfer curve's point and scroll the level and reduction history.
+    fn follow_dynamics(&self, input: f32, change: f32) {
+        let mut h = self.history.borrow_mut();
+        let db = daw_core::mix::gain_to_db(input).max(-200.0);
+        h.smoothed = if db > h.smoothed { db } else { h.smoothed + (db - h.smoothed) * 0.25 };
+        h.loudest = h.loudest.max(db);
+        h.deepest = h.deepest.min(change);
+        h.frames += 1;
+        if h.frames >= HISTORY_FRAMES {
+            let (loudest, deepest) = (h.loudest, h.deepest);
+            h.input.remove(0);
+            h.input.push(((loudest + HISTORY_DB) / HISTORY_DB).clamp(0.0, 1.0));
+            h.reduction.remove(0);
+            h.reduction.push((-deepest / REDUCTION_DB).clamp(0.0, 1.0));
+            h.frames = 0;
+            h.loudest = -200.0;
+            h.deepest = 0.0;
+            for (slot, live) in self.fx_history.iter().enumerate() {
+                live.set(std::array::from_fn(|i| h.input[slot * 4 + i]));
+            }
+            for (slot, live) in self.fx_reduction.iter().enumerate() {
+                live.set(std::array::from_fn(|i| h.reduction[slot * 4 + i]));
+            }
+        }
+        let [side, lo, pre] = self.fx_graph.get();
+        let at = h.smoothed + pre;
+        if side <= 0.0 || at < lo {
+            self.fx_dot.set([-100.0, -100.0]);
+            return;
+        }
+        let x = |db: f32| ((db - lo) / -lo).clamp(0.0, 1.0) * side;
+        self.fx_dot.set([x(at), side - x(at + change)]);
     }
 }

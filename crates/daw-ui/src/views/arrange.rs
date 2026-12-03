@@ -609,7 +609,7 @@ fn secs_at(s: &State, x: f32) -> f64 {
 
 /// The area between a top and bottom line, from `(x, top, bottom)` columns, as triangles: a
 /// waveform drawn this way paints without being triangulated again each frame.
-fn strip(columns: impl IntoIterator<Item = (f32, f32, f32)>) -> Vec<[f32; 2]> {
+pub fn strip(columns: impl IntoIterator<Item = (f32, f32, f32)>) -> Vec<[f32; 2]> {
     let columns: Vec<_> = columns.into_iter().collect();
     columns
         .windows(2)

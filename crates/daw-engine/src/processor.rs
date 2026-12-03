@@ -86,6 +86,9 @@ pub(crate) struct Shared {
     /// The watched effect's gain changes in dB as f32 bits, and how many it has.
     pub changes: [AtomicU32; daw_dsp::METERS],
     pub change_count: AtomicU32,
+    /// The loudest peak going into the watched effect's detector since the UI last looked,
+    /// as f32 bits: its key when keyed, else its input.
+    pub watch_in: AtomicU32,
 }
 
 /// Packs a watched effect: the track's position (`None` for the master) and the chain slot.
@@ -122,6 +125,7 @@ impl Shared {
             watch: AtomicU64::new(0),
             changes: Default::default(),
             change_count: AtomicU32::new(0),
+            watch_in: AtomicU32::new(0),
         })
     }
 }
@@ -190,6 +194,10 @@ impl Click {
 fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), events: &[daw_host::Event], watch: u64, node: u64, mut taps: Option<&mut rtrb::Producer<f32>>, shared: &Shared) {
     for (k, stage) in chain.iter_mut() {
         let key = keys.0.iter().find(|key| key.stage == *k).and_then(|key| keys.1.get(key.from)?.as_deref()).map(|key| &key[..buf.len()]);
+        if watch == node | *k as u64 {
+            let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            shared.watch_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
+        }
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
                 match key {

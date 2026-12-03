@@ -9,6 +9,21 @@ fn db_fast(db: f32) -> f32 {
 }
 use daw_core::fx;
 
+/// How many dB a compressor turns a level down: nothing below the knee, `ratio` past it, and
+/// a smooth bend `knee` dB wide around the threshold.
+pub fn compression_db(threshold: f32, ratio: f32, knee: f32, level_db: f32) -> f32 {
+    let over = level_db - threshold;
+    let slope = 1.0 / ratio.max(1.0) - 1.0;
+    let w = knee.max(0.0);
+    if 2.0 * over < -w {
+        0.0
+    } else if w > 0.0 && 2.0 * over.abs() <= w {
+        slope * (over + w / 2.0).powi(2) / (2.0 * w)
+    } else {
+        slope * over
+    }
+}
+
 #[derive(Default)]
 pub struct Compressor {
     threshold: f32,
@@ -32,16 +47,7 @@ impl Compressor {
     }
 
     fn curve(&self, level_db: f32) -> f32 {
-        let over = level_db - self.threshold;
-        let slope = 1.0 / self.ratio - 1.0;
-        let w = self.knee;
-        if 2.0 * over < -w {
-            0.0
-        } else if w > 0.0 && 2.0 * over.abs() <= w {
-            slope * (over + w / 2.0).powi(2) / (2.0 * w)
-        } else {
-            slope * over
-        }
+        compression_db(self.threshold, self.ratio, self.knee, level_db)
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {

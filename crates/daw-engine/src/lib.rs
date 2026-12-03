@@ -513,6 +513,11 @@ impl Engine {
         }
     }
 
+    /// The loudest peak into the watched effect's detector since this was last asked, linear.
+    pub fn watched_input(&self) -> f32 {
+        f32::from_bits(self.shared.watch_in.swap(0, Ordering::Relaxed))
+    }
+
     /// The watched effect's gain changes in dB: one per multiband band, one for the other
     /// dynamics, none for the rest.
     pub fn changes(&self) -> Vec<f32> {

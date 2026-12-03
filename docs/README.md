@@ -54,6 +54,10 @@ Own process, in a plugin's FX panel, runs it in a `daw plugin-host` process of i
 
 A plugin with more than one stereo output, such as a drum sampler, shows "Tracks for outputs 3 to N" in the FX tab. It adds a track for each extra pair, after the plugin's track, and each plays its pair through its own effects, fader and sends. The Routing tab shows which plugin a track plays, with a button to stop. Over MCP, it's the `PluginOut` edit.
 
+## Effect editors
+
+Each built-in effect's FX panel draws what it does, with handles to drag; Shift drags finely. The compressor, gate and limiter show their transfer curve, with a dot where the input sits on it while playing, beside a history of the input level and the gain reduction hanging from the top: drag the curve's corner for threshold and ratio (range for the gate, gain and ceiling for the limiter), or the threshold line in the history. The saturation shows its curve and a sine through it. The delay lays its echoes over two bars: the first echo sets time and mix, the second feedback. The reverb draws its decay in dB, violet for the lows and cyan for the highs: drag its start for predelay and mix, and the lines for size and damping.
+
 ## Per-note expression
 
 A note can bend, press and brighten on its own while it sounds. In the MIDI editor, pick Note pitch, Note pressure or Note timbre from the lane menu and drag over a note to draw its curve; right click clears it. Selected notes win where notes overlap. The pitch lane shows ±2 semitones by default, widening to ±12 or ±48 to fit what's drawn, and the lane menu sets it. Bends also show as a line across each note in the roll.

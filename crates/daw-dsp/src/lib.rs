@@ -10,6 +10,8 @@ use daw_core::fx::Builtin;
 
 pub use biquad::{Biquad, band_response, eq_response};
 pub use multiband::regions;
+pub use dynamics::compression_db;
+pub use space::{reverb_damping, reverb_decay, reverb_size};
 
 /// How many gain readings [`Fx::changes`] can give.
 pub const METERS: usize = daw_core::fx::MB_BANDS;
