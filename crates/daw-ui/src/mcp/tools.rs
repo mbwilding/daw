@@ -57,7 +57,8 @@ pub fn all() -> Vec<Tool> {
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
-        tool("render", "Render as the Render dialog does: the whole project, the loop, a time range or each region as a file, the master mix and stems of chosen tracks (each soloed through the master), as WAV, FLAC, AAC or video, with a tail and optional peak normalising. Files are named from `path`: the mix keeps its name and regions and stems add theirs after a dash. Runs in the background unless `wait` is set; get_state's `rendering` says when it's busy.", render),
+        tool("render", "Render as the Render dialog does: the whole project, the loop, a time range or each region as a file, the master mix and stems of chosen tracks (each soloed through the master), as WAV, FLAC, AAC or video, with a tail and optional peak normalising. Files are named from `path`: the mix keeps its name and regions and stems add theirs after a dash. Runs in the background unless `wait` is set; get_state's `rendering` says when it's busy. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
+        tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
@@ -186,6 +187,8 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         "undo": s.history.undo_label(),
         "redo": s.history.redo_label(),
         "rendering": s.rendering.is_some(),
+        "render_queue": queue_json(s),
+        "render_queue_running": s.render_queue_running,
         "scanning_plugins": s.plugin_scan.is_some(),
         "loading_media": s.pending.len(),
         "audio": engine,
@@ -372,10 +375,17 @@ pub struct RenderArgs {
     /// Wait for the render to finish before answering.
     #[serde(default)]
     wait: bool,
+    /// Add it to the render queue instead of starting it.
+    #[serde(default)]
+    queue: bool,
 }
 
 fn render(s: &mut State, a: RenderArgs, _: &mut Ctx) -> Result<Value, String> {
     let started = std::time::Instant::now();
+    if a.queue {
+        let files = s.queue_render(a.spec, a.path)?;
+        return Ok(json!({ "files": files, "queued": s.render_queue.len() }));
+    }
     let paths = s.start_render(a.spec, a.path)?;
     if a.wait {
         while s.rendering.is_some() {
@@ -388,6 +398,40 @@ fn render(s: &mut State, a: RenderArgs, _: &mut Ctx) -> Result<Value, String> {
         }
     }
     Ok(json!({ "files": paths, "done": s.rendering.is_none(), "secs": started.elapsed().as_secs_f64(), "notice": s.notice }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueAction {
+    Run,
+    Clear,
+    Remove,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RenderQueueArgs {
+    action: QueueAction,
+    /// Which render `remove` takes out, from 0.
+    index: Option<usize>,
+}
+
+fn render_queue(s: &mut State, a: RenderQueueArgs, _: &mut Ctx) -> Result<Value, String> {
+    match a.action {
+        QueueAction::Run => s.run_render_queue(),
+        QueueAction::Clear => s.clear_render_queue(),
+        QueueAction::Remove => {
+            let index = a.index.ok_or("remove needs an index")?;
+            if index >= s.render_queue.len() {
+                return Err(format!("the queue has {} renders", s.render_queue.len()));
+            }
+            s.render_queue.remove(index);
+        }
+    }
+    Ok(json!({ "render_queue": queue_json(s), "running": s.render_queue_running, "rendering": s.rendering.is_some() }))
+}
+
+fn queue_json(s: &State) -> Value {
+    s.render_queue.iter().map(|q| json!({ "name": q.name, "files": q.files })).collect()
 }
 
 #[derive(Deserialize, JsonSchema)]

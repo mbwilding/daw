@@ -145,6 +145,10 @@ pub struct State {
     pub preview_playing: bool,
     pub waker: Option<Waker>,
     pub rendering: Option<std::sync::mpsc::Receiver<crate::media::RenderMsg>>,
+    /// Renders waiting to run, first to last.
+    pub render_queue: Vec<crate::media::QueuedRender>,
+    /// Whether each finished render starts the next queued one.
+    pub render_queue_running: bool,
     /// A track's render being made to freeze it.
     pub freezing: Option<crate::freeze::Freezing>,
     pub settings: Settings,
@@ -268,6 +272,8 @@ impl State {
             console_filter: TextEdit::new(""),
             console_level: 0,
             rendering: None,
+            render_queue: Vec::new(),
+            render_queue_running: false,
             freezing: None,
             settings: Settings::default(),
             settings_loaded: false,

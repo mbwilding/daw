@@ -101,7 +101,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("save", "Save")))
             .item(keyed(s, item("save-as", "Save as…")))
             .separator()
-            .item(keyed(s, item("render", "Render…")).enabled(s.project.end() > 0.0 && s.rendering.is_none()))
+            .item(keyed(s, item("render", "Render…")).enabled(s.project.end() > 0.0))
+            .item(item("render-queue", &format!("Render queue ({})", s.render_queue.len())).enabled(!s.render_queue.is_empty() && !s.render_queue_running))
+            .item(item("render-queue-clear", "Clear the render queue").enabled(!s.render_queue.is_empty()))
             .separator()
             .item(item("quit", "Quit")),
         "Edit" => PopupMenu::new()
@@ -241,6 +243,8 @@ pub enum Cmd {
     Save,
     SaveAs,
     Render,
+    RenderQueue,
+    RenderQueueClear,
     Quit,
     Undo,
     Redo,
@@ -328,6 +332,8 @@ impl Cmd {
             "save" => Cmd::Save,
             "save-as" => Cmd::SaveAs,
             "render" => Cmd::Render,
+            "render-queue" => Cmd::RenderQueue,
+            "render-queue-clear" => Cmd::RenderQueueClear,
             "quit" => Cmd::Quit,
             "undo" => Cmd::Undo,
             "redo" => Cmd::Redo,
@@ -488,6 +494,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Save => return Ran::Ui(Ui::Save),
         Cmd::SaveAs => return Ran::Ui(Ui::SaveAs),
         Cmd::Render => return Ran::Ui(Ui::Render),
+        Cmd::RenderQueue => s.run_render_queue(),
+        Cmd::RenderQueueClear => s.clear_render_queue(),
         Cmd::Quit => return Ran::Ui(Ui::Quit),
         Cmd::Recent(i) => {
             if let Err(e) = s.open_recent(i) {

@@ -458,6 +458,58 @@ mod tests {
     }
 
     #[test]
+    fn queued_renders_keep_the_project_as_it_was_and_run_in_turn() {
+        let dir = std::env::temp_dir().join(format!("daw-mcp-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let mut s = State::new();
+        let rate = s.media.rate();
+        let data: Vec<f32> = (0..rate as usize).flat_map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
+        daw_media::write_wav(&wav, rate, &data, daw_media::WavFormat::Float32).unwrap();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let a = s.project.tracks[0].id;
+        let item = daw_core::Item::audio(&wav, 0.0, 1.0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": a.0, "index": 0, "item": item } } })).0);
+        let start = std::time::Instant::now();
+        while s.media.get(&wav).is_none() {
+            assert!(start.elapsed().as_secs() < 20, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.media_poll();
+        }
+        let render = |s: &mut State, name: &str, queue: bool| call(s, "render", json!({ "path": dir.join(name), "format": "wav32", "tail": 0.0, "queue": queue }));
+        assert!(!render(&mut s, "Loud", true).0);
+        s.edit("Volume", daw_core::Edit::Volume { id: a, db: -12.0 });
+        assert!(!render(&mut s, "Quiet", true).0);
+        let (_, text) = call(&mut s, "get_state", json!({}));
+        let state: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(state["render_queue"].as_array().map(Vec::len), Some(2));
+        assert!(!dir.join("Loud.wav").exists(), "queueing doesn't start anything");
+        let (err, text) = call(&mut s, "render_queue", json!({ "action": "run" }));
+        assert!(!err, "{text}");
+        assert!(s.rendering.is_some());
+        assert!(!render(&mut s, "Later", false).0, "a render asked for while busy joins the queue");
+        assert_eq!(s.render_queue.len(), 2);
+        let start = std::time::Instant::now();
+        while s.rendering.is_some() {
+            assert!(start.elapsed().as_secs() < 60, "timed out");
+            if !s.render_poll() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        assert!(s.render_queue.is_empty() && !s.render_queue_running, "{:?}", s.notice);
+        let peak = |name: &str| {
+            let c = daw_media::decode(&dir.join(name), rate).unwrap();
+            (0..c.frames()).map(|f| c.frame(f).unwrap()[0].abs()).fold(0.0f32, f32::max)
+        };
+        let (loud, quiet, later) = (peak("Loud.wav"), peak("Quiet.wav"), peak("Later.wav"));
+        assert!(loud > 0.3, "{loud}");
+        assert!((quiet / loud - daw_core::mix::db_to_gain(-12.0)).abs() < 0.02, "the second render kept the quieter track: {loud} {quiet}");
+        assert!((later - quiet).abs() < 1e-3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_menu_command_can_be_listed() {
         let mut s = State::new();
         let (err, text) = call(&mut s, "command", json!({}));

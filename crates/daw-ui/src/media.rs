@@ -436,18 +436,74 @@ impl State {
         }
     }
 
-    /// Start rendering the files `spec` makes, named from `base`, on a thread of their own.
-    /// Returns where they will go.
+    /// Start rendering the files `spec` makes, named from `base`, on a thread of their own, or
+    /// queue it to follow the render already running. Returns where they will go.
     pub fn start_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
         if self.rendering.is_some() {
-            return Err("A render is already running".into());
-        }
-        let jobs = daw_core::render::plan(&self.project, &spec, &base)?;
-        if let Some(dir) = base.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+            let paths = self.queue_render(spec, base)?;
+            self.render_queue_running = true;
+            self.notice = Some(format!("Queued to render after the current one ({} waiting)", self.render_queue.len()));
+            return Ok(paths);
         }
         self.capture_plugins();
         let project = self.project.clone();
+        let paths = self.start_render_of(&project, spec.clone(), base)?;
+        self.render_spec = spec;
+        Ok(paths)
+    }
+
+    /// Put a render in the queue with the project as it is now. Returns where it will go.
+    pub fn queue_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
+        let jobs = daw_core::render::plan(&self.project, &spec, &base)?;
+        self.capture_plugins();
+        let name = base.file_stem().map_or_else(|| "Render".into(), |n| n.to_string_lossy().into_owned());
+        let files: Vec<PathBuf> = jobs.into_iter().map(|j| j.path).collect();
+        self.render_queue.push(QueuedRender { name, spec: spec.clone(), base, project: self.project.clone(), files: files.clone() });
+        self.render_spec = spec;
+        Ok(files)
+    }
+
+    /// Render everything queued, one after another, after any render already running.
+    pub fn run_render_queue(&mut self) {
+        if self.render_queue.is_empty() {
+            return;
+        }
+        self.render_queue_running = true;
+        if self.rendering.is_none() {
+            self.next_queued();
+        }
+    }
+
+    pub fn clear_render_queue(&mut self) {
+        self.render_queue.clear();
+        self.render_queue_running = false;
+    }
+
+    /// Start the first queued render. A queued render that can't start stays first and stops
+    /// the queue.
+    fn next_queued(&mut self) {
+        let Some(q) = self.render_queue.first() else {
+            self.render_queue_running = false;
+            return;
+        };
+        let (project, spec, base) = (q.project.clone(), q.spec.clone(), q.base.clone());
+        match self.start_render_of(&project, spec, base) {
+            Ok(_) => {
+                self.render_queue.remove(0);
+            }
+            Err(e) => {
+                self.render_queue_running = false;
+                self.notice = Some(format!("The render queue stopped: {e}"));
+            }
+        }
+    }
+
+    fn start_render_of(&mut self, project: &daw_core::Project, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
+        let jobs = daw_core::render::plan(project, &spec, &base)?;
+        if let Some(dir) = base.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
+        }
+        let project = project.clone();
         let catalog = self.catalog.clone();
         let rate = self.media.rate();
         let mut clips = std::collections::HashMap::new();
@@ -506,7 +562,6 @@ impl State {
             .expect("spawn render thread");
         self.rendering = Some(rx);
         self.render_progress = 0.0;
-        self.render_spec = spec;
         self.notice = Some("Rendering…".into());
         Ok(paths)
     }
@@ -524,17 +579,38 @@ impl State {
                 }
                 RenderMsg::Done(result) => {
                     self.rendering = None;
+                    let failed = result.is_err();
                     self.notice = Some(match result {
                         Ok((paths, secs)) if paths.len() == 1 => format!("Rendered {secs:.1} s to {}", paths[0].display()),
                         Ok((paths, secs)) => format!("Rendered {} files, {secs:.1} s in all, to {}", paths.len(), paths[0].parent().map_or(String::new(), |d| d.display().to_string())),
                         Err(e) => format!("Render failed: {e}"),
                     });
+                    if self.render_queue_running {
+                        if failed {
+                            self.render_queue_running = false;
+                        } else {
+                            let done = self.notice.take();
+                            self.next_queued();
+                            if self.rendering.is_some() {
+                                self.notice = done.map(|d| format!("{d}; {} more queued", self.render_queue.len() + 1));
+                            }
+                        }
+                    }
                     break;
                 }
             }
         }
         changed
     }
+}
+
+/// A render waiting its turn, with the project as it was when it was queued.
+pub struct QueuedRender {
+    pub name: String,
+    pub spec: daw_core::render::RenderSpec,
+    pub base: PathBuf,
+    pub project: daw_core::Project,
+    pub files: Vec<PathBuf>,
 }
 
 /// News from a render's thread.

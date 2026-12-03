@@ -1,7 +1,7 @@
 //! The render dialog: what stretch of time, the mix or stems, the format, and where it goes.
 
 use crate::app::State;
-use crate::kit::{self, label};
+use crate::kit::{self, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::render::{Bounds, RenderFormat, RenderSpec};
 use rune_ui::{El, FileDialogOptions, PopupMenu, Tx, col, el, row, text, text_input};
@@ -61,6 +61,15 @@ impl State {
             Err(e) => self.notice = Some(e),
         }
     }
+
+    /// Queue what the dialog shows and leave it open for the next one.
+    pub fn queue_render_dialog(&mut self) {
+        let Some((spec, base)) = self.render_choice() else { return };
+        match self.queue_render(spec, base) {
+            Ok(files) => self.notice = Some(format!("Queued {}, {} in the queue", if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) }, self.render_queue.len())),
+            Err(e) => self.notice = Some(e),
+        }
+    }
 }
 
 fn dialog(s: &mut State) -> Option<&mut RenderDialog> {
@@ -98,6 +107,38 @@ fn picker(key: &str, value: String, options: Vec<(String, String)>, current: Str
                 }
             });
         })
+}
+
+/// The renders waiting, each removable, and a button to run them.
+fn queue(s: &State) -> Option<El> {
+    if s.render_queue.is_empty() {
+        return None;
+    }
+    let rows = s.render_queue.iter().enumerate().map(|(k, q)| {
+        let files = if q.files.len() == 1 { q.files[0].display().to_string() } else { format!("{} files in {}", q.files.len(), q.files[0].parent().map_or(String::new(), |d| d.display().to_string())) };
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(text(format!("{}.", k + 1)).font(MONO).color(DIM()))
+            .child(col().grow(1.0).min_w(0.0).child(text(q.name.clone()).font(BODY).color(TEXT()).truncate()).child(text(files).font(SMALL).color(DIM()).truncate()))
+            .child(ghost_button(&format!("render-queue-remove-{k}"), icon::CLOSE, 24.0, "Take this render out of the queue").on_press(move |s: &mut State| {
+                if k < s.render_queue.len() {
+                    s.render_queue.remove(k);
+                }
+            }))
+    });
+    let running = s.render_queue_running;
+    let run = kit::text_button("render-queue-run", if running { "Queue running" } else { "Render queue" }, Some(TEAL()));
+    let run = if running { run.opacity(0.5) } else { run.on_press(|s: &mut State| s.run_render_queue()) };
+    Some(
+        col()
+            .w_full()
+            .gap(6.0)
+            .child(label(&format!("Queue, {}", s.render_queue.len())))
+            .child(col().w_full().gap(6.0).max_h(160.0).scroll(rune_ui::ScrollSpec::default()).children(rows))
+            .child(row().w_full().gap(10.0).justify_end().child(kit::text_button("render-queue-clear", "Clear", None).on_press(|s: &mut State| s.clear_render_queue())).child(run)),
+    )
 }
 
 fn field(name: &str, control: El) -> El {
@@ -140,7 +181,8 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         Some(Err(e)) => (format!("Can't render: {e}"), AMBER_TEXT()),
         None => (String::new(), DIM()),
     };
-    let ready = matches!(plan, Some(Ok(_))) && s.rendering.is_none();
+    let ready = matches!(plan, Some(Ok(_)));
+    let busy = s.rendering.is_some();
     let replaces = match &plan {
         Some(Ok(jobs)) => jobs.iter().filter(|j| j.path.exists()).count(),
         _ => 0,
@@ -233,6 +275,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .child(field("Normalise", picker("render-normalise", d.spec.normalise.map_or("Off".into(), |db| format!("Peak at {db} dBFS")), peaks, d.spec.normalise.map_or("off".into(), |db| db.to_string()), |d, id| d.spec.normalise = id.parse().ok())))
         .child(text(summary.0).font(SMALL).color(summary.1).wrap().max_w(520.0))
         .children((replaces > 0).then(|| text(if replaces == 1 { "One file is already there and will be replaced.".to_string() } else { format!("{replaces} files are already there and will be replaced.") }).font(SMALL).color(AMBER_TEXT())))
+        .children(queue(s))
         .child(
             row()
                 .w_full()
@@ -240,7 +283,11 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
                 .justify_end()
                 .child(kit::text_button("render-cancel", "Cancel", None).on_press(|s: &mut State| s.render_dialog = None))
                 .child({
-                    let b = kit::text_button("render-confirm", "Render", Some(CYAN()));
+                    let b = kit::text_button("render-queue-add", "Add to queue", None);
+                    if ready { b.on_press(|s: &mut State| s.queue_render_dialog()) } else { b.opacity(0.5) }
+                })
+                .child({
+                    let b = kit::text_button("render-confirm", if busy { "Render next" } else { "Render" }, Some(CYAN()));
                     if ready { b.on_press(|s: &mut State| s.confirm_render_dialog()) } else { b.opacity(0.5) }
                 }),
         );

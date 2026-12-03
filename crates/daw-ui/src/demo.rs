@@ -204,7 +204,12 @@ pub fn render(s: &mut State) {
     s.selection = Some((4.0, 12.0));
     s.render_name = rune_ui::TextEdit::new("Demo song");
     let spec = daw_core::render::RenderSpec { bounds: daw_core::render::Bounds::Regions, format: daw_core::render::RenderFormat::Flac24, normalise: Some(-1.0), ..Default::default() };
-    s.render_dialog = Some(crate::views::render::RenderDialog { spec, folder: std::env::temp_dir().join("Renders"), stems: crate::views::render::Stems::All });
+    let folder = std::env::temp_dir().join("Renders");
+    for (name, files) in [("Demo song - master", 1), ("Demo song - stems", 6)] {
+        let files = (0..files).map(|k| folder.join(format!("{name} {k}.wav"))).collect();
+        s.render_queue.push(crate::media::QueuedRender { name: name.into(), spec: spec.clone(), base: folder.join(name), project: s.project.clone(), files });
+    }
+    s.render_dialog = Some(crate::views::render::RenderDialog { spec, folder, stems: crate::views::render::Stems::All });
 }
 
 /// A file dragged over the bass track before anything is known of it, and one dropped on the
