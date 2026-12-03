@@ -112,3 +112,18 @@ fn sends_reach_their_bus_before_or_after_the_fader() {
     p.track_mut(bus).unwrap().mute = true;
     assert!(render(&p).iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-5), "a muted bus drops the send, not the track");
 }
+
+#[test]
+fn plugin_latency_is_compensated_across_tracks() {
+    let mut l = vec![0.0f32; RATE as usize];
+    l[1000] = 0.1;
+    let click = Arc::new(Clip::from_planes("click", RATE, [l.clone(), l]));
+    let clips: HashMap<PathBuf, Arc<Clip>> = [(click.path.clone(), click)].into_iter().collect();
+    let mut p = Project::default();
+    let slow = track(&mut p, vec![Item::audio("click", 0.0, 1.0)]);
+    track(&mut p, vec![Item::audio("click", 0.0, 1.0)]);
+    p.track_mut(slow).unwrap().fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+    let out = daw_engine::render(&p, RATE, &Default::default(), |q| clips.get(q).cloned(), |_| {});
+    let heard: Vec<usize> = out.as_chunks::<2>().0.iter().enumerate().filter(|(_, f)| f[0].abs() > 1e-4).map(|(i, _)| i).collect();
+    assert_eq!(heard, vec![1000], "both tracks land together where the item says");
+}

@@ -898,13 +898,14 @@ fn console(s: &mut State, a: ConsoleArgs, _: &mut Ctx) -> Result<Value, String> 
     let lines = crate::console::lines(a.limit.unwrap_or(100), level, a.filter.as_deref().unwrap_or(""));
     let engine = s.engine.as_mut().map(|e| {
         let info = e.info().clone();
-        let (dropouts, overruns, buffer, generation) = (e.dropouts(), e.overruns(), e.buffer_frames(), e.generation());
+        let (dropouts, overruns, buffer, generation, latency) = (e.dropouts(), e.overruns(), e.buffer_frames(), e.generation(), e.latency());
         let feed = e.feed();
         json!({
             "device": info.name,
             "host": info.host,
             "sample_rate": info.sample_rate,
             "buffer_frames": buffer,
+            "plugin_latency_frames": latency,
             "load": feed.load,
             "late_blocks": feed.misses,
             "dropouts": dropouts,

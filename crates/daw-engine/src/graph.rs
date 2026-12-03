@@ -62,6 +62,73 @@ pub struct Node {
     /// MIDI for the track's plugins in the block being worked out, with room set aside so the
     /// audio thread never grows it. Empty with no room when the track has no plugins.
     pub events: Vec<daw_host::Event>,
+    /// Holds back the track's own items, instrument and input to line up with folder children
+    /// or sends that reach it later through plugins with latency.
+    pub source_delay: Option<Delay>,
+    /// Holds back the track's output to its folder or the master, to line up with slower paths.
+    pub out_delay: Option<Delay>,
+    /// Frames of plugin latency from the track's sources to its output.
+    pub latency: usize,
+}
+
+/// A fixed delay in frames, for plugin delay compensation.
+pub struct Delay {
+    buf: Box<[[f32; 2]]>,
+    at: usize,
+}
+
+impl Delay {
+    pub fn new(frames: usize) -> Option<Delay> {
+        (frames > 0).then(|| Delay { buf: vec![[0.0; 2]; frames].into_boxed_slice(), at: 0 })
+    }
+
+    /// Put a frame in and take out the one from `frames` ago.
+    #[inline]
+    pub fn push(&mut self, f: [f32; 2]) -> [f32; 2] {
+        let out = std::mem::replace(&mut self.buf[self.at], f);
+        self.at = if self.at + 1 == self.buf.len() { 0 } else { self.at + 1 };
+        out
+    }
+
+    /// Delay interleaved stereo in place.
+    pub fn run(&mut self, x: &mut [f32]) {
+        for f in x.as_chunks_mut::<2>().0 {
+            *f = self.push(*f);
+        }
+    }
+}
+
+/// Line up every path through the graph so that sound meeting at a folder, a send's target or
+/// the master arrives together, whatever latency its plugins add on the way. `latency` gives
+/// each running stage's delay in frames.
+pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
+    let slots = g.buffers.len();
+    let mut arrive = vec![0usize; slots];
+    let mut master = 0usize;
+    let mut out = vec![0usize; g.nodes.len()];
+    for (k, node) in g.nodes.iter_mut().enumerate() {
+        let own: usize = node.fx.iter().map(|(_, s)| latency(s)).sum();
+        node.latency = own;
+        out[k] = arrive[node.slot] + own;
+        match node.parent.filter(|&p| p != node.slot) {
+            Some(p) => arrive[p] = arrive[p].max(out[k]),
+            None => master = master.max(out[k]),
+        }
+        for s in &node.sends {
+            arrive[s.slot] = arrive[s.slot].max(out[k]);
+        }
+    }
+    for (k, node) in g.nodes.iter_mut().enumerate() {
+        let sources = !node.items.is_empty() || node.instrument.is_some() || node.input.is_some();
+        node.source_delay = if sources { Delay::new(arrive[node.slot]) } else { None };
+        let to = node.parent.filter(|&p| p != node.slot).map_or(master, |p| arrive[p]);
+        node.out_delay = Delay::new(to - out[k]);
+        for s in node.sends.iter_mut() {
+            s.delay = Delay::new(arrive[s.slot] - out[k]);
+        }
+        node.latency = out[k];
+    }
+    g.latency = master + g.master_fx.iter().map(|(_, s)| latency(s)).sum::<usize>();
 }
 
 /// How many MIDI events a track's plugins can hear in one block.
@@ -72,6 +139,7 @@ pub struct Send {
     pub slot: usize,
     pub gain: [f32; 2],
     pub pre: bool,
+    pub delay: Option<Delay>,
 }
 
 /// An automation lane the audio thread plays: volume, pan, mute, or a built-in effect's
@@ -227,6 +295,8 @@ pub struct Graph {
     pub armed: bool,
     pub master_fx: Vec<(usize, Stage)>,
     pub click: ClickSpec,
+    /// Frames of plugin latency from the sources to the output, at its longest path.
+    pub latency: usize,
 }
 
 /// One metronome sound: a sample when it's loaded, else a tone.
@@ -332,10 +402,10 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let to = project.index_of(s.to).filter(|&j| j < count && rank[j] > rank[slot])?;
                     let g = mix::db_to_gain(s.level_db);
                     let [l, r] = mix::pan_gains(s.pan);
-                    Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader })
+                    Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }) })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0 })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -359,6 +429,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         loop_whole: whole,
         master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm, plugins),
         click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),
+        latency: 0,
     }
 }
 

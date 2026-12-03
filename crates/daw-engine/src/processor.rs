@@ -631,6 +631,11 @@ impl Processor {
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let (t0, t1) = (self.pos as f64 / g.sample_rate, (self.pos + n as i64) as f64 / g.sample_rate);
+        for node in g.nodes.iter_mut() {
+            if let Some(d) = node.source_delay.as_mut() {
+                d.run(&mut g.buffers[node.slot][..n * 2]);
+            }
+        }
         for k in 0..g.nodes.len() {
             let node = &mut g.nodes[k];
             let (g0, g1) = if node.auto.is_empty() {
@@ -644,10 +649,9 @@ impl Processor {
             let mut peak = [0.0f32; 2];
             run_chain(&mut node.fx, &mut g.buffers[slot][..n * 2], &node.events, watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
             node.events.clear();
-            if node.audible {
-                for s in node.sends.iter().filter(|s| s.pre) {
-                    mix_into(&mut g.buffers, slot, s.slot, n, s.gain);
-                }
+            let audible = node.audible;
+            for s in node.sends.iter_mut().filter(|s| s.pre && (audible || s.delay.is_some())) {
+                mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
             }
             {
                 let buf = &mut g.buffers[slot][..n * 2];
@@ -663,17 +667,27 @@ impl Processor {
             let held = &mut self.peaks[slot];
             held[0] = held[0].max(peak[0]);
             held[1] = held[1].max(peak[1]);
-            let node = &g.nodes[k];
-            if node.audible {
-                for s in node.sends.iter().filter(|s| !s.pre) {
-                    mix_into(&mut g.buffers, slot, s.slot, n, s.gain);
-                }
+            let node = &mut g.nodes[k];
+            for s in node.sends.iter_mut().filter(|s| !s.pre && (audible || s.delay.is_some())) {
+                mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
             }
             match parent {
-                Some(p) if p != slot => mix_into(&mut g.buffers, slot, p, n, [1.0; 2]),
+                Some(p) if p != slot => mix_into(&mut g.buffers, slot, p, n, [1.0; 2], node.out_delay.as_mut()),
                 _ => {
-                    for (i, s) in mix.iter_mut().enumerate() {
-                        *s += g.buffers[slot][i];
+                    let src = &g.buffers[slot][..n * 2];
+                    match node.out_delay.as_mut() {
+                        Some(d) => {
+                            for (m, f) in mix.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
+                                let o = d.push(*f);
+                                m[0] += o[0];
+                                m[1] += o[1];
+                            }
+                        }
+                        None => {
+                            for (m, s) in mix.iter_mut().zip(src) {
+                                *m += s;
+                            }
+                        }
                     }
                 }
             }
@@ -774,8 +788,9 @@ impl Processor {
     }
 }
 
-/// Add `from`'s first `n` frames, scaled by `gain`, into `to`.
-fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usize, gain: [f32; 2]) {
+/// Add `from`'s first `n` frames, scaled by `gain` and through `delay` when there is one, into
+/// `to`.
+fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usize, gain: [f32; 2], delay: Option<&mut crate::graph::Delay>) {
     if from == to {
         return;
     }
@@ -786,8 +801,20 @@ fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usi
         let (lo, hi) = buffers.split_at_mut(from);
         (&hi[0], &mut lo[to])
     };
-    for (d, s) in dst[..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0) {
-        d[0] += s[0] * gain[0];
-        d[1] += s[1] * gain[1];
+    let pairs = dst[..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0);
+    match delay {
+        Some(line) => {
+            for (d, s) in pairs {
+                let o = line.push([s[0] * gain[0], s[1] * gain[1]]);
+                d[0] += o[0];
+                d[1] += o[1];
+            }
+        }
+        None => {
+            for (d, s) in pairs {
+                d[0] += s[0] * gain[0];
+                d[1] += s[1] * gain[1];
+            }
+        }
     }
 }

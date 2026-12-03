@@ -10,7 +10,8 @@ const CHUNK: usize = 4096;
 
 /// Render the whole project to interleaved stereo, faster than real time, with the
 /// metronome and loop off. Plugins load from `catalog` with the settings the project saved.
-/// `progress` hears 0 to 1 as it goes.
+/// Plugin latency is taken off the front, so sound lines up with the timeline. `progress` hears
+/// 0 to 1 as it goes.
 pub fn render(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, mut progress: impl FnMut(f32)) -> Vec<f32> {
     let project = Project { metronome: false, looping: false, ..project.clone() };
     let frames = ((project.end() + TAIL_SECS) * rate as f64).ceil() as usize;
@@ -21,7 +22,8 @@ pub fn render(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: 
     engine.set_catalog(catalog.clone());
     engine.sync(&project, clips);
     engine.play();
-    let mut out = vec![0.0f32; frames * 2];
+    let skip = engine.latency();
+    let mut out = vec![0.0f32; (frames + skip) * 2];
     let chunks = out.len().div_ceil(CHUNK * 2).max(1);
     for (k, chunk) in out.chunks_mut(CHUNK * 2).enumerate() {
         let (a, b) = ((k * CHUNK) as i64, (k * CHUNK + chunk.len() / 2) as i64);
@@ -36,5 +38,6 @@ pub fn render(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: 
         engine.poll();
         progress((k + 1) as f32 / chunks as f32);
     }
+    out.drain(..skip * 2);
     out
 }

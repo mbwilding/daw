@@ -352,7 +352,7 @@ fn console(s: &State) -> El {
         .child(row().gap(18.0).child(fact("Rate", rate)).child(fact("Buffer", buffer)))
         .child(row().gap(18.0).child(fact("DSP load", format!("{:.0}%", c.load * 100.0))).child(fact("Frame", format!("{:.1} ms", c.frame_ms))))
         .child(row().gap(18.0).child(fact("Late blocks", c.misses.to_string())).child(fact("Dropouts", c.dropouts.to_string())))
-        .child(fact("Graph", format!("generation {}", c.generation)));
+        .child(row().gap(18.0).child(fact("Graph", format!("generation {}", c.generation))).child(fact("Compensation", s.engine.as_ref().map_or("–".to_string(), |e| format!("{:.1} ms", e.latency() as f64 * 1000.0 / e.sample_rate().max(1.0))))));
     let level = LEVELS[s.console_level.min(LEVELS.len() - 1)].1;
     let lines = crate::console::lines(400, level, &s.console_filter.text);
     let empty = lines.is_empty();

@@ -62,6 +62,7 @@ pub struct Engine {
     plugins: HashMap<u64, daw_host::Plugin>,
     /// Why a plugin slot couldn't start, by instance key, until the catalog changes.
     failed: HashMap<u64, String>,
+    latency: usize,
     /// Plugins changed since their settings were last written to the project.
     stale: HashSet<u64>,
     plugins_changed: bool,
@@ -134,6 +135,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         catalog: daw_host::Catalog::default(),
         plugins: HashMap::new(),
         failed: HashMap::new(),
+        latency: 0,
         stale: HashSet::new(),
         plugins_changed: false,
     };
@@ -247,6 +249,11 @@ impl Engine {
         self.generation
     }
 
+    /// Frames of plugin latency on the longest path to the output, as of the last sync.
+    pub fn latency(&self) -> usize {
+        self.latency
+    }
+
     /// Recompile the render graph from the project and hand it to the audio thread. `clips`
     /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
     pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
@@ -274,6 +281,12 @@ impl Engine {
             }
         });
         g.click = graph::ClickSpec::new(&self.metronome, rate, &clips);
+        graph::compensate(&mut g, &mut |stage| match stage {
+            graph::Stage::Builtin(fx) => fx.latency(),
+            graph::Stage::Plugin { key, bypass: false, .. } => hosted.get_mut(key).map_or(0, |p| p.latency() as usize),
+            graph::Stage::Plugin { .. } => 0,
+        });
+        self.latency = g.latency;
         hosted.retain(|k, _| seen.contains(k));
         failed.retain(|k, _| seen.contains(k));
         self.stale.retain(|k| seen.contains(k));
