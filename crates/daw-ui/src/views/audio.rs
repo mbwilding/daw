@@ -36,6 +36,9 @@ impl AudioDialog {
 }
 
 fn picker(key: &str, value: String, options: Vec<(String, String)>, current: String, pick: fn(&mut AudioDialog, &str)) -> El {
+    if options.len() < 2 {
+        return row().key(key).w(280.0).h(32.0).px(10.0).center_y().radius(8.0).border(1.0, fg(0.06)).label(value.clone()).child(text(value).font(BODY).color(TEXT_2()).truncate());
+    }
     let anchor = key.to_string();
     row()
         .key(key)
@@ -61,6 +64,17 @@ fn picker(key: &str, value: String, options: Vec<(String, String)>, current: Str
         })
 }
 
+/// The buffer sizes to offer within the device's range: the usual powers of two, or the
+/// range's ends when none of them fit.
+fn buffer_sizes(lo: u32, hi: u32) -> Vec<u32> {
+    let sizes: Vec<u32> = BUFFERS.into_iter().filter(|b| (lo..=hi).contains(b)).collect();
+    match sizes.is_empty() {
+        true if lo == hi => vec![lo],
+        true => vec![lo, hi],
+        false => sizes,
+    }
+}
+
 fn field(name: &str, control: El) -> El {
     row().w_full().gap(16.0).center_y().justify_between().child(text(name.to_string()).font(BODY).color(TEXT_2())).child(control)
 }
@@ -75,7 +89,8 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
     let rates: Vec<(String, String)> = std::iter::once((DEFAULT.to_string(), "Device default".to_string())).chain(device.into_iter().flat_map(|x| &x.rates).map(|r| (r.to_string(), format!("{:.1} kHz", *r as f32 / 1000.0)))).collect();
     let rate = d.draft.sample_rate.or_else(|| s.engine.as_ref().map(|e| e.info().sample_rate)).unwrap_or(48_000);
     let (lo, hi) = device.and_then(|x| x.buffer).unwrap_or((0, u32::MAX));
-    let buffers: Vec<(String, String)> = BUFFERS.into_iter().filter(|b| (lo..=hi).contains(b)).map(|b| (b.to_string(), format!("{b} samples · {:.1} ms", b as f32 / rate as f32 * 1000.0))).collect();
+    let sizes = buffer_sizes(lo, hi);
+    let buffers: Vec<(String, String)> = sizes.iter().map(|&b| (b.to_string(), format!("{b} samples · {:.1} ms", b as f32 / rate as f32 * 1000.0))).collect();
 
     let host_name = d.draft.host.clone().unwrap_or_else(|| format!("System default ({})", host.map_or("none", |h| h.id.as_str())));
     let device_name = match &d.draft.device {
@@ -83,7 +98,8 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         None => format!("System default ({})", device.map_or("none", |x| x.name.as_str())),
     };
     let rate_name = d.draft.sample_rate.map_or("Device default".to_string(), |r| format!("{:.1} kHz", r as f32 / 1000.0));
-    let buffer = d.draft.buffer.unwrap_or(256);
+    let buffer = d.draft.buffer.unwrap_or(256).clamp(lo, hi);
+    let fixed = (sizes.len() == 1).then(|| format!("This device sets its own buffer size of {buffer} samples."));
     let buffer_name = format!("{buffer} samples · {:.1} ms", buffer as f32 / rate as f32 * 1000.0);
 
     let running = match s.engine.as_ref() {
@@ -116,6 +132,7 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .child(field("Buffer size", picker("audio-buffer", buffer_name, buffers, buffer.to_string(), |d, id| d.draft.buffer = id.parse().ok())))
         .child(text(running).font(SMALL).color(DIM()))
         .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT())))
+        .children(fixed.map(|f| text(f).font(SMALL).color(DIM())))
         .child(text("Smaller buffers lower latency but need more CPU headroom. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))
         .child(
             row()
@@ -126,4 +143,17 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
                 .child(kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())),
         );
     el().key("audio-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.audio_dialog = None).child(card)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::buffer_sizes;
+
+    #[test]
+    fn a_device_that_fixes_its_buffer_still_offers_that_size() {
+        assert_eq!(buffer_sizes(80, 80), vec![80]);
+        assert_eq!(buffer_sizes(100, 120), vec![100, 120]);
+        assert_eq!(buffer_sizes(64, 512), vec![64, 128, 256, 512]);
+        assert_eq!(buffer_sizes(0, u32::MAX).len(), 7);
+    }
 }

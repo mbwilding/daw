@@ -966,6 +966,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 /// Space plays and pauses wherever focus is, ahead of a focused button that would otherwise
 /// take it as a press. Text fields keep it for typing.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd {
+        return true;
+    }
     let space = matches!(&e.key, Key::Text(t) if t == " ") && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt;
     if !space || tx.text_focused() {
         return false;
