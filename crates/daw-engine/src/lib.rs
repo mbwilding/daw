@@ -33,6 +33,7 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 const FALLBACK_RATE: u32 = 48_000;
 
 pub struct Engine {
+    metronome: daw_core::settings::Metronome,
     commands: rtrb::Producer<Command>,
     queued: VecDeque<Command>,
     garbage: rtrb::Consumer<Garbage>,
@@ -106,6 +107,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
     let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx));
     let engine = Engine {
+        metronome: Default::default(),
         commands,
         queued: VecDeque::new(),
         garbage,
@@ -271,6 +273,7 @@ impl Engine {
                 }
             }
         });
+        g.click = graph::ClickSpec::new(&self.metronome, rate, &clips);
         hosted.retain(|k, _| seen.contains(k));
         failed.retain(|k, _| seen.contains(k));
         self.stale.retain(|k| seen.contains(k));
@@ -285,6 +288,11 @@ impl Engine {
             s.graph(&g);
         }
         self.send(Command::Graph(Box::new(g)));
+    }
+
+    /// How the metronome sounds from the next `sync` on.
+    pub fn set_metronome(&mut self, m: &daw_core::settings::Metronome) {
+        self.metronome = m.clone();
     }
 
     /// Audition a clip straight to the output, past the master fader, or stop with `None`.
@@ -685,19 +693,24 @@ mod tests {
     }
 
     #[test]
-    fn master_fader_silences_the_click() {
+    fn the_click_skips_the_master_and_follows_its_settings() {
         let mut project = Project::default();
         Edit::MasterVolume { db: -150.0 }.apply(&mut project).unwrap();
         let (mut engine, mut p) = Engine::offline(&project, 48_000);
         engine.play();
-        assert_eq!(peak(&run(&mut p, 2048)), 0.0);
-        let mut project = project.clone();
-        project.master.volume_db = 0.0;
+        let loud = peak(&run(&mut p, 2048));
+        assert!(loud > 0.05, "the master fader doesn't touch the click");
+        assert_eq!(engine.feed().master, [0.0; 2], "nor does the master meter see it");
+        let quiet = daw_core::settings::Metronome { volume_db: -30.0, ..Default::default() };
+        engine.set_metronome(&quiet);
         engine.sync(&project, |_| None);
         engine.seek(0.49);
-        assert!(peak(&run(&mut p, 2048)) > 0.05);
-        let generation = engine.generation();
-        assert_eq!(engine.feed().generation, generation);
+        let soft = peak(&run(&mut p, 2048));
+        assert!(soft > 0.0 && soft < loud / 10.0, "{soft} vs {loud}");
+        engine.set_metronome(&daw_core::settings::Metronome { during_playback: false, ..Default::default() });
+        engine.sync(&project, |_| None);
+        engine.seek(0.49);
+        assert_eq!(peak(&run(&mut p, 2048)), 0.0, "off during playback");
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub mod eq;
 pub mod fx;
 pub mod multiband;
 pub mod menus;
+pub mod metronome;
 pub mod instrument;
 pub mod mixer;
 pub mod piano;
@@ -230,6 +231,9 @@ pub fn root(s: &State, z: Sizes) -> El {
                     .child(crate::kit::text_button("discard-recovery", "Discard", None).on_press(|s: &mut State| s.discard_recovery())),
             ),
         );
+    }
+    if s.metronome_open {
+        root = root.child(metronome::view(s));
     }
     if let Some(d) = &s.audio_dialog {
         root = root.child(audio::view(s, d));

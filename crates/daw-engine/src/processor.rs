@@ -121,7 +121,6 @@ impl Shared {
     }
 }
 
-const CLICK_SECS: f32 = 0.035;
 pub(crate) const PREVIEW_GAIN: f32 = 0.7;
 
 /// An equal power fade from 0 to 1 over `x` in 0..1, flat past 1.
@@ -130,27 +129,48 @@ fn curve(x: f32) -> f32 {
     if x >= 1.0 { 1.0 } else { (x.max(0.0) * std::f32::consts::FRAC_PI_2).sin() }
 }
 
+/// The metronome sounding: which voice and how far into it.
 struct Click {
     at: usize,
-    len: usize,
-    freq: f32,
+    voice: usize,
     sample_rate: f32,
 }
 
 impl Click {
-    fn trigger(&mut self, downbeat: bool) {
+    fn trigger(&mut self, downbeat: bool, spec: &crate::graph::ClickSpec) {
         self.at = 0;
-        self.freq = if downbeat { 1760.0 } else { 1320.0 };
+        self.voice = if downbeat && spec.accent { 0 } else { 1 };
     }
 
-    fn next(&mut self) -> f32 {
-        if self.at >= self.len {
-            return 0.0;
+    fn next(&mut self, spec: &crate::graph::ClickSpec) -> [f32; 2] {
+        let v = &spec.voices[self.voice];
+        if let Some(c) = &v.sample {
+            if self.at >= c.frames() {
+                return [0.0; 2];
+            }
+            let at = self.at;
+            self.at += 1;
+            return c.page(at / PAGE).map_or([0.0; 2], |p| {
+                let j = (at % PAGE) * 2;
+                [p.0[j] * spec.gain, p.0[j + 1] * spec.gain]
+            });
+        }
+        if self.at >= spec.len {
+            return [0.0; 2];
         }
         let t = self.at as f32;
         self.at += 1;
-        let phase = t * std::f32::consts::TAU * self.freq / self.sample_rate;
-        phase.sin() * (-t / (0.008 * self.sample_rate)).exp() * 0.35
+        let phase = (t * v.freq / self.sample_rate).fract();
+        let wave = match spec.wave {
+            daw_core::Wave::Sine => (phase * std::f32::consts::TAU).sin(),
+            daw_core::Wave::Square => if phase < 0.5 { 0.7 } else { -0.7 },
+            daw_core::Wave::Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
+            daw_core::Wave::Saw => (2.0 * phase - 1.0) * 0.7,
+        };
+        let decay = (-t / (spec.len as f32 / 4.4)).exp();
+        let tail = ((spec.len as f32 - t) / (0.002 * self.sample_rate)).min(1.0);
+        let s = wave * decay * tail * spec.gain;
+        [s, s]
     }
 }
 
@@ -240,7 +260,6 @@ pub struct Processor {
 impl Processor {
     pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
         let Ports { commands, garbage, feed, taps, watch_taps, input, midi_in, midi_rec, midi_out } = ports;
-        let len = (CLICK_SECS * sample_rate) as usize;
         Self {
             graph,
             spare: None,
@@ -254,7 +273,7 @@ impl Processor {
             playing: false,
             pos: 0,
             start_pos: 0,
-            click: Click { at: len, len, freq: 0.0, sample_rate },
+            click: Click { at: usize::MAX, voice: 1, sample_rate },
             quiet_beat: None,
             mix: [0.0; MAX_BLOCK * 2],
             peaks: vec![[0.0; 2]; MAX_TRACKS],
@@ -474,7 +493,7 @@ impl Processor {
                     self.pos = pos.max(0);
                     self.start_pos = self.pos;
                     self.chase();
-                    self.click.at = self.click.len;
+                    self.click.at = usize::MAX;
                     self.quiet_beat = self.playing.then_some(self.pos);
                 }
                 Err(_) => break,
@@ -649,7 +668,8 @@ impl Processor {
 
         run_chain(&mut g.master_fx, &mut mix[..n * 2], watch, watch_code(None, 0), &mut self.watch_taps, &self.shared);
         let mut triggers = [(usize::MAX, false); 8];
-        if self.playing && g.metronome && g.sample_rate > 0.0 {
+        let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
+        if self.playing && g.metronome && rolling && g.sample_rate > 0.0 {
             let rate = g.sample_rate;
             let mut qn = g.tempo.qn_at(self.pos as f64 / rate);
             let mut k = 0;
@@ -667,17 +687,6 @@ impl Processor {
                 qn = beat + 1e-6;
             }
         }
-        let mut next = 0;
-        for (i, frame) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            while next < triggers.len() && triggers[next].0 == i {
-                self.click.trigger(triggers[next].1);
-                next += 1;
-            }
-            let s = self.click.next();
-            frame[0] += s;
-            frame[1] += s;
-        }
-
         let master = g.master;
         let at = self.preview_at;
         let audition = self.preview.as_ref().map_or(0, |c| n.min(c.frames().saturating_sub(at)));
@@ -705,6 +714,16 @@ impl Processor {
             self.master_peak[1] = self.master_peak[1].max(frame[1].abs());
             let _ = self.taps.push(frame[0]);
             let _ = self.taps.push(frame[1]);
+        }
+        let mut next = 0;
+        for (i, frame) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            while next < triggers.len() && triggers[next].0 == i {
+                self.click.trigger(triggers[next].1, &g.click);
+                next += 1;
+            }
+            let [l, r] = self.click.next(&g.click);
+            frame[0] += l;
+            frame[1] += r;
         }
         if self.playing {
             self.pos += n as i64;

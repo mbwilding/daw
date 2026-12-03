@@ -56,7 +56,7 @@ fn transport(s: &State) -> El {
         .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, [52.0, 40.0], playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.set_playing(!s.playing)))
         .child(icon_button("record", icon::RECORD, [40.0, 40.0], s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (R)" } else { "Record (R)" }).on_press(|s: &mut State| s.toggle_record()))
         .child(icon_button("loop", icon::LOOP, [40.0, 40.0], s.project.looping.then_some(AMBER()), "Loop").on_press(|s: &mut State| s.toggle_loop()))
-        .child(icon_button("metronome", icon::METRONOME, [40.0, 40.0], s.project.metronome.then_some(VIOLET()), "Metronome").on_press(|s: &mut State| s.toggle_metronome()))
+        .child(icon_button("metronome", icon::METRONOME, [40.0, 40.0], s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
 }
 
 fn time(s: &State) -> El {

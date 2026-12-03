@@ -268,6 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn the_metronome_sound_changes_in_parts_and_is_kept_for_every_project() {
+        let mut s = State::new();
+        let set = |s: &mut State, args: Value| {
+            let (err, text) = call(s, "metronome", args);
+            (err, if err { Value::Null } else { serde_json::from_str::<Value>(&text).unwrap() })
+        };
+        let (_, out) = set(&mut s, json!({ "volume_db": -20.0, "accent": { "pitch_hz": 2000.0 }, "wave": "Square" }));
+        assert_eq!(out["volume_db"], -20.0);
+        assert_eq!(out["accent"]["pitch_hz"], 2000.0);
+        assert_eq!(out["beat"]["pitch_hz"], 1320.0, "what isn't given stays");
+        assert_eq!(s.settings.metronome.wave, daw_core::Wave::Square);
+        let missing = std::env::temp_dir().join("daw-no-such-click.wav");
+        assert!(set(&mut s, json!({ "beat": { "sample": missing } })).0);
+        assert!(s.settings.metronome.beat.sample.is_none());
+        let (_, out) = set(&mut s, json!({ "length_ms": 9999.0 }));
+        assert_eq!(out["length_ms"], 250.0, "kept in range");
+        let (_, out) = set(&mut s, json!({ "reset": true }));
+        assert_eq!(out["volume_db"], -9.0);
+        let (err, text) = call(&mut s, "command", json!({ "id": "metronome-settings" }));
+        assert!(!err, "{text}");
+        assert!(s.metronome_open);
+    }
+
+    #[test]
     fn opened_and_saved_projects_are_kept_as_recent() {
         let dir = std::env::temp_dir().join(format!("daw-recent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

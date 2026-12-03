@@ -23,6 +23,8 @@ pub struct Geo {
     /// Inserts shown before the list scrolls.
     pub inserts: usize,
     pub sends: bool,
+    /// The height the mixer has, so strips fill it when they fit and scroll when they don't.
+    pub height: f32,
 }
 
 impl Geo {
@@ -31,7 +33,7 @@ impl Geo {
         let n = tracks as f32;
         let avail = width - 32.0 - GAP * n;
         let w = (avail / (n + 1.3)).clamp(116.0, 210.0);
-        Geo { w, master_w: (w * 1.3).max(150.0), band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true }
+        Geo { w, master_w: (w * 1.3).max(150.0), band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height }
     }
 
     pub fn docked(size: Option<[f32; 2]>, fader_h: Option<f32>, tracks: usize) -> Self {
@@ -398,17 +400,18 @@ fn strips(s: &State, g: Geo) -> Vec<El> {
 }
 
 /// The mixer docked under the arrange view: the same strips, with what doesn't fit left out.
+/// The mixer under the arrange view. When the panel is too short for the strips they keep
+/// their height and the panel scrolls, rather than squashing.
 pub fn compact(s: &State, g: Geo) -> El {
-    row()
-        .key("dock-mixer")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(GAP)
-        .padding(16.0)
-        .pt(12.0)
-        .items_stretch()
-        .scroll_x()
-        .children(strips(s, g))
-        .children(ghost(s, 16.0, 12.0, 16.0, g))
+    col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().child(
+        row()
+            .key("dock-mixer-strips")
+            .min_h(g.height)
+            .gap(GAP)
+            .padding(16.0)
+            .pt(12.0)
+            .items_stretch()
+            .children(strips(s, g))
+            .children(ghost(s, 16.0, 12.0, 16.0, g)),
+    )
 }

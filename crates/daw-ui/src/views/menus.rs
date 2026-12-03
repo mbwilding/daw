@@ -86,6 +86,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
         "Options" => PopupMenu::new()
             .item(item("loop", "Loop").checked(s.project.looping))
             .item(item("metronome", "Metronome").checked(s.project.metronome))
+            .item(item("metronome-settings", "Metronome sound…"))
             .separator()
             .item(item("count-in", "Count in before recording").checked(s.settings.record.count_in))
             .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
@@ -154,6 +155,7 @@ pub enum Cmd {
     AddTrack,
     Loop,
     Metronome,
+    MetronomeSettings,
     CountIn,
     Punch,
     Record,
@@ -218,6 +220,7 @@ impl Cmd {
             "add-track" | "track-add" => Cmd::AddTrack,
             "loop" => Cmd::Loop,
             "metronome" => Cmd::Metronome,
+            "metronome-settings" => Cmd::MetronomeSettings,
             "count-in" => Cmd::CountIn,
             "punch" => Cmd::Punch,
             "record" => Cmd::Record,
@@ -355,6 +358,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AddTrack => s.add_track(),
         Cmd::Loop => s.toggle_loop(),
         Cmd::Metronome => s.toggle_metronome(),
+        Cmd::MetronomeSettings => s.metronome_open = true,
         Cmd::CountIn => {
             s.settings.record.count_in = !s.settings.record.count_in;
             s.save_settings();

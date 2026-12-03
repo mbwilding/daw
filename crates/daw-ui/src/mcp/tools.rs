@@ -62,6 +62,7 @@ pub fn all() -> Vec<Tool> {
         tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
+        tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
@@ -582,6 +583,71 @@ pub enum DockName {
     Console,
 }
 
+/// A metronome sound's change. An empty `sample` goes back to the tone.
+#[derive(Deserialize, JsonSchema)]
+pub struct ClickArgs {
+    #[serde(default)]
+    pitch_hz: Option<f32>,
+    #[serde(default)]
+    sample: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct MetronomeArgs {
+    #[serde(default)]
+    volume_db: Option<f32>,
+    /// The first beat of each bar.
+    #[serde(default)]
+    accent: Option<ClickArgs>,
+    /// Every other beat.
+    #[serde(default)]
+    beat: Option<ClickArgs>,
+    #[serde(default)]
+    accent_first_beat: Option<bool>,
+    #[serde(default)]
+    length_ms: Option<f32>,
+    #[serde(default)]
+    wave: Option<daw_core::Wave>,
+    #[serde(default)]
+    during_playback: Option<bool>,
+    #[serde(default)]
+    during_record: Option<bool>,
+    /// Go back to the default sound first.
+    #[serde(default)]
+    reset: bool,
+}
+
+fn metronome(s: &mut State, a: MetronomeArgs, _: &mut Ctx) -> Result<Value, String> {
+    let mut m = if a.reset { daw_core::settings::Metronome::default() } else { s.settings.metronome.clone() };
+    for (c, to) in [(a.accent, &mut m.accent), (a.beat, &mut m.beat)] {
+        let Some(c) = c else { continue };
+        if let Some(hz) = c.pitch_hz {
+            to.pitch_hz = hz;
+        }
+        if let Some(p) = c.sample {
+            if p.as_os_str().is_empty() {
+                to.sample = None;
+            } else if !p.is_file() {
+                return Err(format!("{} isn't a file", p.display()));
+            } else if !daw_media::is_audio(&p) {
+                return Err(format!("{} isn't an audio file", p.display()));
+            } else {
+                to.sample = Some(p);
+            }
+        }
+    }
+    m.volume_db = a.volume_db.unwrap_or(m.volume_db);
+    m.accent_first_beat = a.accent_first_beat.unwrap_or(m.accent_first_beat);
+    m.length_ms = a.length_ms.unwrap_or(m.length_ms);
+    m.wave = a.wave.unwrap_or(m.wave);
+    m.during_playback = a.during_playback.unwrap_or(m.during_playback);
+    m.during_record = a.during_record.unwrap_or(m.during_record);
+    s.set_metronome(m);
+    let mut out = serde_json::to_value(&s.settings.metronome).map_err(|e| e.to_string())?;
+    out["on"] = json!(s.project.metronome);
+    Ok(out)
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RecentAction {
@@ -894,7 +960,11 @@ pub struct SettingsArgs {
 fn settings(s: &mut State, a: SettingsArgs, _: &mut Ctx) -> Result<Value, String> {
     if let Some(new) = a.set {
         let audio = new.audio != s.settings.audio;
+        let click = new.metronome != s.settings.metronome;
         s.settings = new;
+        if click {
+            s.sync();
+        }
         s.save_settings();
         if audio {
             s.restart_audio();

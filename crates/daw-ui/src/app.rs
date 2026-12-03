@@ -119,6 +119,8 @@ pub struct State {
     /// tests and snapshots would.
     pub settings_loaded: bool,
     pub audio_dialog: Option<views::audio::AudioDialog>,
+    /// The metronome's settings show under its toolbar button.
+    pub metronome_open: bool,
     pub recovery: Option<crate::autosave::Recovery>,
     pub autosave: crate::autosave::Autosave,
     pub recording: Option<crate::recording::Rec>,
@@ -211,6 +213,7 @@ impl State {
             settings: Settings::default(),
             settings_loaded: false,
             audio_dialog: None,
+            metronome_open: false,
             recovery: None,
             autosave: Default::default(),
             recording: None,
@@ -236,10 +239,11 @@ impl State {
     }
 
     pub fn sync(&mut self) {
-        for path in self.project.media() {
+        for path in self.project.media().chain(self.settings.metronome.samples()) {
             self.media.request(path);
         }
         if let Some(e) = self.engine.as_mut() {
+            e.set_metronome(&self.settings.metronome);
             let media = &self.media;
             e.sync(&self.project, |p| media.get(p));
         }
@@ -979,6 +983,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Text(t) if t.eq_ignore_ascii_case("m") && !m.cmd && !m.ctrl && !m.shift => s.add_marker(),
         Key::Text(t) if !m.cmd && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() && t != "0" => s.goto_marker((t.as_bytes()[0] - b'1') as usize),
+        Key::Escape if s.metronome_open => s.metronome_open = false,
         Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
         Key::Escape if s.save_dialog.is_some() => s.save_dialog = None,
         Key::Escape if s.layout_name.is_some() => s.layout_name = None,
@@ -1145,6 +1150,16 @@ pub fn run(options: Options) {
                     s.catalog.plugins.push(daw_engine::daw_host::PluginInfo { format: daw_core::PluginFormat::Vst2, id: id.into(), name: name.into(), vendor: "GVST".into(), version: String::new(), path: format!("C:/Program Files/VSTPlugins/gvst/{name}.dll").into(), instrument: false });
                 }
                 s.browser.device = Some(crate::views::devices::Kind::Plugin { format: daw_core::PluginFormat::Vst2, id: "gyAe".into() });
+            }),
+            ("metronome", |s| {
+                crate::demo::items(s);
+                s.metronome_open = true;
+                s.settings.metronome.beat.sample = Some(std::path::PathBuf::from("C:/Samples/Rim.wav"));
+            }),
+            ("squashed", |s| {
+                crate::demo::items(s);
+                s.selected = Some(s.project.tracks[1].id);
+                s.settings.sizes.dock.insert(Dock::Mixer, 200.0);
             }),
             ("recent", |s| {
                 crate::demo::items(s);

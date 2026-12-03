@@ -47,6 +47,9 @@ pub struct Settings {
     /// The browser's width and the docked panels' heights, where they've been dragged.
     #[serde(default, skip_serializing_if = "crate::layout::Sizes::is_empty")]
     pub sizes: crate::layout::Sizes,
+    /// How the metronome sounds, for every project.
+    #[serde(default)]
+    pub metronome: Metronome,
     /// Projects opened or saved lately, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<std::path::PathBuf>,
@@ -69,6 +72,68 @@ pub struct SaveAsSettings {
 impl Default for SaveAsSettings {
     fn default() -> Self {
         SaveAsSettings { subfolder: true, media: crate::gather::MediaMode::Copy }
+    }
+}
+
+/// One of the metronome's two sounds: a tone at a pitch, or a sample when one is set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ClickSound {
+    pub pitch_hz: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample: Option<std::path::PathBuf>,
+}
+
+/// The metronome, as Reaper sets it up: a sound for the first beat of each bar and one for
+/// the others, how loud, and when it plays. It goes straight to the output, past the master.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct Metronome {
+    pub volume_db: f32,
+    /// The first beat of each bar.
+    pub accent: ClickSound,
+    /// Every other beat.
+    pub beat: ClickSound,
+    /// Play the first beat's sound on each bar's first beat; off plays the beat sound always.
+    pub accent_first_beat: bool,
+    /// How long a tone lasts.
+    pub length_ms: f32,
+    pub wave: crate::instrument::Wave,
+    pub during_playback: bool,
+    pub during_record: bool,
+}
+
+impl Default for Metronome {
+    fn default() -> Self {
+        Metronome {
+            volume_db: -9.0,
+            accent: ClickSound { pitch_hz: 1760.0, sample: None },
+            beat: ClickSound { pitch_hz: 1320.0, sample: None },
+            accent_first_beat: true,
+            length_ms: 35.0,
+            wave: crate::instrument::Wave::Sine,
+            during_playback: true,
+            during_record: true,
+        }
+    }
+}
+
+impl Metronome {
+    pub const PITCH: (f32, f32) = (100.0, 8000.0);
+    pub const LENGTH: (f32, f32) = (5.0, 250.0);
+    pub const VOLUME: (f32, f32) = (-60.0, 12.0);
+
+    /// Its values brought into range.
+    pub fn clamped(mut self) -> Self {
+        self.volume_db = self.volume_db.clamp(Self::VOLUME.0, Self::VOLUME.1);
+        self.length_ms = self.length_ms.clamp(Self::LENGTH.0, Self::LENGTH.1);
+        for s in [&mut self.accent, &mut self.beat] {
+            s.pitch_hz = s.pitch_hz.clamp(Self::PITCH.0, Self::PITCH.1);
+        }
+        self
+    }
+
+    pub fn samples(&self) -> impl Iterator<Item = &Path> {
+        [&self.accent, &self.beat].into_iter().filter_map(|s| s.sample.as_deref())
     }
 }
 

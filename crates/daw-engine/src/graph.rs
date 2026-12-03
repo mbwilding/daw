@@ -212,6 +212,41 @@ pub struct Graph {
     pub monitoring: bool,
     pub armed: bool,
     pub master_fx: Vec<(usize, Stage)>,
+    pub click: ClickSpec,
+}
+
+/// One metronome sound: a sample when it's loaded, else a tone.
+pub struct ClickVoice {
+    pub freq: f32,
+    pub sample: Option<Arc<Clip>>,
+}
+
+/// How the metronome sounds, from the app's settings.
+pub struct ClickSpec {
+    pub gain: f32,
+    /// The first beat of a bar, then the others.
+    pub voices: [ClickVoice; 2],
+    pub accent: bool,
+    /// A tone's length in frames.
+    pub len: usize,
+    pub wave: daw_core::Wave,
+    pub playback: bool,
+    pub record: bool,
+}
+
+impl ClickSpec {
+    pub fn new(m: &daw_core::settings::Metronome, sample_rate: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> ClickSpec {
+        let voice = |s: &daw_core::settings::ClickSound| ClickVoice { freq: s.pitch_hz, sample: s.sample.as_deref().and_then(clips) };
+        ClickSpec {
+            gain: mix::db_to_gain(m.volume_db),
+            voices: [voice(&m.accent), voice(&m.beat)],
+            accent: m.accent_first_beat,
+            len: ((m.length_ms / 1000.0) as f64 * sample_rate).max(1.0) as usize,
+            wave: m.wave,
+            playback: m.during_playback,
+            record: m.during_record,
+        }
+    }
 }
 
 pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Graph {
@@ -292,6 +327,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
         loop_whole: whole,
         master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm, plugins),
+        click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),
     }
 }
 
