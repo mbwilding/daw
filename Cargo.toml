@@ -8,26 +8,29 @@ edition = "2024"
 rust-version = "1.100"
 
 [workspace.dependencies]
-log = "0.4"
-rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8", features = ["native-file-dialog"] }
 daw-core = { path = "crates/daw-core" }
+daw-dsp = { path = "crates/daw-dsp" }
 daw-engine = { path = "crates/daw-engine" }
+daw-host = { path = "crates/daw-host" }
 daw-media = { path = "crates/daw-media" }
 daw-midi = { path = "crates/daw-midi" }
-daw-dsp = { path = "crates/daw-dsp" }
 daw-ui = { path = "crates/daw-ui" }
-daw-host = { path = "crates/daw-host" }
+daw-vst2-sys = { path = "crates/daw-vst2-sys" }
 
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+assert_no_alloc = "1.1"
+clap-sys = "0.6"
+hound = "3.5"
+log = "0.4"
+png = "0.18"
+rtrb = "0.4"
+rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8", features = ["native-file-dialog"] }
+schemars = "1.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_yaml_ng = "0.10"
+thiserror = "2.0"
+vst3 = "0.3"
+windows-sys = "0.101"
 
 [profile.dev.package."*"]
 opt-level = 3
@@ -35,7 +38,18 @@ debug = false
 
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
 debug = false
 strip = true
+lto = "fat"
+codegen-units = 1
+
+[patch.crates-io]
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }

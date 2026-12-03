@@ -4,18 +4,18 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
-[dependencies]
-symphonia = { version = "0.6.1", features = ["all"] }
-rubato = "5.1.0"
-thiserror = "2.0.21"
-hound = "3.5.1"
-ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling", "static"] }
-
-# Elsewhere than Windows the build compiles FFmpeg from source into the exe.
-[target.'cfg(not(windows))'.dependencies]
-ffmpeg-next = { version = "9.1.0", default-features = false, features = ["build"] }
-
 # Windows links a static FFmpeg built by vcpkg into target/vcpkg: run `cargo ffmpeg` once.
 [package.metadata.vcpkg.target]
 x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264]"] }
 aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264]"] }
+
+[dependencies]
+ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling", "static"] }
+hound.workspace = true
+rubato = "5.1"
+symphonia = { version = "0.6", features = ["all"] }
+thiserror.workspace = true
+
+# Elsewhere than Windows the build compiles FFmpeg from source into the exe.
+[target."cfg(not(windows))".dependencies]
+ffmpeg-next = { version = "9.1", default-features = false, features = ["build"] }

@@ -5,15 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-log.workspace = true
+assert_no_alloc.workspace = true
+cpal = "0.18"
 daw-core.workspace = true
 daw-dsp.workspace = true
-daw-media.workspace = true
 daw-host.workspace = true
-cpal = "0.18.2"
-rtrb = "0.4.1"
-triple_buffer = "9.0.1"
-rustfft = "6.4.1"
-assert_no_alloc = "1.1.2"
-hound = "3.5.1"
-midir = "0.11.2"
+daw-media.workspace = true
+hound.workspace = true
+log.workspace = true
+midir = "0.11"
+rtrb.workspace = true
+rustfft = "6.4"
+triple_buffer = "9.0"

@@ -3,13 +3,13 @@ name = "daw-testplug"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = false
 description = "A gain plugin in every hostable format, for testing the host."
+publish = false
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
-clap-sys = "0.6"
-vst3 = "0.3"
-daw-vst2-sys = { path = "../daw-vst2-sys" }
+clap-sys.workspace = true
+daw-vst2-sys.workspace = true
+vst3.workspace = true
