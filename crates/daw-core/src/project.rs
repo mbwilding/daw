@@ -211,7 +211,8 @@ pub struct Item {
     pub id: ItemId,
     pub position: f64,
     pub length: f64,
-    /// Seconds into the source where the item starts playing.
+    /// Seconds into the take where the item starts playing: into the source, or for stretched
+    /// audio, along its stretched timeline.
     #[serde(default)]
     pub offset: f64,
     #[serde(default)]
@@ -226,9 +227,120 @@ pub struct Item {
     /// Overrides the track colour.
     #[serde(default)]
     pub color: Option<Rgb>,
+    /// How fast the source plays outside stretch markers: 2 is twice as fast.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub rate: f64,
+    /// Semitones the pitch moves by.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pitch: f64,
+    /// Whether the pitch stays put when the rate changes; otherwise it moves with it, as on tape.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub preserve_pitch: bool,
+    /// Moments of the source pinned to places along the stretched take, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stretch: Vec<crate::StretchMarker>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(v: &bool) -> bool {
+    *v
 }
 
 impl Item {
+    /// How the audio is stretched, unless it plays as it is or isn't audio.
+    pub fn warp(&self) -> Option<crate::Warp> {
+        self.audio_path()?;
+        let w = crate::Warp::new(&self.stretch, self.rate, self.pitch, self.preserve_pitch);
+        (!w.is_identity()).then_some(w)
+    }
+
+    /// What the engine plays for this item: the audio file, or its stretched sound, which the
+    /// media pool renders under this name.
+    pub fn audio_key(&self) -> Option<PathBuf> {
+        let path = self.audio_path()?;
+        let Some(w) = self.warp() else { return Some(path.to_path_buf()) };
+        Some(PathBuf::from(format!("{}#stretch-{:016x}-{:016x}", path.display(), self.stretch_family(), w.key())))
+    }
+
+    /// Renders of this item's stretched sound share this, so the last one can play while the
+    /// next renders.
+    pub fn stretch_family(&self) -> u64 {
+        let mut h = crate::stretch::Fnv::default();
+        h.put(self.id.0);
+        if let Some(p) = self.audio_path() {
+            h.bytes(p.as_os_str().as_encoded_bytes());
+        }
+        h.0
+    }
+
+    /// How long the stretched take is, given its source's length.
+    pub fn take_secs(&self, source_secs: f64) -> f64 {
+        self.warp().map_or(source_secs, |w| w.pos_at(source_secs))
+    }
+
+    /// Where on the timeline `pos` seconds along the stretched take falls.
+    pub fn take_to_time(&self, pos: f64) -> f64 {
+        self.position - self.offset + pos
+    }
+
+    pub fn time_to_take(&self, secs: f64) -> f64 {
+        secs - self.position + self.offset
+    }
+
+    /// Set the rate, keeping the same stretch of the source in the item: its offset and
+    /// length scale, and so do stretch markers' places.
+    pub fn set_rate(&mut self, rate: f64) {
+        let rate = rate.clamp(crate::stretch::MIN_RATE, crate::stretch::MAX_RATE);
+        let k = self.rate / rate;
+        if !k.is_finite() || k == 1.0 {
+            return;
+        }
+        self.offset *= k;
+        self.length *= k;
+        self.fade_in *= k;
+        self.fade_out *= k;
+        for m in &mut self.stretch {
+            m.pos *= k;
+        }
+        self.rate = rate;
+    }
+
+    /// Add a stretch marker `pos` seconds along the take, where the source plays now. The first
+    /// one also pins the item's start and end, so moving it stretches the audio either side.
+    pub fn add_stretch_marker(&mut self, pos: f64) -> bool {
+        if self.audio_path().is_none() {
+            return false;
+        }
+        let w = crate::Warp::new(&self.stretch, self.rate, self.pitch, self.preserve_pitch);
+        let mut points = vec![pos];
+        if self.stretch.is_empty() {
+            points.extend([self.offset, self.offset + self.length]);
+        }
+        let before = self.stretch.len();
+        for p in points {
+            if self.stretch.iter().all(|m| (m.pos - p).abs() >= crate::stretch::MIN_GAP) {
+                self.stretch.push(crate::StretchMarker { pos: p, source: w.source_at(p) });
+            }
+        }
+        self.stretch.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+        self.stretch.len() > before
+    }
+
     /// When something `qn` quarter notes into the item's MIDI, from its source's start, sounds.
     pub fn note_secs(&self, tempo: &crate::Tempo, qn: f64) -> f64 {
         tempo.secs_at(tempo.qn_at(self.position - self.offset) + qn)
@@ -241,7 +353,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None }
+        Self { id: ItemId(0), position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new() }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -650,7 +762,7 @@ impl Project {
         self.tracks.iter().filter(|t| crate::mix::audible(self, t.id)).find_map(|t| {
             t.items.iter().rev().filter(|i| !i.muted && secs >= i.position && secs < i.end()).find_map(|i| match i.image_path() {
                 Some(p) => Some((p, 0.0)),
-                None => i.audio_path().filter(|p| is_video(p)).map(|p| (p, secs - i.position + i.offset)),
+                None => i.audio_path().filter(|p| is_video(p)).map(|p| (p, i.warp().map_or(i.time_to_take(secs), |w| w.source_at(i.time_to_take(secs))))),
             })
         })
     }

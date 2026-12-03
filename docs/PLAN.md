@@ -24,6 +24,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 | Non-RT channels | `crossbeam-channel` | 0.5.17 |
 | Decode | `symphonia` | 0.6.1 |
 | Resample | `rubato` | 5.1.0 |
+| Time stretch, pitch shift | `signalsmith-stretch` (Signalsmith Stretch 1.3.1, MIT, compiled in) | 0.1.3 |
 | WAV write | `hound` | 3.5.1 |
 | FFT (analysers, spectral) | `rustfft` | 6.4.1 |
 | MIDI I/O | `midir` | 0.11.2 |
@@ -237,7 +238,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Built-in FX modelled on FabFilter's workflow, with our own look: a 24-band EQ (all shapes, cut slopes to 96 dB/oct, L/R/M/S per band, nodes dragged over a live spectrum) and region-based multiband dynamics first, then compressor, gate, delay, reverb, limiter and saturation editors to match.
 * Track and take envelopes, automation items, record modes (trim/read, read, touch, latch, write).
 * Exit: mix a full song using only built-ins.
-* Status: built-ins run in track and master chains and keep their state across edits; the FX tab has a rack, the EQ and multiband editors with live spectrum and gain change, and knob panels for the rest. Next: sends, automation, then the remaining FabFilter-style editors.
+* Status: built-ins run in track and master chains and keep their state across edits; the FX tab has a rack, the EQ and multiband editors with live spectrum and gain change, and knob panels for the rest. Track automation plays for volume, pan, mute and built-in effect parameters. Sends are in the project model but the engine doesn't route them yet. Next: send routing, sidechain, automation record modes, then the remaining FabFilter-style editors.
 
 ### Phase 5: Plugin hosting
 Built in this order, each one landing behind the shared trait before the next starts:
@@ -264,14 +265,16 @@ Across all formats:
 * Render dialog: master, stems, regions, selected items, formats (WAV, FLAC, MP3/OGG via external encoder if needed), render queue.
 * Multithreaded graph processing with a worker pool and dependency scheduling.
 * Anticipative processing for tracks not record-armed, track freeze/unfreeze.
-* Time stretch and pitch shift for audio items.
+* Time stretch and pitch shift for audio items: rate, pitch and preserve pitch per item, and Reaper-style stretch markers, placed by hand or at detected transients and quantised to the grid.
 * UI performance pass: frame time budget per view, automatic effect tier drop under load, battery mode.
 * Exit: a 200 track, 500 plugin benchmark project plays at 256 samples on a mid-range machine, with the UI at full refresh rate on High effects.
+* Status: time stretch and pitch shift are in, using Signalsmith Stretch. Stretch markers pin moments of the source and stretch the audio between them; they come from transient detection (spectral flux, each hit moved back to where its attack starts) or by hand, and quantise to the grid. A stretched item renders in the background and its last render keeps playing while the next one is made; the waveform follows the markers straight away. Next: the render dialog with stems and regions, and track freeze.
 
 ### Phase 8: Release
 * Installers and packages per OS, code signing, notarisation.
 * Portable mode (settings next to the binary).
 * Crash reporting (local, opt-in), docs, sample projects.
+* Status: CI builds zips for Windows x64 and arm64, macOS arm64 and Linux x64 and arm64, and publishes them as a GitHub release when the Release workflow is run by hand. Installers, signing and notarisation are still to do.
 
 ## Risks
 
@@ -293,5 +296,5 @@ Across all formats:
 ## Open decisions
 
 1. Product name.
-2. Licence (the VST3 SDK is MIT since 3.8, so MIT/Apache is open to us; GPL only if we want copyleft).
+2. ~~Licence~~: MIT, decided 2026-12-03. FFmpeg is linked statically under the LGPL, so releases point to the source; the About page lists every library's licence.
 3. Whether Phase 0 targets Windows first and brings macOS/Linux up to parity per phase, or holds every phase to all three (recommended: all three, CI enforced).

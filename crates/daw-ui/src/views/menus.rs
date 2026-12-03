@@ -19,6 +19,7 @@ fn shortcut(i: PopupItem, keys: &str) -> PopupItem {
 pub fn build(s: &State, name: &str) -> PopupMenu {
     let track = s.selected.and_then(|id| s.project.track(id));
     let has = track.is_some();
+    let audio_item = s.item.and_then(|r| s.item(r)).is_some_and(|i| i.audio_path().is_some());
     match name {
         "File" => PopupMenu::new()
             .item(shortcut(item("new", "New project"), "Cmd+N"))
@@ -38,7 +39,12 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(shortcut(item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" }), "S"))
             .item(shortcut(item("clear-selection", "Clear time selection"), "Escape").enabled(s.selection.is_some()))
             .separator()
-            .item(shortcut(item("edit-inline", "Edit MIDI notes in place"), "E").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some())),
+            .item(shortcut(item("edit-inline", "Edit MIDI notes in place"), "E").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
+            .separator()
+            .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio_item))
+            .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
+            .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
+            .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item)),
         "View" => {
             let m = PopupMenu::new()
                 .item(item("arrange", "Arrange").checked(s.screen == Screen::Arrange))
@@ -162,6 +168,8 @@ pub enum Cmd {
     Loop,
     Metronome,
     EditInline,
+    /// A stretch command for the selected item, as `State::stretch_command` takes it.
+    Stretch(String),
     MetronomeSettings,
     CountIn,
     FileType,
@@ -231,6 +239,7 @@ impl Cmd {
             "loop" => Cmd::Loop,
             "metronome" => Cmd::Metronome,
             "edit-inline" => Cmd::EditInline,
+            w if w.starts_with("stretch-") => Cmd::Stretch(w[8..].to_string()),
             "metronome-settings" => Cmd::MetronomeSettings,
             "count-in" => Cmd::CountIn,
             "file-type" => Cmd::FileType,
@@ -372,6 +381,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Loop => s.toggle_loop(),
         Cmd::Metronome => s.toggle_metronome(),
         Cmd::EditInline => s.toggle_inline(),
+        Cmd::Stretch(what) => match s.item {
+            Some(r) => s.stretch_command(r, &what),
+            None => s.notice = Some("Select an audio item to stretch".into()),
+        },
         Cmd::MetronomeSettings => s.metronome_open = true,
         Cmd::FileType => s.toggle_file_type(),
         Cmd::CountIn => {

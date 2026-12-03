@@ -60,7 +60,7 @@ pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(crate::Progress)) 
     let (mut source_rate, mut channels) = (decoder.rate(), decoder.channels() as usize);
     let mut take = |frame: &frame::Audio, planes: &mut [Vec<f32>; 2]| -> Result<(), MediaError> {
         let layout = match frame.channel_layout() {
-            l if l.channels() == frame.channels() as _ && !l.is_empty() => l,
+            l if l.channels() == frame.channels() as i32 && !l.is_empty() => l,
             _ => ChannelLayout::default(frame.channels() as i32),
         };
         if resampler.as_ref().is_none_or(|(_, f, l, r)| (*f, *l, *r) != (frame.format(), layout, frame.rate())) {

@@ -54,6 +54,7 @@ pub fn all() -> Vec<Tool> {
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`.", command),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
+        tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
@@ -313,6 +314,24 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         Ran::Ui(Ui::LayoutSave) => return Err("use the layout tool with a name".into()),
     }
     Ok(json!({ "done": id, "notice": s.notice }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct TransientsArgs {
+    track: u64,
+    /// The item's index on the track.
+    item: usize,
+    /// From 0, only the clearest hits, to 1, nearly every change. 0.5 when left out.
+    #[serde(default)]
+    sensitivity: Option<f32>,
+}
+
+fn transients(s: &mut State, a: TransientsArgs, _: &mut Ctx) -> Result<Value, String> {
+    let id = track(s, Some(a.track))?.ok_or("no track")?;
+    let r = crate::media::ItemRef { track: id, index: a.item };
+    let times = s.stretch_at_transients(r, a.sensitivity.unwrap_or(crate::media::TRANSIENT_SENSITIVITY))?;
+    let markers = s.item(r).map(|i| serde_json::to_value(&i.stretch).unwrap_or_default()).unwrap_or_default();
+    Ok(json!({ "transients": times, "stretch": markers }))
 }
 
 #[derive(Deserialize, JsonSchema)]

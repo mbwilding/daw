@@ -136,6 +136,25 @@ pub fn images(s: &mut State) {
     s.drop_file = video_path;
 }
 
+/// The items demo with stretch markers on the drums' hits, one dragged late, and the vocal
+/// slowed down.
+pub fn stretch(s: &mut State) {
+    items(s);
+    let drums = crate::media::ItemRef { track: s.project.tracks[0].id, index: 0 };
+    let _ = s.stretch_at_transients(drums, 0.4);
+    if let Some(mut item) = s.item(drums).cloned()
+        && item.stretch.len() > 6
+    {
+        let (a, b) = (item.stretch[4].pos, item.stretch[6].pos);
+        item.stretch[5].pos = a + (b - a) * 0.8;
+        s.set_item("Move stretch marker", drums, item);
+    }
+    s.item = Some(drums);
+    s.bars = 6.0;
+    let vox = crate::media::ItemRef { track: s.project.tracks[3].id, index: 0 };
+    s.stretch_command(vox, "rate-0.75");
+}
+
 /// A file dragged over the bass track before anything is known of it, and one dropped on the
 /// pad track still waiting for its length.
 pub fn loading(s: &mut State) {

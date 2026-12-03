@@ -26,6 +26,12 @@ pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), 
             Err(e) => eprintln!("warning: {}: {e}", path.display()),
         }
     }
+    for item in loaded.tracks.iter().flat_map(|t| &t.items) {
+        let (Some(warp), Some(key), Some(source)) = (item.warp(), item.audio_key(), item.audio_path().and_then(|p| clips.get(p).cloned())) else { continue };
+        if !clips.contains_key(&key) {
+            clips.insert(key.clone(), Arc::new(daw_media::stretch(&source, &warp, key, &|_| {})));
+        }
+    }
     let mut shown = 0;
     let catalog = daw_ui::plugins::catalog_path().map(|p| daw_engine::daw_host::Catalog::load(&p)).unwrap_or_default();
     let audio = daw_engine::render(&loaded, rate, &catalog, |p| clips.get(p).cloned(), |p| {

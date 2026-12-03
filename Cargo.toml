@@ -24,6 +24,7 @@ hound = "3.5"
 log = "0.4"
 png = "0.18"
 rtrb = "0.4"
+rustfft = "6.4"
 rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8", features = ["native-file-dialog"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }

@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 const LICENCE_FILES: [&str; 6] = ["LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"];
 
+/// Crates that compile libraries bundled in these folders of theirs, under their own licences.
+const VENDORED: [(&str, &[&str]); 1] = [("signalsmith-stretch", &["signalsmith-stretch", "signalsmith-linear"])];
+
 struct Entry {
     name: String,
     version: String,
@@ -44,6 +47,9 @@ fn main() {
             let Some(parent) = up.parent() else { break };
             up = parent;
             files = licence_files(up);
+        }
+        for (_, dirs) in VENDORED.iter().filter(|(n, _)| *n == name) {
+            files.extend(dirs.iter().flat_map(|d| licence_files(&dir.join(d))));
         }
         files.sort();
         let ids = files

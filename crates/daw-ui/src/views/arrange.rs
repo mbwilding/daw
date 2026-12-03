@@ -356,6 +356,11 @@ pub fn snap(s: &State, secs: f64) -> f64 {
     if !s.snap {
         return secs.max(0.0);
     }
+    grid_snap(s, secs)
+}
+
+/// The nearest grid line to `secs`, whether or not snapping is on.
+pub fn grid_snap(s: &State, secs: f64) -> f64 {
     let t = &s.project.tempo;
     let step = step_of(&s.project, s.grid, s.lives.lane_width.get(), s.bars, s.view);
     t.secs_at(t.snap_qn(t.qn_at(secs), step)).max(0.0)
@@ -511,7 +516,13 @@ fn secs_at(s: &State, x: f32) -> f64 {
 fn waveform(peaks: &daw_media::Peaks, rate: u32, item: &Item, (from, to): (f64, f64), w: f32, h: f32, color: Color) -> Shape {
     let cols = (w.round() as usize).clamp(2, 4096);
     let rate = rate as f64;
-    let peaks = peaks.detail((item.offset + item.length * from) * rate, item.length * (to - from) * rate, cols);
+    let peaks = match item.warp() {
+        None => peaks.detail((item.offset + item.length * from) * rate, item.length * (to - from) * rate, cols),
+        Some(warp) => {
+            let at = |c: usize| warp.source_at(item.offset + item.length * (from + (to - from) * c as f64 / cols as f64)) * rate;
+            (0..cols).map(|c| peaks.detail(at(c), at(c + 1) - at(c), 1)[0]).collect()
+        }
+    };
     let (mid, half, step) = (h / 2.0, h / 2.0 - 1.0, w / (cols - 1) as f32);
     let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
     let mut pts: Vec<[f32; 2]> = peaks.iter().enumerate().map(|(i, p)| [i as f32 * step, y(p.hi).min(y(p.lo) - 0.6)]).collect();
@@ -633,11 +644,12 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
             let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
             let span = (a as f64 / w as f64, b as f64 / w as f64);
             let vw = (b - a).max(1.0);
-            let key = (vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames());
+            let key = (vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), item.warp().map_or(0, |w| w.key()));
+            let stretching = item.warp().and(item.audio_key()).and_then(|k| s.media.progress(&k));
             let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
             let item = item.clone();
-            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip.peaks, clip.rate, &item, span, vw, wave_h, tone)).absolute(a, 0.0).size(vw, wave_h)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip.peaks, clip.rate, &item, span, vw, wave_h, tone)).absolute(a, 0.0).size(vw, wave_h))).children(stretching.map(|p| badge("Stretching…", Some(p), a)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {
@@ -685,6 +697,7 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
                 .children(item.muted.then(|| text("M").font(TINY).color(INK()))),
         )
         .child(body)
+        .children(stretch_markers(s, r, item, w, wave_h, rows))
         .children(lanes)
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { t.fades(index) }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
@@ -838,6 +851,46 @@ fn fade_handle(r: ItemRef, mode: DragMode, x: f32, rows: &[TrackId]) -> El {
         .on_drag(drag_handler(r, mode, rows.to_vec()))
 }
 
+/// The item's stretch markers inside it: a line through the waveform with a handle to drag it,
+/// which stretches the audio either side. Double click one to remove it. Markers closer than a
+/// handle's width to the last one shown wait for a closer zoom.
+fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &[TrackId]) -> Vec<El> {
+    if item.audio_path().is_none() {
+        return Vec::new();
+    }
+    let gap = daw_core::stretch::MIN_GAP;
+    let mut last = f32::MIN;
+    item.stretch
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.pos > item.offset + gap && m.pos < item.offset + item.length - gap)
+        .filter(|(k, m)| {
+            let x = len_w(s, m.pos - item.offset);
+            let grabbed = s.item_drag.is_some_and(|d| d.item == r && d.mode == DragMode::Marker(*k));
+            let show = grabbed || x - last >= 12.0;
+            if show {
+                last = x;
+            }
+            show
+        })
+        .map(|(k, m)| {
+            let x = len_w(s, m.pos - item.offset);
+            let grabbed = s.item_drag.is_some_and(|d| d.item == r && d.mode == DragMode::Marker(k));
+            let tone = if grabbed { fg(0.95) } else { AMBER().alpha(0.9) };
+            el().key(format!("stretch-{}-{k}", item.id.0))
+                .absolute((x - 4.0).clamp(0.0, (w - 9.0).max(0.0)), 18.0)
+                .size(9.0, h)
+                .cursor(if grabbed { Cursor::Grabbing } else { Cursor::ResizeEw })
+                .role("slider")
+                .label("Stretch marker: drag to stretch, double click to remove")
+                .child(el().absolute(4.0, 0.0).size(1.0, h).fill(tone))
+                .child(el().absolute(0.0, h - 9.0).size(9.0, 9.0).radius(2.0).fill(tone).border(1.0, INK().alpha(0.4)))
+                .on_drag(drag_handler(r, DragMode::Marker(k), rows.to_vec()))
+                .on_double_press(move |s: &mut State| s.remove_stretch_marker(r, k))
+        })
+        .collect()
+}
+
 fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &[TrackId]) -> El {
     el().absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.to_vec()))
 }
@@ -860,6 +913,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut 
             match mode {
                 DragMode::Move => s.move_item(r, to, next.position),
                 DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
+                DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
                 _ => s.set_item("Trim item", r, next),
             }
         }
@@ -873,7 +927,7 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
     let moved = (d.dx / lane * s.bars) as f64;
     let shift = |secs: f64| t.bar_start(t.to_bars(secs) + moved);
     let min = t.qn_secs(item.position, 1.0) / 16.0;
-    let source = item.audio_path().and_then(|p| s.media.get(p)).map_or(f64::MAX, |c| c.secs());
+    let source = item.audio_path().and_then(|p| s.media.get(p)).map_or(f64::MAX, |c| item.take_secs(c.secs()));
     let mut next = item.clone();
     match d.mode {
         DragMode::Move => next.position = snap(s, shift(item.position)),
@@ -891,6 +945,14 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
         }
         DragMode::FadeIn => next.fade_in = (item.fade_in + shift(item.position) - item.position).clamp(0.0, item.length - item.fade_out),
         DragMode::FadeOut => next.fade_out = (item.fade_out - (shift(item.end()) - item.end())).clamp(0.0, item.length - item.fade_in),
+        DragMode::Marker(k) => {
+            if let Some(m) = item.stretch.get(k) {
+                let gap = daw_core::stretch::MIN_GAP;
+                let lo = k.checked_sub(1).map_or(f64::MIN, |j| item.stretch[j].pos + gap);
+                let hi = item.stretch.get(k + 1).map_or(f64::MAX, |n| n.pos - gap);
+                next.stretch[k].pos = item.time_to_take(snap(s, shift(item.take_to_time(m.pos)))).clamp(lo, hi);
+            }
+        }
     }
     next.fade_in = next.fade_in.min(next.length);
     next.fade_out = next.fade_out.min(next.length - next.fade_in);
@@ -900,6 +962,24 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
 }
 
 const COLOUR_NAMES: [&str; 8] = ["Orange", "Pink", "Yellow", "Violet", "Blue", "Teal", "Lime", "Cyan"];
+
+/// Stretching an audio item: markers, then its rate and pitch.
+pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
+    let audio = item.audio_path().is_some();
+    let markers = audio && !item.stretch.is_empty();
+    let inside = item.position < s.cursor && s.cursor < item.end();
+    let rates = PopupMenu::picker([0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0].map(|r: f64| (format!("stretch-rate-{r}"), format!("{r}×"))), &format!("stretch-rate-{}", item.rate));
+    let pitches = PopupMenu::picker([-12, -7, -5, -2, -1, 0, 1, 2, 5, 7, 12].map(|p: i32| (format!("stretch-pitch-{p}"), if p > 0 { format!("+{p} semitones") } else { format!("{p} semitones") })), &format!("stretch-pitch-{}", item.pitch));
+    PopupMenu::new()
+        .item(PopupItem::new("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio && inside))
+        .item(PopupItem::new("stretch-transients", "Add stretch markers at transients").enabled(audio))
+        .item(PopupItem::new("stretch-quantise", "Quantise stretch markers to grid").enabled(markers))
+        .item(PopupItem::new("stretch-clear", "Remove stretch markers").enabled(markers))
+        .separator()
+        .submenu(format!("Rate ({}×)", item.rate), rates)
+        .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)
+        .item(PopupItem::new("stretch-preserve", "Preserve pitch when the rate changes").checked(item.preserve_pitch).enabled(audio))
+}
 
 fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) {
     s.item = Some(r);
@@ -920,6 +1000,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("duplicate", "Duplicate"))
         .item(PopupItem::new("duplicate-pooled", if item.pool().is_some() { "Duplicate pooled (linked)" } else { "Duplicate pooled" }).enabled(item.notes().is_some()))
         .submenu(format!("Takes ({})", item.takes.len()), takes)
+        .submenu("Stretch", stretch_menu(s, &item))
         .submenu("Colour", colours)
         .separator()
         .item(PopupItem::new("delete", "Delete"));
@@ -939,6 +1020,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
             }
         }
         Some("delete-take") => s.delete_take(r),
+        Some(id) if id.starts_with("stretch-") => s.stretch_command(r, &id[8..]),
         Some("track") => s.set_item_color(r, None),
         Some(id) if id.starts_with("take-") => {
             if let Ok(k) = id[5..].parse() {
@@ -969,9 +1051,14 @@ fn hover(s: &mut State, track: Option<TrackId>, h: &PayloadHover, x_offset: f32)
 
 /// "Loading" and how far it has got, with a bar along the bottom, for a file still loading.
 fn loading_badge(pct: Option<f32>, x: f32) -> El {
+    badge("Loading…", pct, x)
+}
+
+/// What's under way and how far it has got, with a bar along the bottom.
+fn badge(what: &str, pct: Option<f32>, x: f32) -> El {
     let label = match pct.filter(|p| *p > 0.0) {
-        Some(p) => format!("Loading… {:.0}%", p * 100.0),
-        None => "Loading…".into(),
+        Some(p) => format!("{what} {:.0}%", p * 100.0),
+        None => what.into(),
     };
     el().absolute(0.0, 0.0).w_full().h_full()
         .child(row().absolute(x + 6.0, 2.0).h(16.0).px(6.0).center_y().radius(5.0).fill(PANEL().alpha(0.75)).child(text(label).font(TINY).color(TEXT_2())))

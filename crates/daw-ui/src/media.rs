@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub struct MediaDrag(pub PathBuf);
 
+/// How readily transients count, from 0 (only the clearest) to 1.
+pub const TRANSIENT_SENSITIVITY: f32 = 0.5;
+
 /// How long an image is when it's dropped on the timeline, in seconds.
 pub const IMAGE_SECS: f64 = 5.0;
 
@@ -30,6 +33,8 @@ pub enum DragMode {
     TrimEnd,
     FadeIn,
     FadeOut,
+    /// A stretch marker, by its index.
+    Marker(usize),
 }
 
 /// An item being dragged, with pointer travel in points.
@@ -183,6 +188,99 @@ impl State {
         });
     }
 
+    /// Run a stretch command on an item: `cursor`, `transients`, `quantise`, `clear`,
+    /// `preserve`, `rate-<rate>` or `pitch-<semitones>`.
+    pub fn stretch_command(&mut self, r: ItemRef, what: &str) {
+        if self.item(r).and_then(Item::audio_path).is_none() {
+            self.notice = Some("Select an audio item to stretch".into());
+            return;
+        }
+        match what {
+            "cursor" => self.stretch_marker_at_cursor(r),
+            "transients" => {
+                let _ = self.stretch_at_transients(r, TRANSIENT_SENSITIVITY);
+            }
+            "quantise" => self.quantise_stretch(r),
+            "clear" => self.change_item("Remove stretch markers", r, |i| i.stretch.clear()),
+            "preserve" => self.change_item("Preserve pitch", r, |i| i.preserve_pitch = !i.preserve_pitch),
+            w => {
+                if let Some(rate) = w.strip_prefix("rate-").and_then(|v| v.parse::<f64>().ok()) {
+                    self.change_item("Playback rate", r, |i| i.set_rate(rate));
+                } else if let Some(semis) = w.strip_prefix("pitch-").and_then(|v| v.parse::<f64>().ok()) {
+                    self.change_item("Pitch", r, |i| i.pitch = semis.clamp(-48.0, 48.0));
+                }
+            }
+        }
+    }
+
+    fn stretch_marker_at_cursor(&mut self, r: ItemRef) {
+        let at = self.cursor;
+        let Some(item) = self.item(r) else { return };
+        if !(item.position < at && at < item.end()) {
+            self.notice = Some("Put the edit cursor inside the item to add a stretch marker".into());
+            return;
+        }
+        let pos = item.time_to_take(at);
+        self.change_item("Add stretch marker", r, |i| {
+            i.add_stretch_marker(pos);
+        });
+    }
+
+    pub fn remove_stretch_marker(&mut self, r: ItemRef, k: usize) {
+        self.change_item("Remove stretch marker", r, |i| {
+            if k < i.stretch.len() {
+                i.stretch.remove(k);
+            }
+            let gap = daw_core::stretch::MIN_GAP;
+            let (a, b) = (i.offset, i.offset + i.length);
+            if i.stretch.iter().all(|m| m.pos <= a + gap || m.pos >= b - gap) {
+                i.stretch.clear();
+            }
+        });
+    }
+
+    /// Find the hits in an item's audio and pin each with a stretch marker. Returns where they
+    /// are on the timeline.
+    pub fn stretch_at_transients(&mut self, r: ItemRef, sensitivity: f32) -> Result<Vec<f64>, String> {
+        let item = self.item(r).ok_or("no item there")?.clone();
+        let path = item.audio_path().ok_or("not an audio item")?;
+        let clip = self.media.get(path).ok_or("its audio is still loading")?;
+        let warp = daw_core::Warp::new(&item.stretch, item.rate, item.pitch, item.preserve_pitch);
+        let (a, b) = (warp.source_at(item.offset), warp.source_at(item.offset + item.length));
+        let hits: Vec<f64> = daw_media::transients(&clip, sensitivity, 0.05).into_iter().filter(|&t| t > a && t < b).map(|t| warp.pos_at(t)).collect();
+        if hits.is_empty() {
+            self.notice = Some("No transients found in this item".into());
+            return Ok(Vec::new());
+        }
+        let times = hits.iter().map(|&p| item.take_to_time(p)).collect();
+        self.change_item("Stretch markers at transients", r, |i| {
+            for p in hits {
+                i.add_stretch_marker(p);
+            }
+        });
+        Ok(times)
+    }
+
+    /// Move an item's stretch markers inside it onto the grid, stretching the audio to fit.
+    fn quantise_stretch(&mut self, r: ItemRef) {
+        let Some(item) = self.item(r) else { return };
+        let gap = daw_core::stretch::MIN_GAP;
+        let (a, b) = (item.offset + gap, item.offset + item.length - gap);
+        let snap = |pos: f64| {
+            if pos <= a || pos >= b {
+                return pos;
+            }
+            let to = item.time_to_take(crate::views::arrange::grid_snap(self, item.take_to_time(pos)));
+            if to > a && to < b { to } else { pos }
+        };
+        let markers = daw_core::stretch::quantise(&item.stretch, snap);
+        if markers.len() == item.stretch.len() && markers.iter().zip(&item.stretch).all(|(x, y)| x == y) {
+            self.notice = Some("The stretch markers are on the grid already".into());
+            return;
+        }
+        self.change_item("Quantise stretch markers", r, |i| i.stretch = markers);
+    }
+
     /// Replace an item after a trim, keeping it where it is.
     pub fn set_item(&mut self, label: &str, r: ItemRef, item: Item) {
         if self.item(r).is_some_and(|old| *old != item)
@@ -331,10 +429,11 @@ impl State {
         let rate = self.media.rate();
         let mut clips = std::collections::HashMap::new();
         let mut waiting = 0;
-        for p in project.media() {
-            match self.media.get(p) {
+        let keys = project.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_key);
+        for p in project.media().map(Path::to_path_buf).chain(keys) {
+            match self.media.get(&p) {
                 Some(c) => {
-                    clips.insert(p.to_path_buf(), c);
+                    clips.insert(p, c);
                 }
                 None => waiting += 1,
             }

@@ -265,7 +265,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .enumerate()
                 .filter(|(_, i)| !i.muted && i.length > 0.0)
                 .filter_map(|(k, i)| {
-                    let clip = clips(i.audio_path()?).filter(|c| c.rate as f64 == sample_rate)?;
+                    let clip = clips(&i.audio_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = t.fades(k);
                     Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, clip })
                 })

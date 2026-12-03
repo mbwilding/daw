@@ -14,6 +14,7 @@ pub mod plugin;
 pub mod project;
 pub mod scale;
 pub mod settings;
+pub mod stretch;
 pub mod tempo;
 pub mod yaml;
 
@@ -31,4 +32,5 @@ pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Source
 pub use settings::{RecordSettings, AudioSettings, Settings, Theme};
 pub use automation::{Lane, Target};
 pub use curve::{Curve, Point, Shape};
+pub use stretch::{StretchMarker, Warp};
 pub use tempo::{Signature, Tempo, clock};

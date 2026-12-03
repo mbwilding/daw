@@ -362,6 +362,63 @@ mod tests {
     }
 
     #[test]
+    fn hits_become_stretch_markers_that_quantise_and_render_stretched() {
+        let dir = std::env::temp_dir().join(format!("daw-mcp-stretch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("hits.wav");
+        let mut s = State::new();
+        let rate = s.media.rate();
+        let n = rate as usize * 2;
+        let mut data = vec![0.0f32; n * 2];
+        for hit in [0.27, 0.74, 1.26] {
+            let start = (hit * rate as f64) as usize;
+            for i in 0..2400 {
+                let v = (i as f32 * 0.4).sin() * 0.8 * (-(i as f32) / 600.0).exp();
+                data[(start + i) * 2] = v;
+                data[(start + i) * 2 + 1] = v;
+            }
+        }
+        daw_media::write_wav(&wav, rate, &data, daw_media::WavFormat::Float32).unwrap();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id.0;
+        let item = daw_core::Item::audio(&wav, 0.0, 2.0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": id, "index": 0, "item": item } } })).0);
+        let wait = |s: &mut State, done: &dyn Fn(&State) -> bool| {
+            let start = std::time::Instant::now();
+            while !done(s) {
+                assert!(start.elapsed().as_secs() < 20, "timed out");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                s.media_poll();
+            }
+        };
+        wait(&mut s, &|s| s.media.get(&wav).is_some());
+        let (err, text) = call(&mut s, "transients", json!({ "track": id, "item": 0 }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let hits: Vec<f64> = v["transients"].as_array().unwrap().iter().map(|t| t.as_f64().unwrap()).collect();
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        assert_eq!(s.project.tracks[0].items[0].stretch.len(), 5, "the hits and the item's ends");
+        s.item = Some(crate::media::ItemRef { track: s.project.tracks[0].id, index: 0 });
+        s.lives.lane_width.set(4000.0);
+        s.bars = 2.0;
+        s.grid = crate::grid::Grid::parse("1/16").unwrap();
+        assert!(!call(&mut s, "command", json!({ "id": "stretch-quantise" })).0);
+        let item = s.project.tracks[0].items[0].clone();
+        let on_grid = |t: f64| (crate::views::arrange::grid_snap(&s, t) - t).abs() < 1e-9;
+        assert!(item.stretch[1..4].iter().all(|m| on_grid(item.take_to_time(m.pos))), "{:?}", item.stretch);
+        let key = item.audio_key().unwrap();
+        assert_ne!(key, wav);
+        wait(&mut s, &|s| s.media.get(&key).is_some());
+        let stretched = s.media.get(&key).unwrap();
+        assert!((stretched.secs() - item.take_secs(2.0)).abs() < 0.01);
+        let first = item.stretch[1];
+        let loud = (0..stretched.frames()).find(|&f| stretched.frame(f).unwrap()[0].abs() > 0.3).unwrap() as f64 / rate as f64;
+        assert!((loud - first.pos).abs() < 0.01, "first hit plays at {loud}, pinned at {}", first.pos);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_menu_command_can_be_listed() {
         let mut s = State::new();
         let (err, text) = call(&mut s, "command", json!({}));

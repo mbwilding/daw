@@ -255,10 +255,19 @@ impl State {
         for path in self.project.media().chain(self.settings.metronome.samples()) {
             self.media.request(path);
         }
+        let mut families = std::collections::HashMap::new();
+        for item in self.project.tracks.iter().flat_map(|t| &t.items) {
+            let (Some(warp), Some(key), Some(source)) = (item.warp(), item.audio_key(), item.audio_path().and_then(|p| self.media.get(p))) else { continue };
+            self.media.request_stretch(&key, item.stretch_family(), source, warp);
+            families.insert(key, item.stretch_family());
+        }
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
             let media = &self.media;
-            e.sync(&self.project, |p| media.get(p));
+            e.sync(&self.project, |p| match families.get(p) {
+                Some(&f) => media.get_or_previous(p, f),
+                None => media.get(p),
+            });
         }
     }
 
@@ -1335,6 +1344,7 @@ pub fn run(options: Options) {
             ("images", crate::demo::images),
             ("about", |s| s.about = Some(1)),
             ("loading", crate::demo::loading),
+            ("stretch", crate::demo::stretch),
             ("inline", |s| {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });
