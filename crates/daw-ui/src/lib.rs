@@ -8,6 +8,7 @@ mod autosave;
 mod freeze;
 mod keys;
 mod palette;
+mod scripts;
 pub mod crash;
 mod cursor;
 pub mod console;

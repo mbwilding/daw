@@ -72,6 +72,8 @@ pub struct State {
     pub colours: Option<crate::palette::Watch>,
     /// The actions run so far while a macro records.
     pub macro_steps: Option<Vec<String>>,
+    /// The script file made last, to open.
+    pub last_script: Option<std::path::PathBuf>,
     /// Frames counted while playing, and the time they took, to judge whether effects should drop.
     pub frame_pace: (u32, f32),
     /// Effects dropped to low because playback couldn't keep up.
@@ -206,6 +208,7 @@ impl State {
             actions: None,
             colours: None,
             macro_steps: None,
+            last_script: None,
             frame_pace: (0, 0.0),
             effects_dropped: false,
             resize_from: None,

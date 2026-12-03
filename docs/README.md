@@ -40,6 +40,10 @@ cargo run -- render song.daw out.mp4
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 
+## Scripts
+
+Edit > Scripts > New script writes an example to `scripts/` in the data folder and opens it. Each `.rhai` file there is an action called `script:<name>`: it shows in Edit > Scripts and the action list, takes keys, and MCP's `command` tool runs it. A script reads the project (`tracks()`, `project()`, `selected()`, `cursor()`), changes it with `edit(...)`, which takes the same changes as MCP's `edit` tool, adds tracks, runs other actions, makes macros and binds keys. Whatever it changes undoes as one step, and a script that runs too long is stopped. The example duplicates the selected track 6 dB down and binds itself to Ctrl+Alt+D (⌘⌥D on macOS).
+
 ## Colours
 
 Options > Colours > New colours file writes every built-in colour to `themes/My colours.yaml` in the data folder and opens it. Change any colour, as `#RRGGBB` or `#RRGGBBAA`, under `dark:` or `light:`, and the window follows as soon as the file is saved; remove a colour to keep the built-in one. Pick between files, or back to the built-in colours, from the same menu.

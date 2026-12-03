@@ -39,6 +39,16 @@ fn colours_menu(s: &State) -> PopupMenu {
         .item(item("palette-folder", "Show colours files"))
 }
 
+/// Each script to run, and ways to make and find them.
+fn scripts_menu(s: &State) -> PopupMenu {
+    crate::scripts::names()
+        .into_iter()
+        .fold(PopupMenu::new(), |m, n| m.item(keyed(s, item(&format!("script:{n}"), &n))))
+        .separator()
+        .item(item("script-new", "New script…"))
+        .item(item("script-folder", "Show scripts"))
+}
+
 /// Each macro to run, recording a new one, and removing them.
 fn macros_menu(s: &State) -> PopupMenu {
     let list = &s.settings.macros;
@@ -95,7 +105,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
             .separator()
             .item(item("take-envelope", "Take volume envelope").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).and_then(|i| i.take()).is_some_and(|k| k.volume.is_some())))
-            .submenu("Macros", macros_menu(s)),
+            .submenu("Macros", macros_menu(s))
+            .submenu("Scripts", scripts_menu(s)),
         "View" => {
             let m = PopupMenu::new()
                 .item(item("arrange", "Arrange").checked(s.screen == Screen::Arrange))
@@ -267,6 +278,9 @@ pub enum Cmd {
     Effects(daw_core::settings::Effects),
     Macro(String),
     MacroRecord,
+    Script(String),
+    ScriptNew,
+    ScriptFolder,
     TakeEnvelope,
     MacroRemove(String),
     PaletteNew,
@@ -353,6 +367,9 @@ impl Cmd {
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
             "macro-record" => Cmd::MacroRecord,
+            "script-new" => Cmd::ScriptNew,
+            "script-folder" => Cmd::ScriptFolder,
+            m if m.starts_with("script:") => Cmd::Script(m[7..].to_string()),
             "take-envelope" => Cmd::TakeEnvelope,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
             m if m.starts_with("macro:") => Cmd::Macro(m[6..].to_string()),
@@ -419,6 +436,10 @@ pub enum Ui {
     PaletteFile,
     /// Open the folder of colours files.
     PaletteFolder,
+    /// Open the script just made in the system's editor.
+    ScriptFile,
+    /// Open the folder of scripts.
+    ScriptFolder,
 }
 
 #[derive(Debug, PartialEq)]
@@ -554,6 +575,20 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             }
         }
         Cmd::MacroRecord => s.toggle_macro_recording(),
+        Cmd::Script(name) => {
+            for step in s.run_script(&name) {
+                if let Some(c) = Cmd::parse(&step).filter(|c| !matches!(c, Cmd::Script(_) | Cmd::Macro(_))) {
+                    run(s, c);
+                }
+            }
+        }
+        Cmd::ScriptNew => {
+            if s.new_script().is_none() {
+                s.notice = Some("Couldn't write a script file".into());
+            }
+            return Ran::Ui(Ui::ScriptFile);
+        }
+        Cmd::ScriptFolder => return Ran::Ui(Ui::ScriptFolder),
         Cmd::TakeEnvelope => s.toggle_take_envelope(),
         Cmd::MacroRemove(name) => {
             s.settings.macros.retain(|m| m.name != name);
@@ -605,6 +640,15 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
 
 pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
     let Some(cmd) = Cmd::parse(id) else { return };
+    if let Cmd::Script(name) = &cmd {
+        s.record_step(id);
+        for step in s.run_script(name) {
+            if !step.starts_with("script:") && !step.starts_with("macro") {
+                pick(s, &step, tx);
+            }
+        }
+        return;
+    }
     if let Cmd::Macro(name) = &cmd {
         for step in s.macro_of(name) {
             if !step.starts_with("macro") {
@@ -644,6 +688,17 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::PaletteFile => {
             if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {
                 let _ = tx.open_path(f);
+            }
+        }
+        Ui::ScriptFile => {
+            if let Some(f) = s.last_script.clone() {
+                let _ = tx.open_path(f);
+            }
+        }
+        Ui::ScriptFolder => {
+            if let Some(dir) = crate::scripts::folder() {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = tx.open_path(dir);
             }
         }
         Ui::PaletteFolder => {
