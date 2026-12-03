@@ -187,7 +187,9 @@ fn strip(path: &Path) -> Option<Strip> {
 /// Write a rendered mix to a video file with the timeline's pictures: the size and frame rate
 /// of the project's first video (or the size of its first image, at 30 fps), or 1280 × 720 at
 /// 30 fps without one.
-pub fn render(project: &Project, rate: u32, audio: &[f32], path: &Path, progress: impl FnMut(f32)) -> Result<(), String> {
+/// Write `audio`, rendered from `start` seconds into the project, as video with the timeline's
+/// pictures from there on.
+pub fn render(project: &Project, rate: u32, audio: &[f32], path: &Path, start: f64, progress: impl FnMut(f32)) -> Result<(), String> {
     let first = project.pictures(is_video).next().and_then(|p| Some((Frames::open(p).ok()?.info, daw_media::is_image(p))));
     let still = daw_media::video::Rational(30, 1);
     let (size, fps) = match first {
@@ -202,7 +204,7 @@ pub fn render(project: &Project, rate: u32, audio: &[f32], path: &Path, progress
         audio,
         out,
         |t, buf| {
-            let Some((file, secs)) = project.picture_at(t, is_video) else { return };
+            let Some((file, secs)) = project.picture_at(start + t, is_video) else { return };
             let Some(frames) = open.entry(file.to_path_buf()).or_insert_with(|| Frames::open(file).ok()) else { return };
             let Some(img) = frames.at(secs, size) else { return };
             let (x0, y0) = (((size.0 - img.width) / 2) as usize, ((size.1 - img.height) / 2) as usize);
@@ -242,7 +244,7 @@ mod tests {
         let mut t = p.new_track();
         t.items.push(Item::audio(&source, 1.0, 2.0));
         p.tracks.push(t);
-        render(&p, 48_000, &vec![0.0; 48_000 * 2 * 4], &out, |_| {}).unwrap();
+        render(&p, 48_000, &vec![0.0; 48_000 * 2 * 4], &out, 0.0, |_| {}).unwrap();
         let mut f = Frames::open(&out).unwrap();
         assert_eq!((f.info.width, f.info.height), (160, 90));
         let mid = |f: &mut Frames, t: f64| {
@@ -279,7 +281,7 @@ mod tests {
         let mut t = s.project.new_track();
         t.items.push(Item::audio(&video, 0.0, 4.0));
         s.project.tracks.push(t);
-        render(&s.project, 48_000, &vec![0.0; 48_000 * 2 * 4], &out, |_| {}).unwrap();
+        render(&s.project, 48_000, &vec![0.0; 48_000 * 2 * 4], &out, 0.0, |_| {}).unwrap();
         let mut f = Frames::open(&out).unwrap();
         assert_eq!((f.info.width, f.info.height), (64, 36), "the first picture sets the size");
         let mid = |f: &mut Frames, t: f64| {

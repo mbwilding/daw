@@ -43,7 +43,7 @@ pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), 
     });
     eprintln!();
     if daw_ui::video::renders_video(out) {
-        daw_ui::video::render(&loaded, rate, &audio, out, |_| {}).map_err(|e| format!("{}: {e}", out.display()))?;
+        daw_ui::video::render(&loaded, rate, &audio, out, 0.0, |_| {}).map_err(|e| format!("{}: {e}", out.display()))?;
     } else {
         write_wav(out, rate, &audio, format).map_err(|e| format!("{}: {e}", out.display()))?;
     }

@@ -174,6 +174,21 @@ pub fn routing(s: &mut State) {
     s.dock = crate::app::Dock::Routing;
 }
 
+/// Two regions on the ruler and the render dialog set to cut them into FLAC files with stems.
+pub fn render(s: &mut State) {
+    items(s);
+    let c = |k: usize| daw_core::PALETTE[k % daw_core::PALETTE.len()];
+    let regions = vec![
+        daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 8.0, color: c(2) },
+        daw_core::project::Region { name: "Chorus".into(), start: 8.0, end: 16.0, color: c(5) },
+    ];
+    s.edit("Regions", daw_core::Edit::SetRegions { regions });
+    s.selection = Some((4.0, 12.0));
+    s.render_name = rune_ui::TextEdit::new("Demo song");
+    let spec = daw_core::render::RenderSpec { bounds: daw_core::render::Bounds::Regions, format: daw_core::render::RenderFormat::Flac24, normalise: Some(-1.0), ..Default::default() };
+    s.render_dialog = Some(crate::views::render::RenderDialog { spec, folder: std::env::temp_dir().join("Renders"), stems: crate::views::render::Stems::All });
+}
+
 /// A file dragged over the bass track before anything is known of it, and one dropped on the
 /// pad track still waiting for its length.
 pub fn loading(s: &mut State) {

@@ -8,6 +8,7 @@ mod stretch;
 mod transients;
 pub mod video;
 mod write;
+mod encode;
 
 pub use clip::{Clip, PAGE, Page, Pinned};
 pub use decode::{Progress, STREAM_ABOVE_SECS, decode, load, load_with, prune_cache};
@@ -16,6 +17,7 @@ pub use pool::{Pool, Status, Wake};
 pub use stretch::stretch;
 pub use transients::transients;
 pub use write::{WavFormat, write_wav};
+pub use encode::{Codec, write_audio};
 pub use video::{Frames, Image, Info as VideoInfo, RENDER_EXTENSIONS, VideoOut, fit, probe_secs, write_video};
 
 /// A native library linked into daw, with its licence.

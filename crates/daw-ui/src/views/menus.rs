@@ -29,7 +29,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(shortcut(item("save", "Save"), "Cmd+S"))
             .item(shortcut(item("save-as", "Save as…"), "Cmd+Shift+S"))
             .separator()
-            .item(shortcut(item("render", "Render to WAV…"), "Cmd+R").enabled(s.project.end() > 0.0 && s.rendering.is_none()))
+            .item(shortcut(item("render", "Render…"), "Cmd+R").enabled(s.project.end() > 0.0 && s.rendering.is_none()))
             .separator()
             .item(item("quit", "Quit")),
         "Edit" => PopupMenu::new()
@@ -66,7 +66,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(shortcut(item("zoom-in", "Zoom in"), "="))
             .item(shortcut(item("zoom-out", "Zoom out"), "-"))
             .item(shortcut(item("zoom-fit", "Zoom to project"), "F")),
-        "Insert" => PopupMenu::new().item(shortcut(item("add-track", "New track"), "Cmd+T")).item(shortcut(item("add-marker", "Marker at playhead"), "M"))
+        "Insert" => PopupMenu::new().item(shortcut(item("add-track", "New track"), "Cmd+T")).item(shortcut(item("add-marker", "Marker at playhead"), "M")).item(shortcut(item("add-region", "Region from time selection"), "Shift+R").enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
             .item(item("new-midi", "MIDI item")),
         "Track" => PopupMenu::new()
             .item(shortcut(item("track-add", "New track"), "Cmd+T"))
@@ -155,6 +155,7 @@ pub enum Cmd {
     Split,
     ClearSelection,
     AddMarker,
+    AddRegion,
     NewMidi,
     Screen(Screen),
     ToggleBrowser,
@@ -221,6 +222,7 @@ impl Cmd {
             "split" => Cmd::Split,
             "clear-selection" => Cmd::ClearSelection,
             "add-marker" => Cmd::AddMarker,
+            "add-region" => Cmd::AddRegion,
             "new-midi" => Cmd::NewMidi,
             "arrange" => Cmd::Screen(Screen::Arrange),
             "mixer" => Cmd::Screen(Screen::Mixer),
@@ -358,6 +360,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Split => s.split_at_cursor(),
         Cmd::ClearSelection => s.selection = None,
         Cmd::AddMarker => s.add_marker(),
+        Cmd::AddRegion => s.add_region(),
         Cmd::NewMidi => s.new_midi_item(),
         Cmd::Screen(v) => s.screen = v,
         Cmd::Dock(d) => s.show_dock(d),

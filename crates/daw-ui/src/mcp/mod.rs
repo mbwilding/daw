@@ -419,6 +419,45 @@ mod tests {
     }
 
     #[test]
+    fn regions_render_as_files_with_a_stem_each() {
+        let dir = std::env::temp_dir().join(format!("daw-mcp-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let mut s = State::new();
+        let rate = s.media.rate();
+        let data: Vec<f32> = (0..rate as usize * 2).flat_map(|i| [(i as f32 * 0.05).sin() * 0.25; 2]).collect();
+        daw_media::write_wav(&wav, rate, &data, daw_media::WavFormat::Float32).unwrap();
+        for _ in 0..2 {
+            assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        }
+        let (a, b) = (s.project.tracks[0].id.0, s.project.tracks[1].id.0);
+        let item = daw_core::Item::audio(&wav, 0.0, 2.0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": a, "index": 0, "item": item } } })).0);
+        let start = std::time::Instant::now();
+        while s.media.get(&wav).is_none() {
+            assert!(start.elapsed().as_secs() < 20, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.media_poll();
+        }
+        let regions = json!([{ "name": "Intro", "start": 0.0, "end": 0.5, "color": "#3366CC" }, { "name": "Out", "start": 1.0, "end": 2.0, "color": "#3366CC" }]);
+        let (err, text) = call(&mut s, "edit", json!({ "edit": { "SetRegions": { "regions": regions } } }));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Song"), "bounds": { "kind": "regions" }, "stems": [b], "format": "flac16", "tail": 0.0, "wait": true }));
+        assert!(!err, "{text}");
+        let names = ["Song - Intro.flac", "Song - Intro - Track 2.flac", "Song - Out.flac", "Song - Out - Track 2.flac"];
+        for n in names {
+            assert!(dir.join(n).exists(), "{n} in {text}");
+        }
+        let intro = daw_media::decode(&dir.join(names[0]), rate).unwrap();
+        assert!((intro.secs() - 0.5).abs() < 0.01, "{}", intro.secs());
+        assert!((0..intro.frames()).any(|f| intro.frame(f).unwrap()[0].abs() > 0.1), "the mix has the tone");
+        let stem = daw_media::decode(&dir.join(names[1]), rate).unwrap();
+        assert!((0..stem.frames()).all(|f| stem.frame(f).unwrap()[0].abs() < 1e-4), "the empty track's stem is silent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_menu_command_can_be_listed() {
         let mut s = State::new();
         let (err, text) = call(&mut s, "command", json!({}));

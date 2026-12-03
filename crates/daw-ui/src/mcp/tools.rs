@@ -56,6 +56,7 @@ pub fn all() -> Vec<Tool> {
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
+        tool("render", "Render as the Render dialog does: the whole project, the loop, a time range or each region as a file, the master mix and stems of chosen tracks (each soloed through the master), as WAV, FLAC, AAC or video, with a tail and optional peak normalising. Files are named from `path`: the mix keeps its name and regions and stems add theirs after a dash. Runs in the background unless `wait` is set; get_state's `rendering` says when it's busy.", render),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
@@ -314,6 +315,33 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         Ran::Ui(Ui::LayoutSave) => return Err("use the layout tool with a name".into()),
     }
     Ok(json!({ "done": id, "notice": s.notice }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RenderArgs {
+    /// The file to write, or the name the files take; its extension is set by the format.
+    path: PathBuf,
+    #[serde(flatten)]
+    spec: daw_core::render::RenderSpec,
+    /// Wait for the render to finish before answering.
+    #[serde(default)]
+    wait: bool,
+}
+
+fn render(s: &mut State, a: RenderArgs, _: &mut Ctx) -> Result<Value, String> {
+    let started = std::time::Instant::now();
+    let paths = s.start_render(a.spec, a.path)?;
+    if a.wait {
+        while s.rendering.is_some() {
+            if !s.render_poll() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        if s.notice.as_deref().is_some_and(|n| n.starts_with("Render failed")) {
+            return Err(s.notice.clone().unwrap_or_default());
+        }
+    }
+    Ok(json!({ "files": paths, "done": s.rendering.is_none(), "secs": started.elapsed().as_secs_f64(), "notice": s.notice }))
 }
 
 #[derive(Deserialize, JsonSchema)]

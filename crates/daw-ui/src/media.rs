@@ -396,32 +396,38 @@ impl State {
 
 impl State {
     /// Ask where to render the project to, then render it in the background.
+    /// Open the render dialog.
     pub fn render(&mut self, tx: &mut rune_ui::Tx) {
         if self.project.end() <= 0.0 {
             self.notice = Some("Nothing to render yet: add some audio first".into());
             return;
         }
-        let options = rune_ui::FileDialogOptions {
-            title: "Render".into(),
-            directory: self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(crate::views::browser::documents),
-            file_name: Some(format!("{}.wav", self.project.name)),
-            filters: vec![("WAV audio".into(), vec!["wav".into()]), ("Video".into(), daw_media::RENDER_EXTENSIONS.iter().map(|e| e.to_string()).collect())],
-            ..Default::default()
-        };
-        tx.save_file(options, |s: &mut State, r, _| {
-            if let Some(mut path) = s.chosen(r) {
-                if path.extension().is_none() {
-                    path.set_extension("wav");
-                }
-                s.render_to(path);
-            }
-        });
+        self.open_render_dialog(tx);
     }
 
+    /// Render the whole mix to `path`, in the format its extension names.
     pub fn render_to(&mut self, path: PathBuf) {
+        let mut spec = self.render_spec.clone();
+        spec.bounds = daw_core::render::Bounds::Project;
+        spec.mix = true;
+        spec.stems.clear();
+        if let Some(f) = path.extension().and_then(|e| daw_core::render::RenderFormat::from_extension(&e.to_string_lossy(), spec.format)) {
+            spec.format = f;
+        }
+        if let Err(e) = self.start_render(spec, path) {
+            self.notice = Some(e);
+        }
+    }
+
+    /// Start rendering the files `spec` makes, named from `base`, on a thread of their own.
+    /// Returns where they will go.
+    pub fn start_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
         if self.rendering.is_some() {
-            self.notice = Some("A render is already running".into());
-            return;
+            return Err("A render is already running".into());
+        }
+        let jobs = daw_core::render::plan(&self.project, &spec, &base)?;
+        if let Some(dir) = base.parent().filter(|d| !d.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
         }
         self.capture_plugins();
         let project = self.project.clone();
@@ -439,40 +445,99 @@ impl State {
             }
         }
         if waiting > 0 {
-            self.notice = Some(format!("{waiting} file(s) are still loading or missing; render again once they're ready"));
-            return;
+            return Err(format!("{waiting} file(s) are still loading or missing; render again once they're ready"));
         }
+        let paths: Vec<PathBuf> = jobs.iter().map(|j| j.path.clone()).collect();
         let (done, rx) = std::sync::mpsc::channel();
         let wake = self.waker.clone();
         std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
-                let out = daw_engine::render(&project, rate, &catalog, |p| clips.get(p).cloned(), |_| {});
-                let written = if crate::video::renders_video(&path) {
-                    crate::video::render(&project, rate, &out, &path, |_| {})
-                } else {
-                    daw_media::write_wav(&path, rate, &out, daw_media::WavFormat::Int24).map_err(|e| e.to_string())
+                let count = jobs.len() as f32;
+                let mut shown = 0u32;
+                let mut secs = 0.0;
+                let tell = |m: RenderMsg| {
+                    let _ = done.send(m);
+                    if let Some(w) = &wake {
+                        w();
+                    }
                 };
-                let result = written.map(|_| (path, out.len() as f64 / 2.0 / rate as f64));
-                let _ = done.send(result);
-                if let Some(w) = wake {
-                    w();
+                for (k, job) in jobs.iter().enumerate() {
+                    let mut step = |p: f32| {
+                        let pct = (((k as f32 + p) / count) * 100.0) as u32;
+                        if pct > shown {
+                            shown = pct;
+                            tell(RenderMsg::Progress(pct as f32 / 100.0));
+                        }
+                    };
+                    let p = daw_core::render::soloed(&project, job.solo);
+                    let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), (job.start, job.end), spec.tail, |x| step(x * 0.9));
+                    if let Some(db) = spec.normalise {
+                        let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+                        if peak > 1e-9 {
+                            let g = daw_core::mix::db_to_gain(db) / peak;
+                            out.iter_mut().for_each(|s| *s *= g);
+                        }
+                    }
+                    if let Err(e) = write_render(&p, rate, &out, &job.path, spec.format, job.start, |x| step(0.9 + x * 0.1)) {
+                        return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
+                    }
+                    secs += out.len() as f64 / 2.0 / rate as f64;
                 }
+                tell(RenderMsg::Done(Ok((jobs.into_iter().map(|j| j.path).collect(), secs))));
             })
             .expect("spawn render thread");
         self.rendering = Some(rx);
+        self.render_progress = 0.0;
+        self.render_spec = spec;
         self.notice = Some("Rendering…".into());
+        Ok(paths)
     }
 
     /// Report a finished render. Returns whether one finished.
     pub fn render_poll(&mut self) -> bool {
         let Some(rx) = &self.rendering else { return false };
-        let Ok(result) = rx.try_recv() else { return false };
-        self.rendering = None;
-        self.notice = Some(match result {
-            Ok((path, secs)) => format!("Rendered {secs:.1} s to {}", path.display()),
-            Err(e) => format!("Render failed: {e}"),
-        });
-        true
+        let mut changed = false;
+        while let Ok(m) = rx.try_recv() {
+            changed = true;
+            match m {
+                RenderMsg::Progress(p) => {
+                    self.render_progress = p;
+                    self.notice = Some(format!("Rendering… {:.0}%", p * 100.0));
+                }
+                RenderMsg::Done(result) => {
+                    self.rendering = None;
+                    self.notice = Some(match result {
+                        Ok((paths, secs)) if paths.len() == 1 => format!("Rendered {secs:.1} s to {}", paths[0].display()),
+                        Ok((paths, secs)) => format!("Rendered {} files, {secs:.1} s in all, to {}", paths.len(), paths[0].parent().map_or(String::new(), |d| d.display().to_string())),
+                        Err(e) => format!("Render failed: {e}"),
+                    });
+                    break;
+                }
+            }
+        }
+        changed
+    }
+}
+
+/// News from a render's thread.
+pub enum RenderMsg {
+    Progress(f32),
+    /// The files written and the seconds of audio in all, or why it stopped.
+    Done(Result<(Vec<PathBuf>, f64), String>),
+}
+
+/// Write one rendered file in `format`.
+fn write_render(project: &daw_core::Project, rate: u32, out: &[f32], path: &Path, format: daw_core::render::RenderFormat, start: f64, progress: impl FnMut(f32)) -> Result<(), String> {
+    use daw_core::render::RenderFormat as F;
+    use daw_media::{Codec, WavFormat, write_audio, write_wav};
+    match format {
+        F::Wav16 => write_wav(path, rate, out, WavFormat::Int16).map_err(|e| e.to_string()),
+        F::Wav24 => write_wav(path, rate, out, WavFormat::Int24).map_err(|e| e.to_string()),
+        F::Wav32 => write_wav(path, rate, out, WavFormat::Float32).map_err(|e| e.to_string()),
+        F::Flac16 => write_audio(path, rate, out, Codec::Flac { bits: 16 }, progress).map_err(|e| e.to_string()),
+        F::Flac24 => write_audio(path, rate, out, Codec::Flac { bits: 24 }, progress).map_err(|e| e.to_string()),
+        F::Aac => write_audio(path, rate, out, Codec::Aac { kbps: 256 }, progress).map_err(|e| e.to_string()),
+        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, out, path, start, progress),
     }
 }

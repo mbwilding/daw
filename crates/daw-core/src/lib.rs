@@ -15,6 +15,7 @@ pub mod project;
 pub mod scale;
 pub mod settings;
 pub mod stretch;
+pub mod render;
 pub mod tempo;
 pub mod yaml;
 

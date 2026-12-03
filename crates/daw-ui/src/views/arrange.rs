@@ -191,11 +191,20 @@ fn ruler(s: &State, lane: f32) -> El {
     if let Some((x0, x1)) = selection_x(s) {
         r = r.child(exact(el().key("ruler-selection").absolute(x0, 0.0).size(x1 - x0, HEADER_H).fill(CYAN().alpha(0.08))));
     }
-    for g in &p.regions {
+    for (k, g) in p.regions.iter().enumerate() {
         let (x, w) = (pos_x(s, g.start) + 2.0, len_w(s, g.end - g.start) - 4.0);
         let c = rgb(g.color);
+        let span = (g.start, g.end);
         r = r.child(
             row()
+                .key(format!("region-{k}"))
+                .role("button")
+                .label(format!("Region {}: double click to select its time, right click for more", g.name))
+                .on_double_press(move |s: &mut State| {
+                    s.selection = Some(span);
+                    s.seek(span.0);
+                })
+                .on_secondary_press(move |s: &mut State, at, tx| region_menu(s, k, at, tx))
                 .absolute(x, 4.0)
                 .size(w.max(8.0), 18.0)
                 .px(8.0)
@@ -302,6 +311,29 @@ pub enum LoopDrag {
     /// An edge, held against the other one.
     Edge { fixed: f64 },
     Move { range: (f64, f64) },
+}
+
+fn region_menu(s: &mut State, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let Some(g) = s.project.regions.get(k).cloned() else { return };
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("name", g.name.clone()).enabled(false))
+        .separator()
+        .item(PopupItem::new("select", "Select its time"))
+        .item(PopupItem::new("loop", "Loop it"))
+        .item(PopupItem::new("render", "Render it…"))
+        .separator()
+        .item(PopupItem::new("remove", "Remove region"));
+    tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {
+        Some("select") => s.selection = Some((g.start, g.end)),
+        Some("loop") => s.set_loop(Some((g.start, g.end))),
+        Some("render") => {
+            s.selection = Some((g.start, g.end));
+            s.render_spec.bounds = daw_core::render::Bounds::Range { start: g.start, end: g.end };
+            s.render(tx);
+        }
+        Some("remove") => s.remove_region(k),
+        _ => {}
+    });
 }
 
 fn ruler_drag(s: &mut State, d: &mut Drag) {

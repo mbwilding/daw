@@ -42,6 +42,8 @@ pub enum Edit {
     SetItems { track: TrackId, items: Vec<Item> },
     InsertMarker { index: usize, marker: Marker },
     RemoveMarker { index: usize },
+    /// Replace the project's regions, the named stretches of time renders can be cut into.
+    SetRegions { regions: Vec<crate::project::Region> },
     /// Set the song's key, or none, and whether notes snap to it.
     SetKey { key: Option<crate::scale::Key>, snap: bool },
     Batch(Vec<Edit>),
@@ -427,6 +429,11 @@ impl Edit {
                     return Err(EditError::NoMarker(index));
                 }
                 Edit::InsertMarker { index, marker: p.markers.remove(index) }
+            }
+            Edit::SetRegions { regions } => {
+                let mut regions: Vec<crate::project::Region> = regions.into_iter().filter(|r| r.end > r.start && r.start >= 0.0).collect();
+                regions.sort_by(|a, b| a.start.total_cmp(&b.start));
+                Edit::SetRegions { regions: std::mem::replace(&mut p.regions, regions) }
             }
             Edit::SetKey { key, snap } => {
                 let old = Edit::SetKey { key: p.key, snap: p.key_snap };

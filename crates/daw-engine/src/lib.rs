@@ -16,7 +16,7 @@ pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS};
 pub use processor::{Feed, LiveMidi, Processor};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
-pub use render::{TAIL_SECS, render};
+pub use render::{TAIL_SECS, render, render_range};
 pub use daw_host;
 
 use daw_core::Project;

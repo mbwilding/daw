@@ -127,3 +127,18 @@ fn plugin_latency_is_compensated_across_tracks() {
     let heard: Vec<usize> = out.as_chunks::<2>().0.iter().enumerate().filter(|(_, f)| f[0].abs() > 1e-4).map(|(i, _)| i).collect();
     assert_eq!(heard, vec![1000], "both tracks land together where the item says");
 }
+
+#[test]
+fn a_range_matches_the_same_stretch_of_the_whole() {
+    let clips: HashMap<PathBuf, Arc<Clip>> = [tone("a", 2.0, 220.0, 0.5)].into_iter().map(|c| (c.path.clone(), c)).collect();
+    let mut p = Project::default();
+    track(&mut p, vec![Item::audio("a", 0.0, 2.0)]);
+    let whole = daw_engine::render(&p, RATE, &Default::default(), |q| clips.get(q).cloned(), |_| {});
+    let part = daw_engine::render_range(&p, RATE, &Default::default(), |q| clips.get(q).cloned(), (0.5, 1.0), 0.0, |_| {});
+    assert_eq!(part.len(), RATE as usize / 2 * 2);
+    let skip = RATE as usize / 50;
+    let from = RATE as usize / 2;
+    for i in skip..part.len() / 2 {
+        assert!((part[i * 2] - whole[(from + i) * 2]).abs() < 1e-5, "frame {i}");
+    }
+}

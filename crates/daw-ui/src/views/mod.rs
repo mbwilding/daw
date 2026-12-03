@@ -14,6 +14,7 @@ pub mod metronome;
 pub mod instrument;
 pub mod mixer;
 pub mod piano;
+pub mod render;
 pub mod save;
 pub mod toolbar;
 
@@ -242,6 +243,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.save_dialog {
         root = root.child(save::view(s, d));
+    }
+    if let Some(d) = &s.render_dialog {
+        root = root.child(render::view(s, d));
     }
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));

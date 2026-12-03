@@ -54,6 +54,12 @@ pub struct State {
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
     pub save_dialog: Option<views::save::SaveDialog>,
+    pub render_dialog: Option<views::render::RenderDialog>,
+    pub render_name: TextEdit,
+    /// How far the running render has got, 0 to 1.
+    pub render_progress: f32,
+    /// The render settings used last, to start the dialog from.
+    pub render_spec: daw_core::render::RenderSpec,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     pub windows_opened: bool,
@@ -119,7 +125,7 @@ pub struct State {
     pub preview: Option<(PathBuf, bool)>,
     pub preview_playing: bool,
     pub waker: Option<Waker>,
-    pub rendering: Option<std::sync::mpsc::Receiver<Result<(PathBuf, f64), String>>>,
+    pub rendering: Option<std::sync::mpsc::Receiver<crate::media::RenderMsg>>,
     pub settings: Settings,
     /// The settings came from the settings file, so saving them won't put defaults over it, as
     /// tests and snapshots would.
@@ -175,6 +181,10 @@ impl State {
             renaming: None,
             rename: TextEdit::new(""),
             save_dialog: None,
+            render_dialog: None,
+            render_name: TextEdit::new(""),
+            render_progress: 0.0,
+            render_spec: Default::default(),
             windows: Vec::new(),
             windows_opened: false,
             frames_checked: 0.0,
@@ -1043,6 +1053,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape if s.metronome_open => s.metronome_open = false,
         Key::Escape if s.about.is_some() => s.about = None,
         Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
+        Key::Escape if s.render_dialog.is_some() => s.render_dialog = None,
         Key::Escape if s.save_dialog.is_some() => s.save_dialog = None,
         Key::Escape if s.layout_name.is_some() => s.layout_name = None,
         Key::Escape if s.selection.is_some() => s.selection = None,
@@ -1065,6 +1076,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ if e.is_command('j') => s.toggle_dock(),
         Key::Text(t) if t.eq_ignore_ascii_case("l") && !m.cmd => s.toggle_loop(),
         Key::Text(t) if t.eq_ignore_ascii_case("g") && !m.cmd && !m.ctrl => s.snap = !s.snap,
+        Key::Text(t) if t.eq_ignore_ascii_case("r") && !m.cmd && !m.ctrl && m.shift => s.add_region(),
         Key::Text(t) if t.eq_ignore_ascii_case("r") && !m.cmd && !m.ctrl => s.toggle_record(),
         Key::Text(t) if t.eq_ignore_ascii_case("m") && m.ctrl && m.shift => s.toggle_metronome(),
         _ => return false,
@@ -1357,6 +1369,7 @@ pub fn run(options: Options) {
             ("loading", crate::demo::loading),
             ("stretch", crate::demo::stretch),
             ("routing", crate::demo::routing),
+            ("render", crate::demo::render),
             ("inline", |s| {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });

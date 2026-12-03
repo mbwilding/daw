@@ -22,6 +22,29 @@ impl State {
         self.notice = Some(format!("Added marker {}", index + 1));
     }
 
+    /// A region over the time selection, or the loop points when there is none.
+    pub fn add_region(&mut self) {
+        let span = self.selection.filter(|(a, b)| b > a).or_else(|| self.project.has_loop().then_some(self.project.loop_range));
+        let Some((start, end)) = span else {
+            self.notice = Some("Select some time or set loop points to make a region".into());
+            return;
+        };
+        let mut regions = self.project.regions.clone();
+        let n = regions.len() + 1;
+        let color = daw_core::PALETTE[(n - 1) % daw_core::PALETTE.len()];
+        regions.push(daw_core::project::Region { name: format!("Region {n}"), start, end, color });
+        self.edit("Add region", Edit::SetRegions { regions });
+        self.notice = Some(format!("Added region {n}"));
+    }
+
+    pub fn remove_region(&mut self, index: usize) {
+        let mut regions = self.project.regions.clone();
+        if index < regions.len() {
+            regions.remove(index);
+            self.edit("Remove region", Edit::SetRegions { regions });
+        }
+    }
+
     pub fn delete_marker(&mut self, index: usize) {
         if index < self.project.markers.len() {
             self.edit("Delete marker", Edit::RemoveMarker { index });
