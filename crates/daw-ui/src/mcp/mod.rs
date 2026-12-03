@@ -268,6 +268,33 @@ mod tests {
     }
 
     #[test]
+    fn panels_float_resize_and_layouts_bring_them_back() {
+        let mut s = State::new();
+        let (err, text) = call(&mut s, "layout", json!({ "action": "float", "panel": "mixer" }));
+        assert!(!err, "{text}");
+        assert!(s.is_floating(daw_core::layout::Panel::Mixer));
+        assert!(!s.docked_panels().contains(&daw_core::layout::Panel::Mixer));
+        assert_ne!(s.dock, daw_core::layout::Panel::Mixer, "the dock shows another panel");
+        call(&mut s, "layout", json!({ "action": "resize", "browser_width": 400, "dock_height": 9999 }));
+        assert_eq!(s.settings.sizes.browser(), 400.0);
+        assert_eq!(s.settings.sizes.dock(s.dock), 900.0);
+        let (err, text) = call(&mut s, "layout", json!({ "action": "save", "name": "Two screens" }));
+        assert!(!err, "{text}");
+        call(&mut s, "layout", json!({ "action": "reset" }));
+        assert!(s.settings.floating.is_empty());
+        assert_eq!(s.settings.sizes.browser(), daw_core::layout::BROWSER_W);
+        let (_, text) = call(&mut s, "command", json!({ "id": "layout-apply-0" }));
+        assert!(text.contains("Two screens"), "{text}");
+        assert!(s.is_floating(daw_core::layout::Panel::Mixer));
+        assert_eq!(s.settings.sizes.browser(), 400.0);
+        call(&mut s, "command", json!({ "id": "float-mixer" }));
+        assert!(!s.is_floating(daw_core::layout::Panel::Mixer), "the menu item docks it again");
+        let (err, _) = call(&mut s, "layout", json!({ "action": "delete", "name": "two screens" }));
+        assert!(!err);
+        assert!(s.settings.layouts.is_empty());
+    }
+
+    #[test]
     fn the_console_reads_the_log_by_level_and_text() {
         crate::console::init();
         let mut s = State::new();

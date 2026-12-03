@@ -1,0 +1,195 @@
+//! Where the app's panels are: the screen, the docked panel, the panels in windows of their own
+//! and where those windows sit, saved as named layouts as Reaper's screensets are.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Screen {
+    #[default]
+    Arrange,
+    Mixer,
+}
+
+/// A panel that docks under the arrange view or has a window of its own.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    #[default]
+    Mixer,
+    Midi,
+    Fx,
+    Routing,
+    Analyser,
+    /// The log and engine numbers. Only debug builds show its tab.
+    Console,
+}
+
+impl Panel {
+    pub const ALL: [Panel; 6] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Console];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Panel::Mixer => "Mixer",
+            Panel::Midi => "MIDI Editor",
+            Panel::Fx => "FX Chain",
+            Panel::Routing => "Routing",
+            Panel::Analyser => "Analyser",
+            Panel::Console => "Console",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Panel::Mixer => "mixer",
+            Panel::Midi => "midi",
+            Panel::Fx => "fx",
+            Panel::Routing => "routing",
+            Panel::Analyser => "analyser",
+            Panel::Console => "console",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Panel> {
+        Panel::ALL.into_iter().find(|p| p.id() == id)
+    }
+
+    /// Its height docked under the arrange view, until it's dragged taller or shorter.
+    pub fn dock_height(self) -> f32 {
+        match self {
+            Panel::Midi => 360.0,
+            Panel::Fx => 410.0,
+            Panel::Mixer => 440.0,
+            _ => 280.0,
+        }
+    }
+
+    /// The size its window opens at the first time, in points.
+    pub fn window_size(self) -> (f32, f32) {
+        match self {
+            Panel::Mixer => (1280.0, 760.0),
+            Panel::Midi => (1100.0, 560.0),
+            Panel::Fx => (1100.0, 520.0),
+            Panel::Routing => (760.0, 420.0),
+            Panel::Analyser => (980.0, 420.0),
+            Panel::Console => (1100.0, 460.0),
+        }
+    }
+}
+
+/// A display's top left and size in physical pixels.
+pub type Rect = ((i32, i32), (u32, u32));
+
+/// A window's frame on the desktop in physical pixels: the frame's top left and the content's
+/// size, as the window had it when not maximised.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Frame {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maximized: bool,
+}
+
+impl Frame {
+    /// Whether enough of it is on one of `displays` (each a top left and size) to grab.
+    pub fn visible_on(&self, displays: &[Rect]) -> bool {
+        displays.iter().any(|&((dx, dy), (dw, dh))| {
+            let (l, t) = (self.x.max(dx), self.y.max(dy));
+            let (r, b) = ((self.x + self.w as i32).min(dx + dw as i32), (self.y + 40).min(dy + dh as i32));
+            r - l >= 80 && b - t >= 20
+        })
+    }
+}
+
+/// How wide the browser is until it's dragged wider or narrower, and its limits.
+pub const BROWSER_W: f32 = 272.0;
+pub const BROWSER_MIN: f32 = 220.0;
+pub const BROWSER_MAX: f32 = 560.0;
+pub const DOCK_MIN: f32 = 160.0;
+
+/// Panel sizes dragged away from their defaults.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Sizes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<f32>,
+    /// Each docked panel's height.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dock: BTreeMap<Panel, f32>,
+}
+
+impl Sizes {
+    pub fn is_empty(&self) -> bool {
+        self.browser.is_none() && self.dock.is_empty()
+    }
+
+    pub fn browser(&self) -> f32 {
+        self.browser.unwrap_or(BROWSER_W)
+    }
+
+    pub fn dock(&self, p: Panel) -> f32 {
+        self.dock.get(&p).copied().unwrap_or(p.dock_height())
+    }
+}
+
+/// How the app's panels are arranged.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Layout {
+    pub name: String,
+    #[serde(default)]
+    pub screen: Screen,
+    /// The panel under the arrange view.
+    #[serde(default)]
+    pub dock: Panel,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_dock: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_browser: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_tempo: bool,
+    /// Panels in windows of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating: Vec<Panel>,
+    /// Where each panel's window sits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub frames: BTreeMap<Panel, Frame>,
+    /// Where the main window sits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<Frame>,
+    #[serde(default, skip_serializing_if = "Sizes::is_empty")]
+    pub sizes: Sizes,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panels_round_trip_by_id() {
+        for p in Panel::ALL {
+            assert_eq!(Panel::parse(p.id()), Some(p));
+        }
+    }
+
+    #[test]
+    fn a_frame_on_a_screen_that_went_away_is_not_visible() {
+        let one = [((0, 0), (1920, 1080))];
+        let two = [((0, 0), (1920, 1080)), ((1920, 0), (2560, 1440))];
+        let f = Frame { x: 2200, y: 100, w: 1200, h: 700, maximized: false };
+        assert!(f.visible_on(&two));
+        assert!(!f.visible_on(&one));
+        assert!(!Frame { x: 1880, ..f }.visible_on(&one));
+        assert!(Frame { x: 1700, ..f }.visible_on(&one));
+    }
+
+    #[test]
+    fn layouts_save_with_panels_as_names() {
+        let mut l = Layout { name: "Mix".into(), floating: vec![Panel::Mixer], ..Layout::default() };
+        l.frames.insert(Panel::Mixer, Frame { x: 1920, y: 0, w: 1280, h: 760, maximized: true });
+        let json = serde_json::to_string(&l).unwrap();
+        assert!(json.contains("\"mixer\":{"), "{json}");
+        assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), l);
+    }
+}

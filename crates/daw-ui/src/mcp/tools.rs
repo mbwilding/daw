@@ -61,6 +61,7 @@ pub fn all() -> Vec<Tool> {
         tool("plugin_params", "Read a loaded plugin's parameters, set some, or open its own window.", plugin_params),
         tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
+        tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
     ]
@@ -303,6 +304,10 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         }
         Ran::Ui(Ui::Open | Ui::SaveAs | Ui::Render) => return Err("this asks for a file: use the file tool with a path".into()),
         Ran::Ui(Ui::Rename(_)) => return Err("use edit with Rename".into()),
+        Ran::Ui(Ui::Float(p)) => s.toggle_float(p, cx.tx.as_deref_mut()),
+        Ran::Ui(Ui::Layout(i)) => s.apply_saved_layout(i, cx.tx.as_deref_mut())?,
+        Ran::Ui(Ui::LayoutReset) => s.reset_layout(cx.tx.as_deref_mut()),
+        Ran::Ui(Ui::LayoutSave) => return Err("use the layout tool with a name".into()),
     }
     Ok(json!({ "done": id, "notice": s.notice }))
 }
@@ -574,6 +579,82 @@ pub enum DockName {
     Analyser,
     /// The log and engine numbers. Debug builds only show its tab.
     Console,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutAction {
+    /// Only report.
+    Get,
+    /// Give `panel` a window of its own.
+    Float,
+    /// Put `panel` back under the arrange view.
+    Dock,
+    /// Set `browser_width` and, for `panel` or the docked one, `dock_height`.
+    Resize,
+    /// Save the arrangement as `name`, replacing a layout of that name.
+    Save,
+    /// Arrange everything as the layout called `name` says.
+    Apply,
+    Delete,
+    /// Back to how the app first opens, sizes included.
+    Reset,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct LayoutArgs {
+    action: LayoutAction,
+    #[serde(default)]
+    panel: Option<daw_core::layout::Panel>,
+    #[serde(default)]
+    name: Option<String>,
+    /// Points.
+    #[serde(default)]
+    browser_width: Option<f32>,
+    /// Points.
+    #[serde(default)]
+    dock_height: Option<f32>,
+}
+
+fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
+    use daw_core::layout::{BROWSER_MAX, BROWSER_MIN, DOCK_MIN};
+    let panel = || a.panel.ok_or_else(|| "pass panel".to_string());
+    let name = || a.name.clone().ok_or_else(|| "pass name".to_string());
+    match a.action {
+        LayoutAction::Get => {}
+        LayoutAction::Float => s.float_panel(panel()?, cx.tx.as_deref_mut()),
+        LayoutAction::Dock => s.dock_panel(panel()?),
+        LayoutAction::Resize => {
+            if let Some(w) = a.browser_width {
+                s.settings.sizes.browser = Some(w.clamp(BROWSER_MIN, BROWSER_MAX));
+            }
+            if let Some(h) = a.dock_height {
+                s.settings.sizes.dock.insert(a.panel.unwrap_or(s.dock), h.clamp(DOCK_MIN, 900.0));
+            }
+            s.save_settings();
+        }
+        LayoutAction::Save => s.save_layout(&name()?)?,
+        LayoutAction::Apply => {
+            let n = name()?;
+            let i = s.settings.layouts.iter().position(|l| l.name.eq_ignore_ascii_case(&n)).ok_or_else(|| format!("no layout called {n}"))?;
+            s.apply_saved_layout(i, cx.tx.as_deref_mut())?;
+        }
+        LayoutAction::Delete => s.delete_layout(&name()?)?,
+        LayoutAction::Reset => s.reset_layout(cx.tx.as_deref_mut()),
+    }
+    let now = s.current_layout("");
+    Ok(json!({
+        "screen": now.screen,
+        "dock": now.dock,
+        "hide_dock": now.hide_dock,
+        "hide_browser": now.hide_browser,
+        "floating": now.floating,
+        "frames": now.frames,
+        "main": now.main,
+        "browser_width": s.settings.sizes.browser(),
+        "dock_height": s.settings.sizes.dock(s.dock),
+        "layouts": s.settings.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
+    }))
 }
 
 #[derive(Deserialize, JsonSchema, Clone, Copy)]

@@ -8,11 +8,13 @@ pub mod file;
 pub mod fx;
 pub mod gather;
 pub mod instrument;
+pub mod layout;
 pub mod mix;
 pub mod plugin;
 pub mod project;
 pub mod settings;
 pub mod tempo;
+pub mod yaml;
 
 pub use edit::{Edit, EditError, History};
 pub use fx::Builtin;

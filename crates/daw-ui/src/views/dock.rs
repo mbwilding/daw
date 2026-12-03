@@ -1,9 +1,9 @@
 use super::mixer;
 use crate::app::{Dock, State};
-use crate::kit::{self, empty_state, icon, meter, stat, tab_bar, well};
+use crate::kit::{self, empty_state, icon, meter, stat, well};
 use crate::theme::*;
 use daw_engine::BANDS;
-use rune_ui::{Color, El, col, el, row, text};
+use rune_ui::{Color, El, PopupItem, PopupMenu, Tx, col, el, row, text};
 
 const SPECTRUM_H: f32 = 150.0;
 const MASTER_H: f32 = 170.0;
@@ -87,48 +87,125 @@ fn routing(s: &State) -> El {
         .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT())))
 }
 
-const TABS: [(Dock, &str); 6] = [(Dock::Mixer, "Mixer"), (Dock::Midi, "MIDI Editor"), (Dock::Fx, "FX Chain"), (Dock::Routing, "Routing"), (Dock::Analyser, "Analyser"), (Dock::Console, "Console")];
+/// The dock's tabs: one per docked panel. Dragging a tab up out of the bar gives its panel a
+/// window of its own.
+fn tabs(s: &State) -> El {
+    let current = (!s.settings.hide_dock).then_some(s.dock);
+    row().gap(2.0).role("tablist").children(s.docked_panels().into_iter().map(|p| {
+        let on = Some(p) == current;
+        let mut tab = row()
+            .key(format!("dock-tab-{}", p.id()))
+            .h(34.0)
+            .px(14.0)
+            .gap(7.0)
+            .center_y()
+            .radius(9.0)
+            .role("tab")
+            .focusable(true)
+            .label(p.name())
+            .hover_fill(fg(0.04))
+            .on_press(move |s: &mut State| if s.dock == p && !s.settings.hide_dock { s.toggle_dock() } else { s.show_dock(p) })
+            .on_drag(move |s: &mut State, d: &mut rune_ui::Drag, tx: &mut Tx| {
+                if d.phase == rune_ui::Phase::Up && d.dy < -TEAR {
+                    s.float_panel(p, Some(tx));
+                }
+            })
+            .on_secondary_press_local(move |_: &mut State, e: rune_ui::PointerEvent, tx: &mut Tx| {
+                let menu = PopupMenu::new().item(PopupItem::new("float", "Open in a window"));
+                tx.popup_menu(menu, e.window(), move |s: &mut State, id: Option<&str>, tx: &mut Tx| {
+                    if id == Some("float") {
+                        s.float_panel(p, Some(tx));
+                    }
+                });
+            });
+        if on {
+            tab = tab.fill(fg(0.06)).child(kit::dot(CYAN(), 7.0));
+        }
+        tab.child(text(p.name()).font(SMALL).color(if on { TEXT() } else { DIM() }))
+    }))
+}
 
-pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
-    let tabs = row()
-        .px(12.0)
-        .pt(6.0)
-        .center_y()
-        .child(tab_bar(TABS[..if cfg!(debug_assertions) { TABS.len() } else { TABS.len() - 1 }].as_ref(), if s.settings.hide_dock { None } else { Some(s.dock) }, |s: &mut State, d| {
-            if s.dock == d && !s.settings.hide_dock { s.toggle_dock() } else { s.show_dock(d) }
-        }))
-        .child(el().grow(1.0))
+/// The dock's top edge: drag it to make the panel taller or shorter.
+fn edge(p: Dock) -> El {
+    el().key("dock-edge")
+        .w_full()
+        .h(1.0)
+        .fill(fg(0.06))
         .child(
-            kit::ghost_button("dock-toggle", icon::PANEL_BOTTOM, 28.0, if s.settings.hide_dock { "Show the bottom panel (Ctrl+J)" } else { "Hide the bottom panel (Ctrl+J)" })
-                .on_press(|s: &mut State| s.toggle_dock()),
-        );
-    if s.settings.hide_dock {
-        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(20.0).child(kit::hairline()).child(tabs.pb(6.0));
-    }
-    let body = match s.dock {
+            el().absolute(0.0, -3.0)
+                .w_full()
+                .h(7.0)
+                .cursor(rune_ui::Cursor::ResizeNs)
+                .role("separator")
+                .label("Drag to resize the bottom panel")
+                .raise()
+                .on_drag(move |s: &mut State, d: &mut rune_ui::Drag, tx: &mut Tx| {
+                    tx.instant();
+                    match d.phase {
+                        rune_ui::Phase::Down => s.resize_from = Some(s.settings.sizes.dock(p)),
+                        rune_ui::Phase::Move => {
+                            if let Some(from) = s.resize_from {
+                                s.settings.sizes.dock.insert(p, (from - d.dy).clamp(daw_core::layout::DOCK_MIN, 900.0));
+                            }
+                        }
+                        _ => {
+                            s.resize_from = None;
+                            s.save_settings();
+                        }
+                    }
+                }),
+        )
+}
+
+/// How far up a tab has to be dragged to tear it off.
+const TEAR: f32 = 40.0;
+
+/// A panel's content, docked or in a window of its own.
+pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
+    match panel {
         Dock::Mixer => mixer::compact(s, mixer_geo),
         Dock::Analyser => analyser(s),
         Dock::Midi => super::piano::view(s),
         Dock::Fx => super::fx::panel(s),
         Dock::Routing => routing(s),
         Dock::Console => console(s),
-    };
+    }
+}
+
+pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
+    let docked = s.docked_panels();
+    let shown = !s.settings.hide_dock && docked.contains(&s.dock);
+    let floating = s.settings.floating.len();
+    let tabs = row()
+        .px(12.0)
+        .pt(6.0)
+        .gap(6.0)
+        .center_y()
+        .child(tabs(s))
+        .children((floating > 0).then(|| text(format!("{floating} in {}", if floating == 1 { "a window" } else { "windows" })).font(SMALL).color(FAINT()).px(8.0)))
+        .child(el().grow(1.0))
+        .children(shown.then(|| {
+            let p = s.dock;
+            kit::ghost_button("dock-float", icon::POP_OUT, 28.0, "Open this panel in a window of its own").on_press_tx(move |s: &mut State, tx: &mut Tx| s.float_panel(p, Some(tx)))
+        }))
+        .child(
+            kit::ghost_button("dock-toggle", icon::PANEL_BOTTOM, 28.0, if s.settings.hide_dock { "Show the bottom panel (Ctrl+J)" } else { "Hide the bottom panel (Ctrl+J)" })
+                .on_press(|s: &mut State| s.toggle_dock()),
+        );
+    if !shown {
+        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(20.0).child(kit::hairline()).child(tabs.pb(6.0));
+    }
     col()
         .key("docker")
         .w_full()
-        .h(match s.dock {
-            Dock::Midi => 360.0,
-            Dock::Fx => 410.0,
-            Dock::Mixer => 440.0,
-            _ => 280.0,
-        })
+        .h(s.settings.sizes.dock(s.dock))
         .fill(SIDE().alpha(0.84))
         .backdrop_blur(20.0)
         .shadow(-18.0, 40.0, SHADOW())
-        .child(kit::hairline())
+        .child(edge(s.dock))
         .child(tabs)
         .child(kit::hairline())
-        .child(body)
+        .child(body(s, s.dock, mixer_geo))
 }
 
 const LEVELS: [(&str, Option<&str>); 3] = [("All", None), ("Warnings", Some("warn")), ("Errors", Some("error"))];

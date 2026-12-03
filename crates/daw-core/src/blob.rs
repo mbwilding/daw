@@ -387,7 +387,7 @@ mod tests {
     use super::*;
 
     fn yaml(b: &Blob) -> String {
-        serde_yaml_ng::to_string(b).unwrap()
+        crate::yaml::to_string(b).unwrap()
     }
 
     /// Saved and loaded through YAML, the plugin gets back what it wrote, or the same state.
@@ -423,7 +423,7 @@ mod tests {
         let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\n<Parameters version=\"2\"><PARAM id=\"gain\" value=\"0.5\"/><PARAM id=\"mix\" value=\"1.0\"/><Editor width=\"640\" height=\"400\"/></Parameters>\n";
         let b = round_trip(&juce(xml));
         let text = yaml(&b);
-        assert_eq!(text, "!juce\nParameters:\n  version: 2\n  PARAM:\n  - id: gain\n    value: 0.5\n  - id: mix\n    value: 1.0\n  Editor:\n    width: 640\n    height: 400\n");
+        assert_eq!(text, "!juce\nParameters:\n  version: 2\n  PARAM:\n    - id: gain\n      value: 0.5\n    - id: mix\n      value: 1.0\n  Editor:\n    width: 640\n    height: 400\n");
         let edited: Blob = serde_yaml_ng::from_str(&text.replace("value: 0.5", "value: 0.75")).unwrap();
         let bytes = edited.to_bytes().unwrap();
         assert!(String::from_utf8_lossy(&bytes).contains("<PARAM id=\"gain\" value=\"0.75\"/>"));
@@ -441,13 +441,13 @@ mod tests {
     #[test]
     fn plain_xml_with_text_children() {
         let b = round_trip(b"<preset name=\"Lead\"><osc>saw</osc><osc>square</osc><cutoff>1200</cutoff><note>a &amp; b</note></preset>");
-        assert_eq!(yaml(&b), "!xml\npreset:\n  name: Lead\n  osc:\n  - saw\n  - square\n  cutoff:\n  - 1200\n  note:\n  - a & b\n");
+        assert_eq!(yaml(&b), "!xml\npreset:\n  name: Lead\n  osc:\n    - saw\n    - square\n  cutoff:\n    - 1200\n  note:\n    - a & b\n");
     }
 
     #[test]
     fn json_becomes_keys() {
         let b = round_trip(br#"{"gain": -6.5, "bands": [{"f": 100, "q": 0.7}], "name": "Air", "on": true}"#);
-        assert_eq!(yaml(&b), "!json\ngain: -6.5\nbands:\n- f: 100\n  q: 0.7\nname: Air\non: true\n");
+        assert_eq!(yaml(&b), "!json\ngain: -6.5\nbands:\n  - f: 100\n    q: 0.7\nname: Air\non: true\n");
     }
 
     #[test]

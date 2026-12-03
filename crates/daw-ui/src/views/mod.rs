@@ -156,6 +156,38 @@ pub struct Sizes {
     pub dock_fader_h: Option<f32>,
 }
 
+/// The line between the browser and the arrange view: drag it to make the browser wider.
+fn browser_edge(folded: bool) -> El {
+    let line = el().w(1.0).h_full().fill(fg(0.06));
+    if folded {
+        return line;
+    }
+    line.child(
+        el().absolute(-3.0, 0.0)
+            .w(7.0)
+            .h_full()
+            .cursor(rune_ui::Cursor::ResizeEw)
+            .role("separator")
+            .label("Drag to resize the browser")
+            .raise()
+            .on_drag(|s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                tx.instant();
+                match d.phase {
+                    Phase::Down => s.resize_from = Some(s.settings.sizes.browser()),
+                    Phase::Move => {
+                        if let Some(from) = s.resize_from {
+                            s.settings.sizes.browser = Some((from + d.dx).clamp(daw_core::layout::BROWSER_MIN, daw_core::layout::BROWSER_MAX));
+                        }
+                    }
+                    _ => {
+                        s.resize_from = None;
+                        s.save_settings();
+                    }
+                }
+            }),
+    )
+}
+
 pub fn root(s: &State, z: Sizes) -> El {
     let body = match s.screen {
         Screen::Arrange => row()
@@ -163,7 +195,7 @@ pub fn root(s: &State, z: Sizes) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(browser::view(s))
-            .child(el().w(1.0).h_full().fill(fg(0.06)))
+            .child(browser_edge(s.settings.hide_browser))
             .child(col().grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))),
         Screen::Mixer => mixer::view(s, mixer::Geo::fit(z.mixer, z.fader_h, s.project.tracks.len())),
     };
@@ -204,6 +236,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.save_dialog {
         root = root.child(save::view(s, d));
+    }
+    if let Some(name) = &s.layout_name {
+        root = root.child(crate::windows::name_dialog(s, name));
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));

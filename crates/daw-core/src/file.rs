@@ -15,7 +15,7 @@ pub const EXTENSION: &str = "daw";
 
 /// The project as YAML.
 pub fn to_string(project: &Project) -> Result<String, FileError> {
-    serde_yaml_ng::to_string(project).map_err(FileError::Encode)
+    crate::yaml::to_string(project).map_err(FileError::Encode)
 }
 
 pub fn from_str(text: &str) -> Result<Project, FileError> {

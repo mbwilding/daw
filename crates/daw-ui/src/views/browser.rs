@@ -402,7 +402,7 @@ pub fn view(s: &State) -> El {
                 .child(kit::ghost_button("browser-hide", icon::SIDEBAR, 30.0, "Hide the browser (Ctrl+B)").on_press(|s: &mut State| s.toggle_browser())),
         )
         .child(tabs(b.tab));
-    let panel = col().key("browser").w(272.0).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
+    let panel = col().key("browser").w(s.settings.sizes.browser()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
     let device_card = || b.device.as_ref().and_then(|k| devices::all(s).into_iter().find(|d| &d.kind == k)).map(|d| devices::card(s, &d));
     if !q.is_empty() {
         return panel.child(results(s, &q)).children(device_card());

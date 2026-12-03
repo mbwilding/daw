@@ -29,7 +29,7 @@ pub fn scan_one(format: &str, path: &Path) -> ExitCode {
     };
     match daw_host::describe(format, path) {
         Ok(found) => {
-            print!("{}", serde_yaml_ng::to_string(&found).unwrap_or_default());
+            print!("{}", daw_core::yaml::to_string(&found).unwrap_or_default());
             ExitCode::SUCCESS
         }
         Err(e) => {

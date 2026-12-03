@@ -108,7 +108,7 @@ fn exercise(format: Format) {
     let mut r = info.reference();
     plugin.capture(&mut r).unwrap();
     let mut slot = daw_core::FxSlot::plugin(&info.name, format, r);
-    let yaml = serde_yaml_ng::to_string(&slot).unwrap();
+    let yaml = daw_core::yaml::to_string(&slot).unwrap();
     let saved = back_values(&yaml);
     assert!(close(saved[0], db(-20.0)) && close(saved[1], mode(2.0)), "{yaml}");
     audio.stop();

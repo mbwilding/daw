@@ -38,6 +38,18 @@ pub struct Settings {
     /// How Save As was last set.
     #[serde(default)]
     pub save_as: SaveAsSettings,
+    /// Panels in windows of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub floating: Vec<crate::layout::Panel>,
+    /// Where each panel's window last sat.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub frames: std::collections::BTreeMap<crate::layout::Panel, crate::layout::Frame>,
+    /// The browser's width and the docked panels' heights, where they've been dragged.
+    #[serde(default, skip_serializing_if = "crate::layout::Sizes::is_empty")]
+    pub sizes: crate::layout::Sizes,
+    /// Saved layouts, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<crate::layout::Layout>,
 }
 
 /// Save As's choices, remembered from the last time, as Reaper does.
@@ -82,7 +94,7 @@ impl Settings {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = serde_yaml_ng::to_string(self).map_err(crate::file::FileError::Encode)?;
+        let text = crate::yaml::to_string(self).map_err(crate::file::FileError::Encode)?;
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)?;
@@ -98,7 +110,7 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let path = std::env::temp_dir().join(format!("daw-settings-{}.yaml", std::process::id()));
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move } };
+        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);

@@ -10,22 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Screen {
-    Arrange,
-    Mixer,
-}
+pub use daw_core::layout::{Panel as Dock, Screen};
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Dock {
-    Mixer,
-    Midi,
-    Fx,
-    Routing,
-    Analyser,
-    /// The log and engine numbers, in debug builds.
-    Console,
-}
+/// The main window's size when it first opens or its layout is reset.
+pub const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
 
 #[derive(Default, Debug)]
 pub struct Options {
@@ -66,6 +54,16 @@ pub struct State {
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
     pub save_dialog: Option<views::save::SaveDialog>,
+    /// Panels open in windows of their own.
+    pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
+    pub windows_opened: bool,
+    pub frames_checked: f64,
+    /// The name a layout is being saved under, while asking for it.
+    pub layout_name: Option<TextEdit>,
+    /// The browser's width or the dock's height when a drag to resize it began.
+    pub resize_from: Option<f32>,
+    /// Snapshots only: draw this panel's own window in place of the main one.
+    pub snap_window: Option<Dock>,
     pub save_name: TextEdit,
     pub grid: crate::grid::Grid,
     /// Times move to the grid's lines.
@@ -117,6 +115,9 @@ pub struct State {
     pub waker: Option<Waker>,
     pub rendering: Option<std::sync::mpsc::Receiver<Result<(PathBuf, f64), String>>>,
     pub settings: Settings,
+    /// The settings came from the settings file, so saving them won't put defaults over it, as
+    /// tests and snapshots would.
+    pub settings_loaded: bool,
     pub audio_dialog: Option<views::audio::AudioDialog>,
     pub recovery: Option<crate::autosave::Recovery>,
     pub autosave: crate::autosave::Autosave,
@@ -162,6 +163,12 @@ impl State {
             renaming: None,
             rename: TextEdit::new(""),
             save_dialog: None,
+            windows: Vec::new(),
+            windows_opened: false,
+            frames_checked: 0.0,
+            layout_name: None,
+            resize_from: None,
+            snap_window: None,
             save_name: TextEdit::new(""),
             grid: Default::default(),
             snap: true,
@@ -202,6 +209,7 @@ impl State {
             console_level: 0,
             rendering: None,
             settings: Settings::default(),
+            settings_loaded: false,
             audio_dialog: None,
             recovery: None,
             autosave: Default::default(),
@@ -574,6 +582,9 @@ impl State {
 
     /// Save the dialog's choices and reopen the audio device with them.
     pub fn save_settings(&mut self) {
+        if !self.settings_loaded {
+            return;
+        }
         if let Some(path) = crate::dirs::settings()
             && let Err(e) = self.settings.save(&path)
         {
@@ -755,6 +766,7 @@ fn setup(s: &mut State, wake: Waker) {
 pub(crate) fn boot(s: &mut State, wake: Waker) {
     if let Some(path) = crate::dirs::settings() {
         s.settings = Settings::load(&path);
+        s.settings_loaded = true;
     }
     let mut engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
     s.live = engine.live();
@@ -793,6 +805,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             daw_core::Theme::Light => rune_ui::ColorScheme::Light,
         });
     }
+    s.windows_tick(t, tx);
     let before = (s.notice.is_some(), s.notice_id, s.notice_running);
     let asked = crate::mcp::answer(s, tx);
     let rebuild = tick(s, t) | asked;
@@ -894,7 +907,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 
 /// Space plays and pauses wherever focus is, ahead of a focused button that would otherwise
 /// take it as a press. Text fields keep it for typing.
-fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let space = matches!(&e.key, Key::Text(t) if t == " ") && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt;
     if !space || tx.text_focused() {
         return false;
@@ -905,7 +918,7 @@ fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if views::piano::on_key(s, e) {
         return true;
     }
@@ -939,6 +952,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if !m.cmd && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() && t != "0" => s.goto_marker((t.as_bytes()[0] - b'1') as usize),
         Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
         Key::Escape if s.save_dialog.is_some() => s.save_dialog = None,
+        Key::Escape if s.layout_name.is_some() => s.layout_name = None,
         Key::Escape if s.selection.is_some() => s.selection = None,
         _ if e.is_command('d') => {
             if let Some(r) = s.item {
@@ -966,7 +980,8 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn view(s: &State, cx: &mut Cx<State>) -> El {
+/// Follow the theme the settings ask for, in whichever window draws first.
+pub(crate) fn theme_for(s: &State, cx: &mut Cx<State>) {
     let dark = match s.settings.theme {
         daw_core::Theme::System => cx.system_dark(),
         daw_core::Theme::Dark => true,
@@ -977,6 +992,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         daw_engine::daw_host::set_dark(dark);
     }
     cx.foreground(crate::theme::TEXT());
+}
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    if let Some(p) = s.snap_window {
+        return crate::windows::window_view(s, cx, p);
+    }
+    theme_for(s, cx);
     if let Some([w, _]) = cx.layout_size("ruler") {
         s.lives.lane_width.set(w);
     }
@@ -1094,6 +1116,25 @@ pub fn run(options: Options) {
                     s.catalog.plugins.push(daw_engine::daw_host::PluginInfo { format: daw_core::PluginFormat::Vst2, id: id.into(), name: name.into(), vendor: "GVST".into(), version: String::new(), path: format!("C:/Program Files/VSTPlugins/gvst/{name}.dll").into(), instrument: false });
                 }
                 s.browser.device = Some(crate::views::devices::Kind::Plugin { format: daw_core::PluginFormat::Vst2, id: "gyAe".into() });
+            }),
+            ("floating", |s| {
+                crate::demo::items(s);
+                s.float_panel(Dock::Mixer, None);
+                s.dock = Dock::Midi;
+                s.settings.sizes.browser = Some(340.0);
+            }),
+            ("window-mixer", |s| {
+                demo_tracks(s);
+                s.float_panel(Dock::Mixer, None);
+                s.snap_window = Some(Dock::Mixer);
+            }),
+            ("window-analyser", |s| {
+                crate::demo::items(s);
+                s.snap_window = Some(Dock::Analyser);
+            }),
+            ("layout-save", |s| {
+                crate::demo::items(s);
+                s.layout_name = Some(rune_ui::TextEdit::new("Two screens"));
             }),
             ("console", |s| {
                 crate::demo::items(s);
@@ -1236,9 +1277,9 @@ pub fn run(options: Options) {
         poll: Some(poll),
         on_key: Some(on_key),
         min_size: Some((1100.0, 720.0)),
-        ..AppSpec::new("daw", (1440.0, 900.0), State::new, view)
+        ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
-    rune_ui::App::new(spec).on_key_capture(on_key_capture).args(rune).run();
+    rune_ui::App::new(spec).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
 }
 
 #[cfg(test)]

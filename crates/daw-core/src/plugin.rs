@@ -130,7 +130,7 @@ mod tests {
         let mut p = PluginRef::new("com.example.gain", "Example", None);
         p.params = Params(vec![("Gain".into(), -6.0), ("Mix".into(), 1.0)]);
         p.state.insert("state".into(), Blob::from_bytes(b"gain=-6\n"));
-        let text = serde_yaml_ng::to_string(&p).unwrap();
+        let text = crate::yaml::to_string(&p).unwrap();
         assert!(text.contains("params:\n  Gain: -6.0\n  Mix: 1.0"), "{text}");
         assert!(text.contains("state: !fields
     gain: -6

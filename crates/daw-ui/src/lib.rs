@@ -4,6 +4,7 @@
 mod app;
 mod autosave;
 pub mod console;
+mod windows;
 mod dirs;
 pub mod grid;
 mod demo;

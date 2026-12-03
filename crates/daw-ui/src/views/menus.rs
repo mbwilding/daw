@@ -50,6 +50,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(shortcut(item("toggle-dock", "Bottom panel"), "Cmd+J").checked(!s.settings.hide_dock))
             .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
             .separator()
+            .submenu("Panels in windows", crate::windows::float_menu(s))
+            .submenu("Layouts", crate::windows::menu(s))
+            .separator()
             .item(shortcut(item("zoom-in", "Zoom in"), "="))
             .item(shortcut(item("zoom-out", "Zoom out"), "-"))
             .item(shortcut(item("zoom-fit", "Zoom to project"), "F")),
@@ -165,6 +168,12 @@ pub enum Cmd {
     MidiOut(Option<String>),
     MidiChannel(u8),
     Instrument(Option<&'static str>),
+    /// Give a panel a window of its own, or dock it again.
+    Float(Dock),
+    Layout(usize),
+    LayoutSave,
+    LayoutDelete(usize),
+    LayoutReset,
 }
 
 impl Cmd {
@@ -221,6 +230,11 @@ impl Cmd {
             "inst-none" => Cmd::Instrument(None),
             "inst-synth" => Cmd::Instrument(Some("synth")),
             "inst-sampler" => Cmd::Instrument(Some("sampler")),
+            "layout-save" => Cmd::LayoutSave,
+            "layout-reset" => Cmd::LayoutReset,
+            f if f.starts_with("float-") => Cmd::Float(Dock::parse(&f[6..])?),
+            l if l.starts_with("layout-apply-") => Cmd::Layout(l[13..].parse().ok()?),
+            l if l.starts_with("layout-delete-") => Cmd::LayoutDelete(l[14..].parse().ok()?),
             _ => {
                 if let Some(port) = id.strip_prefix("out:") {
                     Cmd::MidiOut(Some(port.to_string()))
@@ -242,6 +256,10 @@ pub enum Ui {
     Quit,
     Rename(daw_core::TrackId),
     Instant,
+    Float(Dock),
+    Layout(usize),
+    LayoutSave,
+    LayoutReset,
 }
 
 #[derive(Debug, PartialEq)]
@@ -263,6 +281,16 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::SaveAs => return Ran::Ui(Ui::SaveAs),
         Cmd::Render => return Ran::Ui(Ui::Render),
         Cmd::Quit => return Ran::Ui(Ui::Quit),
+        Cmd::Float(p) => return Ran::Ui(Ui::Float(p)),
+        Cmd::Layout(i) => return Ran::Ui(Ui::Layout(i)),
+        Cmd::LayoutSave => return Ran::Ui(Ui::LayoutSave),
+        Cmd::LayoutReset => return Ran::Ui(Ui::LayoutReset),
+        Cmd::LayoutDelete(i) => {
+            if let Some(name) = s.settings.layouts.get(i).map(|l| l.name.clone()) {
+                let _ = s.delete_layout(&name);
+                s.notice = Some(format!("Deleted layout {name}"));
+            }
+        }
         Cmd::Undo => s.undo(),
         Cmd::Redo => s.redo(),
         Cmd::AudioSettings => s.open_audio_settings(),
@@ -365,6 +393,17 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Quit => tx.quit(),
         Ui::Rename(id) => s.start_rename(id, tx),
         Ui::Instant => tx.instant(),
+        Ui::Float(p) => s.toggle_float(p, Some(tx)),
+        Ui::Layout(i) => {
+            if let Err(e) = s.apply_saved_layout(i, Some(tx)) {
+                s.notice = Some(e);
+            }
+        }
+        Ui::LayoutSave => {
+            s.layout_name = Some(rune_ui::TextEdit::new(format!("Layout {}", s.settings.layouts.len() + 1)));
+            tx.focus("layout-name", true);
+        }
+        Ui::LayoutReset => s.reset_layout(Some(tx)),
     }
 }
 

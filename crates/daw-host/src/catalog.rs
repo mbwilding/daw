@@ -47,7 +47,7 @@ impl Catalog {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = serde_yaml_ng::to_string(self).map_err(std::io::Error::other)?;
+        let text = daw_core::yaml::to_string(self).map_err(std::io::Error::other)?;
         std::fs::write(path, text)
     }
 

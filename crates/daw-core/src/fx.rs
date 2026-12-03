@@ -589,7 +589,7 @@ mod tests {
         let mut e = Eq::default();
         e.add(EqBand::at(20.0, 0.0));
         e.bands[5] = EqBand { used: true, gain_db: 4.0, placement: Placement::Side, ..EqBand::default() };
-        let text = serde_yaml_ng::to_string(&Builtin::Eq(e)).unwrap();
+        let text = crate::yaml::to_string(&Builtin::Eq(e)).unwrap();
         assert_eq!(text.matches("shape").count(), 2);
         let back: Builtin = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back, Builtin::Eq(e));
