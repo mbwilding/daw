@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=daw
+Comment=Digital audio workstation
+Exec=daw %f
+Icon=daw
+Terminal=false
+Categories=AudioVideo;Audio;
+MimeType=application/x-daw-project;

@@ -151,6 +151,9 @@ fn main() {
     let entries: Vec<(u32, Vec<u8>)> = images.iter().map(|(s, px)| (*s, if *s >= 256 { png(*s, px) } else { dib(*s, px) })).collect();
     let ico_path = out.join("icon.ico");
     std::fs::write(&ico_path, ico(&entries)).unwrap();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        std::fs::write(out.join("icon-1024.png"), png(1024, &draw(1024))).unwrap();
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let rc = out.join("icon.rc");
         std::fs::write(&rc, format!("1 ICON \"{}\"\n", ico_path.display().to_string().replace('\\', "/"))).unwrap();
