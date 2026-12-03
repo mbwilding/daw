@@ -12,7 +12,17 @@ pub use peaks::{Column, Peaks};
 pub use pool::{Pool, Status, Wake};
 pub use write::{WavFormat, write_wav};
 
-pub const AUDIO_EXTENSIONS: [&str; 10] = ["wav", "wave", "flac", "mp3", "ogg", "oga", "aif", "aiff", "m4a", "caf"];
+/// Files whose sound can be decoded: audio files, and the audio track of video files.
+pub const AUDIO_EXTENSIONS: [&str; 22] = [
+    "wav", "wave", "flac", "mp3", "ogg", "oga", "aif", "aiff", "aifc", "caf", "m4a", "m4b", "m4p", "m4r", "mka", "mp4", "m4v", "mov", "mkv", "webm", "ogv", "ogm",
+];
+
+/// Of [`AUDIO_EXTENSIONS`], the ones that are video files.
+pub const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "m4v", "mov", "mkv", "webm", "ogv"];
+
+pub fn is_video(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| VIDEO_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
@@ -54,6 +64,15 @@ mod tests {
             }
         }
         std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn video_files_count_as_audio_for_their_sound() {
+        for name in ["a.MP4", "b.mov", "c.webm", "d.mkv"] {
+            assert!(is_audio(std::path::Path::new(name)) && is_video(std::path::Path::new(name)), "{name}");
+        }
+        assert!(is_audio(std::path::Path::new("e.aifc")) && !is_video(std::path::Path::new("e.m4a")));
+        assert!(VIDEO_EXTENSIONS.iter().all(|v| AUDIO_EXTENSIONS.contains(v)));
     }
 
     fn temp(name: &str) -> PathBuf {
