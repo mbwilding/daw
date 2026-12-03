@@ -37,6 +37,35 @@ pub fn entries(s: &State, query: &str) -> Vec<Entry> {
 }
 
 impl State {
+    /// The steps of the macro called `name`.
+    pub fn macro_of(&self, name: &str) -> Vec<String> {
+        self.settings.macros.iter().find(|m| m.name == name).map(|m| m.steps.clone()).unwrap_or_default()
+    }
+
+    /// Note an action run while a macro records.
+    pub fn record_step(&mut self, id: &str) {
+        if let Some(steps) = self.macro_steps.as_mut().filter(|_| !id.starts_with("macro")) {
+            steps.push(id.to_string());
+        }
+    }
+
+    /// Start recording the actions run into a macro, or stop and keep them.
+    pub fn toggle_macro_recording(&mut self) {
+        let Some(steps) = self.macro_steps.take() else {
+            self.macro_steps = Some(Vec::new());
+            self.notice = Some("Recording a macro: the actions you run from menus, keys and the action list go into it".into());
+            return;
+        };
+        if steps.is_empty() {
+            self.notice = Some("Nothing was recorded".into());
+            return;
+        }
+        let name = (1..).map(|k| format!("Macro {k}")).find(|n| !self.settings.macros.iter().any(|m| &m.name == n)).unwrap_or_default();
+        self.notice = Some(format!("Kept {name} with {} {}; give it keys in Actions and keys", steps.len(), if steps.len() == 1 { "step" } else { "steps" }));
+        self.settings.macros.push(daw_core::settings::Macro { name, steps });
+        self.save_settings();
+    }
+
     pub fn open_actions(&mut self, tx: &mut Tx) {
         self.actions = Some(Actions::default());
         tx.focus("actions-search", false);

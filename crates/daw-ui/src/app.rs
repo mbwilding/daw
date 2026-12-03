@@ -70,6 +70,8 @@ pub struct State {
     pub actions: Option<crate::views::actions::Actions>,
     /// The colours file in use.
     pub colours: Option<crate::palette::Watch>,
+    /// The actions run so far while a macro records.
+    pub macro_steps: Option<Vec<String>>,
     /// The browser's width or the dock's height when a drag to resize it began.
     pub resize_from: Option<f32>,
     /// Snapshots only: draw this panel's own window in place of the main one.
@@ -199,6 +201,7 @@ impl State {
             layout_name: None,
             actions: None,
             colours: None,
+            macro_steps: None,
             resize_from: None,
             snap_window: None,
             save_name: TextEdit::new(""),

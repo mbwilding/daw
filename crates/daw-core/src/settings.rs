@@ -65,10 +65,20 @@ pub struct Settings {
     /// Saved layouts, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layouts: Vec<crate::layout::Layout>,
+    /// Chains of actions run as one, which can be bound to keys like any other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macros: Vec<Macro>,
     /// Keys bound to actions by their command ids, in place of the defaults: chords such as
     /// "mod+shift+s", or none to leave an action without keys.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+/// Actions run one after another, by command id, under a name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Macro {
+    pub name: String,
+    pub steps: Vec<String>,
 }
 
 /// Save As's choices, remembered from the last time, as Reaper does.

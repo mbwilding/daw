@@ -48,6 +48,8 @@ Options > Colours > New colours file writes every built-in colour to `themes/My 
 
 Help > Actions and keys (Ctrl+Shift+P, ⌘⇧P on macOS) lists every action. Type to search, Enter runs the highlighted one, and clicking an action's keys then pressing new ones rebinds it; Backspace clears them. Bindings are kept in the settings file under `keys`, by command id, as chords such as `mod+shift+s`.
 
+Edit > Macros > Record a macro notes each action run from the menus, keys, the action list or MCP until it's chosen again, then keeps them as a macro. Macros run from the same menu, show in the action list where they take keys like any action, and live in the settings under `macros`.
+
 ## Measuring
 
 ```

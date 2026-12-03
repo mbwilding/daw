@@ -294,6 +294,7 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         s.selected = Some(t);
     }
     let cmd = Cmd::parse(&id).ok_or_else(|| format!("no command {id:?}; call command with no id to list them"))?;
+    s.record_step(&id);
     match menus::run(s, cmd) {
         Ran::Done => {}
         Ran::NoTrack => return Err("no track selected: pass track".into()),

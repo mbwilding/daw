@@ -37,6 +37,22 @@ fn colours_menu(s: &State) -> PopupMenu {
         .item(item("palette-folder", "Show colours files"))
 }
 
+/// Each macro to run, recording a new one, and removing them.
+fn macros_menu(s: &State) -> PopupMenu {
+    let list = &s.settings.macros;
+    let recording = s.macro_steps.as_ref().map(Vec::len);
+    let record = match recording {
+        Some(n) => item("macro-record", &format!("Stop recording ({n} {})", if n == 1 { "step" } else { "steps" })).checked(true),
+        None => item("macro-record", "Record a macro"),
+    };
+    let remove = list.iter().fold(PopupMenu::new(), |m, x| m.item(item(&format!("macro-remove:{}", x.name), &x.name)));
+    list.iter()
+        .fold(PopupMenu::new(), |m, x| m.item(keyed(s, item(&format!("macro:{}", x.name), &x.name))))
+        .separator()
+        .item(record)
+        .submenu_enabled("Remove", remove, !list.is_empty())
+}
+
 /// The item with the first key bound to it.
 fn keyed(s: &State, i: PopupItem) -> PopupItem {
     match crate::keys::shortcut(&s.settings, i.id()) {
@@ -73,7 +89,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio_item))
             .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
             .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
-            .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item)),
+            .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
+            .separator()
+            .submenu("Macros", macros_menu(s)),
         "View" => {
             let m = PopupMenu::new()
                 .item(item("arrange", "Arrange").checked(s.screen == Screen::Arrange))
@@ -233,6 +251,9 @@ pub enum Cmd {
     AutoMode(daw_core::Mode),
     Output(Option<u16>),
     Palette(Option<String>),
+    Macro(String),
+    MacroRecord,
+    MacroRemove(String),
     PaletteNew,
     PaletteFolder,
     Freeze,
@@ -312,6 +333,9 @@ impl Cmd {
             "inst-none" => Cmd::Instrument(None),
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
+            "macro-record" => Cmd::MacroRecord,
+            m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
+            m if m.starts_with("macro:") => Cmd::Macro(m[6..].to_string()),
             "palette-none" => Cmd::Palette(None),
             "palette-new" => Cmd::PaletteNew,
             "palette-folder" => Cmd::PaletteFolder,
@@ -495,6 +519,19 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::PaletteFile);
         }
         Cmd::PaletteFolder => return Ran::Ui(Ui::PaletteFolder),
+        Cmd::Macro(name) => {
+            for step in s.macro_of(&name) {
+                if let Some(c) = Cmd::parse(&step).filter(|c| !matches!(c, Cmd::Macro(_) | Cmd::MacroRecord)) {
+                    run(s, c);
+                }
+            }
+        }
+        Cmd::MacroRecord => s.toggle_macro_recording(),
+        Cmd::MacroRemove(name) => {
+            s.settings.macros.retain(|m| m.name != name);
+            s.settings.keys.remove(&format!("macro:{name}"));
+            s.save_settings();
+        }
         cmd => {
             let Some(t) = s.selected.and_then(|id| s.project.track(id)).cloned() else { return Ran::NoTrack };
             match cmd {
@@ -540,6 +577,15 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
 
 pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
     let Some(cmd) = Cmd::parse(id) else { return };
+    if let Cmd::Macro(name) = &cmd {
+        for step in s.macro_of(name) {
+            if !step.starts_with("macro") {
+                pick(s, &step, tx);
+            }
+        }
+        return;
+    }
+    s.record_step(id);
     if let Ran::Ui(ui) = run(s, cmd) {
         finish(s, ui, tx);
     }
@@ -625,6 +671,27 @@ pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerP
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recorded_macro_runs_its_steps_again() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        run(&mut s, Cmd::MacroRecord);
+        for id in ["add-track", "add-track", "snap"] {
+            s.record_step(id);
+            run(&mut s, Cmd::parse(id).unwrap());
+        }
+        run(&mut s, Cmd::MacroRecord);
+        assert_eq!(s.settings.macros.len(), 1);
+        assert_eq!(s.settings.macros[0].steps, vec!["add-track", "add-track", "snap"]);
+        let (tracks, snap) = (s.project.tracks.len(), s.snap);
+        run(&mut s, Cmd::parse("macro:Macro 1").unwrap());
+        assert_eq!(s.project.tracks.len(), tracks + 2);
+        assert_eq!(s.snap, !snap);
+        assert!(all(&s).iter().any(|(_, i)| i.id() == "macro:Macro 1"), "it's in the menus, so the action list and MCP have it");
+        run(&mut s, Cmd::parse("macro-remove:Macro 1").unwrap());
+        assert!(s.settings.macros.is_empty());
+    }
 
     #[test]
     fn every_menu_item_is_a_command() {
