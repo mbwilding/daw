@@ -129,9 +129,7 @@ pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usi
             let mut t = TrackDrag { id, from, slot: 0, origin, moved, size, pitch };
             let room = shown(&s.project).iter().filter(|x| !carried(&s.project, id)(x)).count();
             t.slot = t.place().round().clamp(0.0, room as f32) as usize;
-            if s.track_drag.is_none_or(|old| old.slot != t.slot) {
-                tx.animated();
-            }
+            tx.animated();
             s.settling = None;
             s.track_drag = Some(t);
         }

@@ -116,6 +116,7 @@ fn set_icon() {
 
 fn main() -> ExitCode {
     set_icon();
+    daw_ui::filetype::set_icon_png(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")));
     daw_ui::console::init();
     let mut argv: Vec<String> = std::env::args().collect();
     let program = argv.remove(0);
@@ -137,6 +138,9 @@ fn main() -> ExitCode {
         Some(Command::ScanPlugin { format, path }) => daw_ui::plugins::scan_one(&format, &path),
         Some(Command::SnapPlugin { format, path, id }) => daw_ui::pictures::snap_one(&format, &path, &id),
         None => {
+            if rune.is_empty() {
+                daw_ui::filetype::auto();
+            }
             daw_ui::run(daw_ui::Options { project: cli.project, rune });
             ExitCode::SUCCESS
         }

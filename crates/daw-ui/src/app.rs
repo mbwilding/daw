@@ -684,6 +684,20 @@ impl State {
         Ok(path)
     }
 
+    /// Make this app open .daw files, or stop it, and remember the choice.
+    pub fn toggle_file_type(&mut self) {
+        let on = !self.settings.leave_daw_files && crate::filetype::registered();
+        let done = if on { crate::filetype::unregister().map(|_| ".daw files no longer open with daw".to_string()) } else { crate::filetype::register().map(|_| ".daw files now open with daw".to_string()) };
+        match done {
+            Ok(note) => {
+                self.settings.leave_daw_files = on;
+                self.save_settings();
+                self.notice = Some(note);
+            }
+            Err(e) => self.notice = Some(format!("Couldn't change what opens .daw files: {e}")),
+        }
+    }
+
     pub fn clear_recent(&mut self) {
         self.settings.recent.clear();
         self.save_settings();

@@ -92,6 +92,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
             .separator()
             .item(shortcut(item("audio-settings", "Audio device…"), "Cmd+,"))
+            .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
             .submenu("Recent projects to keep", RECENT_KEEP.iter().fold(PopupMenu::new(), |m, &n| {
                 m.item(item(&format!("recent-max-{n}"), &if n == 0 { "None".to_string() } else { n.to_string() }).checked(s.settings.recent_max() == n))
             }))
@@ -157,6 +158,7 @@ pub enum Cmd {
     Metronome,
     MetronomeSettings,
     CountIn,
+    FileType,
     Punch,
     Record,
     Grid(crate::grid::Grid),
@@ -222,6 +224,7 @@ impl Cmd {
             "metronome" => Cmd::Metronome,
             "metronome-settings" => Cmd::MetronomeSettings,
             "count-in" => Cmd::CountIn,
+            "file-type" => Cmd::FileType,
             "punch" => Cmd::Punch,
             "record" => Cmd::Record,
             g if g.starts_with("grid-") => Cmd::Grid(crate::grid::Grid::parse(&g[5..])?),
@@ -359,6 +362,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Loop => s.toggle_loop(),
         Cmd::Metronome => s.toggle_metronome(),
         Cmd::MetronomeSettings => s.metronome_open = true,
+        Cmd::FileType => s.toggle_file_type(),
         Cmd::CountIn => {
             s.settings.record.count_in = !s.settings.record.count_in;
             s.save_settings();

@@ -6,6 +6,7 @@ mod autosave;
 pub mod console;
 mod windows;
 mod dirs;
+pub mod filetype;
 pub mod grid;
 mod demo;
 mod lives;

@@ -47,6 +47,9 @@ pub struct Settings {
     /// The browser's width and the docked panels' heights, where they've been dragged.
     #[serde(default, skip_serializing_if = "crate::layout::Sizes::is_empty")]
     pub sizes: crate::layout::Sizes,
+    /// Don't make this app open .daw files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leave_daw_files: bool,
     /// How the metronome sounds, for every project.
     #[serde(default)]
     pub metronome: Metronome,
