@@ -9,10 +9,11 @@ fn item(id: &str, title: &str) -> PopupItem {
     PopupItem::new(id, title)
 }
 
-fn shortcut(i: PopupItem, keys: &str) -> PopupItem {
-    match keys.parse() {
-        Ok(k) => i.key_equivalent(k),
-        Err(_) => i,
+/// The item with the first key bound to it.
+fn keyed(s: &State, i: PopupItem) -> PopupItem {
+    match crate::keys::shortcut(&s.settings, i.id()) {
+        Some(k) => i.key_equivalent(k),
+        None => i,
     }
 }
 
@@ -22,24 +23,24 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
     let audio_item = s.item.and_then(|r| s.item(r)).is_some_and(|i| i.audio_path().is_some());
     match name {
         "File" => PopupMenu::new()
-            .item(shortcut(item("new", "New project"), "Cmd+N"))
-            .item(shortcut(item("open", "Open…"), "Cmd+O"))
+            .item(keyed(s, item("new", "New project")))
+            .item(keyed(s, item("open", "Open…")))
             .submenu("Open recent", recent_menu(s))
             .separator()
-            .item(shortcut(item("save", "Save"), "Cmd+S"))
-            .item(shortcut(item("save-as", "Save as…"), "Cmd+Shift+S"))
+            .item(keyed(s, item("save", "Save")))
+            .item(keyed(s, item("save-as", "Save as…")))
             .separator()
-            .item(shortcut(item("render", "Render…"), "Cmd+R").enabled(s.project.end() > 0.0 && s.rendering.is_none()))
+            .item(keyed(s, item("render", "Render…")).enabled(s.project.end() > 0.0 && s.rendering.is_none()))
             .separator()
             .item(item("quit", "Quit")),
         "Edit" => PopupMenu::new()
-            .item(shortcut(item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into())), "Cmd+Z").enabled(s.history.undo_label().is_some()))
-            .item(shortcut(item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into())), "Cmd+Shift+Z").enabled(s.history.redo_label().is_some()))
+            .item(keyed(s, item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into()))).enabled(s.history.undo_label().is_some()))
+            .item(keyed(s, item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into()))).enabled(s.history.redo_label().is_some()))
             .separator()
-            .item(shortcut(item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" }), "S"))
-            .item(shortcut(item("clear-selection", "Clear time selection"), "Escape").enabled(s.selection.is_some()))
+            .item(keyed(s, item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" })))
+            .item(keyed(s, item("clear-selection", "Clear time selection")).enabled(s.selection.is_some()))
             .separator()
-            .item(shortcut(item("edit-inline", "Edit MIDI notes in place"), "E").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
+            .item(keyed(s, item("edit-inline", "Edit MIDI notes in place")).checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
             .separator()
             .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio_item))
             .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
@@ -56,20 +57,20 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             if cfg!(debug_assertions) { m.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { m }
         }
             .separator()
-            .item(shortcut(item("toggle-browser", "Browser"), "Cmd+B").checked(!s.settings.hide_browser))
-            .item(shortcut(item("toggle-dock", "Bottom panel"), "Cmd+J").checked(!s.settings.hide_dock))
+            .item(keyed(s, item("toggle-browser", "Browser")).checked(!s.settings.hide_browser))
+            .item(keyed(s, item("toggle-dock", "Bottom panel")).checked(!s.settings.hide_dock))
             .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
             .separator()
             .submenu("Panels in windows", crate::windows::float_menu(s))
             .submenu("Layouts", crate::windows::menu(s))
             .separator()
-            .item(shortcut(item("zoom-in", "Zoom in"), "="))
-            .item(shortcut(item("zoom-out", "Zoom out"), "-"))
-            .item(shortcut(item("zoom-fit", "Zoom to project"), "F")),
-        "Insert" => PopupMenu::new().item(shortcut(item("add-track", "New track"), "Cmd+T")).item(shortcut(item("add-marker", "Marker at playhead"), "M")).item(shortcut(item("add-region", "Region from time selection"), "Shift+R").enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
+            .item(keyed(s, item("zoom-in", "Zoom in")))
+            .item(keyed(s, item("zoom-out", "Zoom out")))
+            .item(keyed(s, item("zoom-fit", "Zoom to project"))),
+        "Insert" => PopupMenu::new().item(keyed(s, item("add-track", "New track"))).item(keyed(s, item("add-marker", "Marker at playhead"))).item(keyed(s, item("add-region", "Region from time selection")).enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
             .item(item("new-midi", "MIDI item")),
         "Track" => PopupMenu::new()
-            .item(shortcut(item("track-add", "New track"), "Cmd+T"))
+            .item(keyed(s, item("track-add", "New track")))
             .item(item("rename", "Rename").enabled(has))
             .item(item("automation", "Show automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
             .submenu_enabled(
@@ -99,14 +100,14 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             )
             .submenu_enabled("MIDI output", midi_out_menu(track), has),
         "Options" => PopupMenu::new()
-            .item(item("loop", "Loop").checked(s.project.looping))
-            .item(item("metronome", "Metronome").checked(s.project.metronome))
+            .item(keyed(s, item("loop", "Loop")).checked(s.project.looping))
+            .item(keyed(s, item("metronome", "Metronome")).checked(s.project.metronome))
             .item(item("metronome-settings", "Metronome sound…"))
             .separator()
             .item(item("count-in", "Count in before recording").checked(s.settings.record.count_in))
             .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
             .separator()
-            .item(shortcut(item("audio-settings", "Audio device…"), "Cmd+,"))
+            .item(keyed(s, item("audio-settings", "Audio device…")))
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
             .submenu("Recent projects to keep", RECENT_KEEP.iter().fold(PopupMenu::new(), |m, &n| {
                 m.item(item(&format!("recent-max-{n}"), &if n == 0 { "None".to_string() } else { n.to_string() }).checked(s.settings.recent_max() == n))
@@ -114,7 +115,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plugins…" } else { "Rescan plugins" }).enabled(s.plugin_scan.is_none()))
             .item(item("plugin-pictures", if s.picture_run.is_some() { "Taking plugin pictures…" } else { "Take plugin pictures" }).enabled(s.picture_run.is_none()))
             .separator()
-            .item(shortcut(item("snap", "Snap to grid"), "G").checked(s.snap))
+            .item(keyed(s, item("snap", "Snap to grid")).checked(s.snap))
             .submenu("Grid", crate::grid::menu(s.grid))
             .submenu(
                 "Theme",
@@ -124,7 +125,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     daw_core::Theme::Light => "theme-light",
                 }),
             ),
-        "Help" => PopupMenu::new().item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
+        "Help" => PopupMenu::new().item(keyed(s, item("actions", "Actions and keys…"))).item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
 }
@@ -157,6 +158,7 @@ pub enum Cmd {
     AudioSettings,
     About,
     CrashReports,
+    Actions,
     RescanPlugins,
     PluginPictures,
     Split,
@@ -227,6 +229,7 @@ impl Cmd {
             "audio-settings" => Cmd::AudioSettings,
             "about" => Cmd::About,
             "crash-reports" => Cmd::CrashReports,
+            "actions" => Cmd::Actions,
             "rescan-plugins" => Cmd::RescanPlugins,
             "plugin-pictures" => Cmd::PluginPictures,
             "split" => Cmd::Split,
@@ -327,6 +330,7 @@ pub enum Ui {
     LayoutReset,
     /// Open the crash reports folder in the system's file manager.
     CrashReports,
+    Actions,
 }
 
 #[derive(Debug, PartialEq)]
@@ -369,6 +373,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Redo => s.redo(),
         Cmd::AudioSettings => s.open_audio_settings(),
         Cmd::About => s.about = Some(0),
+        Cmd::Actions => return Ran::Ui(Ui::Actions),
         Cmd::CrashReports => {
             let Some(dir) = crate::crash::folder() else {
                 s.notice = Some("There's no folder for crash reports here".into());
@@ -401,7 +406,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             }
         }
         Cmd::Zoom(by) => {
-            s.zoom(by, s.lives.lane_width.get() / 2.0);
+            let w = s.lives.lane_width.get();
+            let cursor = w * ((s.project.tempo.to_bars(s.cursor) - s.view) as f32 / s.bars);
+            s.zoom(by, if (0.0..=w).contains(&cursor) { cursor } else { w / 2.0 });
             return Ran::Ui(Ui::Instant);
         }
         Cmd::ZoomFit => {
@@ -503,6 +510,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
             tx.focus("layout-name", true);
         }
         Ui::LayoutReset => s.reset_layout(Some(tx)),
+        Ui::Actions => s.open_actions(tx),
         Ui::CrashReports => {
             if let Some(dir) = crate::crash::folder() {
                 let _ = tx.open_path(dir);

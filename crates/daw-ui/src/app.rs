@@ -66,6 +66,8 @@ pub struct State {
     pub frames_checked: f64,
     /// The name a layout is being saved under, while asking for it.
     pub layout_name: Option<TextEdit>,
+    /// The action list, while it's open.
+    pub actions: Option<crate::views::actions::Actions>,
     /// The browser's width or the dock's height when a drag to resize it began.
     pub resize_from: Option<f32>,
     /// Snapshots only: draw this panel's own window in place of the main one.
@@ -193,6 +195,7 @@ impl State {
             windows_opened: false,
             frames_checked: 0.0,
             layout_name: None,
+            actions: None,
             resize_from: None,
             snap_window: None,
             save_name: TextEdit::new(""),
@@ -1048,6 +1051,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 /// Space plays and pauses wherever focus is, ahead of a focused button that would otherwise
 /// take it as a press. Text fields keep it for typing.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.capture_key(e) || s.actions_key(e, tx) {
+        return true;
+    }
     if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd {
         return true;
     }
@@ -1065,6 +1071,12 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if views::piano::on_key(s, e) {
         return true;
     }
+    if s.actions.is_none()
+        && let Some(id) = crate::keys::find(&s.settings, e, tx)
+    {
+        views::menus::pick(s, &id, tx);
+        return true;
+    }
     let m = e.mods;
     match &e.key {
         Key::Enter if s.renaming.is_none() => s.stop(),
@@ -1076,23 +1088,6 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 s.delete_track(id);
             }
         }
-        Key::Text(t) if t.eq_ignore_ascii_case("s") && !m.cmd && !m.ctrl => s.split_at_cursor(),
-        Key::Text(t) if t.eq_ignore_ascii_case("e") && !m.cmd && !m.ctrl && !m.shift => s.toggle_inline(),
-        Key::Text(t) if (t == "=" || t == "+") && !m.cmd => {
-            tx.instant();
-            let at = s.lives.lane_width.get() * ((s.project.tempo.to_bars(s.cursor) - s.view) as f32 / s.bars);
-            s.zoom(0.5, at.clamp(0.0, s.lives.lane_width.get()));
-        }
-        Key::Text(t) if t == "-" && !m.cmd => {
-            tx.instant();
-            let at = s.lives.lane_width.get() * ((s.project.tempo.to_bars(s.cursor) - s.view) as f32 / s.bars);
-            s.zoom(2.0, at.clamp(0.0, s.lives.lane_width.get()));
-        }
-        Key::Text(t) if t.eq_ignore_ascii_case("f") && !m.cmd => {
-            tx.instant();
-            s.zoom_to_fit();
-        }
-        Key::Text(t) if t.eq_ignore_ascii_case("m") && !m.cmd && !m.ctrl && !m.shift => s.add_marker(),
         Key::Text(t) if !m.cmd && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() && t != "0" => s.goto_marker((t.as_bytes()[0] - b'1') as usize),
         Key::Escape if s.metronome_open => s.metronome_open = false,
         Key::Escape if s.about.is_some() => s.about = None,
@@ -1106,23 +1101,6 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 s.duplicate_item(r, m.shift);
             }
         }
-        _ if e.is_command('z') && m.shift => s.redo(),
-        _ if e.is_command('z') => s.undo(),
-        _ if e.is_command('y') => s.redo(),
-        _ if e.is_command('s') && m.shift => s.save_as(tx),
-        _ if e.is_command('s') => s.save(tx),
-        _ if e.is_command('o') => s.open(tx),
-        _ if e.is_command('r') => s.render(tx),
-        _ if e.is_command(',') => s.open_audio_settings(),
-        _ if e.is_command('n') => s.new_project(),
-        _ if e.is_command('t') => s.add_track(),
-        _ if e.is_command('b') => s.toggle_browser(),
-        _ if e.is_command('j') => s.toggle_dock(),
-        Key::Text(t) if t.eq_ignore_ascii_case("l") && !m.cmd => s.toggle_loop(),
-        Key::Text(t) if t.eq_ignore_ascii_case("g") && !m.cmd && !m.ctrl => s.snap = !s.snap,
-        Key::Text(t) if t.eq_ignore_ascii_case("r") && !m.cmd && !m.ctrl && m.shift => s.add_region(),
-        Key::Text(t) if t.eq_ignore_ascii_case("r") && !m.cmd && !m.ctrl => s.toggle_record(),
-        Key::Text(t) if t.eq_ignore_ascii_case("m") && m.ctrl && m.shift => s.toggle_metronome(),
         _ => return false,
     }
     true
@@ -1418,6 +1396,11 @@ pub fn run(options: Options) {
             ("routing", crate::demo::routing),
             ("render", crate::demo::render),
             ("big", crate::demo::big),
+            ("actions", |s| {
+                crate::demo::items(s);
+                s.settings.keys.insert("zoom-fit".into(), vec!["mod+shift+f".into()]);
+                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("zoom"), at: 1, capturing: Some("zoom-out".into()) });
+            }),
             ("inline", |s| {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });

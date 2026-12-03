@@ -314,6 +314,11 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         Ran::Ui(Ui::LayoutReset) => s.reset_layout(cx.tx.as_deref_mut()),
         Ran::Ui(Ui::LayoutSave) => return Err("use the layout tool with a name".into()),
         Ran::Ui(Ui::CrashReports) => {}
+        Ran::Ui(Ui::Actions) => {
+            if let Some(tx) = cx.tx.as_deref_mut() {
+                s.open_actions(tx);
+            }
+        }
     }
     Ok(json!({ "done": id, "notice": s.notice }))
 }

@@ -261,6 +261,7 @@ Across all formats:
 * Rune scripting: project API, custom actions, generators, simple script-driven panels.
 * Theme engine with custom WGSL effect passes and hot reload; saved layouts, toolbar customisation.
 * Exit: a user script that adds a new action and binds it to a key.
+* Status: every menu item is a named command, also reachable over MCP. The action list searches them all, runs one with Enter and rebinds its keys by pressing new ones, with clashes moved and defaults restorable; bindings live in the settings. Scripting, macros and the theme engine are still to do.
 
 ### Phase 7: Render and performance
 * Render dialog: master, stems, regions, selected items, formats (WAV, FLAC, MP3/OGG via external encoder if needed), render queue.

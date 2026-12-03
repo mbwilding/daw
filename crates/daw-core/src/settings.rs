@@ -62,6 +62,10 @@ pub struct Settings {
     /// Saved layouts, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layouts: Vec<crate::layout::Layout>,
+    /// Keys bound to actions by their command ids, in place of the defaults: chords such as
+    /// "mod+shift+s", or none to leave an action without keys.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keys: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// Save As's choices, remembered from the last time, as Reaper does.

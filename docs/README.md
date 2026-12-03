@@ -40,6 +40,10 @@ cargo run -- render song.daw out.mp4
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 
+## Keys
+
+Help > Actions and keys (Ctrl+Shift+P, ⌘⇧P on macOS) lists every action. Type to search, Enter runs the highlighted one, and clicking an action's keys then pressing new ones rebinds it; Backspace clears them. Bindings are kept in the settings file under `keys`, by command id, as chords such as `mod+shift+s`.
+
 ## Measuring
 
 ```

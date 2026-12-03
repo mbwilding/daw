@@ -1,0 +1,197 @@
+//! Key bindings: each action's keys by its command id, the defaults below with the user's own
+//! in the settings on top, as chords such as "mod+shift+s" (`mod` is ⌘ on macOS, Ctrl
+//! elsewhere).
+
+use daw_core::Settings;
+use rune_ui::{Chord, Key, KeyEvent, Tx};
+
+pub const DEFAULTS: &[(&str, &[&str])] = &[
+    ("new", &["mod+n"]),
+    ("open", &["mod+o"]),
+    ("save", &["mod+s"]),
+    ("save-as", &["mod+shift+s"]),
+    ("render", &["mod+r"]),
+    ("undo", &["mod+z"]),
+    ("redo", &["mod+shift+z", "mod+y"]),
+    ("split", &["s"]),
+    ("edit-inline", &["e"]),
+    ("toggle-browser", &["mod+b"]),
+    ("toggle-dock", &["mod+j"]),
+    ("zoom-in", &["=", "plus"]),
+    ("zoom-out", &["minus"]),
+    ("zoom-fit", &["f"]),
+    ("add-track", &["mod+t"]),
+    ("add-marker", &["m"]),
+    ("add-region", &["shift+r"]),
+    ("audio-settings", &["mod+comma"]),
+    ("snap", &["g"]),
+    ("loop", &["l"]),
+    ("record", &["r"]),
+    ("metronome", &["ctrl+shift+m"]),
+    ("actions", &["mod+shift+p"]),
+];
+
+/// Actions with keys that no menu holds, with their names.
+pub const UNLISTED: &[(&str, &str)] = &[("record", "Transport > Record")];
+
+/// The keys bound to `id`, as written.
+pub fn bound<'a>(settings: &'a Settings, id: &str) -> Vec<&'a str> {
+    let id = if id == "track-add" { "add-track" } else { id };
+    match settings.keys.get(id) {
+        Some(own) => own.iter().map(String::as_str).collect(),
+        None => DEFAULTS.iter().find(|(d, _)| *d == id).map_or(Vec::new(), |(_, k)| k.to_vec()),
+    }
+}
+
+fn chords(settings: &Settings, id: &str) -> Vec<Chord> {
+    bound(settings, id).into_iter().filter_map(|k| k.parse().ok()).collect()
+}
+
+/// The first key bound to `id`, as a menu shows it.
+pub fn shortcut(settings: &Settings, id: &str) -> Option<rune_ui::Shortcut> {
+    bound(settings, id).into_iter().find_map(|k| k.parse().ok())
+}
+
+/// The keys bound to `id` as the platform writes them, such as "Ctrl+Shift+S".
+pub fn labels(settings: &Settings, id: &str) -> Vec<String> {
+    chords(settings, id).iter().map(Chord::label).collect()
+}
+
+/// Every action with keys of its own or by default.
+fn ids(settings: &Settings) -> impl Iterator<Item = &str> {
+    DEFAULTS.iter().map(|(id, _)| *id).chain(settings.keys.keys().map(String::as_str).filter(|id| !DEFAULTS.iter().any(|(d, _)| d == id)))
+}
+
+/// The action a key press runs.
+pub fn find(settings: &Settings, e: &KeyEvent, tx: &Tx) -> Option<String> {
+    ids(settings).find(|id| chords(settings, id).iter().any(|c| c.matches_tx(e, tx))).map(str::to_string)
+}
+
+/// The chord a key press makes, to bind it. Modifiers alone make none.
+pub fn chord(e: &KeyEvent) -> Option<Chord> {
+    let key = match &e.key {
+        Key::Text(t) => match t.as_str() {
+            " " => "space".to_string(),
+            "+" => "plus".to_string(),
+            "-" => "minus".to_string(),
+            "," => "comma".to_string(),
+            t if t.chars().count() == 1 => t.to_lowercase(),
+            _ => return None,
+        },
+        Key::Command(c) => match c {
+            ' ' => "space".into(),
+            '+' => "plus".into(),
+            '-' => "minus".into(),
+            ',' => "comma".into(),
+            c => c.to_lowercase().to_string(),
+        },
+        Key::Enter => "enter".into(),
+        Key::Tab => "tab".into(),
+        Key::Backspace => "backspace".into(),
+        Key::Delete => "delete".into(),
+        Key::Insert => "insert".into(),
+        Key::Home => "home".into(),
+        Key::End => "end".into(),
+        Key::PageUp => "pageup".into(),
+        Key::PageDown => "pagedown".into(),
+        Key::Left => "left".into(),
+        Key::Right => "right".into(),
+        Key::Up => "up".into(),
+        Key::Down => "down".into(),
+        Key::Function(n) => format!("f{n}"),
+        _ => return None,
+    };
+    let m = e.mods;
+    let mac = cfg!(target_os = "macos");
+    let mut parts = Vec::new();
+    if m.cmd {
+        parts.push("mod");
+    }
+    if m.ctrl && (mac || !m.cmd) {
+        parts.push("ctrl");
+    }
+    if m.alt {
+        parts.push("alt");
+    }
+    let shifted_char = matches!(&e.key, Key::Text(t) if t.chars().count() == 1 && !t.chars().all(|c| c.is_alphanumeric()));
+    if m.shift && !shifted_char {
+        parts.push("shift");
+    }
+    parts.push(&key);
+    parts.join("+").parse().ok()
+}
+
+/// Bind `chord` to `id` alone, or clear its keys with `None`. Returns the actions the chord
+/// was taken from.
+pub fn bind(settings: &mut Settings, id: &str, chord: Option<Chord>) -> Vec<String> {
+    let mut taken = Vec::new();
+    if let Some(c) = chord {
+        let others: Vec<String> = ids(settings).filter(|o| *o != id).map(str::to_string).collect();
+        for other in others {
+            let keys = bound(settings, &other);
+            let kept: Vec<String> = keys.iter().filter(|k| k.parse::<Chord>().ok() != Some(c)).map(|k| k.to_string()).collect();
+            if kept.len() != keys.len() {
+                settings.keys.insert(other.clone(), kept);
+                taken.push(other);
+            }
+        }
+    }
+    let keys = chord.map_or(Vec::new(), |c| vec![c.to_string()]);
+    if DEFAULTS.iter().any(|(d, k)| *d == id && k.iter().copied().eq(keys.iter().map(String::as_str))) {
+        settings.keys.remove(id);
+    } else {
+        settings.keys.insert(id.to_string(), keys);
+    }
+    taken
+}
+
+/// Put every action's keys back to the defaults.
+pub fn reset(settings: &mut Settings) {
+    settings.keys.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune_ui::Mods;
+
+    fn press(key: Key, mods: Mods) -> KeyEvent {
+        KeyEvent { key, mods }
+    }
+
+    #[test]
+    fn every_default_parses_and_names_a_command() {
+        for (id, keys) in DEFAULTS {
+            assert!(crate::views::menus::Cmd::parse(id).is_some(), "{id} isn't a command");
+            for k in *keys {
+                assert!(k.parse::<Chord>().is_ok(), "{k} for {id} isn't a chord");
+                assert!(k.parse::<rune_ui::Shortcut>().is_ok(), "{k} for {id} can't show in a menu");
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_binding_moves_the_key_and_resets_to_the_default() {
+        let mut s = Settings::default();
+        let ctrl_b = chord(&press(Key::Command('b'), Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Default::default() })).unwrap();
+        assert_eq!(ctrl_b.to_string(), "mod+b");
+        let taken = bind(&mut s, "loop", Some(ctrl_b));
+        assert_eq!(taken, vec!["toggle-browser".to_string()]);
+        assert_eq!(bound(&s, "loop"), vec!["mod+b"]);
+        assert!(bound(&s, "toggle-browser").is_empty());
+        bind(&mut s, "loop", Some("l".parse().unwrap()));
+        assert!(!s.keys.contains_key("loop"), "back to its default, so nothing is kept");
+        bind(&mut s, "split", None);
+        assert!(bound(&s, "split").is_empty());
+        reset(&mut s);
+        assert_eq!(bound(&s, "split"), vec!["s"]);
+    }
+
+    #[test]
+    fn presses_make_chords() {
+        let shift_r = chord(&press(Key::Text("R".into()), Mods { shift: true, ..Default::default() })).unwrap();
+        assert_eq!(shift_r.to_string(), "shift+r");
+        assert_eq!(chord(&press(Key::Function(5), Mods::default())).unwrap().to_string(), "f5");
+        assert_eq!(chord(&press(Key::Text("-".into()), Mods::default())).unwrap(), "minus".parse::<Chord>().unwrap());
+    }
+}

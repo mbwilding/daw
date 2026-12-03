@@ -1,4 +1,5 @@
 pub mod about;
+pub mod actions;
 pub mod arrange;
 pub mod audio;
 pub mod automation;
@@ -249,6 +250,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));
+    }
+    if let Some(a) = &s.actions {
+        root = root.child(actions::view(s, a));
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));
