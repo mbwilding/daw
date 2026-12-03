@@ -491,6 +491,20 @@ mod tests {
     }
 
     #[test]
+    fn seeking_onto_a_beat_while_playing_stays_quiet() {
+        let project = Project::default();
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        engine.play();
+        run(&mut p, 4800);
+        engine.seek(0.0);
+        assert_eq!(peak(&run(&mut p, 2048)), 0.0);
+        engine.pause();
+        engine.seek(0.0);
+        engine.play();
+        assert!(peak(&run(&mut p, 2048)[..200]) > 0.05);
+    }
+
+    #[test]
     fn stop_returns_to_where_play_started() {
         let project = Project::default();
         let (mut engine, mut p) = Engine::offline(&project, 48_000);
@@ -539,7 +553,7 @@ mod tests {
         let mut project = project.clone();
         project.master.volume_db = 0.0;
         engine.sync(&project, |_| None);
-        engine.seek(0.0);
+        engine.seek(0.49);
         assert!(peak(&run(&mut p, 2048)) > 0.05);
         let generation = engine.generation();
         assert_eq!(engine.feed().generation, generation);

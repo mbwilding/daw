@@ -6,7 +6,6 @@ use crate::theme::*;
 use daw_core::{Edit, Item, Project, Track, TrackId, mix};
 use daw_media::{Clip, Status};
 use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, memo, row, text};
-use std::f32::consts::PI;
 
 pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 48.0;
@@ -976,7 +975,6 @@ pub fn view(s: &State, height: f32) -> El {
     let bars = s.bars;
     let step = snap_bars(p, s.grid, width, bars);
     let grid_key = (width as i32, grid_h as i32, s.view.to_bits(), bars.to_bits(), step.to_bits());
-    let playing = s.playing;
     let play_color = CYAN;
     let head = Shape::new().fill(vec![[0.0, 0.0], [14.0, 0.0], [7.0, 12.0]], play_color).view_box(14.0, 12.0);
     let playhead = el()
@@ -984,8 +982,7 @@ pub fn view(s: &State, height: f32) -> El {
         .pin(Some(PANEL_W - 140.0), Some(0.0), None, Some(0.0))
         .w(154.0)
         .live_offset(&s.lives.playhead)
-        .child(el().pin(Some(0.0), Some(HEADER_H), None, Some(0.0)).w(140.0).linear_gradient(PI / 2.0, [(0.0, play_color.alpha(0.0)), (1.0, play_color.alpha(0.09))]).opacity(if playing { 1.0 } else { 0.0 }))
-        .child(el().pin(Some(139.0), Some(30.0), None, Some(0.0)).w(2.0).fill(play_color).box_shadow(glow(play_color, 14.0, 0.9)).shadow(0.0, 36.0, play_color.alpha(0.45)))
+        .child(el().pin(Some(139.0), Some(30.0), None, Some(0.0)).w(2.0).fill(play_color))
         .child(
             el().key("playhead-handle")
                 .absolute(126.0, 26.0)

@@ -199,6 +199,8 @@ pub struct Processor {
     pos: i64,
     start_pos: i64,
     click: Click,
+    /// A beat landed on by a seek while playing, which stays silent so scrubbing doesn't click.
+    quiet_beat: Option<i64>,
     mix: [f32; MAX_BLOCK * 2],
     peaks: Vec<[f32; 2]>,
     master_peak: [f32; 2],
@@ -240,6 +242,7 @@ impl Processor {
             pos: 0,
             start_pos: 0,
             click: Click { at: len, len, freq: 0.0, sample_rate },
+            quiet_beat: None,
             mix: [0.0; MAX_BLOCK * 2],
             peaks: vec![[0.0; 2]; MAX_TRACKS],
             master_peak: [0.0; 2],
@@ -437,6 +440,7 @@ impl Processor {
                 Ok(Command::Play) => {
                     if !self.playing {
                         self.playing = true;
+                        self.quiet_beat = None;
                         self.start_pos = self.pos;
                         self.chase();
                         self.shared.reset_analysis.store(true, Ordering::Relaxed);
@@ -457,6 +461,7 @@ impl Processor {
                     self.start_pos = self.pos;
                     self.chase();
                     self.click.at = self.click.len;
+                    self.quiet_beat = self.playing.then_some(self.pos);
                 }
                 Err(_) => break,
             }
@@ -625,11 +630,12 @@ impl Processor {
             let mut beat = (self.pos as f64 / g.beat_samples).ceil() as i64;
             let mut k = 0;
             while k < triggers.len() {
-                let at = (beat as f64 * g.beat_samples).round() as i64 - self.pos;
+                let beat_pos = (beat as f64 * g.beat_samples).round() as i64;
+                let at = beat_pos - self.pos;
                 if at >= n as i64 {
                     break;
                 }
-                if at >= 0 {
+                if at >= 0 && self.quiet_beat != Some(beat_pos) {
                     triggers[k] = (at as usize, beat % g.beats_per_bar as i64 == 0);
                     k += 1;
                 }
