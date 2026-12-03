@@ -274,11 +274,10 @@ impl Plugin {
     }
 
     pub fn close_editor(&mut self) {
-        if let Some(w) = self.window.take() {
-            if let Some(e) = self.driver.editor() {
-                e.detach();
-            }
-            drop(w);
+        if let Some(_window) = self.window.take()
+            && let Some(e) = self.driver.editor()
+        {
+            e.detach();
         }
     }
 }

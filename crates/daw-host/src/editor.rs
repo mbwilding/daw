@@ -44,10 +44,13 @@ pub use win32::set_dark;
 #[cfg(not(windows))]
 pub fn set_dark(_dark: bool) {}
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) use cocoa::Window;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) struct Window;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Window {
     pub fn new(_title: &str) -> Result<Window> {
         crate::err("plugin windows aren't supported on this platform yet")
@@ -64,6 +67,74 @@ impl Window {
     pub fn focus(&self) {}
     pub fn closed(&self) -> bool {
         true
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod cocoa {
+    use super::Parent;
+    use crate::Result;
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use std::cell::Cell;
+
+    /// A plain window on the main thread that a plugin's view goes inside. Closing it only
+    /// hides it, so the host sees it was closed and lets the plugin go first.
+    pub struct Window {
+        window: Retained<NSWindow>,
+        shown: Cell<bool>,
+    }
+
+    impl Window {
+        pub fn new(title: &str) -> Result<Window> {
+            let Some(mtm) = MainThreadMarker::new() else { return crate::err("plugin windows open from the main thread") };
+            let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+            let rect = NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(400.0, 300.0));
+            let window = unsafe { NSWindow::initWithContentRect_styleMask_backing_defer(mtm.alloc(), rect, style, NSBackingStoreType::Buffered, false) };
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setTitle(&NSString::from_str(title));
+            window.center();
+            Ok(Window { window, shown: Cell::new(false) })
+        }
+
+        pub fn parent(&self) -> Parent {
+            Parent::Cocoa(self.window.contentView().map_or(std::ptr::null_mut(), |v| Retained::as_ptr(&v) as *mut _))
+        }
+
+        pub fn resize(&self, w: u32, h: u32) {
+            self.window.setContentSize(NSSize::new(w as f64, h as f64));
+        }
+
+        pub fn show(&self) {
+            self.shown.set(true);
+            self.window.makeKeyAndOrderFront(None);
+        }
+
+        pub fn show_hidden(&self) {
+            self.shown.set(true);
+            self.window.setFrameTopLeftPoint(NSPoint::new(-20_000.0, -20_000.0));
+            self.window.orderBack(None);
+        }
+
+        pub fn capture(&self) -> Option<super::Picture> {
+            None
+        }
+
+        pub fn focus(&self) {
+            self.window.makeKeyAndOrderFront(None);
+        }
+
+        pub fn closed(&self) -> bool {
+            self.shown.get() && !self.window.isVisible()
+        }
+    }
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            self.window.close();
+        }
     }
 }
 

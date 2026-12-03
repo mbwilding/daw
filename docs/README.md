@@ -42,7 +42,7 @@ Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Lib
 
 ## Sidechains
 
-The built-in compressor and gate, and any plugin with a sidechain input (a second CLAP input port, a VST3 aux input bus, or a VST2 plugin's third and fourth inputs), show a Key picker in the FX tab. Pick another track and its sound, after its effects and before its fader, drives the effect, even with that track muted. AU plugins don't take a key yet. Over MCP, it's the `sidechain` field of an FX slot.
+The built-in compressor and gate, and any plugin with a sidechain input (a second CLAP input port, a VST3 aux input bus, an AU's second input bus, or a VST2 plugin's third and fourth inputs), show a Key picker in the FX tab. Pick another track and its sound, after its effects and before its fader, drives the effect, even with that track muted. Over MCP, it's the `sidechain` field of an FX slot.
 
 ## Plugin outputs
 

@@ -3,6 +3,7 @@
 #![allow(non_upper_case_globals, non_snake_case)]
 
 use crate::audio::{Audio, Event, Io};
+use crate::editor::{Editable, Parent};
 use crate::queue::AudioEnd;
 use crate::{Format, Idle, ParamInfo, PluginInfo, Result, err};
 use std::ffi::{c_char, c_void};
@@ -134,6 +135,8 @@ const GLOBAL: u32 = 0;
 const INPUT: u32 = 1;
 const OUTPUT: u32 = 2;
 const CLASS_INFO: u32 = 0;
+const ELEMENT_COUNT: u32 = 11;
+const COCOA_UI: u32 = 31;
 const PARAMETER_LIST: u32 = 3;
 const PARAMETER_INFO: u32 = 4;
 const STREAM_FORMAT: u32 = 8;
@@ -228,6 +231,75 @@ impl Drop for Instance {
 
 pub struct Driver {
     inst: Arc<Instance>,
+    /// The view the unit's editor shows in its window, while it's open.
+    view: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
+}
+
+#[link(name = "CoreAudioKit", kind = "framework")]
+unsafe extern "C" {}
+
+/// The unit's own Cocoa view, from the bundle and factory class it names.
+fn own_view(u: AudioUnit) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    let mut size = 0;
+    if unsafe { AudioUnitGetPropertyInfo(u, COCOA_UI, GLOBAL, 0, &mut size, std::ptr::null_mut()) } != 0 || (size as usize) < 2 * size_of::<CFTypeRef>() {
+        return None;
+    }
+    let mut info: [CFTypeRef; 2] = [std::ptr::null(); 2];
+    if unsafe { AudioUnitGetProperty(u, COCOA_UI, GLOBAL, 0, info.as_mut_ptr() as *mut c_void, &mut size) } != 0 {
+        return None;
+    }
+    let [url, class] = info;
+    let view = (|| {
+        if url.is_null() || class.is_null() {
+            return None;
+        }
+        let bundle: Option<objc2::rc::Retained<AnyObject>> = unsafe { msg_send![AnyClass::get(c"NSBundle")?, bundleWithURL: url as *const AnyObject] };
+        let factory_class: *const AnyClass = unsafe { msg_send![&*bundle?, classNamed: class as *const AnyObject] };
+        let factory_class = unsafe { factory_class.as_ref() }?;
+        let factory: Option<objc2::rc::Retained<AnyObject>> = unsafe { msg_send![factory_class, new] };
+        let size = objc2_foundation::NSSize::new(400.0, 300.0);
+        unsafe { msg_send![&*factory?, uiViewForAudioUnit: u, withSize: size] }
+    })();
+    for t in info.into_iter().filter(|t| !t.is_null()) {
+        unsafe { CFRelease(t) };
+    }
+    view
+}
+
+/// CoreAudioKit's view of any unit's parameters, for units without one of their own.
+fn generic_view(u: AudioUnit) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    let class = AnyClass::get(c"AUGenericView")?;
+    let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![class, alloc] };
+    unsafe { msg_send![alloc, initWithAudioUnit: u] }
+}
+
+impl Editable for Driver {
+    fn attach(&mut self, parent: Parent) -> Result<(u32, u32)> {
+        use objc2::msg_send;
+        let Parent::Cocoa(parent) = parent else { return err("Audio Units show in Cocoa windows") };
+        let Some(view) = own_view(self.u()).or_else(|| generic_view(self.u())) else { return err("the Audio Unit has no view to show") };
+        let frame: objc2_foundation::NSRect = unsafe { msg_send![&*view, frame] };
+        let parent = parent as *mut objc2::runtime::AnyObject;
+        let _: () = unsafe { msg_send![parent, addSubview: &*view] };
+        let size = (frame.size.width.round().max(100.0) as u32, frame.size.height.round().max(60.0) as u32);
+        self.view = Some(view);
+        Ok(size)
+    }
+
+    fn detach(&mut self) {
+        use objc2::msg_send;
+        if let Some(view) = self.view.take() {
+            let _: () = unsafe { msg_send![&*view, removeFromSuperview] };
+        }
+    }
+
+    fn requested_size(&mut self) -> Option<(u32, u32)> {
+        None
+    }
 }
 
 impl Driver {
@@ -243,11 +315,20 @@ impl Driver {
         if unsafe { AudioComponentInstanceNew(c, &mut unit) } != 0 || unit.is_null() {
             return err("the Audio Unit failed to start");
         }
-        Ok(Driver { inst: Arc::new(Instance { unit, active: AtomicBool::new(false) }) })
+        Ok(Driver { inst: Arc::new(Instance { unit, active: AtomicBool::new(false) }), view: None })
     }
 
     fn u(&self) -> AudioUnit {
         self.inst.unit
+    }
+
+    /// How many buses the unit has in `scope`.
+    fn buses(&self, scope: u32) -> u32 {
+        let (mut n, mut size) = (0u32, 4u32);
+        if unsafe { AudioUnitGetProperty(self.u(), ELEMENT_COUNT, scope, 0, &mut n as *mut _ as *mut c_void, &mut size) } != 0 {
+            return 1;
+        }
+        n
     }
 }
 
@@ -321,14 +402,21 @@ impl crate::Driver for Driver {
     fn activate(&mut self, rate: f64, max_frames: u32, queue: AudioEnd) -> Result<Box<dyn Audio>> {
         let format = StreamFormat { rate, format: u32::from_be_bytes(*b"lpcm"), flags: 1 | 8 | (1 << 5), bytes_per_packet: 4, frames_per_packet: 1, bytes_per_frame: 4, channels: 2, bits: 32, reserved: 0 };
         let size = size_of::<StreamFormat>() as u32;
-        unsafe {
-            AudioUnitSetProperty(self.u(), STREAM_FORMAT, INPUT, 0, &format as *const _ as *const c_void, size);
-            AudioUnitSetProperty(self.u(), STREAM_FORMAT, OUTPUT, 0, &format as *const _ as *const c_void, size);
-            AudioUnitSetProperty(self.u(), MAX_FRAMES, GLOBAL, 0, &max_frames as *const _ as *const c_void, 4);
+        let set_format = |scope: u32, bus: u32| unsafe { AudioUnitSetProperty(self.u(), STREAM_FORMAT, scope, bus, &format as *const _ as *const c_void, size) } == 0;
+        set_format(INPUT, 0);
+        set_format(OUTPUT, 0);
+        unsafe { AudioUnitSetProperty(self.u(), MAX_FRAMES, GLOBAL, 0, &max_frames as *const _ as *const c_void, 4) };
+        let keyed = self.buses(INPUT) >= 2 && set_format(INPUT, 1);
+        let extra: Vec<u32> = (1..self.buses(OUTPUT)).filter(|&bus| set_format(OUTPUT, bus)).collect();
+        let mut audio = Box::new(AuAudio::new(self.inst.clone(), queue, max_frames as usize, keyed, extra));
+        let feed_from = |bus: u32, input: &mut Input| {
+            let callback = CallbackStruct { proc_: Some(feed), refcon: input as *mut Input as *mut c_void };
+            unsafe { AudioUnitSetProperty(self.u(), RENDER_CALLBACK, INPUT, bus, &callback as *const _ as *const c_void, size_of::<CallbackStruct>() as u32) };
+        };
+        feed_from(0, &mut audio.input);
+        if let Some(key) = audio.key.as_mut() {
+            feed_from(1, key);
         }
-        let mut audio = Box::new(AuAudio::new(self.inst.clone(), queue, max_frames as usize));
-        let callback = CallbackStruct { proc_: Some(feed), refcon: &mut *audio.input as *mut Input as *mut c_void };
-        unsafe { AudioUnitSetProperty(self.u(), RENDER_CALLBACK, INPUT, 0, &callback as *const _ as *const c_void, size_of::<CallbackStruct>() as u32) };
         if unsafe { AudioUnitInitialize(self.u()) } != 0 {
             return err("the Audio Unit couldn't start processing");
         }
@@ -345,6 +433,10 @@ impl crate::Driver for Driver {
 
     fn idle(&mut self) -> Idle {
         Idle::default()
+    }
+
+    fn editor(&mut self) -> Option<&mut dyn Editable> {
+        Some(self)
     }
 }
 
@@ -370,22 +462,45 @@ struct AuAudio {
     inst: Arc<Instance>,
     queue: AudioEnd,
     input: Box<Input>,
+    /// The sidechain bus's input, when the unit has one.
+    key: Option<Box<Input>>,
     outs: [Box<[f32]>; 2],
+    /// Output buses past the main one, each with its two channels.
+    extra: Vec<(u32, [Box<[f32]>; 2])>,
     time: f64,
 }
 
 unsafe impl Send for AuAudio {}
 
 impl AuAudio {
-    fn new(inst: Arc<Instance>, queue: AudioEnd, frames: usize) -> Self {
+    fn new(inst: Arc<Instance>, queue: AudioEnd, frames: usize, keyed: bool, extra: Vec<u32>) -> Self {
         let buf = || vec![0.0f32; frames].into_boxed_slice();
-        AuAudio { inst, queue, input: Box::new(Input { bufs: [buf(), buf()], frames: 0 }), outs: [buf(), buf()], time: 0.0 }
+        let input = || Box::new(Input { bufs: [buf(), buf()], frames: 0 });
+        AuAudio { inst, queue, input: input(), key: keyed.then(input), outs: [buf(), buf()], extra: extra.into_iter().map(|bus| (bus, [buf(), buf()])).collect(), time: 0.0 }
     }
+}
+
+/// Render output bus `bus` into `outs`, keeping whatever the unit hands back. Says whether it
+/// rendered.
+fn render(u: AudioUnit, ts: &TimeStamp, bus: u32, frames: usize, outs: &mut [Box<[f32]>; 2]) -> bool {
+    let bytes = (frames * 4) as u32;
+    let [l, r] = outs;
+    let mut list = BufferList { count: 2, buffers: [Buffer { channels: 1, size: bytes, data: l.as_mut_ptr() as *mut c_void }, Buffer { channels: 1, size: bytes, data: r.as_mut_ptr() as *mut c_void }] };
+    let mut flags = 0;
+    if unsafe { AudioUnitRender(u, &mut flags, ts, bus, frames as u32, &mut list) } != 0 {
+        return false;
+    }
+    for (dst, b) in [l, r].into_iter().zip(list.buffers) {
+        if !b.data.is_null() && b.data as *const f32 != dst.as_ptr() {
+            dst[..frames].copy_from_slice(unsafe { std::slice::from_raw_parts(b.data as *const f32, frames) });
+        }
+    }
+    true
 }
 
 impl Audio for AuAudio {
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, frames, .. } = io;
+        let Io { input, output, frames, key } = io;
         let [out_l, out_r] = output;
         let u = self.inst.unit;
         while let Some((id, v)) = self.queue.next() {
@@ -397,19 +512,41 @@ impl Audio for AuAudio {
         self.input.bufs[0][..frames].copy_from_slice(input[0]);
         self.input.bufs[1][..frames].copy_from_slice(input[1]);
         self.input.frames = frames;
-        let bytes = (frames * 4) as u32;
-        let mut list = BufferList { count: 2, buffers: [Buffer { channels: 1, size: bytes, data: self.outs[0].as_mut_ptr() as *mut c_void }, Buffer { channels: 1, size: bytes, data: self.outs[1].as_mut_ptr() as *mut c_void }] };
-        let ts = TimeStamp { sample_time: self.time, flags: 1, ..Default::default() };
-        let mut flags = 0;
-        let ok = unsafe { AudioUnitRender(u, &mut flags, &ts, 0, frames as u32, &mut list) } == 0;
-        self.time += frames as f64;
-        if ok {
-            for (dst, b) in [out_l, out_r].into_iter().zip(list.buffers) {
-                dst.copy_from_slice(unsafe { std::slice::from_raw_parts(b.data as *const f32, frames) });
+        if let Some(k) = self.key.as_mut() {
+            k.frames = frames;
+            match key {
+                Some([l, r]) => {
+                    k.bufs[0][..frames].copy_from_slice(l);
+                    k.bufs[1][..frames].copy_from_slice(r);
+                }
+                None => k.bufs.iter_mut().for_each(|b| b[..frames].fill(0.0)),
             }
+        }
+        let ts = TimeStamp { sample_time: self.time, flags: 1, ..Default::default() };
+        self.time += frames as f64;
+        if render(u, &ts, 0, frames, &mut self.outs) {
+            out_l.copy_from_slice(&self.outs[0][..frames]);
+            out_r.copy_from_slice(&self.outs[1][..frames]);
         } else {
             out_l.copy_from_slice(input[0]);
             out_r.copy_from_slice(input[1]);
         }
+        for (bus, outs) in &mut self.extra {
+            if !render(u, &ts, *bus, frames, outs) {
+                outs.iter_mut().for_each(|b| b[..frames].fill(0.0));
+            }
+        }
+    }
+
+    fn keyed(&self) -> bool {
+        self.key.is_some()
+    }
+
+    fn extra_pairs(&self) -> usize {
+        self.extra.len()
+    }
+
+    fn extra_out(&self, pair: usize, ch: usize) -> Option<&[f32]> {
+        self.extra.get(pair).map(|(_, b)| &b[ch.min(1)][..])
     }
 }
