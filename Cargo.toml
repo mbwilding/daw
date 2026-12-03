@@ -29,4 +29,12 @@ accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
 
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 3
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = true
