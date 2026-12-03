@@ -11,7 +11,11 @@ thiserror = "2.0.21"
 hound = "3.5.1"
 ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling", "static"] }
 
-# Windows links the static FFmpeg vcpkg builds (see README); elsewhere FFmpeg is built from source
-# into the exe.
+# Elsewhere than Windows the build compiles FFmpeg from source into the exe.
 [target.'cfg(not(windows))'.dependencies]
 ffmpeg-next = { version = "9.1.0", default-features = false, features = ["build"] }
+
+# Windows links a static FFmpeg built by vcpkg into target/vcpkg: run `cargo ffmpeg` once.
+[package.metadata.vcpkg.target]
+x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264]"] }
+aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md", dependencies = ["ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264]"] }

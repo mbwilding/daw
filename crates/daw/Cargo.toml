@@ -4,6 +4,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+# The vcpkg that `cargo ffmpeg` builds FFmpeg with (the ports are in daw-media).
+[package.metadata.vcpkg]
+git = "https://github.com/microsoft/vcpkg"
+rev = "aa51188912cc6622d21fef9663697914f94e2855"
+
+[package.metadata.vcpkg.target]
+x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md" }
+aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md" }
+
 [dependencies]
 log.workspace = true
 serde_json = "1"

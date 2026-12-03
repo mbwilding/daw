@@ -1,3 +1,3 @@
-[env]
-# The FFmpeg vcpkg builds for daw: static libraries with the dynamic C runtime Rust uses.
-VCPKGRS_TRIPLET = "x64-windows-static-md"
+[alias]
+# Build FFmpeg for Windows into target/vcpkg, once per checkout (see CLAUDE.md).
+ffmpeg = "vcpkg build --manifest-path crates/daw/Cargo.toml"
