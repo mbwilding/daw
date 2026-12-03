@@ -1147,6 +1147,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("duplicate-pooled", if item.pool().is_some() { "Duplicate pooled (linked)" } else { "Duplicate pooled" }).enabled(item.notes().is_some()))
         .submenu(format!("Takes ({})", item.takes.len()), takes)
         .submenu("Stretch", stretch_menu(s, &item))
+        .item(PopupItem::new("take-envelope", "Take volume envelope").checked(item.take().is_some_and(|k| k.volume.is_some())).enabled(item.audio_path().is_some()))
         .submenu("Colour", colours)
         .separator()
         .item(PopupItem::new("delete", "Delete"));
@@ -1156,6 +1157,10 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
             s.toggle_inline();
         }
         Some("split") => s.split_at_cursor(),
+        Some("take-envelope") => {
+            s.item = Some(r);
+            s.toggle_take_envelope();
+        }
         Some("mute") => s.toggle_item_mute(r),
         Some("duplicate") => s.duplicate_item(r, false),
         Some("duplicate-pooled") => s.duplicate_item(r, true),

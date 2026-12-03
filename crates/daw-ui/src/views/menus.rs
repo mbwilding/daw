@@ -91,6 +91,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
             .separator()
+            .item(item("take-envelope", "Take volume envelope").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).and_then(|i| i.take()).is_some_and(|k| k.volume.is_some())))
             .submenu("Macros", macros_menu(s)),
         "View" => {
             let m = PopupMenu::new()
@@ -253,6 +254,7 @@ pub enum Cmd {
     Palette(Option<String>),
     Macro(String),
     MacroRecord,
+    TakeEnvelope,
     MacroRemove(String),
     PaletteNew,
     PaletteFolder,
@@ -334,6 +336,7 @@ impl Cmd {
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
             "macro-record" => Cmd::MacroRecord,
+            "take-envelope" => Cmd::TakeEnvelope,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
             m if m.starts_with("macro:") => Cmd::Macro(m[6..].to_string()),
             "palette-none" => Cmd::Palette(None),
@@ -527,6 +530,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             }
         }
         Cmd::MacroRecord => s.toggle_macro_recording(),
+        Cmd::TakeEnvelope => s.toggle_take_envelope(),
         Cmd::MacroRemove(name) => {
             s.settings.macros.retain(|m| m.name != name);
             s.settings.keys.remove(&format!("macro:{name}"));

@@ -15,7 +15,12 @@ const MAX_PARAMS: usize = 256;
 
 /// How much taller a track is for its automation lanes.
 pub fn height(t: &Track) -> f32 {
-    if t.show_automation { t.automation.len() as f32 * LANE_H + ADD_H } else { 0.0 }
+    if t.show_automation { (t.automation.len() + enveloped(t).count()) as f32 * LANE_H + ADD_H } else { 0.0 }
+}
+
+/// The track's items whose playing take has a volume envelope.
+fn enveloped(t: &Track) -> impl Iterator<Item = &daw_core::Item> {
+    t.items.iter().filter(|i| i.take().is_some_and(|k| k.volume.is_some()))
 }
 
 /// What a parameter target points at: the effect's name, the parameter's name and range, and
@@ -69,8 +74,36 @@ impl State {
         }
     }
 
+    /// Give the selected item's playing take a flat volume envelope, or take it away.
+    pub fn toggle_take_envelope(&mut self) {
+        let Some(r) = self.item else {
+            self.notice = Some("Select an item for its take's volume envelope".into());
+            return;
+        };
+        let Some(mut item) = self.item(r).cloned() else { return };
+        if item.take().is_some_and(|k| k.volume.is_some()) {
+            return self.remove_take_envelope(r.track, item.id);
+        }
+        let flat = daw_core::Curve::new(vec![daw_core::Point::new(item.position, 0.0), daw_core::Point::new(item.end(), 0.0)]);
+        item.set_volume_envelope(Some(&flat));
+        let mut steps = vec![Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) }];
+        if self.project.track(r.track).is_some_and(|t| !t.show_automation) {
+            steps.push(Edit::ShowAutomation { id: r.track, on: true });
+        }
+        self.edit("Take volume envelope", Edit::Batch(steps));
+    }
+
+    pub fn remove_take_envelope(&mut self, track: TrackId, item: daw_core::ItemId) {
+        let Some((index, mut it)) = self.project.track(track).and_then(|t| t.items.iter().position(|i| i.id == item).map(|k| (k, t.items[k].clone()))) else { return };
+        it.set_volume_envelope(None);
+        self.edit("Remove take envelope", Edit::SetItem { track, index, item: Box::new(it) });
+    }
+
     /// A lane's value as its target shows it.
     pub fn auto_text(&self, lane: LaneId, v: f64) -> String {
+        if let LaneId::Take(..) = lane {
+            return if v <= daw_core::automation::VOLUME_MIN { "−∞ dB".into() } else { format!("{v:+.1} dB") };
+        }
         let LaneId::Auto(id, i) = lane else { return format!("{v:.1}") };
         let Some(t) = self.project.track(id) else { return String::new() };
         match t.automation.get(i).map(|l| l.target) {
@@ -218,6 +251,29 @@ pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
         })
         .child(icon::PLUS.el(12.0, FAINT()))
         .child(text("Automation").font(SMALL).color(FAINT()));
+    for item in enveloped(t) {
+        let (iid, name) = (item.id, item.take().map_or(String::new(), |k| k.name.clone()));
+        let head = row()
+            .w(panel)
+            .h_full()
+            .pl(34.0)
+            .pr(10.0)
+            .gap(6.0)
+            .center_y()
+            .fill(SIDE().alpha(0.35))
+            .child(el().size(3.0, 22.0).radius(1.5).fill(rgb(item.color.unwrap_or(t.color)).alpha(0.9)))
+            .child(text(format!("Take volume · {name}")).font(SMALL).color(TEXT()).truncate().grow(1.0).min_w(0.0))
+            .child(ghost_button(&format!("take-env-remove-{}-{}", id.0, iid.0), icon::CLOSE, 24.0, "Remove this take envelope").on_press(move |s: &mut State| s.remove_take_envelope(id, iid)));
+        out.push(
+            row()
+                .key(format!("take-env-{}-{}", id.0, iid.0))
+                .w_full()
+                .h(LANE_H)
+                .child(head)
+                .child(super::curve::lane(s, LaneId::Take(id, iid), &format!("take-lane-{}-{}", id.0, iid.0), width, LANE_H))
+                .child(el().absolute(0.0, LANE_H - 1.0).w_full().h(1.0).fill(fg(0.04))),
+        );
+    }
     out.push(row().w_full().h(ADD_H).child(row().w(panel).h_full().pl(30.0).center_y().fill(SIDE().alpha(0.35)).child(add)).child(el().absolute(0.0, ADD_H - 1.0).w_full().h(1.0).fill(fg(0.05))));
     out
 }

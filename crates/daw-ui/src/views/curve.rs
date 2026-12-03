@@ -14,6 +14,8 @@ pub enum LaneId {
     Tempo,
     /// A track's automation lane by its place among the track's lanes.
     Auto(TrackId, usize),
+    /// An item's playing take's volume envelope.
+    Take(TrackId, daw_core::ItemId),
 }
 
 /// What a lane's points measure along the timeline.
@@ -59,6 +61,7 @@ impl State {
         match lane {
             LaneId::Tempo => self.project.tempo.points(),
             LaneId::Auto(id, i) => self.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.curve.points.clone()).unwrap_or_default(),
+            LaneId::Take(id, item) => self.project.track(id).and_then(|t| t.items.iter().find(|i| i.id == item)).and_then(|i| i.volume_envelope()).map(|c| c.points).unwrap_or_default(),
         }
     }
 
@@ -74,6 +77,11 @@ impl State {
                 Spec { min: (lo / 20.0).floor() * 20.0, max: (hi / 20.0).ceil() * 20.0, axis: Axis::Qn, fixed_first: true, color: VIOLET(), toggle: false, rest: None }
             }
             LaneId::Auto(id, i) => self.auto_spec(id, i),
+            LaneId::Take(id, item) => {
+                let t = self.project.track(id);
+                let color = t.and_then(|t| t.items.iter().find(|i| i.id == item).map(|i| rgb(i.color.unwrap_or(t.color)))).unwrap_or(VIOLET());
+                Spec { min: daw_core::automation::VOLUME_MIN, max: daw_core::mix::MAX_DB as f64, axis: Axis::Secs, fixed_first: false, color, toggle: false, rest: Some(0.0) }
+            }
         }
     }
 
@@ -91,10 +99,18 @@ impl State {
                 }
                 ("Edit automation", Edit::SetAutomation { id, lanes })
             }
+            LaneId::Take(id, item) => {
+                let found = self.project.track(id).and_then(|t| t.items.iter().position(|i| i.id == item).map(|k| (k, t.items[k].clone())));
+                let Some((index, mut it)) = found else { return ("Edit take volume", Edit::Batch(Vec::new())) };
+                let (a, b) = (it.position, it.end());
+                let points = points.into_iter().map(|p| Point { at: p.at.clamp(a, b), ..p }).collect();
+                it.set_volume_envelope(Some(&daw_core::Curve::new(points)));
+                ("Edit take volume", Edit::SetItem { track: id, index, item: Box::new(it) })
+            }
         }
     }
 
-    fn lane_set(&mut self, lane: LaneId, points: Vec<Point>, g: Gesture) {
+    pub(crate) fn lane_set(&mut self, lane: LaneId, points: Vec<Point>, g: Gesture) {
         let (label, edit) = self.lane_edit(lane, points);
         self.gesture(label, edit, g);
     }
@@ -417,7 +433,14 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
             Cursor::Crosshair
         }
     });
-    if let (LaneId::Auto(..), Some(p)) = (lane, selected.and_then(|i| pts.get(i))) {
+    if let LaneId::Take(id, item) = lane
+        && let Some(i) = s.project.track(id).and_then(|t| t.items.iter().find(|i| i.id == item))
+    {
+        let t = &s.project.tempo;
+        let (a, b) = (f.x(t, i.position).clamp(0.0, w), f.x(t, i.end()).clamp(0.0, w));
+        e = e.child(el().absolute(0.0, 0.0).size(a, h).fill(BG().alpha(0.72))).child(el().absolute(b, 0.0).size(w - b, h).fill(BG().alpha(0.72)));
+    }
+    if let (LaneId::Auto(..) | LaneId::Take(..), Some(p)) = (lane, selected.and_then(|i| pts.get(i))) {
         let x = f.x(&s.project.tempo, p.at);
         e = e.child(text(s.auto_text(lane, p.value)).font(TINY).color(TEXT()).absolute((x + 8.0).min(w - 70.0), (f.y(p.value) - 18.0).clamp(1.0, h - 14.0)));
     }

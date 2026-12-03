@@ -780,6 +780,27 @@ mod tests {
     }
 
     #[test]
+    fn a_take_envelope_shapes_its_item_and_stays_with_the_source() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        let mut item = daw_core::Item::audio("dc.wav", 1.0, 4.0);
+        item.offset = 1.0;
+        item.set_volume_envelope(Some(&daw_core::Curve::new(vec![daw_core::Point::new(1.0, 0.0), daw_core::Point::new(2.0, 0.0), daw_core::Point::new(2.0 + 1e-6, -6.0)])));
+        assert_eq!(item.takes[0].volume.as_ref().unwrap().points[1].at, 2.0, "kept by seconds of the source");
+        t.items.push(item);
+        p.tracks.push(t);
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(dc.clone()));
+        engine.play();
+        let out = run(&mut proc, 48_000 * 3);
+        let at = |secs: f64| out[(secs * 48_000.0) as usize * 2];
+        let pan = daw_core::mix::pan_gains(0.0)[0];
+        assert!((at(1.5) - 0.25 * pan).abs() < 1e-3, "{}", at(1.5));
+        assert!((at(2.5) / at(1.5) - daw_core::mix::db_to_gain(-6.0)).abs() < 1e-3, "{} {}", at(2.5), at(1.5));
+    }
+
+    #[test]
     fn helper_threads_change_nothing_in_the_sound() {
         let mut p = Project { metronome: false, ..Default::default() };
         let bus = p.new_track();

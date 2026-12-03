@@ -395,6 +395,8 @@ pub struct Region {
     /// edges already.
     pub declick: bool,
     pub clip: Arc<Clip>,
+    /// The take's volume envelope in dB, by frames from `start`.
+    pub volume: Option<Box<daw_core::Curve>>,
 }
 
 /// An immutable render plan compiled off the audio thread. Nodes run deepest first, so a
@@ -511,7 +513,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .filter_map(|(k, i)| {
                     let clip = clips(&i.audio_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = t.fades(k);
-                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), clip })
+                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), clip, volume: i.volume_envelope().map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - i.position) * sample_rate, ..*p }).collect() })) })
                 })
                 .collect();
             let instrument = t.instrument.as_ref().map(|i| Box::new(Voices::new(i, sample_rate as f32, clips)));

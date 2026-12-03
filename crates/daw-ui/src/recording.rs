@@ -176,7 +176,7 @@ impl State {
             return Vec::new();
         }
         let mut item = Item::midi(position, length, Vec::new());
-        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None } }).collect();
+        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None }, volume: None }).collect();
         item.active_take = item.takes.len() - 1;
         let Some(item) = self.punched(item, rec) else { return Vec::new() };
         rec.midi.iter().filter_map(|&track| self.layered(track, item.clone())).collect()

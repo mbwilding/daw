@@ -1219,6 +1219,18 @@ pub fn run(options: Options) {
                 demo_tracks(s);
                 s.screen = Screen::Mixer;
             }),
+            ("take-envelope", |s| {
+                crate::demo::items(s);
+                let id = s.project.tracks[2].id;
+                s.item = Some(crate::media::ItemRef { track: id, index: 0 });
+                s.toggle_take_envelope();
+                let lane = crate::views::curve::LaneId::Take(id, s.project.tracks[2].items[0].id);
+                let pts = s.lane_points(lane);
+                let (a, b) = (pts[0].at, pts[1].at);
+                let mid = (a + b) / 2.0;
+                let shaped = vec![daw_core::Point::new(a, -18.0), daw_core::Point::new(a + (b - a) * 0.2, 0.0), daw_core::Point::new(mid, -6.0), daw_core::Point::new(b - (b - a) * 0.15, 2.0), daw_core::Point::new(b, -24.0)];
+                s.lane_set(lane, shaped, crate::kit::Gesture::Step);
+            }),
             ("colours", |s| {
                 crate::demo::items(s);
                 let text = "dark:

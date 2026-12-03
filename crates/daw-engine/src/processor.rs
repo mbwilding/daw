@@ -275,9 +275,12 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
                 let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
                 match r.clip.page(src / PAGE) {
                     Some(page) => {
+                        let envelope = |at: i64| r.volume.as_ref().and_then(|v| v.value_at((at - r.start) as f64)).map_or(1.0, |db| daw_core::mix::db_to_gain(db as f32));
+                        let (ea, eb) = if r.volume.is_some() { (envelope(t), envelope(t + run)) } else { (1.0, 1.0) };
+                        let de = (eb - ea) / run as f32;
                         for k in 0..run {
                             let tk = t + k;
-                            let gain = r.gain * edge(tk - r.start, fi) * edge(r.end - 1 - tk, fo);
+                            let gain = r.gain * (ea + de * k as f32) * edge(tk - r.start, fi) * edge(r.end - 1 - tk, fo);
                             let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
                             buf[i] += page.0[j] * gain;
                             buf[i + 1] += page.0[j + 1] * gain;

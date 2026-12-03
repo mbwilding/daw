@@ -208,23 +208,27 @@ pub enum Source {
 pub struct Take {
     pub name: String,
     pub source: Source,
+    /// The take's volume envelope in dB, by seconds of its source, so it stays with the sound
+    /// as the item is trimmed, split or moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<crate::Curve>,
 }
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None } }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None }, volume: None }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: Source::Audio { path } }
+        Take { name, source: Source::Audio { path }, volume: None }
     }
 
     pub fn image(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: Source::Image { path } }
+        Take { name, source: Source::Image { path }, volume: None }
     }
 }
 
@@ -418,6 +422,19 @@ impl Item {
             Some(Source::Midi { pool, .. }) => *pool,
             _ => None,
         }
+    }
+
+    /// The playing take's volume envelope, with points moved to seconds on the timeline.
+    pub fn volume_envelope(&self) -> Option<crate::Curve> {
+        let v = self.take()?.volume.as_ref()?;
+        Some(crate::Curve { points: v.points.iter().map(|p| crate::Point { at: self.position + (p.at - self.offset) / self.rate.max(1e-6), ..*p }).collect() })
+    }
+
+    /// Give the playing take a volume envelope from points on the timeline, or none.
+    pub fn set_volume_envelope(&mut self, envelope: Option<&crate::Curve>) {
+        let (position, offset, rate) = (self.position, self.offset, self.rate);
+        let Some(take) = self.takes.get_mut(self.active_take) else { return };
+        take.volume = envelope.map(|c| crate::Curve { points: c.points.iter().map(|p| crate::Point { at: offset + (p.at - position) * rate, ..*p }).collect() });
     }
 
     pub fn take(&self) -> Option<&Take> {
