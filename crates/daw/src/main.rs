@@ -21,7 +21,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Render a project to a WAV file without a window or an audio device.
+    /// Render a project to a WAV file, or a video file (.mp4, .mov, .mkv) with its pictures, without a window or an audio device.
     Render {
         /// The project to render.
         project: PathBuf,

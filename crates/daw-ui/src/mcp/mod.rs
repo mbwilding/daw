@@ -283,6 +283,18 @@ mod tests {
     }
 
     #[test]
+    fn the_video_panel_opens_from_the_menu_and_the_view_tool() {
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "dock-video" })).0);
+        assert_eq!(s.dock, crate::app::Dock::Video);
+        assert!(s.video_shown());
+        assert!(!call(&mut s, "command", json!({ "id": "dock-mixer" })).0);
+        let (err, text) = call(&mut s, "view", json!({ "dock": "Video" }));
+        assert!(!err, "{text}");
+        assert_eq!(s.dock, crate::app::Dock::Video);
+    }
+
+    #[test]
     fn with_no_window_the_tools_say_so_and_the_protocol_still_answers() {
         let list: Value = serde_json::from_str(&rpc::idle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string()).unwrap()).unwrap();
         assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "headless"));

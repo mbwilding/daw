@@ -579,6 +579,18 @@ fn live_wave(s: &State, track: TrackId, within: Option<(f64, f64)>, x0: f32, h: 
     Some(exact(canvas(shape).absolute(start + a - x0, 0.0).size(w, h)))
 }
 
+/// A video item's pictures, tiled along the part of it between `a` and `b` points in.
+fn thumbnails(strip: &crate::video::Strip, item: &Item, w: f32, (a, b): (f32, f32), h: f32, live: bool) -> El {
+    let tile = (h * strip.info.aspect()).max(8.0);
+    let first = (a / tile).floor() as i32;
+    let last = ((b / tile).ceil() as i32).min(first + 400);
+    el().absolute(0.0, 0.0).w_full().h(h).opacity(if live { 0.55 } else { 0.25 }).children((first..last).filter_map(|k| {
+        let x = k as f32 * tile;
+        let secs = item.offset + ((x + tile * 0.5) / w) as f64 * item.length;
+        Some(el().absolute(x, 0.0).size(tile, h).pixels(strip.at(secs)?))
+    }))
+}
+
 fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) -> El {
     let item = &t.items[index];
     let id = item.id.0;
@@ -615,8 +627,9 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
             let vw = (b - a).max(1.0);
             let key = (vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames());
             let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
+            let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, live));
             let item = item.clone();
-            el().w_full().h(wave_h).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip, &item, span, vw, wave_h, tone)).absolute(a, 0.0).size(vw, wave_h)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip, &item, span, vw, wave_h, tone)).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {

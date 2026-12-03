@@ -9,3 +9,9 @@ symphonia = { version = "0.6.1", features = ["all"] }
 rubato = "5.1.0"
 thiserror = "2.0.21"
 hound = "3.5.1"
+ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling", "static"] }
+
+# Windows links the static FFmpeg vcpkg builds (see README); elsewhere FFmpeg is built from source
+# into the exe.
+[target.'cfg(not(windows))'.dependencies]
+ffmpeg-next = { version = "9.1.0", default-features = false, features = ["build"] }

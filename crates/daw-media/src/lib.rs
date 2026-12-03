@@ -4,6 +4,7 @@ mod clip;
 mod decode;
 mod peaks;
 mod pool;
+pub mod video;
 mod write;
 
 pub use clip::{Clip, PAGE, Page, Pinned};
@@ -11,14 +12,16 @@ pub use decode::{STREAM_ABOVE_SECS, decode, load, prune_cache};
 pub use peaks::{Column, Peaks};
 pub use pool::{Pool, Status, Wake};
 pub use write::{WavFormat, write_wav};
+pub use video::{Frames, Image, Info as VideoInfo, RENDER_EXTENSIONS, VideoOut, fit, write_video};
 
-/// Files whose sound can be decoded: audio files, and the audio track of video files.
-pub const AUDIO_EXTENSIONS: [&str; 22] = [
-    "wav", "wave", "flac", "mp3", "ogg", "oga", "aif", "aiff", "aifc", "caf", "m4a", "m4b", "m4p", "m4r", "mka", "mp4", "m4v", "mov", "mkv", "webm", "ogv", "ogm",
+/// Files whose sound can be decoded: audio files, and the sound of video files.
+pub const AUDIO_EXTENSIONS: [&str; 59] = [
+    "wav", "wave", "w64", "rf64", "bwf", "flac", "mp3", "mp2", "mpa", "ogg", "oga", "opus", "spx", "aif", "aiff", "aifc", "caf", "m4a", "m4b", "m4p", "m4r", "aac", "adts", "mka", "wma", "ac3", "eac3", "dts", "ape", "wv", "tta", "mpc", "amr", "au", "snd", "voc", "gsm", "alac", "tak", "dsf", "dff",
+    "mp4", "m4v", "mov", "mkv", "webm", "ogv", "avi", "wmv", "asf", "flv", "mpg", "mpeg", "ts", "m2ts", "mts", "vob", "3gp", "mxf",
 ];
 
 /// Of [`AUDIO_EXTENSIONS`], the ones that are video files.
-pub const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "m4v", "mov", "mkv", "webm", "ogv"];
+pub const VIDEO_EXTENSIONS: [&str; 18] = ["mp4", "m4v", "mov", "mkv", "webm", "ogv", "avi", "wmv", "asf", "flv", "mpg", "mpeg", "ts", "m2ts", "mts", "vob", "3gp", "mxf"];
 
 pub fn is_video(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| VIDEO_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))

@@ -59,6 +59,37 @@ pub fn items(s: &mut State) {
     s.cursor = bar * 6.0;
 }
 
+/// The items demo with a video on a track of its own, shown in the Video panel.
+pub fn video(s: &mut State) {
+    items(s);
+    let path = std::env::temp_dir().join("daw-demo-video.mp4");
+    if !path.exists() {
+        let audio: Vec<f32> = (0..RATE as usize * 12).flat_map(|i| {
+            let v = ((i as f64 / RATE as f64 * 220.0 * std::f64::consts::TAU).sin() * 0.3) as f32;
+            [v, v]
+        }).collect();
+        let out = daw_media::VideoOut { width: 320, height: 180, fps: daw_media::video::Rational(25, 1) };
+        let _ = daw_media::write_video(&path, RATE, &audio, out, |t, buf| {
+            for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = ((i % 320) as f64 / 320.0, (i / 320) as f64 / 180.0);
+                let hue = (x + t / 12.0) * std::f64::consts::TAU;
+                let band = (((x * 8.0 + t * 0.5).floor() as i32 % 2) as f64) * 0.25 + 0.6 - y * 0.3;
+                px.copy_from_slice(&[(hue.sin() * 0.5 + 0.5) * 255.0 * band, ((hue + 2.1).sin() * 0.5 + 0.5) * 255.0 * band, ((hue + 4.2).sin() * 0.5 + 0.5) * 255.0 * band, 255.0].map(|v| v as u8));
+            }
+        }, |_| {});
+    }
+    if let Ok(c) = daw_media::decode(&path, RATE) {
+        s.media.insert(Arc::new(c));
+    }
+    s.add_track();
+    s.selected = s.project.tracks.last().map(|t| t.id);
+    s.add_media(std::slice::from_ref(&path), s.selected, 0.0);
+    s.thumbs.prime(&path);
+    s.dock = crate::app::Dock::Video;
+    s.cursor = 4.0;
+    s.video.show_now(&s.project, s.cursor);
+}
+
 /// The items demo plus a synth track with a chord progression open in the piano roll.
 pub fn midi(s: &mut State) {
     items(s);

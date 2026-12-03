@@ -9,3 +9,4 @@
   - anything else gets a tool in `crates/daw-ui/src/mcp/tools.rs` with a typed argument struct, so its schema is derived too.
 - Run `cargo test -p daw-ui -p daw` after touching any of these. The tests cover the MCP session, the tool schemas and `.mcp.json`. Rebuild (`cargo build`) and reconnect with `/mcp` to pick up new tools.
 - Host CLAP, VST3, AU and VST2 plugins.
+- **FFmpeg is built in** (`daw-media::video`): the sound of anything symphonia can't read, video pictures and rendering to video. On Windows it links vcpkg's static build: install vcpkg, set `VCPKG_ROOT` to it, then run `vcpkg install "ffmpeg[core,avcodec,avformat,swscale,swresample,dav1d,openh264]:x64-windows-static-md"` once (`.cargo/config.toml` picks that triplet). On macOS and Linux the build compiles FFmpeg from source. Keep it to LGPL parts: no `gpl` or `nonfree` features.

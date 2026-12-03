@@ -622,6 +622,18 @@ impl Project {
         self.markers.partition_point(|m| m.position <= position)
     }
 
+    /// The picture showing at `secs`: the video file (by `is_video`) of the highest audible
+    /// track with an unmuted item there, and how far into the file. Like Reaper, higher tracks
+    /// cover lower ones.
+    pub fn picture_at(&self, secs: f64, is_video: impl Fn(&std::path::Path) -> bool) -> Option<(&std::path::Path, f64)> {
+        self.tracks.iter().filter(|t| crate::mix::audible(self, t.id)).find_map(|t| {
+            t.items.iter().rev().find_map(|i| {
+                let path = i.audio_path().filter(|p| !i.muted && secs >= i.position && secs < i.end() && is_video(p))?;
+                Some((path, secs - i.position + i.offset))
+            })
+        })
+    }
+
     /// Every audio file the project plays.
     pub fn media(&self) -> impl Iterator<Item = &std::path::Path> {
         let samples = self.tracks.iter().filter_map(|t| match &t.instrument {

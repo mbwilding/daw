@@ -45,6 +45,15 @@ impl State {
         self.settings.floating.contains(&p)
     }
 
+    /// Whether the Video panel is showing, docked or in its window.
+    pub fn video_shown(&self) -> bool {
+        if self.is_floating(Panel::Video) {
+            self.windows.iter().any(|(p, _)| *p == Panel::Video)
+        } else {
+            self.dock == Panel::Video && !self.settings.hide_dock
+        }
+    }
+
     /// The panels docked under the arrange view, in tab order.
     pub fn docked_panels(&self) -> Vec<Panel> {
         Panel::ALL.into_iter().filter(|p| (*p != Panel::Console || cfg!(debug_assertions)) && !self.is_floating(*p)).collect()
@@ -256,6 +265,7 @@ fn view_for(p: Panel) -> fn(&State, &mut Cx<State>) -> El {
         Panel::Fx => |s, cx| window_view(s, cx, Panel::Fx),
         Panel::Routing => |s, cx| window_view(s, cx, Panel::Routing),
         Panel::Analyser => |s, cx| window_view(s, cx, Panel::Analyser),
+        Panel::Video => |s, cx| window_view(s, cx, Panel::Video),
         Panel::Console => |s, cx| window_view(s, cx, Panel::Console),
     }
 }
@@ -276,6 +286,7 @@ fn close_request_for(p: Panel) -> fn(&mut State, &mut Tx) -> CloseResponse {
         Panel::Fx => |s, _| go(s, Panel::Fx),
         Panel::Routing => |s, _| go(s, Panel::Routing),
         Panel::Analyser => |s, _| go(s, Panel::Analyser),
+        Panel::Video => |s, _| go(s, Panel::Video),
         Panel::Console => |s, _| go(s, Panel::Console),
     }
 }
@@ -288,6 +299,7 @@ fn closed_for(p: Panel) -> fn(&mut State, &mut Tx) {
         Panel::Fx => |s, _| s.windows.retain(|(q, _)| *q != Panel::Fx),
         Panel::Routing => |s, _| s.windows.retain(|(q, _)| *q != Panel::Routing),
         Panel::Analyser => |s, _| s.windows.retain(|(q, _)| *q != Panel::Analyser),
+        Panel::Video => |s, _| s.windows.retain(|(q, _)| *q != Panel::Video),
         Panel::Console => |s, _| s.windows.retain(|(q, _)| *q != Panel::Console),
     }
 }

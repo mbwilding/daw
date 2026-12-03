@@ -98,6 +98,8 @@ pub struct State {
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
     pub pictures: crate::pictures::Pictures,
+    pub video: crate::video::Monitor,
+    pub thumbs: crate::video::Thumbs,
     pub picture_run: Option<std::sync::mpsc::Receiver<crate::pictures::Progress>>,
     pub selection: Option<(f64, f64)>,
     /// A marker being dragged and how far, in points.
@@ -190,6 +192,8 @@ impl State {
             drop_hover: None,
             device_hover: None,
             pictures: Default::default(),
+            video: Default::default(),
+            thumbs: crate::video::Thumbs::new(None),
             picture_run: None,
             selection: None,
             marker_drag: None,
@@ -823,6 +827,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     s.refresh_plugins();
     engine.set_catalog(s.catalog.clone());
     s.media = Pool::new(engine.info().sample_rate, workers(), crate::dirs::cache(), wake.clone());
+    s.thumbs = crate::video::Thumbs::new(Some(wake.clone()));
     s.waker = Some(wake);
     s.media_seen = 0;
     s.requeue_pending();
@@ -870,7 +875,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -880,6 +885,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let Some(engine) = s.engine.as_mut() else {
         s.lane_seen = lane;
         s.lives.place_playhead(&s.project, s.cursor, s.bars);
+        if s.video_shown() {
+            rebuild |= s.video.follow(&s.project, s.cursor);
+        }
         return rebuild;
     };
     engine.poll();
@@ -943,6 +951,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         }
     }
     s.lives.place_playhead(&s.project, secs, s.bars);
+    if s.video_shown() {
+        rebuild |= s.video.follow(&s.project, if feed.playing { secs } else { s.cursor });
+    }
     s.lane_seen = lane;
     let moving = s.lives.apply(&s.project, Some(&feed), Some(&analysis), feed.generation == generation, dt);
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..])));
@@ -1308,6 +1319,7 @@ pub fn run(options: Options) {
                 s.piano.lane = crate::views::piano::Lane::Cc(1);
                 s.piano.selected = vec![0, 1, 2];
             }),
+            ("video", crate::demo::video),
             ("inline", |s| {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });

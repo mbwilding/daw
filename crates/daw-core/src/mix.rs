@@ -51,6 +51,22 @@ mod tests {
     }
 
     #[test]
+    fn the_highest_audible_video_shows() {
+        use crate::project::Item;
+        let (mut p, [a, b, _]) = three();
+        let video = |p: &std::path::Path| p.extension().is_some_and(|e| e == "mp4");
+        p.track_mut(a).unwrap().items.push(Item { offset: 1.0, ..Item::audio("top.mp4", 2.0, 4.0) });
+        p.track_mut(a).unwrap().items.push(Item::audio("sound.wav", 0.0, 10.0));
+        p.track_mut(b).unwrap().items.push(Item::audio("under.mp4", 0.0, 10.0));
+        let at = |p: &Project, t| p.picture_at(t, video).map(|(f, s)| (f.to_string_lossy().into_owned(), s));
+        assert_eq!(at(&p, 3.0), Some(("top.mp4".into(), 2.0)));
+        assert_eq!(at(&p, 1.0), Some(("under.mp4".into(), 1.0)));
+        p.track_mut(a).unwrap().mute = true;
+        assert_eq!(at(&p, 3.0), Some(("under.mp4".into(), 3.0)));
+        assert_eq!(at(&p, 11.0), None);
+    }
+
+    #[test]
     fn pan_law_is_unity_at_centre() {
         let [l, r] = pan_gains(0.0);
         assert!((l - 1.0).abs() < 1e-6 && (r - 1.0).abs() < 1e-6);

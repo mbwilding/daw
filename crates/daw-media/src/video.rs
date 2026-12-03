@@ -1,0 +1,465 @@
+//! FFmpeg, built in: the sound of files symphonia can't read, the pictures of video files, and
+//! writing a render out as a video.
+
+use crate::MediaError;
+use ffmpeg_next as ff;
+use ff::format::{Pixel, Sample, sample};
+use ff::software::{resampling, scaling};
+pub use ff::Rational;
+use ff::{ChannelLayout, codec, encoder, frame, media};
+use std::path::Path;
+use std::sync::Once;
+
+// vcpkg's FFmpeg on Windows uses Media Foundation, whose GUIDs live in these system libraries.
+#[cfg(windows)]
+#[link(name = "mfuuid")]
+#[link(name = "strmiids")]
+#[link(name = "mfplat")]
+unsafe extern "C" {}
+
+pub fn init() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = ff::init();
+        ff::log::set_level(ff::log::Level::Fatal);
+    });
+}
+
+fn err(e: ff::Error) -> MediaError {
+    MediaError::Decode(e.to_string())
+}
+
+fn open(path: &Path) -> Result<ff::format::context::Input, MediaError> {
+    init();
+    ff::format::input(path).map_err(|e| MediaError::Unsupported(e.to_string()))
+}
+
+/// Where the container's timestamps start, in seconds.
+fn start(input: &ff::format::context::Input) -> f64 {
+    // SAFETY: reading a field of the open context.
+    let t = unsafe { (*input.as_ptr()).start_time };
+    if t == ff::ffi::AV_NOPTS_VALUE { 0.0 } else { t as f64 / ff::ffi::AV_TIME_BASE as f64 }
+}
+
+/// Decode a file's sound to stereo at `rate`, with the source's rate and channel count.
+pub fn decode_audio(path: &Path, rate: u32) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+    let mut input = open(path)?;
+    let stream = input.streams().best(media::Type::Audio).ok_or_else(|| MediaError::Unsupported("no audio track".into()))?;
+    let index = stream.index();
+    let mut decoder = codec::context::Context::from_parameters(stream.parameters()).and_then(|c| c.decoder().audio()).map_err(|e| MediaError::Unsupported(e.to_string()))?;
+    let mut planes: [Vec<f32>; 2] = Default::default();
+    let mut resampler: Option<(resampling::Context, Sample, ChannelLayout, u32)> = None;
+    let (mut source_rate, mut channels) = (decoder.rate(), decoder.channels() as usize);
+    let mut take = |frame: &frame::Audio, planes: &mut [Vec<f32>; 2]| -> Result<(), MediaError> {
+        let layout = match frame.channel_layout() {
+            l if l.channels() == frame.channels() as _ && !l.is_empty() => l,
+            _ => ChannelLayout::default(frame.channels() as i32),
+        };
+        if resampler.as_ref().is_none_or(|(_, f, l, r)| (*f, *l, *r) != (frame.format(), layout, frame.rate())) {
+            let ctx = resampling::Context::get(frame.format(), layout, frame.rate(), Sample::F32(sample::Type::Planar), ChannelLayout::STEREO, rate).map_err(err)?;
+            resampler = Some((ctx, frame.format(), layout, frame.rate()));
+        }
+        let (ctx, ..) = resampler.as_mut().expect("made above");
+        let room = (frame.samples() as u64 * rate as u64 / frame.rate().max(1) as u64) as usize + 64;
+        let mut out = frame::Audio::new(Sample::F32(sample::Type::Planar), room, ChannelLayout::STEREO);
+        ctx.run(frame, &mut out).map_err(err)?;
+        planes[0].extend_from_slice(&out.plane::<f32>(0)[..out.samples()]);
+        planes[1].extend_from_slice(&out.plane::<f32>(1)[..out.samples()]);
+        Ok(())
+    };
+    let mut decoded = frame::Audio::empty();
+    for (s, packet) in input.packets() {
+        if s.index() != index || decoder.send_packet(&packet).is_err() {
+            continue;
+        }
+        while decoder.receive_frame(&mut decoded).is_ok() {
+            (source_rate, channels) = (decoded.rate(), decoded.channels() as usize);
+            take(&decoded, &mut planes)?;
+        }
+    }
+    let _ = decoder.send_eof();
+    while decoder.receive_frame(&mut decoded).is_ok() {
+        take(&decoded, &mut planes)?;
+    }
+    if let Some((mut ctx, ..)) = resampler {
+        loop {
+            let mut out = frame::Audio::new(Sample::F32(sample::Type::Planar), 4096, ChannelLayout::STEREO);
+            if ctx.flush(&mut out).is_err() || out.samples() == 0 {
+                break;
+            }
+            planes[0].extend_from_slice(&out.plane::<f32>(0)[..out.samples()]);
+            planes[1].extend_from_slice(&out.plane::<f32>(1)[..out.samples()]);
+        }
+    }
+    if planes[0].is_empty() {
+        return Err(MediaError::Decode("no audio decoded".into()));
+    }
+    Ok((planes, source_rate, channels))
+}
+
+/// A video file's picture: its size as shown, frame rate and length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Info {
+    pub width: u32,
+    pub height: u32,
+    pub fps: Rational,
+    pub secs: f64,
+}
+
+impl Info {
+    pub fn aspect(&self) -> f32 {
+        self.width as f32 / self.height.max(1) as f32
+    }
+}
+
+/// An RGBA picture.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The largest size with `aspect` that fits in `max`.
+pub fn fit(aspect: f32, max: (u32, u32)) -> (u32, u32) {
+    let (w, h) = (max.0.max(2) as f32, max.1.max(2) as f32);
+    let (w, h) = if w / h > aspect { (h * aspect, h) } else { (w, w / aspect) };
+    ((w.round() as u32).max(2) & !1, (h.round() as u32).max(2) & !1)
+}
+
+/// A scaler's source format and size, and the size it scales to.
+type ScaleKey = (Pixel, u32, u32, u32, u32);
+
+/// Reads a video file's frames by time, decoding forward from the last one asked for and
+/// seeking only when a time is behind it or well ahead.
+pub struct Frames {
+    input: ff::format::context::Input,
+    stream: usize,
+    time_base: f64,
+    start: f64,
+    decoder: ff::decoder::Video,
+    scaler: Option<(scaling::Context, ScaleKey)>,
+    shown: Option<(f64, frame::Video)>,
+    next: Option<(f64, frame::Video)>,
+    ended: bool,
+    pub info: Info,
+}
+
+// SAFETY: every FFmpeg context in a `Frames` is owned by it alone and used from one thread at a time.
+unsafe impl Send for Frames {}
+
+impl Frames {
+    pub fn open(path: &Path) -> Result<Frames, MediaError> {
+        let input = open(path)?;
+        let stream = input.streams().best(media::Type::Video).ok_or_else(|| MediaError::Unsupported("no video track".into()))?;
+        let index = stream.index();
+        let time_base = f64::from(stream.time_base());
+        let fps = match stream.avg_frame_rate() {
+            r if r.numerator() > 0 && r.denominator() > 0 => r,
+            _ => match stream.rate() {
+                r if r.numerator() > 0 && r.denominator() > 0 => r,
+                _ => Rational(30, 1),
+            },
+        };
+        let decoder = codec::context::Context::from_parameters(stream.parameters()).and_then(|c| c.decoder().video()).map_err(|e| MediaError::Unsupported(e.to_string()))?;
+        let sar = decoder.aspect_ratio();
+        let width = match (sar.numerator(), sar.denominator()) {
+            (n, d) if n > 0 && d > 0 => (decoder.width() as f64 * n as f64 / d as f64).round() as u32,
+            _ => decoder.width(),
+        };
+        let secs = match input.duration() {
+            d if d > 0 => d as f64 / ff::ffi::AV_TIME_BASE as f64,
+            _ => match stream.duration() {
+                d if d > 0 => d as f64 * time_base,
+                _ => 0.0,
+            },
+        };
+        let start = start(&input);
+        let info = Info { width: width.max(1), height: decoder.height().max(1), fps, secs };
+        Ok(Frames { input, stream: index, time_base, start, decoder, scaler: None, shown: None, next: None, ended: false, info })
+    }
+
+    fn pull(&mut self) -> Option<(f64, frame::Video)> {
+        loop {
+            let mut f = frame::Video::empty();
+            if self.decoder.receive_frame(&mut f).is_ok() {
+                let pts = f.timestamp().or(f.pts()).unwrap_or(0);
+                return Some((pts as f64 * self.time_base - self.start, f));
+            }
+            if self.ended {
+                return None;
+            }
+            let mut sent = false;
+            for (s, packet) in self.input.packets() {
+                if s.index() == self.stream {
+                    let _ = self.decoder.send_packet(&packet);
+                    sent = true;
+                    break;
+                }
+            }
+            if !sent {
+                let _ = self.decoder.send_eof();
+                self.ended = true;
+            }
+        }
+    }
+
+    fn seek(&mut self, secs: f64) {
+        let ts = ((secs + self.start) * ff::ffi::AV_TIME_BASE as f64) as i64;
+        let _ = self.input.seek(ts, ..ts);
+        self.decoder.flush();
+        self.shown = None;
+        self.next = None;
+        self.ended = false;
+    }
+
+    /// Make the frame showing at `secs` the shown one; `exact` false settles for the keyframe
+    /// before it.
+    fn reach(&mut self, secs: f64, exact: bool) {
+        let behind = self.shown.as_ref().is_some_and(|(t, _)| secs < *t);
+        let far = self.shown.as_ref().is_none_or(|(t, _)| secs > t + 2.0);
+        if behind || (far && self.next.as_ref().is_none_or(|(t, _)| secs > t + 2.0)) {
+            self.seek(secs);
+        }
+        loop {
+            if self.next.is_none() {
+                self.next = self.pull();
+            }
+            match self.next.take() {
+                Some((t, f)) if t <= secs + 1e-4 || self.shown.is_none() => {
+                    self.shown = Some((t, f));
+                    if !exact {
+                        return;
+                    }
+                }
+                other => {
+                    self.next = other;
+                    return;
+                }
+            }
+        }
+    }
+
+    fn image(&mut self, size: (u32, u32)) -> Option<Image> {
+        let (_, f) = self.shown.as_ref()?;
+        let key = (f.format(), f.width(), f.height(), size.0, size.1);
+        if self.scaler.as_ref().is_none_or(|(_, k)| *k != key) {
+            let ctx = scaling::Context::get(f.format(), f.width(), f.height(), Pixel::RGBA, size.0, size.1, scaling::Flags::BILINEAR).ok()?;
+            self.scaler = Some((ctx, key));
+        }
+        let (ctx, _) = self.scaler.as_mut()?;
+        let mut out = frame::Video::empty();
+        ctx.run(f, &mut out).ok()?;
+        let (row, stride) = (size.0 as usize * 4, out.stride(0));
+        let data = out.data(0);
+        let mut rgba = Vec::with_capacity(row * size.1 as usize);
+        for y in 0..size.1 as usize {
+            rgba.extend_from_slice(&data[y * stride..y * stride + row]);
+        }
+        Some(Image { width: size.0, height: size.1, rgba })
+    }
+
+    /// The picture showing `secs` into the file, scaled to fit in `max`.
+    pub fn at(&mut self, secs: f64, max: (u32, u32)) -> Option<Image> {
+        self.reach(secs.max(0.0), true);
+        self.image(fit(self.info.aspect(), max))
+    }
+
+    /// A picture near `secs`, quick to reach, `height` tall: for thumbnails.
+    pub fn near(&mut self, secs: f64, height: u32) -> Option<Image> {
+        self.seek(secs.max(0.0));
+        self.reach(secs.max(0.0), false);
+        let h = height.max(2) & !1;
+        self.image((((h as f32 * self.info.aspect()).round() as u32 & !1).max(2), h))
+    }
+}
+
+/// The video formats a render can write.
+pub const RENDER_EXTENSIONS: [&str; 3] = ["mp4", "mov", "mkv"];
+
+/// How a render is written as video.
+pub struct VideoOut {
+    pub width: u32,
+    pub height: u32,
+    pub fps: Rational,
+}
+
+/// Write `audio` (interleaved stereo at `rate`) with pictures from `picture`, which gets each
+/// frame's time and fills an RGBA buffer `width` × `height`, to a video file. H.264 and AAC.
+pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut picture: impl FnMut(f64, &mut [u8]), mut progress: impl FnMut(f32)) -> Result<(), MediaError> {
+    init();
+    fn fail(what: &'static str) -> impl Fn(ff::Error) -> MediaError {
+        move |e| MediaError::Decode(format!("{what}: {e}"))
+    }
+    let (w, h) = (out.width.max(2) & !1, out.height.max(2) & !1);
+    let mut octx = ff::format::output(path).map_err(fail("can't write that kind of file"))?;
+    let global = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
+
+    let vcodec = encoder::find_by_name("libopenh264").or_else(|| encoder::find(codec::Id::H264)).or_else(|| encoder::find(codec::Id::MPEG4)).ok_or_else(|| MediaError::Unsupported("no video encoder".into()))?;
+    let frame_tb = Rational(out.fps.denominator(), out.fps.numerator());
+    let mut venc = codec::context::Context::new_with_codec(vcodec).encoder().video().map_err(fail("video encoder"))?;
+    venc.set_width(w);
+    venc.set_height(h);
+    venc.set_format(Pixel::YUV420P);
+    venc.set_time_base(frame_tb);
+    venc.set_frame_rate(Some(out.fps));
+    venc.set_bit_rate((w as f64 * h as f64 * f64::from(out.fps) * 0.12) as usize);
+    venc.set_gop(f64::from(out.fps).round().max(1.0) as u32 * 2);
+    if global {
+        venc.set_flags(codec::Flags::GLOBAL_HEADER);
+    }
+    let mut venc = venc.open_as(vcodec).map_err(fail("video encoder"))?;
+    let mut vst = octx.add_stream(vcodec).map_err(fail("video stream"))?;
+    vst.set_parameters(&venc);
+    vst.set_time_base(frame_tb);
+    let vindex = vst.index();
+
+    let acodec = encoder::find(codec::Id::AAC).ok_or_else(|| MediaError::Unsupported("no AAC encoder".into()))?;
+    let mut aenc = codec::context::Context::new_with_codec(acodec).encoder().audio().map_err(fail("audio encoder"))?;
+    aenc.set_rate(rate as i32);
+    aenc.set_channel_layout(ChannelLayout::STEREO);
+    aenc.set_format(Sample::F32(sample::Type::Planar));
+    aenc.set_bit_rate(256_000);
+    aenc.set_time_base(Rational(1, rate as i32));
+    if global {
+        aenc.set_flags(codec::Flags::GLOBAL_HEADER);
+    }
+    let mut aenc = aenc.open_as(acodec).map_err(fail("audio encoder"))?;
+    let mut ast = octx.add_stream(acodec).map_err(fail("audio stream"))?;
+    ast.set_parameters(&aenc);
+    ast.set_time_base(Rational(1, rate as i32));
+    let aindex = ast.index();
+
+    octx.write_header().map_err(fail("writing"))?;
+    let vtb = octx.stream(vindex).map(|s| s.time_base()).unwrap_or(frame_tb);
+    let atb = octx.stream(aindex).map(|s| s.time_base()).unwrap_or(Rational(1, rate as i32));
+
+    let drain_video = |enc: &mut encoder::Video, octx: &mut ff::format::context::Output| -> Result<(), MediaError> {
+        let mut p = ff::Packet::empty();
+        while enc.receive_packet(&mut p).is_ok() {
+            p.set_stream(vindex);
+            p.rescale_ts(frame_tb, vtb);
+            p.write_interleaved(octx).map_err(fail("writing video"))?;
+        }
+        Ok(())
+    };
+    let drain_audio = |enc: &mut encoder::Audio, octx: &mut ff::format::context::Output| -> Result<(), MediaError> {
+        let mut p = ff::Packet::empty();
+        while enc.receive_packet(&mut p).is_ok() {
+            p.set_stream(aindex);
+            p.rescale_ts(Rational(1, rate as i32), atb);
+            p.write_interleaved(octx).map_err(fail("writing audio"))?;
+        }
+        Ok(())
+    };
+
+    let frames_total = audio.len() / 2;
+    let chunk = match aenc.frame_size() {
+        0 => 1024,
+        n => n as usize,
+    };
+    let fps = f64::from(out.fps);
+    let count = ((frames_total as f64 / rate as f64) * fps).ceil().max(1.0) as i64;
+    let mut scaler = scaling::Context::get(Pixel::RGBA, w, h, Pixel::YUV420P, w, h, scaling::Flags::BILINEAR).map_err(fail("scaling"))?;
+    let mut rgba = frame::Video::new(Pixel::RGBA, w, h);
+    let mut buf = vec![0u8; w as usize * h as usize * 4];
+    let mut sent_audio = 0usize;
+    for i in 0..count {
+        let t = i as f64 / fps;
+        buf.fill(0);
+        picture(t, &mut buf);
+        let stride = rgba.stride(0);
+        let row = w as usize * 4;
+        let data = rgba.data_mut(0);
+        for y in 0..h as usize {
+            data[y * stride..y * stride + row].copy_from_slice(&buf[y * row..(y + 1) * row]);
+        }
+        let mut yuv = frame::Video::empty();
+        scaler.run(&rgba, &mut yuv).map_err(fail("scaling"))?;
+        yuv.set_pts(Some(i));
+        venc.send_frame(&yuv).map_err(fail("encoding video"))?;
+        drain_video(&mut venc, &mut octx)?;
+        let until = (((i + 1) as f64 / fps) * rate as f64) as usize;
+        while sent_audio < frames_total.min(until) {
+            let n = chunk.min(frames_total - sent_audio);
+            let mut f = frame::Audio::new(Sample::F32(sample::Type::Planar), chunk, ChannelLayout::STEREO);
+            f.set_rate(rate);
+            for c in 0..2 {
+                let plane = f.plane_mut::<f32>(c);
+                plane.fill(0.0);
+                for (k, v) in plane[..n].iter_mut().enumerate() {
+                    *v = audio[(sent_audio + k) * 2 + c];
+                }
+            }
+            f.set_pts(Some(sent_audio as i64));
+            aenc.send_frame(&f).map_err(fail("encoding audio"))?;
+            drain_audio(&mut aenc, &mut octx)?;
+            sent_audio += n;
+        }
+        progress((i + 1) as f32 / count as f32);
+    }
+    venc.send_eof().map_err(fail("encoding video"))?;
+    drain_video(&mut venc, &mut octx)?;
+    aenc.send_eof().map_err(fail("encoding audio"))?;
+    drain_audio(&mut aenc, &mut octx)?;
+    octx.write_trailer().map_err(fail("writing"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COLOURS: [[u8; 3]; 3] = [[220, 30, 30], [30, 200, 40], [40, 60, 230]];
+
+    fn made(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("daw-video-{}-{name}", std::process::id()));
+        let rate = 48_000;
+        let audio: Vec<f32> = (0..rate as usize * 3).flat_map(|i| {
+            let v = (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5;
+            [v, v]
+        }).collect();
+        let out = VideoOut { width: 160, height: 90, fps: Rational(25, 1) };
+        write_video(&path, rate, &audio, out, |t, buf| {
+            let c = COLOURS[(t as usize).min(2)];
+            for px in buf.as_chunks_mut::<4>().0 {
+                px.copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }, |_| {})
+        .unwrap();
+        path
+    }
+
+    fn near(img: &Image, c: [u8; 3]) -> bool {
+        let mid = ((img.height / 2 * img.width + img.width / 2) * 4) as usize;
+        img.rgba[mid..mid + 3].iter().zip(c).all(|(a, b)| (*a as i32 - b as i32).abs() < 40)
+    }
+
+    #[test]
+    fn a_rendered_video_reads_back_by_time_with_its_sound() {
+        for ext in ["mp4", "mkv"] {
+            let path = made(&format!("round.{ext}"));
+            let mut f = Frames::open(&path).unwrap();
+            assert_eq!((f.info.width, f.info.height), (160, 90), "{ext}");
+            assert!((f.info.secs - 3.0).abs() < 0.2, "{ext}: {}", f.info.secs);
+            for t in [2.5, 0.5, 1.5, 0.1, 2.9] {
+                let img = f.at(t, (80, 80)).unwrap();
+                assert_eq!((img.width, img.height), (80, 44));
+                assert!(near(&img, COLOURS[t as usize]), "{ext} at {t}");
+            }
+            assert!(near(&f.near(0.3, 32).unwrap(), COLOURS[0]), "{ext}");
+            let (planes, source_rate, channels) = decode_audio(&path, 44_100).unwrap();
+            assert_eq!((source_rate, channels), (48_000, 2));
+            assert!((planes[0].len() as f64 / 44_100.0 - 3.0).abs() < 0.1);
+            assert!(planes[0].iter().fold(0.0f32, |m, v| m.max(v.abs())) > 0.4);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
+    fn pictures_fit_inside_at_even_sizes() {
+        assert_eq!(fit(16.0 / 9.0, (1920, 1920)), (1920, 1080));
+        assert_eq!(fit(16.0 / 9.0, (100, 1000)), (100, 56));
+        assert_eq!(fit(1.0, (301, 200)), (200, 200));
+    }
+}

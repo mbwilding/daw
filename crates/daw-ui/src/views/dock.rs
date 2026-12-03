@@ -186,8 +186,17 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
         Dock::Midi => super::piano::view(s),
         Dock::Fx => super::fx::panel(s),
         Dock::Routing => routing(s),
+        Dock::Video => video(s),
         Dock::Console => console(s),
     }
+}
+
+fn video(s: &State) -> El {
+    let picture = match &s.video.showing {
+        Some(_) => el().w_full().h_full().pixels_fit(&s.video.pixels, rune_ui::SurfaceFit::Fit),
+        None => col().w_full().h_full().center().child(text("No video at the playhead").font(SMALL).color(FAINT())),
+    };
+    well().grow(1.0).min_w(0.0).min_h(0.0).px(8.0).py(8.0).child(el().grow(1.0).w_full().min_h(0.0).radius(4.0).clip_rounded(4.0).fill(rune_ui::Color::BLACK).child(picture))
 }
 
 pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {

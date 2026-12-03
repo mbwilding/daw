@@ -288,10 +288,10 @@ impl State {
             return;
         }
         let options = rune_ui::FileDialogOptions {
-            title: "Render to WAV".into(),
+            title: "Render".into(),
             directory: self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or_else(crate::views::browser::documents),
             file_name: Some(format!("{}.wav", self.project.name)),
-            filters: vec![("WAV audio".into(), vec!["wav".into()])],
+            filters: vec![("WAV audio".into(), vec!["wav".into()]), ("Video".into(), daw_media::RENDER_EXTENSIONS.iter().map(|e| e.to_string()).collect())],
             ..Default::default()
         };
         tx.save_file(options, |s: &mut State, r, _| {
@@ -333,7 +333,12 @@ impl State {
             .name("render".into())
             .spawn(move || {
                 let out = daw_engine::render(&project, rate, &catalog, |p| clips.get(p).cloned(), |_| {});
-                let result = daw_media::write_wav(&path, rate, &out, daw_media::WavFormat::Int24).map(|_| (path, out.len() as f64 / 2.0 / rate as f64)).map_err(|e| e.to_string());
+                let written = if crate::video::renders_video(&path) {
+                    crate::video::render(&project, rate, &out, &path, |_| {})
+                } else {
+                    daw_media::write_wav(&path, rate, &out, daw_media::WavFormat::Int24).map_err(|e| e.to_string())
+                };
+                let result = written.map(|_| (path, out.len() as f64 / 2.0 / rate as f64));
                 let _ = done.send(result);
                 if let Some(w) = wake {
                     w();

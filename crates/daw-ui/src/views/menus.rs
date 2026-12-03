@@ -45,7 +45,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 .item(item("mixer", "Mixer").checked(s.screen == Screen::Mixer))
                 .separator()
                 .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
-                .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser));
+                .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
+                .item(item("dock-video", "Video").checked(s.dock == Dock::Video));
             if cfg!(debug_assertions) { m.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { m }
         }
             .separator()
@@ -214,6 +215,7 @@ impl Cmd {
             "mixer" => Cmd::Screen(Screen::Mixer),
             "dock-mixer" => Cmd::Dock(Dock::Mixer),
             "dock-analyser" => Cmd::Dock(Dock::Analyser),
+            "dock-video" => Cmd::Dock(Dock::Video),
             "dock-console" => Cmd::Dock(Dock::Console),
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,

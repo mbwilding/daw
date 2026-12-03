@@ -20,5 +20,6 @@ mod timeline;
 pub mod kit;
 pub mod theme;
 mod views;
+pub mod video;
 
 pub use app::{Options, run};

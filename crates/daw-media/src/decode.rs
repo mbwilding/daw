@@ -143,6 +143,14 @@ pub fn prune_cache(dir: &Path, days: u64) {
 }
 
 fn decode_planes(path: &Path, rate: u32) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+    match symphonia_planes(path, rate) {
+        Err(MediaError::Io(e)) => Err(MediaError::Io(e)),
+        Err(first) => crate::video::decode_audio(path, rate).map_err(|_| first),
+        ok => ok,
+    }
+}
+
+fn symphonia_planes(path: &Path, rate: u32) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
     let file = std::fs::File::open(path)?;
     let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
     let mut hint = Hint::new();

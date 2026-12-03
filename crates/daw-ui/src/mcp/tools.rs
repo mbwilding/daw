@@ -54,7 +54,7 @@ pub fn all() -> Vec<Tool> {
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`.", command),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
-        tool("file", "New project, open or save a project file, or render the project to a WAV file.", file),
+        tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
@@ -583,6 +583,8 @@ pub enum DockName {
     Fx,
     Routing,
     Analyser,
+    /// The picture of the video at the playhead.
+    Video,
     /// The log and engine numbers. Debug builds only show its tab.
     Console,
 }
@@ -955,6 +957,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
             DockName::Fx => Dock::Fx,
             DockName::Routing => Dock::Routing,
             DockName::Analyser => Dock::Analyser,
+            DockName::Video => Dock::Video,
             DockName::Console => Dock::Console,
         });
     }

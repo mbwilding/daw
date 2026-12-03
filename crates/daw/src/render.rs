@@ -1,4 +1,5 @@
-//! Offline render of a project to a WAV file, for batch export and checks.
+//! Offline render of a project to a WAV file, or a video file with the timeline's pictures, for
+//! batch export and checks.
 
 use crate::Format;
 use daw_media::{WavFormat, decode, write_wav};
@@ -35,7 +36,11 @@ pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), 
         }
     });
     eprintln!();
-    write_wav(out, rate, &audio, format).map_err(|e| format!("{}: {e}", out.display()))?;
+    if daw_ui::video::renders_video(out) {
+        daw_ui::video::render(&loaded, rate, &audio, out, |_| {}).map_err(|e| format!("{}: {e}", out.display()))?;
+    } else {
+        write_wav(out, rate, &audio, format).map_err(|e| format!("{}: {e}", out.display()))?;
+    }
     println!("{} ({:.1} s)", out.display(), audio.len() as f64 / 2.0 / rate as f64);
     Ok(())
 }
