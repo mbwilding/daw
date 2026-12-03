@@ -23,6 +23,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
         "File" => PopupMenu::new()
             .item(shortcut(item("new", "New project"), "Cmd+N"))
             .item(shortcut(item("open", "Open…"), "Cmd+O"))
+            .submenu("Open recent", recent_menu(s))
             .separator()
             .item(shortcut(item("save", "Save"), "Cmd+S"))
             .item(shortcut(item("save-as", "Save as…"), "Cmd+Shift+S"))
@@ -90,6 +91,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
             .separator()
             .item(shortcut(item("audio-settings", "Audio device…"), "Cmd+,"))
+            .submenu("Recent projects to keep", RECENT_KEEP.iter().fold(PopupMenu::new(), |m, &n| {
+                m.item(item(&format!("recent-max-{n}"), &if n == 0 { "None".to_string() } else { n.to_string() }).checked(s.settings.recent_max() == n))
+            }))
             .item(item("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plugins…" } else { "Rescan plugins" }).enabled(s.plugin_scan.is_none()))
             .item(item("plugin-pictures", if s.picture_run.is_some() { "Taking plugin pictures…" } else { "Take plugin pictures" }).enabled(s.picture_run.is_none()))
             .separator()
@@ -168,6 +172,11 @@ pub enum Cmd {
     MidiOut(Option<String>),
     MidiChannel(u8),
     Instrument(Option<&'static str>),
+    /// Open the recent project at this place in the list.
+    Recent(usize),
+    RecentClear,
+    /// Keep this many recent projects.
+    RecentMax(usize),
     /// Give a panel a window of its own, or dock it again.
     Float(Dock),
     Layout(usize),
@@ -230,6 +239,9 @@ impl Cmd {
             "inst-none" => Cmd::Instrument(None),
             "inst-synth" => Cmd::Instrument(Some("synth")),
             "inst-sampler" => Cmd::Instrument(Some("sampler")),
+            "recent-clear" => Cmd::RecentClear,
+            r if r.starts_with("recent-max-") => Cmd::RecentMax(r[11..].parse().ok()?),
+            r if r.starts_with("recent-") => Cmd::Recent(r[7..].parse().ok()?),
             "layout-save" => Cmd::LayoutSave,
             "layout-reset" => Cmd::LayoutReset,
             f if f.starts_with("float-") => Cmd::Float(Dock::parse(&f[6..])?),
@@ -244,6 +256,21 @@ impl Cmd {
             }
         })
     }
+}
+
+/// The choices for how many recent projects to keep.
+const RECENT_KEEP: [usize; 6] = [10, 25, 50, 100, 200, 0];
+
+/// Each recent project by name and folder, newest first, then clearing the list.
+fn recent_menu(s: &State) -> PopupMenu {
+    let m = s.settings.recent.iter().enumerate().fold(PopupMenu::new(), |m, (i, p)| {
+        let name = p.file_stem().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let folder = p.parent().map(|d| d.display().to_string()).unwrap_or_default();
+        let gone = if p.is_file() { "" } else { "  (missing)" };
+        m.item(PopupItem::new(format!("recent-{i}"), format!("{name}    {folder}{gone}")))
+    });
+    let m = if s.settings.recent.is_empty() { m } else { m.separator() };
+    m.item(PopupItem::new("recent-clear", "Clear recent projects").enabled(!s.settings.recent.is_empty()))
 }
 
 /// What a command leaves to the window: a file dialog, quitting, or a text field.
@@ -281,6 +308,13 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::SaveAs => return Ran::Ui(Ui::SaveAs),
         Cmd::Render => return Ran::Ui(Ui::Render),
         Cmd::Quit => return Ran::Ui(Ui::Quit),
+        Cmd::Recent(i) => {
+            if let Err(e) = s.open_recent(i) {
+                s.notice = Some(e);
+            }
+        }
+        Cmd::RecentClear => s.clear_recent(),
+        Cmd::RecentMax(n) => s.set_recent_max(n),
         Cmd::Float(p) => return Ran::Ui(Ui::Float(p)),
         Cmd::Layout(i) => return Ran::Ui(Ui::Layout(i)),
         Cmd::LayoutSave => return Ran::Ui(Ui::LayoutSave),

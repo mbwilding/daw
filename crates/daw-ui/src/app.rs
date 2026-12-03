@@ -659,7 +659,35 @@ impl State {
         self.replace(p, Some(path.to_path_buf()));
         self.notice = Some(format!("Opened {}", path.display()));
         log::info!("opened {}", path.display());
+        self.remember_recent(path);
         Ok(())
+    }
+
+    fn remember_recent(&mut self, path: &Path) {
+        self.settings.add_recent(path);
+        self.save_settings();
+    }
+
+    /// Open the recent project at `index`, dropping it from the list if it's gone.
+    pub fn open_recent(&mut self, index: usize) -> Result<PathBuf, String> {
+        let path = self.settings.recent.get(index).cloned().ok_or_else(|| format!("no recent project {index}"))?;
+        if !path.is_file() {
+            self.settings.remove_recent(&path);
+            self.save_settings();
+            return Err(format!("{} isn't there any more, so it's off the recent list", path.display()));
+        }
+        self.try_open(&path)?;
+        Ok(path)
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.settings.recent.clear();
+        self.save_settings();
+    }
+
+    pub fn set_recent_max(&mut self, max: usize) {
+        self.settings.set_recent_max(max);
+        self.save_settings();
     }
 
     pub fn open(&mut self, tx: &mut Tx) {
@@ -703,6 +731,7 @@ impl State {
         self.path = Some(path.to_path_buf());
         self.history.mark_saved();
         log::info!("saved {}", path.display());
+        self.remember_recent(path);
         self.notice = Some(format!("Saved {}", path.display()));
         Ok(())
     }
@@ -1116,6 +1145,18 @@ pub fn run(options: Options) {
                     s.catalog.plugins.push(daw_engine::daw_host::PluginInfo { format: daw_core::PluginFormat::Vst2, id: id.into(), name: name.into(), vendor: "GVST".into(), version: String::new(), path: format!("C:/Program Files/VSTPlugins/gvst/{name}.dll").into(), instrument: false });
                 }
                 s.browser.device = Some(crate::views::devices::Kind::Plugin { format: daw_core::PluginFormat::Vst2, id: "gyAe".into() });
+            }),
+            ("recent", |s| {
+                crate::demo::items(s);
+                let dir = std::env::temp_dir().join("daw-recent-scene");
+                let _ = std::fs::create_dir_all(&dir);
+                for name in ["Night drive", "Sketch 12", "Vocal comp"] {
+                    let path = dir.join(format!("{name}.daw"));
+                    let _ = file::save(&s.project, &path);
+                    s.settings.add_recent(&path);
+                }
+                s.settings.recent.push(dir.join("Gone.daw"));
+                s.browser.tab = crate::views::browser::Tab::Projects;
             }),
             ("floating", |s| {
                 crate::demo::items(s);

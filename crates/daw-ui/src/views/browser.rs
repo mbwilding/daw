@@ -379,10 +379,30 @@ fn plugins(s: &State) -> El {
     )
 }
 
+/// The recent projects that are still there, newest first.
+fn recent(s: &State) -> Vec<Entry> {
+    s.settings
+        .recent
+        .iter()
+        .filter_map(|p| {
+            let meta = std::fs::metadata(p).ok().filter(|m| m.is_file())?;
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            Some(Entry { path: p.clone(), name, dir: false, size: meta.len(), modified: meta.modified().ok() })
+        })
+        .collect()
+}
+
 fn projects(s: &State) -> El {
     let b = &s.browser;
-    let rows: Vec<El> = b.projects().iter().map(|e| entry_row(e, b.selected.as_ref() == Some(&e.path), false, true)).collect();
-    let body = if rows.is_empty() && !b.indexing() { kit::empty_state(icon::FILE, "No projects yet", "Projects saved in your Music, Documents or Desktop folders show up here.") } else { col().gap(2.0).children(searching(b)).children(rows) };
+    let row_for = |e: &Entry| entry_row(e, b.selected.as_ref() == Some(&e.path), false, true);
+    let recent = recent(s);
+    let found: Vec<El> = b.projects().iter().filter(|e| !recent.iter().any(|r| r.path == e.path)).map(row_for).collect();
+    let recent: Vec<El> = recent.iter().map(row_for).collect();
+    let body = if recent.is_empty() && found.is_empty() && !b.indexing() {
+        kit::empty_state(icon::FILE, "No projects yet", "Projects you open or save, and those in your Music, Documents or Desktop folders, show up here.")
+    } else {
+        col().gap(14.0).children(section("Recent", recent)).children(searching(b)).children(section("In your folders", found))
+    };
     list("browser-projects", body)
 }
 

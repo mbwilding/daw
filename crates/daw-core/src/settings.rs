@@ -47,6 +47,12 @@ pub struct Settings {
     /// The browser's width and the docked panels' heights, where they've been dragged.
     #[serde(default, skip_serializing_if = "crate::layout::Sizes::is_empty")]
     pub sizes: crate::layout::Sizes,
+    /// Projects opened or saved lately, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<std::path::PathBuf>,
+    /// How many recent projects to keep; 50 when left out, 0 keeps none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_max: Option<usize>,
     /// Saved layouts, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layouts: Vec<crate::layout::Layout>,
@@ -84,7 +90,45 @@ pub struct RecordSettings {
     pub punch: bool,
 }
 
+/// How many recent projects are kept unless the settings say otherwise.
+pub const RECENT_MAX: usize = 50;
+/// The most the list may be set to keep.
+pub const RECENT_LIMIT: usize = 500;
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().replace('/', "\\").eq_ignore_ascii_case(&b.to_string_lossy().replace('/', "\\"))
+    } else {
+        a == b
+    }
+}
+
 impl Settings {
+    pub fn recent_max(&self) -> usize {
+        self.recent_max.unwrap_or(RECENT_MAX).min(RECENT_LIMIT)
+    }
+
+    /// Put `path` first in the recent projects, once, keeping as many as asked.
+    pub fn add_recent(&mut self, path: &Path) {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        self.recent.retain(|p| !same_file(p, &path));
+        self.recent.insert(0, path);
+        self.recent.truncate(self.recent_max());
+    }
+
+    pub fn remove_recent(&mut self, path: &Path) -> bool {
+        let before = self.recent.len();
+        self.recent.retain(|p| !same_file(p, path));
+        self.recent.len() != before
+    }
+
+    /// Keep `max` recent projects from now on, dropping the oldest past it.
+    pub fn set_recent_max(&mut self, max: usize) {
+        let max = max.min(RECENT_LIMIT);
+        self.recent_max = (max != RECENT_MAX).then_some(max);
+        self.recent.truncate(max);
+    }
+
     /// Read settings, or the defaults if the file is missing or unreadable.
     pub fn load(path: &Path) -> Settings {
         std::fs::read_to_string(path).ok().and_then(|t| serde_yaml_ng::from_str(&t).ok()).unwrap_or_default()
@@ -114,5 +158,29 @@ mod tests {
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn recent_projects_go_first_once_and_keep_to_the_limit() {
+        let mut s = Settings::default();
+        assert_eq!(s.recent_max(), RECENT_MAX);
+        for n in 0..60 {
+            s.add_recent(Path::new(&format!("/music/song {n}.daw")));
+        }
+        assert_eq!(s.recent.len(), RECENT_MAX);
+        assert!(s.recent[0].ends_with("song 59.daw"));
+        s.add_recent(Path::new("/music/song 30.daw"));
+        assert!(s.recent[0].ends_with("song 30.daw"));
+        assert_eq!(s.recent.len(), RECENT_MAX, "opening one again moves it to the top");
+        s.set_recent_max(3);
+        assert_eq!(s.recent.len(), 3);
+        assert_eq!(s.recent_max, Some(3));
+        s.set_recent_max(RECENT_MAX);
+        assert_eq!(s.recent_max, None, "the default isn't written");
+        assert!(s.remove_recent(&s.recent[1].clone()));
+        assert_eq!(s.recent.len(), 2);
+        s.set_recent_max(0);
+        s.add_recent(Path::new("/music/x.daw"));
+        assert!(s.recent.is_empty(), "0 keeps none");
     }
 }

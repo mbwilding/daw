@@ -268,6 +268,35 @@ mod tests {
     }
 
     #[test]
+    fn opened_and_saved_projects_are_kept_as_recent() {
+        let dir = std::env::temp_dir().join(format!("daw-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = State::new();
+        for name in ["a", "b", "c"] {
+            let (err, text) = call(&mut s, "file", json!({ "action": "save", "path": dir.join(format!("{name}.daw")) }));
+            assert!(!err, "{text}");
+        }
+        let (_, text) = call(&mut s, "recent", json!({}));
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let names: Vec<String> = v["recent"].as_array().unwrap().iter().map(|r| std::path::Path::new(r["path"].as_str().unwrap()).file_stem().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["c", "b", "a"]);
+        assert_eq!(v["max"], 50);
+        let (err, text) = call(&mut s, "command", json!({ "id": "recent-2" }));
+        assert!(!err, "{text}");
+        assert!(s.path.as_ref().unwrap().ends_with("a.daw"));
+        assert!(s.settings.recent[0].ends_with("a.daw"), "opening moves it to the top");
+        std::fs::remove_file(dir.join("b.daw")).unwrap();
+        call(&mut s, "command", json!({ "id": "recent-2" }));
+        assert_eq!(s.settings.recent.len(), 2, "a project that's gone comes off the list");
+        call(&mut s, "command", json!({ "id": "recent-max-0" }));
+        assert!(s.settings.recent.is_empty());
+        call(&mut s, "recent", json!({ "action": "set_max", "max": 50 }));
+        assert_eq!(s.settings.recent_max, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn panels_float_resize_and_layouts_bring_them_back() {
         let mut s = State::new();
         let (err, text) = call(&mut s, "layout", json!({ "action": "float", "panel": "mixer" }));

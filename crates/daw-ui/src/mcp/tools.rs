@@ -61,6 +61,7 @@ pub fn all() -> Vec<Tool> {
         tool("plugin_params", "Read a loaded plugin's parameters, set some, or open its own window.", plugin_params),
         tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
+        tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
@@ -579,6 +580,65 @@ pub enum DockName {
     Analyser,
     /// The log and engine numbers. Debug builds only show its tab.
     Console,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecentAction {
+    List,
+    /// Open `index` or `path`.
+    Open,
+    /// Take `index` or `path` off the list.
+    Remove,
+    Clear,
+    /// Keep `max` from now on.
+    SetMax,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RecentArgs {
+    #[serde(default = "recent_list")]
+    action: RecentAction,
+    /// A place in the list, from 0 for the newest.
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    max: Option<usize>,
+}
+
+fn recent_list() -> RecentAction {
+    RecentAction::List
+}
+
+fn recent(s: &mut State, a: RecentArgs, _: &mut Ctx) -> Result<Value, String> {
+    let index = || match (a.index, &a.path) {
+        (Some(i), _) => Ok(i),
+        (None, Some(p)) => s.settings.recent.iter().position(|r| r == p).ok_or_else(|| format!("{} isn't in the recent list", p.display())),
+        (None, None) => Err("pass index or path".to_string()),
+    };
+    match a.action {
+        RecentAction::List => {}
+        RecentAction::Open => match (a.index, &a.path) {
+            (None, Some(p)) if !s.settings.recent.contains(p) => s.try_open(p)?,
+            _ => {
+                let i = index()?;
+                s.open_recent(i)?;
+            }
+        },
+        RecentAction::Remove => {
+            let i = index()?;
+            if i < s.settings.recent.len() {
+                s.settings.recent.remove(i);
+                s.save_settings();
+            }
+        }
+        RecentAction::Clear => s.clear_recent(),
+        RecentAction::SetMax => s.set_recent_max(a.max.ok_or("pass max")?),
+    }
+    let list: Vec<Value> = s.settings.recent.iter().map(|p| json!({ "path": p, "exists": p.is_file() })).collect();
+    Ok(json!({ "recent": list, "max": s.settings.recent_max(), "open": s.path }))
 }
 
 #[derive(Deserialize, JsonSchema)]
