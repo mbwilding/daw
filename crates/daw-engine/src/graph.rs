@@ -73,6 +73,16 @@ pub struct Node {
     pub keys: Vec<Key>,
     /// The device output pair it plays straight to, past the master.
     pub hw: Option<usize>,
+    /// Plugins' extra outputs that other tracks play.
+    pub outs: Vec<PluginOut>,
+}
+
+/// A plugin's extra output pair that another track plays: the plugin's slot in the chain, the
+/// pair, and the track's slot.
+pub struct PluginOut {
+    pub stage: usize,
+    pub pair: usize,
+    pub to: usize,
 }
 
 /// Device output pairs a track can play straight to.
@@ -172,6 +182,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && x.input == y.input
             && x.midi_out == y.midi_out
             && x.output == y.output
+            && x.plugin_out == y.plugin_out
             && x.instrument == y.instrument
             && x.items == y.items
             && x.automation == y.automation
@@ -436,7 +447,7 @@ fn leveled(nodes: Vec<Node>, count: usize) -> (Vec<Node>, Vec<usize>) {
         let l = level[node.slot];
         of.push(l);
         done[node.slot] = true;
-        let outs = node.parent.filter(|&p| p != node.slot).into_iter().chain(node.sends.iter().map(|s| s.slot));
+        let outs = node.parent.filter(|&p| p != node.slot).into_iter().chain(node.sends.iter().map(|s| s.slot)).chain(node.outs.iter().map(|o| o.to));
         for to in outs.filter(|&to| !done[to]) {
             level[to] = level[to].max(l + 1);
         }
@@ -562,6 +573,16 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Key { stage: k, from })
                 })
                 .collect();
+            let outs = project
+                .tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(j, d)| {
+                    let o = d.plugin_out.filter(|o| o.track == t.id && o.pair > 0)?;
+                    let stage = t.fx.iter().position(|s| s.id == o.fx && s.plugin.is_some())?;
+                    (j < count && j != slot && rank[j] > rank[slot]).then_some(PluginOut { stage, pair: o.pair as usize - 1, to: j })
+                })
+                .collect();
             let sends = t
                 .sends
                 .iter()
@@ -573,7 +594,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);

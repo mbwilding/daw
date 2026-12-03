@@ -1,7 +1,8 @@
 //! A gain plugin exported as CLAP, VST2 and VST3 from one library, for the host's tests.
 //! Gain is in dB; Mode is a stepped switch that does nothing but round trip. As CLAP it also
 //! adds a quarter to its output for every MIDI note held, so tests can hear notes arrive. Each
-//! format has a stereo sidechain input whose sound it adds to its output.
+//! format has a stereo sidechain input whose sound it adds to its output, and a second output
+//! pair that plays its input untouched.
 
 mod clap;
 mod vst2;

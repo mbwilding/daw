@@ -20,6 +20,7 @@ pub struct Plugin {
     opened: Option<std::time::Instant>,
     pictured: bool,
     keyed: bool,
+    extra_pairs: usize,
 }
 
 /// How long an editor gets to draw itself before its picture is taken.
@@ -39,7 +40,7 @@ pub fn load(info: &PluginInfo) -> Result<Plugin> {
         Format::Au => Box::new(crate::au::Driver::open(info)?),
         f => return err(format!("{f:?} plugins can't be hosted in this build")),
     };
-    let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver, opened: None, pictured: false, keyed: false };
+    let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
     p.refresh();
     Ok(p)
 }
@@ -155,7 +156,13 @@ impl Plugin {
         self.queue = Some(main);
         let p = Processor::new(a, max_frames.max(1) as usize);
         self.keyed = p.keyed();
+        self.extra_pairs = p.extra_pairs();
         Ok(p)
+    }
+
+    /// How many stereo output pairs the running plugin has past its main one.
+    pub fn extra_pairs(&self) -> usize {
+        self.extra_pairs
     }
 
     /// Whether the running plugin has a sidechain input for a key.

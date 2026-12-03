@@ -757,6 +757,13 @@ impl Processor {
                 if let Some(tap) = g.taps[slot].as_mut() {
                     tap[..n * 2].copy_from_slice(&g.buffers[slot][..n * 2]);
                 }
+                for o in &node.outs {
+                    let Some((_, crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. })) = node.fx.iter().find(|(k, _)| *k == o.stage) else { continue };
+                    let Some(src) = p.extra(o.pair) else { continue };
+                    for (d, s) in g.buffers[o.to][..n * 2].iter_mut().zip(src) {
+                        *d += s;
+                    }
+                }
                 let audible = node.audible;
                 for s in node.sends.iter_mut().filter(|s| s.pre && (audible || s.delay.is_some())) {
                     mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());

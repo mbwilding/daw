@@ -44,6 +44,10 @@ Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Lib
 
 The built-in compressor and gate, and any plugin with a sidechain input (a second CLAP input port, a VST3 aux input bus, or a VST2 plugin's third and fourth inputs), show a Key picker in the FX tab. Pick another track and its sound, after its effects and before its fader, drives the effect, even with that track muted. AU plugins don't take a key yet. Over MCP, it's the `sidechain` field of an FX slot.
 
+## Plugin outputs
+
+A plugin with more than one stereo output, such as a drum sampler, shows "Tracks for outputs 3 to N" in the FX tab. It adds a track for each extra pair, after the plugin's track, and each plays its pair through its own effects, fader and sends. The Routing tab shows which plugin a track plays, with a button to stop. Over MCP, it's the `PluginOut` edit.
+
 ## Automation items
 
 Right click an automation lane for Insert automation item: it covers the time selection, or a bar from where you clicked, and starts as a copy of the line there. Where an item sits, its pattern plays in place of the lane's line. Edit its points like the lane's, drag its tab to move it and its right edge to make it longer, which repeats the pattern. Its tab's menu duplicates it, makes a pooled copy whose pattern follows every edit to the original, stops it repeating, glues it into the line or removes it. Over MCP, items are part of a lane in the `SetAutomation` edit.

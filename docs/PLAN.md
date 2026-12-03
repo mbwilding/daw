@@ -253,7 +253,7 @@ Across all formats:
 * Plugin browser groups by vendor and category and hides duplicates when one plugin ships in several formats (prefer CLAP, then VST3, then AU, then VST2, user-configurable).
 * Optional per-plugin sandboxing (run in a child process) as a later stretch.
 * Exit: one project using third-party plugins in every format saves, reopens and renders identically on each OS.
-* Status: CLAP, VST3, VST2 and AU load through one trait, scanned in a `daw scan-plugin` child process. Effects and instruments run in track chains with automation, saved state, latency reporting and editor windows; instrument plugins play the track's MIDI. CLAP, VST3 and VST2 plugins with a sidechain input take a key from another track like the built-in dynamics, through the first extra CLAP input port, the first VST3 aux bus, or VST2 inputs 3 and 4; AU keys and multi-bus outputs are still to do.
+* Status: CLAP, VST3, VST2 and AU load through one trait, scanned in a `daw scan-plugin` child process. Effects and instruments run in track chains with automation, saved state, latency reporting and editor windows; instrument plugins play the track's MIDI. CLAP, VST3 and VST2 plugins with a sidechain input take a key from another track like the built-in dynamics, through the first extra CLAP input port, the first VST3 aux bus, or VST2 inputs 3 and 4; a plugin's extra stereo output pairs (CLAP ports, VST3 aux output buses, VST2 outputs past the second) each play on a track of their own. AU keys and extra outputs are still to do.
 
 ### Phase 6: Actions, scripting and customisation (the Reaper soul)
 * Every operation is a named action; action list with search.

@@ -23,6 +23,8 @@ pub struct PluginPanel {
     pub editor_open: bool,
     /// The plugin has a sidechain input.
     pub keyed: bool,
+    /// Stereo output pairs past the main one.
+    pub extra_pairs: usize,
     pub(crate) values: Vec<f64>,
     pub params: Vec<PanelParam>,
 }
@@ -39,10 +41,10 @@ pub struct PanelParam {
 
 impl PluginPanel {
     fn read(key: u64, p: &mut daw_host::Plugin, old: Option<&PluginPanel>) -> PluginPanel {
-        let (has_editor, editor_open, keyed) = (p.has_editor(), p.editor_open(), p.keyed());
+        let (has_editor, editor_open, keyed, extra_pairs) = (p.has_editor(), p.editor_open(), p.keyed(), p.extra_pairs());
         let values = p.values().to_vec();
         if let Some(o) = old.filter(|o| o.key == key && o.values == values) {
-            return PluginPanel { has_editor, editor_open, keyed, ..o.clone() };
+            return PluginPanel { has_editor, editor_open, keyed, extra_pairs, ..o.clone() };
         }
         let infos = p.params().to_vec();
         let params = infos
@@ -52,7 +54,7 @@ impl PluginPanel {
             .take(MAX_PARAMS)
             .map(|(index, i)| PanelParam { index, name: i.name.clone(), text: p.text(index), value: i.normalise(values[index]), default: i.normalise(i.default) })
             .collect();
-        PluginPanel { key, has_editor, editor_open, keyed, values, params }
+        PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, values, params }
     }
 }
 /// The gain change meters' full scale, in dB.
@@ -62,6 +64,44 @@ impl State {
     /// The chain being edited: the master's, or the selected track's.
     pub fn fx_owner(&self) -> Option<Option<TrackId>> {
         if self.fx_master { Some(None) } else { self.selected.filter(|id| self.project.track(*id).is_some()).map(Some) }
+    }
+
+    /// Give each of the first `pairs` extra output pairs of track `id`'s effect in `slot` that no
+    /// track plays yet a track of its own, after the track and anything in it, as one step.
+    pub fn plugin_out_tracks(&mut self, id: TrackId, slot: usize, pairs: usize) {
+        let mut p = self.project.clone();
+        let mut steps = Vec::new();
+        let Some(t) = p.track(id) else { return };
+        if t.fx.get(slot).is_some_and(|f| f.id == 0) {
+            let mut fx = t.fx.clone();
+            FxSlot::number(&mut fx);
+            steps.push(Edit::SetFx { owner: Some(id), fx });
+        }
+        for e in &steps {
+            let _ = e.clone().apply(&mut p);
+        }
+        let Some(f) = p.track(id).and_then(|t| t.fx.get(slot)) else { return };
+        let (fx, name) = (f.id, f.name.clone());
+        let Some(at) = p.index_of(id) else { return };
+        let parent = p.tracks[at].parent;
+        let mut index = (at + 1..p.tracks.len()).take_while(|&j| p.is_ancestor(id, p.tracks[j].id)).last().unwrap_or(at);
+        for pair in 1..=pairs as u16 {
+            let out = daw_core::PluginOut { track: id, fx, pair };
+            if p.tracks.iter().any(|t| t.plugin_out == Some(out)) {
+                continue;
+            }
+            let mut t = p.new_track();
+            t.name = format!("{name} {}/{}", pair * 2 + 1, pair * 2 + 2);
+            t.parent = parent;
+            t.plugin_out = Some(out);
+            index += 1;
+            let e = Edit::InsertTrack { index, track: Box::new(t) };
+            let _ = e.clone().apply(&mut p);
+            steps.push(e);
+        }
+        if steps.len() > usize::from(matches!(steps.first(), Some(Edit::SetFx { .. }))) {
+            self.edit("Plugin outputs", Edit::Batch(steps));
+        }
     }
 
     pub fn chain(&self, owner: Option<TrackId>) -> &[FxSlot] {
@@ -437,9 +477,15 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let key = panel.key;
     let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
     let key_picker = owner.filter(|_| panel.keyed).map(|id| sidechain(s, id, slot));
+    let outs = owner.filter(|_| panel.extra_pairs > 0).map(|id| {
+        let n = panel.extra_pairs;
+        let played = s.project.tracks.iter().filter(|t| t.plugin_out.is_some_and(|o| o.track == id && o.fx == f.id && f.id != 0 && (o.pair as usize) <= n)).count();
+        let label = if played == n { format!("Outputs 3 to {} on tracks", 2 + 2 * n) } else { format!("Tracks for outputs 3 to {}", 2 + 2 * n) };
+        text_button("fx-plugin-outs", &label, (played < n).then(TEAL)).on_press(move |s: &mut State| s.plugin_out_tracks(id, slot, n))
+    });
     let rows = panel.params.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|p| plugin_knob(key, p))));
     let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT()) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(window)).child(params)
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(window)).child(params)
 }
 
 fn rack_row(key: String, name: String, sub: Option<String>, color: Color, on: bool, focused: bool) -> El {
@@ -545,4 +591,34 @@ pub fn panel(s: &State) -> El {
     let rack = rack(s, owner, focus);
     let rack = if s.device_hover == Some(target) { rack.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { rack };
     row().grow(1.0).min_h(0.0).gap(16.0).padding(14.0).child(super::devices::target(rack, target)).child(editor(s, owner, focus))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_extra_output_pair_gets_one_track_in_one_step() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        let mut slot = FxSlot::plugin("Drums", PluginFormat::Clap, daw_core::plugin::PluginRef::new("x", "", None));
+        slot.id = 0;
+        s.edit("Add", Edit::SetFx { owner: Some(id), fx: vec![slot] });
+        s.project.track_mut(id).unwrap().fx[0].id = 0;
+        let before = s.project.tracks.len();
+        s.plugin_out_tracks(id, 0, 2);
+        assert_eq!(s.project.tracks.len(), before + 2);
+        let fx = s.project.track(id).unwrap().fx[0].id;
+        assert_ne!(fx, 0, "the slot is numbered so the tracks can find it");
+        let names: Vec<_> = s.project.tracks[1..3].iter().map(|t| (t.name.as_str(), t.plugin_out.map(|o| (o.fx, o.pair)))).collect();
+        assert_eq!(names, [("Drums 3/4", Some((fx, 1))), ("Drums 5/6", Some((fx, 2)))]);
+        s.plugin_out_tracks(id, 0, 3);
+        assert_eq!(s.project.tracks.len(), before + 3, "pairs already on a track are left alone");
+        s.delete_track(id);
+        assert_eq!(s.project.tracks.len(), before + 2);
+        assert!(s.project.tracks.iter().all(|t| t.plugin_out.is_none()), "deleting the plugin's track unhooks its outputs");
+        s.undo();
+        assert_eq!(s.project.tracks.iter().filter(|t| t.plugin_out.is_some()).count(), 3);
+    }
 }

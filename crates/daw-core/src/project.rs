@@ -548,6 +548,9 @@ pub struct Track {
     /// 0 is outputs 1 and 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<u16>,
+    /// One of a plugin's extra output pairs, played on this track beside its own sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_out: Option<PluginOut>,
     /// What moving the track's controls does to its automation while it plays.
     #[serde(default, skip_serializing_if = "crate::automation::Mode::is_read")]
     pub auto_mode: crate::automation::Mode,
@@ -608,6 +611,7 @@ impl Track {
             auto_mode: Default::default(),
             frozen: None,
             output: None,
+            plugin_out: None,
         }
     }
 }
@@ -625,6 +629,15 @@ pub struct Region {
     pub start: f64,
     pub end: f64,
     pub color: Rgb,
+}
+
+/// A plugin's extra output pair: the track and effect slot it's on, and which pair, 1 being the
+/// plugin's outputs 3 and 4.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PluginOut {
+    pub track: TrackId,
+    pub fx: u32,
+    pub pair: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -739,13 +752,18 @@ impl Project {
                 return true;
             }
             let Some(t) = self.track(at) else { continue };
-            for next in t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(self.keyed_by(at)) {
+            for next in t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(self.keyed_by(at)).chain(self.tapped_by(at)) {
                 if !seen.contains(&next) {
                     seen.push(next);
                 }
             }
         }
         false
+    }
+
+    /// The tracks playing an output of one of `id`'s plugins.
+    pub fn tapped_by(&self, id: TrackId) -> impl Iterator<Item = TrackId> + '_ {
+        self.tracks.iter().filter(move |t| t.id != id && t.plugin_out.is_some_and(|o| o.track == id)).map(|t| t.id)
     }
 
     /// The tracks with an effect that `id` drives as a sidechain.
@@ -758,7 +776,7 @@ impl Project {
     pub fn process_order(&self) -> Vec<usize> {
         let n = self.tracks.len();
         let outs = |t: &Track| -> Vec<usize> {
-            let mut v: Vec<usize> = t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(self.keyed_by(t.id)).filter_map(|id| self.index_of(id)).filter(|&j| self.tracks[j].id != t.id).collect();
+            let mut v: Vec<usize> = t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(self.keyed_by(t.id)).chain(self.tapped_by(t.id)).filter_map(|id| self.index_of(id)).filter(|&j| self.tracks[j].id != t.id).collect();
             v.dedup();
             v
         };

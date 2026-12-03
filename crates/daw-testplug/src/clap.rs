@@ -116,6 +116,12 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
                 }
                 *d = x * g + h as f32 * 0.25;
             }
+            if pr.audio_outputs_count >= 2 {
+                let x = &*pr.audio_outputs.add(1);
+                if (c as u32) < x.channel_count {
+                    std::slice::from_raw_parts_mut(*x.data32.add(c), n).copy_from_slice(src);
+                }
+            }
             if pr.audio_inputs_count >= 2 {
                 let k = &*pr.audio_inputs.add(1);
                 if (c as u32) < k.channel_count {
@@ -206,11 +212,11 @@ unsafe extern "C" fn load(p: *const clap_plugin, s: *const clap_istream) -> bool
 }
 static STATE: clap_plugin_state = clap_plugin_state { save: Some(save), load: Some(load) };
 
-unsafe extern "C" fn ports_count(_: *const clap_plugin, input: bool) -> u32 {
-    if input { 2 } else { 1 }
+unsafe extern "C" fn ports_count(_: *const clap_plugin, _: bool) -> u32 {
+    2
 }
-unsafe extern "C" fn port_get(_: *const clap_plugin, index: u32, input: bool, info: *mut clap_audio_port_info) -> bool {
-    if index > input as u32 {
+unsafe extern "C" fn port_get(_: *const clap_plugin, index: u32, _: bool, info: *mut clap_audio_port_info) -> bool {
+    if index > 1 {
         return false;
     }
     let info = unsafe { &mut *info };

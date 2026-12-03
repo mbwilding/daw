@@ -30,6 +30,8 @@ pub enum Edit {
     /// Play a track straight to a device output pair (0 is outputs 1 and 2), past its folder
     /// and the master, or back through them with `None`.
     Output { id: TrackId, output: Option<u16> },
+    /// Play one of a plugin's extra output pairs on the track, or stop.
+    PluginOut { id: TrackId, out: Option<crate::project::PluginOut> },
     /// A track's sends: copies of its sound to other tracks, before or after its fader.
     SetSends { id: TrackId, sends: Vec<crate::project::TrackSend> },
     /// Replace the FX chain of a track, or of the master with `None`.
@@ -108,6 +110,7 @@ impl Edit {
                 s
             }).collect(),
         }));
+        steps.extend(project.tapped_by(id).map(|t| Edit::PluginOut { id: t, out: None }));
         steps.push(Edit::RemoveTrack { id });
         Edit::Batch(steps)
     }
@@ -330,6 +333,15 @@ impl Edit {
             Edit::Freeze { id, frozen } => swap(p, id, |t| &mut t.frozen, frozen, |id, frozen| Edit::Freeze { id, frozen })?,
             Edit::AutoMode { id, mode } => swap(p, id, |t| &mut t.auto_mode, mode, |id, mode| Edit::AutoMode { id, mode })?,
             Edit::Output { id, output } => swap(p, id, |t| &mut t.output, output, |id, output| Edit::Output { id, output })?,
+            Edit::PluginOut { id, out } => {
+                if out.is_some_and(|o| o.track == id || o.pair == 0) {
+                    return Err(EditError::Invalid("a track plays another track's plugin, from its second output pair on".into()));
+                }
+                if out.is_some_and(|o| p.feeds(id, o.track)) {
+                    return Err(EditError::Invalid("that would feed the track's sound back into itself".into()));
+                }
+                swap(p, id, |t| &mut t.plugin_out, out, |id, out| Edit::PluginOut { id, out })?
+            }
             Edit::SetSends { id, sends } => {
                 let mut kept: Vec<crate::project::TrackSend> = Vec::with_capacity(sends.len());
                 for mut s in sends {

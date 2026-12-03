@@ -1273,6 +1273,15 @@ pub fn run(options: Options) {
                     s.edit("Output", daw_core::Edit::Output { id: t.id, output: Some(1) });
                 }
             }),
+            ("plugin-outs", |s| {
+                crate::demo::items(s);
+                let id = s.project.tracks[0].id;
+                let r = daw_core::plugin::PluginRef::new("com.northside.drums", "Northside Audio", None);
+                s.edit("Add", daw_core::Edit::SetFx { owner: Some(id), fx: vec![daw_core::FxSlot::plugin("Kit Box", daw_core::PluginFormat::Clap, r)] });
+                s.plugin_out_tracks(id, 0, 2);
+                s.selected = Some(s.project.tracks[1].id);
+                s.dock = Dock::Routing;
+            }),
             ("analyser", |s| {
                 s.dock = Dock::Analyser;
                 for (i, l) in s.lives.spectrum.iter().enumerate() {
@@ -1442,6 +1451,7 @@ pub fn run(options: Options) {
                     has_editor: true,
                     editor_open: false,
                     keyed: true,
+                    extra_pairs: 7,
                     values: Vec::new(),
                     params: params.iter().enumerate().map(|(index, &(name, text, value))| crate::views::fx::PanelParam { index, name: name.into(), text: text.into(), value, default: 0.5 }).collect(),
                 });

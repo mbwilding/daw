@@ -121,6 +121,18 @@ fn routing(s: &State) -> El {
             move |s: &mut State, tx: &mut Tx| add_send_menu(s, id, "add-send", tx)
         })))
         .children(receives(s, t.id))
+        .children(plugin_out(s, t))
+}
+
+/// The plugin output pair `t` plays, with a way to stop.
+fn plugin_out(s: &State, t: &daw_core::Track) -> Option<El> {
+    let o = t.plugin_out?;
+    let from = s.project.track(o.track);
+    let fx = from.and_then(|f| f.fx.iter().find(|x| x.id == o.fx)).map_or("a missing plugin".to_string(), |x| x.name.clone());
+    let name = format!("{fx} on {}, outputs {} and {}", from.map_or("?", |f| f.name.as_str()), o.pair * 2 + 1, o.pair * 2 + 2);
+    let id = t.id;
+    let stop = kit::text_button("routing-plugin-out-stop", "✕", None).label("Stop playing this plugin output").on_press(move |s: &mut State| s.edit("Plugin output", Edit::PluginOut { id, out: None }));
+    Some(col().gap(8.0).child(kit::caption("Plugin output")).child(row().gap(10.0).center_y().children(from.map(|f| kit::dot(rgb(f.color), 7.0))).child(text(name).font(BODY).color(TEXT_2())).child(stop)))
 }
 
 /// The tracks sending to `id`.

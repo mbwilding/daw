@@ -589,6 +589,8 @@ struct ClapAudio {
     main_out: Option<usize>,
     /// The first input port past the main one, which takes a sidechain key.
     key_port: Option<usize>,
+    /// The output channels past the main port's, by port and channel, two to a pair.
+    extra: Vec<(usize, usize)>,
     in_bufs: Vec<clap_audio_buffer>,
     out_bufs: Vec<clap_audio_buffer>,
     params: Vec<clap_event_param_value>,
@@ -608,6 +610,7 @@ impl ClapAudio {
     fn new(inst: Arc<Instance>, queue: AudioEnd, ins: &[(u32, bool)], outs: &[(u32, bool)], frames: usize) -> Self {
         let (main_in, main_out) = (main_port(ins), main_port(outs));
         let key_port = ins.iter().enumerate().position(|(i, p)| Some(i) != main_in && p.0 > 0);
+        let extra = outs.iter().enumerate().filter(|(i, _)| Some(*i) != main_out).flat_map(|(i, p)| (0..p.0 as usize).map(move |c| (i, c))).collect();
         let mut ins: Vec<Port> = ins.iter().map(|&(c, _)| Port::new(c, frames)).collect();
         let mut outs: Vec<Port> = outs.iter().map(|&(c, _)| Port::new(c, frames)).collect();
         let buffer = |p: &mut Port| clap_audio_buffer { data32: p.ptrs.as_mut_ptr(), data64: std::ptr::null_mut(), channel_count: p.ptrs.len() as u32, latency: 0, constant_mask: 0 };
@@ -622,6 +625,7 @@ impl ClapAudio {
             main_in,
             main_out,
             key_port,
+            extra,
             in_bufs,
             out_bufs,
             params: Vec::with_capacity(MAX_EVENTS),
@@ -635,6 +639,15 @@ impl ClapAudio {
 impl Audio for ClapAudio {
     fn keyed(&self) -> bool {
         self.key_port.is_some()
+    }
+
+    fn extra_pairs(&self) -> usize {
+        self.extra.len().div_ceil(2)
+    }
+
+    fn extra_out(&self, pair: usize, ch: usize) -> Option<&[f32]> {
+        let &(port, c) = self.extra.get(pair * 2 + ch)?;
+        Some(&self.outs.get(port)?.bufs.get(c)?[..])
     }
 
     fn process(&mut self, io: Io, events: &[Event]) {

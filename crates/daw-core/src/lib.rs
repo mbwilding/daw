@@ -31,7 +31,7 @@ pub const VERSION: &str = match option_env!("DAW_VERSION") {
 pub use fx::Builtin;
 pub use plugin::{Blob, PluginRef};
 pub use instrument::{Envelope, Instrument, Sampler, Synth, Wave, Zone, note_name, parse_note};
-pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
+pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, PluginOut, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
 pub use settings::{RecordSettings, AudioSettings, Settings, Theme};
 pub use automation::{AutoItem, Lane, Mode, Target};
 pub use curve::{Curve, Point, Shape};

@@ -673,7 +673,7 @@ impl crate::Driver for Driver {
         }
         for (dir, list) in [(input, &ins), (output, &outs)] {
             for (i, &(main, _)) in list.iter().enumerate() {
-                let on = main || (dir == input && aux == Some(i as i32));
+                let on = main || dir == output || aux == Some(i as i32);
                 unsafe { comp.activateBus(audio, dir, i as i32, on as TBool) };
             }
         }
@@ -917,6 +917,8 @@ struct Vst3Audio {
     main_out: Option<usize>,
     /// The aux input bus that takes a sidechain key.
     key_bus: Option<usize>,
+    /// The output channels past the main bus's, by bus and channel, two to a pair.
+    extra: Vec<(usize, usize)>,
     in_buses: Vec<AudioBusBuffers>,
     out_buses: Vec<AudioBusBuffers>,
     changes: ComWrapper<Changes>,
@@ -946,6 +948,7 @@ impl Vst3Audio {
             main_in: main(ins),
             main_out: main(outs),
             key_bus: None,
+            extra: outs.iter().enumerate().filter(|(i, _)| Some(*i) != main(outs)).flat_map(|(i, b)| (0..b.0 as usize).map(move |c| (i, c))).collect(),
             inst,
             queue,
             started: false,
@@ -983,6 +986,15 @@ impl Vst3Audio {
 impl Audio for Vst3Audio {
     fn keyed(&self) -> bool {
         self.key_bus.is_some()
+    }
+
+    fn extra_pairs(&self) -> usize {
+        self.extra.len().div_ceil(2)
+    }
+
+    fn extra_out(&self, pair: usize, ch: usize) -> Option<&[f32]> {
+        let &(bus, c) = self.extra.get(pair * 2 + ch)?;
+        Some(&self.outs.get(bus)?.bufs.get(c)?[..])
     }
 
     fn process(&mut self, io: Io, events: &[Event]) {

@@ -37,6 +37,14 @@ pub(crate) trait Audio: Send {
     fn keyed(&self) -> bool {
         false
     }
+    /// How many stereo output pairs the plugin has past its main one.
+    fn extra_pairs(&self) -> usize {
+        0
+    }
+    /// Channel `ch` of extra output pair `pair` from the block just processed.
+    fn extra_out(&self, _pair: usize, _ch: usize) -> Option<&[f32]> {
+        None
+    }
     /// Called once on the audio thread before it lets the plugin go.
     fn stop(&mut self) {}
 }
@@ -48,6 +56,8 @@ pub struct Processor {
     output: [Box<[f32]>; 2],
     key: [Box<[f32]>; 2],
     keyed: bool,
+    /// Each extra output pair, interleaved, from the last call.
+    extra: Vec<Box<[f32]>>,
     stopped: bool,
 }
 
@@ -55,7 +65,19 @@ impl Processor {
     pub(crate) fn new(audio: Box<dyn Audio>, max_frames: usize) -> Self {
         let buf = || vec![0.0; max_frames].into_boxed_slice();
         let keyed = audio.keyed();
-        Processor { audio, input: [buf(), buf()], output: [buf(), buf()], key: [buf(), buf()], keyed, stopped: false }
+        let extra = (0..audio.extra_pairs()).map(|_| vec![0.0; max_frames * 2].into_boxed_slice()).collect();
+        Processor { audio, input: [buf(), buf()], output: [buf(), buf()], key: [buf(), buf()], keyed, extra, stopped: false }
+    }
+
+    /// How many stereo output pairs the plugin has past its main one.
+    pub fn extra_pairs(&self) -> usize {
+        self.extra.len()
+    }
+
+    /// Extra output pair `pair`, 0 being the plugin's outputs 3 and 4, interleaved: the first
+    /// `max_frames` of the last call.
+    pub fn extra(&self, pair: usize) -> Option<&[f32]> {
+        self.extra.get(pair).map(|b| &b[..])
     }
 
     /// Whether the plugin takes a sidechain key.
@@ -99,6 +121,16 @@ impl Processor {
             };
             self.audio.process(io, events);
             events = &[];
+            if n == 0 {
+                for (p, out) in self.extra.iter_mut().enumerate() {
+                    for ch in 0..2 {
+                        let src = self.audio.extra_out(p, ch).or_else(|| self.audio.extra_out(p, 0));
+                        for (i, f) in out.as_chunks_mut::<2>().0.iter_mut().take(frames).enumerate() {
+                            f[ch] = src.and_then(|s| s.get(i)).copied().unwrap_or(0.0);
+                        }
+                    }
+                }
+            }
             for (i, f) in chunk.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 *f = [self.output[0][i], self.output[1][i]];
             }

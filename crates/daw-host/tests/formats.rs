@@ -106,6 +106,8 @@ fn exercise(format: Format) {
     audio.process_keyed(&mut buf, &[], Some(&[0.25; 128]));
     assert!((buf[64] - 0.751).abs() < 0.01, "the key reaches the sidechain: {}", buf[64]);
     assert!((run(&mut audio, 1.0) - 0.501).abs() < 0.01, "and leaves with it");
+    assert_eq!((plugin.extra_pairs(), audio.extra_pairs()), (1, 1), "outputs 3 and 4 are found");
+    assert!(audio.extra(0).unwrap()[..128].iter().all(|&v| (v - 1.0).abs() < 1e-6), "and carry the dry input");
 
     plugin.set(0, db(-20.0));
     assert!((run(&mut audio, 1.0) - 0.1).abs() < 0.01, "a change while running reaches the audio thread");
