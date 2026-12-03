@@ -8,6 +8,7 @@ use std::time::Instant;
 
 pub enum Command {
     Graph(Box<Graph>),
+    Mix(Box<crate::graph::Mix>),
     Play,
     Pause,
     Stop,
@@ -25,6 +26,7 @@ pub struct LiveMidi {
 /// Anything the audio thread lets go of, sent back to be dropped elsewhere.
 pub enum Garbage {
     Graph(#[allow(dead_code)] Box<Graph>),
+    Mix(#[allow(dead_code)] Box<crate::graph::Mix>),
     Clip(#[allow(dead_code)] Arc<Clip>),
 }
 
@@ -456,7 +458,7 @@ impl Processor {
             self.spare = Some(old);
         }
         while let Ok(command) = self.commands.peek() {
-            if matches!(command, Command::Graph(_) | Command::Preview(_)) && self.spare.is_some() {
+            if matches!(command, Command::Graph(_) | Command::Mix(_) | Command::Preview(_)) && self.spare.is_some() {
                 break;
             }
             match self.commands.pop() {
@@ -472,6 +474,10 @@ impl Processor {
                     graph.adopt_plugins(&mut self.graph);
                     let old = std::mem::replace(&mut self.graph, graph);
                     self.discard(Garbage::Graph(old));
+                }
+                Ok(Command::Mix(m)) => {
+                    m.apply(&mut self.graph);
+                    self.discard(Garbage::Mix(m));
                 }
                 Ok(Command::Preview(clip)) => {
                     self.preview_at = 0;

@@ -18,6 +18,7 @@ aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md" }
 assert_no_alloc.workspace = true
 clap = { version = "4.6", features = ["derive"] }
 daw-core.workspace = true
+daw-dsp.workspace = true
 daw-engine.workspace = true
 daw-media.workspace = true
 daw-ui.workspace = true

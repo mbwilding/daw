@@ -165,6 +165,10 @@ fn osc(wave: Wave, t: f32, dt: f32) -> f32 {
     }
 }
 
+/// Frames between the synth filter following its envelope: often enough to sound smooth, rare
+/// enough to keep its tan and exp2 off most samples.
+const FILTER_STEP: usize = 8;
+
 fn hz(pitch: f32) -> f32 {
     440.0 * ((pitch - 69.0) / 12.0).exp2()
 }
@@ -330,7 +334,8 @@ impl Voices {
                     let f = hz(v.pitch as f32) * bend;
                     let dt = [f / rate, f * detune / rate];
                     let vel = v.velocity * v.velocity;
-                    for frame in out.as_chunks_mut::<2>().0 {
+                    let (mut g, mut a1) = (0.0, 0.0);
+                    for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                         let a = v.amp.next(&p.amp);
                         let fe = v.filter.next(&p.filter);
                         let mut s = 0.0;
@@ -338,9 +343,11 @@ impl Voices {
                             s += osc(p.wave, v.phase[o], dt[o]);
                             v.phase[o] = (v.phase[o] + dt[o]).fract();
                         }
-                        let fc = (cutoff * (p.filter_env * fe * (0.5 + 0.5 * v.velocity)).exp2()).min(nyquist);
-                        let g = (std::f32::consts::PI * fc / rate).tan();
-                        let a1 = 1.0 / (1.0 + g * (g + p.k));
+                        if i % FILTER_STEP == 0 {
+                            let fc = (cutoff * (p.filter_env * fe * (0.5 + 0.5 * v.velocity)).exp2()).min(nyquist);
+                            g = (std::f32::consts::PI * fc / rate).tan();
+                            a1 = 1.0 / (1.0 + g * (g + p.k));
+                        }
                         let v1 = a1 * (v.ic[0] + g * (s * 0.5 - v.ic[1]));
                         let v2 = v.ic[1] + g * v1;
                         v.ic = [2.0 * v1 - v.ic[0], 2.0 * v2 - v.ic[1]];

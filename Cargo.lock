@@ -1176,6 +1176,7 @@ dependencies = [
  "assert_no_alloc",
  "clap",
  "daw-core",
+ "daw-dsp",
  "daw-engine",
  "daw-media",
  "daw-ui",

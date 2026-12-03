@@ -1,3 +1,4 @@
+mod bench;
 mod render;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
@@ -42,6 +43,29 @@ enum Command {
         /// Run headless from the start, without the window.
         #[arg(long)]
         headless: bool,
+    },
+    /// Measure how fast the engine and media code run, on a busy synthetic session or a
+    /// project, block by block against the time each block has. Use a release build.
+    Bench {
+        /// A project to measure instead of the synthetic session.
+        project: Option<PathBuf>,
+        /// Audio tracks in the synthetic session, each with four effects.
+        #[arg(long, default_value_t = 48)]
+        tracks: usize,
+        /// Synth tracks playing chords in the synthetic session.
+        #[arg(long, default_value_t = 8)]
+        synths: usize,
+        /// Seconds of the synthetic session to play.
+        #[arg(long, default_value_t = 30.0)]
+        seconds: f64,
+        #[arg(long, default_value_t = 48_000)]
+        rate: u32,
+        /// Frames per block, as the audio device's buffer size.
+        #[arg(long, default_value_t = 256)]
+        block: usize,
+        /// Also write the numbers to this JSON file.
+        #[arg(long)]
+        json: Option<PathBuf>,
     },
     /// List the plugins in one file, for a scan that keeps each plugin in its own process.
     #[command(hide = true)]
@@ -128,6 +152,13 @@ fn main() -> ExitCode {
     };
     match cli.command {
         Some(Command::Render { project, out, rate, format }) => match render::run(&project, &out, rate, format) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
+        Some(Command::Bench { project, tracks, synths, seconds, rate, block, json }) => match bench::run(&bench::Options { project, tracks, synths, seconds, rate, block: block.clamp(16, daw_engine::MAX_BLOCK * 16), json }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("{e}");

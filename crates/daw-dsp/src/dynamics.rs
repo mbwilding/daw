@@ -1,6 +1,12 @@
 //! Compressor, gate, limiter and saturation.
 
 use crate::{coeff, db};
+
+/// Decibels to gain through exp2, quicker than powf.
+#[inline]
+fn db_fast(db: f32) -> f32 {
+    (db * 0.166_096_4).exp2()
+}
 use daw_core::fx;
 
 #[derive(Default)]
@@ -39,12 +45,19 @@ impl Compressor {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
+        let quiet = db_fast(self.threshold - self.knee / 2.0);
+        let makeup = db_fast(self.makeup);
         for frame in buf.as_chunks_mut::<2>().0 {
-            let level = 20.0 * frame[0].abs().max(frame[1].abs()).max(1e-9).log10();
-            let target = self.curve(level);
+            let peak = frame[0].abs().max(frame[1].abs());
+            let target = if peak < quiet { 0.0 } else { self.curve(6.020_6 * peak.max(1e-9).log2()) };
             let a = if target < self.env { self.attack } else { self.release };
             self.env = a * self.env + (1.0 - a) * target;
-            let g = db(self.env + self.makeup);
+            let g = if self.env > -1e-4 {
+                self.env = self.env.min(0.0);
+                makeup
+            } else {
+                db_fast(self.env + self.makeup)
+            };
             frame[0] *= g;
             frame[1] *= g;
         }
@@ -103,15 +116,40 @@ pub struct Limiter {
     ceiling: f32,
     release: f32,
     delay: Vec<[f32; 2]>,
-    needed: Vec<f32>,
     at: usize,
     env: f32,
+    /// The gains the look-ahead window needs, as a queue rising from front to back, so its
+    /// lowest is at the front: each with the sample count it leaves the window at.
+    window: Vec<(f32, u64)>,
+    front: usize,
+    len: usize,
+    count: u64,
 }
 
 impl Limiter {
     pub fn new(rate: f32) -> Self {
         let n = ((0.0015 * rate) as usize).max(1);
-        Limiter { input: 1.0, ceiling: 1.0, release: 0.0, delay: vec![[0.0; 2]; n], needed: vec![1.0; n], at: 0, env: 1.0 }
+        Limiter { input: 1.0, ceiling: 1.0, release: 0.0, delay: vec![[0.0; 2]; n], at: 0, env: 1.0, window: vec![(1.0, 0); n + 2], front: 0, len: 0, count: 0 }
+    }
+
+    /// The lowest gain needed over the last `delay.len() + 1` samples, `g` the newest.
+    #[inline]
+    fn lowest(&mut self, g: f32) -> f32 {
+        let cap = self.window.len();
+        let span = self.delay.len() as u64 + 1;
+        let back = |s: &Self| (s.front + s.len - 1) % cap;
+        while self.len > 0 && self.window[back(self)].0 >= g {
+            self.len -= 1;
+        }
+        let at = (self.front + self.len) % cap;
+        self.window[at] = (g, self.count + span);
+        self.len += 1;
+        self.count += 1;
+        while self.window[self.front].1 < self.count {
+            self.front = (self.front + 1) % cap;
+            self.len -= 1;
+        }
+        self.window[self.front].0
     }
 
     pub fn configure(&mut self, l: &fx::Limiter, rate: f32) {
@@ -129,10 +167,9 @@ impl Limiter {
         for frame in buf.as_chunks_mut::<2>().0 {
             let x = [frame[0] * self.input, frame[1] * self.input];
             let peak = x[0].abs().max(x[1].abs());
-            let leaving = std::mem::replace(&mut self.needed[self.at], if peak > self.ceiling { self.ceiling / peak } else { 1.0 });
+            let target = self.lowest(if peak > self.ceiling { self.ceiling / peak } else { 1.0 });
             let out = std::mem::replace(&mut self.delay[self.at], x);
-            self.at = (self.at + 1) % n;
-            let target = self.needed.iter().fold(leaving, |m, &g| m.min(g));
+            self.at = if self.at + 1 == n { 0 } else { self.at + 1 };
             self.env = if target < self.env { target } else { target + (self.env - target) * self.release };
             frame[0] = out[0] * self.env;
             frame[1] = out[1] * self.env;
@@ -142,6 +179,19 @@ impl Limiter {
     pub fn reduction_db(&self) -> f32 {
         20.0 * self.env.max(1e-6).log10()
     }
+}
+
+/// tanh to within a ten-thousandth, from Lambert's continued fraction: much quicker than the
+/// library's.
+#[inline]
+pub(crate) fn tanh(x: f32) -> f32 {
+    if x.abs() >= 4.97 {
+        return x.signum();
+    }
+    let x2 = x * x;
+    let p = x * (135_135.0 + x2 * (17_325.0 + x2 * (378.0 + x2)));
+    let q = 135_135.0 + x2 * (62_370.0 + x2 * (3_150.0 + x2 * 28.0));
+    (p / q).clamp(-1.0, 1.0)
 }
 
 #[derive(Default)]
@@ -166,7 +216,7 @@ impl Saturation {
     pub fn process(&mut self, buf: &mut [f32]) {
         for frame in buf.as_chunks_mut::<2>().0 {
             for (c, x) in frame.iter_mut().enumerate() {
-                let y = (*x * self.drive).tanh();
+                let y = tanh(*x * self.drive);
                 self.low[c] += self.lp * (y - self.low[c]);
                 let high = y - self.low[c];
                 let toned = self.low[c] * (1.0 - self.tilt) + high * (1.0 + self.tilt);
@@ -180,6 +230,29 @@ impl Saturation {
 mod tests {
     use super::*;
     use crate::test::*;
+
+    #[test]
+    fn the_quick_tanh_matches_the_librarys() {
+        for i in -8000..=8000 {
+            let x = i as f32 / 1000.0;
+            assert!((tanh(x) - x.tanh()).abs() < 1e-4, "tanh({x}) = {} not {}", tanh(x), x.tanh());
+        }
+    }
+
+    #[test]
+    fn the_limiters_window_finds_the_lowest_gain_it_holds() {
+        let mut l = Limiter::new(4_000.0);
+        let n = l.delay.len() + 1;
+        let mut seed = 7u32;
+        let mut seen = Vec::new();
+        for _ in 0..2000 {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let g = (seed >> 8) as f32 / (1 << 24) as f32;
+            seen.push(g);
+            let want = seen[seen.len().saturating_sub(n)..].iter().copied().fold(f32::MAX, f32::min);
+            assert_eq!(l.lowest(g), want);
+        }
+    }
 
     #[test]
     fn the_compressor_settles_to_its_ratio_above_the_threshold() {

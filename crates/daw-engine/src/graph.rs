@@ -71,6 +71,109 @@ pub struct Node {
     pub latency: usize,
 }
 
+/// New mix settings for the running graph when nothing else changed: fader, pan, mute and solo,
+/// send levels and built-in effect settings, so the graph isn't built again.
+pub struct Mix {
+    pub generation: u64,
+    pub master: [f32; 2],
+    pub master_fx: Vec<Option<daw_core::Builtin>>,
+    /// By track index.
+    pub nodes: Vec<NodeMix>,
+}
+
+pub struct NodeMix {
+    pub gain: [f32; 2],
+    pub audible: bool,
+    pub volume_db: f32,
+    pub pan: f32,
+    /// Each send's gain, by the index of the track it goes to.
+    pub sends: Vec<(usize, [f32; 2])>,
+    /// Each chain slot's built-in settings.
+    pub fx: Vec<Option<daw_core::Builtin>>,
+}
+
+impl Mix {
+    pub fn new(project: &Project, generation: u64) -> Mix {
+        let gains = |db: f32, pan: f32| {
+            let g = mix::db_to_gain(db);
+            let [l, r] = mix::pan_gains(pan);
+            [g * l, g * r]
+        };
+        let nodes = project.tracks[..project.tracks.len().min(MAX_TRACKS)]
+            .iter()
+            .map(|t| NodeMix {
+                gain: gains(t.volume_db, t.pan),
+                audible: mix::audible(project, t.id),
+                volume_db: t.volume_db,
+                pan: t.pan,
+                sends: t.sends.iter().filter(|s| !s.mute).filter_map(|s| Some((project.index_of(s.to)?, gains(s.level_db, s.pan)))).collect(),
+                fx: t.fx.iter().map(|s| s.builtin).collect(),
+            })
+            .collect();
+        Mix { generation, master: gains(project.master.volume_db, project.master.pan), master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), nodes }
+    }
+
+    /// Put these settings into the running graph. Never allocates.
+    pub fn apply(&self, g: &mut Graph) {
+        g.generation = self.generation;
+        g.master = self.master;
+        configure(&mut g.master_fx, &self.master_fx);
+        for node in g.nodes.iter_mut() {
+            let Some(n) = self.nodes.get(node.slot) else { continue };
+            node.gain = n.gain;
+            node.audible = n.audible;
+            node.volume_db = n.volume_db;
+            node.pan = n.pan;
+            for s in node.sends.iter_mut() {
+                if let Some(&(_, gain)) = n.sends.iter().find(|(to, _)| *to == s.slot) {
+                    s.gain = gain;
+                }
+            }
+            configure(&mut node.fx, &n.fx);
+        }
+    }
+}
+
+fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>]) {
+    for (k, stage) in chain.iter_mut() {
+        if let (Stage::Builtin(fx), Some(Some(b))) = (stage, settings.get(*k))
+            && fx.settings() != b
+        {
+            fx.configure(b);
+        }
+    }
+}
+
+/// Whether `a` and `b` differ only in what a [`Mix`] carries, so the running graph can take
+/// the change without being built again.
+pub fn mix_only(a: &Project, b: &Project) -> bool {
+    let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
+        x.id == y.id && x.bypass == y.bypass && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(std::mem::discriminant) == y.builtin.as_ref().map(std::mem::discriminant)
+    };
+    let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
+    let track = |x: &daw_core::Track, y: &daw_core::Track| {
+        x.id == y.id
+            && x.parent == y.parent
+            && x.armed == y.armed
+            && x.monitor == y.monitor
+            && x.input == y.input
+            && x.midi_out == y.midi_out
+            && x.instrument == y.instrument
+            && x.items == y.items
+            && x.automation == y.automation
+            && chain(&x.fx, &y.fx)
+            && x.sends.len() == y.sends.len()
+            && x.sends.iter().zip(&y.sends).all(|(s, t)| s.to == t.to && s.pre_fader == t.pre_fader && s.mute == t.mute)
+    };
+    a.tempo == b.tempo
+        && a.loop_range == b.loop_range
+        && a.looping == b.looping
+        && a.metronome == b.metronome
+        && chain(&a.master.fx, &b.master.fx)
+        && a.tracks.len() == b.tracks.len()
+        && a.tracks.iter().zip(&b.tracks).all(|(x, y)| track(x, y))
+}
+
 /// A fixed delay in frames, for plugin delay compensation.
 pub struct Delay {
     buf: Box<[[f32; 2]]>,

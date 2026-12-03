@@ -63,9 +63,31 @@ pub struct Engine {
     /// Why a plugin slot couldn't start, by instance key, until the catalog changes.
     failed: HashMap<u64, String>,
     latency: usize,
+    /// What the running graph was built from, so a change to the mix alone can skip building
+    /// it again: the project, the clips it found and the metronome.
+    built: Option<Built>,
+    builds: u64,
     /// Plugins changed since their settings were last written to the project.
     stale: HashSet<u64>,
     plugins_changed: bool,
+}
+
+struct Built {
+    project: Project,
+    found: Vec<usize>,
+    metronome: daw_core::settings::Metronome,
+}
+
+/// Which clip each item, sampler zone and metronome sound found, by address, to tell when one
+/// arrives or changes.
+fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
+    let items = project.tracks.iter().flat_map(|t| t.items.iter().filter_map(|i| i.audio_key()));
+    let zones = project.tracks.iter().filter_map(|t| match &t.instrument {
+        Some(daw_core::Instrument::Sampler(s)) => Some(s.zones.iter().map(|z| z.path.clone())),
+        _ => None,
+    });
+    let clicks = metronome.samples().map(Path::to_path_buf);
+    items.chain(zones.flatten()).chain(clicks).map(|p| clips(&p).map_or(0, |c| Arc::as_ptr(&c) as usize)).collect()
 }
 
 /// Load a slot's plugin, bring back its saved settings and start it.
@@ -136,6 +158,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         plugins: HashMap::new(),
         failed: HashMap::new(),
         latency: 0,
+        built: None,
+        builds: 0,
         stale: HashSet::new(),
         plugins_changed: false,
     };
@@ -249,6 +273,11 @@ impl Engine {
         self.generation
     }
 
+    /// How many times a sync has built the graph, rather than only changing its mix.
+    pub fn builds(&self) -> u64 {
+        self.builds
+    }
+
     /// Frames of plugin latency on the longest path to the output, as of the last sync.
     pub fn latency(&self) -> usize {
         self.latency
@@ -258,6 +287,19 @@ impl Engine {
     /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
     pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
         self.generation += 1;
+        let found = found(project, &self.metronome, &clips);
+        if let Some(b) = &self.built
+            && b.found == found
+            && b.metronome == self.metronome
+            && graph::mix_only(&b.project, project)
+        {
+            let m = graph::Mix::new(project, self.generation);
+            self.built = Some(Built { project: project.clone(), found, metronome: self.metronome.clone() });
+            self.send(Command::Mix(Box::new(m)));
+            return;
+        }
+        self.built = Some(Built { project: project.clone(), found, metronome: self.metronome.clone() });
+        self.builds += 1;
         let rate = self.sample_rate();
         let (hosted, failed, catalog) = (&mut self.plugins, &mut self.failed, &self.catalog);
         let mut seen = HashSet::new();
@@ -375,6 +417,7 @@ impl Engine {
     pub fn set_catalog(&mut self, catalog: daw_host::Catalog) {
         self.catalog = catalog;
         self.failed.clear();
+        self.built = None;
     }
 
     /// The running plugin in a slot, by its instance key.
@@ -638,6 +681,41 @@ mod tests {
 
     pub(super) fn peak(buf: &[f32]) -> f32 {
         buf.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn a_mix_change_reaches_the_running_graph_without_building_it_again() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap()));
+        p.tracks.push(t);
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(dc.clone()));
+        engine.play();
+        let level = |proc: &mut Processor| run(proc, 4_800)[9_000];
+        let full = level(&mut proc);
+        p.tracks[0].volume_db = -6.0;
+        engine.sync(&p, |_| Some(dc.clone()));
+        let quieter = level(&mut proc);
+        assert!((quieter / full - daw_core::mix::db_to_gain(-6.0)).abs() < 1e-3, "{quieter} against {full}");
+        if let Some(daw_core::Builtin::Saturation(s)) = p.tracks[0].fx[0].builtin.as_mut() {
+            s.output_db = -6.0;
+        }
+        engine.sync(&p, |_| Some(dc.clone()));
+        let both = level(&mut proc);
+        assert!((both / quieter - daw_core::mix::db_to_gain(-6.0)).abs() < 1e-3, "{both} against {quieter}");
+        p.tracks[0].solo = true;
+        p.tracks[0].mute = true;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert_eq!(level(&mut proc), 0.0);
+        assert_eq!(engine.builds(), 1, "only the first sync built the graph");
+        p.tracks[0].items[0].gain_db = -3.0;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert_eq!(engine.builds(), 2, "a change to an item builds it again");
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.builds(), 3, "so does a clip going missing");
     }
 
     #[test]
