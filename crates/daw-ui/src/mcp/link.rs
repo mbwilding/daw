@@ -106,41 +106,40 @@ fn client(stream: TcpStream, tx: &Sender<Request>, wake: &Waker, expected: &str)
 
 const HELLO: &str = "daw";
 
-/// Connect to an open window, if there is one and it answers.
-pub fn attach() -> Option<TcpStream> {
-    let (port, token) = read(&file()?)?;
-    let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(500)).ok()?;
-    writeln!(stream, "{token}").ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    let mut hello = [0u8; HELLO.len() + 1];
-    std::io::Read::read_exact(&mut stream, &mut hello).ok()?;
-    if &hello[..HELLO.len()] != HELLO.as_bytes() {
-        return None;
-    }
-    stream.set_read_timeout(None).ok()?;
-    Some(stream)
+/// A connection to an open window.
+pub struct Window {
+    to: TcpStream,
+    from: BufReader<TcpStream>,
 }
 
-/// Pass stdin to the window and its answers to stdout until either side closes.
-pub fn relay(stream: TcpStream) {
-    let Ok(back) = stream.try_clone() else { return };
-    std::thread::spawn(move || {
-        let mut out = std::io::stdout().lock();
-        for line in BufReader::new(back).lines() {
-            let Ok(line) = line else { break };
-            if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
-                break;
-            }
+impl Window {
+    /// Connect to an open window, if there is one and it answers.
+    pub fn attach() -> Option<Window> {
+        let (port, token) = read(&file()?)?;
+        let mut stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(500)).ok()?;
+        writeln!(stream, "{token}").ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        let mut hello = [0u8; HELLO.len() + 1];
+        std::io::Read::read_exact(&mut stream, &mut hello).ok()?;
+        if &hello[..HELLO.len()] != HELLO.as_bytes() {
+            return None;
         }
-        eprintln!("daw: the window closed");
-        std::process::exit(0);
-    });
-    let mut to = stream;
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        if writeln!(to, "{line}").and_then(|_| to.flush()).is_err() {
-            break;
-        }
+        stream.set_read_timeout(None).ok()?;
+        Some(Window { from: BufReader::new(stream.try_clone().ok()?), to: stream })
     }
-    let _ = to.shutdown(std::net::Shutdown::Both);
+
+    /// Send one line of MCP and wait for the answer when it gets one. An error means the
+    /// window has gone.
+    pub fn send(&mut self, line: &str, answered: bool) -> std::io::Result<Option<String>> {
+        writeln!(self.to, "{line}")?;
+        self.to.flush()?;
+        if !answered {
+            return Ok(None);
+        }
+        let mut answer = String::new();
+        if self.from.read_line(&mut answer)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(Some(answer.trim_end().to_string()))
+    }
 }

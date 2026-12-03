@@ -3,7 +3,7 @@
 ## Rules
 
 - **One binary.** The project only ever needs `daw` to run. Anything that needs its own process is a subcommand of it (`daw mcp`, `daw render`, the hidden `daw scan-plugin`) or a thread. Never add another binary or a shipped runtime dependency. Test-only artefacts such as `daw-testplug` are fine.
-- **Everything over MCP.** `daw mcp` serves MCP over stdio. It drives the open window live when there is one, otherwise it runs headless with the same state and engine. `.mcp.json` registers it with Claude Code. Every feature, now and later, must be reachable through it:
+- **Everything over MCP.** `daw mcp` serves MCP over stdio. It drives the open window live, looking for one on every call. With no window the tools say so; it runs headless (same state and engine) only through the `headless` tool or `--headless`, which Claude uses only when the user asks. `.mcp.json` registers it with Claude Code. Every feature, now and later, must be reachable through it:
   - project changes are `daw_core::Edit` variants, and the `edit` tool's schema is derived from that enum;
   - app actions are menu items with a `Cmd` in `views/menus.rs`, which the `command` tool lists and runs (a test fails if a menu item has no `Cmd`);
   - anything else gets a tool in `crates/daw-ui/src/mcp/tools.rs` with a typed argument struct, so its schema is derived too.

@@ -58,13 +58,14 @@ pub fn all() -> Vec<Tool> {
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
-        tool("plugin_params", "Read a loaded plugin's parameters, set some, or open its own window.", plugin_params),
+        tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx.", plugin_params),
         tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
         tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
+        tool("headless", "Run the daw without its window, with the same project, engine and tools. Only call this when the user asks to work without the window: when no window is open the other tools say so, and the user should usually open daw instead. Optionally open a project.", headless),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
     ]
 }
@@ -502,7 +503,10 @@ pub struct PluginParams {
 fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, String> {
     let owner = track(s, a.track)?;
     let f = s.chain(owner).get(a.slot).ok_or(format!("no effect in slot {}", a.slot))?.clone();
-    let r = f.plugin.as_ref().ok_or(format!("{} is built in: change it with edit SetFx", f.name))?;
+    if let Some(b) = f.builtin {
+        return builtin_params(s, owner, a, &f.name, b);
+    }
+    let r = f.plugin.as_ref().ok_or(format!("{} has nothing to set", f.name))?;
     if let Some(why) = s.plugin_problem(&f) {
         return Err(why.to_string());
     }
@@ -581,6 +585,61 @@ pub enum DockName {
     Analyser,
     /// The log and engine numbers. Debug builds only show its tab.
     Console,
+}
+
+/// `plugin_params` for a built-in effect: its settings live in the project, so a change is an
+/// undoable edit of the chain.
+fn builtin_params(s: &mut State, owner: Option<TrackId>, a: PluginParams, name: &str, mut b: daw_core::Builtin) -> Result<Value, String> {
+    if a.open_editor {
+        return Err(format!("{name} is built in: it has no window of its own, so show it with view"));
+    }
+    let params = b.params();
+    for set in &a.set {
+        let index = match &set.param {
+            ParamRef::Index(i) => *i,
+            ParamRef::Name(n) => params.iter().position(|p| p.name.eq_ignore_ascii_case(n)).ok_or(format!("{name} has no parameter {n:?}"))?,
+        };
+        let p = params.get(index).ok_or(format!("{name} has no parameter {index}"))?;
+        b.set(index, if a.normalised { p.denormalise(set.value as f32) } else { set.value as f32 });
+    }
+    if !a.set.is_empty() {
+        let mut fx = s.chain(owner).to_vec();
+        fx[a.slot].builtin = Some(b);
+        s.try_edit("Set parameters", Edit::SetFx { owner, fx }).map_err(|e| e.to_string())?;
+    }
+    let list: Vec<Value> = params
+        .iter()
+        .enumerate()
+        .map(|(index, p)| {
+            let v = b.get(index).unwrap_or(p.default);
+            json!({
+                "index": index,
+                "name": p.name,
+                "value": if a.normalised { p.normalise(v) } else { v },
+                "min": if a.normalised { 0.0 } else { p.min },
+                "max": if a.normalised { 1.0 } else { p.max },
+                "text": p.format(v),
+            })
+        })
+        .collect();
+    Ok(json!({ "name": name, "builtin": true, "params": list }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct HeadlessArgs {
+    /// A project to open.
+    #[serde(default)]
+    project: Option<PathBuf>,
+}
+
+fn headless(s: &mut State, a: HeadlessArgs, cx: &mut Ctx) -> Result<Value, String> {
+    if cx.tx.is_some() {
+        return Err("The daw window is open, so everything already goes to it live".into());
+    }
+    if let Some(p) = a.project {
+        s.try_open(&p)?;
+    }
+    Ok(json!({ "headless": true, "project": s.path }))
 }
 
 /// A metronome sound's change. An empty `sample` goes back to the tone.

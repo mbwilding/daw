@@ -1,6 +1,6 @@
-//! The app's own MCP server. `daw mcp` speaks MCP over stdin and stdout: through the open
-//! window when there is one, so its changes show live, or headless with the same state, engine
-//! and tools when there isn't.
+//! The app's own MCP server. `daw mcp` speaks MCP over stdin and stdout through the open
+//! window, so its changes show live. It runs headless, with the same state, engine and tools,
+//! only when asked.
 
 mod link;
 mod rpc;
@@ -41,25 +41,10 @@ pub fn handle(s: &mut State, line: &str) -> Option<String> {
     rpc::handle(s, line, &mut Ctx { tx: None, quit: false })
 }
 
-/// `daw mcp`.
+/// `daw mcp`. Each call goes to the open window, found afresh when there isn't one yet, so
+/// changes show live. With no window the tools say so, and nothing runs headless unless asked:
+/// by `--headless`, or the headless tool, which Claude calls only when the user wants it.
 pub fn serve(project: Option<PathBuf>, headless: bool) -> ExitCode {
-    if !headless && let Some(stream) = link::attach() {
-        eprintln!("daw: driving the open window");
-        link::relay(stream);
-        return ExitCode::SUCCESS;
-    }
-    eprintln!("daw: running headless");
-    run_headless(project);
-    ExitCode::SUCCESS
-}
-
-enum Msg {
-    Line(String),
-    Wake,
-    End,
-}
-
-fn run_headless(project: Option<PathBuf>) {
     let mut out = protocol_out();
     let (tx, rx) = mpsc::channel();
     let lines = tx.clone();
@@ -72,33 +57,104 @@ fn run_headless(project: Option<PathBuf>) {
         }
         let _ = lines.send(Msg::End);
     });
-    let mut s = State::new();
-    crate::app::boot(&mut s, std::sync::Arc::new(move || drop(tx.send(Msg::Wake))));
-    if let Some(p) = project
-        && let Err(e) = s.try_open(&p)
-    {
-        eprintln!("daw: {e}");
+    let wake: rune_ui::Waker = std::sync::Arc::new(move || drop(tx.send(Msg::Wake)));
+    let mut route = Route { live: None, window: None, project, wake };
+    if headless {
+        route.start_headless();
     }
     let start = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(30)) {
             Ok(Msg::Line(line)) if !line.trim().is_empty() => {
-                let mut cx = Ctx { tx: None, quit: false };
-                if let Some(text) = rpc::handle(&mut s, &line, &mut cx)
+                let (answer, quit) = route.answer(&line);
+                if let Some(text) = answer
                     && writeln!(out, "{text}").and_then(|_| out.flush()).is_err()
                 {
                     break;
                 }
-                if cx.quit {
+                if quit {
                     break;
                 }
             }
             Ok(Msg::End) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             _ => {}
         }
-        crate::app::tick(&mut s, start.elapsed().as_secs_f64());
+        if let Some(s) = route.live.as_mut() {
+            crate::app::tick(s, start.elapsed().as_secs_f64());
+        }
     }
-    s.capture_plugins();
+    if let Some(s) = route.live.as_mut() {
+        s.capture_plugins();
+    }
+    ExitCode::SUCCESS
+}
+
+enum Msg {
+    Line(String),
+    Wake,
+    End,
+}
+
+struct Route {
+    /// The app running headless, once asked for.
+    live: Option<State>,
+    window: Option<link::Window>,
+    /// The project to open when headless starts.
+    project: Option<PathBuf>,
+    wake: rune_ui::Waker,
+}
+
+impl Route {
+    fn start_headless(&mut self) -> &mut State {
+        eprintln!("daw: running headless");
+        let mut s = State::new();
+        crate::app::boot(&mut s, self.wake.clone());
+        if let Some(p) = self.project.take()
+            && let Err(e) = s.try_open(&p)
+        {
+            eprintln!("daw: {e}");
+        }
+        self.live.insert(s)
+    }
+
+    /// Answer a line, and whether to stop.
+    fn answer(&mut self, line: &str) -> (Option<String>, bool) {
+        if self.live.is_some() {
+            return self.headless(line);
+        }
+        if self.window.is_none() {
+            self.window = link::Window::attach();
+            if self.window.is_some() {
+                eprintln!("daw: driving the open window");
+            }
+        }
+        let answered = serde_json::from_str::<serde_json::Value>(line).map_or(true, |m| m.get("id").is_some());
+        if let Some(w) = self.window.as_mut() {
+            match w.send(line, answered) {
+                Ok(answer) => return (answer, false),
+                Err(_) => {
+                    eprintln!("daw: the window closed");
+                    self.window = None;
+                }
+            }
+        }
+        if asks_for_headless(line) {
+            self.start_headless();
+            return self.headless(line);
+        }
+        (rpc::idle(line), false)
+    }
+
+    fn headless(&mut self, line: &str) -> (Option<String>, bool) {
+        let Some(s) = self.live.as_mut() else { return (None, false) };
+        let mut cx = Ctx { tx: None, quit: false };
+        let answer = rpc::handle(s, line, &mut cx);
+        (answer, cx.quit)
+    }
+}
+
+fn asks_for_headless(line: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|m| m["method"] == "tools/call" && m["params"]["name"] == "headless")
 }
 
 /// Keep stdout for MCP alone: anything else printing to it, such as a plugin, goes to stderr.
@@ -203,6 +259,41 @@ mod tests {
         assert!(call(&mut s, "file", json!({ "action": "open" })).0);
         assert_eq!(ask(&mut s, 2, "tools/call", json!({ "name": "nope" }))["error"]["code"], -32602);
         assert_eq!(ask(&mut s, 3, "nope", json!({}))["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn built_in_effect_parameters_are_read_and_set_by_name_and_undo() {
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id.0;
+        assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "Compressor" })).0);
+        let (err, text) = call(&mut s, "plugin_params", json!({ "track": id, "slot": 0, "set": [{ "param": "ratio", "value": 6.0 }, { "param": 0, "value": -30.0 }] }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["params"][1]["value"], 6.0);
+        assert_eq!(v["params"][0]["value"], -30.0);
+        let Some(daw_core::Builtin::Compressor(c)) = s.project.tracks[0].fx[0].builtin else { panic!("a compressor") };
+        assert_eq!((c.ratio, c.threshold_db), (6.0, -30.0));
+        assert!(call(&mut s, "plugin_params", json!({ "track": id, "slot": 0, "set": [{ "param": "nope", "value": 1.0 }] })).0);
+        assert_eq!(s.history.undo_label(), Some("Set parameters"));
+        let (err, text) = call(&mut s, "undo", json!({}));
+        assert!(!err, "{text}");
+        let Some(daw_core::Builtin::Compressor(c)) = s.project.tracks[0].fx[0].builtin else { panic!("a compressor") };
+        assert_ne!((c.ratio, c.threshold_db), (6.0, -30.0), "one undo puts both back");
+    }
+
+    #[test]
+    fn with_no_window_the_tools_say_so_and_the_protocol_still_answers() {
+        let list: Value = serde_json::from_str(&rpc::idle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string()).unwrap()).unwrap();
+        assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "headless"));
+        let r: Value = serde_json::from_str(&rpc::idle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "get_state" } }).to_string()).unwrap()).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(r["result"]["content"][0]["text"], rpc::NO_WINDOW);
+        assert!(rpc::idle(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string()).is_none());
+        assert!(super::asks_for_headless(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "headless" } }).to_string()));
+        let mut s = State::new();
+        let (err, text) = call(&mut s, "headless", json!({}));
+        assert!(!err, "{text}");
     }
 
     #[test]
