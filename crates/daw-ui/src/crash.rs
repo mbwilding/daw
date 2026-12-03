@@ -65,7 +65,7 @@ fn unseen_in(dir: &std::path::Path) -> Vec<PathBuf> {
     if !new.is_empty() {
         let _ = std::fs::write(&mark, b"");
     }
-    new.sort_by(|a, b| b.0.cmp(&a.0));
+    new.sort_by_key(|e| std::cmp::Reverse(e.0));
     new.into_iter().map(|(_, p)| p).collect()
 }
 
