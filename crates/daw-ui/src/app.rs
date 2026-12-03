@@ -64,6 +64,8 @@ pub struct State {
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
     pub grid: u32,
+    /// Times move to the grid's lines.
+    pub snap: bool,
     pub bars: f32,
     /// The first bar in view.
     pub view: f64,
@@ -143,6 +145,7 @@ impl State {
             renaming: None,
             rename: TextEdit::new(""),
             grid: 16,
+            snap: true,
             bars: 32.0,
             view: 0.0,
             cursor: 0.0,
@@ -845,6 +848,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ if e.is_command('b') => s.toggle_browser(),
         _ if e.is_command('j') => s.toggle_dock(),
         Key::Text(t) if t.eq_ignore_ascii_case("l") && !m.cmd => s.toggle_loop(),
+        Key::Text(t) if t.eq_ignore_ascii_case("g") && !m.cmd && !m.ctrl => s.snap = !s.snap,
         Key::Text(t) if t.eq_ignore_ascii_case("r") && !m.cmd && !m.ctrl => s.toggle_record(),
         Key::Text(t) if t.eq_ignore_ascii_case("m") && m.ctrl && m.shift => s.toggle_metronome(),
         _ => return false,

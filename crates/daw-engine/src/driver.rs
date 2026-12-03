@@ -213,6 +213,7 @@ where
     T: SizedSample,
     f32: FromSample<T>,
 {
+    let watch = shared.clone();
     let mut scratch = vec![0.0f32; 8192 * channels];
     device
         .build_input_stream(
@@ -232,7 +233,13 @@ where
                     }
                 });
             },
-            |err| eprintln!("audio input error: {err}"),
+            move |err: cpal::Error| {
+                if err.kind() != cpal::ErrorKind::Xrun {
+                    eprintln!("audio input error: {err}");
+                } else if watch.recording.load(Ordering::Relaxed) {
+                    watch.dropouts.fetch_add(1, Ordering::Relaxed);
+                }
+            },
             None,
         )
         .map_err(|e| e.to_string())

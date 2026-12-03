@@ -85,6 +85,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plugins…" } else { "Rescan plugins" }).enabled(s.plugin_scan.is_none()))
             .item(item("plugin-pictures", if s.picture_run.is_some() { "Taking plugin pictures…" } else { "Take plugin pictures" }).enabled(s.picture_run.is_none()))
             .separator()
+            .item(shortcut(item("snap", "Snap to grid"), "G").checked(s.snap))
             .submenu("Grid", PopupMenu::picker([("4", "1/4"), ("8", "1/8"), ("16", "1/16"), ("32", "1/32")], &s.grid.to_string()))
             .submenu(
                 "Theme",
@@ -143,6 +144,7 @@ pub enum Cmd {
     Punch,
     Record,
     Grid(u32),
+    Snap,
     Theme(daw_core::Theme),
     Rename,
     Delete,
@@ -192,6 +194,7 @@ impl Cmd {
             "punch" => Cmd::Punch,
             "record" => Cmd::Record,
             "4" | "8" | "16" | "32" => Cmd::Grid(id.parse().ok()?),
+            "snap" => Cmd::Snap,
             "theme-system" => Cmd::Theme(daw_core::Theme::System),
             "theme-dark" => Cmd::Theme(daw_core::Theme::Dark),
             "theme-light" => Cmd::Theme(daw_core::Theme::Light),
@@ -284,6 +287,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::Record => s.toggle_record(),
         Cmd::Grid(g) => s.grid = g,
+        Cmd::Snap => s.snap = !s.snap,
         Cmd::Theme(t) => {
             s.settings.theme = t;
             s.save_settings();

@@ -132,6 +132,7 @@ impl State {
             None
         };
         let overruns = engine.overruns();
+        let dropouts = engine.dropouts();
         let rec = self.recording.take().expect("checked above");
         let mut edits = Vec::new();
         match done {
@@ -144,6 +145,9 @@ impl State {
         if count > 0 {
             self.edit("Record", Edit::Batch(edits));
             self.notice = Some(if count == 1 { "Recorded 1 track".into() } else { format!("Recorded {count} tracks") });
+        }
+        if dropouts > 0 {
+            self.notice = Some(format!("The audio input dropped samples {dropouts} time(s) while recording; a larger buffer in Options › Audio device may help"));
         }
         if overruns > 0 {
             self.notice = Some(format!("The disk fell behind {overruns} times while recording; the take has gaps"));

@@ -131,11 +131,17 @@ fn step(s: &State) -> f64 {
 }
 
 fn snap(s: &State, f: &Frame, beat: f64) -> f64 {
+    if !s.snap {
+        return beat;
+    }
     let step = step(s);
     ((f.anchor + beat) / step).round() * step - f.anchor
 }
 
 fn snap_down(s: &State, f: &Frame, beat: f64) -> f64 {
+    if !s.snap {
+        return beat;
+    }
     let step = step(s);
     ((f.anchor + beat) / step).floor() * step - f.anchor
 }

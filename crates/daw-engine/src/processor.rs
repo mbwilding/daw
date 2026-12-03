@@ -69,6 +69,8 @@ pub(crate) struct Shared {
     pub capturing: AtomicBool,
     pub rec_start: AtomicI64,
     pub overruns: AtomicU64,
+    /// Times the input device dropped samples while recording.
+    pub dropouts: AtomicU64,
     /// Keep live MIDI played while rolling, for recording.
     pub midi_recording: AtomicBool,
     pub epoch: Instant,
@@ -108,6 +110,7 @@ impl Shared {
             capturing: AtomicBool::new(false),
             rec_start: AtomicI64::new(i64::MIN),
             overruns: AtomicU64::new(0),
+            dropouts: AtomicU64::new(0),
             midi_recording: AtomicBool::new(false),
             epoch: Instant::now(),
             out_anchor: Anchor::default(),

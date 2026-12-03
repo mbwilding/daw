@@ -431,6 +431,7 @@ impl Engine {
             return Err("no armed tracks".into());
         }
         self.shared.overruns.store(0, Ordering::Relaxed);
+        self.shared.dropouts.store(0, Ordering::Relaxed);
         self.session = Some(record::Session::start(self.shared.clone(), self.tap.clone(), plan, self.info.sample_rate, self.live.clone()));
         Ok(())
     }
@@ -467,6 +468,11 @@ impl Engine {
     }
 
     /// Blocks of input dropped because the disk fell behind, during this recording.
+    /// Times the input device dropped samples during the last recording.
+    pub fn dropouts(&self) -> u64 {
+        self.shared.dropouts.load(Ordering::Relaxed)
+    }
+
     pub fn overruns(&self) -> u64 {
         self.shared.overruns.load(Ordering::Relaxed)
     }

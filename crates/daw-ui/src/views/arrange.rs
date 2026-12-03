@@ -347,8 +347,11 @@ pub fn snap_bars(p: &Project, grid: u32, lane: f32, bars: f32) -> f64 {
     step
 }
 
-/// `secs` on the nearest line of the grid as shown.
+/// `secs` on the nearest line of the grid as shown, when snapping is on.
 fn snap(s: &State, secs: f64) -> f64 {
+    if !s.snap {
+        return secs.max(0.0);
+    }
     let t = s.project.tempo;
     let step = snap_bars(&s.project, s.grid, s.lives.lane_width.get(), s.bars);
     t.bar_start((t.to_bars(secs) / step).round() * step).max(0.0)
@@ -1018,16 +1021,26 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
 
 fn snap_button(s: &State) -> El {
     let grid = s.grid;
-    row()
-        .key("snap")
-        .h(28.0)
-        .px(9.0)
-        .gap(6.0)
+    let on = s.snap;
+    let toggle = row()
+        .key("snap-toggle")
+        .h(26.0)
+        .px(8.0)
         .center_y()
-        .radius(8.0)
-        .fill(fg(0.04))
-        .border(1.0, fg(0.08))
-        .hover_fill(fg(0.09))
+        .radius(7.0)
+        .fill(if on { AMBER().alpha(0.16) } else { fg(0.0) })
+        .hover_fill(fg(0.08))
+        .role("switch")
+        .label(if on { "Snapping to the grid is on (G)" } else { "Snapping to the grid is off (G)" })
+        .on_press(|s: &mut State| s.snap = !s.snap)
+        .child(text("Snap").font(SMALL).color(if on { AMBER_TEXT() } else { FAINT() }));
+    let pick = row()
+        .key("snap")
+        .h(26.0)
+        .px(7.0)
+        .center_y()
+        .radius(7.0)
+        .hover_fill(fg(0.08))
         .role("button")
         .label("Grid")
         .on_press_tx(move |_: &mut State, tx: &mut Tx| {
@@ -1038,8 +1051,8 @@ fn snap_button(s: &State) -> El {
                 }
             });
         })
-        .child(text("Snap").font(SMALL).color(TEXT_2()))
-        .child(text(format!("1/{grid}")).font(MONO).color(AMBER_TEXT()))
+        .child(text(format!("1/{grid}")).font(MONO).color(if on { AMBER_TEXT() } else { FAINT() }));
+    row().h(28.0).padding(1.0).gap(1.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(toggle).child(pick)
 }
 
 pub fn view(s: &State, height: f32) -> El {
