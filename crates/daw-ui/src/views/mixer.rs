@@ -3,7 +3,7 @@ use crate::app::State;
 use crate::kit::{self, Gesture, Meter, Palette, caption, chip, icon, meter, scale, unavailable};
 use crate::theme::*;
 use daw_core::{Edit, FxSlot, PluginFormat, Project, Track, TrackId};
-use rune_ui::{Color, El, LineCap, Path, Shape, canvas, col, el, memo, row, text};
+use rune_ui::{Color, Drag, El, LineCap, Path, Shape, canvas, col, el, memo, row, text};
 
 const GAP: f32 = 8.0;
 pub const FADER_H: f32 = 196.0;
@@ -236,8 +236,13 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .child(readout)
         .child(buttons);
     if let Some(tid) = id {
-        card = card.on_press(move |s: &mut State| s.selected = Some(tid)).on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, tid, at, tx));
+        let index = shown(&s.project).iter().position(|t| t.id == tid).unwrap_or(0);
+        card = card
+            .on_press(move |s: &mut State| s.selected = Some(tid))
+            .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, tid, at, tx))
+            .on_drag(move |s: &mut State, d: &mut Drag, _| super::reorder(s, d, tid, index, width + GAP, false));
     }
+    card = drag_marks(s, card, id, GAP);
     if selected { card.box_shadow(glow(color, 30.0, 0.19)) } else { card.shadow(10.0, 30.0, SHADOW) }
 }
 
@@ -329,9 +334,27 @@ fn compact_strip(s: &State, spec: StripSpec) -> El {
         .child(row().gap(4.0).px(4.0).py(6.0).radius(8.0).fill(WELL).border(1.0, white(0.05)).child(fader).child(meter::stereo(m, DOCK_FADER_H, if master { 8.0 } else { 5.0 }, 2.0, &palette)))
         .child(buttons);
     if let Some(tid) = id {
-        card = card.on_press(move |s: &mut State| s.selected = Some(tid));
+        let index = shown(&s.project).iter().position(|t| t.id == tid).unwrap_or(0);
+        card = card.on_press(move |s: &mut State| s.selected = Some(tid)).on_drag(move |s: &mut State, d: &mut Drag, _| {
+            let pitch = d.w + 6.0;
+            super::reorder(s, d, tid, index, pitch, false)
+        });
     }
+    card = drag_marks(s, card, id, 6.0);
     if selected { card.box_shadow(glow(color, 18.0, 0.16)) } else { card }
+}
+
+/// Dim the strip being dragged, and mark the gap before this strip (the master for the end)
+/// where it would drop.
+fn drag_marks(s: &State, card: El, id: Option<TrackId>, gap: f32) -> El {
+    let Some((dragged, at)) = s.track_drag else { return card };
+    let shown = shown(&s.project);
+    let index = match id {
+        Some(t) => shown.iter().position(|x| x.id == t),
+        None => Some(shown.len()),
+    };
+    let card = if id == Some(dragged) { card.opacity(0.45) } else { card };
+    if index == Some(at) { card.child(el().key("strip-drop").pin(Some(-gap / 2.0 - 1.0), Some(0.0), None, Some(0.0)).w(2.0).radius(1.0).fill(CYAN)) } else { card }
 }
 
 /// The mixer docked under the arrange view.

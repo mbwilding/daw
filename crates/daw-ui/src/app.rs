@@ -75,6 +75,8 @@ pub struct State {
     pub loop_drag: Option<crate::views::arrange::LoopDrag>,
     /// Where in the lane the playhead was when its handle was grabbed.
     pub scrub: Option<f32>,
+    /// A track being dragged to a new place, and the gap among shown tracks it would drop in.
+    pub track_drag: Option<(TrackId, usize)>,
     pub preview: Option<(PathBuf, bool)>,
     pub preview_playing: bool,
     pub waker: Option<Waker>,
@@ -130,6 +132,7 @@ impl State {
             marker_drag: None,
             loop_drag: None,
             scrub: None,
+            track_drag: None,
             preview: None,
             preview_playing: false,
             waker: None,
@@ -364,13 +367,13 @@ impl State {
     /// sideways swipe. Plain vertical scrolling is left to the track list unless `ruler`.
     pub fn wheel(&mut self, x: f32, dx: f32, dy: f32, ruler: bool, zoom: bool, shift: bool) -> bool {
         if zoom {
-            self.zoom((dy * 0.004).exp(), x);
+            self.zoom((-dy * 0.004).exp(), x);
         } else if shift && dx == 0.0 {
             self.scroll(-dy);
         } else if dx.abs() > dy.abs() {
             self.scroll(-dx);
         } else if ruler {
-            self.zoom((dy * 0.004).exp(), x);
+            self.zoom((-dy * 0.004).exp(), x);
         } else {
             return false;
         }

@@ -49,7 +49,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
         "Insert" => PopupMenu::new().item(shortcut(item("add-track", "New track"), "Cmd+T")).item(shortcut(item("add-marker", "Marker at playhead"), "M"))
             .item(item("new-midi", "MIDI item")),
         "Track" => PopupMenu::new()
-            .item(shortcut(item("add-track", "New track"), "Cmd+T"))
+            .item(shortcut(item("track-add", "New track"), "Cmd+T"))
             .item(item("rename", "Rename").enabled(has))
             .item(item("delete", "Delete").enabled(has))
             .separator()
@@ -129,7 +129,7 @@ pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
                 _ => s.zoom_to_fit(),
             }
         }
-        "add-track" => s.add_track(),
+        "add-track" | "track-add" => s.add_track(),
         "loop" => s.toggle_loop(),
         "metronome" => s.toggle_metronome(),
         "count-in" => {

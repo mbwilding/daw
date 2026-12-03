@@ -14,7 +14,33 @@ pub mod toolbar;
 use crate::app::{Screen, State};
 use crate::kit::hairline;
 use crate::theme::*;
-use rune_ui::{El, col, el, row, text};
+use rune_ui::{Drag, El, Phase, col, el, row, text};
+
+/// Drag the shown track at `index` to a new place in a list laid out every `pitch` points,
+/// down the screen or across it.
+pub fn reorder(s: &mut State, d: &mut Drag, id: daw_core::TrackId, index: usize, pitch: f32, down: bool) {
+    let (at, moved) = if down { (d.y, d.dy) } else { (d.x, d.dx) };
+    match d.phase {
+        Phase::Down => {
+            d.data = index as f32 * pitch + at;
+            s.selected = Some(id);
+        }
+        Phase::Move if moved.abs() > 4.0 || s.track_drag.is_some() => {
+            let shown = s.project.tracks.iter().filter(|t| !s.project.hidden(t.id)).count();
+            let gap = ((d.data + moved) / pitch).round().clamp(0.0, shown as f32) as usize;
+            s.track_drag = Some((id, gap));
+        }
+        Phase::Move => {}
+        Phase::Up => {
+            if let Some((t, gap)) = s.track_drag.take()
+                && !d.cancelled()
+                && let Some(e) = daw_core::Edit::move_track_to(&s.project, t, gap)
+            {
+                s.edit("Move track", e);
+            }
+        }
+    }
+}
 
 pub struct Sizes {
     pub toolbar: f32,

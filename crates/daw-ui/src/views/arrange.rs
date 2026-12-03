@@ -5,7 +5,7 @@ use crate::kit::{self, chip, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::{Edit, Item, Project, Track, TrackId, mix};
 use daw_media::{Clip, Status};
-use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, memo, row, text};
+use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, MagnifyEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, memo, row, text};
 
 pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 48.0;
@@ -22,6 +22,18 @@ fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
         tx.instant();
     }
     handled
+}
+
+fn magnify(s: &mut State, e: MagnifyEvent, tx: &mut Tx) -> bool {
+    s.zoom(1.0 / (1.0 + e.delta).max(0.1), e.x);
+    tx.instant();
+    true
+}
+
+fn fit(s: &mut State, tx: &mut Tx) -> bool {
+    s.zoom_to_fit();
+    tx.instant();
+    true
 }
 
 /// Points across the lane for a bar number, after scrolling.
@@ -107,7 +119,7 @@ fn selection_x(s: &State) -> Option<(f32, f32)> {
 fn ruler(s: &State, lane: f32) -> El {
     let p = &s.project;
     let bars = s.bars;
-    let mut r = el().key("ruler").grow(1.0).h(HEADER_H).clip_rounded(0.0).fill(hex(0x0A0C11).alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, Ctrl and scroll to zoom");
+    let mut r = el().key("ruler").grow(1.0).h(HEADER_H).clip_rounded(0.0).fill(hex(0x0A0C11).alpha(0.6)).role("slider").label("Timeline: click to move the cursor, drag to set loop points, drag the loop's edges or bar to change it, pinch or Ctrl and scroll to zoom");
     if let Some((x0, x1)) = selection_x(s) {
         r = r.child(exact(el().key("ruler-selection").absolute(x0, 0.0).size(x1 - x0, HEADER_H).fill(CYAN.alpha(0.08))));
     }
@@ -207,6 +219,8 @@ fn ruler(s: &State, lane: f32) -> El {
             });
         })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, true))
+        .on_magnify(magnify)
+        .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
 }
 
 const LOOP_Y: f32 = 24.0;
@@ -375,16 +389,17 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
             .role("button")
             .label(if collapsed { "Expand folder" } else { "Collapse folder" })
             .on_press(move |s: &mut State| s.edit("Fold", Edit::Collapse { id, on: !collapsed }))
-            .child(if collapsed { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN }.el(13.0, DIM))
+            .child(if collapsed { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN }.el(13.0, color))
     } else {
         el().w(18.0)
     };
-    let title = row().gap(6.0).center_y().child(lead).children(folder.then(|| icon::FOLDER.el(15.0, color))).child(name);
+    let indent = (depth as f32 * 12.0).min(36.0);
+    let title = row().gap(6.0).center_y().child(lead).child(name);
     let meter_row = row()
         .gap(10.0)
         .center_y()
         .pl(24.0)
-        .child(kit::meter::horizontal(&meter.mono, 140.0 - depth as f32 * 14.0, 6.0, color))
+        .child(kit::meter::horizontal(&meter.mono, 140.0 - indent, 6.0, color))
         .child(text("−∞").key(format!("db-{}", id.0)).font(MONO).color(FAINT).w(44.0).live_text(&meter.readout));
 
     row()
@@ -396,7 +411,7 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .pl(6.0 + depth as f32 * 14.0)
+                .pl(6.0 + indent)
                 .pr(10.0)
                 .py(8.0)
                 .gap(6.0)
@@ -821,6 +836,8 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
         ));
     }
     l.on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, false))
+    .on_magnify(magnify)
+    .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
     .on_drag(move |s: &mut State, d: &mut Drag, _| match d.phase {
         Phase::Down => {
             s.selected = Some(id);
@@ -863,16 +880,19 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
     let id = t.id;
     let audible = mix::audible(&s.project, id);
     let depth = s.project.depth(id);
+    let index = rows.iter().position(|&r| r == id).unwrap_or(0);
+    let dragged = s.track_drag.is_some_and(|(t, _)| t == id);
     row()
         .key(format!("track-{}", id.0))
         .w_full()
         .h(ROW_H)
+        .opacity(if dragged { 0.45 } else { 1.0 })
         .on_press(move |s: &mut State| {
             s.selected = Some(id);
             s.item = None;
         })
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
-        .child(header(s, t, depth, audible))
+        .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, _| super::reorder(s, d, id, index, ROW_H, true)))
         .child(lane(s, t, audible, rows))
         .child(el().absolute(0.0, ROW_H - 1.0).w_full().h(1.0).fill(white(0.05)))
 }
@@ -969,7 +989,12 @@ pub fn view(s: &State, height: f32) -> El {
     } else {
         tail
     };
-    let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(visible.iter().map(|t| track_row(s, t, &rows))).child(tail);
+    let drop_line = s.track_drag.map(|(_, gap)| {
+        let depth = gap.checked_sub(1).and_then(|k| rows.get(k)).map_or(0, |&a| p.depth(a) + usize::from(p.is_folder(a) && p.track(a).is_some_and(|t| !t.collapsed)));
+        let x = 10.0 + (depth as f32 * 12.0).min(36.0);
+        exact(el().key("track-drop").absolute(x, gap as f32 * ROW_H - 1.0).size(PANEL_W - x - 10.0, 2.0).radius(1.0).fill(CYAN))
+    });
+    let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(visible.iter().map(|t| track_row(s, t, &rows))).child(tail).children(drop_line);
 
     let grid_h = (height - HEADER_H - 1.0).max(rows_h);
     let bars = s.bars;

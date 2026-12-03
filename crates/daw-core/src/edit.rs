@@ -55,6 +55,42 @@ impl Edit {
         Edit::Batch(steps)
     }
 
+    /// Move a track, with any tracks inside it, to `gap` among the shown (not folded away)
+    /// tracks. It joins the folder of the track above, or goes first inside it when that track
+    /// is an open folder.
+    pub fn move_track_to(project: &Project, id: TrackId, gap: usize) -> Option<Edit> {
+        let shown: Vec<TrackId> = project.tracks.iter().filter(|t| !project.hidden(t.id)).map(|t| t.id).collect();
+        let inside = |t: TrackId| t == id || project.is_ancestor(id, t);
+        let above = gap.checked_sub(1).and_then(|k| shown.get(k).copied());
+        let below = shown.get(gap).copied();
+        if above.is_some_and(inside) || below.is_some_and(inside) {
+            return None;
+        }
+        let parent = above.and_then(|a| {
+            let t = project.track(a)?;
+            if project.is_folder(a) && !t.collapsed { Some(a) } else { t.parent }
+        });
+        let order: Vec<TrackId> = project.tracks.iter().map(|t| t.id).collect();
+        let (block, mut rest): (Vec<TrackId>, Vec<TrackId>) = order.iter().partition(|&&t| inside(t));
+        let at = below.and_then(|b| rest.iter().position(|&t| t == b)).unwrap_or(rest.len());
+        rest.splice(at..at, block);
+
+        let mut steps = Vec::new();
+        if project.track(id)?.parent != parent {
+            steps.push(Edit::Parent { id, parent });
+        }
+        let mut now = order;
+        for (i, &t) in rest.iter().enumerate() {
+            if now[i] != t {
+                let from = now.iter().position(|&x| x == t)?;
+                now.remove(from);
+                now.insert(i, t);
+                steps.push(Edit::MoveTrack { id: t, index: i });
+            }
+        }
+        (!steps.is_empty()).then_some(Edit::Batch(steps))
+    }
+
     /// Move an item to `position` on track `to`, which may be the track it is on.
     pub fn move_item(project: &Project, from: TrackId, index: usize, to: TrackId, position: f64) -> Option<Edit> {
         let mut item = project.track(from)?.items.get(index)?.clone();
@@ -552,6 +588,64 @@ mod tests {
         let (a, b) = (p.tracks[0].id, p.tracks[1].id);
         Edit::Parent { id: b, parent: Some(a) }.apply(&mut p).unwrap();
         assert_eq!(Edit::Parent { id: a, parent: Some(b) }.apply(&mut p), Err(EditError::Cycle));
+    }
+
+    fn names(p: &Project) -> Vec<(String, Option<String>)> {
+        p.tracks.iter().map(|t| (t.name.clone(), t.parent.and_then(|id| p.track(id)).map(|f| f.name.clone()))).collect()
+    }
+
+    fn named(n: usize) -> Project {
+        let mut p = with_tracks(n);
+        for (i, t) in p.tracks.iter_mut().enumerate() {
+            t.name = ((b'A' + i as u8) as char).to_string();
+        }
+        p
+    }
+
+    fn shape(p: &Project) -> Vec<String> {
+        names(p).into_iter().map(|(n, f)| f.map_or(n.clone(), |f| format!("{f}/{n}"))).collect()
+    }
+
+    #[test]
+    fn moving_a_track_down_and_back_up() {
+        let mut p = named(4);
+        let a = p.tracks[0].id;
+        let undo = Edit::move_track_to(&p, a, 3).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["B", "C", "A", "D"]);
+        undo.apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["A", "B", "C", "D"]);
+        let d = p.tracks[3].id;
+        Edit::move_track_to(&p, d, 0).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["D", "A", "B", "C"]);
+    }
+
+    #[test]
+    fn dropping_a_track_where_it_is_does_nothing() {
+        let p = named(3);
+        let b = p.tracks[1].id;
+        assert!(Edit::move_track_to(&p, b, 1).is_none());
+        assert!(Edit::move_track_to(&p, b, 2).is_none());
+    }
+
+    #[test]
+    fn a_folder_moves_with_its_tracks_and_drops_join_folders() {
+        let mut p = named(5);
+        let id = |p: &Project, i: usize| p.tracks[i].id;
+        let (a, b, c) = (id(&p, 0), id(&p, 1), id(&p, 2));
+        Edit::Parent { id: b, parent: Some(a) }.apply(&mut p).unwrap();
+        Edit::Parent { id: c, parent: Some(a) }.apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["A", "A/B", "A/C", "D", "E"]);
+
+        Edit::move_track_to(&p, a, 5).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["D", "E", "A", "A/B", "A/C"]);
+
+        let d = p.tracks[0].id;
+        Edit::move_track_to(&p, d, 3).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["E", "A", "A/D", "A/B", "A/C"]);
+
+        Edit::move_track_to(&p, d, 0).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["D", "E", "A", "A/B", "A/C"]);
+        assert!(Edit::move_track_to(&p, a, 4).is_none());
     }
 
     #[test]
