@@ -4,6 +4,7 @@
 mod app;
 mod autosave;
 mod dirs;
+pub mod grid;
 mod demo;
 mod lives;
 pub mod mcp;

@@ -26,6 +26,8 @@ pub enum Edit {
     MasterVolume { db: f32 },
     MasterPan { pan: f32 },
     Tempo { bpm: f64 },
+    /// Replace the whole tempo map: tempo changes and time signatures.
+    SetTempo { tempo: Box<crate::Tempo> },
     InsertItem { track: TrackId, index: usize, item: Box<Item> },
     RemoveItem { track: TrackId, index: usize },
     SetItem { track: TrackId, index: usize, item: Box<Item> },
@@ -45,6 +47,8 @@ pub enum EditError {
     NoItem(TrackId, usize),
     #[error("no marker {0}")]
     NoMarker(usize),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// An item cut so `take` plays between `a` and `b`, or all of it when they don't overlap it.
@@ -316,6 +320,22 @@ impl Edit {
             Edit::MasterPan { pan } => {
                 let old = std::mem::replace(&mut p.master.pan, pan.clamp(-1.0, 1.0));
                 Edit::MasterPan { pan: old }
+            }
+            Edit::SetTempo { tempo } => {
+                let mut new = *tempo;
+                new.bpm = new.bpm.clamp(MIN_BPM, MAX_BPM);
+                for c in &mut new.changes {
+                    c.value = c.value.clamp(MIN_BPM, MAX_BPM);
+                    c.at = c.at.max(0.0);
+                }
+                new.changes.sort_by(|a, b| a.at.total_cmp(&b.at));
+                new.signatures.retain(|s| s.bar > 0 && s.num > 0 && s.den.is_power_of_two());
+                new.signatures.sort_by_key(|s| s.bar);
+                new.signatures.dedup_by_key(|s| s.bar);
+                if !(new.num > 0 && new.den.is_power_of_two()) {
+                    return Err(EditError::Invalid("a time signature needs beats and a power of two below".into()));
+                }
+                Edit::SetTempo { tempo: Box::new(std::mem::replace(&mut p.tempo, new)) }
             }
             Edit::Tempo { bpm } => {
                 let old = std::mem::replace(&mut p.tempo.bpm, bpm.clamp(MIN_BPM, MAX_BPM));

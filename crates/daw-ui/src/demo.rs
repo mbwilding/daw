@@ -22,7 +22,7 @@ fn noise(seed: &mut u32) -> f32 {
 }
 
 pub fn items(s: &mut State) {
-    let beat = s.project.tempo.beat_secs();
+    let beat = s.project.tempo.secs_at(1.0);
     let tau = std::f64::consts::TAU;
     let drums = clip("Drums", 16.0, move |t, seed| {
         let b = t % beat;
@@ -42,7 +42,7 @@ pub fn items(s: &mut State) {
         let phrase = ((t * 1.7).sin().abs() * (t * 0.6).sin().abs()).powf(0.6);
         ((tau * 196.0 * t).sin() * 0.5 + noise(seed) as f64 * 0.12) as f32 * phrase as f32
     });
-    let bar = s.project.tempo.bar_secs();
+    let bar = s.project.tempo.bar_start(1.0);
     for (c, at) in [(drums, 0.0), (bass, 0.0), (pad, bar * 2.0), (vox, bar * 4.0)] {
         let path = c.path.clone();
         s.media.insert(c);

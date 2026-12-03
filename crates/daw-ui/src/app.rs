@@ -63,7 +63,7 @@ pub struct State {
     pub selected: Option<TrackId>,
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
-    pub grid: u32,
+    pub grid: crate::grid::Grid,
     /// Times move to the grid's lines.
     pub snap: bool,
     pub bars: f32,
@@ -144,7 +144,7 @@ impl State {
             selected: None,
             renaming: None,
             rename: TextEdit::new(""),
-            grid: 16,
+            grid: Default::default(),
             snap: true,
             bars: 32.0,
             view: 0.0,

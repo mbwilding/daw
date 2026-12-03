@@ -640,20 +640,22 @@ impl Processor {
 
         run_chain(&mut g.master_fx, &mut mix[..n * 2], watch, watch_code(None, 0), &mut self.watch_taps, &self.shared);
         let mut triggers = [(usize::MAX, false); 8];
-        if self.playing && g.metronome && g.beat_samples > 1.0 {
-            let mut beat = (self.pos as f64 / g.beat_samples).ceil() as i64;
+        if self.playing && g.metronome && g.sample_rate > 0.0 {
+            let rate = g.sample_rate;
+            let mut qn = g.tempo.qn_at(self.pos as f64 / rate);
             let mut k = 0;
             while k < triggers.len() {
-                let beat_pos = (beat as f64 * g.beat_samples).round() as i64;
+                let (beat, down) = g.tempo.next_beat(qn);
+                let beat_pos = (g.tempo.secs_at(beat) * rate).round() as i64;
                 let at = beat_pos - self.pos;
                 if at >= n as i64 {
                     break;
                 }
                 if at >= 0 && self.quiet_beat != Some(beat_pos) {
-                    triggers[k] = (at as usize, beat % g.beats_per_bar as i64 == 0);
+                    triggers[k] = (at as usize, down);
                     k += 1;
                 }
-                beat += 1;
+                qn = beat + 1e-6;
             }
         }
         let mut next = 0;

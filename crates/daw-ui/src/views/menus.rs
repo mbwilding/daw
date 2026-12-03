@@ -86,7 +86,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("plugin-pictures", if s.picture_run.is_some() { "Taking plugin pictures…" } else { "Take plugin pictures" }).enabled(s.picture_run.is_none()))
             .separator()
             .item(shortcut(item("snap", "Snap to grid"), "G").checked(s.snap))
-            .submenu("Grid", PopupMenu::picker([("4", "1/4"), ("8", "1/8"), ("16", "1/16"), ("32", "1/32")], &s.grid.to_string()))
+            .submenu("Grid", crate::grid::menu(s.grid))
             .submenu(
                 "Theme",
                 PopupMenu::picker([("theme-system", "Follow the system"), ("theme-dark", "Dark"), ("theme-light", "Light")], match s.settings.theme {
@@ -143,7 +143,7 @@ pub enum Cmd {
     CountIn,
     Punch,
     Record,
-    Grid(u32),
+    Grid(crate::grid::Grid),
     Snap,
     Theme(daw_core::Theme),
     Rename,
@@ -193,7 +193,7 @@ impl Cmd {
             "count-in" => Cmd::CountIn,
             "punch" => Cmd::Punch,
             "record" => Cmd::Record,
-            "4" | "8" | "16" | "32" => Cmd::Grid(id.parse().ok()?),
+            g if g.starts_with("grid-") => Cmd::Grid(crate::grid::Grid::parse(&g[5..])?),
             "snap" => Cmd::Snap,
             "theme-system" => Cmd::Theme(daw_core::Theme::System),
             "theme-dark" => Cmd::Theme(daw_core::Theme::Dark),

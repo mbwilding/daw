@@ -1,6 +1,7 @@
 //! The project model, edits with undo, and the project file. No audio or UI dependencies.
 
 pub mod blob;
+pub mod curve;
 pub mod edit;
 pub mod file;
 pub mod fx;
@@ -17,4 +18,5 @@ pub use plugin::{Blob, PluginRef};
 pub use instrument::{Envelope, Instrument, Sampler, Synth, Wave, Zone, note_name, parse_note};
 pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
 pub use settings::{RecordSettings, AudioSettings, Settings, Theme};
-pub use tempo::{Tempo, clock};
+pub use curve::{Curve, Point, Shape};
+pub use tempo::{Signature, Tempo, clock};

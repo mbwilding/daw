@@ -101,11 +101,12 @@ struct Frame {
 }
 
 fn frame(s: &State, item: &Item, [w, h]: [f32; 2]) -> Frame {
-    let beat = s.project.tempo.beat_secs();
-    let beats = (item.length / beat).max(1e-6);
+    let t = &s.project.tempo;
+    let origin = item.note_qn(t, item.position);
+    let beats = (item.note_qn(t, item.end()) - origin).max(1e-6);
     let rows = ((h / ROW).floor() as usize).max(1);
     let top = (s.piano.low as usize + rows - 1).min(127) as u8;
-    Frame { origin: item.offset / beat, beats, per_beat: w / beats as f32, top, rows, anchor: (item.position - item.offset) / beat }
+    Frame { origin, beats, per_beat: w / beats as f32, top, rows, anchor: t.qn_at(item.position - item.offset) }
 }
 
 impl Frame {
@@ -127,23 +128,24 @@ impl Frame {
 }
 
 fn step(s: &State) -> f64 {
-    4.0 / s.grid.max(1) as f64
+    s.grid.qn()
 }
 
 fn snap(s: &State, f: &Frame, beat: f64) -> f64 {
     if !s.snap {
         return beat;
     }
-    let step = step(s);
-    ((f.anchor + beat) / step).round() * step - f.anchor
+    s.project.tempo.snap_qn(f.anchor + beat, daw_core::tempo::Step::Qn(step(s))) - f.anchor
 }
 
 fn snap_down(s: &State, f: &Frame, beat: f64) -> f64 {
     if !s.snap {
         return beat;
     }
-    let step = step(s);
-    ((f.anchor + beat) / step).floor() * step - f.anchor
+    let t = &s.project.tempo;
+    let at = f.anchor + beat;
+    let start = t.qn_at_bar(t.bar_at_qn(at).floor());
+    start + ((at - start) / step(s)).floor() * step(s) - f.anchor
 }
 
 /// The MIDI item the roll shows: the selected item, if it is MIDI.
@@ -513,7 +515,7 @@ fn scroll(s: &mut State, e: WheelEvent) -> bool {
 
 /// Notes of the track's other MIDI items, at the same timeline positions.
 fn ghosts(s: &State, r: ItemRef, item: &Item, f: &Frame) -> Vec<Note> {
-    let beat = s.project.tempo.beat_secs();
+    let tempo = &s.project.tempo;
     let Some(t) = s.project.track(r.track) else { return Vec::new() };
     let (lo, hi) = (f.origin, f.origin + f.beats);
     t.items
@@ -521,8 +523,8 @@ fn ghosts(s: &State, r: ItemRef, item: &Item, f: &Frame) -> Vec<Note> {
         .enumerate()
         .filter(|(k, other)| *k != r.index && other.id != item.id && !other.muted)
         .flat_map(|(_, other)| {
-            let shift = (other.position - other.offset) / beat - f.anchor;
-            let (a, b) = (other.offset / beat, (other.offset + other.length) / beat);
+            let shift = tempo.qn_at(other.position - other.offset) - f.anchor;
+            let (a, b) = (other.note_qn(tempo, other.position), other.note_qn(tempo, other.end()));
             other.notes().unwrap_or(&[]).iter().filter(move |n| n.start < b && n.start + n.length > a).map(move |n| {
                 let start = n.start.max(a);
                 let end = (n.start + n.length).min(b);
@@ -556,18 +558,20 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
         }
     }
     let step = step(s);
-    let per_bar = s.project.tempo.num.max(1) as f64;
-    let mut b = ((f.anchor + f.origin) / step).ceil() * step - f.anchor;
-    while b <= f.origin + f.beats {
-        let x = f.x(b).round() + 0.5;
-        let t = f.anchor + b;
-        let bar = (t / per_bar - (t / per_bar).round()).abs() < 1e-6;
-        let beat = (t - t.round()).abs() < 1e-6;
-        if bar || beat || step as f32 * f.per_beat >= 6.0 {
-            sh = sh.rect([x, 0.0, 1.0, h], fg(if bar { 0.1 } else if beat { 0.05 } else { 0.022 }));
+    let fine = step as f32 * f.per_beat >= 6.0;
+    s.project.tempo.lines(f.anchor + f.origin, f.anchor + f.origin + f.beats, daw_core::tempo::Step::Qn(step), |qn, kind| {
+        use daw_core::tempo::Line;
+        if kind == Line::Sub && !fine {
+            return;
         }
-        b += step;
-    }
+        let x = f.x(qn - f.anchor).round() + 0.5;
+        let a = match kind {
+            Line::Bar => 0.1,
+            Line::Beat => 0.05,
+            Line::Sub => 0.022,
+        };
+        sh = std::mem::take(&mut sh).rect([x, 0.0, 1.0, h], fg(a));
+    });
     let visible = |n: &Note| n.pitch <= f.top && n.pitch as i32 > f.top as i32 - f.rows as i32;
     if s.piano.ghosts {
         for n in ghosts(s, r, item, &f).iter().filter(|n| visible(n)) {
@@ -800,14 +804,16 @@ impl State {
             self.add_track();
         }
         let Some(id) = self.selected.or(self.project.tracks.first().map(|t| t.id)) else { return };
-        let t = self.project.tempo;
-        let at = t.bar_start(t.to_bars(self.cursor).floor());
+        let t = &self.project.tempo;
+        let bar = t.to_bars(self.cursor).floor();
+        let at = t.bar_start(bar);
+        let length = t.bar_start(bar + 2.0) - at;
         let mut edits = Vec::new();
         if self.project.track(id).is_some_and(|t| t.instrument.is_none()) {
             edits.push(daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synth(Default::default()))) });
         }
         let index = self.project.track(id).map_or(0, |t| t.items.len());
-        edits.push(daw_core::Edit::InsertItem { track: id, index, item: Box::new(Item::midi(at, t.bar_secs() * 2.0, Vec::new())) });
+        edits.push(daw_core::Edit::InsertItem { track: id, index, item: Box::new(Item::midi(at, length, Vec::new())) });
         self.edit("New MIDI item", daw_core::Edit::Batch(edits));
         self.selected = Some(id);
         self.item = Some(ItemRef { track: id, index });

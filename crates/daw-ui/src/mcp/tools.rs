@@ -158,7 +158,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         "screen": format!("{:?}", s.screen),
         "dock": format!("{:?}", s.dock),
         "visible_bars": { "from": s.view + 1.0, "count": s.bars },
-        "snap": { "on": s.snap, "grid": format!("1/{}", s.grid) },
+        "snap": { "on": s.snap, "grid": s.grid.label() },
         "notice": s.notice,
         "undo": s.history.undo_label(),
         "redo": s.history.redo_label(),

@@ -80,7 +80,10 @@ impl State {
         let (a, b) = self.project.loop_range;
         let looping = (self.project.looping && self.project.has_loop() && cursor < b).then_some((a, b));
         let from = looping.map_or(cursor, |(a, _)| cursor.max(a));
-        let start = if self.settings.record.count_in { (cursor - self.project.tempo.bar_secs()).max(0.0) } else { cursor };
+        let start = if self.settings.record.count_in { {
+            let t = &self.project.tempo;
+            t.bar_start(t.to_bars(cursor) - 1.0).max(0.0)
+        } } else { cursor };
         let mut tracks: Vec<TrackId> = targets.iter().map(|t| t.track).collect();
         tracks.extend(&midi);
         let audio = !targets.is_empty();
@@ -160,13 +163,14 @@ impl State {
             return Vec::new();
         }
         let frames = |secs: f64| (secs * rate).round() as i64;
-        let per_beat = self.project.tempo.beat_secs() * rate;
         let from = frames(rec.from);
         let (origin, (position, length), loop_end) = match rec.looping {
             Some((a, b)) => (frames(a), (a, b - a), Some(frames(b))),
             None => (from, (rec.from, (rec.stopped_at - from).max(0) as f64 / rate), None),
         };
-        let takes = daw_midi::passes(&rec.events, from, origin, rec.stopped_at, loop_end, per_beat);
+        let tempo = &self.project.tempo;
+        let zero = tempo.qn_at(origin as f64 / rate);
+        let takes = daw_midi::passes(&rec.events, from, rec.stopped_at, loop_end, |f| tempo.qn_at(f as f64 / rate) - zero);
         if takes.is_empty() || length <= 0.0 {
             return Vec::new();
         }

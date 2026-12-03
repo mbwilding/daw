@@ -135,8 +135,8 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     pub buffers: Vec<Buffer>,
     pub master: [f32; 2],
-    pub beat_samples: f64,
-    pub beats_per_bar: u32,
+    pub tempo: daw_core::Tempo,
+    pub sample_rate: f64,
     pub metronome: bool,
     pub looping: bool,
     pub loop_range: (i64, i64),
@@ -174,13 +174,12 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             }
             let mut midi = Vec::new();
             if instrument.is_some() || t.midi_out.is_some() {
-                let beat = project.tempo.beat_secs();
+                let tempo = &project.tempo;
                 for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
                     let Some(notes) = i.notes() else { continue };
-                    let origin = i.position - i.offset;
                     for n in notes {
-                        let start = (origin + n.start * beat).max(i.position);
-                        let end = (origin + (n.start + n.length) * beat).min(i.end());
+                        let start = i.note_secs(tempo, n.start).max(i.position);
+                        let end = i.note_secs(tempo, n.start + n.length).min(i.end());
                         if end <= start {
                             continue;
                         }
@@ -188,7 +187,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                         midi.push(MidiEvent::note(frames(end), n.pitch, 0));
                     }
                     for c in i.cc() {
-                        let at = origin + c.beat * beat;
+                        let at = i.note_secs(tempo, c.beat);
                         if at >= i.position - 1e-9 && at < i.end() {
                             midi.push(MidiEvent { frame: frames(at.max(i.position)), message: c.message() });
                         }
@@ -207,7 +206,6 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
     let g = mix::db_to_gain(project.master.volume_db);
     let [l, r] = mix::pan_gains(project.master.pan);
-    let beat_samples = project.tempo.beat_secs() * sample_rate;
     let repeat = project.repeat_range();
     let ((a, b), whole) = repeat.unwrap_or(((0.0, 0.0), false));
     let monitoring = nodes.iter().any(|n| n.1.input.is_some());
@@ -218,8 +216,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         nodes: nodes.into_iter().map(|(_, n)| n).collect(),
         buffers: vec![[0.0; MAX_BLOCK * 2]; count],
         master: [g * l, g * r],
-        beat_samples,
-        beats_per_bar: project.tempo.num.max(1),
+        tempo: project.tempo.clone(),
+        sample_rate,
         metronome: project.metronome,
         looping: repeat.is_some(),
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),

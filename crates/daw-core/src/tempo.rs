@@ -1,49 +1,320 @@
+//! The tempo map: tempo over time as a curve, and time signature changes, in quarter notes.
+
+use crate::curve::{Point, Shape};
 use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Tempo {
-    pub bpm: f64,
-    pub num: u32,
-    pub den: u32,
-}
-
-impl Default for Tempo {
-    fn default() -> Self {
-        Self { bpm: 120.0, num: 4, den: 4 }
-    }
-}
 
 pub const MIN_BPM: f64 = 20.0;
 pub const MAX_BPM: f64 = 400.0;
 
+/// Pieces a shaped stretch of tempo is cut into, each treated as a straight ramp.
+const PIECES: usize = 32;
+
+fn square() -> Shape {
+    Shape::Square
+}
+
+fn is_square(s: &Shape) -> bool {
+    *s == Shape::Square
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Signature {
+    /// The bar it starts at, counted from 0.
+    pub bar: u32,
+    pub num: u32,
+    pub den: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Tempo {
+    /// Quarter notes a minute at the start.
+    pub bpm: f64,
+    pub num: u32,
+    pub den: u32,
+    /// The shape of the tempo from the start to the first change.
+    #[serde(default = "square", skip_serializing_if = "is_square")]
+    pub shape: Shape,
+    /// Tempo changes after the start: `at` in quarter notes, `value` in quarter notes a minute,
+    /// each with the shape of the tempo on to the next.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<Point>,
+    /// Time signature changes after the first bar, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signatures: Vec<Signature>,
+}
+
+impl Default for Tempo {
+    fn default() -> Self {
+        Self::new(120.0, 4, 4)
+    }
+}
+
+/// A grid step: part of a bar, in quarter notes, or a number of whole bars.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Qn(f64),
+    Bars(u32),
+}
+
+/// What a grid line marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Bar,
+    Beat,
+    Sub,
+}
+
+/// Seconds to go `x` quarter notes into a piece whose tempo runs straight from `c0` to `c1`
+/// over `len` quarter notes.
+fn piece_secs(len: f64, c0: f64, c1: f64, x: f64) -> f64 {
+    let k = (c1 - c0) / len.max(1e-12);
+    if k.abs() < 1e-9 { 60.0 * x / c0 } else { 60.0 / k * (1.0 + k * x / c0).ln() }
+}
+
+/// Quarter notes into such a piece after `t` seconds.
+fn piece_qn(len: f64, c0: f64, c1: f64, t: f64) -> f64 {
+    let k = (c1 - c0) / len.max(1e-12);
+    if k.abs() < 1e-9 { t * c0 / 60.0 } else { c0 / k * ((t * k / 60.0).exp() - 1.0) }
+}
+
 impl Tempo {
-    pub fn beat_secs(&self) -> f64 {
-        60.0 / self.bpm * 4.0 / self.den as f64
+    pub fn new(bpm: f64, num: u32, den: u32) -> Tempo {
+        Tempo { bpm, num, den, shape: Shape::Square, changes: Vec::new(), signatures: Vec::new() }
     }
 
-    pub fn bar_secs(&self) -> f64 {
-        self.beat_secs() * self.num as f64
+    /// Whether the tempo and time signature never change.
+    pub fn is_steady(&self) -> bool {
+        self.changes.is_empty() && self.signatures.is_empty()
     }
 
+    /// Every tempo point, the start included.
+    pub fn points(&self) -> Vec<Point> {
+        let first = Point { at: 0.0, value: self.bpm, shape: self.shape, tension: 0.0 };
+        std::iter::once(first).chain(self.changes.iter().copied()).collect()
+    }
+
+    /// Replace the tempo points. The first becomes the start, whatever its position.
+    pub fn set_points(&mut self, mut points: Vec<Point>) {
+        points.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let mut it = points.into_iter();
+        if let Some(first) = it.next() {
+            self.bpm = first.value.clamp(MIN_BPM, MAX_BPM);
+            self.shape = first.shape;
+        }
+        self.changes = it.filter(|p| p.at > 0.0).map(|p| Point { value: p.value.clamp(MIN_BPM, MAX_BPM), ..p }).collect();
+    }
+
+    fn start(&self) -> Point {
+        Point { at: 0.0, value: self.bpm, shape: self.shape, tension: 0.0 }
+    }
+
+    /// Straight ramps that make up the tempo between its points: (from, to, bpm at each).
+    fn pieces(&self) -> impl Iterator<Item = (f64, f64, f64, f64)> + '_ {
+        let starts = std::iter::once(self.start()).chain(self.changes.iter().copied());
+        starts.zip(self.changes.iter().copied()).flat_map(|(a, b)| {
+            let n = match a.shape {
+                Shape::Square | Shape::Linear => 1,
+                _ => PIECES,
+            };
+            let span = (b.at - a.at).max(0.0);
+            (0..n).map(move |i| {
+                let (u0, u1) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
+                let v = |u: f64| match a.shape {
+                    Shape::Square => a.value,
+                    s => a.value + (b.value - a.value) * s.ease(a.tension, u),
+                };
+                (a.at + span * u0, a.at + span * u1, v(u0), v(u1))
+            })
+        })
+    }
+
+    fn last(&self) -> Point {
+        self.changes.last().copied().unwrap_or_else(|| self.start())
+    }
+
+    /// Seconds from the start to `qn` quarter notes.
+    pub fn secs_at(&self, qn: f64) -> f64 {
+        if qn <= 0.0 {
+            return qn * 60.0 / self.bpm;
+        }
+        let mut secs = 0.0;
+        for (x0, x1, c0, c1) in self.pieces() {
+            if qn <= x1 {
+                return secs + piece_secs(x1 - x0, c0, c1, qn - x0);
+            }
+            secs += piece_secs(x1 - x0, c0, c1, x1 - x0);
+        }
+        let last = self.last();
+        secs + (qn - last.at) * 60.0 / last.value
+    }
+
+    /// Quarter notes from the start to `secs`.
+    pub fn qn_at(&self, secs: f64) -> f64 {
+        if secs <= 0.0 {
+            return secs * self.bpm / 60.0;
+        }
+        let mut t = 0.0;
+        for (x0, x1, c0, c1) in self.pieces() {
+            let d = piece_secs(x1 - x0, c0, c1, x1 - x0);
+            if secs <= t + d {
+                return x0 + piece_qn(x1 - x0, c0, c1, secs - t);
+            }
+            t += d;
+        }
+        let last = self.last();
+        last.at + (secs - t) * last.value / 60.0
+    }
+
+    /// The tempo at `qn` quarter notes.
+    pub fn bpm_at_qn(&self, qn: f64) -> f64 {
+        crate::curve::Curve { points: self.points() }.value_at(qn).unwrap_or(self.bpm)
+    }
+
+    pub fn bpm_at(&self, secs: f64) -> f64 {
+        self.bpm_at_qn(self.qn_at(secs))
+    }
+
+    /// The time signature of bar `bar`, counted from 0.
+    pub fn signature(&self, bar: f64) -> (u32, u32) {
+        let b = bar.floor().max(0.0) as u32;
+        self.signatures.iter().take_while(|s| s.bar <= b).last().map_or((self.num, self.den), |s| (s.num, s.den))
+    }
+
+    fn bar_len(num: u32, den: u32) -> f64 {
+        num.max(1) as f64 * 4.0 / den.max(1) as f64
+    }
+
+    /// Spans of bars with one signature: (first bar, quarter note it starts at, bar length).
+    fn sig_spans(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        let firsts = std::iter::once(Signature { bar: 0, num: self.num, den: self.den }).chain(self.signatures.iter().copied());
+        let mut qn = 0.0;
+        let mut prev: Option<Signature> = None;
+        firsts.map(move |s| {
+            if let Some(p) = prev {
+                qn += (s.bar.saturating_sub(p.bar)) as f64 * Self::bar_len(p.num, p.den);
+            }
+            prev = Some(s);
+            (s.bar as f64, qn, Self::bar_len(s.num, s.den))
+        })
+    }
+
+    /// The quarter note bar `bar` starts at; fractions go part way through it.
+    pub fn qn_at_bar(&self, bar: f64) -> f64 {
+        let mut at = (0.0, 0.0, Self::bar_len(self.num, self.den));
+        for span in self.sig_spans() {
+            if span.0 > bar && span.0 > 0.0 {
+                break;
+            }
+            at = span;
+        }
+        at.1 + (bar - at.0) * at.2
+    }
+
+    /// The bar, with a fraction, at `qn` quarter notes.
+    pub fn bar_at_qn(&self, qn: f64) -> f64 {
+        let mut at = (0.0, 0.0, Self::bar_len(self.num, self.den));
+        for span in self.sig_spans() {
+            if span.1 > qn && span.0 > 0.0 {
+                break;
+            }
+            at = span;
+        }
+        at.0 + (qn - at.1) / at.2
+    }
+
+    /// Bars, with a fraction, from the start to `secs`.
     pub fn to_bars(&self, secs: f64) -> f64 {
-        secs / self.bar_secs()
+        self.bar_at_qn(self.qn_at(secs))
     }
 
+    /// Seconds from the start to bar `bar`, counted from 0, fractions included.
     pub fn bar_start(&self, bar: f64) -> f64 {
-        bar * self.bar_secs()
+        self.secs_at(self.qn_at_bar(bar))
+    }
+
+    /// Seconds from `secs` to `qn` quarter notes later.
+    pub fn qn_secs(&self, secs: f64, qn: f64) -> f64 {
+        self.secs_at(self.qn_at(secs) + qn) - secs
     }
 
     pub fn bbt(&self, secs: f64) -> String {
-        let beats = (secs.max(0.0) / self.beat_secs()).max(0.0);
-        let bar = (beats / self.num as f64).floor();
-        let beat = (beats - bar * self.num as f64).floor();
-        let ticks = ((beats.fract()) * 1000.0).floor().min(999.0);
-        format!("{}.{}.{:03}", bar as u64 + 1, beat as u64 + 1, ticks as u64)
+        let qn = self.qn_at(secs.max(0.0));
+        let bar = self.bar_at_qn(qn).floor().max(0.0);
+        let (_, den) = self.signature(bar);
+        let beat_len = 4.0 / den.max(1) as f64;
+        let into = ((qn - self.qn_at_bar(bar)) / beat_len).max(0.0);
+        let ticks = (into.fract() * 1000.0).floor().min(999.0);
+        format!("{}.{}.{:03}", bar as u64 + 1, into.floor() as u64 + 1, ticks as u64)
     }
 
-    pub fn snap(&self, secs: f64, division: u32) -> f64 {
-        let step = 240.0 / self.bpm / division.max(1) as f64;
-        (secs / step).round() * step
+    /// The first beat at or after `qn` quarter notes, and whether it starts a bar.
+    pub fn next_beat(&self, qn: f64) -> (f64, bool) {
+        let bar = self.bar_at_qn(qn).floor();
+        let start = self.qn_at_bar(bar);
+        let beat = 4.0 / self.signature(bar).1.max(1) as f64;
+        let k = ((qn - start) / beat - 1e-9).ceil().max(0.0);
+        let at = start + k * beat;
+        let end = self.qn_at_bar(bar + 1.0);
+        if at >= end - 1e-9 { (end, true) } else { (at, k == 0.0) }
+    }
+
+    /// `qn` moved to the nearest line of a grid of `step`, lines starting again at each bar.
+    pub fn snap_qn(&self, qn: f64, step: Step) -> f64 {
+        let bar = self.bar_at_qn(qn).floor();
+        match step {
+            Step::Bars(n) => {
+                let n = n.max(1) as f64;
+                self.qn_at_bar((self.bar_at_qn(qn) / n).round() * n)
+            }
+            Step::Qn(s) => {
+                let (start, end) = (self.qn_at_bar(bar), self.qn_at_bar(bar + 1.0));
+                let line = start + ((qn - start) / s.max(1e-9)).round() * s;
+                let last = start + ((end - start) / s.max(1e-9) - 1e-9).floor() * s;
+                if line > last && (end - qn).abs() < (qn - last).abs() { end } else { line.min(last.max(start)) }
+            }
+        }
+    }
+
+    /// Call `f` with each grid line from `from` to `to` quarter notes, and what it marks.
+    pub fn lines(&self, from: f64, to: f64, step: Step, mut f: impl FnMut(f64, Line)) {
+        let mut bar = self.bar_at_qn(from).floor() - 1.0;
+        loop {
+            let start = self.qn_at_bar(bar);
+            if start > to {
+                break;
+            }
+            let end = self.qn_at_bar(bar + 1.0);
+            match step {
+                Step::Bars(n) => {
+                    if (bar as i64).rem_euclid(n.max(1) as i64) == 0 && start >= from {
+                        f(start, Line::Bar);
+                    }
+                }
+                Step::Qn(s) => {
+                    let beat = 4.0 / self.signature(bar).1.max(1) as f64;
+                    let mut k = 0.0;
+                    loop {
+                        let at = start + k * s.max(1e-6);
+                        if at >= end - 1e-9 || at > to {
+                            break;
+                        }
+                        if at >= from {
+                            let into = at - start;
+                            let kind = if k == 0.0 {
+                                Line::Bar
+                            } else if ((into / beat).round() * beat - into).abs() < 1e-6 {
+                                Line::Beat
+                            } else {
+                                Line::Sub
+                            };
+                            f(at, kind);
+                        }
+                        k += 1.0;
+                    }
+                }
+            }
+            bar += 1.0;
+        }
     }
 }
 
@@ -58,9 +329,13 @@ pub fn clock(secs: f64) -> String {
 mod tests {
     use super::*;
 
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
     #[test]
     fn bbt_formats_bars_beats_ticks() {
-        let t = Tempo { bpm: 120.0, num: 4, den: 4 };
+        let t = Tempo::default();
         assert_eq!(t.bbt(0.0), "1.1.000");
         assert_eq!(t.bbt(0.5), "1.2.000");
         assert_eq!(t.bbt(2.25), "2.1.500");
@@ -73,9 +348,63 @@ mod tests {
     }
 
     #[test]
-    fn eighth_note_denominator_shortens_beats() {
-        let t = Tempo { bpm: 120.0, num: 6, den: 8 };
-        assert!((t.beat_secs() - 0.25).abs() < 1e-9);
-        assert!((t.bar_secs() - 1.5).abs() < 1e-9);
+    fn eighth_note_denominator_shortens_bars() {
+        let t = Tempo::new(120.0, 6, 8);
+        assert!(close(t.bar_start(1.0), 1.5));
+        assert_eq!(t.bbt(0.25), "1.2.000");
+    }
+
+    #[test]
+    fn a_tempo_jump_changes_how_long_later_beats_take() {
+        let mut t = Tempo::default();
+        t.changes.push(Point::new(4.0, 60.0).shaped(Shape::Square));
+        assert!(close(t.secs_at(4.0), 2.0));
+        assert!(close(t.secs_at(5.0), 3.0));
+        assert!(close(t.qn_at(3.0), 5.0));
+        assert!(close(t.bar_start(2.0), 6.0));
+        assert_eq!(t.bpm_at(2.5), 60.0);
+    }
+
+    #[test]
+    fn a_ramp_takes_the_time_its_average_pace_gives_and_round_trips() {
+        let mut t = Tempo::new(60.0, 4, 4);
+        t.shape = Shape::Linear;
+        t.changes.push(Point::new(4.0, 120.0));
+        let expected = 60.0 * 4.0 / 60.0 * (2.0f64).ln();
+        assert!(close(t.secs_at(4.0), expected));
+        assert!(close(t.bpm_at_qn(2.0), 90.0));
+        for qn in [0.5, 2.0, 3.9, 7.0] {
+            assert!(close(t.qn_at(t.secs_at(qn)), qn), "{qn}");
+        }
+        t.shape = Shape::FastEnd;
+        for qn in [0.5, 2.0, 3.9, 7.0] {
+            assert!((t.qn_at(t.secs_at(qn)) - qn).abs() < 1e-6, "{qn}");
+        }
+        assert!(t.secs_at(4.0) > expected);
+    }
+
+    #[test]
+    fn signature_changes_move_later_bars() {
+        let mut t = Tempo::default();
+        t.signatures.push(Signature { bar: 2, num: 3, den: 4 });
+        t.signatures.push(Signature { bar: 3, num: 7, den: 8 });
+        assert!(close(t.qn_at_bar(2.0), 8.0));
+        assert!(close(t.qn_at_bar(3.0), 11.0));
+        assert!(close(t.qn_at_bar(4.0), 14.5));
+        assert!(close(t.bar_at_qn(12.75), 3.5));
+        assert_eq!(t.signature(3.2), (7, 8));
+        let mut lines = Vec::new();
+        t.lines(8.0, 11.0, Step::Qn(1.0), |q, k| lines.push((q, k)));
+        assert_eq!(lines, [(8.0, Line::Bar), (9.0, Line::Beat), (10.0, Line::Beat), (11.0, Line::Bar)]);
+    }
+
+    #[test]
+    fn snapping_restarts_the_grid_at_each_bar() {
+        let mut t = Tempo::default();
+        t.signatures.push(Signature { bar: 1, num: 5, den: 8 });
+        assert!(close(t.snap_qn(5.4, Step::Qn(1.5)), 5.5));
+        assert!(close(t.snap_qn(6.4, Step::Qn(1.5)), 6.5));
+        assert!(close(t.snap_qn(1.7, Step::Qn(2.0 / 3.0)), 4.0 / 3.0 + 2.0 / 3.0));
+        assert!(close(t.snap_qn(5.0, Step::Bars(1)), 4.0));
     }
 }

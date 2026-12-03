@@ -203,6 +203,16 @@ pub struct Item {
 }
 
 impl Item {
+    /// When something `qn` quarter notes into the item's MIDI, from its source's start, sounds.
+    pub fn note_secs(&self, tempo: &crate::Tempo, qn: f64) -> f64 {
+        tempo.secs_at(tempo.qn_at(self.position - self.offset) + qn)
+    }
+
+    /// How many quarter notes into the item's MIDI `secs` is.
+    pub fn note_qn(&self, tempo: &crate::Tempo, secs: f64) -> f64 {
+        tempo.qn_at(secs) - tempo.qn_at(self.position - self.offset)
+    }
+
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
         Self { id: ItemId(0), position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None }

@@ -208,23 +208,22 @@ pub struct Played {
     pub cc: Vec<Cc>,
 }
 
-/// Turn recorded messages, each at a timeline frame, into notes and controllers in beats from
-/// `origin`, one [`Played`] per loop pass. Without a loop there is one pass ending at `end`;
+/// Turn recorded messages, each at a timeline frame, into notes and controllers in beats as
+/// `beats` gives them for a frame, one [`Played`] per loop pass. Without a loop there is one pass ending at `end`;
 /// with one, the playhead jumping back starts a new pass and held notes close at the loop end.
 /// Messages before `from` in the first pass are the count-in: only their controller values
 /// are kept, set at `from`.
-pub fn passes(events: &[(i64, [u8; 3])], from: i64, origin: i64, end: i64, loop_end: Option<i64>, frames_per_beat: f64) -> Vec<Played> {
+pub fn passes(events: &[(i64, [u8; 3])], from: i64, end: i64, loop_end: Option<i64>, beats: impl Fn(i64) -> f64) -> Vec<Played> {
     let mut passes = vec![Played::default()];
     let mut held: [Option<(i64, u8)>; 128] = [None; 128];
     let mut chased: Vec<Cc> = Vec::new();
     let mut last = i64::MIN;
-    let beats = |f: i64| (f - origin) as f64 / frames_per_beat;
     let close = |notes: &mut Vec<Note>, held: &mut [Option<(i64, u8)>; 128], at: i64| {
         for (pitch, h) in held.iter_mut().enumerate() {
             if let Some((start, velocity)) = h.take()
                 && at > start
             {
-                notes.push(Note { start: beats(start), length: (at - start) as f64 / frames_per_beat, pitch: pitch as u8, velocity });
+                notes.push(Note { start: beats(start), length: beats(at) - beats(start), pitch: pitch as u8, velocity });
             }
         }
     };
@@ -258,7 +257,7 @@ pub fn passes(events: &[(i64, [u8; 3])], from: i64, origin: i64, end: i64, loop_
         if let Some((start, v)) = held[pitch].take()
             && frame > start
         {
-            passes.last_mut().expect("one pass").notes.push(Note { start: beats(start), length: (frame - start) as f64 / frames_per_beat, pitch: pitch as u8, velocity: v });
+            passes.last_mut().expect("one pass").notes.push(Note { start: beats(start), length: beats(frame) - beats(start), pitch: pitch as u8, velocity: v });
         }
         if kind == 0x90 && velocity > 0 {
             held[pitch] = Some((frame, velocity & 0x7F));
@@ -333,12 +332,13 @@ mod tests {
     fn played_notes_become_one_take_per_loop_pass() {
         let ev = |f: i64, on: bool, p: u8| (f, [if on { 0x90 } else { 0x80 }, p, if on { 100 } else { 0 }]);
         let events = vec![(10, [0xB0, 1, 20]), ev(50, true, 60), (60, [0xB0, 1, 40]), ev(100, true, 60), ev(150, false, 60), (200, [0xE0, 0, 96]), ev(390, true, 64), ev(20, false, 64), ev(40, true, 67), ev(90, false, 67)];
-        let p = passes(&events, 100, 0, 0, Some(400), 100.0);
+        let p = passes(&events, 100, 0, Some(400), |f| f as f64 / 100.0);
         assert_eq!(p.len(), 2);
-        assert_eq!(p[0].notes.iter().map(|n| (n.start, n.length, n.pitch)).collect::<Vec<_>>(), vec![(1.0, 0.5, 60), (3.9, 0.1, 64)]);
+        let round = |v: f64| (v * 1e9).round() / 1e9;
+        assert_eq!(p[0].notes.iter().map(|n| (n.start, round(n.length), n.pitch)).collect::<Vec<_>>(), vec![(1.0, 0.5, 60), (3.9, 0.1, 64)]);
         assert_eq!(p[0].cc, vec![Cc { beat: 1.0, controller: 1, value: 40 }, Cc { beat: 2.0, controller: Cc::PITCH_BEND, value: 96 }]);
         assert_eq!(p[1].notes.iter().map(|n| (n.start, n.length, n.pitch)).collect::<Vec<_>>(), vec![(0.4, 0.5, 67)]);
-        let once = passes(&[ev(200, true, 48)], 100, 100, 500, None, 100.0);
+        let once = passes(&[ev(200, true, 48)], 100, 500, None, |f| (f - 100) as f64 / 100.0);
         assert_eq!((once[0].notes[0].start, once[0].notes[0].length), (1.0, 3.0));
     }
 }
