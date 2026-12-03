@@ -445,6 +445,32 @@ fn grid(p: &Project, lane: f32, height: f32, view: f64, bars: f32, step: Step) -
     s.view_box(lane, height)
 }
 
+/// Shows the track's automation, and says how it writes: A reads, T, L and W touch, latch and
+/// write. A right click picks the mode.
+fn auto_chip(t: &Track) -> El {
+    use daw_core::Mode;
+    let id = t.id;
+    let (label, color) = match t.auto_mode {
+        Mode::Read => ("A", VIOLET()),
+        Mode::Touch => ("T", AMBER()),
+        Mode::Latch => ("L", ORANGE()),
+        Mode::Write => ("W", REC()),
+    };
+    let writes = t.auto_mode != Mode::Read;
+    let aria = format!("Show {} automation, {} mode: right click to change", t.name, t.auto_mode.label().to_lowercase());
+    let c = chip(&format!("auto-{}", id.0), label, t.show_automation, color, &aria, 24.0);
+    let c = if writes && !t.show_automation { c.border(1.0, color).color(color) } else { c };
+    c.on_press(move |s: &mut State| s.toggle_automation(id)).on_secondary_press(move |s: &mut State, at, tx| {
+        let Some(mode) = s.project.track(id).map(|t| t.auto_mode) else { return };
+        let menu = PopupMenu::picker(Mode::ALL.map(|m| (m.label().to_string(), m.label().to_string())), mode.label());
+        tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+            if let Some(m) = picked.and_then(|p| Mode::ALL.into_iter().find(|m| m.label() == p)) {
+                s.edit("Automation mode", Edit::AutoMode { id, mode: m });
+            }
+        });
+    })
+}
+
 fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
     let p = &s.project;
     let id = t.id;
@@ -469,7 +495,7 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
         .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), &format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
         .child(chip(&format!("mute-{}", id.0), "M", t.mute, MUTE(), &format!("Mute {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Mute")))
         .child(chip(&format!("solo-{}", id.0), "S", t.solo, CYAN(), &format!("Solo {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Solo")))
-        .child(chip(&format!("auto-{}", id.0), "A", t.show_automation, VIOLET(), &format!("Show {} automation", t.name), 24.0).on_press(move |s: &mut State| s.toggle_automation(id)))
+        .child(auto_chip(t))
         .child(
             chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), &format!("{} FX chain", t.name), 30.0).on_press(move |s: &mut State| {
                 s.selected = Some(id);

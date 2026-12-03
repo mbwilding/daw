@@ -19,6 +19,38 @@ pub enum Target {
     Param { fx: u32, param: u32 },
 }
 
+/// How a track's automation behaves while it plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// Lanes play and controls don't write.
+    #[default]
+    Read,
+    /// A control writes while it's held, then lets the lane play again.
+    Touch,
+    /// A control writes from when it's first moved until playback stops.
+    Latch,
+    /// Volume and pan write from start to stop, and any control moved writes too.
+    Write,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Read, Mode::Touch, Mode::Latch, Mode::Write];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Read => "Read",
+            Mode::Touch => "Touch",
+            Mode::Latch => "Latch",
+            Mode::Write => "Write",
+        }
+    }
+
+    pub fn is_read(&self) -> bool {
+        *self == Mode::Read
+    }
+}
+
 /// The lowest volume a lane draws, which plays as silence.
 pub const VOLUME_MIN: f64 = -60.0;
 

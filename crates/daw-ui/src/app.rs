@@ -153,6 +153,8 @@ pub struct State {
     pinch_hooked: bool,
     shown_theme: Option<daw_core::Theme>,
     gesture: Option<(String, Edit)>,
+    /// Automation being written from the controls while playing.
+    pub autorec: crate::autorec::Recorder,
     last_t: f64,
     lane_seen: f32,
     /// The track whose height is being dragged, and its height when the drag began.
@@ -253,6 +255,7 @@ impl State {
             pinch_hooked: false,
             shown_theme: None,
             gesture: None,
+            autorec: Default::default(),
             last_t: 0.0,
             lane_seen: 0.0,
             track_resize: None,
@@ -292,13 +295,35 @@ impl State {
 
     pub fn try_edit(&mut self, label: &str, edit: Edit) -> Result<(), daw_core::EditError> {
         self.capture_plugins();
+        self.automate(&edit, false);
         self.history.apply(&mut self.project, label, edit)?;
         self.sync();
         Ok(())
     }
 
+    /// Write a control's change into its track's automation, if it's playing in a mode that
+    /// writes. Called before the change applies, so a changed effect setting can be found.
+    fn automate(&mut self, edit: &Edit, held: bool) {
+        if !self.playing {
+            return;
+        }
+        let Some(secs) = self.engine.as_mut().map(|e| e.secs()) else { return };
+        self.autorec.moved(&mut self.project, edit, held, secs);
+    }
+
+    /// Playback stopped: the automation written while it played becomes one undo step.
+    pub(crate) fn finish_automation(&mut self) {
+        if let Some(undo) = self.autorec.finish() {
+            self.history.record("Record automation", undo);
+            self.sync();
+        }
+    }
+
     /// Apply a continuous change, such as a fader drag, as one undo step.
     pub fn gesture(&mut self, label: &str, edit: Edit, g: Gesture) {
+        if g != Gesture::Step {
+            self.automate(&edit, matches!(g, Gesture::Begin | Gesture::Update));
+        }
         match g {
             Gesture::Step => return self.edit(label, edit),
             Gesture::Begin => {
@@ -432,6 +457,9 @@ impl State {
             if on { e.play() } else { e.pause() }
         }
         self.playing = on;
+        if !on {
+            self.finish_automation();
+        }
     }
 
     pub fn stop(&mut self) {
@@ -442,6 +470,7 @@ impl State {
             e.stop();
         }
         self.playing = false;
+        self.finish_automation();
         self.lives.place_playhead(&self.project, self.cursor, self.bars);
     }
 
@@ -983,6 +1012,15 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     rebuild |= s.preview_feed(feed.previewing);
     let secs = feed.pos as f64 / rate;
+    if feed.playing && s.playing {
+        if s.autorec.tick(&mut s.project, secs) {
+            s.sync();
+            rebuild = true;
+        }
+    } else if s.autorec.active() {
+        s.finish_automation();
+        rebuild = true;
+    }
     if feed.playing {
         let bar = s.project.tempo.to_bars(secs);
         if bar > s.view + s.bars as f64 * 0.98 || bar < s.view {
@@ -1317,6 +1355,9 @@ pub fn run(options: Options) {
                 s.toggle_automation(id);
                 let drums = s.project.tracks[0].id;
                 s.add_lane(drums, Target::Mute);
+                s.edit("Mode", daw_core::Edit::AutoMode { id, mode: daw_core::Mode::Touch });
+                let pad = s.project.tracks[2].id;
+                s.edit("Mode", daw_core::Edit::AutoMode { id: pad, mode: daw_core::Mode::Write });
             }),
             ("save-as", |s| {
                 crate::demo::items(s);

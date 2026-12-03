@@ -3,6 +3,7 @@
 
 pub mod about;
 mod app;
+mod autorec;
 mod autosave;
 pub mod crash;
 mod cursor;

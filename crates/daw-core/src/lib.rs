@@ -31,7 +31,7 @@ pub use plugin::{Blob, PluginRef};
 pub use instrument::{Envelope, Instrument, Sampler, Synth, Wave, Zone, note_name, parse_note};
 pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
 pub use settings::{RecordSettings, AudioSettings, Settings, Theme};
-pub use automation::{Lane, Target};
+pub use automation::{Lane, Mode, Target};
 pub use curve::{Curve, Point, Shape};
 pub use stretch::{StretchMarker, Warp};
 pub use tempo::{Signature, Tempo, clock};

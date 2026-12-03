@@ -524,6 +524,9 @@ pub struct Track {
     /// How tall the track's row is in the arrange view, in points, or the default height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
+    /// What moving the track's controls does to its automation while it plays.
+    #[serde(default, skip_serializing_if = "crate::automation::Mode::is_read")]
+    pub auto_mode: crate::automation::Mode,
 }
 
 impl Track {
@@ -575,6 +578,7 @@ impl Track {
             automation: Vec::new(),
             show_automation: false,
             height: None,
+            auto_mode: Default::default(),
         }
     }
 }

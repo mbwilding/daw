@@ -72,6 +72,11 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(shortcut(item("track-add", "New track"), "Cmd+T"))
             .item(item("rename", "Rename").enabled(has))
             .item(item("automation", "Show automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
+            .submenu_enabled(
+                "Automation mode",
+                PopupMenu::picker(daw_core::Mode::ALL.map(|m| (format!("auto-mode-{}", m.label().to_lowercase()), m.label().to_string())), &format!("auto-mode-{}", track.map_or(daw_core::Mode::Read, |t| t.auto_mode).label().to_lowercase())),
+                has,
+            )
             .item(item("delete", "Delete").enabled(has))
             .separator()
             .item(item("indent", "Move into folder above").enabled(has))
@@ -192,6 +197,7 @@ pub enum Cmd {
     MidiOut(Option<String>),
     MidiChannel(u8),
     Instrument(Option<&'static str>),
+    AutoMode(daw_core::Mode),
     /// Open the recent project at this place in the list.
     Recent(usize),
     RecentClear,
@@ -265,6 +271,7 @@ impl Cmd {
             "lanes" => Cmd::Lanes,
             "out-none" => Cmd::MidiOut(None),
             "inst-none" => Cmd::Instrument(None),
+            m if m.starts_with("auto-mode-") => Cmd::AutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[10..]))?),
             "inst-synth" => Cmd::Instrument(Some("synth")),
             "inst-sampler" => Cmd::Instrument(Some("sampler")),
             "recent-clear" => Cmd::RecentClear,
@@ -435,6 +442,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Arm => s.edit("Arm", Edit::Arm { id: t.id, on: !t.armed }),
                 Cmd::Monitor => s.edit("Monitor", Edit::Monitor { id: t.id, on: !t.monitor }),
                 Cmd::Lanes => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
+                Cmd::AutoMode(mode) => s.edit("Automation mode", Edit::AutoMode { id: t.id, mode }),
                 Cmd::MidiOut(None) => s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: None }),
                 Cmd::MidiOut(Some(port)) => {
                     let channel = t.midi_out.as_ref().map_or(0, |o| o.channel);
