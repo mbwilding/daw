@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+assert_no_alloc.workspace = true
 daw-core.workspace = true
 daw-dsp.workspace = true
 daw-engine.workspace = true

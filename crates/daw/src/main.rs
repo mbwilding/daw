@@ -142,6 +142,7 @@ fn main() -> ExitCode {
     set_icon();
     daw_ui::filetype::set_icon_png(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")));
     daw_ui::console::init();
+    daw_ui::crash::install();
     let mut argv: Vec<String> = std::env::args().collect();
     let program = argv.remove(0);
     let (ours, rune) = split(argv);

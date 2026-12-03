@@ -6,8 +6,23 @@ fn env(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
+/// A `data` folder beside the program when a file named `portable` sits next to it, so the
+/// whole app, settings and all, lives on a stick.
+pub fn portable() -> Option<PathBuf> {
+    static PORTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PORTABLE
+        .get_or_init(|| {
+            let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+            ["portable", "portable.txt"].iter().any(|f| dir.join(f).is_file()).then(|| dir.join("data"))
+        })
+        .clone()
+}
+
 /// Settings and autosaves.
 pub fn data() -> Option<PathBuf> {
+    if let Some(p) = portable() {
+        return Some(p);
+    }
     let base = if cfg!(windows) {
         env("APPDATA")
     } else if cfg!(target_os = "macos") {
@@ -20,6 +35,9 @@ pub fn data() -> Option<PathBuf> {
 
 /// Decoded audio, safe to delete.
 pub fn cache() -> Option<PathBuf> {
+    if let Some(p) = portable() {
+        return Some(p.join("cache").join("media"));
+    }
     let base = if cfg!(windows) {
         env("LOCALAPPDATA")
     } else if cfg!(target_os = "macos") {

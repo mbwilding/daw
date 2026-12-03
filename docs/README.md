@@ -38,6 +38,18 @@ cargo run -- render song.daw out.mp4
 
 `render` works without a window or audio device. A `.mp4`, `.mov` or `.mkv` output gets the timeline's video pictures with the mix.
 
+Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
+
+## Measuring
+
+```
+cargo run --release -- bench                      # a synthetic 63 track session
+cargo run --release -- bench song.daw --json out.json
+cargo build --release --features profile          # then: daw --snap out.png --scene big --frames 120
+```
+
+`bench` plays a session block by block and reports each block's time against the buffer's budget, graph build times, every built-in effect's cost and how fast peaks, transients and stretching run. The `profile` feature keeps Rune's snapshot and frame timing flags in a release build; `RUNE_FRAME_LOG=frames.jsonl` adds per-phase times, and `--script` replays input such as a drag.
+
 ## Driving it from Claude
 
 `daw mcp` serves MCP over stdio and drives the open window live, so every change shows as it happens. `.mcp.json` registers it with Claude Code; build first, then connect with `/mcp`. With no window open the tools say so, and it only runs headless when asked (the `headless` tool, or `daw mcp --headless`).

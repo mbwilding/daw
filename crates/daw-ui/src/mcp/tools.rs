@@ -313,6 +313,7 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         Ran::Ui(Ui::Layout(i)) => s.apply_saved_layout(i, cx.tx.as_deref_mut())?,
         Ran::Ui(Ui::LayoutReset) => s.reset_layout(cx.tx.as_deref_mut()),
         Ran::Ui(Ui::LayoutSave) => return Err("use the layout tool with a name".into()),
+        Ran::Ui(Ui::CrashReports) => {}
     }
     Ok(json!({ "done": id, "notice": s.notice }))
 }

@@ -872,6 +872,9 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     if let Some(e) = engine.info().error.as_ref().or(engine.info().note.as_ref()) {
         s.notice = Some(format!("Audio: {e}"));
     }
+    if let Some(report) = crate::crash::unseen().first() {
+        s.notice = Some(format!("daw stopped unexpectedly last time. Its report is {}", report.display()));
+    }
     s.autosave.enabled = true;
     s.check_recovery();
     s.engine = Some(engine);

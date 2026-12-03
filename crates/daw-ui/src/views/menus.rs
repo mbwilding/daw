@@ -118,7 +118,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     daw_core::Theme::Light => "theme-light",
                 }),
             ),
-        "Help" => PopupMenu::new().item(item("about", "About daw")),
+        "Help" => PopupMenu::new().item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
 }
@@ -150,6 +150,7 @@ pub enum Cmd {
     Redo,
     AudioSettings,
     About,
+    CrashReports,
     RescanPlugins,
     PluginPictures,
     Split,
@@ -217,6 +218,7 @@ impl Cmd {
             "redo" => Cmd::Redo,
             "audio-settings" => Cmd::AudioSettings,
             "about" => Cmd::About,
+            "crash-reports" => Cmd::CrashReports,
             "rescan-plugins" => Cmd::RescanPlugins,
             "plugin-pictures" => Cmd::PluginPictures,
             "split" => Cmd::Split,
@@ -313,6 +315,8 @@ pub enum Ui {
     Layout(usize),
     LayoutSave,
     LayoutReset,
+    /// Open the crash reports folder in the system's file manager.
+    CrashReports,
 }
 
 #[derive(Debug, PartialEq)]
@@ -355,6 +359,20 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Redo => s.redo(),
         Cmd::AudioSettings => s.open_audio_settings(),
         Cmd::About => s.about = Some(0),
+        Cmd::CrashReports => {
+            let Some(dir) = crate::crash::folder() else {
+                s.notice = Some("There's no folder for crash reports here".into());
+                return Ran::Done;
+            };
+            let _ = std::fs::create_dir_all(&dir);
+            let count = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("crash-")).count();
+            s.notice = Some(match count {
+                0 => format!("No crashes so far. Reports would go in {}", dir.display()),
+                1 => format!("1 crash report in {}", dir.display()),
+                n => format!("{n} crash reports in {}", dir.display()),
+            });
+            return Ran::Ui(Ui::CrashReports);
+        }
         Cmd::RescanPlugins => s.rescan_plugins(),
         Cmd::PluginPictures => s.take_plugin_pictures(),
         Cmd::Split => s.split_at_cursor(),
@@ -473,6 +491,11 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
             tx.focus("layout-name", true);
         }
         Ui::LayoutReset => s.reset_layout(Some(tx)),
+        Ui::CrashReports => {
+            if let Some(dir) = crate::crash::folder() {
+                let _ = tx.open_path(dir);
+            }
+        }
     }
 }
 
