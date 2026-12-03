@@ -35,6 +35,9 @@ pub struct PluginRef {
     /// It makes sound from MIDI, so it goes first in the chain and plays the track's notes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instrument: bool,
+    /// Runs in a process of its own, so a crash there leaves the rest running.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
     /// Which running instance this is, so edits keep it alive. Never saved.
     #[serde(skip, default = "fresh_instance")]
     pub instance: u64,
@@ -42,13 +45,13 @@ pub struct PluginRef {
 
 impl PartialEq for PluginRef {
     fn eq(&self, o: &Self) -> bool {
-        (&self.id, &self.vendor, &self.path, &self.params, &self.state) == (&o.id, &o.vendor, &o.path, &o.params, &o.state)
+        (&self.id, &self.vendor, &self.path, &self.params, &self.state, self.sandboxed) == (&o.id, &o.vendor, &o.path, &o.params, &o.state, o.sandboxed)
     }
 }
 
 impl PluginRef {
     pub fn new(id: impl Into<String>, vendor: impl Into<String>, path: Option<PathBuf>) -> Self {
-        PluginRef { id: id.into(), vendor: vendor.into(), path, params: Params::default(), state: BTreeMap::new(), instrument: false, instance: fresh_instance() }
+        PluginRef { id: id.into(), vendor: vendor.into(), path, params: Params::default(), state: BTreeMap::new(), instrument: false, sandboxed: false, instance: fresh_instance() }
     }
 
     /// A copy that runs as its own instance.

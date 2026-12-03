@@ -103,6 +103,8 @@ fn chain_json(s: &State, owner: Option<TrackId>) -> Value {
                 "format": f.format.label(),
                 "bypass": f.bypass,
                 "problem": s.plugin_problem(f),
+                "crashed": s.plugin_crashed(f),
+                "own_process": f.plugin.as_ref().is_some_and(|r| r.sandboxed),
             })
         })
         .collect()

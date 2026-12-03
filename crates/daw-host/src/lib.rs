@@ -9,6 +9,7 @@ mod library;
 mod plugin;
 mod queue;
 mod runloop;
+pub mod sandbox;
 mod threads;
 
 #[cfg(feature = "clap")]
@@ -24,7 +25,7 @@ pub use audio::{Event, Processor};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, set_dark};
-pub use plugin::{PICTURE_AFTER, Plugin, load};
+pub use plugin::{PICTURE_AFTER, Plugin, load, load_sandboxed};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -145,4 +146,26 @@ pub(crate) trait Driver {
     fn editor(&mut self) -> Option<&mut dyn editor::Editable> {
         None
     }
+    /// The plugin's window when it lives in another process, which opens it itself.
+    fn own_window(&mut self) -> Option<&mut dyn OwnWindow> {
+        None
+    }
+    /// Whether that window is open, as last heard.
+    fn window_open(&self) -> Option<bool> {
+        None
+    }
+    /// The plugin's process stopped, so it no longer runs.
+    fn crashed(&self) -> bool {
+        false
+    }
+    /// The process the plugin runs in, when it has one of its own.
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// A plugin window that another process opens and closes.
+pub(crate) trait OwnWindow {
+    fn open(&mut self, title: &str) -> Result<()>;
+    fn close(&mut self);
 }

@@ -46,6 +46,10 @@ Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Lib
 
 The built-in compressor and gate, and any plugin with a sidechain input (a second CLAP input port, a VST3 aux input bus, an AU's second input bus, or a VST2 plugin's third and fourth inputs), show a Key picker in the FX tab. Pick another track and its sound, after its effects and before its fader, drives the effect, even with that track muted. Over MCP, it's the `sidechain` field of an FX slot.
 
+## Plugins in their own process
+
+Own process, in a plugin's FX panel, runs it in a `daw plugin-host` process of its own, so if it crashes the rest of the app keeps going: its sound passes by untouched, the rack marks it crashed, and Start it again brings it back from its saved settings. Its window opens from that process. Audio crosses in shared memory, and a block it doesn't finish in time also passes by dry rather than holding up the others; renders wait for it. Over MCP, it's the `sandboxed` field of a plugin in an FX slot, and get_state reports `own_process` and `crashed`.
+
 ## Plugin outputs
 
 A plugin with more than one stereo output, such as a drum sampler, shows "Tracks for outputs 3 to N" in the FX tab. It adds a track for each extra pair, after the plugin's track, and each plays its pair through its own effects, fader and sends. The Routing tab shows which plugin a track plays, with a button to stop. Over MCP, it's the `PluginOut` edit.

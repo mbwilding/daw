@@ -1462,7 +1462,7 @@ pub fn run(options: Options) {
             ("fx-plugin", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;
-                let r = daw_core::PluginRef::new("5A1D00014441575447414E3100000001", "Northside Audio", None);
+                let r = daw_core::PluginRef { sandboxed: true, ..daw_core::PluginRef::new("5A1D00014441575447414E3100000001", "Northside Audio", None) };
                 let key = r.instance;
                 let mut fx = s.chain(Some(id)).to_vec();
                 fx.push(daw_core::FxSlot::plugin("Tape Echo", daw_core::PluginFormat::Vst3, r));

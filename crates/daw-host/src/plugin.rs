@@ -29,7 +29,17 @@ pub const PICTURE_AFTER: std::time::Duration = std::time::Duration::from_millis(
 /// Load a plugin, ready to restore and activate. Call on the main thread.
 pub fn load(info: &PluginInfo) -> Result<Plugin> {
     threads::mark_main();
-    let driver: Box<dyn Driver> = match info.format {
+    Ok(Plugin::new(info, driver(info)?))
+}
+
+/// [`load`] in a process of its own, so a crash there leaves the rest running.
+pub fn load_sandboxed(info: &PluginInfo) -> Result<Plugin> {
+    threads::mark_main();
+    Ok(Plugin::new(info, Box::new(crate::sandbox::Remote::open(info)?)))
+}
+
+pub(crate) fn driver(info: &PluginInfo) -> Result<Box<dyn Driver>> {
+    Ok(match info.format {
         #[cfg(feature = "clap")]
         Format::Clap => Box::new(crate::clap::Driver::open(info)?),
         #[cfg(feature = "vst2")]
@@ -39,10 +49,7 @@ pub fn load(info: &PluginInfo) -> Result<Plugin> {
         #[cfg(all(feature = "au", target_os = "macos"))]
         Format::Au => Box::new(crate::au::Driver::open(info)?),
         f => return err(format!("{f:?} plugins can't be hosted in this build")),
-    };
-    let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
-    p.refresh();
-    Ok(p)
+    })
 }
 
 fn tidy(v: f64) -> f64 {
@@ -50,6 +57,22 @@ fn tidy(v: f64) -> f64 {
 }
 
 impl Plugin {
+    fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
+        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
+        p.refresh();
+        p
+    }
+
+    /// The plugin's own process stopped, so it's passed over until loaded again.
+    pub fn crashed(&self) -> bool {
+        self.driver.crashed()
+    }
+
+    /// The process the plugin runs in, when it has one of its own.
+    pub fn process_id(&self) -> Option<u32> {
+        self.driver.process_id()
+    }
+
     pub fn info(&self) -> &PluginInfo {
         &self.info
     }
@@ -222,15 +245,18 @@ impl Plugin {
     }
 
     pub fn has_editor(&mut self) -> bool {
-        self.driver.editor().is_some()
+        self.driver.own_window().is_some() || self.driver.editor().is_some()
     }
 
     pub fn editor_open(&self) -> bool {
-        self.window.is_some()
+        self.driver.window_open().unwrap_or(self.window.is_some())
     }
 
     /// Show the plugin's own window, or bring it to the front.
     pub fn open_editor(&mut self, title: &str) -> Result<()> {
+        if let Some(w) = self.driver.own_window() {
+            return w.open(title);
+        }
         if let Some(w) = &self.window {
             w.focus();
             return Ok(());
@@ -277,6 +303,11 @@ impl Plugin {
     }
 
     pub fn close_editor(&mut self) {
+        if self.driver.window_open() == Some(true)
+            && let Some(w) = self.driver.own_window()
+        {
+            w.close();
+        }
         if let Some(_window) = self.window.take()
             && let Some(e) = self.driver.editor()
         {

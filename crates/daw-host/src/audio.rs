@@ -47,6 +47,8 @@ pub(crate) trait Audio: Send {
     }
     /// Called once on the audio thread before it lets the plugin go.
     fn stop(&mut self) {}
+    /// How long a block may take before it's passed over, for plugins in another process.
+    fn set_patience(&mut self, _patience: std::time::Duration) {}
 }
 
 /// A running plugin, owned by the audio thread. Never allocates or locks.
@@ -138,6 +140,12 @@ impl Processor {
     }
 
     /// Stop processing, on the audio thread, before the processor is sent away to be dropped.
+    /// How long a block may wait on a plugin in its own process before it's passed over dry,
+    /// longer for renders than live playback.
+    pub fn set_patience(&mut self, patience: std::time::Duration) {
+        self.audio.set_patience(patience);
+    }
+
     pub fn stop(&mut self) {
         if !std::mem::replace(&mut self.stopped, true) {
             self.audio.stop();

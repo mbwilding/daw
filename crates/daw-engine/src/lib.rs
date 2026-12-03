@@ -91,16 +91,21 @@ fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &d
     items.chain(zones.flatten()).chain(clicks).map(|p| clips(&p).map_or(0, |c| Arc::as_ptr(&c) as usize)).collect()
 }
 
+const CRASHED: &str = "It stopped in its own process; its sound is passed by until it starts again.";
+
 /// Load a slot's plugin, bring back its saved settings and start it.
-fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, rate: f64) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
+fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, rate: f64, offline: bool) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
     let r = slot.plugin.as_ref().ok_or("not a plugin")?;
     if !daw_host::supports(slot.format) {
         return Err(format!("{} plugins can't be hosted here", slot.format.label()));
     }
     let info = catalog.resolve(slot.format, r).ok_or_else(|| format!("{} isn't installed", slot.name))?;
-    let mut p = daw_host::load(&info).map_err(|e| e.0)?;
+    let mut p = if r.sandboxed { daw_host::load_sandboxed(&info) } else { daw_host::load(&info) }.map_err(|e| e.0)?;
     p.restore(r).map_err(|e| e.0)?;
-    let run = p.activate(rate, graph::MAX_BLOCK as u32).map_err(|e| e.0)?;
+    let mut run = p.activate(rate, graph::MAX_BLOCK as u32).map_err(|e| e.0)?;
+    if offline {
+        run.set_patience(std::time::Duration::from_secs(30));
+    }
     Ok((p, run))
 }
 
@@ -304,6 +309,7 @@ impl Engine {
         self.built = Some(Built { project: project.clone(), found, metronome: self.metronome.clone() });
         self.builds += 1;
         let rate = self.sample_rate();
+        let offline = self.info.host == "Offline";
         let (hosted, failed, catalog) = (&mut self.plugins, &mut self.failed, &self.catalog);
         let mut seen = HashSet::new();
         let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot| {
@@ -314,7 +320,7 @@ impl Engine {
             if hosted.contains_key(&key) {
                 return Some(None);
             }
-            match start_plugin(catalog, slot, rate) {
+            match start_plugin(catalog, slot, rate, offline) {
                 Ok((plugin, run)) => {
                     hosted.insert(key, plugin);
                     Some(Some(run))
@@ -403,6 +409,10 @@ impl Engine {
         self.drain_midi();
         for (&key, p) in self.plugins.iter_mut() {
             p.idle();
+            if p.crashed() && !self.failed.contains_key(&key) {
+                log::warn!("{} stopped in its own process", p.info().name);
+                self.failed.insert(key, CRASHED.into());
+            }
             if p.take_dirty() {
                 self.stale.insert(key);
                 self.plugins_changed = true;
@@ -457,6 +467,11 @@ impl Engine {
     }
 
     /// Why a plugin slot isn't running, if it tried and failed.
+    /// Whether the plugin's own process stopped, so its sound is passed by.
+    pub fn plugin_crashed(&self, key: u64) -> bool {
+        self.failed.get(&key).is_some_and(|e| e == CRASHED)
+    }
+
     pub fn plugin_error(&self, key: u64) -> Option<&str> {
         self.failed.get(&key).map(String::as_str)
     }

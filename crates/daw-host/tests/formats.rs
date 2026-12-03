@@ -1,7 +1,7 @@
 //! Loads the test gain plugin in each format and checks the whole round: describe, parameters,
 //! processing, saving to the project's readable form and restoring.
 
-use daw_host::{Format, load};
+use daw_host::{Format, Plugin, PluginInfo, Processor, load};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -36,8 +36,8 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 /// The test plugin installed as a format would be.
-fn installed(format: Format) -> PathBuf {
-    let dir = scratch(&format!("{format:?}"));
+fn installed(format: Format, tag: &str) -> PathBuf {
+    let dir = scratch(&format!("{format:?}{tag}"));
     let lib = library();
     let path = match format {
         Format::Clap => dir.join("Test Gain.clap"),
@@ -78,9 +78,42 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-4
 }
 
-fn exercise(format: Format) {
+/// Load a plugin here or in a process of its own.
+fn open(info: &PluginInfo, apart: bool) -> Plugin {
+    let loaded = if apart {
+        daw_host::sandbox::set_launcher(child);
+        daw_host::load_sandboxed(info)
+    } else {
+        load(info)
+    };
+    loaded.expect("the plugin loads")
+}
+
+/// Start a plugin, patient enough with one in its own process that a slow test machine
+/// doesn't pass blocks over.
+fn start(p: &mut Plugin, rate: f64, frames: u32) -> Processor {
+    let mut a = p.activate(rate, frames).unwrap();
+    a.set_patience(std::time::Duration::from_secs(10));
+    a
+}
+
+/// This test program, run as a plugin's own process.
+fn child() -> std::process::Command {
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    c.args(["plugin_process", "--exact", "--nocapture", "--test-threads", "1"]).env("DAW_PLUGIN_PROCESS", "1");
+    c
+}
+
+#[test]
+fn plugin_process() {
+    if std::env::var_os("DAW_PLUGIN_PROCESS").is_some() {
+        std::process::exit(daw_host::sandbox::serve());
+    }
+}
+
+fn exercise(format: Format, apart: bool) {
     let (db, mode, range) = scale(format);
-    let path = installed(format);
+    let path = installed(format, if apart { "-apart" } else { "" });
     let found = daw_host::describe(format, &path).unwrap();
     assert_eq!(found.len(), 1, "{found:?}");
     let info = &found[0];
@@ -88,7 +121,7 @@ fn exercise(format: Format) {
     assert_eq!(info.format, format);
     assert_eq!(daw_host::candidates(format, &[path.parent().unwrap().to_path_buf()]), vec![path.clone()]);
 
-    let mut plugin = load(info).unwrap();
+    let mut plugin = open(info, apart);
     assert_eq!(plugin.names(), ["Gain", "Mode"]);
     let gain = plugin.params()[0].clone();
     assert_eq!((gain.min, gain.max), range);
@@ -99,7 +132,7 @@ fn exercise(format: Format) {
     assert_eq!(plugin.text(0), "-6.0 dB");
     assert_eq!(plugin.text(1), "Hot");
 
-    let mut audio = plugin.activate(48_000.0, 256).unwrap();
+    let mut audio = start(&mut plugin, 48_000.0, 256);
     assert!((run(&mut audio, 1.0) - 0.501).abs() < 0.01);
     assert!(plugin.keyed() && audio.keyed(), "the sidechain input is found");
     let mut buf = vec![1.0; 128];
@@ -123,21 +156,21 @@ fn exercise(format: Format) {
     drop(plugin);
 
     let back: daw_core::FxSlot = serde_yaml_ng::from_str(&yaml).unwrap();
-    let mut again = load(info).unwrap();
+    let mut again = open(info, apart);
     again.restore(back.plugin.as_ref().unwrap()).unwrap();
     assert!(close(again.values()[0], db(-20.0)) && close(again.values()[1], mode(2.0)), "{:?}", again.values());
 
     let edited = yaml.replace(&format!("Gain: {}", saved[0]), &format!("Gain: {}", db(-12.0)));
     assert_ne!(edited, yaml);
     let back: daw_core::FxSlot = serde_yaml_ng::from_str(&edited).unwrap();
-    let mut third = load(info).unwrap();
+    let mut third = open(info, apart);
     third.restore(back.plugin.as_ref().unwrap()).unwrap();
     assert!(close(third.values()[0], db(-12.0)), "an edited parameter in the file wins over the saved state");
-    let mut audio = third.activate(44_100.0, 64).unwrap();
+    let mut audio = start(&mut third, 44_100.0, 64);
     assert!((run(&mut audio, 1.0) - 0.251).abs() < 0.01);
 
     slot.plugin.as_mut().unwrap().params.0.clear();
-    let mut fourth = load(info).unwrap();
+    let mut fourth = open(info, apart);
     fourth.restore(slot.plugin.as_ref().unwrap()).unwrap();
     assert!(close(fourth.values()[0], db(-20.0)), "the saved state alone brings it back");
 }
@@ -150,19 +183,66 @@ fn back_values(yaml: &str) -> Vec<f64> {
 
 #[test]
 fn clap_round_trip() {
-    exercise(Format::Clap);
+    exercise(Format::Clap, false);
+}
+
+#[test]
+fn clap_round_trip_in_its_own_process() {
+    exercise(Format::Clap, true);
 }
 
 #[cfg(feature = "vst2")]
 #[test]
 fn vst2_round_trip() {
-    exercise(Format::Vst2);
+    exercise(Format::Vst2, false);
+}
+
+#[cfg(feature = "vst2")]
+#[test]
+fn vst2_round_trip_in_its_own_process() {
+    exercise(Format::Vst2, true);
 }
 
 #[cfg(feature = "vst3")]
 #[test]
 fn vst3_round_trip() {
-    exercise(Format::Vst3);
+    exercise(Format::Vst3, false);
+}
+
+#[cfg(feature = "vst3")]
+#[test]
+fn vst3_round_trip_in_its_own_process() {
+    exercise(Format::Vst3, true);
+}
+
+#[test]
+fn a_plugin_whose_process_dies_is_passed_over_dry() {
+    let path = installed(Format::Clap, "-crash");
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let mut plugin = open(&info, true);
+    plugin.set(0, -20.0);
+    let mut audio = start(&mut plugin, 48_000.0, 256);
+    assert!((run(&mut audio, 1.0) - 0.1).abs() < 0.01);
+    assert!(!plugin.crashed());
+    kill(plugin.process_id().expect("it has a process"));
+    let started = std::time::Instant::now();
+    while !plugin.crashed() {
+        assert!(started.elapsed().as_secs() < 10, "the host never noticed");
+        plugin.idle();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    audio.set_patience(std::time::Duration::from_millis(50));
+    assert_eq!(run(&mut audio, 1.0), 1.0, "the sound goes past it untouched");
+    let mut r = info.reference();
+    assert!(plugin.capture(&mut r).is_err(), "and saying so beats saving nothing");
+}
+
+fn kill(pid: u32) {
+    #[cfg(windows)]
+    let status = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+    #[cfg(unix)]
+    let status = std::process::Command::new("kill").args(["-9", &pid.to_string()]).output();
+    assert!(status.unwrap().status.success());
 }
 
 #[test]

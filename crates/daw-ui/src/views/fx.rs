@@ -185,6 +185,30 @@ impl State {
         self.engine.as_ref()?.plugin_error(slot.plugin.as_ref()?.instance)
     }
 
+    pub fn plugin_crashed(&self, slot: &FxSlot) -> bool {
+        slot.plugin.as_ref().zip(self.engine.as_ref()).is_some_and(|(r, e)| e.plugin_crashed(r.instance))
+    }
+
+    /// Run a slot's plugin in a process of its own, or back in the app's, keeping its settings.
+    pub fn set_plugin_sandboxed(&mut self, owner: Option<TrackId>, slot: usize, on: bool) {
+        self.capture_plugins();
+        self.change_chain(owner, if on { "Run in its own process" } else { "Run in the app" }, Gesture::Step, |fx| {
+            if let Some(r) = fx.get_mut(slot).and_then(|f| f.plugin.as_mut()) {
+                r.sandboxed = on;
+                *r = r.duplicate();
+            }
+        });
+    }
+
+    /// Start a slot's plugin again from its saved settings, as after its process stopped.
+    pub fn restart_plugin(&mut self, owner: Option<TrackId>, slot: usize) {
+        self.change_chain(owner, "Start plugin again", Gesture::Step, |fx| {
+            if let Some(r) = fx.get_mut(slot).and_then(|f| f.plugin.as_mut()) {
+                *r = r.duplicate();
+            }
+        });
+    }
+
     /// Show a chain's effect in the FX tab under the arrange view.
     pub fn show_fx(&mut self, owner: Option<TrackId>, slot: usize) {
         match owner {
@@ -468,12 +492,17 @@ fn plugin_knob(key: u64, p: &PanelParam) -> El {
 
 fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El {
     if let Some(problem) = s.plugin_problem(f) {
-        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT()));
+        let again = s.plugin_crashed(f).then(|| row().child(text_button("fx-plugin-restart", "Start it again", Some(TEAL())).on_press(move |s: &mut State| s.restart_plugin(owner, slot))));
+        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(again);
     }
+    let apart = f.plugin.as_ref().is_some_and(|r| r.sandboxed);
+    let apart = text_button("fx-plugin-apart", "Own process", apart.then(VIOLET))
+        .help("Run it in a process of its own, so a crash there leaves the rest running")
+        .on_press(move |s: &mut State| s.set_plugin_sandboxed(owner, slot, !apart));
     let r = f.plugin.as_ref();
     let vendor = r.map(|r| r.vendor.clone()).filter(|v| !v.is_empty());
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
-    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return about };
+    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).child(apart) };
     let key = panel.key;
     let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
     let key_picker = owner.filter(|_| panel.keyed).map(|id| sidechain(s, id, slot));
@@ -485,7 +514,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     });
     let rows = panel.params.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|p| plugin_knob(key, p))));
     let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT()) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(window)).child(params)
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).child(apart).children(window)).child(params)
 }
 
 fn rack_row(key: String, name: String, sub: Option<String>, color: Color, on: bool, focused: bool) -> El {
@@ -520,7 +549,7 @@ fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let slots = chain.iter().enumerate().map(|(k, f)| {
         let color = super::mixer::format_color(f.format);
         let focused = focus == Some(k);
-        let sub = s.plugin_problem(f).map(|_| "Not loaded".to_string());
+        let sub = s.plugin_problem(f).map(|_| if s.plugin_crashed(f) { "Crashed" } else { "Not loaded" }.to_string());
         let item = rack_row(format!("fx-slot-{k}"), f.name.clone(), sub, color, !f.bypass, focused).on_press(move |s: &mut State| s.fx_focus = Some(k));
         let power = text_button(&format!("fx-on-{k}"), if f.bypass { "○" } else { "●" }, (!f.bypass).then_some(color)).on_press(move |s: &mut State| {
             s.change_chain(owner, "Bypass", Gesture::Step, |fx| {

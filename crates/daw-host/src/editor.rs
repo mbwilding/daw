@@ -38,7 +38,7 @@ pub(crate) use win32::{Window, pump};
 pub(crate) use x11::{Window, pump};
 
 /// Handle the thread's waiting window messages.
-#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+#[cfg(not(any(windows, unix)))]
 pub(crate) fn pump() {}
 #[cfg(windows)]
 pub use win32::set_dark;
@@ -48,7 +48,7 @@ pub use win32::set_dark;
 pub fn set_dark(_dark: bool) {}
 
 #[cfg(target_os = "macos")]
-pub(crate) use cocoa::Window;
+pub(crate) use cocoa::{Window, pump};
 
 #[cfg(not(any(windows, unix)))]
 pub(crate) struct Window;
@@ -229,6 +229,36 @@ mod cocoa {
     use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use std::cell::Cell;
+
+    /// Hand AppKit's waiting events out, for a process that doesn't run its own loop: a
+    /// plugin's own process, or one taking a picture of its window.
+    pub fn pump() {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let (Some(app_class), Some(date)) = (AnyClass::get(c"NSApplication"), AnyClass::get(c"NSDate")) else { return };
+        thread_local! {
+            static READY: Cell<bool> = const { Cell::new(false) };
+        }
+        unsafe {
+            let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+            if !READY.with(|r| r.replace(true)) {
+                let _: bool = msg_send![app, setActivationPolicy: 1isize];
+                let _: () = msg_send![app, finishLaunching];
+            }
+            let mode = NSString::from_str("kCFRunLoopDefaultMode");
+            let past: *mut AnyObject = msg_send![date, distantPast];
+            loop {
+                let ev: *mut AnyObject = msg_send![app, nextEventMatchingMask: usize::MAX, untilDate: past, inMode: &*mode, dequeue: true];
+                if ev.is_null() {
+                    break;
+                }
+                let _: () = msg_send![app, sendEvent: ev];
+            }
+        }
+    }
 
     /// A plain window on the main thread that a plugin's view goes inside. Closing it only
     /// hides it, so the host sees it was closed and lets the plugin go first.

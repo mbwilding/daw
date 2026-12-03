@@ -73,6 +73,10 @@ enum Command {
     /// Open one plugin's window out of sight and keep a picture of it.
     #[command(hide = true)]
     SnapPlugin { format: String, path: PathBuf, id: String },
+    /// Host one plugin for the app, which talks to it over stdin and stdout, so a crash takes
+    /// down only this process.
+    #[command(hide = true)]
+    PluginHost,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -169,6 +173,7 @@ fn main() -> ExitCode {
         Some(Command::Mcp { project, headless }) => daw_ui::mcp::serve(project, headless),
         Some(Command::ScanPlugin { format, path }) => daw_ui::plugins::scan_one(&format, &path),
         Some(Command::SnapPlugin { format, path, id }) => daw_ui::pictures::snap_one(&format, &path, &id),
+        Some(Command::PluginHost) => ExitCode::from(daw_engine::daw_host::sandbox::serve().clamp(0, 255) as u8),
         None => {
             if rune.is_empty() {
                 daw_ui::filetype::auto();

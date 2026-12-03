@@ -180,3 +180,61 @@ fn a_track_plays_a_plugins_second_output_pair() {
     assert!((out[24_000 * 2] - quiet - expected).abs() < 0.01, "outputs 3 and 4 play on the other track: {} over {quiet}", out[24_000 * 2]);
     assert!(daw_core::Edit::PluginOut { id: from, out: Some(daw_core::PluginOut { track: to, fx: 7, pair: 1 }) }.apply(&mut project).is_err(), "no loops");
 }
+
+/// This test program, run as a plugin's own process.
+fn child() -> std::process::Command {
+    let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+    c.args(["plugin_process", "--exact", "--nocapture", "--test-threads", "1"]).env("DAW_PLUGIN_PROCESS", "1");
+    c
+}
+
+#[test]
+fn plugin_process() {
+    if std::env::var_os("DAW_PLUGIN_PROCESS").is_some() {
+        std::process::exit(daw_host::sandbox::serve());
+    }
+}
+
+#[test]
+fn a_plugin_in_its_own_process_renders_the_same_and_its_crash_is_reported() {
+    daw_host::sandbox::set_launcher(child);
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let mut project = Project { metronome: false, ..Default::default() };
+    let mut t = project.new_track();
+    t.items.push(Item::audio("tone.wav", 0.0, 1.0));
+    let mut r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+    r.params.0.push(("Gain".into(), -6.0));
+    t.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, r));
+    project.tracks.push(t);
+    let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.03).sin() * 0.5).collect();
+    let source = Arc::new(Clip::from_planes("tone.wav", 48_000, [tone.clone(), tone]));
+    let render = |project: &Project| daw_engine::render_range(project, 48_000, &catalog, |_| Some(source.clone()), (0.0, 0.5), 0.0, |_| {});
+    let here = render(&project);
+    project.tracks[0].fx[0].plugin.as_mut().unwrap().sandboxed = true;
+    let apart = render(&project);
+    assert_eq!(here.len(), apart.len());
+    assert!(here.iter().any(|s| s.abs() > 0.1));
+    assert!(here.iter().zip(&apart).all(|(a, b)| (a - b).abs() < 1e-6), "the same sound from its own process");
+
+    let key = project.tracks[0].fx[0].plugin.as_ref().unwrap().instance;
+    let (mut engine, mut proc) = Engine::offline(&project, 48_000);
+    engine.set_catalog(catalog.clone());
+    engine.sync(&project, |_| Some(source.clone()));
+    engine.play();
+    let pid = engine.plugin(key).and_then(|p| p.process_id()).expect("it runs apart");
+    level(&mut proc);
+    #[cfg(windows)]
+    let killed = std::process::Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+    #[cfg(unix)]
+    let killed = std::process::Command::new("kill").args(["-9", &pid.to_string()]).output();
+    assert!(killed.unwrap().status.success());
+    let started = std::time::Instant::now();
+    while !engine.plugin_crashed(key) {
+        assert!(started.elapsed().as_secs() < 10, "the engine never noticed");
+        engine.poll();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(engine.plugin_error(key).is_some());
+}
