@@ -43,6 +43,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
             .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
             .separator()
+            .item(shortcut(item("toggle-browser", "Browser"), "Cmd+B").checked(!s.settings.hide_browser))
+            .item(shortcut(item("toggle-dock", "Bottom panel"), "Cmd+J").checked(!s.settings.hide_dock))
+            .separator()
             .item(shortcut(item("zoom-in", "Zoom in"), "="))
             .item(shortcut(item("zoom-out", "Zoom out"), "-"))
             .item(shortcut(item("zoom-fit", "Zoom to project"), "F")),
@@ -126,6 +129,8 @@ pub enum Cmd {
     AddMarker,
     NewMidi,
     Screen(Screen),
+    ToggleBrowser,
+    ToggleDock,
     Dock(Dock),
     Zoom(f32),
     ZoomFit,
@@ -172,6 +177,8 @@ impl Cmd {
             "mixer" => Cmd::Screen(Screen::Mixer),
             "dock-mixer" => Cmd::Dock(Dock::Mixer),
             "dock-analyser" => Cmd::Dock(Dock::Analyser),
+            "toggle-browser" => Cmd::ToggleBrowser,
+            "toggle-dock" => Cmd::ToggleDock,
             "zoom-in" => Cmd::Zoom(0.5),
             "zoom-out" => Cmd::Zoom(2.0),
             "zoom-fit" => Cmd::ZoomFit,
@@ -249,7 +256,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AddMarker => s.add_marker(),
         Cmd::NewMidi => s.new_midi_item(),
         Cmd::Screen(v) => s.screen = v,
-        Cmd::Dock(d) => s.dock = d,
+        Cmd::Dock(d) => s.show_dock(d),
+        Cmd::ToggleBrowser => s.toggle_browser(),
+        Cmd::ToggleDock => s.toggle_dock(),
         Cmd::Zoom(by) => {
             s.zoom(by, s.lives.lane_width.get() / 2.0);
             return Ran::Ui(Ui::Instant);
@@ -306,7 +315,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                     if t.instrument.as_ref().map(|i| i.name()) != instrument.as_ref().map(|i| i.name()) {
                         s.edit("Instrument", Edit::SetInstrument { id: t.id, instrument });
                     }
-                    s.dock = Dock::Fx;
+                    s.show_dock(Dock::Fx);
                 }
                 _ => unreachable!(),
             }

@@ -369,6 +369,24 @@ impl State {
         self.lives.place_playhead(&self.project, secs, self.bars);
     }
 
+    pub fn toggle_browser(&mut self) {
+        self.settings.hide_browser = !self.settings.hide_browser;
+        self.save_settings();
+    }
+
+    pub fn toggle_dock(&mut self) {
+        self.settings.hide_dock = !self.settings.hide_dock;
+        self.save_settings();
+    }
+
+    /// Show a panel under the arrange view, unfolding it if it was folded away.
+    pub fn show_dock(&mut self, dock: Dock) {
+        self.dock = dock;
+        if self.settings.hide_dock {
+            self.toggle_dock();
+        }
+    }
+
     pub fn toggle_loop(&mut self) {
         self.project.looping = !self.project.looping;
         self.touch();
@@ -814,6 +832,8 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         _ if e.is_command(',') => s.open_audio_settings(),
         _ if e.is_command('n') => s.new_project(),
         _ if e.is_command('t') => s.add_track(),
+        _ if e.is_command('b') => s.toggle_browser(),
+        _ if e.is_command('j') => s.toggle_dock(),
         Key::Text(t) if t.eq_ignore_ascii_case("l") && !m.cmd => s.toggle_loop(),
         Key::Text(t) if t.eq_ignore_ascii_case("r") && !m.cmd && !m.ctrl => s.toggle_record(),
         Key::Text(t) if t.eq_ignore_ascii_case("m") && m.ctrl && m.shift => s.toggle_metronome(),
@@ -932,6 +952,11 @@ pub fn run(options: Options) {
             ("recovery", |s| {
                 crate::demo::items(s);
                 s.recovery = Some(crate::autosave::Recovery { name: "Night drive".into(), original: Some(PathBuf::from("Night drive.daw")), saved: std::time::SystemTime::now() - std::time::Duration::from_secs(600) });
+            }),
+            ("folded", |s| {
+                crate::demo::items(s);
+                s.settings.hide_browser = true;
+                s.settings.hide_dock = true;
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),

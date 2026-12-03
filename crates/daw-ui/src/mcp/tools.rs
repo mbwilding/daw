@@ -586,13 +586,13 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
         };
     }
     if let Some(d) = a.dock {
-        s.dock = match d {
+        s.show_dock(match d {
             DockName::Mixer => Dock::Mixer,
             DockName::Midi => Dock::Midi,
             DockName::Fx => Dock::Fx,
             DockName::Routing => Dock::Routing,
             DockName::Analyser => Dock::Analyser,
-        };
+        });
     }
     if let Some(c) = a.cursor {
         s.seek(c.max(0.0));

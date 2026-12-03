@@ -48,4 +48,6 @@ pub const ENVELOPE: Icon = line(&["M3 17l5-6 4 3 5-7 4 4"]);
 pub const PLUG: Icon = line(&["M9 3v5", "M15 3v5", "M6 8h12v3a6 6 0 0 1-12 0z", "M12 17v4"]);
 pub const ROUTE: Icon = line(&["M5 6a2 2 0 1 0 0.01 0", "M19 18a2 2 0 1 0 0.01 0", "M7 6h5a3 3 0 0 1 3 3v6a3 3 0 0 0 3 3"]);
 pub const PIANO: Icon = line(&["M4 5h16v14H4z", "M9 5v9", "M15 5v9", "M12 14v5", "M7 14h4", "M13 14h4"]);
+pub const SIDEBAR: Icon = line(&["M4 5h16v14H4z", "M9 5v14"]);
+pub const PANEL_BOTTOM: Icon = line(&["M4 5h16v14H4z", "M4 14h16"]);
 pub const WAVE: Icon = line(&["M3 12h2", "M7 8v8", "M11 5v14", "M15 9v6", "M19 11v2"]);

@@ -92,8 +92,17 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .px(12.0)
         .pt(6.0)
         .center_y()
-        .child(tab_bar(&[(Dock::Mixer, "Mixer"), (Dock::Midi, "MIDI Editor"), (Dock::Fx, "FX Chain"), (Dock::Routing, "Routing"), (Dock::Analyser, "Analyser")], s.dock, |s: &mut State, d| s.dock = d))
-        .child(el().grow(1.0));
+        .child(tab_bar(&[(Dock::Mixer, "Mixer"), (Dock::Midi, "MIDI Editor"), (Dock::Fx, "FX Chain"), (Dock::Routing, "Routing"), (Dock::Analyser, "Analyser")], if s.settings.hide_dock { None } else { Some(s.dock) }, |s: &mut State, d| {
+            if s.dock == d && !s.settings.hide_dock { s.toggle_dock() } else { s.show_dock(d) }
+        }))
+        .child(el().grow(1.0))
+        .child(
+            kit::ghost_button("dock-toggle", icon::PANEL_BOTTOM, 28.0, if s.settings.hide_dock { "Show the bottom panel (Ctrl+J)" } else { "Hide the bottom panel (Ctrl+J)" })
+                .on_press(|s: &mut State| s.toggle_dock()),
+        );
+    if s.settings.hide_dock {
+        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(20.0).child(kit::hairline()).child(tabs.pb(6.0));
+    }
     let body = match s.dock {
         Dock::Mixer => mixer::compact(s, mixer_geo),
         Dock::Analyser => analyser(s),

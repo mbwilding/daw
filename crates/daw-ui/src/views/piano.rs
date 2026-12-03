@@ -805,7 +805,7 @@ impl State {
         self.edit("New MIDI item", daw_core::Edit::Batch(edits));
         self.selected = Some(id);
         self.item = Some(ItemRef { track: id, index });
-        self.dock = Dock::Midi;
+        self.show_dock(Dock::Midi);
     }
 }
 

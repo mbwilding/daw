@@ -139,7 +139,7 @@ impl State {
         }
         self.fx_focus = Some(slot);
         self.screen = crate::app::Screen::Arrange;
-        self.dock = crate::app::Dock::Fx;
+        self.show_dock(crate::app::Dock::Fx);
     }
 
     pub fn add_fx(&mut self, owner: Option<TrackId>, kind: &str) {

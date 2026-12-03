@@ -403,7 +403,7 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
         .child(
             chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), &format!("{} FX chain", t.name), 30.0).on_press(move |s: &mut State| {
                 s.selected = Some(id);
-                s.dock = Dock::Fx;
+                s.show_dock(Dock::Fx);
             }),
         );
 
@@ -650,7 +650,7 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         .on_double_press(move |s: &mut State| {
             s.item = Some(r);
             if is_midi {
-                s.dock = crate::app::Dock::Midi;
+                s.show_dock(crate::app::Dock::Midi);
             }
         })
         .on_secondary_press(move |s: &mut State, at, tx| item_menu(s, r, at, tx))

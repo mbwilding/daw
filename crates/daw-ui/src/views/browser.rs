@@ -164,7 +164,24 @@ fn entry_row(e: &Entry, selected: bool, playing: bool) -> El {
     r
 }
 
+/// The browser folded to a strip, with buttons to unfold it.
+fn rail() -> El {
+    col()
+        .key("browser")
+        .w(48.0)
+        .h_full()
+        .gap(8.0)
+        .py(14.0)
+        .items_center()
+        .fill(SIDE().alpha(0.72))
+        .child(kit::ghost_button("browser-show", icon::SIDEBAR, 30.0, "Show the browser (Ctrl+B)").on_press(|s: &mut State| s.toggle_browser()))
+        .child(kit::ghost_button("browser-show-search", icon::SEARCH, 30.0, "Search").on_press(|s: &mut State| s.toggle_browser()))
+}
+
 pub fn view(s: &State) -> El {
+    if s.settings.hide_browser {
+        return rail();
+    }
     let b = &s.browser;
     let current = b.dir.clone();
     let colors = [ORANGE(), TEAL(), VIOLET(), hex(0x5B8CFF)];
@@ -193,7 +210,13 @@ pub fn view(s: &State) -> El {
         .gap(14.0)
         .padding(14.0)
         .fill(SIDE().alpha(0.72))
-        .child(kit::field::search("browser-search", &b.search, "Search this folder", |s: &mut State| &mut s.browser.search))
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .child(kit::field::search("browser-search", &b.search, "Search this folder", |s: &mut State| &mut s.browser.search).grow(1.0).min_w(0.0))
+                .child(kit::ghost_button("browser-hide", icon::SIDEBAR, 30.0, "Hide the browser (Ctrl+B)").on_press(|s: &mut State| s.toggle_browser())),
+        )
         .child(places)
         .child(heading)
         .child(col().key("browser-list").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body));

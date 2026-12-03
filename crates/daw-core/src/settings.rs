@@ -26,6 +26,12 @@ pub struct Settings {
     pub record: RecordSettings,
     #[serde(default)]
     pub theme: Theme,
+    /// The file browser beside the arrange view is folded away.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_browser: bool,
+    /// The panel under the arrange view shows only its tabs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_dock: bool,
 }
 
 /// Light or dark, or whichever the system uses.
@@ -72,7 +78,7 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let path = std::env::temp_dir().join(format!("daw-settings-{}.yaml", std::process::id()));
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light };
+        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light, hide_browser: true, hide_dock: false };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);
