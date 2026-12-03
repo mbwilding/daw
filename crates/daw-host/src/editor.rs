@@ -101,6 +101,36 @@ mod win32 {
         }
     }
 
+    /// The app's own window on this thread, to keep plugin windows above: the largest visible
+    /// top-level window that isn't a plugin's.
+    fn owner() -> HWND {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        struct Best {
+            hwnd: HWND,
+            area: i64,
+        }
+        unsafe extern "system" fn each(hwnd: HWND, l: LPARAM) -> i32 {
+            unsafe {
+                let best = &mut *(l as *mut Best);
+                let mut name = [0u16; 64];
+                let n = GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+                let ours = String::from_utf16_lossy(&name[..n]) == CLASS;
+                if !ours && IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() && GetParent(hwnd).is_null() {
+                    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                    GetWindowRect(hwnd, &mut r);
+                    let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+                    if area > best.area {
+                        *best = Best { hwnd, area };
+                    }
+                }
+                1
+            }
+        }
+        let mut best = Best { hwnd: std::ptr::null_mut(), area: 0 };
+        unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(each), &mut best as *mut Best as LPARAM) };
+        best.hwnd
+    }
+
     /// Handle the thread's waiting window messages.
     pub fn pump() {
         unsafe {
@@ -156,7 +186,7 @@ mod win32 {
                 };
                 RegisterClassW(&wc);
                 let title = wide(title);
-                let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), STYLE, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null());
+                let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), STYLE, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, owner(), std::ptr::null_mut(), instance, std::ptr::null());
                 if hwnd.is_null() {
                     return crate::err("couldn't create a window for the plugin");
                 }
@@ -256,6 +286,26 @@ mod win32 {
                 SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 DestroyWindow(self.hwnd);
             }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    #[test]
+    fn plugin_windows_are_owned_by_the_app_window() {
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let app = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, -32000, -32000, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            assert!(!app.is_null());
+            ShowWindow(app, SW_SHOWNOACTIVATE);
+            let plugin = super::Window::new("test").unwrap();
+            let super::Parent::Win32(hwnd) = plugin.parent() else { unreachable!() };
+            assert_eq!(GetWindow(hwnd.cast(), GW_OWNER), app);
+            drop(plugin);
+            DestroyWindow(app);
         }
     }
 }
