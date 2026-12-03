@@ -105,7 +105,17 @@ fn tooling_help() -> String {
     if lines.is_empty() { String::new() } else { format!("UI tooling (headless snapshots and traces):\n{}", lines.join("\n")) }
 }
 
+/// The app icon on windows and the taskbar: the executable's own icon resource on Windows, the
+/// same picture as a PNG elsewhere. build.rs draws both.
+fn set_icon() {
+    #[cfg(windows)]
+    rune_ui::set_app_icon_resource(1);
+    #[cfg(not(windows))]
+    let _ = rune_ui::set_app_icon(&include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"))[..]);
+}
+
 fn main() -> ExitCode {
+    set_icon();
     let mut argv: Vec<String> = std::env::args().collect();
     let program = argv.remove(0);
     let (ours, rune) = split(argv);

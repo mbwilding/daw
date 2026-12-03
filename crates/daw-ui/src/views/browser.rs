@@ -5,7 +5,7 @@ use crate::app::State;
 use crate::kit::{self, card, caption, icon, stat};
 use crate::theme::*;
 use super::devices;
-use rune_ui::{El, TextEdit, col, row, text};
+use rune_ui::{El, TextEdit, Tx, col, row, text};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -312,7 +312,10 @@ fn rail() -> El {
         .items_center()
         .fill(SIDE().alpha(0.72))
         .child(kit::ghost_button("browser-show", icon::SIDEBAR, 30.0, "Show the browser (Ctrl+B)").on_press(|s: &mut State| s.toggle_browser()))
-        .child(kit::ghost_button("browser-show-search", icon::SEARCH, 30.0, "Search").on_press(|s: &mut State| s.toggle_browser()))
+        .child(kit::ghost_button("browser-show-search", icon::SEARCH, 30.0, "Search").on_press_tx(|s: &mut State, tx: &mut Tx| {
+            s.toggle_browser();
+            tx.focus("browser-search", true);
+        }))
 }
 
 fn tabs(current: Tab) -> El {

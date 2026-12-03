@@ -75,6 +75,9 @@ pub struct State {
     pub playing: bool,
     pub browser: Browser,
     pub notice: Option<String>,
+    /// The notice on screen, when it went up, and whether the pointer is holding it there.
+    pub notice_shown: Option<(String, f64)>,
+    pub notice_hover: bool,
     pub media: Pool,
     pub media_seen: u64,
     pub pending: Vec<Pending>,
@@ -178,6 +181,8 @@ impl State {
             preview: None,
             preview_playing: false,
             waker: None,
+            notice_shown: None,
+            notice_hover: false,
             rendering: None,
             settings: Settings::default(),
             audio_dialog: None,
@@ -388,6 +393,39 @@ impl State {
     pub fn toggle_browser(&mut self) {
         self.settings.hide_browser = !self.settings.hide_browser;
         self.save_settings();
+    }
+
+    /// Take a notice down once it has been up long enough to read, unless the pointer is on
+    /// it. A thread wakes the window when it's due, as nothing else may.
+    fn notice_tick(&mut self, t: f64) -> bool {
+        let Some(text) = self.notice.clone() else {
+            self.notice_shown = None;
+            self.notice_hover = false;
+            return false;
+        };
+        let due = notice_secs(&text);
+        match &self.notice_shown {
+            Some((shown, at)) if *shown == text && !self.notice_hover => {
+                if t - at < due {
+                    return false;
+                }
+                self.notice = None;
+                self.notice_shown = None;
+                true
+            }
+            _ => {
+                self.notice_shown = Some((text, t));
+                if !self.notice_hover
+                    && let Some(wake) = self.waker.clone()
+                {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs_f64(due + 0.05));
+                        wake();
+                    });
+                }
+                false
+            }
+        }
     }
 
     pub fn toggle_tempo(&mut self) {
@@ -649,6 +687,11 @@ impl State {
     }
 }
 
+/// How long a notice stays up: long enough to read it.
+fn notice_secs(text: &str) -> f64 {
+    (3.0 + text.chars().count() as f64 * 0.05).min(10.0)
+}
+
 fn project_name(path: &Path) -> String {
     path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
 }
@@ -732,7 +775,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll();
+    let mut rebuild = s.notice_tick(t);
+    rebuild |= s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -1136,4 +1180,24 @@ pub fn run(options: Options) {
         ..AppSpec::new("daw", (1440.0, 900.0), State::new, view)
     };
     rune_ui::App::new(spec).on_key_capture(on_key_capture).args(rune).run();
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_goes_once_read_unless_the_pointer_holds_it() {
+        let mut s = State::new();
+        s.notice = Some("Saved".into());
+        assert!(!s.notice_tick(10.0));
+        assert!(!s.notice_tick(11.0));
+        s.notice_hover = true;
+        assert!(!s.notice_tick(30.0), "held while hovered");
+        s.notice_hover = false;
+        s.notice_shown = None;
+        assert!(!s.notice_tick(31.0));
+        assert!(s.notice_tick(31.0 + notice_secs("Saved")));
+        assert_eq!(s.notice, None);
+    }
 }

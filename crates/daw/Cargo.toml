@@ -13,3 +13,7 @@ daw-ui.workspace = true
 rune-ui.workspace = true
 assert_no_alloc = "1.1.2"
 clap = { version = "4.6.10", features = ["derive"] }
+
+[build-dependencies]
+png = "0.18"
+embed-resource = "3"

@@ -220,6 +220,12 @@ pub fn root(s: &State, z: Sizes) -> El {
                     .border(1.0, fg(0.1))
                     .shadow(10.0, 30.0, SHADOW())
                     .role("status")
+                    .on_hover_change(|s: &mut State, on, _| {
+                        s.notice_hover = on;
+                        if !on {
+                            s.notice_shown = None;
+                        }
+                    })
                     .child(text(notice.clone()).font(SMALL).color(TEXT_2()).max_w(520.0).truncate())
                     .child(row().px(6.0).py(2.0).radius(5.0).hover_fill(fg(0.08)).role("button").label("Dismiss").on_press(|s: &mut State| s.notice = None).child(text("Dismiss").font(SMALL).color(DIM()))),
             ),
