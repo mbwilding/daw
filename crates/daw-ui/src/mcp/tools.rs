@@ -1,0 +1,596 @@
+//! The MCP tools. Each one's input schema comes from its argument type, `edit` takes any
+//! `daw_core::Edit` and `command` runs anything in the menus, so new features show up here as
+//! they are added to those.
+
+use crate::app::{Dock, Screen, State};
+use crate::views::menus::{self, Cmd, Ran, Ui};
+use daw_core::{Builtin, Edit, PluginFormat, TrackId};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+/// What a tool can reach beyond the state: the window's frame, when there is a window.
+pub struct Ctx<'a> {
+    pub tx: Option<&'a mut rune_ui::Tx>,
+    pub quit: bool,
+}
+
+type Run = Box<dyn Fn(&mut State, Value, &mut Ctx) -> Result<Value, String>>;
+
+pub struct Tool {
+    pub name: &'static str,
+    about: String,
+    schema: Value,
+    run: Run,
+}
+
+impl Tool {
+    pub fn describe(&self) -> Value {
+        json!({ "name": self.name, "description": self.about, "inputSchema": self.schema })
+    }
+}
+
+fn tool<A: DeserializeOwned + JsonSchema + 'static>(name: &'static str, about: impl Into<String>, f: fn(&mut State, A, &mut Ctx) -> Result<Value, String>) -> Tool {
+    let mut schema = serde_json::to_value(schemars::schema_for!(A)).unwrap_or_default();
+    if let Some(o) = schema.as_object_mut() {
+        o.remove("$schema");
+        o.remove("title");
+    }
+    let run: Run = Box::new(move |s, v, cx| {
+        let args = serde_json::from_value(if v.is_null() { json!({}) } else { v }).map_err(|e| format!("bad arguments: {e}"))?;
+        f(s, args, cx)
+    });
+    Tool { name, about: about.into(), schema, run }
+}
+
+pub fn all() -> Vec<Tool> {
+    vec![
+        tool("get_state", "The project and app as they are now: tracks with their ids, items and effects, the master, transport, selection, view, undo and redo, and any notice. Pass project: true for the whole project as saved.", get_state),
+        tool("edit", "Change the project with one undoable edit. Batch several edits to undo them as one step. Track ids come from get_state; a new track's id must be unused (get_state gives next_id).", edit),
+        tool("undo", "Undo the last change.", undo),
+        tool("redo", "Redo the last undone change.", redo),
+        tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
+        tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`.", command),
+        tool("file", "New project, open or save a project file, or render the project to a WAV file.", file),
+        tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
+        tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders.", plugins),
+        tool("plugin_params", "Read a loaded plugin's parameters, set some, or open its own window.", plugin_params),
+        tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
+        tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
+        tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
+    ]
+}
+
+pub fn call(s: &mut State, name: &str, args: Value, cx: &mut Ctx) -> Option<Result<Value, String>> {
+    let tools = all();
+    let t = tools.iter().find(|t| t.name == name)?;
+    Some((t.run)(s, args, cx))
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+pub struct Nothing {}
+
+fn track(s: &State, id: Option<u64>) -> Result<Option<TrackId>, String> {
+    match id {
+        None => Ok(None),
+        Some(id) if s.project.track(TrackId(id)).is_some() => Ok(Some(TrackId(id))),
+        Some(id) => Err(format!("no track with id {id}")),
+    }
+}
+
+fn chain_json(s: &State, owner: Option<TrackId>) -> Value {
+    s.chain(owner)
+        .iter()
+        .enumerate()
+        .map(|(slot, f)| {
+            json!({
+                "slot": slot,
+                "name": f.name,
+                "format": f.format.label(),
+                "bypass": f.bypass,
+                "problem": s.plugin_problem(f),
+            })
+        })
+        .collect()
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct GetState {
+    /// Include the whole project as it would be saved.
+    #[serde(default)]
+    project: bool,
+}
+
+fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
+    let p = &s.project;
+    let tempo = &p.tempo;
+    let tracks: Vec<Value> = p
+        .tracks
+        .iter()
+        .map(|t| {
+            json!({
+                "id": t.id.0,
+                "name": t.name,
+                "color": t.color,
+                "parent": t.parent.map(|p| p.0),
+                "volume_db": t.volume_db,
+                "pan": t.pan,
+                "mute": t.mute,
+                "solo": t.solo,
+                "armed": t.armed,
+                "monitor": t.monitor,
+                "instrument": t.instrument.as_ref().map(|i| i.name()),
+                "sends": t.sends,
+                "items": t.items.iter().enumerate().map(|(index, i)| json!({
+                    "index": index,
+                    "id": i.id.0,
+                    "kind": if i.notes().is_some() { "midi" } else { "audio" },
+                    "position": i.position,
+                    "length": i.length,
+                    "muted": i.muted,
+                    "takes": i.takes.len(),
+                })).collect::<Vec<_>>(),
+                "fx": chain_json(s, Some(t.id)),
+            })
+        })
+        .collect();
+    let engine = s.engine.as_ref().map(|e| json!({ "sample_rate": e.info().sample_rate, "error": e.info().error }));
+    let mut out = json!({
+        "mode": if crate::app::windowed() { "window" } else { "headless" },
+        "file": s.path,
+        "name": p.name,
+        "unsaved": s.history.dirty(),
+        "playing": s.playing,
+        "recording": s.is_recording(),
+        "cursor": { "seconds": s.cursor, "bbt": tempo.bbt(s.cursor) },
+        "tempo": { "bpm": tempo.bpm, "beats_per_bar": tempo.num },
+        "end": p.end(),
+        "loop": { "on": p.looping, "start": p.loop_range.0, "end": p.loop_range.1 },
+        "metronome": p.metronome,
+        "time_selection": s.selection,
+        "selected_track": s.selected.map(|t| t.0),
+        "screen": format!("{:?}", s.screen),
+        "dock": format!("{:?}", s.dock),
+        "notice": s.notice,
+        "undo": s.history.undo_label(),
+        "redo": s.history.redo_label(),
+        "rendering": s.rendering.is_some(),
+        "scanning_plugins": s.plugin_scan.is_some(),
+        "loading_media": s.pending.len(),
+        "audio": engine,
+        "next_id": p.next_id,
+        "tracks": tracks,
+        "master": { "volume_db": p.master.volume_db, "pan": p.master.pan, "fx": chain_json(s, None) },
+        "markers": p.markers,
+    });
+    if a.project {
+        out["project"] = serde_json::to_value(p).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct EditArgs {
+    /// What the change is called in the Edit menu's Undo item.
+    #[serde(default)]
+    label: Option<String>,
+    edit: Edit,
+}
+
+fn edit(s: &mut State, a: EditArgs, _: &mut Ctx) -> Result<Value, String> {
+    let label = a.label.unwrap_or_else(|| match serde_json::to_value(&a.edit) {
+        Ok(Value::Object(o)) => o.keys().next().cloned().unwrap_or_default(),
+        _ => "Edit".into(),
+    });
+    s.try_edit(&label, a.edit).map_err(|e| e.to_string())?;
+    Ok(json!({ "done": label }))
+}
+
+fn undo(s: &mut State, _: Nothing, _: &mut Ctx) -> Result<Value, String> {
+    let label = s.history.undo_label().map(str::to_string).ok_or("nothing to undo")?;
+    s.undo();
+    Ok(json!({ "undone": label }))
+}
+
+fn redo(s: &mut State, _: Nothing, _: &mut Ctx) -> Result<Value, String> {
+    let label = s.history.redo_label().map(str::to_string).ok_or("nothing to redo")?;
+    s.redo();
+    Ok(json!({ "redone": label }))
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Play,
+    Pause,
+    Stop,
+    /// Start or stop recording on the armed tracks.
+    Record,
+    Seek,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct Transport {
+    #[serde(default)]
+    action: Option<Action>,
+    /// Where to seek to, in seconds.
+    #[serde(default)]
+    seconds: Option<f64>,
+    /// Where to seek to, in bars counted from 1.
+    #[serde(default)]
+    bar: Option<f64>,
+    /// The loop range in seconds, as [start, end].
+    #[serde(default)]
+    loop_range: Option<(f64, f64)>,
+}
+
+fn transport(s: &mut State, a: Transport, _: &mut Ctx) -> Result<Value, String> {
+    if let Some((start, end)) = a.loop_range {
+        if !(start >= 0.0 && end > start) {
+            return Err("the loop must start at 0 or later and end after it starts".into());
+        }
+        s.project.loop_range = (start, end);
+        s.touch();
+    }
+    match a.action {
+        Some(Action::Play) => s.set_playing(true),
+        Some(Action::Pause) => s.set_playing(false),
+        Some(Action::Stop) => s.stop(),
+        Some(Action::Record) => s.toggle_record(),
+        Some(Action::Seek) => {
+            let secs = a.seconds.or(a.bar.map(|b| s.project.tempo.bar_start(b - 1.0))).ok_or("seek needs seconds or bar")?;
+            s.seek(secs.max(0.0));
+        }
+        None => {}
+    }
+    Ok(json!({ "playing": s.playing, "recording": s.is_recording(), "cursor": s.cursor, "loop": s.project.loop_range }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CommandArgs {
+    /// The command's id, as listed with no id.
+    #[serde(default)]
+    id: Option<String>,
+    /// Select this track first.
+    #[serde(default)]
+    track: Option<u64>,
+}
+
+fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String> {
+    let Some(id) = a.id else {
+        return Ok(menus::all(s).into_iter().map(|(menu, i)| json!({ "menu": menu, "id": i.id(), "title": i.title(), "enabled": i.is_enabled(), "checked": i.is_checked() })).collect());
+    };
+    if let Some(t) = track(s, a.track)? {
+        s.selected = Some(t);
+    }
+    let cmd = Cmd::parse(&id).ok_or_else(|| format!("no command {id:?}; call command with no id to list them"))?;
+    match menus::run(s, cmd) {
+        Ran::Done => {}
+        Ran::NoTrack => return Err("no track selected: pass track".into()),
+        Ran::Ui(Ui::Instant) => {
+            if let Some(tx) = cx.tx.as_deref_mut() {
+                tx.instant();
+            }
+        }
+        Ran::Ui(Ui::Quit) => cx.quit = true,
+        Ran::Ui(Ui::Save) => {
+            let path = s.path.clone().ok_or("the project has no file yet: use the file tool with a path")?;
+            s.try_save(&path)?;
+        }
+        Ran::Ui(Ui::Open | Ui::SaveAs | Ui::Render) => return Err("this asks for a file: use the file tool with a path".into()),
+        Ran::Ui(Ui::Rename(_)) => return Err("use edit with Rename".into()),
+    }
+    Ok(json!({ "done": id, "notice": s.notice }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum FileAction {
+    New,
+    Open,
+    /// Save, to `path` or the project's own file.
+    Save,
+    /// Render to a 24-bit WAV at `path`, in the background; get_state shows when it's done.
+    Render,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct FileArgs {
+    action: FileAction,
+    #[serde(default)]
+    path: Option<PathBuf>,
+}
+
+fn file(s: &mut State, a: FileArgs, _: &mut Ctx) -> Result<Value, String> {
+    match a.action {
+        FileAction::New => s.new_project(),
+        FileAction::Open => s.try_open(&a.path.ok_or("open needs a path")?)?,
+        FileAction::Save => {
+            let mut path = a.path.or(s.path.clone()).ok_or("the project has no file yet: pass a path")?;
+            if path.extension().is_none() {
+                path.set_extension(daw_core::file::EXTENSION);
+            }
+            s.try_save(&path)?;
+        }
+        FileAction::Render => {
+            if s.project.end() <= 0.0 {
+                return Err("nothing to render yet".into());
+            }
+            s.render_to(a.path.ok_or("render needs a path")?);
+            if s.rendering.is_none() {
+                return Err(s.notice.clone().unwrap_or_else(|| "couldn't render".into()));
+            }
+        }
+    }
+    Ok(json!({ "file": s.path, "notice": s.notice }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PluginPick {
+    format: PluginFormat,
+    /// The plugin's id, from the plugins tool.
+    id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct AddEffect {
+    /// The track; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    /// A built-in effect's kind.
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    plugin: Option<PluginPick>,
+}
+
+fn add_effect(s: &mut State, a: AddEffect, _: &mut Ctx) -> Result<Value, String> {
+    let owner = track(s, a.track)?;
+    let before = s.chain(owner).len();
+    match (a.kind, a.plugin) {
+        (Some(kind), None) => {
+            if !Builtin::KINDS.contains(&kind.as_str()) {
+                return Err(format!("no built-in {kind:?}; there are {}", Builtin::KINDS.join(", ")));
+            }
+            s.add_fx(owner, &kind);
+        }
+        (None, Some(p)) => {
+            if !s.catalog.plugins.iter().any(|i| i.format == p.format && i.id == p.id) {
+                return Err(format!("no {} plugin with id {:?}; see the plugins tool", p.format.label(), p.id));
+            }
+            s.add_plugin(owner, p.format, &p.id);
+        }
+        _ => return Err("pass either kind or plugin".into()),
+    }
+    if s.chain(owner).len() == before {
+        return Err(s.notice.clone().unwrap_or_else(|| "couldn't add it".into()));
+    }
+    Ok(json!({ "slot": before, "chain": chain_json(s, owner) }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PluginsArgs {
+    /// Only plugins whose name, vendor or id contains this, ignoring case.
+    #[serde(default)]
+    query: Option<String>,
+    /// Look through the plugin folders again, in the background.
+    #[serde(default)]
+    rescan: bool,
+}
+
+fn plugins(s: &mut State, a: PluginsArgs, _: &mut Ctx) -> Result<Value, String> {
+    if a.rescan && s.plugin_scan.is_none() {
+        s.rescan_plugins();
+    }
+    let q = a.query.unwrap_or_default().to_lowercase();
+    let list: Vec<Value> = s
+        .catalog
+        .plugins
+        .iter()
+        .filter(|p| q.is_empty() || [&p.name, &p.vendor, &p.id].iter().any(|f| f.to_lowercase().contains(&q)))
+        .map(|p| json!({ "format": p.format, "id": p.id, "name": p.name, "vendor": p.vendor, "instrument": p.instrument, "path": p.path }))
+        .collect();
+    Ok(json!({ "scanning": s.plugin_scan.is_some(), "failed": s.catalog.failed.len(), "plugins": list }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ParamRef {
+    Index(usize),
+    Name(String),
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SetParam {
+    /// The parameter's index or name.
+    param: ParamRef,
+    value: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PluginParams {
+    /// The track; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    /// The plugin's slot in the chain.
+    slot: usize,
+    #[serde(default)]
+    set: Vec<SetParam>,
+    /// Values given and shown from 0 to 1 rather than in the parameter's own range.
+    #[serde(default)]
+    normalised: bool,
+    /// Open the plugin's own window.
+    #[serde(default)]
+    open_editor: bool,
+}
+
+fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, String> {
+    let owner = track(s, a.track)?;
+    let f = s.chain(owner).get(a.slot).ok_or(format!("no effect in slot {}", a.slot))?.clone();
+    let r = f.plugin.as_ref().ok_or(format!("{} is built in: change it with edit SetFx", f.name))?;
+    if let Some(why) = s.plugin_problem(&f) {
+        return Err(why.to_string());
+    }
+    if a.open_editor {
+        s.open_plugin_editor(owner, a.slot);
+    }
+    let p = s.engine.as_mut().and_then(|e| e.plugin(r.instance)).ok_or("the plugin isn't loaded")?;
+    for set in &a.set {
+        let index = match &set.param {
+            ParamRef::Index(i) => *i,
+            ParamRef::Name(n) => p.names().iter().position(|x| x.eq_ignore_ascii_case(n)).ok_or(format!("no parameter {n:?}"))?,
+        };
+        let info = p.params().get(index).ok_or(format!("no parameter {index}"))?;
+        let v = if a.normalised { info.denormalise(set.value) } else { set.value };
+        p.set(index, v);
+    }
+    let infos = p.params().to_vec();
+    let values = p.values().to_vec();
+    let names = p.names().to_vec();
+    let params: Vec<Value> = infos
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| !i.hidden)
+        .map(|(index, i)| {
+            let v = values.get(index).copied().unwrap_or(i.default);
+            json!({
+                "index": index,
+                "name": names.get(index).unwrap_or(&i.name),
+                "value": if a.normalised { i.normalise(v) } else { v },
+                "min": if a.normalised { 0.0 } else { i.min },
+                "max": if a.normalised { 1.0 } else { i.max },
+                "steps": i.steps,
+                "text": p.text(index),
+            })
+        })
+        .collect();
+    let editor = p.editor_open();
+    if !a.set.is_empty() {
+        s.plugin_panel_poll();
+    }
+    Ok(json!({ "name": f.name, "editor_open": editor, "params": params }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct Import {
+    paths: Vec<PathBuf>,
+    /// The track for the first file; leave out to put each on a new track.
+    #[serde(default)]
+    track: Option<u64>,
+    /// Where the items start, in seconds; the edit cursor if left out.
+    #[serde(default)]
+    seconds: Option<f64>,
+}
+
+fn import_audio(s: &mut State, a: Import, _: &mut Ctx) -> Result<Value, String> {
+    let owner = track(s, a.track)?;
+    if let Some(p) = a.paths.iter().find(|p| !p.is_file()) {
+        return Err(format!("{} isn't a file", p.display()));
+    }
+    s.add_media(&a.paths, owner, a.seconds.unwrap_or(s.cursor));
+    Ok(json!({ "loading": s.pending.len(), "notice": s.notice, "note": "items appear once each file has loaded; get_state shows loading_media" }))
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+pub enum ScreenName {
+    Arrange,
+    Mixer,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+pub enum DockName {
+    Mixer,
+    Midi,
+    Fx,
+    Routing,
+    Analyser,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct FxFocus {
+    /// The track; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    slot: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct View {
+    #[serde(default)]
+    screen: Option<ScreenName>,
+    #[serde(default)]
+    dock: Option<DockName>,
+    /// Select a track.
+    #[serde(default)]
+    select: Option<u64>,
+    /// Show an effect in the FX panel.
+    #[serde(default)]
+    fx: Option<FxFocus>,
+    /// Move the edit cursor, in seconds.
+    #[serde(default)]
+    cursor: Option<f64>,
+    /// The time selection in seconds as [start, end], or [0, 0] to clear it.
+    #[serde(default)]
+    time_selection: Option<(f64, f64)>,
+}
+
+fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
+    if let Some(t) = track(s, a.select)? {
+        s.selected = Some(t);
+    }
+    if let Some(f) = a.fx {
+        let owner = track(s, f.track)?;
+        if f.slot >= s.chain(owner).len() {
+            return Err(format!("no effect in slot {}", f.slot));
+        }
+        s.show_fx(owner, f.slot);
+    }
+    if let Some(v) = a.screen {
+        s.screen = match v {
+            ScreenName::Arrange => Screen::Arrange,
+            ScreenName::Mixer => Screen::Mixer,
+        };
+    }
+    if let Some(d) = a.dock {
+        s.dock = match d {
+            DockName::Mixer => Dock::Mixer,
+            DockName::Midi => Dock::Midi,
+            DockName::Fx => Dock::Fx,
+            DockName::Routing => Dock::Routing,
+            DockName::Analyser => Dock::Analyser,
+        };
+    }
+    if let Some(c) = a.cursor {
+        s.seek(c.max(0.0));
+    }
+    if let Some((start, end)) = a.time_selection {
+        s.selection = (end > start).then_some((start.max(0.0), end));
+    }
+    Ok(json!({ "screen": format!("{:?}", s.screen), "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "cursor": s.cursor, "time_selection": s.selection }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SettingsArgs {
+    /// New settings to save and use.
+    #[serde(default)]
+    set: Option<daw_core::Settings>,
+}
+
+fn settings(s: &mut State, a: SettingsArgs, _: &mut Ctx) -> Result<Value, String> {
+    if let Some(new) = a.set {
+        let audio = new.audio != s.settings.audio;
+        s.settings = new;
+        s.save_settings();
+        if audio {
+            s.restart_audio();
+        }
+    }
+    let mut out = serde_json::to_value(&s.settings).map_err(|e| e.to_string())?;
+    out["devices"] = daw_engine::devices()
+        .into_iter()
+        .map(|h| json!({ "host": h.id, "default": h.default, "outputs": h.devices.iter().map(|d| &d.name).collect::<Vec<_>>(), "inputs": h.inputs.iter().map(|d| &d.name).collect::<Vec<_>>() }))
+        .collect();
+    Ok(out)
+}

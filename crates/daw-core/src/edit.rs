@@ -1,7 +1,8 @@
 use crate::project::{Input, Item, ItemId, Marker, Project, Rgb, Source, Track, TrackId};
 use crate::tempo::{MAX_BPM, MIN_BPM};
 
-#[derive(Clone, Debug, PartialEq)]
+/// A change to the project, undone as one step.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub enum Edit {
     InsertTrack { index: usize, track: Box<Track> },
     RemoveTrack { id: TrackId },

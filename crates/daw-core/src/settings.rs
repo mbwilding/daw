@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// The audio device to open. `None` fields mean the system default.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AudioSettings {
     pub host: Option<String>,
     /// The backend's stable id for the device.
@@ -18,7 +18,7 @@ pub struct AudioSettings {
     pub input: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Settings {
     #[serde(default)]
     pub audio: AudioSettings,
@@ -26,7 +26,7 @@ pub struct Settings {
     pub record: RecordSettings,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RecordSettings {
     /// Play a bar before the cursor first.
     pub count_in: bool,

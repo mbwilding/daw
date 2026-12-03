@@ -9,18 +9,18 @@ use serde::{Deserialize, Serialize};
 use serde_yaml_ng::value::{Tag, TaggedValue};
 use serde_yaml_ng::{Mapping, Value};
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Blob {
     /// `key=value` lines.
-    Fields(Value),
-    Json(Value),
+    Fields(#[schemars(with = "serde_json::Value")] Value),
+    Json(#[schemars(with = "serde_json::Value")] Value),
     /// An XML document: the root element's name, then its attributes and children as keys.
-    Xml(Value),
+    Xml(#[schemars(with = "serde_json::Value")] Value),
     /// The XML in a JUCE plugin's state.
-    Juce(Value),
+    Juce(#[schemars(with = "serde_json::Value")] Value),
     /// An Apple property list.
-    Plist(Value),
+    Plist(#[schemars(with = "serde_json::Value")] Value),
     Text(String),
     /// JUCE XML that doesn't map onto keys, as written.
     JuceText(String),

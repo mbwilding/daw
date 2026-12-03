@@ -305,7 +305,8 @@ fn plugin_menu(list: &[&PluginInfo]) -> PopupMenu {
     vendors.into_iter().fold(PopupMenu::new(), |m, (v, ps)| m.submenu(v, PopupMenu::new().items(ps.into_iter().map(plugin_item))))
 }
 
-pub fn add_menu(s: &State, owner: Option<TrackId>, tx: &mut Tx) {
+/// The effects and plugins that can be added to a chain, opened under the button keyed `anchor`.
+pub fn add_menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
     let mut menu = Builtin::KINDS.iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(*k, *k)));
     let usable: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| !p.instrument && daw_host::supports(p.format)).collect();
     if !usable.is_empty() {
@@ -319,7 +320,7 @@ pub fn add_menu(s: &State, owner: Option<TrackId>, tx: &mut Tx) {
     }
     let scanning = s.plugin_scan.is_some();
     menu = menu.separator().item(PopupItem::new("rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }).enabled(!scanning));
-    tx.popup_menu(menu, "fx-add", move |s: &mut State, picked, _| {
+    tx.popup_menu(menu, anchor, move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         if picked == "rescan" {
             return s.rescan_plugins();
@@ -436,7 +437,7 @@ fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         .child(header)
         .children(instrument)
         .child(col().key("fx-rack").grow(1.0).min_h(0.0).gap(5.0).scroll(rune_ui::ScrollSpec::default()).children(slots))
-        .child(text_button("fx-add", "+ Add effect", Some(TEAL)).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, tx)))
+        .child(text_button("fx-add", "+ Add effect", Some(TEAL)).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx)))
 }
 
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {

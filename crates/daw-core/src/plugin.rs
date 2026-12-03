@@ -17,7 +17,7 @@ fn fresh_instance() -> u64 {
 
 /// An external plugin in a slot. Two are equal when they describe the same settings, whichever
 /// instance runs them.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginRef {
     /// The plugin's own id: a CLAP id, a VST3 class id, a VST2 unique id or an AU component.
     pub id: String,
@@ -79,6 +79,16 @@ pub fn param_names<'a>(params: impl IntoIterator<Item = (u32, &'a str)> + Clone)
         n if counts[n] > 1 => format!("{n} #{id}"),
         n => n.to_string(),
     }).collect()
+}
+
+impl schemars::JsonSchema for Params {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Params".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "object", "additionalProperties": { "type": "number" }, "description": "Parameter values by name." })
+    }
 }
 
 impl Serialize for Params {

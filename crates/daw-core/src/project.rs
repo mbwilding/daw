@@ -2,7 +2,7 @@ use crate::tempo::Tempo;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TrackId(pub u64);
 
 /// A colour, saved as `#RRGGBB`.
@@ -15,6 +15,16 @@ impl Serialize for Rgb {
     }
 }
 
+impl schemars::JsonSchema for Rgb {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Rgb".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({ "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "A colour as #RRGGBB." })
+    }
+}
+
 impl<'de> Deserialize<'de> for Rgb {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let text = String::deserialize(d)?;
@@ -24,7 +34,7 @@ impl<'de> Deserialize<'de> for Rgb {
 }
 
 /// Stays with an item through moves and edits. Zero means not yet given one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ItemId(pub u64);
 
 pub const PALETTE: [Rgb; 8] = [
@@ -38,7 +48,7 @@ pub const PALETTE: [Rgb; 8] = [
     Rgb(0x5FE0F0),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum PluginFormat {
     Builtin,
     Clap,
@@ -61,7 +71,7 @@ impl PluginFormat {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FxSlot {
     pub name: String,
     pub format: PluginFormat,
@@ -84,7 +94,7 @@ impl FxSlot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TrackSend {
     pub to: TrackId,
     pub level_db: f32,
@@ -92,7 +102,7 @@ pub struct TrackSend {
 }
 
 /// A MIDI note. `start` and `length` are in beats from the start of its source.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Note {
     pub start: f64,
     pub length: f64,
@@ -102,7 +112,7 @@ pub struct Note {
 
 /// A controller value at a beat from the start of its source. Controllers 0 to 127 are MIDI
 /// CCs; [`Cc::PITCH_BEND`] is the pitch wheel, centred at 64.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Cc {
     pub beat: f64,
     pub controller: u8,
@@ -136,7 +146,7 @@ impl Cc {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Source {
     Audio {
         path: PathBuf,
@@ -151,7 +161,7 @@ pub enum Source {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Take {
     pub name: String,
     pub source: Source,
@@ -169,7 +179,7 @@ impl Take {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Item {
     #[serde(default)]
     pub id: ItemId,
@@ -272,7 +282,7 @@ impl Item {
 }
 
 /// An external MIDI port and channel, 0 to 15.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MidiOut {
     pub port: String,
     #[serde(default)]
@@ -280,7 +290,7 @@ pub struct MidiOut {
 }
 
 /// Which input channels a track records: `channel` alone, or it and the next as a pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Input {
     pub channel: u16,
     pub stereo: bool,
@@ -298,7 +308,7 @@ impl Input {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Track {
     pub id: TrackId,
     pub name: String,
@@ -379,14 +389,14 @@ impl Track {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Master {
     pub volume_db: f32,
     pub pan: f32,
     pub fx: Vec<FxSlot>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Region {
     pub name: String,
     pub start: f64,
@@ -394,14 +404,14 @@ pub struct Region {
     pub color: Rgb,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Marker {
     pub position: f64,
     #[serde(default)]
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Project {
     pub name: String,
     pub tempo: Tempo,

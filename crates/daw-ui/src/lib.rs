@@ -6,6 +6,7 @@ mod autosave;
 mod dirs;
 mod demo;
 mod lives;
+pub mod mcp;
 mod media;
 pub mod plugins;
 mod recording;

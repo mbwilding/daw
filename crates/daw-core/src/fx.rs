@@ -57,7 +57,7 @@ impl Param {
 }
 
 /// Which part of a stereo signal a band works on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Placement {
     #[default]
@@ -82,7 +82,7 @@ impl Placement {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterShape {
     #[default]
@@ -136,8 +136,8 @@ mod placed {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     /// A placed band and its number, counted from 1 as the editors show it.
-    #[derive(Serialize, Deserialize)]
-    struct Placed<B> {
+    #[derive(Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct Placed<B> {
         band: usize,
         #[serde(flatten)]
         settings: B,
@@ -159,7 +159,7 @@ mod placed {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EqBand {
     /// Placed on the display. An unused band is hidden and silent.
     #[serde(skip)]
@@ -214,9 +214,10 @@ impl EqBand {
 pub const EQ_BANDS: usize = 24;
 
 /// A parametric EQ of up to 24 bands, each any shape, slope and stereo placement.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Eq {
     #[serde(with = "placed")]
+    #[schemars(with = "Vec<placed::Placed<EqBand>>")]
     pub bands: [EqBand; EQ_BANDS],
     #[serde(default)]
     pub output_db: f32,
@@ -237,7 +238,7 @@ impl Eq {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DynamicsMode {
     #[default]
@@ -246,7 +247,7 @@ pub enum DynamicsMode {
 }
 
 /// One region of the multiband: dynamics applied to the frequencies between `low` and `high`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DynBand {
     #[serde(skip)]
     pub used: bool,
@@ -283,9 +284,10 @@ impl Slot for DynBand {
 pub const MB_BANDS: usize = 6;
 
 /// Dynamics in up to six frequency regions, with untouched gaps between them.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Multiband {
     #[serde(with = "placed")]
+    #[schemars(with = "Vec<placed::Placed<DynBand>>")]
     pub bands: [DynBand; MB_BANDS],
     #[serde(default)]
     pub output_db: f32,
@@ -313,7 +315,7 @@ impl Multiband {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Compressor {
     pub threshold_db: f32,
     pub ratio: f32,
@@ -329,7 +331,7 @@ impl Default for Compressor {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Gate {
     pub threshold_db: f32,
     pub attack_ms: f32,
@@ -344,7 +346,7 @@ impl Default for Gate {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Delay {
     /// Delay time in beats, so it follows the tempo.
     pub beats: f32,
@@ -361,7 +363,7 @@ impl Default for Delay {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Reverb {
     pub size: f32,
     pub damping: f32,
@@ -376,7 +378,7 @@ impl Default for Reverb {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Limiter {
     pub gain_db: f32,
     pub ceiling_db: f32,
@@ -389,7 +391,7 @@ impl Default for Limiter {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Saturation {
     pub drive_db: f32,
     /// Tilt after the drive: below 0.5 darker, above brighter.
@@ -404,7 +406,7 @@ impl Default for Saturation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[allow(clippy::large_enum_variant)]
 pub enum Builtin {
     Eq(Eq),

@@ -34,6 +34,15 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Format::F32)]
         format: Format,
     },
+    /// Serve MCP over stdin and stdout, so an AI can drive the daw: through the open window when
+    /// there is one, so its changes show live, otherwise headless.
+    Mcp {
+        /// A project to open when running headless.
+        project: Option<PathBuf>,
+        /// Run headless even when a window is open.
+        #[arg(long)]
+        headless: bool,
+    },
     /// List the plugins in one file, for a scan that keeps each plugin in its own process.
     #[command(hide = true)]
     ScanPlugin { format: String, path: PathBuf },
@@ -110,6 +119,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Command::Mcp { project, headless }) => daw_ui::mcp::serve(project, headless),
         Some(Command::ScanPlugin { format, path }) => daw_ui::plugins::scan_one(&format, &path),
         None => {
             daw_ui::run(daw_ui::Options { project: cli.project, rune });
@@ -140,7 +150,23 @@ mod tests {
         Cli::command().debug_assert();
         let cli = Cli::try_parse_from(["daw", "render", "a.daw", "b.wav", "--format", "16"]).unwrap();
         assert!(matches!(cli.command, Some(Command::Render { rate: 48_000, format: Format::I16, .. })));
+        let cli = Cli::try_parse_from(["daw", "mcp", "--headless"]).unwrap();
+        assert!(matches!(cli.command, Some(Command::Mcp { headless: true, project: None })));
         let cli = Cli::try_parse_from(["daw", "song.daw"]).unwrap();
         assert_eq!(cli.project, Some(PathBuf::from("song.daw")));
+    }
+
+    /// Claude Code starts the MCP server from the repo's `.mcp.json`; keep it naming this
+    /// binary's own `mcp` subcommand.
+    #[test]
+    fn the_repo_mcp_config_starts_this_server() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.mcp.json")).expect(".mcp.json at the repo root");
+        let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let daw = &config["mcpServers"]["daw"];
+        let command = daw["command"].as_str().unwrap();
+        assert!(std::path::Path::new(command).file_stem().is_some_and(|s| s == env!("CARGO_BIN_NAME")), "{command}");
+        let args: Vec<&str> = daw["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()).collect();
+        let cli = Cli::try_parse_from(std::iter::once("daw").chain(args)).unwrap();
+        assert!(matches!(cli.command, Some(Command::Mcp { .. })));
     }
 }

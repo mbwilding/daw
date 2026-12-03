@@ -179,8 +179,9 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .child(kit::dot(c, 6.0))
             .child(text(f.name.clone()).font(SMALL).color(TEXT_2).truncate())
     });
+    let add_key = g.key(&format!("insert-add-{}", id.map_or(0, |t| t.0)));
     let add = row()
-            .key(g.key(&format!("insert-add-{}", id.map_or(0, |t| t.0))))
+            .key(add_key.clone())
             .h(24.0)
             .center()
             .radius(6.0)
@@ -189,7 +190,7 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .role("button")
             .label(format!("Add insert to {owner}"))
             .child(text("+").font(SMALL).color(GHOST))
-            .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::add_menu(s, id, tx));
+            .on_press_tx(move |s: &mut State, tx: &mut rune_ui::Tx| super::fx::add_menu(s, id, &add_key, tx));
     let list = col().key(g.key(&format!("inserts-{}", id.map_or(0, |t| t.0)))).gap(4.0).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(slots).child(add);
     col().gap(4.0).h(g.inserts as f32 * 28.0 + 14.0).child(caption("Inserts")).child(list)
 }

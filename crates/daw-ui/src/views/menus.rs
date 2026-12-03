@@ -100,87 +100,241 @@ fn midi_out_menu(track: Option<&daw_core::Track>) -> PopupMenu {
     PopupMenu::picker(options, &selected).separator().submenu_enabled("Channel", channels, current.is_some())
 }
 
-pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
-    use daw_core::Edit;
-    let sel = s.selected;
-    let track = sel.and_then(|id| s.project.track(id)).cloned();
-    match id {
-        "new" => s.new_project(),
-        "open" => s.open(tx),
-        "save" => s.save(tx),
-        "save-as" => s.save_as(tx),
-        "render" => s.render(tx),
-        "quit" => tx.quit(),
-        "undo" => s.undo(),
-        "audio-settings" => s.open_audio_settings(),
-        "rescan-plugins" => s.rescan_plugins(),
-        "split" => s.split_at_cursor(),
-        "clear-selection" => s.selection = None,
-        "add-marker" => s.add_marker(),
-        "new-midi" => s.new_midi_item(),
-        "redo" => s.redo(),
-        "arrange" => s.screen = Screen::Arrange,
-        "mixer" => s.screen = Screen::Mixer,
-        "dock-mixer" => s.dock = Dock::Mixer,
-        "dock-analyser" => s.dock = Dock::Analyser,
-        "zoom-in" | "zoom-out" | "zoom-fit" => {
-            tx.instant();
-            match id {
-                "zoom-in" => s.zoom(0.5, s.lives.lane_width.get() / 2.0),
-                "zoom-out" => s.zoom(2.0, s.lives.lane_width.get() / 2.0),
-                _ => s.zoom_to_fit(),
+/// A menu command, parsed from its item id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Render,
+    Quit,
+    Undo,
+    Redo,
+    AudioSettings,
+    RescanPlugins,
+    Split,
+    ClearSelection,
+    AddMarker,
+    NewMidi,
+    Screen(Screen),
+    Dock(Dock),
+    Zoom(f32),
+    ZoomFit,
+    AddTrack,
+    Loop,
+    Metronome,
+    CountIn,
+    Punch,
+    Record,
+    Grid(u32),
+    Rename,
+    Delete,
+    Indent,
+    Outdent,
+    Mute,
+    Solo,
+    Arm,
+    Monitor,
+    Lanes,
+    MidiOut(Option<String>),
+    MidiChannel(u8),
+    Instrument(Option<&'static str>),
+}
+
+impl Cmd {
+    pub fn parse(id: &str) -> Option<Cmd> {
+        Some(match id {
+            "new" => Cmd::New,
+            "open" => Cmd::Open,
+            "save" => Cmd::Save,
+            "save-as" => Cmd::SaveAs,
+            "render" => Cmd::Render,
+            "quit" => Cmd::Quit,
+            "undo" => Cmd::Undo,
+            "redo" => Cmd::Redo,
+            "audio-settings" => Cmd::AudioSettings,
+            "rescan-plugins" => Cmd::RescanPlugins,
+            "split" => Cmd::Split,
+            "clear-selection" => Cmd::ClearSelection,
+            "add-marker" => Cmd::AddMarker,
+            "new-midi" => Cmd::NewMidi,
+            "arrange" => Cmd::Screen(Screen::Arrange),
+            "mixer" => Cmd::Screen(Screen::Mixer),
+            "dock-mixer" => Cmd::Dock(Dock::Mixer),
+            "dock-analyser" => Cmd::Dock(Dock::Analyser),
+            "zoom-in" => Cmd::Zoom(0.5),
+            "zoom-out" => Cmd::Zoom(2.0),
+            "zoom-fit" => Cmd::ZoomFit,
+            "add-track" | "track-add" => Cmd::AddTrack,
+            "loop" => Cmd::Loop,
+            "metronome" => Cmd::Metronome,
+            "count-in" => Cmd::CountIn,
+            "punch" => Cmd::Punch,
+            "record" => Cmd::Record,
+            "4" | "8" | "16" | "32" => Cmd::Grid(id.parse().ok()?),
+            "rename" => Cmd::Rename,
+            "delete" => Cmd::Delete,
+            "indent" => Cmd::Indent,
+            "outdent" => Cmd::Outdent,
+            "mute" => Cmd::Mute,
+            "solo" => Cmd::Solo,
+            "arm" => Cmd::Arm,
+            "monitor" => Cmd::Monitor,
+            "lanes" => Cmd::Lanes,
+            "out-none" => Cmd::MidiOut(None),
+            "inst-none" => Cmd::Instrument(None),
+            "inst-synth" => Cmd::Instrument(Some("synth")),
+            "inst-sampler" => Cmd::Instrument(Some("sampler")),
+            _ => {
+                if let Some(port) = id.strip_prefix("out:") {
+                    Cmd::MidiOut(Some(port.to_string()))
+                } else {
+                    Cmd::MidiChannel(id.strip_prefix("ch:")?.parse().ok()?)
+                }
             }
+        })
+    }
+}
+
+/// What a command leaves to the window: a file dialog, quitting, or a text field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ui {
+    Open,
+    Save,
+    SaveAs,
+    Render,
+    Quit,
+    Rename(daw_core::TrackId),
+    Instant,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Ran {
+    Done,
+    Ui(Ui),
+    /// A track command with no track selected.
+    NoTrack,
+}
+
+/// Run a command on the state alone, handing back what needs the window.
+pub fn run(s: &mut State, cmd: Cmd) -> Ran {
+    use daw_core::Edit;
+    match cmd {
+        Cmd::New => s.new_project(),
+        Cmd::Open => return Ran::Ui(Ui::Open),
+        Cmd::Save if s.path.is_none() => return Ran::Ui(Ui::SaveAs),
+        Cmd::Save => return Ran::Ui(Ui::Save),
+        Cmd::SaveAs => return Ran::Ui(Ui::SaveAs),
+        Cmd::Render => return Ran::Ui(Ui::Render),
+        Cmd::Quit => return Ran::Ui(Ui::Quit),
+        Cmd::Undo => s.undo(),
+        Cmd::Redo => s.redo(),
+        Cmd::AudioSettings => s.open_audio_settings(),
+        Cmd::RescanPlugins => s.rescan_plugins(),
+        Cmd::Split => s.split_at_cursor(),
+        Cmd::ClearSelection => s.selection = None,
+        Cmd::AddMarker => s.add_marker(),
+        Cmd::NewMidi => s.new_midi_item(),
+        Cmd::Screen(v) => s.screen = v,
+        Cmd::Dock(d) => s.dock = d,
+        Cmd::Zoom(by) => {
+            s.zoom(by, s.lives.lane_width.get() / 2.0);
+            return Ran::Ui(Ui::Instant);
         }
-        "add-track" | "track-add" => s.add_track(),
-        "loop" => s.toggle_loop(),
-        "metronome" => s.toggle_metronome(),
-        "count-in" => {
+        Cmd::ZoomFit => {
+            s.zoom_to_fit();
+            return Ran::Ui(Ui::Instant);
+        }
+        Cmd::AddTrack => s.add_track(),
+        Cmd::Loop => s.toggle_loop(),
+        Cmd::Metronome => s.toggle_metronome(),
+        Cmd::CountIn => {
             s.settings.record.count_in = !s.settings.record.count_in;
             s.save_settings();
         }
-        "punch" => {
+        Cmd::Punch => {
             s.settings.record.punch = !s.settings.record.punch;
             s.save_settings();
         }
-        "record" => s.toggle_record(),
-        "4" | "8" | "16" | "32" => s.grid = id.parse().unwrap_or(16),
-        _ => {
-            let Some(t) = track else { return };
-            match id {
-                "rename" => s.start_rename(t.id, tx),
-                "delete" => s.delete_track(t.id),
-                "indent" => s.indent(t.id),
-                "outdent" => s.outdent(t.id),
-                "mute" => s.edit("Mute", Edit::Mute { id: t.id, on: !t.mute }),
-                "solo" => s.edit("Solo", Edit::Solo { id: t.id, on: !t.solo }),
-                "arm" => s.edit("Arm", Edit::Arm { id: t.id, on: !t.armed }),
-                "monitor" => s.edit("Monitor", Edit::Monitor { id: t.id, on: !t.monitor }),
-                "lanes" => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
-                "out-none" => s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: None }),
-                _ if id.starts_with("out:") => {
+        Cmd::Record => s.toggle_record(),
+        Cmd::Grid(g) => s.grid = g,
+        cmd => {
+            let Some(t) = s.selected.and_then(|id| s.project.track(id)).cloned() else { return Ran::NoTrack };
+            match cmd {
+                Cmd::Rename => return Ran::Ui(Ui::Rename(t.id)),
+                Cmd::Delete => s.delete_track(t.id),
+                Cmd::Indent => s.indent(t.id),
+                Cmd::Outdent => s.outdent(t.id),
+                Cmd::Mute => s.edit("Mute", Edit::Mute { id: t.id, on: !t.mute }),
+                Cmd::Solo => s.edit("Solo", Edit::Solo { id: t.id, on: !t.solo }),
+                Cmd::Arm => s.edit("Arm", Edit::Arm { id: t.id, on: !t.armed }),
+                Cmd::Monitor => s.edit("Monitor", Edit::Monitor { id: t.id, on: !t.monitor }),
+                Cmd::Lanes => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
+                Cmd::MidiOut(None) => s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: None }),
+                Cmd::MidiOut(Some(port)) => {
                     let channel = t.midi_out.as_ref().map_or(0, |o| o.channel);
-                    s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: Some(daw_core::MidiOut { port: id[4..].to_string(), channel }) });
+                    s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: Some(daw_core::MidiOut { port, channel }) });
                 }
-                _ if id.starts_with("ch:") => {
-                    if let (Some(o), Ok(channel)) = (t.midi_out.clone(), id[3..].parse()) {
+                Cmd::MidiChannel(channel) => {
+                    if let Some(o) = t.midi_out.clone() {
                         s.edit("MIDI channel", Edit::SetMidiOut { id: t.id, out: Some(daw_core::MidiOut { channel, ..o }) });
                     }
                 }
-                "inst-none" | "inst-synth" | "inst-sampler" => {
-                    let instrument = match id {
-                        "inst-synth" => Some(Box::new(daw_core::Instrument::Synth(Default::default()))),
-                        "inst-sampler" => Some(Box::new(daw_core::Instrument::Sampler(Default::default()))),
-                        _ => None,
+                Cmd::Instrument(kind) => {
+                    let instrument = match kind {
+                        Some("synth") => Some(Box::new(daw_core::Instrument::Synth(Default::default()))),
+                        Some(_) => Some(Box::new(daw_core::Instrument::Sampler(Default::default()))),
+                        None => None,
                     };
                     if t.instrument.as_ref().map(|i| i.name()) != instrument.as_ref().map(|i| i.name()) {
                         s.edit("Instrument", Edit::SetInstrument { id: t.id, instrument });
                     }
-                    s.dock = crate::app::Dock::Fx;
+                    s.dock = Dock::Fx;
                 }
+                _ => unreachable!(),
+            }
+        }
+    }
+    Ran::Done
+}
+
+pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
+    let Some(cmd) = Cmd::parse(id) else { return };
+    if let Ran::Ui(ui) = run(s, cmd) {
+        finish(s, ui, tx);
+    }
+}
+
+/// Do in the window what a command left to it.
+pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
+    match ui {
+        Ui::Open => s.open(tx),
+        Ui::Save => s.save(tx),
+        Ui::SaveAs => s.save_as(tx),
+        Ui::Render => s.render(tx),
+        Ui::Quit => tx.quit(),
+        Ui::Rename(id) => s.start_rename(id, tx),
+        Ui::Instant => tx.instant(),
+    }
+}
+
+/// Every item in every menu, as `(path, item)`, with submenus' titles in the path.
+pub fn all(s: &State) -> Vec<(String, PopupItem)> {
+    fn walk(path: &str, m: &PopupMenu, out: &mut Vec<(String, PopupItem)>) {
+        for e in m.entries() {
+            match e {
+                rune_ui::PopupEntry::Item(i) => out.push((path.to_string(), i.clone())),
+                rune_ui::PopupEntry::Submenu { title, menu, .. } => walk(&format!("{path} > {title}"), menu, out),
                 _ => {}
             }
         }
     }
+    let mut out = Vec::new();
+    for name in MENUS {
+        walk(name, &build(s, name), &mut out);
+    }
+    out
 }
 
 pub fn open(s: &State, name: &'static str, anchor: String, tx: &mut Tx) {
@@ -199,4 +353,24 @@ pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerP
             pick(s, id, tx);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_menu_item_is_a_command() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.selected = s.project.tracks.first().map(|t| t.id);
+        if let Some(t) = s.selected {
+            s.edit("Out", daw_core::Edit::SetMidiOut { id: t, out: Some(daw_core::MidiOut { port: "Port".into(), channel: 0 }) });
+        }
+        let items = all(&s);
+        assert!(items.len() > 30);
+        for (path, item) in items {
+            assert!(Cmd::parse(item.id()).is_some(), "{path} > {} ({}) has no command", item.title(), item.id());
+        }
+    }
 }

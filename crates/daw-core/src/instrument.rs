@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Instrument {
     Synth(Synth),
     Sampler(Sampler),
@@ -18,7 +18,7 @@ impl Instrument {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Wave {
     #[default]
     Saw,
@@ -41,7 +41,7 @@ impl Wave {
 }
 
 /// Attack, decay and release in seconds; sustain as a level from 0 to 1.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Envelope {
     pub attack: f32,
     pub decay: f32,
@@ -50,7 +50,7 @@ pub struct Envelope {
 }
 
 /// Two detuned oscillators through a resonant low-pass filter.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Synth {
     pub wave: Wave,
     /// The second oscillator's detune in cents.
@@ -81,7 +81,7 @@ impl Default for Synth {
 }
 
 /// A sample mapped across notes. It plays at its own pitch on `root`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Zone {
     pub path: PathBuf,
     pub root: u8,
@@ -89,7 +89,7 @@ pub struct Zone {
     pub high: u8,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Sampler {
     pub zones: Vec<Zone>,
     /// Play each sample to its end, ignoring note offs, as for drums.

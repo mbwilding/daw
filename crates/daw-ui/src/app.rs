@@ -97,6 +97,8 @@ pub struct State {
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
     pub plugin_scan_quiet: bool,
     pub plugin_panel: Option<views::fx::PluginPanel>,
+    /// Requests from MCP clients, while the window listens for them.
+    pub mcp: Option<crate::mcp::Inbox>,
     gesture: Option<(String, Edit)>,
     last_t: f64,
     lane_seen: f32,
@@ -158,6 +160,7 @@ impl State {
             plugin_scan: None,
             plugin_scan_quiet: false,
             plugin_panel: None,
+            mcp: None,
             gesture: None,
             last_t: 0.0,
             lane_seen: 0.0,
@@ -180,11 +183,16 @@ impl State {
     }
 
     pub fn edit(&mut self, label: &str, edit: Edit) {
-        self.capture_plugins();
-        match self.history.apply(&mut self.project, label, edit) {
-            Ok(()) => self.sync(),
-            Err(e) => self.notice = Some(e.to_string()),
+        if let Err(e) = self.try_edit(label, edit) {
+            self.notice = Some(e.to_string());
         }
+    }
+
+    pub fn try_edit(&mut self, label: &str, edit: Edit) -> Result<(), daw_core::EditError> {
+        self.capture_plugins();
+        self.history.apply(&mut self.project, label, edit)?;
+        self.sync();
+        Ok(())
     }
 
     /// Apply a continuous change, such as a fader drag, as one undo step.
@@ -500,14 +508,17 @@ impl State {
     }
 
     pub fn open_path(&mut self, path: &Path) {
-        match file::load(path) {
-            Ok(mut p) => {
-                p.name = project_name(path);
-                self.replace(p, Some(path.to_path_buf()));
-                self.notice = Some(format!("Opened {}", path.display()));
-            }
-            Err(e) => self.notice = Some(format!("Could not open {}: {e}", path.display())),
+        if let Err(e) = self.try_open(path) {
+            self.notice = Some(e);
         }
+    }
+
+    pub fn try_open(&mut self, path: &Path) -> Result<(), String> {
+        let mut p = file::load(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+        p.name = project_name(path);
+        self.replace(p, Some(path.to_path_buf()));
+        self.notice = Some(format!("Opened {}", path.display()));
+        Ok(())
     }
 
     pub fn open(&mut self, tx: &mut Tx) {
@@ -539,16 +550,19 @@ impl State {
     }
 
     fn save_to(&mut self, path: &Path) {
+        if let Err(e) = self.try_save(path) {
+            self.notice = Some(e);
+        }
+    }
+
+    pub fn try_save(&mut self, path: &Path) -> Result<(), String> {
         self.capture_plugins();
         self.project.name = project_name(path);
-        match file::save(&self.project, path) {
-            Ok(()) => {
-                self.path = Some(path.to_path_buf());
-                self.history.mark_saved();
-                self.notice = Some(format!("Saved {}", path.display()));
-            }
-            Err(e) => self.notice = Some(format!("Could not save: {e}")),
-        }
+        file::save(&self.project, path).map_err(|e| format!("Could not save: {e}"))?;
+        self.path = Some(path.to_path_buf());
+        self.history.mark_saved();
+        self.notice = Some(format!("Saved {}", path.display()));
+        Ok(())
     }
 
     pub fn device_summary(&self) -> (String, bool) {
@@ -588,10 +602,21 @@ fn workers() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(1, 4)
 }
 
+/// Whether the app has a window, rather than running headless or for a snapshot.
+pub fn windowed() -> bool {
+    WINDOWED.load(Ordering::Relaxed)
+}
+
 fn setup(s: &mut State, wake: Waker) {
-    if !WINDOWED.load(Ordering::Relaxed) {
+    if !windowed() {
         return;
     }
+    boot(s, wake.clone());
+    s.mcp = crate::mcp::listen(wake);
+}
+
+/// Load the settings and plugin list and start the audio engine.
+pub(crate) fn boot(s: &mut State, wake: Waker) {
     if let Some(path) = crate::dirs::settings() {
         s.settings = Settings::load(&path);
     }
@@ -615,13 +640,19 @@ fn setup(s: &mut State, wake: Waker) {
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let dt = if s.last_t > 0.0 { (t - s.last_t).clamp(0.0, 0.25) as f32 } else { 0.0 };
-    s.last_t = t;
     let title = s.window_title();
     if title != s.title {
         tx.set_title(title.clone());
         s.title = title;
     }
+    let asked = crate::mcp::answer(s, tx);
+    tick(s, t) | asked
+}
+
+/// Everything a frame does apart from drawing, so it also runs headless.
+pub(crate) fn tick(s: &mut State, t: f64) -> bool {
+    let dt = if s.last_t > 0.0 { (t - s.last_t).clamp(0.0, 0.25) as f32 } else { 0.0 };
+    s.last_t = t;
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();

@@ -1,0 +1,203 @@
+//! The app's own MCP server. `daw mcp` speaks MCP over stdin and stdout: through the open
+//! window when there is one, so its changes show live, or headless with the same state, engine
+//! and tools when there isn't.
+
+mod link;
+mod rpc;
+mod tools;
+
+use crate::app::State;
+pub use link::Inbox;
+pub use tools::Ctx;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+pub(crate) use link::listen;
+
+/// Answer any MCP requests waiting for the window. Returns whether there were any.
+pub(crate) fn answer(s: &mut State, tx: &mut rune_ui::Tx) -> bool {
+    let waiting = s.mcp.as_ref().map(Inbox::take).unwrap_or_default();
+    if waiting.is_empty() {
+        return false;
+    }
+    let mut cx = Ctx { tx: Some(tx), quit: false };
+    for r in waiting {
+        let _ = r.reply.send(rpc::handle(s, &r.line, &mut cx));
+    }
+    if cx.quit
+        && let Some(tx) = cx.tx
+    {
+        s.mcp = None;
+        tx.quit();
+    }
+    true
+}
+
+/// Answer one line of MCP without a window, as tests and the headless server do.
+pub fn handle(s: &mut State, line: &str) -> Option<String> {
+    rpc::handle(s, line, &mut Ctx { tx: None, quit: false })
+}
+
+/// `daw mcp`.
+pub fn serve(project: Option<PathBuf>, headless: bool) -> ExitCode {
+    if !headless && let Some(stream) = link::attach() {
+        eprintln!("daw: driving the open window");
+        link::relay(stream);
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("daw: running headless");
+    run_headless(project);
+    ExitCode::SUCCESS
+}
+
+enum Msg {
+    Line(String),
+    Wake,
+    End,
+}
+
+fn run_headless(project: Option<PathBuf>) {
+    let mut out = protocol_out();
+    let (tx, rx) = mpsc::channel();
+    let lines = tx.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if lines.send(Msg::Line(line)).is_err() {
+                return;
+            }
+        }
+        let _ = lines.send(Msg::End);
+    });
+    let mut s = State::new();
+    crate::app::boot(&mut s, std::sync::Arc::new(move || drop(tx.send(Msg::Wake))));
+    if let Some(p) = project
+        && let Err(e) = s.try_open(&p)
+    {
+        eprintln!("daw: {e}");
+    }
+    let start = Instant::now();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(30)) {
+            Ok(Msg::Line(line)) if !line.trim().is_empty() => {
+                let mut cx = Ctx { tx: None, quit: false };
+                if let Some(text) = rpc::handle(&mut s, &line, &mut cx)
+                    && writeln!(out, "{text}").and_then(|_| out.flush()).is_err()
+                {
+                    break;
+                }
+                if cx.quit {
+                    break;
+                }
+            }
+            Ok(Msg::End) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            _ => {}
+        }
+        crate::app::tick(&mut s, start.elapsed().as_secs_f64());
+    }
+    s.capture_plugins();
+}
+
+/// Keep stdout for MCP alone: anything else printing to it, such as a plugin, goes to stderr.
+#[cfg(windows)]
+fn protocol_out() -> std::fs::File {
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
+        std::fs::File::from_raw_handle(out as RawHandle)
+    }
+}
+
+#[cfg(unix)]
+fn protocol_out() -> std::fs::File {
+    use std::os::fd::FromRawFd;
+    unsafe {
+        let out = libc::dup(1);
+        libc::dup2(2, 1);
+        std::fs::File::from_raw_fd(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn ask(s: &mut State, id: u64, method: &str, params: Value) -> Value {
+        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
+        serde_json::from_str(&handle(s, &line).expect("a reply")).unwrap()
+    }
+
+    fn call(s: &mut State, name: &str, args: Value) -> (bool, String) {
+        let r = ask(s, 9, "tools/call", json!({ "name": name, "arguments": args }));
+        (r["result"]["isError"].as_bool().unwrap(), r["result"]["content"][0]["text"].as_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn every_tool_takes_an_object_and_is_named_once() {
+        let mut s = State::new();
+        let tools = ask(&mut s, 1, "tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
+        let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for t in &tools {
+            assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+            assert!(!t["description"].as_str().unwrap().is_empty());
+        }
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), tools.len());
+        let edit = tools.iter().find(|t| t["name"] == "edit").unwrap().to_string();
+        for variant in ["InsertTrack", "SetFx", "Tempo", "InsertMarker", "Batch"] {
+            assert!(edit.contains(variant), "the edit schema lacks {variant}");
+        }
+    }
+
+    #[test]
+    fn a_session_drives_the_project() {
+        let mut s = State::new();
+        let init = ask(&mut s, 1, "initialize", json!({ "protocolVersion": "2025-03-26" }));
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert!(handle(&mut s, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
+
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id.0;
+        assert!(!call(&mut s, "edit", json!({ "edit": { "Rename": { "id": id, "name": "Keys" } } })).0);
+        assert!(!call(&mut s, "edit", json!({ "label": "Quieter", "edit": { "Volume": { "id": id, "db": -12.0 } } })).0);
+        assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "EQ" })).0);
+        assert_eq!(s.project.tracks[0].name, "Keys");
+        assert_eq!(s.project.tracks[0].fx.len(), 1);
+
+        let (err, text) = call(&mut s, "undo", json!({}));
+        assert!(!err && text.contains("Add EQ"));
+        assert!(s.project.tracks[0].fx.is_empty());
+
+        assert!(!call(&mut s, "transport", json!({ "action": "seek", "bar": 3 })).0);
+        assert_eq!(s.cursor, s.project.tempo.bar_start(2.0));
+
+        let (_, state) = call(&mut s, "get_state", json!({}));
+        let state: Value = serde_json::from_str(&state).unwrap();
+        assert_eq!(state["tracks"][0]["volume_db"], -12.0);
+        assert_eq!(state["undo"], "Quieter");
+        assert_eq!(state["redo"], "Add EQ");
+
+        assert!(call(&mut s, "edit", json!({ "edit": { "Volume": { "id": 999, "db": 0.0 } } })).0);
+        assert!(call(&mut s, "add_effect", json!({ "kind": "Nope" })).0);
+        assert!(call(&mut s, "command", json!({ "id": "nope" })).0);
+        assert!(call(&mut s, "file", json!({ "action": "open" })).0);
+        assert_eq!(ask(&mut s, 2, "tools/call", json!({ "name": "nope" }))["error"]["code"], -32602);
+        assert_eq!(ask(&mut s, 3, "nope", json!({}))["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn every_menu_command_can_be_listed() {
+        let mut s = State::new();
+        let (err, text) = call(&mut s, "command", json!({}));
+        assert!(!err);
+        let list: Vec<Value> = serde_json::from_str(&text).unwrap();
+        assert!(list.iter().any(|c| c["id"] == "add-track" && c["menu"] == "Insert"));
+    }
+}
