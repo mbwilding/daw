@@ -92,15 +92,27 @@ fn routing(s: &State) -> El {
     let Some(t) = s.selected.and_then(|id| s.project.track(id)) else {
         return empty_state(icon::ROUTE, "No track selected", "Select a track to see where its signal goes.");
     };
-    let out = t.parent.and_then(|p| s.project.track(p)).map(|p| p.name.clone()).unwrap_or_else(|| "Master".into());
-    let line = |from: &str, to: String, c: Color| row().gap(10.0).center_y().child(kit::dot(c, 7.0)).child(text(from.to_string()).font(BODY).color(TEXT_2())).child(text("→").font(BODY).color(GHOST())).child(text(to).font(BODY).color(TEXT()));
+    let out = match t.output {
+        Some(k) => super::menus::out_name(k),
+        None => t.parent.and_then(|p| s.project.track(p)).map(|p| p.name.clone()).unwrap_or_else(|| "Master".into()),
+    };
+    let current = t.output.map_or("output-master".to_string(), |k| format!("output-{k}"));
+    let picker = kit::text_button("routing-output", &out, None).label(format!("{} plays to {out}; choose where", t.name)).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        let options = super::menus::outputs(s);
+        tx.popup_menu(PopupMenu::picker(options, &current), "routing-output", |s: &mut State, picked, tx| {
+            if let Some(id) = picked {
+                super::menus::pick(s, id, tx);
+            }
+        });
+    });
+    let line = |from: &str, c: Color| row().gap(10.0).center_y().child(kit::dot(c, 7.0)).child(text(from.to_string()).font(BODY).color(TEXT_2())).child(text("→").font(BODY).color(GHOST())).child(picker);
     let color = rgb(t.color);
     col()
         .grow(1.0)
         .gap(10.0)
         .padding(18.0)
         .child(kit::caption("Output"))
-        .child(line(&t.name, out, color))
+        .child(line(&t.name, color))
         .child(kit::caption("Sends"))
         .children((0..t.sends.len()).map(|k| send_row(s, t, k)))
         .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT())))

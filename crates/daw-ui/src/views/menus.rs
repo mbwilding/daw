@@ -11,11 +11,13 @@ fn item(id: &str, title: &str) -> PopupItem {
 
 /// Where a track can play: through its folder and the master, or straight to a device output
 /// pair the device has.
-fn outputs(s: &State) -> Vec<(String, String)> {
+pub(crate) fn outputs(s: &State) -> Vec<(String, String)> {
     let channels = s.engine.as_ref().map_or(2, |e| e.info().channels as usize);
     let pairs = (channels / 2).clamp(1, daw_engine::OUT_PAIRS);
-    let current = s.selected.and_then(|id| s.project.track(id)).and_then(|t| t.output).map_or(0, |k| k as usize + 1);
-    std::iter::once(("output-master".to_string(), "Master".to_string())).chain((0..pairs.max(current)).map(|k| (format!("output-{k}"), out_name(k as u16)))).collect()
+    let track = s.selected.and_then(|id| s.project.track(id));
+    let current = track.and_then(|t| t.output).map_or(0, |k| k as usize + 1);
+    let through = track.and_then(|t| t.parent).and_then(|p| s.project.track(p)).map_or("Master".to_string(), |f| f.name.clone());
+    std::iter::once(("output-master".to_string(), through)).chain((0..pairs.max(current)).map(|k| (format!("output-{k}"), out_name(k as u16)))).collect()
 }
 
 /// A device output pair's name, such as "Out 3/4".
