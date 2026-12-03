@@ -503,6 +503,44 @@ fn waveform(clip: &Clip, item: &Item, (from, to): (f64, f64), w: f32, h: f32, co
     shape.view_box(w, h)
 }
 
+/// The audio coming in for a track as it records, clipped to the lane, placed for a parent at
+/// `x0`. With `within`, only a take starting inside that span in seconds, as for the item a
+/// recording became while its file loads.
+fn live_wave(s: &State, track: TrackId, within: Option<(f64, f64)>, x0: f32, h: f32, color: Color) -> Option<El> {
+    let rate = s.media.rate() as f64;
+    let live = s.live.lock().ok()?;
+    let take = live.iter().find(|t| t.track == track && !t.peaks.is_empty())?;
+    if within.is_some_and(|(a, b)| !(a - 0.001..b).contains(&(take.start as f64 / rate))) {
+        return None;
+    }
+    let start = pos_x(s, take.start as f64 / rate);
+    let per = len_w(s, daw_engine::LIVE_FRAMES as f64 / rate).max(1e-4);
+    let total = take.peaks.len() as f32 * per;
+    let lane = s.lives.lane_width.get();
+    let (a, b) = ((-start).max(0.0), (lane - start).min(total));
+    if b - a < 1.0 {
+        return None;
+    }
+    let cols = ((b - a).round() as usize).clamp(2, 4096);
+    let step = (b - a) / cols as f32;
+    let peaks: Vec<[f32; 2]> = (0..cols)
+        .map(|c| {
+            let i0 = ((a + c as f32 * step) / per) as usize;
+            let i1 = (((a + (c + 1) as f32 * step) / per) as usize).max(i0 + 1).min(take.peaks.len());
+            take.peaks[i0.min(take.peaks.len() - 1)..i1].iter().fold([0.0f32; 2], |m, p| [m[0].min(p[0]), m[1].max(p[1])])
+        })
+        .collect();
+    drop(live);
+    let w = b - a;
+    let (mid, half) = (h / 2.0, h / 2.0 - 1.0);
+    let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
+    let x = |i: usize| i as f32 * w / (cols - 1) as f32;
+    let mut pts: Vec<[f32; 2]> = peaks.iter().enumerate().map(|(i, p)| [x(i), y(p[1]).min(y(p[0]) - 0.6)]).collect();
+    pts.extend(peaks.iter().enumerate().rev().map(|(i, p)| [x(i), y(p[0])]));
+    let shape = Shape::new().fill_path(&Path::new().polygon(pts).close(), color).view_box(w, h);
+    Some(exact(canvas(shape).absolute(start + a - x0, 0.0).size(w, h)))
+}
+
 fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) -> El {
     let item = &t.items[index];
     let id = item.id.0;
@@ -539,7 +577,10 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
             el().w_full().h(wave_h).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip, &item, span, vw, wave_h, tone)).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC).truncate()),
-        _ => row().grow(1.0).px(8.0).center_y().child(text("Loading…").font(TINY).color(TEXT_2)),
+        _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(white(1.0), 0.2) } else { color.alpha(0.5) }) {
+            Some(wave) => el().w_full().h(wave_h).child(wave),
+            None => row().grow(1.0).px(8.0).center_y().child(text("Loading…").font(TINY).color(TEXT_2)),
+        },
         }
     };
     let is_midi = item.notes().is_some();
@@ -820,19 +861,20 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
     {
         let (x0, x1) = (pos_x(s, a), pos_x(s, b));
         let label = if rec.looping.is_some() { "Recording takes" } else { "Recording" };
+        let wave_h = ROW_H - 4.0 - 24.0;
         l = l.child(exact(
-            row()
+            el()
                 .key(format!("rec-{}", id.0))
                 .absolute(x0, 2.0)
                 .size((x1 - x0).max(2.0), ROW_H - 4.0)
                 .radius(6.0)
+                .clip_rounded(6.0)
                 .fill(PANEL.mix(REC, 0.22).alpha(0.88))
                 .border(1.0, REC.alpha(0.7))
                 .opacity(1.0)
                 .box_shadow(glow(REC, 14.0, 0.5))
-                .px(8.0)
-                .py(4.0)
-                .child(text(label).font(SMALL).color(REC).truncate()),
+                .child(text(label).font(SMALL).color(REC).truncate().absolute(8.0, 4.0))
+                .children(live_wave(s, id, None, x0, wave_h, REC.mix(white(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w))),
         ));
     }
     l.on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, false))

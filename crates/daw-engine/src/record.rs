@@ -43,6 +43,21 @@ pub struct Recording {
     pub length: i64,
 }
 
+/// Frames summed into each peak of a live take.
+pub const LIVE_FRAMES: i64 = 128;
+
+/// The audio coming in for one track while it records, as a peak range (low, high) for every
+/// `LIVE_FRAMES` frames from `start` on the timeline. A loop pass starts it again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveTake {
+    pub track: TrackId,
+    pub start: i64,
+    pub peaks: Vec<[f32; 2]>,
+}
+
+pub type Live = Arc<Mutex<Vec<LiveTake>>>;
+
+
 /// A playhead position and the time its first frame reaches the speakers, written by the
 /// output callback and read by the input callback without locking.
 #[derive(Default)]
@@ -155,7 +170,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub fn start(shared: Arc<Shared>, tap: Tap, plan: RecordPlan, rate: u32) -> Session {
+    pub fn start(shared: Arc<Shared>, tap: Tap, plan: RecordPlan, rate: u32, live: Live) -> Session {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let handle = std::thread::Builder::new()
@@ -169,7 +184,7 @@ impl Session {
                 shared.rec_start.store(i64::MIN, Ordering::Relaxed);
                 shared.recording.store(true, Ordering::Release);
                 let ch = (shared.in_channels.load(Ordering::Relaxed) as usize).clamp(1, MAX_INPUTS);
-                let mut w = Writer::new(plan, rate, ch);
+                let mut w = Writer::new(plan, rate, ch, live);
                 let mut stopping_since: Option<Instant> = None;
                 let result = loop {
                     let n = ring.slots() / ch * ch;
@@ -190,7 +205,7 @@ impl Session {
                             break Ok(());
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(4));
+                    std::thread::sleep(Duration::from_millis(2));
                 };
                 shared.recording.store(false, Ordering::Release);
                 result.and_then(|_| w.finish()).map_err(|e| e.to_string())
@@ -225,6 +240,10 @@ type Wav = hound::WavWriter<BufWriter<File>>;
 
 struct Lane {
     target: RecordTarget,
+    /// The peak being summed for the live take, and how many frames it holds.
+    peak: [f32; 2],
+    count: i64,
+    fresh: Vec<[f32; 2]>,
     open: Option<(PathBuf, Wav)>,
     /// Finished files and how many frames of each were recorded rather than padding.
     done: Vec<(PathBuf, i64)>,
@@ -239,6 +258,7 @@ struct Writer {
     pass: usize,
     first: Option<i64>,
     real: i64,
+    live: Live,
 }
 
 fn safe(name: &str) -> String {
@@ -253,9 +273,23 @@ fn next_free(dir: &Path, name: &str) -> PathBuf {
 }
 
 impl Writer {
-    fn new(plan: RecordPlan, rate: u32, ch: usize) -> Self {
-        let lanes = plan.targets.iter().cloned().map(|target| Lane { target, open: None, done: Vec::new() }).collect();
-        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0 }
+    fn new(plan: RecordPlan, rate: u32, ch: usize, live: Live) -> Self {
+        let lanes = plan.targets.iter().cloned().map(|target| Lane { target, peak: [0.0; 2], count: 0, fresh: Vec::new(), open: None, done: Vec::new() }).collect();
+        *live.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
+        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, live }
+    }
+
+    /// Hand the peaks summed so far to the live takes.
+    fn publish(&mut self) {
+        if self.lanes.iter().all(|l| l.fresh.is_empty()) {
+            return;
+        }
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        for lane in &mut self.lanes {
+            if let Some(t) = live.iter_mut().find(|t| t.track == lane.target.track) {
+                t.peaks.append(&mut lane.fresh);
+            }
+        }
     }
 
     fn close(&mut self) -> std::io::Result<()> {
@@ -275,6 +309,16 @@ impl Writer {
             _ => 0,
         };
         self.first.get_or_insert(pos);
+        self.publish();
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        live.clear();
+        for lane in &mut self.lanes {
+            live.push(LiveTake { track: lane.target.track, start: pos, peaks: Vec::new() });
+            lane.peak = [0.0; 2];
+            lane.count = 0;
+            lane.fresh.clear();
+        }
+        drop(live);
         for lane in &mut self.lanes {
             std::fs::create_dir_all(&lane.target.dir)?;
             let path = next_free(&lane.target.dir, &lane.target.name);
@@ -318,15 +362,28 @@ impl Writer {
             for lane in &mut self.lanes {
                 let Some((_, wav)) = lane.open.as_mut() else { continue };
                 let t = &lane.target;
-                wav.write_sample(frame.get(t.left).copied().unwrap_or(0.0)).map_err(std::io::Error::other)?;
-                if let Some(r) = t.right {
-                    wav.write_sample(frame.get(r).copied().unwrap_or(0.0)).map_err(std::io::Error::other)?;
+                let l = frame.get(t.left).copied().unwrap_or(0.0);
+                wav.write_sample(l).map_err(std::io::Error::other)?;
+                let r = match t.right {
+                    Some(r) => {
+                        let r = frame.get(r).copied().unwrap_or(0.0);
+                        wav.write_sample(r).map_err(std::io::Error::other)?;
+                        r
+                    }
+                    None => l,
+                };
+                lane.peak = if lane.count == 0 { [l.min(r), l.max(r)] } else { [lane.peak[0].min(l.min(r)), lane.peak[1].max(l.max(r))] };
+                lane.count += 1;
+                if lane.count == LIVE_FRAMES {
+                    lane.fresh.push(lane.peak);
+                    lane.count = 0;
                 }
             }
             self.real += 1;
             pos += 1;
         }
         self.pos = Some(pos);
+        self.publish();
         Ok(())
     }
 
@@ -352,5 +409,48 @@ impl Writer {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn writer(looping: Option<(i64, i64)>) -> (Writer, Live, PathBuf) {
+        let dir = std::env::temp_dir().join("daw-live-tests").join(format!("{}-{}", std::process::id(), looping.is_some()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let target = RecordTarget { track: TrackId(7), left: 0, right: Some(1), dir: dir.clone(), name: "Vox".into() };
+        let live = Live::default();
+        (Writer::new(RecordPlan { targets: vec![target], from: 1_000, looping }, 48_000, 2, live.clone()), live, dir)
+    }
+
+    #[test]
+    fn live_takes_follow_the_audio_as_it_is_written() {
+        let (mut w, live, dir) = writer(None);
+        let frames = LIVE_FRAMES as usize * 10 + 5;
+        let input: Vec<f32> = (0..frames).flat_map(|i| if i < LIVE_FRAMES as usize { [0.5, -0.25] } else { [0.1, 0.1] }).collect();
+        w.samples(1_000, input.into_iter()).unwrap();
+        {
+            let live = live.lock().unwrap();
+            assert_eq!(live.len(), 1);
+            assert_eq!((live[0].track, live[0].start), (TrackId(7), 1_000));
+            assert_eq!(live[0].peaks.len(), 10, "only whole peaks are shown");
+            assert_eq!(live[0].peaks[0], [-0.25, 0.5]);
+            assert_eq!(live[0].peaks[1], [0.1, 0.1]);
+        }
+        w.finish().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn each_loop_pass_starts_the_live_take_again() {
+        let (mut w, live, dir) = writer(Some((0, LIVE_FRAMES * 4)));
+        let input = vec![0.2f32; LIVE_FRAMES as usize * 6 * 2];
+        w.samples(LIVE_FRAMES * 2, input.into_iter()).unwrap();
+        let take = live.lock().unwrap()[0].clone();
+        assert_eq!(take.start, 0, "the second pass starts at the loop start");
+        assert_eq!(take.peaks.len(), 4);
+        w.finish().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -15,7 +15,7 @@ pub use analyser::{Analysis, BANDS, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS};
 pub use processor::{Feed, LiveMidi, Processor};
-pub use record::{MAX_INPUTS, RecordPlan, RecordTarget, Recording};
+pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
 pub use render::{TAIL_SECS, render};
 pub use daw_host;
 
@@ -48,6 +48,7 @@ pub struct Engine {
     capture: Option<record::Capture>,
     tap: record::Tap,
     session: Option<record::Session>,
+    live: record::Live,
     midi_in: Arc<Mutex<rtrb::Producer<LiveMidi>>>,
     midi_rec: rtrb::Consumer<(i64, [u8; 3])>,
     midi_taken: Vec<(i64, [u8; 3])>,
@@ -120,6 +121,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         capture,
         tap: Arc::new(Mutex::new(disk_rx)),
         session: None,
+        live: Default::default(),
         midi_in: Arc::new(Mutex::new(midi_tx)),
         midi_rec,
         midi_taken: Vec::new(),
@@ -423,8 +425,14 @@ impl Engine {
             return Err("no armed tracks".into());
         }
         self.shared.overruns.store(0, Ordering::Relaxed);
-        self.session = Some(record::Session::start(self.shared.clone(), self.tap.clone(), plan, self.info.sample_rate));
+        self.session = Some(record::Session::start(self.shared.clone(), self.tap.clone(), plan, self.info.sample_rate, self.live.clone()));
         Ok(())
+    }
+
+    /// The audio coming in while recording, kept after it stops until the next recording, so
+    /// it can stand in for the files while they load.
+    pub fn live(&self) -> record::Live {
+        self.live.clone()
     }
 
     /// Stop writing. The files arrive from `recordings` shortly after.

@@ -92,6 +92,8 @@ pub struct State {
     pub piano: crate::views::piano::Piano,
     /// What to draw as being recorded, in seconds.
     pub rec_span: Option<(f64, f64)>,
+    /// The audio coming in while recording, shared with the engine's writer.
+    pub live: daw_engine::Live,
     /// The installed plugins, as last scanned.
     pub catalog: daw_engine::daw_host::Catalog,
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
@@ -156,6 +158,7 @@ impl State {
             recording: None,
             piano: Default::default(),
             rec_span: None,
+            live: Default::default(),
             catalog: Default::default(),
             plugin_scan: None,
             plugin_scan_quiet: false,
@@ -467,6 +470,7 @@ impl State {
         self.capture_plugins();
         self.engine = None;
         let mut engine = Engine::start(&self.project, &self.settings.audio, wake.clone());
+        self.live = engine.live();
         engine.set_catalog(self.catalog.clone());
         let rate = engine.info().sample_rate;
         if rate != self.media.rate() {
@@ -621,6 +625,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
         s.settings = Settings::load(&path);
     }
     let mut engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
+    s.live = engine.live();
     if let Some(path) = crate::plugins::catalog_path() {
         s.catalog = daw_engine::daw_host::Catalog::load(&path);
     }
@@ -948,6 +953,18 @@ pub fn run(options: Options) {
                 s.recording = Some(crate::recording::Rec { from: 12.0, looping: None, tracks: vec![vocal], midi: Vec::new(), audio: true, cursor: 12.0, stopping: false, stopped_at: 0, events: Vec::new() });
                 s.rec_span = Some((12.0, 21.0));
                 s.playing = true;
+                let rate = s.media.rate() as f64;
+                let frames = daw_engine::LIVE_FRAMES as f64;
+                let n = (9.0 * rate / frames) as usize;
+                let peaks = (0..n)
+                    .map(|i| {
+                        let t = i as f64 * frames / rate;
+                        let syllable = (t * 3.1).sin().abs().powf(0.6) * (0.35 + 0.65 * (t * 0.37).sin().abs());
+                        let v = (syllable * (0.7 + 0.3 * (t * 47.0).sin())) as f32;
+                        [-v * 0.94, v]
+                    })
+                    .collect();
+                *s.live.lock().unwrap() = vec![daw_engine::LiveTake { track: vocal, start: (12.0 * rate) as i64, peaks }];
             }),
         ],
         setup: Some(setup),
