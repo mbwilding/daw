@@ -266,6 +266,7 @@ fn view_for(p: Panel) -> fn(&State, &mut Cx<State>) -> El {
         Panel::Routing => |s, cx| window_view(s, cx, Panel::Routing),
         Panel::Analyser => |s, cx| window_view(s, cx, Panel::Analyser),
         Panel::Video => |s, cx| window_view(s, cx, Panel::Video),
+        Panel::Scripts => |s, cx| window_view(s, cx, Panel::Scripts),
         Panel::Console => |s, cx| window_view(s, cx, Panel::Console),
     }
 }
@@ -287,6 +288,7 @@ fn close_request_for(p: Panel) -> fn(&mut State, &mut Tx) -> CloseResponse {
         Panel::Routing => |s, _| go(s, Panel::Routing),
         Panel::Analyser => |s, _| go(s, Panel::Analyser),
         Panel::Video => |s, _| go(s, Panel::Video),
+        Panel::Scripts => |s, _| go(s, Panel::Scripts),
         Panel::Console => |s, _| go(s, Panel::Console),
     }
 }
@@ -300,6 +302,7 @@ fn closed_for(p: Panel) -> fn(&mut State, &mut Tx) {
         Panel::Routing => |s, _| s.windows.retain(|(q, _)| *q != Panel::Routing),
         Panel::Analyser => |s, _| s.windows.retain(|(q, _)| *q != Panel::Analyser),
         Panel::Video => |s, _| s.windows.retain(|(q, _)| *q != Panel::Video),
+        Panel::Scripts => |s, _| s.windows.retain(|(q, _)| *q != Panel::Scripts),
         Panel::Console => |s, _| s.windows.retain(|(q, _)| *q != Panel::Console),
     }
 }

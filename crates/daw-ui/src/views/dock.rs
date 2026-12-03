@@ -297,6 +297,7 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
         Dock::Fx => super::fx::panel(s),
         Dock::Routing => routing(s),
         Dock::Video => video(s),
+        Dock::Scripts => super::panels::view(s),
         Dock::Console => console(s),
     }
 }

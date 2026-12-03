@@ -59,6 +59,7 @@ fn scripts_menu(s: &State) -> PopupMenu {
         .fold(PopupMenu::new(), |m, n| m.item(keyed(s, item(&format!("script:{n}"), &n))))
         .separator()
         .item(item("script-new", "New script…"))
+        .item(item("script-panel-new", "New panel script…"))
         .item(item("script-folder", "Show scripts"))
 }
 
@@ -127,7 +128,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 .separator()
                 .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
                 .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
-                .item(item("dock-video", "Video").checked(s.dock == Dock::Video));
+                .item(item("dock-video", "Video").checked(s.dock == Dock::Video))
+                .item(item("dock-scripts", "Script panels").checked(s.dock == Dock::Scripts));
             if cfg!(debug_assertions) { m.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { m }
         }
             .separator()
@@ -297,6 +299,7 @@ pub enum Cmd {
     Ambient,
     Mouse(&'static str, &'static str, crate::mouse::Act),
     ScriptNew,
+    ScriptPanelNew,
     ScriptFolder,
     TakeEnvelope,
     MacroRemove(String),
@@ -344,6 +347,7 @@ impl Cmd {
             "dock-mixer" => Cmd::Dock(Dock::Mixer),
             "dock-analyser" => Cmd::Dock(Dock::Analyser),
             "dock-video" => Cmd::Dock(Dock::Video),
+            "dock-scripts" => Cmd::Dock(Dock::Scripts),
             "dock-console" => Cmd::Dock(Dock::Console),
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
@@ -386,6 +390,7 @@ impl Cmd {
             "output-master" => Cmd::Output(None),
             "macro-record" => Cmd::MacroRecord,
             "script-new" => Cmd::ScriptNew,
+            "script-panel-new" => Cmd::ScriptPanelNew,
             "script-folder" => Cmd::ScriptFolder,
             m if m.starts_with("script:") => Cmd::Script(m[7..].to_string()),
             m if m.starts_with("mouse:") => {
@@ -608,6 +613,14 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             if s.new_script().is_none() {
                 s.notice = Some("Couldn't write a script file".into());
             }
+            return Ran::Ui(Ui::ScriptFile);
+        }
+        Cmd::ScriptPanelNew => {
+            if s.new_panel_script().is_none() {
+                s.notice = Some("Couldn't write a script file".into());
+                return Ran::Done;
+            }
+            s.show_dock(Dock::Scripts);
             return Ran::Ui(Ui::ScriptFile);
         }
         Cmd::ScriptFolder => return Ran::Ui(Ui::ScriptFolder),

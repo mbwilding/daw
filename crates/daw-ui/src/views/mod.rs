@@ -14,6 +14,7 @@ pub mod menus;
 pub mod metronome;
 pub mod instrument;
 pub mod mixer;
+pub mod panels;
 pub mod piano;
 pub mod render;
 pub mod save;

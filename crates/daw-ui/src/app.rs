@@ -74,6 +74,12 @@ pub struct State {
     pub macro_steps: Option<Vec<String>>,
     /// The script file made last, to open.
     pub last_script: Option<std::path::PathBuf>,
+    /// The scripts' panels as last read.
+    pub panels: Vec<crate::scripts::Panel>,
+    pub panel_watch: crate::scripts::PanelWatch,
+    pub panel_drag: Option<crate::scripts::PanelDrag>,
+    /// Counts the project's changes, to tell when something read from it is stale.
+    pub changes: u64,
     /// Frames counted while playing, and the time they took, to judge whether effects should drop.
     pub frame_pace: (u32, f32),
     /// Effects dropped to low because playback couldn't keep up.
@@ -210,6 +216,10 @@ impl State {
             colours: None,
             macro_steps: None,
             last_script: None,
+            panels: Vec::new(),
+            panel_watch: Default::default(),
+            panel_drag: None,
+            changes: 0,
             frame_pace: (0, 0.0),
             effects_dropped: false,
             resize_from: None,
@@ -291,6 +301,7 @@ impl State {
     }
 
     pub fn sync(&mut self) {
+        self.changes += 1;
         for path in self.project.media().chain(self.settings.metronome.samples()) {
             self.media.request(path);
         }
@@ -968,7 +979,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.palette_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -1272,6 +1283,12 @@ pub fn run(options: Options) {
                 if let Some(t) = s.project.tracks.last() {
                     s.edit("Output", daw_core::Edit::Output { id: t.id, output: Some(1) });
                 }
+            }),
+            ("script-panels", |s| {
+                crate::demo::items(s);
+                s.selected = Some(s.project.tracks[1].id);
+                s.dock = Dock::Scripts;
+                s.example_panel();
             }),
             ("plugin-outs", |s| {
                 crate::demo::items(s);

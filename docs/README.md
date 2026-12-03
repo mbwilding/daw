@@ -60,6 +60,8 @@ Keys held while dragging change what the drag does. On an item: Shift ignores sn
 
 Edit > Scripts > New script writes an example to `scripts/` in the data folder and opens it. Each `.rhai` file there is an action called `script:<name>`: it shows in Edit > Scripts and the action list, takes keys, and MCP's `command` tool runs it. A script reads the project (`tracks()`, `project()`, `selected()`, `cursor()`), changes it with `edit(...)`, which takes the same changes as MCP's `edit` tool, adds tracks, runs other actions, makes macros and binds keys. Whatever it changes undoes as one step, and a script that runs too long is stopped. The example duplicates the selected track 6 dB down and binds itself to Ctrl+Alt+D (⌘⌥D on macOS).
 
+A script that defines `fn panel()` also lays out controls in the Scripts tab of the bottom panel: text, buttons, sliders and toggles, each calling a function of the script, such as `#{ slider: "Level", min: -36, max: 6, value: t.volume, calls: "level" }`. The panel is read again whenever the project, the selected track or a script changes. A slider tries each value live as it's dragged and keeps the last as one undo step. Edit > Scripts > New panel script writes an example that trims the selected track's level and pan. MCP's `panel` tool lists the panels and uses their controls.
+
 ## Colours
 
 Options > Colours > New colours file writes every built-in colour to `themes/My colours.yaml` in the data folder and opens it. Change any colour, as `#RRGGBB` or `#RRGGBBAA`, under `dark:` or `light:`, and the window follows as soon as the file is saved; remove a colour to keep the built-in one. Pick between files, or back to the built-in colours, from the same menu.

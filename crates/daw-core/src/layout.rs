@@ -24,12 +24,14 @@ pub enum Panel {
     Analyser,
     /// The picture of the video at the playhead.
     Video,
+    /// Controls that scripts lay out.
+    Scripts,
     /// The log and engine numbers. Only debug builds show its tab.
     Console,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 7] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Console];
+    pub const ALL: [Panel; 8] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Console];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -39,6 +41,7 @@ impl Panel {
             Panel::Routing => "Routing",
             Panel::Analyser => "Analyser",
             Panel::Video => "Video",
+            Panel::Scripts => "Scripts",
             Panel::Console => "Console",
         }
     }
@@ -51,6 +54,7 @@ impl Panel {
             Panel::Routing => "routing",
             Panel::Analyser => "analyser",
             Panel::Video => "video",
+            Panel::Scripts => "scripts",
             Panel::Console => "console",
         }
     }
@@ -79,6 +83,7 @@ impl Panel {
             Panel::Routing => (760.0, 420.0),
             Panel::Analyser => (980.0, 420.0),
             Panel::Video => (960.0, 580.0),
+            Panel::Scripts => (520.0, 480.0),
             Panel::Console => (1100.0, 460.0),
         }
     }

@@ -53,6 +53,7 @@ pub fn all() -> Vec<Tool> {
         tool("redo", "Redo the last undone change.", redo),
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`.", command),
+        tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
@@ -274,6 +275,44 @@ fn transport(s: &mut State, a: Transport, _: &mut Ctx) -> Result<Value, String> 
         None => {}
     }
     Ok(json!({ "playing": s.playing, "recording": s.is_recording(), "cursor": s.cursor, "loop": s.project.loop_range }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PanelArgs {
+    /// The script whose panel to read or use. With none, lists every script's panel.
+    #[serde(default)]
+    script: Option<String>,
+    /// The control to use, counting from 0.
+    #[serde(default)]
+    control: Option<usize>,
+    /// A slider's new value, or a toggle's new state as 1 or 0. A button takes none, and a toggle
+    /// without one flips.
+    #[serde(default)]
+    value: Option<f64>,
+}
+
+fn panel(s: &mut State, a: PanelArgs, _: &mut Ctx) -> Result<Value, String> {
+    use crate::scripts::Control;
+    s.read_panels();
+    let shown = |s: &State, name: Option<&str>| -> Value { s.panels.iter().filter(|p| name.is_none_or(|n| p.script == n)).map(|p| json!(p)).collect() };
+    let Some(script) = a.script else { return Ok(shown(s, None)) };
+    let Some(p) = s.panels.iter().find(|p| p.script == script) else {
+        return Err(format!("no script panel called {script:?}; call panel with no script to list them"));
+    };
+    let Some(k) = a.control else { return Ok(shown(s, Some(&script))) };
+    let c = p.controls.get(k).ok_or_else(|| format!("{script} has {} controls", p.controls.len()))?;
+    let (value, g) = match (c, a.value) {
+        (Control::Slider { .. }, None) => return Err("a slider needs a value".into()),
+        (Control::Toggle { .. } | Control::Slider { .. }, Some(v)) => (v, crate::kit::Gesture::Commit),
+        _ => (0.0, crate::kit::Gesture::Step),
+    };
+    for step in s.panel_use(&script, k, value, g)? {
+        if let Some(cmd) = Cmd::parse(&step).filter(|c| !matches!(c, Cmd::Script(_) | Cmd::Macro(_))) {
+            menus::run(s, cmd);
+        }
+    }
+    s.read_panels();
+    Ok(shown(s, Some(&script)))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -639,6 +678,8 @@ pub enum DockName {
     Analyser,
     /// The picture of the video at the playhead.
     Video,
+    /// Controls that scripts lay out; the panel tool lists and uses them.
+    Scripts,
     /// The log and engine numbers. Debug builds only show its tab.
     Console,
 }
@@ -1013,6 +1054,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
             DockName::Routing => Dock::Routing,
             DockName::Analyser => Dock::Analyser,
             DockName::Video => Dock::Video,
+            DockName::Scripts => Dock::Scripts,
             DockName::Console => Dock::Console,
         });
     }
