@@ -26,6 +26,11 @@ log.workspace = true
 rune-ui.workspace = true
 serde_json.workspace = true
 
+[features]
+# Rune's snapshot, trace and frame timing flags in a release build, for measuring the UI:
+# `cargo build --release --features profile`, then `daw --snap out.png --scene items --frames 120`.
+profile = ["rune-ui/frame-profile"]
+
 [build-dependencies]
 embed-resource = "3.0"
 png.workspace = true

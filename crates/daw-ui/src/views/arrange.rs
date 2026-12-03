@@ -566,6 +566,19 @@ fn secs_at(s: &State, x: f32) -> f64 {
     snap(s, s.project.tempo.bar_start(s.view + (x / lane * s.bars) as f64))
 }
 
+/// The area between a top and bottom line, from `(x, top, bottom)` columns, as triangles: a
+/// waveform drawn this way paints without being triangulated again each frame.
+fn strip(columns: impl IntoIterator<Item = (f32, f32, f32)>) -> Vec<[f32; 2]> {
+    let columns: Vec<_> = columns.into_iter().collect();
+    columns
+        .windows(2)
+        .flat_map(|w| {
+            let ((x0, t0, b0), (x1, t1, b1)) = (w[0], w[1]);
+            [[x0, t0], [x1, t1], [x1, b1], [x0, t0], [x1, b1], [x0, b0]]
+        })
+        .collect()
+}
+
 /// The waveform for the part of `item` between `from` and `to`, as fractions of its length.
 fn waveform(peaks: &daw_media::Peaks, rate: u32, item: &Item, (from, to): (f64, f64), w: f32, h: f32, color: Color) -> Shape {
     let cols = (w.round() as usize).clamp(2, 4096);
@@ -579,9 +592,7 @@ fn waveform(peaks: &daw_media::Peaks, rate: u32, item: &Item, (from, to): (f64, 
     };
     let (mid, half, step) = (h / 2.0, h / 2.0 - 1.0, w / (cols - 1) as f32);
     let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
-    let mut pts: Vec<[f32; 2]> = peaks.iter().enumerate().map(|(i, p)| [i as f32 * step, y(p.hi).min(y(p.lo) - 0.6)]).collect();
-    pts.extend(peaks.iter().enumerate().rev().map(|(i, p)| [i as f32 * step, y(p.lo)]));
-    let mut shape = Shape::new().fill_path(&Path::new().polygon(pts).close(), color);
+    let mut shape = Shape::new().triangles(strip(peaks.iter().enumerate().map(|(i, p)| (i as f32 * step, y(p.hi).min(y(p.lo) - 0.6), y(p.lo)))), [color]);
     // Highs tint toward white, column by column, over the silhouette.
     let mut run_start = 0;
     let level = |b: f32| ((b - 0.35).max(0.0) / 0.65 * 4.0).round() as u8;
@@ -594,13 +605,12 @@ fn waveform(peaks: &daw_media::Peaks, rate: u32, item: &Item, (from, to): (f64, 
         if k > 0 {
             let span = &peaks[run_start..i];
             let x0 = run_start as f32 * step;
-            let mut band: Vec<[f32; 2]> = span.iter().enumerate().map(|(j, p)| [x0 + j as f32 * step, y(p.hi * 0.92)]).collect();
-            band.extend(span.iter().enumerate().rev().map(|(j, p)| [x0 + j as f32 * step, y(p.lo * 0.92)]));
-            if band.len() == 2 {
-                band.insert(1, [x0 + step, band[0][1]]);
-                band.push([x0 + step, band[2][1]]);
-            }
-            shape = shape.fill_path(&Path::new().polygon(band).close(), fg(0.2 * k as f32));
+            let column = |j: usize, p: &daw_media::Column| (x0 + j as f32 * step, y(p.hi * 0.92), y(p.lo * 0.92));
+            let band = match span {
+                [p] => strip([column(0, p), column(1, p)]),
+                _ => strip(span.iter().enumerate().map(|(j, p)| column(j, p))),
+            };
+            shape = shape.triangles(band, [fg(0.2 * k as f32)]);
         }
         run_start = i;
     }
@@ -639,9 +649,7 @@ fn live_wave(s: &State, track: TrackId, within: Option<(f64, f64)>, x0: f32, h: 
     let (mid, half) = (h / 2.0, h / 2.0 - 1.0);
     let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
     let x = |i: usize| i as f32 * w / (cols - 1) as f32;
-    let mut pts: Vec<[f32; 2]> = peaks.iter().enumerate().map(|(i, p)| [x(i), y(p[1]).min(y(p[0]) - 0.6)]).collect();
-    pts.extend(peaks.iter().enumerate().rev().map(|(i, p)| [x(i), y(p[0])]));
-    let shape = Shape::new().fill_path(&Path::new().polygon(pts).close(), color).view_box(w, h);
+    let shape = Shape::new().triangles(strip(peaks.iter().enumerate().map(|(i, p)| (x(i), y(p[1]).min(y(p[0]) - 0.6), y(p[0])))), [color]).view_box(w, h);
     Some(exact(canvas(shape).absolute(start + a - x0, 0.0).size(w, h)))
 }
 
