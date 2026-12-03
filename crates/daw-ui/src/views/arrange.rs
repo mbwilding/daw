@@ -1526,7 +1526,15 @@ pub fn view(s: &State, height: f32) -> El {
                 .child(header(s, t, depth, mix::audible(p, f.id))),
         ))
     });
-    let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(visible.iter().map(|t| track_row(s, t, &rows))).child(tail).children(ghost);
+    let ids: std::rc::Rc<[TrackId]> = rows.into();
+    let keys = ids.clone();
+    let tracks = col().key("track-rows").w_full().growth(rune_ui::GrowthSpec::default()).virtual_rows(
+        ids.len(),
+        ROW_H,
+        move |_: &State, i| format!("row-{}", keys[i].0).into(),
+        move |s: &State, i| s.project.track(ids[i]).map_or_else(el, |t| track_row(s, t, &ids)),
+    );
+    let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(tracks).child(tail).children(ghost);
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };

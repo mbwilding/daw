@@ -174,6 +174,24 @@ pub fn routing(s: &mut State) {
     s.dock = crate::app::Dock::Routing;
 }
 
+/// A big session for measuring the UI: the items demo copied onto 64 tracks, each with an EQ and
+/// a compressor, with the mixer open.
+pub fn big(s: &mut State) {
+    items(s);
+    let originals = s.project.tracks.clone();
+    let bar = s.project.tempo.bar_start(1.0);
+    for k in 0..60 {
+        let from = &originals[k % originals.len()];
+        let mut t = s.project.new_track();
+        t.name = format!("{} {}", from.name, k / originals.len() + 2);
+        t.color = daw_core::PALETTE[k % daw_core::PALETTE.len()];
+        t.items = from.items.iter().map(|i| daw_core::Item { id: daw_core::ItemId(0), position: i.position + bar * (k % 4) as f64, ..i.clone() }).collect();
+        t.fx = ["EQ", "Compressor"].map(|n| daw_core::FxSlot::builtin(daw_core::Builtin::new(n).expect("built in"))).to_vec();
+        s.edit("Add track", daw_core::Edit::InsertTrack { index: s.project.tracks.len(), track: Box::new(t) });
+    }
+    s.selected = Some(s.project.tracks[0].id);
+}
+
 /// Two regions on the ruler and the render dialog set to cut them into FLAC files with stems.
 pub fn render(s: &mut State) {
     items(s);

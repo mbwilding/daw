@@ -386,17 +386,24 @@ fn ghost(s: &State, x0: f32, y0: f32, bottom: f32, g: Geo) -> Option<El> {
     )
 }
 
-/// The track strips and the master, as the screen and the dock both lay them out.
+/// The track strips and the master, as the screen and the dock both lay them out. Only the
+/// strips in view are built, so a big session's mixer costs what a small one's does.
 fn strips(s: &State, g: Geo) -> Vec<El> {
-    let p = &s.project;
-    let tracks = drawn(s);
-    let metres: Vec<_> = tracks.iter().map(|t| s.lives.track(t.id)).collect();
-    tracks
-        .iter()
-        .zip(&metres)
-        .map(|(t, m)| super::hide(s, strip(s, track_spec(t, m, t.id.0.to_string(), subtitle(p, t)), g.w, g), t.id, g.from))
-        .chain(std::iter::once(strip(s, master_spec(s, "master"), g.master_w, g)))
-        .collect()
+    let ids: std::rc::Rc<[TrackId]> = drawn(s).iter().map(|t| t.id).collect();
+    let keys = ids.clone();
+    let tracks = row().key(g.key("track-strips")).gap(GAP).items_stretch().virtual_cols(
+        ids.len(),
+        g.w + GAP,
+        move |_: &State, i| format!("strip-{}", keys[i].0).into(),
+        move |s: &State, i| match s.project.track(ids[i]) {
+            Some(t) => {
+                let m = s.lives.track(t.id);
+                super::hide(s, strip(s, track_spec(t, &m, t.id.0.to_string(), subtitle(&s.project, t)), g.w, g), t.id, g.from)
+            }
+            None => el(),
+        },
+    );
+    vec![tracks, strip(s, master_spec(s, "master"), g.master_w, g)]
 }
 
 /// The mixer docked under the arrange view: the same strips, with what doesn't fit left out.
