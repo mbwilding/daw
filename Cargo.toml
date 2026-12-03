@@ -9,7 +9,7 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 log = "0.4"
-rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73", features = ["native-file-dialog"] }
+rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8", features = ["native-file-dialog"] }
 daw-core = { path = "crates/daw-core" }
 daw-engine = { path = "crates/daw-engine" }
 daw-media = { path = "crates/daw-media" }
@@ -19,15 +19,15 @@ daw-ui = { path = "crates/daw-ui" }
 daw-host = { path = "crates/daw-host" }
 
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "5b6478ea1aed7b38c3b38c9a00d474db7ad6e8c8" }
 
 [profile.dev.package."*"]
 opt-level = 3
