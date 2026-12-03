@@ -58,7 +58,15 @@ runs:
       run: |
         $PSNativeCommandUseErrorActionPreference = $true
         New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
-        # Not --locked: its lock pins winapi 0.3.5, which doesn't build for arm64.
-        cargo install cargo-vcpkg
+        if (-not (Get-Command cargo-vcpkg -ErrorAction SilentlyContinue)) {
+          # cargo install builds from the crate's own lock, which pins winapi 0.3.5: that
+          # doesn't build for arm64, so build it from source with only winapi moved on.
+          $src = "$env:RUNNER_TEMP/cargo-vcpkg"
+          New-Item -ItemType Directory -Force $src | Out-Null
+          Invoke-WebRequest https://static.crates.io/crates/cargo-vcpkg/cargo-vcpkg-0.1.7.crate -OutFile "$src/crate.tar.gz"
+          tar -xzf "$src/crate.tar.gz" -C $src
+          cargo update --manifest-path "$src/cargo-vcpkg-0.1.7/Cargo.toml" -p winapi
+          cargo install --locked --path "$src/cargo-vcpkg-0.1.7"
+        }
         cargo ffmpeg
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/vcpkg/buildtrees, target/vcpkg/packages
