@@ -8,6 +8,7 @@ edition = "2024"
 rust-version = "1.100"
 
 [workspace.dependencies]
+log = "0.4"
 rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "a7a6f355233ceded588af31e4c0e192aa7d61f73", features = ["native-file-dialog"] }
 daw-core = { path = "crates/daw-core" }
 daw-engine = { path = "crates/daw-engine" }

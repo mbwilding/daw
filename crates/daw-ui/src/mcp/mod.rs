@@ -266,4 +266,20 @@ mod tests {
         let list: Vec<Value> = serde_json::from_str(&text).unwrap();
         assert!(list.iter().any(|c| c["id"] == "add-track" && c["menu"] == "Insert"));
     }
+
+    #[test]
+    fn the_console_reads_the_log_by_level_and_text() {
+        crate::console::init();
+        let mut s = State::new();
+        log::warn!("console test: the knob fell off");
+        log::info!("console test: all fine");
+        let (err, text) = call(&mut s, "console", json!({ "level": "warn", "filter": "console test" }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let lines: Vec<&str> = v["lines"].as_array().unwrap().iter().map(|l| l["text"].as_str().unwrap()).collect();
+        assert_eq!(lines, ["console test: the knob fell off"]);
+        let (_, text) = call(&mut s, "view", json!({ "dock": "Console" }));
+        assert!(!text.is_empty());
+        assert_eq!(s.dock, crate::app::Dock::Console);
+    }
 }

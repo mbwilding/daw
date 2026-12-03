@@ -12,6 +12,7 @@ vst2 = ["dep:daw-vst2-sys"]
 au = []
 
 [dependencies]
+log.workspace = true
 daw-core.workspace = true
 libloading = "0.9"
 rtrb = "0.4.1"

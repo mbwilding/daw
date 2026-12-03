@@ -235,7 +235,7 @@ where
             },
             move |err: cpal::Error| {
                 if err.kind() != cpal::ErrorKind::Xrun {
-                    eprintln!("audio input error: {err}");
+                    log::warn!("audio input error: {err}");
                 } else if watch.recording.load(Ordering::Relaxed) {
                     watch.dropouts.fetch_add(1, Ordering::Relaxed);
                 }
@@ -281,7 +281,7 @@ where
                     }
                 });
             },
-            |err| eprintln!("audio stream error: {err}"),
+            |err| log::error!("audio stream error: {err}"),
             None,
         )
         .map_err(|e| e.to_string())

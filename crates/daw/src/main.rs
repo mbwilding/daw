@@ -116,6 +116,7 @@ fn set_icon() {
 
 fn main() -> ExitCode {
     set_icon();
+    daw_ui::console::init();
     let mut argv: Vec<String> = std::env::args().collect();
     let program = argv.remove(0);
     let (ours, rune) = split(argv);

@@ -165,7 +165,7 @@ static THREAD_CHECK: clap_host_thread_check = clap_host_thread_check { is_main_t
 
 unsafe extern "C" fn log(_: *const clap_host, severity: clap_log_severity, msg: *const c_char) {
     if severity >= CLAP_LOG_WARNING {
-        eprintln!("[clap] {}", unsafe { text(msg) });
+        log::info!("clap plugin: {}", unsafe { text(msg) });
     }
 }
 static LOG: clap_host_log = clap_host_log { log: Some(log) };

@@ -19,7 +19,7 @@ use crate::app::{Screen, State};
 use crate::kit::hairline;
 use crate::theme::*;
 use daw_core::{Project, TrackId};
-use rune_ui::{Drag, El, Phase, Tx, col, el, row, text};
+use rune_ui::{Curve, Drag, Easing, El, Phase, Transition, Tx, col, el, row, text};
 
 /// Where a track drag started, which draws its ghost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,28 +206,28 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(save::view(s, d));
     }
     if let Some(notice) = &s.notice {
+        let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));
+        let bar = if s.notice_running { bar.w(0.0).frame_motion(Curve::tween(crate::app::notice_secs(notice) as f32, Easing::LINEAR)) } else { bar.w_full() };
+        let body = row()
+            .gap(12.0)
+            .py(10.0)
+            .px(14.0)
+            .center_y()
+            .child(text(notice.clone()).font(SMALL).color(TEXT_2()).max_w(520.0).truncate())
+            .child(row().px(6.0).py(2.0).radius(5.0).hover_fill(fg(0.08)).role("button").label("Dismiss").on_press(|s: &mut State| s.notice = None).child(text("Dismiss").font(SMALL).color(DIM())));
         root = root.child(
-            el().pin(None, None, Some(20.0), Some(20.0)).child(
-                row()
-                    .key("notice")
-                    .gap(12.0)
-                    .py(10.0)
-                    .px(14.0)
-                    .center_y()
+            el().key("notice").pin(None, None, Some(20.0), Some(20.0)).transition(Transition::offset(0.0, 10.0).combined(Transition::opacity())).child(
+                col()
                     .radius(10.0)
+                    .clip_rounded(10.0)
                     .fill(PANEL().alpha(0.92))
                     .backdrop_blur(18.0)
                     .border(1.0, fg(0.1))
                     .shadow(10.0, 30.0, SHADOW())
                     .role("status")
-                    .on_hover_change(|s: &mut State, on, _| {
-                        s.notice_hover = on;
-                        if !on {
-                            s.notice_shown = None;
-                        }
-                    })
-                    .child(text(notice.clone()).font(SMALL).color(TEXT_2()).max_w(520.0).truncate())
-                    .child(row().px(6.0).py(2.0).radius(5.0).hover_fill(fg(0.08)).role("button").label("Dismiss").on_press(|s: &mut State| s.notice = None).child(text("Dismiss").font(SMALL).color(DIM()))),
+                    .on_hover_change(|s: &mut State, on, _| s.notice_hover = on)
+                    .child(body)
+                    .child(row().w_full().h(2.0).child(bar)),
             ),
         );
     }

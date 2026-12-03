@@ -23,6 +23,8 @@ pub enum Dock {
     Fx,
     Routing,
     Analyser,
+    /// The log and engine numbers, in debug builds.
+    Console,
 }
 
 #[derive(Default, Debug)]
@@ -78,6 +80,15 @@ pub struct State {
     /// The notice on screen, when it went up, and whether the pointer is holding it there.
     pub notice_shown: Option<(String, f64)>,
     pub notice_hover: bool,
+    /// Bumped for each countdown, so its bar starts again full.
+    pub notice_id: u64,
+    /// The countdown is running, so the bar is shrinking.
+    pub notice_running: bool,
+    pub console: crate::console::Stats,
+    pub console_seen: u64,
+    pub console_filter: TextEdit,
+    /// Which lines the Console shows: all, warnings and worse, or errors.
+    pub console_level: usize,
     pub media: Pool,
     pub media_seen: u64,
     pub pending: Vec<Pending>,
@@ -183,6 +194,12 @@ impl State {
             waker: None,
             notice_shown: None,
             notice_hover: false,
+            notice_id: 0,
+            notice_running: false,
+            console: Default::default(),
+            console_seen: 0,
+            console_filter: TextEdit::new(""),
+            console_level: 0,
             rendering: None,
             settings: Settings::default(),
             audio_dialog: None,
@@ -401,31 +418,41 @@ impl State {
         let Some(text) = self.notice.clone() else {
             self.notice_shown = None;
             self.notice_hover = false;
+            self.notice_running = false;
             return false;
         };
         let due = notice_secs(&text);
-        match &self.notice_shown {
-            Some((shown, at)) if *shown == text && !self.notice_hover => {
-                if t - at < due {
-                    return false;
-                }
-                self.notice = None;
-                self.notice_shown = None;
-                true
+        let fresh = self.notice_shown.as_ref().is_none_or(|(shown, _)| *shown != text);
+        if fresh || self.notice_hover {
+            let stopped = self.notice_running;
+            if fresh {
+                log::info!("notice: {text}");
             }
-            _ => {
-                self.notice_shown = Some((text, t));
-                if !self.notice_hover
-                    && let Some(wake) = self.waker.clone()
-                {
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_secs_f64(due + 0.05));
-                        wake();
-                    });
-                }
-                false
+            if fresh || stopped {
+                self.notice_id += 1;
+                self.notice_running = false;
             }
+            self.notice_shown = Some((text, t));
+            return fresh || stopped;
         }
+        if !self.notice_running {
+            self.notice_running = true;
+            self.notice_shown = Some((text, t));
+            if let Some(wake) = self.waker.clone() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs_f64(due + 0.05));
+                    wake();
+                });
+            }
+            return true;
+        }
+        if self.notice_shown.as_ref().is_some_and(|(_, at)| t - at < due) {
+            return false;
+        }
+        self.notice = None;
+        self.notice_shown = None;
+        self.notice_running = false;
+        true
     }
 
     pub fn toggle_tempo(&mut self) {
@@ -620,6 +647,7 @@ impl State {
         p.name = project_name(path);
         self.replace(p, Some(path.to_path_buf()));
         self.notice = Some(format!("Opened {}", path.display()));
+        log::info!("opened {}", path.display());
         Ok(())
     }
 
@@ -663,6 +691,7 @@ impl State {
         file::save(&self.project, path).map_err(|e| format!("Could not save: {e}"))?;
         self.path = Some(path.to_path_buf());
         self.history.mark_saved();
+        log::info!("saved {}", path.display());
         self.notice = Some(format!("Saved {}", path.display()));
         Ok(())
     }
@@ -688,7 +717,7 @@ impl State {
 }
 
 /// How long a notice stays up: long enough to read it.
-fn notice_secs(text: &str) -> f64 {
+pub(crate) fn notice_secs(text: &str) -> f64 {
     (3.0 + text.chars().count() as f64 * 0.05).min(10.0)
 }
 
@@ -764,8 +793,13 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             daw_core::Theme::Light => rune_ui::ColorScheme::Light,
         });
     }
+    let before = (s.notice.is_some(), s.notice_id, s.notice_running);
     let asked = crate::mcp::answer(s, tx);
-    tick(s, t) | asked
+    let rebuild = tick(s, t) | asked;
+    if before != (s.notice.is_some(), s.notice_id, s.notice_running) {
+        tx.animated();
+    }
+    rebuild
 }
 
 /// Everything a frame does apart from drawing, so it also runs headless.
@@ -803,6 +837,22 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
+    if s.dock == Dock::Console && !s.settings.hide_dock {
+        let feed = engine.feed();
+        let stats = crate::console::Stats {
+            load: (feed.load * 100.0).round() / 100.0,
+            misses: feed.misses,
+            dropouts: engine.dropouts(),
+            generation,
+            frame_ms: (dt * 10_000.0).round() / 10.0,
+        };
+        let seen = crate::console::count();
+        if stats != s.console || seen != s.console_seen {
+            s.console = stats;
+            s.console_seen = seen;
+            rebuild = true;
+        }
+    }
     let rate = engine.sample_rate();
     let mut feed = engine.feed().clone();
     let analysis = engine.analysis().clone();
@@ -1045,6 +1095,15 @@ pub fn run(options: Options) {
                 }
                 s.browser.device = Some(crate::views::devices::Kind::Plugin { format: daw_core::PluginFormat::Vst2, id: "gyAe".into() });
             }),
+            ("console", |s| {
+                crate::demo::items(s);
+                s.dock = Dock::Console;
+                s.notice = Some("Saved C:/Music/Night drive/Night drive.daw, copied 4 files".into());
+                log::info!("opened Night drive");
+                log::debug!("graph rebuilt with 4 tracks");
+                log::warn!("audio input error: the device was unplugged");
+                log::error!("audio stream error: buffer underrun");
+            }),
             ("folded", |s| {
                 crate::demo::items(s);
                 s.settings.hide_browser = true;
@@ -1190,13 +1249,17 @@ mod notice_tests {
     fn a_notice_goes_once_read_unless_the_pointer_holds_it() {
         let mut s = State::new();
         s.notice = Some("Saved".into());
-        assert!(!s.notice_tick(10.0));
+        assert!(s.notice_tick(10.0), "shows");
+        assert!(s.notice_tick(10.1), "starts counting down");
+        assert!(s.notice_running);
         assert!(!s.notice_tick(11.0));
         s.notice_hover = true;
+        assert!(s.notice_tick(11.5), "the bar fills again under the pointer");
+        assert!(!s.notice_running);
         assert!(!s.notice_tick(30.0), "held while hovered");
         s.notice_hover = false;
-        s.notice_shown = None;
-        assert!(!s.notice_tick(31.0));
+        assert!(s.notice_tick(31.0), "counts down again once the pointer leaves");
+        assert!(!s.notice_tick(31.0 + notice_secs("Saved") - 0.1));
         assert!(s.notice_tick(31.0 + notice_secs("Saved")));
         assert_eq!(s.notice, None);
     }

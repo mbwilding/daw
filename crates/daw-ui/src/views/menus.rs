@@ -36,12 +36,15 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(shortcut(item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" }), "S"))
             .item(shortcut(item("clear-selection", "Clear time selection"), "Escape").enabled(s.selection.is_some())),
-        "View" => PopupMenu::new()
-            .item(item("arrange", "Arrange").checked(s.screen == Screen::Arrange))
-            .item(item("mixer", "Mixer").checked(s.screen == Screen::Mixer))
-            .separator()
-            .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
-            .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
+        "View" => {
+            let m = PopupMenu::new()
+                .item(item("arrange", "Arrange").checked(s.screen == Screen::Arrange))
+                .item(item("mixer", "Mixer").checked(s.screen == Screen::Mixer))
+                .separator()
+                .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
+                .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser));
+            if cfg!(debug_assertions) { m.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { m }
+        }
             .separator()
             .item(shortcut(item("toggle-browser", "Browser"), "Cmd+B").checked(!s.settings.hide_browser))
             .item(shortcut(item("toggle-dock", "Bottom panel"), "Cmd+J").checked(!s.settings.hide_dock))
@@ -186,6 +189,7 @@ impl Cmd {
             "mixer" => Cmd::Screen(Screen::Mixer),
             "dock-mixer" => Cmd::Dock(Dock::Mixer),
             "dock-analyser" => Cmd::Dock(Dock::Analyser),
+            "dock-console" => Cmd::Dock(Dock::Console),
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "toggle-tempo" => Cmd::ToggleTempo,

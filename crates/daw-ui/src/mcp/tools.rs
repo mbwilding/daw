@@ -61,6 +61,7 @@ pub fn all() -> Vec<Tool> {
         tool("plugin_params", "Read a loaded plugin's parameters, set some, or open its own window.", plugin_params),
         tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
+        tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
     ]
 }
@@ -571,6 +572,60 @@ pub enum DockName {
     Fx,
     Routing,
     Analyser,
+    /// The log and engine numbers. Debug builds only show its tab.
+    Console,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+pub struct ConsoleArgs {
+    /// How many lines, the newest; 100 if left out.
+    pub limit: Option<usize>,
+    /// Only lines at this level or worse.
+    pub level: Option<LogLevel>,
+    /// Only lines whose text or source holds this, ignoring case.
+    pub filter: Option<String>,
+    /// Empty the log first.
+    #[serde(default)]
+    pub clear: bool,
+}
+
+fn console(s: &mut State, a: ConsoleArgs, _: &mut Ctx) -> Result<Value, String> {
+    if a.clear {
+        crate::console::clear();
+    }
+    let level = a.level.map(|l| match l {
+        LogLevel::Error => "error",
+        LogLevel::Warn => "warn",
+        LogLevel::Info => "info",
+        LogLevel::Debug => "debug",
+    });
+    let lines = crate::console::lines(a.limit.unwrap_or(100), level, a.filter.as_deref().unwrap_or(""));
+    let engine = s.engine.as_mut().map(|e| {
+        let info = e.info().clone();
+        let (dropouts, overruns, buffer, generation) = (e.dropouts(), e.overruns(), e.buffer_frames(), e.generation());
+        let feed = e.feed();
+        json!({
+            "device": info.name,
+            "host": info.host,
+            "sample_rate": info.sample_rate,
+            "buffer_frames": buffer,
+            "load": feed.load,
+            "late_blocks": feed.misses,
+            "dropouts": dropouts,
+            "overruns": overruns,
+            "generation": generation,
+        })
+    });
+    Ok(json!({ "lines": lines, "engine": engine }))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -634,6 +689,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
             DockName::Fx => Dock::Fx,
             DockName::Routing => Dock::Routing,
             DockName::Analyser => Dock::Analyser,
+            DockName::Console => Dock::Console,
         });
     }
     if let Some(c) = a.cursor {
