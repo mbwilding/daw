@@ -34,8 +34,11 @@ pub(crate) trait Editable {
 #[cfg(windows)]
 pub(crate) use win32::{Window, pump};
 
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) use x11::{Window, pump};
+
 /// Handle the thread's waiting window messages.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
 pub(crate) fn pump() {}
 #[cfg(windows)]
 pub use win32::set_dark;
@@ -47,10 +50,10 @@ pub fn set_dark(_dark: bool) {}
 #[cfg(target_os = "macos")]
 pub(crate) use cocoa::Window;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, unix)))]
 pub(crate) struct Window;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, unix)))]
 impl Window {
     pub fn new(_title: &str) -> Result<Window> {
         crate::err("plugin windows aren't supported on this platform yet")
@@ -67,6 +70,153 @@ impl Window {
     pub fn focus(&self) {}
     pub fn closed(&self) -> bool {
         true
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod x11 {
+    use super::Parent;
+    use crate::Result;
+    use std::cell::{Cell, OnceCell, RefCell};
+    use std::collections::HashSet;
+    use x11_dl::xlib::{self, Xlib};
+
+    struct X {
+        lib: Xlib,
+        display: *mut xlib::Display,
+        delete: xlib::Atom,
+    }
+
+    thread_local! {
+        static X: OnceCell<Option<X>> = const { OnceCell::new() };
+        static CLOSED: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+    }
+
+    /// Run `f` with this thread's X connection, opening it the first time.
+    fn with<R>(f: impl FnOnce(&X) -> R) -> Option<R> {
+        X.with(|x| {
+            let x = x.get_or_init(|| {
+                let lib = Xlib::open().ok()?;
+                let display = unsafe { (lib.XOpenDisplay)(std::ptr::null()) };
+                if display.is_null() {
+                    return None;
+                }
+                let delete = unsafe { (lib.XInternAtom)(display, c"WM_DELETE_WINDOW".as_ptr(), xlib::False) };
+                Some(X { lib, display, delete })
+            });
+            x.as_ref().map(f)
+        })
+    }
+
+    /// Note windows the window manager asked to close, hiding them until the host lets go.
+    pub fn pump() {
+        with(|x| unsafe {
+            while (x.lib.XPending)(x.display) > 0 {
+                let mut ev: xlib::XEvent = std::mem::zeroed();
+                (x.lib.XNextEvent)(x.display, &mut ev);
+                if ev.get_type() == xlib::ClientMessage && ev.client_message.data.get_long(0) as xlib::Atom == x.delete {
+                    let w = ev.client_message.window;
+                    CLOSED.with(|c| c.borrow_mut().insert(w));
+                    (x.lib.XUnmapWindow)(x.display, w);
+                }
+            }
+        });
+    }
+
+    /// A top-level X11 window a plugin's editor embeds itself in.
+    pub struct Window {
+        win: xlib::Window,
+        shown: Cell<bool>,
+    }
+
+    impl Window {
+        pub fn new(title: &str) -> Result<Window> {
+            let title = std::ffi::CString::new(title.replace('\0', "")).unwrap_or_default();
+            let win = with(|x| unsafe {
+                let root = (x.lib.XDefaultRootWindow)(x.display);
+                let win = (x.lib.XCreateSimpleWindow)(x.display, root, 0, 0, 400, 300, 0, 0, 0);
+                (x.lib.XStoreName)(x.display, win, title.as_ptr());
+                let mut delete = x.delete;
+                (x.lib.XSetWMProtocols)(x.display, win, &mut delete, 1);
+                (x.lib.XSelectInput)(x.display, win, xlib::StructureNotifyMask);
+                (x.lib.XFlush)(x.display);
+                win
+            });
+            match win {
+                Some(win) if win != 0 => Ok(Window { win, shown: Cell::new(false) }),
+                _ => crate::err("couldn't open an X11 window for the plugin (is DISPLAY set?)"),
+            }
+        }
+
+        pub fn parent(&self) -> Parent {
+            Parent::X11(self.win)
+        }
+
+        pub fn resize(&self, w: u32, h: u32) {
+            with(|x| unsafe {
+                (x.lib.XResizeWindow)(x.display, self.win, w.max(1), h.max(1));
+                (x.lib.XFlush)(x.display);
+            });
+        }
+
+        pub fn show(&self) {
+            self.shown.set(true);
+            CLOSED.with(|c| c.borrow_mut().remove(&self.win));
+            with(|x| unsafe {
+                (x.lib.XMapRaised)(x.display, self.win);
+                (x.lib.XFlush)(x.display);
+            });
+        }
+
+        pub fn show_hidden(&self) {
+            self.shown.set(true);
+            with(|x| unsafe {
+                (x.lib.XMoveWindow)(x.display, self.win, -20_000, -20_000);
+                (x.lib.XMapWindow)(x.display, self.win);
+                (x.lib.XFlush)(x.display);
+            });
+        }
+
+        pub fn capture(&self) -> Option<super::Picture> {
+            None
+        }
+
+        pub fn focus(&self) {
+            with(|x| unsafe {
+                (x.lib.XRaiseWindow)(x.display, self.win);
+                (x.lib.XFlush)(x.display);
+            });
+        }
+
+        pub fn closed(&self) -> bool {
+            self.shown.get() && CLOSED.with(|c| c.borrow().contains(&self.win))
+        }
+    }
+
+    #[cfg(test)]
+    impl Window {
+        /// Ask our own window to close, as a window manager would.
+        pub fn ask_to_close(&self) {
+            with(|x| unsafe {
+                let mut ev: xlib::XEvent = std::mem::zeroed();
+                ev.client_message.type_ = xlib::ClientMessage;
+                ev.client_message.window = self.win;
+                ev.client_message.format = 32;
+                ev.client_message.data.set_long(0, x.delete as _);
+                (x.lib.XSendEvent)(x.display, self.win, xlib::False, 0, &mut ev);
+                (x.lib.XSync)(x.display, xlib::False);
+            });
+        }
+    }
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            CLOSED.with(|c| c.borrow_mut().remove(&self.win));
+            with(|x| unsafe {
+                (x.lib.XDestroyWindow)(x.display, self.win);
+                (x.lib.XFlush)(x.display);
+            });
+        }
     }
 }
 
@@ -358,6 +508,29 @@ mod win32 {
                 DestroyWindow(self.hwnd);
             }
         }
+    }
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod x11_tests {
+    use super::*;
+
+    #[test]
+    fn an_x11_window_notices_when_it_is_asked_to_close() {
+        let Ok(w) = Window::new("test") else {
+            assert!(std::env::var_os("DAW_X11_TEST_STRICT").is_none(), "no X display");
+            return;
+        };
+        w.resize(320, 200);
+        w.show();
+        pump();
+        assert!(!w.closed());
+        assert!(matches!(w.parent(), Parent::X11(id) if id != 0));
+        w.ask_to_close();
+        pump();
+        assert!(w.closed());
+        w.show();
+        assert!(!w.closed(), "showing it again opens it");
     }
 }
 

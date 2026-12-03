@@ -177,6 +177,8 @@ impl Plugin {
     /// Run the plugin's main thread work and pick up changes it made. Returns whether any
     /// parameter changed. Call often, from the main thread.
     pub fn idle(&mut self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        crate::editor::pump();
         crate::runloop::run(std::time::Instant::now());
         let idle = self.driver.idle();
         if idle.rescan {

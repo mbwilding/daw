@@ -1286,6 +1286,7 @@ dependencies = [
  "serde_yaml_ng",
  "vst3",
  "windows-sys 0.101.0",
+ "x11-dl",
 ]
 
 [[package]]

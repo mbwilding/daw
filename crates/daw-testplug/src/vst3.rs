@@ -92,7 +92,7 @@ impl IComponentTrait for Processor {
         bus.channelCount = 2;
         copy16(if index == 0 { "Main" } else { "Sidechain" }, &mut bus.name);
         bus.busType = if index == 0 { BusTypes_::kMain as BusType } else { BusTypes_::kAux as BusType };
-        bus.flags = if index == 0 { BusInfo_::BusFlags_::kDefaultActive as u32 } else { 0 };
+        bus.flags = if index == 0 { BusInfo_::BusFlags_::kDefaultActive as _ } else { 0 };
         kResultOk
     }
     unsafe fn getRoutingInfo(&self, _: *mut RoutingInfo, _: *mut RoutingInfo) -> tresult {
@@ -128,7 +128,7 @@ impl IAudioProcessorTrait for Processor {
         kResultOk
     }
     unsafe fn canProcessSampleSize(&self, size: i32) -> tresult {
-        if size == SymbolicSampleSizes_::kSample32 { kResultOk } else { kNotImplemented }
+        if size as i64 == SymbolicSampleSizes_::kSample32 as i64 { kResultOk } else { kNotImplemented }
     }
     unsafe fn getLatencySamples(&self) -> u32 {
         0
@@ -289,7 +289,7 @@ impl IPluginFactoryTrait for Factory {
         copy8("daw", &mut info.vendor);
         copy8("", &mut info.url);
         copy8("", &mut info.email);
-        info.flags = PFactoryInfo_::FactoryFlags_::kUnicode;
+        info.flags = PFactoryInfo_::FactoryFlags_::kUnicode as _;
         kResultOk
     }
     unsafe fn countClasses(&self) -> i32 {
@@ -303,7 +303,7 @@ impl IPluginFactoryTrait for Factory {
             _ => return kInvalidArgument,
         };
         info.cid = cid;
-        info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances;
+        info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as _;
         copy8(category, &mut info.category);
         copy8("Test Gain", &mut info.name);
         kResultOk
