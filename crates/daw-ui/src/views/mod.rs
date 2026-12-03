@@ -1,3 +1,4 @@
+pub mod about;
 pub mod arrange;
 pub mod audio;
 pub mod automation;
@@ -235,6 +236,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.audio_dialog {
         root = root.child(audio::view(s, d));
+    }
+    if let Some(i) = s.about {
+        root = root.child(about::view(i));
     }
     if let Some(d) = &s.save_dialog {
         root = root.child(save::view(s, d));

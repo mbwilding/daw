@@ -125,6 +125,8 @@ pub struct State {
     pub audio_dialog: Option<views::audio::AudioDialog>,
     /// The metronome's settings show under its toolbar button.
     pub metronome_open: bool,
+    /// Help > About, open at this part.
+    pub about: Option<usize>,
     pub recovery: Option<crate::autosave::Recovery>,
     pub autosave: crate::autosave::Autosave,
     pub recording: Option<crate::recording::Rec>,
@@ -221,6 +223,7 @@ impl State {
             settings_loaded: false,
             audio_dialog: None,
             metronome_open: false,
+            about: None,
             recovery: None,
             autosave: Default::default(),
             recording: None,
@@ -1016,6 +1019,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(t) if t.eq_ignore_ascii_case("m") && !m.cmd && !m.ctrl && !m.shift => s.add_marker(),
         Key::Text(t) if !m.cmd && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() && t != "0" => s.goto_marker((t.as_bytes()[0] - b'1') as usize),
         Key::Escape if s.metronome_open => s.metronome_open = false,
+        Key::Escape if s.about.is_some() => s.about = None,
         Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
         Key::Escape if s.save_dialog.is_some() => s.save_dialog = None,
         Key::Escape if s.layout_name.is_some() => s.layout_name = None,
@@ -1327,6 +1331,7 @@ pub fn run(options: Options) {
             }),
             ("video", crate::demo::video),
             ("images", crate::demo::images),
+            ("about", |s| s.about = Some(1)),
             ("inline", |s| {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });

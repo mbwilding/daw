@@ -1,0 +1,138 @@
+//! Collects the licence of every crate in Cargo.lock whose source this build downloaded, and
+//! writes them to `$OUT_DIR/crates.rs` for the About page. Licence files shared by several crates
+//! are stored once.
+
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const LICENCE_FILES: [&str; 6] = ["LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"];
+
+struct Entry {
+    name: String,
+    version: String,
+    licence: String,
+    texts: Vec<usize>,
+}
+
+fn main() {
+    let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    println!("cargo:rerun-if-changed={}", lock.display());
+    println!("cargo:rerun-if-changed=build.rs");
+    let home = env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| PathBuf::from(h).join(".cargo"))).expect("no cargo home");
+    let registries: Vec<PathBuf> = fs::read_dir(home.join("registry/src")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let mut checkouts: HashMap<PathBuf, Vec<(String, PathBuf)>> = HashMap::new();
+    let mut texts: Vec<String> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut entries = Vec::new();
+    for package in fs::read_to_string(&lock).unwrap().split("[[package]]").skip(1) {
+        let field = |key: &str| package.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(" = \"")?.strip_suffix('"')).unwrap_or_default();
+        let (name, version, source) = (field("name"), field("version"), field("source"));
+        let dir = if source.starts_with("registry+") {
+            registries.iter().map(|r| r.join(format!("{name}-{version}"))).find(|d| d.is_dir())
+        } else if let Some(git) = source.strip_prefix("git+") {
+            git_dir(&home, git, name, &mut checkouts)
+        } else {
+            None
+        };
+        let Some(dir) = dir else { continue };
+        let mut files: Vec<PathBuf> = licence_files(&dir);
+        let short = source.rsplit('#').next().and_then(|s| s.get(..7)).unwrap_or_default();
+        let mut up = dir.as_path();
+        while files.is_empty() && source.starts_with("git+") && !up.ends_with(short) {
+            let Some(parent) = up.parent() else { break };
+            up = parent;
+            files = licence_files(up);
+        }
+        files.sort();
+        let ids = files
+            .iter()
+            .filter_map(|f| fs::read_to_string(f).ok())
+            .map(|t| t.replace("\r\n", "\n").trim().to_string())
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                *seen.entry(t.clone()).or_insert_with(|| {
+                    texts.push(t);
+                    texts.len() - 1
+                })
+            })
+            .collect();
+        entries.push(Entry { name: name.into(), version: version.into(), licence: licence(&dir), texts: ids });
+    }
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.version.cmp(&b.version)));
+    let mut code = String::from("pub static CRATES: &[Crate] = &[\n");
+    for e in &entries {
+        code += &format!("    Crate {{ name: {:?}, version: {:?}, licence: {:?}, texts: &{:?} }},\n", e.name, e.version, e.licence, e.texts);
+    }
+    code += "];\npub static TEXTS: &[&str] = &[\n";
+    for t in &texts {
+        code += &format!("    {t:?},\n");
+    }
+    code += "];\n";
+    fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join("crates.rs"), code).unwrap();
+}
+
+fn licence_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let upper = e.file_name().to_string_lossy().to_uppercase();
+        if !LICENCE_FILES.iter().any(|p| upper.starts_with(p)) {
+            continue;
+        }
+        let path = e.path();
+        if path.is_file() {
+            files.push(path);
+        } else if path.is_dir() {
+            files.extend(fs::read_dir(&path).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()));
+        }
+    }
+    files
+}
+
+/// The `license` from a crate's manifest, or from its workspace's when it inherits it.
+fn licence(dir: &Path) -> String {
+    for d in dir.ancestors().take(4) {
+        let Ok(manifest) = fs::read_to_string(d.join("Cargo.toml")) else { continue };
+        if let Some(l) = manifest.lines().find_map(|l| l.trim().strip_prefix("license = \"")?.strip_suffix('"').map(str::to_string)) {
+            return l;
+        }
+    }
+    String::new()
+}
+
+/// A git dependency's package directory in cargo's checkouts, found by its commit and name.
+fn git_dir(home: &Path, git: &str, name: &str, cache: &mut HashMap<PathBuf, Vec<(String, PathBuf)>>) -> Option<PathBuf> {
+    let (url, sha) = git.split_once('#')?;
+    let repo = url.split('?').next()?.trim_end_matches('/').trim_end_matches(".git").rsplit('/').next()?;
+    let short = sha.get(..7)?;
+    let root = fs::read_dir(home.join("git/checkouts"))
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join(short))
+        .find(|p| p.is_dir() && p.parent().and_then(Path::file_name).is_some_and(|n| n.to_string_lossy().starts_with(&format!("{repo}-"))))?;
+    let packages = cache.entry(root.clone()).or_insert_with(|| {
+        let mut found = Vec::new();
+        manifests(&root, 0, &mut found);
+        found
+    });
+    packages.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())
+}
+
+fn manifests(dir: &Path, depth: usize, found: &mut Vec<(String, PathBuf)>) {
+    if let Ok(m) = fs::read_to_string(dir.join("Cargo.toml"))
+        && let Some(package) = m.split("[package]").nth(1)
+        && let Some(name) = package.lines().find_map(|l| l.trim().strip_prefix("name = \"")?.strip_suffix('"'))
+    {
+        found.push((name.to_string(), dir.to_path_buf()));
+    }
+    if depth >= 4 {
+        return;
+    }
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        if e.path().is_dir() && !matches!(name.to_str(), Some(".git" | "target" | "tests" | "examples" | "benches")) {
+            manifests(&e.path(), depth + 1, found);
+        }
+    }
+}

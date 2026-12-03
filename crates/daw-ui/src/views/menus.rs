@@ -3,7 +3,7 @@
 use crate::app::{Dock, Screen, State};
 use rune_ui::{PopupItem, PopupMenu, Tx};
 
-pub const MENUS: [&str; 6] = ["File", "Edit", "View", "Insert", "Track", "Options"];
+pub const MENUS: [&str; 7] = ["File", "Edit", "View", "Insert", "Track", "Options", "Help"];
 
 fn item(id: &str, title: &str) -> PopupItem {
     PopupItem::new(id, title)
@@ -112,6 +112,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     daw_core::Theme::Light => "theme-light",
                 }),
             ),
+        "Help" => PopupMenu::new().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
 }
@@ -142,6 +143,7 @@ pub enum Cmd {
     Undo,
     Redo,
     AudioSettings,
+    About,
     RescanPlugins,
     PluginPictures,
     Split,
@@ -205,6 +207,7 @@ impl Cmd {
             "undo" => Cmd::Undo,
             "redo" => Cmd::Redo,
             "audio-settings" => Cmd::AudioSettings,
+            "about" => Cmd::About,
             "rescan-plugins" => Cmd::RescanPlugins,
             "plugin-pictures" => Cmd::PluginPictures,
             "split" => Cmd::Split,
@@ -340,6 +343,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Undo => s.undo(),
         Cmd::Redo => s.redo(),
         Cmd::AudioSettings => s.open_audio_settings(),
+        Cmd::About => s.about = Some(0),
         Cmd::RescanPlugins => s.rescan_plugins(),
         Cmd::PluginPictures => s.take_plugin_pictures(),
         Cmd::Split => s.split_at_cursor(),

@@ -3,6 +3,7 @@ name = "daw-media"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 # Windows links a static FFmpeg built by vcpkg into target/vcpkg: run `cargo ffmpeg` once.
 [package.metadata.vcpkg.target]
@@ -11,6 +12,8 @@ aarch64-pc-windows-msvc = { triplet = "arm64-windows-static-md", dependencies = 
 
 [dependencies]
 ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling", "static"] }
+# Only so build.rs runs after FFmpeg is built and can find its licence.
+ffmpeg-sys-next = { version = "9.1", default-features = false }
 hound.workspace = true
 rubato = "5.1"
 symphonia = { version = "0.6", features = ["all"] }

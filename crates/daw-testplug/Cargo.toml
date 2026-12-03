@@ -3,6 +3,7 @@ name = "daw-testplug"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "A gain plugin in every hostable format, for testing the host."
 publish = false
 

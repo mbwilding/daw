@@ -14,6 +14,18 @@ pub use pool::{Pool, Status, Wake};
 pub use write::{WavFormat, write_wav};
 pub use video::{Frames, Image, Info as VideoInfo, RENDER_EXTENSIONS, VideoOut, fit, probe_secs, write_video};
 
+/// A native library linked into daw, with its licence.
+pub struct Native {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub licence: &'static str,
+    pub url: &'static str,
+    pub text: &'static str,
+}
+
+/// FFmpeg and the codecs built with it.
+pub static NATIVE: &[Native] = include!(concat!(env!("OUT_DIR"), "/native.rs"));
+
 /// Files whose sound can be decoded: audio files, and the sound of video files.
 pub const AUDIO_EXTENSIONS: [&str; 59] = [
     "wav", "wave", "w64", "rf64", "bwf", "flac", "mp3", "mp2", "mpa", "ogg", "oga", "opus", "spx", "aif", "aiff", "aifc", "caf", "m4a", "m4b", "m4p", "m4r", "aac", "adts", "mka", "wma", "ac3", "eac3", "dts", "ape", "wv", "tta", "mpc", "amr", "au", "snd", "voc", "gsm", "alac", "tak", "dsf", "dff",

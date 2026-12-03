@@ -3,6 +3,7 @@ name = "daw"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 # The vcpkg that `cargo ffmpeg` builds FFmpeg with (the ports are in daw-media).
 [package.metadata.vcpkg]

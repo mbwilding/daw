@@ -3,5 +3,6 @@ name = "daw-vst2-sys"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 description = "Clean room definitions of the VST 2.4 plugin interface, written without Steinberg's headers."
 publish = false

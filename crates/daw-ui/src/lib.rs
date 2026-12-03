@@ -1,6 +1,7 @@
 //! The daw user interface: a reusable component kit (`kit`), design tokens (`theme`), and the
 //! application views wired to the project model and audio engine.
 
+pub mod about;
 mod app;
 mod autosave;
 pub mod console;

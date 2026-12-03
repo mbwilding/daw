@@ -1112,6 +1112,7 @@ name = "daw-media"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
+ "ffmpeg-sys-next",
  "hound",
  "rubato",
  "symphonia 0.6.1",

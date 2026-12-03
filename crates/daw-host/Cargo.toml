@@ -3,6 +3,7 @@ name = "daw-host"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [features]
 default = ["au", "clap", "vst2", "vst3"]
