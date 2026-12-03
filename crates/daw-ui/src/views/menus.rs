@@ -55,6 +55,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
         "Track" => PopupMenu::new()
             .item(shortcut(item("track-add", "New track"), "Cmd+T"))
             .item(item("rename", "Rename").enabled(has))
+            .item(item("automation", "Show automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
             .item(item("delete", "Delete").enabled(has))
             .separator()
             .item(item("indent", "Move into folder above").enabled(has))
@@ -136,6 +137,7 @@ pub enum Cmd {
     ToggleBrowser,
     ToggleDock,
     ToggleTempo,
+    Automation,
     Dock(Dock),
     Zoom(f32),
     ZoomFit,
@@ -187,6 +189,7 @@ impl Cmd {
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "toggle-tempo" => Cmd::ToggleTempo,
+            "automation" => Cmd::Automation,
             "zoom-in" => Cmd::Zoom(0.5),
             "zoom-out" => Cmd::Zoom(2.0),
             "zoom-fit" => Cmd::ZoomFit,
@@ -270,6 +273,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ToggleBrowser => s.toggle_browser(),
         Cmd::ToggleDock => s.toggle_dock(),
         Cmd::ToggleTempo => s.toggle_tempo(),
+        Cmd::Automation => {
+            if let Some(id) = s.selected {
+                s.toggle_automation(id);
+            }
+        }
         Cmd::Zoom(by) => {
             s.zoom(by, s.lives.lane_width.get() / 2.0);
             return Ran::Ui(Ui::Instant);

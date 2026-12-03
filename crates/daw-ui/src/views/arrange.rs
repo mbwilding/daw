@@ -28,9 +28,14 @@ fn row_h(t: &Track) -> f32 {
     ROW_H + take_rows(t) as f32 * TAKE_H
 }
 
+/// A track's whole height: its items, then any automation lanes.
+fn track_h(t: &Track) -> f32 {
+    row_h(t) + super::automation::height(t)
+}
+
 /// The row under a point `dy` below the middle of row `from`, among rows of their own heights.
 fn row_at(p: &Project, rows: &[TrackId], from: usize, dy: f32) -> usize {
-    let heights: Vec<f32> = rows.iter().map(|&id| p.track(id).map_or(ROW_H, row_h)).collect();
+    let heights: Vec<f32> = rows.iter().map(|&id| p.track(id).map_or(ROW_H, track_h)).collect();
     let top: f32 = heights[..from.min(heights.len())].iter().sum();
     let y = top + heights.get(from).copied().unwrap_or(ROW_H) / 2.0 + dy;
     let mut edge = 0.0;
@@ -395,6 +400,7 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
         .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), &format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
         .child(chip(&format!("mute-{}", id.0), "M", t.mute, MUTE(), &format!("Mute {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Mute")))
         .child(chip(&format!("solo-{}", id.0), "S", t.solo, CYAN(), &format!("Solo {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Solo")))
+        .child(chip(&format!("auto-{}", id.0), "A", t.show_automation, VIOLET(), &format!("Show {} automation", t.name), 24.0).on_press(move |s: &mut State| s.toggle_automation(id)))
         .child(
             chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), &format!("{} FX chain", t.name), 30.0).on_press(move |s: &mut State| {
                 s.selected = Some(id);
@@ -1021,6 +1027,8 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
         .child(el().absolute(0.0, row_h(t) - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h(t)).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
+    let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
+    let row = if autos.is_empty() { row } else { col().key(format!("track-box-{}", id.0)).w_full().child(row).children(autos) };
     super::hide(s, row, id, super::DragFrom::Arrange)
 }
 
@@ -1100,7 +1108,7 @@ pub fn view(s: &State, height: f32) -> El {
 
     let rows: Vec<TrackId> = super::order(s);
     let visible: Vec<&Track> = rows.iter().filter_map(|&id| p.track(id)).collect();
-    let rows_h: f32 = visible.iter().map(|t| row_h(t)).sum();
+    let rows_h: f32 = visible.iter().map(|t| track_h(t)).sum();
     let tail = el()
         .key("arrange-empty")
         .w_full()

@@ -357,6 +357,10 @@ impl Engine {
     }
 
     /// The running plugin in a slot, by its instance key.
+    pub fn plugin_ref(&self, key: u64) -> Option<&daw_host::Plugin> {
+        self.plugins.get(&key)
+    }
+
     pub fn plugin(&mut self, key: u64) -> Option<&mut daw_host::Plugin> {
         self.plugins.get_mut(&key)
     }

@@ -1,0 +1,235 @@
+//! Automation lanes under a track: one per automated target, each a curve editor, then a row
+//! to add another.
+
+use super::curve::{Axis, LaneId, Spec};
+use crate::app::State;
+use crate::kit::{chip, ghost_button, icon};
+use crate::theme::*;
+use daw_core::{Edit, Lane, Target, Track, TrackId};
+use rune_ui::{El, PopupItem, PopupMenu, Tx, el, row, text};
+
+pub const LANE_H: f32 = 56.0;
+pub const ADD_H: f32 = 30.0;
+/// How many of a plugin's parameters the add menu lists.
+const MAX_PARAMS: usize = 256;
+
+/// How much taller a track is for its automation lanes.
+pub fn height(t: &Track) -> f32 {
+    if t.show_automation { t.automation.len() as f32 * LANE_H + ADD_H } else { 0.0 }
+}
+
+/// What a parameter target points at: the effect's name, the parameter's name and range, and
+/// its value now.
+struct ParamInfo {
+    fx: String,
+    name: String,
+    min: f64,
+    max: f64,
+    value: f64,
+    builtin: Option<daw_core::fx::Param>,
+}
+
+impl State {
+    fn param_info(&self, t: &Track, fx: u32, param: u32) -> Option<ParamInfo> {
+        let slot = t.fx.iter().find(|s| s.id == fx)?;
+        if let Some(b) = &slot.builtin {
+            let p = *b.params().get(param as usize)?;
+            return Some(ParamInfo { fx: slot.name.clone(), name: p.name.into(), min: p.min as f64, max: p.max as f64, value: b.get(param as usize)? as f64, builtin: Some(p) });
+        }
+        let key = slot.plugin.as_ref()?.instance;
+        let p = self.engine.as_ref()?.plugin_ref(key)?;
+        let i = p.params().iter().position(|i| i.id == param)?;
+        let info = &p.params()[i];
+        Some(ParamInfo { fx: slot.name.clone(), name: info.name.clone(), min: info.min.min(info.max), max: info.max.max(info.min), value: p.values()[i], builtin: None })
+    }
+
+    pub fn auto_name(&self, t: &Track, target: Target) -> String {
+        match target {
+            Target::Volume => "Volume".into(),
+            Target::Pan => "Pan".into(),
+            Target::Mute => "Mute".into(),
+            Target::Param { fx, param } => self.param_info(t, fx, param).map_or_else(|| format!("Parameter {param}"), |p| format!("{}: {}", p.fx, p.name)),
+        }
+    }
+
+    pub fn auto_spec(&self, id: TrackId, i: usize) -> Spec {
+        let t = self.project.track(id);
+        let target = t.and_then(|t| t.automation.get(i)).map_or(Target::Volume, |l| l.target);
+        let color = t.map_or(VIOLET(), |t| rgb(t.color));
+        let spec = |min, max, rest| Spec { min, max, axis: Axis::Secs, fixed_first: false, color, toggle: target == Target::Mute, rest: Some(rest) };
+        let Some(t) = t else { return spec(0.0, 1.0, 0.0) };
+        match target {
+            Target::Volume => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, t.volume_db as f64),
+            Target::Pan => spec(-1.0, 1.0, t.pan as f64),
+            Target::Mute => spec(0.0, 1.0, if t.mute { 1.0 } else { 0.0 }),
+            Target::Param { fx, param } => match self.param_info(t, fx, param) {
+                Some(p) => spec(p.min, p.max, p.value),
+                None => spec(0.0, 1.0, 0.0),
+            },
+        }
+    }
+
+    /// A lane's value as its target shows it.
+    pub fn auto_text(&self, lane: LaneId, v: f64) -> String {
+        let LaneId::Auto(id, i) = lane else { return format!("{v:.1}") };
+        let Some(t) = self.project.track(id) else { return String::new() };
+        match t.automation.get(i).map(|l| l.target) {
+            Some(Target::Volume) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
+            Some(Target::Volume) => format!("{v:+.1} dB"),
+            Some(Target::Pan) if v.abs() < 0.005 => "Centre".into(),
+            Some(Target::Pan) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
+            Some(Target::Mute) => if v >= 0.5 { "Muted" } else { "On" }.into(),
+            Some(Target::Param { fx, param }) => match self.param_info(t, fx, param) {
+                Some(ParamInfo { builtin: Some(p), .. }) => p.format(v as f32),
+                _ => format!("{v:.3}"),
+            },
+            None => String::new(),
+        }
+    }
+
+    pub fn set_automation(&mut self, id: TrackId, lanes: Vec<Lane>) {
+        self.edit("Automation", Edit::SetAutomation { id, lanes });
+    }
+
+    /// Add a lane for `target` to a track and show its lanes.
+    pub fn add_lane(&mut self, id: TrackId, target: Target) {
+        let Some(t) = self.project.track(id) else { return };
+        let (shown, mut lanes) = (t.show_automation, t.automation.clone());
+        if !lanes.iter().any(|l| l.target == target) {
+            lanes.push(Lane::new(target));
+            self.set_automation(id, lanes);
+        }
+        if !shown {
+            self.edit("Show automation", Edit::ShowAutomation { id, on: true });
+        }
+    }
+
+    pub fn toggle_automation(&mut self, id: TrackId) {
+        if let Some(on) = self.project.track(id).map(|t| !t.show_automation) {
+            self.edit(if on { "Show automation" } else { "Hide automation" }, Edit::ShowAutomation { id, on });
+        }
+    }
+}
+
+/// Everything a track can automate, with the ones it already does ticked.
+fn add_menu(s: &State, t: &Track) -> PopupMenu {
+    let has = |target| t.automation.iter().any(|l| l.target == target);
+    let mut m = PopupMenu::new();
+    for (target, id, name) in [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Mute, "auto-mute", "Mute")] {
+        m = m.item(PopupItem::new(id, name).checked(has(target)));
+    }
+    if !t.fx.is_empty() {
+        m = m.separator();
+    }
+    for slot in &t.fx {
+        let params: Vec<(u32, String)> = match (&slot.builtin, &slot.plugin) {
+            (Some(b), _) => b.params().iter().enumerate().map(|(i, p)| (i as u32, p.name.to_string())).collect(),
+            (None, Some(r)) => s.engine.as_ref().and_then(|e| e.plugin_ref(r.instance)).map(|p| p.params().iter().filter(|i| !i.hidden).take(MAX_PARAMS).map(|i| (i.id, i.name.clone())).collect()).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut sub = PopupMenu::new();
+        for (param, name) in &params {
+            sub = sub.item(PopupItem::new(format!("auto-{}-{param}", slot.id), name.clone()).checked(has(Target::Param { fx: slot.id, param: *param })));
+        }
+        if params.is_empty() {
+            sub = sub.item(PopupItem::new("auto-none", "No parameters to automate").enabled(false));
+        }
+        m = m.submenu(slot.name.clone(), sub);
+    }
+    m
+}
+
+/// A menu pick from [`add_menu`] as a target.
+fn parse_pick(picked: &str) -> Option<Target> {
+    Some(match picked.strip_prefix("auto-")? {
+        "volume" => Target::Volume,
+        "pan" => Target::Pan,
+        "mute" => Target::Mute,
+        rest => {
+            let (fx, param) = rest.split_once('-')?;
+            Target::Param { fx: fx.parse().ok()?, param: param.parse().ok()? }
+        }
+    })
+}
+
+/// The lanes under a track, `panel` wide on the left and `width` across the timeline.
+pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
+    if !t.show_automation {
+        return Vec::new();
+    }
+    let id = t.id;
+    let color = rgb(t.color);
+    let mut out: Vec<El> = t
+        .automation
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let off = l.off;
+            let head = row()
+                .w(panel)
+                .h_full()
+                .pl(34.0)
+                .pr(10.0)
+                .gap(6.0)
+                .center_y()
+                .fill(SIDE().alpha(0.35))
+                .child(el().size(3.0, 22.0).radius(1.5).fill(color.alpha(if off { 0.3 } else { 0.9 })))
+                .child(text(s.auto_name(t, l.target)).font(SMALL).color(if off { FAINT() } else { TEXT() }).truncate().grow(1.0).min_w(0.0))
+                .child(chip(&format!("auto-off-{}-{i}", id.0), "Off", off, MUTE(), "Ignore this lane while playing", 30.0).on_press(move |s: &mut State| {
+                    let Some(mut lanes) = s.project.track(id).map(|t| t.automation.clone()) else { return };
+                    if let Some(l) = lanes.get_mut(i) {
+                        l.off = !l.off;
+                    }
+                    s.set_automation(id, lanes);
+                }))
+                .child(ghost_button(&format!("auto-remove-{}-{i}", id.0), icon::CLOSE, 24.0, "Remove this lane").on_press(move |s: &mut State| {
+                    let Some(mut lanes) = s.project.track(id).map(|t| t.automation.clone()) else { return };
+                    if i < lanes.len() {
+                        lanes.remove(i);
+                        s.set_automation(id, lanes);
+                    }
+                }));
+            row()
+                .key(format!("auto-{}-{i}", id.0))
+                .w_full()
+                .h(LANE_H)
+                .child(head)
+                .child(super::curve::lane(s, LaneId::Auto(id, i), &format!("auto-lane-{}-{i}", id.0), width, LANE_H))
+                .child(el().absolute(0.0, LANE_H - 1.0).w_full().h(1.0).fill(fg(0.04)))
+        })
+        .collect();
+    let add = row()
+        .key(format!("auto-add-{}", id.0))
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .radius(6.0)
+        .hover_fill(fg(0.08))
+        .role("button")
+        .label("Add an automation lane")
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let Some(t) = s.project.track(id) else { return };
+            tx.popup_menu(add_menu(s, t), format!("auto-add-{}", id.0), move |s: &mut State, picked, _| {
+                if let Some(target) = picked.and_then(parse_pick) {
+                    s.add_lane(id, target);
+                }
+            });
+        })
+        .child(icon::PLUS.el(12.0, FAINT()))
+        .child(text("Automation").font(SMALL).color(FAINT()));
+    out.push(row().w_full().h(ADD_H).child(row().w(panel).h_full().pl(30.0).center_y().fill(SIDE().alpha(0.35)).child(add)).child(el().absolute(0.0, ADD_H - 1.0).w_full().h(1.0).fill(fg(0.05))));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_picks_name_their_targets() {
+        assert_eq!(parse_pick("auto-volume"), Some(Target::Volume));
+        assert_eq!(parse_pick("auto-3-12"), Some(Target::Param { fx: 3, param: 12 }));
+        assert_eq!(parse_pick("auto-none"), None);
+    }
+}

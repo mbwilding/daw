@@ -5,13 +5,15 @@
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
-use daw_core::{Edit, Point, Shape as Ease, Tempo};
+use daw_core::{Edit, Point, Shape as Ease, Tempo, TrackId};
 use rune_ui::{Color, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, el, text};
 
 /// Which line a lane edits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LaneId {
     Tempo,
+    /// A track's automation lane by its place among the track's lanes.
+    Auto(TrackId, usize),
 }
 
 /// What a lane's points measure along the timeline.
@@ -30,6 +32,10 @@ pub struct Spec {
     /// The first point stays at the start and can't be removed.
     pub fixed_first: bool,
     pub color: Color,
+    /// Only off or on, as 0 or 1, jumping between them.
+    pub toggle: bool,
+    /// The value with no points, drawn faintly.
+    pub rest: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +58,7 @@ impl State {
     pub fn lane_points(&self, lane: LaneId) -> Vec<Point> {
         match lane {
             LaneId::Tempo => self.project.tempo.points(),
+            LaneId::Auto(id, i) => self.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.curve.points.clone()).unwrap_or_default(),
         }
     }
 
@@ -64,8 +71,9 @@ impl State {
                 let pts = self.project.tempo.points();
                 let lo = pts.iter().map(|p| p.value).fold(60.0, f64::min);
                 let hi = pts.iter().map(|p| p.value).fold(180.0, f64::max);
-                Spec { min: (lo / 20.0).floor() * 20.0, max: (hi / 20.0).ceil() * 20.0, axis: Axis::Qn, fixed_first: true, color: VIOLET() }
+                Spec { min: (lo / 20.0).floor() * 20.0, max: (hi / 20.0).ceil() * 20.0, axis: Axis::Qn, fixed_first: true, color: VIOLET(), toggle: false, rest: None }
             }
+            LaneId::Auto(id, i) => self.auto_spec(id, i),
         }
     }
 
@@ -75,6 +83,13 @@ impl State {
                 let mut t = self.project.tempo.clone();
                 t.set_points(points);
                 ("Edit tempo", Edit::SetTempo { tempo: Box::new(t) })
+            }
+            LaneId::Auto(id, i) => {
+                let mut lanes = self.project.track(id).map(|t| t.automation.clone()).unwrap_or_default();
+                if let Some(l) = lanes.get_mut(i) {
+                    l.curve.points = points;
+                }
+                ("Edit automation", Edit::SetAutomation { id, lanes })
             }
         }
     }
@@ -208,6 +223,10 @@ fn draw(s: &State, f: &Frame, pts: &[Point], selected: Option<usize>) -> Shape {
         line.push([f.w.max(f.x(t, last.at)), f.y(last.value)]);
     }
     let mut sh = Shape::new();
+    if let (true, Some(v)) = (pts.is_empty(), f.spec.rest) {
+        let y = f.y(v).round() + 0.5;
+        sh = sh.line([0.0, y], [f.w, y], 1.0, rune_ui::LineCap::Butt, c.alpha(0.35));
+    }
     if line.len() > 1 {
         let mut area = line.clone();
         area.push([line[line.len() - 1][0], f.h]);
@@ -265,7 +284,8 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag) {
             let shape = stretch(&base, at).and_then(|i| base.get(i)).map_or(Ease::Linear, |p| p.shape);
             let mut pts = base.clone();
             let index = pts.partition_point(|p| p.at <= at);
-            pts.insert(index, Point { at, value: f.value(d.y), shape, tension: 0.0 });
+            let (value, shape) = if spec.toggle { (f.value(d.y).round(), Ease::Square) } else { (f.value(d.y), shape) };
+            pts.insert(index, Point { at, value, shape, tension: 0.0 });
             s.curve_drag = Some(CurveDrag { lane, index, tension: false, base: pts.clone(), added: true, moved: false, spec });
             s.lane_set(lane, pts, Gesture::Begin);
         }
@@ -294,7 +314,8 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag) {
                 } else {
                     at_of(s, spec.axis, f.bar(f.x(&t, p.at) + d.dx)).clamp(lo, hi.max(lo))
                 };
-                pts[index] = Point { at, value: f.value(f.y(p.value) + d.dy), ..p };
+                let value = f.value(f.y(p.value) + d.dy);
+                pts[index] = Point { at, value: if spec.toggle { value.round() } else { value }, ..p };
             }
             s.lane_set(lane, pts, Gesture::Update);
         }
@@ -372,6 +393,10 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         .child(canvas(draw(s, &f, &pts, selected)).absolute(0.0, 0.0).size(w, h))
         .on_drag(move |s: &mut State, d: &mut Drag, _| drag(s, lane, d))
         .on_secondary_press_local(move |s: &mut State, e: PointerEvent, tx: &mut Tx| context(s, lane, e, tx));
+    if let (LaneId::Auto(..), Some(p)) = (lane, selected.and_then(|i| pts.get(i))) {
+        let x = f.x(&s.project.tempo, p.at);
+        e = e.child(text(s.auto_text(lane, p.value)).font(TINY).color(TEXT()).absolute((x + 8.0).min(w - 70.0), (f.y(p.value) - 18.0).clamp(1.0, h - 14.0)));
+    }
     if lane == LaneId::Tempo {
         let t = &s.project.tempo;
         let marks = std::iter::once((0, t.num, t.den)).chain(t.signatures.iter().map(|g| (g.bar, g.num, g.den)));

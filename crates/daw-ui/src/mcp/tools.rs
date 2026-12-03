@@ -89,6 +89,7 @@ fn chain_json(s: &State, owner: Option<TrackId>) -> Value {
         .map(|(slot, f)| {
             json!({
                 "slot": slot,
+                "id": f.id,
                 "name": f.name,
                 "format": f.format.label(),
                 "bypass": f.bypass,
@@ -137,6 +138,14 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
                     "active_take": i.active_take,
                 })).collect::<Vec<_>>(),
                 "fx": chain_json(s, Some(t.id)),
+                "show_automation": t.show_automation,
+                "automation": t.automation.iter().enumerate().map(|(index, l)| json!({
+                    "index": index,
+                    "name": s.auto_name(t, l.target),
+                    "target": l.target,
+                    "off": l.off,
+                    "points": l.curve.points,
+                })).collect::<Vec<_>>(),
             })
         })
         .collect();

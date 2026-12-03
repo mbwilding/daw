@@ -1015,6 +1015,23 @@ pub fn run(options: Options) {
                 t.signatures.push(daw_core::Signature { bar: 20, num: 7, den: 8 });
                 s.edit("Tempo", daw_core::Edit::SetTempo { tempo: Box::new(t) });
             }),
+            ("automation", |s| {
+                use daw_core::{Curve, Lane, Point, Shape, Target};
+                crate::demo::items(s);
+                let id = s.project.tracks[1].id;
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx: vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap())] });
+                let fx = s.project.tracks[1].fx[0].id;
+                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false };
+                let lanes = vec![
+                    lane(Target::Volume, vec![Point::new(0.0, -12.0).shaped(Shape::Slow), Point::new(4.0, 0.0), Point::new(10.0, 0.0).shaped(Shape::FastEnd), Point::new(16.0, -40.0)]),
+                    lane(Target::Pan, Vec::new()),
+                    lane(Target::Param { fx, param: 0 }, vec![Point::new(2.0, 0.0).shaped(Shape::Square), Point::new(6.0, 24.0).shaped(Shape::Linear), Point::new(12.0, 6.0)]),
+                ];
+                s.set_automation(id, lanes);
+                s.toggle_automation(id);
+                let drums = s.project.tracks[0].id;
+                s.add_lane(drums, Target::Mute);
+            }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
             ("fx-plugin", |s| {

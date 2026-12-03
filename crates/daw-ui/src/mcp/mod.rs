@@ -151,7 +151,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), tools.len());
         let edit = tools.iter().find(|t| t["name"] == "edit").unwrap().to_string();
-        for variant in ["InsertTrack", "SetFx", "Tempo", "InsertMarker", "Batch"] {
+        for variant in ["InsertTrack", "SetFx", "Tempo", "SetTempo", "SetAutomation", "ShowAutomation", "InsertMarker", "Batch"] {
             assert!(edit.contains(variant), "the edit schema lacks {variant}");
         }
     }
@@ -203,6 +203,38 @@ mod tests {
         assert!(call(&mut s, "file", json!({ "action": "open" })).0);
         assert_eq!(ask(&mut s, 2, "tools/call", json!({ "name": "nope" }))["error"]["code"], -32602);
         assert_eq!(ask(&mut s, 3, "nope", json!({}))["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn tempo_maps_and_automation_are_driven_and_reported() {
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id.0;
+        let tempo = json!({ "bpm": 100.0, "num": 4, "den": 4, "shape": "linear", "changes": [{ "at": 8.0, "value": 140.0 }], "signatures": [{ "bar": 2, "num": 7, "den": 8 }] });
+        let (err, text) = call(&mut s, "edit", json!({ "edit": { "SetTempo": { "tempo": tempo } } }));
+        assert!(!err, "{text}");
+        assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "Compressor" })).0);
+        let fx = s.project.tracks[0].fx[0].id;
+        let lanes = json!([
+            { "target": { "kind": "volume" }, "curve": { "points": [{ "at": 0.0, "value": -6.0 }, { "at": 2.0, "value": 0.0, "shape": "fast_end" }] } },
+            { "target": { "kind": "param", "fx": fx, "param": 0 }, "curve": { "points": [{ "at": 1.0, "value": -30.0 }] } },
+        ]);
+        let (err, text) = call(&mut s, "edit", json!({ "edit": { "SetAutomation": { "id": id, "lanes": lanes } } }));
+        assert!(!err, "{text}");
+        assert!(!call(&mut s, "edit", json!({ "edit": { "ShowAutomation": { "id": id, "on": true } } })).0);
+        assert!(!call(&mut s, "command", json!({ "id": "grid-8T" })).0);
+        assert!(!call(&mut s, "command", json!({ "id": "toggle-tempo" })).0);
+        let (_, state) = call(&mut s, "get_state", json!({}));
+        let state: Value = serde_json::from_str(&state).unwrap();
+        assert_eq!(state["tempo"]["map"]["changes"][0]["value"], 140.0);
+        assert_eq!(state["tempo"]["map"]["signatures"][0]["num"], 7);
+        assert_eq!(state["tempo"]["shown"], true);
+        assert_eq!(state["snap"]["grid"], "1/8T");
+        let lanes = &state["tracks"][0]["automation"];
+        assert_eq!(lanes[0]["name"], "Volume");
+        assert_eq!(lanes[1]["name"], "Compressor: Threshold");
+        assert_eq!(lanes[1]["target"]["fx"], fx);
+        assert_eq!(state["tracks"][0]["fx"][0]["id"], fx);
     }
 
     #[test]

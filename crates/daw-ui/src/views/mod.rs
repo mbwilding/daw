@@ -1,5 +1,6 @@
 pub mod arrange;
 pub mod audio;
+pub mod automation;
 pub mod curve;
 pub mod browser;
 pub mod devices;
