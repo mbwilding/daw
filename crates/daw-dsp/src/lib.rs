@@ -4,6 +4,7 @@
 mod biquad;
 mod deesser;
 pub mod detect;
+pub mod eqmatch;
 mod dynamics;
 mod multiband;
 mod space;

@@ -44,10 +44,16 @@ pub fn source(p: &Project, id: TrackId) -> Result<(Project, f64, f64), String> {
     if p.children(id).next().is_some() {
         return Err(format!("{} is a folder: freeze the tracks inside it", t.name));
     }
+    alone(p, id).map_err(|_| format!("{} has nothing to freeze", t.name))
+}
+
+/// Track `id` on its own through an empty master at unity, and the stretch its items cover.
+pub fn alone(p: &Project, id: TrackId) -> Result<(Project, f64, f64), String> {
+    let t = p.track(id).ok_or("No such track")?;
     let start = t.items.iter().map(|i| i.position).fold(f64::MAX, f64::min);
     let end = t.items.iter().map(|i| i.position + i.length).fold(f64::MIN, f64::max);
     if t.items.is_empty() || end <= start {
-        return Err(format!("{} has nothing to freeze", t.name));
+        return Err(format!("{} has no items", t.name));
     }
     let mut alone = t.clone();
     alone.parent = None;

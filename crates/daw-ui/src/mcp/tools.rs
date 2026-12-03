@@ -54,6 +54,7 @@ pub fn all() -> Vec<Tool> {
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`.", command),
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
+        tool("eq_match", "Shape a track like another: render the track's sound up to an EQ in its chain and the reference track's sound, compare their average spectra, and add bells to that EQ that make up the difference in shape (not level). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
@@ -434,6 +435,35 @@ fn render_queue(s: &mut State, a: RenderQueueArgs, _: &mut Ctx) -> Result<Value,
 
 fn queue_json(s: &State) -> Value {
     s.render_queue.iter().map(|q| json!({ "name": q.name, "files": q.files })).collect()
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct EqMatchArgs {
+    /// The track whose EQ changes.
+    track: u64,
+    /// The EQ's index in the track's chain, from 0.
+    slot: usize,
+    /// The track to sound like.
+    reference: u64,
+    /// Wait for the match to finish before answering.
+    #[serde(default)]
+    wait: bool,
+}
+
+fn eq_match(s: &mut State, a: EqMatchArgs, _: &mut Ctx) -> Result<Value, String> {
+    let id = track(s, Some(a.track))?.ok_or("no track")?;
+    let reference = track(s, Some(a.reference))?.ok_or("no reference track")?;
+    s.eq_match(id, a.slot, reference)?;
+    if a.wait {
+        while !s.eq_match_poll() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if let Some(n) = s.notice.as_deref().filter(|n| n.starts_with("Couldn't")) {
+            return Err(n.to_string());
+        }
+    }
+    let bands = s.chain(Some(id)).get(a.slot).and_then(|f| f.builtin).map(|b| serde_json::to_value(b).unwrap_or_default());
+    Ok(json!({ "done": s.matching.is_none(), "notice": s.notice, "effect": bands }))
 }
 
 #[derive(Deserialize, JsonSchema)]

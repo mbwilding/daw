@@ -4,7 +4,7 @@
 
 use super::fxkit::{self, CHANGE_DB, H, band_act, band_act_label, band_color, band_head, band_menu, change, circle, controls, display, freq_x, group, hint, knob_group, picker, read, ring, toggle, x_freq};
 use crate::app::State;
-use crate::kit::{Axis, Gesture, chip};
+use crate::kit::{Axis, Gesture, chip, text_button};
 use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, EQ_BANDS, Eq, EqBand, FilterShape, Placement, SLOPES};
@@ -209,6 +209,24 @@ fn node_labels(e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
         .collect()
 }
 
+/// Pick a track to shape this one like: its sound and this track's before the EQ are compared
+/// and bands added to make up the difference.
+fn match_button(s: &State, id: TrackId, slot: usize, busy: bool) -> El {
+    let p = &s.project;
+    let others: Vec<(String, String)> = p.tracks.iter().filter(|t| t.id != id && !t.items.is_empty()).map(|t| (t.id.0.to_string(), t.name.clone())).collect();
+    text_button("eq-match", if busy { "Matching…" } else { "Match…" }, None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
+        if busy || others.is_empty() {
+            return;
+        }
+        tx.popup_menu(PopupMenu::picker(others.clone(), ""), "eq-match", move |s: &mut State, picked, _| {
+            let Some(reference) = picked.and_then(|p| p.parse().ok()).map(TrackId) else { return };
+            if let Err(e) = s.eq_match(id, slot, reference) {
+                s.notice = Some(e);
+            }
+        });
+    })
+}
+
 /// A dot on each dynamic band that moves with its gain change as it happens.
 fn live_dots(s: &State, e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
     let size = CHANGE_DB / range * (h / 2.0);
@@ -233,7 +251,9 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let auto = toggle("eq-auto-gain", "Auto gain", e.auto_gain, TEAL(), "Make up for the bands' overall lift or cut", move |s: &mut State| {
         change::<Eq>(s, owner, slot, "Auto gain", Gesture::Step, |e| e.auto_gain = !e.auto_gain)
     });
-    let output = group("Output", [col().gap(5.0).child(scale).child(auto), fxkit::param_knob(owner, slot, &b, OUTPUT)]);
+    let matching = s.matching.as_ref().is_some_and(|m| Some(m.track) == owner);
+    let tools = col().gap(5.0).child(scale).child(auto).children(owner.map(|id| match_button(s, id, slot, matching)));
+    let output = group("Output", [tools, fxkit::param_knob(owner, slot, &b, OUTPUT)]);
     let key = match owner {
         Some(id) if e.keyed() => Some(group("Key", [fxkit::sidechain(s, id, slot)])),
         _ => None,

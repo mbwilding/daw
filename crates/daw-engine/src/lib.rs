@@ -12,7 +12,7 @@ mod record;
 mod render;
 mod stream;
 
-pub use analyser::{Analysis, BANDS, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
+pub use analyser::{Analysis, BANDS, average_spectrum, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
 pub use processor::{Feed, LiveMidi, Processor};

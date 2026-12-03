@@ -153,6 +153,7 @@ pub struct State {
     pub render_queue_running: bool,
     /// A track's render being made to freeze it.
     pub freezing: Option<crate::freeze::Freezing>,
+    pub matching: Option<crate::eqmatch::Matching>,
     pub settings: Settings,
     /// The settings came from the settings file, so saving them won't put defaults over it, as
     /// tests and snapshots would.
@@ -278,6 +279,7 @@ impl State {
             render_queue: Vec::new(),
             render_queue_running: false,
             freezing: None,
+            matching: None,
             settings: Settings::default(),
             settings_loaded: false,
             audio_dialog: None,
@@ -988,7 +990,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {

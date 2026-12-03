@@ -402,3 +402,53 @@ mod tests {
         assert_eq!(m.out.integrated, f32::NEG_INFINITY);
     }
 }
+
+/// A sound's average spectrum in dB at `freqs`, each over a third of an octave around it,
+/// leaving out its quiet stretches so gaps don't pull it down.
+pub fn average_spectrum(stereo: &[f32], rate: u32, freqs: &[f32]) -> Vec<f32> {
+    const N: usize = 8192;
+    let fft = rustfft::FftPlanner::<f32>::new().plan_fft_forward(N);
+    let window: Vec<f32> = (0..N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos()).collect();
+    let mono: Vec<f32> = stereo.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])).collect();
+    let mut power = vec![0.0f64; N / 2];
+    let mut frames = 0;
+    let mut buf = vec![Complex::default(); N];
+    for start in (0..mono.len().saturating_sub(N - 1)).step_by(N / 2) {
+        let part = &mono[start..start + N];
+        let rms = (part.iter().map(|x| x * x).sum::<f32>() / N as f32).sqrt();
+        if rms < 1e-3 {
+            continue;
+        }
+        for ((b, x), w) in buf.iter_mut().zip(part).zip(&window) {
+            *b = Complex::new(x * w, 0.0);
+        }
+        fft.process(&mut buf);
+        for (p, b) in power.iter_mut().zip(&buf) {
+            *p += b.norm_sqr() as f64;
+        }
+        frames += 1;
+    }
+    let bin = rate as f32 / N as f32;
+    freqs
+        .iter()
+        .map(|&f| {
+            let (lo, hi) = (((f / 2f32.powf(1.0 / 6.0)) / bin).floor() as usize, ((f * 2f32.powf(1.0 / 6.0)) / bin).ceil() as usize);
+            let (lo, hi) = (lo.clamp(1, N / 2 - 1), hi.clamp(1, N / 2 - 1));
+            let p = power[lo..=hi.max(lo)].iter().sum::<f64>() / ((hi.max(lo) - lo + 1) * frames.max(1)) as f64;
+            (10.0 * (p.max(1e-20)).log10()) as f32
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod spectrum_tests {
+    #[test]
+    fn a_tone_stands_out_where_it_is() {
+        let rate = 48_000;
+        let tone: Vec<f32> = (0..rate * 2).flat_map(|i| [(i as f32 * 1000.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5; 2]).collect();
+        let freqs = [250.0, 1000.0, 4000.0];
+        let s = super::average_spectrum(&tone, rate as u32, &freqs);
+        assert!(s[1] > s[0] + 30.0 && s[1] > s[2] + 30.0, "{s:?}");
+        assert!(super::average_spectrum(&vec![0.0; 96_000], 48_000, &freqs).iter().all(|v| *v < -150.0), "silence has nothing");
+    }
+}
