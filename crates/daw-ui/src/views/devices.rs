@@ -1,0 +1,180 @@
+//! Effects and instruments, built in and plugins, as the browser lists them and as they're
+//! dragged onto tracks, strips and chains.
+
+use crate::app::{Dock, State};
+use crate::kit::icon;
+use crate::theme::*;
+use daw_core::fx::Builtin;
+use daw_core::{Edit, Instrument, PluginFormat, TrackId};
+use daw_engine::daw_host;
+use rune_ui::{El, PayloadHover, col, row, text};
+
+pub const INSTRUMENTS: [&str; 2] = ["Synth", "Sampler"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Effect(&'static str),
+    Instrument(&'static str),
+    Plugin { format: PluginFormat, id: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct Device {
+    pub kind: Kind,
+    pub name: String,
+    pub vendor: String,
+    pub format: PluginFormat,
+    pub instrument: bool,
+    /// Why it can't be added, if it can't.
+    pub blocked: Option<&'static str>,
+}
+
+/// What's being dragged out of the browser.
+pub struct DeviceDrag(pub Kind);
+
+/// Where a device lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Track(TrackId),
+    Master,
+    NewTrack,
+}
+
+impl Device {
+    pub fn matches(&self, words: &[String]) -> bool {
+        let hay = format!("{} {} {} {}", self.name, self.vendor, self.format.label(), if self.instrument { "instrument" } else { "effect" }).to_lowercase();
+        words.iter().all(|w| hay.contains(w))
+    }
+
+    fn key(&self) -> String {
+        match &self.kind {
+            Kind::Effect(k) | Kind::Instrument(k) => format!("builtin-{k}"),
+            Kind::Plugin { format, id } => format!("{format:?}-{id}"),
+        }
+    }
+}
+
+/// Every effect and instrument: the built-in ones, then plugins by name.
+pub fn all(s: &State) -> Vec<Device> {
+    let builtin = |kind, name: &'static str, instrument| Device { kind, name: name.into(), vendor: "daw".into(), format: PluginFormat::Builtin, instrument, blocked: None };
+    let mut out: Vec<Device> = Builtin::KINDS.iter().map(|&k| builtin(Kind::Effect(k), k, false)).chain(INSTRUMENTS.iter().map(|&k| builtin(Kind::Instrument(k), k, true))).collect();
+    let mut plugins: Vec<Device> = s
+        .catalog
+        .plugins
+        .iter()
+        .map(|p| Device {
+            kind: Kind::Plugin { format: p.format, id: p.id.clone() },
+            name: p.name.clone(),
+            vendor: p.vendor.clone(),
+            format: p.format,
+            instrument: p.instrument,
+            blocked: if !daw_host::supports(p.format) {
+                Some("This plugin format can't be loaded on this system")
+            } else if p.instrument {
+                Some("Instrument plugins can't be hosted yet")
+            } else {
+                None
+            },
+        })
+        .collect();
+    plugins.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then((a.format as u8).cmp(&(b.format as u8))));
+    out.extend(plugins);
+    out
+}
+
+pub fn row_el(d: &Device) -> El {
+    let (glyph, color) = match (&d.kind, d.instrument) {
+        (Kind::Effect(_) | Kind::Instrument(_), false) => (icon::ENVELOPE, TEAL()),
+        (_, true) => (icon::PIANO, VIOLET()),
+        _ => (icon::PLUG, super::mixer::format_color(d.format)),
+    };
+    let sub = match &d.kind {
+        Kind::Plugin { .. } if d.vendor.is_empty() => d.format.label().to_string(),
+        Kind::Plugin { .. } => format!("{} · {}", d.vendor, d.format.label()),
+        _ if d.instrument => "Built-in instrument".into(),
+        _ => "Built-in effect".into(),
+    };
+    let usable = d.blocked.is_none();
+    let mut r = row()
+        .key(format!("device-{}", d.key()))
+        .h(40.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(9.0)
+        .hover_fill(fg(0.04))
+        .role("button")
+        .label(match d.blocked {
+            Some(why) => format!("{}: {why}", d.name),
+            None => format!("{}: drag onto a track, or double click to add it to the selected track", d.name),
+        })
+        .opacity(if usable { 1.0 } else { 0.45 })
+        .child(glyph.el(16.0, color))
+        .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(d.name.clone()).font(BODY).color(TEXT()).truncate()).child(text(d.blocked.unwrap_or(&sub).to_string()).font(SUB).color(FAINT()).truncate()));
+    if usable {
+        let kind = d.kind.clone();
+        r = r
+            .drag_payload(DeviceDrag(d.kind.clone()))
+            .drag_preview_label(d.name.clone())
+            .on_payload_drag_end(|s: &mut State, _, _| s.device_hover = None)
+            .on_double_press(move |s: &mut State| {
+                let target = match (s.selected, &kind) {
+                    (Some(id), _) => Target::Track(id),
+                    (None, Kind::Instrument(_)) => Target::NewTrack,
+                    (None, _) => Target::Master,
+                };
+                s.drop_device(target, &kind);
+            });
+    }
+    r
+}
+
+/// Makes `e` take devices dropped on it, adding them to `target`.
+pub fn target(e: El, target: Target) -> El {
+    e.on_payload_drop_as(move |s: &mut State, d: &DeviceDrag, _, _| {
+        s.device_hover = None;
+        s.drop_device(target, &d.0);
+    })
+    .on_payload_hover(move |s: &mut State, h: &PayloadHover, _| hover(s, target, h))
+}
+
+pub fn hover(s: &mut State, target: Target, h: &PayloadHover) {
+    if h.over() {
+        s.device_hover = Some(target);
+    } else if s.device_hover == Some(target) {
+        s.device_hover = None;
+    }
+}
+
+impl State {
+    pub fn drop_device(&mut self, target: Target, kind: &Kind) {
+        let owner = match target {
+            Target::Track(id) => Some(id),
+            Target::Master if matches!(kind, Kind::Instrument(_)) => {
+                self.notice = Some("Instruments go on tracks, not the master".into());
+                return;
+            }
+            Target::Master => None,
+            Target::NewTrack => {
+                self.selected = None;
+                self.add_track();
+                self.selected
+            }
+        };
+        self.fx_master = owner.is_none();
+        if let Some(id) = owner {
+            self.selected = Some(id);
+        }
+        match kind {
+            Kind::Effect(k) => self.add_fx(owner, k),
+            Kind::Plugin { format, id } => self.add_plugin(owner, *format, id),
+            Kind::Instrument(k) => {
+                let Some(id) = owner else { return };
+                let instrument = if *k == "Sampler" { Instrument::Sampler(Default::default()) } else { Instrument::Synth(Default::default()) };
+                self.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(instrument)) });
+                self.fx_focus = None;
+            }
+        }
+        self.show_dock(Dock::Fx);
+    }
+}

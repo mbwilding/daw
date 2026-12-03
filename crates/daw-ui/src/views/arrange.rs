@@ -1,5 +1,6 @@
 use super::menus;
 use crate::app::{Dock, State};
+use super::devices::{DeviceDrag, Target};
 use crate::media::{DragMode, ItemDrag, ItemRef, MediaDrag};
 use crate::kit::{self, chip, ghost_button, icon, label};
 use crate::theme::*;
@@ -1009,7 +1010,9 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
         .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
         .child(lane(s, t, audible, rows))
-        .child(el().absolute(0.0, row_h(t) - 1.0).w_full().h(1.0).fill(fg(0.05)));
+        .child(el().absolute(0.0, row_h(t) - 1.0).w_full().h(1.0).fill(fg(0.05)))
+        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h(t)).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
+    let row = super::devices::target(row, Target::Track(id));
     super::hide(s, row, id, super::DragFrom::Arrange)
 }
 
@@ -1082,18 +1085,29 @@ pub fn view(s: &State, height: f32) -> El {
             e.x -= PANEL_W;
             magnify(s, e, tx)
         })
-        .on_payload_drop_as(|s: &mut State, m: &MediaDrag, pt: PointerEvent, _| {
+        .on_payload_drop(|s: &mut State, p: &rune_ui::DragPayload, pt: PointerEvent, _| {
             s.drop_hover = None;
-            let at = secs_at(s, pt.x - PANEL_W);
-            s.add_media(std::slice::from_ref(&m.0), None, at);
+            s.device_hover = None;
+            if let Some(m) = p.downcast_ref::<MediaDrag>() {
+                let at = secs_at(s, pt.x - PANEL_W);
+                s.add_media(std::slice::from_ref(&m.0), None, at);
+            } else if let Some(d) = p.downcast_ref::<DeviceDrag>() {
+                s.drop_device(Target::NewTrack, &d.0);
+            }
         })
-        .on_payload_hover(|s: &mut State, h: &PayloadHover, _| hover(s, None, h, PANEL_W))
+        .on_payload_hover(|s: &mut State, h: &PayloadHover, _| {
+            if h.downcast_ref::<DeviceDrag>().is_some() {
+                super::devices::hover(s, Target::NewTrack, h);
+            } else {
+                hover(s, None, h, PANEL_W);
+            }
+        })
         .on_drop_files(|s: &mut State, files, tx| {
             let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x - PANEL_W));
             s.add_media(files, None, at);
         })
         .accepts_files(daw_media::is_audio);
-    let new_track_hint = matches!(s.drop_hover, Some((None, _)));
+    let new_track_hint = matches!(s.drop_hover, Some((None, _))) || s.device_hover == Some(Target::NewTrack);
     let tail = if p.tracks.is_empty() {
         tail.child(
             row().w_full().h_full().child(el().w(PANEL_W)).child(

@@ -1,6 +1,7 @@
 pub mod arrange;
 pub mod audio;
 pub mod browser;
+pub mod devices;
 pub mod dock;
 pub mod eq;
 pub mod fx;

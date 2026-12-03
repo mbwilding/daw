@@ -467,5 +467,8 @@ pub fn panel(s: &State) -> El {
         return crate::kit::empty_state(crate::kit::icon::PLUG, "No track selected", "Select a track to see its FX chain, or open the master's.");
     };
     let focus = s.focused_fx(owner);
-    row().grow(1.0).min_h(0.0).gap(16.0).padding(14.0).child(rack(s, owner, focus)).child(editor(s, owner, focus))
+    let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
+    let rack = rack(s, owner, focus);
+    let rack = if s.device_hover == Some(target) { rack.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { rack };
+    row().grow(1.0).min_h(0.0).gap(16.0).padding(14.0).child(super::devices::target(rack, target)).child(editor(s, owner, focus))
 }

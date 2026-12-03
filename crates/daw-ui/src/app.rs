@@ -78,6 +78,8 @@ pub struct State {
     pub item_drag: Option<ItemDrag>,
     pub swipe: Option<Swipe>,
     pub drop_hover: Option<(Option<TrackId>, f64)>,
+    /// Where a dragged effect or instrument would land.
+    pub device_hover: Option<views::devices::Target>,
     pub selection: Option<(f64, f64)>,
     /// A marker being dragged and how far, in points.
     pub marker_drag: Option<(usize, f32)>,
@@ -152,6 +154,7 @@ impl State {
             item_drag: None,
             swipe: None,
             drop_hover: None,
+            device_hover: None,
             selection: None,
             marker_drag: None,
             loop_drag: None,
@@ -711,7 +714,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll();
+    let mut rebuild = s.media_poll() | s.render_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -952,6 +955,16 @@ pub fn run(options: Options) {
             ("recovery", |s| {
                 crate::demo::items(s);
                 s.recovery = Some(crate::autosave::Recovery { name: "Night drive".into(), original: Some(PathBuf::from("Night drive.daw")), saved: std::time::SystemTime::now() - std::time::Duration::from_secs(600) });
+            }),
+            ("plugins", |s| {
+                crate::demo::items(s);
+                s.browser.tab = crate::views::browser::Tab::Plugins;
+            }),
+            ("search", |s| {
+                crate::demo::items(s);
+                s.browser.index = Some(std::sync::Arc::new(Vec::new()));
+                s.browser.search = rune_ui::TextEdit::new("comp");
+                s.device_hover = Some(crate::views::devices::Target::Track(s.project.tracks[1].id));
             }),
             ("folded", |s| {
                 crate::demo::items(s);

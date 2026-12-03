@@ -246,6 +246,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     let StripSpec { key, id, name, sub, color, db, pan, meter: m, palette, fx, track } = spec;
     let master = id.is_none();
     let selected = id.is_some() && s.selected == id;
+    let target = id.map_or(super::devices::Target::Master, super::devices::Target::Track);
     let h = g.fader_h;
     let docked = g.docked_here();
     let fader_key = g.key(&if master { "fader-master".to_string() } else { format!("fader-{key}") });
@@ -282,7 +283,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .radius(14.0)
         .fill(if master { STRIP_MASTER().alpha(0.82) } else { STRIP().alpha(0.74) })
         .backdrop_blur(14.0)
-        .border(1.0, if selected { color.alpha(0.66) } else { fg(0.07) })
+        .border(1.0, if s.device_hover == Some(target) { CYAN().alpha(0.8) } else if selected { color.alpha(0.66) } else { fg(0.07) })
         .child(el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)))
         .child(col().gap(2.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
         .child(insert_list(s, fx, &name, id, g))
@@ -291,6 +292,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .child(fader_area)
         .child(readout)
         .child(buttons);
+    card = super::devices::target(card, target);
     if let Some(tid) = id {
         let index = shown(&s.project).iter().position(|t| t.id == tid).unwrap_or(0);
         card = card

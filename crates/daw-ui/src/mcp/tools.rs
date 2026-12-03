@@ -57,6 +57,7 @@ pub fn all() -> Vec<Tool> {
         tool("file", "New project, open or save a project file, or render the project to a WAV file.", file),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders.", plugins),
+        tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
         tool("plugin_params", "Read a loaded plugin's parameters, set some, or open its own window.", plugin_params),
         tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
@@ -566,6 +567,12 @@ pub struct View {
     /// Show these bars in the arrange view, as [first, last], counted from 1.
     #[serde(default)]
     bars: Option<(f64, f64)>,
+    /// Show this tab in the browser.
+    #[serde(default)]
+    browser_tab: Option<crate::views::browser::Tab>,
+    /// Type this into the browser's search box; empty clears it.
+    #[serde(default)]
+    browser_search: Option<String>,
 }
 
 fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
@@ -606,7 +613,43 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
         }
         s.show_bars(first - 1.0, last - first);
     }
-    Ok(json!({ "screen": format!("{:?}", s.screen), "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
+    if let Some(tab) = a.browser_tab {
+        s.browser.tab = tab;
+    }
+    if let Some(q) = a.browser_search {
+        s.browser.search = rune_ui::TextEdit::new(&q);
+    }
+    Ok(json!({ "browser": { "tab": s.browser.tab, "search": s.browser.search.text, "hidden": s.settings.hide_browser }, "screen": format!("{:?}", s.screen), "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SearchArgs {
+    /// Words to find in file names, and in effect and instrument names, vendors and formats.
+    query: String,
+}
+
+fn search(s: &mut State, a: SearchArgs, _: &mut Ctx) -> Result<Value, String> {
+    use crate::views::devices::Kind;
+    if a.query.trim().is_empty() {
+        return Err("give some words to search for".into());
+    }
+    s.browser.index_now();
+    let found = s.browser.find(s, &a.query);
+    let file = |e: &crate::views::browser::Entry| json!({ "path": e.path, "name": e.name, "bytes": e.size });
+    let devices: Vec<Value> = found
+        .devices
+        .iter()
+        .map(|d| {
+            let how = match (&d.kind, d.blocked) {
+                (_, Some(why)) => json!({ "unavailable": why }),
+                (Kind::Effect(k), _) => json!({ "tool": "add_effect", "arguments": { "kind": k } }),
+                (Kind::Plugin { format, id }, _) => json!({ "tool": "add_effect", "arguments": { "plugin": { "format": format, "id": id } } }),
+                (Kind::Instrument(k), _) => json!({ "tool": "edit", "edit": "SetInstrument", "instrument": k }),
+            };
+            json!({ "name": d.name, "vendor": d.vendor, "format": d.format, "instrument": d.instrument, "add": how })
+        })
+        .collect();
+    Ok(json!({ "sounds": found.media.iter().map(file).collect::<Vec<_>>(), "effects_and_instruments": devices, "projects": found.projects.iter().map(file).collect::<Vec<_>>(), "limit_per_kind": crate::views::browser::FOUND_MAX }))
 }
 
 #[derive(Deserialize, JsonSchema)]
