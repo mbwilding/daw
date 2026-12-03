@@ -3,7 +3,7 @@
 //! the icon resource inside the exe. Linux writes the XDG mime type, desktop entry and icons
 //! under ~/.local/share. macOS only does this for an app bundle, which this isn't.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub const EXTENSION: &str = daw_core::file::EXTENSION;
@@ -22,7 +22,7 @@ fn exe() -> Result<PathBuf, String> {
 }
 
 #[cfg(any(windows, test))]
-fn open_command(exe: &Path) -> String {
+fn open_command(exe: &std::path::Path) -> String {
     format!("\"{}\" \"%1\"", exe.display())
 }
 

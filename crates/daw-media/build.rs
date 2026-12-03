@@ -64,15 +64,16 @@ fn vcpkg(out: &Path) -> Vec<Native> {
     natives
 }
 
-/// Elsewhere: the source tree ffmpeg-sys-next downloads and builds.
+/// Elsewhere: the source tree ffmpeg-sys-next downloads and builds, in its `out` folder under
+/// cargo's `build` folder: `build/ffmpeg-sys-next-<hash>/out`, or `build/ffmpeg-sys-next/<hash>/out`.
 fn from_source(out: &Path) -> Vec<Native> {
-    let Some(build) = out.parent().and_then(Path::parent) else { return missing("FFmpeg") };
-    let found = fs::read_dir(build)
+    let Some(build) = out.ancestors().find(|a| a.file_name().is_some_and(|n| n == "build")) else { return missing("FFmpeg") };
+    let children = |p: &Path| fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let found = children(build)
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("ffmpeg-sys-next-"))
-        .flat_map(|e| fs::read_dir(e.path().join("out")).into_iter().flatten().flatten())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("ffmpeg-sys-next")))
+        .flat_map(|p| std::iter::once(p.join("out")).chain(children(&p).into_iter().map(|h| h.join("out"))).collect::<Vec<_>>())
+        .flat_map(|out| fs::read_dir(out).into_iter().flatten().flatten())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let version = name.strip_prefix("ffmpeg-")?.to_string();
