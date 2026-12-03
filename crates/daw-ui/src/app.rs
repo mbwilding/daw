@@ -1058,6 +1058,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     s.lane_seen = lane;
     let moving = s.lives.apply(&s.project, Some(&feed), Some(&analysis), feed.generation == generation, dt);
+    if s.settings.ambient {
+        s.lives.set_pulse(&s.project, secs, feed.playing);
+    }
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..])));
     if let Some(e) = s.engine.as_ref() {
         e.keep_awake(((moving || routing) && !feed.playing) || editors);
@@ -1396,6 +1399,11 @@ pub fn run(options: Options) {
                 s.edit("Mode", daw_core::Edit::AutoMode { id, mode: daw_core::Mode::Touch });
                 let pad = s.project.tracks[2].id;
                 s.edit("Mode", daw_core::Edit::AutoMode { id: pad, mode: daw_core::Mode::Write });
+            }),
+            ("ambient", |s| {
+                crate::demo::items(s);
+                s.settings.ambient = true;
+                s.lives.pulse.set([0.7, 0.0, 0.1, 1.0]);
             }),
             ("auto-items", |s| {
                 use daw_core::{AutoItem, Curve, Lane, Point, Shape, Target};

@@ -32,6 +32,9 @@ pub struct Settings {
     /// A colours file in the themes folder, by name, laid over the theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<String>,
+    /// Draw a shader behind the arrange view: the theme's, or the built-in glow.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ambient: bool,
     /// The file browser beside the arrange view is folded away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_browser: bool,

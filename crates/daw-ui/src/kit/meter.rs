@@ -136,7 +136,10 @@ fn bar(level: &Level, hold: Option<&Level>, w: f32, h: f32, p: &Palette) -> El {
     if let Some(hold) = hold {
         b = b.child(el().absolute(0.0, 0.0).size(w, 2.0).fill(TEXT()).live_offset(&hold.bind(Axis::Vertical, h)));
     }
-    b
+    match crate::shaders::get(crate::shaders::Kind::Meter) {
+        Some(spec) => b.shader(rune_ui::ElementShader::new(spec)),
+        None => b,
+    }
 }
 
 /// Two vertical bars with peak hold lines.

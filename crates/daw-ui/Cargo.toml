@@ -13,6 +13,7 @@ daw-engine.workspace = true
 daw-media.workspace = true
 daw-midi.workspace = true
 log.workspace = true
+naga = { version = "30", features = ["wgsl-in"] }
 png.workspace = true
 rhai.workspace = true
 rune-ui.workspace = true

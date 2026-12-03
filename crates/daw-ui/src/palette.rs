@@ -16,10 +16,10 @@ struct File {
     light: BTreeMap<String, String>,
 }
 
-/// The colours file in use, and when it last changed.
+/// The colours file in use, and when it and the theme's shaders last changed.
 pub struct Watch {
     name: String,
-    modified: Option<SystemTime>,
+    stamps: [Option<SystemTime>; 3],
     checked: Instant,
 }
 
@@ -113,9 +113,11 @@ impl State {
 
     /// Load the colours file the settings name when it's new or has changed.
     pub fn palette_poll(&mut self) -> bool {
+        use crate::shaders::{self, Kind};
         let Some(name) = self.settings.palette.clone() else {
             if self.colours.take().is_some() {
                 crate::theme::customise(&[]);
+                Kind::ALL.into_iter().for_each(|k| shaders::set(k, None));
                 return true;
             }
             return false;
@@ -125,12 +127,37 @@ impl State {
             return false;
         }
         let file = path(&name);
-        let modified = file.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
-        if let Some(w) = self.colours.as_mut().filter(|w| w.name == name && w.modified == modified) {
+        let stamp = |p: Option<PathBuf>| p.and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+        let stamps = [stamp(file.clone()), stamp(shaders::path(&name, Kind::Background)), stamp(shaders::path(&name, Kind::Meter))];
+        if let Some(w) = self.colours.as_mut().filter(|w| w.name == name && w.stamps == stamps) {
             w.checked = Instant::now();
             return false;
         }
-        self.colours = Some(Watch { name: name.clone(), modified, checked: Instant::now() });
+        let before = self.colours.as_ref().filter(|w| w.name == name).map(|w| w.stamps);
+        self.colours = Some(Watch { name: name.clone(), stamps, checked: Instant::now() });
+        for (k, kind) in Kind::ALL.into_iter().enumerate() {
+            if before.is_some_and(|b| b[k + 1] == stamps[k + 1]) {
+                continue;
+            }
+            let source = shaders::path(&name, kind).and_then(|p| std::fs::read_to_string(p).ok());
+            let spec = match source.map(|src| shaders::check(&src).map(|_| src)) {
+                Some(Ok(src)) => {
+                    if kind == Kind::Background && !self.settings.ambient && before.is_none() {
+                        self.notice = Some(format!("{name} has a background; Options > Ambient background shows it"));
+                    }
+                    Some(rune_ui::ShaderSpec::new(src))
+                }
+                Some(Err(e)) => {
+                    self.notice = Some(format!("{name}'s {} shader: {e}", if kind == Kind::Background { "background" } else { "meter" }));
+                    None
+                }
+                None => None,
+            };
+            shaders::set(kind, spec);
+        }
+        if before.is_some_and(|b| b[0] == stamps[0]) {
+            return true;
+        }
         let text = file.and_then(|p| std::fs::read_to_string(p).ok());
         match text.ok_or_else(|| "the file isn't there".to_string()).and_then(|t| read(&t)) {
             Ok(colours) => {
@@ -154,6 +181,11 @@ impl State {
         let name = (1..).map(|k| if k == 1 { "My colours".to_string() } else { format!("My colours {k}") }).find(|n| !dir.join(format!("{n}.yaml")).exists())?;
         let file = dir.join(format!("{name}.yaml"));
         std::fs::write(&file, template()).ok()?;
+        for (kind, source) in [(crate::shaders::Kind::Background, crate::shaders::AMBIENT), (crate::shaders::Kind::Meter, crate::shaders::METER)] {
+            if let Some(p) = crate::shaders::path(&name, kind) {
+                let _ = std::fs::write(p, source);
+            }
+        }
         self.settings.palette = Some(name);
         self.save_settings();
         Some(file)

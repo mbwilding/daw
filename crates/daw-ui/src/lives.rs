@@ -33,6 +33,9 @@ pub struct Lives {
     pub fx_down: Vec<Level>,
     pub fx_up: Vec<Level>,
     pub view: Cell<f64>,
+    /// For background shaders: the master level, its balance, the position in beats and 1
+    /// while playing.
+    pub pulse: Live<[f32; 4]>,
     tracks: RefCell<HashMap<TrackId, Rc<Meter>>>,
 }
 
@@ -67,12 +70,23 @@ impl Lives {
             fx_down: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
             fx_up: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),
             view: Cell::new(0.0),
+            pulse: Live::new([0.0; 4]),
             tracks: RefCell::new(HashMap::new()),
         }
     }
 
     pub fn track(&self, id: TrackId) -> Rc<Meter> {
         self.tracks.borrow_mut().entry(id).or_default().clone()
+    }
+
+    pub fn set_pulse(&self, project: &Project, secs: f64, playing: bool) {
+        let [l, r] = [self.master.level[0].get(), self.master.level[1].get()];
+        let balance = if l + r > 0.001 { (r - l) / (l + r) } else { 0.0 };
+        let beats = (project.tempo.qn_at(secs) % 4096.0) as f32;
+        let next = [l.max(r), balance, beats, if playing { 1.0 } else { 0.0 }];
+        if self.pulse.get() != next {
+            self.pulse.set(next);
+        }
     }
 
     pub fn place_playhead(&self, project: &Project, secs: f64, bars: f32) {

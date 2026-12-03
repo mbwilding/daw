@@ -10,6 +10,7 @@ mod keys;
 mod mouse;
 mod palette;
 mod scripts;
+mod shaders;
 pub mod crash;
 mod cursor;
 pub mod console;

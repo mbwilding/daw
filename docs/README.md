@@ -56,6 +56,8 @@ Edit > Scripts > New script writes an example to `scripts/` in the data folder a
 
 Options > Colours > New colours file writes every built-in colour to `themes/My colours.yaml` in the data folder and opens it. Change any colour, as `#RRGGBB` or `#RRGGBBAA`, under `dark:` or `light:`, and the window follows as soon as the file is saved; remove a colour to keep the built-in one. Pick between files, or back to the built-in colours, from the same menu.
 
+A theme can also restyle the view with WGSL fragment shaders kept beside its colours: `My colours.background.wgsl` draws behind the arrange view and `My colours.meter.wgsl` passes every meter bar through it. A new colours file comes with both as examples. They reload as they're saved; one that doesn't compile is left out, with a notice giving the line. Shaders only see their element, the clock while playing, and for the background the master level, balance and beat. Options > Ambient background turns the background on, with a built-in glow when the theme has none; it stays off while effects are low.
+
 ## Keys
 
 Help > Actions and keys (Ctrl+Shift+P, ⌘⇧P on macOS) lists every action. Type to search, Enter runs the highlighted one, and clicking an action's keys then pressing new ones rebinds it; Backspace clears them. Bindings are kept in the settings file under `keys`, by command id, as chords such as `mod+shift+s`.

@@ -83,6 +83,11 @@ pub fn customise(colours: &[(bool, String, Color)]) -> Vec<String> {
     unknown
 }
 
+/// Make caches drawn with the theme draw again.
+pub fn touch() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Changes each time the colours do, for caches drawn with them.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)

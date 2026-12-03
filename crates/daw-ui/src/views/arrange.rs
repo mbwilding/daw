@@ -1651,6 +1651,9 @@ pub fn view(s: &State, height: f32) -> El {
         .w_full()
         .min_h(0.0)
         .clip_rounded(0.0)
+        .children((s.settings.ambient && !crate::theme::low_effects()).then(|| {
+            el().key("ambient").absolute(PANEL_W, HEADER_H).size(width, grid_h).fill(fg(0.0)).shader(crate::shaders::background(&s.lives.pulse, [CYAN(), VIOLET()], s.playing))
+        }))
         .child(memo("grid", grid_key, || canvas(grid(p, width, grid_h, s.view, bars, step)).absolute(PANEL_W, HEADER_H).size(width, grid_h)))
         .children(selection_x(s).map(|(x0, x1)| {
             el().key("selection")

@@ -201,6 +201,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 }),
             )
             .submenu("Colours", colours_menu(s))
+            .item(item("ambient", "Ambient background").checked(s.settings.ambient))
             .submenu("Mouse modifiers", mouse_menu(s))
             .submenu(
                 "Effects",
@@ -293,6 +294,7 @@ pub enum Cmd {
     Macro(String),
     MacroRecord,
     Script(String),
+    Ambient,
     Mouse(&'static str, &'static str, crate::mouse::Act),
     ScriptNew,
     ScriptFolder,
@@ -362,6 +364,7 @@ impl Cmd {
             "record" => Cmd::Record,
             g if g.starts_with("grid-") => Cmd::Grid(crate::grid::Grid::parse(&g[5..])?),
             "snap" => Cmd::Snap,
+            "ambient" => Cmd::Ambient,
             "effects-auto" => Cmd::Effects(daw_core::settings::Effects::Auto),
             "effects-full" => Cmd::Effects(daw_core::settings::Effects::Full),
             "effects-low" => Cmd::Effects(daw_core::settings::Effects::Low),
@@ -608,6 +611,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::ScriptFile);
         }
         Cmd::ScriptFolder => return Ran::Ui(Ui::ScriptFolder),
+        Cmd::Ambient => {
+            s.settings.ambient = !s.settings.ambient;
+            s.save_settings();
+        }
         Cmd::Mouse(place, combo, act) => {
             crate::mouse::set(&mut s.settings, place, combo, act);
             s.save_settings();
