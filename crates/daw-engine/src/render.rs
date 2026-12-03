@@ -31,6 +31,7 @@ pub fn render(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: 
                 let _ = r.clip.ensure((r.offset + x - r.start) as usize..(r.offset + y - r.start) as usize);
             }
         }
+        engine.automate_plugins(&project, a as f64 / rate as f64);
         processor.process(chunk, 2);
         engine.poll();
         progress((k + 1) as f32 / chunks as f32);

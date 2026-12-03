@@ -518,36 +518,45 @@ impl Builtin {
         }
     }
 
-    fn fields(&mut self) -> Vec<&mut f32> {
+    /// Parameter `i`'s field, without allocating, so the audio thread can automate it.
+    fn field(&mut self, i: usize) -> Option<&mut f32> {
         match self {
             Builtin::Eq(e) => {
-                let mut v: Vec<&mut f32> = e.bands.iter_mut().flat_map(|b| [&mut b.freq, &mut b.gain_db, &mut b.q]).collect();
-                v.push(&mut e.output_db);
-                v
+                let n = e.bands.len() * 3;
+                if i < n {
+                    let b = &mut e.bands[i / 3];
+                    [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(i % 3)
+                } else {
+                    (i == n).then_some(&mut e.output_db)
+                }
             }
             Builtin::Multiband(m) => {
-                let mut v: Vec<&mut f32> = m.bands.iter_mut().flat_map(|b| [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db]).collect();
-                v.push(&mut m.output_db);
-                v.push(&mut m.mix);
-                v
+                let n = m.bands.len() * 9;
+                if i < n {
+                    let b = &mut m.bands[i / 9];
+                    [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db].into_iter().nth(i % 9)
+                } else {
+                    [&mut m.output_db, &mut m.mix].into_iter().nth(i - n)
+                }
             }
-            Builtin::Compressor(c) => vec![&mut c.threshold_db, &mut c.ratio, &mut c.attack_ms, &mut c.release_ms, &mut c.knee_db, &mut c.makeup_db],
-            Builtin::Gate(g) => vec![&mut g.threshold_db, &mut g.attack_ms, &mut g.hold_ms, &mut g.release_ms, &mut g.range_db],
-            Builtin::Delay(d) => vec![&mut d.beats, &mut d.feedback, &mut d.tone, &mut d.mix, &mut d.ping_pong],
-            Builtin::Reverb(r) => vec![&mut r.size, &mut r.damping, &mut r.predelay_ms, &mut r.width, &mut r.mix],
-            Builtin::Limiter(l) => vec![&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms],
-            Builtin::Saturation(s) => vec![&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db],
+            Builtin::Compressor(c) => [&mut c.threshold_db, &mut c.ratio, &mut c.attack_ms, &mut c.release_ms, &mut c.knee_db, &mut c.makeup_db].into_iter().nth(i),
+            Builtin::Gate(g) => [&mut g.threshold_db, &mut g.attack_ms, &mut g.hold_ms, &mut g.release_ms, &mut g.range_db].into_iter().nth(i),
+            Builtin::Delay(d) => [&mut d.beats, &mut d.feedback, &mut d.tone, &mut d.mix, &mut d.ping_pong].into_iter().nth(i),
+            Builtin::Reverb(r) => [&mut r.size, &mut r.damping, &mut r.predelay_ms, &mut r.width, &mut r.mix].into_iter().nth(i),
+            Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms].into_iter().nth(i),
+            Builtin::Saturation(s) => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db].into_iter().nth(i),
         }
     }
 
     pub fn get(&self, index: usize) -> Option<f32> {
-        self.clone().fields().get(index).map(|v| **v)
+        let mut b = *self;
+        b.field(index).map(|v| *v)
     }
 
     /// Set parameter `index`, clamped to its range.
     pub fn set(&mut self, index: usize, value: f32) {
         let Some(param) = self.params().get(index).copied() else { return };
-        if let Some(v) = self.fields().into_iter().nth(index) {
+        if let Some(v) = self.field(index) {
             *v = value.clamp(param.min, param.max);
         }
     }
@@ -563,7 +572,7 @@ mod tests {
             let mut b = Builtin::new(kind).unwrap();
             assert_eq!(b.kind(), kind);
             let params = b.params();
-            assert_eq!(b.fields().len(), params.len(), "{kind}");
+            assert!(b.field(params.len() - 1).is_some() && b.field(params.len()).is_none(), "{kind}");
             for (i, p) in params.iter().enumerate() {
                 assert_eq!(b.get(i), Some(p.default), "{kind} {}", p.name);
                 assert!((p.denormalise(p.normalise(p.default)) - p.default).abs() < p.default.abs() * 1e-4 + 1e-4);

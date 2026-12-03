@@ -55,6 +55,73 @@ pub struct Node {
     pub out: Option<(u8, u8)>,
     /// The track's effects, each with its slot in the chain.
     pub fx: Vec<(usize, Stage)>,
+    pub volume_db: f32,
+    pub pan: f32,
+    pub auto: Vec<Auto>,
+}
+
+/// An automation lane the audio thread plays: volume, pan, mute, or a built-in effect's
+/// parameter. Plugin parameters are moved from the main thread, through the plugin.
+pub struct Auto {
+    pub lane: daw_core::Lane,
+    /// For a parameter, its effect's place in [`Node::fx`] and the parameter's index.
+    pub param: Option<(usize, usize)>,
+}
+
+impl Node {
+    /// The left and right gain at `secs` with automation applied.
+    pub fn gain_at(&self, secs: f64) -> [f32; 2] {
+        if !self.audible {
+            return [0.0; 2];
+        }
+        let mut db = self.volume_db;
+        let mut pan = self.pan;
+        for a in self.auto.iter().filter(|a| a.param.is_none()) {
+            let Some(v) = a.lane.value_at(secs) else { continue };
+            match a.lane.target {
+                daw_core::Target::Volume => db = if v <= daw_core::automation::VOLUME_MIN { mix::MIN_DB } else { v as f32 },
+                daw_core::Target::Pan => pan = v as f32,
+                daw_core::Target::Mute if v >= 0.5 => return [0.0; 2],
+                _ => {}
+            }
+        }
+        let g = mix::db_to_gain(db);
+        let [l, r] = mix::pan_gains(pan);
+        [g * l, g * r]
+    }
+
+    /// Set automated built-in parameters to their values at `secs`.
+    pub fn automate_fx(&mut self, secs: f64) {
+        for a in &self.auto {
+            let (Some((stage, index)), Some(v)) = (a.param, a.lane.value_at(secs)) else { continue };
+            let Some((_, Stage::Builtin(fx))) = self.fx.get_mut(stage) else { continue };
+            let old = *fx.settings();
+            let mut new = old;
+            new.set(index, v as f32);
+            if new != old {
+                fx.configure(&new);
+            }
+        }
+    }
+}
+
+/// The lanes of a track the audio thread plays, matched to the chain as compiled.
+fn autos(t: &daw_core::Track, fx: &[(usize, Stage)]) -> Vec<Auto> {
+    t.automation
+        .iter()
+        .filter(|l| !l.off && !l.curve.is_empty())
+        .filter_map(|l| {
+            let param = match l.target {
+                daw_core::Target::Param { fx: id, param } => {
+                    let slot = t.fx.iter().position(|s| s.id == id && s.builtin.is_some())?;
+                    let stage = fx.iter().position(|(k, s)| *k == slot && matches!(s, Stage::Builtin(_)))?;
+                    Some((stage, param as usize))
+                }
+                _ => None,
+            };
+            Some(Auto { lane: l.clone(), param })
+        })
+        .collect()
 }
 
 /// One effect in a chain.
@@ -200,7 +267,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 let c = t.input.channel as usize;
                 (c, t.input.stereo.then_some(c + 1))
             });
-            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx: chain(&t.fx, sample_rate, project.tempo.bpm, plugins) })
+            let fx = chain(&t.fx, sample_rate, project.tempo.bpm, plugins);
+            let auto = autos(t, &fx);
+            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto })
         })
         .collect();
     nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
@@ -245,5 +314,31 @@ mod tests {
         assert_eq!(order, vec![2, 1, 0]);
         assert_eq!(g.nodes[0].parent, Some(1));
         assert_eq!(g.nodes[2].parent, None);
+    }
+
+    #[test]
+    fn automation_moves_gain_and_built_in_parameters() {
+        use daw_core::{Lane, Point, Shape, Target};
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.fx = vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap())];
+        daw_core::FxSlot::number(&mut t.fx);
+        let fx = t.fx[0].id;
+        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false };
+        t.automation = vec![
+            lane(Target::Volume, vec![Point::new(0.0, 0.0), Point::new(1.0, -6.0)]),
+            lane(Target::Mute, vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(2.0, 1.0)]),
+            lane(Target::Param { fx, param: 0 }, vec![Point::new(0.0, -40.0)]),
+        ];
+        p.tracks.push(t);
+        let mut g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        let n = &mut g.nodes[0];
+        let centre = mix::pan_gains(0.0)[0];
+        assert!((n.gain_at(0.0)[0] - centre).abs() < 1e-5);
+        assert!((n.gain_at(1.0)[0] - mix::db_to_gain(-6.0) * centre).abs() < 1e-5);
+        assert_eq!(n.gain_at(2.5), [0.0; 2], "muted from 2s");
+        n.automate_fx(0.0);
+        let Stage::Builtin(c) = &n.fx[0].1 else { panic!() };
+        assert_eq!(c.settings().get(0), Some(-40.0));
     }
 }

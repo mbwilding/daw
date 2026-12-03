@@ -361,6 +361,19 @@ impl Engine {
         self.plugins.get_mut(&key)
     }
 
+    /// Move plugin parameters to where their automation is at `secs`. The audio thread plays
+    /// every other kind of automation itself.
+    pub fn automate_plugins(&mut self, project: &daw_core::Project, secs: f64) {
+        for t in &project.tracks {
+            for l in &t.automation {
+                let daw_core::Target::Param { fx, param } = l.target else { continue };
+                let Some(key) = t.fx.iter().find(|s| s.id == fx).and_then(|s| s.plugin.as_ref()).map(|r| r.instance) else { continue };
+                let (Some(v), Some(p)) = (l.value_at(secs), self.plugins.get_mut(&key)) else { continue };
+                p.automate_id(param, v);
+            }
+        }
+    }
+
     /// Whether any plugin has its own window open, so the caller keeps polling for it.
     pub fn editors_open(&self) -> bool {
         self.plugins.values().any(|p| p.editor_open())

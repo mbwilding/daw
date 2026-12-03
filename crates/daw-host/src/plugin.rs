@@ -79,6 +79,21 @@ impl Plugin {
     }
 
     pub fn set(&mut self, index: usize, value: f64) {
+        self.automate(index, value);
+        self.dirty = true;
+    }
+
+    /// Set a parameter by its id as automation plays, without marking the plugin changed.
+    /// Returns whether the plugin has that parameter.
+    pub fn automate_id(&mut self, id: u32, value: f64) -> bool {
+        let Some(index) = self.params.iter().position(|p| p.id == id) else { return false };
+        if (self.values[index] - value).abs() > 1e-9 {
+            self.automate(index, value);
+        }
+        true
+    }
+
+    fn automate(&mut self, index: usize, value: f64) {
         let Some(p) = self.params.get(index) else { return };
         let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
         let id = p.id;
@@ -91,7 +106,6 @@ impl Plugin {
                 self.pending.push((id, audio));
             }
         }
-        self.dirty = true;
     }
 
     /// Bring back what the project saved: the plugin's own state first, then any parameter

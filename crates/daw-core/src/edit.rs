@@ -28,6 +28,10 @@ pub enum Edit {
     Tempo { bpm: f64 },
     /// Replace the whole tempo map: tempo changes and time signatures.
     SetTempo { tempo: Box<crate::Tempo> },
+    /// Replace a track's automation lanes.
+    SetAutomation { id: TrackId, lanes: Vec<crate::automation::Lane> },
+    /// Show or hide a track's automation lanes.
+    ShowAutomation { id: TrackId, on: bool },
     InsertItem { track: TrackId, index: usize, item: Box<Item> },
     RemoveItem { track: TrackId, index: usize },
     SetItem { track: TrackId, index: usize, item: Box<Item> },
@@ -270,7 +274,9 @@ impl Edit {
             Edit::InsertTrack { index, track } => {
                 let id = track.id;
                 p.next_id = p.next_id.max(id.0 + 1);
-                p.tracks.insert(index.min(p.tracks.len()), *track);
+                let mut track = *track;
+                crate::FxSlot::number(&mut track.fx);
+                p.tracks.insert(index.min(p.tracks.len()), track);
                 Edit::RemoveTrack { id }
             }
             Edit::RemoveTrack { id } => {
@@ -311,6 +317,12 @@ impl Edit {
                     Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx,
                     None => &mut p.master.fx,
                 };
+                let mut fx = fx;
+                let first = chain.iter().chain(&fx).map(|s| s.id).max().unwrap_or(0) + 1;
+                for (id, s) in (first..).zip(fx.iter_mut().filter(|s| s.id == 0)) {
+                    s.id = id;
+                }
+                crate::FxSlot::number(&mut fx);
                 Edit::SetFx { owner, fx: std::mem::replace(chain, fx) }
             }
             Edit::MasterVolume { db } => {
@@ -337,6 +349,18 @@ impl Edit {
                 }
                 Edit::SetTempo { tempo: Box::new(std::mem::replace(&mut p.tempo, new)) }
             }
+            Edit::SetAutomation { id, mut lanes } => {
+                for l in &mut lanes {
+                    l.curve.sort();
+                    if let Some((lo, hi)) = l.target.range() {
+                        l.curve.points.iter_mut().for_each(|q| q.value = q.value.clamp(lo, hi));
+                    }
+                    l.curve.points.iter_mut().for_each(|q| q.at = q.at.max(0.0));
+                }
+                let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
+                Edit::SetAutomation { id, lanes: std::mem::replace(&mut t.automation, lanes) }
+            }
+            Edit::ShowAutomation { id, on } => swap(p, id, |t| &mut t.show_automation, on, |id, on| Edit::ShowAutomation { id, on })?,
             Edit::Tempo { bpm } => {
                 let old = std::mem::replace(&mut p.tempo.bpm, bpm.clamp(MIN_BPM, MAX_BPM));
                 Edit::Tempo { bpm: old }

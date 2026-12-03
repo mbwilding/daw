@@ -599,17 +599,26 @@ impl Processor {
             }
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
+        let (t0, t1) = (self.pos as f64 / g.sample_rate, (self.pos + n as i64) as f64 / g.sample_rate);
         for k in 0..g.nodes.len() {
             let node = &mut g.nodes[k];
-            let gain = if node.audible { node.gain } else { [0.0; 2] };
+            let (g0, g1) = if node.auto.is_empty() {
+                let gain = if node.audible { node.gain } else { [0.0; 2] };
+                (gain, gain)
+            } else {
+                node.automate_fx(t0);
+                (node.gain_at(t0), node.gain_at(t1))
+            };
             let (slot, parent) = (node.slot, node.parent);
             let mut peak = [0.0f32; 2];
             {
                 let buf = &mut g.buffers[slot][..n * 2];
                 run_chain(&mut node.fx, buf, watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
-                for frame in buf.as_chunks_mut::<2>().0 {
-                    frame[0] *= gain[0];
-                    frame[1] *= gain[1];
+                let step = 1.0 / n as f32;
+                for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                    let u = i as f32 * step;
+                    frame[0] *= g0[0] + (g1[0] - g0[0]) * u;
+                    frame[1] *= g0[1] + (g1[1] - g0[1]) * u;
                     peak[0] = peak[0].max(frame[0].abs());
                     peak[1] = peak[1].max(frame[1].abs());
                 }

@@ -741,6 +741,10 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         return rebuild;
     };
     engine.poll();
+    if s.project.tracks.iter().any(|t| !t.automation.is_empty()) {
+        let secs = engine.secs();
+        engine.automate_plugins(&s.project, secs);
+    }
     if engine.plugins_changed() {
         s.history.touch();
     }

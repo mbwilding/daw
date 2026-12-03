@@ -73,6 +73,9 @@ impl PluginFormat {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FxSlot {
+    /// Unique within its chain and kept as the chain changes, so automation can find it.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub id: u32,
     pub name: String,
     pub format: PluginFormat,
     pub bypass: bool,
@@ -86,11 +89,24 @@ pub struct FxSlot {
 
 impl FxSlot {
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        FxSlot { name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None }
+        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None }
     }
 
     pub fn plugin(name: impl Into<String>, format: PluginFormat, plugin: crate::plugin::PluginRef) -> Self {
-        FxSlot { name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin) }
+        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin) }
+    }
+
+    /// Give each slot in a chain without an id, or sharing one, an id of its own.
+    pub fn number(chain: &mut [FxSlot]) {
+        let mut next = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let mut seen = std::collections::HashSet::new();
+        for s in chain {
+            if s.id == 0 || !seen.insert(s.id) {
+                s.id = next;
+                seen.insert(next);
+                next += 1;
+            }
+        }
     }
 }
 
@@ -347,6 +363,11 @@ pub struct Track {
     pub items: Vec<Item>,
     pub fx: Vec<FxSlot>,
     pub sends: Vec<TrackSend>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<crate::automation::Lane>,
+    /// Show the automation lanes under the track.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show_automation: bool,
 }
 
 impl Track {
@@ -395,6 +416,8 @@ impl Track {
             items: Vec::new(),
             fx: Vec::new(),
             sends: Vec::new(),
+            automation: Vec::new(),
+            show_automation: false,
         }
     }
 }
@@ -563,6 +586,10 @@ impl Project {
 
     /// Give every item without an id, or with one already used, a fresh one.
     pub fn assign_item_ids(&mut self) {
+        for t in &mut self.tracks {
+            FxSlot::number(&mut t.fx);
+        }
+        FxSlot::number(&mut self.master.fx);
         let mut seen = std::collections::HashSet::new();
         let mut next = self.next_id.max(self.tracks.iter().flat_map(|t| &t.items).map(|i| i.id.0 + 1).max().unwrap_or(1));
         for t in &mut self.tracks {
@@ -595,4 +622,8 @@ impl Project {
         });
         self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten())
     }
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
