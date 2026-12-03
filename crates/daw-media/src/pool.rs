@@ -1,4 +1,4 @@
-use crate::{Clip, load_with, prune_cache};
+use crate::{Clip, Peaks, PeaksBuilder, Progress, load_with, prune_cache};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,11 +15,15 @@ pub enum Status {
 }
 
 /// What's known of a file while it loads.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Loading {
     secs: Option<f64>,
     progress: f32,
+    peaks: Option<(Arc<Peaks>, u32)>,
 }
+
+/// How often a loading file's waveform is redrawn.
+const PEAKS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
 struct Inner {
     clips: Mutex<HashMap<PathBuf, Status>>,
@@ -77,6 +81,14 @@ impl Pool {
         }
     }
 
+    /// The waveform of the part of a file decoded so far, with the rate its frames count at.
+    pub fn partial(&self, path: &Path) -> Option<(Arc<Peaks>, u32)> {
+        if !matches!(self.status(path)?, Status::Loading) {
+            return None;
+        }
+        self.inner.loading.lock().unwrap().get(path)?.peaks.clone()
+    }
+
     /// How far through loading a file is, from 0 to 1, while it loads.
     pub fn progress(&self, path: &Path) -> Option<f32> {
         matches!(self.status(path)?, Status::Loading).then(|| self.inner.loading.lock().unwrap().get(path).map_or(0.0, |l| l.progress))
@@ -96,9 +108,20 @@ impl Pool {
             return;
         }
         clips.insert(path.to_path_buf(), Status::Loading);
+        drop(clips);
         if let Some(tx) = &self.jobs {
             let _ = tx.send(path.to_path_buf());
         }
+        let (inner, path) = (self.inner.clone(), path.to_path_buf());
+        let _ = std::thread::Builder::new().name("media-probe".into()).spawn(move || {
+            let Some(secs) = crate::probe_secs(&path) else { return };
+            let clips = inner.clips.lock().unwrap();
+            if matches!(clips.get(&path), Some(Status::Loading)) {
+                inner.loading.lock().unwrap().entry(path).or_default().secs = Some(secs);
+                drop(clips);
+                bump(&inner);
+            }
+        });
     }
 
     /// Add a clip decoded elsewhere.
@@ -118,34 +141,55 @@ impl Pool {
     }
 }
 
+fn bump(inner: &Inner) {
+    inner.revision.fetch_add(1, Ordering::AcqRel);
+    (inner.wake)();
+}
+
 fn work(inner: &Inner, rx: &Mutex<Receiver<PathBuf>>) {
     loop {
         let job = rx.lock().unwrap().recv();
         let Ok(path) = job else { return };
-        let bump = || {
-            inner.revision.fetch_add(1, Ordering::AcqRel);
-            (inner.wake)();
-        };
-        if let Some(secs) = crate::probe_secs(&path) {
-            inner.loading.lock().unwrap().insert(path.clone(), Loading { secs: Some(secs), progress: 0.0 });
-            bump();
-        }
         let shown = std::sync::atomic::AtomicU32::new(0);
-        let progress = |p: f32| {
-            let pct = (p.clamp(0.0, 1.0) * 100.0) as u32;
-            if pct > shown.load(Ordering::Relaxed) {
-                shown.store(pct, Ordering::Relaxed);
-                inner.loading.lock().unwrap().entry(path.clone()).or_default().progress = pct as f32 / 100.0;
-                bump();
+        let start = std::time::Instant::now();
+        let peaks = Mutex::new((PeaksBuilder::default(), start.checked_sub(PEAKS_EVERY).unwrap_or(start)));
+        let progress = |p: Progress| {
+            let pct = (p.fraction.clamp(0.0, 1.0) * 100.0) as u32;
+            let mut changed = pct > shown.load(Ordering::Relaxed);
+            let mut b = peaks.lock().unwrap();
+            if b.0.rate != p.rate {
+                b.0 = PeaksBuilder::new(p.rate);
+            }
+            b.0.feed(p.planes, false);
+            let drawn = (b.1.elapsed() >= PEAKS_EVERY).then(|| {
+                b.1 = std::time::Instant::now();
+                (Arc::new(b.0.peaks()), p.rate)
+            });
+            drop(b);
+            if changed || drawn.is_some() {
+                shown.store(pct.max(shown.load(Ordering::Relaxed)), Ordering::Relaxed);
+                let mut loading = inner.loading.lock().unwrap();
+                let l = loading.entry(path.clone()).or_default();
+                l.progress = shown.load(Ordering::Relaxed) as f32 / 100.0;
+                if let Some(d) = drawn {
+                    l.peaks = Some(d);
+                    changed = true;
+                }
+                drop(loading);
+                if changed {
+                    bump(inner);
+                }
             }
         };
         let status = match load_with(&path, inner.rate, inner.cache.as_deref(), &progress) {
             Ok(clip) => Status::Ready(Arc::new(clip)),
             Err(e) => Status::Failed(e.to_string()),
         };
+        let mut clips = inner.clips.lock().unwrap();
         inner.loading.lock().unwrap().remove(&path);
-        inner.clips.lock().unwrap().insert(path, status);
-        bump();
+        clips.insert(path, status);
+        drop(clips);
+        bump(inner);
     }
 }
 

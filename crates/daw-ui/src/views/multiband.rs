@@ -8,7 +8,7 @@ use crate::kit::{Axis, Gesture, chip, text_button};
 use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, DynBand, DynamicsMode, MB_BANDS, Multiband};
-use rune_ui::{Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, row, text};
+use rune_ui::{Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, row, text};
 
 const EDGE: f32 = 5.0;
 const PARAMS: usize = 9;
@@ -47,6 +47,15 @@ fn change(s: &mut State, owner: Option<TrackId>, slot: usize, label: &str, g: Ge
 
 fn y(db: f32, h: f32) -> f32 {
     h / 2.0 - db.clamp(-CHANGE_DB, CHANGE_DB) / CHANGE_DB * (h / 2.0)
+}
+
+/// Arrows over a band's edges, a hand over its body.
+fn part_cursor(part: Part, held: bool) -> Cursor {
+    match part {
+        Part::Low | Part::High => Cursor::ResizeEw,
+        Part::Body if held => Cursor::Grabbing,
+        Part::Body => Cursor::Grab,
+    }
 }
 
 fn hit(m: &Multiband, selected: Option<usize>, x: f32, w: f32) -> Option<(usize, Part)> {
@@ -223,6 +232,10 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
                 s.mb_band = Some(i);
                 band_menu(s, tx, p.window(), owner, slot, i);
             }
-        });
+        })
+        .cursor(s.mb_grab.map(|g| part_cursor(g.part, true)).or(s.hovered("multiband")).unwrap_or(Cursor::Default));
+    let shown = crate::cursor::hover(shown, "multiband", move |s, p| {
+        mb_of(s, owner, slot).and_then(|m| hit(&m, s.mb_band, p.x, p.w)).map_or(Cursor::Default, |(_, part)| part_cursor(part, false))
+    });
     col().grow(1.0).min_w(0.0).gap(10.0).child(shown).child(band_panel(s, owner, slot, m))
 }

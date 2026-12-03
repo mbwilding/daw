@@ -78,6 +78,8 @@ pub struct State {
     /// The notice on screen, when it went up, and whether the pointer is holding it there.
     pub notice_shown: Option<(String, f64)>,
     pub notice_hover: bool,
+    /// The pointer's shape over a surface that picks it by what is under the pointer.
+    pub hover_cursor: Option<(&'static str, rune_ui::Cursor)>,
     /// Bumped for each countdown, so its bar starts again full.
     pub notice_id: u64,
     /// The countdown is running, so the bar is shrinking.
@@ -212,6 +214,7 @@ impl State {
             waker: None,
             notice_shown: None,
             notice_hover: false,
+            hover_cursor: None,
             notice_id: 0,
             notice_running: false,
             console: Default::default(),
@@ -434,7 +437,7 @@ impl State {
         self.save_settings();
     }
 
-    /// Take a notice down once it has been up long enough to read, unless the pointer is on
+    /// Take a notice down once it has been up `NOTICE_SECS`, unless the pointer is on
     /// it. A thread wakes the window when it's due, as nothing else may.
     fn notice_tick(&mut self, t: f64) -> bool {
         let Some(text) = self.notice.clone() else {
@@ -443,7 +446,7 @@ impl State {
             self.notice_running = false;
             return false;
         };
-        let due = notice_secs(&text);
+        let due = NOTICE_SECS;
         let fresh = self.notice_shown.as_ref().is_none_or(|(shown, _)| *shown != text);
         if fresh || self.notice_hover {
             let stopped = self.notice_running;
@@ -785,9 +788,8 @@ impl State {
 }
 
 /// How long a notice stays up: long enough to read it.
-pub(crate) fn notice_secs(text: &str) -> f64 {
-    (3.0 + text.chars().count() as f64 * 0.05).min(10.0)
-}
+/// How long a notice stays up, unless the pointer is on it.
+pub(crate) const NOTICE_SECS: f64 = 3.0;
 
 fn project_name(path: &Path) -> String {
     path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
@@ -1064,7 +1066,7 @@ pub(crate) fn theme_for(s: &State, cx: &mut Cx<State>) {
     cx.foreground(crate::theme::TEXT());
 }
 
-fn view(s: &State, cx: &mut Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(p) = s.snap_window {
         return crate::windows::window_view(s, cx, p);
     }
@@ -1332,6 +1334,7 @@ pub fn run(options: Options) {
             ("video", crate::demo::video),
             ("images", crate::demo::images),
             ("about", |s| s.about = Some(1)),
+            ("loading", crate::demo::loading),
             ("inline", |s| {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });
@@ -1413,8 +1416,8 @@ mod notice_tests {
         assert!(!s.notice_tick(30.0), "held while hovered");
         s.notice_hover = false;
         assert!(s.notice_tick(31.0), "counts down again once the pointer leaves");
-        assert!(!s.notice_tick(31.0 + notice_secs("Saved") - 0.1));
-        assert!(s.notice_tick(31.0 + notice_secs("Saved")));
+        assert!(!s.notice_tick(31.0 + NOTICE_SECS - 0.1));
+        assert!(s.notice_tick(31.0 + NOTICE_SECS));
         assert_eq!(s.notice, None);
     }
 }

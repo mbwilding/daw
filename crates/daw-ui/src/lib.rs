@@ -4,6 +4,7 @@
 pub mod about;
 mod app;
 mod autosave;
+mod cursor;
 pub mod console;
 mod windows;
 mod dirs;

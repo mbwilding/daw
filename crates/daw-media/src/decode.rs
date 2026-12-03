@@ -13,6 +13,13 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
+/// How far a decode has got: the fraction of the file read, and the audio so far at `rate`.
+pub struct Progress<'a> {
+    pub fraction: f32,
+    pub planes: &'a [Vec<f32>; 2],
+    pub rate: u32,
+}
+
 /// Files longer than this many seconds stream from the disk cache instead of staying in memory.
 pub static STREAM_ABOVE_SECS: AtomicU64 = AtomicU64::new(30);
 
@@ -35,8 +42,8 @@ pub fn load(path: &Path, rate: u32, cache: Option<&Path>) -> Result<Clip, MediaE
     load_with(path, rate, cache, &|_| {})
 }
 
-/// `load`, telling `progress` how far through the file decoding is, from 0 to 1.
-pub fn load_with(path: &Path, rate: u32, cache: Option<&Path>, progress: &dyn Fn(f32)) -> Result<Clip, MediaError> {
+/// `load`, telling `progress` how far decoding has got as it goes.
+pub fn load_with(path: &Path, rate: u32, cache: Option<&Path>, progress: &dyn Fn(Progress)) -> Result<Clip, MediaError> {
     let Some(dir) = cache else {
         let (planes, source_rate, channels) = decode_planes(path, rate, progress)?;
         let mut clip = Clip::from_planes(path, rate, planes);
@@ -153,7 +160,7 @@ pub fn prune_cache(dir: &Path, days: u64) {
     }
 }
 
-fn decode_planes(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+fn decode_planes(path: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
     match symphonia_planes(path, rate, progress) {
         Err(MediaError::Io(e)) => Err(MediaError::Io(e)),
         Err(first) => crate::video::decode_audio(path, rate, progress).map_err(|_| first),
@@ -194,7 +201,7 @@ impl symphonia::core::io::MediaSource for Counted {
     }
 }
 
-fn symphonia_planes(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+fn symphonia_planes(path: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata()?.len().max(1);
     let at = std::sync::Arc::new(AtomicU64::new(0));
@@ -223,7 +230,6 @@ fn symphonia_planes(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([
         if packet.track_id != id {
             continue;
         }
-        progress(at.load(Ordering::Relaxed) as f32 / len as f32);
         let buf = match decoder.decode(&packet) {
             Ok(b) => b,
             Err(Error::DecodeError(_)) => continue,
@@ -236,6 +242,7 @@ fn symphonia_planes(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([
         let right = scratch.get(1).unwrap_or(left);
         planes[0].extend_from_slice(left);
         planes[1].extend_from_slice(right);
+        progress(Progress { fraction: at.load(Ordering::Relaxed) as f32 / len as f32, planes: &planes, rate: source_rate });
     }
     if source_rate == 0 || planes[0].is_empty() {
         return Err(MediaError::Decode("no audio decoded".into()));

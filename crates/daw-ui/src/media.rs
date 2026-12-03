@@ -44,9 +44,9 @@ pub struct ItemDrag {
 /// A file waiting to load before it goes on a track. `None` makes a new track.
 #[derive(Clone, Debug)]
 pub struct Pending {
-    path: PathBuf,
-    track: Option<TrackId>,
-    position: f64,
+    pub path: PathBuf,
+    pub track: Option<TrackId>,
+    pub position: f64,
 }
 
 fn stem(path: &Path) -> String {

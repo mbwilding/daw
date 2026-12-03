@@ -8,7 +8,7 @@ use crate::kit::{Gesture, chip, text_button};
 use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, EQ_BANDS, Eq, EqBand, FilterShape, Placement, SLOPES};
-use rune_ui::{Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
+use rune_ui::{Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
 const RANGES: [f32; 4] = [6.0, 12.0, 18.0, 30.0];
 const POINTS: usize = 260;
@@ -283,6 +283,11 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
                 s.eq_band = Some(i);
                 band_menu(s, tx, p.window(), owner, slot, i);
             }
-        });
+        })
+        .cursor(if s.eq_grab.is_some() { Cursor::Grabbing } else { s.hovered("eq").unwrap_or(Cursor::Default) });
+    let shown = crate::cursor::hover(shown, "eq", move |s, p| {
+        let over = eq_of(s, owner, slot).and_then(|e| hit(&e, p.x, p.y, p.w, p.h, s.eq_range));
+        if over.is_some() { Cursor::Grab } else { Cursor::Default }
+    });
     col().grow(1.0).min_w(0.0).gap(10.0).child(shown).child(band_panel(s, owner, slot, e))
 }

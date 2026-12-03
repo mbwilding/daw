@@ -6,7 +6,7 @@ use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::{Edit, Point, Shape as Ease, Tempo, TrackId};
-use rune_ui::{Color, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, el, text};
+use rune_ui::{Color, Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, el, text};
 
 /// Which line a lane edits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -378,13 +378,21 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
     });
 }
 
+/// The name the pointer's shape over `lane` is kept under.
+fn key_surface(lane: LaneId) -> &'static str {
+    match lane {
+        LaneId::Tempo => "lane-tempo",
+        _ => "lane-auto",
+    }
+}
+
 /// The lane itself, `w` by `h`, across the timeline as the arrange view shows it.
 pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
     let spec = s.lane_spec(lane);
     let f = Frame::new(s, spec, w, h);
     let pts = s.lane_points(lane);
     let selected = s.curve_drag.as_ref().filter(|c| c.lane == lane).map(|c| c.index);
-    let mut e = el()
+    let e = el()
         .key(key.to_string())
         .size(w, h)
         .clip_rounded(0.0)
@@ -392,7 +400,23 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         .label("Click to add a point, drag to move one, double click to remove it, right click for its shape")
         .child(canvas(draw(s, &f, &pts, selected)).absolute(0.0, 0.0).size(w, h))
         .on_drag(move |s: &mut State, d: &mut Drag, _| drag(s, lane, d))
-        .on_secondary_press_local(move |s: &mut State, e: PointerEvent, tx: &mut Tx| context(s, lane, e, tx));
+        .on_secondary_press_local(move |s: &mut State, e: PointerEvent, tx: &mut Tx| context(s, lane, e, tx))
+        .cursor(match s.curve_drag.as_ref().filter(|c| c.lane == lane) {
+            Some(c) if c.tension => Cursor::ResizeNs,
+            Some(_) => Cursor::Grabbing,
+            None => s.hovered(key_surface(lane)).unwrap_or(Cursor::Crosshair),
+        });
+    let mut e = crate::cursor::hover(e, key_surface(lane), move |s, p| {
+        let (spec, pts) = (s.lane_spec(lane), s.lane_points(lane));
+        let (f, t) = (Frame::new(s, spec, p.w, p.h), &s.project.tempo);
+        if (0..pts.len()).any(|i| f.handle(t, &pts, i).is_some_and(|[x, y]| (x - p.x).hypot(y - p.y) <= HIT)) {
+            Cursor::ResizeNs
+        } else if f.hit(t, &pts, p.x, p.y).is_some() {
+            Cursor::Grab
+        } else {
+            Cursor::Crosshair
+        }
+    });
     if let (LaneId::Auto(..), Some(p)) = (lane, selected.and_then(|i| pts.get(i))) {
         let x = f.x(&s.project.tempo, p.at);
         e = e.child(text(s.auto_text(lane, p.value)).font(TINY).color(TEXT()).absolute((x + 8.0).min(w - 70.0), (f.y(p.value) - 18.0).clamp(1.0, h - 14.0)));

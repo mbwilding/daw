@@ -3,7 +3,7 @@
 
 use super::scale;
 use crate::theme::*;
-use rune_ui::{Color, Drag, El, LineCap, Phase, Shape, canvas, el, row};
+use rune_ui::{Color, Cursor, Drag, El, LineCap, Phase, Shape, canvas, el, row};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,7 +19,7 @@ pub enum Gesture {
 type OnChange<S, T> = Rc<dyn Fn(&mut S, T, Gesture)>;
 
 fn drag<S: 'static, T: Copy + 'static>(e: El, start: f32, from: impl Fn(f32, &Drag) -> T + 'static, initial: T, on: OnChange<S, T>) -> El {
-    e.on_drag(move |s: &mut S, d: &mut Drag, _| match d.phase {
+    e.cursor(Cursor::ResizeNs).on_drag(move |s: &mut S, d: &mut Drag, _| match d.phase {
         Phase::Down => {
             d.data = start;
             on(s, initial, Gesture::Begin);

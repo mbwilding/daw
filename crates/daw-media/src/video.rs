@@ -49,7 +49,7 @@ pub fn probe_secs(path: &Path) -> Option<f64> {
 }
 
 /// Decode a file's sound to stereo at `rate`, with the source's rate and channel count.
-pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(crate::Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
     let size = std::fs::metadata(path).map(|m| m.len().max(1)).unwrap_or(1);
     let mut input = open(path)?;
     let stream = input.streams().best(media::Type::Audio).ok_or_else(|| MediaError::Unsupported("no audio track".into()))?;
@@ -77,15 +77,15 @@ pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([
     };
     let mut decoded = frame::Audio::empty();
     for (s, packet) in input.packets() {
-        if let Ok(at) = u64::try_from(packet.position()) {
-            progress(at as f32 / size as f32);
-        }
         if s.index() != index || decoder.send_packet(&packet).is_err() {
             continue;
         }
         while decoder.receive_frame(&mut decoded).is_ok() {
             (source_rate, channels) = (decoded.rate(), decoded.channels() as usize);
             take(&decoded, &mut planes)?;
+        }
+        if let Ok(at) = u64::try_from(packet.position()) {
+            progress(crate::Progress { fraction: at as f32 / size as f32, planes: &planes, rate });
         }
     }
     let _ = decoder.send_eof();

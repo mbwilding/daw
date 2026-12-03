@@ -8,8 +8,8 @@ pub mod video;
 mod write;
 
 pub use clip::{Clip, PAGE, Page, Pinned};
-pub use decode::{STREAM_ABOVE_SECS, decode, load, load_with, prune_cache};
-pub use peaks::{Column, Peaks};
+pub use decode::{Progress, STREAM_ABOVE_SECS, decode, load, load_with, prune_cache};
+pub use peaks::{Column, Peaks, PeaksBuilder};
 pub use pool::{Pool, Status, Wake};
 pub use write::{WavFormat, write_wav};
 pub use video::{Frames, Image, Info as VideoInfo, RENDER_EXTENSIONS, VideoOut, fit, probe_secs, write_video};

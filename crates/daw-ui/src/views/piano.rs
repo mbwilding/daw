@@ -9,7 +9,7 @@ use crate::media::ItemRef;
 use crate::theme::*;
 use daw_core::{Cc, Item, Note, note_name};
 use daw_midi::{Chord, Key as MusicKey, Scale};
-use rune_ui::{Drag, El, Key, KeyEvent, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
+use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
 pub const KEYS_W: f32 = 52.0;
 pub const ROW: f32 = 11.0;
@@ -203,6 +203,26 @@ fn hit(f: &Frame, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
     })
 }
 
+/// Arrows over a note's end, a hand over the rest of it, and a crosshair where a click adds one.
+fn note_cursor(s: &State, r: ItemRef, item: &Item, p: &rune_ui::PointerEvent, roll: Roll) -> Cursor {
+    let f = frame_in(s, item, [p.w, p.h], roll);
+    match hit(&f, notes(s, r, item), p.x, p.y) {
+        Some((_, true)) => Cursor::ResizeEw,
+        Some(_) => Cursor::Grab,
+        None => Cursor::Crosshair,
+    }
+}
+
+/// The shape while notes of `r` are dragged or a box is dragged out to select them.
+fn drag_cursor(s: &State, r: ItemRef) -> Option<Cursor> {
+    let held = s.piano.drag.as_ref().filter(|d| d.item == r).map(|d| match d.mode {
+        NoteMode::Move => Cursor::Grabbing,
+        NoteMode::Resize => Cursor::ResizeEw,
+        NoteMode::Velocity => Cursor::ResizeNs,
+    });
+    held.or(s.piano.marquee.map(|_| Cursor::Crosshair))
+}
+
 fn sound(s: &State, r: ItemRef, pitch: u8, velocity: u8) {
     if let Some(e) = s.engine.as_ref() {
         e.send_midi(r.track, if velocity > 0 { [0x90, pitch, velocity] } else { [0x80, pitch, 0] });
@@ -264,7 +284,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     notes.extend(pitches.iter().map(|&pitch| Note { start, length: step(s), pitch, velocity: s.piano.velocity }));
                     let group: Vec<usize> = (first..notes.len()).collect();
                     s.piano.selected = group.clone();
-                    NoteDrag { item: r, lead: first, group, mode: NoteMode::Resize, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
+                    NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
                 }
             };
             let created = drag.label.starts_with("Add");
@@ -835,17 +855,19 @@ pub fn view(s: &State) -> El {
         .grow(1.0)
         .h_full()
         .min_w(0.0)
+        .cursor(drag_cursor(s, r).or(s.hovered("piano-grid")).unwrap_or(Cursor::Crosshair))
         .child(canvas(roll(s, r, item, shown, selected, color, [w, h], Roll::Dock)).absolute(0.0, 0.0).size(w, h))
         .on_drag(grid_drag)
         .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, _| delete_at(s, at.x, at.y, [at.w, at.h], Roll::Dock))
         .on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e));
+    let grid = crate::cursor::hover(grid, "piano-grid", |s, p| target(s).map_or(Cursor::Default, |(r, item)| note_cursor(s, r, item, p, Roll::Dock)));
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.project.key).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
+        .child(keyboard(&f, h, s.piano.key, s.project.key).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
         .child(grid);
     let strip = match s.piano.lane {
-        Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).child(canvas(velocities(s, item, shown, selected, color, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
+        Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).cursor(Cursor::ResizeNs).child(canvas(velocities(s, item, shown, selected, color, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
         Lane::Cc(n) => {
             let cc = match &s.piano.cc_drag {
                 Some(d) if d.item == r => d.cc.as_slice(),
@@ -855,6 +877,7 @@ pub fn view(s: &State) -> El {
                 .grow(1.0)
                 .h_full()
                 .min_w(0.0)
+                .cursor(Cursor::Crosshair)
                 .child(canvas(controller(s, item, cc, n, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
                 .on_drag(move |s: &mut State, d: &mut Drag, _| cc_drag(s, d, n))
                 .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| cc_erase(s, at.x, at.w, n))
@@ -884,11 +907,12 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
         let p = f.top as i32 - k as i32;
         (p >= 0 && (p as u8).is_multiple_of(12)).then(|| text(note_name(p as u8)).font(TINY).color(FAINT()).absolute(3.0, k as f32 * INLINE_ROW - 3.0))
     });
-    el().key(format!("inline-{}", item.id.0))
+    let surface: &'static str = if s.item == Some(r) { "piano-inline" } else { "piano-inline-other" };
+    let e = el().key(format!("inline-{}", item.id.0))
         .w(w)
         .h(h)
         .fill(INK().alpha(0.35))
-        .cursor(rune_ui::Cursor::Crosshair)
+        .cursor(drag_cursor(s, r).or(s.hovered(surface)).unwrap_or(Cursor::Crosshair))
         .role("group")
         .label("Notes: click to add, drag to move or stretch, double or right click to delete, E or Escape to close")
         .child(canvas(roll(s, r, item, shown, selected, color, [w, h], Roll::Inline)).absolute(0.0, 0.0).size(w, h))
@@ -909,7 +933,8 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
             let rows = if e.dy.abs() >= INLINE_ROW { (e.dy / INLINE_ROW).round() as i32 } else { e.dy.signum() as i32 };
             s.piano.inline_low = (s.piano.inline_low as i32 + rows).clamp(0, 100) as u8;
             true
-        })
+        });
+    crate::cursor::hover(e, surface, move |s, p| s.item(r).map_or(Cursor::Default, |item| note_cursor(s, r, item, p, Roll::Inline)))
 }
 
 impl State {
@@ -982,6 +1007,36 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cursor::{at, rect, window};
+
+    #[test]
+    fn the_pointer_shows_what_dragging_a_note_or_an_item_would_do() {
+        let mut s = State::new();
+        crate::demo::midi(&mut s);
+        let item = target(&s).map(|(_, i)| i.clone()).unwrap();
+        s.piano.low = 48;
+        s.piano.fitted = Some(item.id);
+        let t = s.project.tempo.clone();
+        let beats = item.note_qn(&t, item.end()) - item.note_qn(&t, item.position);
+        let note = item.notes().unwrap()[2];
+        let first = s.project.tracks[0].items[0].id;
+        let mut rt = window(s);
+
+        let g = rect(&rt, "piano-grid");
+        let top = 48.0 + (g[3] / ROW).floor() - 1.0;
+        let y = g[1] + (top - note.pitch as f32) * ROW + ROW / 2.0;
+        let x = |beat: f64| g[0] + (beat / beats) as f32 * g[2];
+        assert_eq!(at(&mut rt, x(note.start + note.length / 2.0), y), Cursor::Grab, "over a note");
+        assert_eq!(at(&mut rt, x(note.start + note.length) - 2.0, y), Cursor::ResizeEw, "over a note's end");
+        assert_eq!(at(&mut rt, x(note.start + note.length) + 12.0, y), Cursor::Crosshair, "where a click adds a note");
+        assert_eq!(at(&mut rt, g[0] - 20.0, y), Cursor::Pointer, "over the keyboard");
+
+        let i = rect(&rt, &format!("item-{}", first.0));
+        let mid = i[1] + i[3] / 2.0;
+        assert_eq!(at(&mut rt, i[0] + 2.0, mid), Cursor::ResizeEw, "over an item's start");
+        assert_eq!(at(&mut rt, i[0] + i[2] - 2.0, mid), Cursor::ResizeEw, "over an item's end");
+        assert_eq!(at(&mut rt, i[0] + i[2] / 2.0, mid), Cursor::Default, "over an item's body");
+    }
 
     fn pitches(s: &State) -> Vec<(f64, u8)> {
         target(s).unwrap().1.notes().unwrap().iter().map(|n| (n.start, n.pitch)).collect()

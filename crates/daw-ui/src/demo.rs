@@ -136,6 +136,18 @@ pub fn images(s: &mut State) {
     s.drop_file = video_path;
 }
 
+/// A file dragged over the bass track before anything is known of it, and one dropped on the
+/// pad track still waiting for its length.
+pub fn loading(s: &mut State) {
+    items(s);
+    let dir = std::env::temp_dir();
+    s.drop_hover = Some((s.project.tracks.get(1).map(|t| t.id), 9.0));
+    s.drop_file = Some(dir.join("Field recording.wav"));
+    if let Some(t) = s.project.tracks.get(2) {
+        s.pending.push(crate::media::Pending { path: dir.join("Rehearsal take.flac"), track: Some(t.id), position: 12.0 });
+    }
+}
+
 /// The items demo plus a synth track with a chord progression open in the piano roll.
 pub fn midi(s: &mut State) {
     items(s);

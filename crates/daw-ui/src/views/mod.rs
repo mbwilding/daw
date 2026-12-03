@@ -248,7 +248,7 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));
-        let bar = if s.notice_running { bar.w(0.0).frame_motion(Curve::tween(crate::app::notice_secs(notice) as f32, Easing::LINEAR)) } else { bar.w_full() };
+        let bar = if s.notice_running { bar.w(0.0).frame_motion(Curve::tween(crate::app::NOTICE_SECS as f32, Easing::LINEAR)) } else { bar.w_full() };
         let body = row()
             .gap(12.0)
             .py(10.0)

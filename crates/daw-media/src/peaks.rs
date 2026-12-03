@@ -28,23 +28,54 @@ fn brightness(crossings: usize, frames: usize, rate: u32) -> u8 {
     (x * 255.0).round() as u8
 }
 
-impl Peaks {
-    pub fn build(planes: &[Vec<f32>; 2], rate: u32) -> Self {
-        let (mut base, mut bright) = (Vec::new(), Vec::new());
-        for (l, r) in planes[0].chunks(BASE).zip(planes[1].chunks(BASE)) {
-            base.push(l.iter().chain(r).fold([f32::MAX, f32::MIN], |[lo, hi], &s| [lo.min(s), hi.max(s)]));
+/// Builds peaks as audio arrives, a bucket at a time, so a file can be drawn while it loads.
+#[derive(Clone, Debug, Default)]
+pub struct PeaksBuilder {
+    pub rate: u32,
+    base: Vec<[f32; 2]>,
+    bright: Vec<u8>,
+    seen: usize,
+}
+
+impl PeaksBuilder {
+    pub fn new(rate: u32) -> Self {
+        Self { rate, ..Self::default() }
+    }
+
+    /// Take in the frames of `planes` past those seen before: whole buckets only, unless `last`.
+    pub fn feed(&mut self, planes: &[Vec<f32>; 2], last: bool) {
+        let len = planes[0].len().min(planes[1].len());
+        let end = if last { len } else { self.seen + (len.saturating_sub(self.seen)) / BASE * BASE };
+        if end <= self.seen {
+            return;
+        }
+        for (l, r) in planes[0][self.seen..end].chunks(BASE).zip(planes[1][self.seen..end].chunks(BASE)) {
+            self.base.push(l.iter().chain(r).fold([f32::MAX, f32::MIN], |[lo, hi], &s| [lo.min(s), hi.max(s)]));
             let mono = l.iter().zip(r).map(|(a, b)| a + b);
-            let mut last = 0.0f32;
+            let mut prev = 0.0f32;
             let mut crossings = 0;
             for (k, s) in mono.enumerate() {
-                if k > 0 && (s >= 0.0) != (last >= 0.0) && (s - last).abs() > 1e-4 {
+                if k > 0 && (s >= 0.0) != (prev >= 0.0) && (s - prev).abs() > 1e-4 {
                     crossings += 1;
                 }
-                last = s;
+                prev = s;
             }
-            bright.push(brightness(crossings, l.len(), rate));
+            self.bright.push(brightness(crossings, l.len(), self.rate));
         }
-        Self::from_base(base, bright)
+        self.seen = end;
+    }
+
+    /// The peaks of what has arrived so far.
+    pub fn peaks(&self) -> Peaks {
+        Peaks::from_base(self.base.clone(), self.bright.clone())
+    }
+}
+
+impl Peaks {
+    pub fn build(planes: &[Vec<f32>; 2], rate: u32) -> Self {
+        let mut b = PeaksBuilder::new(rate);
+        b.feed(planes, true);
+        Self::from_base(b.base, b.bright)
     }
 
     /// Rebuild the coarser levels from the finest.
@@ -110,5 +141,24 @@ mod tests {
         let high = Peaks::build(&[tone(6000.0), tone(6000.0)], rate);
         let (l, h) = (low.detail(0.0, rate as f64, 4)[1].bright, high.detail(0.0, rate as f64, 4)[1].bright);
         assert!(l < 0.15 && h > 0.85, "{l} {h}");
+    }
+
+    #[test]
+    fn peaks_built_as_audio_arrives_match_those_built_at_once() {
+        let rate = 48_000;
+        let wave: Vec<f32> = (0..10_000).map(|i| (i as f32 * 0.01).sin() * (i as f32 / 10_000.0)).collect();
+        let whole = Peaks::build(&[wave.clone(), wave.clone()], rate);
+        let mut b = PeaksBuilder::new(rate);
+        let mut so_far: [Vec<f32>; 2] = Default::default();
+        for chunk in wave.chunks(1000) {
+            so_far[0].extend_from_slice(chunk);
+            so_far[1].extend_from_slice(chunk);
+            b.feed(&so_far, false);
+        }
+        b.feed(&so_far, true);
+        assert_eq!(b.peaks().detail(0.0, 10_000.0, 50), whole.detail(0.0, 10_000.0, 50));
+        let mut half = PeaksBuilder::new(rate);
+        half.feed(&[wave[..5_000].to_vec(), wave[..5_000].to_vec()], false);
+        assert_eq!(half.peaks().columns(0.0, 4_992.0, 10), whole.columns(0.0, 4_992.0, 10), "the first half draws before the rest arrives");
     }
 }
