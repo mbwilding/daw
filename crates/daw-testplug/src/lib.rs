@@ -21,9 +21,19 @@ pub struct Settings {
     gain: AtomicU64,
     mode: AtomicU64,
     held: std::sync::atomic::AtomicI32,
+    /// The last CLAP tuning expression, in semitones: it lifts the output by a hundredth each.
+    tuning: AtomicU64,
 }
 
 impl Settings {
+    pub fn tuning(&self) -> f64 {
+        f64::from_bits(self.tuning.load(Ordering::Relaxed))
+    }
+
+    pub fn set_tuning(&self, v: f64) {
+        self.tuning.store(v.to_bits(), Ordering::Relaxed);
+    }
+
     pub fn get(&self, id: u32) -> f64 {
         match id {
             GAIN => f64::from_bits(self.gain.load(Ordering::Relaxed)),

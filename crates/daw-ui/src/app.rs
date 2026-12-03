@@ -1511,6 +1511,22 @@ pub fn run(options: Options) {
                 s.piano.lane = crate::views::piano::Lane::Cc(1);
                 s.piano.selected = vec![0, 1, 2];
             }),
+            ("midi-expression", |s| {
+                crate::demo::midi(s);
+                let Some(r) = s.item else { return };
+                let curve = |f: &dyn Fn(f64) -> f32, len: f64| (0..=16).map(|k| daw_core::ExprPoint { at: len * k as f64 / 16.0, value: f(k as f64 / 16.0) }).collect::<Vec<_>>();
+                let bends: [(usize, Vec<daw_core::ExprPoint>); 4] = [
+                    (0, curve(&|t| (t * 4.0).min(1.0) as f32 * 2.0, 1.75)),
+                    (3, curve(&|t| (t * 25.0).sin() as f32 * 0.4 * t as f32, 0.25)),
+                    (5, curve(&|t| -(t * 2.0) as f32, 1.75)),
+                    (12, curve(&|t| (t * 30.0).sin() as f32 * 0.6, 0.5)),
+                ];
+                for (note, points) in bends {
+                    s.edit("Bend", daw_core::Edit::NoteExpression { track: r.track, index: r.index, note, kind: daw_core::Expr::Pitch, points });
+                }
+                s.piano.lane = crate::views::piano::Lane::Note(daw_core::Expr::Pitch);
+                s.piano.selected = vec![5];
+            }),
             ("video", crate::demo::video),
             ("images", crate::demo::images),
             ("about", |s| s.about = Some(1)),

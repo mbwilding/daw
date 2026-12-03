@@ -16,7 +16,7 @@ fn bar_secs() -> f64 {
 }
 
 fn note(start: f64, length: f64, pitch: u8, velocity: u8) -> Note {
-    Note { start, length, pitch, velocity }
+    Note { start, length, pitch, velocity, id: 0 }
 }
 
 /// One MIDI item from bar `from` up to bar `to`, with `bar` giving each bar's notes from its

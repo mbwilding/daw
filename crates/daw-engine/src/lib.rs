@@ -1252,7 +1252,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
-        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100 };
+        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100, id: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -1270,7 +1270,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 2 });
-        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 60, velocity: 100 };
+        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 60, velocity: 100, id: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);

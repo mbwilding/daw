@@ -124,7 +124,7 @@ fn session(tracks: usize, synths: usize, secs: f64, rate: u32) -> (Project, Hash
         t.name = format!("Synth {}", k + 1);
         t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
         let beats = secs * p.tempo.bpm / 60.0;
-        let notes = (0..(beats * 2.0) as usize).flat_map(|n| [0u8, 4, 7, 11].map(|i| Note { start: n as f64 * 0.5, length: 0.45, pitch: 48 + (k as u8 * 5) % 24 + i, velocity: 100 })).collect();
+        let notes = (0..(beats * 2.0) as usize).flat_map(|n| [0u8, 4, 7, 11].map(|i| Note { start: n as f64 * 0.5, length: 0.45, pitch: 48 + (k as u8 * 5) % 24 + i, velocity: 100, id: 0 })).collect();
         t.items.push(Item::midi(0.0, secs, notes));
         t.fx = fx(&["EQ", "Delay"]);
         t.sends.push(TrackSend { level_db: -9.0, ..TrackSend::new(bus_id) });

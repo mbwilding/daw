@@ -2,6 +2,7 @@ use crate::{GAIN_RANGE, MODE, Settings};
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::state::*;
 use clap_sys::factory::plugin_factory::*;
@@ -73,6 +74,18 @@ fn apply(s: &Settings, events: *const clap_input_events) -> impl Iterator<Item =
                 None
             }
             CLAP_EVENT_MIDI => Some((h.time, unsafe { (*(e as *const clap_event_midi)).data })),
+            CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF => {
+                let n = unsafe { &*(e as *const clap_event_note) };
+                let on = h.type_ == CLAP_EVENT_NOTE_ON;
+                Some((h.time, [if on { 0x90 } else { 0x80 } | (n.channel as u8 & 0x0F), n.key as u8, if on { (n.velocity * 127.0).round().max(1.0) as u8 } else { 0 }]))
+            }
+            CLAP_EVENT_NOTE_EXPRESSION => {
+                let x = unsafe { &*(e as *const clap_event_note_expression) };
+                if x.expression_id == CLAP_NOTE_EXPRESSION_TUNING {
+                    s.set_tuning(x.value);
+                }
+                None
+            }
             _ => None,
         }
     })
@@ -100,6 +113,7 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
         }
     }
     let g = s.factor();
+    let lift = s.tuning() as f32 * 0.01;
     let n = pr.frames_count as usize;
     let mut held = [0i32; 2];
     unsafe {
@@ -114,7 +128,7 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
                     h = held_change(h, midi[next].1);
                     next += 1;
                 }
-                *d = x * g + h as f32 * 0.25;
+                *d = x * g + h as f32 * 0.25 + lift;
             }
             if pr.audio_outputs_count >= 2 {
                 let x = &*pr.audio_outputs.add(1);
@@ -230,6 +244,21 @@ unsafe extern "C" fn port_get(_: *const clap_plugin, index: u32, _: bool, info: 
 }
 static PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports { count: Some(ports_count), get: Some(port_get) };
 
+unsafe extern "C" fn note_ports_count(_: *const clap_plugin, is_input: bool) -> u32 {
+    is_input as u32
+}
+unsafe extern "C" fn note_port_get(_: *const clap_plugin, index: u32, is_input: bool, info: *mut clap_note_port_info) -> bool {
+    if !is_input || index != 0 {
+        return false;
+    }
+    let info = unsafe { &mut *info };
+    info.id = 0;
+    info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+    info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+    true
+}
+static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports { count: Some(note_ports_count), get: Some(note_port_get) };
+
 unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
     let id = unsafe { CStr::from_ptr(id) };
     if id == CLAP_EXT_PARAMS {
@@ -238,6 +267,8 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
         &STATE as *const _ as _
     } else if id == CLAP_EXT_AUDIO_PORTS {
         &PORTS as *const _ as _
+    } else if id == CLAP_EXT_NOTE_PORTS {
+        &NOTE_PORTS as *const _ as _
     } else {
         std::ptr::null()
     }

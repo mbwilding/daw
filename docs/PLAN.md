@@ -228,7 +228,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Take lanes and comping.
 * Built-in instruments: sampler (one-shot and multi-sample) and a simple subtractive synth.
 * Exit: record a drum part and a melody as MIDI, record a vocal in loop takes, comp the best take.
-* Status: done except per-note expression (CLAP note expressions and MPE), which waits for plugin hosting in Phase 5. Audio recording places takes where the input was captured, covering both device latencies. MIDI records notes and controllers per loop pass, plays out to external ports on the audio clock, and can be pooled. The piano roll has selection, group edits, scales, chords, quantise, ghost notes and controller lanes. The synth and sampler respond to mod wheel, volume, expression, sustain and pitch bend.
+* Status: done. Per-note expression (pitch, pressure and timbre curves per note) is drawn in the piano roll, recorded from MPE controllers, played as MPE to the built-in instruments, plugins and external ports, and as CLAP note expressions to CLAP plugins that prefer CLAP notes. Audio recording places takes where the input was captured, covering both device latencies. MIDI records notes and controllers per loop pass, plays out to external ports on the audio clock, and can be pooled. The piano roll has selection, group edits, scales, chords, quantise, ghost notes and controller lanes. The synth and sampler respond to mod wheel, volume, expression, sustain and pitch bend.
 
 ### Phase 4: Mixer, routing and automation
 * Mixer view (same tracks, FL-style strip visuals), FX chains, sends/receives, folder routing, sidechain, multi-channel tracks.

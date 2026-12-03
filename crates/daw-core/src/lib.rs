@@ -5,6 +5,7 @@ pub mod blob;
 pub mod curve;
 pub mod edit;
 pub mod example;
+pub mod expression;
 pub mod file;
 pub mod freeze;
 pub mod fx;
@@ -22,6 +23,7 @@ pub mod tempo;
 pub mod yaml;
 
 pub use edit::{Edit, EditError, History};
+pub use expression::{Expr, ExprPoint, NoteExpression};
 
 /// The app's version: the one CI releases it as, or the workspace's for a local build.
 pub const VERSION: &str = match option_env!("DAW_VERSION") {

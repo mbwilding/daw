@@ -33,7 +33,62 @@ impl MidiEvent {
     }
 
     pub fn is_controller(&self) -> bool {
-        matches!(self.message[0] & 0xF0, 0xB0 | 0xE0)
+        matches!(self.message[0] & 0xF0, 0xB0 | 0xD0 | 0xE0)
+    }
+
+    /// A per-note expression value as MPE sends it on a member channel.
+    pub fn expression(frame: i64, channel: u8, kind: daw_core::Expr, value: f32) -> Self {
+        use daw_core::Expr;
+        let ch = channel & 0x0F;
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 127.0).round() as u8;
+        let message = match kind {
+            Expr::Pitch => {
+                let v = (8192.0 + value / daw_core::expression::PITCH_RANGE * 8192.0).round().clamp(0.0, 16383.0) as u16;
+                [0xE0 | ch, (v & 0x7F) as u8, (v >> 7) as u8]
+            }
+            Expr::Pressure => [0xD0 | ch, byte(value), 0],
+            Expr::Timbre => [0xB0 | ch, 74, byte(value)],
+        };
+        MidiEvent { frame, message }
+    }
+}
+
+/// How finely an expression curve is sent between its points, in beats.
+const EXPRESSION_STEP: f64 = 1.0 / 64.0;
+
+/// An item's notes with per-note expression as MPE: each note on a member channel of its own
+/// (2 to 16, reused once free), its expression as that channel's pitch bend, pressure and
+/// CC 74, set before the note starts and sent along it.
+fn mpe(item: &daw_core::Item, tempo: &daw_core::Tempo, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
+    let (Some(notes), expr) = (item.notes(), item.expression()) else { return };
+    let mut free_at = [f64::NEG_INFINITY; 15];
+    for n in notes {
+        let start = item.note_secs(tempo, n.start).max(item.position);
+        let end = item.note_secs(tempo, n.start + n.length).min(item.end());
+        if end <= start {
+            continue;
+        }
+        let c = (0..15).filter(|&c| free_at[c] <= start).min_by(|&a, &b| free_at[a].total_cmp(&free_at[b])).unwrap_or_else(|| (0..15).min_by(|&a, &b| free_at[a].total_cmp(&free_at[b])).unwrap_or(0));
+        free_at[c] = end;
+        let ch = c as u8 + 1;
+        for kind in daw_core::Expr::ALL {
+            let curve = expr.iter().find(|e| n.id != 0 && e.note == n.id && e.kind == kind);
+            midi.push(MidiEvent::expression(frames(start), ch, kind, curve.map_or(kind.neutral(), |c| c.value_at(0.0))));
+            let Some(curve) = curve else { continue };
+            let mut last = curve.value_at(0.0);
+            let mut at = EXPRESSION_STEP;
+            while at < n.length {
+                let v = curve.value_at(at);
+                let secs = item.note_secs(tempo, n.start + at);
+                if (v - last).abs() > 1e-4 && secs >= start && secs < end {
+                    midi.push(MidiEvent::expression(frames(secs), ch, kind, v));
+                    last = v;
+                }
+                at += EXPRESSION_STEP;
+            }
+        }
+        midi.push(MidiEvent { frame: frames(start), message: [0x90 | ch, n.pitch, n.velocity.clamp(1, 127)] });
+        midi.push(MidiEvent { frame: frames(end), message: [0x80 | ch, n.pitch, 0] });
     }
 }
 
@@ -538,7 +593,10 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 let tempo = &project.tempo;
                 for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
                     let Some(notes) = i.notes() else { continue };
-                    for n in notes {
+                    if !i.expression().is_empty() {
+                        mpe(i, tempo, &frames, &mut midi);
+                    }
+                    for n in notes.iter().filter(|_| i.expression().is_empty()) {
                         let start = i.note_secs(tempo, n.start).max(i.position);
                         let end = i.note_secs(tempo, n.start + n.length).min(i.end());
                         if end <= start {
@@ -670,5 +728,34 @@ mod tests {
         n.automate_fx(0.0);
         let Stage::Builtin(c) = &n.fx[0].1 else { panic!() };
         assert_eq!(c.settings().get(0), Some(-40.0));
+    }
+
+    #[test]
+    fn notes_with_expression_play_as_mpe_each_on_a_channel_of_its_own() {
+        use daw_core::{Expr, ExprPoint, Item, Note};
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
+        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0 };
+        let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
+        let (notes, expr) = item.expression_mut().unwrap();
+        daw_core::expression::set_curve(notes, expr, 1, Expr::Pitch, vec![ExprPoint { at: 0.0, value: 0.0 }, ExprPoint { at: 1.0, value: 12.0 }]).unwrap();
+        t.items.push(item);
+        p.tracks.push(t);
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        let midi = &g.nodes[0].midi;
+        let ons: Vec<(u8, u8)> = midi.iter().filter(|e| e.message[0] & 0xF0 == 0x90).map(|e| (e.message[0] & 0x0F, e.message[1])).collect();
+        assert_eq!(ons.len(), 3);
+        assert!(ons.iter().all(|&(c, _)| c > 0), "member channels only");
+        assert_ne!(ons[0].0, ons[1].0, "notes sounding together get channels of their own");
+        let ch = ons.iter().find(|o| o.1 == 64).unwrap().0;
+        let bends: Vec<&MidiEvent> = midi.iter().filter(|e| e.message[0] == 0xE0 | ch).collect();
+        assert!(bends.len() > 10, "the curve is sent along the note");
+        let last = bends.last().unwrap().message;
+        let semis = (((last[2] as i32) << 7 | last[1] as i32) - 8192) as f32 / 8192.0 * daw_core::expression::PITCH_RANGE;
+        assert!(semis > 11.0, "{semis}");
+        let on = midi.iter().position(|e| e.message[0] == 0x90 | ch).unwrap();
+        let first = midi.iter().position(|e| e.message[0] == 0xE0 | ch).unwrap();
+        assert!(first < on, "the starting bend is set before the note sounds");
     }
 }

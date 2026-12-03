@@ -522,7 +522,7 @@ impl Processor {
         let record = self.playing && self.shared.midi_recording.load(Ordering::Relaxed);
         while let Ok(m) = self.midi_in.pop() {
             let kind = m.message[0] & 0xF0;
-            if record && m.track == 0 && matches!(kind, 0x80 | 0x90 | 0xB0 | 0xE0) {
+            if record && m.track == 0 && matches!(kind, 0x80 | 0x90 | 0xB0 | 0xD0 | 0xE0) {
                 let _ = self.midi_rec.push((self.pos, m.message));
             }
             for i in 0..self.graph.nodes.len() {
@@ -745,7 +745,8 @@ impl Processor {
                 let Some((port, channel)) = node.out else { continue };
                 let first = node.midi.partition_point(|e| e.frame < pos);
                 for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
-                    let status = (e.message[0] & 0xF0) | (channel & 0x0F);
+                    let member = e.message[0] & 0x0F;
+                    let status = (e.message[0] & 0xF0) | if member != 0 { member } else { channel & 0x0F };
                     let _ = self.midi_out.push(OutMidi { port, clock: clock + (e.frame - pos), message: [status, e.message[1], e.message[2]] });
                 }
             }

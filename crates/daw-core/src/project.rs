@@ -141,12 +141,15 @@ fn is_zero32(v: &f32) -> bool {
 }
 
 /// A MIDI note. `start` and `length` are in beats from the start of its source.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Note {
     pub start: f64,
     pub length: f64,
     pub pitch: u8,
     pub velocity: u8,
+    /// Names the note for its per-note expression; 0 when it has none.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub id: u32,
 }
 
 /// A controller value at a beat from the start of its source. Controllers 0 to 127 are MIDI
@@ -197,6 +200,9 @@ pub enum Source {
         /// Takes sharing a pool share their notes: editing one edits them all.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pool: Option<u64>,
+        /// Per-note expression, by the notes' ids.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        expression: Vec<crate::NoteExpression>,
     },
     /// A still picture: it shows in the Video panel and renders, and makes no sound.
     Image {
@@ -216,7 +222,7 @@ pub struct Take {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None }, volume: None }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new() }, volume: None }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -406,6 +412,22 @@ impl Item {
         match self.take().map(|t| &t.source) {
             Some(Source::Midi { cc, .. }) => cc,
             _ => &[],
+        }
+    }
+
+    /// The active take's per-note expression.
+    pub fn expression(&self) -> &[crate::NoteExpression] {
+        match self.take().map(|t| &t.source) {
+            Some(Source::Midi { expression, .. }) => expression,
+            _ => &[],
+        }
+    }
+
+    /// The active take's notes and their expression, to change together.
+    pub fn expression_mut(&mut self) -> Option<(&mut Vec<Note>, &mut Vec<crate::NoteExpression>)> {
+        match &mut self.takes.get_mut(self.active_take)?.source {
+            Source::Midi { notes, expression, .. } => Some((notes, expression)),
+            _ => None,
         }
     }
 

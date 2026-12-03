@@ -12,6 +12,7 @@ use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::gui::*;
 use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
+use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::posix_fd_support::*;
 use clap_sys::ext::state::*;
@@ -651,11 +652,55 @@ struct ClapAudio {
     out_bufs: Vec<clap_audio_buffer>,
     params: Vec<clap_event_param_value>,
     midi: Vec<clap_event_midi>,
+    /// The plugin takes CLAP's own note events, so notes and MPE expression go to it that way.
+    native: bool,
+    notes: Vec<clap_event_note>,
+    expressions: Vec<clap_event_note_expression>,
     events: Events,
     steady: i64,
 }
 
 unsafe impl Send for ClapAudio {}
+
+/// Whether the plugin's first note input would rather have CLAP note events than MIDI.
+fn wants_clap_notes(plugin: *const clap_plugin) -> bool {
+    let ext: *const clap_plugin_note_ports = unsafe { Instance::ext(plugin, CLAP_EXT_NOTE_PORTS) };
+    let Some(ext) = (unsafe { ext.as_ref() }) else { return false };
+    let (Some(count), Some(get)) = (ext.count, ext.get) else { return false };
+    if unsafe { count(plugin, true) } == 0 {
+        return false;
+    }
+    let mut info: clap_note_port_info = unsafe { std::mem::zeroed() };
+    if !unsafe { get(plugin, 0, true, &mut info) } {
+        return false;
+    }
+    let clap = info.supported_dialects & CLAP_NOTE_DIALECT_CLAP != 0;
+    clap && (info.preferred_dialect == CLAP_NOTE_DIALECT_CLAP || info.supported_dialects & (CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE) == 0)
+}
+
+/// Semitones an MPE member channel's pitch bend covers each way.
+const MPE_BEND: f64 = 48.0;
+
+/// A MIDI message as a CLAP note event: a note on or off, or the expression an MPE member
+/// channel's bend, pressure or CC 74 gives every note on that channel.
+enum Native {
+    Note(clap_event_type, i16, i16, f64),
+    Expression(clap_note_expression, i16, f64),
+}
+
+fn native(data: [u8; 3]) -> Option<Native> {
+    let [status, a, b] = data;
+    let ch = (status & 0x0F) as i16;
+    let (a, b) = (a & 0x7F, b & 0x7F);
+    Some(match status & 0xF0 {
+        0x90 if b > 0 => Native::Note(CLAP_EVENT_NOTE_ON, ch, a as i16, b as f64 / 127.0),
+        0x80 | 0x90 => Native::Note(CLAP_EVENT_NOTE_OFF, ch, a as i16, b as f64 / 127.0),
+        0xE0 if ch > 0 => Native::Expression(CLAP_NOTE_EXPRESSION_TUNING, ch, ((b as i32) << 7 | a as i32) as f64 / 8192.0 * MPE_BEND - MPE_BEND),
+        0xD0 if ch > 0 => Native::Expression(CLAP_NOTE_EXPRESSION_PRESSURE, ch, a as f64 / 127.0),
+        0xB0 if ch > 0 && a == 74 => Native::Expression(CLAP_NOTE_EXPRESSION_BRIGHTNESS, ch, b as f64 / 127.0),
+        _ => return None,
+    })
+}
 
 /// The main port among a plugin's ports, or the first.
 fn main_port(ports: &[(u32, bool)]) -> Option<usize> {
@@ -665,6 +710,7 @@ fn main_port(ports: &[(u32, bool)]) -> Option<usize> {
 impl ClapAudio {
     fn new(inst: Arc<Instance>, queue: AudioEnd, ins: &[(u32, bool)], outs: &[(u32, bool)], frames: usize) -> Self {
         let (main_in, main_out) = (main_port(ins), main_port(outs));
+        let native = wants_clap_notes(inst.plugin);
         let key_port = ins.iter().enumerate().position(|(i, p)| Some(i) != main_in && p.0 > 0);
         let extra = outs.iter().enumerate().filter(|(i, _)| Some(*i) != main_out).flat_map(|(i, p)| (0..p.0 as usize).map(move |c| (i, c))).collect();
         let mut ins: Vec<Port> = ins.iter().map(|&(c, _)| Port::new(c, frames)).collect();
@@ -684,8 +730,11 @@ impl ClapAudio {
             extra,
             in_bufs,
             out_bufs,
+            native,
             params: Vec::with_capacity(MAX_EVENTS),
             midi: Vec::with_capacity(MAX_EVENTS),
+            notes: Vec::with_capacity(MAX_EVENTS),
+            expressions: Vec::with_capacity(MAX_EVENTS),
             events: Events { list: Vec::with_capacity(MAX_EVENTS * 2) },
             steady: 0,
         }
@@ -733,15 +782,28 @@ impl Audio for ClapAudio {
         {
             self.params.push(param_event(id, v, 0));
         }
-        for e in events.iter().take(MAX_EVENTS) {
-            self.midi.push(clap_event_midi {
-                header: clap_event_header { size: size_of::<clap_event_midi>() as u32, time: e.frame.min(frames.saturating_sub(1) as u32), space_id: CLAP_CORE_EVENT_SPACE_ID, type_: CLAP_EVENT_MIDI, flags: 0 },
-                port_index: 0,
-                data: e.data,
-            });
-        }
+        self.notes.clear();
+        self.expressions.clear();
         self.events.list.extend(self.params.iter().map(|e| &e.header as *const _));
-        self.events.list.extend(self.midi.iter().map(|e| &e.header as *const _));
+        for e in events.iter().take(MAX_EVENTS) {
+            let time = e.frame.min(frames.saturating_sub(1) as u32);
+            let header = |type_, size: usize| clap_event_header { size: size as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 };
+            let at = match self.native.then(|| native(e.data)).flatten() {
+                Some(Native::Note(type_, channel, key, velocity)) => {
+                    self.notes.push(clap_event_note { header: header(type_, size_of::<clap_event_note>()), note_id: -1, port_index: 0, channel, key, velocity });
+                    &self.notes[self.notes.len() - 1].header as *const _
+                }
+                Some(Native::Expression(expression_id, channel, value)) => {
+                    self.expressions.push(clap_event_note_expression { header: header(CLAP_EVENT_NOTE_EXPRESSION, size_of::<clap_event_note_expression>()), expression_id, note_id: -1, port_index: 0, channel, key: -1, value });
+                    &self.expressions[self.expressions.len() - 1].header as *const _
+                }
+                None => {
+                    self.midi.push(clap_event_midi { header: header(CLAP_EVENT_MIDI, size_of::<clap_event_midi>()), port_index: 0, data: e.data });
+                    &self.midi[self.midi.len() - 1].header as *const _
+                }
+            };
+            self.events.list.push(at);
+        }
         let ok = self.started && {
             let inp = event_list(&self.events);
             let out = clap_output_events { ctx: &mut self.queue as *mut AudioEnd as *mut c_void, try_push: Some(report) };

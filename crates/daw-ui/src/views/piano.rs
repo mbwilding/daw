@@ -7,7 +7,7 @@ use crate::app::{Dock, State};
 use crate::kit::{chip, empty_state, icon, text_button};
 use crate::media::ItemRef;
 use crate::theme::*;
-use daw_core::{Cc, Item, Note, note_name};
+use daw_core::{Cc, Expr, ExprPoint, Item, Note, NoteExpression, note_name};
 use daw_midi::{Chord, Key as MusicKey, Scale};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
@@ -31,9 +31,21 @@ pub enum Roll {
 pub enum Lane {
     Velocity,
     Cc(u8),
+    /// One kind of per-note expression, drawn over each note.
+    Note(Expr),
 }
 
-const LANES: [(Lane, &str); 6] = [(Lane::Velocity, "Velocity"), (Lane::Cc(Cc::MOD), "Mod wheel"), (Lane::Cc(Cc::EXPRESSION), "Expression"), (Lane::Cc(Cc::VOLUME), "Volume"), (Lane::Cc(Cc::SUSTAIN), "Sustain"), (Lane::Cc(Cc::PITCH_BEND), "Pitch bend")];
+const LANES: [(Lane, &str); 9] = [
+    (Lane::Velocity, "Velocity"),
+    (Lane::Cc(Cc::MOD), "Mod wheel"),
+    (Lane::Cc(Cc::EXPRESSION), "Expression"),
+    (Lane::Cc(Cc::VOLUME), "Volume"),
+    (Lane::Cc(Cc::SUSTAIN), "Sustain"),
+    (Lane::Cc(Cc::PITCH_BEND), "Pitch bend"),
+    (Lane::Note(Expr::Pitch), "Note pitch"),
+    (Lane::Note(Expr::Pressure), "Note pressure"),
+    (Lane::Note(Expr::Timbre), "Note timbre"),
+];
 
 impl Lane {
     fn name(self) -> &'static str {
@@ -61,6 +73,15 @@ pub struct NoteDrag {
     pub label: &'static str,
 }
 
+/// A note's expression curve being drawn.
+#[derive(Clone, Debug)]
+pub struct ExprDrag {
+    pub item: ItemRef,
+    pub note: usize,
+    pub points: Vec<ExprPoint>,
+    pub last: Option<(f64, f32)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct CcDrag {
     pub item: ItemRef,
@@ -74,6 +95,9 @@ pub struct Piano {
     pub low: u8,
     pub drag: Option<NoteDrag>,
     pub cc_drag: Option<CcDrag>,
+    pub expr_drag: Option<ExprDrag>,
+    /// Semitones each way the note pitch lane shows at least.
+    pub bend_range: f32,
     /// A box being dragged out to select notes: grid points `[x0, y0, x1, y1]`.
     pub marquee: Option<[f32; 4]>,
     pub marquee_roll: Roll,
@@ -95,7 +119,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity }
+        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity }
     }
 }
 
@@ -281,7 +305,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     let pitches = daw_midi::chord(in_key(s, f.pitch_at(y)), s.piano.chord, s.project.key);
                     let mut notes = list.clone();
                     let first = notes.len();
-                    notes.extend(pitches.iter().map(|&pitch| Note { start, length: step(s), pitch, velocity: s.piano.velocity }));
+                    notes.extend(pitches.iter().map(|&pitch| Note { start, length: step(s), pitch, velocity: s.piano.velocity, id: 0 }));
                     let group: Vec<usize> = (first..notes.len()).collect();
                     s.piano.selected = group.clone();
                     NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
@@ -353,8 +377,9 @@ fn store(s: &mut State, r: ItemRef, label: &str, mut notes: Vec<Note>, selected:
     let Some(mut item) = s.item(r).cloned() else { return };
     let moved = daw_midi::sort(&mut notes);
     s.piano.selected = selected.into_iter().filter_map(|i| moved.get(i).copied()).collect();
-    if let Some(list) = item.notes_mut() {
+    if let Some((list, expr)) = item.expression_mut() {
         *list = notes;
+        daw_core::expression::tidy(list, expr);
     }
     s.set_item(label, r, item);
 }
@@ -554,6 +579,141 @@ fn cc_erase(s: &mut State, x: f32, w: f32, controller: u8) {
     s.set_item("Erase controller", r, item);
 }
 
+const BEND_RANGES: [f32; 3] = [2.0, 12.0, 48.0];
+
+/// The values an expression lane shows top to bottom. For pitch, the chosen bend range, or
+/// the next one up that fits the item's curves.
+fn shown_range(s: &State, item: &Item, kind: Expr) -> (f32, f32) {
+    if kind != Expr::Pitch {
+        return kind.range();
+    }
+    let widest = item.expression().iter().filter(|e| e.kind == Expr::Pitch).flat_map(|e| &e.points).fold(s.piano.bend_range, |m, p| m.max(p.value.abs()));
+    let r = BEND_RANGES.into_iter().find(|&r| r >= widest - 1e-4).unwrap_or(48.0);
+    (-r, r)
+}
+
+fn expr_y((lo, hi): (f32, f32), v: f32) -> f32 {
+    LANE_H - 4.0 - (LANE_H - 8.0) * ((v - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+fn expr_value((lo, hi): (f32, f32), y: f32, h: f32) -> f32 {
+    lo + (hi - lo) * (1.0 - (y - 4.0) / (h - 8.0)).clamp(0.0, 1.0)
+}
+
+/// The note sounding at `x`: a selected one first, then the latest to start.
+fn note_at(s: &State, notes: &[Note], f: &Frame, x: f32) -> Option<usize> {
+    let b = f.beat_at(x);
+    let under = |i: &usize| notes[*i].start <= b && b < notes[*i].start + notes[*i].length;
+    s.piano.selected.iter().copied().filter(|&i| i < notes.len()).find(under).or_else(|| (0..notes.len()).filter(under).max_by(|a, b| notes[*a].start.total_cmp(&notes[*b].start)))
+}
+
+fn curve<'a>(item: &'a Item, n: &Note, kind: Expr) -> Option<&'a NoteExpression> {
+    item.expression().iter().find(|e| n.id != 0 && e.note == n.id && e.kind == kind)
+}
+
+/// Draw a note's expression along the drag, a point every quarter grid step, filling the
+/// steps a fast drag skips over.
+fn expr_paint(s: &mut State, f: &Frame, n: Note, range: (f32, f32), [x, y, h]: [f32; 3]) {
+    let fine = step(s) / 4.0;
+    let at = ((f.beat_at(x) - n.start).clamp(0.0, n.length) / fine).round() * fine;
+    let at = at.min(n.length);
+    let value = expr_value(range, y, h);
+    let Some(drag) = s.piano.expr_drag.as_mut() else { return };
+    let (from, from_value) = drag.last.unwrap_or((at, value));
+    let count = ((at - from).abs() / fine).round() as i64;
+    for k in 0..=count {
+        let t = if count == 0 { 1.0 } else { k as f64 / count as f64 };
+        let b = from + (at - from) * t;
+        drag.points.retain(|p| (p.at - b).abs() > fine * 0.5 - 1e-9);
+        drag.points.push(ExprPoint { at: b, value: from_value + (value - from_value) * t as f32 });
+    }
+    drag.points.sort_by(|a, b| a.at.total_cmp(&b.at));
+    drag.last = Some((at, value));
+}
+
+fn expr_drag(s: &mut State, d: &mut Drag, kind: Expr) {
+    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
+    let f = frame(s, &item, [d.w, 1.0]);
+    let notes = item.notes().unwrap_or(&[]);
+    let range = shown_range(s, &item, kind);
+    match d.phase {
+        Phase::Down => {
+            let Some(index) = note_at(s, notes, &f, d.start_x) else { return };
+            let n = notes[index];
+            let points = curve(&item, &n, kind).map(|e| e.points.clone()).unwrap_or_default();
+            s.piano.expr_drag = Some(ExprDrag { item: r, note: index, points, last: None });
+            expr_paint(s, &f, n, range, [d.start_x, d.start_y, d.h]);
+        }
+        Phase::Move => {
+            if let Some(n) = s.piano.expr_drag.as_ref().and_then(|e| notes.get(e.note).copied()) {
+                expr_paint(s, &f, n, range, [d.x, d.y, d.h]);
+            }
+        }
+        Phase::Up => {
+            let Some(drag) = s.piano.expr_drag.take() else { return };
+            if d.cancelled() {
+                return;
+            }
+            let mut item = item;
+            if let Some((notes, expr)) = item.expression_mut() {
+                daw_core::expression::set_curve(notes, expr, drag.note, kind, drag.points);
+            }
+            s.set_item(&format!("Draw {}", kind.label().to_lowercase()), r, item);
+        }
+    }
+}
+
+fn expr_erase(s: &mut State, x: f32, w: f32, kind: Expr) {
+    let Some((r, mut item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
+    let f = frame(s, &item, [w, 1.0]);
+    let Some(index) = note_at(s, item.notes().unwrap_or(&[]), &f, x) else { return };
+    if let Some((notes, expr)) = item.expression_mut() {
+        daw_core::expression::set_curve(notes, expr, index, kind, Vec::new());
+    }
+    s.set_item(&format!("Clear {}", kind.label().to_lowercase()), r, item);
+}
+
+/// Each note's expression of one kind, drawn over the note's length from its neutral line.
+fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[usize], kind: Expr, color: rune_ui::Color, w: f32) -> Shape {
+    let f = frame(s, item, [w, 1.0]);
+    let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], fg(0.06));
+    let range = shown_range(s, item, kind);
+    let base = expr_y(range, kind.neutral());
+    let drag = s.piano.expr_drag.as_ref().filter(|d| target(s).is_some_and(|(r, _)| d.item == r));
+    for (i, n) in notes.iter().enumerate() {
+        let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
+        if x1 < 0.0 || x0 > w {
+            continue;
+        }
+        let sel = selected.contains(&i);
+        sh = sh.rect([x0, base, (x1 - x0).max(1.0), 1.0], fg(if sel { 0.35 } else { 0.15 }));
+        let points = match drag {
+            Some(d) if d.note == i => d.points.clone(),
+            _ => curve(item, n, kind).map(|e| e.points.clone()).unwrap_or_default(),
+        };
+        if points.is_empty() {
+            continue;
+        }
+        let line = NoteExpression { note: 0, kind, points };
+        let tone = if sel { color.mix(fg(1.0), 0.45) } else { color };
+        let (a, b) = (x0.max(0.0), x1.min(w));
+        let mut xs: Vec<f32> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).collect();
+        xs.push(b);
+        let path: Vec<[f32; 2]> = xs.iter().map(|&x| [x, expr_y(range, line.value_at(f.beat_at(x) - n.start))]).collect();
+        let mut fill = path.clone();
+        fill.extend([[b, base], [a, base]]);
+        sh = sh.fill(fill, tone.alpha(0.18)).stroke(path, 1.5, tone);
+        let spaced = line.points.windows(2).all(|w| f.x(w[1].at) - f.x(w[0].at) >= 10.0);
+        for p in line.points.iter().filter(|_| spaced) {
+            let x = f.x(n.start + p.at);
+            if (a..=b).contains(&x) {
+                sh = sh.rounded_rect([x - 2.0, expr_y(range, p.value) - 2.0, 4.0, 4.0], 2.0, fg(0.8));
+            }
+        }
+    }
+    sh.view_box(w, LANE_H)
+}
+
 fn keys_drag(s: &mut State, d: &mut Drag) {
     let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
     let f = frame(s, &item, [1.0, d.h]);
@@ -667,6 +827,11 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
         }
         sh = sh.rounded_rect(rect, 3.0, if picked { color.mix(fg(1.0), 0.45) } else { color.mix(fg(1.0), 0.15).alpha(a) });
         sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, row - 2.0], fg(0.6));
+        if let Some(bend) = curve(item, n, Expr::Pitch).filter(|_| x1 > 0.0 && x0 < w) {
+            let (a, b) = (x0.max(0.0), x1.min(w));
+            let path: Vec<[f32; 2]> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).chain([b]).map(|x| [x, y + row * 0.5 - bend.value_at(f.beat_at(x) - n.start) * row]).collect();
+            sh = sh.stroke(path, 1.5, fg(0.85));
+        }
     }
     if let Some([x0, y0, x1, y1]) = s.piano.marquee.filter(|_| s.piano.marquee_roll == view) {
         let rect = [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()];
@@ -792,9 +957,14 @@ fn scale_menu(s: &mut State, tx: &mut Tx) {
 
 fn lane_menu(s: &mut State, tx: &mut Tx) {
     let current = format!("{:?}", s.piano.lane);
-    let menu = LANES.iter().fold(PopupMenu::new(), |m, (lane, name)| m.item(PopupItem::new(format!("{lane:?}"), *name).checked(format!("{lane:?}") == current)));
+    let mut menu = LANES.iter().fold(PopupMenu::new(), |m, (lane, name)| m.item(PopupItem::new(format!("{lane:?}"), *name).checked(format!("{lane:?}") == current)));
+    if s.piano.lane == Lane::Note(Expr::Pitch) {
+        menu = BEND_RANGES.iter().fold(menu.separator(), |m, r| m.item(PopupItem::new(format!("bend-{r}"), format!("Show ±{r} semitones")).checked(s.piano.bend_range == *r)));
+    }
     tx.popup_menu(menu, "piano-lane", |s: &mut State, picked, _| {
-        if let Some(lane) = picked.and_then(|id| LANES.iter().find(|(l, _)| format!("{l:?}") == id)) {
+        if let Some(r) = picked.and_then(|id| id.strip_prefix("bend-").and_then(|r| r.parse().ok())) {
+            s.piano.bend_range = r;
+        } else if let Some(lane) = picked.and_then(|id| LANES.iter().find(|(l, _)| format!("{l:?}") == id)) {
             s.piano.lane = lane.0;
         }
     });
@@ -882,6 +1052,15 @@ pub fn view(s: &State) -> El {
                 .on_drag(move |s: &mut State, d: &mut Drag, _| cc_drag(s, d, n))
                 .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| cc_erase(s, at.x, at.w, n))
         }
+        Lane::Note(kind) => el()
+            .key("piano-expr")
+            .grow(1.0)
+            .h_full()
+            .min_w(0.0)
+            .cursor(Cursor::Crosshair)
+            .child(canvas(expressions(s, item, shown, selected, kind, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
+            .on_drag(move |s: &mut State, d: &mut Drag, _| expr_drag(s, d, kind))
+            .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| expr_erase(s, at.x, at.w, kind)),
     };
     let picker = col()
         .key("piano-lane")
@@ -1049,7 +1228,7 @@ mod tests {
         s.new_midi_item();
         let r = s.item.unwrap();
         let mut item = s.item(r).unwrap().clone();
-        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90 }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90 }];
+        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90, id: 0 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0 }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90, id: 0 }];
         s.set_item("Notes", r, item);
         s.piano.selected = vec![2, 0];
         s.set_key(Some(MusicKey { root: 0, scale: Scale::Major }), true);

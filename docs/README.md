@@ -54,6 +54,12 @@ Own process, in a plugin's FX panel, runs it in a `daw plugin-host` process of i
 
 A plugin with more than one stereo output, such as a drum sampler, shows "Tracks for outputs 3 to N" in the FX tab. It adds a track for each extra pair, after the plugin's track, and each plays its pair through its own effects, fader and sends. The Routing tab shows which plugin a track plays, with a button to stop. Over MCP, it's the `PluginOut` edit.
 
+## Per-note expression
+
+A note can bend, press and brighten on its own while it sounds. In the MIDI editor, pick Note pitch, Note pressure or Note timbre from the lane menu and drag over a note to draw its curve; right click clears it. Selected notes win where notes overlap. The pitch lane shows ±2 semitones by default, widening to ±12 or ±48 to fit what's drawn, and the lane menu sets it. Bends also show as a line across each note in the roll.
+
+Items with expression play as MPE: each note gets a channel of its own from 2 to 16, with its bend (48 semitones each way), channel pressure and CC 74. The built-in synth and sampler follow it, pressure and timbre opening the synth's filter, and so do MPE plugins and external MIDI. A CLAP plugin that prefers CLAP's own note events gets notes that way and the expression as tuning, pressure and brightness note expressions. Recording from an MPE controller keeps each note's expression. Over MCP, it's the `NoteExpression` edit, and the `expression` field of a MIDI take.
+
 ## Automation items
 
 Right click an automation lane for Insert automation item: it covers the time selection, or a bar from where you clicked, and starts as a copy of the line there. Where an item sits, its pattern plays in place of the lane's line. Edit its points like the lane's, drag its tab to move it and its right edge to make it longer, which repeats the pattern. Its tab's menu duplicates it, makes a pooled copy whose pattern follows every edit to the original, stops it repeating, glues it into the line or removes it. Over MCP, items are part of a lane in the `SetAutomation` edit.

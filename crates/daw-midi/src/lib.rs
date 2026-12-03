@@ -1,7 +1,8 @@
 //! MIDI item operations: scales and chords, quantise and transpose, and turning played or
 //! recorded messages into notes.
 
-use daw_core::{Cc, Note};
+use daw_core::expression::PITCH_RANGE;
+use daw_core::{Cc, Expr, ExprPoint, Note, NoteExpression};
 
 pub use daw_core::scale::{Key, PITCH_CLASSES, Scale};
 
@@ -136,36 +137,99 @@ pub fn sort(notes: &mut Vec<Note>) -> Vec<usize> {
 pub struct Played {
     pub notes: Vec<Note>,
     pub cc: Vec<Cc>,
+    /// Per-note expression from an MPE controller: pitch bend, pressure and CC 74 on a note's
+    /// own channel.
+    pub expression: Vec<NoteExpression>,
+}
+
+/// A note being held while recording, with what its channel did meanwhile.
+struct Held {
+    channel: u8,
+    pitch: u8,
+    start: i64,
+    velocity: u8,
+    points: Vec<(Expr, i64, f32)>,
+}
+
+/// The per-note expression an MPE member channel's message carries.
+fn per_note(message: [u8; 3]) -> Option<(Expr, f32)> {
+    let [status, a, b] = message;
+    if status & 0x0F == 0 {
+        return None;
+    }
+    match status & 0xF0 {
+        0xE0 => Some((Expr::Pitch, (((b as i32 & 0x7F) << 7 | (a as i32 & 0x7F)) - 8192) as f32 / 8192.0 * PITCH_RANGE)),
+        0xD0 => Some((Expr::Pressure, (a & 0x7F) as f32 / 127.0)),
+        0xB0 if a == 74 => Some((Expr::Timbre, (b & 0x7F) as f32 / 127.0)),
+        _ => None,
+    }
+}
+
+/// The smallest change in each kind of expression worth a point of its own.
+fn step(kind: Expr) -> f32 {
+    match kind {
+        Expr::Pitch => 0.02,
+        Expr::Pressure | Expr::Timbre => 0.004,
+    }
 }
 
 /// Turn recorded messages, each at a timeline frame, into notes and controllers in beats as
 /// `beats` gives them for a frame, one [`Played`] per loop pass. Without a loop there is one pass ending at `end`;
 /// with one, the playhead jumping back starts a new pass and held notes close at the loop end.
 /// Messages before `from` in the first pass are the count-in: only their controller values
-/// are kept, set at `from`.
+/// are kept, set at `from`. Bend, pressure and CC 74 on channels 2 to 16 are MPE: they become
+/// expression on the note held on that channel.
 pub fn passes(events: &[(i64, [u8; 3])], from: i64, end: i64, loop_end: Option<i64>, beats: impl Fn(i64) -> f64) -> Vec<Played> {
     let mut passes = vec![Played::default()];
-    let mut held: [Option<(i64, u8)>; 128] = [None; 128];
+    let mut held: Vec<Held> = Vec::new();
+    let mut channel: [[Option<f32>; 3]; 16] = [[None; 3]; 16];
     let mut chased: Vec<Cc> = Vec::new();
     let mut last = i64::MIN;
-    let close = |notes: &mut Vec<Note>, held: &mut [Option<(i64, u8)>; 128], at: i64| {
-        for (pitch, h) in held.iter_mut().enumerate() {
-            if let Some((start, velocity)) = h.take()
-                && at > start
-            {
-                notes.push(Note { start: beats(start), length: beats(at) - beats(start), pitch: pitch as u8, velocity });
+    let finish = |p: &mut Played, h: Held, at: i64| {
+        if at <= h.start {
+            return;
+        }
+        let mut note = Note { start: beats(h.start), length: beats(at) - beats(h.start), pitch: h.pitch, velocity: h.velocity, id: 0 };
+        if !h.points.is_empty() {
+            note.id = p.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+            for kind in Expr::ALL {
+                let mut points: Vec<ExprPoint> = Vec::new();
+                let all: Vec<_> = h.points.iter().filter(|(k, f, _)| *k == kind && *f < at).collect();
+                for (i, &&(_, f, value)) in all.iter().enumerate() {
+                    let at = (beats(f.max(h.start)) - note.start).max(0.0);
+                    match points.last_mut() {
+                        Some(l) if (at - l.at).abs() < 1e-9 => l.value = value,
+                        Some(l) if (value - l.value).abs() < step(kind) && (i + 1 < all.len() || (value - l.value).abs() < 1e-6) => {}
+                        _ => points.push(ExprPoint { at, value }),
+                    }
+                }
+                if !points.is_empty() {
+                    p.expression.push(NoteExpression { note: note.id, kind, points });
+                }
             }
         }
+        p.notes.push(note);
     };
     for &(frame, message) in events {
         if let Some(b) = loop_end
             && frame < last
         {
-            close(&mut passes.last_mut().expect("one pass").notes, &mut held, b);
+            let p = passes.last_mut().expect("one pass");
+            for h in held.drain(..) {
+                finish(p, h, b);
+            }
             passes.push(Played::default());
         }
         last = frame;
         let counting_in = frame < from && passes.len() == 1;
+        let ch = (message[0] & 0x0F) as usize;
+        if let Some((kind, value)) = per_note(message) {
+            channel[ch][kind as usize] = Some(value);
+            for h in held.iter_mut().filter(|h| h.channel as usize == ch) {
+                h.points.push((kind, frame, value));
+            }
+            continue;
+        }
         if let Some(cc) = Cc::from_message(beats(frame.max(from)), message) {
             if counting_in {
                 chased.retain(|c| c.controller != cc.controller);
@@ -183,17 +247,20 @@ pub fn passes(events: &[(i64, [u8; 3])], from: i64, end: i64, loop_end: Option<i
         if !matches!(kind, 0x80 | 0x90) {
             continue;
         }
-        let pitch = (pitch & 0x7F) as usize;
-        if let Some((start, v)) = held[pitch].take()
-            && frame > start
-        {
-            passes.last_mut().expect("one pass").notes.push(Note { start: beats(start), length: beats(frame) - beats(start), pitch: pitch as u8, velocity: v });
+        let pitch = pitch & 0x7F;
+        if let Some(i) = held.iter().position(|h| h.pitch == pitch && h.channel as usize == ch) {
+            let h = held.remove(i);
+            finish(passes.last_mut().expect("one pass"), h, frame);
         }
         if kind == 0x90 && velocity > 0 {
-            held[pitch] = Some((frame, velocity & 0x7F));
+            let points = if ch == 0 { Vec::new() } else { Expr::ALL.into_iter().filter_map(|k| Some((k, frame, channel[ch][k as usize]?))).collect() };
+            held.push(Held { channel: ch as u8, pitch, start: frame, velocity: velocity & 0x7F, points });
         }
     }
-    close(&mut passes.last_mut().expect("one pass").notes, &mut held, loop_end.unwrap_or(end));
+    let p = passes.last_mut().expect("one pass");
+    for h in held.drain(..) {
+        finish(p, h, loop_end.unwrap_or(end));
+    }
     let first = &mut passes[0];
     let mut cc = chased;
     cc.append(&mut first.cc);
@@ -210,7 +277,7 @@ mod tests {
     use super::*;
 
     fn n(start: f64, pitch: u8) -> Note {
-        Note { start, length: 1.0, pitch, velocity: 100 }
+        Note { start, length: 1.0, pitch, velocity: 100, id: 0 }
     }
 
     #[test]
@@ -270,5 +337,37 @@ mod tests {
         assert_eq!(p[1].notes.iter().map(|n| (n.start, n.length, n.pitch)).collect::<Vec<_>>(), vec![(0.4, 0.5, 67)]);
         let once = passes(&[ev(200, true, 48)], 100, 500, None, |f| (f - 100) as f64 / 100.0);
         assert_eq!((once[0].notes[0].start, once[0].notes[0].length), (1.0, 3.0));
+    }
+
+    #[test]
+    fn an_mpe_controller_records_each_notes_own_bend_pressure_and_timbre() {
+        let bend = |semis: f32| {
+            let v = (8192.0 + semis / PITCH_RANGE * 8192.0) as u16;
+            [0xE1, (v & 0x7F) as u8, (v >> 7) as u8]
+        };
+        let events = [
+            (0, [0xD1, 20, 0]),
+            (0, [0x91, 60, 100]),
+            (0, [0x92, 64, 90]),
+            (50, bend(2.0)),
+            (100, bend(2.0)),
+            (100, [0xB2, 74, 127]),
+            (100, [0xB0, 1, 30]),
+            (200, [0x81, 60, 0]),
+            (200, [0x82, 64, 0]),
+        ];
+        let p = passes(&events, 0, 400, None, |f| f as f64 / 100.0);
+        let p = &p[0];
+        assert_eq!(p.cc.len(), 1, "the master channel's mod wheel stays a controller");
+        let c = p.notes.iter().find(|n| n.pitch == 60).unwrap();
+        let e = p.notes.iter().find(|n| n.pitch == 64).unwrap();
+        assert!(c.id != 0 && e.id != 0 && c.id != e.id);
+        let curve = |id, kind| p.expression.iter().find(|x| x.note == id && x.kind == kind).cloned();
+        let pitch = curve(c.id, Expr::Pitch).expect("the first note bent");
+        assert!((pitch.value_at(1.0) - 2.0).abs() < 0.01);
+        assert_eq!(pitch.points.len(), 1, "an unchanged value isn't written twice");
+        assert!((curve(c.id, Expr::Pressure).unwrap().value_at(0.0) - 20.0 / 127.0).abs() < 1e-6, "pressure sent before the note is its first value");
+        assert!(curve(e.id, Expr::Pitch).is_none(), "the bend was on the other note's channel");
+        assert!((curve(e.id, Expr::Timbre).unwrap().value_at(1.5) - 1.0).abs() < 1e-6);
     }
 }
