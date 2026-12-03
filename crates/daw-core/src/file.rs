@@ -47,7 +47,7 @@ mod tests {
         let mut a = p.new_track();
         let b = p.new_track();
         a.fx.push(FxSlot::plugin("EQ", PluginFormat::Clap, crate::plugin::PluginRef::new("com.example.eq", "", None)));
-        a.sends.push(TrackSend { to: b.id, level_db: -6.0, pre_fader: false });
+        a.sends.push(TrackSend { level_db: -6.0, ..TrackSend::new(b.id) });
         p.tracks.push(a);
         p.tracks.push(b);
         p.tempo.bpm = 128.0;

@@ -630,9 +630,14 @@ impl Processor {
             };
             let (slot, parent) = (node.slot, node.parent);
             let mut peak = [0.0f32; 2];
+            run_chain(&mut node.fx, &mut g.buffers[slot][..n * 2], watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
+            if node.audible {
+                for s in node.sends.iter().filter(|s| s.pre) {
+                    mix_into(&mut g.buffers, slot, s.slot, n, s.gain);
+                }
+            }
             {
                 let buf = &mut g.buffers[slot][..n * 2];
-                run_chain(&mut node.fx, buf, watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
                 let step = 1.0 / n as f32;
                 for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                     let u = i as f32 * step;
@@ -645,19 +650,14 @@ impl Processor {
             let held = &mut self.peaks[slot];
             held[0] = held[0].max(peak[0]);
             held[1] = held[1].max(peak[1]);
-            match parent {
-                Some(p) if p != slot => {
-                    let (src, dst) = if slot < p {
-                        let (lo, hi) = g.buffers.split_at_mut(p);
-                        (&lo[slot], &mut hi[0])
-                    } else {
-                        let (lo, hi) = g.buffers.split_at_mut(slot);
-                        (&hi[0], &mut lo[p])
-                    };
-                    for i in 0..n * 2 {
-                        dst[i] += src[i];
-                    }
+            let node = &g.nodes[k];
+            if node.audible {
+                for s in node.sends.iter().filter(|s| !s.pre) {
+                    mix_into(&mut g.buffers, slot, s.slot, n, s.gain);
                 }
+            }
+            match parent {
+                Some(p) if p != slot => mix_into(&mut g.buffers, slot, p, n, [1.0; 2]),
                 _ => {
                     for (i, s) in mix.iter_mut().enumerate() {
                         *s += g.buffers[slot][i];
@@ -758,5 +758,23 @@ impl Processor {
             self.shared.fresh.store(true, Ordering::Release);
         }
         self.was_active = active;
+    }
+}
+
+/// Add `from`'s first `n` frames, scaled by `gain`, into `to`.
+fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usize, gain: [f32; 2]) {
+    if from == to {
+        return;
+    }
+    let (src, dst) = if from < to {
+        let (lo, hi) = buffers.split_at_mut(to);
+        (&lo[from], &mut hi[0])
+    } else {
+        let (lo, hi) = buffers.split_at_mut(from);
+        (&hi[0], &mut lo[to])
+    };
+    for (d, s) in dst[..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0) {
+        d[0] += s[0] * gain[0];
+        d[1] += s[1] * gain[1];
     }
 }

@@ -89,3 +89,26 @@ fn offsets_and_tempo() {
     track(&mut p, vec![item, muted]);
     check("offset", &p, &[tone("a", 1.5, 260.0, 0.9)]);
 }
+
+#[test]
+fn sends_reach_their_bus_before_or_after_the_fader() {
+    let clips: HashMap<PathBuf, Arc<Clip>> = [tone("a", 1.0, 220.0, 0.5)].into_iter().map(|c| (c.path.clone(), c)).collect();
+    let render = |p: &Project| daw_engine::render(p, RATE, &Default::default(), |q| clips.get(q).cloned(), |_| {});
+    let mut dry = Project::default();
+    track(&mut dry, vec![Item::audio("a", 0.0, 1.0)]);
+    let want = render(&dry);
+    let mut p = Project::default();
+    let bus = track(&mut p, vec![]);
+    let src = track(&mut p, vec![Item::audio("a", 0.0, 1.0)]);
+    let t = p.track_mut(src).unwrap();
+    t.volume_db = daw_core::mix::MIN_DB;
+    t.sends.push(daw_core::TrackSend { pre_fader: true, ..daw_core::TrackSend::new(bus) });
+    let pre = render(&p);
+    assert_eq!(pre.len(), want.len());
+    assert!(pre.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-5), "a pre-fader send ignores the fader");
+    p.track_mut(src).unwrap().sends[0].pre_fader = false;
+    assert!(render(&p).iter().all(|s| s.abs() < 1e-6), "a post-fader send follows it");
+    p.track_mut(src).unwrap().volume_db = 0.0;
+    p.track_mut(bus).unwrap().mute = true;
+    assert!(render(&p).iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-5), "a muted bus drops the send, not the track");
+}

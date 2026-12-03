@@ -118,7 +118,23 @@ impl FxSlot {
 pub struct TrackSend {
     pub to: TrackId,
     pub level_db: f32,
+    /// Taken after the effects but before the track's fader and pan, so it ignores them.
     pub pre_fader: bool,
+    /// Where the send sits between the receiving track's left and right.
+    #[serde(default, skip_serializing_if = "is_zero32")]
+    pub pan: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute: bool,
+}
+
+impl TrackSend {
+    pub fn new(to: TrackId) -> Self {
+        TrackSend { to, level_db: 0.0, pre_fader: false, pan: 0.0, mute: false }
+    }
+}
+
+fn is_zero32(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// A MIDI note. `start` and `length` are in beats from the start of its source.
@@ -678,6 +694,57 @@ impl Project {
             at = self.track(p).and_then(|t| t.parent);
         }
         false
+    }
+
+    /// Whether `from`'s sound reaches `to`, through folders and sends.
+    pub fn feeds(&self, from: TrackId, to: TrackId) -> bool {
+        let mut seen = vec![from];
+        let mut k = 0;
+        while let Some(&at) = seen.get(k) {
+            k += 1;
+            if at == to {
+                return true;
+            }
+            let Some(t) = self.track(at) else { continue };
+            for next in t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)) {
+                if !seen.contains(&next) {
+                    seen.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    /// Track indices in the order their sound is worked out: each after every track that feeds
+    /// it through a folder or a send.
+    pub fn process_order(&self) -> Vec<usize> {
+        let n = self.tracks.len();
+        let outs = |t: &Track| -> Vec<usize> {
+            let mut v: Vec<usize> = t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).filter_map(|id| self.index_of(id)).filter(|&j| self.tracks[j].id != t.id).collect();
+            v.dedup();
+            v
+        };
+        let edges: Vec<Vec<usize>> = self.tracks.iter().map(outs).collect();
+        let mut waiting = vec![0usize; n];
+        for e in &edges {
+            for &j in e {
+                waiting[j] += 1;
+            }
+        }
+        let mut order: Vec<usize> = Vec::with_capacity(n);
+        let mut ready: Vec<usize> = (0..n).rev().filter(|&i| waiting[i] == 0).collect();
+        while let Some(i) = ready.pop() {
+            order.push(i);
+            for &j in edges[i].iter().rev() {
+                waiting[j] -= 1;
+                if waiting[j] == 0 {
+                    ready.push(j);
+                }
+            }
+        }
+        let left: Vec<usize> = (0..n).filter(|i| !order.contains(i)).collect();
+        order.extend(left);
+        order
     }
 
     pub fn is_folder(&self, id: TrackId) -> bool {

@@ -58,6 +58,14 @@ pub struct Node {
     pub volume_db: f32,
     pub pan: f32,
     pub auto: Vec<Auto>,
+    pub sends: Vec<Send>,
+}
+
+/// A copy of a track's sound into a track worked out after it.
+pub struct Send {
+    pub slot: usize,
+    pub gain: [f32; 2],
+    pub pre: bool,
 }
 
 /// An automation lane the audio thread plays: volume, pan, mute, or a built-in effect's
@@ -251,6 +259,10 @@ impl ClickSpec {
 
 pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Graph {
     let count = project.tracks.len().min(MAX_TRACKS);
+    let mut rank = vec![usize::MAX; project.tracks.len()];
+    for (k, i) in project.process_order().into_iter().enumerate() {
+        rank[i] = k;
+    }
     let mut nodes: Vec<(usize, Node)> = project.tracks[..count]
         .iter()
         .enumerate()
@@ -304,10 +316,21 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             });
             let fx = chain(&t.fx, sample_rate, project.tempo.bpm, plugins);
             let auto = autos(t, &fx);
-            (project.depth(t.id), Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto })
+            let sends = t
+                .sends
+                .iter()
+                .filter(|s| !s.mute)
+                .filter_map(|s| {
+                    let to = project.index_of(s.to).filter(|&j| j < count && rank[j] > rank[slot])?;
+                    let g = mix::db_to_gain(s.level_db);
+                    let [l, r] = mix::pan_gains(s.pan);
+                    Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader })
+                })
+                .collect();
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends })
         })
         .collect();
-    nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
+    nodes.sort_by_key(|n| n.0);
     let g = mix::db_to_gain(project.master.volume_db);
     let [l, r] = mix::pan_gains(project.master.pan);
     let repeat = project.repeat_range();

@@ -3,6 +3,7 @@ use crate::app::{Dock, State};
 use crate::kit::{self, empty_state, icon, meter, stat, well};
 use crate::theme::*;
 use daw_engine::BANDS;
+use daw_core::Edit;
 use rune_ui::{Color, El, PopupItem, PopupMenu, Tx, col, el, row, text};
 
 const MASTER_H: f32 = 170.0;
@@ -101,8 +102,93 @@ fn routing(s: &State) -> El {
         .child(kit::caption("Output"))
         .child(line(&t.name, out, color))
         .child(kit::caption("Sends"))
-        .children(t.sends.iter().map(|snd| line(&t.name, format!("{} at {:.1} dB", s.project.track(snd.to).map(|x| x.name.as_str()).unwrap_or("?"), snd.level_db), color)))
+        .children((0..t.sends.len()).map(|k| send_row(s, t, k)))
         .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT())))
+        .child(row().child(kit::text_button("add-send", "Add send…", None).on_press_tx({
+            let id = t.id;
+            move |s: &mut State, tx: &mut Tx| add_send_menu(s, id, tx)
+        })))
+        .children(receives(s, t.id))
+}
+
+/// The tracks sending to `id`.
+fn receives(s: &State, id: daw_core::TrackId) -> Option<El> {
+    let from: Vec<&daw_core::Track> = s.project.tracks.iter().filter(|t| t.sends.iter().any(|x| x.to == id)).collect();
+    (!from.is_empty()).then(|| {
+        col().gap(8.0).child(kit::caption("Receives")).children(from.into_iter().map(|t| {
+            let snd = t.sends.iter().find(|x| x.to == id).expect("filtered");
+            row().gap(10.0).center_y().child(kit::dot(rgb(t.color), 7.0)).child(text(t.name.clone()).font(BODY).color(TEXT_2())).child(text(format!("{} {}", kit::scale::db_text(snd.level_db), if snd.pre_fader { "pre" } else { "post" })).font(MONO).color(DIM()))
+        }))
+    })
+}
+
+/// Send `k` of track `t`: where it goes, its level and pan, pre or post fader, mute, remove.
+fn send_row(s: &State, t: &daw_core::Track, k: usize) -> El {
+    let (id, snd) = (t.id, t.sends[k].clone());
+    let to = s.project.track(snd.to);
+    let name = to.map(|x| x.name.clone()).unwrap_or_else(|| "?".into());
+    let set = move |s: &State, f: &dyn Fn(&mut daw_core::TrackSend)| {
+        let mut sends = s.project.track(id).map(|t| t.sends.clone()).unwrap_or_default();
+        if let Some(x) = sends.get_mut(k) {
+            f(x);
+        }
+        Edit::SetSends { id, sends }
+    };
+    let key = format!("send-{}-{}", id.0, snd.to.0);
+    let level = kit::drag_number(
+        &format!("{key}-level"),
+        snd.level_db as f64,
+        kit::NumberRange { per_point: 0.25, min: daw_core::mix::MIN_DB.max(-80.0) as f64, max: daw_core::mix::MAX_DB as f64, reset: 0.0 },
+        row().w(76.0).h(26.0).px(8.0).center_y().radius(6.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(text(kit::scale::db_text(snd.level_db)).font(MONO).color(TEXT())),
+        &format!("Send to {name} level"),
+        move |s: &mut State, v, g| {
+            let e = set(s, &|x| x.level_db = if v <= -80.0 { daw_core::mix::MIN_DB } else { v as f32 });
+            s.gesture("Send level", e, g)
+        },
+    );
+    let pan = kit::pan_knob(&format!("{key}-pan"), snd.pan, rgb(t.color), &format!("Send to {name} pan"), move |s: &mut State, v, g| {
+        let e = set(s, &|x| x.pan = v);
+        s.gesture("Send pan", e, g)
+    });
+    let pre = kit::chip(&format!("{key}-pre"), "Pre", snd.pre_fader, AMBER(), "Pre-fader send", 40.0).on_press(move |s: &mut State| {
+        let e = set(s, &|x| x.pre_fader = !x.pre_fader);
+        s.edit("Send pre-fader", e)
+    });
+    let mute = kit::chip(&format!("{key}-mute"), "M", snd.mute, REC(), "Mute send", 28.0).on_press(move |s: &mut State| {
+        let e = set(s, &|x| x.mute = !x.mute);
+        s.edit("Mute send", e)
+    });
+    let remove = kit::ghost_button(&format!("{key}-remove"), icon::CLOSE, 26.0, &format!("Remove send to {name}")).on_press(move |s: &mut State| {
+        let sends = s.project.track(id).map(|t| t.sends.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| x.clone()).collect()).unwrap_or_default();
+        s.edit("Remove send", Edit::SetSends { id, sends })
+    });
+    row()
+        .gap(10.0)
+        .center_y()
+        .child(kit::dot(to.map(|x| rgb(x.color)).unwrap_or(FAINT()), 7.0))
+        .child(text(name).font(BODY).color(TEXT()).w(140.0).truncate())
+        .child(level)
+        .child(pan)
+        .child(pre)
+        .child(mute)
+        .child(remove)
+}
+
+/// Pick a track for `id` to send to, leaving out ones that would feed back.
+fn add_send_menu(s: &State, id: daw_core::TrackId, tx: &mut Tx) {
+    let Some(t) = s.project.track(id) else { return };
+    let open: Vec<&daw_core::Track> = s.project.tracks.iter().filter(|x| x.id != id && !s.project.feeds(x.id, id) && !t.sends.iter().any(|snd| snd.to == x.id)).collect();
+    let menu = if open.is_empty() {
+        PopupMenu::new().item(PopupItem::new("none", "No other tracks").enabled(false))
+    } else {
+        open.iter().fold(PopupMenu::new(), |m, x| m.item(PopupItem::new(format!("{}", x.id.0), x.name.clone())))
+    };
+    tx.popup_menu(menu, "add-send", move |s: &mut State, picked, _| {
+        let Some(to) = picked.and_then(|p| p.parse().ok()).map(daw_core::TrackId) else { return };
+        let mut sends = s.project.track(id).map(|t| t.sends.clone()).unwrap_or_default();
+        sends.push(daw_core::TrackSend::new(to));
+        s.edit("Add send", Edit::SetSends { id, sends });
+    });
 }
 
 /// The dock's tabs: one per docked panel. Dragging a tab up out of the bar gives its panel a

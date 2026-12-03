@@ -158,6 +158,22 @@ pub fn stretch(s: &mut State) {
     s.edit("Track height", daw_core::Edit::Height { id: b, height: Some(48.0) });
 }
 
+/// A reverb bus fed by the vocal before its fader and the pad after, in the routing panel.
+pub fn routing(s: &mut State) {
+    items(s);
+    let mut bus = s.project.new_track();
+    bus.name = "Reverb bus".into();
+    bus.fx = vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Reverb").expect("built in"))];
+    let id = bus.id;
+    s.edit("Add track", daw_core::Edit::InsertTrack { index: s.project.tracks.len(), track: Box::new(bus) });
+    let (pad, vox) = (s.project.tracks[2].id, s.project.tracks[3].id);
+    let send = |level_db, pre_fader, pan| daw_core::TrackSend { level_db, pre_fader, pan, ..daw_core::TrackSend::new(id) };
+    s.edit("Add send", daw_core::Edit::SetSends { id: vox, sends: vec![send(-4.5, true, 0.0)] });
+    s.edit("Add send", daw_core::Edit::SetSends { id: pad, sends: vec![send(-12.0, false, -0.3)] });
+    s.selected = Some(vox);
+    s.dock = crate::app::Dock::Routing;
+}
+
 /// A file dragged over the bass track before anything is known of it, and one dropped on the
 /// pad track still waiting for its length.
 pub fn loading(s: &mut State) {

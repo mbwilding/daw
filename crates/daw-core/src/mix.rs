@@ -18,8 +18,8 @@ pub fn pan_gains(pan: f32) -> [f32; 2] {
     [p.cos() * k, p.sin() * k]
 }
 
-/// Reaper semantics: mute is inherited from folders; a soloed track keeps its folder path and
-/// its children audible.
+/// Reaper semantics: mute is inherited from folders; a soloed track keeps its children and
+/// everything its sound reaches (its folder path and where it sends) audible.
 pub fn audible(project: &Project, id: TrackId) -> bool {
     let Some(track) = project.track(id) else { return false };
     if track.mute || project.tracks.iter().any(|t| t.mute && project.is_ancestor(t.id, id)) {
@@ -28,8 +28,7 @@ pub fn audible(project: &Project, id: TrackId) -> bool {
     if !project.tracks.iter().any(|t| t.solo) {
         return true;
     }
-    track.solo
-        || project.tracks.iter().any(|t| t.solo && (project.is_ancestor(t.id, id) || project.is_ancestor(id, t.id)))
+    track.solo || project.tracks.iter().any(|t| t.solo && (project.is_ancestor(t.id, id) || project.feeds(t.id, id)))
 }
 
 #[cfg(test)]
@@ -98,6 +97,16 @@ mod tests {
         p.track_mut(child).unwrap().solo = true;
         assert!(audible(&p, folder));
         assert!(audible(&p, child));
+        assert!(!audible(&p, other));
+    }
+
+    #[test]
+    fn solo_keeps_where_a_track_sends_audible() {
+        let (mut p, [a, bus, other]) = three();
+        p.tracks[0].sends.push(crate::project::TrackSend::new(bus));
+        p.tracks[0].solo = true;
+        assert!(audible(&p, a));
+        assert!(audible(&p, bus));
         assert!(!audible(&p, other));
     }
 }

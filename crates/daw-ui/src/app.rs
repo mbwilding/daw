@@ -1348,6 +1348,7 @@ pub fn run(options: Options) {
             ("about", |s| s.about = Some(1)),
             ("loading", crate::demo::loading),
             ("stretch", crate::demo::stretch),
+            ("routing", crate::demo::routing),
             ("inline", |s| {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });

@@ -23,6 +23,8 @@ pub enum Edit {
     Collapse { id: TrackId, on: bool },
     /// Set how tall a track's row is in the arrange view, in points, or `None` for the default.
     Height { id: TrackId, height: Option<f32> },
+    /// A track's sends: copies of its sound to other tracks, before or after its fader.
+    SetSends { id: TrackId, sends: Vec<crate::project::TrackSend> },
     /// Replace the FX chain of a track, or of the master with `None`.
     SetFx { owner: Option<TrackId>, fx: Vec<crate::project::FxSlot> },
     MasterVolume { db: f32 },
@@ -89,6 +91,7 @@ impl Edit {
     pub fn remove_track(project: &Project, id: TrackId) -> Edit {
         let parent = project.track(id).and_then(|t| t.parent);
         let mut steps: Vec<Edit> = project.children(id).map(|c| Edit::Parent { id: c.id, parent }).collect();
+        steps.extend(project.tracks.iter().filter(|t| t.sends.iter().any(|s| s.to == id)).map(|t| Edit::SetSends { id: t.id, sends: t.sends.iter().filter(|s| s.to != id).cloned().collect() }));
         steps.push(Edit::RemoveTrack { id });
         Edit::Batch(steps)
     }
@@ -308,9 +311,24 @@ impl Edit {
             Edit::Color { id, color } => swap(p, id, |t| &mut t.color, color, |id, color| Edit::Color { id, color })?,
             Edit::Collapse { id, on } => swap(p, id, |t| &mut t.collapsed, on, |id, on| Edit::Collapse { id, on })?,
             Edit::Height { id, height } => swap(p, id, |t| &mut t.height, height.map(|h| h.clamp(crate::project::MIN_TRACK_H, crate::project::MAX_TRACK_H)), |id, height| Edit::Height { id, height })?,
+            Edit::SetSends { id, sends } => {
+                let mut kept: Vec<crate::project::TrackSend> = Vec::with_capacity(sends.len());
+                for mut s in sends {
+                    p.track(s.to).ok_or(EditError::NoTrack(s.to))?;
+                    if s.to == id || p.feeds(s.to, id) {
+                        return Err(EditError::Cycle);
+                    }
+                    s.level_db = s.level_db.clamp(crate::mix::MIN_DB, crate::mix::MAX_DB);
+                    s.pan = s.pan.clamp(-1.0, 1.0);
+                    if !kept.iter().any(|k| k.to == s.to) {
+                        kept.push(s);
+                    }
+                }
+                swap(p, id, |t| &mut t.sends, kept, |id, sends| Edit::SetSends { id, sends })?
+            }
             Edit::Parent { id, parent } => {
                 if let Some(to) = parent {
-                    if to == id || p.is_ancestor(id, to) {
+                    if to == id || p.feeds(to, id) {
                         return Err(EditError::Cycle);
                     }
                     p.track(to).ok_or(EditError::NoTrack(to))?;
@@ -518,6 +536,21 @@ mod tests {
             p.tracks.push(t);
         }
         p
+    }
+
+    #[test]
+    fn sends_refuse_loops_and_go_when_their_target_does() {
+        use crate::project::TrackSend;
+        let mut p = with_tracks(3);
+        let (a, b, c) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
+        Edit::SetSends { id: a, sends: vec![TrackSend::new(b), TrackSend::new(b)] }.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[0].sends.len(), 1, "one send per target");
+        Edit::Parent { id: b, parent: Some(c) }.apply(&mut p).unwrap();
+        assert!(matches!(Edit::SetSends { id: c, sends: vec![TrackSend::new(a)] }.apply(&mut p), Err(EditError::Cycle)));
+        assert!(matches!(Edit::Parent { id: c, parent: Some(a) }.apply(&mut p), Err(EditError::Cycle)));
+        assert_eq!(p.process_order(), vec![0, 1, 2]);
+        Edit::remove_track(&p, b).apply(&mut p).unwrap();
+        assert!(p.tracks[0].sends.is_empty());
     }
 
     #[test]
