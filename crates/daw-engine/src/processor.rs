@@ -376,6 +376,8 @@ pub struct Processor {
     /// How long after the callback its audio plays, in nanoseconds.
     out_delay: u64,
     pool: crate::pool::Pool,
+    /// What tracks play straight to each device output pair in the block.
+    direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
 }
 
 impl Processor {
@@ -416,6 +418,7 @@ impl Processor {
             clock: 0,
             out_delay: 0,
             pool: crate::pool::Pool::new(crate::pool::workers()),
+            direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
         }
     }
 
@@ -557,17 +560,25 @@ impl Processor {
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(MAX_BLOCK);
+            for d in self.direct.iter_mut() {
+                d[..n * 2].fill(0.0);
+            }
             self.block(n);
             self.clock += n as i64;
             let dst = &mut out[done * channels..(done + n) * channels];
+            let pairs = (channels / 2).min(crate::graph::OUT_PAIRS);
             for (i, frame) in dst.chunks_exact_mut(channels).enumerate() {
-                let (l, r) = (self.mix[i * 2], self.mix[i * 2 + 1]);
+                let (l, r) = (self.mix[i * 2] + self.direct[0][i * 2], self.mix[i * 2 + 1] + self.direct[0][i * 2 + 1]);
                 if channels == 1 {
                     frame[0] = 0.5 * (l + r);
                 } else {
                     frame[0] = l;
                     frame[1] = r;
                     frame[2..].iter_mut().for_each(|s| *s = 0.0);
+                    for k in 1..pairs {
+                        frame[2 * k] = self.direct[k][i * 2];
+                        frame[2 * k + 1] = self.direct[k][i * 2 + 1];
+                    }
                 }
             }
             done += n;
@@ -768,6 +779,10 @@ impl Processor {
                     Some(p) if p != slot => mix_into(&mut g.buffers, slot, p, n, [1.0; 2], node.out_delay.as_mut()),
                     _ => {
                         let src = &g.buffers[slot][..n * 2];
+                        let mix: &mut [f32] = match node.hw {
+                            Some(k) => &mut self.direct[k][offset * 2..(offset + n) * 2],
+                            None => &mut *mix,
+                        };
                         match node.out_delay.as_mut() {
                             Some(d) => {
                                 for (m, f) in mix.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {

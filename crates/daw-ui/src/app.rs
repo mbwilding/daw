@@ -1213,6 +1213,13 @@ pub fn run(options: Options) {
                 demo_tracks(s);
                 s.screen = Screen::Mixer;
             }),
+            ("mixer-routing", |s| {
+                crate::demo::routing(s);
+                s.screen = Screen::Mixer;
+                if let Some(t) = s.project.tracks.last() {
+                    s.edit("Output", daw_core::Edit::Output { id: t.id, output: Some(1) });
+                }
+            }),
             ("analyser", |s| {
                 s.dock = Dock::Analyser;
                 for (i, l) in s.lives.spectrum.iter().enumerate() {

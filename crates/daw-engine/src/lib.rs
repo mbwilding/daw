@@ -14,7 +14,7 @@ mod stream;
 
 pub use analyser::{Analysis, BANDS, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
-pub use graph::{MAX_BLOCK, MAX_TRACKS};
+pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
 pub use processor::{Feed, LiveMidi, Processor};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
 pub use render::{TAIL_SECS, render, render_range};
@@ -749,6 +749,34 @@ mod tests {
         let mut q = p.clone();
         daw_core::Edit::remove_track(&p, kick_id).apply(&mut q).unwrap();
         assert_eq!(q.tracks[0].fx[0].sidechain, None, "removing the key's track lets go of it");
+    }
+
+    #[test]
+    fn a_track_sent_to_outputs_three_and_four_skips_its_folder_and_the_master() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let folder = p.new_track();
+        let folder_id = folder.id;
+        p.tracks.push(folder);
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
+        t.parent = Some(folder_id);
+        t.output = Some(1);
+        p.tracks.push(t);
+        p.master.volume_db = -60.0;
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(dc.clone()));
+        engine.play();
+        let mut out = vec![0.0f32; 4 * 4_800];
+        for _ in 0..3 {
+            proc.process(&mut out, 4);
+        }
+        let frame = &out[4 * 4_000..4 * 4_001];
+        assert_eq!(&frame[..2], &[0.0, 0.0], "nothing through the master");
+        assert!((frame[2] - 0.25 * daw_core::mix::pan_gains(0.0)[0]).abs() < 1e-4, "{frame:?}");
+        let mut stereo = vec![0.0f32; 2 * 4_800];
+        proc.process(&mut stereo, 2);
+        assert_eq!(peak(&stereo), 0.0, "a stereo device has no outputs 3 and 4");
     }
 
     #[test]

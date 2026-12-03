@@ -27,6 +27,9 @@ pub enum Edit {
     Freeze { id: TrackId, frozen: Option<crate::freeze::Frozen> },
     /// What moving a track's controls while it plays does to its automation.
     AutoMode { id: TrackId, mode: crate::automation::Mode },
+    /// Play a track straight to a device output pair (0 is outputs 1 and 2), past its folder
+    /// and the master, or back through them with `None`.
+    Output { id: TrackId, output: Option<u16> },
     /// A track's sends: copies of its sound to other tracks, before or after its fader.
     SetSends { id: TrackId, sends: Vec<crate::project::TrackSend> },
     /// Replace the FX chain of a track, or of the master with `None`.
@@ -326,6 +329,7 @@ impl Edit {
             Edit::Height { id, height } => swap(p, id, |t| &mut t.height, height.map(|h| h.clamp(crate::project::MIN_TRACK_H, crate::project::MAX_TRACK_H)), |id, height| Edit::Height { id, height })?,
             Edit::Freeze { id, frozen } => swap(p, id, |t| &mut t.frozen, frozen, |id, frozen| Edit::Freeze { id, frozen })?,
             Edit::AutoMode { id, mode } => swap(p, id, |t| &mut t.auto_mode, mode, |id, mode| Edit::AutoMode { id, mode })?,
+            Edit::Output { id, output } => swap(p, id, |t| &mut t.output, output, |id, output| Edit::Output { id, output })?,
             Edit::SetSends { id, sends } => {
                 let mut kept: Vec<crate::project::TrackSend> = Vec::with_capacity(sends.len());
                 for mut s in sends {

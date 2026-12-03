@@ -9,6 +9,20 @@ fn item(id: &str, title: &str) -> PopupItem {
     PopupItem::new(id, title)
 }
 
+/// Where a track can play: through its folder and the master, or straight to a device output
+/// pair the device has.
+fn outputs(s: &State) -> Vec<(String, String)> {
+    let channels = s.engine.as_ref().map_or(2, |e| e.info().channels as usize);
+    let pairs = (channels / 2).clamp(1, daw_engine::OUT_PAIRS);
+    let current = s.selected.and_then(|id| s.project.track(id)).and_then(|t| t.output).map_or(0, |k| k as usize + 1);
+    std::iter::once(("output-master".to_string(), "Master".to_string())).chain((0..pairs.max(current)).map(|k| (format!("output-{k}"), out_name(k as u16)))).collect()
+}
+
+/// A device output pair's name, such as "Out 3/4".
+pub fn out_name(k: u16) -> String {
+    format!("Out {}/{}", 2 * k + 1, 2 * k + 2)
+}
+
 /// The item with the first key bound to it.
 fn keyed(s: &State, i: PopupItem) -> PopupItem {
     match crate::keys::shortcut(&s.settings, i.id()) {
@@ -78,6 +92,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 PopupMenu::picker(daw_core::Mode::ALL.map(|m| (format!("auto-mode-{}", m.label().to_lowercase()), m.label().to_string())), &format!("auto-mode-{}", track.map_or(daw_core::Mode::Read, |t| t.auto_mode).label().to_lowercase())),
                 has,
             )
+            .submenu_enabled("Output", PopupMenu::picker(outputs(s), &track.and_then(|t| t.output).map_or("output-master".to_string(), |k| format!("output-{k}"))), has)
             .item(item("freeze", "Freeze").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
             .item(item("delete", "Delete").enabled(has))
             .separator()
@@ -201,6 +216,7 @@ pub enum Cmd {
     MidiChannel(u8),
     Instrument(Option<&'static str>),
     AutoMode(daw_core::Mode),
+    Output(Option<u16>),
     Freeze,
     /// Open the recent project at this place in the list.
     Recent(usize),
@@ -277,6 +293,8 @@ impl Cmd {
             "out-none" => Cmd::MidiOut(None),
             "inst-none" => Cmd::Instrument(None),
             "freeze" => Cmd::Freeze,
+            "output-master" => Cmd::Output(None),
+            o if o.starts_with("output-") => Cmd::Output(Some(o[7..].parse().ok()?)),
             m if m.starts_with("auto-mode-") => Cmd::AutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[10..]))?),
             "inst-synth" => Cmd::Instrument(Some("synth")),
             "inst-sampler" => Cmd::Instrument(Some("sampler")),
@@ -454,6 +472,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Lanes => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
                 Cmd::Freeze => s.toggle_freeze(t.id),
                 Cmd::AutoMode(mode) => s.edit("Automation mode", Edit::AutoMode { id: t.id, mode }),
+                Cmd::Output(output) => s.edit("Output", Edit::Output { id: t.id, output }),
                 Cmd::MidiOut(None) => s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: None }),
                 Cmd::MidiOut(Some(port)) => {
                     let channel = t.midi_out.as_ref().map_or(0, |o| o.channel);

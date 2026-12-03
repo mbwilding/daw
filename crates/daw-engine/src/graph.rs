@@ -71,7 +71,12 @@ pub struct Node {
     pub latency: usize,
     /// Effects driven by another track's sound.
     pub keys: Vec<Key>,
+    /// The device output pair it plays straight to, past the master.
+    pub hw: Option<usize>,
 }
+
+/// Device output pairs a track can play straight to.
+pub const OUT_PAIRS: usize = 8;
 
 /// An effect in a chain keyed from another track: its slot, and the track's slot.
 pub struct Key {
@@ -166,6 +171,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && x.monitor == y.monitor
             && x.input == y.input
             && x.midi_out == y.midi_out
+            && x.output == y.output
             && x.instrument == y.instrument
             && x.items == y.items
             && x.automation == y.automation
@@ -494,7 +500,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         .map(|(slot, t)| {
             let g = mix::db_to_gain(t.volume_db);
             let [l, r] = mix::pan_gains(t.pan);
-            let parent = t.parent.and_then(|p| project.index_of(p)).filter(|&p| p < count);
+            let hw = t.output.map(|k| k as usize).filter(|&k| k < OUT_PAIRS);
+            let parent = t.parent.and_then(|p| project.index_of(p)).filter(|&p| p < count && hw.is_none());
             let frames = |secs: f64| (secs * sample_rate).round() as i64;
             let items = t
                 .items
@@ -564,7 +571,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);

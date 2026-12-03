@@ -106,7 +106,7 @@ fn routing(s: &State) -> El {
         .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT())))
         .child(row().child(kit::text_button("add-send", "Add send…", None).on_press_tx({
             let id = t.id;
-            move |s: &mut State, tx: &mut Tx| add_send_menu(s, id, tx)
+            move |s: &mut State, tx: &mut Tx| add_send_menu(s, id, "add-send", tx)
         })))
         .children(receives(s, t.id))
 }
@@ -175,7 +175,7 @@ fn send_row(s: &State, t: &daw_core::Track, k: usize) -> El {
 }
 
 /// Pick a track for `id` to send to, leaving out ones that would feed back.
-fn add_send_menu(s: &State, id: daw_core::TrackId, tx: &mut Tx) {
+pub(crate) fn add_send_menu(s: &State, id: daw_core::TrackId, anchor: &str, tx: &mut Tx) {
     let Some(t) = s.project.track(id) else { return };
     let open: Vec<&daw_core::Track> = s.project.tracks.iter().filter(|x| x.id != id && !s.project.feeds(x.id, id) && !t.sends.iter().any(|snd| snd.to == x.id)).collect();
     let menu = if open.is_empty() {
@@ -183,7 +183,7 @@ fn add_send_menu(s: &State, id: daw_core::TrackId, tx: &mut Tx) {
     } else {
         open.iter().fold(PopupMenu::new(), |m, x| m.item(PopupItem::new(format!("{}", x.id.0), x.name.clone())))
     };
-    tx.popup_menu(menu, "add-send", move |s: &mut State, picked, _| {
+    tx.popup_menu(menu, anchor.to_string(), move |s: &mut State, picked, _| {
         let Some(to) = picked.and_then(|p| p.parse().ok()).map(daw_core::TrackId) else { return };
         let mut sends = s.project.track(id).map(|t| t.sends.clone()).unwrap_or_default();
         sends.push(daw_core::TrackSend::new(to));

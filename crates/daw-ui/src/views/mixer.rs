@@ -77,6 +77,9 @@ pub fn format_color(f: PluginFormat) -> Color {
 }
 
 fn subtitle(p: &Project, t: &Track) -> String {
+    if let Some(k) = t.output {
+        return format!("To {}", menus::out_name(k));
+    }
     let n = p.children(t.id).count();
     match (n, t.parent.and_then(|id| p.track(id))) {
         (0, None) => "Track".into(),
@@ -85,7 +88,8 @@ fn subtitle(p: &Project, t: &Track) -> String {
     }
 }
 
-/// A routing link: from a strip to its folder or the master, or a send.
+/// A routing link: from a strip to its folder or the master, or a send. A track playing
+/// straight to a device output has no output wire.
 struct Wire {
     from: usize,
     to: Option<usize>,
@@ -97,7 +101,9 @@ fn wires(shown: &[&Track]) -> Vec<Wire> {
     let slot = |id: TrackId| shown.iter().position(|t| t.id == id);
     let mut out = Vec::new();
     for (i, t) in shown.iter().enumerate() {
-        out.push(Wire { from: i, to: t.parent.and_then(slot), send: false, color: rgb(t.color) });
+        if t.output.is_none() {
+            out.push(Wire { from: i, to: t.parent.and_then(slot), send: false, color: rgb(t.color) });
+        }
         for s in &t.sends {
             if let Some(to) = slot(s.to) {
                 out.push(Wire { from: i, to: Some(to), send: true, color: rgb(t.color) });
@@ -197,16 +203,74 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
     col().gap(4.0).h(g.inserts as f32 * 28.0 + 14.0).child(caption("Inserts")).child(list)
 }
 
-fn send_list(p: &Project, t: Option<&Track>, color: Color) -> El {
+/// The strip's sends: drag one for its level, right click it for the rest, + for another.
+fn send_list(s: &State, t: Option<&Track>, color: Color, base: &str) -> El {
+    let p = &s.project;
     let sends = t.map(|t| t.sends.as_slice()).unwrap_or(&[]);
-    col().gap(4.0).h(62.0).child(caption("Sends")).children(sends.iter().map(|snd| {
-        let frac = scale::fill(snd.level_db).max(0.05);
+    const SHOWN: usize = 2;
+    let add = t.map(|t| {
+        let (id, anchor) = (t.id, format!("{base}-add"));
+        row()
+            .key(anchor.clone())
+            .w(18.0)
+            .h(14.0)
+            .center()
+            .radius(4.0)
+            .hover_fill(fg(0.1))
+            .role("button")
+            .label(format!("Add a send from {}", t.name))
+            .child(text("+").font(SMALL).color(DIM()))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| super::dock::add_send_menu(s, id, &anchor, tx))
+    });
+    let list = sends.iter().enumerate().take(SHOWN).map(|(k, snd)| {
+        let id = t.map(|t| t.id).unwrap_or(TrackId(0));
+        let frac = scale::fill(snd.level_db);
         let name = p.track(snd.to).map(|t| t.name.clone()).unwrap_or_else(|| "?".into());
-        col()
+        let ink = if snd.mute { fg(0.25) } else { color };
+        let tag = format!("{}{}", scale::db_text(snd.level_db), if snd.pre_fader { " pre" } else { "" });
+        let face = col()
+            .w_full()
             .gap(3.0)
-            .child(row().justify_between().child(text(name).font(MONO).color(DIM()).truncate()).child(text(format!("{:.0}", snd.level_db)).font(MONO).color(DIM())))
-            .child(el().w_full().h(4.0).radius(2.0).fill(fg(0.06)).child(el().w_frac(frac).h_full().radius(2.0).fill(color).box_shadow(glow(color, 6.0, 0.8))))
-    }))
+            .child(row().justify_between().gap(4.0).child(text(name.clone()).font(MONO).color(DIM()).truncate().min_w(0.0)).child(text(tag).font(MONO).color(if snd.mute { GHOST() } else { DIM() })))
+            .child(el().w_full().h(4.0).radius(2.0).fill(fg(0.06)).child(el().w_frac(frac.max(0.03)).h_full().radius(2.0).fill(ink).box_shadow(glow(ink, 6.0, if snd.mute { 0.0 } else { 0.8 }))));
+        let range = kit::NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: scale::fill(0.0) as f64 };
+        kit::drag_number(&format!("{base}-{k}"), frac as f64, range, face, &format!("Send to {name} level"), move |s: &mut State, v, g| {
+            let db = scale::top_to_db(1.0 - v as f32);
+            if let Some(e) = change_send(s, id, k, |x| x.level_db = db) {
+                s.gesture("Send level", e, g);
+            }
+        })
+        .on_secondary_press(move |s: &mut State, at, tx| send_menu(s, id, k, at, tx))
+    });
+    let more = (sends.len() > SHOWN).then(|| text(format!("{} more in Routing", sends.len() - SHOWN)).font(SCALE).color(GHOST()));
+    col().gap(4.0).h(62.0).child(row().justify_between().center_y().child(caption("Sends")).children(add)).children(list).children(more)
+}
+
+/// Send `k` of track `id` changed by `f`, as an edit.
+fn change_send(s: &State, id: TrackId, k: usize, f: impl FnOnce(&mut daw_core::TrackSend)) -> Option<Edit> {
+    let mut sends = s.project.track(id)?.sends.clone();
+    f(sends.get_mut(k)?);
+    Some(Edit::SetSends { id, sends })
+}
+
+fn send_menu(s: &mut State, id: TrackId, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let Some(snd) = s.project.track(id).and_then(|t| t.sends.get(k)) else { return };
+    let menu = rune_ui::PopupMenu::new()
+        .item(rune_ui::PopupItem::new("pre", "Before the fader").checked(snd.pre_fader))
+        .item(rune_ui::PopupItem::new("mute", "Mute").checked(snd.mute))
+        .separator()
+        .item(rune_ui::PopupItem::new("remove", "Remove send"));
+    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+        let edit = match picked {
+            Some("pre") => change_send(s, id, k, |x| x.pre_fader = !x.pre_fader).map(|e| ("Send pre-fader", e)),
+            Some("mute") => change_send(s, id, k, |x| x.mute = !x.mute).map(|e| ("Mute send", e)),
+            Some("remove") => s.project.track(id).map(|t| ("Remove send", Edit::SetSends { id, sends: t.sends.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| x.clone()).collect() })),
+            _ => None,
+        };
+        if let Some((label, e)) = edit {
+            s.edit(label, e);
+        }
+    });
 }
 
 fn fader_scale(h: f32) -> El {
@@ -289,7 +353,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .child(el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)))
         .child(col().gap(2.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
         .child(insert_list(s, fx, &name, id, g))
-        .children(g.sends.then(|| send_list(&s.project, track, color)))
+        .children(g.sends.then(|| send_list(s, track, color, &g.key(&format!("sends-{key}")))))
         .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
         .child(fader_area)
         .child(readout)
