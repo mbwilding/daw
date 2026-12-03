@@ -87,7 +87,7 @@ fn routing(s: &State) -> El {
         .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT)))
 }
 
-pub fn view(s: &State) -> El {
+pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
     let tabs = row()
         .px(12.0)
         .pt(6.0)
@@ -95,7 +95,7 @@ pub fn view(s: &State) -> El {
         .child(tab_bar(&[(Dock::Mixer, "Mixer"), (Dock::Midi, "MIDI Editor"), (Dock::Fx, "FX Chain"), (Dock::Routing, "Routing"), (Dock::Analyser, "Analyser")], s.dock, |s: &mut State, d| s.dock = d))
         .child(el().grow(1.0));
     let body = match s.dock {
-        Dock::Mixer => mixer::compact(s),
+        Dock::Mixer => mixer::compact(s, mixer_geo),
         Dock::Analyser => analyser(s),
         Dock::Midi => super::piano::view(s),
         Dock::Fx => super::fx::panel(s),
@@ -107,6 +107,7 @@ pub fn view(s: &State) -> El {
         .h(match s.dock {
             Dock::Midi => 360.0,
             Dock::Fx => 410.0,
+            Dock::Mixer => 440.0,
             _ => 280.0,
         })
         .fill(SIDE.alpha(0.84))

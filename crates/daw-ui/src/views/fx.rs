@@ -128,6 +128,20 @@ impl State {
         self.engine.as_ref()?.plugin_error(slot.plugin.as_ref()?.instance)
     }
 
+    /// Show a chain's effect in the FX tab under the arrange view.
+    pub fn show_fx(&mut self, owner: Option<TrackId>, slot: usize) {
+        match owner {
+            Some(id) => {
+                self.selected = Some(id);
+                self.fx_master = false;
+            }
+            None => self.fx_master = true,
+        }
+        self.fx_focus = Some(slot);
+        self.screen = crate::app::Screen::Arrange;
+        self.dock = crate::app::Dock::Fx;
+    }
+
     pub fn add_fx(&mut self, owner: Option<TrackId>, kind: &str) {
         let Some(b) = Builtin::new(kind) else { return };
         self.change_chain(owner, &format!("Add {kind}"), Gesture::Step, |fx| fx.push(FxSlot::builtin(b)));

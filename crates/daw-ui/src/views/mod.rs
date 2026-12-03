@@ -148,6 +148,8 @@ pub struct Sizes {
     pub arrange_h: f32,
     pub mixer: Option<[f32; 2]>,
     pub fader_h: Option<f32>,
+    pub dock: Option<[f32; 2]>,
+    pub dock_fader_h: Option<f32>,
 }
 
 pub fn root(s: &State, z: Sizes) -> El {
@@ -158,7 +160,7 @@ pub fn root(s: &State, z: Sizes) -> El {
             .min_h(0.0)
             .child(browser::view(s))
             .child(el().w(1.0).h_full().fill(white(0.06)))
-            .child(col().grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s))),
+            .child(col().grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))),
         Screen::Mixer => mixer::view(s, mixer::Geo::fit(z.mixer, z.fader_h, s.project.tracks.len())),
     };
     let mut root = el()

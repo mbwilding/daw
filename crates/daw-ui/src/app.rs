@@ -769,6 +769,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         arrange_h: cx.layout_size("arrange").map(|[_, h]| h).unwrap_or(560.0),
         mixer: cx.layout_size("mixer"),
         fader_h: cx.layout_size("fader-well").map(|[_, h]| h - 16.0),
+        dock: cx.layout_size("dock-mixer"),
+        dock_fader_h: cx.layout_size("dock-fader-well").map(|[_, h]| h - 16.0),
     };
     views::root(s, sizes)
 }
