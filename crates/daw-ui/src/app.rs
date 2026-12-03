@@ -75,8 +75,7 @@ pub struct State {
     pub loop_drag: Option<crate::views::arrange::LoopDrag>,
     /// Where in the lane the playhead was when its handle was grabbed.
     pub scrub: Option<f32>,
-    /// A track being dragged to a new place, and the gap among shown tracks it would drop in.
-    pub track_drag: Option<(TrackId, usize)>,
+    pub track_drag: Option<views::TrackDrag>,
     pub preview: Option<(PathBuf, bool)>,
     pub preview_playing: bool,
     pub waker: Option<Waker>,

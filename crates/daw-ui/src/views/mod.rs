@@ -16,10 +16,30 @@ use crate::kit::hairline;
 use crate::theme::*;
 use rune_ui::{Drag, El, Phase, col, el, row, text};
 
+/// Where a track drag started, which draws its ghost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragFrom {
+    Arrange,
+    Mixer,
+    Dock,
+}
+
+/// A track being dragged to a new place.
+#[derive(Clone, Copy, Debug)]
+pub struct TrackDrag {
+    pub id: daw_core::TrackId,
+    pub from: DragFrom,
+    /// The gap among shown tracks it would drop in.
+    pub gap: usize,
+    /// Where its ghost starts along the list, and how long it is, in points.
+    pub at: f32,
+    pub size: f32,
+}
+
 /// Drag the shown track at `index` to a new place in a list laid out every `pitch` points,
-/// down the screen or across it.
-pub fn reorder(s: &mut State, d: &mut Drag, id: daw_core::TrackId, index: usize, pitch: f32, down: bool) {
-    let (at, moved) = if down { (d.y, d.dy) } else { (d.x, d.dx) };
+/// down the screen in the arrange view and across it in the mixers.
+pub fn reorder(s: &mut State, d: &mut Drag, id: daw_core::TrackId, index: usize, pitch: f32, from: DragFrom) {
+    let (at, moved, size) = if from == DragFrom::Arrange { (d.y, d.dy, d.h) } else { (d.x, d.dx, d.w) };
     match d.phase {
         Phase::Down => {
             d.data = index as f32 * pitch + at;
@@ -28,13 +48,13 @@ pub fn reorder(s: &mut State, d: &mut Drag, id: daw_core::TrackId, index: usize,
         Phase::Move if moved.abs() > 4.0 || s.track_drag.is_some() => {
             let shown = s.project.tracks.iter().filter(|t| !s.project.hidden(t.id)).count();
             let gap = ((d.data + moved) / pitch).round().clamp(0.0, shown as f32) as usize;
-            s.track_drag = Some((id, gap));
+            s.track_drag = Some(TrackDrag { id, from, gap, at: index as f32 * pitch + moved, size });
         }
         Phase::Move => {}
         Phase::Up => {
-            if let Some((t, gap)) = s.track_drag.take()
+            if let Some(t) = s.track_drag.take()
                 && !d.cancelled()
-                && let Some(e) = daw_core::Edit::move_track_to(&s.project, t, gap)
+                && let Some(e) = daw_core::Edit::move_track_to(&s.project, t.id, t.gap)
             {
                 s.edit("Move track", e);
             }

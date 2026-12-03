@@ -881,18 +881,18 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
     let audible = mix::audible(&s.project, id);
     let depth = s.project.depth(id);
     let index = rows.iter().position(|&r| r == id).unwrap_or(0);
-    let dragged = s.track_drag.is_some_and(|(t, _)| t == id);
+    let dragged = s.track_drag.is_some_and(|d| d.id == id);
     row()
         .key(format!("track-{}", id.0))
         .w_full()
         .h(ROW_H)
-        .opacity(if dragged { 0.45 } else { 1.0 })
+        .opacity(if dragged { 0.3 } else { 1.0 })
         .on_press(move |s: &mut State| {
             s.selected = Some(id);
             s.item = None;
         })
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
-        .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, _| super::reorder(s, d, id, index, ROW_H, true)))
+        .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, _| super::reorder(s, d, id, index, ROW_H, super::DragFrom::Arrange)))
         .child(lane(s, t, audible, rows))
         .child(el().absolute(0.0, ROW_H - 1.0).w_full().h(1.0).fill(white(0.05)))
 }
@@ -989,12 +989,26 @@ pub fn view(s: &State, height: f32) -> El {
     } else {
         tail
     };
-    let drop_line = s.track_drag.map(|(_, gap)| {
-        let depth = gap.checked_sub(1).and_then(|k| rows.get(k)).map_or(0, |&a| p.depth(a) + usize::from(p.is_folder(a) && p.track(a).is_some_and(|t| !t.collapsed)));
+    let drop_line = s.track_drag.map(|d| {
+        let depth = d.gap.checked_sub(1).and_then(|k| rows.get(k)).map_or(0, |&a| p.depth(a) + usize::from(p.is_folder(a) && p.track(a).is_some_and(|t| !t.collapsed)));
         let x = 10.0 + (depth as f32 * 12.0).min(36.0);
-        exact(el().key("track-drop").absolute(x, gap as f32 * ROW_H - 1.0).size(PANEL_W - x - 10.0, 2.0).radius(1.0).fill(CYAN))
+        exact(el().key("track-drop").absolute(x, d.gap as f32 * ROW_H - 1.0).size(PANEL_W - x - 10.0, 2.0).radius(1.0).fill(CYAN))
     });
-    let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(visible.iter().map(|t| track_row(s, t, &rows))).child(tail).children(drop_line);
+    let ghost = s.track_drag.filter(|d| d.from == super::DragFrom::Arrange).and_then(|d| {
+        let t = p.track(d.id)?;
+        let at = d.at.clamp(0.0, (rows.len().max(1) - 1) as f32 * ROW_H);
+        Some(exact(
+            el().key("track-ghost")
+                .absolute(0.0, at)
+                .size(PANEL_W, ROW_H)
+                .fill(PANEL)
+                .border(1.0, CYAN.alpha(0.35))
+                .shadow(0.0, 18.0, SHADOW)
+                .opacity(0.96)
+                .child(header(s, t, p.depth(d.id), mix::audible(p, d.id))),
+        ))
+    });
+    let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).children(visible.iter().map(|t| track_row(s, t, &rows))).child(tail).children(drop_line).children(ghost);
 
     let grid_h = (height - HEADER_H - 1.0).max(rows_h);
     let bars = s.bars;
