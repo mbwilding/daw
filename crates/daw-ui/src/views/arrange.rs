@@ -30,9 +30,23 @@ fn inline_extra(s: &State, t: &Track) -> f32 {
 }
 
 
-/// A track's height in the arrange view, taller by its take lanes and an inline editor.
+/// A track's height in the arrange view, taller when its take lanes or an inline editor need
+/// more room than its waveforms have.
 fn row_h(s: &State, t: &Track) -> f32 {
-    base_h(t) + take_rows(t) as f32 * TAKE_H + inline_extra(s, t)
+    base_h(t) + lanes_extra(t).max(inline_extra(s, t))
+}
+
+/// Each take lane's height: the waveform area shared evenly between them, never under `TAKE_H`.
+fn lane_h(t: &Track) -> f32 {
+    match take_rows(t) {
+        0 => 0.0,
+        n => (wave_h(t) / n as f32).max(TAKE_H),
+    }
+}
+
+/// How much taller the track is for its take lanes than its waveforms would be.
+fn lanes_extra(t: &Track) -> f32 {
+    (take_rows(t) as f32 * lane_h(t) - wave_h(t)).max(0.0)
 }
 
 /// The track's own row height, without take lanes or an open piano roll.
@@ -678,7 +692,9 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         }
     };
     let is_midi = item.notes().is_some();
-    let lanes = (take_rows(t) > 0).then(|| take_lanes(s, r, item, x, w, color, live));
+    let lanes = (take_rows(t) > 0 && !inline).then(|| take_lanes(s, r, item, x, w, lane_h(t), color, live));
+    let body_h = if lanes.is_some() { take_rows(t) as f32 * lane_h(t) } else { wave_h };
+    let body = lanes.unwrap_or(body);
     let rows_owned = rows.to_vec();
     col()
         .key(format!("item-{id}"))
@@ -708,8 +724,7 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         )
         .child(body)
         .children(stretch_rates(s, item, w))
-        .children(stretch_markers(s, r, item, w, wave_h, rows))
-        .children(lanes)
+        .children(stretch_markers(s, r, item, w, body_h, rows))
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { t.fades(index) }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
@@ -725,11 +740,11 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         .on_secondary_press(move |s: &mut State, at, tx| item_menu(s, r, at, tx))
 }
 
-/// Every take of an item in its own lane under it, the playing one lit. Pressing a lane plays
-/// that take for this piece; dragging across lanes plays the take for that stretch of the
-/// track, splitting items at its edges.
-fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, color: Color, live: bool) -> El {
-    let lane_h = TAKE_H;
+/// Every take of an item in an even lane of its own in place of its waveform, the playing one
+/// lit. Pressing a lane plays that take for this piece; dragging across lanes plays the take
+/// for that stretch of the track, splitting items at its edges.
+#[allow(clippy::too_many_arguments)]
+fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, color: Color, live: bool) -> El {
     let lane = s.lives.lane_width.get();
     let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
     let vw = (b - a).max(1.0);
@@ -1181,8 +1196,8 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
         l = l.child(exact(
             el().key(format!("swipe-{}", id.0))
                 .motion(Spring::NONE)
-                .absolute(x0, base_h(t) - 5.0 + w.take as f32 * TAKE_H)
-                .size((x1 - x0).max(2.0), TAKE_H)
+                .absolute(x0, 5.0 + 18.0 + w.take as f32 * lane_h(t))
+                .size((x1 - x0).max(2.0), lane_h(t))
                 .radius(4.0)
                 .fill(fg(0.16))
                 .border(1.5, fg(0.8)),
