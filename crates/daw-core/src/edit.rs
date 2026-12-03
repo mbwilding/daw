@@ -23,6 +23,8 @@ pub enum Edit {
     Collapse { id: TrackId, on: bool },
     /// Set how tall a track's row is in the arrange view, in points, or `None` for the default.
     Height { id: TrackId, height: Option<f32> },
+    /// Freeze a track to a render made of it, or thaw it with `None`.
+    Freeze { id: TrackId, frozen: Option<crate::freeze::Frozen> },
     /// What moving a track's controls while it plays does to its automation.
     AutoMode { id: TrackId, mode: crate::automation::Mode },
     /// A track's sends: copies of its sound to other tracks, before or after its fader.
@@ -315,6 +317,7 @@ impl Edit {
             Edit::Color { id, color } => swap(p, id, |t| &mut t.color, color, |id, color| Edit::Color { id, color })?,
             Edit::Collapse { id, on } => swap(p, id, |t| &mut t.collapsed, on, |id, on| Edit::Collapse { id, on })?,
             Edit::Height { id, height } => swap(p, id, |t| &mut t.height, height.map(|h| h.clamp(crate::project::MIN_TRACK_H, crate::project::MAX_TRACK_H)), |id, height| Edit::Height { id, height })?,
+            Edit::Freeze { id, frozen } => swap(p, id, |t| &mut t.frozen, frozen, |id, frozen| Edit::Freeze { id, frozen })?,
             Edit::AutoMode { id, mode } => swap(p, id, |t| &mut t.auto_mode, mode, |id, mode| Edit::AutoMode { id, mode })?,
             Edit::SetSends { id, sends } => {
                 let mut kept: Vec<crate::project::TrackSend> = Vec::with_capacity(sends.len());

@@ -5,6 +5,7 @@ pub mod blob;
 pub mod curve;
 pub mod edit;
 pub mod file;
+pub mod freeze;
 pub mod fx;
 pub mod gather;
 pub mod instrument;

@@ -518,7 +518,22 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
         el().w(18.0)
     };
     let indent = (depth as f32 * 12.0).min(36.0);
-    let title = row().gap(6.0).center_y().child(lead).child(name);
+    let frozen = t.frozen.is_some().then(|| {
+        row()
+            .key(format!("frozen-{}", id.0))
+            .h(18.0)
+            .px(6.0)
+            .center_y()
+            .radius(5.0)
+            .fill(CYAN().alpha(0.14))
+            .border(1.0, CYAN().alpha(0.45))
+            .role("button")
+            .label(format!("{} is frozen: click to unfreeze", t.name))
+            .child(text("Frozen").font(SMALL).color(CYAN_TEXT()))
+            .on_press(move |s: &mut State| s.toggle_freeze(id))
+    });
+    let freezing = (s.freezing.as_ref().map(|f| f.track) == Some(id)).then(|| text("Freezing…").font(SMALL).color(DIM()));
+    let title = row().gap(6.0).center_y().child(lead).child(name).children(frozen).children(freezing);
     let meter_row = row()
         .gap(10.0)
         .center_y()
@@ -1346,7 +1361,7 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
         })
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
         .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
-        .child(lane(s, t, audible, rows))
+        .child(if t.frozen.is_some() { lane(s, t, audible, rows).opacity(0.55) } else { lane(s, t, audible, rows) })
         .child(el().absolute(0.0, row_h(s, t) - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .child(resize_handle(s, t))
         .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h(s, t)).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));

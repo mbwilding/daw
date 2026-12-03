@@ -377,6 +377,9 @@ pub struct Region {
     pub gain: f32,
     pub fade_in: f32,
     pub fade_out: f32,
+    /// Whether its edges get the short fade that stops clicks. A frozen track's render has its
+    /// edges already.
+    pub declick: bool,
     pub clip: Arc<Clip>,
 }
 
@@ -458,7 +461,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .filter_map(|(k, i)| {
                     let clip = clips(&i.audio_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = t.fades(k);
-                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, clip })
+                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), clip })
                 })
                 .collect();
             let instrument = t.instrument.as_ref().map(|i| Box::new(Voices::new(i, sample_rate as f32, clips)));

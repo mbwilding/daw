@@ -527,6 +527,9 @@ pub struct Track {
     /// What moving the track's controls does to its automation while it plays.
     #[serde(default, skip_serializing_if = "crate::automation::Mode::is_read")]
     pub auto_mode: crate::automation::Mode,
+    /// The render that plays in place of the items, instrument and effects, while frozen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frozen: Option<crate::freeze::Frozen>,
 }
 
 impl Track {
@@ -579,6 +582,7 @@ impl Track {
             show_automation: false,
             height: None,
             auto_mode: Default::default(),
+            frozen: None,
         }
     }
 }
@@ -863,7 +867,8 @@ impl Project {
             Some(crate::instrument::Instrument::Sampler(s)) => Some(s.zones.iter().map(|z| z.path.as_path())),
             _ => None,
         });
-        self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten())
+        let frozen = self.tracks.iter().filter_map(|t| t.frozen.as_ref().map(|f| f.path.as_path()));
+        self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen)
     }
 }
 

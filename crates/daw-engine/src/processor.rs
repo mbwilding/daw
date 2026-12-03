@@ -131,6 +131,12 @@ fn curve(x: f32) -> f32 {
     if x >= 1.0 { 1.0 } else { (x.max(0.0) * std::f32::consts::FRAC_PI_2).sin() }
 }
 
+/// The fade at `frames` into a fade `over` frames long, or none.
+#[inline]
+fn edge(frames: i64, over: f32) -> f32 {
+    if over > 0.0 { curve(frames as f32 / over) } else { 1.0 }
+}
+
 /// The metronome sounding: which voice and how far into it.
 struct Click {
     at: usize,
@@ -560,7 +566,8 @@ impl Processor {
                     if r.end <= pos || r.start >= end {
                         continue;
                     }
-                    let (fi, fo) = (r.fade_in.max(fade), r.fade_out.max(fade));
+                    let floor = if r.declick { fade } else { 0.0 };
+                    let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
                     let frames = r.clip.frames();
                     let (mut t, stop) = (r.start.max(pos), r.end.min(end));
                     while t < stop {
@@ -574,7 +581,7 @@ impl Processor {
                             Some(page) => {
                                 for k in 0..run {
                                     let tk = t + k;
-                                    let gain = r.gain * curve((tk - r.start) as f32 / fi) * curve((r.end - 1 - tk) as f32 / fo);
+                                    let gain = r.gain * edge(tk - r.start, fi) * edge(r.end - 1 - tk, fo);
                                     let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
                                     buf[i] += page.0[j] * gain;
                                     buf[i + 1] += page.0[j + 1] * gain;

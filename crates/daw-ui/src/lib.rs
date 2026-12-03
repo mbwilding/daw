@@ -5,6 +5,7 @@ pub mod about;
 mod app;
 mod autorec;
 mod autosave;
+mod freeze;
 pub mod crash;
 mod cursor;
 pub mod console;

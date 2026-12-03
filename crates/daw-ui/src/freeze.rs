@@ -1,0 +1,141 @@
+//! Freezing a track: its render is made on a thread, then plays in its place.
+
+use crate::app::State;
+use daw_core::freeze::Frozen;
+use daw_core::{Edit, TrackId};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+
+/// Seconds rendered past a frozen track's last item, for reverb and delay tails.
+const TAIL: f64 = 4.0;
+
+pub struct Freezing {
+    pub track: TrackId,
+    done: Receiver<Result<Frozen, String>>,
+}
+
+impl State {
+    pub fn toggle_freeze(&mut self, id: TrackId) {
+        match self.project.track(id).map(|t| t.frozen.is_some()) {
+            Some(true) => self.edit("Unfreeze", Edit::Freeze { id, frozen: None }),
+            Some(false) => {
+                if let Err(e) = self.freeze(id) {
+                    self.notice = Some(e);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Start rendering track `id` to freeze it.
+    pub fn freeze(&mut self, id: TrackId) -> Result<(), String> {
+        if self.freezing.is_some() {
+            return Err("A track is already freezing".into());
+        }
+        self.capture_plugins();
+        let (alone, start, end) = daw_core::freeze::source(&self.project, id)?;
+        let mut clips = std::collections::HashMap::new();
+        let keys = alone.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::audio_key);
+        for p in alone.media().map(Path::to_path_buf).chain(keys) {
+            let c = self.media.get(&p).ok_or_else(|| format!("{} is still loading; freeze again once it's ready", p.display()))?;
+            clips.insert(p, c);
+        }
+        let path = self.frozen_path(id).ok_or("There's nowhere to keep the render")?;
+        let (catalog, rate, wake) = (self.catalog.clone(), self.media.rate(), self.waker.clone());
+        let (tx, done) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("freeze".into())
+            .spawn(move || {
+                let out = daw_engine::render_range(&alone, rate, &catalog, |p| clips.get(p).cloned(), (start, end), TAIL, |_| {});
+                let quiet = out.as_chunks::<2>().0.iter().rposition(|f| f[0].abs().max(f[1].abs()) > 1e-5).map_or(0, |i| i + 1);
+                let keep = quiet.max(((end - start) * rate as f64) as usize).min(out.len() / 2);
+                let result = path
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .map_err(|e| e.to_string())
+                    .and_then(|()| daw_media::write_wav(&path, rate, &out[..keep * 2], daw_media::WavFormat::Float32).map_err(|e| e.to_string()))
+                    .map(|()| Frozen { path, start, length: keep as f64 / rate as f64 });
+                let _ = tx.send(result);
+                if let Some(w) = wake {
+                    w();
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        self.freezing = Some(Freezing { track: id, done });
+        self.notice = Some("Freezing…".into());
+        Ok(())
+    }
+
+    /// Where a track's render goes: a Frozen folder beside the project, or the data folder
+    /// before it's saved.
+    fn frozen_path(&self, id: TrackId) -> Option<PathBuf> {
+        let name = self.project.track(id)?.name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').collect::<String>();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let dir = match self.path.as_ref().and_then(|p| p.parent()) {
+            Some(d) => d.join("Frozen"),
+            None => crate::dirs::data()?.join("frozen"),
+        };
+        Some(dir.join(format!("{} {}-{stamp}.wav", name.trim(), id.0)))
+    }
+
+    /// Put a finished render in place. Returns whether one finished.
+    pub fn freeze_poll(&mut self) -> bool {
+        let Some(f) = &self.freezing else { return false };
+        let Ok(result) = f.done.try_recv() else { return false };
+        let id = f.track;
+        self.freezing = None;
+        match result {
+            Ok(frozen) => {
+                self.edit("Freeze", Edit::Freeze { id, frozen: Some(frozen) });
+                let name = self.project.track(id).map_or(String::new(), |t| t.name.clone());
+                self.notice = Some(format!("Froze {name}"));
+            }
+            Err(e) => self.notice = Some(format!("Couldn't freeze: {e}")),
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frozen_track_sounds_as_it_did_and_thaws() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[1].id;
+        let fx = daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap());
+        s.edit("FX", Edit::SetFx { owner: Some(id), fx: vec![fx] });
+        s.edit("Volume", Edit::Volume { id, db: -6.0 });
+        let solo = daw_core::render::soloed(&s.project, Some(id));
+        let rate = s.media.rate();
+        let clips = |p: &Path| s.media.get(p);
+        let live = daw_engine::render_range(&solo, rate, &s.catalog, clips, (0.0, 8.0), 0.0, |_| {});
+
+        s.path = Some(std::env::temp_dir().join(format!("daw-freeze-{}", std::process::id())).join("Song.daw"));
+        s.freeze(id).unwrap();
+        let started = std::time::Instant::now();
+        while !s.freeze_poll() {
+            assert!(started.elapsed().as_secs() < 30, "the freeze finishes");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let frozen = s.project.track(id).unwrap().frozen.clone().expect("frozen");
+        assert!(frozen.path.starts_with(s.path.as_ref().unwrap().parent().unwrap().join("Frozen")));
+        let clip = std::sync::Arc::new(daw_media::load(&frozen.path, rate, None).expect("the render loads"));
+        s.media.insert(clip);
+
+        let solo = daw_core::render::soloed(&s.project, Some(id));
+        let clips = |p: &Path| s.media.get(p);
+        let played = daw_engine::render_range(&solo, rate, &s.catalog, clips, (0.0, 8.0), 0.0, |_| {});
+        let worst = live.iter().zip(&played).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(worst < 1e-4, "frozen plays as live did, off by {worst}");
+        assert!(live.iter().any(|v| v.abs() > 0.01), "and isn't silence");
+
+        s.toggle_freeze(id);
+        assert!(s.project.track(id).unwrap().frozen.is_none());
+        s.undo();
+        assert!(s.project.track(id).unwrap().frozen.is_some(), "thawing undoes");
+        let _ = std::fs::remove_dir_all(s.path.unwrap().parent().unwrap());
+    }
+}

@@ -286,6 +286,8 @@ impl Engine {
     /// Recompile the render graph from the project and hand it to the audio thread. `clips`
     /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
     pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
+        let playable = daw_core::freeze::playable(project);
+        let project: &Project = &playable;
         self.generation += 1;
         let found = found(project, &self.metronome, &clips);
         if let Some(b) = &self.built
