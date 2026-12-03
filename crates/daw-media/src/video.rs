@@ -41,8 +41,16 @@ fn start(input: &ff::format::context::Input) -> f64 {
     if t == ff::ffi::AV_NOPTS_VALUE { 0.0 } else { t as f64 / ff::ffi::AV_TIME_BASE as f64 }
 }
 
+/// How long a file says it is, from its header, without decoding it.
+pub fn probe_secs(path: &Path) -> Option<f64> {
+    let input = open(path).ok()?;
+    let d = input.duration();
+    (d > 0).then(|| d as f64 / ff::ffi::AV_TIME_BASE as f64)
+}
+
 /// Decode a file's sound to stereo at `rate`, with the source's rate and channel count.
-pub fn decode_audio(path: &Path, rate: u32) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+    let size = std::fs::metadata(path).map(|m| m.len().max(1)).unwrap_or(1);
     let mut input = open(path)?;
     let stream = input.streams().best(media::Type::Audio).ok_or_else(|| MediaError::Unsupported("no audio track".into()))?;
     let index = stream.index();
@@ -69,6 +77,9 @@ pub fn decode_audio(path: &Path, rate: u32) -> Result<([Vec<f32>; 2], u32, usize
     };
     let mut decoded = frame::Audio::empty();
     for (s, packet) in input.packets() {
+        if let Ok(at) = u64::try_from(packet.position()) {
+            progress(at as f32 / size as f32);
+        }
         if s.index() != index || decoder.send_packet(&packet).is_err() {
             continue;
         }
@@ -448,7 +459,8 @@ mod tests {
                 assert!(near(&img, COLOURS[t as usize]), "{ext} at {t}");
             }
             assert!(near(&f.near(0.3, 32).unwrap(), COLOURS[0]), "{ext}");
-            let (planes, source_rate, channels) = decode_audio(&path, 44_100).unwrap();
+            let (planes, source_rate, channels) = decode_audio(&path, 44_100, &|_| {}).unwrap();
+            assert!((probe_secs(&path).unwrap() - 3.0).abs() < 0.2);
             assert_eq!((source_rate, channels), (48_000, 2));
             assert!((planes[0].len() as f64 / 44_100.0 - 3.0).abs() < 0.1);
             assert!(planes[0].iter().fold(0.0f32, |m, v| m.max(v.abs())) > 0.4);

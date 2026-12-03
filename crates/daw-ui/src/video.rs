@@ -185,12 +185,14 @@ fn strip(path: &Path) -> Option<Strip> {
 }
 
 /// Write a rendered mix to a video file with the timeline's pictures: the size and frame rate
-/// of the project's first video, or 1280 × 720 at 30 fps without one.
+/// of the project's first video (or the size of its first image, at 30 fps), or 1280 × 720 at
+/// 30 fps without one.
 pub fn render(project: &Project, rate: u32, audio: &[f32], path: &Path, progress: impl FnMut(f32)) -> Result<(), String> {
-    let first = project.media().find(|p| is_video(p)).and_then(|p| Frames::open(p).ok()).map(|f| f.info);
+    let first = project.pictures(is_video).next().and_then(|p| Some((Frames::open(p).ok()?.info, daw_media::is_image(p))));
+    let still = daw_media::video::Rational(30, 1);
     let (size, fps) = match first {
-        Some(i) => (daw_media::fit(i.aspect(), (i.width.min(3840), i.height.min(2160))), i.fps),
-        None => ((1280, 720), daw_media::video::Rational(30, 1)),
+        Some((i, image)) => (daw_media::fit(i.aspect(), (i.width.min(3840), i.height.min(2160))), if image { still } else { i.fps }),
+        None => ((1280, 720), still),
     };
     let mut open: HashMap<PathBuf, Option<Frames>> = HashMap::new();
     let out = daw_media::VideoOut { width: size.0, height: size.1, fps };
@@ -259,6 +261,36 @@ mod tests {
         let thumbs = Thumbs::new(None);
         thumbs.prime(&source);
         assert!(thumbs.get(&source).is_some_and(|s| !s.frames.is_empty()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn images_go_straight_on_the_timeline_and_cover_lower_tracks() {
+        let dir = std::env::temp_dir().join(format!("daw-ui-image-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (image, video, out) = (dir.join("blue.bmp"), dir.join("red.mp4"), dir.join("out.mp4"));
+        crate::demo::bmp(&image, 64, 36, |_, _| [20, 40, 230]).unwrap();
+        red(&video);
+        let mut s = crate::app::State::new();
+        s.add_media(std::slice::from_ref(&image), None, 1.0);
+        assert!(s.pending.is_empty(), "an image needs no loading");
+        let item = &s.project.tracks[0].items[0];
+        assert_eq!((item.image_path(), item.position, item.length), (Some(image.as_path()), 1.0, crate::media::IMAGE_SECS));
+        let mut t = s.project.new_track();
+        t.items.push(Item::audio(&video, 0.0, 4.0));
+        s.project.tracks.push(t);
+        render(&s.project, 48_000, &vec![0.0; 48_000 * 2 * 4], &out, |_| {}).unwrap();
+        let mut f = Frames::open(&out).unwrap();
+        assert_eq!((f.info.width, f.info.height), (64, 36), "the first picture sets the size");
+        let mid = |f: &mut Frames, t: f64| {
+            let img = f.at(t, (64, 36)).unwrap();
+            let i = ((18 * 64 + 32) * 4) as usize;
+            [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]]
+        };
+        let [r, _, b] = mid(&mut f, 0.5);
+        assert!(r > 150 && b < 80, "the video shows before the image: {r} {b}");
+        let [r, _, b] = mid(&mut f, 2.0);
+        assert!(b > 150 && r < 80, "the higher image covers it: {r} {b}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

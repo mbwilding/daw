@@ -175,6 +175,10 @@ pub enum Source {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pool: Option<u64>,
     },
+    /// A still picture: it shows in the Video panel and renders, and makes no sound.
+    Image {
+        path: PathBuf,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -192,6 +196,12 @@ impl Take {
         let path = path.into();
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         Take { name, source: Source::Audio { path } }
+    }
+
+    pub fn image(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        Take { name, source: Source::Image { path } }
     }
 }
 
@@ -238,10 +248,14 @@ impl Item {
         Self { takes: vec![Take::midi(notes)], ..Self::audio("", position, length) }
     }
 
+    pub fn image(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
+        Self { takes: vec![Take::image(path)], ..Self::audio("", position, length) }
+    }
+
     pub fn notes(&self) -> Option<&[Note]> {
         match &self.take()?.source {
             Source::Midi { notes, .. } => Some(notes),
-            Source::Audio { .. } => None,
+            _ => None,
         }
     }
 
@@ -259,7 +273,7 @@ impl Item {
     pub fn midi_mut(&mut self) -> Option<(&mut Vec<Note>, &mut Vec<Cc>)> {
         match &mut self.takes.get_mut(self.active_take)?.source {
             Source::Midi { notes, cc, .. } => Some((notes, cc)),
-            Source::Audio { .. } => None,
+            _ => None,
         }
     }
 
@@ -278,7 +292,14 @@ impl Item {
     pub fn audio_path(&self) -> Option<&std::path::Path> {
         match &self.take()?.source {
             Source::Audio { path } => Some(path),
-            Source::Midi { .. } => None,
+            _ => None,
+        }
+    }
+
+    pub fn image_path(&self) -> Option<&std::path::Path> {
+        match &self.take()?.source {
+            Source::Image { path } => Some(path),
+            _ => None,
         }
     }
 
@@ -622,16 +643,21 @@ impl Project {
         self.markers.partition_point(|m| m.position <= position)
     }
 
-    /// The picture showing at `secs`: the video file (by `is_video`) of the highest audible
-    /// track with an unmuted item there, and how far into the file. Like Reaper, higher tracks
-    /// cover lower ones.
+    /// The picture showing at `secs`: an image, or a video file (by `is_video`), of the highest
+    /// audible track with an unmuted item there, and how far into the file. Like Reaper, higher
+    /// tracks cover lower ones.
     pub fn picture_at(&self, secs: f64, is_video: impl Fn(&std::path::Path) -> bool) -> Option<(&std::path::Path, f64)> {
         self.tracks.iter().filter(|t| crate::mix::audible(self, t.id)).find_map(|t| {
-            t.items.iter().rev().find_map(|i| {
-                let path = i.audio_path().filter(|p| !i.muted && secs >= i.position && secs < i.end() && is_video(p))?;
-                Some((path, secs - i.position + i.offset))
+            t.items.iter().rev().filter(|i| !i.muted && secs >= i.position && secs < i.end()).find_map(|i| match i.image_path() {
+                Some(p) => Some((p, 0.0)),
+                None => i.audio_path().filter(|p| is_video(p)).map(|p| (p, secs - i.position + i.offset)),
             })
         })
+    }
+
+    /// Every picture file on the timeline: images, and videos by `is_video`.
+    pub fn pictures(&self, is_video: impl Fn(&std::path::Path) -> bool) -> impl Iterator<Item = &std::path::Path> {
+        self.tracks.iter().flat_map(|t| &t.items).filter_map(move |i| i.image_path().or_else(|| i.audio_path().filter(|p| is_video(p))))
     }
 
     /// Every audio file the project plays.

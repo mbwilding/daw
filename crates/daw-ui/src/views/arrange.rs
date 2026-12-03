@@ -579,12 +579,12 @@ fn live_wave(s: &State, track: TrackId, within: Option<(f64, f64)>, x0: f32, h: 
     Some(exact(canvas(shape).absolute(start + a - x0, 0.0).size(w, h)))
 }
 
-/// A video item's pictures, tiled along the part of it between `a` and `b` points in.
-fn thumbnails(strip: &crate::video::Strip, item: &Item, w: f32, (a, b): (f32, f32), h: f32, live: bool) -> El {
+/// A video or image item's pictures, tiled along the part of it between `a` and `b` points in.
+fn thumbnails(strip: &crate::video::Strip, item: &Item, w: f32, (a, b): (f32, f32), h: f32, alpha: f32) -> El {
     let tile = (h * strip.info.aspect()).max(8.0);
     let first = (a / tile).floor() as i32;
     let last = ((b / tile).ceil() as i32).min(first + 400);
-    el().absolute(0.0, 0.0).w_full().h(h).opacity(if live { 0.55 } else { 0.25 }).children((first..last).filter_map(|k| {
+    el().absolute(0.0, 0.0).w_full().h(h).opacity(alpha).children((first..last).filter_map(|k| {
         let x = k as f32 * tile;
         let secs = item.offset + ((x + tile * 0.5) / w) as f64 * item.length;
         Some(el().absolute(x, 0.0).size(tile, h).pixels(strip.at(secs)?))
@@ -610,8 +610,15 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
     let status = item.audio_path().and_then(|path| s.media.status(path));
     let wave_h = WAVE_H;
     let inline = s.piano.inline == Some(item.id);
+    let lane = s.lives.lane_width.get();
+    let visible = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
     let body: El = if inline && item.notes().is_some() {
         super::piano::inline_view(s, r, item, w, super::piano::INLINE_BODY_H, color)
+    } else if let Some(path) = item.image_path() {
+        match s.thumbs.get(path) {
+            Some(strip) => el().w_full().h(wave_h).child(thumbnails(&strip, item, w, visible, wave_h, if live { 1.0 } else { 0.4 })),
+            None => row().grow(1.0).px(8.0).center_y().child(text("Loading…").font(TINY).color(TEXT_2())),
+        }
     } else if let Some(notes) = item.notes() {
         let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
         let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
@@ -627,14 +634,17 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
             let vw = (b - a).max(1.0);
             let key = (vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames());
             let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
-            let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, live));
+            let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
             let item = item.clone();
             el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip, &item, span, vw, wave_h, tone)).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {
             Some(wave) => el().w_full().h(wave_h).child(wave),
-            None => row().grow(1.0).px(8.0).center_y().child(text("Loading…").font(TINY).color(TEXT_2())),
+            None => {
+                let pct = item.audio_path().and_then(|p| s.media.progress(p)).filter(|p| *p > 0.0);
+                row().grow(1.0).px(8.0).center_y().child(text(pct.map_or("Loading…".into(), |p| format!("Loading… {:.0}%", p * 100.0))).font(TINY).color(TEXT_2()))
+            }
         },
         }
     };
@@ -941,6 +951,42 @@ fn hover(s: &mut State, track: Option<TrackId>, h: &PayloadHover, x_offset: f32)
         (PayloadHoverPhase::Leave, _) | (_, None) => None,
         (_, Some(pt)) => Some((track, secs_at(s, pt.x - x_offset))),
     };
+    s.drop_file = s.drop_hover.and(h.downcast_ref::<MediaDrag>()).map(|m| m.0.clone());
+    if let Some(path) = &s.drop_file
+        && !daw_media::is_image(path)
+    {
+        s.media.request(path);
+    }
+}
+
+/// A file dragged from the browser as it would land at `at`: an item with its waveform,
+/// video thumbnails or picture.
+fn drop_ghost(s: &State, path: &std::path::Path, at: f64, x_offset: f32, y: f32) -> El {
+    let image = daw_media::is_image(path);
+    let length = if image { crate::media::IMAGE_SECS } else { s.media.length(path).unwrap_or(2.0) };
+    let item = if image { Item::image(path, at, length) } else { Item::audio(path, at, length) };
+    let (x, w) = (pos_x(s, at), len_w(s, length).max(6.0));
+    let lane = s.lives.lane_width.get();
+    let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
+    let thumbs = (image || daw_media::is_video(path)).then(|| s.thumbs.get(path)).flatten().map(|strip| thumbnails(&strip, &item, w, (a, b), WAVE_H, if image { 0.9 } else { 0.5 }));
+    let wave = s.media.get(path).filter(|_| !image).map(|clip| {
+        let span = (a as f64 / w as f64, b as f64 / w as f64);
+        canvas(waveform(&clip, &item, span, (b - a).max(1.0), WAVE_H, CYAN().alpha(0.8))).absolute(a, 0.0).size((b - a).max(1.0), WAVE_H)
+    });
+    let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    exact(
+        col()
+            .key("drop-ghost")
+            .absolute(x + x_offset, y)
+            .size(w, ROW_H - 10.0)
+            .radius(7.0)
+            .clip_rounded(7.0)
+            .fill(CYAN().alpha(0.14))
+            .border(1.0, CYAN().alpha(0.7))
+            .opacity(0.85)
+            .child(row().h(18.0).px(6.0).center_y().child(text(name).font(TINY).color(CYAN_TEXT()).truncate()))
+            .child(el().w_full().h(WAVE_H).children(thumbs).children(wave)),
+    )
 }
 
 fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
@@ -962,7 +1008,10 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
     if let Some((Some(over), at)) = s.drop_hover
         && over == id
     {
-        l = l.child(exact(el().absolute(pos_x(s, at), 2.0).size(2.0, ROW_H - 4.0).fill(CYAN()).box_shadow(glow(CYAN(), 10.0, 0.8))));
+        l = l.child(match &s.drop_file {
+            Some(path) => drop_ghost(s, path, at, 0.0, 5.0),
+            None => exact(el().absolute(pos_x(s, at), 2.0).size(2.0, ROW_H - 4.0).fill(CYAN()).box_shadow(glow(CYAN(), 10.0, 0.8))),
+        });
     }
     if let Some(w) = s.swipe.filter(|w| w.track == id) {
         let (x0, x1) = (pos_x(s, w.span.0), pos_x(s, w.span.1));
@@ -1035,7 +1084,7 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
         let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x));
         s.add_media(files, Some(id), at);
     })
-    .accepts_files(daw_media::is_audio)
+    .accepts_files(crate::media::placeable)
 }
 
 fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
@@ -1182,7 +1231,7 @@ pub fn view(s: &State, height: f32) -> El {
             let at = tx.drop_point().map_or(s.cursor, |pt| secs_at(s, pt.x - PANEL_W));
             s.add_media(files, None, at);
         })
-        .accepts_files(daw_media::is_audio);
+        .accepts_files(crate::media::placeable);
     let new_track_hint = matches!(s.drop_hover, Some((None, _))) || s.device_hover == Some(Target::NewTrack);
     let tail = if p.tracks.is_empty() {
         tail.child(
@@ -1202,6 +1251,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .border(1.0, CYAN().alpha(0.5))
                 .child(text("Drop to add a new track").font(SMALL).color(CYAN_TEXT())),
         )
+        .children(s.drop_hover.zip(s.drop_file.as_ref()).map(|((_, at), path)| drop_ghost(s, path, at, PANEL_W, 48.0)))
     } else {
         tail
     };

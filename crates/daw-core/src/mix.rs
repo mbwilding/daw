@@ -64,6 +64,11 @@ mod tests {
         p.track_mut(a).unwrap().mute = true;
         assert_eq!(at(&p, 3.0), Some(("under.mp4".into(), 3.0)));
         assert_eq!(at(&p, 11.0), None);
+        p.track_mut(a).unwrap().items.push(Item::image("cover.png", 2.5, 1.0));
+        assert_eq!(at(&p, 3.0), Some(("under.mp4".into(), 3.0)), "the image's track is muted");
+        p.track_mut(a).unwrap().mute = false;
+        assert_eq!(at(&p, 3.0), Some(("cover.png".into(), 0.0)), "the later item wins on a track");
+        assert_eq!(p.pictures(video).count(), 3);
     }
 
     #[test]

@@ -90,6 +90,52 @@ pub fn video(s: &mut State) {
     s.video.show_now(&s.project, s.cursor);
 }
 
+/// Write a 24-bit BMP, `f` giving each pixel's colour from the top left.
+pub fn bmp(path: &std::path::Path, w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 3]) -> std::io::Result<()> {
+    let row = (w * 3).div_ceil(4) * 4;
+    let size = 54 + row * h;
+    let mut b = Vec::with_capacity(size as usize);
+    b.extend_from_slice(b"BM");
+    for v in [size, 0, 54, 40] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&(w as i32).to_le_bytes());
+    b.extend_from_slice(&(h as i32).to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&24u16.to_le_bytes());
+    for v in [0u32, row * h, 2835, 2835, 0, 0] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let [r, g, bl] = f(x, y);
+            b.extend_from_slice(&[bl, g, r]);
+        }
+        b.resize(b.len() + (row - w * 3) as usize, 0);
+    }
+    std::fs::write(path, b)
+}
+
+/// The video demo with an image on a track above it, and the video dragged from the browser
+/// over the bass track.
+pub fn images(s: &mut State) {
+    video(s);
+    let image = std::env::temp_dir().join("daw-demo-cover.bmp");
+    let _ = bmp(&image, 320, 180, |x, y| {
+        let ring = (((x as f32 - 160.0).hypot(y as f32 - 90.0) / 18.0) as u32).is_multiple_of(2);
+        if ring { [250, 170, 40] } else { [40, 30, 90] }
+    });
+    let video_track = s.project.tracks.last().map(|t| t.id);
+    s.selected = s.project.tracks.get(3).map(|t| t.id);
+    s.add_media(std::slice::from_ref(&image), None, 6.0);
+    s.thumbs.prime(&image);
+    s.cursor = 7.0;
+    s.video.show_now(&s.project, s.cursor);
+    let video_path = video_track.and_then(|id| s.project.track(id)).and_then(|t| t.items[0].audio_path()).map(std::path::Path::to_path_buf);
+    s.drop_hover = Some((s.project.tracks.get(1).map(|t| t.id), 9.0));
+    s.drop_file = video_path;
+}
+
 /// The items demo plus a synth track with a chord progression open in the piano roll.
 pub fn midi(s: &mut State) {
     items(s);

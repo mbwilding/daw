@@ -200,7 +200,7 @@ fn listable(path: &Path, dir: bool) -> bool {
     if dir {
         return true;
     }
-    daw_media::is_audio(path) || path.extension().is_some_and(|e| e == daw_core::file::EXTENSION)
+    daw_media::is_audio(path) || daw_media::is_image(path) || path.extension().is_some_and(|e| e == daw_core::file::EXTENSION)
 }
 
 impl Browser {
@@ -319,7 +319,16 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
     let path = e.path.clone();
     let dir = e.dir;
     let is_project = !dir && path.extension().is_some_and(|x| x == daw_core::file::EXTENSION);
-    let (glyph, color) = if dir { (icon::FOLDER, hex(0x5B8CFF)) } else if is_project { (icon::FILE, CYAN()) } else { (icon::WAVE, ORANGE()) };
+    let image = daw_media::is_image(&path);
+    let (glyph, color) = if dir {
+        (icon::FOLDER, hex(0x5B8CFF))
+    } else if is_project {
+        (icon::FILE, CYAN())
+    } else if image {
+        (icon::IMAGE, TEAL())
+    } else {
+        (icon::WAVE, ORANGE())
+    };
     let open = path.clone();
     let audio = !dir && !is_project;
     let mut r = row()
@@ -339,7 +348,7 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
                 s.browser.go(path.clone());
             } else {
                 s.browser.selected = Some(path.clone());
-                if audio {
+                if audio && !image {
                     let stop = s.previewing(&path);
                     s.preview((!stop).then(|| path.clone()));
                 }

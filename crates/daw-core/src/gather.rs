@@ -51,7 +51,7 @@ fn paths_mut(p: &mut Project) -> Vec<&mut PathBuf> {
     for t in &mut p.tracks {
         for i in &mut t.items {
             for take in &mut i.takes {
-                if let Source::Audio { path } = &mut take.source {
+                if let Source::Audio { path } | Source::Image { path } = &mut take.source {
                     out.push(path);
                 }
             }

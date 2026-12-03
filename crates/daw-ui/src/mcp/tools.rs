@@ -59,7 +59,7 @@ pub fn all() -> Vec<Tool> {
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
         tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx.", plugin_params),
-        tool("import_audio", "Add audio files to the project, on a track or on new tracks.", import_audio),
+        tool("import_audio", "Add audio, video or image files to the project, on a track or on new tracks. A video's sound plays and its picture shows; an image shows for 5 seconds.", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
         tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
@@ -567,7 +567,7 @@ fn import_audio(s: &mut State, a: Import, _: &mut Ctx) -> Result<Value, String> 
         return Err(format!("{} isn't a file", p.display()));
     }
     s.add_media(&a.paths, owner, a.seconds.unwrap_or(s.cursor));
-    Ok(json!({ "loading": s.pending.len(), "notice": s.notice, "note": "items appear once each file has loaded; get_state shows loading_media" }))
+    Ok(json!({ "loading": s.pending.len(), "notice": s.notice, "note": "images appear at once, other files once their length is known; get_state shows loading_media" }))
 }
 
 #[derive(Deserialize, JsonSchema, Clone, Copy)]

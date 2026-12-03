@@ -95,6 +95,8 @@ pub struct State {
     pub curve_drag: Option<views::curve::CurveDrag>,
     pub swipe: Option<Swipe>,
     pub drop_hover: Option<(Option<TrackId>, f64)>,
+    /// The file being dragged from the browser, for its ghost on the timeline.
+    pub drop_file: Option<std::path::PathBuf>,
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
     pub pictures: crate::pictures::Pictures,
@@ -190,6 +192,7 @@ impl State {
             curve_drag: None,
             swipe: None,
             drop_hover: None,
+            drop_file: None,
             device_hover: None,
             pictures: Default::default(),
             video: Default::default(),
@@ -1323,6 +1326,7 @@ pub fn run(options: Options) {
                 s.piano.selected = vec![0, 1, 2];
             }),
             ("video", crate::demo::video),
+            ("images", crate::demo::images),
             ("inline", |s| {
                 crate::demo::midi(s);
                 s.project.key = Some(daw_midi::Key { root: 0, scale: daw_midi::Scale::HarmonicMinor });

@@ -8,11 +8,11 @@ pub mod video;
 mod write;
 
 pub use clip::{Clip, PAGE, Page, Pinned};
-pub use decode::{STREAM_ABOVE_SECS, decode, load, prune_cache};
+pub use decode::{STREAM_ABOVE_SECS, decode, load, load_with, prune_cache};
 pub use peaks::{Column, Peaks};
 pub use pool::{Pool, Status, Wake};
 pub use write::{WavFormat, write_wav};
-pub use video::{Frames, Image, Info as VideoInfo, RENDER_EXTENSIONS, VideoOut, fit, write_video};
+pub use video::{Frames, Image, Info as VideoInfo, RENDER_EXTENSIONS, VideoOut, fit, probe_secs, write_video};
 
 /// Files whose sound can be decoded: audio files, and the sound of video files.
 pub const AUDIO_EXTENSIONS: [&str; 59] = [
@@ -41,6 +41,13 @@ pub fn is_audio(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| AUDIO_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
+/// Still pictures that can go on the timeline.
+pub const IMAGE_EXTENSIONS: [&str; 9] = ["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "tga"];
+
+pub fn is_image(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +74,24 @@ mod tests {
             }
         }
         std::fs::write(path, b).unwrap();
+    }
+
+    #[test]
+    fn a_loading_file_knows_its_length_from_its_header() {
+        let path = temp("header.wav");
+        wav(&path, 44_100, 2, 44_100 * 3, |i, _| (i as f32 * 0.01).sin() * 0.5);
+        let pool = Pool::new(48_000, 1, None, std::sync::Arc::new(|| {}));
+        pool.request(&path);
+        let start = std::time::Instant::now();
+        while !matches!(pool.status(&path), Some(Status::Ready(_))) {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!((pool.length(&path).unwrap() - 3.0).abs() < 0.01);
+        assert_eq!(pool.progress(&path), None);
+        assert!((probe_secs(&path).unwrap() - 3.0).abs() < 0.01);
+        assert!(is_image(std::path::Path::new("a.JPG")) && !is_audio(std::path::Path::new("a.png")));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

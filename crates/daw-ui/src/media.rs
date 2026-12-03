@@ -2,12 +2,20 @@
 
 use crate::app::State;
 use daw_core::{Edit, Item, Rgb, Take, TrackId};
-use daw_media::{Status, is_audio};
+use daw_media::{Status, is_audio, is_image};
 use std::path::{Path, PathBuf};
 
 /// An audio file being dragged from the browser.
 #[derive(Clone, Debug)]
 pub struct MediaDrag(pub PathBuf);
+
+/// How long an image is when it's dropped on the timeline, in seconds.
+pub const IMAGE_SECS: f64 = 5.0;
+
+/// Whether a file can go on the timeline.
+pub fn placeable(path: &Path) -> bool {
+    is_audio(path) || is_image(path)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ItemRef {
@@ -46,17 +54,24 @@ fn stem(path: &Path) -> String {
 }
 
 impl State {
-    /// Place audio files at `position`: the first on `track` if given, the rest on new tracks.
+    /// Place audio, video and image files at `position`: the first on `track` if given, the
+    /// rest on new tracks. Images go straight on; the others once their length is known, from
+    /// the file's header when it has one.
     pub fn add_media(&mut self, paths: &[PathBuf], track: Option<TrackId>, position: f64) {
         let mut first = true;
         for path in paths {
-            if !is_audio(path) {
-                self.notice = Some(format!("{} isn't an audio file", path.display()));
+            if !placeable(path) {
+                self.notice = Some(format!("{} isn't an audio, video or image file", path.display()));
+                continue;
+            }
+            let p = Pending { path: path.clone(), track: if first { track } else { None }, position: position.max(0.0) };
+            first = false;
+            if is_image(path) {
+                self.place(p, IMAGE_SECS);
                 continue;
             }
             self.media.request(path);
-            self.pending.push(Pending { path: path.clone(), track: if first { track } else { None }, position: position.max(0.0) });
-            first = false;
+            self.pending.push(p);
         }
         self.resolve_pending();
     }
@@ -70,16 +85,16 @@ impl State {
 
     pub fn resolve_pending(&mut self) {
         for p in std::mem::take(&mut self.pending) {
-            match self.media.status(&p.path) {
-                Some(Status::Ready(clip)) => self.place(p, clip.secs()),
-                Some(Status::Failed(e)) => self.notice = Some(format!("Could not load {}: {e}", stem(&p.path))),
+            match (self.media.status(&p.path), self.media.length(&p.path)) {
+                (Some(Status::Failed(e)), _) => self.notice = Some(format!("Could not load {}: {e}", stem(&p.path))),
+                (_, Some(length)) => self.place(p, length),
                 _ => self.pending.push(p),
             }
         }
     }
 
     fn place(&mut self, p: Pending, length: f64) {
-        let item = Item::audio(&p.path, p.position, length);
+        let item = if is_image(&p.path) { Item::image(&p.path, p.position, length) } else { Item::audio(&p.path, p.position, length) };
         let mut steps = Vec::new();
         let track = match p.track.filter(|&id| self.project.track(id).is_some()) {
             Some(id) => id,
@@ -220,6 +235,7 @@ impl State {
 
     /// Audition a file, or stop with `None`. It starts once the file has loaded.
     pub fn preview(&mut self, path: Option<PathBuf>) {
+        let path = path.filter(|p| !is_image(p));
         if let Some(p) = &path {
             self.media.request(p);
         }

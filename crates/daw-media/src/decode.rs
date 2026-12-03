@@ -22,7 +22,7 @@ const VERSION: u32 = 2;
 /// Decode a whole file into memory as stereo at `rate`. Mono is copied to both sides; channels
 /// past the second are dropped.
 pub fn decode(path: &Path, rate: u32) -> Result<Clip, MediaError> {
-    let (planes, source_rate, channels) = decode_planes(path, rate)?;
+    let (planes, source_rate, channels) = decode_planes(path, rate, &|_| {})?;
     let mut clip = Clip::from_planes(path, rate, planes);
     clip.source_rate = source_rate;
     clip.source_channels = channels;
@@ -32,12 +32,23 @@ pub fn decode(path: &Path, rate: u32) -> Result<Clip, MediaError> {
 /// Like `decode`, but long files are written to `cache` once and streamed from there, and a
 /// file already in the cache skips decoding.
 pub fn load(path: &Path, rate: u32, cache: Option<&Path>) -> Result<Clip, MediaError> {
-    let Some(dir) = cache else { return decode(path, rate) };
+    load_with(path, rate, cache, &|_| {})
+}
+
+/// `load`, telling `progress` how far through the file decoding is, from 0 to 1.
+pub fn load_with(path: &Path, rate: u32, cache: Option<&Path>, progress: &dyn Fn(f32)) -> Result<Clip, MediaError> {
+    let Some(dir) = cache else {
+        let (planes, source_rate, channels) = decode_planes(path, rate, progress)?;
+        let mut clip = Clip::from_planes(path, rate, planes);
+        clip.source_rate = source_rate;
+        clip.source_channels = channels;
+        return Ok(clip);
+    };
     let (pcm, meta) = cache_files(dir, path, rate)?;
     if let Some(clip) = from_cache(path, rate, &pcm, &meta) {
         return Ok(clip);
     }
-    let (planes, source_rate, channels) = decode_planes(path, rate)?;
+    let (planes, source_rate, channels) = decode_planes(path, rate, progress)?;
     let frames = planes[0].len();
     if (frames as u64) <= STREAM_ABOVE_SECS.load(Ordering::Relaxed) * rate as u64 {
         let mut clip = Clip::from_planes(path, rate, planes);
@@ -142,17 +153,52 @@ pub fn prune_cache(dir: &Path, days: u64) {
     }
 }
 
-fn decode_planes(path: &Path, rate: u32) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
-    match symphonia_planes(path, rate) {
+fn decode_planes(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+    match symphonia_planes(path, rate, progress) {
         Err(MediaError::Io(e)) => Err(MediaError::Io(e)),
-        Err(first) => crate::video::decode_audio(path, rate).map_err(|_| first),
+        Err(first) => crate::video::decode_audio(path, rate, progress).map_err(|_| first),
         ok => ok,
     }
 }
 
-fn symphonia_planes(path: &Path, rate: u32) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+/// A file that keeps count of how far into it reading has got.
+struct Counted {
+    file: std::fs::File,
+    len: u64,
+    at: std::sync::Arc<AtomicU64>,
+}
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.file.read(buf)?;
+        self.at.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for Counted {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        let at = self.file.seek(to)?;
+        self.at.store(at, Ordering::Relaxed);
+        Ok(at)
+    }
+}
+
+impl symphonia::core::io::MediaSource for Counted {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
+fn symphonia_planes(path: &Path, rate: u32, progress: &dyn Fn(f32)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
     let file = std::fs::File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+    let len = file.metadata()?.len().max(1);
+    let at = std::sync::Arc::new(AtomicU64::new(0));
+    let mss = MediaSourceStream::new(Box::new(Counted { file, len, at: at.clone() }), MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
@@ -177,6 +223,7 @@ fn symphonia_planes(path: &Path, rate: u32) -> Result<([Vec<f32>; 2], u32, usize
         if packet.track_id != id {
             continue;
         }
+        progress(at.load(Ordering::Relaxed) as f32 / len as f32);
         let buf = match decoder.decode(&packet) {
             Ok(b) => b,
             Err(Error::DecodeError(_)) => continue,
