@@ -4,6 +4,7 @@ pub mod automation;
 pub mod blob;
 pub mod curve;
 pub mod edit;
+pub mod example;
 pub mod file;
 pub mod freeze;
 pub mod fx;

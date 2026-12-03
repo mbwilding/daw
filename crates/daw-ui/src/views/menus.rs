@@ -70,6 +70,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
     match name {
         "File" => PopupMenu::new()
             .item(keyed(s, item("new", "New project")))
+            .item(item("example", "Open the example song"))
             .item(keyed(s, item("open", "Open…")))
             .submenu("Open recent", recent_menu(s))
             .separator()
@@ -206,6 +207,7 @@ fn midi_out_menu(track: Option<&daw_core::Track>) -> PopupMenu {
 /// A menu command, parsed from its item id.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
+    Example,
     New,
     Open,
     Save,
@@ -287,6 +289,7 @@ impl Cmd {
     pub fn parse(id: &str) -> Option<Cmd> {
         Some(match id {
             "new" => Cmd::New,
+            "example" => Cmd::Example,
             "open" => Cmd::Open,
             "save" => Cmd::Save,
             "save-as" => Cmd::SaveAs,
@@ -431,6 +434,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
     use daw_core::Edit;
     match cmd {
         Cmd::New => s.new_project(),
+        Cmd::Example => s.replace_project(daw_core::example::song(), None),
         Cmd::Open => return Ran::Ui(Ui::Open),
         Cmd::Save if s.path.is_none() => return Ran::Ui(Ui::SaveAs),
         Cmd::Save => return Ran::Ui(Ui::Save),

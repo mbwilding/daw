@@ -276,7 +276,7 @@ Across all formats:
 * Installers and packages per OS, code signing, notarisation.
 * Portable mode (settings next to the binary).
 * Crash reporting (local, opt-in), docs, sample projects.
-* Status: CI builds zips for Windows x64 and arm64, macOS arm64 and Linux x64 and arm64, and publishes them as a GitHub release when the Release workflow is run by hand. A `portable` file beside the binary keeps settings and caches in a `data` folder next to it. A panic writes a crash report locally with a backtrace and recent log lines, mentioned once on the next start and opened from Help. Installers, signing, notarisation and sample projects are still to do.
+* Status: CI builds zips for Windows x64 and arm64, macOS arm64 and Linux x64 and arm64, and publishes them as a GitHub release when the Release workflow is run by hand. A `portable` file beside the binary keeps settings and caches in a `data` folder next to it. A panic writes a crash report locally with a backtrace and recent log lines, mentioned once on the next start and opened from Help. File > Open the example song builds a 16 bar song from the built-in synth and effects, with a kick ducking the bass and pad through sidechained compressors and a reverb bus, so it plays with nothing beside the binary. Installers, signing and notarisation are still to do.
 
 ## Risks
 
