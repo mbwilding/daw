@@ -36,7 +36,7 @@ pub fn run(o: &Options) -> Result<(), String> {
     let engine = engine(&project, &clips, o.rate, o.block, seconds);
     let budget = o.block as f64 / o.rate as f64 * 1000.0;
     println!("engine   {what}");
-    println!("         {} tracks, {}-frame blocks at {} Hz: {budget:.2} ms each", project.tracks.len(), o.block, o.rate);
+    println!("         {} tracks, {}-frame blocks at {} Hz: {budget:.2} ms each, on {} threads", project.tracks.len(), o.block, o.rate, engine["threads"].as_u64().unwrap_or(1));
     let e = |k: &str| engine[k].as_f64().unwrap_or(0.0);
     println!("compile  {:.2} ms first, loading plugins; {:.2} ms after an item edit; {:.3} ms for a fader move", e("compile_ms"), e("recompile_ms"), e("fader_ms"));
     let b = &engine["block_ms"];
@@ -204,6 +204,7 @@ fn engine(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32, block: us
         "block_ms": { "mean": mean, "p50": at(0.5), "p99": at(0.99), "max": at(1.0) },
         "realtime": secs / total.max(1e-9),
         "plugin_latency_frames": engine.latency(),
+        "threads": proc.threads(),
     })
 }
 

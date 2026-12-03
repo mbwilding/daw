@@ -52,7 +52,7 @@ cargo run --release -- bench song.daw --json out.json
 cargo build --release --features profile          # then: daw --snap out.png --scene big --frames 120
 ```
 
-`bench` plays a session block by block and reports each block's time against the buffer's budget, graph build times, every built-in effect's cost and how fast peaks, transients and stretching run. The `profile` feature keeps Rune's snapshot and frame timing flags in a release build; `RUNE_FRAME_LOG=frames.jsonl` adds per-phase times, and `--script` replays input such as a drag.
+`bench` plays a session block by block and reports each block's time against the buffer's budget, graph build times, every built-in effect's cost and how fast peaks, transients and stretching run. Tracks are worked out on the audio thread and up to 15 helpers, one fewer than the cores; set `DAW_THREADS=1` to compare with a single thread. The `profile` feature keeps Rune's snapshot and frame timing flags in a release build; `RUNE_FRAME_LOG=frames.jsonl` adds per-phase times, and `--script` replays input such as a drag.
 
 ## Driving it from Claude
 

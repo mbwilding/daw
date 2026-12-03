@@ -184,7 +184,7 @@ impl Click {
 
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), events: &[daw_host::Event], watch: u64, node: u64, taps: &mut rtrb::Producer<f32>, shared: &Shared) {
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), events: &[daw_host::Event], watch: u64, node: u64, mut taps: Option<&mut rtrb::Producer<f32>>, shared: &Shared) {
     for (k, stage) in chain.iter_mut() {
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
@@ -203,7 +203,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
         if watch != node | *k as u64 {
             continue;
         }
-        if taps.slots() >= buf.len() / 2 {
+        if let Some(taps) = taps.as_mut().filter(|t| t.slots() >= buf.len() / 2) {
             for f in buf.as_chunks::<2>().0 {
                 let _ = taps.push(0.5 * (f[0] + f[1]));
             }
@@ -214,6 +214,114 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
         }
         shared.change_count.store(count as u32, Ordering::Relaxed);
     }
+}
+
+/// A slice handed to the pool's threads, each taking different elements.
+struct Shards<T> {
+    ptr: *mut T,
+    len: usize,
+}
+
+// SAFETY: the pool gives each index to one thread at a time.
+unsafe impl<T: Send> Sync for Shards<T> {}
+
+impl<T> Shards<T> {
+    fn new(s: &mut [T]) -> Self {
+        Shards { ptr: s.as_mut_ptr(), len: s.len() }
+    }
+
+    /// # Safety
+    /// No two threads may hold the same index at once.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn get(&self, i: usize) -> &mut T {
+        assert!(i < self.len);
+        unsafe { &mut *self.ptr.add(i) }
+    }
+}
+
+struct Shard<T>(*mut T);
+
+// SAFETY: only one thread dereferences it in a block.
+unsafe impl<T: Send> Sync for Shard<T> {}
+
+impl<T> Shard<T> {
+    /// # Safety
+    /// Only one thread may hold it at once.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn get(&self) -> &mut T {
+        unsafe { &mut *self.0 }
+    }
+}
+
+/// A track's own sound for the block: its items, instrument and input, held back by its
+/// source delay. Returns how many pages weren't ready.
+fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>) -> u64 {
+    let mut misses = 0;
+    if playing {
+        for r in &node.items {
+            if r.end <= pos || r.start >= end {
+                continue;
+            }
+            let floor = if r.declick { fade } else { 0.0 };
+            let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
+            let frames = r.clip.frames();
+            let (mut t, stop) = (r.start.max(pos), r.end.min(end));
+            while t < stop {
+                let src = (r.offset + t - r.start) as usize;
+                if src >= frames {
+                    break;
+                }
+                let at = src % PAGE;
+                let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
+                match r.clip.page(src / PAGE) {
+                    Some(page) => {
+                        for k in 0..run {
+                            let tk = t + k;
+                            let gain = r.gain * edge(tk - r.start, fi) * edge(r.end - 1 - tk, fo);
+                            let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
+                            buf[i] += page.0[j] * gain;
+                            buf[i + 1] += page.0[j + 1] * gain;
+                        }
+                    }
+                    None => misses += 1,
+                }
+                t += run;
+            }
+        }
+    }
+    let mut at = 0usize;
+    if playing {
+        let first = node.midi.partition_point(|e| e.frame < pos);
+        for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
+            let k = (e.frame - pos) as usize;
+            if let Some(v) = node.instrument.as_mut() {
+                if k > at {
+                    v.render(&mut buf[at * 2..k * 2]);
+                    at = k;
+                }
+                v.message(e.message);
+            }
+            if node.events.len() < node.events.capacity() {
+                node.events.push(daw_host::Event { frame: k as u32, data: e.message });
+            }
+        }
+    }
+    if let Some(v) = node.instrument.as_mut() {
+        v.render(&mut buf[at * 2..]);
+    }
+    if let (Some((samples, ch)), Some((l, r))) = (input, node.input) {
+        let r = r.unwrap_or(l);
+        if l < ch && r < ch {
+            for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                f[0] += samples[i * ch + l];
+                f[1] += samples[i * ch + r];
+            }
+        }
+    }
+    if let Some(d) = node.source_delay.as_mut() {
+        d.run(buf);
+    }
+    misses
 }
 
 /// The audio thread's ends of the queues to and from the rest of the engine.
@@ -267,6 +375,7 @@ pub struct Processor {
     clock: i64,
     /// How long after the callback its audio plays, in nanoseconds.
     out_delay: u64,
+    pool: crate::pool::Pool,
 }
 
 impl Processor {
@@ -306,6 +415,7 @@ impl Processor {
             midi_out,
             clock: 0,
             out_delay: 0,
+            pool: crate::pool::Pool::new(crate::pool::workers()),
         }
     }
 
@@ -420,6 +530,16 @@ impl Processor {
     }
 
     /// Fill an interleaved output buffer with `channels` channels.
+    #[cfg(test)]
+    pub(crate) fn set_workers(&mut self, n: usize) {
+        self.pool = crate::pool::Pool::new(n);
+    }
+
+    /// How many threads work out a block: the audio thread and its helpers.
+    pub fn threads(&self) -> usize {
+        self.pool.workers() + 1
+    }
+
     pub fn process(&mut self, out: &mut [f32], channels: usize) {
         let started = Instant::now();
         let channels = channels.max(1);
@@ -561,158 +681,114 @@ impl Processor {
         let g = &mut *self.graph;
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
         mix.fill(0.0);
-        if self.playing {
-            let (pos, end, fade) = (self.pos, self.pos + n as i64, self.fade);
-            for node in &g.nodes {
-                let buf = &mut g.buffers[node.slot];
-                for r in &node.items {
-                    if r.end <= pos || r.start >= end {
-                        continue;
-                    }
-                    let floor = if r.declick { fade } else { 0.0 };
-                    let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
-                    let frames = r.clip.frames();
-                    let (mut t, stop) = (r.start.max(pos), r.end.min(end));
-                    while t < stop {
-                        let src = (r.offset + t - r.start) as usize;
-                        if src >= frames {
-                            break;
-                        }
-                        let at = src % PAGE;
-                        let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
-                        match r.clip.page(src / PAGE) {
-                            Some(page) => {
-                                for k in 0..run {
-                                    let tk = t + k;
-                                    let gain = r.gain * edge(tk - r.start, fi) * edge(r.end - 1 - tk, fo);
-                                    let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
-                                    buf[i] += page.0[j] * gain;
-                                    buf[i + 1] += page.0[j + 1] * gain;
-                                }
-                            }
-                            None => self.misses += 1,
-                        }
-                        t += run;
-                    }
-                }
-            }
-        }
+        let (pos, end, fade, playing) = (self.pos, self.pos + n as i64, self.fade, self.playing);
         {
-            let playing = self.playing;
-            let (pos, end) = (self.pos, self.pos + n as i64);
-            let buffers = &mut g.buffers;
-            let (clock, midi_out) = (self.clock + offset as i64, &mut self.midi_out);
-            for node in g.nodes.iter_mut() {
-                let buf = &mut buffers[node.slot][..n * 2];
-                let mut at = 0usize;
-                if playing {
-                    let first = node.midi.partition_point(|e| e.frame < pos);
-                    for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
-                        let k = (e.frame - pos) as usize;
-                        if let Some(v) = node.instrument.as_mut() {
-                            if k > at {
-                                v.render(&mut buf[at * 2..k * 2]);
-                                at = k;
-                            }
-                            v.message(e.message);
-                        }
-                        if node.events.len() < node.events.capacity() {
-                            node.events.push(daw_host::Event { frame: k as u32, data: e.message });
-                        }
-                        if let Some((port, channel)) = node.out {
-                            let status = (e.message[0] & 0xF0) | (channel & 0x0F);
-                            let _ = midi_out.push(OutMidi { port, clock: clock + k as i64, message: [status, e.message[1], e.message[2]] });
-                        }
-                    }
-                }
-                if let Some(v) = node.instrument.as_mut() {
-                    v.render(&mut buf[at * 2..]);
-                }
-            }
+            let input = (g.monitoring && self.in_ch > 0).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
+            let misses = AtomicU64::new(0);
+            let nodes = Shards::new(&mut g.nodes);
+            let buffers = Shards::new(&mut g.buffers);
+            self.pool.run(nodes.len, &|i| {
+                // SAFETY: each index is one node, and each node has a buffer of its own.
+                let node = unsafe { nodes.get(i) };
+                let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
+                misses.fetch_add(sources(node, buf, playing, (pos, end), fade, input), Ordering::Relaxed);
+            });
+            self.misses += misses.into_inner();
         }
-        if g.monitoring && self.in_ch > 0 {
-            let ch = self.in_ch;
+        if playing {
+            let clock = self.clock + offset as i64;
             for node in &g.nodes {
-                let Some((l, r)) = node.input else { continue };
-                let r = r.unwrap_or(l);
-                if l >= ch || r >= ch {
-                    continue;
-                }
-                let buf = &mut g.buffers[node.slot];
-                for i in 0..n {
-                    buf[i * 2] += self.in_buf[i * ch + l];
-                    buf[i * 2 + 1] += self.in_buf[i * ch + r];
+                let Some((port, channel)) = node.out else { continue };
+                let first = node.midi.partition_point(|e| e.frame < pos);
+                for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
+                    let status = (e.message[0] & 0xF0) | (channel & 0x0F);
+                    let _ = self.midi_out.push(OutMidi { port, clock: clock + (e.frame - pos), message: [status, e.message[1], e.message[2]] });
                 }
             }
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let (t0, t1) = (self.pos as f64 / g.sample_rate, (self.pos + n as i64) as f64 / g.sample_rate);
-        for node in g.nodes.iter_mut() {
-            if let Some(d) = node.source_delay.as_mut() {
-                d.run(&mut g.buffers[node.slot][..n * 2]);
-            }
-        }
-        for k in 0..g.nodes.len() {
-            let node = &mut g.nodes[k];
-            let (g0, g1) = if node.auto.is_empty() {
-                let gain = if node.audible { node.gain } else { [0.0; 2] };
-                (gain, gain)
-            } else {
-                node.automate_fx(t0);
-                (node.gain_at(t0), node.gain_at(t1))
-            };
-            let (slot, parent) = (node.slot, node.parent);
-            let mut peak = [0.0f32; 2];
-            run_chain(&mut node.fx, &mut g.buffers[slot][..n * 2], (&node.keys, &g.taps), &node.events, watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
-            node.events.clear();
-            if let Some(tap) = g.taps[slot].as_mut() {
-                tap[..n * 2].copy_from_slice(&g.buffers[slot][..n * 2]);
-            }
-            let audible = node.audible;
-            for s in node.sends.iter_mut().filter(|s| s.pre && (audible || s.delay.is_some())) {
-                mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
-            }
+        let mut from = 0;
+        for &to in &g.levels {
             {
-                let buf = &mut g.buffers[slot][..n * 2];
-                let step = 1.0 / n as f32;
-                for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                    let u = i as f32 * step;
-                    frame[0] *= g0[0] + (g1[0] - g0[0]) * u;
-                    frame[1] *= g0[1] + (g1[1] - g0[1]) * u;
-                    peak[0] = peak[0].max(frame[0].abs());
-                    peak[1] = peak[1].max(frame[1].abs());
+                let nodes = Shards::new(&mut g.nodes[from..to]);
+                let buffers = Shards::new(&mut g.buffers);
+                let watched = Shard(&mut self.watch_taps as *mut rtrb::Producer<f32>);
+                let (taps, shared) = (&g.taps, &*self.shared);
+                self.pool.run(nodes.len, &|i| {
+                    // SAFETY: as above; only the watched node's chain reaches the watch taps.
+                    let node = unsafe { nodes.get(i) };
+                    let slot = node.slot;
+                    let buf = unsafe { &mut buffers.get(slot)[..n * 2] };
+                    if !node.auto.is_empty() {
+                        node.automate_fx(t0);
+                    }
+                    let code = watch_code(Some(slot), 0);
+                    let out = (watch >> 32 == code >> 32).then(|| unsafe { watched.get() });
+                    run_chain(&mut node.fx, buf, (&node.keys, taps), &node.events, watch, code, out, shared);
+                    node.events.clear();
+                });
+            }
+            for k in from..to {
+                let node = &mut g.nodes[k];
+                let (g0, g1) = if node.auto.is_empty() {
+                    let gain = if node.audible { node.gain } else { [0.0; 2] };
+                    (gain, gain)
+                } else {
+                    (node.gain_at(t0), node.gain_at(t1))
+                };
+                let (slot, parent) = (node.slot, node.parent);
+                let mut peak = [0.0f32; 2];
+                if let Some(tap) = g.taps[slot].as_mut() {
+                    tap[..n * 2].copy_from_slice(&g.buffers[slot][..n * 2]);
                 }
-            }
-            let held = &mut self.peaks[slot];
-            held[0] = held[0].max(peak[0]);
-            held[1] = held[1].max(peak[1]);
-            let node = &mut g.nodes[k];
-            for s in node.sends.iter_mut().filter(|s| !s.pre && (audible || s.delay.is_some())) {
-                mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
-            }
-            match parent {
-                Some(p) if p != slot => mix_into(&mut g.buffers, slot, p, n, [1.0; 2], node.out_delay.as_mut()),
-                _ => {
-                    let src = &g.buffers[slot][..n * 2];
-                    match node.out_delay.as_mut() {
-                        Some(d) => {
-                            for (m, f) in mix.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
-                                let o = d.push(*f);
-                                m[0] += o[0];
-                                m[1] += o[1];
+                let audible = node.audible;
+                for s in node.sends.iter_mut().filter(|s| s.pre && (audible || s.delay.is_some())) {
+                    mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
+                }
+                {
+                    let buf = &mut g.buffers[slot][..n * 2];
+                    let step = 1.0 / n as f32;
+                    for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                        let u = i as f32 * step;
+                        frame[0] *= g0[0] + (g1[0] - g0[0]) * u;
+                        frame[1] *= g0[1] + (g1[1] - g0[1]) * u;
+                        peak[0] = peak[0].max(frame[0].abs());
+                        peak[1] = peak[1].max(frame[1].abs());
+                    }
+                }
+                let held = &mut self.peaks[slot];
+                held[0] = held[0].max(peak[0]);
+                held[1] = held[1].max(peak[1]);
+                let node = &mut g.nodes[k];
+                for s in node.sends.iter_mut().filter(|s| !s.pre && (audible || s.delay.is_some())) {
+                    mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
+                }
+                match parent {
+                    Some(p) if p != slot => mix_into(&mut g.buffers, slot, p, n, [1.0; 2], node.out_delay.as_mut()),
+                    _ => {
+                        let src = &g.buffers[slot][..n * 2];
+                        match node.out_delay.as_mut() {
+                            Some(d) => {
+                                for (m, f) in mix.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
+                                    let o = d.push(*f);
+                                    m[0] += o[0];
+                                    m[1] += o[1];
+                                }
                             }
-                        }
-                        None => {
-                            for (m, s) in mix.iter_mut().zip(src) {
-                                *m += s;
+                            None => {
+                                for (m, s) in mix.iter_mut().zip(src) {
+                                    *m += s;
+                                }
                             }
                         }
                     }
                 }
             }
+            from = to;
         }
 
-        run_chain(&mut g.master_fx, &mut mix[..n * 2], (&[], &[]), &[], watch, watch_code(None, 0), &mut self.watch_taps, &self.shared);
+        run_chain(&mut g.master_fx, &mut mix[..n * 2], (&[], &[]), &[], watch, watch_code(None, 0), Some(&mut self.watch_taps), &self.shared);
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
         if self.playing && g.metronome && rolling && g.sample_rate > 0.0 {

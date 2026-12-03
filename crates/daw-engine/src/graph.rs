@@ -414,6 +414,38 @@ pub struct Graph {
     /// Each track's sound after its effects and before its fader, kept for the tracks it
     /// drives as a sidechain.
     pub taps: Vec<Option<Box<Buffer>>>,
+    /// Where each level of `nodes` ends. A level's tracks hear only tracks in levels before it,
+    /// so they can be worked out at once.
+    pub levels: Vec<usize>,
+}
+
+/// Sort nodes, given in an order where each comes after what it hears, into levels.
+fn leveled(nodes: Vec<Node>, count: usize) -> (Vec<Node>, Vec<usize>) {
+    let mut level = vec![0usize; count];
+    let mut done = vec![false; count];
+    let mut of = Vec::with_capacity(nodes.len());
+    for node in &nodes {
+        let l = level[node.slot];
+        of.push(l);
+        done[node.slot] = true;
+        let outs = node.parent.filter(|&p| p != node.slot).into_iter().chain(node.sends.iter().map(|s| s.slot));
+        for to in outs.filter(|&to| !done[to]) {
+            level[to] = level[to].max(l + 1);
+        }
+        for other in nodes.iter().filter(|o| !done[o.slot] && o.keys.iter().any(|k| k.from == node.slot)) {
+            level[other.slot] = level[other.slot].max(l + 1);
+        }
+    }
+    let mut paired: Vec<(usize, Node)> = of.into_iter().zip(nodes).collect();
+    paired.sort_by_key(|p| p.0);
+    let mut levels = Vec::new();
+    for (k, w) in paired.windows(2).enumerate() {
+        if w[0].0 != w[1].0 {
+            levels.push(k + 1);
+        }
+    }
+    levels.push(paired.len());
+    (paired.into_iter().map(|(_, n)| n).collect(), levels)
 }
 
 /// One metronome sound: a sample when it's loaded, else a tone.
@@ -536,16 +568,18 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
+    let (nodes, levels) = leveled(nodes.into_iter().map(|(_, n)| n).collect(), count);
     let g = mix::db_to_gain(project.master.volume_db);
     let [l, r] = mix::pan_gains(project.master.pan);
     let repeat = project.repeat_range();
     let ((a, b), whole) = repeat.unwrap_or(((0.0, 0.0), false));
-    let monitoring = nodes.iter().any(|n| n.1.input.is_some());
+    let monitoring = nodes.iter().any(|n| n.input.is_some());
     Graph {
         monitoring,
         armed: project.tracks.iter().any(|t| t.armed),
         generation,
-        nodes: nodes.into_iter().map(|(_, n)| n).collect(),
+        nodes,
+        levels,
         buffers: vec![[0.0; MAX_BLOCK * 2]; count],
         taps: (0..count).map(|j| project.keyed_by(project.tracks[j].id).next().map(|_| Box::new([0.0; MAX_BLOCK * 2]))).collect(),
         master: [g * l, g * r],

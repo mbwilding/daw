@@ -6,6 +6,7 @@ mod driver;
 mod graph;
 mod instrument;
 mod midi_out;
+mod pool;
 mod processor;
 mod record;
 mod render;
@@ -748,6 +749,45 @@ mod tests {
         let mut q = p.clone();
         daw_core::Edit::remove_track(&p, kick_id).apply(&mut q).unwrap();
         assert_eq!(q.tracks[0].fx[0].sidechain, None, "removing the key's track lets go of it");
+    }
+
+    #[test]
+    fn helper_threads_change_nothing_in_the_sound() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let bus = p.new_track();
+        let (bus_id, mut ids) = (bus.id, Vec::new());
+        p.tracks.push(bus);
+        for k in 0..12 {
+            let mut t = p.new_track();
+            t.items.push(daw_core::Item::audio("tone.wav", 0.01 * k as f64, 5.0));
+            t.pan = (k as f32 / 6.0) - 1.0;
+            t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new(if k % 2 == 0 { "Saturation" } else { "Compressor" }).unwrap()));
+            if k % 3 == 0 {
+                t.parent = Some(bus_id);
+            }
+            if k == 4 {
+                t.sends.push(daw_core::TrackSend { to: ids[1], level_db: -3.0, pan: 0.0, pre_fader: k % 2 == 0, mute: false });
+            }
+            if k == 7 {
+                let mut gate = daw_core::FxSlot::builtin(daw_core::Builtin::new("Gate").unwrap());
+                gate.sidechain = Some(ids[2]);
+                t.fx.push(gate);
+            }
+            ids.push(t.id);
+            p.tracks.push(t);
+        }
+        let tone: Vec<f32> = (0..240_000).map(|i| (i as f32 * 0.031).sin() * 0.6).collect();
+        let tone = Arc::new(Clip::from_planes("tone.wav", 48_000, [tone.clone(), tone]));
+        let sound = |workers: usize| {
+            let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+            proc.set_workers(workers);
+            engine.sync(&p, |_| Some(tone.clone()));
+            engine.play();
+            run(&mut proc, 24_000)
+        };
+        let one = sound(0);
+        assert!(peak(&one) > 0.1);
+        assert!(one == sound(3), "the same to the bit");
     }
 
     #[test]
