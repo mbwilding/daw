@@ -1,6 +1,6 @@
 use daw_core::Rgb;
 use rune_ui::{Color, Shadow, TextStyle};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub const fn decode(c: f32) -> f32 {
     if c <= 0.04045 {
@@ -47,15 +47,68 @@ pub fn fg(a: f32) -> Color {
     if is_light() { Color { r: 0.0, g: 0.0, b: 0.0, a } } else { white(a) }
 }
 
+/// Colours from a palette file, over the built-in ones: per base (dark, light) and token, the
+/// colour's bits and whether it's set.
+static CUSTOM: [[[AtomicU32; 5]; TOKENS.len()]; 2] = [const { [const { [const { AtomicU32::new(0) }; 5] }; TOKENS.len()] }; 2];
+static CUSTOMISED: AtomicBool = AtomicBool::new(false);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn custom(token: usize, light: bool) -> Option<Color> {
+    let c = &CUSTOM[light as usize][token];
+    (c[4].load(Ordering::Relaxed) != 0).then(|| Color { r: f32::from_bits(c[0].load(Ordering::Relaxed)), g: f32::from_bits(c[1].load(Ordering::Relaxed)), b: f32::from_bits(c[2].load(Ordering::Relaxed)), a: f32::from_bits(c[3].load(Ordering::Relaxed)) })
+}
+
+/// Lay `colours` (by base, token name and colour) over the built-in palette, or go back to it
+/// with none. Returns what couldn't be used.
+pub fn customise(colours: &[(bool, String, Color)]) -> Vec<String> {
+    let mut unknown = Vec::new();
+    for base in &CUSTOM {
+        for c in base {
+            c[4].store(0, Ordering::Relaxed);
+        }
+    }
+    for (light, name, colour) in colours {
+        let Some(k) = TOKENS.iter().position(|(n, ..)| n == name) else {
+            unknown.push(name.clone());
+            continue;
+        };
+        let c = &CUSTOM[*light as usize][k];
+        for (slot, v) in c.iter().zip([colour.r, colour.g, colour.b, colour.a]) {
+            slot.store(v.to_bits(), Ordering::Relaxed);
+        }
+        c[4].store(1, Ordering::Relaxed);
+    }
+    CUSTOMISED.store(!colours.is_empty(), Ordering::Relaxed);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    unknown
+}
+
+/// Changes each time the colours do, for caches drawn with them.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
 macro_rules! tokens {
     ($($name:ident = $dark:expr, $light:expr;)*) => {
+        #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        enum Token { $($name),* }
+
+        /// Every colour token with its built-in dark and light values, as 0xRRGGBB.
+        pub const TOKENS: &[(&str, u32, u32)] = &[$((stringify!($name), $dark, $light)),*];
+
         $(
             #[allow(non_snake_case)]
             #[inline]
             pub fn $name() -> Color {
                 const DARK: Color = hex($dark);
                 const LIGHT: Color = hex($light);
-                if is_light() { LIGHT } else { DARK }
+                let light = is_light();
+                if CUSTOMISED.load(Ordering::Relaxed)
+                    && let Some(c) = custom(Token::$name as usize, light)
+                {
+                    return c;
+                }
+                if light { LIGHT } else { DARK }
             }
         )*
     };
@@ -96,7 +149,7 @@ pub fn SHADOW() -> Color {
 
 /// `rune_ui::memo`, rebuilt when the palette changes.
 pub fn memo<K: std::hash::Hash + PartialEq + Clone + 'static>(key: impl Into<String>, k: K, f: impl FnOnce() -> rune_ui::El) -> rune_ui::El {
-    rune_ui::memo(key, (is_light(), k), f)
+    rune_ui::memo(key, (is_light(), generation(), k), f)
 }
 
 pub const LABEL: TextStyle = TextStyle::new(10.5, 650.0).tracking(0.9);

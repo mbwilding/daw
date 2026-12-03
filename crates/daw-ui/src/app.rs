@@ -68,6 +68,8 @@ pub struct State {
     pub layout_name: Option<TextEdit>,
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
+    /// The colours file in use.
+    pub colours: Option<crate::palette::Watch>,
     /// The browser's width or the dock's height when a drag to resize it began.
     pub resize_from: Option<f32>,
     /// Snapshots only: draw this panel's own window in place of the main one.
@@ -196,6 +198,7 @@ impl State {
             frames_checked: 0.0,
             layout_name: None,
             actions: None,
+            colours: None,
             resize_from: None,
             snap_window: None,
             save_name: TextEdit::new(""),
@@ -951,7 +954,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.palette_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -1212,6 +1215,21 @@ pub fn run(options: Options) {
             ("mixer", |s| {
                 demo_tracks(s);
                 s.screen = Screen::Mixer;
+            }),
+            ("colours", |s| {
+                crate::demo::items(s);
+                let text = "dark:
+  BG: '#120B10'
+  PANEL: '#1A1018'
+  SIDE: '#160D14'
+  WELL: '#0B0609'
+  CYAN: '#FF6FAE'
+  CYAN_TEXT: '#FFA3CB'
+  STRIP: '#1C111A'
+";
+                if let Ok(c) = crate::palette::read(text) {
+                    crate::theme::customise(&c);
+                }
             }),
             ("mixer-routing", |s| {
                 crate::demo::routing(s);

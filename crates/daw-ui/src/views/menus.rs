@@ -23,6 +23,20 @@ pub fn out_name(k: u16) -> String {
     format!("Out {}/{}", 2 * k + 1, 2 * k + 2)
 }
 
+/// The built-in colours or a colours file over them, and ways to make and find those files.
+fn colours_menu(s: &State) -> PopupMenu {
+    let current = s.settings.palette.as_deref();
+    crate::palette::names()
+        .into_iter()
+        .fold(PopupMenu::new().item(item("palette-none", "Built-in").checked(current.is_none())), |m, n| {
+            let on = current == Some(n.as_str());
+            m.item(item(&format!("palette-{n}"), &n).checked(on))
+        })
+        .separator()
+        .item(item("palette-new", "New colours file…"))
+        .item(item("palette-folder", "Show colours files"))
+}
+
 /// The item with the first key bound to it.
 fn keyed(s: &State, i: PopupItem) -> PopupItem {
     match crate::keys::shortcut(&s.settings, i.id()) {
@@ -139,7 +153,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     daw_core::Theme::Dark => "theme-dark",
                     daw_core::Theme::Light => "theme-light",
                 }),
-            ),
+            )
+            .submenu("Colours", colours_menu(s)),
         "Help" => PopupMenu::new().item(keyed(s, item("actions", "Actions and keys…"))).item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
@@ -217,6 +232,9 @@ pub enum Cmd {
     Instrument(Option<&'static str>),
     AutoMode(daw_core::Mode),
     Output(Option<u16>),
+    Palette(Option<String>),
+    PaletteNew,
+    PaletteFolder,
     Freeze,
     /// Open the recent project at this place in the list.
     Recent(usize),
@@ -294,6 +312,10 @@ impl Cmd {
             "inst-none" => Cmd::Instrument(None),
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
+            "palette-none" => Cmd::Palette(None),
+            "palette-new" => Cmd::PaletteNew,
+            "palette-folder" => Cmd::PaletteFolder,
+            p if p.starts_with("palette-") => Cmd::Palette(Some(p[8..].to_string())),
             o if o.starts_with("output-") => Cmd::Output(Some(o[7..].parse().ok()?)),
             m if m.starts_with("auto-mode-") => Cmd::AutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[10..]))?),
             "inst-synth" => Cmd::Instrument(Some("synth")),
@@ -349,6 +371,10 @@ pub enum Ui {
     /// Open the crash reports folder in the system's file manager.
     CrashReports,
     Actions,
+    /// Open the colours file in use in the system's editor.
+    PaletteFile,
+    /// Open the folder of colours files.
+    PaletteFolder,
 }
 
 #[derive(Debug, PartialEq)]
@@ -458,6 +484,17 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.settings.theme = t;
             s.save_settings();
         }
+        Cmd::Palette(p) => {
+            s.settings.palette = p;
+            s.save_settings();
+        }
+        Cmd::PaletteNew => {
+            if s.new_palette().is_none() {
+                s.notice = Some("Couldn't write a colours file".into());
+            }
+            return Ran::Ui(Ui::PaletteFile);
+        }
+        Cmd::PaletteFolder => return Ran::Ui(Ui::PaletteFolder),
         cmd => {
             let Some(t) = s.selected.and_then(|id| s.project.track(id)).cloned() else { return Ran::NoTrack };
             match cmd {
@@ -530,6 +567,17 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         }
         Ui::LayoutReset => s.reset_layout(Some(tx)),
         Ui::Actions => s.open_actions(tx),
+        Ui::PaletteFile => {
+            if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {
+                let _ = tx.open_path(f);
+            }
+        }
+        Ui::PaletteFolder => {
+            if let Some(dir) = crate::palette::folder() {
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = tx.open_path(dir);
+            }
+        }
         Ui::CrashReports => {
             if let Some(dir) = crate::crash::folder() {
                 let _ = tx.open_path(dir);
