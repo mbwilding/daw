@@ -1,7 +1,7 @@
 //! What a render writes: which stretch of time, which tracks, and in what format, planned out
 //! as the files to make.
 
-use crate::project::{Project, TrackId};
+use crate::project::{ItemId, Project, TrackId};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -24,6 +24,9 @@ pub struct RenderSpec {
     /// Bring each file's peak to this level in dBFS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalise: Option<f32>,
+    /// The items `Items` bounds render, each to a file of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ItemId>,
 }
 
 fn yes() -> bool {
@@ -36,7 +39,7 @@ fn tail() -> f64 {
 
 impl Default for RenderSpec {
     fn default() -> Self {
-        RenderSpec { bounds: Bounds::Project, mix: true, stems: Vec::new(), format: RenderFormat::default(), tail: tail(), normalise: None }
+        RenderSpec { bounds: Bounds::Project, mix: true, stems: Vec::new(), format: RenderFormat::default(), tail: tail(), normalise: None, items: Vec::new() }
     }
 }
 
@@ -53,6 +56,9 @@ pub enum Bounds {
     Regions,
     /// Between two times in seconds, such as a time selection.
     Range { start: f64, end: f64 },
+    /// Each of the spec's `items` as a file of its own, through its track's effects, sends
+    /// and the master, with the track's other items muted. The mix and stems don't apply.
+    Items,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -129,11 +135,31 @@ pub struct Job {
     pub end: f64,
     /// The track soloed for a stem, or none for the mix.
     pub solo: Option<TrackId>,
+    /// The only item heard on the soloed track.
+    pub item: Option<ItemId>,
+}
+
+impl Job {
+    /// `project` as this file hears it: its track soloed, and only its item on that track.
+    pub fn project(&self, project: &Project) -> Project {
+        let mut p = soloed(project, self.solo);
+        if let Some(id) = self.item {
+            for t in p.tracks.iter_mut().filter(|t| Some(t.id) == self.solo) {
+                for i in &mut t.items {
+                    i.muted |= i.id != id;
+                }
+            }
+        }
+        p
+    }
 }
 
 /// The files `spec` makes from `project`, named from `base` (a path whose extension is
 /// replaced): the mix keeps the name, stems and regions add theirs after a dash.
 pub fn plan(project: &Project, spec: &RenderSpec, base: &Path) -> Result<Vec<Job>, String> {
+    if spec.bounds == Bounds::Items {
+        return plan_items(project, spec, base);
+    }
     let spans: Vec<(Option<String>, f64, f64)> = match spec.bounds {
         Bounds::Project => vec![(None, 0.0, project.end())],
         Bounds::Loop if project.has_loop() => vec![(None, project.loop_range.0, project.loop_range.1)],
@@ -141,6 +167,7 @@ pub fn plan(project: &Project, spec: &RenderSpec, base: &Path) -> Result<Vec<Job
         Bounds::Regions if project.regions.is_empty() => return Err("there are no regions".into()),
         Bounds::Regions => project.regions.iter().enumerate().map(|(k, r)| (Some(if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { r.name.clone() }), r.start, r.end)).collect(),
         Bounds::Range { start, end } => vec![(None, start.max(0.0), end)],
+        Bounds::Items => Vec::new(),
     };
     if let Some((_, a, b)) = spans.iter().find(|(_, a, b)| b <= a) {
         return Err(format!("nothing to render between {a:.2} s and {b:.2} s"));
@@ -173,8 +200,35 @@ pub fn plan(project: &Project, spec: &RenderSpec, base: &Path) -> Result<Vec<Job
                 path = dir.join(format!("{name} ({n}).{}", spec.format.extension()));
                 n += 1;
             }
-            jobs.push(Job { path, start: *start, end: *end, solo: *solo });
+            jobs.push(Job { path, start: *start, end: *end, solo: *solo, item: None });
         }
+    }
+    Ok(jobs)
+}
+
+/// A file for each of the spec's items, named after its take.
+fn plan_items(project: &Project, spec: &RenderSpec, base: &Path) -> Result<Vec<Job>, String> {
+    if spec.items.is_empty() {
+        return Err("select an item to render".into());
+    }
+    let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Render".into());
+    let dir = base.parent().unwrap_or(Path::new(""));
+    let mut used = std::collections::HashSet::new();
+    let mut jobs = Vec::new();
+    for &id in &spec.items {
+        let (track, item) = project.tracks.iter().find_map(|t| Some((t, t.items.iter().find(|i| i.id == id)?))).ok_or_else(|| format!("no item {}", id.0))?;
+        if item.length <= 0.0 {
+            return Err(format!("item {} is empty", id.0));
+        }
+        let take = item.take().map(|t| t.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| track.name.clone());
+        let name = format!("{stem} - {}", clean(&take));
+        let mut path = dir.join(format!("{name}.{}", spec.format.extension()));
+        let mut n = 2;
+        while !used.insert(path.clone()) {
+            path = dir.join(format!("{name} ({n}).{}", spec.format.extension()));
+            n += 1;
+        }
+        jobs.push(Job { path, start: item.position, end: item.end(), solo: Some(track.id), item: Some(id) });
     }
     Ok(jobs)
 }
@@ -221,6 +275,24 @@ mod tests {
         let names: Vec<String> = jobs.iter().map(|j| j.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["Song - Verse.flac", "Song - Verse - Vox_Lead.flac", "Song - Region 2.flac", "Song - Region 2 - Vox_Lead.flac"]);
         assert_eq!((jobs[2].start, jobs[2].end, jobs[3].solo), (4.0, 8.0, Some(p.tracks[1].id)));
+    }
+
+    #[test]
+    fn each_item_renders_alone_through_its_track() {
+        let mut p = project();
+        p.assign_item_ids();
+        p.tracks[0].items.push(crate::Item::audio("b.wav", 10.0, 2.0));
+        p.assign_item_ids();
+        let (first, second) = (p.tracks[0].items[0].id, p.tracks[0].items[1].id);
+        let spec = RenderSpec { bounds: Bounds::Items, items: vec![second, first], ..Default::default() };
+        let jobs = plan(&p, &spec, Path::new("out/Song.wav")).unwrap();
+        let names: Vec<String> = jobs.iter().map(|j| j.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["Song - b.wav", "Song - a.wav"]);
+        assert_eq!((jobs[0].start, jobs[0].end), (10.0, 12.0));
+        let heard = jobs[0].project(&p);
+        assert!(heard.tracks[0].solo && !heard.tracks[1].solo);
+        assert_eq!(heard.tracks[0].items.iter().map(|i| i.muted).collect::<Vec<_>>(), [true, false]);
+        assert!(plan(&p, &RenderSpec { bounds: Bounds::Items, ..Default::default() }, Path::new("a.wav")).is_err());
     }
 
     #[test]

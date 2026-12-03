@@ -543,7 +543,7 @@ impl State {
                             tell(RenderMsg::Progress(pct as f32 / 100.0));
                         }
                     };
-                    let p = daw_core::render::soloed(&project, job.solo);
+                    let p = job.project(&project);
                     let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), (job.start, job.end), spec.tail, |x| step(x * 0.9));
                     if let Some(db) = spec.normalise {
                         let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));

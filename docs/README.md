@@ -38,7 +38,7 @@ cargo run -- render song.daw out.mp4
 
 `render` works without a window or audio device. A `.mp4`, `.mov` or `.mkv` output gets the timeline's video pictures with the mix.
 
-In the app, File > Render… can also add a render to the queue, which keeps the project as it was at that moment; queue a few versions, then run the queue from the dialog or File > Render queue. A render asked for while another is running joins the queue and starts after it.
+In the app, File > Render… can also add a render to the queue, which keeps the project as it was at that moment; queue a few versions, then run the queue from the dialog or File > Render queue. A render asked for while another is running joins the queue and starts after it. Selected item renders just that item through its track's effects, sends and the master, with the rest of the track muted; over MCP, that's `"kind": "items"` bounds with the item ids in `items`.
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 

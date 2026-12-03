@@ -31,6 +31,7 @@ impl State {
         spec.bounds = match spec.bounds {
             Bounds::Loop if !self.project.has_loop() => Bounds::Project,
             Bounds::Regions if self.project.regions.is_empty() => Bounds::Project,
+            Bounds::Items if self.item.is_none() => Bounds::Project,
             Bounds::Range { .. } => self.selection.map_or(Bounds::Project, |(start, end)| Bounds::Range { start, end }),
             b => b,
         };
@@ -49,6 +50,7 @@ impl State {
             Stems::Selected => self.selected.into_iter().collect(),
             Stems::All => self.project.tracks.iter().filter(|t| !t.items.is_empty() || self.project.is_folder(t.id)).map(|t| t.id).collect(),
         };
+        spec.items = self.item.and_then(|r| self.item(r)).map(|i| i.id).into_iter().collect();
         let name = self.render_name.text.trim();
         let name = if name.is_empty() { "Render" } else { name };
         Some((spec, d.folder.join(format!("{name}.{}", d.spec.format.extension()))))
@@ -248,7 +250,11 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
                             0 => "Regions".into(),
                             1 => "1 region".into(),
                             n => format!("{n} regions, a file each"),
-                        }, regions > 0)),
+                        }, regions > 0))
+                        .child(bound("render-item", Bounds::Items, match s.item.and_then(|r| s.item(r)) {
+                            Some(i) => format!("Selected item, {:.1} s, through its track", i.length),
+                            None => "Selected item".into(),
+                        }, s.item.is_some())),
                 )
                 .child(
                     col()
