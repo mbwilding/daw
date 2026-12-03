@@ -84,6 +84,8 @@ cargo build --release --features profile          # then: daw --snap out.png --s
 
 `bench` plays a session block by block and reports each block's time against the buffer's budget, graph build times, every built-in effect's cost and how fast peaks, transients and stretching run. Tracks are worked out on the audio thread and up to 15 helpers, one fewer than the cores; set `DAW_THREADS=1` to compare with a single thread. The `profile` feature keeps Rune's snapshot and frame timing flags in a release build; `RUNE_FRAME_LOG=frames.jsonl` adds per-phase times, and `--script` replays input such as a drag.
 
+Options > Audio device > Work ahead (50, 100 or 200 ms, off by default) works the sound out ahead of the device on a thread of its own while nothing is armed or monitoring input, so a block that runs long is absorbed instead of dropping out. Play, stop, seeks and previews throw away what was ready and are heard straight away; other changes take up to that long. Arming a track hands back to working the sound out live once what was ready has played, with nothing skipped. The Console counts any callbacks that found nothing ready as late blocks. Over MCP it's `ahead_ms` in the `settings` tool's audio settings.
+
 ## Driving it from Claude
 
 `daw mcp` serves MCP over stdio and drives the open window live, so every change shows as it happens. `.mcp.json` registers it with Claude Code; build first, then connect with `/mcp`. With no window open the tools say so, and it only runs headless when asked (the `headless` tool, or `daw mcp --headless`).

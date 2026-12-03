@@ -16,6 +16,10 @@ pub struct AudioSettings {
     /// input; `Some("")` turns input off.
     #[serde(default)]
     pub input: Option<String>,
+    /// Work the sound out this many milliseconds ahead while nothing is armed or monitoring
+    /// input, so heavy sessions don't drop out. None or 0 works it out as it plays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_ms: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -266,7 +270,7 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let path = std::env::temp_dir().join(format!("daw-settings-{}.yaml", std::process::id()));
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
+        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()), ahead_ms: Some(100) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);

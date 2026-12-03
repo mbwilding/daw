@@ -189,7 +189,7 @@ impl Engine {
         });
         let Parts { mut engine, processor, taps, watch_taps, analysis_in } = parts(project, info);
         let slot: driver::Slot = Arc::new(Mutex::new(Some(processor)));
-        let opened = probe.as_ref().map(|p| driver::open(p, &slot, engine.shared.clone()));
+        let opened = probe.as_ref().map(|p| driver::open(p, &slot, engine.shared.clone(), audio.ahead_ms.unwrap_or(0)));
         engine.driver = match opened {
             Some(Ok(d)) => Some(d),
             other => {
@@ -201,7 +201,7 @@ impl Engine {
             }
         };
         engine.info.note = fallback;
-        if let (Some(p), Some(driver::Driver::Device(_))) = (probe.as_ref(), engine.driver.as_ref()) {
+        if let (Some(p), Some(driver::Driver::Device(..))) = (probe.as_ref(), engine.driver.as_ref()) {
             let capture = engine.capture.take().expect("capture is unused before the input opens");
             match driver::open_input(p, audio, capture, engine.shared.clone()) {
                 Ok((stream, info)) => {
@@ -659,6 +659,13 @@ impl Drop for Engine {
         match self.driver.take() {
             Some(driver::Driver::Null(Some(h))) => {
                 let _ = h.join();
+            }
+            Some(driver::Driver::Device(stream, ahead)) => {
+                drop(stream);
+                if let Some(h) = ahead {
+                    h.thread().unpark();
+                    let _ = h.join();
+                }
             }
             other => drop(other),
         }

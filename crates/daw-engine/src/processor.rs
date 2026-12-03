@@ -73,6 +73,8 @@ pub(crate) struct Shared {
     pub overruns: AtomicU64,
     /// Times the input device dropped samples while recording.
     pub dropouts: AtomicU64,
+    /// Callbacks that found the audio worked out ahead had run dry.
+    pub starved: AtomicU64,
     /// Keep live MIDI played while rolling, for recording.
     pub midi_recording: AtomicBool,
     pub epoch: Instant,
@@ -113,6 +115,7 @@ impl Shared {
             rec_start: AtomicI64::new(i64::MIN),
             overruns: AtomicU64::new(0),
             dropouts: AtomicU64::new(0),
+            starved: AtomicU64::new(0),
             midi_recording: AtomicBool::new(false),
             epoch: Instant::now(),
             out_anchor: Anchor::default(),
@@ -379,6 +382,10 @@ pub struct Processor {
     clock: i64,
     /// How long after the callback its audio plays, in nanoseconds.
     out_delay: u64,
+    /// Counts transport moves, so audio worked out ahead can be thrown away.
+    jumps: u64,
+    /// Frames worked out ahead of what's playing, taken off the position the UI sees.
+    lead: i64,
     pool: crate::pool::Pool,
     /// What tracks play straight to each device output pair in the block.
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
@@ -421,6 +428,8 @@ impl Processor {
             midi_out,
             clock: 0,
             out_delay: 0,
+            jumps: 0,
+            lead: 0,
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
         }
@@ -434,6 +443,21 @@ impl Processor {
     fn send_out(&mut self, (port, channel): (u8, u8), at: usize, message: [u8; 3]) {
         let status = if message[0] >= 0xF0 { message[0] } else { (message[0] & 0xF0) | (channel & 0x0F) };
         let _ = self.midi_out.push(OutMidi { port, clock: self.clock + at as i64, message: [status, message[1], message[2]] });
+    }
+
+    /// Whether the sound can be worked out ahead of time: nothing is armed or listening to input.
+    pub fn can_anticipate(&self) -> bool {
+        !self.graph.armed && !self.graph.monitoring
+    }
+
+    /// Counts the transport moves `process` has applied.
+    pub fn jumps(&self) -> u64 {
+        self.jumps
+    }
+
+    /// Set how many frames ahead of what's heard the processor is running.
+    pub fn set_lead(&mut self, frames: usize) {
+        self.lead = frames as i64;
     }
 
     /// Whether the transport is rolling, and where the last `process` call started rendering,
@@ -624,6 +648,7 @@ impl Processor {
                     self.discard(Garbage::Mix(m));
                 }
                 Ok(Command::Preview(clip)) => {
+                    self.jumps += 1;
                     self.preview_at = 0;
                     if let Some(old) = std::mem::replace(&mut self.preview, clip) {
                         self.discard(Garbage::Clip(old));
@@ -631,6 +656,7 @@ impl Processor {
                 }
                 Ok(Command::Play) => {
                     if !self.playing {
+                        self.jumps += 1;
                         self.playing = true;
                         self.quiet_beat = None;
                         self.start_pos = self.pos;
@@ -639,15 +665,18 @@ impl Processor {
                     }
                 }
                 Ok(Command::Pause) => {
+                    self.jumps += 1;
                     self.playing = false;
                     self.release_all(0);
                 }
                 Ok(Command::Stop) => {
+                    self.jumps += 1;
                     self.playing = false;
                     self.pos = self.start_pos;
                     self.release_all(0);
                 }
                 Ok(Command::Seek(pos)) => {
+                    self.jumps += 1;
                     self.release_all(0);
                     self.pos = pos.max(0);
                     self.start_pos = self.pos;
@@ -892,13 +921,13 @@ impl Processor {
         let active = self.playing || self.preview.is_some() || self.master_peak.iter().any(|&p| p > 1e-5) || self.peaks[..count].iter().any(|p| p[0] > 1e-5 || p[1] > 1e-5);
         let feed = self.feed.input_buffer_mut();
         feed.generation = self.graph.generation;
-        feed.pos = self.pos;
+        feed.pos = if self.playing { (self.pos - self.lead).max(self.start_pos.min(self.pos)) } else { self.pos };
         feed.playing = self.playing;
         feed.tracks[..count].copy_from_slice(&self.peaks[..count]);
         feed.master = self.master_peak;
         feed.load = self.load;
         feed.previewing = self.preview.is_some();
-        feed.misses = self.misses;
+        feed.misses = self.misses + self.shared.starved.load(Ordering::Relaxed);
         self.feed.publish();
         self.shared.pos.store(self.pos, Ordering::Relaxed);
         self.shared.preview_at.store(self.preview_at, Ordering::Relaxed);

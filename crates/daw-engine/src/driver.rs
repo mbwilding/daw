@@ -3,7 +3,7 @@ use crate::record::Capture;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const PREFERRED_FRAMES: u32 = 256;
@@ -81,8 +81,73 @@ pub fn devices() -> Vec<HostDevices> {
 }
 
 pub(crate) enum Driver {
-    Device(#[allow(dead_code)] cpal::Stream),
+    Device(cpal::Stream, Option<std::thread::JoinHandle<()>>),
     Null(Option<std::thread::JoinHandle<()>>),
+}
+
+/// Frames the render-ahead thread works out at a time.
+const AHEAD_BLOCK: usize = 256;
+
+/// Shared by the device callback and the thread that works the sound out ahead of it.
+pub(crate) struct Ahead {
+    /// The render-ahead thread holds the processor and fills the ring.
+    on: AtomicBool,
+    /// Frames written before the latest transport move: the callback skips anything earlier.
+    flush_to: AtomicU64,
+    /// How far behind the callback its audio plays, in nanoseconds.
+    device_delay: AtomicU64,
+    /// The transport was rolling in the latest frames worked out.
+    rolling: AtomicBool,
+    /// Frames to keep ready.
+    lead: usize,
+}
+
+/// Work the sound out ahead into `ring`, `lead` frames deep, while nothing needs it live. Hands
+/// the processor back through `slot` once something does, after the frames it made already.
+fn render_ahead(a: Arc<Ahead>, slot: Slot, mut ring: rtrb::Producer<f32>, channels: usize, rate: u32, shared: Arc<Shared>) {
+    let mut held: Option<Processor> = None;
+    let mut buf = vec![0.0f32; AHEAD_BLOCK * channels];
+    let mut written = 0u64;
+    let capacity = ring.buffer().capacity() / channels;
+    let block_time = Duration::from_secs_f64(AHEAD_BLOCK as f64 / rate as f64);
+    while !shared.stop.load(Ordering::Relaxed) {
+        if !a.on.load(Ordering::Acquire) {
+            std::thread::park_timeout(Duration::from_millis(50));
+            continue;
+        }
+        if held.is_none() {
+            held = slot.lock().ok().and_then(|mut s| s.take());
+        }
+        let Some(p) = held.as_mut() else {
+            std::thread::park_timeout(block_time);
+            continue;
+        };
+        if !p.can_anticipate() {
+            p.set_lead(0);
+            if let Ok(mut s) = slot.lock() {
+                *s = held.take();
+            }
+            a.on.store(false, Ordering::Release);
+            continue;
+        }
+        let have = capacity - ring.slots() / channels;
+        if have + AHEAD_BLOCK > a.lead {
+            std::thread::park_timeout(block_time / 2);
+            continue;
+        }
+        p.set_lead(have);
+        p.set_output_delay(a.device_delay.load(Ordering::Relaxed) + (have as f64 * 1e9 / rate as f64) as u64);
+        let jumps = p.jumps();
+        p.process(&mut buf, channels);
+        if p.jumps() != jumps {
+            a.flush_to.store(written, Ordering::Release);
+        }
+        a.rolling.store(p.transport().0, Ordering::Relaxed);
+        if let Ok(chunk) = ring.write_chunk_uninit(buf.len()) {
+            chunk.fill_from_iter(buf.iter().copied());
+            written += AHEAD_BLOCK as u64;
+        }
+    }
 }
 
 pub(crate) struct Probe {
@@ -138,31 +203,87 @@ pub(crate) type Slot = Arc<Mutex<Option<Processor>>>;
 
 /// Open the probed device. The processor waits in `slot` until the first callback takes it, so
 /// on failure it is still there for the null driver.
-pub(crate) fn open(probe: &Probe, slot: &Slot, shared: Arc<Shared>) -> Result<Driver, String> {
+/// Start a render-ahead thread keeping `lead` frames ready, when `lead` isn't 0.
+pub(crate) fn ahead(slot: &Slot, shared: &Arc<Shared>, channels: usize, rate: u32, lead: usize) -> Option<(AheadReader, std::thread::JoinHandle<()>)> {
+    if lead == 0 {
+        return None;
+    }
+    let a = Arc::new(Ahead { on: AtomicBool::new(false), flush_to: AtomicU64::new(0), device_delay: AtomicU64::new(0), rolling: AtomicBool::new(false), lead });
+    let (producer, consumer) = rtrb::RingBuffer::new(lead * channels);
+    let (a2, slot2, shared2) = (a.clone(), slot.clone(), shared.clone());
+    let h = std::thread::Builder::new().name("audio-ahead".into()).spawn(move || render_ahead(a2, slot2, producer, channels, rate, shared2)).ok()?;
+    Some((AheadReader { a, ring: consumer, read: 0, thread: h.thread().clone() }, h))
+}
+
+/// The sound worked out ahead, as the callback reads it.
+pub(crate) struct AheadReader {
+    a: Arc<Ahead>,
+    ring: rtrb::Consumer<f32>,
+    read: u64,
+    thread: std::thread::Thread,
+}
+
+pub(crate) fn open(probe: &Probe, slot: &Slot, shared: Arc<Shared>, ahead_ms: u32) -> Result<Driver, String> {
     let mut config: cpal::StreamConfig = probe.config.config();
     if let cpal::SupportedBufferSize::Range { min, max } = probe.config.buffer_size() {
         config.buffer_size = cpal::BufferSize::Fixed(probe.buffer.clamp(*min, *max));
     }
-    let stream = match build_any(probe, config, slot, shared.clone()) {
+    let channels = probe.config.channels() as usize;
+    let rate = probe.config.sample_rate();
+    let lead = (ahead_ms as usize * rate as usize / 1000).next_multiple_of(AHEAD_BLOCK);
+    let (r, handle) = ahead(slot, &shared, channels, rate, lead).unzip();
+    let stream = match build_any(probe, config, slot, shared.clone(), r) {
         Ok(s) => s,
         Err(_) if config.buffer_size != cpal::BufferSize::Default => {
             config.buffer_size = cpal::BufferSize::Default;
-            build_any(probe, config, slot, shared)?
+            build_any(probe, config, slot, shared.clone(), None)?
         }
         Err(e) => return Err(e),
     };
     stream.play().map_err(|e| e.to_string())?;
-    Ok(Driver::Device(stream))
+    Ok(Driver::Device(stream, handle))
 }
 
-fn build_any(probe: &Probe, config: cpal::StreamConfig, slot: &Slot, shared: Arc<Shared>) -> Result<cpal::Stream, String> {
+fn build_any(probe: &Probe, config: cpal::StreamConfig, slot: &Slot, shared: Arc<Shared>, ahead: Option<AheadReader>) -> Result<cpal::Stream, String> {
     let channels = probe.config.channels() as usize;
     match probe.config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&probe.device, config, channels, slot.clone(), shared),
-        SampleFormat::I16 => build::<i16>(&probe.device, config, channels, slot.clone(), shared),
-        SampleFormat::U16 => build::<u16>(&probe.device, config, channels, slot.clone(), shared),
-        SampleFormat::I32 => build::<i32>(&probe.device, config, channels, slot.clone(), shared),
+        SampleFormat::F32 => build::<f32>(&probe.device, config, channels, slot.clone(), shared, ahead),
+        SampleFormat::I16 => build::<i16>(&probe.device, config, channels, slot.clone(), shared, ahead),
+        SampleFormat::U16 => build::<u16>(&probe.device, config, channels, slot.clone(), shared, ahead),
+        SampleFormat::I32 => build::<i32>(&probe.device, config, channels, slot.clone(), shared, ahead),
         f => Err(format!("unsupported sample format {f}")),
+    }
+}
+
+impl AheadReader {
+    /// Fill the start of `out` from the ring, skipping anything from before a transport move.
+    /// Gives back the frames filled, and whether the render-ahead thread still has the sound.
+    fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize, delay: u64) -> (usize, bool) {
+        let on = self.a.on.load(Ordering::Acquire);
+        self.a.device_delay.store(delay, Ordering::Relaxed);
+        let ready = self.ring.slots() / channels;
+        let flush = self.a.flush_to.load(Ordering::Acquire);
+        let skip = (flush.saturating_sub(self.read) as usize).min(ready);
+        if skip > 0
+            && let Ok(c) = self.ring.read_chunk(skip * channels)
+        {
+            c.commit_all();
+            self.read += skip as u64;
+        }
+        let want = out.len() / channels;
+        let n = (ready - skip).min(want);
+        if n > 0
+            && let Ok(c) = self.ring.read_chunk(n * channels)
+        {
+            let (a, b) = c.as_slices();
+            for (d, s) in out.iter_mut().zip(a.iter().chain(b)) {
+                *d = T::from_sample(*s);
+            }
+            c.commit_all();
+            self.read += n as u64;
+        }
+        self.thread.unpark();
+        (n, on)
     }
 }
 
@@ -245,41 +366,101 @@ where
         .map_err(|e| e.to_string())
 }
 
-fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, slot: Slot, shared: Arc<Shared>) -> Result<cpal::Stream, String>
+/// The output callback's work: the sound worked out ahead when there is some, then the rest
+/// worked out now, handing the processor to the render-ahead thread when it can take over.
+pub(crate) struct Feeder {
+    held: Option<Processor>,
+    scratch: Vec<f32>,
+    ahead: Option<AheadReader>,
+    slot: Slot,
+    shared: Arc<Shared>,
+    channels: usize,
+    rate: f64,
+}
+
+impl Feeder {
+    fn new(slot: Slot, shared: Arc<Shared>, channels: usize, rate: u32, ahead: Option<AheadReader>) -> Feeder {
+        Feeder { held: None, scratch: vec![0.0; 8192 * channels], ahead, slot, shared, channels, rate: rate as f64 }
+    }
+
+    /// Fill `out`, whose first frame plays at `playback` nanoseconds, `delay` after now.
+    pub(crate) fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], delay: u64, playback: u64) {
+        let channels = self.channels;
+        let mut done = 0;
+        if let Some(r) = self.ahead.as_mut() {
+            let (n, on) = assert_no_alloc::assert_no_alloc(|| r.fill(out, channels, delay));
+            done = n;
+            if on {
+                if n * channels < out.len() {
+                    out[n * channels..].iter_mut().for_each(|s| *s = T::EQUILIBRIUM);
+                    if r.a.rolling.load(Ordering::Relaxed) {
+                        self.shared.starved.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                self.shared.anchor.clear();
+                return;
+            }
+        }
+        let out = &mut out[done * channels..];
+        if out.is_empty() {
+            return;
+        }
+        if self.held.is_none() {
+            self.held = self.slot.try_lock().ok().and_then(|mut s| s.take());
+        }
+        let Some(p) = self.held.as_mut() else {
+            out.iter_mut().for_each(|s| *s = T::EQUILIBRIUM);
+            return;
+        };
+        p.set_output_delay(delay);
+        let (scratch, shared) = (&mut self.scratch, &self.shared);
+        let starts = playback + (done as f64 * 1e9 / self.rate) as u64;
+        assert_no_alloc::assert_no_alloc(|| {
+            let mut from = None;
+            for chunk in out.chunks_mut(scratch.len()) {
+                let buf = &mut scratch[..chunk.len()];
+                p.process(buf, channels);
+                from.get_or_insert(p.transport().1);
+                for (d, s) in chunk.iter_mut().zip(buf.iter()) {
+                    *d = T::from_sample(*s);
+                }
+            }
+            if let (true, Some(from)) = (p.transport().0, from) {
+                shared.anchor.set(from, starts);
+            } else {
+                shared.anchor.clear();
+            }
+        });
+        if let Some(r) = self.ahead.as_ref()
+            && done == 0
+            && !p.transport().0
+            && p.can_anticipate()
+            && let Ok(mut s) = self.slot.try_lock()
+        {
+            *s = self.held.take();
+            r.a.on.store(true, Ordering::Release);
+            r.thread.unpark();
+        }
+    }
+
+    /// Whether the callback is working the sound out itself.
+    #[cfg(test)]
+    pub(crate) fn direct(&self) -> bool {
+        self.held.is_some()
+    }
+}
+
+fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, slot: Slot, shared: Arc<Shared>, ahead: Option<AheadReader>) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,
 {
-    let mut held: Option<Processor> = None;
-    let mut scratch = vec![0.0f32; 8192 * channels];
+    let mut feeder = Feeder::new(slot, shared, channels, config.sample_rate, ahead);
     device
         .build_output_stream(
             config,
             move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
-                if held.is_none() {
-                    held = slot.try_lock().ok().and_then(|mut s| s.take());
-                }
-                let Some(p) = held.as_mut() else {
-                    out.iter_mut().for_each(|s| *s = T::EQUILIBRIUM);
-                    return;
-                };
                 let ts = info.timestamp();
-                p.set_output_delay(ts.playback.duration_since(ts.callback).as_nanos() as u64);
-                assert_no_alloc::assert_no_alloc(|| {
-                    let mut from = None;
-                    for chunk in out.chunks_mut(scratch.len()) {
-                        let buf = &mut scratch[..chunk.len()];
-                        p.process(buf, channels);
-                        from.get_or_insert(p.transport().1);
-                        for (d, s) in chunk.iter_mut().zip(buf.iter()) {
-                            *d = T::from_sample(*s);
-                        }
-                    }
-                    if let (true, Some(from)) = (p.transport().0, from) {
-                        shared.anchor.set(from, info.timestamp().playback.as_nanos() as u64);
-                    } else {
-                        shared.anchor.clear();
-                    }
-                });
+                feeder.fill(out, ts.playback.duration_since(ts.callback).as_nanos() as u64, ts.playback.as_nanos() as u64);
             },
             |err| log::error!("audio stream error: {err}"),
             None,
@@ -309,4 +490,113 @@ pub(crate) fn null(mut processor: Processor, sample_rate: u32, shared: Arc<Share
         })
         .expect("spawn null audio thread");
     Driver::Null(Some(handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Engine;
+    use daw_core::{Item, Project};
+    use daw_media::Clip;
+
+    const RATE: u32 = 48_000;
+
+    fn ramp() -> Arc<Clip> {
+        let v: Vec<f32> = (0..RATE as usize * 4).map(|i| 0.01 + i as f32 * 1e-6).collect();
+        Arc::new(Clip::from_planes("ramp.wav", RATE, [v.clone(), v]))
+    }
+
+    fn project() -> Project {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(Item::audio("ramp.wav", 0.0, 4.0));
+        p.tracks.push(t);
+        p
+    }
+
+    /// Fill a callback's worth once the render-ahead thread has it ready, as a device would.
+    fn callback(f: &mut Feeder, frames: usize) -> Vec<f32> {
+        let until = Instant::now() + Duration::from_secs(2);
+        while let Some(r) = f.ahead.as_ref()
+            && r.a.on.load(Ordering::Acquire)
+            && r.ring.slots() < frames * 2
+            && Instant::now() < until
+        {
+            std::thread::yield_now();
+        }
+        let mut out = vec![0.0f32; frames * 2];
+        f.fill(&mut out, 0, 0);
+        out
+    }
+
+    #[test]
+    fn working_ahead_sounds_the_same_hands_back_for_an_armed_track_and_drops_audio_from_before_a_seek() {
+        let mut p = project();
+        let clip = ramp();
+        let (mut reference, mut direct) = Engine::offline(&p, RATE);
+        reference.sync(&p, |_| Some(clip.clone()));
+        reference.play();
+        let mut want = Vec::new();
+        for _ in 0..200 {
+            let mut b = vec![0.0f32; AHEAD_BLOCK * 2];
+            direct.process(&mut b, 2);
+            want.extend(b);
+        }
+
+        let (mut engine, processor) = Engine::offline(&p, RATE);
+        engine.sync(&p, |_| Some(clip.clone()));
+        let slot: Slot = Arc::new(Mutex::new(Some(processor)));
+        let (reader, handle) = ahead(&slot, &engine.shared, 2, RATE, 2048).unwrap();
+        let mut f = Feeder::new(slot, engine.shared.clone(), 2, RATE, Some(reader));
+        callback(&mut f, 128);
+        assert!(!f.direct(), "stopped with nothing armed, the render-ahead thread takes over");
+        engine.play();
+        let mut got = Vec::new();
+        while got.len() < 120 * AHEAD_BLOCK * 2 {
+            got.extend(callback(&mut f, 128));
+        }
+        let first = got.iter().position(|&s| s != 0.0).unwrap();
+        assert!(first < 2 * 4096 * 2, "play starts without waiting out what was ready: {first}");
+        let heard = &got[first..];
+        let want = &want[want.iter().position(|&s| s != 0.0).unwrap()..];
+        let differ = heard.iter().zip(want).position(|(a, b)| a != b);
+        assert_eq!(differ, None, "the same samples as working it out live: {:?} against {:?}", differ.map(|k| &heard[k..k + 4]), differ.map(|k| &want[k..k + 4]));
+        assert_eq!(engine.shared.starved.load(Ordering::Relaxed), 0);
+
+        p.tracks[0].armed = true;
+        engine.sync(&p, |_| Some(clip.clone()));
+        let mut after = Vec::new();
+        for _ in 0..200 {
+            after.extend(callback(&mut f, 128));
+            if f.direct() && after.len() > 4096 * 2 {
+                break;
+            }
+        }
+        assert!(f.direct(), "an armed track hands the sound back to the callback");
+        let joined: Vec<f32> = heard[heard.len() - 1024..].iter().chain(&after).step_by(2).copied().collect();
+        let step = joined[1] - joined[0];
+        let broken = joined.windows(2).position(|w| (w[1] - w[0] - step).abs() > step * 0.5);
+        assert_eq!(broken.map(|k| &joined[k..k + 3]), None, "nothing is skipped or repeated on the way, a step being {step}");
+
+        p.tracks[0].armed = false;
+        engine.sync(&p, |_| Some(clip.clone()));
+        engine.pause();
+        for _ in 0..40 {
+            callback(&mut f, 128);
+        }
+        assert!(!f.direct(), "stopped and unarmed, it works ahead again");
+        engine.seek(3.0);
+        engine.play();
+        let mut sought = Vec::new();
+        while sought.len() < 4096 * 2 {
+            sought.extend(callback(&mut f, 128));
+        }
+        let at = sought.iter().position(|&s| s > 0.1).expect("the seek is heard");
+        assert!(at < 1024 * 2, "promptly: {at}");
+        assert!(sought[at..].iter().step_by(2).all(|&s| s > 0.1), "with nothing from before it after");
+
+        engine.shared.stop.store(true, Ordering::Relaxed);
+        handle.thread().unpark();
+        handle.join().unwrap();
+    }
 }

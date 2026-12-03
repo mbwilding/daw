@@ -101,6 +101,9 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
     let buffer = d.draft.buffer.unwrap_or(256).clamp(lo, hi);
     let fixed = (sizes.len() == 1).then(|| format!("This device sets its own buffer size of {buffer} samples."));
     let buffer_name = format!("{buffer} samples · {:.1} ms", buffer as f32 / rate as f32 * 1000.0);
+    let ahead_label = |ms: u32| if ms == 0 { "Off".to_string() } else { format!("{ms} ms") };
+    let ahead = d.draft.ahead_ms.unwrap_or(0);
+    let aheads: Vec<(String, String)> = [0u32, 50, 100, 200].into_iter().map(|ms| (ms.to_string(), ahead_label(ms))).collect();
 
     let running = match s.engine.as_ref() {
         Some(e) if e.info().error.is_none() => format!("Running: {} on {}", e.info().name, e.info().host),
@@ -130,10 +133,11 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         .child(field("Device", picker("audio-device", device_name, devices, d.draft.device.clone().unwrap_or(DEFAULT.into()), |d, id| d.draft.device = (id != DEFAULT).then(|| id.to_string()))))
         .child(field("Sample rate", picker("audio-rate", rate_name, rates, d.draft.sample_rate.map_or(DEFAULT.into(), |r| r.to_string()), |d, id| d.draft.sample_rate = id.parse().ok())))
         .child(field("Buffer size", picker("audio-buffer", buffer_name, buffers, buffer.to_string(), |d, id| d.draft.buffer = id.parse().ok())))
+        .child(field("Work ahead", picker("audio-ahead", ahead_label(ahead), aheads, ahead.to_string(), |d, id| d.draft.ahead_ms = id.parse().ok().filter(|&ms: &u32| ms > 0))))
         .child(text(running).font(SMALL).color(DIM()))
         .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT())))
         .children(fixed.map(|f| text(f).font(SMALL).color(DIM())))
-        .child(text("Smaller buffers lower latency but need more CPU headroom. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))
+        .child(text("Smaller buffers lower latency but need more CPU headroom. Working ahead plays heavy sessions without dropouts while nothing is armed, at the cost of controls taking that long to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))
         .child(
             row()
                 .w_full()
