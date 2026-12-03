@@ -3,7 +3,7 @@ use crate::app::State;
 use crate::kit::{self, Gesture, Meter, Palette, caption, chip, icon, meter, scale, unavailable};
 use crate::theme::*;
 use daw_core::{Edit, FxSlot, PluginFormat, Project, Track, TrackId};
-use rune_ui::{Color, Drag, El, LineCap, Path, Shape, canvas, col, el, memo, row, text};
+use rune_ui::{Color, Drag, El, LineCap, Path, Shape, Tx, canvas, col, el, memo, row, text};
 
 const GAP: f32 = 8.0;
 pub const FADER_H: f32 = 196.0;
@@ -250,7 +250,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         card = card
             .on_press(move |s: &mut State| s.selected = Some(tid))
             .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, tid, at, tx))
-            .on_drag(move |s: &mut State, d: &mut Drag, _| super::reorder(s, d, tid, index, width + GAP, DragFrom::Mixer));
+            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, tid, index, width + GAP, DragFrom::Mixer));
     }
     if selected { card.box_shadow(glow(color, 30.0, 0.19)) } else { card.shadow(10.0, 30.0, SHADOW) }
 }
@@ -285,7 +285,7 @@ pub fn view(s: &State, g: Geo) -> El {
     let p = &s.project;
     let tracks = drawn(s);
     let metres: Vec<_> = tracks.iter().map(|t| s.lives.track(t.id)).collect();
-    let strips = tracks.iter().zip(&metres).map(|(t, m)| hide(s, strip(s, track_spec(t, m, t.id.0.to_string(), subtitle(p, t)), g.w, g), t.id, DragFrom::Mixer));
+    let strips = tracks.iter().zip(&metres).map(|(t, m)| super::hide(s, strip(s, track_spec(t, m, t.id.0.to_string(), subtitle(p, t)), g.w, g), t.id, DragFrom::Mixer));
     let mut strip_row = row()
         .gap(GAP)
         .grow(1.0)
@@ -341,20 +341,12 @@ fn compact_strip(s: &State, spec: StripSpec) -> El {
         .child(buttons);
     if let Some(tid) = id {
         let index = shown(&s.project).iter().position(|t| t.id == tid).unwrap_or(0);
-        card = card.on_press(move |s: &mut State| s.selected = Some(tid)).on_drag(move |s: &mut State, d: &mut Drag, _| {
+        card = card.on_press(move |s: &mut State| s.selected = Some(tid)).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             let pitch = d.w + 6.0;
-            super::reorder(s, d, tid, index, pitch, DragFrom::Dock)
+            super::reorder(s, d, tx, tid, index, pitch, DragFrom::Dock)
         });
     }
     if selected { card.box_shadow(glow(color, 18.0, 0.16)) } else { card }
-}
-
-/// Leave the place of a strip floating in this view empty, and dim one floating in another.
-fn hide(s: &State, card: El, id: TrackId, view: DragFrom) -> El {
-    match s.float() {
-        Some(f) if f.id == id => card.opacity(if f.from == view { 0.0 } else { 0.3 }),
-        _ => card,
-    }
 }
 
 fn track_spec<'a>(t: &'a Track, meter: &'a Meter, key: String, sub: String) -> StripSpec<'a> {
@@ -402,7 +394,7 @@ fn ghost(s: &State, x0: f32, y0: f32, bottom: f32, g: Option<Geo>) -> Option<El>
 pub fn compact(s: &State) -> El {
     let tracks = drawn(s);
     let metres: Vec<_> = tracks.iter().map(|t| s.lives.track(t.id)).collect();
-    let strips: Vec<El> = tracks.iter().zip(&metres).map(|(t, m)| hide(s, compact_strip(s, track_spec(t, m, t.id.0.to_string(), String::new())), t.id, DragFrom::Dock)).collect();
+    let strips: Vec<El> = tracks.iter().zip(&metres).map(|(t, m)| super::hide(s, compact_strip(s, track_spec(t, m, t.id.0.to_string(), String::new())), t.id, DragFrom::Dock)).collect();
     row()
         .key("dock-mixer")
         .w_full()

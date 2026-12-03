@@ -15,7 +15,7 @@ use crate::app::{Screen, State};
 use crate::kit::hairline;
 use crate::theme::*;
 use daw_core::{Project, TrackId};
-use rune_ui::{Drag, El, Phase, col, el, row, text};
+use rune_ui::{Drag, El, Phase, Tx, col, el, row, text};
 
 /// Where a track drag started, which draws its ghost.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,16 +102,20 @@ impl State {
         let f = self.settling?;
         Some(Float { place: self.slots.get(&f.id).copied().unwrap_or(0.0), ..f })
     }
+}
 
-    /// Whether this track is drawn floating, so its place in the list stays empty.
-    pub fn floating(&self, id: TrackId) -> bool {
-        self.float().is_some_and(|f| f.id == id)
+/// Leave the place of a track floating in this view empty, and dim one floating in another.
+pub fn hide(s: &State, item: El, id: TrackId, view: DragFrom) -> El {
+    match s.float() {
+        Some(f) if f.id == id && f.from == view => item.opacity(0.0).motion(rune_ui::Spring::NONE),
+        Some(f) if f.id == id => item.opacity(0.3),
+        _ => item,
     }
 }
 
 /// Drag the shown track at `index` to a new place in a list laid out every `pitch` points,
 /// down the screen in the arrange view and across it in the mixers.
-pub fn reorder(s: &mut State, d: &mut Drag, id: TrackId, index: usize, pitch: f32, from: DragFrom) {
+pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usize, pitch: f32, from: DragFrom) {
     let (moved, size) = if from == DragFrom::Arrange { (d.dy, d.h) } else { (d.dx, d.w) };
     match d.phase {
         Phase::Down => s.selected = Some(id),
@@ -120,6 +124,9 @@ pub fn reorder(s: &mut State, d: &mut Drag, id: TrackId, index: usize, pitch: f3
             let mut t = TrackDrag { id, from, slot: 0, origin, moved, size, pitch };
             let room = shown(&s.project).iter().filter(|x| !carried(&s.project, id)(x)).count();
             t.slot = t.place().round().clamp(0.0, room as f32) as usize;
+            if s.track_drag.is_none_or(|old| old.slot != t.slot) {
+                tx.animated();
+            }
             s.settling = None;
             s.track_drag = Some(t);
         }

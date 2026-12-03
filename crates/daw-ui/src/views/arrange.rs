@@ -881,20 +881,19 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
     let audible = mix::audible(&s.project, id);
     let depth = s.project.depth(id);
     let index = super::shown(&s.project).iter().position(|&r| r == id).unwrap_or(0);
-    let floating = s.floating(id) && s.float().is_some_and(|f| f.from == super::DragFrom::Arrange);
-    row()
+    let row = row()
         .key(format!("track-{}", id.0))
         .w_full()
         .h(ROW_H)
-        .opacity(if floating { 0.0 } else if s.floating(id) { 0.3 } else { 1.0 })
         .on_press(move |s: &mut State| {
             s.selected = Some(id);
             s.item = None;
         })
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
-        .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, _| super::reorder(s, d, id, index, ROW_H, super::DragFrom::Arrange)))
+        .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
         .child(lane(s, t, audible, rows))
-        .child(el().absolute(0.0, ROW_H - 1.0).w_full().h(1.0).fill(white(0.05)))
+        .child(el().absolute(0.0, ROW_H - 1.0).w_full().h(1.0).fill(white(0.05)));
+    super::hide(s, row, id, super::DragFrom::Arrange)
 }
 
 fn snap_button(s: &State) -> El {
