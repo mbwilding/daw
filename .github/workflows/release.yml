@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Next version
+        id: next
+        run: |
+          base=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\.[0-9]*"/\1/p' Cargo.toml | head -1)
+          [ -n "$base" ] || { echo "No version in Cargo.toml"; exit 1; }
+          last=$(git ls-remote --tags --refs origin "v$base.*" | sed 's|.*refs/tags/v||' | sort -V | tail -1)
+          if [ -n "$last" ]; then version="$base.$(( ${last##*.} + 1 ))"; else version="$base.0"; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "### v$version" >> "$GITHUB_STEP_SUMMARY"
+
+  # checks:
+  #   uses: ./.github/workflows/checks.yml
+
+  build:
+    name: ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    env:
+      DAW_VERSION: ${{ needs.version.outputs.version }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: Windows x64, os: windows-latest, asset: windows-x64 }
+          - { name: Windows arm64, os: windows-11-arm, asset: windows-arm64 }
+          - { name: macOS arm64, os: macos-latest, asset: macos-arm64 }
+          - { name: Linux x64, os: ubuntu-24.04, asset: linux-x64 }
+          - { name: Linux arm64, os: ubuntu-24.04-arm, asset: linux-arm64 }
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: release
+
+      - name: Build
+        run: cargo build --release --locked -p daw
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "daw-v$env:DAW_VERSION-${{ matrix.asset }}"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/daw.exe, docs/README.md $dir
+          if (Test-Path LICENSE*) { Copy-Item LICENSE* $dir }
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+
+      - name: Package (macOS, Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          dir="daw-v$DAW_VERSION-${{ matrix.asset }}"
+          mkdir "$dir"
+          cp target/release/daw docs/README.md "$dir"
+          cp LICENSE* "$dir" 2>/dev/null || true
+          tar -czf "$dir.tar.gz" "$dir"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: |
+            daw-*.zip
+            daw-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    env:
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum daw-* > SHA256SUMS
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes

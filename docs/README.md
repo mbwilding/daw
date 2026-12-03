@@ -48,3 +48,9 @@ cargo run -- render song.daw out.mp4
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
+
+## Releases
+
+Every push to `main` is released once the tests pass on all five platforms and every build succeeds: Windows x64 and arm64, macOS arm64, and Linux x64 and arm64. Pull requests only run the tests.
+
+The version is `major.minor` from `version` in the root `Cargo.toml`, plus a patch number one past the highest `v<major>.<minor>.*` tag. Bump `major.minor` there to start a new series at `.0`. CI builds the binary with that version and tags the commit when it publishes the release. Put `[skip ci]` in a commit message to push without releasing.

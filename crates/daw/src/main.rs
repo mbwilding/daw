@@ -11,7 +11,7 @@ static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 /// A digital audio workstation.
 #[derive(Parser, Debug)]
-#[command(name = "daw", version, args_conflicts_with_subcommands = true)]
+#[command(name = "daw", version = daw_core::VERSION, args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

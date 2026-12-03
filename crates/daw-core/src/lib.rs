@@ -18,6 +18,12 @@ pub mod tempo;
 pub mod yaml;
 
 pub use edit::{Edit, EditError, History};
+
+/// The app's version: the one CI releases it as, or the workspace's for a local build.
+pub const VERSION: &str = match option_env!("DAW_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 pub use fx::Builtin;
 pub use plugin::{Blob, PluginRef};
 pub use instrument::{Envelope, Instrument, Sampler, Synth, Wave, Zone, note_name, parse_note};

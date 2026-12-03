@@ -1,0 +1,62 @@
+name: Set up the build
+description: The pinned Rust toolchain, the system libraries, the Rust cache and, on Windows, FFmpeg.
+
+inputs:
+  cache-key:
+    description: Keeps debug and release caches apart.
+    required: true
+  save-cache:
+    description: Whether this run saves the Rust cache.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Rust toolchain
+      shell: bash
+      run: |
+        rustup toolchain install --profile minimal
+        rustc --version
+
+    - name: Linux libraries
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends nasm pkg-config libclang-dev libasound2-dev libwayland-dev libxkbcommon-dev
+
+    - name: macOS tools
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install nasm pkgconf
+
+    - name: libclang
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $llvm = "C:\Program Files\LLVM\bin"
+        if (-not (Test-Path "$llvm\libclang.dll")) { throw "libclang.dll isn't in $llvm" }
+        "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-cache }}
+
+    - name: vcpkg binary cache
+      if: runner.os == 'Windows'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/vcpkg-archives
+        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/daw/Cargo.toml', 'crates/daw-media/Cargo.toml') }}
+
+    - name: FFmpeg
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
+      run: |
+        New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+        cargo install cargo-vcpkg --locked
+        cargo ffmpeg
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/vcpkg/buildtrees, target/vcpkg/packages

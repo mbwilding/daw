@@ -52,7 +52,7 @@ fn respond(line: &str, call: impl FnOnce(&str, Value) -> Option<Result<Value, St
                 json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": "daw", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": "daw", "version": daw_core::VERSION },
                     "instructions": INSTRUCTIONS,
                 }),
             )
