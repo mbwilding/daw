@@ -122,6 +122,76 @@ pub fn places() -> Vec<(&'static str, PathBuf)> {
     [("Music", h.join("Music")), ("Documents", h.join("Documents")), ("Desktop", h.join("Desktop")), ("Home", h.clone())].into_iter().filter(|(_, p)| p.is_dir()).collect()
 }
 
+/// Named folders and where they are.
+type Places = Vec<(String, PathBuf)>;
+
+/// Drives on Windows; elsewhere the root and mounted volumes. Looked up again every few seconds,
+/// so a drive plugged in shows up.
+pub fn drives() -> Vec<(String, PathBuf)> {
+    thread_local! {
+        static SEEN: std::cell::RefCell<Option<(std::time::Instant, Places)>> = const { std::cell::RefCell::new(None) };
+    }
+    SEEN.with_borrow_mut(|seen| {
+        if seen.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 3) {
+            *seen = Some((std::time::Instant::now(), list_drives()));
+        }
+        seen.as_ref().map(|(_, d)| d.clone()).unwrap_or_default()
+    })
+}
+
+#[cfg(windows)]
+fn list_drives() -> Vec<(String, PathBuf)> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
+    const NO_ROOT: u32 = 1;
+    const REMOVABLE: u32 = 2;
+    const FIXED: u32 = 3;
+    const CDROM: u32 = 5;
+    // SAFETY: plain Win32 calls with buffers that outlive them.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| mask & (1 << i) != 0)
+        .filter_map(|i| {
+            let letter = (b'A' + i) as char;
+            let root = format!("{letter}:\\");
+            let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+            let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+            if kind <= NO_ROOT {
+                return None;
+            }
+            let mut label = [0u16; 261];
+            let local = matches!(kind, REMOVABLE | FIXED | CDROM);
+            let ready = local && unsafe { GetVolumeInformationW(wide.as_ptr(), label.as_mut_ptr(), label.len() as u32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) } != 0;
+            if local && !ready {
+                return None;
+            }
+            let label = String::from_utf16_lossy(&label[..label.iter().position(|c| *c == 0).unwrap_or(0)]);
+            let label = match (label.is_empty(), kind) {
+                (false, _) => label,
+                (true, FIXED) => "Local Disk".into(),
+                (true, _) => String::new(),
+            };
+            let name = if label.is_empty() { format!("{letter}:") } else { format!("{label} ({letter}:)") };
+            Some((name, PathBuf::from(root)))
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn list_drives() -> Vec<(String, PathBuf)> {
+    let user = std::env::var("USER").unwrap_or_default();
+    let mounts = [PathBuf::from("/Volumes"), PathBuf::from("/media").join(&user), PathBuf::from("/run/media").join(&user)];
+    let mut out = vec![("Computer".to_string(), PathBuf::from("/"))];
+    for dir in mounts {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                out.push((e.file_name().to_string_lossy().into_owned(), e.path()));
+            }
+        }
+    }
+    out
+}
+
 fn listable(path: &Path, dir: bool) -> bool {
     let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
     if name.starts_with('.') {
@@ -229,7 +299,7 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
-fn place_row(name: &'static str, path: PathBuf, current: bool, color: rune_ui::Color) -> El {
+fn place_row(name: &str, path: PathBuf, current: bool, glyph: kit::icon::Icon, color: rune_ui::Color) -> El {
     row()
         .h(32.0)
         .px(10.0)
@@ -241,8 +311,8 @@ fn place_row(name: &'static str, path: PathBuf, current: bool, color: rune_ui::C
         .role("button")
         .label(format!("Open {name}"))
         .on_press(move |s: &mut State| s.browser.go(path.clone()))
-        .child(icon::FOLDER.el(16.0, color))
-        .child(text(name).font(BODY).color(if current { TEXT() } else { TEXT_2() }))
+        .child(glyph.el(16.0, color))
+        .child(text(name.to_string()).font(BODY).color(if current { TEXT() } else { TEXT_2() }).truncate())
 }
 
 fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
@@ -436,13 +506,17 @@ pub fn view(s: &State) -> El {
     let colors = [ORANGE(), TEAL(), VIOLET(), hex(0x5B8CFF)];
     let places = col().gap(2.0).child(caption("Places").pb(4.0)).children(places().into_iter().zip(colors).map(|((name, path), c)| {
         let on = current.as_ref() == Some(&path);
-        place_row(name, path, on, c)
+        place_row(name, path, on, icon::FOLDER, c)
+    }));
+    let drives = col().gap(2.0).child(caption("Drives").pb(4.0)).children(drives().into_iter().map(|(name, path)| {
+        let on = current.as_ref() == Some(&path);
+        place_row(&name, path, on, icon::DRIVE, DIM())
     }));
     let up = current.as_ref().and_then(|d| d.parent()).map(Path::to_path_buf);
     let heading = row()
         .gap(8.0)
         .center_y()
-        .child(caption(&current.as_ref().and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Files".into())).grow(1.0).min_w(0.0).truncate())
+        .child(caption(&current.as_ref().map(|d| d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Files".into())).grow(1.0).min_w(0.0).truncate())
         .children(up.map(|p| kit::ghost_button("browser-up", icon::UP, 24.0, "Up one folder").on_press(move |s: &mut State| s.browser.go(p.clone()))));
     let list: Vec<El> = b.entries.iter().map(|e| entry_row(e, b.selected.as_ref() == Some(&e.path), s.previewing(&e.path), false)).collect();
     let body = if let Some(err) = &b.error {
@@ -454,6 +528,7 @@ pub fn view(s: &State) -> El {
     };
     let mut panel = panel
         .child(places)
+        .child(drives)
         .child(heading)
         .child(col().key("browser-list").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body));
     if let Some(sel) = b.selected.as_ref().and_then(|p| b.entries.iter().find(|e| &e.path == p)) {

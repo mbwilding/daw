@@ -36,6 +36,7 @@ pub const RECORD: Icon = solid(&["M12 5a7 7 0 1 1 0 14a7 7 0 1 1 0-14z"]);
 pub const LOOP: Icon = line(&["M17 2l4 4-4 4", "M3 11V9a3 3 0 0 1 3-3h15", "M7 22l-4-4 4-4", "M21 13v2a3 3 0 0 1-3 3H3"]);
 pub const METRONOME: Icon = line(&["M9 3h6l3.5 18h-13z", "M12 15l5-8", "M7 16h10"]);
 pub const SEARCH: Icon = line(&["M11 4a7 7 0 1 1 0 14a7 7 0 1 1 0-14z", "M20 20l-3.5-3.5"]);
+pub const DRIVE: Icon = line(&["M3 14h18v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z", "M3 14l2.5-8a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1l2.5 8", "M17 17h.01"]);
 pub const FOLDER: Icon = line(&["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"]);
 pub const FILE: Icon = line(&["M6 3h8l4 4v14H6z", "M14 3v4h4", "M9 15v-3", "M12 17v-7", "M15 15v-2"]);
 pub const CLOSE: Icon = line(&["M6 6l12 12", "M18 6L6 18"]);

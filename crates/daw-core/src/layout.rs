@@ -111,8 +111,8 @@ impl Frame {
 }
 
 /// How wide the browser is until it's dragged wider or narrower, and its limits.
-pub const BROWSER_W: f32 = 272.0;
-pub const BROWSER_MIN: f32 = 220.0;
+pub const BROWSER_W: f32 = 288.0;
+pub const BROWSER_MIN: f32 = 264.0;
 pub const BROWSER_MAX: f32 = 560.0;
 pub const DOCK_MIN: f32 = 160.0;
 
@@ -132,7 +132,7 @@ impl Sizes {
     }
 
     pub fn browser(&self) -> f32 {
-        self.browser.unwrap_or(BROWSER_W)
+        self.browser.map_or(BROWSER_W, |w| w.clamp(BROWSER_MIN, BROWSER_MAX))
     }
 
     pub fn dock(&self, p: Panel) -> f32 {
