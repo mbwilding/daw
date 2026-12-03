@@ -45,10 +45,16 @@ impl Compressor {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
+        self.process_keyed(buf, None);
+    }
+
+    /// Compress `buf` by how loud `key` is, or `buf` itself without one.
+    pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
         let quiet = db_fast(self.threshold - self.knee / 2.0);
         let makeup = db_fast(self.makeup);
-        for frame in buf.as_chunks_mut::<2>().0 {
-            let peak = frame[0].abs().max(frame[1].abs());
+        for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let d = key.map_or(*frame, |k| [k[2 * i], k[2 * i + 1]]);
+            let peak = d[0].abs().max(d[1].abs());
             let target = if peak < quiet { 0.0 } else { self.curve(6.020_6 * peak.max(1e-9).log2()) };
             let a = if target < self.env { self.attack } else { self.release };
             self.env = a * self.env + (1.0 - a) * target;
@@ -89,8 +95,14 @@ impl Gate {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.as_chunks_mut::<2>().0 {
-            if frame[0].abs().max(frame[1].abs()) >= self.threshold {
+        self.process_keyed(buf, None);
+    }
+
+    /// Open the gate on `key`, or on `buf` itself without one.
+    pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
+        for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let d = key.map_or(*frame, |k| [k[2 * i], k[2 * i + 1]]);
+            if d[0].abs().max(d[1].abs()) >= self.threshold {
                 self.held = self.hold;
             } else if self.held > 0 {
                 self.held -= 1;

@@ -492,6 +492,11 @@ impl Builtin {
         })
     }
 
+    /// Whether another track's sound can drive it, as a sidechain.
+    pub fn keyable(&self) -> bool {
+        matches!(self, Builtin::Compressor(_) | Builtin::Gate(_))
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             Builtin::Eq(_) => "EQ",

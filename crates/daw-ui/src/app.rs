@@ -1366,6 +1366,16 @@ pub fn run(options: Options) {
                     params: params.iter().enumerate().map(|(index, &(name, text, value))| crate::views::fx::PanelParam { index, name: name.into(), text: text.into(), value, default: 0.5 }).collect(),
                 });
             }),
+            ("sidechain", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let kick = s.project.tracks[0].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                fx[2].bypass = false;
+                fx[2].sidechain = Some(kick);
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.fx_focus = Some(2);
+            }),
             ("fx-mb", |s| {
                 fx_scene(s);
                 s.fx_focus = Some(1);

@@ -69,6 +69,14 @@ pub struct Node {
     pub out_delay: Option<Delay>,
     /// Frames of plugin latency from the track's sources to its output.
     pub latency: usize,
+    /// Effects driven by another track's sound.
+    pub keys: Vec<Key>,
+}
+
+/// An effect in a chain keyed from another track: its slot, and the track's slot.
+pub struct Key {
+    pub stage: usize,
+    pub from: usize,
 }
 
 /// New mix settings for the running graph when nothing else changed: fader, pan, mute and solo,
@@ -148,7 +156,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.bypass == y.bypass && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(std::mem::discriminant) == y.builtin.as_ref().map(std::mem::discriminant)
+        x.id == y.id && x.bypass == y.bypass && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(std::mem::discriminant) == y.builtin.as_ref().map(std::mem::discriminant)
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -403,6 +411,9 @@ pub struct Graph {
     pub click: ClickSpec,
     /// Frames of plugin latency from the sources to the output, at its longest path.
     pub latency: usize,
+    /// Each track's sound after its effects and before its fader, kept for the tracks it
+    /// drives as a sidechain.
+    pub taps: Vec<Option<Box<Buffer>>>,
 }
 
 /// One metronome sound: a sample when it's loaded, else a tone.
@@ -500,6 +511,16 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             });
             let fx = chain(&t.fx, sample_rate, project.tempo.bpm, plugins);
             let auto = autos(t, &fx);
+            let keys = t
+                .fx
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.builtin.as_ref().is_some_and(|b| b.keyable()))
+                .filter_map(|(k, s)| {
+                    let from = project.index_of(s.sidechain?).filter(|&j| j < count && j != slot && rank[j] < rank[slot])?;
+                    Some(Key { stage: k, from })
+                })
+                .collect();
             let sends = t
                 .sends
                 .iter()
@@ -511,7 +532,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0 })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -526,6 +547,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         generation,
         nodes: nodes.into_iter().map(|(_, n)| n).collect(),
         buffers: vec![[0.0; MAX_BLOCK * 2]; count],
+        taps: (0..count).map(|j| project.keyed_by(project.tracks[j].id).next().map(|_| Box::new([0.0; MAX_BLOCK * 2]))).collect(),
         master: [g * l, g * r],
         tempo: project.tempo.clone(),
         sample_rate,

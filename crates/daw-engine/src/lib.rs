@@ -721,6 +721,36 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_keyed_from_a_muted_track_opens_on_its_sound() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut bass = p.new_track();
+        bass.items.push(daw_core::Item::audio("bass.wav", 0.0, 10.0));
+        p.tracks.push(bass);
+        let mut kick = p.new_track();
+        kick.items.push(daw_core::Item::audio("kick.wav", 0.0, 10.0));
+        kick.mute = true;
+        let kick_id = kick.id;
+        p.tracks.push(kick);
+        let mut gate = daw_core::FxSlot::builtin(daw_core::Builtin::new("Gate").unwrap());
+        gate.sidechain = Some(kick_id);
+        p.tracks[0].fx.push(gate);
+        assert_eq!(p.process_order(), vec![1, 0], "the key is worked out first");
+        let level = |kick: f32| {
+            let bass = Arc::new(Clip::from_planes("bass.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+            let kick = Arc::new(Clip::from_planes("kick.wav", 48_000, [vec![kick; 480_000], vec![kick; 480_000]]));
+            let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+            engine.sync(&p, |path| Some(if path.ends_with("kick.wav") { kick.clone() } else { bass.clone() }));
+            engine.play();
+            run(&mut proc, 9_600)[19_000]
+        };
+        assert!(level(0.0) < 1e-3, "a silent key keeps it shut");
+        assert!(level(0.5) > 0.1, "the muted kick still opens it");
+        let mut q = p.clone();
+        daw_core::Edit::remove_track(&p, kick_id).apply(&mut q).unwrap();
+        assert_eq!(q.tracks[0].fx[0].sidechain, None, "removing the key's track lets go of it");
+    }
+
+    #[test]
     fn metronome_clicks_only_while_playing() {
         let project = Project::default();
         let (mut engine, mut p) = Engine::offline(&project, 48_000);

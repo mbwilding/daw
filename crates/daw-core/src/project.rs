@@ -89,15 +89,18 @@ pub struct FxSlot {
     /// The external plugin, for every format but the built-ins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<crate::plugin::PluginRef>,
+    /// The track whose sound drives a compressor or gate in place of its own, as a sidechain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain: Option<TrackId>,
 }
 
 impl FxSlot {
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None }
+        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None, sidechain: None }
     }
 
     pub fn plugin(name: impl Into<String>, format: PluginFormat, plugin: crate::plugin::PluginRef) -> Self {
-        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin) }
+        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin), sidechain: None }
     }
 
     /// Give each slot in a chain without an id, or sharing one, an id of its own.
@@ -714,7 +717,7 @@ impl Project {
                 return true;
             }
             let Some(t) = self.track(at) else { continue };
-            for next in t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)) {
+            for next in t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(self.keyed_by(at)) {
                 if !seen.contains(&next) {
                     seen.push(next);
                 }
@@ -723,12 +726,17 @@ impl Project {
         false
     }
 
+    /// The tracks with an effect that `id` drives as a sidechain.
+    pub fn keyed_by(&self, id: TrackId) -> impl Iterator<Item = TrackId> + '_ {
+        self.tracks.iter().filter(move |t| t.id != id && t.fx.iter().any(|s| s.sidechain == Some(id))).map(|t| t.id)
+    }
+
     /// Track indices in the order their sound is worked out: each after every track that feeds
-    /// it through a folder or a send.
+    /// it through a folder, a send or a sidechain.
     pub fn process_order(&self) -> Vec<usize> {
         let n = self.tracks.len();
         let outs = |t: &Track| -> Vec<usize> {
-            let mut v: Vec<usize> = t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).filter_map(|id| self.index_of(id)).filter(|&j| self.tracks[j].id != t.id).collect();
+            let mut v: Vec<usize> = t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(self.keyed_by(t.id)).filter_map(|id| self.index_of(id)).filter(|&j| self.tracks[j].id != t.id).collect();
             v.dedup();
             v
         };

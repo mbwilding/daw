@@ -184,11 +184,14 @@ impl Click {
 
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], events: &[daw_host::Event], watch: u64, node: u64, taps: &mut rtrb::Producer<f32>, shared: &Shared) {
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), events: &[daw_host::Event], watch: u64, node: u64, taps: &mut rtrb::Producer<f32>, shared: &Shared) {
     for (k, stage) in chain.iter_mut() {
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
-                fx.process(buf);
+                match keys.0.iter().find(|key| key.stage == *k).and_then(|key| keys.1.get(key.from)?.as_deref()) {
+                    Some(key) => fx.process_keyed(buf, &key[..buf.len()]),
+                    None => fx.process(buf),
+                }
                 Some(fx)
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
@@ -660,8 +663,11 @@ impl Processor {
             };
             let (slot, parent) = (node.slot, node.parent);
             let mut peak = [0.0f32; 2];
-            run_chain(&mut node.fx, &mut g.buffers[slot][..n * 2], &node.events, watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
+            run_chain(&mut node.fx, &mut g.buffers[slot][..n * 2], (&node.keys, &g.taps), &node.events, watch, watch_code(Some(slot), 0), &mut self.watch_taps, &self.shared);
             node.events.clear();
+            if let Some(tap) = g.taps[slot].as_mut() {
+                tap[..n * 2].copy_from_slice(&g.buffers[slot][..n * 2]);
+            }
             let audible = node.audible;
             for s in node.sends.iter_mut().filter(|s| s.pre && (audible || s.delay.is_some())) {
                 mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
@@ -706,7 +712,7 @@ impl Processor {
             }
         }
 
-        run_chain(&mut g.master_fx, &mut mix[..n * 2], &[], watch, watch_code(None, 0), &mut self.watch_taps, &self.shared);
+        run_chain(&mut g.master_fx, &mut mix[..n * 2], (&[], &[]), &[], watch, watch_code(None, 0), &mut self.watch_taps, &self.shared);
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
         if self.playing && g.metronome && rolling && g.sample_rate > 0.0 {

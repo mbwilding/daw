@@ -83,6 +83,15 @@ impl Fx {
         same
     }
 
+    /// Run the effect with `key` driving its detector, for the effects that take one.
+    pub fn process_keyed(&mut self, buf: &mut [f32], key: &[f32]) {
+        match &mut self.kind {
+            Kind::Compressor(k) => k.process_keyed(buf, Some(key)),
+            Kind::Gate(k) => k.process_keyed(buf, Some(key)),
+            _ => self.process(buf),
+        }
+    }
+
     pub fn process(&mut self, buf: &mut [f32]) {
         match &mut self.kind {
             Kind::Eq(k) => k.process(buf),

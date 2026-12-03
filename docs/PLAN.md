@@ -238,7 +238,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Built-in FX modelled on FabFilter's workflow, with our own look: a 24-band EQ (all shapes, cut slopes to 96 dB/oct, L/R/M/S per band, nodes dragged over a live spectrum) and region-based multiband dynamics first, then compressor, gate, delay, reverb, limiter and saturation editors to match.
 * Track and take envelopes, automation items, record modes (trim/read, read, touch, latch, write).
 * Exit: mix a full song using only built-ins.
-* Status: built-ins run in track and master chains and keep their state across edits; the FX tab has a rack, the EQ and multiband editors with live spectrum and gain change, and knob panels for the rest. Track automation plays for volume, pan, mute and built-in effect parameters. Sends route through the engine pre or post fader with their own level, pan and mute, edited in the routing panel; solo keeps a soloed track's sends audible and loops are refused. Plugin delay is compensated across folders, sends and the master, and renders trim it. Next: sidechain, automation record modes, then the remaining FabFilter-style editors.
+* Status: built-ins run in track and master chains and keep their state across edits; the FX tab has a rack, the EQ and multiband editors with live spectrum and gain change, and knob panels for the rest. Track automation plays for volume, pan, mute and built-in effect parameters. Sends route through the engine pre or post fader with their own level, pan and mute, edited in the routing panel; solo keeps a soloed track's sends audible and loops are refused. Plugin delay is compensated across folders, sends and the master, and renders trim it. The built-in compressor and gate take a sidechain key from any track that doesn't depend on theirs, heard after its effects and before its fader so a muted track can still drive them; tracks are worked out in key order and removing the key's track lets go of it. Automation records in touch, latch and write modes. Next: the remaining FabFilter-style editors.
 
 ### Phase 5: Plugin hosting
 Built in this order, each one landing behind the shared trait before the next starts:
@@ -253,7 +253,7 @@ Across all formats:
 * Plugin browser groups by vendor and category and hides duplicates when one plugin ships in several formats (prefer CLAP, then VST3, then AU, then VST2, user-configurable).
 * Optional per-plugin sandboxing (run in a child process) as a later stretch.
 * Exit: one project using third-party plugins in every format saves, reopens and renders identically on each OS.
-* Status: CLAP, VST3, VST2 and AU load through one trait, scanned in a `daw scan-plugin` child process. Effects and instruments run in track chains with automation, saved state, latency reporting and editor windows; instrument plugins play the track's MIDI. Sidechain and multi-bus I/O are still to do.
+* Status: CLAP, VST3, VST2 and AU load through one trait, scanned in a `daw scan-plugin` child process. Effects and instruments run in track chains with automation, saved state, latency reporting and editor windows; instrument plugins play the track's MIDI. Sidechain into plugins and multi-bus I/O are still to do; the built-in dynamics take a sidechain.
 
 ### Phase 6: Actions, scripting and customisation (the Reaper soul)
 * Every operation is a named action; action list with search.

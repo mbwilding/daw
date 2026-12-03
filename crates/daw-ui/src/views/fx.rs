@@ -301,7 +301,51 @@ fn knobs(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
             .child(row().w(220.0).h(10.0).radius(5.0).clip_rounded(5.0).fill(fg(0.05)).child(meter::horizontal(&s.lives.fx_down[0], 220.0, 10.0, AMBER())))
             .child(text(format!("0 to −{CHANGE_DB:.0} dB")).font(SCALE).color(GHOST()))
     });
-    row().gap(24.0).child(grid).children(reduction)
+    let key = match owner {
+        Some(id) if b.keyable() => Some(sidechain(s, id, slot)),
+        _ => None,
+    };
+    row().gap(24.0).child(grid).children(reduction.map(|r| r.children(key)))
+}
+
+/// Which track drives the effect in `slot`: its own sound, or another track's.
+fn sidechain(s: &State, id: TrackId, slot: usize) -> El {
+    let p = &s.project;
+    let current = s.chain(Some(id)).get(slot).and_then(|x| x.sidechain);
+    let name = current.and_then(|k| p.track(k)).map_or("Its own sound".to_string(), |t| t.name.clone());
+    let options: Vec<(String, String)> = std::iter::once(("own".to_string(), "Its own sound".to_string()))
+        .chain(p.tracks.iter().filter(|t| t.id != id && !p.feeds(id, t.id)).map(|t| (t.id.0.to_string(), t.name.clone())))
+        .collect();
+    let chosen = current.map_or("own".to_string(), |k| k.0.to_string());
+    let anchor = format!("fx-key-{}-{slot}", id.0);
+    col().gap(6.0).child(text("Key").font(TINY).color(FAINT())).child(
+        row()
+            .key(anchor.clone())
+            .w(220.0)
+            .h(28.0)
+            .px(10.0)
+            .center_y()
+            .justify_between()
+            .radius(7.0)
+            .fill(fg(0.04))
+            .border(1.0, if current.is_some() { CYAN().alpha(0.5) } else { fg(0.1) })
+            .hover_fill(fg(0.08))
+            .role("button")
+            .label(format!("Sidechain key: {name}"))
+            .child(text(name).font(SMALL).color(TEXT()).truncate())
+            .child(crate::kit::icon::CHEVRON_DOWN.el(11.0, DIM()))
+            .on_press_tx(move |_: &mut State, tx: &mut Tx| {
+                tx.popup_menu(PopupMenu::picker(options.clone(), &chosen), anchor.clone(), move |s: &mut State, picked, _| {
+                    let Some(picked) = picked else { return };
+                    let key = picked.parse().ok().map(TrackId);
+                    s.change_chain(Some(id), "Sidechain", Gesture::Step, |fx| {
+                        if let Some(x) = fx.get_mut(slot) {
+                            x.sidechain = key;
+                        }
+                    });
+                });
+            }),
+    )
 }
 
 /// The instrument plugins that can play a track, opened under the button keyed `anchor`.

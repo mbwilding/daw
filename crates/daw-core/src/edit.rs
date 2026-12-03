@@ -98,6 +98,13 @@ impl Edit {
         let parent = project.track(id).and_then(|t| t.parent);
         let mut steps: Vec<Edit> = project.children(id).map(|c| Edit::Parent { id: c.id, parent }).collect();
         steps.extend(project.tracks.iter().filter(|t| t.sends.iter().any(|s| s.to == id)).map(|t| Edit::SetSends { id: t.id, sends: t.sends.iter().filter(|s| s.to != id).cloned().collect() }));
+        steps.extend(project.keyed_by(id).filter_map(|k| project.track(k)).map(|t| Edit::SetFx {
+            owner: Some(t.id),
+            fx: t.fx.iter().cloned().map(|mut s| {
+                s.sidechain = s.sidechain.filter(|&k| k != id);
+                s
+            }).collect(),
+        }));
         steps.push(Edit::RemoveTrack { id });
         Edit::Batch(steps)
     }
