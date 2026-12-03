@@ -238,7 +238,7 @@ Each phase ends with a runnable build on all three OSes and a short demo checkli
 * Built-in FX modelled on FabFilter's workflow, with our own look: a 24-band EQ (all shapes, cut slopes to 96 dB/oct, L/R/M/S per band, nodes dragged over a live spectrum) and region-based multiband dynamics first, then compressor, gate, delay, reverb, limiter and saturation editors to match.
 * Track and take envelopes, automation items, record modes (trim/read, read, touch, latch, write).
 * Exit: mix a full song using only built-ins.
-* Status: built-ins run in track and master chains and keep their state across edits; the FX tab has a rack, the EQ and multiband editors with live spectrum and gain change, and knob panels for the rest. Track automation plays for volume, pan, mute and built-in effect parameters. Sends are in the project model but the engine doesn't route them yet. Next: send routing, sidechain, automation record modes, then the remaining FabFilter-style editors.
+* Status: built-ins run in track and master chains and keep their state across edits; the FX tab has a rack, the EQ and multiband editors with live spectrum and gain change, and knob panels for the rest. Track automation plays for volume, pan, mute and built-in effect parameters. Sends route through the engine pre or post fader with their own level, pan and mute, edited in the routing panel; solo keeps a soloed track's sends audible and loops are refused. Plugin delay is compensated across folders, sends and the master, and renders trim it. Next: sidechain, automation record modes, then the remaining FabFilter-style editors.
 
 ### Phase 5: Plugin hosting
 Built in this order, each one landing behind the shared trait before the next starts:
@@ -253,6 +253,7 @@ Across all formats:
 * Plugin browser groups by vendor and category and hides duplicates when one plugin ships in several formats (prefer CLAP, then VST3, then AU, then VST2, user-configurable).
 * Optional per-plugin sandboxing (run in a child process) as a later stretch.
 * Exit: one project using third-party plugins in every format saves, reopens and renders identically on each OS.
+* Status: CLAP, VST3, VST2 and AU load through one trait, scanned in a `daw scan-plugin` child process. Effects and instruments run in track chains with automation, saved state, latency reporting and editor windows; instrument plugins play the track's MIDI. Sidechain and multi-bus I/O are still to do.
 
 ### Phase 6: Actions, scripting and customisation (the Reaper soul)
 * Every operation is a named action; action list with search.
@@ -268,7 +269,7 @@ Across all formats:
 * Time stretch and pitch shift for audio items: rate, pitch and preserve pitch per item, and Reaper-style stretch markers, placed by hand or at detected transients and quantised to the grid.
 * UI performance pass: frame time budget per view, automatic effect tier drop under load, battery mode.
 * Exit: a 200 track, 500 plugin benchmark project plays at 256 samples on a mid-range machine, with the UI at full refresh rate on High effects.
-* Status: time stretch and pitch shift are in, using Signalsmith Stretch. Stretch markers pin moments of the source and stretch the audio between them; they come from transient detection (spectral flux, each hit moved back to where its attack starts) or by hand, and quantise to the grid. A stretched item renders in the background and its last render keeps playing while the next one is made; the waveform follows the markers straight away. Next: the render dialog with stems and regions, and track freeze.
+* Status: time stretch and pitch shift are in, using Signalsmith Stretch. Stretch markers pin moments of the source and stretch the audio between them; they come from transient detection (spectral flux, each hit moved back to where its attack starts) or by hand, and quantise to the grid. A stretched item renders in the background and its last render keeps playing while the next one is made; the waveform follows the markers straight away. The render dialog renders the project, the loop, a range or each region, as a mix and stems, to WAV, FLAC, AAC or video, with normalising and a tail, and the `render` MCP tool takes the same settings. `daw bench` measures the engine against the buffer's budget; a 63 track session with 200 effects and 8 synths takes 12% of a 256 sample block, and fader moves no longer rebuild the graph. In the UI, waveforms pass ready-made triangles and long track lists build only the rows in view, so a 64 track session drags at under 10 ms a frame. Next: track freeze and multithreaded processing.
 
 ### Phase 8: Release
 * Installers and packages per OS, code signing, notarisation.
