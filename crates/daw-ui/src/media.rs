@@ -42,6 +42,8 @@ pub enum DragMode {
 pub struct ItemDrag {
     pub item: ItemRef,
     pub mode: DragMode,
+    /// What the keys held make of it.
+    pub act: crate::mouse::Act,
     pub dx: f32,
     pub dy: f32,
 }
@@ -288,6 +290,21 @@ impl State {
         {
             self.edit(label, edit);
         }
+    }
+
+    /// Put a copy of the item on `to` at `position`, unlinked from any pool.
+    pub fn copy_item_to(&mut self, r: ItemRef, to: TrackId, position: f64) {
+        let Some(mut copy) = self.item(r).cloned() else { return };
+        copy.id = daw_core::ItemId(0);
+        copy.position = position;
+        if let Some(daw_core::Source::Midi { pool, .. }) = copy.takes.get_mut(copy.active_take).map(|t| &mut t.source) {
+            *pool = None;
+        }
+        let Some(t) = self.project.track(to) else { return };
+        let index = t.items.iter().position(|i| i.position > position).unwrap_or(t.items.len());
+        self.edit("Copy item", Edit::InsertItem { track: to, index, item: Box::new(copy) });
+        self.item = Some(ItemRef { track: to, index });
+        self.selected = Some(to);
     }
 
     pub fn move_item(&mut self, r: ItemRef, to: TrackId, position: f64) {

@@ -75,6 +75,9 @@ pub struct Settings {
     /// "mod+shift+s", or none to leave an action without keys.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, Vec<String>>,
+    /// What dragging does with keys held, as "place:keys" to an action, in place of the defaults.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mouse: std::collections::BTreeMap<String, String>,
 }
 
 /// How much blur and glow the window draws.

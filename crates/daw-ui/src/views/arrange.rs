@@ -714,7 +714,10 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
     let color = rgb(tint);
     let selected = s.item == Some(r);
     let dragging = s.item_drag.filter(|d| d.item == r);
-    let shown = dragging.map_or_else(|| item.clone(), |d| drag_result(s, d, item, rows).1);
+    let (leaving, shown) = dragging.map_or_else(|| (false, item.clone()), |d| {
+        let (to, next) = drag_result(s, d, item, rows);
+        (to != t.id, next)
+    });
     let item = &shown;
     let x = pos_x(s, item.position);
     let w = len_w(s, item.length).max(6.0);
@@ -787,7 +790,7 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         .clip_rounded(7.0)
         .fill(color.alpha(if live { 0.22 } else { 0.08 }))
         .border(if selected { 1.5 } else { 1.0 }, if selected { fg(0.9) } else { color.alpha(if live { 0.6 } else { 0.3 }) })
-        .opacity(if dragging.is_some() { 0.85 } else { 1.0 })
+        .opacity(if leaving { 0.3 } else if dragging.is_some() { 0.85 } else { 1.0 })
         .cursor(if dragging.is_some_and(|d| d.mode == DragMode::Move) { Cursor::Grabbing } else { Cursor::Default })
         .role("button")
         .label(format!("{name}: drag to move, right click for options"))
@@ -1042,25 +1045,39 @@ fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &[TrackId]) -> El {
 }
 
 fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 'static {
-    move |s: &mut State, d: &mut Drag, _| match d.phase {
-        Phase::Down => {
-            s.item = Some(r);
-            s.selected = Some(r.track);
-            s.item_drag = Some(ItemDrag { item: r, mode, dx: 0.0, dy: 0.0 });
-        }
-        Phase::Move => s.item_drag = Some(ItemDrag { item: r, mode, dx: d.dx, dy: if mode == DragMode::Move { d.dy } else { 0.0 } }),
-        Phase::Up => {
-            let Some(drag) = s.item_drag.take() else { return };
-            if d.cancelled() || (drag.dx.abs() < 3.0 && drag.dy.abs() < 3.0) {
-                return;
+    move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+        use crate::mouse::{self, Act};
+        let place = match mode {
+            DragMode::Move => Some("item"),
+            DragMode::TrimStart | DragMode::TrimEnd | DragMode::Marker(_) => Some("edge"),
+            DragMode::FadeIn | DragMode::FadeOut => None,
+        };
+        let act = place.map_or(Act::Trim, |p| mouse::act(&s.settings, p, mouse::combo(tx.mods())));
+        match d.phase {
+            Phase::Down => {
+                s.item = Some(r);
+                s.selected = Some(r.track);
+                s.item_drag = Some(ItemDrag { item: r, mode, act, dx: 0.0, dy: 0.0 });
             }
-            let Some(item) = s.item(r).cloned() else { return };
-            let (to, next) = drag_result(s, drag, &item, &rows);
-            match mode {
-                DragMode::Move => s.move_item(r, to, next.position),
-                DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
-                DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
-                _ => s.set_item("Trim item", r, next),
+            Phase::Move => {
+                let dx = if act == Act::TrackOnly { 0.0 } else { d.dx };
+                let dy = if mode == DragMode::Move && act != Act::TimeOnly { d.dy } else { 0.0 };
+                s.item_drag = Some(ItemDrag { item: r, mode, act, dx, dy });
+            }
+            Phase::Up => {
+                let Some(drag) = s.item_drag.take() else { return };
+                if d.cancelled() || (drag.dx.abs() < 3.0 && drag.dy.abs() < 3.0) {
+                    return;
+                }
+                let Some(item) = s.item(r).cloned() else { return };
+                let (to, next) = drag_result(s, drag, &item, &rows);
+                match mode {
+                    DragMode::Move if drag.act.copies() => s.copy_item_to(r, to, next.position),
+                    DragMode::Move => s.move_item(r, to, next.position),
+                    DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
+                    DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
+                    _ => s.set_item("Trim item", r, next),
+                }
             }
         }
     }
@@ -1074,19 +1091,20 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
     let shift = |secs: f64| t.bar_start(t.to_bars(secs) + moved);
     let min = t.qn_secs(item.position, 1.0) / 16.0;
     let source = item.audio_path().and_then(|p| s.media.get(p)).map_or(f64::MAX, |c| item.take_secs(c.secs()));
+    let snap = |secs: f64| if d.act.free() { secs } else { snap(s, secs) };
     let mut next = item.clone();
     match d.mode {
-        DragMode::Move => next.position = snap(s, shift(item.position)),
+        DragMode::Move => next.position = snap(shift(item.position)),
         DragMode::TrimStart => {
             let earliest = (item.position - item.offset).max(0.0);
-            let start = snap(s, shift(item.position)).clamp(earliest, item.end() - min);
+            let start = snap(shift(item.position)).clamp(earliest, item.end() - min);
             next.offset = item.offset + (start - item.position);
             next.position = start;
             next.length = item.end() - start;
         }
         DragMode::TrimEnd => {
             let latest = item.position + (source - item.offset).max(min);
-            let end = snap(s, shift(item.end())).clamp(item.position + min, latest);
+            let end = snap(shift(item.end())).clamp(item.position + min, latest);
             next.length = end - item.position;
         }
         DragMode::FadeIn => next.fade_in = (item.fade_in + shift(item.position) - item.position).clamp(0.0, item.length - item.fade_out),
@@ -1096,7 +1114,7 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
                 let gap = daw_core::stretch::MIN_GAP;
                 let lo = k.checked_sub(1).map_or(f64::MIN, |j| item.stretch[j].pos + gap);
                 let hi = item.stretch.get(k + 1).map_or(f64::MAX, |n| n.pos - gap);
-                next.stretch[k].pos = item.time_to_take(snap(s, shift(item.take_to_time(m.pos)))).clamp(lo, hi);
+                next.stretch[k].pos = item.time_to_take(snap(shift(item.take_to_time(m.pos)))).clamp(lo, hi);
             }
         }
     }
@@ -1254,7 +1272,8 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
     let p = &s.project;
     let id = t.id;
     let color = rgb(t.color);
-    let target = s.item_drag.filter(|d| d.item.track != id).and_then(|d| s.item(d.item).map(|i| drag_result(s, d, i, rows).0)) == Some(id);
+    let landing = s.item_drag.filter(|d| d.item.track != id).and_then(|d| s.item(d.item).map(|i| (drag_result(s, d, i, rows), i))).filter(|((to, _), _)| *to == id);
+    let target = landing.is_some();
     let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(if target { color.alpha(0.08) } else { fg(0.0) });
     if p.is_folder(id) {
         l = l.child(el().absolute(0.0, base_h(t) / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
@@ -1265,6 +1284,15 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
         if item.end() >= first && item.position <= last || dragged == Some(ItemRef { track: id, index }) {
             l = l.child(item_el(s, t, index, audible, rows));
         }
+    }
+    if let Some(((_, next), from)) = landing {
+        let tint = rgb(from.color.or_else(|| s.project.track(s.item_drag.map_or(id, |d| d.item.track)).map(|t| t.color)).unwrap_or(t.color));
+        l = l.child(exact(el().key("drop-landing").absolute(pos_x(s, next.position), 5.0).size(len_w(s, next.length).max(6.0), base_h(t) - 10.0).radius(7.0).fill(tint.alpha(0.3)).border(1.5, fg(0.85))));
+    }
+    if let Some(d) = s.item_drag.filter(|d| d.item.track == id && d.act.copies())
+        && let Some(i) = s.item(d.item)
+    {
+        l = l.child(exact(el().key("copy-source").absolute(pos_x(s, i.position), 5.0).size(len_w(s, i.length).max(6.0), row_h(s, t) - 10.0).radius(6.0).fill(color.alpha(0.14)).border(1.0, color.alpha(0.5))));
     }
     if let Some((Some(over), at)) = s.drop_hover
         && over == id
@@ -1657,5 +1685,39 @@ mod snap_tests {
         p.tempo.num = 3;
         assert_eq!(at(&p, 40.0), Step::Qn(1.0), "a beat of 3/4, never part way through a bar");
         assert_eq!(at(&p, 15.0), Step::Bars(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mouse::Act;
+
+    fn dragged(s: &State, act: Act, dx: f32, dy: f32) -> (TrackId, Item) {
+        let r = ItemRef { track: s.project.tracks[0].id, index: 0 };
+        let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let item = s.item(r).unwrap().clone();
+        drag_result(s, ItemDrag { item: r, mode: DragMode::Move, act, dx, dy }, &item, &rows)
+    }
+
+    #[test]
+    fn ignoring_snap_lands_between_grid_lines_and_a_copy_leaves_the_original() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.lives.lane_width.set(1000.0);
+        s.snap = true;
+        let start = s.project.tracks[0].items[0].position;
+        let (_, snapped) = dragged(&s, Act::Move, 7.0, 0.0);
+        let (_, free) = dragged(&s, Act::MoveFree, 7.0, 0.0);
+        assert_eq!(snapped.position, snap(&s, snapped.position));
+        assert!(free.position > start && free.position != snapped.position);
+        let (to, at) = dragged(&s, Act::Copy, 300.0, 0.0);
+        let r = ItemRef { track: s.project.tracks[0].id, index: 0 };
+        let count = s.project.tracks[0].items.len();
+        s.copy_item_to(r, to, at.position);
+        assert_eq!(s.project.tracks[0].items.len(), count + 1);
+        assert_eq!(s.project.tracks[0].items[0].position, start, "the original stays");
+        let ids: std::collections::HashSet<_> = s.project.tracks[0].items.iter().map(|i| i.id).collect();
+        assert_eq!(ids.len(), count + 1);
     }
 }

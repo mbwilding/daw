@@ -40,6 +40,10 @@ cargo run -- render song.daw out.mp4
 
 Settings, autosaves and crash reports live in `%APPDATA%\daw` on Windows, `~/Library/Application Support/daw` on macOS and `~/.local/share/daw` on Linux. Put an empty file named `portable` next to the program to keep them in a `data` folder beside it instead. If daw ever panics it writes a report with a backtrace and the latest log to the `crashes` folder there, says so on the next start, and Help > Show crash reports opens the folder. Reports stay on your machine.
 
+## Mouse modifiers
+
+Keys held while dragging change what the drag does. On an item: Shift ignores snap, Ctrl (⌘ on macOS) copies, Ctrl+Shift copies ignoring snap, Alt keeps it on its track and Alt+Shift keeps it in time while it changes track. On an item's edge or a stretch marker, Shift trims ignoring snap. Options > Mouse modifiers changes any of them; each choice is an action, so MCP's `command` tool sets them too. While an item heads for another track, its landing spot shows there, and a copy leaves an outline where the original stays.
+
 ## Scripts
 
 Edit > Scripts > New script writes an example to `scripts/` in the data folder and opens it. Each `.rhai` file there is an action called `script:<name>`: it shows in Edit > Scripts and the action list, takes keys, and MCP's `command` tool runs it. A script reads the project (`tracks()`, `project()`, `selected()`, `cursor()`), changes it with `edit(...)`, which takes the same changes as MCP's `edit` tool, adds tracks, runs other actions, makes macros and binds keys. Whatever it changes undoes as one step, and a script that runs too long is stopped. The example duplicates the selected track 6 dB down and binds itself to Ctrl+Alt+D (⌘⌥D on macOS).

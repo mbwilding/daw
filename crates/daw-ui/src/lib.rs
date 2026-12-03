@@ -7,6 +7,7 @@ mod autorec;
 mod autosave;
 mod freeze;
 mod keys;
+mod mouse;
 mod palette;
 mod scripts;
 pub mod crash;

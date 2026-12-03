@@ -1228,6 +1228,12 @@ pub fn run(options: Options) {
                 demo_tracks(s);
                 s.screen = Screen::Mixer;
             }),
+            ("copy-drag", |s| {
+                crate::demo::items(s);
+                let r = crate::media::ItemRef { track: s.project.tracks[2].id, index: 0 };
+                s.item = Some(r);
+                s.item_drag = Some(ItemDrag { item: r, mode: crate::media::DragMode::Move, act: crate::mouse::Act::Copy, dx: 260.0, dy: 95.0 });
+            }),
             ("take-envelope", |s| {
                 crate::demo::items(s);
                 let id = s.project.tracks[2].id;

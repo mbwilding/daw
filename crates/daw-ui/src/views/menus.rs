@@ -39,6 +39,19 @@ fn colours_menu(s: &State) -> PopupMenu {
         .item(item("palette-folder", "Show colours files"))
 }
 
+/// For each place a drag starts and each set of keys, what the drag does.
+fn mouse_menu(s: &State) -> PopupMenu {
+    use crate::mouse::{COMBOS, PLACES, act, combo_label};
+    PLACES.iter().fold(PopupMenu::new(), |m, (place, name, acts)| {
+        let combos = COMBOS.iter().fold(PopupMenu::new(), |m, combo| {
+            let now = act(&s.settings, place, combo);
+            let choices = acts.iter().fold(PopupMenu::new(), |m, a| m.item(item(&format!("mouse:{place}:{combo}:{}", a.id()), a.label()).checked(*a == now)));
+            m.submenu(format!("{}: {}", combo_label(combo), now.label()), choices)
+        });
+        m.submenu(*name, combos)
+    })
+}
+
 /// Each script to run, and ways to make and find them.
 fn scripts_menu(s: &State) -> PopupMenu {
     crate::scripts::names()
@@ -188,6 +201,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 }),
             )
             .submenu("Colours", colours_menu(s))
+            .submenu("Mouse modifiers", mouse_menu(s))
             .submenu(
                 "Effects",
                 PopupMenu::picker([("effects-auto", "Automatic"), ("effects-full", "Full"), ("effects-low", "Low, to save power")], match s.settings.effects {
@@ -279,6 +293,7 @@ pub enum Cmd {
     Macro(String),
     MacroRecord,
     Script(String),
+    Mouse(&'static str, &'static str, crate::mouse::Act),
     ScriptNew,
     ScriptFolder,
     TakeEnvelope,
@@ -370,6 +385,10 @@ impl Cmd {
             "script-new" => Cmd::ScriptNew,
             "script-folder" => Cmd::ScriptFolder,
             m if m.starts_with("script:") => Cmd::Script(m[7..].to_string()),
+            m if m.starts_with("mouse:") => {
+                let (place, combo, act) = crate::mouse::parse_id(m)?;
+                Cmd::Mouse(place, combo, act)
+            }
             "take-envelope" => Cmd::TakeEnvelope,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
             m if m.starts_with("macro:") => Cmd::Macro(m[6..].to_string()),
@@ -589,6 +608,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::ScriptFile);
         }
         Cmd::ScriptFolder => return Ran::Ui(Ui::ScriptFolder),
+        Cmd::Mouse(place, combo, act) => {
+            crate::mouse::set(&mut s.settings, place, combo, act);
+            s.save_settings();
+        }
         Cmd::TakeEnvelope => s.toggle_take_envelope(),
         Cmd::MacroRemove(name) => {
             s.settings.macros.retain(|m| m.name != name);
