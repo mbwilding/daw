@@ -10,6 +10,25 @@ pub struct Catalog {
     pub plugins: Vec<PluginInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<Failed>,
+    /// Every file checked and how it looked then, so a later scan skips the unchanged ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<Seen>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Seen {
+    pub format: Format,
+    pub path: PathBuf,
+    /// The library's size and when it was last changed, in nanoseconds since 1970.
+    pub size: u64,
+    pub modified: u128,
+}
+
+/// How a plugin's library looks on disk now, the binary inside a bundle rather than the folder.
+fn stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(crate::library::binary(path)).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some((meta.len(), modified))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,47 +73,76 @@ fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }
 
-/// The usual folders a format's plugins are installed in on this platform.
+/// Folders in the registry's VST2 plugin path, which hosts and installers on Windows share.
+#[cfg(windows)]
+fn registry_vst_paths() -> Vec<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (key, value) = (wide(r"Software\VST"), wide("VSTPluginsPath"));
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+        .into_iter()
+        .filter_map(|root| {
+            let mut buf = [0u16; 1024];
+            let mut size = (buf.len() * 2) as u32;
+            let r = unsafe { RegGetValueW(root, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            (r == 0 && n > 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn registry_vst_paths() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// The system library folders on Linux, where distributions put plugins, for each name.
+fn linux_system(names: &[&str]) -> Vec<PathBuf> {
+    ["/usr/lib", "/usr/lib64", "/usr/local/lib", "/usr/local/lib64"].iter().flat_map(|base| names.iter().map(move |n| Path::new(base).join(n))).collect()
+}
+
+/// The usual folders a format's plugins are installed in on this platform, after any the
+/// format's environment variable names.
 pub fn search_paths(format: Format) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let common = std::env::var_os("COMMONPROGRAMFILES").map(PathBuf::from);
-    let program = std::env::var_os("PROGRAMFILES").map(PathBuf::from);
-    let local = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Programs").join("Common"));
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let common = env("COMMONPROGRAMFILES");
+    let program = env("PROGRAMFILES");
+    let local = env("LOCALAPPDATA").map(|p| p.join("Programs").join("Common"));
     let home = home();
-    let mac = |name: &str| [Some(PathBuf::from("/Library/Audio/Plug-Ins").join(name)), home.as_ref().map(|h| h.join("Library/Audio/Plug-Ins").join(name))];
-    match format {
-        Format::Clap => {
-            out.extend(env_paths("CLAP_PATH"));
-            if cfg!(windows) {
-                out.extend([common.map(|c| c.join("CLAP")), local.map(|l| l.join("CLAP"))].into_iter().flatten());
-            } else if cfg!(target_os = "macos") {
-                out.extend(mac("CLAP").into_iter().flatten());
-            } else {
-                out.extend([home.map(|h| h.join(".clap")), Some("/usr/lib/clap".into()), Some("/usr/local/lib/clap".into())].into_iter().flatten());
-            }
+    let mac = |name: &str| vec![Some(PathBuf::from("/Library/Audio/Plug-Ins").join(name)), home.as_ref().map(|h| h.join("Library/Audio/Plug-Ins").join(name))];
+    let user = |dir: &str| home.as_ref().map(|h| h.join(dir));
+    let (vars, found): (&[&str], Vec<Option<PathBuf>>) = match format {
+        Format::Clap if cfg!(windows) => (&["CLAP_PATH"], vec![common.map(|c| c.join("CLAP")), local.map(|l| l.join("CLAP"))]),
+        Format::Clap if cfg!(target_os = "macos") => (&["CLAP_PATH"], mac("CLAP")),
+        Format::Clap => (&["CLAP_PATH"], std::iter::once(user(".clap")).chain(linux_system(&["clap"]).into_iter().map(Some)).collect()),
+        Format::Vst3 if cfg!(windows) => (&["VST3_PATH"], vec![common.map(|c| c.join("VST3")), local.map(|l| l.join("VST3"))]),
+        Format::Vst3 if cfg!(target_os = "macos") => (&["VST3_PATH"], mac("VST3")),
+        Format::Vst3 => (&["VST3_PATH"], std::iter::once(user(".vst3")).chain(linux_system(&["vst3"]).into_iter().map(Some)).collect()),
+        Format::Vst2 if cfg!(windows) => (
+            &["VST_PATH"],
+            registry_vst_paths()
+                .into_iter()
+                .map(Some)
+                .chain([
+                    program.as_ref().map(|p| p.join("VSTPlugins")),
+                    program.as_ref().map(|p| p.join("Steinberg").join("VSTPlugins")),
+                    common.as_ref().map(|c| c.join("VST2")),
+                    common.as_ref().map(|c| c.join("VST")),
+                    common.as_ref().map(|c| c.join("Steinberg").join("VST2")),
+                ])
+                .collect(),
+        ),
+        Format::Vst2 if cfg!(target_os = "macos") => (&["VST_PATH"], mac("VST")),
+        Format::Vst2 => (&["LXVST_PATH", "VST_PATH"], [user(".lxvst"), user(".vst")].into_iter().chain(linux_system(&["lxvst", "vst"]).into_iter().map(Some)).collect()),
+        Format::Au | Format::Builtin => (&[], Vec::new()),
+    };
+    let mut out: Vec<PathBuf> = Vec::new();
+    for p in vars.iter().flat_map(|v| env_paths(v)).chain(found.into_iter().flatten()) {
+        let same = |q: &PathBuf| if cfg!(windows) { q.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()) } else { *q == p };
+        if !out.iter().any(same) {
+            out.push(p);
         }
-        Format::Vst3 => {
-            out.extend(env_paths("VST3_PATH"));
-            if cfg!(windows) {
-                out.extend([common.map(|c| c.join("VST3")), local.map(|l| l.join("VST3"))].into_iter().flatten());
-            } else if cfg!(target_os = "macos") {
-                out.extend(mac("VST3").into_iter().flatten());
-            } else {
-                out.extend([home.map(|h| h.join(".vst3")), Some("/usr/lib/vst3".into()), Some("/usr/local/lib/vst3".into())].into_iter().flatten());
-            }
-        }
-        Format::Vst2 => {
-            out.extend(env_paths("VST_PATH"));
-            if cfg!(windows) {
-                out.extend([program.as_ref().map(|p| p.join("VSTPlugins")), program.map(|p| p.join("Steinberg").join("VSTPlugins")), common.as_ref().map(|c| c.join("VST2")), common.map(|c| c.join("Steinberg").join("VST2"))].into_iter().flatten());
-            } else if cfg!(target_os = "macos") {
-                out.extend(mac("VST").into_iter().flatten());
-            } else {
-                out.extend(env_paths("LXVST_PATH"));
-                out.extend([home.map(|h| h.join(".vst")), Some("/usr/lib/vst".into()), Some("/usr/local/lib/vst".into())].into_iter().flatten());
-            }
-        }
-        Format::Au | Format::Builtin => {}
     }
     out
 }
@@ -154,13 +202,33 @@ pub fn describe(format: Format, path: &Path) -> Result<Vec<PluginInfo>> {
 /// Look through every hosted format's folders plus `extra`, describing each candidate with
 /// `describe`: [`describe`] itself, or a call into a separate process so a plugin that
 /// crashes while loading can't take the caller down with it.
-pub fn scan(extra: &[PathBuf], mut describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
+/// Check every plugin file in the usual folders and `extra`.
+pub fn scan(extra: &[PathBuf], describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
+    update(&Catalog::default(), extra, describe)
+}
+
+/// Bring a catalog up to date: files unchanged since `known` keep what was found in them, and
+/// only new or changed files are checked. Files no longer there drop out.
+pub fn update(known: &Catalog, extra: &[PathBuf], mut describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
     let mut catalog = Catalog::default();
     for format in crate::formats() {
         let mut dirs = search_paths(format);
         dirs.extend(extra.iter().cloned());
         for path in candidates(format, &dirs) {
-            match describe(format, &path) {
+            let now = (format != Format::Au).then(|| stamp(&path)).flatten();
+            let unchanged = now.is_some_and(|(size, modified)| known.seen.iter().any(|s| s.format == format && s.path == path && s.size == size && s.modified == modified));
+            if let Some((size, modified)) = now {
+                catalog.seen.push(Seen { format, path: path.clone(), size, modified });
+            }
+            let result = if unchanged {
+                match known.failed.iter().find(|f| f.format == format && f.path == path) {
+                    Some(f) => Err(crate::Error(f.reason.clone())),
+                    None => Ok(known.plugins.iter().filter(|p| p.format == format && p.path == path).cloned().collect()),
+                }
+            } else {
+                describe(format, &path)
+            };
+            match result {
                 Ok(found) => {
                     for p in found {
                         if !catalog.plugins.iter().any(|q| q.format == p.format && q.id == p.id) {
@@ -174,4 +242,21 @@ pub fn scan(extra: &[PathBuf], mut describe: impl FnMut(Format, &Path) -> Result
     }
     catalog.plugins.sort_by_key(|a| (a.format as u8, a.name.to_lowercase()));
     catalog
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_format_has_somewhere_to_look() {
+        for f in [Format::Clap, Format::Vst3, Format::Vst2] {
+            let paths = search_paths(f);
+            assert!(!paths.is_empty(), "{f:?}");
+            let mut unique = paths.clone();
+            unique.dedup();
+            assert_eq!(unique.len(), paths.len());
+            println!("{f:?}: {paths:#?}");
+        }
+    }
 }

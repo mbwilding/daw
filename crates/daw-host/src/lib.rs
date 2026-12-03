@@ -20,7 +20,7 @@ mod vst3;
 mod au;
 
 pub use audio::{Event, Processor};
-pub use catalog::{Catalog, Failed, candidates, describe, scan, search_paths};
+pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
 pub use plugin::{Plugin, load};
 

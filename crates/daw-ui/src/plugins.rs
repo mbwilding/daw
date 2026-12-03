@@ -70,23 +70,38 @@ fn describe_apart(format: PluginFormat, path: &Path) -> daw_host::Result<Vec<Plu
     }
 }
 
-/// Scan every format's usual folders, off the main thread.
-pub fn scan() -> Receiver<Catalog> {
+/// Scan every format's usual folders off the main thread: only files that are new or changed
+/// since `known`, or every file without it.
+pub fn scan(known: Option<Catalog>) -> Receiver<Catalog> {
     let (done, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("plugin-scan".into())
         .spawn(move || {
-            let _ = done.send(daw_host::scan(&[], describe_apart));
+            let _ = done.send(match known {
+                Some(k) => daw_host::update(&k, &[], describe_apart),
+                None => daw_host::scan(&[], describe_apart),
+            });
         })
         .expect("spawn plugin scan");
     rx
 }
 
 impl State {
+    /// Check every plugin file again, and say what was found.
     pub fn rescan_plugins(&mut self) {
         if self.plugin_scan.is_none() {
-            self.plugin_scan = Some(scan());
+            self.plugin_scan = Some(scan(None));
+            self.plugin_scan_quiet = false;
             self.notice = Some("Looking for plugins…".into());
+        }
+    }
+
+    /// Check only new or changed plugin files in the background, saying something only when
+    /// that finds something.
+    pub fn refresh_plugins(&mut self) {
+        if self.plugin_scan.is_none() {
+            self.plugin_scan = Some(scan(Some(self.catalog.clone())));
+            self.plugin_scan_quiet = true;
         }
     }
 
@@ -94,19 +109,37 @@ impl State {
     pub fn plugin_scan_poll(&mut self) -> bool {
         let Some(Ok(catalog)) = self.plugin_scan.as_ref().map(|rx| rx.try_recv()) else { return false };
         self.plugin_scan = None;
+        if catalog == self.catalog {
+            return false;
+        }
         if let Some(path) = catalog_path() {
             let _ = catalog.save(&path);
         }
-        let failed = catalog.failed.len();
-        self.notice = Some(match (catalog.plugins.len(), failed) {
-            (n, 0) => format!("Found {n} plugin(s)"),
-            (n, f) => format!("Found {n} plugin(s); {f} file(s) couldn't be loaded"),
-        });
-        self.catalog = catalog;
-        if let Some(e) = self.engine.as_mut() {
-            e.set_catalog(self.catalog.clone());
+        let added = catalog.plugins.iter().filter(|p| !self.catalog.plugins.iter().any(|q| q.format == p.format && q.id == p.id)).count();
+        let broken = catalog.failed.iter().filter(|f| !self.catalog.failed.iter().any(|g| g.path == f.path)).count();
+        let found = if self.plugin_scan_quiet {
+            match (added, broken) {
+                (0, 0) => None,
+                (n, 0) => Some(format!("Found {n} new plugin(s)")),
+                (n, f) => Some(format!("Found {n} new plugin(s); {f} file(s) couldn't be loaded")),
+            }
+        } else {
+            Some(match (catalog.plugins.len(), catalog.failed.len()) {
+                (n, 0) => format!("Found {n} plugin(s)"),
+                (n, f) => format!("Found {n} plugin(s); {f} file(s) couldn't be loaded"),
+            })
+        };
+        if found.is_some() {
+            self.notice = found;
         }
-        self.sync();
+        let changed = catalog.plugins != self.catalog.plugins;
+        self.catalog = catalog;
+        if changed {
+            if let Some(e) = self.engine.as_mut() {
+                e.set_catalog(self.catalog.clone());
+            }
+            self.sync();
+        }
         true
     }
 

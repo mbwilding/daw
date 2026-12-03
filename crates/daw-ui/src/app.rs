@@ -95,6 +95,7 @@ pub struct State {
     /// The installed plugins, as last scanned.
     pub catalog: daw_engine::daw_host::Catalog,
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
+    pub plugin_scan_quiet: bool,
     pub plugin_panel: Option<views::fx::PluginPanel>,
     gesture: Option<(String, Edit)>,
     last_t: f64,
@@ -155,6 +156,7 @@ impl State {
             rec_span: None,
             catalog: Default::default(),
             plugin_scan: None,
+            plugin_scan_quiet: false,
             plugin_panel: None,
             gesture: None,
             last_t: 0.0,
@@ -594,10 +596,10 @@ fn setup(s: &mut State, wake: Waker) {
         s.settings = Settings::load(&path);
     }
     let mut engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
-    match crate::plugins::catalog_path().filter(|p| p.exists()) {
-        Some(path) => s.catalog = daw_engine::daw_host::Catalog::load(&path),
-        None => s.rescan_plugins(),
+    if let Some(path) = crate::plugins::catalog_path() {
+        s.catalog = daw_engine::daw_host::Catalog::load(&path);
     }
+    s.refresh_plugins();
     engine.set_catalog(s.catalog.clone());
     s.media = Pool::new(engine.info().sample_rate, workers(), crate::dirs::cache(), wake.clone());
     s.waker = Some(wake);
@@ -682,13 +684,25 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     rebuild
 }
 
+/// Space plays and pauses wherever focus is, ahead of a focused button that would otherwise
+/// take it as a press. Text fields keep it for typing.
+fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let space = matches!(&e.key, Key::Text(t) if t == " ") && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt;
+    if !space || tx.text_focused() {
+        return false;
+    }
+    if !tx.key_repeat() {
+        s.set_playing(!s.playing);
+    }
+    true
+}
+
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if views::piano::on_key(s, e) {
         return true;
     }
     let m = e.mods;
     match &e.key {
-        Key::Text(t) if t == " " && !m.cmd => s.set_playing(!s.playing),
         Key::Enter if s.renaming.is_none() => s.stop(),
         Key::Home => s.seek(0.0),
         Key::Delete | Key::Backspace => {
@@ -909,5 +923,5 @@ pub fn run(options: Options) {
         min_size: Some((1100.0, 720.0)),
         ..AppSpec::new("daw", (1440.0, 900.0), State::new, view)
     };
-    rune_ui::App::new(spec).args(rune).run();
+    rune_ui::App::new(spec).on_key_capture(on_key_capture).args(rune).run();
 }

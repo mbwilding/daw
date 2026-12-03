@@ -36,7 +36,7 @@ fn level(p: &mut Processor) -> f32 {
 fn plugins_run_in_chains_and_keep_their_instance_across_edits() {
     let path = installed();
     let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
-    let catalog = Catalog { plugins: vec![info.clone()], failed: Vec::new() };
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
 
     let mut project = Project { metronome: false, ..Default::default() };
     for _ in 0..2 {

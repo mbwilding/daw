@@ -163,3 +163,47 @@ fn a_missing_plugin_says_why() {
     let info = daw_host::PluginInfo { format: Format::Clap, id: "nope".into(), name: "Nope".into(), vendor: String::new(), version: String::new(), path: Path::new("does/not/exist.clap").into(), instrument: false };
     assert!(load(&info).is_err());
 }
+
+#[test]
+fn a_rescan_only_checks_new_or_changed_files() {
+    let dir = scratch("update");
+    let first = dir.join("One.clap");
+    std::fs::copy(library(), &first).unwrap();
+    let checked = std::cell::RefCell::new(Vec::new());
+    let describe = |f: Format, p: &Path| {
+        if !p.starts_with(&dir) {
+            return Ok(Vec::new());
+        }
+        checked.borrow_mut().push(p.to_path_buf());
+        daw_host::describe(f, p)
+    };
+    let extra = [dir.clone()];
+    let known = daw_host::update(&Default::default(), &extra, describe);
+    assert_eq!(checked.take(), std::slice::from_ref(&first));
+    assert!(known.plugins.iter().any(|p| p.path == first));
+
+    let again = daw_host::update(&known, &extra, describe);
+    assert!(checked.take().is_empty(), "nothing changed, so nothing is loaded");
+    assert_eq!(again.plugins, known.plugins);
+
+    let second = dir.join("Two.clap");
+    std::fs::copy(library(), &second).unwrap();
+    let junk = dir.join("Broken.clap");
+    std::fs::write(&junk, b"not a plugin").unwrap();
+    let grown = daw_host::update(&again, &extra, describe);
+    let mut seen = checked.take();
+    seen.sort();
+    assert_eq!(seen, [junk.clone(), second.clone()]);
+    assert!(grown.failed.iter().any(|f| f.path == junk));
+
+    let settled = daw_host::update(&grown, &extra, describe);
+    assert!(checked.take().is_empty(), "a file that failed isn't retried until it changes");
+    assert!(settled.failed.iter().any(|f| f.path == junk));
+
+    std::fs::write(&junk, b"still not a plugin").unwrap();
+    std::fs::remove_file(&first).unwrap();
+    let after = daw_host::update(&settled, &extra, describe);
+    assert_eq!(checked.take(), [junk]);
+    assert!(!after.plugins.iter().any(|p| p.path == first), "a removed file drops out");
+    assert!(after.plugins.iter().any(|p| p.path == second));
+}
