@@ -101,6 +101,17 @@ pub fn change<T: Settings>(s: &mut State, owner: Option<TrackId>, slot: usize, l
 /// A button naming the current choice that opens a menu of them all.
 pub fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, pick: impl Fn(&mut State, T) + Clone + 'static) -> El {
     let at = all.iter().position(|v| *v == current).unwrap_or(0);
+    choices(key, all.iter().map(|v| name(*v)).collect(), at, color, move |s, i| {
+        if let Some(v) = all.get(i) {
+            pick(s, *v);
+        }
+    })
+}
+
+/// A dropdown over `options` by name, `at` being chosen; `pick` gets the index chosen.
+pub fn choices(key: &str, options: Vec<&'static str>, at: usize, color: Option<Color>, pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+    let current = options.get(at).copied().unwrap_or("");
+    let options: std::rc::Rc<[&'static str]> = options.into();
     let anchor = key.to_string();
     let ink = color.map(|c| c.mix(TEXT(), 0.5)).unwrap_or(TEXT_2());
     let face = row()
@@ -113,18 +124,18 @@ pub fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name:
         .radius(8.0)
         .role("button")
         .focusable(true)
-        .label(name(current))
+        .label(current)
         .fill(color.map(|c| c.alpha(0.14)).unwrap_or(fg(0.04)))
         .border(1.0, color.map(|c| c.alpha(0.45)).unwrap_or(fg(0.08)))
         .hover_fill(color.map(|c| c.alpha(0.22)).unwrap_or(fg(0.09)))
-        .child(text(name(current)).font(SMALL).color(ink).grow(1.0))
+        .child(text(current).font(SMALL).color(ink).grow(1.0))
         .child(text("▾").font(SMALL).color(FAINT()));
     face.on_press_tx(move |_: &mut State, tx: &mut Tx| {
-        let menu = PopupMenu::picker(all.iter().enumerate().map(|(i, v)| (i.to_string(), name(*v))), &at.to_string());
+        let menu = PopupMenu::picker(options.iter().enumerate().map(|(i, v)| (i.to_string(), *v)), &at.to_string());
         let pick = pick.clone();
         tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| {
-            if let Some(v) = picked.and_then(|p| p.parse::<usize>().ok()).and_then(|i| all.get(i)) {
-                pick(s, *v);
+            if let Some(i) = picked.and_then(|p| p.parse::<usize>().ok()) {
+                pick(s, i);
             }
         });
     })

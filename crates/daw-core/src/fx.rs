@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 mod delay;
 mod motion;
 mod reverb;
+mod settings;
+pub use settings::Setting;
 pub use motion::{Chorus, Dimension, FilterFx, Flanger, Phaser, Shifter, Utility};
 pub use reverb::{DECAY_BANDS, DECAY_START as REVERB_DECAY_START, DecayBand, DecayShape, POST_BANDS, POST_START as REVERB_POST_START, PostBand, Reverb, ReverbStyle};
 pub use delay::{Delay, EchoFilter, EchoShape, FILTERS as DELAY_FILTERS, FilterStyle, Reading, Routing, TAPS, Tap};

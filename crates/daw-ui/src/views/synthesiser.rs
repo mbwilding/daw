@@ -836,6 +836,25 @@ fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {
                 })
             })
             .collect();
+        let settings = fx.settings();
+        let extras = (!settings.is_empty()).then(|| {
+            row().gap(10.0).flex_wrap().center_y().children(settings.into_iter().enumerate().map(|(j, st)| {
+                let put = move |s: &mut State, v: usize| {
+                    s.change_rack(id, st.name, Gesture::Step, |e| {
+                        if let Some(r) = e.racks[k].get_mut(i) {
+                            r.fx.set_setting(j, v);
+                        }
+                    })
+                };
+                let key = format!("syn-rack-set-{k}-{i}-{j}");
+                if st.is_switch() {
+                    let at = st.at;
+                    toggle(&key, st.name, at == 1, c, st.name, move |s: &mut State| put(s, 1 - at))
+                } else {
+                    row().gap(6.0).center_y().child(text(st.name).font(SMALL).color(TEXT_2())).child(fxkit::choices(&key, st.options, st.at, None, put))
+                }
+            }))
+        });
         let mut rows = Vec::new();
         let mut knobs = knobs.into_iter().peekable();
         while knobs.peek().is_some() {
@@ -851,6 +870,7 @@ fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {
             .fill(fg(0.025))
             .border(1.0, fg(0.06))
             .child(head(&format!("{} · {}", Bus::ALL[k].name(), fx.kind()), None, []))
+            .children(extras)
             .children(rows)
     });
     col().key("syn-effects").w_full().min_w(0.0).gap(10.0).child(outs).child(racks).children(dials)
