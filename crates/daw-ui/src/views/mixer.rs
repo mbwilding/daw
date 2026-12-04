@@ -502,7 +502,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     let fader_area = el()
         .key(g.key(&if master { "fader-well".to_string() } else { format!("fader-well-{key}") }))
         .grow(1.0)
-        .min_h(if docked { 56.0 } else { FADER_H + 16.0 })
+        .min_h(if docked { 56.0 } else { 96.0 })
         .radius(10.0)
         .fill(WELL())
         .border(1.0, fg(0.05))

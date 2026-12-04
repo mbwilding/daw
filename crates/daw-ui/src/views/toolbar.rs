@@ -87,7 +87,24 @@ fn time(s: &State) -> El {
         }))
 }
 
-fn status(s: &State, width: f32) -> El {
+/// Roughly how wide text in the toolbar's faces is.
+fn text_w(t: &str, per: f32) -> f32 {
+    t.chars().count() as f32 * per
+}
+
+/// What fits beside the transport: the menus in full, and the device's name in the status.
+fn fits(s: &State, width: f32) -> (bool, bool) {
+    let name = text_w(&format!("{} •", s.project.name), 8.0).min(200.0) + 110.0;
+    let fixed = 32.0 + 12.0 * 7.0 + name + 740.0 + if s.collab.is_some() { 80.0 } else { 0.0 };
+    let menus: f32 = menus::MENUS.iter().map(|m| text_w(m, 7.4) + 14.0).sum();
+    let (text, ok) = s.device_summary();
+    let summary = text_w(&text, 8.4) + 12.0;
+    let full = width >= fixed + menus + if ok { 0.0 } else { summary };
+    let room = if full { fixed + menus } else { fixed + 34.0 };
+    (full, width >= room + summary)
+}
+
+fn status(s: &State, summarise: bool) -> El {
     let (summary, ok) = s.device_summary();
     let cpu = row()
         .gap(6.0)
@@ -96,13 +113,14 @@ fn status(s: &State, width: f32) -> El {
         .child(kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL()))
         .child(text("0%").key("cpu").font(MONO).color(DIM()).w(32.0).live_text(&s.lives.cpu));
     let mut p = pill().key("status").role("button").label("Audio device settings").hover_fill(fg(0.06)).on_press(|s: &mut State| s.open_audio_settings());
-    if width >= 1240.0 || !ok {
+    if summarise || !ok {
         p = p.child(text(summary).font(MONO).color(if ok { DIM() } else { AMBER_TEXT() }));
     }
     p.child(cpu)
 }
 
 pub fn view(s: &State, width: f32) -> El {
+    let (full, summarise) = fits(s, width);
     let dirty = if s.history.dirty() { " •" } else { "" };
     row()
         .key("toolbar")
@@ -114,12 +132,12 @@ pub fn view(s: &State, width: f32) -> El {
         .fill(PANEL().alpha(0.78))
         .backdrop_blur(crate::theme::blur(18.0))
         .child(row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(format!("{}{dirty}", s.project.name)).font(BODY).color(TEXT_2()).max_w(200.0).truncate()))
-        .child(menu_bar(width >= if s.collab.is_some() { 1660.0 } else { 1600.0 }))
+        .child(menu_bar(full))
         .child(el().grow(1.0))
         .child(segmented(&[(Screen::Arrange, "Arrange"), (Screen::Mixer, "Mixer")], s.screen, |s: &mut State, v| s.screen = v))
         .child(transport(s))
         .child(time(s))
         .child(el().grow(1.0))
         .children(crate::views::collab::pill(s))
-        .child(status(s, width))
+        .child(status(s, summarise))
 }

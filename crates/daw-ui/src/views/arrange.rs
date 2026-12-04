@@ -14,6 +14,8 @@ use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, MagnifyEvent,
 pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 48.0;
 const ROW_H: f32 = 76.0;
+/// The least of the arrange view the dock leaves: its header and a track.
+pub const LEAST_H: f32 = HEADER_H + ROW_H;
 /// Each take's lane under a track that shows its takes.
 const TAKE_H: f32 = 30.0;
 const TEMPO_H: f32 = 64.0;

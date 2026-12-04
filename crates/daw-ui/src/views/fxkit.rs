@@ -317,7 +317,8 @@ pub fn phase_pickers<T: Copy + PartialEq + 'static>(
 
 /// The bar under a display: how the effect works on the left, its sidechain key on the right.
 pub fn bar(left: impl IntoIterator<Item = El>, right: impl IntoIterator<Item = El>) -> El {
-    row().grow(1.0).min_w(0.0).gap(6.0).center_y().children(left).child(el().grow(1.0)).children(right)
+    let inner = row().w_full().gap(6.0).center_y().children(left).child(el().grow(1.0)).children(right);
+    row().key("fx-bar").grow(1.0).min_w(0.0).h(HEAD_H).center_y().scroll_x().scroll_edge_fade(24.0).child(inner)
 }
 
 /// A card of controls, titled.
@@ -342,7 +343,7 @@ pub fn card(title: El, children: impl IntoIterator<Item = El>) -> El {
 
 /// The cards under an editor's display, on one row that scrolls sideways when too narrow.
 pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
-    row().key("fx-cards").w_full().h(CARDS_H).scroll_x().child(row().w_full().h(CARDS_H).gap(GAP).children(groups))
+    row().key("fx-cards").w_full().h(CARDS_H).scroll_x().scroll_edge_fade(28.0).child(row().w_full().h(CARDS_H).gap(GAP).children(groups))
 }
 
 /// Let modulation sources dropped on `el` connect to the parameter `target` picks for the

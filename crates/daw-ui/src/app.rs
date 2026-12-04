@@ -1260,6 +1260,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(size) = cx.layout_size("spectrum-area") {
         s.lives.spectrum_size.set(size);
     }
+    if let Some([_, h]) = cx.layout_size("work") {
+        s.lives.work_h.set(h);
+    }
     if let Some(size) = cx.layout_size("fx-display") {
         s.lives.fx_size.set(size);
     }

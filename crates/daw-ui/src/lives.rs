@@ -22,6 +22,8 @@ pub struct Lives {
     pub peak: LiveText,
     pub correlation: LiveText,
     pub lane_width: Cell<f32>,
+    /// The height the arrange view and the dock share.
+    pub work_h: Cell<f32>,
     pub piano_size: Cell<[f32; 2]>,
     /// The analyser's spectrum area, so its bars fill it.
     pub spectrum_size: Cell<[f32; 2]>,
@@ -94,6 +96,7 @@ impl Lives {
             peak: LiveText::new("−∞".to_string()),
             correlation: LiveText::new("+0.00".to_string()),
             lane_width: Cell::new(920.0),
+            work_h: Cell::new(f32::MAX),
             piano_size: Cell::new([900.0, 160.0]),
             spectrum_size: Cell::new([900.0, 150.0]),
             fx_size: Cell::new([1000.0, 196.0]),

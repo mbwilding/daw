@@ -70,7 +70,7 @@ fn analyser(s: &State) -> El {
             col()
                 .grow(1.0)
                 .gap(12.0)
-                .child(stat("Short-term", row().gap(6.0).items_end().child(text("−∞").key("lufs").font(MONO_HUGE).color(TEXT()).w(120.0).live_text(&lives.short_term)).child(text("LUFS").font(SMALL).color(FAINT()))))
+                .child(stat("Short-term LUFS", text("−∞").key("lufs").font(MONO_HUGE).color(TEXT()).w(120.0).live_text(&lives.short_term)))
                 .child(
                     row()
                         .gap(12.0)
@@ -337,7 +337,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
     col()
         .key("docker")
         .w_full()
-        .h(s.settings.sizes.dock(s.dock))
+        .h(s.settings.sizes.dock(s.dock).min((s.lives.work_h.get() - super::arrange::LEAST_H).max(daw_core::layout::DOCK_MIN)))
         .fill(SIDE().alpha(0.84))
         .backdrop_blur(crate::theme::blur(20.0))
         .shadow(-18.0, 40.0, SHADOW())
@@ -366,6 +366,7 @@ fn console(s: &State) -> El {
     let rate = info.as_ref().map_or("–".to_string(), |i| format!("{} Hz", i.sample_rate));
     let buffer = s.engine.as_ref().and_then(|e| e.buffer_frames()).map_or("–".to_string(), |b| format!("{b} frames"));
     let fact = |name: &str, value: String| col().gap(2.0).child(text(name.to_string()).font(SMALL).color(FAINT())).child(text(value).font(MONO).color(TEXT_2()));
+    let pair = |a: El, b: El| row().gap(12.0).child(a.w(108.0)).child(b);
     let facts = col()
         .w(260.0)
         .gap(10.0)
@@ -375,10 +376,10 @@ fn console(s: &State) -> El {
         .fill(WELL())
         .border(1.0, fg(0.06))
         .child(fact("Device", device))
-        .child(row().gap(18.0).child(fact("Rate", rate)).child(fact("Buffer", buffer)))
-        .child(row().gap(18.0).child(fact("DSP load", format!("{:.0}%", c.load * 100.0))).child(fact("Frame", format!("{:.1} ms", c.frame_ms))))
-        .child(row().gap(18.0).child(fact("Late blocks", c.misses.to_string())).child(fact("Dropouts", c.dropouts.to_string())))
-        .child(row().gap(18.0).child(fact("Graph", format!("generation {}", c.generation))).child(fact("Compensation", s.engine.as_ref().map_or("–".to_string(), |e| format!("{:.1} ms", e.latency() as f64 * 1000.0 / e.sample_rate().max(1.0))))));
+        .child(pair(fact("Rate", rate), fact("Buffer", buffer)))
+        .child(pair(fact("DSP load", format!("{:.0}%", c.load * 100.0)), fact("Frame", format!("{:.1} ms", c.frame_ms))))
+        .child(pair(fact("Late blocks", c.misses.to_string()), fact("Dropouts", c.dropouts.to_string())))
+        .child(pair(fact("Graph", format!("generation {}", c.generation)), fact("Compensation", s.engine.as_ref().map_or("–".to_string(), |e| format!("{:.1} ms", e.latency() as f64 * 1000.0 / e.sample_rate().max(1.0))))));
     let level = LEVELS[s.console_level.min(LEVELS.len() - 1)].1;
     let lines = crate::console::lines(400, level, &s.console_filter.text);
     let empty = lines.is_empty();

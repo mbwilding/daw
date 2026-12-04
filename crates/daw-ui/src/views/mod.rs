@@ -220,7 +220,7 @@ pub fn root(s: &State, z: Sizes) -> El {
             .min_h(0.0)
             .child(browser::view(s))
             .child(browser_edge(s.settings.hide_browser))
-            .child(col().grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))),
+            .child(col().key("work").grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))),
         Screen::Mixer => mixer::view(s, mixer::Geo::fit(z.mixer, z.fader_h, s.project.tracks.len())),
     };
     let mut root = el()
