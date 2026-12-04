@@ -26,6 +26,9 @@ pub struct AudioSettings {
 pub struct Settings {
     #[serde(default)]
     pub audio: AudioSettings,
+    /// Your name and port for shared sessions.
+    #[serde(default)]
+    pub collab: CollabSettings,
     #[serde(default)]
     pub record: RecordSettings,
     #[serde(default)]
@@ -107,6 +110,27 @@ impl Effects {
     pub fn is_auto(&self) -> bool {
         *self == Effects::Auto
     }
+}
+
+/// How you appear and listen in shared sessions.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CollabSettings {
+    /// The name others see.
+    #[serde(default)]
+    pub name: String,
+    /// The port a hosted session listens on.
+    #[serde(default = "collab_port")]
+    pub port: u16,
+}
+
+impl Default for CollabSettings {
+    fn default() -> Self {
+        Self { name: String::new(), port: collab_port() }
+    }
+}
+
+fn collab_port() -> u16 {
+    47800
 }
 
 /// A custom action: actions run one after another, by command id, under a name.

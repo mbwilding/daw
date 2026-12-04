@@ -1,0 +1,806 @@
+//! Collaborate: others join the session on this computer, or this one joins theirs, with no
+//! server between. The host's project is the truth. Each person's changes to the song and mix
+//! are found by comparing their project with how it last was (`daw_core::sync::diff`) and
+//! sent to the host, which applies everyone's in the order they arrive and passes them on.
+//! A guest keeps the host's confirmed project and lays its own unconfirmed changes on top.
+//! Solo, arming, inputs and the like stay with each person. Files go to whoever lacks them.
+
+pub mod net;
+pub mod proto;
+mod proxy;
+
+pub use proxy::engine_view;
+#[cfg(test)]
+use proxy::upto as proxy_upto;
+
+use crate::app::State;
+use daw_core::sync::{diff, edit_paths, project_paths};
+use daw_core::{Edit, Project, TrackId};
+use net::{Conn, Event, Invite, Sink};
+use proto::{Hello, Msg, Person, Presence};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+
+/// How often changes and whereabouts go out, at most.
+const DIFF_SECS: f64 = 1.0 / 30.0;
+const PRESENCE_SECS: f64 = 0.1;
+/// How long a finished recording's level is kept to draw while its file arrives.
+const LIVE_KEEP_SECS: f64 = 120.0;
+/// File parts sent at a time.
+const PART: usize = 256 * 1024;
+
+struct Guest {
+    peer: u16,
+    conn: Conn,
+    hello: Hello,
+    /// Files this guest sent, by the path they have them at, to where they're kept here.
+    uploads: HashMap<String, PathBuf>,
+}
+
+/// Changes sent to the host (or waiting on files to reach it first) and not yet confirmed.
+struct Batch {
+    sent: bool,
+    edits: Vec<Edit>,
+}
+
+enum Role {
+    Host { listener: net::Listener, guests: Vec<Guest>, invite: Invite, mapped: Option<Result<std::net::IpAddr, String>> },
+    Guest { conn: Option<Conn>, base: Option<Project>, pending: VecDeque<Batch> },
+}
+
+/// A recording someone else is making, as its level comes in.
+#[derive(Clone, Debug)]
+pub struct RemoteLive {
+    pub by: u16,
+    pub track: TrackId,
+    pub start: f64,
+    pub per: f64,
+    pub peaks: Vec<[f32; 2]>,
+    /// When it stopped, by the frame clock.
+    pub done: Option<f64>,
+}
+
+pub struct Collab {
+    role: Role,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+    pub me: u16,
+    pub people: Vec<Person>,
+    pub presence: HashMap<u16, Presence>,
+    /// The song and mix as everyone else was last told.
+    seen: Project,
+    last_diff: f64,
+    last_presence: f64,
+    sent_presence: Option<Presence>,
+    /// Play along with the host.
+    pub follow: bool,
+    pub password: String,
+    /// Where files from the host are kept, and the paths both ways.
+    cache: PathBuf,
+    local_of: HashMap<PathBuf, PathBuf>,
+    host_of: HashMap<PathBuf, PathBuf>,
+    asked: HashSet<PathBuf>,
+    uploading: HashSet<PathBuf>,
+    pub live: Vec<RemoteLive>,
+    live_sent: HashMap<TrackId, usize>,
+    pub status: String,
+    proxy: proxy::Proxies,
+    now: f64,
+}
+
+impl Collab {
+    fn new(me: u16, role: Role, password: String, seen: Project) -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            role,
+            tx,
+            rx,
+            me,
+            people: Vec::new(),
+            presence: HashMap::new(),
+            seen,
+            last_diff: 0.0,
+            last_presence: 0.0,
+            sent_presence: None,
+            follow: false,
+            password,
+            cache: folder("cache"),
+            local_of: HashMap::new(),
+            host_of: HashMap::new(),
+            asked: HashSet::new(),
+            uploading: HashSet::new(),
+            live: Vec::new(),
+            live_sent: HashMap::new(),
+            status: String::new(),
+            proxy: proxy::Proxies::default(),
+            now: 0.0,
+        }
+    }
+
+    pub fn is_host(&self) -> bool {
+        matches!(self.role, Role::Host { .. })
+    }
+
+    pub fn is_guest(&self) -> bool {
+        !self.is_host()
+    }
+
+    /// Joined and holding the host's project.
+    pub fn ready(&self) -> bool {
+        match &self.role {
+            Role::Host { .. } => true,
+            Role::Guest { base, .. } => base.is_some(),
+        }
+    }
+
+    pub fn invite(&self) -> Option<String> {
+        match &self.role {
+            Role::Host { invite, .. } => Some(invite.code()),
+            Role::Guest { .. } => None,
+        }
+    }
+
+    pub fn person(&self, peer: u16) -> Option<&Person> {
+        self.people.iter().find(|p| p.peer == peer)
+    }
+
+    /// Changes this guest has made that the host hasn't confirmed.
+    pub fn unconfirmed(&self) -> usize {
+        match &self.role {
+            Role::Guest { pending, .. } => pending.len(),
+            Role::Host { .. } => 0,
+        }
+    }
+
+    /// Addresses the session can be reached at, for the host.
+    pub fn addresses(&self) -> Vec<std::net::SocketAddr> {
+        match &self.role {
+            Role::Host { invite, .. } => invite.addrs.clone(),
+            Role::Guest { .. } => Vec::new(),
+        }
+    }
+
+    /// What the router said about opening the port, for the host.
+    pub fn router(&self) -> Option<Result<std::net::IpAddr, String>> {
+        match &self.role {
+            Role::Host { mapped, .. } => mapped.clone(),
+            Role::Guest { .. } => None,
+        }
+    }
+
+    fn conns(&self) -> Vec<&Conn> {
+        match &self.role {
+            Role::Host { guests, .. } => guests.iter().map(|g| &g.conn).collect(),
+            Role::Guest { conn, .. } => conn.iter().collect(),
+        }
+    }
+
+    /// To everyone else: from the host to every guest, from a guest to the host.
+    fn broadcast(&self, msg: &Msg) {
+        for c in self.conns() {
+            c.send(msg.clone());
+        }
+    }
+
+    fn to_guests_except(&self, except: u16, msg: &Msg) {
+        if let Role::Host { guests, .. } = &self.role {
+            for g in guests.iter().filter(|g| g.peer != except) {
+                g.conn.send(msg.clone());
+            }
+        }
+    }
+
+    /// Where this computer keeps the host's file `host`, asking for it the first time.
+    fn local_path(&mut self, host: &Path) -> PathBuf {
+        if let Some(l) = self.local_of.get(host) {
+            return l.clone();
+        }
+        let name = host.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let local = net::place(&self.cache, &host.to_string_lossy(), &name);
+        self.local_of.insert(host.to_path_buf(), local.clone());
+        self.host_of.insert(local.clone(), host.to_path_buf());
+        if !local.exists() && self.asked.insert(host.to_path_buf()) {
+            self.broadcast(&Msg::Need { paths: vec![host.to_path_buf()] });
+        }
+        local
+    }
+
+    /// Point the host's paths in `e` at this computer's copies.
+    fn localise(&mut self, e: &mut Edit) {
+        let mut found = Vec::new();
+        edit_paths(e, &mut |p| found.push(p.clone()));
+        let map: HashMap<PathBuf, PathBuf> = found.into_iter().map(|p| (p.clone(), self.local_path(&p))).collect();
+        edit_paths(e, &mut |p| {
+            if let Some(l) = map.get(p) {
+                *p = l.clone();
+            }
+        });
+    }
+
+    fn info(&self) -> serde_json::Value {
+        serde_json::json!({
+            "role": if self.is_host() { "host" } else { "guest" },
+            "me": self.me,
+            "ready": self.ready(),
+            "people": self.people,
+            "presence": self.presence.values().collect::<Vec<_>>(),
+            "follow": self.follow,
+            "invite": self.invite(),
+            "password": self.is_host().then_some(&self.password),
+            "addresses": self.addresses().iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            "router": self.router().map(|r| r.map(|ip| ip.to_string())),
+            "unconfirmed": self.unconfirmed(),
+            "waiting_for_files": self.asked.iter().filter(|p| self.local_of.get(*p).is_some_and(|l| !l.exists())).count(),
+            "proxies": self.proxy.json(),
+            "status": self.status,
+        })
+    }
+}
+
+/// A folder of the app's own for sessions.
+pub(crate) fn folder(name: &str) -> PathBuf {
+    let base = if cfg!(test) { None } else { crate::dirs::data() };
+    base.unwrap_or_else(|| std::env::temp_dir().join(format!("daw-{}", std::process::id()))).join("collab").join(name)
+}
+
+fn colour(peer: u16) -> daw_core::project::Rgb {
+    let p = daw_core::project::PALETTE;
+    p[(peer as usize * 3 + 1) % p.len()]
+}
+
+/// The name this computer goes by, from the settings or the account.
+fn my_name(s: &State) -> String {
+    let n = s.settings.collab.name.trim();
+    if !n.is_empty() {
+        return n.to_string();
+    }
+    std::env::var("USERNAME").or_else(|_| std::env::var("USER")).ok().filter(|n| !n.is_empty()).unwrap_or_else(|| "Someone".into())
+}
+
+impl State {
+    pub fn collab_info(&self) -> serde_json::Value {
+        self.collab.as_ref().map_or(serde_json::Value::Null, Collab::info)
+    }
+
+    /// Open a session on this computer for others to join, and give the invite.
+    pub fn host_session(&mut self, password: Option<String>) -> Result<String, String> {
+        if self.collab.is_some() {
+            return Err("already in a session; leave it first".into());
+        }
+        self.project.assign_item_ids();
+        let wake = self.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}));
+        let password = password.filter(|p| !p.trim().is_empty()).unwrap_or_else(net::password);
+        let sink = Sink { dir: self.upload_dir(), named: true };
+        let mut c = Collab::new(0, Role::Guest { conn: None, base: None, pending: VecDeque::new() }, password.clone(), self.project.clone());
+        let listener = net::host(self.settings.collab.port, &password, sink, c.tx.clone(), wake.clone()).map_err(|e| format!("can't listen for others: {e}"))?;
+        let port = listener.port;
+        let mut addrs: Vec<std::net::SocketAddr> = net::lan_ip().map(|ip| (ip, port).into()).into_iter().collect();
+        if addrs.is_empty() {
+            addrs.push((std::net::Ipv4Addr::LOCALHOST, port).into());
+        }
+        net::map_port(port, c.tx.clone(), wake);
+        c.role = Role::Host { listener, guests: Vec::new(), invite: Invite { addrs, password }, mapped: None };
+        c.people = vec![Person { peer: 0, name: my_name(self), colour: colour(0) }];
+        c.status = format!("Hosting on port {port}");
+        let code = c.invite().unwrap_or_default();
+        self.collab = Some(c);
+        Ok(code)
+    }
+
+    /// Join the session an invite code, or a host name or address, leads to.
+    pub fn join_session(&mut self, target: &str, password: Option<&str>) -> Result<(), String> {
+        if self.collab.is_some() {
+            return Err("already in a session; leave it first".into());
+        }
+        if self.history.dirty() {
+            return Err("save or close your project first: joining replaces it with the host's".into());
+        }
+        let (addrs, password) = match Invite::parse(target) {
+            Some(i) => (i.addrs, password.map(str::to_string).filter(|p| !p.is_empty()).unwrap_or(i.password)),
+            None => (net::resolve(target, self.settings.collab.port)?, password.map(str::to_string).filter(|p| !p.is_empty()).ok_or("give the session's password")?),
+        };
+        let wake = self.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}));
+        let mut c = Collab::new(u16::MAX, Role::Guest { conn: None, base: None, pending: VecDeque::new() }, password.clone(), Project::default());
+        let hello = Hello { name: my_name(self), version: proto::VERSION, plugins: self.catalog.plugins.iter().map(|p| p.id.clone()).collect() };
+        net::join(addrs, &password, hello, Sink { dir: c.cache.clone(), named: false }, c.tx.clone(), wake);
+        c.status = "Connecting…".into();
+        self.collab = Some(c);
+        Ok(())
+    }
+
+    pub fn leave_session(&mut self) {
+        let Some(c) = self.collab.take() else { return };
+        c.broadcast(&Msg::Bye);
+        for conn in c.conns() {
+            conn.close();
+        }
+        if let Role::Host { listener, .. } = &c.role {
+            net::unmap_port(listener.port);
+        } else {
+            self.path = None;
+            self.history.touch();
+        }
+        self.sync();
+        self.notice = Some("Left the session".into());
+    }
+
+    /// Where files guests send are kept: beside the project, or in the app's folder.
+    fn upload_dir(&self) -> PathBuf {
+        match self.path.as_ref().and_then(|p| p.parent()) {
+            Some(dir) => dir.join(daw_core::gather::MEDIA_DIR),
+            None => folder("received"),
+        }
+    }
+
+    /// Everyone plays from `at`.
+    pub fn play_for_everyone(&mut self, at: f64) {
+        if let Some(c) = &self.collab {
+            c.broadcast(&Msg::PlayAll { at });
+        }
+        self.seek(at);
+        self.set_playing(true);
+    }
+
+    /// Send and take changes. Returns whether the window should redraw.
+    pub(crate) fn collab_tick(&mut self, t: f64) -> bool {
+        let Some(c) = self.collab.as_mut() else { return false };
+        c.now = t;
+        let events: Vec<Event> = c.rx.try_iter().collect();
+        let mut redraw = !events.is_empty();
+        let edits_in = events.iter().any(|e| matches!(e, Event::Msg { msg: Msg::Edits { .. }, .. }));
+        if edits_in || t - c.last_diff >= DIFF_SECS {
+            self.send_changes(t);
+        }
+        let mut rebuild = false;
+        for e in events {
+            rebuild |= self.collab_event(e);
+            if self.collab.is_none() {
+                return true;
+            }
+        }
+        if rebuild {
+            self.rebuild_from_host();
+        }
+        self.flush_outbox();
+        redraw |= self.send_presence(t);
+        self.send_live();
+        redraw |= self.follow_host();
+        self.proxy_tick();
+        if let Some(c) = self.collab.as_mut() {
+            let before = c.live.len();
+            c.live.retain(|l| l.done.is_none_or(|d| t - d < LIVE_KEEP_SECS));
+            redraw |= before != c.live.len();
+        }
+        redraw
+    }
+
+    /// Send what changed in the song and mix since last time.
+    fn send_changes(&mut self, t: f64) {
+        let Some(c) = self.collab.as_mut() else { return };
+        c.last_diff = t;
+        if !c.ready() {
+            return;
+        }
+        self.project.assign_item_ids();
+        let Some(c) = self.collab.as_mut() else { return };
+        let edits = diff(&c.seen, &self.project);
+        if edits.is_empty() {
+            return;
+        }
+        c.seen = self.project.clone();
+        match &mut c.role {
+            Role::Host { .. } => c.broadcast(&Msg::Edits { by: 0, edits, whole: true }),
+            Role::Guest { pending, .. } => pending.push_back(Batch { sent: false, edits }),
+        }
+    }
+
+    /// Send a guest's waiting changes in order, once every file they name has reached the host.
+    fn flush_outbox(&mut self) {
+        let Some(c) = self.collab.as_mut() else { return };
+        let me = c.me;
+        let Role::Guest { conn: Some(conn), pending, .. } = &mut c.role else { return };
+        let conn = conn.clone();
+        let mut uploads = Vec::new();
+        for b in pending.iter_mut().filter(|b| !b.sent) {
+            let mut paths = Vec::new();
+            for e in &mut b.edits {
+                edit_paths(e, &mut |p| paths.push(p.clone()));
+            }
+            let unknown: Vec<PathBuf> = paths.into_iter().filter(|p| !c.host_of.contains_key(p)).collect();
+            if !unknown.is_empty() {
+                for p in unknown {
+                    if p.is_file() && c.uploading.insert(p.clone()) {
+                        uploads.push(p);
+                    } else if !p.is_file() {
+                        c.host_of.insert(p.clone(), p.clone());
+                    }
+                }
+                break;
+            }
+            let mut edits = b.edits.clone();
+            for e in &mut edits {
+                edit_paths(e, &mut |p| {
+                    if let Some(h) = c.host_of.get(p) {
+                        *p = h.clone();
+                    }
+                });
+            }
+            conn.send(Msg::Edits { by: me, edits, whole: true });
+            b.sent = true;
+        }
+        for p in uploads {
+            send_file(conn.clone(), p.clone(), p.to_string_lossy().into_owned());
+        }
+    }
+
+    /// Lay this guest's unconfirmed changes over the host's project again.
+    fn rebuild_from_host(&mut self) {
+        let Some(c) = self.collab.as_mut() else { return };
+        let Role::Guest { base: Some(base), pending, .. } = &c.role else { return };
+        let mut p = base.clone();
+        for b in pending {
+            for e in &b.edits {
+                let _ = e.clone().apply(&mut p);
+            }
+        }
+        p.keep_personal(&self.project);
+        c.seen = p.clone();
+        let item = self.item.and_then(|r| self.item(r)).map(|i| i.id);
+        self.project = p;
+        self.refresh_refs(item);
+        self.history.touch();
+        self.sync();
+    }
+
+    /// Point the selection at the same things after the project changed under it.
+    fn refresh_refs(&mut self, item: Option<daw_core::ItemId>) {
+        self.item = item.and_then(|id| self.project.find_item(id)).map(|(track, index)| crate::media::ItemRef { track, index });
+        if self.item.is_none() {
+            self.item_drag = None;
+            self.piano.drag = None;
+            self.piano.cc_drag = None;
+            self.piano.expr_drag = None;
+        }
+        if self.selected.is_some_and(|id| self.project.track(id).is_none()) {
+            self.selected = self.project.tracks.first().map(|t| t.id);
+        }
+        let project = &self.project;
+        self.picked.retain(|id| project.track(*id).is_some());
+    }
+
+    /// Take one event from the network. Returns whether a guest must rebuild its project.
+    fn collab_event(&mut self, e: Event) -> bool {
+        match e {
+            Event::Joined { peer, hello, conn } => self.guest_joined(peer, hello, conn),
+            Event::Connected { conn } => {
+                if let Some(c) = self.collab.as_mut()
+                    && let Role::Guest { conn: slot, .. } = &mut c.role
+                {
+                    *slot = Some(conn);
+                    c.status = "Joining…".into();
+                }
+            }
+            Event::Failed(why) => {
+                self.collab = None;
+                self.notice = Some(format!("Couldn't join: {why}"));
+            }
+            Event::Mapped(r) => {
+                if let Some(c) = self.collab.as_mut()
+                    && let Role::Host { mapped, invite, listener, .. } = &mut c.role
+                {
+                    if let Ok(ip) = &r {
+                        let a = std::net::SocketAddr::new(*ip, listener.port);
+                        if !invite.addrs.contains(&a) {
+                            invite.addrs.push(a);
+                        }
+                    }
+                    *mapped = Some(r);
+                }
+            }
+            Event::Stored { peer, key, path } => self.stored(peer, key, path),
+            Event::Gone { peer, why } => self.gone(peer, why),
+            Event::Msg { peer, msg } => return self.collab_msg(peer, msg),
+        }
+        false
+    }
+
+    fn guest_joined(&mut self, peer: u16, hello: Hello, conn: Conn) {
+        if hello.version != proto::VERSION {
+            conn.send(Msg::Refused { why: "a different version of daw".into() });
+            return conn.close();
+        }
+        self.send_changes(self.collab.as_ref().map_or(0.0, |c| c.now));
+        let Some(c) = self.collab.as_mut() else { return };
+        let name = hello.name.clone();
+        c.people.push(Person { peer, name: name.clone(), colour: colour(peer) });
+        conn.send(Msg::Welcome { peer, next_id: self.project.first_id(peer as u64), project: Box::new(c.seen.clone()), people: c.people.clone() });
+        if let Role::Host { guests, .. } = &mut c.role {
+            guests.push(Guest { peer, conn, hello, uploads: HashMap::new() });
+        }
+        c.broadcast(&Msg::People { people: c.people.clone() });
+        self.notice = Some(format!("{name} joined"));
+    }
+
+    fn gone(&mut self, peer: u16, why: String) {
+        let Some(c) = self.collab.as_mut() else { return };
+        if c.is_guest() {
+            self.collab = None;
+            self.path = None;
+            self.history.touch();
+            self.notice = Some(format!("The session ended ({why}). The project stays open here, unsaved"));
+            return;
+        }
+        let name = c.person(peer).map(|p| p.name.clone()).unwrap_or_default();
+        if let Role::Host { guests, .. } = &mut c.role {
+            guests.retain(|g| g.peer != peer);
+        }
+        c.people.retain(|p| p.peer != peer);
+        c.presence.remove(&peer);
+        c.live.retain(|l| l.by != peer);
+        c.broadcast(&Msg::People { people: c.people.clone() });
+        self.notice = Some(format!("{name} left"));
+    }
+
+    /// A file sent in parts arrived: a guest's upload at the host, or the host's file at a guest.
+    fn stored(&mut self, peer: u16, key: String, path: PathBuf) {
+        let Some(c) = self.collab.as_mut() else { return };
+        match &mut c.role {
+            Role::Host { guests, .. } => {
+                if let Some(g) = guests.iter_mut().find(|g| g.peer == peer) {
+                    g.uploads.insert(key.clone(), path.clone());
+                    g.conn.send(Msg::Stored { key, path });
+                }
+            }
+            Role::Guest { .. } => {
+                let host = PathBuf::from(&key);
+                let local = c.local_path(&host);
+                if path != local {
+                    let _ = std::fs::rename(&path, &local);
+                }
+                self.media.retry(&local);
+                self.sync();
+            }
+        }
+    }
+
+    fn collab_msg(&mut self, peer: u16, msg: Msg) -> bool {
+        let Some(c) = self.collab.as_mut() else { return false };
+        match msg {
+            Msg::Hello(_) | Msg::Part { .. } | Msg::Bye => {}
+            Msg::Welcome { peer: me, next_id, project, people } => self.welcome(me, next_id, *project, people),
+            Msg::Refused { why } => {
+                self.collab = None;
+                self.notice = Some(format!("The host turned you away: {why}"));
+            }
+            Msg::People { people } => c.people = people,
+            Msg::Presence(p) => {
+                if c.is_host() {
+                    c.to_guests_except(peer, &Msg::Presence(p.clone()));
+                }
+                c.presence.insert(p.peer, p);
+            }
+            Msg::PlayAll { at } => {
+                if c.is_host() {
+                    c.to_guests_except(peer, &Msg::PlayAll { at });
+                }
+                self.seek(at);
+                self.set_playing(true);
+            }
+            Msg::Need { paths } => self.send_needed(peer, paths),
+            Msg::Stored { key, path } => {
+                let local = PathBuf::from(key);
+                c.uploading.remove(&local);
+                c.host_of.insert(local.clone(), path.clone());
+                c.local_of.insert(path, local);
+            }
+            Msg::Edits { by, edits, whole } => return self.take_edits(peer, by, edits, whole),
+            Msg::Proxy { track, proxy } => self.take_proxy(track, proxy),
+            Msg::Live { by, track, start, per, from, peaks } => {
+                if c.is_host() {
+                    c.to_guests_except(peer, &Msg::Live { by, track, start, per, from, peaks: peaks.clone() });
+                }
+                let l = match c.live.iter_mut().find(|l| l.by == by && l.track == track && l.done.is_none()) {
+                    Some(l) => l,
+                    None => {
+                        c.live.push(RemoteLive { by, track, start, per, peaks: Vec::new(), done: None });
+                        c.live.last_mut().expect("pushed")
+                    }
+                };
+                l.peaks.truncate(from);
+                l.peaks.extend(peaks);
+            }
+            Msg::LiveDone { by } => {
+                if c.is_host() {
+                    c.to_guests_except(peer, &Msg::LiveDone { by });
+                }
+                let now = c.now;
+                for l in c.live.iter_mut().filter(|l| l.by == by && l.done.is_none()) {
+                    l.done = Some(now);
+                }
+            }
+        }
+        false
+    }
+
+    fn welcome(&mut self, me: u16, next_id: u64, mut project: Project, people: Vec<Person>) {
+        let Some(c) = self.collab.as_mut() else { return };
+        c.me = me;
+        c.people = people;
+        let mut found = Vec::new();
+        project_paths(&mut project, &mut |p| found.push(p.clone()));
+        let map: HashMap<PathBuf, PathBuf> = found.into_iter().map(|p| (p.clone(), c.local_path(&p))).collect();
+        project_paths(&mut project, &mut |p| {
+            if let Some(l) = map.get(p) {
+                *p = l.clone();
+            }
+        });
+        let mut mine = Project { next_id, ..Project::default() };
+        mine.name = project.name.clone();
+        mine.metronome = self.project.metronome;
+        project.keep_personal(&mine);
+        c.seen = project.clone();
+        c.status = format!("In {}'s session", c.person(0).map_or("the host", |p| p.name.as_str()));
+        if let Role::Guest { base, .. } = &mut c.role {
+            *base = Some(project.clone());
+        }
+        let c = self.collab.take();
+        self.replace(project, None);
+        self.collab = c;
+        self.notice = Some("Joined the session".into());
+    }
+
+    /// Changes from someone, in the host's order. The host applies a guest's and passes them on;
+    /// a guest applies them to the host's project it keeps.
+    fn take_edits(&mut self, from: u16, by: u16, mut edits: Vec<Edit>, whole: bool) -> bool {
+        let Some(c) = self.collab.as_mut() else { return false };
+        match &mut c.role {
+            Role::Host { guests, .. } => {
+                let Some(g) = guests.iter().find(|g| g.peer == from) else { return false };
+                for e in &mut edits {
+                    edit_paths(e, &mut |p| {
+                        if let Some(h) = g.uploads.get(&*p.to_string_lossy()) {
+                            *p = h.clone();
+                        }
+                    });
+                }
+                let item = self.item.and_then(|r| self.item(r)).map(|i| i.id);
+                let Some(c) = self.collab.as_mut() else { return false };
+                let sent = edits.len();
+                let mut applied = Vec::new();
+                for e in edits {
+                    if e.clone().apply(&mut self.project).is_ok() {
+                        let _ = e.clone().apply(&mut c.seen);
+                        applied.push(e);
+                    }
+                }
+                let whole = whole && applied.len() == sent;
+                c.broadcast(&Msg::Edits { by: from, edits: applied, whole });
+                self.refresh_refs(item);
+                self.history.touch();
+                self.sync();
+                false
+            }
+            Role::Guest { .. } => {
+                for e in &mut edits {
+                    c.localise(e);
+                }
+                let me = c.me;
+                let Role::Guest { base: Some(base), pending, .. } = &mut c.role else { return false };
+                for e in edits {
+                    let _ = e.apply(base);
+                }
+                if by == me {
+                    if pending.front().is_some_and(|b| b.sent) {
+                        pending.pop_front();
+                    }
+                    !whole
+                } else {
+                    true
+                }
+            }
+        }
+    }
+
+    /// Send a guest the files it asked for, from a thread, if the project uses them.
+    fn send_needed(&mut self, peer: u16, paths: Vec<PathBuf>) {
+        let Some(c) = self.collab.as_ref() else { return };
+        let Role::Host { guests, .. } = &c.role else { return };
+        let Some(g) = guests.iter().find(|g| g.peer == peer) else { return };
+        let used: HashSet<&Path> = self.project.media().chain(c.proxy.paths()).collect();
+        for p in paths.into_iter().filter(|p| used.contains(p.as_path())) {
+            send_file(g.conn.clone(), p.clone(), p.to_string_lossy().into_owned());
+        }
+    }
+
+    /// Tell the others where this person is, when it changes.
+    fn send_presence(&mut self, t: f64) -> bool {
+        let playhead = if self.playing { self.engine.as_mut().map_or(self.cursor, |e| e.secs()) } else { self.cursor };
+        let (playing, recording, track) = (self.playing, self.is_recording(), self.selected);
+        let Some(c) = self.collab.as_mut() else { return false };
+        if !c.ready() || t - c.last_presence < PRESENCE_SECS {
+            return false;
+        }
+        c.last_presence = t;
+        let p = Presence { peer: c.me, playhead, playing, recording, track };
+        if c.sent_presence.as_ref() == Some(&p) {
+            return false;
+        }
+        c.sent_presence = Some(p.clone());
+        c.broadcast(&Msg::Presence(p));
+        !c.presence.is_empty()
+    }
+
+    /// Send the level of anything recording here as it comes in.
+    fn send_live(&mut self) {
+        let recording = self.is_recording();
+        let rate = self.media.rate().max(1) as f64;
+        let Some(c) = self.collab.as_mut() else { return };
+        if !c.ready() {
+            return;
+        }
+        if !recording {
+            if !c.live_sent.is_empty() {
+                c.live_sent.clear();
+                c.broadcast(&Msg::LiveDone { by: c.me });
+            }
+            return;
+        }
+        let Ok(live) = self.live.lock() else { return };
+        for take in live.iter() {
+            let sent = c.live_sent.entry(take.track).or_insert(0);
+            if take.peaks.len() <= *sent {
+                continue;
+            }
+            let from = *sent;
+            *sent = take.peaks.len();
+            c.broadcast(&Msg::Live { by: c.me, track: take.track, start: take.start as f64 / rate, per: daw_engine::LIVE_FRAMES as f64 / rate, from, peaks: take.peaks[from..].to_vec() });
+        }
+    }
+
+    /// Keep up with the host's playback while following it.
+    fn follow_host(&mut self) -> bool {
+        let Some(c) = self.collab.as_ref() else { return false };
+        if !c.follow || c.is_host() {
+            return false;
+        }
+        let Some(h) = c.presence.get(&0).cloned() else { return false };
+        if h.playing && !self.playing {
+            self.seek(h.playhead);
+            self.set_playing(true);
+            return true;
+        }
+        if !h.playing && self.playing {
+            self.set_playing(false);
+            self.seek(h.playhead);
+            return true;
+        }
+        if h.playing {
+            let here = self.engine.as_mut().map_or(self.cursor, |e| e.secs());
+            if (here - h.playhead).abs() > 0.3 {
+                self.seek(h.playhead);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Send a file in parts from a thread.
+fn send_file(conn: Conn, path: PathBuf, key: String) {
+    let _ = std::thread::Builder::new().name("collab-send".into()).spawn(move || {
+        use std::io::Read;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+        let Ok(mut f) = std::fs::File::open(&path) else { return };
+        let mut buf = vec![0u8; PART];
+        loop {
+            let n: usize = f.read(&mut buf).unwrap_or_default();
+            if !conn.send_bulk(Msg::Part { key: key.clone(), name: name.clone(), done: n == 0 }, buf[..n].to_vec()) || n == 0 {
+                return;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests;

@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 assert_no_alloc.workspace = true
+blake3 = "1.8"
 daw-core.workspace = true
 daw-dsp.workspace = true
 daw-engine.workspace = true
@@ -21,6 +22,8 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
+snow = "0.9"
+igd-next = { version = "0.16", default-features = false }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2"

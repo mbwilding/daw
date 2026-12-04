@@ -110,6 +110,8 @@ pub struct State {
     pub layout_name: Option<TextEdit>,
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
+    /// The shared session this window is in, hosting or joined.
+    pub collab: Option<crate::collab::Collab>,
     /// The custom action being made or changed.
     pub custom: Option<crate::views::actions::Custom>,
     /// How many custom actions are running inside one another.
@@ -292,6 +294,7 @@ impl State {
             frames_checked: 0.0,
             layout_name: None,
             actions: None,
+            collab: None,
             custom: None,
             macro_depth: 0,
             colours: None,
@@ -388,7 +391,8 @@ impl State {
 
     pub fn sync(&mut self) {
         self.changes += 1;
-        for path in self.project.media().chain(self.settings.metronome.samples()) {
+        let view = crate::collab::engine_view(&self.project, self.collab.as_ref());
+        for path in view.media().chain(self.settings.metronome.samples()) {
             self.media.request(path);
         }
         let mut families = std::collections::HashMap::new();
@@ -400,7 +404,7 @@ impl State {
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
             let media = &self.media;
-            e.sync(&self.project, |p| match families.get(p) {
+            e.sync(&view, |p| match families.get(p) {
                 Some(&f) => media.get_or_previous(p, f),
                 None => media.get(p),
             });
@@ -813,7 +817,10 @@ impl State {
         self.seek(at);
     }
 
-    fn replace(&mut self, project: Project, path: Option<PathBuf>) {
+    pub(crate) fn replace(&mut self, project: Project, path: Option<PathBuf>) {
+        if self.collab.as_ref().is_some_and(|c| c.is_guest()) {
+            self.leave_session();
+        }
         if let Some(e) = self.engine.as_mut() {
             e.stop();
             e.seek(0.0);
@@ -1065,7 +1072,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let lane = s.lives.lane_width.get();
     s.autosave_tick();
     s.fit_piano();
-    let mut rebuild = s.notice_tick(t) | s.pace_effects(dt);
+    let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
     rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
