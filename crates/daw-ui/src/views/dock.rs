@@ -315,8 +315,9 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
     let shown = !s.settings.hide_dock && docked.contains(&s.dock);
     let floating = s.settings.floating.len();
     let tabs = row()
+        .key("dock-tabs")
         .px(12.0)
-        .pt(6.0)
+        .py(6.0)
         .gap(6.0)
         .center_y()
         .child(tabs(s))
@@ -331,7 +332,7 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
                 .on_press(|s: &mut State| s.toggle_dock()),
         );
     if !shown {
-        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(crate::theme::blur(20.0)).child(kit::hairline()).child(tabs.pb(6.0));
+        return col().key("docker").w_full().fill(SIDE().alpha(0.84)).backdrop_blur(crate::theme::blur(20.0)).child(kit::hairline()).child(tabs);
     }
     col()
         .key("docker")
@@ -424,4 +425,24 @@ fn console(s: &State) -> El {
             col().key("console-lines").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::stick_bottom()).child(rows)
         });
     row().grow(1.0).min_h(0.0).gap(12.0).px(16.0).pb(12.0).child(facts).child(log)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::State;
+
+    #[test]
+    fn the_tabs_have_as_much_room_below_as_above_open_or_shut() {
+        for hide in [false, true] {
+            let mut s = State::new();
+            crate::demo::items(&mut s);
+            s.dock = crate::app::Dock::Fx;
+            s.settings.hide_dock = hide;
+            let rt = crate::cursor::window(s);
+            let bar = crate::cursor::rect(&rt, "dock-tabs");
+            let tab = crate::cursor::rect(&rt, "dock-tab-fx");
+            let (above, below) = (tab[1] - bar[1], bar[1] + bar[3] - tab[1] - tab[3]);
+            assert!((above - below).abs() < 0.5 && above >= 6.0, "hidden {hide}: {above} above, {below} below");
+        }
+    }
 }
