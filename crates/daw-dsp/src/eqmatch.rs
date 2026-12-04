@@ -27,6 +27,34 @@ pub fn fit(eq: &Eq, from: &[f32], to: &[f32], rate: f32, most: usize) -> Vec<EqB
     let level = middle.iter().sum::<f32>() / middle.len().max(1) as f32;
     let existing = eq_response(eq, rate, &fs, |_| true);
     let target: Vec<f32> = target.iter().zip(&existing).map(|(t, e)| (t - level).clamp(-REACH_DB, REACH_DB) - e).collect();
+    bells(eq, target, rate, most, REACH_DB * 1.5)
+}
+
+/// Bells to add to `eq` so its response follows `points`, (frequency, dB) pairs drawn across
+/// the display, between the lowest and highest of them. At most `most` bands.
+pub fn fit_curve(eq: &Eq, points: &[[f32; 2]], rate: f32, most: usize) -> Vec<EqBand> {
+    let mut pts: Vec<[f32; 2]> = points.iter().filter(|p| p[0] > 0.0 && p[1].is_finite()).copied().collect();
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let (Some(lo), Some(hi)) = (pts.first(), pts.last()) else { return Vec::new() };
+    let (lo, hi) = (lo[0], hi[0]);
+    let fs = freqs();
+    let existing = eq_response(eq, rate, &fs, |_| true);
+    let at = |f: f32| {
+        let k = pts.partition_point(|p| p[0] < f).clamp(1, pts.len().max(2) - 1).min(pts.len() - 1);
+        let (a, b) = (pts[k.saturating_sub(1)], pts[k]);
+        if b[0] <= a[0] {
+            return b[1];
+        }
+        let t = ((f / a[0]).ln() / (b[0] / a[0]).ln()).clamp(0.0, 1.0);
+        a[1] + (b[1] - a[1]) * t
+    };
+    let target: Vec<f32> = fs.iter().zip(&existing).map(|(&f, e)| if (lo..=hi).contains(&f) { at(f).clamp(-30.0, 30.0) - e } else { 0.0 }).collect();
+    bells(eq, target, rate, most, 30.0)
+}
+
+/// Bells that make up `target`, the change wanted in dB at [`freqs`], each up to `reach`.
+fn bells(eq: &Eq, target: Vec<f32>, rate: f32, most: usize, reach: f32) -> Vec<EqBand> {
+    let fs = freqs();
     let residual = |bands: &[EqBand]| -> Vec<f32> {
         let mut r = target.clone();
         for b in bands {
@@ -55,7 +83,7 @@ pub fn fit(eq: &Eq, from: &[f32], to: &[f32], rate: f32, most: usize) -> Vec<EqB
     for _ in 0..6 {
         let r = residual(&bands);
         for (b, &k) in bands.iter_mut().zip(&at) {
-            b.gain_db = (b.gain_db + r[k] * 0.6).clamp(-REACH_DB * 1.5, REACH_DB * 1.5);
+            b.gain_db = (b.gain_db + r[k] * 0.6).clamp(-reach, reach);
         }
     }
     bands.retain(|b| b.gain_db.abs() >= CLOSE_DB / 2.0);
@@ -66,6 +94,20 @@ pub fn fit(eq: &Eq, from: &[f32], to: &[f32], rate: f32, most: usize) -> Vec<EqB
 mod tests {
     use super::*;
     use crate::test::RATE;
+
+    #[test]
+    fn a_sketched_curve_becomes_bands_that_follow_it() {
+        let points = [[200.0, 0.0], [700.0, 6.0], [1000.0, 9.0], [1400.0, 6.0], [5000.0, 0.0]];
+        let bands = fit_curve(&Eq::default(), &points, RATE, 8);
+        assert!(!bands.is_empty() && bands.len() <= 8);
+        let mut e = Eq::default();
+        for b in bands {
+            e.add(b);
+        }
+        let got = eq_response(&e, RATE, &[200.0, 1000.0, 5000.0], |_| true);
+        assert!(got[0].abs() < 1.5 && (got[1] - 9.0).abs() < 1.5 && got[2].abs() < 1.5, "{got:?}");
+        assert!(fit_curve(&Eq::default(), &[[1000.0, 0.0], [2000.0, 0.2]], RATE, 8).is_empty(), "nothing to do for a flat line");
+    }
 
     #[test]
     fn a_known_difference_is_found_again() {

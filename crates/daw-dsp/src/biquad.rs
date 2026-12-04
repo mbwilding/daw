@@ -245,6 +245,7 @@ pub fn band_response(b: &EqBand, phase: EqPhase, rate: f32, freqs: &[f32]) -> Ve
 
 /// The EQ's summed response in dB at each of `freqs`, for the bands `placed` picks.
 pub fn eq_response(e: &Eq, rate: f32, freqs: &[f32], placed: impl Fn(Placement) -> bool) -> Vec<f32> {
+    let e = &e.scaled();
     let mut sum = vec![e.output_db; freqs.len()];
     for b in e.bands.iter().filter(|b| b.active() && placed(b.placement)) {
         for (s, g) in sum.iter_mut().zip(band_response(b, e.phase, rate, freqs)) {
@@ -308,7 +309,8 @@ pub struct EqFx {
     dynamic: [Dynamic; EQ_BANDS],
     any_dynamic: bool,
     solo: Option<Biquad>,
-    output: f32,
+    /// Each side's output gain, with polarity and balance.
+    output: [f32; 2],
     rate: f32,
     /// The natural or linear phase path, in place of the filters.
     fir: Option<Box<FirEq>>,
@@ -324,7 +326,7 @@ impl Default for EqFx {
             dynamic: [Dynamic::default(); EQ_BANDS],
             any_dynamic: false,
             solo: None,
-            output: 1.0,
+            output: [1.0; 2],
             rate: 48_000.0,
             fir: None,
             spectral: None,
@@ -371,7 +373,7 @@ fn auto_gain(bands: &[BandFilter; EQ_BANDS], active: &[bool; EQ_BANDS], rate: f3
 impl EqFx {
     /// An EQ built for `e`'s phase mode, which it keeps: another mode needs another EQ.
     pub fn new(e: &Eq, rate: f32) -> EqFx {
-        let mut fx = EqFx { fir: (e.phase != EqPhase::ZeroLatency).then(|| Box::new(FirEq::new(e, rate))), spectral: e.spectral().then(|| Box::new(Spectral::new(rate))), ..EqFx::default() };
+        let mut fx = EqFx { fir: (e.phase != EqPhase::ZeroLatency).then(|| Box::new(FirEq::new(&e.scaled(), rate))), spectral: e.spectral().then(|| Box::new(Spectral::new(rate))), ..EqFx::default() };
         fx.configure(e, rate);
         fx
     }
@@ -382,6 +384,7 @@ impl EqFx {
 
     /// Runs on the audio thread when only settings change, so it works without allocating.
     pub fn configure(&mut self, e: &Eq, rate: f32) {
+        let e = &e.scaled();
         self.rate = rate;
         self.any_dynamic = false;
         for (k, b) in e.bands.iter().enumerate() {
@@ -427,7 +430,9 @@ impl EqFx {
             f
         });
         let auto = if e.auto_gain { auto_gain(&self.bands, &self.active, rate) } else { 0.0 };
-        self.output = crate::db(e.output_db + auto);
+        let out = crate::db(e.output_db + auto) * if e.invert { -1.0 } else { 1.0 };
+        let pan = e.pan.clamp(-1.0, 1.0);
+        self.output = [out * (1.0 - pan).min(1.0), out * (1.0 + pan).min(1.0)];
         self.character = e.character;
         let moving = std::array::from_fn(|k| self.dynamic[k].on);
         let envs = self.envs();
@@ -514,9 +519,10 @@ impl EqFx {
         if let Some(s) = self.spectral.as_mut() {
             s.process(buf, key);
         }
-        if self.output != 1.0 {
-            for s in buf.iter_mut() {
-                *s *= self.output;
+        if self.output != [1.0; 2] {
+            for f in buf.as_chunks_mut::<2>().0 {
+                f[0] *= self.output[0];
+                f[1] *= self.output[1];
             }
         }
     }
@@ -566,6 +572,23 @@ mod tests {
             (re * re + im * im).sqrt()
         };
         crate::detect::to_db(at(&buf) / at(&input))
+    }
+
+    #[test]
+    fn gain_scale_invert_pan_and_split() {
+        let mut e = Eq::default();
+        e.add(band(FilterShape::Bell, 1000.0, 6.0));
+        let twice = through(&Eq { gain_scale: 2.0, ..e }, 1000.0)[0];
+        assert!((twice - 12.0).abs() < 0.2, "twice as far: {twice} from {}", through(&e, 1000.0)[0]);
+        assert!(through(&Eq { gain_scale: 0.0, ..e }, 1000.0)[0].abs() < 0.1, "flat");
+        let mut fx = EqFx::new(&Eq { invert: true, pan: 1.0, ..Eq::default() }, RATE);
+        let mut buf = vec![0.5f32, 0.5];
+        fx.process(&mut buf);
+        assert_eq!(buf, [0.0, -0.5], "turned over and all to the right");
+        let mut split = e;
+        let j = split.split(0, daw_core::fx::SplitInto::MidSide).unwrap();
+        assert_eq!((split.bands[0].placement, split.bands[j].placement), (Placement::Mid, Placement::Side));
+        assert_eq!(split.bands[j].gain_db, 6.0);
     }
 
     #[test]

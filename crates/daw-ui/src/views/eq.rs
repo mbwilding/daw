@@ -7,10 +7,10 @@ use crate::app::State;
 use crate::kit::{Axis, Gesture};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Character, EQ_BANDS, EQ_DYN_PARAMS, Eq, EqBand, EqPhase, FilterShape, Placement, slope_name};
+use daw_core::fx::{Builtin, Character, EQ_BANDS, EQ_DYN_PARAMS, SplitInto, Eq, EqBand, EqPhase, FilterShape, Placement, slope_name};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, el, text};
 
-const RANGES: [f32; 4] = [6.0, 12.0, 18.0, 30.0];
+const RANGES: [f32; 5] = [3.0, 6.0, 12.0, 18.0, 30.0];
 const POINTS: usize = 260;
 pub(crate) const RATE: f32 = 48_000.0;
 const HIT: f32 = 12.0;
@@ -36,6 +36,8 @@ enum Listen {
 const DYNAMIC: usize = 3 * EQ_BANDS + 1;
 const OUTPUT: usize = 3 * EQ_BANDS;
 const INPUT: usize = DYNAMIC + EQ_DYN_PARAMS * EQ_BANDS;
+const GAIN_SCALE: usize = INPUT + 1;
+const PAN: usize = INPUT + 2;
 
 fn node_y(b: &EqBand, h: f32, range: f32) -> f32 {
     let g = if b.shape.has_gain() { b.gain_db } else { 0.0 };
@@ -56,6 +58,21 @@ fn hit(e: &Eq, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<usize> {
 fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     let Some(e) = read::<Eq>(s, owner, slot) else { return };
     let (w, h, range) = (d.w, d.h, s.eq_range);
+    if let Some(points) = s.eq_sketch.as_mut() {
+        let at = [x_freq(d.x.clamp(0.0, w), w), ((h / 2.0 - d.y) / (h / 2.0) * range).clamp(-30.0, 30.0)];
+        match d.phase {
+            Phase::Down => *points = vec![at],
+            Phase::Move => points.push(at),
+            Phase::Up => {
+                let drawn = std::mem::take(points);
+                s.eq_sketch = None;
+                if !d.cancelled() {
+                    s.eq_sketch_apply(owner, slot, &drawn);
+                }
+            }
+        }
+        return;
+    }
     match d.phase {
         Phase::Down if tx.mods().alt => {
             let over = hit(&e, d.x, d.y, w, h, range);
@@ -160,8 +177,10 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
     let b = e.bands[i];
     let shapes = FilterShape::ALL.iter().enumerate().fold(PopupMenu::new(), |m, (k, sh)| m.item(PopupItem::new(format!("shape:{k}"), sh.name()).checked(b.shape == *sh)));
     let slopes = b.shape.slopes().iter().fold(PopupMenu::new(), |m, sl| m.item(PopupItem::new(format!("slope:{sl}"), slope_name(*sl)).checked(b.slope == *sl)));
+    let splits = PopupMenu::new().item(PopupItem::new("split-lr", "Left and right")).item(PopupItem::new("split-ms", "Mid and side"));
     let menu = shapes
         .separator()
+        .submenu_enabled("Split into", splits, e.bands.iter().any(|b| !b.used))
         .submenu_enabled("Slope", slopes, b.shape.has_slope())
         .item(PopupItem::new("dynamic", "Dynamic").checked(b.dynamic))
         .item(PopupItem::new("spectral", "Spectral").checked(b.spectral).enabled(b.dynamic));
@@ -189,6 +208,8 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         "spectral" => e.bands[i].spectral = !e.bands[i].spectral,
         "key" => e.bands[i].keyed = !e.bands[i].keyed,
         "gain-q" => e.bands[i].gain_q = !e.bands[i].gain_q,
+        "split-lr" => drop(e.split(i, SplitInto::LeftRight)),
+        "split-ms" => drop(e.split(i, SplitInto::MidSide)),
         "auto-threshold" => e.bands[i].auto_threshold = !e.bands[i].auto_threshold,
         "free" => {
             let b = &mut e.bands[i];
@@ -303,7 +324,7 @@ fn live_dots(s: &State, e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
 fn eq_bar(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let range = s.eq_range;
     let scale = fxkit::action("eq-range", &format!("±{range:.0} dB"), "Display range", 72.0).on_press(move |s: &mut State| {
-        let k = RANGES.iter().position(|r| *r == s.eq_range).unwrap_or(2);
+        let k = RANGES.iter().position(|r| *r == s.eq_range).unwrap_or(3);
         s.eq_range = RANGES[(k + 1) % RANGES.len()];
     });
     let auto = toggle("eq-auto-gain", "Auto gain", e.auto_gain, TEAL(), "Make up for the bands' overall lift or cut", move |s: &mut State| {
@@ -319,14 +340,18 @@ fn eq_bar(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         move |s: &mut State, v| change::<Eq>(s, owner, slot, "Phase mode", Gesture::Step, |e| e.phase = v),
         move |s: &mut State, v| change::<Eq>(s, owner, slot, "Resolution", Gesture::Step, |e| e.resolution = v),
     );
+    let invert = toggle("eq-invert", "Invert", e.invert, TEAL(), "Turn the output's polarity over", move |s: &mut State| change::<Eq>(s, owner, slot, "Invert", Gesture::Step, |e| e.invert = !e.invert));
+    let sketch = toggle("eq-sketch", "Sketch", s.eq_sketch.is_some(), AMBER(), "Draw a curve across the display and get bands that follow it", |s: &mut State| {
+        s.eq_sketch = if s.eq_sketch.is_some() { None } else { Some(Vec::new()) };
+    });
     let matching = s.matching.as_ref().is_some_and(|m| Some(m.track) == owner);
     let key = owner.filter(|_| e.keyed()).map(|id| fxkit::key_inline(s, id, slot));
-    bar(phase.into_iter().chain([character, auto, scale]).chain(owner.map(|id| match_button(s, id, slot, matching))), key)
+    bar(phase.into_iter().chain([character, auto, invert, scale, sketch]).chain(owner.map(|id| match_button(s, id, slot, matching))), key)
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let b = Builtin::Eq(*e);
-    let output = knob_group("Gain", owner, slot, &b, [INPUT, OUTPUT]);
+    let output = knob_group("Gain", owner, slot, &b, [INPUT, GAIN_SCALE, PAN, OUTPUT]);
     let Some(i) = s.eq_band.filter(|&i| e.bands[i].used) else {
         return controls([fxkit::no_band(HINT), output]);
     };
@@ -432,7 +457,13 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         canvas(curves(e, selected, w, h, range).view_box(w, h)).absolute(0.0, 0.0).size(w, h),
         el().absolute(0.0, 0.0).size(w, h).children(node_labels(e, w, h, range)),
         el().absolute(0.0, 0.0).size(w, h).children(live_dots(s, e, w, h, range)),
-    ];
+    ]
+    .into_iter()
+    .chain(s.eq_sketch.as_ref().filter(|p| p.len() > 1).map(|p| {
+        let line: Vec<[f32; 2]> = p.iter().map(|[f, g]| [freq_x(*f, w), h / 2.0 - g / range * (h / 2.0)]).collect();
+        canvas(Shape::new().stroke(line, 2.0, AMBER()).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
+    }))
+    .collect::<Vec<_>>();
     let shown = display(s, "fx-display", [w, h], range, if range > 12.0 { 6.0 } else { 3.0 }, layers)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
         .on_wheel(move |s: &mut State, ev: WheelEvent, _| wheel(s, ev, owner, slot))
@@ -497,6 +528,16 @@ mod tests {
         press(&mut s, id, Key::Delete, none);
         assert!(!read::<Eq>(&s, id, 0).unwrap().bands[first].used);
         assert_eq!(s.eq_band, None);
+    }
+
+    #[test]
+    fn a_sketch_adds_bands_in_one_step() {
+        let (mut s, id) = setup();
+        let before = read::<Eq>(&s, id, 0).unwrap().bands.iter().filter(|b| b.used).count();
+        let added = s.eq_sketch_apply(id, 0, &[[2000.0, 0.0], [4000.0, -8.0], [8000.0, 0.0]]);
+        assert!(added > 0);
+        assert_eq!(read::<Eq>(&s, id, 0).unwrap().bands.iter().filter(|b| b.used).count(), before + added);
+        assert_eq!(s.history.undo_label(), Some("Sketch"));
     }
 
     #[test]

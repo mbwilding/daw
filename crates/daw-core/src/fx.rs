@@ -651,15 +651,67 @@ pub struct Eq {
     pub character: Character,
     #[serde(default)]
     pub input_db: f32,
+    /// Every band's gain times this: 0 flat, 1 as set, 2 twice as far.
+    #[serde(default = "one")]
+    pub gain_scale: f32,
+    /// Turn the output's polarity over.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert: bool,
+    /// The output's balance, -1 left to 1 right.
+    #[serde(default)]
+    pub pan: f32,
 }
 
 impl Default for Eq {
     fn default() -> Self {
-        Eq { bands: [EqBand::default(); EQ_BANDS], output_db: 0.0, auto_gain: false, phase: EqPhase::ZeroLatency, resolution: Resolution::Medium, character: Character::Clean, input_db: 0.0 }
+        Eq {
+            bands: [EqBand::default(); EQ_BANDS],
+            output_db: 0.0,
+            auto_gain: false,
+            phase: EqPhase::ZeroLatency,
+            resolution: Resolution::Medium,
+            character: Character::Clean,
+            input_db: 0.0,
+            gain_scale: 1.0,
+            invert: false,
+            pan: 0.0,
+        }
     }
 }
 
+/// The two halves a band splits into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitInto {
+    LeftRight,
+    MidSide,
+}
+
 impl Eq {
+    /// The EQ as it plays: each band's gain and range scaled by the gain scale.
+    pub fn scaled(&self) -> Eq {
+        let mut e = *self;
+        if (self.gain_scale - 1.0).abs() > 1e-6 {
+            for b in &mut e.bands {
+                b.gain_db *= self.gain_scale;
+                b.range_db *= self.gain_scale;
+            }
+        }
+        e
+    }
+
+    /// Turn band `i` into two, one on each side of `into`, the second in the first free slot.
+    pub fn split(&mut self, i: usize, into: SplitInto) -> Option<usize> {
+        let b = *self.bands.get(i).filter(|b| b.used)?;
+        let j = self.bands.iter().position(|b| !b.used)?;
+        let (a, c) = match into {
+            SplitInto::LeftRight => (Placement::Left, Placement::Right),
+            SplitInto::MidSide => (Placement::Mid, Placement::Side),
+        };
+        self.bands[i].placement = a;
+        self.bands[j] = EqBand { placement: c, solo: false, ..b };
+        Some(j)
+    }
+
     /// The band soloed to listen to, if any.
     pub fn soloed(&self) -> Option<usize> {
         self.bands.iter().position(|b| b.used && b.on && b.solo)
@@ -1857,7 +1909,7 @@ static GATE: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
 });
 static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     let mut v = banded(EQ_BANDS, &EQ_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false)]);
-    v.extend(banded(EQ_BANDS, &EQ_DYN, &[INPUT]));
+    v.extend(banded(EQ_BANDS, &EQ_DYN, &[INPUT, p("Gain scale", 0.0, 2.0, 1.0, Unit::Percent, false), p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false)]));
     v
 });
 static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 2.0, 1.0, Unit::Percent, false), LOOKAHEAD, INPUT]));
@@ -2099,7 +2151,7 @@ impl Builtin {
                     let b = &mut e.bands[j / EQ_DYN_PARAMS];
                     [&mut b.threshold_db, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.trigger_freq, &mut b.trigger_q, &mut b.density, &mut b.tilt].into_iter().nth(j % EQ_DYN_PARAMS)
                 } else {
-                    (i - n - 1 == e.bands.len() * EQ_DYN_PARAMS).then_some(&mut e.input_db)
+                    [&mut e.input_db, &mut e.gain_scale, &mut e.pan].into_iter().nth(i - n - 1 - e.bands.len() * EQ_DYN_PARAMS)
                 }
             }
             Builtin::Multiband(m) => {
@@ -2224,7 +2276,7 @@ mod tests {
         let eq = Builtin::new("EQ").unwrap();
         assert_eq!(eq.params()[3 * EQ_BANDS].name, "Output", "new parameters go after the old ones");
         assert_eq!(eq.params()[3 * EQ_BANDS + 1 + EQ_DYN_PARAMS * 2 + 1].name, "Band 3 Range");
-        assert_eq!(eq.params().last().unwrap().name, "Input");
+        assert_eq!(eq.params().last().unwrap().name, "Pan");
         assert_eq!(Builtin::new("Multiband").unwrap().params().last().unwrap().name, "Input");
         assert_eq!(Builtin::new("Multiband").unwrap().params()[9].name, "Band 1 Link");
         assert_eq!(Builtin::new("Compressor").unwrap().params()[13].name, "Input");

@@ -48,6 +48,8 @@ pub struct State {
     pub eq_band: Option<usize>,
     pub eq_range: f32,
     pub eq_grab: Option<crate::views::eq::EqGrab>,
+    /// The curve being drawn on the EQ, while sketching.
+    pub eq_sketch: Option<Vec<[f32; 2]>>,
     /// A built-in effect's display handle being dragged, and the effect as it was before.
     pub fx_grab: Option<(u8, daw_core::Builtin)>,
     /// What to put back when the mouse lets go of listening to part of an effect.
@@ -235,6 +237,7 @@ impl State {
             eq_band: None,
             eq_range: 18.0,
             eq_grab: None,
+            eq_sketch: None,
             fx_grab: None,
             fx_listen: None,
             mod_tab: None,
@@ -1811,6 +1814,7 @@ pub fn run(options: Options) {
                     e.bands[3] = EqBand { used: true, shape: FilterShape::Bell, freq: 2500.0, gain_db: 3.0, q: 1.0, gain_q: true, ..EqBand::default() };
                     e.bands[4] = EqBand { used: true, shape: FilterShape::Bell, freq: 400.0, q: 1.0, dynamic: true, free: true, auto_threshold: true, trigger_freq: 5000.0, ..EqBand::default() };
                     s.eq_band = Some(4);
+                    s.eq_sketch = Some(vec![[3000.0, 0.0], [4500.0, 4.0], [6000.0, 7.0], [8000.0, 2.0], [9500.0, 0.0]]);
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),

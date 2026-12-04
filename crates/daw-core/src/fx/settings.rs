@@ -111,6 +111,7 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             }
             pick!(w, "Character", Character, e.character);
             w.switch("Auto gain", &mut e.auto_gain);
+            w.switch("Invert", &mut e.invert);
         }
         Builtin::Multiband(m) => {
             let used = m.bands.iter().filter(|b| b.used).count();
