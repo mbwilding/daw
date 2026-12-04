@@ -272,8 +272,11 @@ impl<T> Shard<T> {
 
 /// A track's own sound for the block: its items, instrument and input, held back by its
 /// source delay. Returns how many pages weren't ready.
-fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>) -> u64 {
+fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>, bpm: f32) -> u64 {
     let mut misses = 0;
+    if let Some(v) = node.instrument.as_mut() {
+        v.set_tempo(bpm);
+    }
     if playing {
         for r in &node.items {
             if r.end <= pos || r.start >= end {
@@ -739,6 +742,7 @@ impl Processor {
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
         mix.fill(0.0);
         let (pos, end, fade, playing) = (self.pos, self.pos + n as i64, self.fade, self.playing);
+        let bpm = g.tempo.bpm as f32;
         {
             let input = (g.monitoring && self.in_ch > 0).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
             let misses = AtomicU64::new(0);
@@ -748,7 +752,7 @@ impl Processor {
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
-                misses.fetch_add(sources(node, buf, playing, (pos, end), fade, input), Ordering::Relaxed);
+                misses.fetch_add(sources(node, buf, playing, (pos, end), fade, input, bpm), Ordering::Relaxed);
             });
             self.misses += misses.into_inner();
         }

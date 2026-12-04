@@ -62,6 +62,10 @@ pub struct State {
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub sat_band: Option<usize>,
     pub sat_grab: Option<crate::views::saturation::SatGrab>,
+    pub synth_tab: crate::views::synthesiser::SynthTab,
+    /// The Synthesiser source shown under its sound.
+    pub synth_source: daw_core::synthesiser::ModSource,
+    pub synth_step: Option<usize>,
     pub reverb_band: Option<usize>,
     /// The reverb editor shows the EQ after it rather than the decay EQ.
     pub reverb_post: bool,
@@ -234,6 +238,9 @@ impl State {
             sat_band: None,
             reverb_band: None,
             reverb_post: false,
+            synth_tab: Default::default(),
+            synth_source: daw_core::synthesiser::ModSource::Env(1),
+            synth_step: None,
             reverb_grab: None,
             delay_tap: None,
             delay_filter: None,
@@ -1281,6 +1288,32 @@ fn mod_scene(s: &mut State, tab: usize) {
     s.mod_out[2] = 0.7;
 }
 
+fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
+    use daw_core::synthesiser::*;
+    crate::demo::items(s);
+    let id = s.project.tracks[1].id;
+    s.selected = Some(id);
+    s.dock = Dock::Fx;
+    s.fx_focus = None;
+    let mut syn = Synthesiser::default();
+    syn.oscs[0] = Osc { on: true, table: Table::Basic, position: 0.62, unison: 7, detune: 0.22, warps: [Warp::BendPlus, Warp::Off], warp_amounts: [0.35, 0.0], ..Osc::default() };
+    syn.oscs[1] = Osc { on: true, table: Table::Formant, position: 0.4, octave: -1, level: 0.5, send: Send::B, ..Osc::default() };
+    syn.oscs[2] = Osc { on: false, table: Table::Fm, position: 0.7, ..Osc::default() };
+    syn.sub.on = true;
+    syn.filters[0] = Filter { on: true, kind: FilterKind::LowPass24, cutoff: 1800.0, resonance: 0.45, drive: 0.2, ..Filter::default() };
+    syn.filters[1] = Filter { on: true, kind: FilterKind::Formant, cutoff: 700.0, resonance: 0.3, ..Filter::default() };
+    syn.routing = FilterRouting::Parallel;
+    syn.lfos[0].lfo.steps = [0.8, -0.2, 0.5, -0.9, 0.3, -0.5].iter().map(|&v| daw_core::modulation::Step { value: v, curve: daw_core::modulation::StepCurve::Sine, glide: 0.4, random: false }).collect();
+    syn.connect(ModSource::Lfo(0), (OSC_START + OSC_POSITION) as u16, 0.3);
+    syn.connect(ModSource::Macro(0), (FILTER_START + FILTER_PARAMS + FILTER_CUTOFF) as u16, 0.4);
+    syn.connect(ModSource::Velocity, (OSC_START + 1) as u16, 0.2);
+    s.edit("Instrument", daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synthesiser(Box::new(syn)))) });
+    s.settings.sizes.dock.insert(Dock::Fx, 900.0);
+    s.synth_tab = tab;
+    s.synth_source = ModSource::Lfo(0);
+    s.synth_step = Some(3);
+}
+
 fn builtin_scene(s: &mut State, kind: &str) {
     crate::demo::items(s);
     let id = s.project.tracks[1].id;
@@ -1631,6 +1664,8 @@ pub fn run(options: Options) {
                 s.reverb_post = true;
                 s.reverb_band = Some(0);
             }),
+            ("synthesiser", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sound)),
+            ("synthesiser-matrix", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Matrix)),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);

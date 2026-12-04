@@ -17,6 +17,7 @@ mod oversample;
 mod saturate;
 mod reverb;
 mod spectral;
+pub mod synth;
 
 use daw_core::fx::Builtin;
 
@@ -27,6 +28,7 @@ pub use dynamics::compression_db;
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
 pub use reverb::{reverb_decay_curve, reverb_fit, reverb_post_response};
+pub use synth::SynthEngine;
 
 /// How many gain readings [`Fx::changes`] can give: one per EQ band at most.
 pub const METERS: usize = daw_core::fx::EQ_BANDS;

@@ -2,7 +2,8 @@
 //! the app: a pad, a bass and an arpeggio ducking under a kick, with a reverb bus.
 
 use crate::fx::Builtin;
-use crate::instrument::{Envelope, Instrument, Synth, Wave};
+use crate::instrument::{Instrument, Wave};
+use crate::synthesiser::{Env, Filter, Osc, Synthesiser};
 use crate::project::{FxSlot, Item, Marker, Note, Project, Region, TrackSend};
 
 const BPM: f64 = 112.0;
@@ -30,8 +31,16 @@ fn part(from: usize, to: usize, bar: impl Fn(usize) -> Vec<Note>) -> Item {
 /// sustain and release.
 fn synth(wave: Wave, detune: f32, tone: [f32; 3], amp: [f32; 4], filter: [f32; 4], gain_db: f32) -> Instrument {
     let [cutoff, resonance, filter_env] = tone;
-    let env = |e: [f32; 4]| Envelope { attack: e[0], decay: e[1], sustain: e[2], release: e[3] };
-    Instrument::Synth(Synth { wave, detune, cutoff, resonance, filter_env, amp: env(amp), filter: env(filter), gain_db })
+    let env = |e: [f32; 4]| Env { attack: e[0], decay: e[1], sustain: e[2], release: e[3], ..Env::default() };
+    let position = match wave {
+        Wave::Sine => 0.0,
+        Wave::Triangle => 1.0 / 3.0,
+        Wave::Saw => 2.0 / 3.0,
+        Wave::Square => 1.0,
+    };
+    let unison = if detune > 0.0 { 2 } else { 1 };
+    let osc = Osc { position, unison, detune: detune / 200.0, ..Osc::default() };
+    Instrument::Synthesiser(Box::new(Synthesiser::patch(osc, Filter { cutoff, resonance, ..Filter::default() }, filter_env / 9.97, env(amp), env(filter), gain_db)))
 }
 
 fn fx(kind: &str, set: impl FnOnce(&mut Builtin)) -> FxSlot {

@@ -23,6 +23,7 @@ pub mod piano;
 pub mod render;
 pub mod modulation;
 pub mod reverb;
+pub mod synthesiser;
 pub mod saturation;
 pub mod save;
 pub mod toolbar;

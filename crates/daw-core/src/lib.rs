@@ -19,6 +19,7 @@ pub mod project;
 pub mod scale;
 pub mod settings;
 pub mod stretch;
+pub mod synthesiser;
 pub mod render;
 pub mod tempo;
 pub mod yaml;
@@ -33,7 +34,8 @@ pub const VERSION: &str = match option_env!("DAW_VERSION") {
 };
 pub use fx::Builtin;
 pub use plugin::{Blob, PluginRef};
-pub use instrument::{Envelope, Instrument, Sampler, Synth, Wave, Zone, note_name, parse_note};
+pub use instrument::{Envelope, Instrument, Sampler, Wave, Zone, note_name, parse_note};
+pub use synthesiser::Synthesiser;
 pub use project::{Cc, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, PluginOut, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
 pub use settings::{RecordSettings, AudioSettings, Settings, Theme};
 pub use automation::{AutoItem, Lane, Mode, Target};

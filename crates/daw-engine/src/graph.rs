@@ -767,7 +767,7 @@ mod tests {
         use daw_core::{Expr, ExprPoint, Item, Note};
         let mut p = Project::default();
         let mut t = p.new_track();
-        t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
+        t.instrument = Some(daw_core::Instrument::Synthesiser(Default::default()));
         let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0 };
         let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
         let (notes, expr) = item.expression_mut().unwrap();

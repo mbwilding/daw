@@ -1261,7 +1261,7 @@ mod stream_tests {
     fn midi_items_play_through_the_track_instrument_and_stop_cleanly() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
+        t.instrument = Some(daw_core::Instrument::Synthesiser(Default::default()));
         let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100, id: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
@@ -1301,7 +1301,7 @@ mod stream_tests {
     fn live_midi_reaches_armed_instrument_tracks_and_is_kept_while_recording() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
+        t.instrument = Some(daw_core::Instrument::Synthesiser(Default::default()));
         t.armed = true;
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);

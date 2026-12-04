@@ -1170,7 +1170,7 @@ impl State {
         let length = t.bar_start(bar + 2.0) - at;
         let mut edits = Vec::new();
         if !self.project.plays_midi(id) {
-            edits.push(daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synth(Default::default()))) });
+            edits.push(daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synthesiser(Default::default()))) });
         }
         let index = self.project.track(id).map_or(0, |t| t.items.len());
         edits.push(daw_core::Edit::InsertItem { track: id, index, item: Box::new(Item::midi(at, length, Vec::new())) });

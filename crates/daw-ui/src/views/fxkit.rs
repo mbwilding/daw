@@ -625,7 +625,7 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
 
 /// An arc from the bottom left round to the bottom right, lit from its rest to the value: from
 /// the bottom for most, from the top for a value either side of zero.
-fn arc_in(norm: f32, bipolar: bool, color: Color, r: f32) -> Shape {
+pub(crate) fn arc_in(norm: f32, bipolar: bool, color: Color, r: f32) -> Shape {
     use std::f32::consts::PI;
     const C: f32 = 16.0;
     let (start, sweep) = (0.75 * PI, 1.5 * PI);
@@ -696,7 +696,7 @@ pub fn mod_dial(key: String, p: Param, value: f32, label: &'static str, color: C
 }
 
 /// A modulation ring outside a dial's arc: how far the slot can move it, and where it is now.
-fn mod_ring(sh: Shape, norm: f32, amount: f32, live: f32, bipolar: bool, r: f32, color: Color) -> Shape {
+pub(crate) fn mod_ring(sh: Shape, norm: f32, amount: f32, live: f32, bipolar: bool, r: f32, color: Color) -> Shape {
     use std::f32::consts::PI;
     const C: f32 = 16.0;
     let (start, sweep) = (0.75 * PI, 1.5 * PI);

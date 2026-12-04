@@ -154,11 +154,11 @@ fn source_dial(owner: Option<TrackId>, slot: usize, i: usize, kind: &SourceKind,
 }
 
 /// A dial for a setting that slots can't move.
-fn plain_dial(key: String, p: Param, value: f32, c: Color, set: impl Fn(&mut State, f32, Gesture) + Clone + 'static) -> El {
+pub(crate) fn plain_dial(key: String, p: Param, value: f32, c: Color, set: impl Fn(&mut State, f32, Gesture) + Clone + 'static) -> El {
     mod_dial(key, p, value, p.name, c, None, set)
 }
 
-fn lfo_shape(l: &Lfo, w: f32, h: f32, selected: Option<usize>, live: f32, c: Color) -> Shape {
+pub(crate) fn lfo_shape(l: &Lfo, w: f32, h: f32, selected: Option<usize>, live: f32, c: Color) -> Shape {
     let n = l.steps.len().max(1);
     let y = |v: f32| h / 2.0 - v * (h / 2.0 - 6.0);
     let mut sh = Shape::new().rect([0.0, h / 2.0, w, 1.0], fg(0.08));
@@ -282,7 +282,7 @@ fn s_after(l: &Lfo) -> usize {
     l.steps.len().saturating_sub(1)
 }
 
-fn sync_picker(key: String, names: Vec<&'static str>, at: usize, pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
+pub(crate) fn sync_picker(key: String, names: Vec<&'static str>, at: usize, pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
     let label = names.get(at).copied().unwrap_or("Free");
     let anchor = key.clone();
     text_button(&key, &format!("{label} ▾"), None).on_press_tx(move |_: &mut State, tx: &mut Tx| {

@@ -3,16 +3,18 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+pub use crate::synthesiser::Synthesiser;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Instrument {
-    Synth(Synth),
+    Synthesiser(Box<Synthesiser>),
     Sampler(Sampler),
 }
 
 impl Instrument {
     pub fn name(&self) -> &'static str {
         match self {
-            Instrument::Synth(_) => "Synth",
+            Instrument::Synthesiser(_) => "Synthesiser",
             Instrument::Sampler(_) => "Sampler",
         }
     }
@@ -47,37 +49,6 @@ pub struct Envelope {
     pub decay: f32,
     pub sustain: f32,
     pub release: f32,
-}
-
-/// Two detuned oscillators through a resonant low-pass filter.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Synth {
-    pub wave: Wave,
-    /// The second oscillator's detune in cents.
-    pub detune: f32,
-    pub cutoff: f32,
-    /// 0 to 1.
-    pub resonance: f32,
-    /// How far the filter envelope opens the cutoff, in octaves.
-    pub filter_env: f32,
-    pub amp: Envelope,
-    pub filter: Envelope,
-    pub gain_db: f32,
-}
-
-impl Default for Synth {
-    fn default() -> Self {
-        Synth {
-            wave: Wave::Saw,
-            detune: 8.0,
-            cutoff: 1200.0,
-            resonance: 0.25,
-            filter_env: 2.5,
-            amp: Envelope { attack: 0.005, decay: 0.3, sustain: 0.7, release: 0.25 },
-            filter: Envelope { attack: 0.002, decay: 0.4, sustain: 0.2, release: 0.3 },
-            gain_db: -9.0,
-        }
-    }
 }
 
 /// A sample mapped across notes. It plays at its own pitch on `root`.

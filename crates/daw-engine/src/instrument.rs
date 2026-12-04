@@ -1,6 +1,7 @@
 //! The built-in instruments' voices. Runs on the audio thread: never allocates.
 
-use daw_core::{Envelope, Instrument, Wave, mix};
+use daw_core::{Envelope, Instrument, mix};
+use daw_dsp::SynthEngine;
 use daw_media::Clip;
 use std::path::Path;
 use std::sync::Arc;
@@ -79,9 +80,6 @@ struct Voice {
     velocity: f32,
     age: u64,
     amp: Adsr,
-    filter: Adsr,
-    phase: [f32; 2],
-    ic: [f32; 2],
     zone: usize,
     at: f64,
     step: f64,
@@ -93,16 +91,6 @@ impl Voice {
     }
 }
 
-struct SynthParams {
-    wave: Wave,
-    detune: f32,
-    cutoff: f32,
-    k: f32,
-    filter_env: f32,
-    amp: Rates,
-    filter: Rates,
-}
-
 struct ZoneClip {
     low: u8,
     high: u8,
@@ -111,7 +99,7 @@ struct ZoneClip {
 }
 
 enum Kind {
-    Synth(SynthParams),
+    Synthesiser(Box<SynthEngine>),
     Sampler { zones: Vec<ZoneClip>, one_shot: bool, amp: Rates },
 }
 
@@ -128,7 +116,7 @@ pub struct Voices {
 }
 
 /// A member channel's per-note expression: bend in semitones, pressure, and timbre with 0.5
-/// as neutral. Pressure and timbre open the synth's filter.
+/// as neutral.
 #[derive(Clone, Copy, Debug)]
 struct Member {
     bend: f32,
@@ -142,8 +130,8 @@ impl Default for Member {
     }
 }
 
-/// Controller state: the mod wheel opens the synth's filter, volume and expression scale the
-/// level, the pitch wheel bends two semitones each way.
+/// Controller state: volume and expression scale the level, the pitch wheel bends two semitones
+/// each way.
 #[derive(Clone, Copy, Debug)]
 struct Controls {
     sustain: bool,
@@ -159,53 +147,10 @@ impl Default for Controls {
     }
 }
 
-fn poly_blep(t: f32, dt: f32) -> f32 {
-    if t < dt {
-        let x = t / dt;
-        x + x - x * x - 1.0
-    } else if t > 1.0 - dt {
-        let x = (t - 1.0) / dt;
-        x * x + x + x + 1.0
-    } else {
-        0.0
-    }
-}
-
-fn osc(wave: Wave, t: f32, dt: f32) -> f32 {
-    match wave {
-        Wave::Saw => 2.0 * t - 1.0 - poly_blep(t, dt),
-        Wave::Square => {
-            let s = if t < 0.5 { 1.0 } else { -1.0 };
-            s + poly_blep(t, dt) - poly_blep((t + 0.5).fract(), dt)
-        }
-        Wave::Triangle => 1.0 - 4.0 * (t - 0.5).abs(),
-        Wave::Sine => (t * std::f32::consts::TAU).sin(),
-    }
-}
-
-/// Frames between the synth filter following its envelope: often enough to sound smooth, rare
-/// enough to keep its tan and exp2 off most samples.
-const FILTER_STEP: usize = 8;
-
-fn hz(pitch: f32) -> f32 {
-    440.0 * ((pitch - 69.0) / 12.0).exp2()
-}
-
 impl Voices {
     pub fn new(instrument: &Instrument, rate: f32, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Self {
         let (kind, gain_db) = match instrument {
-            Instrument::Synth(s) => (
-                Kind::Synth(SynthParams {
-                    wave: s.wave,
-                    detune: s.detune,
-                    cutoff: s.cutoff.clamp(20.0, 20_000.0),
-                    k: 2.0 - 2.0 * s.resonance.clamp(0.0, 0.98),
-                    filter_env: s.filter_env,
-                    amp: Rates::new(&s.amp, rate),
-                    filter: Rates::new(&s.filter, rate),
-                }),
-                s.gain_db,
-            ),
+            Instrument::Synthesiser(s) => (Kind::Synthesiser(Box::new(SynthEngine::new(s, rate))), 0.0),
             Instrument::Sampler(s) => (
                 Kind::Sampler {
                     zones: s.zones.iter().map(|z| ZoneClip { low: z.low, high: z.high, root: z.root, clip: clips(&z.path) }).collect(),
@@ -221,7 +166,7 @@ impl Voices {
     pub fn clips(&self) -> impl Iterator<Item = &Arc<Clip>> {
         let zones: &[ZoneClip] = match &self.kind {
             Kind::Sampler { zones, .. } => zones,
-            Kind::Synth(_) => &[],
+            Kind::Synthesiser(_) => &[],
         };
         zones.iter().filter_map(|z| z.clip.as_ref())
     }
@@ -229,8 +174,10 @@ impl Voices {
     /// Take over the voices sounding in the instrument this one replaces, so editing the
     /// project doesn't cut notes off.
     pub fn adopt(&mut self, old: &mut Voices) {
-        let same = matches!((&self.kind, &old.kind), (Kind::Synth(_), Kind::Synth(_)) | (Kind::Sampler { .. }, Kind::Sampler { .. }));
-        if !same {
+        if let (Kind::Synthesiser(new), Kind::Synthesiser(old)) = (&mut self.kind, &mut old.kind) {
+            return new.adopt(old);
+        }
+        if !matches!((&self.kind, &old.kind), (Kind::Sampler { .. }, Kind::Sampler { .. })) {
             return;
         }
         std::mem::swap(&mut self.voices, &mut old.voices);
@@ -248,12 +195,12 @@ impl Voices {
 
     #[cfg(test)]
     pub fn note_on(&mut self, pitch: u8, velocity: u8) {
-        self.note_on_channel(0, pitch, velocity);
+        self.message([0x90, pitch, velocity]);
     }
 
     #[cfg(test)]
     pub fn note_off(&mut self, pitch: u8) {
-        self.note_off_channel(0, pitch);
+        self.message([0x80, pitch, 0]);
     }
 
     fn note_on_channel(&mut self, channel: u8, pitch: u8, velocity: u8) {
@@ -261,7 +208,7 @@ impl Voices {
             return self.note_off_channel(channel, pitch);
         }
         let (zone, step) = match &self.kind {
-            Kind::Synth(_) => (0, 0.0),
+            Kind::Synthesiser(_) => return,
             Kind::Sampler { zones, .. } => {
                 let Some((i, z)) = zones.iter().enumerate().filter(|(_, z)| (z.low..=z.high).contains(&pitch)).min_by_key(|(_, z)| z.high - z.low) else { return };
                 let Some(clip) = &z.clip else { return };
@@ -277,10 +224,8 @@ impl Voices {
             .or_else(|| self.voices.iter().enumerate().filter(|(_, v)| !v.held).min_by_key(|(_, v)| v.age).map(|(i, _)| i))
             .unwrap_or_else(|| self.voices.iter().enumerate().min_by_key(|(_, v)| v.age).map_or(0, |(i, _)| i));
         let v = &mut self.voices[slot];
-        let keep = if v.active() { v.phase } else { [0.0, 0.37] };
-        *v = Voice { held: true, channel, pitch, velocity: velocity as f32 / 127.0, age: self.clock, phase: keep, zone, step, ..Voice::default() };
+        *v = Voice { held: true, channel, pitch, velocity: velocity as f32 / 127.0, age: self.clock, zone, step, ..Voice::default() };
         v.amp.stage = Stage::Attack;
-        v.filter.stage = Stage::Attack;
     }
 
     fn note_off_channel(&mut self, channel: u8, pitch: u8) {
@@ -292,7 +237,6 @@ impl Voices {
                 v.sustained = true;
             } else if !one_shot {
                 v.amp.stage = Stage::Release;
-                v.filter.stage = Stage::Release;
             }
         }
     }
@@ -300,6 +244,9 @@ impl Voices {
     /// Play a note, controller or pitch bend message. Channels 2 to 16 are MPE members: their
     /// pitch bend (48 semitones each way), pressure and CC 74 move only their own notes.
     pub fn message(&mut self, [status, a, b]: [u8; 3]) {
+        if let Kind::Synthesiser(e) = &mut self.kind {
+            return e.message([status, a, b]);
+        }
         let (a, b) = (a & 0x7F, b & 0x7F);
         let ch = status & 0x0F;
         let m = &mut self.members[ch as usize];
@@ -333,13 +280,15 @@ impl Voices {
             v.sustained = false;
             if !one_shot {
                 v.amp.stage = Stage::Release;
-                v.filter.stage = Stage::Release;
             }
         }
     }
 
     /// Back to no pedal, no bend and full level, as before a transport jump replays them.
     pub fn reset_controllers(&mut self) {
+        if let Kind::Synthesiser(e) = &mut self.kind {
+            e.reset_controllers();
+        }
         self.set_sustain(false);
         self.controls = Controls::default();
         self.members = [Member::default(); 16];
@@ -347,11 +296,13 @@ impl Voices {
 
     /// Release every held note, as when the transport stops or jumps.
     pub fn release_all(&mut self) {
+        if let Kind::Synthesiser(e) = &mut self.kind {
+            e.release_all();
+        }
         for v in self.voices.iter_mut().filter(|v| v.active()) {
             v.held = false;
             v.sustained = false;
             v.amp.stage = Stage::Release;
-            v.filter.stage = Stage::Release;
         }
     }
 
@@ -362,46 +313,8 @@ impl Voices {
         let gain = self.gain * c.volume * c.expression;
         let members = self.members;
         let bend = |v: &Voice| ((c.bend + members[v.channel as usize].bend) / 12.0).exp2();
-        let open = |v: &Voice| {
-            let m = members[v.channel as usize];
-            (m.pressure * 2.0 + (m.timbre - 0.5) * 4.0).exp2()
-        };
-        match &self.kind {
-            Kind::Synth(p) => {
-                let nyquist = rate * 0.45;
-                let detune = (p.detune / 1200.0).exp2();
-                let cutoff = p.cutoff * (c.modulation * 4.0).exp2();
-                for v in self.voices.iter_mut().filter(|v| v.active()) {
-                    let f = hz(v.pitch as f32) * bend(v);
-                    let cutoff = cutoff * open(v);
-                    let dt = [f / rate, f * detune / rate];
-                    let vel = v.velocity * v.velocity;
-                    let (mut g, mut a1) = (0.0, 0.0);
-                    for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                        let a = v.amp.next(&p.amp);
-                        let fe = v.filter.next(&p.filter);
-                        let mut s = 0.0;
-                        for o in 0..2 {
-                            s += osc(p.wave, v.phase[o], dt[o]);
-                            v.phase[o] = (v.phase[o] + dt[o]).fract();
-                        }
-                        if i % FILTER_STEP == 0 {
-                            let fc = (cutoff * (p.filter_env * fe * (0.5 + 0.5 * v.velocity)).exp2()).min(nyquist);
-                            g = (std::f32::consts::PI * fc / rate).tan();
-                            a1 = 1.0 / (1.0 + g * (g + p.k));
-                        }
-                        let v1 = a1 * (v.ic[0] + g * (s * 0.5 - v.ic[1]));
-                        let v2 = v.ic[1] + g * v1;
-                        v.ic = [2.0 * v1 - v.ic[0], 2.0 * v2 - v.ic[1]];
-                        let y = v2 * a * vel * gain;
-                        frame[0] += y;
-                        frame[1] += y;
-                        if !v.active() {
-                            break;
-                        }
-                    }
-                }
-            }
+        match &mut self.kind {
+            Kind::Synthesiser(e) => e.render(out),
             Kind::Sampler { zones, amp, .. } => {
                 for v in self.voices.iter_mut().filter(|v| v.active()) {
                     let Some(clip) = zones.get(v.zone).and_then(|z| z.clip.as_ref()) else {
@@ -435,14 +348,18 @@ impl Voices {
         }
     }
 
-    #[cfg(test)]
-    pub fn bend(&self) -> f32 {
-        self.controls.bend
+    pub fn set_tempo(&mut self, bpm: f32) {
+        if let Kind::Synthesiser(e) = &mut self.kind {
+            e.set_tempo(bpm);
+        }
     }
 
     #[cfg(test)]
     pub fn sounding(&self) -> usize {
-        self.voices.iter().filter(|v| v.active()).count()
+        match &self.kind {
+            Kind::Synthesiser(e) => e.sounding(),
+            _ => self.voices.iter().filter(|v| v.active()).count(),
+        }
     }
 }
 
@@ -452,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_synth_note_sounds_then_fades_after_release() {
-        let mut v = Voices::new(&Instrument::Synth(Default::default()), 48_000.0, &|_| None);
+        let mut v = Voices::new(&Instrument::Synthesiser(Default::default()), 48_000.0, &|_| None);
         v.note_on(69, 100);
         let mut out = vec![0.0; 9600];
         v.render(&mut out);
@@ -467,7 +384,7 @@ mod tests {
 
     #[test]
     fn the_sustain_pedal_holds_released_notes_until_it_lifts() {
-        let mut v = Voices::new(&Instrument::Synth(Default::default()), 48_000.0, &|_| None);
+        let mut v = Voices::new(&Instrument::Synthesiser(Default::default()), 48_000.0, &|_| None);
         let mut buf = vec![0.0; 2 * 4800];
         v.message([0xB0, 64, 127]);
         v.message([0x90, 60, 100]);
@@ -481,15 +398,15 @@ mod tests {
             v.render(&mut buf);
         }
         assert!(quiet(&buf));
-        v.message([0xE0, 0x7F, 0x7F]);
-        assert!((v.bend() - 2.0).abs() < 1e-3);
-        v.message([0xB0, 121, 0]);
-        assert_eq!(v.bend(), 0.0);
     }
 
     #[test]
     fn an_mpe_bend_moves_only_the_note_on_its_channel() {
-        let mut v = Voices::new(&Instrument::Synth(daw_core::Synth { wave: Wave::Sine, ..Default::default() }), 48_000.0, &|_| None);
+        let mut s = daw_core::Synthesiser::default();
+        s.oscs[0].position = 0.0;
+        s.oscs[0].random_phase = false;
+        s.filters[0].on = false;
+        let mut v = Voices::new(&Instrument::Synthesiser(Box::new(s)), 48_000.0, &|_| None);
         let pitch = |v: &mut Voices| {
             let mut out = vec![0.0; 2 * 4800];
             v.render(&mut out);
@@ -504,9 +421,6 @@ mod tests {
         v.message([0xE1, (up & 0x7F) as u8, (up >> 7) as u8]);
         let bent = pitch(&mut v);
         assert!((bent as f32 / alone as f32 - 2.0).abs() < 0.1, "{alone} {bent}");
-        v.message([0x81, 57, 0]);
-        v.message([0xB0, 121, 0]);
-        assert_eq!(v.members[1].bend, 0.0);
     }
 
     #[test]

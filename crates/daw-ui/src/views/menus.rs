@@ -170,9 +170,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("lanes", "Show take lanes").enabled(has).checked(track.is_some_and(|t| t.lanes)))
             .submenu_enabled(
                 "Instrument",
-                PopupMenu::picker([("inst-none", "None"), ("inst-synth", "Synth"), ("inst-sampler", "Sampler")], match track.and_then(|t| t.instrument.as_ref()) {
+                PopupMenu::picker([("inst-none", "None"), ("inst-synth", "Synthesiser"), ("inst-sampler", "Sampler")], match track.and_then(|t| t.instrument.as_ref()) {
                     None => "inst-none",
-                    Some(daw_core::Instrument::Synth(_)) => "inst-synth",
+                    Some(daw_core::Instrument::Synthesiser(_)) => "inst-synth",
                     Some(daw_core::Instrument::Sampler(_)) => "inst-sampler",
                 }),
                 has,
@@ -673,7 +673,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 }
                 Cmd::Instrument(kind) => {
                     let instrument = match kind {
-                        Some("synth") => Some(Box::new(daw_core::Instrument::Synth(Default::default()))),
+                        Some("synth") => Some(Box::new(daw_core::Instrument::Synthesiser(Default::default()))),
                         Some(_) => Some(Box::new(daw_core::Instrument::Sampler(Default::default()))),
                         None => None,
                     };

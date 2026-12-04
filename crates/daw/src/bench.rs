@@ -122,7 +122,7 @@ fn session(tracks: usize, synths: usize, secs: f64, rate: u32) -> (Project, Hash
     for k in 0..synths {
         let mut t = p.new_track();
         t.name = format!("Synth {}", k + 1);
-        t.instrument = Some(daw_core::Instrument::Synth(Default::default()));
+        t.instrument = Some(daw_core::Instrument::Synthesiser(Default::default()));
         let beats = secs * p.tempo.bpm / 60.0;
         let notes = (0..(beats * 2.0) as usize).flat_map(|n| [0u8, 4, 7, 11].map(|i| Note { start: n as f64 * 0.5, length: 0.45, pitch: 48 + (k as u8 * 5) % 24 + i, velocity: 100, id: 0 })).collect();
         t.items.push(Item::midi(0.0, secs, notes));
