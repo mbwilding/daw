@@ -89,6 +89,8 @@ pub enum Msg {
     /// The level of a recording as it comes in: `peaks` from number `from`, each `per`
     /// seconds long, from `start` on the timeline.
     Live { by: u16, track: TrackId, start: f64, per: f64, from: usize, peaks: Vec<[f32; 2]> },
+    /// The MIDI someone has played so far into a track they're recording, from `start`.
+    LiveNotes { by: u16, track: TrackId, start: f64, notes: Vec<crate::recording::LiveNote> },
     /// Someone stopped recording.
     LiveDone { by: u16 },
     Bye,

@@ -6,7 +6,44 @@ use daw_core::{Edit, Item, Source, Take, TrackId};
 use daw_engine::{RecordPlan, RecordTarget, Recording};
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+/// A note recorded so far, in seconds on the timeline; one still held ends at the playhead.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LiveNote {
+    pub start: f64,
+    pub end: f64,
+    pub pitch: u8,
+}
+
+/// The notes in `events` (timeline frames at `rate`), those still held running to `now`. In a
+/// loop only the pass being played shows.
+pub fn live_notes(events: &[(i64, [u8; 3])], now: f64, rate: f64) -> Vec<LiveNote> {
+    let mut notes = Vec::new();
+    let mut held: [Option<f64>; 128] = [None; 128];
+    let mut last = i64::MIN;
+    for &(f, [status, pitch, velocity]) in events {
+        if f < last {
+            notes.clear();
+            held = [None; 128];
+        }
+        last = f;
+        let at = f as f64 / rate;
+        let pitch = pitch.min(127);
+        match status & 0xF0 {
+            0x90 if velocity > 0 => held[pitch as usize] = Some(at),
+            0x80 | 0x90 => {
+                if let Some(start) = held[pitch as usize].take() {
+                    notes.push(LiveNote { start, end: at.max(start), pitch });
+                }
+            }
+            _ => {}
+        }
+    }
+    let end = now.max(last as f64 / rate);
+    notes.extend(held.iter().enumerate().filter_map(|(p, h)| h.map(|start| LiveNote { start, end: end.max(start), pitch: p as u8 })));
+    notes
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Rec {
     /// Where recorded audio starts counting, in seconds.
     pub from: f64,
@@ -22,6 +59,8 @@ pub struct Rec {
     /// The playhead when recording stopped, in frames.
     pub stopped_at: i64,
     pub events: Vec<(i64, [u8; 3])>,
+    /// The MIDI played so far, drawn while recording.
+    pub notes: Vec<LiveNote>,
 }
 
 impl State {
@@ -99,7 +138,7 @@ impl State {
         }
         engine.play();
         self.playing = true;
-        self.recording = Some(Rec { from, looping, tracks, midi, audio, cursor, stopping: false, stopped_at: 0, events: Vec::new() });
+        self.recording = Some(Rec { from, looping, tracks, midi, audio, cursor, ..Default::default() });
     }
 
     /// Stop recording; audio items appear once the files are closed.
@@ -110,7 +149,7 @@ impl State {
         if let Some(e) = self.engine.as_mut() {
             e.stop_recording();
             r.stopped_at = e.feed().pos;
-            r.events = e.take_midi();
+            r.events.extend(e.take_midi());
             e.record_midi(false);
             e.stop();
             e.seek(cursor);
@@ -270,14 +309,23 @@ impl State {
 
     /// The span to draw as recording on an armed track, in seconds.
     pub fn recording_span(&mut self) -> Option<(f64, f64)> {
-        let r = self.recording.as_ref().filter(|r| !r.stopping)?;
+        let e = self.engine.as_mut()?;
+        let r = self.recording.as_mut().filter(|r| !r.stopping)?;
+        let rate = e.sample_rate();
+        let now = e.secs();
+        if !r.midi.is_empty() {
+            r.events.extend(e.take_midi());
+            r.notes = live_notes(&r.events, now, rate);
+        }
         if let Some((a, b)) = r.looping {
             return Some((r.from.max(a), b));
         }
-        let e = self.engine.as_mut()?;
-        let rate = e.sample_rate();
-        let start = e.record_start()? as f64 / rate;
-        Some((start.max(r.from), e.secs().max(r.from)))
+        let start = match e.record_start() {
+            Some(f) => f as f64 / rate,
+            None if r.audio => return None,
+            None => r.from,
+        };
+        Some((start.max(r.from), now.max(r.from)))
     }
 }
 
@@ -285,8 +333,18 @@ impl State {
 mod tests {
     use super::*;
 
+    #[test]
+    fn notes_show_as_they_are_played_and_a_loop_shows_its_pass() {
+        let ev = [(0, [0x90, 60, 100]), (100, [0x91, 64, 90]), (200, [0x80, 60, 0]), (300, [0x90, 64, 0])];
+        let notes = live_notes(&ev[..3], 4.5, 100.0);
+        assert_eq!(notes, vec![LiveNote { start: 0.0, end: 2.0, pitch: 60 }, LiveNote { start: 1.0, end: 4.5, pitch: 64 }]);
+        assert_eq!(live_notes(&ev, 3.0, 100.0)[1], LiveNote { start: 1.0, end: 3.0, pitch: 64 });
+        let looped = [(500, [0x90, 60, 100]), (600, [0x80, 60, 0]), (100, [0x90, 67, 100])];
+        assert_eq!(live_notes(&looped, 1.5, 100.0), vec![LiveNote { start: 1.0, end: 1.5, pitch: 67 }]);
+    }
+
     fn rec(looping: Option<(f64, f64)>) -> Option<Rec> {
-        Some(Rec { from: 0.0, looping, tracks: Vec::new(), midi: Vec::new(), audio: true, cursor: 0.0, stopping: true, stopped_at: 0, events: Vec::new() })
+        Some(Rec { looping, audio: true, stopping: true, ..Default::default() })
     }
 
     fn one_track() -> (State, TrackId) {

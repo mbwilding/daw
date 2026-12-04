@@ -31,6 +31,8 @@ const LIVE_KEEP_SECS: f64 = 120.0;
 const PART: usize = 256 * 1024;
 /// How often plugins' own changes are taken into the project to share, at most.
 const PLUGIN_SECS: f64 = 0.5;
+/// How often the MIDI being recorded goes to the others.
+const NOTES_SECS: f64 = 0.1;
 
 struct Guest {
     peer: u16,
@@ -59,6 +61,7 @@ pub struct RemoteLive {
     pub start: f64,
     pub per: f64,
     pub peaks: Vec<[f32; 2]>,
+    pub notes: Vec<crate::recording::LiveNote>,
     /// When it stopped, by the frame clock.
     pub done: Option<f64>,
 }
@@ -89,6 +92,7 @@ pub struct Collab {
     streams: HashMap<PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub live: Vec<RemoteLive>,
     live_sent: HashMap<TrackId, usize>,
+    notes_sent: f64,
     pub status: String,
     proxy: proxy::Proxies,
     now: f64,
@@ -119,6 +123,7 @@ impl Collab {
             streams: HashMap::new(),
             live: Vec::new(),
             live_sent: HashMap::new(),
+            notes_sent: 0.0,
             status: String::new(),
             proxy: proxy::Proxies::default(),
             now: 0.0,
@@ -628,12 +633,21 @@ impl State {
                 let l = match c.live.iter_mut().find(|l| l.by == by && l.track == track && l.done.is_none()) {
                     Some(l) => l,
                     None => {
-                        c.live.push(RemoteLive { by, track, start, per, peaks: Vec::new(), done: None });
+                        c.live.push(RemoteLive { by, track, start, per, peaks: Vec::new(), notes: Vec::new(), done: None });
                         c.live.last_mut().expect("pushed")
                     }
                 };
                 l.peaks.truncate(from);
                 l.peaks.extend(peaks);
+            }
+            Msg::LiveNotes { by, track, start, notes } => {
+                if c.is_host() {
+                    c.to_guests_except(peer, &Msg::LiveNotes { by, track, start, notes: notes.clone() });
+                }
+                match c.live.iter_mut().find(|l| l.by == by && l.track == track && l.done.is_none()) {
+                    Some(l) => l.notes = notes,
+                    None => c.live.push(RemoteLive { by, track, start, per: 0.0, peaks: Vec::new(), notes, done: None }),
+                }
             }
             Msg::LiveDone { by } => {
                 if c.is_host() {
@@ -759,6 +773,7 @@ impl State {
     /// Send the level of anything recording here as it comes in.
     fn send_live(&mut self) {
         let recording = self.is_recording();
+        let midi = self.recording.as_ref().filter(|r| !r.stopping && !r.midi.is_empty()).map(|r| (r.from, r.midi.clone(), r.notes.clone()));
         let rate = self.media.rate().max(1) as f64;
         let Some(c) = self.collab.as_mut() else { return };
         if !c.ready() {
@@ -789,6 +804,16 @@ impl State {
             let from = *sent;
             *sent = take.peaks.len();
             c.broadcast(&Msg::Live { by: c.me, track: take.track, start: take.start as f64 / rate, per: daw_engine::LIVE_FRAMES as f64 / rate, from, peaks: take.peaks[from..].to_vec() });
+        }
+        drop(live);
+        if let Some((start, tracks, notes)) = midi
+            && c.now - c.notes_sent >= NOTES_SECS
+        {
+            c.notes_sent = c.now;
+            for track in tracks {
+                c.live_sent.entry(track).or_insert(0);
+                c.broadcast(&Msg::LiveNotes { by: c.me, track, start, notes: notes.clone() });
+            }
         }
     }
 
@@ -903,7 +928,7 @@ pub fn scene(s: &mut State) {
         [-v, v]
     }).collect();
     if let Some(&t) = tracks.get(2) {
-        c.live.push(RemoteLive { by: 2, track: t, start: bar * 4.0, per: bar * 2.0 / 600.0, peaks, done: None });
+        c.live.push(RemoteLive { by: 2, track: t, start: bar * 4.0, per: bar * 2.0 / 600.0, peaks, notes: Vec::new(), done: None });
     }
     if let (Some(&t), Ok(path)) = (tracks.get(3), std::env::current_exe()) {
         let mut r = daw_core::PluginRef::new("com.example.tape", "Example Audio", None);

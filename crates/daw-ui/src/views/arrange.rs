@@ -1366,6 +1366,21 @@ fn loading_badge(pct: Option<f32>, x: f32) -> El {
 }
 
 /// What's under way and how far it has got, with a bar along the bottom.
+/// MIDI being recorded, as notes across a box starting at `x0` that is `w` wide.
+fn live_notes(s: &State, notes: &[crate::recording::LiveNote], x0: f32, w: f32, h: f32, color: Color) -> El {
+    let lo = notes.iter().map(|n| n.pitch).min().unwrap_or(60).saturating_sub(1);
+    let hi = notes.iter().map(|n| n.pitch).max().unwrap_or(60).saturating_add(1).max(lo + 8);
+    let row = (h / (hi - lo + 1) as f32).min(8.0);
+    let top = (h - row * (hi - lo + 1) as f32) / 2.0;
+    let w = w.max(1.0);
+    let sh = notes.iter().fold(Shape::new(), |sh, n| {
+        let (a, b) = ((pos_x(s, n.start) - x0).clamp(0.0, w), (pos_x(s, n.end) - x0).clamp(0.0, w));
+        let y = top + (hi - n.pitch) as f32 * row;
+        sh.rounded_rect([a, y + 0.5, (b - a).max(2.0), (row - 1.0).max(1.0)], 1.5, color)
+    });
+    canvas(sh.view_box(w, h)).absolute(0.0, 20.0).size(w, h)
+}
+
 fn badge(what: &str, pct: Option<f32>, x: f32) -> El {
     let label = match pct.filter(|p| *p > 0.0) {
         Some(p) => format!("{what} {:.0}%", p * 100.0),
@@ -1487,14 +1502,16 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
                 .opacity(1.0)
                 .box_shadow(glow(REC(), 14.0, 0.5))
                 .child(row().absolute(0.0, 0.0).w_full().h(20.0).px(8.0).gap(6.0).center_y().fill(REC().alpha(0.3)).child(kit::dot(REC(), 7.0)).child(text(label).font(SMALL).color(TEXT()).truncate()))
-                .children(live_wave(s, id, None, x0, wave_h, REC().mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w))),
+                .children(live_wave(s, id, None, x0, wave_h, REC().mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w)))
+                .children(rec.midi.contains(&id).then(|| live_notes(s, &rec.notes, x0, x1 - x0, wave_h, REC().mix(fg(1.0), 0.55)))),
         ));
     }
     if let Some(c) = &s.collab {
         for r in c.live.iter().filter(|r| r.track == id && r.done.is_none()) {
             let who = c.person(r.by);
             let colour = who.map_or(VIOLET(), |p| rgb(p.colour));
-            let (x0, x1) = (pos_x(s, r.start), pos_x(s, r.start + r.per * r.peaks.len() as f64));
+            let end = r.notes.iter().map(|n| n.end).fold(r.start + r.per * r.peaks.len() as f64, f64::max);
+            let (x0, x1) = (pos_x(s, r.start), pos_x(s, end));
             let wave_h = base_h(t) - 4.0 - 24.0;
             l = l.child(exact(
                 el().key(format!("rec-{}-{}", r.by, id.0))
@@ -1506,7 +1523,8 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
                     .border(1.0, colour.alpha(0.7))
                     .label(format!("{} recording", who.map_or("Someone", |p| p.name.as_str())))
                     .child(row().gap(5.0).center_y().absolute(8.0, 4.0).child(kit::dot(REC(), 6.0)).child(text(who.map_or("Someone", |p| p.name.as_str()).to_string()).font(SMALL).color(colour).truncate()))
-                    .children(peaks_wave(s, r.start, r.per, &r.peaks, x0, wave_h, colour.mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w))),
+                    .children(peaks_wave(s, r.start, r.per, &r.peaks, x0, wave_h, colour.mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w)))
+                    .children((!r.notes.is_empty()).then(|| live_notes(s, &r.notes, x0, x1 - x0, wave_h, colour.mix(fg(1.0), 0.45)))),
             ));
         }
     }

@@ -2051,12 +2051,32 @@ pub fn run(options: Options) {
                 crate::demo::midi(s);
                 s.dock = Dock::Fx;
             }),
+            ("recording-midi", |s| {
+                crate::demo::items(s);
+                s.add_track();
+                let keys = s.project.tracks.last().map(|t| t.id).expect("a track was added");
+                s.edit("Rename", daw_core::Edit::Rename { id: keys, name: "Keys".into() });
+                s.add_instrument(keys, "Synthesiser");
+                let rate = 48_000.0;
+                let mut events = Vec::new();
+                for (k, (at, len, pitch)) in [(12.0, 0.9, 60u8), (12.0, 0.9, 64), (13.0, 0.4, 67), (13.5, 0.4, 72), (14.0, 1.8, 62), (14.0, 1.8, 65), (16.0, 0.0, 69)].into_iter().enumerate() {
+                    events.push(((at * rate) as i64, [0x90, pitch, 90 + k as u8]));
+                    if len > 0.0 {
+                        events.push((((at + len) * rate) as i64, [0x80, pitch, 0]));
+                    }
+                }
+                events.sort_by_key(|e| e.0);
+                let notes = crate::recording::live_notes(&events, 17.0, rate);
+                s.recording = Some(crate::recording::Rec { from: 12.0, tracks: vec![keys], midi: vec![keys], cursor: 12.0, events, notes, ..Default::default() });
+                s.rec_span = Some((12.0, 17.0));
+                s.playing = true;
+            }),
             ("recording", |s| {
                 crate::demo::items(s);
                 let vocal = s.project.tracks[3].id;
                 s.edit("Arm", daw_core::Edit::Arm { id: vocal, on: true });
                 s.edit("Monitor", daw_core::Edit::Monitor { id: vocal, on: true });
-                s.recording = Some(crate::recording::Rec { from: 12.0, looping: None, tracks: vec![vocal], midi: Vec::new(), audio: true, cursor: 12.0, stopping: false, stopped_at: 0, events: Vec::new() });
+                s.recording = Some(crate::recording::Rec { from: 12.0, tracks: vec![vocal], audio: true, cursor: 12.0, ..Default::default() });
                 s.rec_span = Some((12.0, 21.0));
                 s.playing = true;
                 let rate = s.media.rate() as f64;

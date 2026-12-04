@@ -113,6 +113,10 @@ fn a_guests_own_file_reaches_the_host_and_its_recording_shows_as_it_comes_in() {
     guest.collab.as_ref().unwrap().broadcast(&Msg::Live { by: 1, track: b, start: 4.0, per: 0.01, from: 0, peaks: peaks.clone() });
     guest.collab.as_ref().unwrap().broadcast(&Msg::Live { by: 1, track: b, start: 4.0, per: 0.01, from: 10, peaks: peaks.clone() });
     tick_until(&mut [&mut host, &mut guest], "the level to show", |p| p[0].collab.as_ref().unwrap().live.iter().any(|l| l.track == b && l.peaks.len() == 20));
+
+    let notes = vec![crate::recording::LiveNote { start: 4.0, end: 4.5, pitch: 60 }];
+    guest.collab.as_ref().unwrap().broadcast(&Msg::LiveNotes { by: 1, track: b, start: 4.0, notes: notes.clone() });
+    tick_until(&mut [&mut host, &mut guest], "the notes to show", |p| p[0].collab.as_ref().unwrap().live.iter().any(|l| l.track == b && l.notes == notes));
 }
 
 #[test]
