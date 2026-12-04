@@ -93,6 +93,22 @@ impl Ballistics {
         self.env
     }
 
+    /// As `follow_with`, but attacking whenever the gain falls, so a lift (above zero) eases off
+    /// quickly as the level rises and comes back at the release.
+    #[inline]
+    pub fn follow_down(&mut self, target: f32, release_scale: f32) -> f32 {
+        if target <= self.env {
+            self.held = self.hold;
+            self.env = self.attack * self.env + (1.0 - self.attack) * target;
+        } else if self.held > 0 {
+            self.held -= 1;
+        } else {
+            let r = if release_scale == 1.0 { self.release } else { (self.release_ln / release_scale.max(0.05)).exp() };
+            self.env = r * self.env + (1.0 - r) * target;
+        }
+        self.env
+    }
+
     #[inline]
     pub fn follow(&mut self, target: f32) -> f32 {
         self.follow_with(target, 1.0)

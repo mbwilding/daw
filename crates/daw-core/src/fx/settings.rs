@@ -125,6 +125,10 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
         Builtin::Compressor(c) => {
             pick!(w, "Style", CompressorStyle, c.style);
             pick!(w, "Placement", Placement, c.placement);
+            pick!(w, "Character", CompCharacter, c.character);
+            pick!(w, "Oversampling", Oversampling, c.oversampling);
+            w.switch("Character after", &mut c.character_after);
+            w.switch("Auto threshold", &mut c.auto_threshold);
             w.switch("Auto release", &mut c.auto_release);
             w.switch("Auto gain", &mut c.auto_gain);
         }
@@ -200,10 +204,10 @@ mod tests {
     fn settings_read_and_write_by_their_place() {
         let mut b = Builtin::new("Compressor").unwrap();
         let s = b.settings();
-        assert_eq!(s.iter().map(|x| x.name).collect::<Vec<_>>(), ["Style", "Placement", "Auto release", "Auto gain"]);
-        assert!(s[2].is_switch() && !s[0].is_switch());
+        assert_eq!(s.iter().map(|x| x.name).collect::<Vec<_>>(), ["Style", "Placement", "Character", "Oversampling", "Character after", "Auto threshold", "Auto release", "Auto gain"]);
+        assert!(s[4].is_switch() && !s[0].is_switch());
         b.set_setting(0, 2);
-        b.set_setting(3, 1);
+        b.set_setting(7, 1);
         let Builtin::Compressor(c) = b else { panic!() };
         assert_eq!((c.style, c.auto_gain), (CompressorStyle::ALL[2], true));
         let mut f = Builtin::new("Filter").unwrap();

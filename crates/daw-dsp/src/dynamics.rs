@@ -1,9 +1,10 @@
 //! Compressor, gate, limiter and saturation, built from the parts in [`crate::detect`].
 
+use crate::deesser::Crossover;
 use crate::detect::{Ballistics, Curve, Detector, KeyFilter, Lookahead, TruePeak, db_fast, split, to_db};
 use crate::oversample::Oversampler;
 use crate::{coeff, db};
-use daw_core::fx::{self, CompressorStyle, DynamicsMode, LimiterStyle, Placement};
+use daw_core::fx::{self, CompCharacter as Character, CompressorStyle, DynamicsMode, LimiterStyle, Placement};
 
 /// How many dB a compressor turns a level down: nothing below the knee, `ratio` past it, and
 /// a smooth bend `knee` dB wide around the threshold.
@@ -13,7 +14,7 @@ pub fn compression_db(threshold: f32, ratio: f32, knee: f32, level_db: f32) -> f
 
 /// How a style reads the level and bends the timing: an averaging window, feedback from the
 /// output, extra knee, attack scaled, and how its release follows the gain.
-struct Character {
+struct Style {
     rms_ms: f32,
     feedback: bool,
     knee: f32,
@@ -30,24 +31,191 @@ enum Release {
     Lunge,
 }
 
-fn character(style: CompressorStyle) -> Character {
-    let c = |rms_ms, feedback, knee, attack, release| Character { rms_ms, feedback, knee, attack, release };
+fn style(style: CompressorStyle) -> Style {
+    let c = |rms_ms, feedback, knee, attack, release| Style { rms_ms, feedback, knee, attack, release };
     match style {
-        CompressorStyle::Clean => c(0.0, false, 0.0, 1.0, Release::Even),
+        CompressorStyle::Clean | CompressorStyle::Upward | CompressorStyle::ToTheMax => c(0.0, false, 0.0, 1.0, Release::Even),
+        CompressorStyle::Versatile => c(1.0, false, 2.0, 1.0, Release::Even),
+        CompressorStyle::Smooth => c(6.0, false, 6.0, 1.5, Release::Even),
+        CompressorStyle::Punch => c(0.0, false, 0.0, 3.0, Release::Even),
+        CompressorStyle::OptoElectric => c(2.0, true, 3.0, 1.2, Release::Opto),
+        CompressorStyle::VariMu => c(5.0, true, 18.0, 1.5, Release::Even),
         CompressorStyle::Classic => c(0.0, true, 0.0, 1.0, Release::Even),
         CompressorStyle::Opto => c(5.0, false, 6.0, 1.5, Release::Opto),
         CompressorStyle::Vocal => c(3.0, false, 8.0, 1.0, Release::Even),
         CompressorStyle::Mastering => c(20.0, false, 6.0, 1.0, Release::Even),
         CompressorStyle::Bus => c(10.0, true, 3.0, 1.0, Release::Even),
-        CompressorStyle::Punch => c(0.0, false, 0.0, 3.0, Release::Even),
         CompressorStyle::Pumping => c(0.0, false, 0.0, 1.0, Release::Lunge),
     }
 }
 
+/// The most an upward style lifts, in dB.
+const MOST_LIFT: f32 = 24.0;
+/// The peak level, of a steady tone, auto threshold measures against: at it, the threshold is as set.
+const AUTO_REFERENCE: f32 = -18.0;
+/// How long a lifting style holds each peak it hears, so it doesn't lift between the peaks
+/// of a wave.
+const LIFT_HOLD_MS: f32 = 20.0;
+/// The crossovers of the three band style.
+const BAND_SPLITS: [f32; 2] = [200.0, 3000.0];
+
+/// The gain change in dB for a level: turned down past the threshold, lifted below it, or both.
+#[derive(Clone, Copy, Default)]
+struct Shape {
+    down: Option<Curve>,
+    up: Option<Curve>,
+}
+
+impl Shape {
+    fn new(c: &fx::Compressor, threshold: f32, knee: f32) -> Shape {
+        let curve = |range| Curve { threshold, ratio: c.ratio.max(1.0), knee, range, mode: DynamicsMode::Compress };
+        Shape { down: c.style.lowers().then(|| curve(-c.range_db.max(0.0))), up: c.style.lifts().then(|| curve(c.range_db.clamp(0.0, MOST_LIFT))) }
+    }
+
+    #[inline]
+    fn gain(&self, level: f32) -> f32 {
+        self.down.map_or(0.0, |d| d.gain(level)) + self.up.map_or(0.0, |u| u.gain(level))
+    }
+
+    fn at(mut self, threshold: f32) -> Shape {
+        for c in [&mut self.down, &mut self.up].into_iter().flatten() {
+            c.threshold = threshold;
+        }
+        self
+    }
+}
+
+/// The gain change a compressor makes at a steady level, in dB, for drawing its curve.
+pub fn compressor_db(c: &fx::Compressor, level_db: f32) -> f32 {
+    Shape::new(c, c.threshold_db, c.knee_db.max(0.0) + style(c.style).knee).gain(level_db)
+}
+
+/// One band of the three band style: its own detector and timing.
+#[derive(Clone, Copy, Default)]
+struct Band {
+    detector: Detector,
+    env: [Ballistics; 2],
+}
+
+/// Splits a frame into low, mid and high parts that add back to it.
+#[derive(Clone, Copy, Default)]
+struct Splitter {
+    x: [Crossover; 3],
+}
+
+impl Splitter {
+    fn set(&mut self, rate: f32) {
+        self.x[0].set(BAND_SPLITS[0], rate);
+        self.x[1].set(BAND_SPLITS[1], rate);
+        self.x[2].set(BAND_SPLITS[1], rate);
+    }
+
+    #[inline]
+    fn run(&mut self, f: [f32; 2]) -> [[f32; 2]; 3] {
+        let (low, rest) = self.x[0].run(f);
+        let (mid, high) = self.x[1].run(rest);
+        let (a, b) = self.x[2].run(low);
+        [[a[0] + b[0], a[1] + b[1]], mid, high]
+    }
+}
+
+/// Colour before or after the gain change, at a higher rate when asked.
+struct Colour {
+    kind: Character,
+    drive: f32,
+    over: Oversampler,
+    /// One pole low pass state, per channel, for the bright character.
+    low: [f32; 2],
+    low_k: f32,
+}
+
+impl Colour {
+    fn new() -> Colour {
+        Colour { kind: Character::Off, drive: 1.0, over: Oversampler::new(1), low: [0.0; 2], low_k: 0.0 }
+    }
+
+    fn set(&mut self, c: &fx::Compressor, rate: f32) {
+        self.kind = c.character;
+        self.drive = db(c.drive_db);
+        let factor = c.oversampling.factor();
+        if self.over.factor() != factor {
+            self.over = Oversampler::new(factor);
+        }
+        self.low_k = 1.0 - (-std::f32::consts::TAU * 2500.0 / (rate * factor as f32)).exp();
+    }
+
+    fn on(&self) -> bool {
+        self.kind != Character::Off
+    }
+
+    fn latency(&self) -> usize {
+        if self.on() { self.over.latency() } else { 0 }
+    }
+
+    #[inline]
+    fn shape(kind: Character, d: f32, x: f32) -> f32 {
+        const B: f32 = 0.2;
+        let z = d * x;
+        match kind {
+            Character::Off => x,
+            Character::Tube | Character::Bright => (tanh(z + B) - tanh(B)) / (d * (1.0 - tanh(B) * tanh(B))),
+            Character::Diode => (if z > 0.0 { z / (1.0 + z) } else { tanh(1.4 * z) / 1.4 }) / d,
+        }
+    }
+
+    fn run(&mut self, f: [f32; 2]) -> [f32; 2] {
+        if !self.on() {
+            return f;
+        }
+        let (kind, d, k) = (self.kind, self.drive, self.low_k);
+        let low = &mut self.low;
+        for s in self.over.up(f).iter_mut() {
+            for c in 0..2 {
+                s[c] = if kind == Character::Bright {
+                    low[c] += k * (s[c] - low[c]);
+                    let high = s[c] - low[c];
+                    low[c] + Self::shape(kind, d, high)
+                } else {
+                    Self::shape(kind, d, s[c])
+                };
+            }
+        }
+        self.over.down()
+    }
+}
+
+/// A short delay of whole frames, to line the dry up with a coloured wet.
+#[derive(Default)]
+struct Align {
+    line: Vec<[f32; 2]>,
+    at: usize,
+}
+
+impl Align {
+    fn set(&mut self, frames: usize) {
+        if self.line.len() != frames {
+            self.line = vec![[0.0; 2]; frames];
+            self.at = 0;
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, f: [f32; 2]) -> [f32; 2] {
+        if self.line.is_empty() {
+            return f;
+        }
+        let out = std::mem::replace(&mut self.line[self.at], f);
+        self.at = (self.at + 1) % self.line.len();
+        out
+    }
+}
+
 pub struct Compressor {
-    curve: Curve,
+    shape: Shape,
+    threshold: f32,
     makeup: f32,
     mix: f32,
+    dry: f32,
     placement: Placement,
     feedback: bool,
     release: Release,
@@ -58,16 +226,25 @@ pub struct Compressor {
     /// A slow average of the gain change, for auto release.
     slow: f32,
     slow_coeff: f32,
+    /// The input's short term power and long term level in dB, for auto threshold.
+    auto: Option<[f32; 2]>,
+    auto_coeff: [f32; 2],
     look: Lookahead,
     last: [f32; 2],
+    bands: Option<Box<([Band; 3], Splitter, Splitter)>>,
+    colour: Colour,
+    after: bool,
+    align: [Align; 2],
 }
 
 impl Compressor {
     pub fn new(rate: f32) -> Self {
         Compressor {
-            curve: Curve::default(),
+            shape: Shape::default(),
+            threshold: 0.0,
             makeup: 0.0,
             mix: 1.0,
+            dry: 0.0,
             placement: Placement::Stereo,
             feedback: false,
             release: Release::Even,
@@ -77,31 +254,64 @@ impl Compressor {
             env: [Ballistics::default(); 2],
             slow: 0.0,
             slow_coeff: coeff(500.0, rate),
+            auto: None,
+            auto_coeff: [coeff(50.0, rate), coeff(1000.0, rate)],
             look: Lookahead::new(rate),
             last: [0.0; 2],
+            bands: None,
+            colour: Colour::new(),
+            after: false,
+            align: Default::default(),
         }
     }
 
     pub fn configure(&mut self, c: &fx::Compressor, rate: f32) {
-        let ch = character(c.style);
-        self.curve = Curve { threshold: c.threshold_db, ratio: c.ratio.max(1.0), knee: c.knee_db.max(0.0) + ch.knee, range: -c.range_db.max(0.0), mode: DynamicsMode::Compress };
-        let auto = if c.auto_gain { -self.curve.gain(-12.0) * 0.5 } else { 0.0 };
+        let st = style(c.style);
+        let (hold, peaks) = (c.hold_ms, if c.style.lifts() { LIFT_HOLD_MS } else { 0.0 });
+        self.threshold = c.threshold_db;
+        self.shape = Shape::new(c, c.threshold_db, c.knee_db.max(0.0) + st.knee);
+        let auto = if c.auto_gain { -self.shape.gain(-12.0) * 0.5 } else { 0.0 };
         self.makeup = c.makeup_db + auto;
-        self.mix = c.mix.clamp(0.0, 1.0);
+        self.mix = c.mix.clamp(0.0, 2.0);
+        self.dry = if c.dry_db <= fx::DRY_OFF { 0.0 } else { db(c.dry_db) };
         self.placement = c.placement;
-        self.feedback = ch.feedback;
-        self.release = ch.release;
+        self.feedback = st.feedback;
+        self.release = st.release;
         self.auto_release = c.auto_release;
-        self.detector.set(ch.rms_ms, c.link, rate);
+        self.detector.set(st.rms_ms, c.link, rate);
+        self.detector.hold_peaks(peaks, rate);
         self.key.set(c.key_low, c.key_high, rate);
         for e in &mut self.env {
-            e.set(c.attack_ms * ch.attack, c.release_ms, c.hold_ms, rate);
+            e.set(c.attack_ms * st.attack, c.release_ms, hold, rate);
+        }
+        if c.auto_threshold {
+            self.auto.get_or_insert([db(AUTO_REFERENCE - 3.0).powi(2), AUTO_REFERENCE]);
+        } else {
+            self.auto = None;
+        }
+        if c.style == CompressorStyle::ToTheMax {
+            let b = self.bands.get_or_insert_with(Default::default);
+            for band in &mut b.0 {
+                band.detector.set(st.rms_ms, c.link, rate);
+                band.detector.hold_peaks(peaks, rate);
+                for e in &mut band.env {
+                    e.set(c.attack_ms * st.attack, c.release_ms, hold, rate);
+                }
+            }
+            b.1.set(rate);
+            b.2.set(rate);
+        } else {
+            self.bands = None;
         }
         self.look.set(c.lookahead_ms, rate);
+        self.colour.set(c, rate);
+        self.after = c.character_after;
+        let lag = if self.after { self.colour.latency() } else { 0 };
+        self.align.iter_mut().for_each(|a| a.set(lag));
     }
 
     pub fn latency(&self) -> usize {
-        self.look.latency()
+        self.look.latency() + self.colour.latency()
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -110,41 +320,75 @@ impl Compressor {
 
     /// Compress `buf` by how loud `key` is, or `buf` itself without one.
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
-        let deepest = self.curve.range;
+        let deeper = self.mix.max(1.0);
+        let mix = self.mix.min(1.0);
+        let colour_first = self.colour.on() && !self.after;
+        let colour_last = self.colour.on() && self.after;
         for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let input = if colour_first { self.colour.run(*frame) } else { *frame };
             let heard = match key {
                 Some(k) => [k[2 * i], k[2 * i + 1]],
                 None if self.feedback => self.last,
-                None => split(self.placement, *frame).0,
+                None => split(self.placement, input).0,
             };
-            let levels = self.detector.level(self.key.run(heard));
-            let depth = self.env[0].env.min(self.env[1].env);
+            let heard = self.key.run(heard);
+            let shape = match self.auto.as_mut() {
+                Some([power, level]) => {
+                    let [fast, slow] = self.auto_coeff;
+                    *power = fast * *power + (1.0 - fast) * 0.5 * (heard[0] * heard[0] + heard[1] * heard[1]);
+                    let now = 10.0 * power.max(1e-12).log10() + 3.0;
+                    if now > -70.0 {
+                        *level = slow * *level + (1.0 - slow) * now;
+                    }
+                    self.shape.at(self.threshold + *level - AUTO_REFERENCE)
+                }
+                None => self.shape,
+            };
+            let depth = self.reduction_db();
             self.slow = self.slow_coeff * self.slow + (1.0 - self.slow_coeff) * depth;
             let mut scale = match self.release {
                 Release::Even => 1.0,
-                Release::Opto => 1.0 / (1.0 + -depth / 6.0),
-                Release::Lunge => 1.0 + -depth / 3.0,
+                Release::Opto => 1.0 / (1.0 + -depth.min(0.0) / 6.0),
+                Release::Lunge => 1.0 + -depth.min(0.0) / 3.0,
             };
             if self.auto_release {
                 scale *= (1.0 + (self.slow - depth).max(0.0) / 3.0).min(4.0) / (1.0 + (depth - self.slow).max(0.0) / 6.0);
             }
-            let mut g = [1.0f32; 2];
-            for c in 0..2 {
-                let target = self.curve.gain(levels[c]).max(deepest);
-                let env = self.env[c].follow_with(target, scale);
-                g[c] = if env > -1e-4 && self.makeup == 0.0 { 1.0 } else { db_fast(env + self.makeup) };
+            let (work, rest) = split(self.placement, self.look.push(input));
+            let mut wet = [0.0f32; 2];
+            if let Some(b) = self.bands.as_deref_mut() {
+                let (bands, hear, play) = b;
+                let parts = hear.run(heard);
+                let audio = play.run(work);
+                for (k, band) in bands.iter_mut().enumerate() {
+                    let levels = band.detector.level(parts[k]);
+                    for c in 0..2 {
+                        let env = band.env[c].follow_down(shape.gain(levels[c]), scale);
+                        wet[c] += audio[k][c] * db_fast(env * deeper + self.makeup);
+                    }
+                }
+                self.env[0].env = bands.iter().map(|b| b.env[0].env.min(b.env[1].env)).fold(0.0, f32::min);
+                self.env[1].env = self.env[0].env;
+            } else {
+                let levels = self.detector.level(heard);
+                for c in 0..2 {
+                    let env = self.env[c].follow_down(shape.gain(levels[c]), scale);
+                    let g = if env.abs() < 1e-4 && self.makeup == 0.0 { 1.0 } else { db_fast(env * deeper + self.makeup) };
+                    wet[c] = work[c] * g;
+                }
             }
-            let (work, rest) = split(self.placement, self.look.push(*frame));
-            let wet = [work[0] * g[0], work[1] * g[1]];
             self.last = wet;
+            let (wet, work, rest) = if colour_last { (self.colour.run(wet), self.align[0].push(work), self.align[1].push(rest)) } else { (wet, work, rest) };
             for c in 0..2 {
-                frame[c] = rest[c] + work[c] + (wet[c] - work[c]) * self.mix;
+                frame[c] = rest[c] + work[c] * (1.0 + self.dry) + (wet[c] - work[c]) * mix;
             }
         }
     }
 
+    /// The gain change now, in dB: below zero turning down, above it lifting.
     pub fn reduction_db(&self) -> f32 {
-        self.env[0].env.min(self.env[1].env)
+        let [a, b] = [self.env[0].env, self.env[1].env];
+        if a.abs() >= b.abs() { a } else { b }
     }
 }
 
@@ -519,6 +763,65 @@ mod tests {
         assert!((peak(&quiet[48_000..]) - 0.01).abs() < 0.001, "below the threshold it leaves the level alone");
     }
 
+    fn settle(c: &mut Compressor, amp: f32, freq: f32) -> f32 {
+        let mut buf = sine(freq, amp, 48_000);
+        c.process(&mut buf);
+        to_db(peak(&buf[48_000..]))
+    }
+
+    #[test]
+    fn upward_styles_lift_what_is_quiet() {
+        let mut up = compressor(|c| (c.style, c.range_db) = (CompressorStyle::Upward, 24.0));
+        let quiet = settle(&mut up, 0.01, 1000.0);
+        assert!((quiet + 25.0).abs() < 1.5, "20 dB under at 4:1 comes up 15: {quiet}");
+        assert!(settle(&mut up, 1.0, 1000.0).abs() < 0.5, "it leaves loud parts alone");
+
+        let mut max = compressor(|c| (c.style, c.range_db) = (CompressorStyle::ToTheMax, 12.0));
+        let loud = settle(&mut max, 1.0, 1000.0);
+        let quiet = settle(&mut max, 0.01, 1000.0);
+        assert!((loud + 12.0).abs() < 2.0 && (quiet + 28.0).abs() < 1.5, "both ways, each no further than the range: {loud} and {quiet}");
+        let mut flat = compressor(|c| (c.style, c.ratio) = (CompressorStyle::ToTheMax, 1.0));
+        for f in [80.0, 1000.0, 9000.0] {
+            assert!(settle(&mut flat, 0.5, f).abs() - 6.02 < 0.3, "its bands add back flat at {f} Hz");
+        }
+    }
+
+    #[test]
+    fn mix_past_full_and_dry_gain() {
+        let double = settle(&mut compressor(|c| c.mix = 2.0), 1.0, 200.0);
+        assert!((double + 30.0).abs() < 2.0, "200% turns down twice as far: {double}");
+        let parallel = settle(&mut compressor(|c| c.dry_db = -6.0), 1.0, 200.0);
+        assert!((parallel + 3.4).abs() < 1.0, "half the dry added back: {parallel}");
+        assert!((settle(&mut compressor(|c| c.dry_db = fx::DRY_OFF), 1.0, 200.0) + 15.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn character_colours_without_changing_quiet_levels() {
+        let mut tube = compressor(|c| (c.threshold_db, c.character, c.drive_db) = (0.0, Character::Tube, 12.0));
+        assert!((settle(&mut tube, 0.001, 1000.0) - to_db(0.001)).abs() < 0.3, "unity for small signals");
+        let mut buf = sine(1000.0, 0.7, 4800);
+        let dry = buf.clone();
+        tube.process(&mut buf);
+        let diff = buf.iter().zip(&dry).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(diff > 0.05, "loud parts bend: {diff}");
+        let over = compressor(|c| (c.character, c.oversampling) = (Character::Diode, fx::Oversampling::X4));
+        assert!(over.latency() > 0);
+        assert_eq!(compressor(|c| c.oversampling = fx::Oversampling::X4).latency(), 0, "nothing to oversample without a character");
+    }
+
+    #[test]
+    fn auto_threshold_compresses_quiet_and_loud_alike() {
+        let depth = |auto: bool, amp: f32| {
+            let mut c = compressor(|c| (c.auto_threshold, c.threshold_db) = (auto, -30.0));
+            let mut buf = sine(200.0, amp, 48_000 * 5);
+            c.process(&mut buf);
+            to_db(peak(&buf[2 * 48_000 * 4..])) - to_db(amp)
+        };
+        let (loud, quiet) = (depth(true, 1.0), depth(true, 0.01));
+        assert!(quiet < -3.0 && (loud - quiet).abs() < 2.0, "{loud} and {quiet}");
+        assert!(depth(false, 0.01).abs() < 0.5, "without it the quiet one is under the threshold");
+    }
+
     #[test]
     fn range_mix_and_lookahead_shape_the_compressor() {
         let settle = |c: &mut Compressor| {
@@ -538,7 +841,7 @@ mod tests {
         }
         ahead.process(&mut hit);
         assert!(hit[2 * 2240] < 0.9, "it is already turning down when the hit plays");
-        for style in CompressorStyle::ALL {
+        for style in CompressorStyle::ALL.into_iter().filter(|s| s.lowers()) {
             assert!(settle(&mut compressor(|c| c.style = style)) < -6.0, "{style:?} compresses");
         }
     }

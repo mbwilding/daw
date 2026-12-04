@@ -7,7 +7,7 @@ use crate::kit::{Gesture, stat};
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Oversampling, Placement};
+use daw_core::fx::{Builtin, CompCharacter, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Oversampling, Placement};
 use daw_dsp::detect::Curve;
 use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, el, row, text};
 
@@ -32,7 +32,7 @@ fn gate_curve(g: &Gate) -> Curve {
 /// The output level for an input level, both in dB, before makeup.
 fn transfer(b: &Builtin, x: f32) -> f32 {
     match b {
-        Builtin::Compressor(c) => x + daw_dsp::compression_db(c.threshold_db, c.ratio, c.knee_db, x).max(-c.range_db),
+        Builtin::Compressor(c) => x + daw_dsp::compressor_db(c, x),
         Builtin::Gate(g) if g.duck => x + g.range_db - gate_curve(g).gain(x),
         Builtin::Gate(g) => x + gate_curve(g).gain(x),
         Builtin::Limiter(l) => (x + l.gain_db).min(l.ceiling_db),
@@ -193,23 +193,29 @@ fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<Tra
     let set = move |label: &'static str, f: fn(&mut Compressor)| move |s: &mut State| change::<Compressor>(s, owner, slot, label, Gesture::Step, f);
     let style = picker("comp-style", &CompressorStyle::ALL, CompressorStyle::name, c.style, Some(CYAN()), move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Style", Gesture::Step, |c| c.style = v));
     let place = picker("comp-place", &Placement::ALL, Placement::name, c.placement, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Placement", Gesture::Step, |c| c.placement = v));
+    let character = picker("comp-character", &CompCharacter::ALL, CompCharacter::name, c.character, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Character", Gesture::Step, |c| c.character = v));
+    let oversampling = picker("comp-oversampling", &Oversampling::ALL, Oversampling::name, c.oversampling, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Oversampling", Gesture::Step, |c| c.oversampling = v));
     let top = bar(
         [
             style,
             place,
+            toggle("comp-auto-threshold", "Auto threshold", c.auto_threshold, CYAN(), "Move the threshold with the input's long term level", set("Auto threshold", |c| c.auto_threshold = !c.auto_threshold)),
             toggle("comp-auto-release", "Auto release", c.auto_release, CYAN(), "Release faster after short peaks and slower after long ones", set("Auto release", |c| c.auto_release = !c.auto_release)),
             toggle("comp-auto-gain", "Auto gain", c.auto_gain, CYAN(), "Make up for the gain the curve takes away", set("Auto gain", |c| c.auto_gain = !c.auto_gain)),
         ],
         key_bar(s, owner, slot),
     );
-    let cards = controls(
-        [
-            knob_group("Curve", owner, slot, b, [0, 1, 4, 6]),
-            knob_group("Timing", owner, slot, b, [2, 3, 7, 8]),
-            knob_group("Detector", owner, slot, b, [9, 10, 11]),
-            knob_group("Gain", owner, slot, b, [13, 5, 12]),
-        ],
-    );
+    let on = c.character != CompCharacter::Off;
+    let after = on.then(|| toggle("comp-after", "After", c.character_after, CYAN(), "Colour after compressing rather than before", set("Character after", |c| c.character_after = !c.character_after)));
+    let pickers = rune_ui::col().gap(6.0).w(170.0).child(character).child(oversampling).children(after);
+    let colour = group("Character", std::iter::once(pickers).chain(on.then(|| super::fxkit::knobs(owner, slot, b, [14])).into_iter().flatten()));
+    let cards = controls([
+        knob_group("Curve", owner, slot, b, [0, 1, 4, 6]),
+        knob_group("Timing", owner, slot, b, [2, 3, 7, 8]),
+        knob_group("Detector", owner, slot, b, [9, 10, 11]),
+        knob_group("Gain", owner, slot, b, [13, 5, 12, 15]),
+        colour,
+    ]);
     (top, cards)
 }
 

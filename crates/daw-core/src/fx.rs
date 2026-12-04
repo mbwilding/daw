@@ -635,6 +635,20 @@ pub enum CompressorStyle {
     /// Peak detection, even timing: does what the knobs say.
     #[default]
     Clean,
+    /// A little averaging and knee, for most things.
+    Versatile,
+    /// Averaged level and a slow, soft attack.
+    Smooth,
+    /// Lets the start of each hit through before clamping down.
+    Punch,
+    /// Lifts what is under the threshold instead of turning down what is over it.
+    Upward,
+    /// Three bands, each turned down above the threshold and lifted below it.
+    ToTheMax,
+    /// Feedback and a release that slows as it deepens, like a light and a photocell.
+    OptoElectric,
+    /// Feedback and a knee so wide the ratio grows with the level, like a valve.
+    VariMu,
     /// Feedback from the output, as older hardware did.
     Classic,
     /// Releases slower the more it has compressed, like an optical cell.
@@ -645,25 +659,81 @@ pub enum CompressorStyle {
     Mastering,
     /// Feedback with averaged level, to glue a group together.
     Bus,
-    /// Lets the start of each hit through before clamping down.
-    Punch,
     /// Release that lunges back, for audible pumping.
     Pumping,
 }
 
 impl CompressorStyle {
-    pub const ALL: [CompressorStyle; 8] = [Self::Clean, Self::Classic, Self::Opto, Self::Vocal, Self::Mastering, Self::Bus, Self::Punch, Self::Pumping];
+    pub const ALL: [CompressorStyle; 14] = [
+        Self::Clean,
+        Self::Versatile,
+        Self::Smooth,
+        Self::Punch,
+        Self::Upward,
+        Self::ToTheMax,
+        Self::OptoElectric,
+        Self::VariMu,
+        Self::Classic,
+        Self::Opto,
+        Self::Vocal,
+        Self::Mastering,
+        Self::Bus,
+        Self::Pumping,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Clean => "Clean",
+            Self::Versatile => "Versatile",
+            Self::Smooth => "Smooth",
+            Self::Punch => "Punch",
+            Self::Upward => "Upward",
+            Self::ToTheMax => "To the max",
+            Self::OptoElectric => "Opto electric",
+            Self::VariMu => "Variable mu",
             Self::Classic => "Classic",
             Self::Opto => "Opto",
             Self::Vocal => "Vocal",
             Self::Mastering => "Mastering",
             Self::Bus => "Bus",
-            Self::Punch => "Punch",
             Self::Pumping => "Pumping",
+        }
+    }
+
+    /// Whether it lifts quiet parts: alone, or as well as turning loud ones down.
+    pub fn lifts(self) -> bool {
+        matches!(self, Self::Upward | Self::ToTheMax)
+    }
+
+    /// Whether it turns loud parts down.
+    pub fn lowers(self) -> bool {
+        self != Self::Upward
+    }
+}
+
+/// Colour a compressor adds, driven before or after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CompCharacter {
+    #[default]
+    Off,
+    /// Even, warm harmonics.
+    Tube,
+    /// Odd, harder harmonics, uneven between the halves of the wave.
+    Diode,
+    /// Harmonics from the top end only.
+    Bright,
+}
+
+impl CompCharacter {
+    pub const ALL: [CompCharacter; 4] = [CompCharacter::Off, CompCharacter::Tube, CompCharacter::Diode, CompCharacter::Bright];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CompCharacter::Off => "No character",
+            CompCharacter::Tube => "Tube",
+            CompCharacter::Diode => "Diode",
+            CompCharacter::Bright => "Bright",
         }
     }
 }
@@ -865,6 +935,36 @@ pub struct Compressor {
     pub auto_gain: bool,
     #[serde(default)]
     pub input_db: f32,
+    #[serde(default)]
+    pub character: CompCharacter,
+    /// How hard the character is driven.
+    #[serde(default = "six")]
+    pub drive_db: f32,
+    /// Colour after compressing rather than before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub character_after: bool,
+    /// Move the threshold with the input's long term level, so it compresses about as much
+    /// when the level changes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_threshold: bool,
+    /// The dry signal added back at its own level, parallel compression in one knob. The
+    /// bottom of its range is off.
+    #[serde(default = "dry_off")]
+    pub dry_db: f32,
+    /// Runs the character at a higher rate, so its harmonics don't fold back.
+    #[serde(default)]
+    pub oversampling: Oversampling,
+}
+
+fn six() -> f32 {
+    6.0
+}
+
+/// The bottom of the dry level's range, where it's off.
+pub const DRY_OFF: f32 = -60.0;
+
+fn dry_off() -> f32 {
+    DRY_OFF
 }
 
 impl Default for Compressor {
@@ -888,6 +988,12 @@ impl Default for Compressor {
             mix: 1.0,
             auto_gain: false,
             input_db: 0.0,
+            character: CompCharacter::Off,
+            drive_db: six(),
+            character_after: false,
+            auto_threshold: false,
+            dry_db: DRY_OFF,
+            oversampling: Oversampling::Off,
         }
     }
 }
@@ -1223,12 +1329,12 @@ const KEY_HIGH: Param = p("Key high cut", 10.0, 30_000.0, 30_000.0, Unit::Hz, tr
 const LINK: Param = p("Link", 0.0, 1.0, 1.0, Unit::Percent, false);
 const MIX: Param = p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false);
 
-const COMPRESSOR: [Param; 14] = [
+const COMPRESSOR: [Param; 16] = [
     p("Threshold", -60.0, 0.0, -18.0, Unit::Db, false),
     p("Ratio", 1.0, 20.0, 4.0, Unit::Ratio, true),
-    p("Attack", 0.1, 200.0, 10.0, Unit::Ms, true),
+    p("Attack", 0.005, 250.0, 10.0, Unit::Ms, true),
     p("Release", 5.0, 2000.0, 120.0, Unit::Ms, true),
-    p("Knee", 0.0, 24.0, 6.0, Unit::Db, false),
+    p("Knee", 0.0, 72.0, 6.0, Unit::Db, false),
     p("Makeup", 0.0, 24.0, 0.0, Unit::Db, false),
     p("Range", 0.0, 60.0, 60.0, Unit::Db, false),
     p("Hold", 0.0, 500.0, 0.0, Unit::Ms, false),
@@ -1236,8 +1342,10 @@ const COMPRESSOR: [Param; 14] = [
     KEY_LOW,
     KEY_HIGH,
     LINK,
-    MIX,
+    p("Mix", 0.0, 2.0, 1.0, Unit::Percent, false),
     INPUT,
+    p("Drive", 0.0, 24.0, 6.0, Unit::Db, false),
+    p("Dry", DRY_OFF, 12.0, DRY_OFF, Unit::Db, false),
 ];
 const GATE: [Param; 14] = [
     p("Threshold", -80.0, 0.0, -45.0, Unit::Db, false),
@@ -1446,6 +1554,8 @@ impl Builtin {
                 &mut c.link,
                 &mut c.mix,
                 &mut c.input_db,
+                &mut c.drive_db,
+                &mut c.dry_db,
             ]
             .into_iter()
             .nth(i),

@@ -1660,6 +1660,19 @@ pub fn run(options: Options) {
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
             ("fx-compressor", |s| builtin_scene(s, "Compressor")),
+            ("fx-compressor-character", |s| {
+                builtin_scene(s, "Compressor");
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Compressor(c)) = fx[0].builtin.as_mut() {
+                    c.style = daw_core::fx::CompressorStyle::ToTheMax;
+                    c.character = daw_core::fx::CompCharacter::Tube;
+                    c.oversampling = daw_core::fx::Oversampling::X4;
+                    c.auto_threshold = true;
+                    c.dry_db = -12.0;
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+            }),
             ("fx-gate", |s| builtin_scene(s, "Gate")),
             ("fx-modulation", |s| mod_scene(s, 0)),
             ("fx-modulation-controls", |s| {
