@@ -53,6 +53,8 @@ pub struct LiveTake {
     pub track: TrackId,
     pub start: i64,
     pub peaks: Vec<[f32; 2]>,
+    /// The file it's being written to.
+    pub path: Option<PathBuf>,
 }
 
 pub type Live = Arc<Mutex<Vec<LiveTake>>>;
@@ -313,7 +315,7 @@ impl Writer {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.clear();
         for lane in &mut self.lanes {
-            live.push(LiveTake { track: lane.target.track, start: pos, peaks: Vec::new() });
+            live.push(LiveTake { track: lane.target.track, start: pos, peaks: Vec::new(), path: None });
             lane.peak = [0.0; 2];
             lane.count = 0;
             lane.fresh.clear();
@@ -328,6 +330,10 @@ impl Writer {
                 wav.write_sample(0.0f32).map_err(std::io::Error::other)?;
             }
             lane.open = Some((path, wav));
+        }
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        for (take, lane) in live.iter_mut().zip(&self.lanes) {
+            take.path = lane.open.as_ref().map(|(p, _)| p.clone());
         }
         Ok(())
     }

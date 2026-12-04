@@ -74,7 +74,14 @@ pub enum Msg {
     /// A guest asks the host for files the project uses, by the host's paths.
     Need { paths: Vec<PathBuf> },
     /// Part of a file, in the bytes that come with it. `key` names the file across its parts.
-    Part { key: String, name: String, done: bool },
+    Part {
+        key: String,
+        name: String,
+        done: bool,
+        /// Write over the file from here rather than add to its end, as for a header finished last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<u64>,
+    },
     /// The host keeps a guest's file, sent under `key`, at `path`.
     Stored { key: String, path: PathBuf },
     /// The render a guest plays for a track in place of effects it can't run, or none.

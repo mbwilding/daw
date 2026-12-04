@@ -2067,7 +2067,7 @@ pub fn run(options: Options) {
                         [-v * 0.94, v]
                     })
                     .collect();
-                *s.live.lock().unwrap() = vec![daw_engine::LiveTake { track: vocal, start: (12.0 * rate) as i64, peaks }];
+                *s.live.lock().unwrap() = vec![daw_engine::LiveTake { track: vocal, start: (12.0 * rate) as i64, peaks, path: None }];
             }),
         ],
         setup: Some(setup),

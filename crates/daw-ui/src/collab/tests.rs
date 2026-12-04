@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 fn tick_until(people: &mut [&mut State], what: &str, done: impl Fn(&[&mut State]) -> bool) {
@@ -153,4 +154,32 @@ fn three_people_see_each_others_changes_and_who_is_there() {
     tick_until(&mut [&mut host, &mut one, &mut two], "the second guest to hear the first", |p| p[2].project.tracks[0].pan == -0.5 && p[2].collab.as_ref().unwrap().presence.get(&1).is_some_and(|x| x.playhead == 3.0));
     two.leave_session();
     tick_until(&mut [&mut host, &mut one, &mut two], "the others to see them go", |p| p[0].collab.as_ref().unwrap().people.len() == 2 && p[1].collab.as_ref().unwrap().people.len() == 2);
+}
+
+#[test]
+fn a_take_reaches_the_host_while_it_records_and_ends_whole() {
+    let (mut host, mut guest) = session();
+    let b = host.project.tracks[1].id;
+    let whole = std::fs::read(wav("whole.wav", 0.3)).unwrap();
+    let path = wav("take.wav", 0.01);
+    let mut growing = whole[..whole.len() / 2].to_vec();
+    growing[4..8].copy_from_slice(&[0; 4]);
+    std::fs::write(&path, &growing).unwrap();
+    {
+        let c = guest.collab.as_mut().unwrap();
+        let Role::Guest { conn: Some(conn), .. } = &c.role else { panic!("joined") };
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        c.streams.insert(path.clone(), done.clone());
+        c.uploading.insert(path.clone());
+        stream_file(conn.clone(), path.clone(), done);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&whole[whole.len() / 2..]).unwrap();
+    let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.write_all(&whole[..64]).unwrap();
+    drop(f);
+    guest.edit("Record", Edit::InsertItem { track: b, index: 0, item: Box::new(daw_core::Item::audio(path.clone(), 0.0, 0.3)) });
+    tick_until(&mut [&mut host, &mut guest], "the take on the host", |p| p[0].project.track(b).is_some_and(|t| !t.items.is_empty()));
+    let kept = host.project.track(b).unwrap().items[0].audio_path().unwrap().to_path_buf();
+    assert_eq!(std::fs::read(&kept).unwrap(), whole, "what was sent as it grew, with its finished header, is the whole take");
 }

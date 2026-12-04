@@ -6,7 +6,7 @@
 use super::proto::{Hello, Msg};
 use rune_ui::Waker;
 use snow::{Builder, StatelessTransportState};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -204,7 +204,7 @@ fn read_loop(mut r: Reader, peer: u16, sink: Sink, events: Sender<Event>, wake: 
             Ok(p) => p,
             Err(e) => break e.to_string(),
         };
-        if let Msg::Part { key, name, done } = &msg {
+        if let Msg::Part { key, name, done, at } = &msg {
             if !files.contains_key(key) {
                 let _ = std::fs::create_dir_all(&sink.dir);
                 let part = sink.dir.join(format!("{}.part", &blake3::hash(key.as_bytes()).to_hex()[..16]));
@@ -215,10 +215,14 @@ fn read_loop(mut r: Reader, peer: u16, sink: Sink, events: Sender<Event>, wake: 
                     Err(e) => break format!("couldn't keep a file: {e}"),
                 }
             }
-            if let Some((_, f)) = files.get_mut(key)
-                && let Err(e) = f.write_all(&bin)
-            {
-                break format!("couldn't write a file: {e}");
+            if let Some((_, f)) = files.get_mut(key) {
+                let wrote = match at {
+                    Some(at) => f.seek(SeekFrom::Start(*at)).and_then(|_| f.write_all(&bin)).and_then(|()| f.seek(SeekFrom::End(0)).map(|_| ())),
+                    None => f.write_all(&bin),
+                };
+                if let Err(e) = wrote {
+                    break format!("couldn't write a file: {e}");
+                }
             }
             if *done && let Some((part, f)) = files.remove(key) {
                 drop(f);

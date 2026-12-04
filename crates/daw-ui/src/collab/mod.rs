@@ -85,6 +85,8 @@ pub struct Collab {
     host_of: HashMap<PathBuf, PathBuf>,
     asked: HashSet<PathBuf>,
     uploading: HashSet<PathBuf>,
+    /// Takes being sent to the host as they record, each told when its file is finished.
+    streams: HashMap<PathBuf, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub live: Vec<RemoteLive>,
     live_sent: HashMap<TrackId, usize>,
     pub status: String,
@@ -114,6 +116,7 @@ impl Collab {
             host_of: HashMap::new(),
             asked: HashSet::new(),
             uploading: HashSet::new(),
+            streams: HashMap::new(),
             live: Vec::new(),
             live_sent: HashMap::new(),
             status: String::new(),
@@ -430,7 +433,9 @@ impl State {
             let unknown: Vec<PathBuf> = paths.into_iter().filter(|p| !c.host_of.contains_key(p)).collect();
             if !unknown.is_empty() {
                 for p in unknown {
-                    if p.is_file() && c.uploading.insert(p.clone()) {
+                    if let Some(done) = c.streams.get(&p) {
+                        done.store(true, std::sync::atomic::Ordering::Relaxed);
+                    } else if p.is_file() && c.uploading.insert(p.clone()) {
                         uploads.push(p);
                     } else if !p.is_file() {
                         c.host_of.insert(p.clone(), p.clone());
@@ -767,6 +772,15 @@ impl State {
             return;
         }
         let Ok(live) = self.live.lock() else { return };
+        if let Role::Guest { conn: Some(conn), .. } = &c.role {
+            for path in live.iter().filter_map(|t| t.path.as_ref()) {
+                if !c.streams.contains_key(path) && c.uploading.insert(path.clone()) {
+                    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    c.streams.insert(path.clone(), done.clone());
+                    stream_file(conn.clone(), path.clone(), done);
+                }
+            }
+        }
         for take in live.iter() {
             let sent = c.live_sent.entry(take.track).or_insert(0);
             if take.peaks.len() <= *sent {
@@ -815,9 +829,46 @@ fn send_file(conn: Conn, path: PathBuf, key: String) {
         let mut buf = vec![0u8; PART];
         loop {
             let n: usize = f.read(&mut buf).unwrap_or_default();
-            if !conn.send_bulk(Msg::Part { key: key.clone(), name: name.clone(), done: n == 0 }, buf[..n].to_vec()) || n == 0 {
+            if !conn.send_bulk(Msg::Part { key: key.clone(), name: name.clone(), done: n == 0, at: None }, buf[..n].to_vec()) || n == 0 {
                 return;
             }
+        }
+    });
+}
+
+/// Send a file as it's written, then, once `done` says it's finished, the rest and its start
+/// again, where a WAV file's header is completed last. Gives up if the file goes or stops
+/// growing for long without finishing, as a take thrown away does.
+fn stream_file(conn: Conn, path: PathBuf, done: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let _ = std::thread::Builder::new().name("collab-stream".into()).spawn(move || {
+        use std::io::{Read, Seek, SeekFrom};
+        let key = path.to_string_lossy().into_owned();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "take.wav".into());
+        let part = |bin: Vec<u8>, done: bool, at: Option<u64>| conn.send_bulk(Msg::Part { key: key.clone(), name: name.clone(), done, at }, bin);
+        let Ok(mut f) = std::fs::File::open(&path) else { return };
+        let mut buf = vec![0u8; PART];
+        let mut idle = std::time::Instant::now();
+        loop {
+            let finishing = done.load(std::sync::atomic::Ordering::Relaxed);
+            let n: usize = f.read(&mut buf).unwrap_or_default();
+            if n > 0 {
+                idle = std::time::Instant::now();
+                if !part(buf[..n].to_vec(), false, None) {
+                    return;
+                }
+                continue;
+            }
+            if finishing {
+                let mut head = vec![0u8; 4096];
+                let k = f.seek(SeekFrom::Start(0)).and_then(|_| f.read(&mut head)).unwrap_or_default();
+                head.truncate(k);
+                let _ = part(head, false, Some(0)) && part(Vec::new(), true, None);
+                return;
+            }
+            if !path.is_file() || idle.elapsed() > std::time::Duration::from_secs(300) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
         }
     });
 }
