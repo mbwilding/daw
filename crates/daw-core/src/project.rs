@@ -92,15 +92,18 @@ pub struct FxSlot {
     /// The track whose sound drives a compressor or gate in place of its own, as a sidechain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechain: Option<TrackId>,
+    /// A built-in's modulation sources and where they go.
+    #[serde(default, skip_serializing_if = "crate::modulation::Modulation::is_empty")]
+    pub modulation: crate::modulation::Modulation,
 }
 
 impl FxSlot {
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None, sidechain: None }
+        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None, sidechain: None, modulation: Default::default() }
     }
 
     pub fn plugin(name: impl Into<String>, format: PluginFormat, plugin: crate::plugin::PluginRef) -> Self {
-        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin), sidechain: None }
+        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin), sidechain: None, modulation: Default::default() }
     }
 
     /// Give each slot in a chain without an id, or sharing one, an id of its own.

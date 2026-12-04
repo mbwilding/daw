@@ -435,7 +435,8 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     };
     let Some(f) = s.chain(owner).get(k) else { return el() };
     s.lives.fx_graph.set([0.0, -60.0, 0.0]);
-    let body = match &f.builtin {
+    let view = super::fxkit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out };
+    let body = super::fxkit::with_modulation(view, || match &f.builtin {
         None => {
             let title = row()
                 .gap(8.0)
@@ -451,7 +452,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(b @ Builtin::Delay(_)) => super::space::delay(s, owner, k, b),
         Some(b @ Builtin::Reverb(_)) => super::space::reverb(s, owner, k, b),
         Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
-    };
+    });
     col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)
 }
 

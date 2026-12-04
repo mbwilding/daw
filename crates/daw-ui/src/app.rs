@@ -52,6 +52,12 @@ pub struct State {
     pub fx_grab: Option<(u8, daw_core::Builtin)>,
     /// What to put back when the mouse lets go of listening to part of an effect.
     pub fx_listen: Option<daw_core::Edit>,
+    /// The modulation source shown in place of the effect's controls.
+    pub mod_tab: Option<usize>,
+    /// The LFO step selected in the step editor.
+    pub mod_step: Option<usize>,
+    /// The focused effect's modulation sources' outputs, two to a source.
+    pub mod_out: [f32; 2 * daw_core::modulation::SOURCES],
     pub mb_band: Option<usize>,
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub sat_band: Option<usize>,
@@ -211,6 +217,9 @@ impl State {
             eq_grab: None,
             fx_grab: None,
             fx_listen: None,
+            mod_tab: None,
+            mod_step: None,
+            mod_out: [0.0; 2 * daw_core::modulation::SOURCES],
             mb_band: None,
             mb_grab: None,
             sat_band: None,
@@ -1048,6 +1057,18 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let analysis = engine.analysis().clone();
     engine.watch(watch);
     let changes = engine.changes();
+    let modulated = watch.is_some_and(|(track, slot)| {
+        let chain = match track {
+            Some(t) => s.project.tracks.get(t).map_or(&[][..], |t| &t.fx),
+            None => &s.project.master.fx,
+        };
+        chain.get(slot).is_some_and(|f| !f.modulation.is_empty())
+    });
+    let mod_out = if modulated { engine.mod_outputs() } else { [0.0; 2 * daw_core::modulation::SOURCES] };
+    if mod_out.iter().zip(&s.mod_out).any(|(a, b)| (a - b).abs() > 0.004) {
+        s.mod_out = mod_out;
+        rebuild = true;
+    }
     let watched_input = engine.watched_input();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
@@ -1205,6 +1226,28 @@ const HEADLESS_FLAGS: [&str; 8] = ["--snap", "--trace", "--tree", "--frames", "-
 
 /// One built-in on the bass, open in the FX tab, with a drum loop's level and gain changes
 /// played into its displays.
+fn mod_scene(s: &mut State, tab: usize) {
+    use daw_core::modulation::{ModTarget, SourceKind, StepCurve};
+    builtin_scene(s, "Compressor");
+    let id = Some(s.project.tracks[1].id);
+    crate::views::modulation::change(s, id, 0, "Modulate", crate::kit::Gesture::Step, |m| {
+        let lfo = m.add(SourceKind::new("LFO").unwrap()).unwrap();
+        if let SourceKind::Lfo(l) = &mut m.sources[lfo].kind {
+            l.steps = [0.8, -0.2, 0.5, -0.9, 0.3, -0.5].iter().map(|&v| daw_core::modulation::Step { value: v, curve: StepCurve::Sine, glide: 0.4, random: false }).collect();
+            l.sync = Some(0.25);
+        }
+        let env = m.add(SourceKind::new("Envelope").unwrap()).unwrap();
+        m.add(SourceKind::new("XY").unwrap());
+        m.connect(lfo, 0, ModTarget::Param(0));
+        m.connect(lfo, 0, ModTarget::Param(1));
+        m.connect(env, 0, ModTarget::Param(3));
+    });
+    s.mod_tab = Some(tab);
+    s.mod_step = Some(2);
+    s.mod_out[0] = 0.45;
+    s.mod_out[2] = 0.7;
+}
+
 fn builtin_scene(s: &mut State, kind: &str) {
     crate::demo::items(s);
     let id = s.project.tracks[1].id;
@@ -1500,6 +1543,12 @@ pub fn run(options: Options) {
             ("fx", fx_scene),
             ("fx-compressor", |s| builtin_scene(s, "Compressor")),
             ("fx-gate", |s| builtin_scene(s, "Gate")),
+            ("fx-modulation", |s| mod_scene(s, 0)),
+            ("fx-modulation-controls", |s| {
+                mod_scene(s, 0);
+                s.mod_tab = None;
+            }),
+            ("fx-modulation-envelope", |s| mod_scene(s, 1)),
             ("fx-limiter", |s| builtin_scene(s, "Limiter")),
             ("fx-saturation", |s| {
                 builtin_scene(s, "Saturation");

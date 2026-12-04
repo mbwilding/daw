@@ -10,6 +10,7 @@ mod dynamics;
 mod eqphase;
 mod fir;
 mod mbphase;
+pub mod modulate;
 mod multiband;
 mod oversample;
 mod saturate;
@@ -30,7 +31,11 @@ pub const METERS: usize = daw_core::fx::EQ_BANDS;
 
 /// One built-in effect, ready to run at a sample rate and tempo.
 pub struct Fx {
-    settings: Builtin,
+    /// What the effect runs with: its own settings with modulation added.
+    running: Builtin,
+    /// Its own settings, as edited and automated.
+    base: Builtin,
+    mods: Option<Box<modulate::Modulator>>,
     rate: f32,
     bpm: f32,
     kind: Kind,
@@ -81,17 +86,55 @@ impl Fx {
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
         };
         let (input, output) = settings.gains();
-        let mut fx = Fx { settings: *settings, rate, bpm, kind, input: db(input), output: db(output) };
+        let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input: db(input), output: db(output) };
         fx.configure(settings);
         fx
     }
 
+    /// Give the effect modulation, or take it away when `m` has no sources.
+    pub fn modulate(&mut self, m: &daw_core::modulation::Modulation) {
+        self.mods = (!m.is_empty()).then(|| Box::new(modulate::Modulator::new(m, self.rate)));
+    }
+
+    /// Take the modulator in `new`, carrying the running one's state over, and leave the old one
+    /// there to be freed off the audio thread. Never allocates.
+    pub fn swap_modulation(&mut self, new: &mut Option<Box<modulate::Modulator>>) {
+        if let (Some(n), Some(old)) = (new.as_deref_mut(), self.mods.as_deref()) {
+            n.adopt(old);
+        }
+        std::mem::swap(&mut self.mods, new);
+        let base = self.base;
+        self.configure(&base);
+    }
+
+    /// The modulation sources' outputs after the last block.
+    pub fn mod_outputs(&self) -> Option<&[[f32; 2]; daw_core::modulation::SOURCES]> {
+        self.mods.as_deref().map(|m| m.outputs())
+    }
+
+    /// Its own settings, before modulation.
     pub fn settings(&self) -> &Builtin {
-        &self.settings
+        &self.base
+    }
+
+    /// What it last ran with, modulation included.
+    pub fn applied(&self) -> &Builtin {
+        &self.running
     }
 
     /// Apply new settings of the same kind, keeping the running state.
     pub fn configure(&mut self, settings: &Builtin) {
+        self.base = *settings;
+        match self.mods.as_deref() {
+            Some(m) => {
+                let applied = m.apply(settings);
+                self.apply(&applied);
+            }
+            None => self.apply(settings),
+        }
+    }
+
+    fn apply(&mut self, settings: &Builtin) {
         let (rate, bpm) = (self.rate, self.bpm);
         match (&mut self.kind, settings) {
             (Kind::Eq(k), Builtin::Eq(s)) => k.configure(s, rate),
@@ -105,21 +148,65 @@ impl Fx {
             (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
             _ => return,
         }
-        self.settings = *settings;
+        self.running = *settings;
     }
 
     /// Take over `old`'s running state when it is the same kind of effect at the same rate
     /// and tempo, keeping this one's settings. `old` is left with this one's fresh state.
     pub fn adopt(&mut self, old: &mut Fx) -> bool {
-        let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.rate == old.rate && self.bpm == old.bpm && self.settings.layout() == old.settings.layout();
+        let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.rate == old.rate && self.bpm == old.bpm && self.running.layout() == old.running.layout();
         if same {
-            let settings = self.settings;
+            let settings = self.base;
             std::mem::swap(&mut self.kind, &mut old.kind);
             std::mem::swap(&mut self.input, &mut old.input);
             std::mem::swap(&mut self.output, &mut old.output);
+            if let (Some(new), Some(old)) = (self.mods.as_deref_mut(), old.mods.as_deref()) {
+                new.adopt(old);
+            }
             self.configure(&settings);
         }
         same
+    }
+
+    /// Run a block, with the MIDI that arrived in it (frame, message) and where the song is,
+    /// updating modulation every [`modulate::CHUNK`] frames.
+    pub fn run_block(&mut self, buf: &mut [f32], key: Option<&[f32]>, events: impl IntoIterator<Item = (u32, [u8; 3])>, ctx: modulate::Ctx) {
+        let Some(mut mods) = self.mods.take() else {
+            return match key {
+                Some(key) => self.process_keyed(buf, key),
+                None => self.process(buf),
+            };
+        };
+        let frames = buf.len() / 2;
+        let mut events = events.into_iter().peekable();
+        let mut at = 0;
+        while at < frames {
+            let n = (frames - at).min(modulate::CHUNK);
+            while let Some(&(frame, msg)) = events.peek() {
+                if frame as usize >= at + n {
+                    break;
+                }
+                mods.message(msg);
+                events.next();
+            }
+            let chunk = &mut buf[at * 2..(at + n) * 2];
+            let key = key.map(|k| &k[at * 2..(at + n) * 2]);
+            let beats = ctx.beats + at as f64 / self.rate as f64 * ctx.bpm as f64 / 60.0;
+            mods.tick(chunk, key, &modulate::Ctx { beats, ..ctx }, n);
+            let applied = mods.apply(&self.base);
+            if applied != self.running {
+                self.apply(&applied);
+            }
+            match key {
+                Some(key) => self.process_keyed(chunk, key),
+                None => self.process(chunk),
+            }
+            at += n;
+        }
+        for (_, msg) in events {
+            mods.message(msg);
+        }
+        self.mods = Some(mods);
     }
 
     /// Run the effect with `key` driving its detector, for the effects that take one.
@@ -127,7 +214,7 @@ impl Fx {
         if !matches!(self.kind, Kind::Compressor(_) | Kind::Gate(_) | Kind::Eq(_) | Kind::Multiband(_)) {
             return self.process(buf);
         }
-        let (input, output) = self.settings.gains();
+        let (input, output) = self.running.gains();
         ramp(buf, &mut self.input, db(input));
         match &mut self.kind {
             Kind::Compressor(k) => k.process_keyed(buf, Some(key)),
@@ -140,7 +227,7 @@ impl Fx {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        let (input, output) = self.settings.gains();
+        let (input, output) = self.running.gains();
         ramp(buf, &mut self.input, db(input));
         self.run(buf);
         ramp(buf, &mut self.output, db(output));

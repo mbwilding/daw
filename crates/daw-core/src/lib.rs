@@ -13,6 +13,7 @@ pub mod gather;
 pub mod instrument;
 pub mod layout;
 pub mod mix;
+pub mod modulation;
 pub mod plugin;
 pub mod project;
 pub mod scale;

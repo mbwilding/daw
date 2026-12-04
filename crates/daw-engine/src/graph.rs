@@ -155,6 +155,7 @@ pub struct Mix {
     pub generation: u64,
     pub master: [f32; 2],
     pub master_fx: Vec<Option<daw_core::Builtin>>,
+    pub master_mods: Vec<Modulation>,
     /// By track index.
     pub nodes: Vec<NodeMix>,
 }
@@ -168,10 +169,30 @@ pub struct NodeMix {
     pub sends: Vec<(usize, [f32; 2])>,
     /// Each chain slot's built-in settings.
     pub fx: Vec<Option<daw_core::Builtin>>,
+    /// Each chain slot's modulation, where it changed.
+    pub mods: Vec<Modulation>,
+}
+
+/// A slot's modulation as a [`Mix`] carries it: a new modulator, or none to take it away.
+pub enum Modulation {
+    Same,
+    New(Option<Box<daw_dsp::modulate::Modulator>>),
+}
+
+fn modulations(slots: &[daw_core::FxSlot], before: &[daw_core::FxSlot], rate: f32) -> Vec<Modulation> {
+    slots
+        .iter()
+        .enumerate()
+        .map(|(k, s)| match before.get(k) {
+            Some(b) if b.modulation == s.modulation => Modulation::Same,
+            _ => Modulation::New((!s.modulation.is_empty()).then(|| Box::new(daw_dsp::modulate::Modulator::new(&s.modulation, rate)))),
+        })
+        .collect()
 }
 
 impl Mix {
-    pub fn new(project: &Project, generation: u64) -> Mix {
+    /// The settings `project` carries; modulators are built only where they differ from `before`.
+    pub fn new(project: &Project, before: &Project, generation: u64, rate: f32) -> Mix {
         let gains = |db: f32, pan: f32| {
             let g = mix::db_to_gain(db);
             let [l, r] = mix::pan_gains(pan);
@@ -186,18 +207,21 @@ impl Mix {
                 pan: t.pan,
                 sends: t.sends.iter().filter(|s| !s.mute).filter_map(|s| Some((project.index_of(s.to)?, gains(s.level_db, s.pan)))).collect(),
                 fx: t.fx.iter().map(|s| s.builtin).collect(),
+                mods: modulations(&t.fx, before.track(t.id).map_or(&[], |b| &b.fx), rate),
             })
             .collect();
-        Mix { generation, master: gains(project.master.volume_db, project.master.pan), master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), nodes }
+        let master_mods = modulations(&project.master.fx, &before.master.fx, rate);
+        Mix { generation, master: gains(project.master.volume_db, project.master.pan), master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), master_mods, nodes }
     }
 
-    /// Put these settings into the running graph. Never allocates.
-    pub fn apply(&self, g: &mut Graph) {
+    /// Put these settings into the running graph. Never allocates: replaced modulators stay
+    /// in the mix, which is freed off the audio thread.
+    pub fn apply(&mut self, g: &mut Graph) {
         g.generation = self.generation;
         g.master = self.master;
-        configure(&mut g.master_fx, &self.master_fx);
+        configure(&mut g.master_fx, &self.master_fx, &mut self.master_mods);
         for node in g.nodes.iter_mut() {
-            let Some(n) = self.nodes.get(node.slot) else { continue };
+            let Some(n) = self.nodes.get_mut(node.slot) else { continue };
             node.gain = n.gain;
             node.audible = n.audible;
             node.volume_db = n.volume_db;
@@ -207,14 +231,18 @@ impl Mix {
                     s.gain = gain;
                 }
             }
-            configure(&mut node.fx, &n.fx);
+            configure(&mut node.fx, &n.fx, &mut n.mods);
         }
     }
 }
 
-fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>]) {
+fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>], mods: &mut [Modulation]) {
     for (k, stage) in chain.iter_mut() {
-        if let (Stage::Builtin(fx), Some(Some(b))) = (stage, settings.get(*k))
+        let Stage::Builtin(fx) = stage else { continue };
+        if let Some(Modulation::New(m)) = mods.get_mut(*k) {
+            fx.swap_modulation(m);
+        }
+        if let Some(Some(b)) = settings.get(*k)
             && fx.settings() != b
         {
             fx.configure(b);
@@ -226,7 +254,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.bypass == y.bypass && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.bypass == y.bypass && x.modulation.hears_notes() == y.modulation.hears_notes() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -410,7 +438,11 @@ pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64, plugins: &mut Plug
         .filter_map(|(k, s)| match &s.plugin {
             Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s)? })),
             None if s.bypass => None,
-            None => Some((k, Stage::Builtin(daw_dsp::Fx::new(s.builtin.as_ref()?, rate as f32, bpm as f32)))),
+            None => {
+                let mut fx = daw_dsp::Fx::new(s.builtin.as_ref()?, rate as f32, bpm as f32);
+                fx.modulate(&s.modulation);
+                Some((k, Stage::Builtin(fx)))
+            }
         })
         .collect()
 }
@@ -652,7 +684,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);

@@ -29,13 +29,13 @@ const DIAL_W: f32 = 60.0;
 const PICK_W: f32 = 132.0;
 const SWITCH_W: f32 = 92.0;
 /// The height of a card's contents: three pickers stacked, or a row of dials.
-const CARD_H: f32 = 100.0;
+pub const CARD_H: f32 = 100.0;
 
 /// How tall the display is: whatever the title and the cards leave of the editor's room, the
 /// way a plugin's window gives its spare height to its graph.
 pub fn display_h(s: &State) -> f32 {
     match s.lives.fx_room.get()[1] {
-        room if room > 0.0 => (room - HEAD_H - CARDS_H - 2.0 * GAP).max(MIN_H).floor(),
+        room if room > 0.0 => (room - HEAD_H - CARDS_H - super::modulation::TABS_H - 3.0 * GAP).max(MIN_H).floor(),
         _ => H,
     }
 }
@@ -328,7 +328,49 @@ pub fn editor(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: 
         .child(text(name).font(NAME).color(if bypass { FAINT() } else { TEXT() }))
         .children(bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
         .child(bar);
-    col().grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(cards)
+    let m = super::modulation::modulation(s, owner, slot);
+    let cards = match super::modulation::selected(s, &m) {
+        Some(i) => super::modulation::panel(s, owner, slot, i),
+        None => cards,
+    };
+    col().grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(super::modulation::tabs(s, owner, slot)).child(cards)
+}
+
+/// The modulation of the effect being drawn, so its dials can show what moves them.
+pub struct ModView {
+    pub owner: Option<TrackId>,
+    pub slot: usize,
+    pub m: daw_core::modulation::Modulation,
+    pub live: [f32; 2 * daw_core::modulation::SOURCES],
+}
+
+thread_local! {
+    static MODS: std::cell::RefCell<Option<ModView>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Draw `f` with `view` as the modulation its dials show.
+pub fn with_modulation<T>(view: ModView, f: impl FnOnce() -> T) -> T {
+    MODS.with(|m| *m.borrow_mut() = Some(view));
+    let out = f();
+    MODS.with(|m| *m.borrow_mut() = None);
+    out
+}
+
+/// Where each slot moving `target` takes it, as (colour, amount, live offset) in normalised units.
+fn rings(owner: Option<TrackId>, slot: usize, target: daw_core::modulation::ModTarget) -> Vec<(Color, f32, f32, bool)> {
+    MODS.with(|v| {
+        let v = v.borrow();
+        let Some(v) = v.as_ref().filter(|v| v.owner == owner && v.slot == slot) else { return Vec::new() };
+        v.m.slots
+            .iter()
+            .filter(|sl| sl.on && sl.target == target)
+            .filter_map(|sl| {
+                let src = v.m.sources.get(sl.source as usize)?;
+                let live = v.live.get(sl.source as usize * 2 + (sl.output as usize & 1)).copied().unwrap_or(0.0);
+                Some((super::modulation::color(&src.kind), sl.amount, sl.amount * live, src.kind.bipolar()))
+            })
+            .collect()
+    })
 }
 
 /// A card standing in for the selected band's while none is, saying how to work the display.
@@ -583,14 +625,13 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
 
 /// An arc from the bottom left round to the bottom right, lit from its rest to the value: from
 /// the bottom for most, from the top for a value either side of zero.
-fn arc(norm: f32, bipolar: bool, color: Color) -> Shape {
+fn arc_in(norm: f32, bipolar: bool, color: Color, r: f32) -> Shape {
     use std::f32::consts::PI;
-    const R: f32 = 13.0;
     const C: f32 = 16.0;
     let (start, sweep) = (0.75 * PI, 1.5 * PI);
     let points = |from: f32, to: f32| -> Vec<[f32; 2]> {
         let n = ((to - from).abs() / 0.1).ceil().max(1.0) as usize;
-        (0..=n).map(|i| from + (to - from) * i as f32 / n as f32).map(|a| [C + R * a.cos(), C + R * a.sin()]).collect()
+        (0..=n).map(|i| from + (to - from) * i as f32 / n as f32).map(|a| [C + r * a.cos(), C + r * a.sin()]).collect()
     };
     let at = start + sweep * norm;
     let rest = start + if bipolar { sweep * 0.5 } else { 0.0 };
@@ -598,19 +639,41 @@ fn arc(norm: f32, bipolar: bool, color: Color) -> Shape {
     if (at - rest).abs() > 0.01 {
         sh = sh.stroke(points(rest.min(at), rest.max(at)), 3.0, color);
     }
-    sh.stroke(vec![[C + R * 0.25 * at.cos(), C + R * 0.25 * at.sin()], [C + R * 0.75 * at.cos(), C + R * 0.75 * at.sin()]], 2.0, TEXT())
+    sh.stroke(vec![[C + r * 0.25 * at.cos(), C + r * 0.25 * at.sin()], [C + r * 0.75 * at.cos(), C + r * 0.75 * at.sin()]], 2.0, TEXT())
 }
 
 /// A dial for one of a built-in's parameters, lit in `color`: drag up and down, scroll, or step
-/// with the arrow keys, Shift for fine; double click to reset.
+/// with the arrow keys, Shift for fine; double click to reset. Drop a modulation source on it
+/// to modulate it.
 pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color) -> El {
     let p: Param = b.params()[index];
     let value = b.get(index).unwrap_or(p.default);
-    let norm = p.normalise(value);
     let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
-    let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
     let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ")).map_or(p.name, |(_, n)| n);
-    let set = move |s: &mut State, v: f64, g: Gesture| s.change_builtin(owner, slot, name, g, |b| b.set(index, p.denormalise(v as f32)));
+    let label = match name {
+        "Key low cut" => "Low cut",
+        "Key high cut" => "High cut",
+        n => n,
+    };
+    let target = daw_core::modulation::ModTarget::Param(index as u16);
+    mod_dial(key, p, value, label, color, Some((owner, slot, target)), move |s: &mut State, v, g| s.change_builtin(owner, slot, name, g, |b| b.set(index, v)))
+}
+
+/// A dial for any value with a [`Param`]'s range, `set` taking the new value. With a target it
+/// shows the modulation moving it and takes modulation sources dropped on it.
+pub fn mod_dial(key: String, p: Param, value: f32, label: &'static str, color: Color, target: Option<(Option<TrackId>, usize, daw_core::modulation::ModTarget)>, set: impl Fn(&mut State, f32, Gesture) + Clone + 'static) -> El {
+    let norm = p.normalise(value);
+    let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
+    let rings = target.map(|(o, sl, t)| rings(o, sl, t)).unwrap_or_default();
+    let mut sh = arc_in(norm, p.min < 0.0 && p.max > 0.0, color, if rings.is_empty() { 13.0 } else { 10.5 });
+    for &(c, amount, live, bipolar) in &rings {
+        sh = mod_ring(sh, norm, amount, live, bipolar, 14.6, c);
+    }
+    let name = label;
+    let set_norm = {
+        let set = set.clone();
+        move |s: &mut State, v: f64, g: Gesture| set(s, p.denormalise(v as f32), g)
+    };
     let face = col()
         .w(DIAL_W)
         .gap(3.0)
@@ -618,17 +681,35 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
         .center()
         .radius(8.0)
         .hover_fill(fg(0.04))
-        .child(text(match name {
-            "Key low cut" => "Low cut",
-            "Key high cut" => "High cut",
-            n => n,
-        }.to_string()).font(TINY).color(FAINT()))
-        .child(canvas(arc(norm, p.min < 0.0 && p.max > 0.0, color).view_box(32.0, 32.0)).size(32.0, 32.0))
+        .child(text(name.to_string()).font(TINY).color(FAINT()))
+        .child(canvas(sh.view_box(32.0, 32.0)).size(32.0, 32.0))
         .child(text(p.format(value)).font(MONO).color(TEXT()));
-    crate::kit::drag_number(&key, norm as f64, range, face, name, set).on_wheel(move |s: &mut State, e: WheelEvent, _| {
-        set(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);
+    let wheel = set_norm.clone();
+    let dial = crate::kit::drag_number(&key, norm as f64, range, face, name, set_norm).on_wheel(move |s: &mut State, e: WheelEvent, _| {
+        wheel(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);
         true
-    })
+    });
+    match target {
+        Some((owner, slot, t)) => dial.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, _, _| super::modulation::connect(s, owner, slot, *d, t)),
+        None => dial,
+    }
+}
+
+/// A modulation ring outside a dial's arc: how far the slot can move it, and where it is now.
+fn mod_ring(sh: Shape, norm: f32, amount: f32, live: f32, bipolar: bool, r: f32, color: Color) -> Shape {
+    use std::f32::consts::PI;
+    const C: f32 = 16.0;
+    let (start, sweep) = (0.75 * PI, 1.5 * PI);
+    let at = |n: f32| start + sweep * n.clamp(0.0, 1.0);
+    let points = |from: f32, to: f32| -> Vec<[f32; 2]> {
+        let n = ((to - from).abs() / 0.1).ceil().max(1.0) as usize;
+        (0..=n).map(|i| from + (to - from) * i as f32 / n as f32).map(|a| [C + r * a.cos(), C + r * a.sin()]).collect()
+    };
+    let lo = if bipolar { norm - amount.abs() } else { norm.min(norm + amount) };
+    let hi = if bipolar { norm + amount.abs() } else { norm.max(norm + amount) };
+    let sh = sh.stroke(points(at(lo), at(hi)), 2.2, color.alpha(0.8));
+    let a = at(norm + live);
+    circle(sh, [C + r * a.cos(), C + r * a.sin()], 2.2, TEXT())
 }
 
 /// Move parameter `index` by a wheel's turn, as its dial would.

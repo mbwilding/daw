@@ -301,7 +301,7 @@ impl Engine {
             && b.metronome == self.metronome
             && graph::mix_only(&b.project, project)
         {
-            let m = graph::Mix::new(project, self.generation);
+            let m = graph::Mix::new(project, &b.project, self.generation, self.sample_rate() as f32);
             self.built = Some(Built { project: project.clone(), found, metronome: self.metronome.clone() });
             self.send(Command::Mix(Box::new(m)));
             return;
@@ -516,6 +516,11 @@ impl Engine {
     /// The loudest peak into the watched effect's detector since this was last asked, linear.
     pub fn watched_input(&self) -> f32 {
         f32::from_bits(self.shared.watch_in.swap(0, Ordering::Relaxed))
+    }
+
+    /// The watched effect's modulation sources' outputs, two to a source.
+    pub fn mod_outputs(&self) -> [f32; 2 * daw_core::modulation::SOURCES] {
+        std::array::from_fn(|i| f32::from_bits(self.shared.mod_out[i].load(Ordering::Relaxed)))
     }
 
     /// The watched effect's gain changes in dB: one per multiband band, one for the other

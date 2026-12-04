@@ -20,6 +20,7 @@ pub mod mixer;
 pub mod panels;
 pub mod piano;
 pub mod render;
+pub mod modulation;
 pub mod saturation;
 pub mod save;
 pub mod space;
