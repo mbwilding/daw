@@ -442,7 +442,9 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(text(f.name.clone()).font(NAME).color(if f.bypass { FAINT() } else { TEXT() }))
-                .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())));
+                .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
+                .child(el().grow(1.0))
+                .child(super::fxkit::full_screen_button(s.fx_full));
             col().gap(8.0).child(title).child(plugin_body(s, owner, k, f))
         }
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
@@ -463,6 +465,9 @@ pub fn panel(s: &State) -> El {
         return crate::kit::empty_state(crate::kit::icon::PLUG, "No track selected", "Select a track to see its FX chain, or open the master's.");
     };
     let focus = s.focused_fx(owner);
+    if s.fx_full {
+        return col().key("fx-full").grow(1.0).w_full().h_full().min_h(0.0).padding(14.0).child(editor(s, owner, focus));
+    }
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
     let rack = rack(s, owner, focus);
     let rack = if s.device_hover == Some(target) { rack.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { rack };

@@ -371,7 +371,7 @@ pub fn param_named(b: &Builtin, name: &str) -> Option<usize> {
     b.params().iter().position(|p| p.name == name)
 }
 
-fn full_screen_button(on: bool) -> El {
+pub fn full_screen_button(on: bool) -> El {
     let (icon, aria) = if on { (crate::kit::icon::EXIT_FULL_SCREEN, "Leave full screen (Escape)") } else { (crate::kit::icon::FULL_SCREEN, "Fill the screen with this editor") };
     crate::kit::ghost_button("fx-full", icon, 28.0, aria).on_press_tx(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "fx-full", tx))
 }

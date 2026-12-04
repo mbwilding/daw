@@ -204,7 +204,7 @@ fn browser_edge(folded: bool) -> El {
 pub fn root(s: &State, z: Sizes) -> El {
     if s.fx_full && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx) {
         let editor = dock::body(s, crate::app::Dock::Fx, mixer::Geo::fit(None, None, s.project.tracks.len()));
-        return el().key("root").w_full().h_full().fill(BG()).child(col().key("fx-full").w_full().h_full().px(12.0).py(12.0).child(editor));
+        return el().key("root").w_full().h_full().fill(BG()).child(editor);
     }
     let body = match s.screen {
         Screen::Arrange => row()
