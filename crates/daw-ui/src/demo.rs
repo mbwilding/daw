@@ -23,6 +23,26 @@ fn noise(seed: &mut u32) -> f32 {
     *seed as f32 / u32::MAX as f32 * 2.0 - 1.0
 }
 
+/// A stereo file whose sides differ, plucks on the left and a swell on the right, on a track
+/// of its own: once as it is, and once playing its right side alone.
+pub fn stereo(s: &mut State) {
+    let tau = std::f64::consts::TAU;
+    let beat = s.project.tempo.secs_at(1.0);
+    let frames = (8.0 * RATE as f64) as usize;
+    let at = |i: usize| i as f64 / RATE as f64;
+    let left: Vec<f32> = (0..frames).map(|i| ((tau * 330.0 * at(i)).sin() * 0.7 * (-(at(i) % (beat / 2.0)) * 9.0).exp()) as f32).collect();
+    let right: Vec<f32> = (0..frames).map(|i| ((tau * 110.0 * at(i)).sin() * 0.5 * (at(i) / 8.0 * std::f64::consts::PI).sin()) as f32).collect();
+    let c = Arc::new(Clip::from_planes(PathBuf::from("demo/Stereo.wav"), RATE, [left, right]));
+    let path = c.path.clone();
+    s.media.insert(c);
+    s.selected = s.project.tracks.last().map(|t| t.id);
+    let bar = s.project.tempo.bar_start(1.0);
+    s.add_media(std::slice::from_ref(&path), None, 0.0);
+    let Some(track) = s.project.tracks.last().map(|t| t.id) else { return };
+    s.add_media(&[path], Some(track), bar * 5.0);
+    s.change_item("Item channels", crate::media::ItemRef { track, index: 1 }, |i| i.channels = daw_core::ChannelMode::Right);
+}
+
 pub fn items(s: &mut State) {
     let beat = s.project.tempo.secs_at(1.0);
     let tau = std::f64::consts::TAU;

@@ -1474,6 +1474,10 @@ pub fn run(options: Options) {
                 demo_tracks(s);
                 s.screen = Screen::Mixer;
             }),
+            ("stereo", |s| {
+                crate::demo::items(s);
+                crate::demo::stereo(s);
+            }),
             ("copy-drag", |s| {
                 crate::demo::items(s);
                 let r = crate::media::ItemRef { track: s.project.tracks[2].id, index: 0 };
