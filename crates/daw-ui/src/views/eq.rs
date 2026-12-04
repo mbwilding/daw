@@ -2,12 +2,12 @@
 //! to move it (Shift for fine), scroll to change its Q, right-click for its shape, slope and
 //! stereo placement.
 
-use super::fxkit::{self, CHANGE_DB, H, band_act, band_act_label, band_color, band_head, band_menu, change, circle, controls, display, freq_x, group, hint, knob_group, picker, read, ring, toggle, x_freq};
+use super::fxkit::{self, CHANGE_DB, H, band_act, band_act_label, band_color, band_head, band_menu, change, circle, controls, display, freq_x, group, hint, knob_group, picker, processing, read, ring, toggle, x_freq};
 use crate::app::State;
 use crate::kit::{Axis, Gesture, chip, text_button};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, EQ_BANDS, Eq, EqBand, FilterShape, Placement, SLOPES};
+use daw_core::fx::{Builtin, Character, EQ_BANDS, Eq, EqBand, EqPhase, FilterShape, Placement, SLOPES};
 use rune_ui::{Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, text};
 
 const RANGES: [f32; 4] = [6.0, 12.0, 18.0, 30.0];
@@ -121,7 +121,11 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
     let b = e.bands[i];
     let shapes = FilterShape::ALL.iter().enumerate().fold(PopupMenu::new(), |m, (k, sh)| m.item(PopupItem::new(format!("shape:{k}"), sh.name()).checked(b.shape == *sh)));
     let slopes = SLOPES.iter().fold(PopupMenu::new(), |m, sl| m.item(PopupItem::new(format!("slope:{sl}"), format!("{sl} dB/oct")).checked(b.slope == *sl)));
-    let menu = shapes.separator().submenu_enabled("Slope", slopes, b.shape.has_slope()).item(PopupItem::new("dynamic", "Dynamic").checked(b.dynamic));
+    let menu = shapes
+        .separator()
+        .submenu_enabled("Slope", slopes, b.shape.has_slope())
+        .item(PopupItem::new("dynamic", "Dynamic").checked(b.dynamic))
+        .item(PopupItem::new("spectral", "Spectral").checked(b.spectral).enabled(b.dynamic));
     tx.popup_menu(band_menu(menu, b), at, move |s: &mut State, picked, _| {
         let Some(id) = picked else { return };
         act(s, owner, slot, i, id);
@@ -135,6 +139,7 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         "shape" => "Band shape",
         "slope" => "Band slope",
         "dynamic" => "Dynamic band",
+        "spectral" => "Spectral band",
         "key" => "Band key",
         _ => band_act_label(id).unwrap_or("Band"),
     };
@@ -142,6 +147,7 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         "shape" => set_shape(&mut e.bands[i], FilterShape::ALL[n.min(FilterShape::ALL.len() - 1)]),
         "slope" => e.bands[i].slope = n as u8,
         "dynamic" => e.bands[i].dynamic = !e.bands[i].dynamic,
+        "spectral" => e.bands[i].spectral = !e.bands[i].spectral,
         "key" => e.bands[i].keyed = !e.bands[i].keyed,
         _ => band_act(&mut e.bands, i, id),
     });
@@ -169,7 +175,7 @@ fn curves(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> Shape 
     };
     let mut sh = Shape::new();
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.active()) {
-        let gains = daw_dsp::band_response(b, RATE, &freqs);
+        let gains = daw_dsp::band_response(b, e.phase, RATE, &freqs);
         let c = band_color(i);
         sh = sh.fill(area(&gains), c.alpha(if selected == Some(i) { 0.22 } else { 0.09 }));
     }
@@ -254,12 +260,23 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let matching = s.matching.as_ref().is_some_and(|m| Some(m.track) == owner);
     let tools = col().gap(5.0).child(scale).child(auto).children(owner.map(|id| match_button(s, id, slot, matching)));
     let output = group("Output", [tools, fxkit::param_knob(owner, slot, &b, OUTPUT)]);
+    let character = picker("eq-character", &Character::ALL, Character::name, e.character, None, move |s: &mut State, v| change::<Eq>(s, owner, slot, "Character", Gesture::Step, |e| e.character = v));
+    let how = processing(
+        "eq",
+        &EqPhase::ALL,
+        EqPhase::name,
+        e.phase,
+        (e.phase == EqPhase::Linear).then_some(e.resolution),
+        move |s: &mut State, v| change::<Eq>(s, owner, slot, "Phase mode", Gesture::Step, |e| e.phase = v),
+        move |s: &mut State, v| change::<Eq>(s, owner, slot, "Resolution", Gesture::Step, |e| e.resolution = v),
+        [character],
+    );
     let key = match owner {
         Some(id) if e.keyed() => Some(group("Key", [fxkit::sidechain(s, id, slot)])),
         _ => None,
     };
     let Some(i) = s.eq_band.filter(|&i| e.bands[i].used) else {
-        return controls([hint("Double-click to add a band · drag to move, Shift for fine · scroll for Q · right-click for shape"), output].into_iter().chain(key));
+        return controls([hint("Double-click to add a band · drag to move, Shift for fine · scroll for Q · right-click for shape"), how, output].into_iter().chain(key));
     };
     let band = e.bands[i];
     let c = band_color(i);
@@ -272,6 +289,9 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let filter = group("Filter", [col().gap(5.0).child(shape).children(slope)]);
     let gain = if band.shape.has_gain() { vec![3 * i, 3 * i + 1, 3 * i + 2] } else { vec![3 * i, 3 * i + 2] };
     let mut switches = vec![toggle("eq-dynamic", "Dynamic", band.dynamic, c, "Move the band's gain with the level it hears", move |s: &mut State| act(s, owner, slot, i, "dynamic"))];
+    if band.dynamic {
+        switches.push(toggle("eq-spectral", "Spectral", band.spectral, c, "Move each frequency in the band on its own, so only the loud ones come down", move |s: &mut State| act(s, owner, slot, i, "spectral")));
+    }
     if band.dynamic && owner.is_some() {
         switches.push(toggle("eq-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut State| act(s, owner, slot, i, "key")));
     }
@@ -279,7 +299,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     if band.dynamic {
         dynamic.extend(fxkit::knobs(owner, slot, &b, (0..4).map(|k| DYNAMIC + 4 * i + k)));
     }
-    controls([head, filter, knob_group("Band", owner, slot, &b, gain), group("Dynamic", dynamic), output].into_iter().chain(key))
+    controls([head, filter, knob_group("Band", owner, slot, &b, gain), group("Dynamic", dynamic), how, output].into_iter().chain(key))
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {

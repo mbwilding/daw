@@ -1,6 +1,7 @@
 //! Compressor, gate, limiter and saturation, built from the parts in [`crate::detect`].
 
 use crate::detect::{Ballistics, Curve, Detector, KeyFilter, Lookahead, TruePeak, db_fast, split, to_db};
+use crate::oversample::Oversampler;
 use crate::{coeff, db};
 use daw_core::fx::{self, CompressorStyle, DynamicsMode, LimiterStyle, Placement};
 
@@ -264,13 +265,22 @@ impl MinWindow {
 pub struct Limiter {
     input: f32,
     ceiling: f32,
+    dither: Option<f32>,
+    seed: u32,
+    core: Core,
+    /// Raises the rate for the core and brings it back down, when oversampling.
+    os: Option<Box<Oversampler>>,
+}
+
+/// The limiter itself, at the rate it works at.
+struct Core {
+    ceiling: f32,
     release: f32,
     release_ln: f32,
     attack: f32,
     link: f32,
     style: LimiterStyle,
     true_peak: bool,
-    dither: Option<f32>,
     /// The delayed sound, each frame with the gain each channel needs when it plays.
     delay: Box<[([f32; 2], [f32; 2])]>,
     len: usize,
@@ -283,70 +293,91 @@ pub struct Limiter {
     /// The sound held back while the true peak reading catches up with it.
     fifo: [[f32; 2]; TruePeak::LATENCY],
     fifo_at: usize,
-    seed: u32,
 }
 
 impl Limiter {
-    pub fn new(rate: f32) -> Self {
-        let max = (crate::detect::MAX_LOOKAHEAD_MS * 0.001 * rate) as usize + 2;
+    pub fn new(rate: f32, oversampling: fx::Oversampling) -> Self {
+        let factor = oversampling.factor();
+        let rate = rate * factor as f32;
+        let max = (crate::detect::MAX_LOOKAHEAD_MS * 0.001 * rate) as usize + 2 + factor;
         let mut l = Limiter {
             input: 1.0,
             ceiling: 1.0,
-            release: 0.0,
-            release_ln: 0.0,
-            attack: 0.0,
-            link: 1.0,
-            style: LimiterStyle::Transparent,
-            true_peak: false,
             dither: None,
-            delay: vec![([0.0; 2], [1.0; 2]); max].into_boxed_slice(),
-            len: 1,
-            at: 0,
-            window: [MinWindow::new(max), MinWindow::new(max)],
-            env: [1.0; 2],
-            slow: 1.0,
-            slow_coeff: coeff(400.0, rate),
-            peaks: TruePeak::default(),
-            fifo: [[0.0; 2]; TruePeak::LATENCY],
-            fifo_at: 0,
             seed: 0x9E37_79B9,
+            core: Core {
+                ceiling: 1.0,
+                release: 0.0,
+                release_ln: 0.0,
+                attack: 0.0,
+                link: 1.0,
+                style: LimiterStyle::Transparent,
+                true_peak: false,
+                delay: vec![([0.0; 2], [1.0; 2]); max].into_boxed_slice(),
+                len: 1,
+                at: 0,
+                window: [MinWindow::new(max), MinWindow::new(max)],
+                env: [1.0; 2],
+                slow: 1.0,
+                slow_coeff: coeff(400.0, rate),
+                peaks: TruePeak::default(),
+                fifo: [[0.0; 2]; TruePeak::LATENCY],
+                fifo_at: 0,
+            },
+            os: (factor > 1).then(|| Box::new(Oversampler::new(factor))),
         };
-        l.configure(&fx::Limiter::default(), rate);
+        l.configure(&fx::Limiter { oversampling, ..fx::Limiter::default() }, rate / factor as f32);
         l
     }
 
+    fn factor(&self) -> usize {
+        self.os.as_ref().map_or(1, |o| o.factor())
+    }
+
     pub fn configure(&mut self, l: &fx::Limiter, rate: f32) {
+        let rate = rate * self.factor() as f32;
         self.input = db(l.gain_db);
         self.ceiling = db(l.ceiling_db);
+        self.dither = l.dither.bits().map(|b| 2f32.powi(1 - b as i32));
+        let c = &mut self.core;
+        c.ceiling = self.ceiling;
         let release = l.release_ms * match l.style {
             LimiterStyle::Dynamic => 0.5,
             LimiterStyle::Aggressive => 0.35,
             LimiterStyle::Safe => 2.0,
             _ => 1.0,
         };
-        self.release = coeff(release, rate);
-        self.release_ln = self.release.max(1e-30).ln();
+        c.release = coeff(release, rate);
+        c.release_ln = c.release.max(1e-30).ln();
         let lookahead = l.lookahead_ms.clamp(0.1, crate::detect::MAX_LOOKAHEAD_MS);
         let attack = match l.style {
             LimiterStyle::Punchy => l.attack_ms.max(lookahead * 0.5),
             LimiterStyle::Safe => 0.0,
             _ => l.attack_ms,
         };
-        self.attack = coeff(attack.min(lookahead), rate);
-        self.link = l.link.clamp(0.0, 1.0);
-        self.style = l.style;
-        self.true_peak = l.true_peak;
-        self.dither = l.dither.bits().map(|b| 2f32.powi(1 - b as i32));
-        let len = ((lookahead * 0.001 * rate) as usize).clamp(1, self.delay.len() - 1);
-        if len != self.len {
-            self.delay.fill(([0.0; 2], [1.0; 2]));
-            self.at = 0;
-            self.len = len;
+        c.attack = coeff(attack.min(lookahead), rate);
+        c.link = l.link.clamp(0.0, 1.0);
+        c.style = l.style;
+        c.true_peak = l.true_peak;
+        let mut len = ((lookahead * 0.001 * rate) as usize).clamp(1, c.delay.len() - 2);
+        if let Some(os) = &self.os {
+            let factor = os.factor();
+            let held = len + if c.true_peak { TruePeak::LATENCY } else { 0 };
+            len += (factor - held % factor) % factor;
+        }
+        if len != c.len {
+            c.delay.fill(([0.0; 2], [1.0; 2]));
+            c.at = 0;
+            c.len = len;
         }
     }
 
     pub fn latency(&self) -> usize {
-        self.len + if self.true_peak { TruePeak::LATENCY } else { 0 }
+        let held = self.core.len + if self.core.true_peak { TruePeak::LATENCY } else { 0 };
+        match &self.os {
+            Some(os) => held / os.factor() + os.latency(),
+            None => held,
+        }
     }
 
     #[inline]
@@ -358,39 +389,19 @@ impl Limiter {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        let n = self.len;
-        let soft = self.ceiling * 1.4;
         for frame in buf.as_chunks_mut::<2>().0 {
-            let mut x = [frame[0] * self.input, frame[1] * self.input];
-            if self.style == LimiterStyle::Aggressive {
-                x = x.map(|v| soft * tanh(v / soft));
-            }
-            let peaks = if self.true_peak {
-                let late = std::mem::replace(&mut self.fifo[self.fifo_at], x);
-                self.fifo_at = (self.fifo_at + 1) % TruePeak::LATENCY;
-                let p = self.peaks.push(x);
-                x = late;
-                p
-            } else {
-                [x[0].abs(), x[1].abs()]
-            };
-            let own = peaks.map(|p| if p > self.ceiling { self.ceiling / p } else { 1.0 });
-            let shared = own[0].min(own[1]);
-            let need = own.map(|g| shared.powf(self.link) * g.powf(1.0 - self.link));
-            let (out, needed) = std::mem::replace(&mut self.delay[self.at], (x, need));
-            self.at = if self.at + 1 >= n { 0 } else { self.at + 1 };
-            let deepest = self.env[0].min(self.env[1]);
-            self.slow = self.slow_coeff * self.slow + (1.0 - self.slow_coeff) * deepest;
-            let release = match self.style {
-                LimiterStyle::Transparent | LimiterStyle::Dynamic if deepest < self.slow => (self.release_ln * 2.0).exp(),
-                _ => self.release,
+            let x = [frame[0] * self.input, frame[1] * self.input];
+            let y = match self.os.as_mut() {
+                Some(os) => {
+                    for f in os.up(x).iter_mut() {
+                        *f = self.core.tick(*f);
+                    }
+                    os.down()
+                }
+                None => self.core.tick(x),
             };
             for c in 0..2 {
-                let target = self.window[c].push(need[c], n + 1);
-                let env = self.env[c];
-                let next = if target < env { self.attack * env + (1.0 - self.attack) * target } else { target + (env - target) * release };
-                self.env[c] = next.min(needed[c]);
-                let mut y = out[c] * self.env[c];
+                let mut y = y[c];
                 if let Some(lsb) = self.dither {
                     let d = (self.noise() - self.noise()) * lsb;
                     y = ((y + d) / lsb).round() * lsb;
@@ -401,7 +412,47 @@ impl Limiter {
     }
 
     pub fn reduction_db(&self) -> f32 {
-        to_db(self.env[0].min(self.env[1]))
+        to_db(self.core.env[0].min(self.core.env[1]))
+    }
+}
+
+impl Core {
+    #[inline]
+    fn tick(&mut self, mut x: [f32; 2]) -> [f32; 2] {
+        let n = self.len;
+        if self.style == LimiterStyle::Aggressive {
+            let soft = self.ceiling * 1.4;
+            x = x.map(|v| soft * tanh(v / soft));
+        }
+        let peaks = if self.true_peak {
+            let late = std::mem::replace(&mut self.fifo[self.fifo_at], x);
+            self.fifo_at = (self.fifo_at + 1) % TruePeak::LATENCY;
+            let p = self.peaks.push(x);
+            x = late;
+            p
+        } else {
+            [x[0].abs(), x[1].abs()]
+        };
+        let own = peaks.map(|p| if p > self.ceiling { self.ceiling / p } else { 1.0 });
+        let shared = own[0].min(own[1]);
+        let need = own.map(|g| shared.powf(self.link) * g.powf(1.0 - self.link));
+        let (out, needed) = std::mem::replace(&mut self.delay[self.at], (x, need));
+        self.at = if self.at + 1 >= n { 0 } else { self.at + 1 };
+        let deepest = self.env[0].min(self.env[1]);
+        self.slow = self.slow_coeff * self.slow + (1.0 - self.slow_coeff) * deepest;
+        let release = match self.style {
+            LimiterStyle::Transparent | LimiterStyle::Dynamic if deepest < self.slow => (self.release_ln * 2.0).exp(),
+            _ => self.release,
+        };
+        let mut y = [0.0f32; 2];
+        for c in 0..2 {
+            let target = self.window[c].push(need[c], n + 1);
+            let env = self.env[c];
+            let next = if target < env { self.attack * env + (1.0 - self.attack) * target } else { target + (env - target) * release };
+            self.env[c] = next.min(needed[c]);
+            y[c] = out[c] * self.env[c];
+        }
+        y
     }
 }
 
@@ -572,7 +623,7 @@ mod tests {
     fn limiter(f: impl FnOnce(&mut fx::Limiter)) -> Limiter {
         let mut s = fx::Limiter { gain_db: 6.0, ceiling_db: -1.0, release_ms: 50.0, ..Default::default() };
         f(&mut s);
-        let mut l = Limiter::new(RATE);
+        let mut l = Limiter::new(RATE, fx::Oversampling::Off);
         l.configure(&s, RATE);
         l
     }
@@ -610,6 +661,41 @@ mod tests {
         let mut check = TruePeak::default();
         let most = buf[4800..].as_chunks::<2>().0.iter().fold(0.0f32, |m, f| m.max(check.push(*f)[0]));
         assert!(to_db(most) < -0.8, "{}", to_db(most));
+    }
+
+    #[test]
+    fn oversampling_reports_its_delay_and_catches_more_between_samples() {
+        let made = |os: fx::Oversampling, gain_db: f32| {
+            let s = fx::Limiter { gain_db, ceiling_db: -1.0, release_ms: 50.0, oversampling: os, ..Default::default() };
+            let mut l = Limiter::new(RATE, os);
+            l.configure(&s, RATE);
+            l
+        };
+        for os in [fx::Oversampling::X2, fx::Oversampling::X4, fx::Oversampling::X32] {
+            let mut l = made(os, 0.0);
+            let lat = l.latency();
+            let mut buf = vec![0.0f32; 2 * 4096];
+            buf[2 * 10] = 0.5;
+            l.process(&mut buf);
+            let at = buf.iter().step_by(2).enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+            assert_eq!(at, 10 + lat, "{os:?}");
+        }
+        let tone = || -> Vec<f32> {
+            (0..48_000).flat_map(|i| {
+                let s = (std::f32::consts::TAU * 12_000.0 * i as f32 / RATE + 0.785).sin() * 0.7;
+                [s, s]
+            }).collect()
+        };
+        let between = |os| {
+            let mut l = made(os, 12.0);
+            let mut buf = tone();
+            l.process(&mut buf);
+            assert!(peak(&buf) <= db(-1.0) + 1e-5);
+            let mut check = TruePeak::default();
+            to_db(buf[4800..].as_chunks::<2>().0.iter().fold(0.0f32, |m, f| m.max(check.push(*f)[0])))
+        };
+        let (plain, over) = (between(fx::Oversampling::Off), between(fx::Oversampling::X8));
+        assert!(over < plain - 1.0 && over < 0.0, "{plain} {over}");
     }
 
     #[test]

@@ -2,12 +2,12 @@
 //! its gain change as it happens. Double-click to add a band, drag it to move it and set its
 //! range, drag its edges to resize, right-click to compress or expand.
 
-use super::fxkit::{self, CHANGE_DB, H, Part, band_act, band_act_label, band_color, band_head, band_menu, change, change_bars, change_y, controls, display, freq_x, group, hint, knob_group, read, region_drag, region_hit, region_shape, toggle, x_freq};
+use super::fxkit::{self, CHANGE_DB, H, Part, band_act, band_act_label, band_color, band_head, band_menu, change, change_bars, change_y, controls, display, freq_x, group, hint, knob_group, processing, read, region_drag, region_hit, region_shape, toggle, x_freq};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, DynBand, DynamicsMode, MB_BANDS, Multiband};
+use daw_core::fx::{Builtin, DynBand, DynamicsMode, MB_BANDS, MbPhase, Multiband};
 use rune_ui::{Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col};
 
 const PARAMS: usize = 9;
@@ -115,8 +115,18 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
         _ => None,
     };
     let globals = knob_group("Output", owner, slot, &b, [LOOKAHEAD, MIX, OUTPUT]);
+    let how = processing(
+        "mb",
+        &MbPhase::ALL,
+        MbPhase::name,
+        m.phase,
+        (m.phase == MbPhase::Linear).then_some(m.resolution),
+        move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Phase mode", Gesture::Step, |m| m.phase = v),
+        move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Resolution", Gesture::Step, |m| m.resolution = v),
+        [],
+    );
     let Some(i) = s.mb_band.filter(|&i| m.bands[i].used) else {
-        return controls([hint("Double-click to add a band · drag it to move and set its range · drag its edges to resize · right-click to compress or expand"), globals].into_iter().chain(key));
+        return controls([hint("Double-click to add a band · drag it to move and set its range · drag its edges to resize · right-click to compress or expand"), how, globals].into_iter().chain(key));
     };
     let band = m.bands[i];
     let c = band_color(i);
@@ -136,6 +146,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
             knob_group("Band", owner, slot, &b, [at(0), at(1), at(8)]),
             knob_group("Dynamics", owner, slot, &b, [at(2), at(3), at(4), at(7)]),
             knob_group("Timing", owner, slot, &b, [at(5), at(6)]),
+            how,
             globals,
         ]
         .into_iter()

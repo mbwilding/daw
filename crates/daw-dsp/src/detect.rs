@@ -98,6 +98,13 @@ impl Ballistics {
         self.follow_with(target, 1.0)
     }
 
+    /// One step of `env` toward `target` at these timings, for envelopes kept elsewhere.
+    #[inline]
+    pub fn step(&self, env: f32, target: f32) -> f32 {
+        let c = if target.abs() >= env.abs() { self.attack } else { self.release };
+        c * env + (1.0 - c) * target
+    }
+
     pub fn reset(&mut self) {
         self.env = 0.0;
         self.held = 0;
@@ -210,17 +217,26 @@ pub struct Lookahead {
 
 impl Lookahead {
     pub fn new(rate: f32) -> Lookahead {
-        let n = (MAX_LOOKAHEAD_MS * 0.001 * rate) as usize + 1;
-        Lookahead { buf: vec![[0.0; 2]; n].into_boxed_slice(), at: 0, len: 0 }
+        Lookahead::frames((MAX_LOOKAHEAD_MS * 0.001 * rate) as usize)
     }
 
-    pub fn set(&mut self, ms: f32, rate: f32) {
-        let len = ((ms.clamp(0.0, MAX_LOOKAHEAD_MS) * 0.001 * rate) as usize).min(self.buf.len() - 1);
+    /// A delay of up to `most` frames.
+    pub fn frames(most: usize) -> Lookahead {
+        Lookahead { buf: vec![[0.0; 2]; most + 1].into_boxed_slice(), at: 0, len: 0 }
+    }
+
+    /// Delay by `len` frames, up to the most it was made for.
+    pub fn set_len(&mut self, len: usize) {
+        let len = len.min(self.buf.len() - 1);
         if len != self.len {
             self.buf.fill([0.0; 2]);
             self.at = 0;
         }
         self.len = len;
+    }
+
+    pub fn set(&mut self, ms: f32, rate: f32) {
+        self.set_len((ms.clamp(0.0, MAX_LOOKAHEAD_MS) * 0.001 * rate) as usize);
     }
 
     pub fn latency(&self) -> usize {

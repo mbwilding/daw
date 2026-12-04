@@ -5,19 +5,20 @@
 use crate::biquad::{Biquad, Shape};
 use crate::db;
 use crate::detect::{Ballistics, Curve, Lookahead, split, to_db};
-use daw_core::fx::{DynBand, MB_BANDS, Multiband, Placement};
+use crate::mbphase::Parallel;
+use daw_core::fx::{DynBand, MB_BANDS, MbPhase, Multiband, Placement};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 const EDGES: usize = 2 * MB_BANDS;
 const SEGMENTS: usize = EDGES + 1;
 
 #[derive(Clone, Copy, Default)]
-struct Band {
+pub(crate) struct Band {
     curve: Curve,
     env: Ballistics,
     gain: f32,
-    placement: Placement,
-    keyed: bool,
+    pub placement: Placement,
+    pub keyed: bool,
 }
 
 impl Band {
@@ -30,7 +31,7 @@ impl Band {
     }
 
     #[inline]
-    fn gain(&mut self, heard: [f32; 2]) -> f32 {
+    pub fn gain(&mut self, heard: [f32; 2]) -> f32 {
         let (work, _) = split(self.placement, heard);
         let target = self.curve.gain(to_db(work[0].abs().max(work[1].abs())));
         db(self.env.follow(target) + self.gain)
@@ -106,9 +107,18 @@ pub struct MultibandFx {
     keyed: bool,
     mix: f32,
     output: f32,
+    /// The dynamic or linear phase path, in place of the crossover.
+    parallel: Option<Box<Parallel>>,
 }
 
 impl MultibandFx {
+    /// A multiband built for `m`'s phase mode, which it keeps: another mode needs another one.
+    pub fn with(m: &Multiband, rate: f32) -> Self {
+        let mut fx = MultibandFx { parallel: (m.phase != MbPhase::Crossover).then(|| Box::new(Parallel::new(m, rate))), ..MultibandFx::new(rate) };
+        fx.configure(m, rate);
+        fx
+    }
+
     pub fn new(rate: f32) -> Self {
         MultibandFx {
             audio: Splitter::default(),
@@ -121,6 +131,7 @@ impl MultibandFx {
             keyed: false,
             mix: 1.0,
             output: 1.0,
+            parallel: None,
         }
     }
 }
@@ -153,12 +164,16 @@ impl MultibandFx {
         }
         on[..count].sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
         let mut top = 0.0f32;
+        let mut spans = [(0, 0.0, 0.0); MB_BANDS];
+        let mut placed = 0;
         for &(i, lo, hi) in &on[..count] {
             let lo = lo.max(top);
             if hi <= lo * 1.01 {
                 continue;
             }
             top = hi;
+            spans[placed] = (i, lo, hi);
+            placed += 1;
             if lo > 15.0 && (n == 0 || (lo - edges[n - 1]).abs() > 0.5) {
                 edges[n] = lo;
                 n += 1;
@@ -181,10 +196,13 @@ impl MultibandFx {
         self.look.set(m.lookahead_ms, rate);
         self.mix = m.mix.clamp(0.0, 1.0);
         self.output = db(m.output_db);
+        if let Some(p) = self.parallel.as_mut() {
+            p.configure(&spans[..placed], m, rate);
+        }
     }
 
     pub fn latency(&self) -> usize {
-        self.look.latency()
+        self.parallel.as_ref().map_or(self.look.latency(), |p| p.latency())
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -192,6 +210,10 @@ impl MultibandFx {
     }
 
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
+        if let Some(p) = self.parallel.as_mut() {
+            p.process(buf, key, &mut self.bands, self.solo, self.keyed, self.mix, self.output);
+            return;
+        }
         let n = self.audio.edges;
         let ahead = self.look.latency() > 0;
         let keyed = self.keyed && key.is_some();
@@ -256,8 +278,7 @@ mod tests {
     }
 
     fn run(m: &Multiband, input: &[f32]) -> Vec<f32> {
-        let mut fx = MultibandFx::new(RATE);
-        fx.configure(m, RATE);
+        let mut fx = MultibandFx::with(m, RATE);
         let mut buf = input.to_vec();
         fx.process(&mut buf);
         buf
@@ -308,6 +329,36 @@ mod tests {
         assert_eq!(fx.latency(), 96);
         let out = run(&ahead, &sine(100.0, 1.0, 48_000));
         assert!(to_db(peak(&out[48_000..])) < -7.0);
+    }
+
+    #[test]
+    fn dynamic_and_linear_phase_pass_bands_at_rest_untouched_and_work_on_their_regions() {
+        for phase in [MbPhase::Dynamic, MbPhase::Linear] {
+            let mut m = Multiband { phase, ..Multiband::default() };
+            m.bands[0] = DynBand { threshold_db: 0.0, ..region(80.0, 300.0) };
+            m.bands[1] = DynBand { threshold_db: 0.0, ..region(2000.0, 6000.0) };
+            let lat = MultibandFx::with(&m, RATE).latency();
+            let mut input = vec![0.0f32; 2 * 16_384];
+            input[2 * 50] = 1.0;
+            input[2 * 50 + 1] = -0.5;
+            let out = run(&m, &input);
+            for (i, f) in out.as_chunks::<2>().0.iter().enumerate() {
+                let want = if i == 50 + lat { [1.0, -0.5] } else { [0.0, 0.0] };
+                assert!((f[0] - want[0]).abs() < 1e-3 && (f[1] - want[1]).abs() < 1e-3, "{phase:?} frame {i}: {f:?}");
+            }
+            let mut work = Multiband { phase, ..Multiband::default() };
+            work.bands[2] = region(50.0, 200.0);
+            let low = run(&work, &sine(100.0, 1.0, 48_000));
+            assert!(to_db(peak(&low[48_000..])) < -7.0, "{phase:?}: {}", to_db(peak(&low[48_000..])));
+            let high = run(&work, &sine(5000.0, 1.0, 48_000));
+            assert!(to_db(peak(&high[48_000..])).abs() < 0.1, "{phase:?}");
+            let mut solo = Multiband { phase, ..Multiband::default() };
+            solo.bands[1] = DynBand { threshold_db: 0.0, solo: true, ..region(2000.0, 6000.0) };
+            assert!(peak(&run(&solo, &sine(100.0, 0.5, 48_000))[48_000..]) < 0.05, "{phase:?}");
+            assert!(peak(&run(&solo, &sine(3500.0, 0.5, 48_000))[48_000..]) > 0.35, "{phase:?}");
+        }
+        let lin = Multiband { phase: MbPhase::Linear, lookahead_ms: 2.0, ..Multiband::default() };
+        assert_eq!(MultibandFx::with(&lin, RATE).latency(), 96 + crate::fir::BLOCK + 2048);
     }
 
     #[test]

@@ -207,6 +207,9 @@ pub struct EqBand {
     /// Play only what this band shapes, to find what to cut or lift.
     #[serde(default, skip_serializing_if = "is_false")]
     pub solo: bool,
+    /// A dynamic band works on each frequency within it on its own, so only the loud ones move.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub spectral: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -247,6 +250,7 @@ impl Default for EqBand {
             release_ms: eq_release(),
             keyed: false,
             solo: false,
+            spectral: false,
         }
     }
 }
@@ -285,6 +289,143 @@ impl EqBand {
     pub fn is_dynamic(&self) -> bool {
         self.dynamic && self.shape.has_gain()
     }
+
+    /// Whether the band's gain follows the level of each frequency within it on its own.
+    pub fn is_spectral(&self) -> bool {
+        self.is_dynamic() && self.spectral
+    }
+}
+
+/// How the EQ's filters treat phase.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EqPhase {
+    /// Digital filters with no delay, whose response cramps a little near the top.
+    #[default]
+    ZeroLatency,
+    /// The analogue filters' own magnitude and phase, all the way up, with a short delay.
+    Natural,
+    /// No phase shift at all, with a delay set by the resolution.
+    Linear,
+}
+
+impl EqPhase {
+    pub const ALL: [EqPhase; 3] = [EqPhase::ZeroLatency, EqPhase::Natural, EqPhase::Linear];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EqPhase::ZeroLatency => "Zero latency",
+            EqPhase::Natural => "Natural phase",
+            EqPhase::Linear => "Linear phase",
+        }
+    }
+}
+
+/// How long a linear phase filter is: longer is truer in the lows and delays more.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    Low,
+    #[default]
+    Medium,
+    High,
+    VeryHigh,
+    Maximum,
+}
+
+impl Resolution {
+    pub const ALL: [Resolution; 5] = [Resolution::Low, Resolution::Medium, Resolution::High, Resolution::VeryHigh, Resolution::Maximum];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Resolution::Low => "Low resolution",
+            Resolution::Medium => "Medium resolution",
+            Resolution::High => "High resolution",
+            Resolution::VeryHigh => "Very high resolution",
+            Resolution::Maximum => "Maximum resolution",
+        }
+    }
+}
+
+/// Saturation of what the EQ changes, stronger where the bands lift.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Character {
+    #[default]
+    Clean,
+    /// Gentle, odd harmonics.
+    Subtle,
+    /// Rounder, with even harmonics too.
+    Warm,
+}
+
+impl Character {
+    pub const ALL: [Character; 3] = [Character::Clean, Character::Subtle, Character::Warm];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Character::Clean => "Clean",
+            Character::Subtle => "Subtle",
+            Character::Warm => "Warm",
+        }
+    }
+}
+
+/// How the multiband splits and puts back the sound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MbPhase {
+    /// A tree of crossovers that sums back flat, with some phase shift at every edge.
+    #[default]
+    Crossover,
+    /// Only bands that are acting touch the sound: at rest it passes with no phase shift.
+    Dynamic,
+    /// Bands split with no phase shift at all, with a delay set by the resolution.
+    Linear,
+}
+
+impl MbPhase {
+    pub const ALL: [MbPhase; 3] = [MbPhase::Crossover, MbPhase::Dynamic, MbPhase::Linear];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MbPhase::Crossover => "Crossover",
+            MbPhase::Dynamic => "Dynamic phase",
+            MbPhase::Linear => "Linear phase",
+        }
+    }
+}
+
+/// How many times faster than the sample rate the limiter works, to catch what lies between.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Oversampling {
+    #[default]
+    Off,
+    X2,
+    X4,
+    X8,
+    X16,
+    X32,
+}
+
+impl Oversampling {
+    pub const ALL: [Oversampling; 6] = [Oversampling::Off, Oversampling::X2, Oversampling::X4, Oversampling::X8, Oversampling::X16, Oversampling::X32];
+
+    pub fn factor(self) -> usize {
+        1 << self as usize
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Oversampling::Off => "No oversampling",
+            Oversampling::X2 => "2x oversampling",
+            Oversampling::X4 => "4x oversampling",
+            Oversampling::X8 => "8x oversampling",
+            Oversampling::X16 => "16x oversampling",
+            Oversampling::X32 => "32x oversampling",
+        }
+    }
 }
 
 pub const EQ_BANDS: usize = 24;
@@ -300,11 +441,18 @@ pub struct Eq {
     /// Turn the output down by about as much as the bands lift it on average.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_gain: bool,
+    #[serde(default)]
+    pub phase: EqPhase,
+    /// The length of the linear phase filters.
+    #[serde(default)]
+    pub resolution: Resolution,
+    #[serde(default)]
+    pub character: Character,
 }
 
 impl Default for Eq {
     fn default() -> Self {
-        Eq { bands: [EqBand::default(); EQ_BANDS], output_db: 0.0, auto_gain: false }
+        Eq { bands: [EqBand::default(); EQ_BANDS], output_db: 0.0, auto_gain: false, phase: EqPhase::ZeroLatency, resolution: Resolution::Medium, character: Character::Clean }
     }
 }
 
@@ -317,6 +465,11 @@ impl Eq {
     /// Whether any band listens to the sidechain key.
     pub fn keyed(&self) -> bool {
         self.bands.iter().any(|b| b.used && b.on && b.is_dynamic() && b.keyed)
+    }
+
+    /// Whether any band works frequency by frequency.
+    pub fn spectral(&self) -> bool {
+        self.bands.iter().any(|b| b.active() && b.is_spectral())
     }
 
     /// Place a band in the first free slot.
@@ -410,6 +563,11 @@ pub struct Multiband {
     /// How far ahead the bands hear the sound, so they can act before a peak.
     #[serde(default)]
     pub lookahead_ms: f32,
+    #[serde(default)]
+    pub phase: MbPhase,
+    /// The length of the linear phase band filters.
+    #[serde(default)]
+    pub resolution: Resolution,
 }
 
 fn one() -> f32 {
@@ -418,7 +576,7 @@ fn one() -> f32 {
 
 impl Default for Multiband {
     fn default() -> Self {
-        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0 }
+        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0, phase: MbPhase::Crossover, resolution: Resolution::Medium }
     }
 }
 
@@ -802,11 +960,13 @@ pub struct Limiter {
     pub true_peak: bool,
     #[serde(default)]
     pub dither: Dither,
+    #[serde(default)]
+    pub oversampling: Oversampling,
 }
 
 impl Default for Limiter {
     fn default() -> Self {
-        Limiter { gain_db: 0.0, ceiling_db: -0.3, release_ms: 60.0, style: LimiterStyle::Transparent, attack_ms: 0.0, lookahead_ms: limiter_lookahead(), link: 1.0, true_peak: false, dither: Dither::Off }
+        Limiter { gain_db: 0.0, ceiling_db: -0.3, release_ms: 60.0, style: LimiterStyle::Transparent, attack_ms: 0.0, lookahead_ms: limiter_lookahead(), link: 1.0, true_peak: false, dither: Dither::Off, oversampling: Oversampling::Off }
     }
 }
 
@@ -968,8 +1128,19 @@ impl Builtin {
 
     /// What decides how long it delays its output: a change to this rebuilds the graph so
     /// the delay is compensated.
-    pub fn latency_key(&self) -> (u32, bool) {
-        (self.lookahead_ms().to_bits(), matches!(self, Builtin::Limiter(l) if l.true_peak))
+    pub fn latency_key(&self) -> (u32, u32) {
+        (self.lookahead_ms().to_bits(), self.layout())
+    }
+
+    /// The modes that change how the running effect is built, which it can't switch between
+    /// on the audio thread.
+    pub fn layout(&self) -> u32 {
+        match self {
+            Builtin::Eq(e) => e.phase as u32 | (e.resolution as u32) << 2 | (e.spectral() as u32) << 5,
+            Builtin::Multiband(m) => m.phase as u32 | (m.resolution as u32) << 2,
+            Builtin::Limiter(l) => l.true_peak as u32 | (l.oversampling as u32) << 1,
+            _ => 0,
+        }
     }
 
     /// How far ahead it hears the sound, which delays its output.

@@ -300,6 +300,7 @@ The rest of what the Pro range does that Phase 9 left out.
 * Spectral dynamics on EQ bands: a dynamic band can work on each frequency within it on its own, so only the loud parts of its region move.
 * EQ character: clean, subtle or warm saturation of what the bands change, stronger where they lift.
 * Exit: each mode and option is a field of its built-in, so the `edit` schema carries it; old projects open sounding as before; changing a mode that changes the latency rebuilds the graph so delay compensation follows.
+* Status: done. `daw-dsp`'s `fir` module is a uniformly partitioned convolver with stereo packed into one complex FFT, mono, per channel and mid/side matrix kernels, a kernel designer and crossfaded kernel swaps. The EQ's natural and linear phase are designed from the analogue band responses in `analog`, with dynamic bands redesigning at most every 1024 frames. The multiband's dynamic and linear phase add each band's change back to the dry sound. `oversample` cascades half band stages and pads to a whole frame of delay. `spectral` runs short overlapping spectra with an envelope per frequency. Modes that need other buffers are part of `Builtin::layout`, which joins the latency key and stops a running effect being handed to one built for another mode. Release builds redesign a maximum resolution mid/side EQ in about 1.5 ms.
 
 ## Risks
 

@@ -1,13 +1,19 @@
 //! The built-in effects. Each works on interleaved stereo in place, never allocates once
 //! built, and can take over another instance's state so edits don't cut tails off.
 
+mod analog;
 mod biquad;
 mod deesser;
 pub mod detect;
 pub mod eqmatch;
 mod dynamics;
+mod eqphase;
+mod fir;
+mod mbphase;
 mod multiband;
+mod oversample;
 mod space;
+mod spectral;
 
 use daw_core::fx::Builtin;
 
@@ -43,13 +49,13 @@ enum Kind {
 impl Fx {
     pub fn new(settings: &Builtin, rate: f32, bpm: f32) -> Fx {
         let kind = match settings {
-            Builtin::Eq(_) => Kind::Eq(Box::default()),
-            Builtin::Multiband(_) => Kind::Multiband(Box::new(multiband::MultibandFx::new(rate))),
+            Builtin::Eq(e) => Kind::Eq(Box::new(biquad::EqFx::new(e, rate))),
+            Builtin::Multiband(m) => Kind::Multiband(Box::new(multiband::MultibandFx::with(m, rate))),
             Builtin::Compressor(_) => Kind::Compressor(Box::new(dynamics::Compressor::new(rate))),
             Builtin::Gate(_) => Kind::Gate(Box::new(dynamics::Gate::new(rate))),
             Builtin::Delay(_) => Kind::Delay(space::Delay::new(rate, bpm)),
             Builtin::Reverb(_) => Kind::Reverb(Box::new(space::Reverb::new(rate))),
-            Builtin::Limiter(_) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate))),
+            Builtin::Limiter(l) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate, l.oversampling))),
             Builtin::Saturation(_) => Kind::Saturation(dynamics::Saturation::default()),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
         };
@@ -83,7 +89,7 @@ impl Fx {
     /// Take over `old`'s running state when it is the same kind of effect at the same rate
     /// and tempo, keeping this one's settings. `old` is left with this one's fresh state.
     pub fn adopt(&mut self, old: &mut Fx) -> bool {
-        let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.rate == old.rate && self.bpm == old.bpm;
+        let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.rate == old.rate && self.bpm == old.bpm && self.settings.layout() == old.settings.layout();
         if same {
             let settings = self.settings;
             std::mem::swap(&mut self.kind, &mut old.kind);
@@ -120,6 +126,7 @@ impl Fx {
     /// Frames the effect delays its output by.
     pub fn latency(&self) -> usize {
         match &self.kind {
+            Kind::Eq(k) => k.latency(),
             Kind::Limiter(k) => k.latency(),
             Kind::Compressor(k) => k.latency(),
             Kind::Gate(k) => k.latency(),

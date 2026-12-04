@@ -7,7 +7,7 @@ use crate::kit::{Gesture, stat};
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Placement};
+use daw_core::fx::{Builtin, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Oversampling, Placement};
 use daw_dsp::detect::Curve;
 use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, canvas, col, el, row, text};
 
@@ -227,6 +227,7 @@ fn limiter_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackId>,
     let style = picker("lim-style", &LimiterStyle::ALL, LimiterStyle::name, l.style, Some(CYAN()), move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Style", Gesture::Step, |l| l.style = v));
     let dither = picker("lim-dither", &Dither::ALL, Dither::name, l.dither, None, move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Dither", Gesture::Step, |l| l.dither = v));
     let true_peak = toggle("lim-true-peak", "True peak", l.true_peak, CYAN(), "Catch the peaks between samples too", move |s: &mut State| change::<Limiter>(s, owner, slot, "True peak", Gesture::Step, |l| l.true_peak = !l.true_peak));
+    let oversampling = picker("lim-oversampling", &Oversampling::ALL, Oversampling::name, l.oversampling, None, move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Oversampling", Gesture::Step, |l| l.oversampling = v));
     let lives = &s.lives;
     let reading = |name: &str, key: &str, live: &rune_ui::LiveText| stat(name, text("−∞").key(key).font(MONO).color(TEXT()).w(64.0).live_text(live));
     let loudness = group(
@@ -239,7 +240,7 @@ fn limiter_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackId>,
         ],
     );
     controls([
-        group("Style", [col().gap(5.0).child(style).child(true_peak).child(dither)]),
+        group("Style", [col().gap(5.0).child(style).child(true_peak).child(oversampling).child(dither)]),
         knob_group("Level", owner, slot, b, [0, 1]),
         knob_group("Timing", owner, slot, b, [3, 2, 4, 5]),
         loudness,

@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 daw-core.workspace = true
+rustfft.workspace = true

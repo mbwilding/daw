@@ -194,6 +194,23 @@ pub fn toggle(key: &str, label: &str, on: bool, color: Color, help: &str, press:
     chip(key, label, on, color, help, 18.0 + 7.5 * label.chars().count() as f32).on_press(press)
 }
 
+/// How an effect processes: its phase mode, with the filter length under it while the mode is
+/// linear phase, then any further pickers.
+#[allow(clippy::too_many_arguments)]
+pub fn processing<T: Copy + PartialEq + 'static>(
+    prefix: &str,
+    all: &'static [T],
+    name: fn(T) -> &'static str,
+    phase: T,
+    resolution: Option<fx::Resolution>,
+    pick: impl Fn(&mut State, T) + Clone + 'static,
+    pick_resolution: impl Fn(&mut State, fx::Resolution) + Clone + 'static,
+    more: impl IntoIterator<Item = El>,
+) -> El {
+    let length = resolution.map(|r| picker(&format!("{prefix}-resolution"), &fx::Resolution::ALL, fx::Resolution::name, r, None, pick_resolution));
+    group("Processing", [col().gap(5.0).child(picker(&format!("{prefix}-phase"), all, name, phase, Some(TEAL()), pick)).children(length).children(more)])
+}
+
 /// A titled group of controls.
 pub fn group(title: &str, children: impl IntoIterator<Item = El>) -> El {
     col().gap(6.0).child(text(title.to_string()).font(TINY).color(FAINT())).child(row().gap(6.0).items_start().children(children))

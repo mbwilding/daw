@@ -1,6 +1,8 @@
 //! Biquad filters from the RBJ cookbook, and the EQ built from them.
 
-use daw_core::fx::{DynamicsMode, EQ_BANDS, Eq, EqBand, FilterShape, Placement};
+use crate::eqphase::FirEq;
+use crate::spectral::Spectral;
+use daw_core::fx::{Character, DynamicsMode, EQ_BANDS, Eq, EqBand, EqPhase, FilterShape, Placement};
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,8 +202,12 @@ fn cut(s: &mut [Biquad; SECTIONS], two: Shape, one: Shape, b: &EqBand, rate: f32
     n
 }
 
-/// The response of one band in dB at each of `freqs`, ignoring its placement.
-pub fn band_response(b: &EqBand, rate: f32, freqs: &[f32]) -> Vec<f32> {
+/// The response of one band in dB at each of `freqs`, ignoring its placement: the digital
+/// filter's at zero latency, the analogue one's otherwise.
+pub fn band_response(b: &EqBand, phase: EqPhase, rate: f32, freqs: &[f32]) -> Vec<f32> {
+    if phase != EqPhase::ZeroLatency {
+        return freqs.iter().map(|&f| 20.0 * crate::analog::response(b, b.gain_db, f).norm().max(1e-9).log10()).collect();
+    }
     let mut f = BandFilter::default();
     f.configure(b, rate);
     freqs.iter().map(|&x| f.magnitude_db(x, rate)).collect()
@@ -211,7 +217,7 @@ pub fn band_response(b: &EqBand, rate: f32, freqs: &[f32]) -> Vec<f32> {
 pub fn eq_response(e: &Eq, rate: f32, freqs: &[f32], placed: impl Fn(Placement) -> bool) -> Vec<f32> {
     let mut sum = vec![e.output_db; freqs.len()];
     for b in e.bands.iter().filter(|b| b.active() && placed(b.placement)) {
-        for (s, g) in sum.iter_mut().zip(band_response(b, rate, freqs)) {
+        for (s, g) in sum.iter_mut().zip(band_response(b, e.phase, rate, freqs)) {
             *s += g;
         }
     }
@@ -253,11 +259,44 @@ pub struct EqFx {
     solo: Option<Biquad>,
     output: f32,
     rate: f32,
+    /// The natural or linear phase path, in place of the filters.
+    fir: Option<Box<FirEq>>,
+    spectral: Option<Box<Spectral>>,
+    character: Character,
 }
 
 impl Default for EqFx {
     fn default() -> Self {
-        EqFx { bands: [BandFilter::default(); EQ_BANDS], active: [false; EQ_BANDS], dynamic: [Dynamic::default(); EQ_BANDS], any_dynamic: false, solo: None, output: 1.0, rate: 48_000.0 }
+        EqFx {
+            bands: [BandFilter::default(); EQ_BANDS],
+            active: [false; EQ_BANDS],
+            dynamic: [Dynamic::default(); EQ_BANDS],
+            any_dynamic: false,
+            solo: None,
+            output: 1.0,
+            rate: 48_000.0,
+            fir: None,
+            spectral: None,
+            character: Character::Clean,
+        }
+    }
+}
+
+/// Saturate what the EQ changed, `wet` against the input `dry`, so lifts pick up harmonics.
+#[inline]
+fn color(character: Character, wet: &mut [f32; 2], dry: [f32; 2]) {
+    use crate::dynamics::tanh;
+    const BIAS: f32 = 0.3;
+    for (w, d) in wet.iter_mut().zip(dry) {
+        let change = *w - d;
+        *w = d + match character {
+            Character::Clean => change,
+            Character::Subtle => tanh(1.5 * change) / 1.5,
+            Character::Warm => {
+                let t = tanh(BIAS);
+                (tanh(2.0 * change + BIAS) - t) / (2.0 * (1.0 - t * t))
+            }
+        };
     }
 }
 
@@ -279,6 +318,17 @@ fn auto_gain(bands: &[BandFilter; EQ_BANDS], active: &[bool; EQ_BANDS], rate: f3
 }
 
 impl EqFx {
+    /// An EQ built for `e`'s phase mode, which it keeps: another mode needs another EQ.
+    pub fn new(e: &Eq, rate: f32) -> EqFx {
+        let mut fx = EqFx { fir: (e.phase != EqPhase::ZeroLatency).then(|| Box::new(FirEq::new(e, rate))), spectral: e.spectral().then(|| Box::new(Spectral::new(rate))), ..EqFx::default() };
+        fx.configure(e, rate);
+        fx
+    }
+
+    pub fn latency(&self) -> usize {
+        self.fir.as_ref().map_or(0, |f| f.latency()) + self.spectral.as_ref().map_or(0, |s| s.latency())
+    }
+
     /// Runs on the audio thread when only settings change, so it works without allocating.
     pub fn configure(&mut self, e: &Eq, rate: f32) {
         self.rate = rate;
@@ -293,7 +343,7 @@ impl EqFx {
             }
             self.active[k] = on;
             let d = &mut self.dynamic[k];
-            d.on = on && b.is_dynamic();
+            d.on = on && b.is_dynamic() && !b.is_spectral();
             if d.on {
                 self.any_dynamic = true;
                 d.keyed = b.keyed;
@@ -325,6 +375,19 @@ impl EqFx {
         });
         let auto = if e.auto_gain { auto_gain(&self.bands, &self.active, rate) } else { 0.0 };
         self.output = crate::db(e.output_db + auto);
+        self.character = e.character;
+        let moving = std::array::from_fn(|k| self.dynamic[k].on);
+        let envs = self.envs();
+        if let Some(fir) = self.fir.as_mut() {
+            fir.configure(e, &moving, &envs);
+        }
+        if let Some(s) = self.spectral.as_mut() {
+            s.configure(e, rate);
+        }
+    }
+
+    fn envs(&self) -> [f32; EQ_BANDS] {
+        std::array::from_fn(|i| if self.dynamic[i].on { self.dynamic[i].env.env } else { 0.0 })
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -333,7 +396,7 @@ impl EqFx {
 
     /// Run the EQ, with dynamic bands that ask for it listening to `key`.
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
-        if let Some(solo) = self.solo.as_mut() {
+        if let Some(solo) = self.solo.as_mut().filter(|_| self.fir.is_none()) {
             for f in buf.as_chunks_mut::<2>().0 {
                 *f = [solo.tick(0, f[0]), solo.tick(1, f[1])];
             }
@@ -359,15 +422,37 @@ impl EqFx {
                     for _ in 0..frames {
                         env = d.env.follow(target);
                     }
-                    if (env - d.set).abs() > 0.05 {
+                    if let Some(fir) = self.fir.as_mut() {
+                        fir.moved(k, env);
+                    } else if (env - d.set).abs() > 0.05 {
                         self.bands[k].configure_at(&d.settings, d.settings.gain_db + env, rate);
                         d.set = env;
                     }
                 }
             }
+            let character = self.character;
+            if self.fir.is_some() {
+                let envs = self.envs();
+                if let Some(fir) = self.fir.as_mut() {
+                    fir.process(chunk, &envs, |wet, dry| color(character, wet, dry));
+                }
+                continue;
+            }
+            let mut dry = [0.0f32; 2 * CHUNK];
+            if character != Character::Clean {
+                dry[..chunk.len()].copy_from_slice(chunk);
+            }
             for (band, _) in self.bands.iter_mut().zip(self.active).filter(|(_, on)| *on) {
                 band.process(chunk);
             }
+            if character != Character::Clean {
+                for (wet, d) in chunk.as_chunks_mut::<2>().0.iter_mut().zip(dry.as_chunks::<2>().0) {
+                    color(character, wet, *d);
+                }
+            }
+        }
+        if let Some(s) = self.spectral.as_mut() {
+            s.process(buf, key);
         }
         if self.output != 1.0 {
             for s in buf.iter_mut() {
@@ -378,7 +463,8 @@ impl EqFx {
 
     /// Each dynamic band's gain change in dB as it is now.
     pub fn changes(&self) -> [f32; EQ_BANDS] {
-        std::array::from_fn(|i| if self.dynamic[i].on { self.dynamic[i].env.env } else { 0.0 })
+        let envs = self.envs();
+        std::array::from_fn(|i| self.spectral.as_ref().and_then(|s| s.reading(i)).unwrap_or(envs[i]))
     }
 }
 
@@ -388,8 +474,7 @@ mod tests {
     use crate::test::*;
 
     fn through(e: &Eq, freq: f32) -> [f32; 2] {
-        let mut fx = EqFx::default();
-        fx.configure(e, RATE);
+        let mut fx = EqFx::new(e, RATE);
         let mut buf: Vec<f32> = (0..48_000).flat_map(|i| {
             let s = 0.25 * (std::f32::consts::TAU * freq * i as f32 / RATE).sin();
             [s, s * 0.5]
@@ -469,6 +554,97 @@ mod tests {
         e.auto_gain = true;
         let made_up = through(&e, 1000.0)[0];
         assert!(made_up < plain - 1.0, "{plain} {made_up}");
+    }
+
+    #[test]
+    fn natural_and_linear_phase_keep_the_shape_and_delay_by_their_latency() {
+        for phase in [EqPhase::Natural, EqPhase::Linear] {
+            let mut e = Eq { phase, resolution: daw_core::fx::Resolution::High, ..Eq::default() };
+            e.add(band(FilterShape::Bell, 1000.0, 12.0));
+            e.add(EqBand { slope: 24, ..band(FilterShape::LowCut, 80.0, 0.0) });
+            for f in [40.0, 300.0, 1000.0, 5000.0] {
+                let want = eq_response(&e, RATE, &[f], |_| true)[0];
+                let got = through(&e, f)[0];
+                assert!((got - want).abs() < 0.3, "{phase:?} at {f} Hz: {got} vs {want}");
+            }
+            let high = {
+                let mut e = Eq { phase, ..Eq::default() };
+                e.add(band(FilterShape::Bell, 16_000.0, 12.0));
+                e
+            };
+            let want = 20.0 * crate::analog::response(&high.bands[0], 12.0, 20_000.0).norm().log10();
+            assert!((through(&high, 20_000.0)[0] - want).abs() < 0.5, "{phase:?}: no cramping near the top");
+        }
+        let mut e = Eq { phase: EqPhase::Linear, ..Eq::default() };
+        e.add(band(FilterShape::Bell, 1000.0, 9.0));
+        let mut fx = EqFx::new(&e, RATE);
+        let lat = fx.latency();
+        assert_eq!(lat, crate::fir::BLOCK + 2048);
+        let mut buf = vec![0.0f32; 2 * 8192];
+        buf[0] = 1.0;
+        buf[1] = 1.0;
+        fx.process(&mut buf);
+        let at = |i: usize| buf[2 * i];
+        for n in [1, 5, 40, 300] {
+            assert!((at(lat - n) - at(lat + n)).abs() < 1e-3, "linear phase rings evenly either side: {n} {} {}", at(lat - n), at(lat + n));
+        }
+        assert!(at(lat) > 0.5);
+    }
+
+    #[test]
+    fn every_mode_places_solos_and_moves_dynamic_bands() {
+        for phase in [EqPhase::Natural, EqPhase::Linear] {
+            let mut side = Eq { phase, ..Eq::default() };
+            side.add(EqBand { placement: Placement::Side, ..band(FilterShape::Bell, 1000.0, -60.0) });
+            let [l, _] = through(&side, 1000.0);
+            assert!((l - 20.0 * 0.75f32.log10()).abs() < 0.5, "{phase:?}: {l}");
+            let mut right = Eq { phase, ..Eq::default() };
+            right.add(EqBand { placement: Placement::Right, ..band(FilterShape::Bell, 1000.0, -12.0) });
+            let [l, r] = through(&right, 1000.0);
+            assert!(l.abs() < 0.1 && (r + 12.0).abs() < 0.3, "{phase:?}: {l} {r}");
+            let mut dynamic = Eq { phase, ..Eq::default() };
+            dynamic.add(EqBand { dynamic: true, threshold_db: -30.0, range_db: -12.0, attack_ms: 1.0, ..band(FilterShape::Bell, 1000.0, 0.0) });
+            assert!(through(&dynamic, 1000.0)[0] < -8.0, "{phase:?}");
+            let mut solo = Eq { phase, ..Eq::default() };
+            solo.add(EqBand { solo: true, q: 4.0, ..band(FilterShape::Bell, 1000.0, 6.0) });
+            assert!(through(&solo, 1000.0)[0].abs() < 0.5 && through(&solo, 100.0)[0] < -20.0, "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_spectral_band_delays_by_its_window_and_reports_its_change() {
+        for phase in [EqPhase::ZeroLatency, EqPhase::Linear] {
+            let mut e = Eq { phase, ..Eq::default() };
+            e.add(EqBand { dynamic: true, spectral: true, threshold_db: -30.0, range_db: -12.0, attack_ms: 1.0, ..band(FilterShape::Bell, 1000.0, 0.0) });
+            let mut fx = EqFx::new(&e, RATE);
+            let fir = if phase == EqPhase::Linear { crate::fir::BLOCK + 2048 } else { 0 };
+            assert_eq!(fx.latency(), fir + 2048);
+            let mut buf = sine(1000.0, 0.5, 48_000);
+            fx.process(&mut buf);
+            assert!(to_db(rms(&buf[48_000..]) / (0.5 * FRAC_1_SQRT_2)) < -8.0, "{phase:?}");
+            assert!(fx.changes()[0] < -8.0, "{phase:?}: {}", fx.changes()[0]);
+        }
+    }
+
+    #[test]
+    fn character_adds_harmonics_where_the_bands_lift() {
+        let harmonic = |character: Character| {
+            let mut e = Eq { character, ..Eq::default() };
+            e.add(band(FilterShape::Bell, 500.0, 12.0));
+            let mut fx = EqFx::new(&e, RATE);
+            let mut buf = sine(500.0, 0.5, 48_000);
+            fx.process(&mut buf);
+            let tail = &buf[48_000..];
+            let (mut re, mut im) = (0.0f32, 0.0f32);
+            for (i, s) in tail.iter().step_by(2).enumerate() {
+                let t = std::f32::consts::TAU * 1500.0 * i as f32 / RATE;
+                re += s * t.cos();
+                im += s * t.sin();
+            }
+            to_db(2.0 * (re * re + im * im).sqrt() / (tail.len() / 2) as f32)
+        };
+        let (clean, subtle, warm) = (harmonic(Character::Clean), harmonic(Character::Subtle), harmonic(Character::Warm));
+        assert!(clean < -90.0 && subtle > -50.0 && warm > -50.0, "{clean} {subtle} {warm}");
     }
 
     #[test]

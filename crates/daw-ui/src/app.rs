@@ -1505,6 +1505,28 @@ pub fn run(options: Options) {
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
+            ("fx-eq-linear", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Eq(e)) = fx[0].builtin.as_mut() {
+                    e.bands[2] = daw_core::fx::EqBand { dynamic: true, spectral: true, threshold_db: -24.0, range_db: -8.0, ..e.bands[2] };
+                    e.phase = daw_core::fx::EqPhase::Linear;
+                    e.resolution = daw_core::fx::Resolution::High;
+                    e.character = daw_core::fx::Character::Warm;
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+            }),
+            ("fx-multiband-linear", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Multiband(m)) = fx[1].builtin.as_mut() {
+                    m.phase = daw_core::fx::MbPhase::Linear;
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.fx_focus = Some(1);
+            }),
             ("fx-plugin", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;

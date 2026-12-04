@@ -30,7 +30,7 @@ pub fn fit(eq: &Eq, from: &[f32], to: &[f32], rate: f32, most: usize) -> Vec<EqB
     let residual = |bands: &[EqBand]| -> Vec<f32> {
         let mut r = target.clone();
         for b in bands {
-            for (r, g) in r.iter_mut().zip(band_response(b, rate, &fs)) {
+            for (r, g) in r.iter_mut().zip(band_response(b, eq.phase, rate, &fs)) {
                 *r -= g;
             }
         }
@@ -74,7 +74,7 @@ mod tests {
         let shape = [EqBand { q: 1.2, ..EqBand::at(250.0, 5.0) }, EqBand { q: 2.0, ..EqBand::at(3000.0, -6.0) }];
         let mut to = from.clone();
         for b in &shape {
-            for (t, g) in to.iter_mut().zip(band_response(b, RATE, &fs)) {
+            for (t, g) in to.iter_mut().zip(band_response(b, Default::default(), RATE, &fs)) {
                 *t += g - 4.0 / shape.len() as f32;
             }
         }
@@ -82,7 +82,7 @@ mod tests {
         assert!(!bands.is_empty() && bands.len() <= 8);
         let mut got = from.clone();
         for b in &bands {
-            for (g, r) in got.iter_mut().zip(band_response(b, RATE, &fs)) {
+            for (g, r) in got.iter_mut().zip(band_response(b, Default::default(), RATE, &fs)) {
                 *g += r;
             }
         }
