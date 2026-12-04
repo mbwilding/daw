@@ -231,6 +231,17 @@ pub struct Osc {
     /// A spectral oscillator's lowest and highest frequencies.
     pub low_cut: f32,
     pub high_cut: f32,
+    /// The lowest and highest notes it plays.
+    pub keys: [u8; 2],
+    /// The softest and hardest velocities it plays.
+    pub velocities: [u8; 2],
+}
+
+impl Osc {
+    /// Whether it sounds for `pitch` played at `velocity`.
+    pub fn plays(&self, pitch: u8, velocity: u8) -> bool {
+        (self.keys[0]..=self.keys[1]).contains(&pitch) && (self.velocities[0]..=self.velocities[1]).contains(&velocity)
+    }
 }
 
 impl Default for Osc {
@@ -265,6 +276,8 @@ impl Default for Osc {
             shift: 0.0,
             low_cut: 20.0,
             high_cut: 20_000.0,
+            keys: [0, 127],
+            velocities: [1, 127],
         }
     }
 }
@@ -607,6 +620,142 @@ impl Default for Voicing {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum ArpMode {
+    #[default]
+    Up,
+    Down,
+    UpDown,
+    DownUp,
+    Played,
+    Random,
+    Chord,
+}
+
+impl ArpMode {
+    pub const ALL: [ArpMode; 7] = [ArpMode::Up, ArpMode::Down, ArpMode::UpDown, ArpMode::DownUp, ArpMode::Played, ArpMode::Random, ArpMode::Chord];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ArpMode::Up => "Up",
+            ArpMode::Down => "Down",
+            ArpMode::UpDown => "Up and down",
+            ArpMode::DownUp => "Down and up",
+            ArpMode::Played => "As played",
+            ArpMode::Random => "Random",
+            ArpMode::Chord => "Chord",
+        }
+    }
+}
+
+/// Plays the held notes one after another in time with the song.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Arp {
+    pub on: bool,
+    pub mode: ArpMode,
+    /// Beats each step lasts.
+    pub rate: f32,
+    /// How many octaves up the pattern climbs before starting again.
+    pub octaves: u8,
+    /// How much of each step its note holds, 0 to 1.
+    pub gate: f32,
+    /// How much later every second step comes, 0 to 1.
+    pub swing: f32,
+    /// Keep playing the last notes held after they're let go, until new ones are pressed.
+    pub latch: bool,
+}
+
+impl Default for Arp {
+    fn default() -> Self {
+        Arp { on: false, mode: ArpMode::Up, rate: 0.25, octaves: 1, gate: 0.6, swing: 0.0, latch: false }
+    }
+}
+
+impl Arp {
+    pub const RATES: [(f32, &'static str); 8] = [(0.125, "1/32"), (1.0 / 6.0, "1/16 T"), (0.25, "1/16"), (1.0 / 3.0, "1/8 T"), (0.5, "1/8"), (1.0, "1/4"), (2.0, "1/2"), (4.0, "1 bar")];
+
+    pub fn rate_name(rate: f32) -> &'static str {
+        Arp::RATES.iter().min_by(|a, b| (a.0 - rate).abs().total_cmp(&(b.0 - rate).abs())).map_or("?", |r| r.1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum Scale {
+    #[default]
+    Chromatic,
+    Major,
+    Minor,
+    Dorian,
+    Phrygian,
+    Lydian,
+    Mixolydian,
+    HarmonicMinor,
+    MajorPentatonic,
+    MinorPentatonic,
+    Blues,
+}
+
+impl Scale {
+    pub const ALL: [Scale; 11] = [Scale::Chromatic, Scale::Major, Scale::Minor, Scale::Dorian, Scale::Phrygian, Scale::Lydian, Scale::Mixolydian, Scale::HarmonicMinor, Scale::MajorPentatonic, Scale::MinorPentatonic, Scale::Blues];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Scale::Chromatic => "Chromatic",
+            Scale::Major => "Major",
+            Scale::Minor => "Minor",
+            Scale::Dorian => "Dorian",
+            Scale::Phrygian => "Phrygian",
+            Scale::Lydian => "Lydian",
+            Scale::Mixolydian => "Mixolydian",
+            Scale::HarmonicMinor => "Harmonic minor",
+            Scale::MajorPentatonic => "Major pentatonic",
+            Scale::MinorPentatonic => "Minor pentatonic",
+            Scale::Blues => "Blues",
+        }
+    }
+
+    /// The degrees it holds, a bit for each semitone above the root.
+    fn mask(self) -> u16 {
+        let bits: &[u8] = match self {
+            Scale::Chromatic => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+            Scale::Major => &[0, 2, 4, 5, 7, 9, 11],
+            Scale::Minor => &[0, 2, 3, 5, 7, 8, 10],
+            Scale::Dorian => &[0, 2, 3, 5, 7, 9, 10],
+            Scale::Phrygian => &[0, 1, 3, 5, 7, 8, 10],
+            Scale::Lydian => &[0, 2, 4, 6, 7, 9, 11],
+            Scale::Mixolydian => &[0, 2, 4, 5, 7, 9, 10],
+            Scale::HarmonicMinor => &[0, 2, 3, 5, 7, 8, 11],
+            Scale::MajorPentatonic => &[0, 2, 4, 7, 9],
+            Scale::MinorPentatonic => &[0, 3, 5, 7, 10],
+            Scale::Blues => &[0, 3, 5, 6, 7, 10],
+        };
+        bits.iter().fold(0, |m, b| m | 1 << b)
+    }
+}
+
+/// What the keys play: moved by a number of semitones, then held to a scale.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Keyboard {
+    pub transpose: i8,
+    /// The scale's root, 0 for C to 11 for B.
+    pub root: u8,
+    pub scale: Scale,
+}
+
+impl Keyboard {
+    pub const ROOTS: [&'static str; 12] = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B"];
+
+    /// The note `pitch` plays: transposed, then moved to the nearest note in the scale, down
+    /// when two are as near.
+    pub fn map(&self, pitch: u8) -> u8 {
+        let p = (pitch as i32 + self.transpose as i32).clamp(0, 127);
+        let mask = self.scale.mask();
+        let has = |n: i32| mask >> ((n - self.root as i32).rem_euclid(12)) & 1 == 1;
+        let near = (0..12).find_map(|d| [p - d, p + d].into_iter().find(|&n| (0..=127).contains(&n) && has(n))).unwrap_or(p);
+        near as u8
+    }
+}
+
 /// Where a voice's part goes after the filters: the main effect rack or one of the two buses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum Bus {
@@ -678,6 +827,8 @@ pub struct Synthesiser {
     pub glide: f32,
     pub gain_db: f32,
     pub effects: Effects,
+    pub arp: Arp,
+    pub keyboard: Keyboard,
 }
 
 impl Default for Synthesiser {
@@ -703,6 +854,8 @@ impl Default for Synthesiser {
             glide: 0.0,
             gain_db: -6.0,
             effects: Effects::default(),
+            arp: Arp::default(),
+            keyboard: Keyboard::default(),
         }
     }
 }
@@ -909,6 +1062,16 @@ impl Synthesiser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_transposes_then_holds_to_its_scale() {
+        let k = Keyboard { transpose: 0, root: 0, scale: Scale::Major };
+        assert_eq!([60, 61, 63, 66, 71].map(|p| k.map(p)), [60, 60, 62, 65, 71]);
+        let k = Keyboard { transpose: 2, root: 9, scale: Scale::MinorPentatonic };
+        assert_eq!(k.map(58), 60, "transposed to C, which A minor pentatonic holds");
+        assert_eq!(Keyboard::default().map(127), 127);
+        assert_eq!(Arp::rate_name(0.25), "1/16");
+    }
 
     #[test]
     fn every_parameter_has_a_field_starting_at_its_default() {

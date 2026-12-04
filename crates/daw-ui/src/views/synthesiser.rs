@@ -571,7 +571,57 @@ fn voicing(syn: &Synthesiser, id: TrackId) -> El {
         .child(flag("syn-mono", "Mono", v.mono, "Play one note at a time", |v| v.mono = !v.mono))
         .child(flag("syn-legato", "Legato", v.legato, "In mono, a note played over another glides without starting again", |v| v.legato = !v.legato))
         .child(flag("syn-always", "Always glide", v.always_glide, "Glide every note, not only overlapping ones", |v| v.always_glide = !v.always_glide));
-    row().key("syn-voicing").gap(12.0).items_start().child(flags).child(polyphony).child(dial(syn, id, GLIDE, "Glide", c)).child(velocity).child(bend).child(dial(syn, id, GAIN, "Gain", c))
+    let top = row().key("syn-voicing").gap(12.0).items_start().child(flags).child(polyphony).child(dial(syn, id, GLIDE, "Glide", c)).child(velocity).child(bend).child(dial(syn, id, GAIN, "Gain", c));
+    col().gap(10.0).child(top).child(row().gap(10.0).flex_wrap().items_start().child(arp_card(syn, id)).child(keyboard_card(syn, id)).child(ranges_card(syn, id)))
+}
+
+const ARP_RATES: [f32; 8] = [0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.5, 1.0, 2.0, 4.0];
+const ROOTS: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+
+fn root_name(r: u8) -> &'static str {
+    Keyboard::ROOTS[r as usize % 12]
+}
+
+fn arp_card(syn: &Synthesiser, id: TrackId) -> El {
+    let a = syn.arp;
+    let c = ORANGE();
+    let set = move |s: &mut State, label: &str, g: Gesture, f: Box<dyn FnOnce(&mut Arp)>| s.change_synth(id, label, g, |x| f(&mut x.arp));
+    let power: Box<dyn Fn(&mut State)> = Box::new(move |s: &mut State| set(s, "Arpeggiator", Gesture::Step, Box::new(|a| a.on = !a.on)));
+    let mode = picker("syn-arp-mode", &ArpMode::ALL, ArpMode::name, a.mode, Some(c), move |s: &mut State, m| set(s, "Arp mode", Gesture::Step, Box::new(move |a| a.mode = m)));
+    let rate = picker("syn-arp-rate", &ARP_RATES, Arp::rate_name, ARP_RATES.into_iter().min_by(|x, y| (x - a.rate).abs().total_cmp(&(y - a.rate).abs())).unwrap_or(0.25), None, move |s: &mut State, r| set(s, "Arp rate", Gesture::Step, Box::new(move |a| a.rate = r)));
+    let octaves = number("syn-arp-oct".into(), "Octaves", a.octaves as i32, [1, 4, 1], c, move |s, n, g| set(s, "Arp octaves", g, Box::new(move |a| a.octaves = n as u8)));
+    let gate = plain_dial("syn-arp-gate".into(), Param { name: "Gate", min: 0.05, max: 1.0, default: 0.6, unit: Unit::Percent, log: false }, a.gate, c, move |s: &mut State, v, g| set(s, "Arp gate", g, Box::new(move |a| a.gate = v)));
+    let swing = plain_dial("syn-arp-swing".into(), Param { name: "Swing", min: 0.0, max: 1.0, default: 0.0, unit: Unit::Percent, log: false }, a.swing, c, move |s: &mut State, v, g| set(s, "Arp swing", g, Box::new(move |a| a.swing = v)));
+    let latch = toggle("syn-arp-latch", "Latch", a.latch, c, "Keep playing the last notes after they're let go", move |s: &mut State| set(s, "Arp latch", Gesture::Step, Box::new(|a| a.latch = !a.latch)));
+    card("syn-arp".into(), head("Arpeggiator", Some((a.on, c, power)), [mode]), [row().gap(8.0).center_y().child(rate).child(latch), row().gap(0.0).child(octaves).child(gate).child(swing)])
+}
+
+fn keyboard_card(syn: &Synthesiser, id: TrackId) -> El {
+    let k = syn.keyboard;
+    let c = TEAL();
+    let transpose = number("syn-key-transpose".into(), "Transpose", k.transpose as i32, [-24, 24, 0], c, move |s, n, g| s.change_synth(id, "Transpose", g, |x| x.keyboard.transpose = n as i8));
+    let root = picker("syn-key-root", &ROOTS, root_name, k.root, None, move |s: &mut State, r| s.change_synth(id, "Root", Gesture::Step, |x| x.keyboard.root = r));
+    let scale = picker("syn-key-scale", &Scale::ALL, Scale::name, k.scale, Some(c), move |s: &mut State, v| s.change_synth(id, "Scale", Gesture::Step, |x| x.keyboard.scale = v));
+    card("syn-keyboard".into(), head("Keyboard", None, []), [row().gap(8.0).center_y().child(root).child(scale), row().child(transpose)])
+}
+
+fn ranges_card(syn: &Synthesiser, id: TrackId) -> El {
+    let rows = (0..OSCS).map(|o| {
+        let osc = syn.oscs[o];
+        let c = if osc.on { CYAN() } else { fg(0.3) };
+        let field = move |key: &str, label: &'static str, value: u8, range: [i32; 3], f: fn(&mut Osc, u8)| {
+            number(format!("syn-range-{key}-{o}"), label, value as i32, range, c, move |s, n, g| s.change_synth(id, "Oscillator range", g, |x| f(&mut x.oscs[o], n as u8)))
+        };
+        row()
+            .gap(0.0)
+            .center_y()
+            .child(text(OSC_NAMES[o].to_string()).font(TINY).color(FAINT()).w(44.0))
+            .child(field("lo", "Low key", osc.keys[0], [0, 127, 0], |o, n| o.keys = [n.min(o.keys[1]), o.keys[1]]))
+            .child(field("hi", "High key", osc.keys[1], [0, 127, 127], |o, n| o.keys = [o.keys[0], n.max(o.keys[0])]))
+            .child(field("vlo", "Soft", osc.velocities[0], [1, 127, 1], |o, n| o.velocities = [n.min(o.velocities[1]), o.velocities[1]]))
+            .child(field("vhi", "Hard", osc.velocities[1], [1, 127, 127], |o, n| o.velocities = [o.velocities[0], n.max(o.velocities[0])]))
+    });
+    card("syn-ranges".into(), head("Note and velocity ranges", None, []), rows)
 }
 
 /// The built-ins a rack offers: those whose dials say all there is to them.

@@ -1315,6 +1315,9 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.effects.racks[0] = vec![rack("Saturation"), rack("Chorus"), rack("Delay"), rack("Reverb")];
     syn.effects.racks[1] = vec![rack("Phaser"), rack("Compressor")];
     syn.effects.outs = [Bus::Main, Bus::Bus1, Bus::Main];
+    syn.arp = Arp { on: true, mode: ArpMode::UpDown, octaves: 2, ..Arp::default() };
+    syn.keyboard = Keyboard { root: 9, scale: Scale::Minor, ..Keyboard::default() };
+    syn.oscs[1].keys = [36, 72];
     s.edit("Instrument", daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synthesiser(Box::new(syn)))) });
     s.settings.sizes.dock.insert(Dock::Fx, 900.0);
     s.synth_tab = tab;
@@ -1676,6 +1679,7 @@ pub fn run(options: Options) {
             ("synthesiser", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sound)),
             ("synthesiser-matrix", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Matrix)),
             ("synthesiser-effects", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Effects)),
+            ("synthesiser-voicing", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Voicing)),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
             ("fx-chorus", |s| builtin_scene(s, "Chorus")),
             ("fx-phaser", |s| builtin_scene(s, "Phaser")),

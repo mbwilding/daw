@@ -70,6 +70,8 @@ Four envelopes with hold and curves, the first shaping each note's level; ten LF
 
 The Effects tab holds three racks: Main, Bus 1 and Bus 2. Filter A's output (in parallel), Filter B's (or the pair's, in series) and the unfiltered sound each pick a rack, and each bus feeds the main rack after its own or goes straight out. A rack takes up to 16 of the built-in effects (compressor, gate, limiter, saturation, de-esser, delay, reverb, chorus, flanger, phaser, frequency shifter, dimension, filter and utility), each switched on and off, moved and removed, with dials for every setting it uses. Their tails ring on after the notes and through edits.
 
+The Voicing tab adds an arpeggiator (up, down, up and down, down and up, as played, random or chord, at 1/32 to a bar including triplets, over up to four octaves, with gate, swing and latch, in time with the song's tempo), a keyboard that transposes by up to two octaves and holds what's played to a scale from any root (major, minor, the modes, harmonic minor, the pentatonics and blues), and the lowest and highest key and velocity each oscillator plays, for splits and layers.
+
 ## Per-note expression
 
 A note can bend, press and brighten on its own while it sounds. In the MIDI editor, pick Note pitch, Note pressure or Note timbre from the lane menu and drag over a note to draw its curve; right click clears it. Selected notes win where notes overlap. The pitch lane shows ±2 semitones by default, widening to ±12 or ±48 to fit what's drawn, and the lane menu sets it. Bends also show as a line across each note in the roll.

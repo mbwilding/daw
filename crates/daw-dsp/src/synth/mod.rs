@@ -441,6 +441,24 @@ fn warp_out(w: Warp, a: f32, t: f32, x: f32, src: f32) -> f32 {
 }
 
 /// One track's Synthesiser and its sounding voices.
+/// The arpeggiator's keys and where it is in its pattern.
+struct ArpRun {
+    keys: Vec<(u8, u8)>,
+    down: usize,
+    pos: f64,
+    step: usize,
+    gated: bool,
+    fresh: bool,
+    playing: Vec<u8>,
+    seq: Vec<(u8, u8)>,
+}
+
+impl ArpRun {
+    fn new() -> ArpRun {
+        ArpRun { keys: Vec::with_capacity(64), down: 0, pos: 0.0, step: 0, gated: false, fresh: false, playing: Vec::with_capacity(64), seq: Vec::with_capacity(64 * 8 * 2) }
+    }
+}
+
 pub struct SynthEngine {
     s: Synthesiser,
     tables: [Arc<Wavetable>; OSCS],
@@ -462,6 +480,7 @@ pub struct SynthEngine {
     seed: u32,
     racks: [Vec<crate::Fx>; 3],
     bus: [Vec<f32>; 3],
+    arp: ArpRun,
 }
 
 impl SynthEngine {
@@ -499,6 +518,7 @@ impl SynthEngine {
             seed: 0x9E37_79B9,
             racks: std::array::from_fn(|k| s.effects.racks[k].iter().take(RACK_LEN).map(|r| crate::Fx::new(&r.fx, rate, 120.0)).collect()),
             bus: std::array::from_fn(|_| vec![0.0; CTRL * 2]),
+            arp: ArpRun::new(),
         }
     }
 
@@ -506,6 +526,7 @@ impl SynthEngine {
     pub fn adopt(&mut self, old: &mut SynthEngine) {
         std::mem::swap(&mut self.voices, &mut old.voices);
         std::mem::swap(&mut self.held, &mut old.held);
+        std::mem::swap(&mut self.arp, &mut old.arp);
         (self.free, self.clock, self.last_pitch, self.bpm, self.ctl, self.members, self.seed) = (old.free, old.clock, old.last_pitch, old.bpm, old.ctl, old.members, old.seed);
         for (new, old) in self.racks.iter_mut().zip(old.racks.iter_mut()) {
             for (n, o) in new.iter_mut().zip(old.iter_mut()) {
@@ -576,6 +597,134 @@ impl SynthEngine {
     }
 
     fn note_on(&mut self, channel: u8, pitch: u8, velocity: u8) {
+        let pitch = self.s.keyboard.map(pitch);
+        if !self.s.arp.on {
+            return self.play_on(channel, pitch, velocity);
+        }
+        let a = &mut self.arp;
+        if a.down == 0 && self.s.arp.latch {
+            a.keys.clear();
+        }
+        a.down += 1;
+        if a.keys.is_empty() {
+            a.fresh = true;
+        }
+        if !a.keys.iter().any(|k| k.0 == pitch) && a.keys.len() < a.keys.capacity() {
+            a.keys.push((pitch, velocity));
+        }
+    }
+
+    fn note_off(&mut self, channel: u8, pitch: u8) {
+        let pitch = self.s.keyboard.map(pitch);
+        if !self.s.arp.on {
+            return self.play_off(channel, pitch);
+        }
+        let a = &mut self.arp;
+        a.down = a.down.saturating_sub(1);
+        if !self.s.arp.latch {
+            a.keys.retain(|k| k.0 != pitch);
+        }
+        if a.keys.is_empty() {
+            self.arp_release();
+        }
+    }
+
+    fn arp_release(&mut self) {
+        let mut playing = std::mem::take(&mut self.arp.playing);
+        for &p in &playing {
+            self.play_off(0, p);
+        }
+        playing.clear();
+        self.arp.playing = playing;
+    }
+
+    /// The notes of step `step`: one, or every key at once for a chord.
+    fn arp_fire(&mut self) {
+        let arp = self.s.arp;
+        let mut seq = std::mem::take(&mut self.arp.seq);
+        seq.clear();
+        let octaves = (arp.octaves as usize).clamp(1, 8);
+        let mut sorted = [(0u8, 0u8); 64];
+        let n = self.arp.keys.len().min(64);
+        sorted[..n].copy_from_slice(&self.arp.keys[..n]);
+        if arp.mode != ArpMode::Played {
+            sorted[..n].sort_unstable();
+        }
+        let step = self.arp.step;
+        if arp.mode == ArpMode::Chord {
+            let up = (step % octaves) as u8 * 12;
+            seq.extend(sorted[..n].iter().map(|&(p, v)| (p.saturating_add(up).min(127), v)));
+        } else {
+            for o in 0..octaves {
+                for &(p, v) in &sorted[..n] {
+                    if seq.len() < seq.capacity() / 2 {
+                        seq.push((p.saturating_add(o as u8 * 12).min(127), v));
+                    }
+                }
+            }
+            let len = seq.len();
+            if matches!(arp.mode, ArpMode::UpDown | ArpMode::DownUp) && len > 2 {
+                for i in (1..len - 1).rev() {
+                    seq.push(seq[i]);
+                }
+            }
+            if matches!(arp.mode, ArpMode::Down | ArpMode::DownUp) {
+                seq.reverse();
+            }
+            let at = match arp.mode {
+                ArpMode::Random => ((random(&mut self.seed) * seq.len() as f32) as usize).min(seq.len().saturating_sub(1)),
+                _ => step % seq.len().max(1),
+            };
+            if let Some(&one) = seq.get(at) {
+                seq.clear();
+                seq.push(one);
+            }
+        }
+        for &(p, v) in &seq {
+            self.play_on(0, p, v);
+            if self.arp.playing.len() < self.arp.playing.capacity() {
+                self.arp.playing.push(p);
+            }
+        }
+        self.arp.seq = seq;
+        self.arp.gated = false;
+    }
+
+    /// Move the arpeggiator on `n` frames, ending and starting its notes on the way.
+    fn arp_tick(&mut self, n: usize) {
+        let arp = self.s.arp;
+        if !arp.on || self.arp.keys.is_empty() {
+            if !self.arp.playing.is_empty() {
+                self.arp_release();
+            }
+            return;
+        }
+        let step_len = arp.rate.max(1.0 / 64.0) as f64 * 60.0 / self.bpm as f64 * self.rate as f64;
+        let len = |step: usize| step_len * (1.0 + arp.swing.clamp(0.0, 1.0) as f64 * 0.5 * if step.is_multiple_of(2) { 1.0 } else { -1.0 });
+        if self.arp.fresh {
+            self.arp.fresh = false;
+            self.arp.pos = 0.0;
+            self.arp.step = 0;
+            self.arp_release();
+            self.arp_fire();
+        }
+        let this = len(self.arp.step);
+        if !self.arp.gated && self.arp.pos >= this * arp.gate.clamp(0.05, 1.0) as f64 {
+            self.arp.gated = true;
+            if arp.gate < 1.0 {
+                self.arp_release();
+            }
+        }
+        if self.arp.pos >= this {
+            self.arp.pos -= this;
+            self.arp.step += 1;
+            self.arp_release();
+            self.arp_fire();
+        }
+        self.arp.pos += n as f64;
+    }
+
+    fn play_on(&mut self, channel: u8, pitch: u8, velocity: u8) {
         if self.held.len() < self.held.capacity() {
             self.held.push((channel, pitch));
         }
@@ -595,7 +744,7 @@ impl SynthEngine {
         self.start_voice(slot, channel, pitch, velocity, from, true);
     }
 
-    fn note_off(&mut self, channel: u8, pitch: u8) {
+    fn play_off(&mut self, channel: u8, pitch: u8) {
         if let Some(i) = self.held.iter().rposition(|&n| n == (channel, pitch)) {
             self.held.remove(i);
         }
@@ -641,6 +790,9 @@ impl SynthEngine {
 
     pub fn release_all(&mut self) {
         self.held.clear();
+        self.arp.keys.clear();
+        self.arp.playing.clear();
+        self.arp.down = 0;
         for v in self.voices.iter_mut().filter(|v| v.active()) {
             v.held = false;
             v.sustained = false;
@@ -701,6 +853,7 @@ impl SynthEngine {
                 self.free[k].tick(&self.s.lfos[k], hz, 0.0, h, false);
             }
         }
+        self.arp_tick(n);
         let global = self.ctl.volume * self.ctl.expression;
         let mut voices = std::mem::take(&mut self.voices);
         let mut bus = std::mem::take(&mut self.bus);
@@ -795,7 +948,7 @@ impl SynthEngine {
 
         for o in 0..OSCS {
             let osc = &self.s.oscs[o];
-            if !osc.on {
+            if !osc.on || !osc.plays(v.pitch, (v.velocity * 127.0).round() as u8) {
                 continue;
             }
             let b = OSC_START + o * OSC_PARAMS;
@@ -1069,6 +1222,12 @@ mod tests {
         out
     }
 
+    fn run_frames(e: &mut SynthEngine, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        e.render(&mut out);
+        out
+    }
+
     fn peak(b: &[f32]) -> f32 {
         b.iter().fold(0.0f32, |m, v| m.max(v.abs()))
     }
@@ -1130,6 +1289,61 @@ mod tests {
     }
 
         #[test]
+    fn the_arpeggiator_climbs_its_octaves_in_time_and_stops_or_latches() {
+        let mut s = Synthesiser { arp: Arp { on: true, rate: 0.25, octaves: 2, gate: 0.5, ..Arp::default() }, ..Synthesiser::default() };
+        let mut e = SynthEngine::new(&s, RATE);
+        e.set_tempo(120.0);
+        for p in [67, 60, 64] {
+            e.message([0x90, p, 100]);
+        }
+        let step = (0.125 * RATE) as usize;
+        let held = |e: &SynthEngine| e.voices.iter().filter(|v| v.active() && v.held).map(|v| v.pitch).collect::<Vec<_>>();
+        let mut heard = Vec::new();
+        for _ in 0..8 {
+            run_frames(&mut e, 16);
+            heard.extend(held(&e));
+            run_frames(&mut e, step / 2);
+            assert!(held(&e).is_empty(), "each note holds half its step");
+            run_frames(&mut e, step - 16 - step / 2);
+        }
+        assert_eq!(heard, [60, 64, 67, 72, 76, 79, 60, 64]);
+        for p in [67, 60, 64] {
+            e.message([0x80, p, 0]);
+        }
+        run_frames(&mut e, step * 2);
+        assert!(e.arp.playing.is_empty() && held(&e).is_empty(), "letting go stops it");
+
+        s.arp = Arp { on: true, mode: ArpMode::Chord, latch: true, ..s.arp };
+        s.keyboard = Keyboard { scale: Scale::Major, ..Keyboard::default() };
+        let mut e = SynthEngine::new(&s, RATE);
+        e.set_tempo(120.0);
+        e.message([0x90, 61, 100]);
+        e.message([0x90, 66, 100]);
+        e.message([0x80, 61, 0]);
+        e.message([0x80, 66, 0]);
+        run_frames(&mut e, 16);
+        let mut chord = held(&e);
+        chord.sort();
+        assert_eq!(chord, [60, 65], "latched, held to C major, played together");
+    }
+
+    #[test]
+    fn an_oscillator_is_silent_outside_its_keys_and_velocities() {
+        let mut s = Synthesiser::default();
+        s.oscs[0].keys = [0, 59];
+        let mut e = SynthEngine::new(&s, RATE);
+        e.message([0x90, 60, 100]);
+        assert!(peak(&run(&mut e, 0.1)) < 1e-6);
+        e.message([0x90, 48, 100]);
+        assert!(peak(&run(&mut e, 0.1)) > 0.01);
+        s.oscs[0].keys = [0, 127];
+        s.oscs[0].velocities = [64, 127];
+        let mut e = SynthEngine::new(&s, RATE);
+        e.message([0x90, 60, 40]);
+        assert!(peak(&run(&mut e, 0.1)) < 1e-6);
+    }
+
+    #[test]
     fn unison_spreads_voices_across_the_stereo_field() {
         let mut s = Synthesiser::default();
         s.oscs[0].unison = 7;
