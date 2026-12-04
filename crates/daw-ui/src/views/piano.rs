@@ -105,7 +105,9 @@ pub struct Piano {
     pub inline: Option<daw_core::ItemId>,
     pub inline_low: u8,
     pub selected: Vec<usize>,
+    /// The velocity and length of the note last clicked or edited, which new notes take.
     pub velocity: u8,
+    pub length: Option<f64>,
     /// A key on the keyboard held down to audition.
     pub key: Option<u8>,
     /// The item the view was last fitted to.
@@ -119,7 +121,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity }
+        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity }
     }
 }
 
@@ -305,7 +307,8 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     let pitches = daw_midi::chord(in_key(s, f.pitch_at(y)), s.piano.chord, s.project.key);
                     let mut notes = list.clone();
                     let first = notes.len();
-                    notes.extend(pitches.iter().map(|&pitch| Note { start, length: step(s), pitch, velocity: s.piano.velocity, id: 0 }));
+                    let length = s.piano.length.unwrap_or_else(|| step(s));
+                    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0 }));
                     let group: Vec<usize> = (first..notes.len()).collect();
                     s.piano.selected = group.clone();
                     NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
@@ -392,6 +395,7 @@ fn finish(s: &mut State, cancelled: bool) {
     }
     if let Some(n) = drag.notes.get(drag.lead) {
         s.piano.velocity = n.velocity;
+        s.piano.length = Some(n.length);
         s.piano.added = drag.label.starts_with("Add").then_some(*n);
     }
     if drag.notes == drag.original && !drag.label.starts_with("Add") {
@@ -1216,6 +1220,39 @@ mod tests {
         assert_eq!(at(&mut rt, i[0] + 2.0, mid), Cursor::ResizeEw, "over an item's start");
         assert_eq!(at(&mut rt, i[0] + i[2] - 2.0, mid), Cursor::ResizeEw, "over an item's end");
         assert_eq!(at(&mut rt, i[0] + i[2] / 2.0, mid), Cursor::Default, "over an item's body");
+    }
+
+    #[test]
+    fn a_new_note_takes_the_length_and_velocity_of_the_note_last_clicked() {
+        let mut s = State::new();
+        crate::demo::midi(&mut s);
+        let item = target(&s).map(|(_, i)| i.clone()).unwrap();
+        s.piano.low = 48;
+        s.piano.fitted = Some(item.id);
+        let t = s.project.tempo.clone();
+        let beats = item.note_qn(&t, item.end()) - item.note_qn(&t, item.position);
+        let note = item.notes().unwrap()[0];
+        assert_ne!(note.velocity, s.piano.velocity);
+        let count = item.notes().unwrap().len();
+        let mut rt = window(s);
+        let g = rect(&rt, "piano-grid");
+        let top = 48.0 + (g[3] / ROW).floor() - 1.0;
+        let y = |pitch: u8| g[1] + (top - pitch as f32) * ROW + ROW / 2.0;
+        let x = |beat: f64| g[0] + (beat / beats) as f32 * g[2];
+        let click = |rt: &mut rune_ui::Runtime<State>, px: f32, py: f32, at: f64| {
+            rt.pointer_move(px, py);
+            rt.frame(at);
+            rt.pointer_down(px, py);
+            rt.frame(at + 0.02);
+            rt.pointer_up(px, py);
+            rt.frame(at + 0.04);
+        };
+        click(&mut rt, x(note.start + note.length / 2.0), y(note.pitch), 0.1);
+        click(&mut rt, x(7.5), y(note.pitch - 7), 1.0);
+        let mut added = None;
+        rt.update(|s, _| added = target(s).and_then(|(_, i)| i.notes().filter(|n| n.len() == count + 1).and_then(|n| n.iter().find(|n| n.pitch == note.pitch - 7 && n.start >= 7.0).copied())));
+        let added = added.expect("a note was added");
+        assert_eq!((added.length, added.velocity), (note.length, note.velocity));
     }
 
     fn pitches(s: &State) -> Vec<(f64, u8)> {
