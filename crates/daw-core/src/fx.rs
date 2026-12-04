@@ -711,6 +711,125 @@ impl CompressorStyle {
     }
 }
 
+/// What a dynamics effect's detector hears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    /// Its own sound, or the key's when one is picked.
+    #[default]
+    Sound,
+    /// A pulse on every division of the beat, for pumping in time.
+    Pulse,
+    /// The notes that reach it, each as loud as it is hit.
+    Notes,
+}
+
+impl Trigger {
+    pub const ALL: [Trigger; 3] = [Trigger::Sound, Trigger::Pulse, Trigger::Notes];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Trigger::Sound => "Triggered by the sound",
+            Trigger::Pulse => "Triggered by a pulse",
+            Trigger::Notes => "Triggered by notes",
+        }
+    }
+}
+
+/// The shape of a side chain EQ band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SideShape {
+    #[default]
+    Bell,
+    LowShelf,
+    HighShelf,
+    LowCut,
+    HighCut,
+}
+
+impl SideShape {
+    pub const ALL: [SideShape; 5] = [SideShape::Bell, SideShape::LowShelf, SideShape::HighShelf, SideShape::LowCut, SideShape::HighCut];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SideShape::Bell => "Bell",
+            SideShape::LowShelf => "Low shelf",
+            SideShape::HighShelf => "High shelf",
+            SideShape::LowCut => "Low cut",
+            SideShape::HighCut => "High cut",
+        }
+    }
+}
+
+/// One band of the EQ on what a detector hears.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SideBand {
+    pub used: bool,
+    pub shape: SideShape,
+    pub freq: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+pub const SIDE_BANDS: usize = 6;
+
+/// Where each side chain band starts when added.
+pub const SIDE_STARTS: [(SideShape, f32); SIDE_BANDS] = [(SideShape::LowCut, 100.0), (SideShape::Bell, 300.0), (SideShape::Bell, 1000.0), (SideShape::Bell, 3000.0), (SideShape::HighShelf, 8000.0), (SideShape::HighCut, 15_000.0)];
+
+/// What a dynamics effect listens to: its trigger, an EQ on it, and audition.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SideChain {
+    #[serde(default)]
+    pub trigger: Trigger,
+    /// Beats between pulses.
+    #[serde(default = "quarter")]
+    pub pulse: f32,
+    #[serde(default = "side_bands")]
+    pub eq: [SideBand; SIDE_BANDS],
+    /// Play what the detector hears instead of the effect.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub audition: bool,
+}
+
+/// The pulse lengths offered, in beats.
+pub const PULSES: [f32; 7] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 1.0 / 3.0];
+
+pub fn pulse_name(beats: f32) -> &'static str {
+    match beats {
+        b if (b - 0.125).abs() < 1e-4 => "1/32",
+        b if (b - 0.25).abs() < 1e-4 => "1/16",
+        b if (b - 0.5).abs() < 1e-4 => "1/8",
+        b if (b - 1.0).abs() < 1e-4 => "1/4",
+        b if (b - 2.0).abs() < 1e-4 => "1/2",
+        b if (b - 4.0).abs() < 1e-4 => "1 bar",
+        _ => "1/8 triplet",
+    }
+}
+
+fn quarter() -> f32 {
+    1.0
+}
+
+fn side_bands() -> [SideBand; SIDE_BANDS] {
+    SIDE_STARTS.map(|(shape, freq)| SideBand { used: false, shape, freq, gain_db: 0.0, q: 0.71 })
+}
+
+impl Default for SideChain {
+    fn default() -> Self {
+        SideChain { trigger: Trigger::Sound, pulse: quarter(), eq: side_bands(), audition: false }
+    }
+}
+
+impl SideChain {
+    /// Use the first free band, returning it.
+    pub fn add(&mut self) -> Option<usize> {
+        let i = self.eq.iter().position(|b| !b.used)?;
+        self.eq[i].used = true;
+        Some(i)
+    }
+}
+
 /// Colour a compressor adds, driven before or after it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -954,6 +1073,8 @@ pub struct Compressor {
     /// Runs the character at a higher rate, so its harmonics don't fold back.
     #[serde(default)]
     pub oversampling: Oversampling,
+    #[serde(default)]
+    pub side: SideChain,
 }
 
 fn six() -> f32 {
@@ -994,6 +1115,7 @@ impl Default for Compressor {
             auto_threshold: false,
             dry_db: DRY_OFF,
             oversampling: Oversampling::Off,
+            side: SideChain::default(),
         }
     }
 }
@@ -1313,6 +1435,16 @@ fn banded(bands: usize, each: &[Param], tail: &[Param]) -> Vec<Param> {
 
 /// Parameters added after the first release go after the old ones, so saved automation keeps
 /// pointing at the same parameter.
+/// The compressor's dials, then each side chain band's frequency, gain and Q.
+pub const COMPRESSOR_SIDE: usize = 16;
+static COMPRESSOR: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
+    let mut v = COMPRESSOR_BASE.to_vec();
+    v.extend((0..SIDE_BANDS).flat_map(|b| {
+        let start = [SIDE_STARTS[b].1, 0.0, 0.71];
+        EQ_BAND.iter().zip(start).map(move |(p, default)| Param { name: Box::leak(format!("Side band {} {}", b + 1, p.name).into_boxed_str()), default, ..*p })
+    }));
+    v
+});
 static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     let mut v = banded(EQ_BANDS, &EQ_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false)]);
     v.extend(banded(EQ_BANDS, &EQ_DYN, &[INPUT]));
@@ -1329,7 +1461,7 @@ const KEY_HIGH: Param = p("Key high cut", 10.0, 30_000.0, 30_000.0, Unit::Hz, tr
 const LINK: Param = p("Link", 0.0, 1.0, 1.0, Unit::Percent, false);
 const MIX: Param = p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false);
 
-const COMPRESSOR: [Param; 16] = [
+const COMPRESSOR_BASE: [Param; 16] = [
     p("Threshold", -60.0, 0.0, -18.0, Unit::Db, false),
     p("Ratio", 1.0, 20.0, 4.0, Unit::Ratio, true),
     p("Attack", 0.005, 250.0, 10.0, Unit::Ms, true),
@@ -1539,7 +1671,13 @@ impl Builtin {
                     [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms, &mut m.input_db].into_iter().nth(i - n)
                 }
             }
-            Builtin::Compressor(c) => [
+            Builtin::Compressor(c) => {
+                if i >= COMPRESSOR_SIDE {
+                    let k = i - COMPRESSOR_SIDE;
+                    let b = c.side.eq.get_mut(k / 3)?;
+                    return [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(k % 3);
+                }
+                [
                 &mut c.threshold_db,
                 &mut c.ratio,
                 &mut c.attack_ms,
@@ -1558,7 +1696,8 @@ impl Builtin {
                 &mut c.dry_db,
             ]
             .into_iter()
-            .nth(i),
+            .nth(i)
+            }
             Builtin::Gate(g) => [
                 &mut g.threshold_db,
                 &mut g.attack_ms,

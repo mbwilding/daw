@@ -1,10 +1,11 @@
 //! Compressor, gate, limiter and saturation, built from the parts in [`crate::detect`].
 
+use crate::biquad::{Biquad, Shape as Bq};
 use crate::deesser::Crossover;
 use crate::detect::{Ballistics, Curve, Detector, KeyFilter, Lookahead, TruePeak, db_fast, split, to_db};
 use crate::oversample::Oversampler;
 use crate::{coeff, db};
-use daw_core::fx::{self, CompCharacter as Character, CompressorStyle, DynamicsMode, LimiterStyle, Placement};
+use daw_core::fx::{self, CompCharacter as Character, CompressorStyle, SideShape, Trigger, DynamicsMode, LimiterStyle, Placement};
 
 /// How many dB a compressor turns a level down: nothing below the knee, `ratio` past it, and
 /// a smooth bend `knee` dB wide around the threshold.
@@ -210,6 +211,152 @@ impl Align {
     }
 }
 
+/// The most MIDI messages a block keeps for note triggering.
+const CUES: usize = 128;
+
+/// What the detector hears when it isn't the sound: a pulse in time or the notes played, and
+/// the EQ on it when it is.
+struct Side {
+    trigger: Trigger,
+    audition: bool,
+    eq: [Biquad; fx::SIDE_BANDS],
+    used: [bool; fx::SIDE_BANDS],
+    pulse: f64,
+    pulse_decay: f32,
+    note_decay: f32,
+    bpm: f32,
+    rate: f32,
+    /// Song position in beats at the block's start, while playing.
+    beats: Option<f64>,
+    /// Frames into the block so far.
+    at: u32,
+    /// Where a free running pulse is, in beats, when the song is stopped.
+    free: f64,
+    last_pulse: i64,
+    env: f32,
+    held: u32,
+    velocity: f32,
+    cues: [(u32, [u8; 3]); CUES],
+    cue_n: usize,
+    cue_i: usize,
+}
+
+impl Side {
+    fn new(rate: f32) -> Side {
+        Side {
+            trigger: Trigger::Sound,
+            audition: false,
+            eq: [Biquad::default(); fx::SIDE_BANDS],
+            used: [false; fx::SIDE_BANDS],
+            pulse: 1.0,
+            pulse_decay: 0.0,
+            note_decay: coeff(80.0, rate),
+            bpm: 120.0,
+            rate,
+            beats: None,
+            at: 0,
+            free: 0.0,
+            last_pulse: -1,
+            env: 0.0,
+            held: 0,
+            velocity: 0.0,
+            cues: [(0, [0; 3]); CUES],
+            cue_n: 0,
+            cue_i: 0,
+        }
+    }
+
+    fn set(&mut self, s: &fx::SideChain, rate: f32) {
+        self.trigger = s.trigger;
+        self.audition = s.audition;
+        self.rate = rate;
+        self.pulse = s.pulse.clamp(1.0 / 64.0, 16.0) as f64;
+        self.set_pulse_decay();
+        for (k, b) in s.eq.iter().enumerate() {
+            self.used[k] = b.used;
+            let shape = match b.shape {
+                SideShape::Bell => Bq::Bell,
+                SideShape::LowShelf => Bq::LowShelf,
+                SideShape::HighShelf => Bq::HighShelf,
+                SideShape::LowCut => Bq::HighPass,
+                SideShape::HighCut => Bq::LowPass,
+            };
+            self.eq[k].set(shape, b.freq, b.q.max(0.025), b.gain_db, rate);
+        }
+    }
+
+    fn set_pulse_decay(&mut self) {
+        let ms = 0.3 * self.pulse as f32 * 60_000.0 / self.bpm.max(1.0);
+        self.pulse_decay = coeff(ms, self.rate);
+    }
+
+    /// The block about to run: its MIDI and where the song is.
+    fn cue(&mut self, events: impl IntoIterator<Item = (u32, [u8; 3])>, bpm: f32, beats: f64, playing: bool) {
+        if bpm != self.bpm {
+            self.bpm = bpm;
+            self.set_pulse_decay();
+        }
+        self.beats = playing.then_some(beats);
+        self.at = 0;
+        self.cue_n = 0;
+        self.cue_i = 0;
+        for e in events.into_iter().take(CUES) {
+            self.cues[self.cue_n] = e;
+            self.cue_n += 1;
+        }
+    }
+
+    /// The next frame of what the detector hears, from `sound` when triggered by it.
+    #[inline]
+    fn hear(&mut self, sound: [f32; 2]) -> [f32; 2] {
+        let step = self.bpm as f64 / 60.0 / self.rate as f64;
+        let out = match self.trigger {
+            Trigger::Sound => {
+                let mut x = sound;
+                for k in (0..fx::SIDE_BANDS).filter(|&k| self.used[k]) {
+                    x = [self.eq[k].tick(0, x[0]), self.eq[k].tick(1, x[1])];
+                }
+                x
+            }
+            Trigger::Pulse => {
+                let at = match self.beats {
+                    Some(b) => b + self.at as f64 * step,
+                    None => {
+                        self.free += step;
+                        self.free
+                    }
+                };
+                let n = (at / self.pulse).floor() as i64;
+                if n != self.last_pulse {
+                    self.last_pulse = n;
+                    self.env = 1.0;
+                } else {
+                    self.env *= self.pulse_decay;
+                }
+                [self.env; 2]
+            }
+            Trigger::Notes => {
+                while self.cue_i < self.cue_n && self.cues[self.cue_i].0 <= self.at {
+                    let [status, _, vel] = self.cues[self.cue_i].1;
+                    match status & 0xF0 {
+                        0x90 if vel > 0 => {
+                            self.held += 1;
+                            self.velocity = vel as f32 / 127.0;
+                        }
+                        0x80 | 0x90 => self.held = self.held.saturating_sub(1),
+                        _ => {}
+                    }
+                    self.cue_i += 1;
+                }
+                self.env = if self.held > 0 { self.velocity } else { self.env * self.note_decay };
+                [self.env; 2]
+            }
+        };
+        self.at += 1;
+        out
+    }
+}
+
 pub struct Compressor {
     shape: Shape,
     threshold: f32,
@@ -235,6 +382,7 @@ pub struct Compressor {
     colour: Colour,
     after: bool,
     align: [Align; 2],
+    side: Box<Side>,
 }
 
 impl Compressor {
@@ -262,6 +410,7 @@ impl Compressor {
             colour: Colour::new(),
             after: false,
             align: Default::default(),
+            side: Box::new(Side::new(rate)),
         }
     }
 
@@ -306,12 +455,18 @@ impl Compressor {
         self.look.set(c.lookahead_ms, rate);
         self.colour.set(c, rate);
         self.after = c.character_after;
+        self.side.set(&c.side, rate);
         let lag = if self.after { self.colour.latency() } else { 0 };
         self.align.iter_mut().for_each(|a| a.set(lag));
     }
 
     pub fn latency(&self) -> usize {
         self.look.latency() + self.colour.latency()
+    }
+
+    /// The block about to run: the MIDI reaching it, the tempo and where the song is.
+    pub fn cue(&mut self, events: impl IntoIterator<Item = (u32, [u8; 3])>, bpm: f32, beats: f64, playing: bool) {
+        self.side.cue(events, bpm, beats, playing);
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -326,12 +481,17 @@ impl Compressor {
         let colour_last = self.colour.on() && self.after;
         for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let input = if colour_first { self.colour.run(*frame) } else { *frame };
-            let heard = match key {
+            let sound = match key {
                 Some(k) => [k[2 * i], k[2 * i + 1]],
                 None if self.feedback => self.last,
                 None => split(self.placement, input).0,
             };
-            let heard = self.key.run(heard);
+            let sound = if self.side.trigger == Trigger::Sound { self.key.run(sound) } else { sound };
+            let heard = self.side.hear(sound);
+            if self.side.audition {
+                *frame = heard;
+                continue;
+            }
             let shape = match self.auto.as_mut() {
                 Some([power, level]) => {
                     let [fast, slow] = self.auto_coeff;
@@ -820,6 +980,40 @@ mod tests {
         let (loud, quiet) = (depth(true, 1.0), depth(true, 0.01));
         assert!(quiet < -3.0 && (loud - quiet).abs() < 2.0, "{loud} and {quiet}");
         assert!(depth(false, 0.01).abs() < 0.5, "without it the quiet one is under the threshold");
+    }
+
+    #[test]
+    fn pulses_and_notes_trigger_it_without_any_sound_to_hear() {
+        let mut pulse = compressor(|c| (c.side.trigger, c.side.pulse) = (Trigger::Pulse, 1.0));
+        pulse.cue([], 120.0, 0.0, true);
+        let mut buf = vec![0.1f32; 2 * 48_000];
+        pulse.process(&mut buf);
+        let at = |b: &[f32], ms: f32| b[2 * (ms * 48.0) as usize];
+        assert!(at(&buf, 2.0) < 0.05 && at(&buf, 499.0) > at(&buf, 400.0) && at(&buf, 502.0) < 0.05, "down on each beat, back up between");
+
+        let mut notes = compressor(|c| c.side.trigger = Trigger::Notes);
+        notes.cue([(1000, [0x90, 60, 127]), (20_000, [0x80, 60, 0])], 120.0, 0.0, true);
+        let mut buf = vec![0.1f32; 2 * 48_000];
+        notes.process(&mut buf);
+        assert!(at(&buf, 15.0) > 0.099, "nothing before the note");
+        assert!(at(&buf, 300.0) < 0.05, "down while it's held");
+        assert!(at(&buf, 900.0) > 0.099, "back once it's let go");
+    }
+
+    #[test]
+    fn the_side_chain_eq_shapes_what_it_hears_and_audition_plays_it() {
+        let mut cut = compressor(|c| {
+            c.side.add();
+            c.side.eq[0].freq = 1000.0;
+        });
+        assert!(settle(&mut cut, 1.0, 60.0) > -2.0, "a low cut keeps bass from driving it");
+        assert!(settle(&mut cut, 1.0, 5000.0) < -10.0, "but highs still do");
+        let mut listen = compressor(|c| {
+            c.side.add();
+            c.side.eq[0].freq = 1000.0;
+            c.side.audition = true;
+        });
+        assert!(settle(&mut listen, 1.0, 60.0) < -40.0, "audition plays the cut sound");
     }
 
     #[test]

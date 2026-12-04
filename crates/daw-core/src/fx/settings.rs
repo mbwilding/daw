@@ -131,6 +131,8 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             w.switch("Auto threshold", &mut c.auto_threshold);
             w.switch("Auto release", &mut c.auto_release);
             w.switch("Auto gain", &mut c.auto_gain);
+            pick!(w, "Trigger", Trigger, c.side.trigger);
+            w.switch("Audition", &mut c.side.audition);
         }
         Builtin::Gate(g) => w.switch("Duck", &mut g.duck),
         Builtin::Limiter(l) => {
@@ -204,7 +206,7 @@ mod tests {
     fn settings_read_and_write_by_their_place() {
         let mut b = Builtin::new("Compressor").unwrap();
         let s = b.settings();
-        assert_eq!(s.iter().map(|x| x.name).collect::<Vec<_>>(), ["Style", "Placement", "Character", "Oversampling", "Character after", "Auto threshold", "Auto release", "Auto gain"]);
+        assert_eq!(s.iter().map(|x| x.name).collect::<Vec<_>>(), ["Style", "Placement", "Character", "Oversampling", "Character after", "Auto threshold", "Auto release", "Auto gain", "Trigger", "Audition"]);
         assert!(s[4].is_switch() && !s[0].is_switch());
         b.set_setting(0, 2);
         b.set_setting(7, 1);

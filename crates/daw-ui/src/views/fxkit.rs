@@ -325,7 +325,8 @@ pub fn group(title: &str, children: impl IntoIterator<Item = El>) -> El {
     card(text(title.to_uppercase()).font(TINY).color(FAINT()), children)
 }
 
-fn card(title: El, children: impl IntoIterator<Item = El>) -> El {
+/// A card of controls under any title, for titles that do something.
+pub fn card(title: El, children: impl IntoIterator<Item = El>) -> El {
     col()
         .grow(1.0)
         .h(CARDS_H)
@@ -676,7 +677,7 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
     let p: Param = b.params()[index];
     let value = b.get(index).unwrap_or(p.default);
     let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
-    let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ")).map_or(p.name, |(_, n)| n);
+    let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ") || p.name.starts_with("Side band ")).map_or(p.name, |(_, n)| n);
     let label = match name {
         "Key low cut" => "Low cut",
         "Key high cut" => "High cut",

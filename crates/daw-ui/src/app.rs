@@ -1670,6 +1670,9 @@ pub fn run(options: Options) {
                     c.oversampling = daw_core::fx::Oversampling::X4;
                     c.auto_threshold = true;
                     c.dry_db = -12.0;
+                    c.side.add();
+                    c.side.add();
+                    c.side.eq[1].gain_db = 6.0;
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
