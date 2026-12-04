@@ -8,7 +8,7 @@ use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Oversampling, SAT_BANDS, SatStyle, Saturation};
+use daw_core::fx::{Builtin, Oversampling, SAT_BANDS, SatFamily, SatStyle, Saturation};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, row, text};
 
 const GLOBALS: usize = 5;
@@ -119,7 +119,13 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
 fn menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Option<TrackId>, slot: usize, i: usize) {
     let Some(m) = read::<Saturation>(s, owner, slot) else { return };
     let b = m.bands[i];
-    let styles = SatStyle::ALL.iter().enumerate().fold(PopupMenu::new(), |menu, (k, st)| menu.item(PopupItem::new(format!("style:{k}"), st.name()).checked(b.style == *st)));
+    let styles = SatFamily::ALL.iter().fold(PopupMenu::new(), |menu, f| {
+        let inner = f.styles().iter().fold(PopupMenu::new(), |m, st| {
+            let k = SatStyle::ALL.iter().position(|x| x == st).unwrap_or(0);
+            m.item(PopupItem::new(format!("style:{k}"), st.name()).checked(b.style == *st))
+        });
+        menu.submenu(f.name(), inner)
+    });
     tx.popup_menu(band_menu(styles.separator(), b), at, move |s: &mut State, picked, _| {
         if let Some(id) = picked {
             act(s, owner, slot, i, id);
@@ -263,11 +269,16 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) ->
     };
     let band = m.bands[i];
     let c = band_color(i);
-    let style = picker("sat-style", &SatStyle::ALL, SatStyle::name, band.style, Some(c), move |s: &mut State, v| {
+    let pick_style = move |s: &mut State, v: SatStyle| {
         let k = SatStyle::ALL.iter().position(|x| *x == v).unwrap_or(0);
         act(s, owner, slot, i, &format!("style:{k}"));
+    };
+    let family = picker("sat-family", &SatFamily::ALL, SatFamily::name, band.style.family(), Some(c), move |s: &mut State, f: SatFamily| {
+        let styles = f.styles();
+        pick_style(s, styles[styles.len() / 2]);
     });
-    let head = band_head("sat", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), [style], []);
+    let style = picker("sat-style", band.style.family().styles(), SatStyle::name, band.style, Some(c), pick_style);
+    let head = band_head("sat", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), [family, style], []);
     let dials = fxkit::knobs_in(owner, slot, &b, (0..5).map(|k| GLOBALS + PER * i + k), c);
     controls([head, group("Band", dials), global])
 }

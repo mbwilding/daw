@@ -1661,50 +1661,126 @@ pub const SAT_BANDS: usize = 6;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SatStyle {
+    Gentle,
     /// A smooth, even curve, the same on both sides.
     #[default]
     Smooth,
-    WarmTube,
-    CleanTube,
-    Tape,
-    Transformer,
-    Amp,
+    Heavy,
     HardClip,
+    CleanTube,
+    WarmTube,
+    HotTube,
+    LightTape,
+    Tape,
+    HeavyTape,
+    Transformer,
+    DrivenTransformer,
+    CleanAmp,
+    Amp,
+    LeadAmp,
+    Smudge,
+    Breakdown,
     Foldback,
     Rectify,
+    Destroy,
     BitCrush,
     Decimate,
 }
 
+/// The kinds of saturation styles come in, each from subtle to extreme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SatFamily {
+    Saturation,
+    Tube,
+    Tape,
+    Transformer,
+    Amp,
+    Effects,
+}
+
+impl SatFamily {
+    pub const ALL: [SatFamily; 6] = [SatFamily::Saturation, SatFamily::Tube, SatFamily::Tape, SatFamily::Transformer, SatFamily::Amp, SatFamily::Effects];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SatFamily::Saturation => "Saturation",
+            SatFamily::Tube => "Tube",
+            SatFamily::Tape => "Tape",
+            SatFamily::Transformer => "Transformer",
+            SatFamily::Amp => "Amp",
+            SatFamily::Effects => "Effects",
+        }
+    }
+
+    /// Its styles, mildest first.
+    pub fn styles(self) -> &'static [SatStyle] {
+        use SatStyle::*;
+        match self {
+            SatFamily::Saturation => &[Gentle, Smooth, Heavy, HardClip],
+            SatFamily::Tube => &[CleanTube, WarmTube, HotTube],
+            SatFamily::Tape => &[LightTape, Tape, HeavyTape],
+            SatFamily::Transformer => &[Transformer, DrivenTransformer],
+            SatFamily::Amp => &[CleanAmp, Amp, LeadAmp],
+            SatFamily::Effects => &[Smudge, Breakdown, Foldback, Rectify, Destroy, BitCrush, Decimate],
+        }
+    }
+}
+
 impl SatStyle {
-    pub const ALL: [SatStyle; 11] = [
+    pub const ALL: [SatStyle; 22] = [
+        SatStyle::Gentle,
         SatStyle::Smooth,
-        SatStyle::WarmTube,
-        SatStyle::CleanTube,
-        SatStyle::Tape,
-        SatStyle::Transformer,
-        SatStyle::Amp,
+        SatStyle::Heavy,
         SatStyle::HardClip,
+        SatStyle::CleanTube,
+        SatStyle::WarmTube,
+        SatStyle::HotTube,
+        SatStyle::LightTape,
+        SatStyle::Tape,
+        SatStyle::HeavyTape,
+        SatStyle::Transformer,
+        SatStyle::DrivenTransformer,
+        SatStyle::CleanAmp,
+        SatStyle::Amp,
+        SatStyle::LeadAmp,
+        SatStyle::Smudge,
+        SatStyle::Breakdown,
         SatStyle::Foldback,
         SatStyle::Rectify,
+        SatStyle::Destroy,
         SatStyle::BitCrush,
         SatStyle::Decimate,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
+            SatStyle::Gentle => "Gentle",
             SatStyle::Smooth => "Smooth",
-            SatStyle::WarmTube => "Warm tube",
-            SatStyle::CleanTube => "Clean tube",
-            SatStyle::Tape => "Tape",
-            SatStyle::Transformer => "Transformer",
-            SatStyle::Amp => "Amp",
+            SatStyle::Heavy => "Heavy",
             SatStyle::HardClip => "Hard clip",
+            SatStyle::CleanTube => "Clean tube",
+            SatStyle::WarmTube => "Warm tube",
+            SatStyle::HotTube => "Hot tube",
+            SatStyle::LightTape => "Light tape",
+            SatStyle::Tape => "Tape",
+            SatStyle::HeavyTape => "Heavy tape",
+            SatStyle::Transformer => "Transformer",
+            SatStyle::DrivenTransformer => "Driven transformer",
+            SatStyle::CleanAmp => "Clean amp",
+            SatStyle::Amp => "Crunch amp",
+            SatStyle::LeadAmp => "Lead amp",
+            SatStyle::Smudge => "Smudge",
+            SatStyle::Breakdown => "Breakdown",
             SatStyle::Foldback => "Foldback",
             SatStyle::Rectify => "Rectify",
+            SatStyle::Destroy => "Destroy",
             SatStyle::BitCrush => "Bit crush",
             SatStyle::Decimate => "Decimate",
         }
+    }
+
+    pub fn family(self) -> SatFamily {
+        SatFamily::ALL.into_iter().find(|f| f.styles().contains(&self)).unwrap_or(SatFamily::Saturation)
     }
 }
 

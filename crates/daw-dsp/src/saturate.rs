@@ -21,10 +21,30 @@ fn crush_step(drive_db: f32) -> f32 {
 fn curve(style: SatStyle, drive: f32, q: f32, x: f32) -> f32 {
     let z = x * drive;
     match style {
-        SatStyle::Smooth | SatStyle::Transformer => tanh(z),
-        SatStyle::WarmTube => tanh(z + 0.3) - tanh(0.3),
+        SatStyle::Gentle => z / (1.0 + z.abs()),
+        SatStyle::Smooth | SatStyle::Transformer | SatStyle::Smudge => tanh(z),
+        SatStyle::Heavy => tanh(z * (1.0 + 0.3 * z * z).min(1e4)),
+        SatStyle::HardClip => z.clamp(-1.0, 1.0),
         SatStyle::CleanTube => (tanh(0.8 * z + 0.1) - tanh(0.1)) / 0.8,
+        SatStyle::WarmTube => tanh(z + 0.3) - tanh(0.3),
+        SatStyle::HotTube => (tanh(1.3 * z + 0.6) - tanh(0.6)) / 1.1,
+        SatStyle::LightTape => {
+            let w = 0.6 * z;
+            w / (1.0 + w.abs().powf(2.2)).powf(1.0 / 2.2) / 0.6
+        }
         SatStyle::Tape => z / (1.0 + z.abs().powf(2.2)).powf(1.0 / 2.2),
+        SatStyle::HeavyTape => {
+            let w = 1.4 * z + 0.05 * z * z.abs().min(8.0);
+            w / (1.0 + w.abs().powf(1.6)).powf(1.0 / 1.6)
+        }
+        SatStyle::DrivenTransformer => tanh(1.6 * z) / 1.1,
+        SatStyle::CleanAmp => {
+            if z > 0.0 {
+                tanh(1.15 * z) / 1.1
+            } else {
+                tanh(z)
+            }
+        }
         SatStyle::Amp => {
             if z > 0.0 {
                 tanh(1.5 * z) / 1.2
@@ -32,9 +52,17 @@ fn curve(style: SatStyle, drive: f32, q: f32, x: f32) -> f32 {
                 tanh(1.1 * z) / 1.1
             }
         }
-        SatStyle::HardClip => z.clamp(-1.0, 1.0),
+        SatStyle::LeadAmp => tanh(3.0 * tanh(2.0 * z + 0.2) - 3.0 * tanh(0.2)) * 0.9,
+        SatStyle::Breakdown => {
+            let t = tanh(z);
+            t.signum() * (t.abs() - 0.2).max(0.0) / 0.8
+        }
         SatStyle::Foldback => 1.0 - (((z + 1.0).rem_euclid(4.0)) - 2.0).abs(),
         SatStyle::Rectify => 0.5 * (tanh(z) + tanh(z.abs())),
+        SatStyle::Destroy => {
+            let w = (0.6 * tanh(4.0 * z) + 0.4 * (3.0 * z).sin()).clamp(-1.0, 1.0);
+            (w * 6.0).round() / 6.0
+        }
         SatStyle::BitCrush => (x * q).round() / q,
         SatStyle::Decimate => x,
     }
@@ -108,11 +136,23 @@ impl Band {
         let heat = (self.drive_db / 36.0).clamp(0.0, 1.0);
         match b.style {
             SatStyle::Transformer => self.pre.set(60.0, rate),
+            SatStyle::DrivenTransformer => self.pre.set(120.0, rate),
+            SatStyle::CleanAmp => {
+                self.pre.set(150.0, rate);
+                self.post.set(10_000.0, rate);
+            }
             SatStyle::Amp => {
                 self.pre.set(250.0, rate);
                 self.post.set(7000.0, rate);
             }
+            SatStyle::LeadAmp => {
+                self.pre.set(500.0, rate);
+                self.post.set(5000.0, rate);
+            }
+            SatStyle::LightTape => self.post.set(20_000.0 - 6000.0 * heat, rate),
             SatStyle::Tape => self.post.set(18_000.0 - 9000.0 * heat, rate),
+            SatStyle::HeavyTape => self.post.set(14_000.0 - 8000.0 * heat, rate),
+            SatStyle::Smudge => self.pre.set(300.0, rate),
             _ => {}
         }
         self.hold = 1.0 + heat * heat * 63.0 * rate / 48_000.0;
@@ -134,19 +174,29 @@ impl Band {
         for c in 0..2 {
             let z = x[c] * self.drive;
             y[c] = match self.style {
-                SatStyle::Tape => self.post.run(c, curve(SatStyle::Tape, self.drive, self.q, x[c])),
+                SatStyle::LightTape | SatStyle::Tape | SatStyle::HeavyTape => self.post.run(c, curve(self.style, self.drive, self.q, x[c])),
                 SatStyle::Transformer => {
                     let flux = self.pre.run(c, z);
                     tanh(z - flux) + tanh(flux)
                 }
-                SatStyle::Amp => {
-                    let voiced = x[c] + 0.5 * (x[c] - self.pre.run(c, x[c]));
-                    self.post.run(c, curve(SatStyle::Amp, self.drive, self.q, voiced))
+                SatStyle::DrivenTransformer => {
+                    let flux = self.pre.run(c, z);
+                    (tanh(1.8 * (z - flux)) + tanh(2.0 * flux)) / 1.5
+                }
+                SatStyle::CleanAmp | SatStyle::Amp | SatStyle::LeadAmp => {
+                    let push = if self.style == SatStyle::LeadAmp { 1.0 } else { 0.5 };
+                    let voiced = x[c] + push * (x[c] - self.pre.run(c, x[c]));
+                    self.post.run(c, curve(self.style, self.drive, self.q, voiced))
+                }
+                SatStyle::Smudge => {
+                    let t = tanh(z);
+                    let smear = self.pre.run(c, t.abs());
+                    tanh(z + 1.5 * smear * t.signum()) * 0.8
                 }
                 SatStyle::Decimate => y[c],
                 style => curve(style, self.drive, self.q, x[c]),
             };
-            if matches!(self.style, SatStyle::WarmTube | SatStyle::CleanTube | SatStyle::Amp | SatStyle::Rectify) {
+            if matches!(self.style, SatStyle::WarmTube | SatStyle::CleanTube | SatStyle::HotTube | SatStyle::HeavyTape | SatStyle::CleanAmp | SatStyle::Amp | SatStyle::LeadAmp | SatStyle::Rectify | SatStyle::Smudge) {
                 y[c] -= self.dc.run(c, y[c]);
             }
         }
@@ -355,6 +405,37 @@ mod tests {
                 assert!(buf.iter().all(|v| v.is_finite() && v.abs() < 4.0), "{style:?} {os:?} peaks at {}", peak(&buf));
                 assert!(rms(&buf) > 0.05, "{style:?} {os:?} makes sound");
             }
+        }
+    }
+
+    /// How much of the sound isn't the 440 Hz it was fed, as a share of the whole.
+    fn harshness(style: SatStyle) -> f32 {
+        let mut s = Saturation { drive_db: 12.0, ..Saturation::default() };
+        s.bands[0].style = style;
+        let mut buf = sine(440.0, 0.5, 19_200);
+        SaturationFx::new(&s, RATE).process(&mut buf);
+        let tail: Vec<f32> = buf[2 * 9600..].iter().step_by(2).copied().collect();
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in tail.iter().enumerate() {
+            let w = std::f32::consts::TAU * 440.0 * i as f32 / RATE;
+            re += v * w.cos();
+            im += v * w.sin();
+        }
+        let n = tail.len() as f32;
+        let fundamental = 2.0 * (re * re + im * im) / (n * n);
+        let all = tail.iter().map(|v| v * v).sum::<f32>() / n;
+        ((all - fundamental).max(0.0) / all).sqrt()
+    }
+
+    #[test]
+    fn each_family_goes_from_mild_to_harsh() {
+        use daw_core::fx::SatFamily;
+        for style in SatStyle::ALL {
+            assert_eq!(SatFamily::ALL.iter().filter(|f| f.styles().contains(&style)).count(), 1, "{style:?} sits in one family");
+        }
+        for f in [SatFamily::Saturation, SatFamily::Tube, SatFamily::Tape, SatFamily::Transformer, SatFamily::Amp] {
+            let h: Vec<f32> = f.styles().iter().map(|s| harshness(*s)).collect();
+            assert!(h.windows(2).all(|w| w[0] < w[1]), "{f:?}: {h:?}");
         }
     }
 
