@@ -460,6 +460,8 @@ pub struct SynthEngine {
     ctl: Controls,
     members: [Member; 16],
     seed: u32,
+    racks: [Vec<crate::Fx>; 3],
+    bus: [Vec<f32>; 3],
 }
 
 impl SynthEngine {
@@ -495,6 +497,8 @@ impl SynthEngine {
             ctl: Controls::default(),
             members: [Member::default(); 16],
             seed: 0x9E37_79B9,
+            racks: std::array::from_fn(|k| s.effects.racks[k].iter().take(RACK_LEN).map(|r| crate::Fx::new(&r.fx, rate, 120.0)).collect()),
+            bus: std::array::from_fn(|_| vec![0.0; CTRL * 2]),
         }
     }
 
@@ -503,10 +507,19 @@ impl SynthEngine {
         std::mem::swap(&mut self.voices, &mut old.voices);
         std::mem::swap(&mut self.held, &mut old.held);
         (self.free, self.clock, self.last_pitch, self.bpm, self.ctl, self.members, self.seed) = (old.free, old.clock, old.last_pitch, old.bpm, old.ctl, old.members, old.seed);
+        for (new, old) in self.racks.iter_mut().zip(old.racks.iter_mut()) {
+            for (n, o) in new.iter_mut().zip(old.iter_mut()) {
+                n.set_tempo(self.bpm);
+                n.adopt(o);
+            }
+        }
     }
 
     pub fn set_tempo(&mut self, bpm: f32) {
         self.bpm = bpm.max(1.0);
+        for fx in self.racks.iter_mut().flatten() {
+            fx.set_tempo(self.bpm);
+        }
     }
 
     pub fn sounding(&self) -> usize {
@@ -690,10 +703,31 @@ impl SynthEngine {
         }
         let global = self.ctl.volume * self.ctl.expression;
         let mut voices = std::mem::take(&mut self.voices);
+        let mut bus = std::mem::take(&mut self.bus);
+        for b in bus.iter_mut() {
+            b[..n * 2].fill(0.0);
+        }
         for v in voices.iter_mut().filter(|v| v.active()) {
-            self.voice_block(v, out, n, h, global);
+            self.voice_block(v, &mut bus, n, h, global);
         }
         self.voices = voices;
+        let [main, b1, b2] = &mut bus;
+        for (k, b) in [(1, b1), (2, b2)] {
+            self.run_rack(k, &mut b[..n * 2]);
+            let to = if self.s.effects.to_main[k - 1] { &mut main[..n * 2] } else { &mut *out };
+            to.iter_mut().zip(&b[..n * 2]).for_each(|(o, x)| *o += x);
+        }
+        self.run_rack(0, &mut main[..n * 2]);
+        out.iter_mut().zip(&main[..n * 2]).for_each(|(o, x)| *o += x);
+        self.bus = bus;
+    }
+
+    fn run_rack(&mut self, k: usize, buf: &mut [f32]) {
+        for (fx, r) in self.racks[k].iter_mut().zip(&self.s.effects.racks[k]) {
+            if r.on {
+                fx.process(buf);
+            }
+        }
     }
 
     fn source(&self, v: &Voice, s: ModSource) -> f32 {
@@ -716,7 +750,7 @@ impl SynthEngine {
         }
     }
 
-    fn voice_block(&mut self, v: &mut Voice, out: &mut [f32], n: usize, h: f32, global: f32) {
+    fn voice_block(&mut self, v: &mut Voice, outs: &mut [Vec<f32>; 3], n: usize, h: f32, global: f32) {
         let rate = self.rate;
         for (e, run) in v.envs.iter_mut().enumerate() {
             let t = &v.vals[ENV_START + e * ENV_PARAMS..ENV_START + (e + 1) * ENV_PARAMS];
@@ -988,22 +1022,37 @@ impl SynthEngine {
                 if fb {
                     v.filters[1].process(&tune(1), &mut bb[..n]);
                 }
-                for i in 0..n {
-                    bb[i][0] += a[i][0];
-                    bb[i][1] += a[i][1];
-                }
             }
         }
 
         let vs = self.s.voicing.velocity.clamp(0.0, 1.0);
         let target = v.envs[0].level * (1.0 - vs + vs * v.velocity * v.velocity) * daw_core::mix::db_to_gain(vals[GAIN]) * global * 0.5;
         let step = (target - v.amp) / n as f32;
-        for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let parallel = self.s.routing == FilterRouting::Parallel;
+        let to = self.s.effects.outs.map(|b| b as usize);
+        let mut used = [false; 3];
+        used[to[1]] = true;
+        used[to[2]] = true;
+        if parallel {
+            used[to[0]] = true;
+        }
+        for i in 0..n {
             v.amp += step;
-            let l = bb[i][0] + direct[i][0];
-            let r = bb[i][1] + direct[i][1];
-            frame[0] += soft(l * v.amp * 0.5) * 2.0;
-            frame[1] += soft(r * v.amp * 0.5) * 2.0;
+            let mut acc = [[0.0f32; 2]; 3];
+            if parallel {
+                acc[to[0]][0] += a[i][0];
+                acc[to[0]][1] += a[i][1];
+            }
+            acc[to[1]][0] += bb[i][0];
+            acc[to[1]][1] += bb[i][1];
+            acc[to[2]][0] += direct[i][0];
+            acc[to[2]][1] += direct[i][1];
+            for k in 0..3 {
+                if used[k] {
+                    outs[k][2 * i] += soft(acc[k][0] * v.amp * 0.5) * 2.0;
+                    outs[k][2 * i + 1] += soft(acc[k][1] * v.amp * 0.5) * 2.0;
+                }
+            }
         }
     }
 }
@@ -1048,6 +1097,39 @@ mod tests {
     }
 
     #[test]
+    fn parts_reach_their_bus_and_its_rack_and_a_delay_rings_on_after_the_notes() {
+        use daw_core::fx::{Builtin, Delay, Utility};
+        let quiet = RackFx { on: true, fx: Builtin::Utility(Utility { gain_db: -48.0, ..Utility::default() }) };
+        let level = |outs: [Bus; 3], to_main: bool, rack: usize| {
+            let mut s = Synthesiser::default();
+            s.effects.outs = outs;
+            s.effects.to_main = [to_main; 2];
+            s.effects.racks[rack].push(quiet);
+            let mut e = SynthEngine::new(&s, RATE);
+            e.message([0x90, 60, 100]);
+            peak(&run(&mut e, 0.3)[4800..])
+        };
+        let loud = level([Bus::Main; 3], true, 1);
+        assert!(loud > 0.05, "nothing on bus 1 leaves the sound alone: {loud}");
+        assert!(level([Bus::Bus1; 3], false, 1) < loud * 0.01, "bus 1's rack turns it down");
+        assert!(level([Bus::Bus1; 3], true, 0) < loud * 0.01, "and bus 1 feeds the main rack");
+        assert!(level([Bus::Main, Bus::Main, Bus::Bus2], false, 2) > loud * 0.5, "only the direct part goes to bus 2, and it has none");
+
+        let mut s = Synthesiser::default();
+        s.effects.racks[0].push(RackFx { on: true, fx: Builtin::Delay(Delay { mix: 0.5, feedback: 0.6, ..Delay::default() }) });
+        let mut e = SynthEngine::new(&s, RATE);
+        e.message([0x90, 60, 100]);
+        run(&mut e, 0.2);
+        e.message([0x80, 60, 0]);
+        let tail = run(&mut e, 1.5);
+        assert_eq!(e.sounding(), 0);
+        assert!(peak(&tail[RATE as usize * 2..]) > 0.01, "the echoes outlast the voices");
+        let mut fresh = SynthEngine::new(&s, RATE);
+        fresh.adopt(&mut e);
+        assert!(peak(&run(&mut fresh, 0.05)) > 0.005, "and carry on through an edit");
+    }
+
+        #[test]
     fn unison_spreads_voices_across_the_stereo_field() {
         let mut s = Synthesiser::default();
         s.oscs[0].unison = 7;

@@ -98,6 +98,15 @@ impl Fx {
         fx
     }
 
+    /// Follow a new tempo, for the times that sync to it.
+    pub fn set_tempo(&mut self, bpm: f32) {
+        if self.bpm != bpm {
+            self.bpm = bpm;
+            let base = self.base;
+            self.configure(&base);
+        }
+    }
+
     /// Give the effect modulation, or take it away when `m` has no sources.
     pub fn modulate(&mut self, m: &daw_core::modulation::Modulation) {
         self.mods = (!m.is_empty()).then(|| Box::new(modulate::Modulator::new(m, self.rate)));

@@ -66,6 +66,8 @@ pub struct State {
     /// The Synthesiser source shown under its sound.
     pub synth_source: daw_core::synthesiser::ModSource,
     pub synth_step: Option<usize>,
+    /// The Synthesiser effect shown: its rack and place.
+    pub synth_fx: Option<(usize, usize)>,
     pub reverb_band: Option<usize>,
     /// The reverb editor shows the EQ after it rather than the decay EQ.
     pub reverb_post: bool,
@@ -241,6 +243,7 @@ impl State {
             synth_tab: Default::default(),
             synth_source: daw_core::synthesiser::ModSource::Env(1),
             synth_step: None,
+            synth_fx: None,
             reverb_grab: None,
             delay_tap: None,
             delay_filter: None,
@@ -1308,11 +1311,16 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.connect(ModSource::Lfo(0), (OSC_START + OSC_POSITION) as u16, 0.3);
     syn.connect(ModSource::Macro(0), (FILTER_START + FILTER_PARAMS + FILTER_CUTOFF) as u16, 0.4);
     syn.connect(ModSource::Velocity, (OSC_START + 1) as u16, 0.2);
+    let rack = |kind: &str| RackFx { on: true, fx: daw_core::fx::Builtin::new(kind).unwrap() };
+    syn.effects.racks[0] = vec![rack("Saturation"), rack("Chorus"), rack("Delay"), rack("Reverb")];
+    syn.effects.racks[1] = vec![rack("Phaser"), rack("Compressor")];
+    syn.effects.outs = [Bus::Main, Bus::Bus1, Bus::Main];
     s.edit("Instrument", daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synthesiser(Box::new(syn)))) });
     s.settings.sizes.dock.insert(Dock::Fx, 900.0);
     s.synth_tab = tab;
     s.synth_source = ModSource::Lfo(0);
     s.synth_step = Some(3);
+    s.synth_fx = Some((0, 2));
 }
 
 fn builtin_scene(s: &mut State, kind: &str) {
@@ -1667,6 +1675,7 @@ pub fn run(options: Options) {
             }),
             ("synthesiser", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sound)),
             ("synthesiser-matrix", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Matrix)),
+            ("synthesiser-effects", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Effects)),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
             ("fx-chorus", |s| builtin_scene(s, "Chorus")),
             ("fx-phaser", |s| builtin_scene(s, "Phaser")),

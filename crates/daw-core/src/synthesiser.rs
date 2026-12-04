@@ -607,6 +607,58 @@ impl Default for Voicing {
     }
 }
 
+/// Where a voice's part goes after the filters: the main effect rack or one of the two buses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum Bus {
+    #[default]
+    Main,
+    Bus1,
+    Bus2,
+}
+
+impl Bus {
+    pub const ALL: [Bus; 3] = [Bus::Main, Bus::Bus1, Bus::Bus2];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Bus::Main => "Main",
+            Bus::Bus1 => "Bus 1",
+            Bus::Bus2 => "Bus 2",
+        }
+    }
+}
+
+/// An effect in one of the racks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RackFx {
+    pub on: bool,
+    pub fx: crate::fx::Builtin,
+}
+
+/// The longest a rack gets.
+pub const RACK_LEN: usize = 16;
+
+/// The effect racks: the main one and two buses, and what reaches each.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Effects {
+    /// Main, Bus 1 and Bus 2.
+    pub racks: [Vec<RackFx>; 3],
+    /// Where Filter A's output, Filter B's (or the pair's, in series) and the unfiltered sound go.
+    pub outs: [Bus; 3],
+    /// Whether each bus feeds the main rack after its own, rather than going straight out.
+    pub to_main: [bool; 2],
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Effects { racks: Default::default(), outs: [Bus::Main; 3], to_main: [true; 2] }
+    }
+}
+
+impl Effects {
+    pub const OUTS: [&'static str; 3] = ["Filter A", "Filter B", "Direct"];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Synthesiser {
     pub oscs: [Osc; OSCS],
@@ -625,6 +677,7 @@ pub struct Synthesiser {
     /// Seconds a glide takes.
     pub glide: f32,
     pub gain_db: f32,
+    pub effects: Effects,
 }
 
 impl Default for Synthesiser {
@@ -649,6 +702,7 @@ impl Default for Synthesiser {
             voicing: Voicing::default(),
             glide: 0.0,
             gain_db: -6.0,
+            effects: Effects::default(),
         }
     }
 }

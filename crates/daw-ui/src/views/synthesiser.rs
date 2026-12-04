@@ -17,16 +17,18 @@ pub enum SynthTab {
     #[default]
     Sound,
     Matrix,
+    Effects,
     Voicing,
 }
 
 impl SynthTab {
-    const ALL: [SynthTab; 3] = [SynthTab::Sound, SynthTab::Matrix, SynthTab::Voicing];
+    const ALL: [SynthTab; 4] = [SynthTab::Sound, SynthTab::Matrix, SynthTab::Effects, SynthTab::Voicing];
 
     fn name(self) -> &'static str {
         match self {
             SynthTab::Sound => "Sound",
             SynthTab::Matrix => "Matrix",
+            SynthTab::Effects => "Effects",
             SynthTab::Voicing => "Voicing",
         }
     }
@@ -572,6 +574,157 @@ fn voicing(syn: &Synthesiser, id: TrackId) -> El {
     row().key("syn-voicing").gap(12.0).items_start().child(flags).child(polyphony).child(dial(syn, id, GLIDE, "Glide", c)).child(velocity).child(bend).child(dial(syn, id, GAIN, "Gain", c))
 }
 
+/// The built-ins a rack offers: those whose dials say all there is to them.
+const RACK_KINDS: [&str; 14] = ["Compressor", "Gate", "Limiter", "Saturation", "De-esser", "Delay", "Reverb", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"];
+const RACK_COLORS: [fn() -> Color; 3] = [CYAN, VIOLET, AMBER];
+
+impl State {
+    fn change_rack(&mut self, id: TrackId, label: &str, g: Gesture, f: impl FnOnce(&mut Effects)) {
+        self.change_synth(id, label, g, |x| f(&mut x.effects));
+    }
+
+    /// Put a `kind` at the end of rack `k` and show it.
+    pub fn add_rack_fx(&mut self, id: TrackId, k: usize, kind: &str) {
+        let Some(fx) = daw_core::fx::Builtin::new(kind) else { return };
+        let Some(at) = self.synthesiser(id).map(|s| s.effects.racks[k].len()).filter(|&n| n < RACK_LEN) else { return };
+        self.change_rack(id, "Add effect", Gesture::Step, |e| e.racks[k].push(RackFx { on: true, fx }));
+        self.synth_fx = Some((k, at));
+    }
+}
+
+/// Which parameters of a built-in have dials here: the bands not in use are left out.
+fn shown_params(b: &daw_core::fx::Builtin) -> Vec<usize> {
+    use daw_core::fx::{Builtin, DELAY_FILTER_START, DELAY_TAP_START, REVERB_DECAY_START, REVERB_POST_START};
+    let n = b.params().len();
+    let keep = |i: usize| match b {
+        Builtin::Saturation(s) => i < 5 || s.bands.get((i - 5) / 6).is_some_and(|b| b.used),
+        Builtin::Delay(d) if i >= DELAY_FILTER_START => d.filters.get((i - DELAY_FILTER_START) / 4).is_some_and(|f| f.used),
+        Builtin::Delay(d) if i >= DELAY_TAP_START => d.taps.get((i - DELAY_TAP_START) / 3).is_some_and(|t| t.used),
+        Builtin::Reverb(r) if i >= REVERB_POST_START => r.post.get((i - REVERB_POST_START) / 3).is_some_and(|b| b.used),
+        Builtin::Reverb(r) if i >= REVERB_DECAY_START => r.decay.get((i - REVERB_DECAY_START) / 3).is_some_and(|b| b.used),
+        _ => true,
+    };
+    (0..n).filter(|&i| keep(i)).collect()
+}
+
+fn rack_card(syn: &Synthesiser, id: TrackId, k: usize, chosen: Option<(usize, usize)>) -> El {
+    let c = RACK_COLORS[k]();
+    let rack = &syn.effects.racks[k];
+    let feed = (k > 0).then(|| {
+        let to_main = syn.effects.to_main[k - 1];
+        chip(&format!("syn-rack-feed-{k}"), if to_main { "→ Main" } else { "→ Out" }, to_main, c, "Send this bus through the main rack, or straight out", 64.0)
+            .on_press(move |s: &mut State| s.change_rack(id, "Bus output", Gesture::Step, |e| e.to_main[k - 1] = !e.to_main[k - 1]))
+    });
+    let rows = rack.iter().enumerate().map(|(i, r)| {
+        let picked = chosen == Some((k, i));
+        let light = el().size(8.0, 8.0).radius(4.0).fill(if r.on { c } else { fg(0.14) }).box_shadow(glow(c, if r.on { 6.0 } else { 0.0 }, if r.on { 0.8 } else { 0.0 }));
+        let power = row().size(22.0, 22.0).center().radius(6.0).role("switch").focusable(true).label("Effect on").hover_fill(fg(0.08)).child(light).on_press(move |s: &mut State| {
+            s.change_rack(id, "Effect on", Gesture::Step, |e| {
+                if let Some(r) = e.racks[k].get_mut(i) {
+                    r.on = !r.on;
+                }
+            })
+        });
+        let name = row()
+            .key(format!("syn-rack-{k}-{i}"))
+            .grow(1.0)
+            .h(26.0)
+            .px(8.0)
+            .center_y()
+            .radius(6.0)
+            .role("button")
+            .focusable(true)
+            .fill(if picked { c.alpha(0.14) } else { fg(0.0) })
+            .hover_fill(c.alpha(0.1))
+            .child(text(r.fx.kind().to_string()).font(SMALL).color(if r.on { TEXT() } else { FAINT() }))
+            .on_press(move |s: &mut State| s.synth_fx = Some((k, i)));
+        let shift = move |by: isize| {
+            move |s: &mut State| {
+                let to = i as isize + by;
+                s.change_rack(id, "Move effect", Gesture::Step, |e| {
+                    if to >= 0 && (to as usize) < e.racks[k].len() {
+                        e.racks[k].swap(i, to as usize);
+                    }
+                });
+                if s.synth_fx == Some((k, i)) && to >= 0 {
+                    s.synth_fx = Some((k, to as usize));
+                }
+            }
+        };
+        let up = text_button(&format!("syn-rack-up-{k}-{i}"), "▲", None).on_press(shift(-1));
+        let down = text_button(&format!("syn-rack-down-{k}-{i}"), "▼", None).on_press(shift(1));
+        let remove = text_button(&format!("syn-rack-del-{k}-{i}"), "✕", None).on_press(move |s: &mut State| {
+            s.change_rack(id, "Remove effect", Gesture::Step, |e| {
+                if i < e.racks[k].len() {
+                    e.racks[k].remove(i);
+                }
+            });
+            if s.synth_fx.is_some_and(|(rk, _)| rk == k) {
+                s.synth_fx = None;
+            }
+        });
+        row().gap(4.0).center_y().child(power).child(name).child(up).child(down).child(remove)
+    });
+    let add_key = format!("syn-rack-add-{k}");
+    let anchor = add_key.clone();
+    let add = text_button(&add_key, "+ Add effect", Some(c)).on_press_tx(move |_: &mut State, tx: &mut Tx| {
+        let menu = RACK_KINDS.iter().fold(PopupMenu::new(), |m, kind| m.item(PopupItem::new(*kind, *kind)));
+        tx.popup_menu(menu, &anchor, move |s: &mut State, picked, _| {
+            if let Some(kind) = picked {
+                s.add_rack_fx(id, k, kind);
+            }
+        });
+    });
+    let empty = rack.is_empty().then(|| text("Nothing here yet".to_string()).font(SMALL).color(FAINT()));
+    card(format!("syn-rack-card-{k}"), head(Bus::ALL[k].name(), None, feed), rows.chain(empty).chain((rack.len() < RACK_LEN).then_some(add)))
+}
+
+fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {
+    let outs = row().gap(12.0).center_y().children(Effects::OUTS.iter().enumerate().map(|(j, name)| {
+        let disabled = j == 0 && syn.routing == FilterRouting::Serial;
+        let pick = picker(&format!("syn-out-{j}"), &Bus::ALL, Bus::name, syn.effects.outs[j], Some(RACK_COLORS[syn.effects.outs[j] as usize]()), move |s: &mut State, b| s.change_rack(id, "Output", Gesture::Step, |e| e.outs[j] = b));
+        let label = if disabled { format!("{name} (into B)") } else { name.to_string() };
+        row().gap(6.0).center_y().child(text(label).font(SMALL).color(if disabled { FAINT() } else { TEXT_2() })).child(pick)
+    }));
+    let chosen = s.synth_fx.filter(|&(k, i)| i < syn.effects.racks[k].len());
+    let racks = row().gap(10.0).flex_wrap().items_start().children((0..3).map(|k| rack_card(syn, id, k, chosen)));
+    let dials = chosen.map(|(k, i)| {
+        let fx = syn.effects.racks[k][i].fx;
+        let c = RACK_COLORS[k]();
+        let per_row = match s.lives.fx_room.get()[0] {
+            room if room > 0.0 => ((room - 40.0) / 68.0).floor().max(4.0) as usize,
+            _ => 12,
+        };
+        let knobs: Vec<El> = shown_params(&fx).into_iter().map(|p| {
+            let param = fx.params()[p];
+            plain_dial(format!("syn-rack-dial-{k}-{i}-{p}"), param, fx.get(p).unwrap_or(param.default), c, move |s: &mut State, v, g| {
+                s.change_rack(id, param.name, g, |e| {
+                    if let Some(r) = e.racks[k].get_mut(i) {
+                        r.fx.set(p, v);
+                    }
+                })
+            })
+        }).collect();
+        let mut rows = Vec::new();
+        let mut knobs = knobs.into_iter().peekable();
+        while knobs.peek().is_some() {
+            rows.push(row().gap(2.0).children(knobs.by_ref().take(per_row)));
+        }
+        col()
+            .key("syn-rack-dials")
+            .w_full()
+            .min_w(0.0)
+            .gap(8.0)
+            .padding(10.0)
+            .radius(10.0)
+            .fill(fg(0.025))
+            .border(1.0, fg(0.06))
+            .child(head(&format!("{} · {}", Bus::ALL[k].name(), fx.kind()), None, []))
+            .children(rows)
+    });
+    col().key("syn-effects").w_full().min_w(0.0).gap(10.0).child(outs).child(racks).children(dials)
+}
+
 pub fn view(s: &State, id: TrackId, syn: &Synthesiser) -> El {
     let tabs = row().gap(4.0).children(SynthTab::ALL.map(|t| chip(&format!("syn-tab-{}", t.name()), t.name(), s.synth_tab == t, CYAN(), t.name(), 76.0).on_press(move |s: &mut State| s.synth_tab = t)));
     let body = match s.synth_tab {
@@ -581,6 +734,7 @@ pub fn view(s: &State, id: TrackId, syn: &Synthesiser) -> El {
             .child(row().gap(10.0).flex_wrap().child(sources_card(syn, id)).children((0..FILTERS).map(|k| filter_card(syn, id, k))))
             .child(modulation(s, syn, id)),
         SynthTab::Matrix => col().gap(10.0).child(matrix(syn, id)).child(modulation(s, syn, id)),
+        SynthTab::Effects => effects(s, syn, id),
         SynthTab::Voicing => voicing(syn, id),
     };
     col().gap(10.0).min_w(0.0).child(tabs).child(body)
@@ -589,6 +743,24 @@ pub fn view(s: &State, id: TrackId, syn: &Synthesiser) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_effect_added_to_a_bus_is_shown_with_only_the_dials_it_uses() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[1].id;
+        s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synthesiser(Default::default()))) });
+        s.add_rack_fx(id, 1, "Delay");
+        s.add_rack_fx(id, 1, "Chorus");
+        assert_eq!(s.synth_fx, Some((1, 1)));
+        let rack = &s.synthesiser(id).unwrap().effects.racks[1];
+        assert_eq!(rack.iter().map(|r| r.fx.kind()).collect::<Vec<_>>(), ["Delay", "Chorus"]);
+        let delay = rack[0].fx;
+        assert!(shown_params(&delay).len() < delay.params().len(), "unused taps and filters are left out");
+        assert!(RACK_KINDS.iter().all(|k| daw_core::fx::Builtin::new(k).is_some()));
+        s.undo();
+        assert_eq!(s.synthesiser(id).unwrap().effects.racks[1].len(), 1);
+    }
 
     #[test]
     fn a_source_dropped_on_a_dial_links_once_and_undoes_in_one_step() {
