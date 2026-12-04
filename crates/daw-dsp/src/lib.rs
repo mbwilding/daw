@@ -15,7 +15,7 @@ pub mod modulate;
 mod multiband;
 mod oversample;
 mod saturate;
-mod space;
+mod reverb;
 mod spectral;
 
 use daw_core::fx::Builtin;
@@ -26,7 +26,7 @@ pub use saturate::transfer;
 pub use dynamics::compression_db;
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
-pub use space::{reverb_damping, reverb_decay, reverb_size};
+pub use reverb::{reverb_decay_curve, reverb_fit, reverb_post_response};
 
 /// How many gain readings [`Fx::changes`] can give: one per EQ band at most.
 pub const METERS: usize = daw_core::fx::EQ_BANDS;
@@ -68,7 +68,7 @@ enum Kind {
     Compressor(Box<dynamics::Compressor>),
     Gate(Box<dynamics::Gate>),
     Delay(Box<echo::Echo>),
-    Reverb(Box<space::Reverb>),
+    Reverb(Box<reverb::ReverbFx>),
     Limiter(Box<dynamics::Limiter>),
     Saturation(Box<saturate::SaturationFx>),
     DeEsser(Box<deesser::DeEsserFx>),
@@ -82,7 +82,7 @@ impl Fx {
             Builtin::Compressor(_) => Kind::Compressor(Box::new(dynamics::Compressor::new(rate))),
             Builtin::Gate(_) => Kind::Gate(Box::new(dynamics::Gate::new(rate))),
             Builtin::Delay(_) => Kind::Delay(Box::new(echo::Echo::new(rate))),
-            Builtin::Reverb(_) => Kind::Reverb(Box::new(space::Reverb::new(rate))),
+            Builtin::Reverb(_) => Kind::Reverb(Box::new(reverb::ReverbFx::new(rate))),
             Builtin::Limiter(l) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate, l.oversampling))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
@@ -144,7 +144,7 @@ impl Fx {
             (Kind::Compressor(k), Builtin::Compressor(s)) => k.configure(s, rate),
             (Kind::Gate(k), Builtin::Gate(s)) => k.configure(s, rate),
             (Kind::Delay(k), Builtin::Delay(s)) => k.configure(s, rate, bpm),
-            (Kind::Reverb(k), Builtin::Reverb(s)) => k.configure(s, rate),
+            (Kind::Reverb(k), Builtin::Reverb(s)) => k.configure(s, rate, bpm),
             (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
             (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
             (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),

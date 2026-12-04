@@ -104,14 +104,14 @@ const SECTIONS: usize = 8;
 
 /// One EQ band as a cascade of up to eight sections.
 #[derive(Clone, Copy, Default)]
-struct BandFilter {
+pub(crate) struct BandFilter {
     sections: [Biquad; SECTIONS],
     count: usize,
     placement: Placement,
 }
 
 impl BandFilter {
-    fn configure(&mut self, b: &EqBand, rate: f32) {
+    pub(crate) fn configure(&mut self, b: &EqBand, rate: f32) {
         self.configure_at(b, b.gain_db, rate);
     }
 
@@ -149,7 +149,7 @@ impl BandFilter {
         x
     }
 
-    fn process(&mut self, buf: &mut [f32]) {
+    pub(crate) fn process(&mut self, buf: &mut [f32]) {
         for f in buf.as_chunks_mut::<2>().0 {
             match self.placement {
                 Placement::Stereo => {
@@ -172,7 +172,7 @@ impl BandFilter {
         }
     }
 
-    fn magnitude_db(&self, freq: f32, rate: f32) -> f32 {
+    pub(crate) fn magnitude_db(&self, freq: f32, rate: f32) -> f32 {
         self.sections[..self.count].iter().map(|s| s.magnitude_db(freq, rate)).sum()
     }
 }

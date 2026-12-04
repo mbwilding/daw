@@ -54,6 +54,7 @@ pub fn all() -> Vec<Tool> {
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`.", command),
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
+        tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), keeping its style and mix. One undo step.", reverb_match),
         tool("eq_match", "Shape a track like another: render the track's sound up to an EQ in its chain and the reference track's sound, compare their average spectra, and add bells to that EQ that make up the difference in shape (not level). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
@@ -464,6 +465,24 @@ fn eq_match(s: &mut State, a: EqMatchArgs, _: &mut Ctx) -> Result<Value, String>
     }
     let bands = s.chain(Some(id)).get(a.slot).and_then(|f| f.builtin).map(|b| serde_json::to_value(b).unwrap_or_default());
     Ok(json!({ "done": s.matching.is_none(), "notice": s.notice, "effect": bands }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ReverbMatchArgs {
+    /// The track whose chain holds the reverb; the master when left out.
+    #[serde(default)]
+    track: Option<u64>,
+    /// The reverb's index in the chain, from 0.
+    slot: usize,
+    /// The impulse response: any audio file daw can read.
+    path: String,
+}
+
+fn reverb_match(s: &mut State, a: ReverbMatchArgs, _: &mut Ctx) -> Result<Value, String> {
+    let owner = track(s, a.track)?;
+    s.match_impulse(owner, a.slot, std::path::Path::new(&a.path))?;
+    let effect = s.chain(owner).get(a.slot).and_then(|f| f.builtin).map(|b| serde_json::to_value(b).unwrap_or_default());
+    Ok(json!({ "effect": effect }))
 }
 
 #[derive(Deserialize, JsonSchema)]

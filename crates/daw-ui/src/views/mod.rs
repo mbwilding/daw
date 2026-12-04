@@ -22,9 +22,9 @@ pub mod panels;
 pub mod piano;
 pub mod render;
 pub mod modulation;
+pub mod reverb;
 pub mod saturation;
 pub mod save;
-pub mod space;
 pub mod toolbar;
 
 use crate::app::{Screen, State};

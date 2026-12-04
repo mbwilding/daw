@@ -450,7 +450,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(b @ (Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_))) => super::dynamics::view(s, owner, k, b),
         Some(Builtin::Saturation(m)) => super::saturation::view(s, owner, k, m),
         Some(Builtin::Delay(d)) => super::delay::view(s, owner, k, d),
-        Some(b @ Builtin::Reverb(_)) => super::space::reverb(s, owner, k, b),
+        Some(Builtin::Reverb(r)) => super::reverb::view(s, owner, k, r),
         Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
     });
     col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)

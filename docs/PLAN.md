@@ -334,6 +334,7 @@ FabFilter's modulation system, for any built-in effect.
 * Ducking, an auto gate with hold and sync, freeze (also held only while pressed), and mix with lock.
 * A decay rate EQ (six bands of bell, shelves and notch, drawn over the decay time per frequency) and a post EQ (six bands of bell, shelves and cuts to 96 dB/oct, each on left, right, mid or side), with auto gain.
 * Impulse response import: analyse a WAV or AIFF and set space, decay, decay EQ and post EQ to match.
+* Status: done. `daw-dsp`'s `reverb` is an eight line feedback delay network behind early reflections and input diffusion, with each line's loss set per frequency from the decay time, the style's damping, brightness and the decay bands, so the curve the editor draws is the one the lines make; tests measure the tail's decay against the space asked for. Lines are modulated by character, and ducking, a gate with hold, freeze and a post EQ built from the EQ's band filters follow. Import fits an impulse response by its onset, its decay per octave (decay bands refined against the drawn curve) and its tone against the reverb's own (post EQ bands), from the editor's Match IR button or the `reverb_match` tool. Mix lock is left out, as there are no presets for it to hold the mix across.
 
 ### Phase 15: Synthesiser
 An instrument with the depth of Serum 2, under the name Synthesiser, replacing the simple synth.

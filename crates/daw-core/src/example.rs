@@ -96,7 +96,7 @@ pub fn song() -> Project {
     let t = &mut p.tracks[verb];
     t.fx.push(fx("Reverb", |b| {
         if let Builtin::Reverb(r) = b {
-            (r.size, r.mix) = (0.8, 1.0);
+            (r.space, r.mix) = (2.6, 1.0);
         }
     }));
 

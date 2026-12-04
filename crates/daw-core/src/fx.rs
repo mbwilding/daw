@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 mod delay;
+mod reverb;
+pub use reverb::{DECAY_BANDS, DECAY_START as REVERB_DECAY_START, DecayBand, DecayShape, POST_BANDS, POST_START as REVERB_POST_START, PostBand, Reverb, ReverbStyle};
 pub use delay::{Delay, EchoFilter, EchoShape, FILTERS as DELAY_FILTERS, FilterStyle, Reading, Routing, TAPS, Tap};
 pub use delay::{FILTER_START as DELAY_FILTER_START, LONGEST as DELAY_LONGEST, TAP_START as DELAY_TAP_START};
 
@@ -15,6 +17,7 @@ pub enum Unit {
     Ratio,
     Percent,
     Beats,
+    Secs,
     Plain,
 }
 
@@ -71,6 +74,7 @@ impl Param {
             Unit::Ratio => format!("{value:.1}:1"),
             Unit::Percent => format!("{:.0}%", value * 100.0),
             Unit::Beats => note_value(value),
+            Unit::Secs => format!("{value:.2} s"),
             Unit::Plain => format!("{value:.2}"),
         }
     }
@@ -927,21 +931,6 @@ impl Default for Gate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Reverb {
-    pub size: f32,
-    pub damping: f32,
-    pub predelay_ms: f32,
-    pub width: f32,
-    pub mix: f32,
-}
-
-impl Default for Reverb {
-    fn default() -> Self {
-        Reverb { size: 0.7, damping: 0.5, predelay_ms: 12.0, width: 1.0, mix: 0.25 }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Limiter {
     pub gain_db: f32,
     pub ceiling_db: f32,
@@ -1243,13 +1232,6 @@ const GATE: [Param; 14] = [
     INPUT,
     OUTPUT,
 ];
-const REVERB: [Param; 5] = [
-    p("Size", 0.0, 1.0, 0.7, Unit::Percent, false),
-    p("Damping", 0.0, 1.0, 0.5, Unit::Percent, false),
-    p("Predelay", 0.0, 200.0, 12.0, Unit::Ms, false),
-    p("Width", 0.0, 1.0, 1.0, Unit::Percent, false),
-    p("Mix", 0.0, 1.0, 0.25, Unit::Percent, false),
-];
 const LIMITER: [Param; 6] = [
     p("Gain", 0.0, 24.0, 0.0, Unit::Db, false),
     p("Ceiling", -24.0, 0.0, -0.3, Unit::Db, false),
@@ -1310,6 +1292,7 @@ impl Builtin {
             Builtin::Gate(g) => (g.input_db, g.output_db),
             Builtin::Saturation(s) => (s.input_db, 0.0),
             Builtin::Delay(d) => (d.input_db, d.output_db),
+            Builtin::Reverb(r) => (r.input_db, r.output_db),
             _ => (0.0, 0.0),
         }
     }
@@ -1370,7 +1353,7 @@ impl Builtin {
             Builtin::Compressor(_) => &COMPRESSOR,
             Builtin::Gate(_) => &GATE,
             Builtin::Delay(_) => &delay::PARAMS,
-            Builtin::Reverb(_) => &REVERB,
+            Builtin::Reverb(_) => &reverb::PARAMS,
             Builtin::Limiter(_) => &LIMITER,
             Builtin::Saturation(_) => &SATURATION,
             Builtin::DeEsser(_) => &DE_ESSER,
@@ -1441,7 +1424,7 @@ impl Builtin {
             .into_iter()
             .nth(i),
             Builtin::Delay(d) => d.field(i),
-            Builtin::Reverb(r) => [&mut r.size, &mut r.damping, &mut r.predelay_ms, &mut r.width, &mut r.mix].into_iter().nth(i),
+            Builtin::Reverb(r) => r.field(i),
             Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link].into_iter().nth(i),
             Builtin::Saturation(s) => match i.checked_sub(5) {
                 None => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db, &mut s.input_db].into_iter().nth(i),

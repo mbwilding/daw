@@ -62,6 +62,10 @@ pub struct State {
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub sat_band: Option<usize>,
     pub sat_grab: Option<crate::views::saturation::SatGrab>,
+    pub reverb_band: Option<usize>,
+    /// The reverb editor shows the EQ after it rather than the decay EQ.
+    pub reverb_post: bool,
+    pub reverb_grab: Option<crate::views::reverb::ReverbGrab>,
     pub delay_tap: Option<usize>,
     pub delay_filter: Option<usize>,
     pub delay_grab: Option<crate::views::delay::DelayGrab>,
@@ -228,6 +232,9 @@ impl State {
             mb_band: None,
             mb_grab: None,
             sat_band: None,
+            reverb_band: None,
+            reverb_post: false,
+            reverb_grab: None,
             delay_tap: None,
             delay_filter: None,
             delay_grab: None,
@@ -1235,6 +1242,23 @@ const HEADLESS_FLAGS: [&str; 8] = ["--snap", "--trace", "--tree", "--frames", "-
 
 /// One built-in on the bass, open in the FX tab, with a drum loop's level and gain changes
 /// played into its displays.
+fn reverb_bands(s: &mut State) {
+    use daw_core::fx::{DecayShape, FilterShape, Reverb};
+    let id = Some(s.project.tracks[1].id);
+    crate::views::fxkit::change::<Reverb>(s, id, 0, "Reverb", crate::kit::Gesture::Step, |r| {
+        r.space = 3.2;
+        let low = r.add_decay(DecayShape::LowShelf, 180.0).unwrap();
+        r.decay[low].ratio = 1.6;
+        let mid = r.add_decay(DecayShape::Bell, 900.0).unwrap();
+        r.decay[mid].ratio = 0.6;
+        let cut = r.add_post(FilterShape::LowCut, 140.0).unwrap();
+        r.post[cut].slope = 24;
+        let bell = r.add_post(FilterShape::Bell, 3200.0).unwrap();
+        r.post[bell].gain_db = -4.0;
+        r.add_post(FilterShape::HighCut, 11_000.0);
+    });
+}
+
 fn mod_scene(s: &mut State, tab: usize) {
     use daw_core::modulation::{ModTarget, SourceKind, StepCurve};
     builtin_scene(s, "Compressor");
@@ -1596,7 +1620,17 @@ pub fn run(options: Options) {
                 s.delay_tap = Some(1);
                 s.delay_filter = Some(0);
             }),
-            ("fx-reverb", |s| builtin_scene(s, "Reverb")),
+            ("fx-reverb", |s| {
+                builtin_scene(s, "Reverb");
+                reverb_bands(s);
+                s.reverb_band = Some(1);
+            }),
+            ("fx-reverb-eq", |s| {
+                builtin_scene(s, "Reverb");
+                reverb_bands(s);
+                s.reverb_post = true;
+                s.reverb_band = Some(0);
+            }),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);
