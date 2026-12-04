@@ -90,7 +90,7 @@ pub struct State {
     pub delay_tapped: Vec<std::time::Instant>,
     pub selected: Option<TrackId>,
     /// The tracks selected along with `selected`, when it's one of them.
-    pub picked: Vec<TrackId>,
+    pub picked: std::collections::HashSet<TrackId>,
     /// Where each selected track's fader or pan started, while one of them is being moved.
     pub mix_from: Vec<(TrackId, f32)>,
     pub renaming: Option<TrackId>,
@@ -206,7 +206,7 @@ pub struct State {
     pub waker: Option<Waker>,
     pub rendering: Option<std::sync::mpsc::Receiver<crate::media::RenderMsg>>,
     /// Renders waiting to run, first to last.
-    pub render_queue: Vec<crate::media::QueuedRender>,
+    pub render_queue: std::collections::VecDeque<crate::media::QueuedRender>,
     /// Whether each finished render starts the next queued one.
     pub render_queue_running: bool,
     /// A track's render being made to freeze it.
@@ -248,6 +248,14 @@ pub struct State {
     /// The track whose height is being dragged, and its height when the drag began.
     pub track_resize: Option<(TrackId, f32)>,
     title: String,
+    /// The project's name and whether it was unsaved when the title was made.
+    title_of: (String, bool),
+    /// The change count when every track's slot was last found in place.
+    slots_settled: Option<u64>,
+    /// The engine's levels, kept to copy each frame's into.
+    feed: Option<daw_engine::Feed>,
+    /// The settings' keys for the audio device's output and input channels.
+    pub port_keys: (String, Option<String>),
 }
 
 impl State {
@@ -267,7 +275,7 @@ impl State {
             eq_grab: None,
             eq_sketch: None,
             fx_full: false,
-            picked: Vec::new(),
+            picked: Default::default(),
             mix_from: Vec::new(),
             midi_draw: None,
             context_at: None,
@@ -370,7 +378,7 @@ impl State {
             console_filter: TextEdit::new(""),
             console_level: 0,
             rendering: None,
-            render_queue: Vec::new(),
+            render_queue: Default::default(),
             render_queue_running: false,
             freezing: None,
             matching: None,
@@ -399,6 +407,10 @@ impl State {
             frames_seen: None,
             track_resize: None,
             title: String::new(),
+            title_of: Default::default(),
+            slots_settled: None,
+            feed: None,
+            port_keys: Default::default(),
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
             s.open_path(&path);
@@ -417,9 +429,11 @@ impl State {
         }
         let mut families = std::collections::HashMap::new();
         for item in self.project.tracks.iter().flat_map(|t| &t.items) {
-            let (Some(warp), Some(key), Some(source)) = (item.warp(), item.audio_key(), item.source_key().and_then(|p| self.media.get(&p))) else { continue };
-            self.media.request_stretch(&key, item.stretch_family(), source, warp);
-            families.insert(key, item.stretch_family());
+            let Some(warp) = item.warp() else { continue };
+            let (Some(source), Some(key)) = (item.source_key().and_then(|p| self.media.get(&p)), item.audio_key()) else { continue };
+            let family = item.stretch_family();
+            self.media.request_stretch(&key, family, source, warp);
+            families.insert(key, family);
         }
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
@@ -461,6 +475,11 @@ impl State {
             self.history.record("Record automation", undo);
             self.sync();
         }
+    }
+
+    /// A continuous change is under way.
+    pub(crate) fn in_gesture(&self) -> bool {
+        self.gesture.is_some()
     }
 
     /// Apply a continuous change, such as a fader drag, as one undo step.
@@ -527,10 +546,14 @@ impl State {
     /// Move each track's drawn slot toward its place, the dragged one with the pointer. Returns
     /// whether any is still on its way.
     fn ease_slots(&mut self, dt: f32) -> bool {
+        if self.track_drag.is_none() && self.settling.is_none() && self.slots_settled == Some(self.changes) {
+            return false;
+        }
         let order = views::order(self);
         let k = 1.0 - (-dt * 18.0).exp();
         let mut moving = false;
-        self.slots.retain(|id, _| order.contains(id));
+        let shown: std::collections::HashSet<TrackId> = order.iter().copied().collect();
+        self.slots.retain(|id, _| shown.contains(id));
         for (i, &id) in order.iter().enumerate() {
             let target = i as f32;
             let x = self.slots.entry(id).or_insert(target);
@@ -549,7 +572,9 @@ impl State {
             self.settling = None;
             moving = true;
         }
-        moving || self.settling.is_some()
+        let moving = moving || self.settling.is_some();
+        self.slots_settled = (!moving && self.track_drag.is_none()).then_some(self.changes);
+        moving
     }
 
     /// Put a track inside the folder of the track above it.
@@ -635,15 +660,20 @@ impl State {
     /// Take a notice down once it has been up `NOTICE_SECS`, unless the pointer is on
     /// it. A thread wakes the window when it's due, as nothing else may.
     fn notice_tick(&mut self, t: f64) -> bool {
-        let Some(text) = self.notice.clone() else {
+        let Some(text) = self.notice.as_deref() else {
             self.notice_shown = None;
             self.notice_hover = false;
             self.notice_running = false;
             return false;
         };
         let due = NOTICE_SECS;
-        let fresh = self.notice_shown.as_ref().is_none_or(|(shown, _)| *shown != text);
+        let fresh = self.notice_shown.as_ref().is_none_or(|(shown, _)| shown != text);
+        let mut shown_at = |t| match &mut self.notice_shown {
+            Some((_, at)) if !fresh => *at = t,
+            slot => *slot = Some((text.to_string(), t)),
+        };
         if fresh || self.notice_hover {
+            shown_at(t);
             let stopped = self.notice_running;
             if fresh {
                 log::info!("notice: {text}");
@@ -652,12 +682,11 @@ impl State {
                 self.notice_id += 1;
                 self.notice_running = false;
             }
-            self.notice_shown = Some((text, t));
             return fresh || stopped;
         }
         if !self.notice_running {
+            shown_at(t);
             self.notice_running = true;
-            self.notice_shown = Some((text, t));
             if let Some(wake) = self.waker.clone() {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs_f64(due + 0.05));
@@ -844,6 +873,7 @@ impl State {
             (None, Some(n)) => format!("Audio: {n}"),
             (None, None) => format!("Audio: {} at {:.1} kHz", engine.info().name, rate as f32 / 1000.0),
         });
+        self.port_keys = crate::ports::keys(engine.info());
         self.engine = Some(engine);
         self.sync();
         let at = self.cursor;
@@ -1067,15 +1097,21 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     }
     s.autosave.enabled = true;
     s.check_recovery();
+    s.port_keys = crate::ports::keys(engine.info());
     s.engine = Some(engine);
     s.sync();
 }
 
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
-    let title = s.window_title();
-    if title != s.title {
-        tx.set_title(title.clone());
-        s.title = title;
+    let dirty = s.history.dirty();
+    if s.title.is_empty() || s.title_of.1 != dirty || s.title_of.0 != s.project.name {
+        s.title_of.0.clone_from(&s.project.name);
+        s.title_of.1 = dirty;
+        let title = s.window_title();
+        if title != s.title {
+            tx.set_title(title.clone());
+            s.title = title;
+        }
     }
     if !s.pinch_hooked {
         s.pinch_hooked = crate::pinch::install();
@@ -1166,10 +1202,11 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         }
     }
     let rate = engine.sample_rate();
-    let mut feed = engine.feed().clone();
+    let mut feed = s.feed.take().unwrap_or_default();
+    copy_feed(&mut feed, engine.feed());
     let analysis = engine.analysis().clone();
     engine.watch(watch);
-    let changes = engine.changes();
+    let (changes, n_changes) = engine.changes();
     let modulated = watch.is_some_and(|(track, slot)| {
         let chain = match track {
             Some(t) => s.project.tracks.get(t).map_or(&[][..], |t| &t.fx),
@@ -1225,11 +1262,19 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if s.settings.ambient {
         s.lives.set_pulse(&s.project, secs, feed.playing);
     }
-    s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..], watched_input)));
+    s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
     if let Some(e) = s.engine.as_ref() {
         e.keep_awake(((moving || routing) && !feed.playing) || editors);
     }
+    s.feed = Some(feed);
     rebuild
+}
+
+/// Copy the engine's levels into `to`, keeping its room for the tracks.
+fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
+    let daw_engine::Feed { generation, pos, playing, tracks, master, load, previewing, misses } = from;
+    to.tracks.clone_from(tracks);
+    (to.generation, to.pos, to.playing, to.master, to.load, to.previewing, to.misses) = (*generation, *pos, *playing, *master, *load, *previewing, *misses);
 }
 
 /// Space plays and pauses wherever focus is, ahead of a focused button that would otherwise
@@ -1414,9 +1459,7 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.arp = Arp { on: true, mode: ArpMode::UpDown, octaves: 2, ..Arp::default() };
     syn.keyboard = Keyboard { root: 9, scale: Scale::Minor, ..Keyboard::default() };
     syn.oscs[1].keys = [36, 72];
-    let mut fx = s.project.track(id).map(|t| t.fx.clone()).unwrap_or_default();
-    fx.insert(0, daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn))));
-    s.edit("Synthesiser", daw_core::Edit::SetFx { owner: Some(id), fx });
+    s.change_chain(Some(id), "Synthesiser", Gesture::Step, |fx| fx.insert(0, daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn)))));
     s.fx_focus = Some(0);
     s.settings.sizes.dock.insert(Dock::Fx, 900.0);
     s.synth_tab = tab;
@@ -1454,21 +1497,21 @@ fn fx_scene(s: &mut State) {
     s.add_fx(Some(id), "EQ");
     s.add_fx(Some(id), "Multiband");
     s.add_fx(Some(id), "Compressor");
-    let mut fx = s.chain(Some(id)).to_vec();
-    if let Some(Builtin::Eq(e)) = fx[0].builtin.as_mut() {
-        e.add(EqBand { slope: 24, ..EqBand::at(28.0, 0.0) });
-        e.add(EqBand { q: 0.8, ..EqBand::at(120.0, 3.5) });
-        e.add(EqBand { q: 2.5, ..EqBand::at(420.0, -5.0) });
-        e.add(EqBand { q: 1.4, placement: Placement::Mid, ..EqBand::at(2800.0, 2.5) });
-        e.add(EqBand { shape: FilterShape::HighShelf, q: 0.7, ..EqBand::at(9000.0, -2.0) });
-    }
-    if let Some(Builtin::Multiband(m)) = fx[1].builtin.as_mut() {
-        m.add(90.0);
-        m.add(2500.0);
-        m.bands[1].range_db = 6.0;
-    }
-    fx[2].bypass = true;
-    s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+    s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+        if let Some(Builtin::Eq(e)) = fx[0].builtin.as_mut() {
+            e.add(EqBand { slope: 24, ..EqBand::at(28.0, 0.0) });
+            e.add(EqBand { q: 0.8, ..EqBand::at(120.0, 3.5) });
+            e.add(EqBand { q: 2.5, ..EqBand::at(420.0, -5.0) });
+            e.add(EqBand { q: 1.4, placement: Placement::Mid, ..EqBand::at(2800.0, 2.5) });
+            e.add(EqBand { shape: FilterShape::HighShelf, q: 0.7, ..EqBand::at(9000.0, -2.0) });
+        }
+        if let Some(Builtin::Multiband(m)) = fx[1].builtin.as_mut() {
+            m.add(90.0);
+            m.add(2500.0);
+            m.bands[1].range_db = 6.0;
+        }
+        fx[2].bypass = true;
+    });
     s.dock = Dock::Fx;
     s.fx_focus = Some(0);
     s.eq_band = Some(2);
@@ -1744,18 +1787,18 @@ pub fn run(options: Options) {
             ("fx-compressor-character", |s| {
                 builtin_scene(s, "Compressor");
                 let id = s.project.tracks[1].id;
-                let mut fx = s.chain(Some(id)).to_vec();
-                if let Some(daw_core::fx::Builtin::Compressor(c)) = fx[0].builtin.as_mut() {
-                    c.style = daw_core::fx::CompressorStyle::ToTheMax;
-                    c.character = daw_core::fx::CompCharacter::Tube;
-                    c.oversampling = daw_core::fx::Oversampling::X4;
-                    c.auto_threshold = true;
-                    c.dry_db = -12.0;
-                    c.side.add();
-                    c.side.add();
-                    c.side.eq[1].gain_db = 6.0;
-                }
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    if let Some(daw_core::fx::Builtin::Compressor(c)) = fx[0].builtin.as_mut() {
+                        c.style = daw_core::fx::CompressorStyle::ToTheMax;
+                        c.character = daw_core::fx::CompCharacter::Tube;
+                        c.oversampling = daw_core::fx::Oversampling::X4;
+                        c.auto_threshold = true;
+                        c.dry_db = -12.0;
+                        c.side.add();
+                        c.side.add();
+                        c.side.eq[1].gain_db = 6.0;
+                    }
+                });
             }),
             ("fx-gate", |s| builtin_scene(s, "Gate")),
             ("fx-modulation", |s| mod_scene(s, 0)),
@@ -1768,27 +1811,27 @@ pub fn run(options: Options) {
             ("fx-gate-side", |s| {
                 builtin_scene(s, "Gate");
                 let id = s.project.tracks[1].id;
-                let mut fx = s.chain(Some(id)).to_vec();
-                if let Some(daw_core::fx::Builtin::Gate(g)) = fx[0].builtin.as_mut() {
-                    g.style = daw_core::fx::GateStyle::Guitar;
-                    g.oversampling = daw_core::fx::Oversampling::X4;
-                    g.side.add();
-                    g.side.add();
-                }
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    if let Some(daw_core::fx::Builtin::Gate(g)) = fx[0].builtin.as_mut() {
+                        g.style = daw_core::fx::GateStyle::Guitar;
+                        g.oversampling = daw_core::fx::Oversampling::X4;
+                        g.side.add();
+                        g.side.add();
+                    }
+                });
             }),
             ("fx-limiter-target", |s| {
                 builtin_scene(s, "Limiter");
                 let id = s.project.tracks[1].id;
-                let mut fx = s.chain(Some(id)).to_vec();
-                if let Some(daw_core::fx::Builtin::Limiter(l)) = fx[0].builtin.as_mut() {
-                    l.style = daw_core::fx::LimiterStyle::Modern;
-                    l.dither = daw_core::fx::Dither::Bits16;
-                    l.shaping = daw_core::fx::Shaping::Weighted;
-                    l.target = daw_core::fx::LoudnessTarget::Streaming;
-                    l.release_link = 0.5;
-                }
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    if let Some(daw_core::fx::Builtin::Limiter(l)) = fx[0].builtin.as_mut() {
+                        l.style = daw_core::fx::LimiterStyle::Modern;
+                        l.dither = daw_core::fx::Dither::Bits16;
+                        l.shaping = daw_core::fx::Shaping::Weighted;
+                        l.target = daw_core::fx::LoudnessTarget::Streaming;
+                        l.release_link = 0.5;
+                    }
+                });
             }),
             ("fx-saturation", |s| {
                 builtin_scene(s, "Saturation");
@@ -1891,24 +1934,24 @@ pub fn run(options: Options) {
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;
-                let mut fx = s.chain(Some(id)).to_vec();
-                if let Some(daw_core::fx::Builtin::Eq(e)) = fx[0].builtin.as_mut() {
-                    e.bands[2] = daw_core::fx::EqBand { dynamic: true, threshold_db: -24.0, range_db: -8.0, ..e.bands[2] };
-                    e.auto_gain = true;
-                }
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    if let Some(daw_core::fx::Builtin::Eq(e)) = fx[0].builtin.as_mut() {
+                        e.bands[2] = daw_core::fx::EqBand { dynamic: true, threshold_db: -24.0, range_db: -8.0, ..e.bands[2] };
+                        e.auto_gain = true;
+                    }
+                });
             }),
             ("fx-eq-linear", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;
-                let mut fx = s.chain(Some(id)).to_vec();
-                if let Some(daw_core::fx::Builtin::Eq(e)) = fx[0].builtin.as_mut() {
-                    e.bands[2] = daw_core::fx::EqBand { dynamic: true, spectral: true, threshold_db: -24.0, range_db: -8.0, ..e.bands[2] };
-                    e.phase = daw_core::fx::EqPhase::Linear;
-                    e.resolution = daw_core::fx::Resolution::High;
-                    e.character = daw_core::fx::Character::Warm;
-                }
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    if let Some(daw_core::fx::Builtin::Eq(e)) = fx[0].builtin.as_mut() {
+                        e.bands[2] = daw_core::fx::EqBand { dynamic: true, spectral: true, threshold_db: -24.0, range_db: -8.0, ..e.bands[2] };
+                        e.phase = daw_core::fx::EqPhase::Linear;
+                        e.resolution = daw_core::fx::Resolution::High;
+                        e.character = daw_core::fx::Character::Warm;
+                    }
+                });
             }),
             ("fx-eq-shapes", |s| {
                 use daw_core::fx::{EqBand, FilterShape};
@@ -1930,11 +1973,11 @@ pub fn run(options: Options) {
             ("fx-multiband-linear", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;
-                let mut fx = s.chain(Some(id)).to_vec();
-                if let Some(daw_core::fx::Builtin::Multiband(m)) = fx[1].builtin.as_mut() {
-                    m.phase = daw_core::fx::MbPhase::Linear;
-                }
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    if let Some(daw_core::fx::Builtin::Multiband(m)) = fx[1].builtin.as_mut() {
+                        m.phase = daw_core::fx::MbPhase::Linear;
+                    }
+                });
                 s.fx_focus = Some(1);
             }),
             ("fx-multiband-free", |s| {
@@ -1959,9 +2002,9 @@ pub fn run(options: Options) {
                 let id = s.project.tracks[1].id;
                 let r = daw_core::PluginRef { sandboxed: true, ..daw_core::PluginRef::new("5A1D00014441575447414E3100000001", "Northside Audio", None) };
                 let key = r.instance;
-                let mut fx = s.chain(Some(id)).to_vec();
-                fx.push(daw_core::FxSlot::plugin("Tape Echo", daw_core::PluginFormat::Vst3, r));
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    fx.push(daw_core::FxSlot::plugin("Tape Echo", daw_core::PluginFormat::Vst3, r));
+                });
                 s.fx_focus = Some(3);
                 let params = [("Time", "375 ms", 0.42), ("Feedback", "38 %", 0.38), ("Wow", "0.20", 0.2), ("Flutter", "0.12", 0.12), ("Saturation", "4.5 dB", 0.55), ("Low cut", "120 Hz", 0.3), ("High cut", "6.2 kHz", 0.7), ("Mix", "28 %", 0.28), ("Tape age", "Worn", 0.66), ("Sync", "On", 1.0), ("Ping pong", "Off", 0.0)];
                 s.plugin_panel = Some(crate::views::fx::PluginPanel {
@@ -1978,10 +2021,10 @@ pub fn run(options: Options) {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;
                 let kick = s.project.tracks[0].id;
-                let mut fx = s.chain(Some(id)).to_vec();
-                fx[2].bypass = false;
-                fx[2].sidechain = Some(kick);
-                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| {
+                    fx[2].bypass = false;
+                    fx[2].sidechain = Some(kick);
+                });
                 s.fx_focus = Some(2);
             }),
             ("fx-mb", |s| {

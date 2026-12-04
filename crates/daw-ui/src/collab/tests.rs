@@ -76,6 +76,10 @@ fn a_guest_gets_the_song_and_their_mix_changes_reach_everyone() {
     guest.undo();
     tick_until(&mut [&mut host, &mut guest], "the undo", |p| p[0].project.tracks[0].volume_db == 0.0);
     tick_until(&mut [&mut host, &mut guest], "the same song", |p| song(&p[0].project) == song(&p[1].project) && p[1].collab.as_ref().unwrap().unconfirmed() == 0);
+    for s in [&host, &guest] {
+        let c = s.collab.as_ref().unwrap();
+        assert!(diff(&c.seen, &s.project).is_empty(), "what was sent, applied, is the song as it is");
+    }
 }
 
 #[test]
@@ -94,6 +98,9 @@ fn edits_made_at_once_on_both_sides_all_land_and_ids_never_clash() {
     let count = host.project.tracks.len() + host.project.tracks.iter().map(|t| t.items.len()).sum::<usize>();
     assert_eq!(ids.len(), count, "no two things share an id");
     assert_eq!(host.project.track(c).unwrap().items.len(), 4);
+    for s in [&host, &guest] {
+        assert!(diff(&s.collab.as_ref().unwrap().seen, &s.project).is_empty(), "applying what was sent keeps up with the song");
+    }
 }
 
 #[test]
@@ -135,7 +142,8 @@ fn a_guest_without_a_plugin_plays_the_hosts_render_and_keeps_the_rest_live() {
     assert_eq!(proxy_upto(&p.tracks[0], &["com.example.synth".into()]), None);
     let render = wav("render.wav", 0.1);
     let have = HashMap::from([(id, proto::Proxy { path: render.clone(), start: 0.0, length: 2.0, upto: 1, controls: Vec::new() })]);
-    let view = proxy::overlay(&p, &have);
+    assert!(matches!(proxy::overlay(&p, &have, &HashSet::new()), std::borrow::Cow::Borrowed(_)), "a render plays once it has arrived");
+    let view = proxy::overlay(&p, &have, &HashSet::from([id]));
     let t = &view.tracks[0];
     assert_eq!(t.items[0].audio_path(), Some(render.as_path()));
     assert_eq!(t.fx.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Compressor"], "effects after the render still run here");

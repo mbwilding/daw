@@ -17,7 +17,7 @@ pub struct Ctx<'a> {
     pub quit: bool,
 }
 
-type Run = Box<dyn Fn(&mut State, Value, &mut Ctx) -> Result<Value, String>>;
+type Run = Box<dyn Fn(&mut State, Value, &mut Ctx) -> Result<Value, String> + Send + Sync>;
 
 pub struct Tool {
     pub name: &'static str,
@@ -45,7 +45,13 @@ fn tool<A: DeserializeOwned + JsonSchema + 'static>(name: &'static str, about: i
     Tool { name, about: about.into(), schema, run }
 }
 
-pub fn all() -> Vec<Tool> {
+/// Every tool, made once.
+pub fn all() -> &'static [Tool] {
+    static TOOLS: std::sync::OnceLock<Vec<Tool>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(make)
+}
+
+fn make() -> Vec<Tool> {
     vec![
         tool("get_state", "The project and app as they are now: tracks with their ids, items and effects, the master, transport, selection, view, undo and redo, and any notice. Pass project: true for the whole project as saved.", get_state),
         tool("edit", "Change the project with one undoable edit. Batch several edits to undo them as one step. Track ids come from get_state; a new track's id must be unused (get_state gives next_id).", edit),
@@ -81,8 +87,7 @@ pub fn all() -> Vec<Tool> {
 }
 
 pub fn call(s: &mut State, name: &str, args: Value, cx: &mut Ctx) -> Option<Result<Value, String>> {
-    let tools = all();
-    let t = tools.iter().find(|t| t.name == name)?;
+    let t = all().iter().find(|t| t.name == name)?;
     Some((t.run)(s, args, cx))
 }
 
@@ -90,10 +95,24 @@ pub fn call(s: &mut State, name: &str, args: Value, cx: &mut Ctx) -> Option<Resu
 pub struct Nothing {}
 
 fn track(s: &State, id: Option<u64>) -> Result<Option<TrackId>, String> {
-    match id {
-        None => Ok(None),
-        Some(id) if s.project.track(TrackId(id)).is_some() => Ok(Some(TrackId(id))),
-        Some(id) => Err(format!("no track with id {id}")),
+    id.map(|id| one_track(s, id)).transpose()
+}
+
+fn one_track(s: &State, id: u64) -> Result<TrackId, String> {
+    s.project.track(TrackId(id)).map(|_| TrackId(id)).ok_or_else(|| format!("no track with id {id}"))
+}
+
+/// The built-in effect in `slot` of `owner`'s chain, as JSON.
+fn builtin_json(s: &State, owner: Option<TrackId>, slot: usize) -> Option<Value> {
+    s.chain(owner).get(slot).and_then(|f| f.builtin).map(|b| serde_json::to_value(b).unwrap_or_default())
+}
+
+/// Wait for background work: `poll` takes any news, until `busy` says it's done.
+fn wait(s: &mut State, poll: fn(&mut State) -> bool, busy: fn(&State) -> bool) {
+    while busy(s) {
+        if !poll(s) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
@@ -224,10 +243,7 @@ pub struct EditArgs {
 }
 
 fn edit(s: &mut State, a: EditArgs, _: &mut Ctx) -> Result<Value, String> {
-    let label = a.label.unwrap_or_else(|| match serde_json::to_value(&a.edit) {
-        Ok(Value::Object(o)) => o.keys().next().cloned().unwrap_or_default(),
-        _ => "Edit".into(),
-    });
+    let label = a.label.unwrap_or_else(|| a.edit.name().to_string());
     s.try_edit(&label, a.edit).map_err(|e| e.to_string())?;
     Ok(json!({ "done": label }))
 }
@@ -586,11 +602,7 @@ fn render(s: &mut State, a: RenderArgs, _: &mut Ctx) -> Result<Value, String> {
     }
     let paths = s.start_render(a.spec, a.path)?;
     if a.wait {
-        while s.rendering.is_some() {
-            if !s.render_poll() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        }
+        wait(s, State::render_poll, |s| s.rendering.is_some());
         if s.notice.as_deref().is_some_and(|n| n.starts_with("Render failed")) {
             return Err(s.notice.clone().unwrap_or_default());
         }
@@ -669,24 +681,20 @@ fn eq_sketch(s: &mut State, a: EqSketchArgs, _: &mut Ctx) -> Result<Value, Strin
         return Err(format!("no EQ at slot {}", a.slot));
     }
     let added = s.eq_sketch_apply(owner, a.slot, &a.points);
-    let effect = s.chain(owner).get(a.slot).and_then(|f| f.builtin).map(|b| serde_json::to_value(b).unwrap_or_default());
-    Ok(json!({ "added": added, "effect": effect }))
+    Ok(json!({ "added": added, "effect": builtin_json(s, owner, a.slot) }))
 }
 
 fn eq_match(s: &mut State, a: EqMatchArgs, _: &mut Ctx) -> Result<Value, String> {
-    let id = track(s, Some(a.track))?.ok_or("no track")?;
-    let reference = track(s, Some(a.reference))?.ok_or("no reference track")?;
+    let id = one_track(s, a.track)?;
+    let reference = one_track(s, a.reference)?;
     s.eq_match(id, a.slot, reference)?;
     if a.wait {
-        while !s.eq_match_poll() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        wait(s, State::eq_match_poll, |s| s.matching.is_some());
         if let Some(n) = s.notice.as_deref().filter(|n| n.starts_with("Couldn't")) {
             return Err(n.to_string());
         }
     }
-    let bands = s.chain(Some(id)).get(a.slot).and_then(|f| f.builtin).map(|b| serde_json::to_value(b).unwrap_or_default());
-    Ok(json!({ "done": s.matching.is_none(), "notice": s.notice, "effect": bands }))
+    Ok(json!({ "done": s.matching.is_none(), "notice": s.notice, "effect": builtin_json(s, Some(id), a.slot) }))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -703,8 +711,7 @@ pub struct ReverbMatchArgs {
 fn reverb_match(s: &mut State, a: ReverbMatchArgs, _: &mut Ctx) -> Result<Value, String> {
     let owner = track(s, a.track)?;
     s.match_impulse(owner, a.slot, std::path::Path::new(&a.path))?;
-    let effect = s.chain(owner).get(a.slot).and_then(|f| f.builtin).map(|b| serde_json::to_value(b).unwrap_or_default());
-    Ok(json!({ "effect": effect }))
+    Ok(json!({ "effect": builtin_json(s, owner, a.slot) }))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -721,7 +728,7 @@ pub struct SynthSfzArgs {
 }
 
 fn synth_sfz(s: &mut State, a: SynthSfzArgs, _: &mut Ctx) -> Result<Value, String> {
-    let id = track(s, Some(a.track))?.ok_or("no track")?;
+    let id = one_track(s, a.track)?;
     let at = match a.slot {
         Some(slot) => crate::views::instrument::Inst { track: id, slot },
         None => s.chain(Some(id)).iter().position(|f| matches!(f.instrument, Some(daw_core::Instrument::Synthesiser(_)))).map(|slot| crate::views::instrument::Inst { track: id, slot }).ok_or("that track has no Synthesiser")?,
@@ -741,7 +748,7 @@ pub struct TransientsArgs {
 }
 
 fn transients(s: &mut State, a: TransientsArgs, _: &mut Ctx) -> Result<Value, String> {
-    let id = track(s, Some(a.track))?.ok_or("no track")?;
+    let id = one_track(s, a.track)?;
     let r = crate::media::ItemRef { track: id, index: a.item };
     let times = s.stretch_at_transients(r, a.sensitivity.unwrap_or(crate::media::TRANSIENT_SENSITIVITY))?;
     let markers = s.item(r).map(|i| serde_json::to_value(&i.stretch).unwrap_or_default()).unwrap_or_default();
@@ -761,7 +768,7 @@ pub struct CompArgs {
 }
 
 fn comp(s: &mut State, a: CompArgs, _: &mut Ctx) -> Result<Value, String> {
-    let id = track(s, Some(a.track))?.ok_or("no track")?;
+    let id = one_track(s, a.track)?;
     let e = match (a.span, a.item) {
         (Some(span), None) => Edit::comp_span(&s.project, id, a.take, span),
         (None, Some(index)) => Edit::comp(&s.project, id, index, a.take, (0.0, 0.0)),
@@ -960,24 +967,20 @@ fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, S
         let v = if a.normalised { info.denormalise(set.value) } else { set.value };
         p.set(index, v);
     }
-    let infos = p.params().to_vec();
-    let values = p.values().to_vec();
-    let names = p.names().to_vec();
-    let params: Vec<Value> = infos
-        .iter()
-        .enumerate()
-        .filter(|(_, i)| !i.hidden)
-        .map(|(index, i)| {
-            let v = values.get(index).copied().unwrap_or(i.default);
-            json!({
+    let params: Vec<Value> = (0..p.params().len())
+        .filter_map(|index| {
+            let i = p.params().get(index).filter(|i| !i.hidden)?;
+            let v = p.values().get(index).copied().unwrap_or(i.default);
+            let mut row = json!({
                 "index": index,
-                "name": names.get(index).unwrap_or(&i.name),
+                "name": p.names().get(index).unwrap_or(&i.name),
                 "value": if a.normalised { i.normalise(v) } else { v },
                 "min": if a.normalised { 0.0 } else { i.min },
                 "max": if a.normalised { 1.0 } else { i.max },
                 "steps": i.steps,
-                "text": p.text(index),
-            })
+            });
+            row["text"] = p.text(index).into();
+            Some(row)
         })
         .collect();
     let editor = p.editor_open();
@@ -1044,9 +1047,7 @@ fn builtin_params(s: &mut State, owner: Option<TrackId>, a: PluginParams, name: 
         b.set(index, if a.normalised { p.denormalise(set.value as f32) } else { set.value as f32 });
     }
     if !a.set.is_empty() {
-        let mut fx = s.chain(owner).to_vec();
-        fx[a.slot].builtin = Some(b);
-        s.try_edit("Set parameters", Edit::SetFx { owner, fx }).map_err(|e| e.to_string())?;
+        s.change_chain(owner, "Set parameters", crate::kit::Gesture::Step, |fx| fx[a.slot].builtin = Some(b));
     }
     let list: Vec<Value> = params
         .iter()
@@ -1309,12 +1310,7 @@ fn console(s: &mut State, a: ConsoleArgs, _: &mut Ctx) -> Result<Value, String> 
     if a.clear {
         crate::console::clear();
     }
-    let level = a.level.map(|l| match l {
-        LogLevel::Error => "error",
-        LogLevel::Warn => "warn",
-        LogLevel::Info => "info",
-        LogLevel::Debug => "debug",
-    });
+    let level = a.level.map(|l| crate::console::LEVELS[l as usize]);
     let lines = crate::console::lines(a.limit.unwrap_or(100), level, a.filter.as_deref().unwrap_or(""));
     let engine = s.engine.as_mut().map(|e| {
         let info = e.info().clone();
@@ -1382,7 +1378,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
         s.select_tracks(&[t]);
     }
     if let Some(ids) = a.select_tracks {
-        let ids = ids.into_iter().map(|i| track(s, Some(i)).and_then(|t| t.ok_or_else(|| "no track".to_string()))).collect::<Result<Vec<_>, _>>()?;
+        let ids = ids.into_iter().map(|i| one_track(s, i)).collect::<Result<Vec<_>, _>>()?;
         s.select_tracks(&ids);
     }
     if let Some(f) = a.fx {

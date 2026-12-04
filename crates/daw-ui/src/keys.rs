@@ -77,9 +77,23 @@ fn ids(settings: &Settings) -> impl Iterator<Item = &str> {
     DEFAULTS.iter().map(|(id, _)| *id).chain(settings.keys.keys().map(String::as_str).filter(|id| !DEFAULTS.iter().any(|(d, _)| d == id)))
 }
 
+/// Every action's chords, read from the user's keys that are kept with them.
+type Parsed = (std::collections::BTreeMap<String, Vec<String>>, Vec<(String, Vec<Chord>)>);
+
+thread_local! {
+    static PARSED: std::cell::RefCell<Option<Parsed>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The action a key press runs.
 pub fn find(settings: &Settings, e: &KeyEvent, tx: &Tx) -> Option<String> {
-    ids(settings).find(|id| chords(settings, id).iter().any(|c| c.matches_tx(e, tx))).map(str::to_string)
+    PARSED.with_borrow_mut(|parsed| {
+        if parsed.as_ref().is_none_or(|(keys, _)| *keys != settings.keys) {
+            let all = ids(settings).map(|id| (id.to_string(), chords(settings, id))).collect();
+            *parsed = Some((settings.keys.clone(), all));
+        }
+        let (_, all) = parsed.as_ref()?;
+        all.iter().find(|(_, chords)| chords.iter().any(|c| c.matches_tx(e, tx))).map(|(id, _)| id.clone())
+    })
 }
 
 /// The chord a key press makes, to bind it. Modifiers alone make none.

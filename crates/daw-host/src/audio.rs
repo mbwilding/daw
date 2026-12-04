@@ -30,6 +30,19 @@ pub(crate) fn fill(bufs: &mut [Box<[f32]>], src: Option<[&[f32]; 2]>, frames: us
     }
 }
 
+/// Take a port's channels as the stereo output, doubling one, or pass `input` through when
+/// the plugin gave nothing.
+pub(crate) fn drain(bufs: Option<&[Box<[f32]>]>, input: [&[f32]; 2], output: [&mut [f32]; 2], frames: usize) {
+    let [l, r] = output;
+    let [a, b] = match bufs {
+        Some([a, b, ..]) => [&a[..frames], &b[..frames]],
+        Some([a]) => [&a[..frames]; 2],
+        _ => input,
+    };
+    l.copy_from_slice(a);
+    r.copy_from_slice(b);
+}
+
 /// A format's raw calls on the audio thread.
 pub(crate) trait Audio: Send {
     fn process(&mut self, io: Io, events: &[Event]);

@@ -5,13 +5,12 @@
 
 use crate::biquad::{Biquad, Shape};
 use crate::db;
-use crate::detect::{Lookahead, split, to_db};
+use crate::detect::{split, to_db};
 use crate::dynamics::tanh;
-use crate::fir::{self, BLOCK, Convolver, Designer, Kernel, Morph};
+use crate::fir;
 use crate::multiband::{SEGMENTS, Splitter};
 use crate::oversample::Oversampler;
 use daw_core::fx::{Oversampling, Placement, Resolution, SAT_BANDS, SatBand, SatChannels, SatStyle, Saturation};
-use rustfft::num_complex::Complex32 as C;
 
 /// The bits a bit crushed band keeps, as a step size, for a drive in dB.
 fn crush_step(drive_db: f32) -> f32 {
@@ -253,43 +252,18 @@ impl Band {
 
 /// The bands split with linear phase filters, at the base rate.
 struct Linear {
-    conv: Convolver,
-    design: Designer,
-    sets: Morph<[Kernel; SAT_BANDS]>,
-    out: [Vec<[f32; 2]>; SAT_BANDS],
-    alt: Vec<[f32; 2]>,
-    shape: Vec<C>,
-    freqs: Vec<f32>,
-    /// The dry sound, delayed to meet the bands.
-    dry: Lookahead,
+    bands: fir::Bands<SAT_BANDS>,
     /// The spans and order the kernels were made for.
     made: ([(usize, f32, f32); SAT_BANDS], usize, usize),
 }
 
 impl Linear {
     fn new(rate: f32, extra: usize) -> Box<Linear> {
-        let len = fir::taps(Resolution::Medium, rate);
-        let design = Designer::new(len, len / 2);
-        let parts = design.parts();
-        let set = || std::array::from_fn(|_| Kernel::new(parts));
-        let latency = BLOCK + design.delay();
-        let mut dry = Lookahead::frames(latency + extra);
-        dry.set_len(latency + extra);
-        Box::new(Linear {
-            conv: Convolver::new(parts),
-            sets: Morph::new(set(), set()),
-            out: std::array::from_fn(|_| vec![[0.0; 2]; BLOCK]),
-            alt: vec![[0.0; 2]; BLOCK],
-            shape: vec![C::default(); design.bins()],
-            freqs: (0..design.bins()).map(|i| design.freq(i, rate)).collect(),
-            dry,
-            made: ([(0, 0.0, 0.0); SAT_BANDS], 0, 0),
-            design,
-        })
+        Box::new(Linear { bands: fir::Bands::new(Resolution::Medium, rate, extra), made: ([(0, 0.0, 0.0); SAT_BANDS], 0, 0) })
     }
 
     fn latency(&self) -> usize {
-        BLOCK + self.design.delay()
+        self.bands.latency()
     }
 
     fn configure(&mut self, spans: &[(usize, f32, f32)], order: usize, rate: f32) {
@@ -299,39 +273,17 @@ impl Linear {
             return;
         }
         self.made = key;
-        let kernels = self.sets.next();
         let low = |f: f32, edge: f32| 1.0 / (1.0 + (f / edge.clamp(10.0, rate * 0.45)).powi(order as i32));
-        for j in 0..spans.len() {
-            for (s, &f) in self.shape.iter_mut().zip(&self.freqs) {
-                let left = spans[..j].iter().map(|sp| 1.0 - low(f, sp.2)).product::<f32>();
-                *s = C::new(if j + 1 < spans.len() { left * low(f, spans[j].2) } else { left }, 0.0);
-            }
-            self.design.design(&self.shape, &mut kernels[j]);
-        }
+        self.bands.design(spans.len(), |j, f| {
+            let left = spans[..j].iter().map(|sp| 1.0 - low(f, sp.2)).product::<f32>();
+            if j + 1 < spans.len() { left * low(f, spans[j].2) } else { left }
+        });
     }
 
     /// Take in a frame; hand back the delayed dry sound and each band's part.
     #[inline]
     fn split(&mut self, x: [f32; 2], n: usize, segs: &mut [[f32; 2]; SEGMENTS]) -> [f32; 2] {
-        let at = self.conv.fill();
-        for (j, seg) in segs.iter_mut().enumerate().take(n) {
-            *seg = self.out[j][at];
-        }
-        let dry = self.dry.push(x);
-        if self.conv.push(x) {
-            let (cur, next) = self.sets.step();
-            for j in 0..n {
-                match next {
-                    Some(next) => {
-                        self.conv.mono(&cur[j], &mut self.alt);
-                        self.conv.mono(&next[j], &mut self.out[j]);
-                        fir::crossfade(&self.alt, &mut self.out[j]);
-                    }
-                    None => self.conv.mono(&cur[j], &mut self.out[j]),
-                }
-            }
-        }
-        dry
+        self.bands.split(x, n, segs)
     }
 }
 

@@ -100,7 +100,7 @@ pub enum Placement {
 impl Placement {
     pub const ALL: [Placement; 5] = [Placement::Stereo, Placement::Left, Placement::Right, Placement::Mid, Placement::Side];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Placement::Stereo => "Stereo",
             Placement::Left => "Left",
@@ -130,7 +130,7 @@ pub enum Channels {
 impl Channels {
     pub const ALL: [Channels; 7] = [Channels::Stereo, Channels::Left, Channels::Right, Channels::Mid, Channels::Side, Channels::SideByMid, Channels::MidBySide];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Channels::Stereo => "Stereo",
             Channels::Left => "Left",
@@ -195,7 +195,7 @@ impl FilterShape {
         FilterShape::AllPass,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             FilterShape::Bell => "Bell",
             FilterShape::LowShelf => "Low shelf",
@@ -310,7 +310,7 @@ pub struct EqBand {
     pub slope: u8,
     pub placement: Placement,
     /// Move the gain with the level around the band's frequency.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dynamic: bool,
     /// Where a dynamic band starts to move.
     #[serde(default = "eq_threshold")]
@@ -323,27 +323,27 @@ pub struct EqBand {
     #[serde(default = "eq_release")]
     pub release_ms: f32,
     /// A dynamic band listens to the slot's sidechain key instead of its own input.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyed: bool,
     /// Play only what this band shapes, to find what to cut or lift.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub solo: bool,
     /// A dynamic band works on each frequency within it on its own, so only the loud ones move.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spectral: bool,
     /// A bell narrows as its gain grows and widens as it shrinks, as on an analogue desk.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gain_q: bool,
     /// A dynamic band's threshold follows its own long term level, the threshold setting how
     /// far above it the band starts to move.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_threshold: bool,
     /// A dynamic band listens through its own band pass, at `trigger_freq` and `trigger_q`.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free: bool,
     #[serde(default = "eq_trigger_freq")]
     pub trigger_freq: f32,
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub trigger_q: f32,
     /// A spectral band judges each frequency by itself at 0, and by the whole band at 1.
     #[serde(default)]
@@ -365,10 +365,6 @@ impl EqBand {
     pub fn q_at(&self, gain_db: f32) -> f32 {
         if self.gain_q && self.shape == FilterShape::Bell { self.q * (0.4 + gain_db.abs() / 12.0).clamp(0.4, 2.0) } else { self.q }
     }
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
 }
 
 fn eq_threshold() -> f32 {
@@ -474,7 +470,7 @@ pub enum EqPhase {
 impl EqPhase {
     pub const ALL: [EqPhase; 3] = [EqPhase::ZeroLatency, EqPhase::Natural, EqPhase::Linear];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             EqPhase::ZeroLatency => "Zero latency",
             EqPhase::Natural => "Natural phase",
@@ -498,7 +494,7 @@ pub enum Resolution {
 impl Resolution {
     pub const ALL: [Resolution; 5] = [Resolution::Low, Resolution::Medium, Resolution::High, Resolution::VeryHigh, Resolution::Maximum];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Resolution::Low => "Low resolution",
             Resolution::Medium => "Medium resolution",
@@ -524,7 +520,7 @@ pub enum Character {
 impl Character {
     pub const ALL: [Character; 3] = [Character::Clean, Character::Subtle, Character::Warm];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Character::Clean => "Clean",
             Character::Subtle => "Subtle",
@@ -552,7 +548,7 @@ pub enum MbPhase {
 impl MbPhase {
     pub const ALL: [MbPhase; 4] = [MbPhase::Crossover, MbPhase::Dynamic, MbPhase::Minimum, MbPhase::Linear];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             MbPhase::Crossover => "Crossover",
             MbPhase::Dynamic => "Dynamic phase",
@@ -576,7 +572,7 @@ pub enum MbSlope {
 impl MbSlope {
     pub const ALL: [MbSlope; 4] = [MbSlope::Db6, MbSlope::Db12, MbSlope::Db24, MbSlope::Db48];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             MbSlope::Db6 => "6 dB/oct",
             MbSlope::Db12 => "12 dB/oct",
@@ -617,7 +613,7 @@ impl Oversampling {
         1 << self as usize
     }
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Oversampling::Off => "No oversampling",
             Oversampling::X2 => "2x oversampling",
@@ -640,7 +636,7 @@ pub struct Eq {
     #[serde(default)]
     pub output_db: f32,
     /// Turn the output down by about as much as the bands lift it on average.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_gain: bool,
     #[serde(default)]
     pub phase: EqPhase,
@@ -652,10 +648,10 @@ pub struct Eq {
     #[serde(default)]
     pub input_db: f32,
     /// Every band's gain times this: 0 flat, 1 as set, 2 twice as far.
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub gain_scale: f32,
     /// Turn the output's polarity over.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invert: bool,
     /// The output's balance, -1 left to 1 right.
     #[serde(default)]
@@ -746,7 +742,7 @@ pub enum DynamicsMode {
 impl DynamicsMode {
     pub const ALL: [DynamicsMode; 2] = [DynamicsMode::Compress, DynamicsMode::Expand];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             DynamicsMode::Compress => "Compress",
             DynamicsMode::Expand => "Expand",
@@ -775,16 +771,16 @@ pub struct DynBand {
     #[serde(default)]
     pub placement: Placement,
     /// Play only this band.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub solo: bool,
     /// Listen to the slot's sidechain key, through the band's filters, instead of the input.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyed: bool,
     /// How much the channels share the band's gain: 1 for both alike.
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub link: f32,
     /// Listen through its own filters, from `trigger_low` to `trigger_high`, instead of the band's.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free: bool,
     #[serde(default = "trigger_low")]
     pub trigger_low: f32,
@@ -846,7 +842,7 @@ pub struct Multiband {
     pub bands: [DynBand; MB_BANDS],
     #[serde(default)]
     pub output_db: f32,
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub mix: f32,
     /// How far ahead the bands hear the sound, so they can act before a peak.
     #[serde(default)]
@@ -863,10 +859,6 @@ pub struct Multiband {
     /// Runs the whole multiband at a higher rate, but for linear phase.
     #[serde(default)]
     pub oversampling: Oversampling,
-}
-
-fn one() -> f32 {
-    1.0
 }
 
 impl Default for Multiband {
@@ -948,7 +940,7 @@ impl CompressorStyle {
         Self::Pumping,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Clean => "Clean",
             Self::Versatile => "Versatile",
@@ -1000,7 +992,7 @@ pub enum GateStyle {
 impl GateStyle {
     pub const ALL: [GateStyle; 6] = [GateStyle::Clean, GateStyle::Classic, GateStyle::Vocal, GateStyle::Guitar, GateStyle::Upward, GateStyle::Ducking];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             GateStyle::Clean => "Clean",
             GateStyle::Classic => "Classic",
@@ -1028,7 +1020,7 @@ pub enum Trigger {
 impl Trigger {
     pub const ALL: [Trigger; 3] = [Trigger::Sound, Trigger::Pulse, Trigger::Notes];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Trigger::Sound => "Triggered by the sound",
             Trigger::Pulse => "Triggered by a pulse",
@@ -1052,7 +1044,7 @@ pub enum SideShape {
 impl SideShape {
     pub const ALL: [SideShape; 5] = [SideShape::Bell, SideShape::LowShelf, SideShape::HighShelf, SideShape::LowCut, SideShape::HighCut];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             SideShape::Bell => "Bell",
             SideShape::LowShelf => "Low shelf",
@@ -1089,7 +1081,7 @@ pub struct SideChain {
     #[serde(default = "side_bands")]
     pub eq: [SideBand; SIDE_BANDS],
     /// Play what the detector hears instead of the effect.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audition: bool,
 }
 
@@ -1131,10 +1123,12 @@ fn side_params() -> impl Iterator<Item = Param> {
 }
 
 impl SideChain {
-    /// Side chain dial `k`, counted from its first.
-    fn field(&mut self, k: usize) -> Option<&mut f32> {
-        let b = self.eq.get_mut(k / 3)?;
-        [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(k % 3)
+    fields! { $
+        /// Side chain dial `k`, counted from its first.
+        fn (this, k) {
+            let b = at!(this.eq, k / 3)?;
+            [r!(b.freq), r!(b.gain_db), r!(b.q)].into_iter().nth(k % 3)
+        }
     }
 
     /// Use the first free band, returning it.
@@ -1162,7 +1156,7 @@ pub enum CompCharacter {
 impl CompCharacter {
     pub const ALL: [CompCharacter; 4] = [CompCharacter::Off, CompCharacter::Tube, CompCharacter::Diode, CompCharacter::Bright];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             CompCharacter::Off => "No character",
             CompCharacter::Tube => "Tube",
@@ -1198,7 +1192,7 @@ pub enum LimiterStyle {
 impl LimiterStyle {
     pub const ALL: [LimiterStyle; 8] = [Self::Transparent, Self::Punchy, Self::Dynamic, Self::Allround, Self::Modern, Self::Bus, Self::Aggressive, Self::Safe];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Transparent => "Transparent",
             Self::Punchy => "Punchy",
@@ -1227,7 +1221,7 @@ pub enum Shaping {
 impl Shaping {
     pub const ALL: [Shaping; 3] = [Shaping::Basic, Shaping::Optimised, Shaping::Weighted];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Shaping::Basic => "Basic noise shaping",
             Shaping::Optimised => "Optimised noise shaping",
@@ -1252,7 +1246,7 @@ pub enum LoudnessTarget {
 impl LoudnessTarget {
     pub const ALL: [LoudnessTarget; 6] = [LoudnessTarget::Off, LoudnessTarget::Streaming, LoudnessTarget::Apple, LoudnessTarget::Broadcast, LoudnessTarget::Atsc, LoudnessTarget::Club];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             LoudnessTarget::Off => "No loudness target",
             LoudnessTarget::Streaming => "Streaming, −14 LUFS",
@@ -1292,7 +1286,7 @@ pub enum Dither {
 impl Dither {
     pub const ALL: [Dither; 6] = [Dither::Off, Dither::Bits24, Dither::Bits22, Dither::Bits20, Dither::Bits18, Dither::Bits16];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Dither::Off => "No dither",
             Dither::Bits24 => "Dither to 24 bits",
@@ -1330,7 +1324,7 @@ pub enum DeEssMode {
 impl DeEssMode {
     pub const ALL: [DeEssMode; 2] = [DeEssMode::Voice, DeEssMode::Allround];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             DeEssMode::Voice => "Voice",
             DeEssMode::Allround => "Allround",
@@ -1352,7 +1346,7 @@ pub enum DeEssBand {
 impl DeEssBand {
     pub const ALL: [DeEssBand; 2] = [DeEssBand::Split, DeEssBand::Wide];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             DeEssBand::Split => "Split band",
             DeEssBand::Wide => "Wide band",
@@ -1372,7 +1366,7 @@ pub struct DeEsser {
     #[serde(default)]
     pub lookahead_ms: f32,
     /// How much the channels share one gain: 1 for both alike.
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub link: f32,
     #[serde(default)]
     pub placement: Channels,
@@ -1382,10 +1376,10 @@ pub struct DeEsser {
     #[serde(default)]
     pub band: DeEssBand,
     /// Play only what it takes out.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub listen: bool,
     /// Play what the detector hears.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audition: bool,
     #[serde(default)]
     pub oversampling: Oversampling,
@@ -1436,7 +1430,7 @@ pub struct Compressor {
     #[serde(default)]
     pub lookahead_ms: f32,
     /// Release faster after short peaks and slower after long ones.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_release: bool,
     /// Low cut on what the detector hears, so bass doesn't drive it.
     #[serde(default = "off_low")]
@@ -1445,17 +1439,17 @@ pub struct Compressor {
     #[serde(default = "off_high")]
     pub key_high: f32,
     /// How much the channels share one gain: 1 for both alike.
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub link: f32,
     /// Compress the whole stereo signal, one channel, or its mid or side, each by itself or
     /// by the other.
     #[serde(default)]
     pub placement: Channels,
     /// Dry and compressed together: 1 for all compressed.
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub mix: f32,
     /// Lift the output by about as much as it turns down.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_gain: bool,
     #[serde(default)]
     pub input_db: f32,
@@ -1465,11 +1459,11 @@ pub struct Compressor {
     #[serde(default = "six")]
     pub drive_db: f32,
     /// Colour after compressing rather than before.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub character_after: bool,
     /// Move the threshold with the input's long term level, so it compresses about as much
     /// when the level changes.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_threshold: bool,
     /// The dry signal added back at its own level, parallel compression in one knob. The
     /// bottom of its range is off.
@@ -1548,14 +1542,14 @@ pub struct Gate {
     pub key_high: f32,
     #[serde(default)]
     pub style: GateStyle,
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub mix: f32,
     #[serde(default)]
     pub input_db: f32,
     #[serde(default)]
     pub output_db: f32,
     /// How much the channels share one gain: 1 for both alike.
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub link: f32,
     #[serde(default)]
     pub placement: Channels,
@@ -1605,13 +1599,13 @@ pub struct Limiter {
     #[serde(default = "limiter_lookahead")]
     pub lookahead_ms: f32,
     /// How much the channels share the gain that catches a peak: 1 for both alike.
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub link: f32,
     /// How much the channels share the gain as it comes back up.
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub release_link: f32,
     /// Catch the peaks between samples too, so the converted sound stays under the ceiling.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub true_peak: bool,
     #[serde(default)]
     pub dither: Dither,
@@ -1620,13 +1614,13 @@ pub struct Limiter {
     #[serde(default)]
     pub oversampling: Oversampling,
     /// Take out any offset from zero before limiting.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dc_filter: bool,
     /// Turn the output back down by the gain, to hear the limiting at the same loudness.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unity: bool,
     /// Play only what it takes away.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audition: bool,
     #[serde(default)]
     pub target: LoudnessTarget,
@@ -1701,7 +1695,7 @@ pub enum SatFamily {
 impl SatFamily {
     pub const ALL: [SatFamily; 6] = [SatFamily::Saturation, SatFamily::Tube, SatFamily::Tape, SatFamily::Transformer, SatFamily::Amp, SatFamily::Effects];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             SatFamily::Saturation => "Saturation",
             SatFamily::Tube => "Tube",
@@ -1752,7 +1746,7 @@ impl SatStyle {
         SatStyle::Decimate,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             SatStyle::Gentle => "Gentle",
             SatStyle::Smooth => "Smooth",
@@ -1803,13 +1797,13 @@ pub struct SatBand {
     /// Below 0 darker, above brighter.
     #[serde(default)]
     pub tone: f32,
-    #[serde(default = "one")]
+    #[serde(default = "crate::serde_util::one::<f32>")]
     pub mix: f32,
     #[serde(default)]
     pub level_db: f32,
     #[serde(default)]
     pub placement: Placement,
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub solo: bool,
     /// How much of the band's output goes back into it, through a band pass at
     /// `feedback_freq`, so it rings there.
@@ -1855,7 +1849,7 @@ pub enum SatChannels {
 impl SatChannels {
     pub const ALL: [SatChannels; 2] = [SatChannels::Stereo, SatChannels::MidSide];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             SatChannels::Stereo => "Left and right",
             SatChannels::MidSide => "Mid and side",
@@ -1906,7 +1900,7 @@ pub struct Saturation {
     #[serde(default)]
     pub balance: f32,
     /// Split the bands with linear phase filters, at the cost of some delay.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub linear: bool,
 }
 
@@ -2003,8 +1997,10 @@ impl Default for Convolution {
 }
 
 impl Convolution {
-    fn field(&mut self, i: usize) -> Option<&mut f32> {
-        [&mut self.mix, &mut self.predelay_ms, &mut self.low_cut, &mut self.high_cut, &mut self.width, &mut self.output_db, &mut self.input_db].into_iter().nth(i)
+    fields! { $
+        fn (this, i) {
+            [r!(this.mix), r!(this.predelay_ms), r!(this.low_cut), r!(this.high_cut), r!(this.width), r!(this.output_db), r!(this.input_db)].into_iter().nth(i)
+        }
     }
 }
 
@@ -2265,6 +2261,7 @@ impl Builtin {
             Builtin::Saturation(s) => s.oversampling as u32 | (s.linear as u32) << 3,
             Builtin::Gate(g) => g.oversampling as u32,
             Builtin::DeEsser(d) => d.oversampling as u32,
+            Builtin::Compressor(c) => c.oversampling as u32 | ((c.character != CompCharacter::Off) as u32) << 3 | (c.character_after as u32) << 4 | ((c.style == CompressorStyle::ToTheMax) as u32) << 5,
             _ => 0,
         }
     }
@@ -2325,109 +2322,110 @@ impl Builtin {
         }
     }
 
-    /// Parameter `i`'s field, without allocating, so the audio thread can automate it.
-    fn field(&mut self, i: usize) -> Option<&mut f32> {
-        match self {
-            Builtin::Eq(e) => {
-                let n = e.bands.len() * 3;
-                if i < n {
-                    let b = &mut e.bands[i / 3];
-                    [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(i % 3)
-                } else if i == n {
-                    Some(&mut e.output_db)
-                } else if i - n - 1 < e.bands.len() * EQ_DYN_PARAMS {
-                    let j = i - n - 1;
-                    let b = &mut e.bands[j / EQ_DYN_PARAMS];
-                    [&mut b.threshold_db, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.trigger_freq, &mut b.trigger_q, &mut b.density, &mut b.tilt].into_iter().nth(j % EQ_DYN_PARAMS)
-                } else {
-                    [&mut e.input_db, &mut e.gain_scale, &mut e.pan].into_iter().nth(i - n - 1 - e.bands.len() * EQ_DYN_PARAMS)
+    fields! { $
+        /// Parameter `i`'s field, without allocating, so the audio thread can automate it.
+        fn (this, i) {
+            match this {
+                Builtin::Eq(e) => {
+                    let n = e.bands.len() * 3;
+                    if i < n {
+                        let b = r!(e.bands[i / 3]);
+                        [r!(b.freq), r!(b.gain_db), r!(b.q)].into_iter().nth(i % 3)
+                    } else if i == n {
+                        Some(r!(e.output_db))
+                    } else if i - n - 1 < e.bands.len() * EQ_DYN_PARAMS {
+                        let j = i - n - 1;
+                        let b = r!(e.bands[j / EQ_DYN_PARAMS]);
+                        [r!(b.threshold_db), r!(b.range_db), r!(b.attack_ms), r!(b.release_ms), r!(b.trigger_freq), r!(b.trigger_q), r!(b.density), r!(b.tilt)].into_iter().nth(j % EQ_DYN_PARAMS)
+                    } else {
+                        [r!(e.input_db), r!(e.gain_scale), r!(e.pan)].into_iter().nth(i - n - 1 - e.bands.len() * EQ_DYN_PARAMS)
+                    }
                 }
+                Builtin::Multiband(m) => {
+                    let each = MB_BAND.len();
+                    let n = m.bands.len() * each;
+                    if i < n {
+                        let b = r!(m.bands[i / each]);
+                        [r!(b.low), r!(b.high), r!(b.threshold_db), r!(b.ratio), r!(b.range_db), r!(b.attack_ms), r!(b.release_ms), r!(b.knee_db), r!(b.gain_db), r!(b.link), r!(b.trigger_low), r!(b.trigger_high)].into_iter().nth(i % each)
+                    } else {
+                        [r!(m.output_db), r!(m.mix), r!(m.lookahead_ms), r!(m.input_db)].into_iter().nth(i - n)
+                    }
+                }
+                Builtin::Compressor(c) => {
+                    if i >= COMPRESSOR_SIDE {
+                        return sub!(c.side, i - COMPRESSOR_SIDE);
+                    }
+                    [
+                    r!(c.threshold_db),
+                    r!(c.ratio),
+                    r!(c.attack_ms),
+                    r!(c.release_ms),
+                    r!(c.knee_db),
+                    r!(c.makeup_db),
+                    r!(c.range_db),
+                    r!(c.hold_ms),
+                    r!(c.lookahead_ms),
+                    r!(c.key_low),
+                    r!(c.key_high),
+                    r!(c.link),
+                    r!(c.mix),
+                    r!(c.input_db),
+                    r!(c.drive_db),
+                    r!(c.dry_db),
+                ]
+                .into_iter()
+                .nth(i)
+                }
+                Builtin::Gate(g) => {
+                    if i >= GATE_SIDE {
+                        return sub!(g.side, i - GATE_SIDE);
+                    }
+                    [
+                    r!(g.threshold_db),
+                    r!(g.attack_ms),
+                    r!(g.hold_ms),
+                    r!(g.release_ms),
+                    r!(g.range_db),
+                    r!(g.ratio),
+                    r!(g.knee_db),
+                    r!(g.hysteresis_db),
+                    r!(g.lookahead_ms),
+                    r!(g.key_low),
+                    r!(g.key_high),
+                    r!(g.mix),
+                    r!(g.input_db),
+                    r!(g.output_db),
+                    r!(g.link),
+                ]
+                .into_iter()
+                .nth(i)
+                }
+                Builtin::Delay(d) => sub!(d, i),
+                Builtin::Reverb(r) => sub!(r, i),
+                Builtin::Convolution(c) => sub!(c, i),
+                Builtin::Limiter(l) => [r!(l.gain_db), r!(l.ceiling_db), r!(l.release_ms), r!(l.attack_ms), r!(l.lookahead_ms), r!(l.link), r!(l.release_link)].into_iter().nth(i),
+                Builtin::Saturation(s) => match i.checked_sub(5) {
+                    None => [r!(s.drive_db), r!(s.tone), r!(s.mix), r!(s.output_db), r!(s.input_db)].into_iter().nth(i),
+                    Some(j) if j == SAT_BANDS * SAT_BAND_PARAMS => Some(r!(s.balance)),
+                    Some(j) => {
+                        let b = at!(s.bands, j / SAT_BAND_PARAMS)?;
+                        [r!(b.drive_db), r!(b.dynamics), r!(b.tone), r!(b.mix), r!(b.level_db), r!(b.low), r!(b.feedback), r!(b.feedback_freq)].into_iter().nth(j % SAT_BAND_PARAMS)
+                    }
+                },
+                Builtin::DeEsser(d) => [r!(d.threshold_db), r!(d.range_db), r!(d.low_hz), r!(d.high_hz), r!(d.lookahead_ms), r!(d.link), r!(d.release_ms)].into_iter().nth(i),
+                Builtin::Chorus(c) => sub!(c, i),
+                Builtin::Flanger(f) => sub!(f, i),
+                Builtin::Phaser(f) => sub!(f, i),
+                Builtin::Shifter(f) => sub!(f, i),
+                Builtin::Dimension(d) => sub!(d, i),
+                Builtin::Filter(f) => sub!(f, i),
+                Builtin::Utility(u) => sub!(u, i),
             }
-            Builtin::Multiband(m) => {
-                let each = MB_BAND.len();
-                let n = m.bands.len() * each;
-                if i < n {
-                    let b = &mut m.bands[i / each];
-                    [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db, &mut b.link, &mut b.trigger_low, &mut b.trigger_high].into_iter().nth(i % each)
-                } else {
-                    [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms, &mut m.input_db].into_iter().nth(i - n)
-                }
-            }
-            Builtin::Compressor(c) => {
-                if i >= COMPRESSOR_SIDE {
-                    return c.side.field(i - COMPRESSOR_SIDE);
-                }
-                [
-                &mut c.threshold_db,
-                &mut c.ratio,
-                &mut c.attack_ms,
-                &mut c.release_ms,
-                &mut c.knee_db,
-                &mut c.makeup_db,
-                &mut c.range_db,
-                &mut c.hold_ms,
-                &mut c.lookahead_ms,
-                &mut c.key_low,
-                &mut c.key_high,
-                &mut c.link,
-                &mut c.mix,
-                &mut c.input_db,
-                &mut c.drive_db,
-                &mut c.dry_db,
-            ]
-            .into_iter()
-            .nth(i)
-            }
-            Builtin::Gate(g) => {
-                if i >= GATE_SIDE {
-                    return g.side.field(i - GATE_SIDE);
-                }
-                [
-                &mut g.threshold_db,
-                &mut g.attack_ms,
-                &mut g.hold_ms,
-                &mut g.release_ms,
-                &mut g.range_db,
-                &mut g.ratio,
-                &mut g.knee_db,
-                &mut g.hysteresis_db,
-                &mut g.lookahead_ms,
-                &mut g.key_low,
-                &mut g.key_high,
-                &mut g.mix,
-                &mut g.input_db,
-                &mut g.output_db,
-                &mut g.link,
-            ]
-            .into_iter()
-            .nth(i)
-            }
-            Builtin::Delay(d) => d.field(i),
-            Builtin::Reverb(r) => r.field(i),
-            Builtin::Convolution(c) => c.field(i),
-            Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link, &mut l.release_link].into_iter().nth(i),
-            Builtin::Saturation(s) => match i.checked_sub(5) {
-                None => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db, &mut s.input_db].into_iter().nth(i),
-                Some(j) if j == SAT_BANDS * SAT_BAND_PARAMS => Some(&mut s.balance),
-                Some(j) => {
-                    let b = s.bands.get_mut(j / SAT_BAND_PARAMS)?;
-                    [&mut b.drive_db, &mut b.dynamics, &mut b.tone, &mut b.mix, &mut b.level_db, &mut b.low, &mut b.feedback, &mut b.feedback_freq].into_iter().nth(j % SAT_BAND_PARAMS)
-                }
-            },
-            Builtin::DeEsser(d) => [&mut d.threshold_db, &mut d.range_db, &mut d.low_hz, &mut d.high_hz, &mut d.lookahead_ms, &mut d.link, &mut d.release_ms].into_iter().nth(i),
-            Builtin::Chorus(c) => c.field(i),
-            Builtin::Flanger(f) => f.field(i),
-            Builtin::Phaser(f) => f.field(i),
-            Builtin::Shifter(f) => f.field(i),
-            Builtin::Dimension(d) => d.field(i),
-            Builtin::Filter(f) => f.field(i),
-            Builtin::Utility(u) => u.field(i),
         }
     }
 
     pub fn get(&self, index: usize) -> Option<f32> {
-        let mut b = *self;
-        b.field(index).map(|v| *v)
+        self.field_ref(index).copied()
     }
 
     /// Set parameter `index`, clamped to its range.

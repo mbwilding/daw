@@ -1,4 +1,4 @@
-use crate::project::{Project, TrackId};
+use crate::project::{Project, Routing, Track, TrackId};
 
 pub const MIN_DB: f32 = -150.0;
 pub const MAX_DB: f32 = 12.0;
@@ -18,18 +18,41 @@ pub fn pan_gains(pan: f32) -> [f32; 2] {
     [p.cos() * k, p.sin() * k]
 }
 
+/// The left and right gain of a fader at `db` and a pan at `pan`.
+pub fn stereo_gain(db: f32, pan: f32) -> [f32; 2] {
+    let g = db_to_gain(db);
+    let [l, r] = pan_gains(pan);
+    [g * l, g * r]
+}
+
+pub fn clamp_db(db: f32) -> f32 {
+    db.clamp(MIN_DB, MAX_DB)
+}
+
+pub fn clamp_pan(pan: f32) -> f32 {
+    pan.clamp(-1.0, 1.0)
+}
+
 /// Reaper semantics: mute is inherited from folders; a soloed track keeps its children and
 /// everything its sound reaches (its folder path and where it sends) audible.
 pub fn audible(project: &Project, id: TrackId) -> bool {
-    let Some(track) = project.track(id) else { return false };
-    let muted = |t: &crate::project::Track| t.mute || t.listen_mute;
-    if muted(track) || project.tracks.iter().any(|t| muted(t) && project.is_ancestor(t.id, id)) {
-        return false;
+    let r = project.routing();
+    r.index(id).is_some_and(|k| audible_all(&r)[k])
+}
+
+/// [`audible`] for every track, by index, worked out together.
+pub fn audible_all(r: &Routing) -> Vec<bool> {
+    let tracks = r.tracks();
+    let muted = |t: &Track| t.mute || t.listen_mute;
+    let mut heard: Vec<bool> = tracks.iter().map(|t| !muted(t) && !r.ancestors(t.id).filter_map(|p| r.track(p)).any(muted)).collect();
+    if !tracks.iter().any(|t| t.solo) {
+        return heard;
     }
-    if !project.tracks.iter().any(|t| t.solo) {
-        return true;
+    let fed = r.fed_by(tracks.iter().filter(|t| t.solo).map(|t| t.id));
+    for (k, t) in tracks.iter().enumerate() {
+        heard[k] &= t.solo || fed[k] || r.ancestors(t.id).any(|p| r.track(p).is_some_and(|a| a.solo));
     }
-    track.solo || project.tracks.iter().any(|t| t.solo && (project.is_ancestor(t.id, id) || project.feeds(t.id, id)))
+    heard
 }
 
 #[cfg(test)]
@@ -79,6 +102,10 @@ mod tests {
         assert!(l.abs() < 1e-6 && (r - std::f32::consts::SQRT_2).abs() < 1e-6);
     }
 
+    fn all(p: &Project) -> Vec<bool> {
+        audible_all(&p.routing())
+    }
+
     #[test]
     fn solo_silences_others() {
         let (mut p, [a, b, c]) = three();
@@ -86,6 +113,7 @@ mod tests {
         assert!(!audible(&p, a));
         assert!(audible(&p, b));
         assert!(!audible(&p, c));
+        assert_eq!(all(&p), [false, true, false]);
     }
 
     #[test]
@@ -99,6 +127,10 @@ mod tests {
         assert!(audible(&p, folder));
         assert!(audible(&p, child));
         assert!(!audible(&p, other));
+        assert_eq!(all(&p), [true, true, false]);
+        p.track_mut(folder).unwrap().solo = true;
+        p.track_mut(child).unwrap().solo = false;
+        assert_eq!(all(&p), [true, true, false], "a soloed folder keeps its children");
     }
 
     #[test]
@@ -109,5 +141,8 @@ mod tests {
         assert!(audible(&p, a));
         assert!(audible(&p, bus));
         assert!(!audible(&p, other));
+        assert_eq!(all(&p), [true, true, false]);
+        p.tracks[1].mute = true;
+        assert_eq!(all(&p), [true, false, false]);
     }
 }

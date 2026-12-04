@@ -1,6 +1,6 @@
 use super::icon;
 use crate::theme::*;
-use rune_ui::{El, TextEdit, row, text_input};
+use rune_ui::{El, TextEdit, el, row, text, text_input};
 
 /// A single line search box.
 pub fn search<S: 'static>(key: &str, edit: &TextEdit, placeholder: &str, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
@@ -29,4 +29,31 @@ pub fn inline<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&'a mut
 /// `inline` small enough for an item's title bar.
 pub fn inline_small<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
     text_input(edit, TINY).key(key).single_line().grow(1.0).min_w(0.0).h(16.0).color(TEXT()).px(4.0).radius(4.0).fill(WELL()).border(1.0, CYAN().alpha(0.6)).on_edit(access)
+}
+
+/// A checkbox, or with `round` a radio button, named `name`. Dimmed and inert unless `enabled`.
+pub fn tick<S: 'static>(key: &str, on: bool, round: bool, name: &str, enabled: bool, press: impl Fn(&mut S) + 'static) -> El {
+    let accent = if enabled { CYAN() } else { fg(0.2) };
+    let mark = el().size(16.0, 16.0).radius(if round { 8.0 } else { 4.0 }).border(1.5, if on { accent } else { fg(0.3) }).center().children(on.then(|| el().size(8.0, 8.0).radius(if round { 4.0 } else { 2.0 }).fill(accent)));
+    let r = row().key(key).gap(10.0).py(3.0).center_y().role(if round { "radio" } else { "checkbox" }).checked(on).label(name).child(mark).child(text(name).font(BODY).color(if enabled { TEXT() } else { GHOST() }));
+    if enabled { r.on_press(press) } else { r }
+}
+
+/// A small filled checkbox with a tick, for options under a form.
+pub fn check(key: &str, label: &str, on: bool) -> El {
+    row()
+        .key(key)
+        .gap(8.0)
+        .py(4.0)
+        .center_y()
+        .role("checkbox")
+        .checked(on)
+        .label(label)
+        .child(el().w(16.0).h(16.0).radius(4.0).center().fill(if on { CYAN() } else { fg(0.04) }).border(1.0, if on { CYAN() } else { fg(0.25) }).children(on.then(|| text("✓").font(SMALL).color(BG()))))
+        .child(text(label).font(SMALL).color(TEXT_2()))
+}
+
+/// A form row: `name` on the left, `control` on the right, `gap` points apart at least.
+pub fn labelled(name: &str, gap: f32, control: El) -> El {
+    row().w_full().gap(gap).center_y().justify_between().child(text(name).font(BODY).color(TEXT_2()).truncate().min_w(0.0)).child(control)
 }

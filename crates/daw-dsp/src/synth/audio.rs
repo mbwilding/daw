@@ -56,7 +56,7 @@ pub struct Spectra {
 impl Spectra {
     pub fn analyse(a: &SourceAudio) -> Spectra {
         let mono = a.mono((a.rate * 20.0) as usize);
-        let window: Vec<f32> = (0..FFT).map(|i| 0.5 - 0.5 * (i as f32 * std::f32::consts::TAU / FFT as f32).cos()).collect();
+        let window = crate::hann(FFT);
         let fft = FftPlanner::<f32>::new().plan_fft_forward(FFT);
         let count = (mono.len().saturating_sub(FFT) / HOP + 1).max(1);
         let mut data = vec![0.0; count * BINS];

@@ -2,7 +2,7 @@
 //! Ogg Vorbis and Opus with the encoders compiled in beside it.
 
 use crate::MediaError;
-use crate::video::init;
+use crate::video::{drain, fail, init};
 use ffmpeg_next as ff;
 use ff::format::{Sample, sample};
 use ff::{ChannelLayout, codec, encoder, frame};
@@ -109,9 +109,6 @@ pub fn write_audio(path: &Path, rate: u32, audio: &[f32], channels: u16, codec: 
         _ => {}
     }
     init();
-    fn fail(what: &'static str) -> impl Fn(ff::Error) -> MediaError {
-        move |e| MediaError::Decode(format!("{what}: {e}"))
-    }
     let found = codec.encoder().ok_or_else(|| MediaError::Unsupported(format!("this build has no {} encoder", codec.extension())))?;
     let layout = match channels {
         1 => ChannelLayout::MONO,
@@ -162,15 +159,7 @@ pub fn write_audio(path: &Path, rate: u32, audio: &[f32], channels: u16, codec: 
     }
     octx.write_header_with(options).map_err(fail("writing"))?;
     let tb = octx.stream(index).map(|s| s.time_base()).unwrap_or(ff::Rational(1, rate as i32));
-    let drain = |enc: &mut encoder::Audio, octx: &mut ff::format::context::Output| -> Result<(), MediaError> {
-        let mut p = ff::Packet::empty();
-        while enc.receive_packet(&mut p).is_ok() {
-            p.set_stream(index);
-            p.rescale_ts(ff::Rational(1, rate as i32), tb);
-            p.write_interleaved(octx).map_err(fail("writing audio"))?;
-        }
-        Ok(())
-    };
+    let drain = |enc: &mut encoder::Audio, octx: &mut ff::format::context::Output| drain(enc, octx, index, (ff::Rational(1, rate as i32), tb), "writing audio");
     let total = audio.len() / channels;
     let caps = found.capabilities();
     let fixed = !caps.contains(codec::capabilities::Capabilities::VARIABLE_FRAME_SIZE) && enc.frame_size() > 0;

@@ -13,18 +13,20 @@ pub enum Instrument {
 
 impl Instrument {
     /// Every audio file it plays.
-    pub fn files(&self) -> Vec<&std::path::Path> {
-        match self {
-            Instrument::Synthesiser(s) => s.files().collect(),
-            Instrument::Sampler(s) => s.zones.iter().map(|z| z.path.as_path()).collect(),
-        }
+    pub fn files(&self) -> impl Iterator<Item = &std::path::Path> {
+        let (synth, sampler) = match self {
+            Instrument::Synthesiser(s) => (Some(s.files()), None),
+            Instrument::Sampler(s) => (None, Some(s.zones.iter().map(|z| z.path.as_path()))),
+        };
+        synth.into_iter().flatten().chain(sampler.into_iter().flatten())
     }
 
-    pub fn files_mut(&mut self) -> Vec<&mut PathBuf> {
-        match self {
-            Instrument::Synthesiser(s) => s.files_mut().collect(),
-            Instrument::Sampler(s) => s.zones.iter_mut().map(|z| &mut z.path).collect(),
-        }
+    pub fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        let (synth, sampler) = match self {
+            Instrument::Synthesiser(s) => (Some(s.files_mut()), None),
+            Instrument::Sampler(s) => (None, Some(s.zones.iter_mut().map(|z| &mut z.path))),
+        };
+        synth.into_iter().flatten().chain(sampler.into_iter().flatten())
     }
 
     pub fn name(&self) -> &'static str {

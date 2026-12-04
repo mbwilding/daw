@@ -68,12 +68,8 @@ pub struct Point {
     #[serde(default)]
     pub shape: Shape,
     /// How far a bezier stretch bends, from -1 to 1.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub tension: f64,
-}
-
-fn is_zero(v: &f64) -> bool {
-    *v == 0.0
 }
 
 impl Point {

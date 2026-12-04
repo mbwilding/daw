@@ -7,6 +7,7 @@ use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::{AutoItem, Edit, Point, Shape as Ease, Tempo, TrackId};
 use rune_ui::{Color, Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, el, row, text};
+use std::borrow::Cow;
 
 /// Which line a lane edits.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,12 +96,12 @@ impl State {
         Edit::Batch(edits)
     }
 
-    pub fn lane_points(&self, lane: LaneId) -> Vec<Point> {
+    pub fn lane_points(&self, lane: LaneId) -> Cow<'_, [Point]> {
         match lane {
-            LaneId::Tempo => self.project.tempo.points(),
-            LaneId::Auto(id, i) => self.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.curve.points.clone()).unwrap_or_default(),
-            LaneId::Take(id, item) => self.project.track(id).and_then(|t| t.items.iter().find(|i| i.id == item)).and_then(|i| i.volume_envelope()).map(|c| c.points).unwrap_or_default(),
-            LaneId::AutoItem(id, i, k) => self.auto_item(id, i, k).map(|it| it.pattern.points.iter().map(|p| Point { at: it.position + p.at, ..*p }).collect()).unwrap_or_default(),
+            LaneId::Tempo => Cow::Owned(self.project.tempo.points().collect()),
+            LaneId::Auto(id, i) => self.project.track(id).and_then(|t| t.automation.get(i)).map_or(Cow::Borrowed(&[][..]), |l| Cow::Borrowed(&l.curve.points[..])),
+            LaneId::Take(id, item) => Cow::Owned(self.project.track(id).and_then(|t| t.items.iter().find(|i| i.id == item)).and_then(|i| i.volume_envelope()).map(|c| c.points).unwrap_or_default()),
+            LaneId::AutoItem(id, i, k) => Cow::Owned(self.auto_item(id, i, k).map(|it| it.pattern.points.iter().map(|p| Point { at: it.position + p.at, ..*p }).collect()).unwrap_or_default()),
         }
     }
 
@@ -110,9 +111,7 @@ impl State {
         }
         match lane {
             LaneId::Tempo => {
-                let pts = self.project.tempo.points();
-                let lo = pts.iter().map(|p| p.value).fold(60.0, f64::min);
-                let hi = pts.iter().map(|p| p.value).fold(180.0, f64::max);
+                let (lo, hi) = self.project.tempo.points().fold((60.0, 180.0), |(lo, hi): (f64, f64), p| (lo.min(p.value), hi.max(p.value)));
                 Spec { min: (lo / 20.0).floor() * 20.0, max: (hi / 20.0).ceil() * 20.0, axis: Axis::Qn, fixed_first: true, color: VIOLET(), toggle: false, rest: None }
             }
             LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _) => self.auto_spec(id, i),
@@ -324,6 +323,17 @@ fn draw(s: &State, f: &Frame, pts: &[Point], dots: usize, selected: Option<usize
     sh.view_box(f.shown, f.h)
 }
 
+/// A key that changes whenever a frame would place anything differently.
+fn frame_key(f: &Frame) -> [u64; 12] {
+    let Spec { min, max, axis, fixed_first: _, color, toggle, rest } = f.spec;
+    let bits = |v: f32| v.to_bits() as u64;
+    [bits(f.w), bits(f.h), f.view.to_bits(), f.bars.to_bits(), bits(f.x0), bits(f.shown), min.to_bits(), max.to_bits(), (axis == Axis::Qn) as u64 | (toggle as u64) << 1, rest.map_or(u64::MAX, f64::to_bits), bits(color.r) << 32 | bits(color.g), bits(color.b) << 32 | bits(color.a)]
+}
+
+fn points_key(pts: &[Point]) -> u64 {
+    pts.iter().fold(pts.len() as u64, |h, p| h.rotate_left(7) ^ p.at.to_bits() ^ p.value.to_bits().rotate_left(17) ^ p.tension.to_bits().rotate_left(31) ^ p.shape as u64)
+}
+
 fn circle([x, y]: [f32; 2], r: f32) -> Vec<[f32; 2]> {
     (0..16).map(|k| k as f32 / 16.0 * std::f32::consts::TAU).map(|a| [x + r * a.cos(), y + r * a.sin()]).collect()
 }
@@ -333,7 +343,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag) {
     let f = frame(s, lane, spec, d.w, d.h);
     match d.phase {
         Phase::Down => {
-            let base = s.lane_points(lane);
+            let base = s.lane_points(lane).into_owned();
             let t = &s.project.tempo;
             let handle = (0..base.len()).find(|&i| f.handle(t, &base, i).is_some_and(|[x, y]| (x - d.x).hypot(y - d.y) <= HIT));
             if let Some(index) = handle {
@@ -398,7 +408,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag) {
         }
         Phase::Up => {
             let Some(cd) = s.curve_drag.take() else { return };
-            let pts = s.lane_points(lane);
+            let pts = s.lane_points(lane).into_owned();
             s.lane_set(lane, pts, if cd.added || cd.moved { Gesture::Commit } else { Gesture::Cancel });
         }
     }
@@ -439,7 +449,7 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
     }
     tx.popup_menu(menu, e.window(), move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
-        let mut pts = s.lane_points(lane);
+        let mut pts = s.lane_points(lane).into_owned();
         if picked == "delete" {
             if let Some(i) = point.filter(|&i| i < pts.len()) {
                 pts.remove(i);
@@ -477,23 +487,24 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
     let f = frame(s, lane, spec, w, h);
     let pts = s.lane_points(lane);
     let selected = s.curve_drag.as_ref().filter(|c| c.lane == lane).map(|c| c.index);
-    let drawn = match lane {
-        LaneId::AutoItem(id, i, k) => s.auto_item(id, i, k).map_or_else(Vec::new, |it| {
-            let mut p = it.points();
+    let drawn: Cow<[Point]> = match lane {
+        LaneId::AutoItem(id, i, k) => Cow::Owned(s.auto_item(id, i, k).map_or_else(Vec::new, |it| {
+            let mut p: Vec<Point> = it.points().collect();
             if let Some(v) = it.value_at(it.end() - 1e-6).filter(|_| p.last().is_some_and(|l| l.at < it.end() - 1e-6)) {
                 p.push(Point::new(it.end(), v));
             }
             p
-        }),
-        _ => pts.clone(),
+        })),
+        _ => Cow::Borrowed(&pts),
     };
+    let line_key = (frame_key(&f), super::arrange::tempo_key(&s.project.tempo), points_key(&drawn), pts.len(), selected);
     let e = el()
         .key(key.to_string())
         .size(w, h)
         .clip_rounded(0.0)
         .role("slider")
         .label("Click to add a point, drag to move one, double click to remove it, right click for its shape")
-        .child(canvas(draw(s, &f, &drawn, pts.len(), selected)).absolute(0.0, 0.0).size(w, h))
+        .child(memo(format!("{key}-line"), line_key, || canvas(draw(s, &f, &drawn, pts.len(), selected)).absolute(0.0, 0.0).size(w, h)))
         .on_drag(move |s: &mut State, d: &mut Drag, _| drag(s, lane, d))
         .on_secondary_press_local(move |s: &mut State, e: PointerEvent, tx: &mut Tx| context(s, lane, e, tx))
         .cursor(match s.curve_drag.as_ref().filter(|c| c.lane == lane) {

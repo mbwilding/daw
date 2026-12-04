@@ -451,7 +451,7 @@ mod tests {
         use daw_core::ChannelMode as M;
         assert_eq!(kids.iter().map(|t| t.items[0].channels).collect::<Vec<_>>(), [M::Left, M::Right, M::Channel(2), M::Channel(3)]);
         assert!(s.project.tracks[0].items[0].muted, "the original is muted");
-        let keys: Vec<_> = kids.iter().filter_map(|t| t.items[0].source_key()).collect();
+        let keys: Vec<_> = kids.iter().filter_map(|t| t.items[0].source_key()).map(std::borrow::Cow::into_owned).collect();
         wait(&mut s, &keys);
 
         let ids: Vec<u64> = kids.iter().map(|t| t.id.0).collect();

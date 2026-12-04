@@ -1,5 +1,36 @@
 //! The project model, edits with undo, and the project file. No audio or UI dependencies.
 
+/// Writes a parameter accessor once and makes it twice: `field` to write and `field_ref` to
+/// read, so reading never copies. Call it with `$` first; in the body `r!(place)` borrows a
+/// place, `at!(slice, k)` gets an element and `sub!(value, k)` asks a part for its own.
+macro_rules! fields {
+    ($d:tt $(#[$a:meta])* $vis:vis fn ($s:ident, $i:ident) $body:block) => {
+        $(#[$a])*
+        $vis fn field(&mut self, $i: usize) -> Option<&mut f32> {
+            let $s = self;
+            #[allow(unused_macros)]
+            macro_rules! r { ($d p:expr) => { &mut $d p } }
+            #[allow(unused_macros)]
+            macro_rules! at { ($d v:expr, $d k:expr) => { $d v.get_mut($d k) } }
+            #[allow(unused_macros)]
+            macro_rules! sub { ($d v:expr, $d k:expr) => { $d v.field($d k) } }
+            $body
+        }
+
+        $(#[$a])*
+        $vis fn field_ref(&self, $i: usize) -> Option<&f32> {
+            let $s = self;
+            #[allow(unused_macros)]
+            macro_rules! r { ($d p:expr) => { & $d p } }
+            #[allow(unused_macros)]
+            macro_rules! at { ($d v:expr, $d k:expr) => { $d v.get($d k) } }
+            #[allow(unused_macros)]
+            macro_rules! sub { ($d v:expr, $d k:expr) => { $d v.field_ref($d k) } }
+            $body
+        }
+    };
+}
+
 pub mod automation;
 pub mod blob;
 pub mod curve;
@@ -17,6 +48,7 @@ pub mod modulation;
 pub mod plugin;
 pub mod project;
 pub mod scale;
+mod serde_util;
 pub mod settings;
 pub mod stretch;
 pub mod sync;
@@ -38,7 +70,7 @@ pub use fx::Builtin;
 pub use plugin::{Blob, PluginRef};
 pub use instrument::{Envelope, Instrument, Sampler, Wave, Zone, note_name, parse_note};
 pub use synthesiser::Synthesiser;
-pub use project::{Cc, ChannelMode, FadeShape, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Output, PluginOut, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
+pub use project::{Cc, ChannelMode, FadeShape, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Output, PluginOut, Source, Take, Master, PluginFormat, Project, Rgb, Routing, Track, TrackId, TrackSend, PALETTE};
 pub use settings::{RecordSettings, AudioSettings, Ports, Settings, Theme};
 pub use automation::{AutoItem, Lane, Mode, Target};
 pub use curve::{Curve, Point, Shape};

@@ -5,10 +5,9 @@
 
 use crate::biquad::{Biquad, Shape};
 use crate::detect::{Lookahead, split};
-use crate::fir::{self, BLOCK, Convolver, Designer, Kernel, Morph};
+use crate::fir;
 use crate::multiband::{Band, Part, Stages, set_stage, stages, sum};
 use daw_core::fx::{MB_BANDS, MbPhase, Multiband};
-use rustfft::num_complex::Complex32 as C;
 use std::f32::consts::FRAC_1_SQRT_2;
 
 /// One region as a high pass at its low edge and a low pass at its high edge, each falling
@@ -100,21 +99,9 @@ impl Shaper {
 }
 
 struct Linear {
-    conv: Convolver,
-    design: Designer,
-    sets: Morph<[Kernel; MB_BANDS]>,
-    out: [Vec<[f32; 2]>; MB_BANDS],
-    alt: Vec<[f32; 2]>,
-    shape: Vec<C>,
-    freqs: Vec<f32>,
-    dry: Lookahead,
+    bands: fir::Bands<MB_BANDS>,
+    /// The key held back to meet the bands.
     key: Lookahead,
-}
-
-impl Linear {
-    fn latency(&self) -> usize {
-        BLOCK + self.design.delay()
-    }
 }
 
 pub(crate) struct Parallel {
@@ -134,29 +121,12 @@ pub(crate) struct Parallel {
 
 impl Parallel {
     pub fn new(m: &Multiband, rate: f32) -> Parallel {
-        let mut linear = (m.phase == MbPhase::Linear).then(|| {
-            let len = fir::taps(m.resolution, rate);
-            let design = Designer::new(len, len / 2);
-            let parts = design.parts();
-            let latency = BLOCK + design.delay();
-            let set = || std::array::from_fn(|_| Kernel::new(parts));
-            Box::new(Linear {
-                conv: Convolver::new(parts),
-                sets: Morph::new(set(), set()),
-                out: std::array::from_fn(|_| vec![[0.0; 2]; BLOCK]),
-                alt: vec![[0.0; 2]; BLOCK],
-                shape: vec![C::default(); design.bins()],
-                freqs: (0..design.bins()).map(|i| design.freq(i, rate)).collect(),
-                dry: Lookahead::frames(latency),
-                key: Lookahead::frames(latency),
-                design,
-            })
+        let linear = (m.phase == MbPhase::Linear).then(|| {
+            let bands = fir::Bands::new(m.resolution, rate, 0);
+            let mut key = Lookahead::frames(bands.latency());
+            key.set_len(bands.latency());
+            Box::new(Linear { bands, key })
         });
-        if let Some(lin) = linear.as_mut() {
-            let n = lin.latency();
-            lin.dry.set_len(n);
-            lin.key.set_len(n);
-        }
         Parallel {
             linear,
             filters: [Split::default(); MB_BANDS],
@@ -171,7 +141,7 @@ impl Parallel {
     }
 
     pub fn latency(&self) -> usize {
-        self.look[0].latency() + self.linear.as_ref().map_or(0, |l| l.latency())
+        self.look[0].latency() + self.linear.as_ref().map_or(0, |l| l.bands.latency())
     }
 
     /// Set up for the regions in play, `spans` low to high.
@@ -193,13 +163,7 @@ impl Parallel {
             look.set(m.lookahead_ms, rate);
         }
         if let Some(lin) = self.linear.as_mut().filter(|_| changed) {
-            let kernels = lin.sets.next();
-            for (j, &(_, lo, hi)) in spans.iter().enumerate() {
-                for (s, &f) in lin.shape.iter_mut().zip(&lin.freqs) {
-                    *s = C::new(share(f, lo, hi, order as i32, rate), 0.0);
-                }
-                lin.design.design(&lin.shape, &mut kernels[j]);
-            }
+            lin.bands.design(spans.len(), |j, f| share(f, spans[j].1, spans[j].2, order as i32, rate));
         }
     }
 
@@ -213,26 +177,8 @@ impl Parallel {
             let mut k = key.filter(|_| keyed).map(|k| [k[2 * i], k[2 * i + 1]]);
             let dry = match self.linear.as_mut() {
                 Some(lin) => {
-                    let at = lin.conv.fill();
-                    for (j, b) in now.iter_mut().enumerate().take(n) {
-                        *b = lin.out[j][at];
-                    }
                     k = k.map(|k| lin.key.push(k));
-                    let dry = lin.dry.push(x);
-                    if lin.conv.push(x) {
-                        let (cur, next) = lin.sets.step();
-                        for j in 0..n {
-                            match next {
-                                Some(next) => {
-                                    lin.conv.mono(&cur[j], &mut lin.alt);
-                                    lin.conv.mono(&next[j], &mut lin.out[j]);
-                                    fir::crossfade(&lin.alt, &mut lin.out[j]);
-                                }
-                                None => lin.conv.mono(&cur[j], &mut lin.out[j]),
-                            }
-                        }
-                    }
-                    dry
+                    lin.bands.split(x, n, &mut now)
                 }
                 None => {
                     for (b, filter) in now.iter_mut().zip(&mut self.filters).take(n) {

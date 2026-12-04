@@ -10,16 +10,48 @@ use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_void};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 thread_local! {
     /// The shell plugin being created, which a shell asks for while it starts.
     static LOADING: Cell<i32> = const { Cell::new(0) };
 }
 
-#[derive(Default)]
+/// Changes the plugin made to its own parameters, written from any thread without locking:
+/// the latest value of each, and a bit for each changed since the main thread last looked.
+struct Automated {
+    values: Box<[AtomicU32]>,
+    dirty: Box<[AtomicU64]>,
+}
+
+impl Automated {
+    fn new(params: usize) -> Self {
+        Automated { values: (0..params).map(|_| AtomicU32::new(0)).collect(), dirty: (0..params.div_ceil(64)).map(|_| AtomicU64::new(0)).collect() }
+    }
+
+    fn set(&self, id: usize, value: f32) {
+        if let Some(v) = self.values.get(id) {
+            v.store(value.to_bits(), Ordering::Relaxed);
+            self.dirty[id / 64].fetch_or(1 << (id % 64), Ordering::Release);
+        }
+    }
+
+    fn take(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
+        self.dirty.iter().enumerate().flat_map(move |(w, word)| {
+            let mut bits = word.swap(0, Ordering::Acquire);
+            std::iter::from_fn(move || {
+                (bits != 0).then(|| {
+                    let id = w * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    (id as u32, f32::from_bits(self.values[id].load(Ordering::Relaxed)) as f64)
+                })
+            })
+        })
+    }
+}
+
 struct Shared {
-    automated: Mutex<Vec<(u32, f64)>>,
+    automated: Automated,
     resize: AtomicU64,
     rate: AtomicU64,
     block: AtomicU32,
@@ -43,8 +75,8 @@ unsafe extern "C" fn callback(effect: *mut AEffect, opcode: i32, index: i32, val
         h::VERSION => 2400,
         h::CURRENT_ID => LOADING.get() as isize,
         h::AUTOMATE => {
-            if let Some(mut q) = s.and_then(|s| s.automated.try_lock().ok()) {
-                q.push((index as u32, opt as f64));
+            if let (Some(s), Ok(id)) = (s, usize::try_from(index)) {
+                s.automated.set(id, opt);
             }
             0
         }
@@ -62,9 +94,9 @@ unsafe extern "C" fn callback(effect: *mut AEffect, opcode: i32, index: i32, val
         }
         h::GET_VENDOR_VERSION => 1,
         h::CAN_DO => {
-            let what = if ptr.is_null() { String::new() } else { unsafe { CStr::from_ptr(ptr as *const c_char) }.to_string_lossy().into_owned() };
-            match what.as_str() {
-                "sendVstEvents" | "sendVstMidiEvent" | "sizeWindow" | "startStopProcess" | "supportShell" | "shellCategory" => 1,
+            let what = if ptr.is_null() { &b""[..] } else { unsafe { CStr::from_ptr(ptr as *const c_char) }.to_bytes() };
+            match what {
+                b"sendVstEvents" | b"sendVstMidiEvent" | b"sizeWindow" | b"startStopProcess" | b"supportShell" | b"shellCategory" => 1,
                 _ => -1,
             }
         }
@@ -102,7 +134,8 @@ impl Instance {
         if effect.is_null() || unsafe { (*effect).magic } != v::MAGIC {
             return err("the plugin failed to start");
         }
-        let shared = Box::new(Shared::default());
+        let params = unsafe { (*effect).num_params }.max(0) as usize;
+        let shared = Box::new(Shared { automated: Automated::new(params), resize: AtomicU64::new(0), rate: AtomicU64::new(0), block: AtomicU32::new(0), redraw: AtomicBool::new(false) });
         unsafe { (*effect).host_data = &*shared as *const Shared as isize };
         let inst = Instance { effect, active: AtomicBool::new(false), editor: AtomicBool::new(false), shared, _lib: lib };
         inst.call(op::OPEN, 0, 0, std::ptr::null_mut(), 0.0);
@@ -269,7 +302,7 @@ impl crate::Driver for Driver {
         if self.inst.editor.load(Ordering::Acquire) {
             self.inst.call(op::EDIT_IDLE, 0, 0, std::ptr::null_mut(), 0.0);
         }
-        let edits = self.inst.shared.automated.lock().map(|mut q| q.drain(..).map(|(id, v)| (id, v, v)).collect()).unwrap_or_default();
+        let edits = self.inst.shared.automated.take().map(|(id, v)| (id, v, v)).collect();
         Idle { edits, dirty: self.inst.shared.redraw.swap(false, Ordering::AcqRel), rescan: false }
     }
 
@@ -383,14 +416,7 @@ impl Audio for Vst2Audio {
             self.list.count = n as i32;
             self.inst.call(op::PROCESS_EVENTS, 0, 0, &mut *self.list as *mut EventList as *mut c_void, 0.0);
         }
-        match self.ins.len() {
-            0 => {}
-            1 => self.ins[0][..frames].iter_mut().enumerate().for_each(|(i, s)| *s = 0.5 * (input[0][i] + input[1][i])),
-            _ => {
-                self.ins[0][..frames].copy_from_slice(input[0]);
-                self.ins[1][..frames].copy_from_slice(input[1]);
-            }
-        }
+        crate::audio::fill(&mut self.ins, Some(input), frames);
         for o in &mut self.outs {
             o[..frames].fill(0.0);
         }
@@ -398,20 +424,7 @@ impl Audio for Vst2Audio {
         if let Some(f) = f {
             unsafe { f(self.inst.effect, self.in_ptrs.as_ptr(), self.out_ptrs.as_mut_ptr(), frames as i32) };
         }
-        match self.outs.len() {
-            0 => {
-                out_l.copy_from_slice(input[0]);
-                out_r.copy_from_slice(input[1]);
-            }
-            1 => {
-                out_l.copy_from_slice(&self.outs[0][..frames]);
-                out_r.copy_from_slice(&self.outs[0][..frames]);
-            }
-            _ => {
-                out_l.copy_from_slice(&self.outs[0][..frames]);
-                out_r.copy_from_slice(&self.outs[1][..frames]);
-            }
-        }
+        crate::audio::drain(Some(&self.outs[..]), input, [out_l, out_r], frames);
     }
 
     fn stop(&mut self) {

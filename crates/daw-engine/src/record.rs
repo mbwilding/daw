@@ -109,7 +109,8 @@ pub struct Capture {
     rolling: bool,
 }
 
-fn push(p: &mut rtrb::Producer<f32>, n: usize, it: impl Iterator<Item = f32>) -> bool {
+/// Write `n` samples in one go, or none when they don't all fit.
+pub(crate) fn push(p: &mut rtrb::Producer<f32>, n: usize, it: impl Iterator<Item = f32>) -> bool {
     match p.write_chunk_uninit(n) {
         Ok(chunk) => {
             chunk.fill_from_iter(it);

@@ -178,7 +178,7 @@ impl State {
     pub fn new_palette(&mut self) -> Option<PathBuf> {
         let dir = folder()?;
         std::fs::create_dir_all(&dir).ok()?;
-        let name = (1..).map(|k| if k == 1 { "My colours".to_string() } else { format!("My colours {k}") }).find(|n| !dir.join(format!("{n}.yaml")).exists())?;
+        let name = crate::dirs::free_name(&dir, "My colours", ".yaml", |k| format!("My colours {k}"));
         let file = dir.join(format!("{name}.yaml"));
         std::fs::write(&file, template()).ok()?;
         for (kind, source) in [(crate::shaders::Kind::Background, crate::shaders::AMBIENT), (crate::shaders::Kind::Meter, crate::shaders::METER)] {

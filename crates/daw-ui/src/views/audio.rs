@@ -5,7 +5,7 @@ use crate::kit::{self, label};
 use crate::theme::*;
 use daw_core::{AudioSettings, Ports, Settings};
 use daw_engine::{DeviceInfo, HostDevices, OutputDevice};
-use rune_ui::{El, PopupMenu, TextEdit, Tx, col, el, row, text, text_input};
+use rune_ui::{El, PopupMenu, TextEdit, col, row, text, text_input};
 
 pub struct AudioDialog {
     pub hosts: Vec<HostDevices>,
@@ -109,33 +109,62 @@ impl AudioDialog {
     }
 }
 
-fn picker(key: &str, value: String, options: Vec<(String, String)>, current: String, pick: fn(&mut AudioDialog, &str)) -> El {
-    if options.len() < 2 {
-        return row().key(key).w(280.0).h(32.0).px(10.0).center_y().radius(8.0).border(1.0, fg(0.06)).label(value.clone()).child(text(value).font(BODY).color(TEXT_2()).truncate());
+type Options = fn(&State, &AudioDialog) -> Vec<(String, String)>;
+
+/// A dropdown of `count` choices, or just the value when there's nothing else to pick.
+fn picker(key: &str, value: &str, count: usize, current: String, options: Options, pick: fn(&mut AudioDialog, &str)) -> El {
+    if count < 2 {
+        return row().key(key).w(280.0).h(32.0).px(10.0).center_y().radius(8.0).border(1.0, fg(0.06)).label(value).child(text(value).font(BODY).color(TEXT_2()).truncate());
     }
-    let anchor = key.to_string();
-    row()
-        .key(key)
-        .w(280.0)
-        .h(32.0)
-        .px(10.0)
-        .center_y()
-        .justify_between()
-        .radius(8.0)
-        .fill(fg(0.04))
-        .border(1.0, fg(0.1))
-        .hover_fill(fg(0.08))
-        .role("button")
-        .label(value.clone())
-        .child(text(value).font(BODY).color(TEXT()).truncate())
-        .child(kit::icon::CHEVRON_DOWN.el(12.0, DIM()))
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
-            tx.popup_menu(PopupMenu::picker(options.clone(), &current), anchor.clone(), move |s: &mut State, picked, _| {
-                if let (Some(id), Some(d)) = (picked, s.audio_dialog.as_mut()) {
-                    pick(d, id);
-                }
-            });
-        })
+    kit::picker(
+        key,
+        value,
+        280.0,
+        move |s: &State| PopupMenu::picker(s.audio_dialog.as_ref().map_or(Vec::new(), |d| options(s, d)), &current),
+        move |s: &mut State, id| {
+            if let Some(d) = s.audio_dialog.as_mut() {
+                pick(d, id);
+            }
+        },
+    )
+}
+
+fn hosts(_: &State, d: &AudioDialog) -> Vec<(String, String)> {
+    std::iter::once((DEFAULT.to_string(), "System default".to_string())).chain(d.hosts.iter().map(|h| (h.id.clone(), h.id.clone()))).collect()
+}
+
+fn devices(_: &State, d: &AudioDialog) -> Vec<(String, String)> {
+    std::iter::once((DEFAULT.to_string(), "System default".to_string())).chain(d.host().into_iter().flat_map(|h| &h.devices).map(|x| (x.id.clone(), x.name.clone()))).collect()
+}
+
+fn rates(_: &State, d: &AudioDialog) -> Vec<(String, String)> {
+    std::iter::once((DEFAULT.to_string(), "Device default".to_string())).chain(d.device().into_iter().flat_map(|x| &x.rates).map(|&r| (r.to_string(), super::render::khz(r)))).collect()
+}
+
+/// The sample rate the buffer's length in time is worked out at.
+fn rate(s: &State, d: &AudioDialog) -> u32 {
+    d.draft.sample_rate.or_else(|| s.engine.as_ref().map(|e| e.info().sample_rate)).unwrap_or(48_000)
+}
+
+fn buffer_range(d: &AudioDialog) -> (u32, u32) {
+    d.device().and_then(|x| x.buffer).unwrap_or((0, u32::MAX))
+}
+
+/// A buffer size and how long it lasts at `rate`.
+fn buffer_text(frames: u32, rate: u32) -> String {
+    format!("{frames} samples · {:.1} ms", frames as f32 / rate as f32 * 1000.0)
+}
+
+fn buffers(s: &State, d: &AudioDialog) -> Vec<(String, String)> {
+    let (lo, hi) = buffer_range(d);
+    let rate = rate(s, d);
+    buffer_sizes(lo, hi).into_iter().map(|b| (b.to_string(), buffer_text(b, rate))).collect()
+}
+
+const AHEADS: [u32; 4] = [0, 50, 100, 200];
+
+fn ahead_label(ms: u32) -> String {
+    if ms == 0 { "Off".to_string() } else { format!("{ms} ms") }
 }
 
 /// The buffer sizes to offer within the device's range: the usual powers of two, or the
@@ -150,10 +179,14 @@ fn buffer_sizes(lo: u32, hi: u32) -> Vec<u32> {
 }
 
 /// How many channels to offer, all of them or the first few.
-fn count_picker(key: &str, total: usize, count: Option<u16>, pick: fn(&mut AudioDialog, &str)) -> El {
+fn count_picker(key: &str, total: usize, count: Option<u16>, input: bool, pick: fn(&mut AudioDialog, &str)) -> El {
     let shown = count.map_or(format!("All ({total})"), |c| (c as usize).min(total).to_string());
-    let options = std::iter::once(("all".to_string(), format!("All ({total})"))).chain((1..total).map(|n| (n.to_string(), n.to_string()))).collect();
-    picker(key, shown, options, count.map_or("all".into(), |c| c.to_string()), pick)
+    let options: Options = if input { |_, d| counts(d.channels.as_ref().map_or(0, |c| c.in_total)) } else { |_, d| counts(d.channels.as_ref().map_or(0, |c| c.out_total)) };
+    picker(key, &shown, total, count.map_or("all".into(), |c| c.to_string()), options, pick)
+}
+
+fn counts(total: usize) -> Vec<(String, String)> {
+    std::iter::once(("all".to_string(), format!("All ({total})"))).chain((1..total).map(|n| (n.to_string(), n.to_string()))).collect()
 }
 
 /// The running device's channels: how many to offer, and a name for each.
@@ -193,12 +226,12 @@ fn channels(c: &Channels) -> El {
     let mut out = col()
         .gap(10.0)
         .child(row().justify_between().center_y().child(label(&format!("Channels of {}", c.device))).child(toggle))
-        .children((c.in_total > 0).then(|| field("Inputs", count_picker("audio-in-count", c.in_total, c.in_count, |d, id| {
+        .children((c.in_total > 0).then(|| field("Inputs", count_picker("audio-in-count", c.in_total, c.in_count, true, |d, id| {
             if let Some(c) = d.channels.as_mut() {
                 c.in_count = id.parse().ok();
             }
         }))))
-        .child(field("Outputs", count_picker("audio-out-count", c.out_total, c.out_count, |d, id| {
+        .child(field("Outputs", count_picker("audio-out-count", c.out_total, c.out_count, false, |d, id| {
             if let Some(c) = d.channels.as_mut() {
                 c.out_count = id.parse().ok();
             }
@@ -220,7 +253,7 @@ fn channels(c: &Channels) -> El {
 }
 
 fn field(name: &str, control: El) -> El {
-    row().w_full().gap(16.0).center_y().justify_between().child(text(name.to_string()).font(BODY).color(TEXT_2())).child(control)
+    kit::field::labelled(name, 16.0, control)
 }
 
 const DEFAULT: &str = "default";
@@ -228,20 +261,15 @@ const DEFAULT: &str = "default";
 pub fn view(s: &State, d: &AudioDialog) -> El {
     let host = d.host();
     let device = d.device();
-    let hosts: Vec<(String, String)> = std::iter::once((DEFAULT.to_string(), "System default".to_string())).chain(d.hosts.iter().map(|h| (h.id.clone(), h.id.clone()))).collect();
-    let devices: Vec<(String, String)> = std::iter::once((DEFAULT.to_string(), "System default".to_string())).chain(host.into_iter().flat_map(|h| &h.devices).map(|x| (x.id.clone(), x.name.clone()))).collect();
-    let rates: Vec<(String, String)> = std::iter::once((DEFAULT.to_string(), "Device default".to_string())).chain(device.into_iter().flat_map(|x| &x.rates).map(|r| (r.to_string(), format!("{:.1} kHz", *r as f32 / 1000.0)))).collect();
-    let rate = d.draft.sample_rate.or_else(|| s.engine.as_ref().map(|e| e.info().sample_rate)).unwrap_or(48_000);
-    let (lo, hi) = device.and_then(|x| x.buffer).unwrap_or((0, u32::MAX));
-    let sizes = buffer_sizes(lo, hi);
-    let buffers: Vec<(String, String)> = sizes.iter().map(|&b| (b.to_string(), format!("{b} samples · {:.1} ms", b as f32 / rate as f32 * 1000.0))).collect();
+    let rate = rate(s, d);
+    let (lo, hi) = buffer_range(d);
 
     let host_name = d.draft.host.clone().unwrap_or_else(|| format!("System default ({})", host.map_or("none", |h| h.id.as_str())));
     let device_name = match &d.draft.device {
         Some(_) => device.map_or("Not connected".to_string(), |x| x.name.clone()),
         None => format!("System default ({})", device.map_or("none", |x| x.name.as_str())),
     };
-    let rate_name = d.draft.sample_rate.map_or("Device default".to_string(), |r| format!("{:.1} kHz", r as f32 / 1000.0));
+    let rate_name = d.draft.sample_rate.map_or("Device default".to_string(), super::render::khz);
     let buffer = d.draft.buffer.unwrap_or(256).clamp(lo, hi);
     let asio = host.is_some_and(|h| h.id == "ASIO");
     let panel = asio && s.engine.as_ref().is_some_and(|e| e.has_driver_panel());
@@ -250,10 +278,8 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
         (true, false) => format!("The driver sets the buffer size, {buffer} samples now. Apply, then change it in its settings."),
         _ => format!("This device sets its own buffer size of {buffer} samples."),
     });
-    let buffer_name = format!("{buffer} samples · {:.1} ms", buffer as f32 / rate as f32 * 1000.0);
-    let ahead_label = |ms: u32| if ms == 0 { "Off".to_string() } else { format!("{ms} ms") };
+    let buffer_name = buffer_text(buffer, rate);
     let ahead = d.draft.ahead_ms.unwrap_or(0);
-    let aheads: Vec<(String, String)> = [0u32, 50, 100, 200].into_iter().map(|ms| (ms.to_string(), ahead_label(ms))).collect();
 
     let running = match s.engine.as_ref() {
         Some(e) if e.info().error.is_none() => format!("Running: {} on {}", e.info().name, e.info().host),
@@ -262,43 +288,30 @@ pub fn view(s: &State, d: &AudioDialog) -> El {
     };
     let note = s.engine.as_ref().and_then(|e| e.info().note.clone());
 
-    let card = col()
-        .key("audio-dialog")
-        .w(480.0)
-        .padding(20.0)
+    let card = kit::dialog::<State>("audio-dialog", "Audio device", 480.0, 20.0)
         .gap(14.0)
-        .radius(14.0)
-        .fill(PANEL().alpha(0.97))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label("Audio device")
-        .on_press(|_: &mut State| {})
         .child(text("Audio device").font(TITLE).color(TEXT()))
         .child(label("Output"))
-        .child(field("Audio system", picker("audio-host", host_name, hosts, d.draft.host.clone().unwrap_or(DEFAULT.into()), |d, id| {
+        .child(field("Audio system", picker("audio-host", &host_name, d.hosts.len() + 1, d.draft.host.clone().unwrap_or(DEFAULT.into()), hosts, |d, id| {
             d.draft.host = (id != DEFAULT).then(|| id.to_string());
             d.draft.device = None;
         })))
-        .child(field("Device", picker("audio-device", device_name, devices, d.draft.device.clone().unwrap_or(DEFAULT.into()), |d, id| d.draft.device = (id != DEFAULT).then(|| id.to_string()))))
-        .child(field("Sample rate", picker("audio-rate", rate_name, rates, d.draft.sample_rate.map_or(DEFAULT.into(), |r| r.to_string()), |d, id| d.draft.sample_rate = id.parse().ok())))
-        .child(field("Buffer size", picker("audio-buffer", buffer_name, buffers, buffer.to_string(), |d, id| d.draft.buffer = id.parse().ok())))
-        .child(field("Work ahead", picker("audio-ahead", ahead_label(ahead), aheads, ahead.to_string(), |d, id| d.draft.ahead_ms = id.parse().ok().filter(|&ms: &u32| ms > 0))))
+        .child(field("Device", picker("audio-device", &device_name, host.map_or(0, |h| h.devices.len()) + 1, d.draft.device.clone().unwrap_or(DEFAULT.into()), devices, |d, id| d.draft.device = (id != DEFAULT).then(|| id.to_string()))))
+        .child(field("Sample rate", picker("audio-rate", &rate_name, device.map_or(0, |x| x.rates.len()) + 1, d.draft.sample_rate.map_or(DEFAULT.into(), |r| r.to_string()), rates, |d, id| d.draft.sample_rate = id.parse().ok())))
+        .child(field("Buffer size", picker("audio-buffer", &buffer_name, buffer_sizes(lo, hi).len(), buffer.to_string(), buffers, |d, id| d.draft.buffer = id.parse().ok())))
+        .child(field("Work ahead", picker("audio-ahead", &ahead_label(ahead), AHEADS.len(), ahead.to_string(), |_, _| AHEADS.into_iter().map(|ms| (ms.to_string(), ahead_label(ms))).collect(), |d, id| d.draft.ahead_ms = id.parse().ok().filter(|&ms: &u32| ms > 0))))
         .children(d.channels.as_ref().map(channels))
         .child(text(running).font(SMALL).color(DIM()))
         .children(note.map(|n| text(format!("Note: {n}")).font(SMALL).color(AMBER_TEXT())))
         .children(fixed.map(|f| text(f).font(SMALL).color(DIM()).wrap().max_w(440.0)))
         .children(panel.then(|| row().child(kit::text_button("audio-driver-panel", "Driver settings", None).on_press(|s: &mut State| s.open_driver_panel()))))
         .child(text("Smaller buffers lower latency but need more CPU headroom. Working ahead plays heavy sessions without dropouts while nothing is armed, at the cost of controls taking that long to be heard. Changing the sample rate reloads audio files.").font(SMALL).color(GHOST()).wrap().max_w(440.0))
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .justify_end()
-                .child(kit::text_button("audio-cancel", "Cancel", None).on_press(|s: &mut State| s.audio_dialog = None))
-                .child(kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())),
-        );
-    el().key("audio-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.audio_dialog = None).child(card)
+        .child(kit::dialog_actions([kit::cancel("audio-cancel", close), kit::text_button("audio-apply", "Apply", Some(CYAN())).on_press(|s: &mut State| s.apply_audio())]));
+    kit::scrim("audio-scrim", card, close)
+}
+
+fn close(s: &mut State) {
+    s.audio_dialog = None;
 }
 
 #[cfg(test)]

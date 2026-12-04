@@ -6,7 +6,10 @@ use crate::kit::{self, card, caption, icon, stat};
 use crate::theme::*;
 use super::devices;
 use rune_ui::{El, TextEdit, Tx, col, row, text};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::SystemTime;
@@ -52,6 +55,38 @@ pub struct Browser {
     /// Every audio file and project under the places, found in the background.
     pub index: Option<Arc<Vec<Entry>>>,
     indexing: Option<Receiver<Vec<Entry>>>,
+    /// Bumped whenever `entries` changes, so what's drawn from them can be kept.
+    generation: u64,
+    cache: RefCell<Cache>,
+}
+
+/// The index the browser has found.
+type Index = Arc<Vec<Entry>>;
+
+/// What the browser worked out last, kept until what it came from changes.
+#[derive(Default)]
+struct Cache {
+    projects: Option<(Index, Rc<[Entry]>)>,
+    found: Option<(FoundKey, Rc<Found>)>,
+    recent: Option<(Vec<PathBuf>, Rc<[Entry]>)>,
+}
+
+/// What a search's results depend on.
+struct FoundKey {
+    query: String,
+    generation: u64,
+    index: Option<Arc<Vec<Entry>>>,
+    devices: Rc<[devices::Device]>,
+}
+
+impl FoundKey {
+    fn same(&self, query: &str, generation: u64, index: Option<&Arc<Vec<Entry>>>, devices: &Rc<[devices::Device]>) -> bool {
+        self.query == query && self.generation == generation && Rc::ptr_eq(&self.devices, devices) && match (&self.index, index) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Audio files and projects under `roots`, skipping hidden folders and ones full of other
@@ -205,7 +240,7 @@ fn listable(path: &Path, dir: bool) -> bool {
 
 impl Browser {
     pub fn new() -> Self {
-        let mut b = Self { dir: None, entries: Vec::new(), selected: None, search: TextEdit::new(""), error: None, tab: Tab::Media, device: None, index: None, indexing: None };
+        let mut b = Self { dir: None, entries: Vec::new(), selected: None, search: TextEdit::new(""), error: None, tab: Tab::Media, device: None, index: None, indexing: None, generation: 0, cache: RefCell::default() };
         if let Some((_, p)) = places().into_iter().next() {
             b.go(p);
         }
@@ -213,6 +248,7 @@ impl Browser {
     }
 
     pub fn go(&mut self, dir: PathBuf) {
+        self.generation += 1;
         self.entries.clear();
         self.error = None;
         match std::fs::read_dir(&dir) {
@@ -225,7 +261,7 @@ impl Browser {
                         self.entries.push(Entry { path, name, dir: meta.is_dir(), size: meta.len(), modified: meta.modified().ok() });
                     }
                 }
-                self.entries.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+                self.entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
                 self.entries.truncate(LIMIT);
             }
             Err(e) => self.error = Some(e.to_string()),
@@ -265,28 +301,77 @@ impl Browser {
     }
 
     /// Project files under the places, newest first.
-    pub fn projects(&self) -> Vec<Entry> {
-        let mut p: Vec<Entry> = self.index.iter().flat_map(|i| i.iter()).filter(|e| e.project()).cloned().collect();
+    pub fn projects(&self) -> Rc<[Entry]> {
+        let Some(index) = &self.index else { return Rc::from([]) };
+        let mut cache = self.cache.borrow_mut();
+        if let Some((from, p)) = &cache.projects
+            && Arc::ptr_eq(from, index)
+        {
+            return p.clone();
+        }
+        let mut p: Vec<Entry> = index.iter().filter(|e| e.project()).cloned().collect();
         p.sort_by_key(|e| std::cmp::Reverse(e.modified));
+        let p: Rc<[Entry]> = p.into();
+        cache.projects = Some((index.clone(), p.clone()));
         p
     }
 
     /// Everything matching `q`: this folder's entries before the rest of the index.
     pub fn find(&self, s: &State, q: &str) -> Found {
+        self.search_with(&devices::all(s), q)
+    }
+
+    fn search_with(&self, all: &[devices::Device], q: &str) -> Found {
         let w = words(q);
         let mut media: Vec<Entry> = self.entries.iter().filter(|e| !e.project() && hit(&e.name, &w)).cloned().collect();
+        let here: HashSet<PathBuf> = media.iter().map(|m| m.path.clone()).collect();
         for e in self.index.iter().flat_map(|i| i.iter()) {
             if media.len() >= FOUND_MAX {
                 break;
             }
-            if !e.project() && hit(&e.name, &w) && !media.iter().any(|m| m.path == e.path) {
+            if !e.project() && hit(&e.name, &w) && !here.contains(&e.path) {
                 media.push(e.clone());
             }
         }
         media.truncate(FOUND_MAX);
-        let devices = devices::all(s).into_iter().filter(|d| d.matches(&w)).take(FOUND_MAX).collect();
-        let projects = self.projects().into_iter().filter(|e| hit(&e.name, &w)).take(FOUND_MAX).collect();
+        let devices = all.iter().filter(|d| d.matches(&w)).take(FOUND_MAX).cloned().collect();
+        let projects = self.projects().iter().filter(|e| hit(&e.name, &w)).take(FOUND_MAX).cloned().collect();
         Found { media, devices, projects }
+    }
+
+    /// [`Browser::find`], worked out again only when the search, the folder, the index or the
+    /// plugins change.
+    fn found(&self, s: &State, q: &str) -> Rc<Found> {
+        let all = devices::all(s);
+        if let Some((key, found)) = &self.cache.borrow().found
+            && key.same(q, self.generation, self.index.as_ref(), &all)
+        {
+            return found.clone();
+        }
+        let found = Rc::new(self.search_with(&all, q));
+        self.cache.borrow_mut().found = Some((FoundKey { query: q.to_string(), generation: self.generation, index: self.index.clone(), devices: all }, found.clone()));
+        found
+    }
+
+    /// The recent projects that are still there, newest first, looked for again only when
+    /// the list changes.
+    fn recent(&self, list: &[PathBuf]) -> Rc<[Entry]> {
+        let mut cache = self.cache.borrow_mut();
+        if let Some((from, r)) = &cache.recent
+            && from.as_slice() == list
+        {
+            return r.clone();
+        }
+        let r: Rc<[Entry]> = list
+            .iter()
+            .filter_map(|p| {
+                let meta = std::fs::metadata(p).ok().filter(|m| m.is_file())?;
+                let name = p.file_name()?.to_string_lossy().into_owned();
+                Some(Entry { path: p.clone(), name, dir: false, size: meta.len(), modified: meta.modified().ok() })
+            })
+            .collect();
+        cache.recent = Some((list.to_vec(), r.clone()));
+        r
     }
 }
 
@@ -429,7 +514,7 @@ fn searching(b: &Browser) -> Option<El> {
 
 fn results(s: &State, q: &str) -> El {
     let b = &s.browser;
-    let found = b.find(s, q);
+    let found = b.found(s, q);
     let rows = |es: &[Entry]| es.iter().map(|e| entry_row(e, b.selected.as_ref() == Some(&e.path), s.previewing(&e.path), true)).collect::<Vec<_>>();
     let sounds = section("Sounds", rows(&found.media));
     let plugins = section("Effects and instruments", found.devices.iter().map(|d| devices::row_el(s, d)).collect());
@@ -458,23 +543,10 @@ fn plugins(s: &State) -> El {
     )
 }
 
-/// The recent projects that are still there, newest first.
-fn recent(s: &State) -> Vec<Entry> {
-    s.settings
-        .recent
-        .iter()
-        .filter_map(|p| {
-            let meta = std::fs::metadata(p).ok().filter(|m| m.is_file())?;
-            let name = p.file_name()?.to_string_lossy().into_owned();
-            Some(Entry { path: p.clone(), name, dir: false, size: meta.len(), modified: meta.modified().ok() })
-        })
-        .collect()
-}
-
 fn projects(s: &State) -> El {
     let b = &s.browser;
     let row_for = |e: &Entry| entry_row(e, b.selected.as_ref() == Some(&e.path), false, true);
-    let recent = recent(s);
+    let recent = b.recent(&s.settings.recent);
     let found: Vec<El> = b.projects().iter().filter(|e| !recent.iter().any(|r| r.path == e.path)).map(row_for).collect();
     let recent: Vec<El> = recent.iter().map(row_for).collect();
     let body = if recent.is_empty() && found.is_empty() && !b.indexing() {
@@ -502,7 +574,7 @@ pub fn view(s: &State) -> El {
         )
         .child(tabs(b.tab));
     let panel = col().key("browser").w(s.settings.sizes.browser()).h_full().gap(14.0).padding(14.0).fill(SIDE().alpha(0.72)).child(top);
-    let device_card = || b.device.as_ref().and_then(|k| devices::all(s).into_iter().find(|d| &d.kind == k)).map(|d| devices::card(s, &d));
+    let device_card = || b.device.as_ref().and_then(|k| devices::all(s).iter().find(|d| &d.kind == k).map(|d| devices::card(s, d)));
     if !q.is_empty() {
         return panel.child(results(s, &q)).children(device_card());
     }
@@ -527,13 +599,16 @@ pub fn view(s: &State) -> El {
         .center_y()
         .child(caption(&current.as_ref().map(|d| d.file_name().map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "Files".into())).grow(1.0).min_w(0.0).truncate())
         .children(up.map(|p| kit::ghost_button("browser-up", icon::UP, 24.0, "Up one folder").on_press(move |s: &mut State| s.browser.go(p.clone()))));
-    let list: Vec<El> = b.entries.iter().map(|e| entry_row(e, b.selected.as_ref() == Some(&e.path), s.previewing(&e.path), false)).collect();
     let body = if let Some(err) = &b.error {
         kit::empty_state(icon::FOLDER, "Can't read this folder", err)
-    } else if list.is_empty() {
+    } else if b.entries.is_empty() {
         kit::empty_state(icon::WAVE, "No audio here", "Audio files and projects in this folder show up here.")
     } else {
-        col().gap(2.0).children(list)
+        let selected = b.selected.as_ref().and_then(|p| b.entries.iter().position(|e| &e.path == p));
+        let playing = b.entries.iter().position(|e| s.previewing(&e.path));
+        crate::theme::memo("browser-entries", (b.generation, selected, playing), || {
+            col().gap(2.0).children(b.entries.iter().enumerate().map(|(k, e)| entry_row(e, selected == Some(k), playing == Some(k), false)))
+        })
     };
     let mut panel = panel
         .child(places)

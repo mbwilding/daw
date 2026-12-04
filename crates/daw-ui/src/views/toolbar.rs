@@ -61,11 +61,11 @@ fn transport(s: &State) -> El {
 
 fn time(s: &State) -> El {
     let t = &s.project.tempo;
-    let points = t.points();
-    let index = points.partition_point(|p| p.at <= t.qn_at(s.cursor)).saturating_sub(1);
+    let qn = t.qn_at(s.cursor);
+    let index = t.points().take_while(|p| p.at <= qn).count().saturating_sub(1);
     let (num, den) = t.signature(t.to_bars(s.cursor).floor());
     let tempo_face = col().gap(4.0).child(text(format!("{:.2}", t.bpm_at(s.cursor))).font(MONO_MID).color(TEXT())).child(text(format!("BPM · {num}/{den}")).font(TINY).color(FAINT()));
-    let bpm = points[index].value;
+    let bpm = t.points().nth(index).map_or(t.bpm, |p| p.value);
     row()
         .gap(16.0)
         .py(7.0)
@@ -78,7 +78,7 @@ fn time(s: &State) -> El {
         .child(vrule(34.0))
         .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", move |s: &mut State, bpm, g| {
             let mut t = s.project.tempo.clone();
-            let mut points = t.points();
+            let mut points: Vec<_> = t.points().collect();
             if let Some(p) = points.get_mut(index) {
                 p.value = bpm;
             }

@@ -73,25 +73,11 @@ fn chunks(tags: &[(&str, String)], cues: &[Cue]) -> Vec<u8> {
         b
     }
     let mut out = Vec::new();
-    let info: Vec<(&[u8; 4], &String)> = tags
-        .iter()
-        .filter_map(|(k, v)| {
-            let id: &[u8; 4] = match *k {
-                "title" => b"INAM",
-                "artist" => b"IART",
-                "album" => b"IPRD",
-                "genre" => b"IGNR",
-                "date" => b"ICRD",
-                "comment" => b"ICMT",
-                _ => return None,
-            };
-            Some((id, v))
-        })
-        .collect();
-    if !info.is_empty() {
+    let mut info = crate::known_tags(tags).peekable();
+    if info.peek().is_some() {
         let mut body = b"INFO".to_vec();
-        for (id, v) in info {
-            chunk(&mut body, id, &text(v));
+        for (tag, v) in info {
+            chunk(&mut body, tag.riff, &text(v));
         }
         chunk(&mut out, b"LIST", &body);
     }

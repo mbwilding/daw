@@ -320,6 +320,23 @@ impl Modulator {
         [v, 0.0]
     }
 
+    /// Whether [`Modulator::apply`] would give other than `running`, what it gave `base`
+    /// last, comparing only the parameters its slots move.
+    pub fn moves(&self, base: &Builtin, running: &Builtin) -> bool {
+        let params = base.params();
+        self.m.slots.iter().any(|slot| {
+            let ModTarget::Param(i) = slot.target else { return false };
+            let (Some(p), Some(mut v)) = (params.get(i as usize), base.get(i as usize)) else { return false };
+            for (k, s) in self.m.slots.iter().enumerate().filter(|(_, s)| s.target == slot.target) {
+                let by = self.amounts[k] * self.out[s.source as usize % SOURCES][s.output as usize & 1];
+                if by != 0.0 {
+                    v = p.denormalise(p.normalise(v) + by).clamp(p.min, p.max);
+                }
+            }
+            running.get(i as usize) != Some(v)
+        })
+    }
+
     /// `base` with every slot's movement added, along each parameter's own scale.
     pub fn apply(&self, base: &Builtin) -> Builtin {
         let mut b = *base;

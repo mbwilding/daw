@@ -7,6 +7,29 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const PREFERRED_FRAMES: u32 = 256;
+
+/// `$build::<T>(..)` with `T` the sample type of `$format`, or an error naming `$what`.
+macro_rules! by_format {
+    ($format:expr, $what:literal, $build:ident($($arg:expr),* $(,)?)) => {
+        match $format {
+            SampleFormat::F32 => $build::<f32>($($arg),*),
+            SampleFormat::I16 => $build::<i16>($($arg),*),
+            SampleFormat::U16 => $build::<u16>($($arg),*),
+            SampleFormat::I32 => $build::<i32>($($arg),*),
+            SampleFormat::I24 => $build::<cpal::I24>($($arg),*),
+            SampleFormat::F64 => $build::<f64>($($arg),*),
+            f => Err(format!(concat!("unsupported ", $what, " {}"), f)),
+        }
+    };
+}
+
+/// Copy samples into another sample format.
+#[inline]
+fn convert<'a, S: Copy + 'a, D: FromSample<S>>(dst: &mut [D], src: impl IntoIterator<Item = &'a S>) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d = D::from_sample_(*s);
+    }
+}
 const NULL_FRAMES: usize = 256;
 
 #[derive(Clone, Debug)]
@@ -246,15 +269,7 @@ pub(crate) fn open(probe: &Probe, slot: &Slot, shared: Arc<Shared>, ahead_ms: u3
 
 fn build_any(probe: &Probe, config: cpal::StreamConfig, slot: &Slot, shared: Arc<Shared>, ahead: Option<AheadReader>) -> Result<cpal::Stream, String> {
     let channels = probe.config.channels() as usize;
-    match probe.config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&probe.device, config, channels, slot.clone(), shared, ahead),
-        SampleFormat::I16 => build::<i16>(&probe.device, config, channels, slot.clone(), shared, ahead),
-        SampleFormat::U16 => build::<u16>(&probe.device, config, channels, slot.clone(), shared, ahead),
-        SampleFormat::I32 => build::<i32>(&probe.device, config, channels, slot.clone(), shared, ahead),
-        SampleFormat::I24 => build::<cpal::I24>(&probe.device, config, channels, slot.clone(), shared, ahead),
-        SampleFormat::F64 => build::<f64>(&probe.device, config, channels, slot.clone(), shared, ahead),
-        f => Err(format!("unsupported sample format {f}")),
-    }
+    by_format!(probe.config.sample_format(), "sample format", build(&probe.device, config, channels, slot.clone(), shared, ahead))
 }
 
 impl AheadReader {
@@ -278,9 +293,7 @@ impl AheadReader {
             && let Ok(c) = self.ring.read_chunk(n * channels)
         {
             let (a, b) = c.as_slices();
-            for (d, s) in out.iter_mut().zip(a.iter().chain(b)) {
-                *d = T::from_sample(*s);
-            }
+            convert(out, a.iter().chain(b));
             c.commit_all();
             self.read += n as u64;
         }
@@ -319,15 +332,7 @@ pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, capture:
         stream_config.buffer_size = cpal::BufferSize::Fixed(probe.buffer.clamp(*min, *max));
     }
     let channels = config.channels() as usize;
-    let stream = match config.sample_format() {
-        SampleFormat::F32 => build_input::<f32>(&device, stream_config, channels, capture, shared, rate),
-        SampleFormat::I16 => build_input::<i16>(&device, stream_config, channels, capture, shared, rate),
-        SampleFormat::U16 => build_input::<u16>(&device, stream_config, channels, capture, shared, rate),
-        SampleFormat::I32 => build_input::<i32>(&device, stream_config, channels, capture, shared, rate),
-        SampleFormat::I24 => build_input::<cpal::I24>(&device, stream_config, channels, capture, shared, rate),
-        SampleFormat::F64 => build_input::<f64>(&device, stream_config, channels, capture, shared, rate),
-        f => Err(format!("unsupported input sample format {f}")),
-    }?;
+    let stream = by_format!(config.sample_format(), "input sample format", build_input(&device, stream_config, channels, capture, shared, rate))?;
     stream.play().map_err(|e| e.to_string())?;
     let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default input".into());
     Ok((stream, InputInfo { name, channels: config.channels(), note }))
@@ -349,9 +354,7 @@ where
                     let mut done = 0usize;
                     for chunk in data.chunks(scratch.len()) {
                         let buf = &mut scratch[..chunk.len()];
-                        for (d, s) in buf.iter_mut().zip(chunk) {
-                            *d = f32::from_sample_(*s);
-                        }
+                        convert(buf, chunk);
                         let at = captured + (done as f64 * 1e9 / rate as f64) as i64;
                         capture.input(buf, channels, || shared.anchor.get().map(|(pos, played)| pos + ((at - played as i64) as f64 * 1e-9 * rate as f64).round() as i64));
                         done += chunk.len() / channels;
@@ -429,9 +432,7 @@ impl Feeder {
                 let buf = &mut scratch[..chunk.len()];
                 p.process(buf, channels);
                 from.get_or_insert(p.transport().1);
-                for (d, s) in chunk.iter_mut().zip(buf.iter()) {
-                    *d = T::from_sample(*s);
-                }
+                convert(chunk, buf.iter());
             }
             if let (true, Some(from)) = (p.transport().0, from) {
                 shared.anchor.set(from, starts);

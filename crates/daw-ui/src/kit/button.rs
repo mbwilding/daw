@@ -1,11 +1,20 @@
 use super::icon::Icon;
 use crate::theme::*;
 use rune_ui::{Color, El, row, text};
+use std::borrow::Cow;
+
+/// Names a control for screen readers and its tooltip, copying nothing for a literal.
+fn named(e: El, aria: impl Into<Cow<'static, str>>) -> El {
+    match aria.into() {
+        Cow::Borrowed(a) => e.label_static(a).help(a),
+        Cow::Owned(a) => e.help(a.clone()).label(a),
+    }
+}
 
 /// A square transport-style button. `accent` lights it up in that colour.
-pub fn icon_button(key: &str, icon: Icon, size: [f32; 2], accent: Option<Color>, aria: &str) -> El {
+pub fn icon_button(key: &str, icon: Icon, size: [f32; 2], accent: Option<Color>, aria: impl Into<Cow<'static, str>>) -> El {
     let tint = accent.map(|c| c.mix(TEXT(), 0.4)).unwrap_or(TEXT_2());
-    base(key, size, accent).label(aria).help(aria).child(icon.el(16.0, tint))
+    named(base(key, size, accent), aria).child(icon.el(16.0, tint))
 }
 
 /// A text button. `accent` fills it with a soft tint of that colour.
@@ -28,8 +37,8 @@ pub fn text_button(key: &str, label: &str, accent: Option<Color>) -> El {
 }
 
 /// A quiet icon button for headers and toolbars.
-pub fn ghost_button(key: &str, icon: Icon, size: f32, aria: &str) -> El {
-    row()
+pub fn ghost_button(key: &str, icon: Icon, size: f32, aria: impl Into<Cow<'static, str>>) -> El {
+    let b = row()
         .key(key)
         .size(size, size)
         .center()
@@ -39,14 +48,13 @@ pub fn ghost_button(key: &str, icon: Icon, size: f32, aria: &str) -> El {
         .fill(fg(0.04))
         .border(1.0, fg(0.08))
         .hover_fill(fg(0.09))
-        .label(aria)
-        .help(aria)
-        .child(icon.el(size * 0.5, TEXT_2()))
+        .child(icon.el(size * 0.5, TEXT_2()));
+    named(b, aria)
 }
 
 /// A small latching toggle such as record arm, mute or solo.
-pub fn chip(key: &str, label: &str, on: bool, color: Color, aria: &str, w: f32) -> El {
-    row()
+pub fn chip(key: &str, label: &str, on: bool, color: Color, aria: impl Into<Cow<'static, str>>, w: f32) -> El {
+    let c = row()
         .key(key)
         .size(w, 24.0)
         .center()
@@ -57,9 +65,8 @@ pub fn chip(key: &str, label: &str, on: bool, color: Color, aria: &str, w: f32) 
         .border(1.0, if on { color } else { fg(0.1) })
         .hover_fill(if on { color.mix(TEXT(), 0.15) } else { fg(0.08) })
         .box_shadow(glow(color, if on { 10.0 } else { 0.0 }, if on { 0.45 } else { 0.0 }))
-        .label(aria)
-        .help(aria)
-        .child(text(label).font(MONO).color(if on { INK() } else { DIM() }))
+        .child(text(label).font(MONO).color(if on { INK() } else { DIM() }));
+    named(c, aria)
 }
 
 fn base(key: &str, [w, h]: [f32; 2], accent: Option<Color>) -> El {

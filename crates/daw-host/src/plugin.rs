@@ -5,6 +5,7 @@ use crate::editor::Window;
 use crate::queue::{self, MainEnd};
 use crate::{Driver, Error, Format, ParamInfo, PluginInfo, Result, err, threads};
 use daw_core::plugin::{Blob, Params, PluginRef, param_names};
+use std::collections::HashMap;
 
 pub struct Plugin {
     info: PluginInfo,
@@ -14,6 +15,9 @@ pub struct Plugin {
     pending: Vec<(u32, f64)>,
     params: Vec<ParamInfo>,
     names: Vec<String>,
+    /// Where each parameter is in `params`, by its id and by its name.
+    by_id: HashMap<u32, usize>,
+    by_name: HashMap<String, usize>,
     values: Vec<f64>,
     dirty: bool,
     /// The values the project last held, to tell what someone else changed.
@@ -60,7 +64,7 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
+        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
         p.refresh();
         p
     }
@@ -96,6 +100,8 @@ impl Plugin {
     pub fn refresh(&mut self) {
         self.params = self.driver.params();
         self.names = param_names(self.params.iter().map(|p| (p.id, p.name.as_str())));
+        self.by_id = self.params.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+        self.by_name = self.names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
         self.values = self.params.iter().map(|p| self.driver.value(p.id).unwrap_or(p.default)).collect();
     }
 
@@ -113,7 +119,7 @@ impl Plugin {
     /// Set a parameter by its id as automation plays, without marking the plugin changed.
     /// Returns whether the plugin has that parameter.
     pub fn automate_id(&mut self, id: u32, value: f64) -> bool {
-        let Some(index) = self.params.iter().position(|p| p.id == id) else { return false };
+        let Some(&index) = self.by_id.get(&id) else { return false };
         if (self.values[index] - value).abs() > 1e-9 {
             self.automate(index, value);
         }
@@ -144,7 +150,7 @@ impl Plugin {
         }
         self.refresh();
         for (name, v) in &r.params.0 {
-            let Some(i) = self.names.iter().position(|n| n == name) else { continue };
+            let Some(&i) = self.by_name.get(name) else { continue };
             let span = (self.params[i].max - self.params[i].min).abs().max(1e-9);
             if (self.values[i] - v).abs() > span * 1e-5 {
                 self.set(i, *v);
@@ -161,11 +167,13 @@ impl Plugin {
         if self.dirty || r.params == self.known {
             return;
         }
+        let old = std::mem::take(&mut self.known);
+        let known: HashMap<&str, f64> = old.0.iter().map(|(n, v)| (n.as_str(), *v)).collect();
         for (name, v) in &r.params.0 {
-            if self.known.get(name).is_some_and(|k| (k - v).abs() < 1e-9) {
+            if known.get(name.as_str()).is_some_and(|k| (k - v).abs() < 1e-9) {
                 continue;
             }
-            if let Some(i) = self.names.iter().position(|n| n == name) {
+            if let Some(&i) = self.by_name.get(name) {
                 self.automate(i, *v);
             }
         }
@@ -251,7 +259,7 @@ impl Plugin {
     }
 
     fn note(&mut self, id: u32, v: f64) -> bool {
-        match self.params.iter().position(|p| p.id == id) {
+        match self.by_id.get(&id).copied() {
             Some(i) if self.values[i] != v => {
                 self.values[i] = v;
                 true

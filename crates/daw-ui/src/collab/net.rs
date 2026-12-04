@@ -124,13 +124,17 @@ pub fn decode(buf: &mut Vec<u8>) -> io::Result<Option<Packet>> {
     if buf.len() < 4 + len {
         return Ok(None);
     }
-    let frame: Vec<u8> = buf.drain(..4 + len).skip(4).collect();
-    let jl = u32::from_be_bytes(frame[..4].try_into().expect("four")) as usize;
-    if 4 + jl > frame.len() {
+    let mut rest = Vec::with_capacity(buf.capacity());
+    rest.extend_from_slice(&buf[4 + len..]);
+    let mut frame = std::mem::replace(buf, rest);
+    frame.truncate(4 + len);
+    let jl = u32::from_be_bytes(frame[4..8].try_into().expect("four")) as usize;
+    if 8 + jl > frame.len() {
         return Err(bad("a broken message"));
     }
-    let msg: Msg = serde_json::from_slice(&frame[4..4 + jl]).map_err(bad)?;
-    Ok(Some((msg, frame[4 + jl..].to_vec())))
+    let msg: Msg = serde_json::from_slice(&frame[8..8 + jl]).map_err(bad)?;
+    frame.drain(..8 + jl);
+    Ok(Some((msg, frame)))
 }
 
 fn writer(mut s: TcpStream, t: Arc<StatelessTransportState>, ctrl: Receiver<Packet>, bulk: Receiver<Packet>) {
@@ -261,7 +265,7 @@ fn free(dir: &std::path::Path, name: &str) -> PathBuf {
     let p = std::path::Path::new(&name);
     let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.trim_matches('.').is_empty()).unwrap_or_else(|| "file".into());
     let ext = p.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (1..).map(|n| dir.join(if n == 1 { format!("{stem}{ext}") } else { format!("{stem} ({n}){ext}") })).find(|c| !c.exists()).expect("a free name")
+    dir.join(format!("{}{ext}", crate::dirs::free_name(dir, &stem, &ext, |n| format!("{stem} ({n})"))))
 }
 
 fn open(s: TcpStream, t: StatelessTransportState) -> io::Result<(Conn, Reader)> {

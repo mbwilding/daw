@@ -8,6 +8,8 @@ use daw_core::fx::Builtin;
 use daw_core::{PluginFormat, TrackId};
 use daw_engine::daw_host;
 use rune_ui::{El, PayloadHover, col, el, row, text};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 pub const INSTRUMENTS: [&str; 2] = ["Synthesiser", "Sampler"];
 
@@ -54,8 +56,30 @@ impl Device {
     }
 }
 
-/// Every effect and instrument: the built-in ones, then plugins by name.
-pub fn all(s: &State) -> Vec<Device> {
+/// Every effect and instrument: the built-in ones, then plugins by name. Kept until the
+/// plugins found change.
+pub fn all(s: &State) -> Rc<[Device]> {
+    thread_local! {
+        static KEPT: RefCell<Option<(u64, Rc<[Device]>)>> = const { RefCell::new(None) };
+    }
+    let key = catalog_key(s);
+    KEPT.with_borrow_mut(|kept| match kept {
+        Some((k, all)) if *k == key => all.clone(),
+        _ => kept.insert((key, list(s).into())).1.clone(),
+    })
+}
+
+/// A hash of what [`list`] reads from the plugins found.
+fn catalog_key(s: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    for p in &s.catalog.plugins {
+        (p.format as u8, &p.id, &p.name, &p.vendor, p.instrument).hash(&mut h);
+    }
+    h.finish()
+}
+
+fn list(s: &State) -> Vec<Device> {
     let builtin = |kind, name: &'static str, instrument| Device { kind, name: name.into(), vendor: "daw".into(), format: PluginFormat::Builtin, instrument, blocked: None };
     let mut out: Vec<Device> = Builtin::KINDS.iter().map(|&k| builtin(Kind::Effect(k), k, false)).chain(INSTRUMENTS.iter().map(|&k| builtin(Kind::Instrument(k), k, true))).collect();
     let mut plugins: Vec<Device> = s
@@ -77,7 +101,7 @@ pub fn all(s: &State) -> Vec<Device> {
             },
         })
         .collect();
-    plugins.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then((a.format as u8).cmp(&(b.format as u8))));
+    plugins.sort_by_cached_key(|d| (d.name.to_lowercase(), d.format as u8));
     out.extend(plugins);
     out
 }

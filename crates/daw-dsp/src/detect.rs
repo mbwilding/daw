@@ -268,6 +268,13 @@ impl Lookahead {
         self.at = if self.at + 1 >= self.len { 0 } else { self.at + 1 };
         out
     }
+
+    /// Delay interleaved stereo in place.
+    pub fn run(&mut self, x: &mut [f32]) {
+        for f in x.as_chunks_mut::<2>().0 {
+            *f = self.push(*f);
+        }
+    }
 }
 
 /// The peak of the sound between samples too, as a converter would make it, from four times

@@ -99,20 +99,26 @@ pub fn change<T: Settings>(s: &mut State, owner: Option<TrackId>, slot: usize, l
 }
 
 /// A button naming the current choice that opens a menu of them all.
-pub fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, pick: impl Fn(&mut State, T) + Clone + 'static) -> El {
+pub fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, pick: impl Fn(&mut State, T) + 'static) -> El {
     let at = all.iter().position(|v| *v == current).unwrap_or(0);
-    choices(key, all.iter().map(|v| name(*v)).collect(), at, color, move |s, i| {
-        if let Some(v) = all.get(i) {
+    dropdown(key, all.get(at).map_or("", |v| name(*v)), color, move |_| PopupMenu::picker(all.iter().enumerate().map(|(i, v)| (i.to_string(), name(*v))), &at.to_string()), move |s, p| {
+        if let Some(v) = p.parse::<usize>().ok().and_then(|i| all.get(i)) {
             pick(s, *v);
         }
     })
 }
 
 /// A dropdown over `options` by name, `at` being chosen; `pick` gets the index chosen.
-pub fn choices(key: &str, options: Vec<&'static str>, at: usize, color: Option<Color>, pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
-    let current = options.get(at).copied().unwrap_or("");
-    let options: std::rc::Rc<[&'static str]> = options.into();
-    let anchor = key.to_string();
+pub fn choices(key: &str, options: &'static [&'static str], at: usize, color: Option<Color>, pick: impl Fn(&mut State, usize) + 'static) -> El {
+    dropdown(key, options.get(at).copied().unwrap_or(""), color, move |_| PopupMenu::picker(options.iter().enumerate().map(|(i, v)| (i.to_string(), *v)), &at.to_string()), move |s, p| {
+        if let Ok(i) = p.parse::<usize>() {
+            pick(s, i);
+        }
+    })
+}
+
+/// The face every effect picker shares, naming `current`, opening `menu` when pressed.
+fn dropdown(key: &str, current: &'static str, color: Option<Color>, menu: impl Fn(&State) -> PopupMenu + 'static, pick: impl Fn(&mut State, &str) + 'static) -> El {
     let ink = color.map(|c| c.mix(TEXT(), 0.5)).unwrap_or(TEXT_2());
     let face = row()
         .key(key)
@@ -124,21 +130,13 @@ pub fn choices(key: &str, options: Vec<&'static str>, at: usize, color: Option<C
         .radius(8.0)
         .role("button")
         .focusable(true)
-        .label(current)
+        .label_static(current)
         .fill(color.map(|c| c.alpha(0.14)).unwrap_or(fg(0.04)))
         .border(1.0, color.map(|c| c.alpha(0.45)).unwrap_or(fg(0.08)))
         .hover_fill(color.map(|c| c.alpha(0.22)).unwrap_or(fg(0.09)))
         .child(text(current).font(SMALL).color(ink).grow(1.0))
         .child(text("▾").font(SMALL).color(FAINT()));
-    face.on_press_tx(move |_: &mut State, tx: &mut Tx| {
-        let menu = PopupMenu::picker(options.iter().enumerate().map(|(i, v)| (i.to_string(), *v)), &at.to_string());
-        let pick = pick.clone();
-        tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| {
-            if let Some(i) = picked.and_then(|p| p.parse::<usize>().ok()) {
-                pick(s, i);
-            }
-        });
-    })
+    crate::kit::on_menu(face, key, menu, pick)
 }
 
 /// Which handle a press at a point in an area of a size picks up.
@@ -395,7 +393,7 @@ pub fn editor(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: 
         .child(bar)
         .child(full_screen_button(s.fx_full));
     let m = super::modulation::modulation(s, owner, slot);
-    let cards = match super::modulation::selected(s, &m) {
+    let cards = match super::modulation::selected(s, m) {
         Some(i) => super::modulation::panel(s, owner, slot, i),
         None => cards,
     };
@@ -645,35 +643,7 @@ thread_local! {
 /// The frequency and gain grid, its labels, and the live spectrum of the effect's output.
 pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers: Vec<El>) -> El {
     let [w, h] = size;
-    let y = |v: f32| h / 2.0 - v / db * (h / 2.0);
-    let mut grid = Shape::new();
-    let mut labels = Vec::new();
-    for decade in [10.0f32, 100.0, 1000.0, 10_000.0] {
-        for m in 1..10 {
-            let f = decade * m as f32;
-            if !(WATCH_LOW..=WATCH_HIGH).contains(&f) {
-                continue;
-            }
-            let x = freq_x(f, w);
-            let major = matches!(m, 1 | 2 | 5);
-            grid = grid.rect([x, 0.0, 1.0, h], fg(if m == 1 { 0.07 } else { 0.03 }));
-            if major && f > WATCH_LOW {
-                labels.push(text(hz_label(f)).font(SCALE).color(GHOST()).absolute(x + 3.0, h - 12.0));
-            }
-        }
-    }
-    let mut v = step;
-    while v < db {
-        for g in [v, -v] {
-            grid = grid.rect([0.0, y(g), w, 1.0], fg(0.035));
-        }
-        labels.push(text(format!("{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 16.0, y(v) - 10.0));
-        labels.push(text(format!("−{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 18.0, y(-v) + 2.0));
-        v += step;
-    }
-    if step.is_finite() {
-        grid = grid.rect([0.0, h / 2.0, w, 1.0], fg(0.09));
-    }
+    let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits());
     let uniforms = s.lives.fx_curve.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
     let spectrum = el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms));
     el().key(key)
@@ -683,10 +653,56 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
         .clip_rounded(10.0)
         .fill(WELL().alpha(0.9))
         .border(1.0, fg(0.06))
-        .child(canvas(grid.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
+        .child(memo(format!("{key}-grid"), version, || canvas(grid(w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
         .child(spectrum)
-        .children(labels)
+        .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(w, h, db, step))))
         .children(layers)
+}
+
+/// The lines of a display's grid: each frequency, and every `step` dB up to `db` either side.
+fn grid(w: f32, h: f32, db: f32, step: f32) -> Shape {
+    let y = |v: f32| h / 2.0 - v / db * (h / 2.0);
+    let mut grid = Shape::new();
+    for decade in [10.0f32, 100.0, 1000.0, 10_000.0] {
+        for m in 1..10 {
+            let f = decade * m as f32;
+            if (WATCH_LOW..=WATCH_HIGH).contains(&f) {
+                grid = grid.rect([freq_x(f, w), 0.0, 1.0, h], fg(if m == 1 { 0.07 } else { 0.03 }));
+            }
+        }
+    }
+    let mut v = step;
+    while v < db {
+        for g in [v, -v] {
+            grid = grid.rect([0.0, y(g), w, 1.0], fg(0.035));
+        }
+        v += step;
+    }
+    if step.is_finite() {
+        grid = grid.rect([0.0, h / 2.0, w, 1.0], fg(0.09));
+    }
+    grid
+}
+
+/// The labels of a display's grid lines.
+fn scale(w: f32, h: f32, db: f32, step: f32) -> Vec<El> {
+    let y = |v: f32| h / 2.0 - v / db * (h / 2.0);
+    let mut labels = Vec::new();
+    for decade in [10.0f32, 100.0, 1000.0, 10_000.0] {
+        for m in [1, 2, 5] {
+            let f = decade * m as f32;
+            if f > WATCH_LOW && f <= WATCH_HIGH {
+                labels.push(text(hz_label(f)).font(SCALE).color(GHOST()).absolute(freq_x(f, w) + 3.0, h - 12.0));
+            }
+        }
+    }
+    let mut v = step;
+    while v < db {
+        labels.push(text(format!("{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 16.0, y(v) - 10.0));
+        labels.push(text(format!("−{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 18.0, y(-v) + 2.0));
+        v += step;
+    }
+    labels
 }
 
 /// An arc from the bottom left round to the bottom right, lit from its rest to the value: from
@@ -753,16 +769,7 @@ pub fn mod_dial(key: String, p: Param, value: f32, label: &'static str, color: C
         let set = set.clone();
         move |s: &mut State, v: f64, g: Gesture| set(s, p.denormalise(v as f32), g)
     };
-    let face = col()
-        .w(DIAL_W)
-        .gap(3.0)
-        .py(6.0)
-        .center()
-        .radius(8.0)
-        .hover_fill(fg(0.04))
-        .child(text(name.to_string()).font(TINY).color(FAINT()))
-        .child(canvas(sh.view_box(32.0, 32.0)).size(32.0, 32.0))
-        .child(text(p.format(value)).font(MONO).color(TEXT()));
+    let face = crate::kit::dial_face(name, sh, p.format(value)).w(DIAL_W);
     let wheel = set_norm.clone();
     let dial = crate::kit::drag_number(&key, norm as f64, range, face, name, set_norm).on_wheel(move |s: &mut State, e: WheelEvent, _| {
         wheel(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);
@@ -863,40 +870,38 @@ pub fn key_inline(s: &State, id: TrackId, slot: usize) -> El {
 fn key_button(s: &State, id: TrackId, slot: usize) -> El {
     let p = &s.project;
     let current = s.chain(Some(id)).get(slot).and_then(|x| x.sidechain);
-    let name = current.and_then(|k| p.track(k)).map_or("Its own sound".to_string(), |t| t.name.clone());
-    let options: Vec<(String, String)> = std::iter::once(("own".to_string(), "Its own sound".to_string()))
-        .chain(p.tracks.iter().filter(|t| t.id != id && !p.feeds(id, t.id)).map(|t| (t.id.0.to_string(), t.name.clone())))
-        .collect();
-    let chosen = current.map_or("own".to_string(), |k| k.0.to_string());
+    let name = current.and_then(|k| p.track(k)).map_or("Its own sound", |t| t.name.as_str());
     let anchor = format!("fx-key-{}-{slot}", id.0);
-    {
-        row()
-            .key(anchor.clone())
-            .w(220.0)
-            .h(30.0)
-            .px(10.0)
-            .center_y()
-            .justify_between()
-            .radius(7.0)
-            .fill(fg(0.04))
-            .border(1.0, if current.is_some() { CYAN().alpha(0.5) } else { fg(0.1) })
-            .hover_fill(fg(0.08))
-            .role("button")
-            .label(format!("Sidechain key: {name}"))
-            .child(text(name).font(SMALL).color(TEXT()).truncate())
-            .child(crate::kit::icon::CHEVRON_DOWN.el(11.0, DIM()))
-            .on_press_tx(move |_: &mut State, tx: &mut Tx| {
-                tx.popup_menu(PopupMenu::picker(options.clone(), &chosen), anchor.clone(), move |s: &mut State, picked, _| {
-                    let Some(picked) = picked else { return };
-                    let key = picked.parse().ok().map(TrackId);
-                    s.change_chain(Some(id), "Sidechain", Gesture::Step, |fx| {
-                        if let Some(x) = fx.get_mut(slot) {
-                            x.sidechain = key;
-                        }
-                    });
-                });
-            })
-    }
+    let face = row()
+        .key(anchor.as_str())
+        .w(220.0)
+        .h(30.0)
+        .px(10.0)
+        .center_y()
+        .justify_between()
+        .radius(7.0)
+        .fill(fg(0.04))
+        .border(1.0, if current.is_some() { CYAN().alpha(0.5) } else { fg(0.1) })
+        .hover_fill(fg(0.08))
+        .role("button")
+        .label(format!("Sidechain key: {name}"))
+        .child(text(name).font(SMALL).color(TEXT()).truncate())
+        .child(crate::kit::icon::CHEVRON_DOWN.el(11.0, DIM()));
+    let menu = move |s: &State| {
+        let p = &s.project;
+        let routing = p.routing();
+        let options = std::iter::once(("own".to_string(), "Its own sound".to_string())).chain(p.tracks.iter().filter(|t| t.id != id && !routing.feeds(id, t.id)).map(|t| (t.id.0.to_string(), t.name.clone())));
+        let chosen = s.chain(Some(id)).get(slot).and_then(|x| x.sidechain).map_or("own".to_string(), |k| k.0.to_string());
+        PopupMenu::picker(options, &chosen)
+    };
+    crate::kit::on_menu(face, anchor, menu, move |s: &mut State, picked| {
+        let key = picked.parse().ok().map(TrackId);
+        s.change_chain(Some(id), "Sidechain", Gesture::Step, |fx| {
+            if let Some(x) = fx.get_mut(slot) {
+                x.sidechain = key;
+            }
+        });
+    })
 }
 
 

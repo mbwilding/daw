@@ -128,21 +128,29 @@ struct Colour {
     /// One pole low pass state, per channel, for the bright character.
     low: [f32; 2],
     low_k: f32,
+    /// Holds back the dry work and rest to meet a wet coloured after the gain change.
+    align: [Lookahead; 2],
 }
 
 impl Colour {
     fn new() -> Colour {
-        Colour { kind: Character::Off, drive: 1.0, over: Oversampler::new(1), low: [0.0; 2], low_k: 0.0 }
+        Colour { kind: Character::Off, drive: 1.0, over: Oversampler::new(1), low: [0.0; 2], low_k: 0.0, align: [Lookahead::frames(0), Lookahead::frames(0)] }
     }
 
+    /// Changing the oversampling builds the oversampler again, so it's part of the layout and
+    /// never changes on the audio thread.
     fn set(&mut self, c: &fx::Compressor, rate: f32) {
         self.kind = c.character;
         self.drive = db(c.drive_db);
         let factor = c.oversampling.factor();
         if self.over.factor() != factor {
             self.over = Oversampler::new(factor);
+            let most = self.over.latency();
+            self.align = [Lookahead::frames(most), Lookahead::frames(most)];
         }
         self.low_k = 1.0 - (-std::f32::consts::TAU * 2500.0 / (rate * factor as f32)).exp();
+        let lag = if c.character_after { self.latency() } else { 0 };
+        self.align.iter_mut().for_each(|a| a.set_len(lag));
     }
 
     fn on(&self) -> bool {
@@ -182,32 +190,6 @@ impl Colour {
             }
         }
         self.over.down()
-    }
-}
-
-/// A short delay of whole frames, to line the dry up with a coloured wet.
-#[derive(Default)]
-struct Align {
-    line: Vec<[f32; 2]>,
-    at: usize,
-}
-
-impl Align {
-    fn set(&mut self, frames: usize) {
-        if self.line.len() != frames {
-            self.line = vec![[0.0; 2]; frames];
-            self.at = 0;
-        }
-    }
-
-    #[inline]
-    fn push(&mut self, f: [f32; 2]) -> [f32; 2] {
-        if self.line.is_empty() {
-            return f;
-        }
-        let out = std::mem::replace(&mut self.line[self.at], f);
-        self.at = (self.at + 1) % self.line.len();
-        out
     }
 }
 
@@ -381,7 +363,6 @@ pub struct Compressor {
     bands: Option<Box<([Band; 3], Splitter, Splitter)>>,
     colour: Colour,
     after: bool,
-    align: [Align; 2],
     side: Box<Side>,
 }
 
@@ -409,7 +390,6 @@ impl Compressor {
             bands: None,
             colour: Colour::new(),
             after: false,
-            align: Default::default(),
             side: Box::new(Side::new(rate)),
         }
     }
@@ -456,8 +436,6 @@ impl Compressor {
         self.colour.set(c, rate);
         self.after = c.character_after;
         self.side.set(&c.side, rate);
-        let lag = if self.after { self.colour.latency() } else { 0 };
-        self.align.iter_mut().for_each(|a| a.set(lag));
     }
 
     pub fn latency(&self) -> usize {
@@ -538,7 +516,7 @@ impl Compressor {
                 }
             }
             self.last = wet;
-            let (wet, work, rest) = if colour_last { (self.colour.run(wet), self.align[0].push(work), self.align[1].push(rest)) } else { (wet, work, rest) };
+            let (wet, work, rest) = if colour_last { (self.colour.run(wet), self.colour.align[0].push(work), self.colour.align[1].push(rest)) } else { (wet, work, rest) };
             for c in 0..2 {
                 frame[c] = rest[c] + work[c] * (1.0 + self.dry) + (wet[c] - work[c]) * mix;
             }

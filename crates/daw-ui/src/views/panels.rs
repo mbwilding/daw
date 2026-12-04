@@ -51,7 +51,7 @@ fn control(s: &State, script: &str, k: usize, c: &Control) -> El {
         Control::Toggle { label, on, .. } => row()
             .gap(10.0)
             .center_y()
-            .child(chip(&key, if *on { "On" } else { "Off" }, *on, TEAL(), label, 44.0).on_press_tx(move |s: &mut State, tx: &mut Tx| used(s, &name, k, 0.0, Gesture::Step, Some(tx))))
+            .child(chip(&key, if *on { "On" } else { "Off" }, *on, TEAL(), label.clone(), 44.0).on_press_tx(move |s: &mut State, tx: &mut Tx| used(s, &name, k, 0.0, Gesture::Step, Some(tx))))
             .child(text(label.clone()).font(BODY).color(TEXT_2())),
         Control::Slider { label, min, max, value, .. } => {
             let v = s.panel_drag.as_ref().filter(|d| d.script == script && d.control == k).map_or(*value, |d| d.value);

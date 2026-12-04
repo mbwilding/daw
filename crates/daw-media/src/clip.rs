@@ -53,6 +53,11 @@ impl Clip {
     /// A clip held wholly in memory.
     pub fn from_planes(path: impl Into<PathBuf>, rate: u32, planes: [Vec<f32>; 2]) -> Self {
         let peaks = Peaks::build(&planes, rate);
+        Self::with_peaks(path, rate, planes, peaks)
+    }
+
+    /// A clip held wholly in memory, whose peaks are already built.
+    pub(crate) fn with_peaks(path: impl Into<PathBuf>, rate: u32, planes: [Vec<f32>; 2], peaks: Peaks) -> Self {
         let frames = planes[0].len().min(planes[1].len());
         let pages: Box<[AtomicPtr<Page>]> = (0..page_count(frames))
             .map(|i| {
@@ -73,6 +78,13 @@ impl Clip {
         let file = File::open(cache)?;
         let pages = (0..page_count(frames)).map(|_| AtomicPtr::new(ptr::null_mut())).collect();
         Ok(Self { path: path.into(), rate, source_rate: rate, source_channels: 2, peaks, frames, pages, store: Store::Disk(file), pins: AtomicUsize::new(0) })
+    }
+
+    /// The same clip, decoded from a file at `rate` with `channels` channels.
+    pub(crate) fn source(mut self, rate: u32, channels: usize) -> Self {
+        self.source_rate = rate;
+        self.source_channels = channels;
+        self
     }
 
     pub fn frames(&self) -> usize {
@@ -114,6 +126,24 @@ impl Clip {
         Some([p.0[i], p.0[i + 1]])
     }
 
+    /// Interleaved frames from `from` into `out`, with silence before the start, past the end
+    /// and where a page isn't in memory.
+    pub fn read(&self, from: i64, out: &mut [f32]) {
+        out.fill(0.0);
+        let n = (out.len() / 2) as i64;
+        let end = (from + n).clamp(0, self.frames as i64) as usize;
+        let mut f = from.clamp(0, self.frames as i64) as usize;
+        while f < end {
+            let off = f % PAGE;
+            let run = (PAGE - off).min(end - f);
+            if let Some(p) = self.page(f / PAGE) {
+                let at = (f as i64 - from) as usize * 2;
+                out[at..at + run * 2].copy_from_slice(&p.0[off * 2..(off + run) * 2]);
+            }
+            f += run;
+        }
+    }
+
     /// Read page `index` from disk if it isn't in memory. Never call on the audio thread.
     pub fn load(&self, index: usize) -> std::io::Result<()> {
         let Store::Disk(file) = &self.store else { return Ok(()) };
@@ -123,10 +153,13 @@ impl Clip {
         }
         let mut page = Page::zeroed();
         let frames = PAGE.min(self.frames - index * PAGE);
-        let mut bytes = vec![0u8; frames * 8];
-        read_at(file, &mut bytes, (index * PAGE * 8) as u64)?;
-        for (d, s) in page.0.iter_mut().zip(bytes.as_chunks::<4>().0) {
-            *d = f32::from_le_bytes(*s);
+        // SAFETY: the bytes lie within the page, and any bit pattern is a valid f32.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(page.0.as_mut_ptr().cast::<u8>(), frames * 8) };
+        read_at(file, bytes, (index * PAGE * 8) as u64)?;
+        if cfg!(target_endian = "big") {
+            for v in &mut page.0[..frames * 2] {
+                *v = f32::from_bits(u32::from_le(v.to_bits()));
+            }
         }
         let raw = Box::into_raw(page);
         if slot.compare_exchange(ptr::null_mut(), raw, Ordering::AcqRel, Ordering::Acquire).is_err() {

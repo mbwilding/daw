@@ -2,6 +2,7 @@
 
 use crate::processor::Shared;
 use rustfft::num_complex::Complex;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -75,6 +76,21 @@ fn lufs(mean_square: f64) -> f32 {
     if mean_square <= 1e-12 { f32::NEG_INFINITY } else { (-0.691 + 10.0 * mean_square.log10()) as f32 }
 }
 
+/// The mean square that measures `lufs`, so gates compare energies without a log per block.
+fn energy(lufs: f64) -> f64 {
+    10f64.powf((lufs + 0.691) / 10.0)
+}
+
+/// The mean of the energies above `floor`, and how many there were.
+fn mean_above(xs: &[f64], floor: f64) -> Option<f64> {
+    let (sum, n) = xs.iter().filter(|&&e| e > floor).fold((0.0, 0usize), |(s, n), &e| (s + e, n + 1));
+    (n > 0).then(|| sum / n as f64)
+}
+
+/// The 100 ms steps in a short-term (3 s) window, and in the true peak hold.
+const SUBS: usize = 30;
+const PEAKS: usize = 20;
+
 /// EBU R128 loudness and true peak of a stereo signal, in 100 ms steps.
 pub(crate) struct Loudness {
     filters: [[Biquad; 2]; 2],
@@ -82,8 +98,8 @@ pub(crate) struct Loudness {
     sub_count: usize,
     sub_energy: f64,
     sub_peak: f32,
-    subs: Vec<f64>,
-    peaks: Vec<f32>,
+    subs: VecDeque<f64>,
+    peaks: VecDeque<f32>,
     blocks: Vec<f64>,
     true_peak: daw_dsp::TruePeak,
     /// Work out the integrated loudness only when asked, not every 100 ms.
@@ -103,8 +119,8 @@ impl Loudness {
             sub_count: 0,
             sub_energy: 0.0,
             sub_peak: 0.0,
-            subs: Vec::new(),
-            peaks: Vec::new(),
+            subs: VecDeque::with_capacity(SUBS + 1),
+            peaks: VecDeque::with_capacity(PEAKS + 1),
             blocks: Vec::new(),
             true_peak: daw_dsp::TruePeak::default(),
             offline: false,
@@ -138,24 +154,23 @@ impl Loudness {
         if self.sub_count < self.sub_len {
             return false;
         }
-        self.subs.push(self.sub_energy / self.sub_count as f64);
-        if self.subs.len() > 30 {
-            self.subs.remove(0);
+        self.subs.push_back(self.sub_energy / self.sub_count as f64);
+        if self.subs.len() > SUBS {
+            self.subs.pop_front();
         }
-        self.peaks.push(self.sub_peak);
-        if self.peaks.len() > 20 {
-            self.peaks.remove(0);
+        self.peaks.push_back(self.sub_peak);
+        if self.peaks.len() > PEAKS {
+            self.peaks.pop_front();
         }
         self.sub_energy = 0.0;
         self.sub_peak = 0.0;
         self.sub_count = 0;
-        let mean = |xs: &[f64]| xs.iter().sum::<f64>() / xs.len().max(1) as f64;
         if self.subs.len() >= 4 {
-            let m = mean(&self.subs[self.subs.len() - 4..]);
+            let m = self.subs.iter().rev().take(4).sum::<f64>() / 4.0;
             self.momentary = lufs(m);
             self.blocks.push(m);
         }
-        self.short_term = if self.subs.len() >= 30 { lufs(mean(&self.subs)) } else { f32::NEG_INFINITY };
+        self.short_term = if self.subs.len() >= SUBS { lufs(self.subs.iter().sum::<f64>() / SUBS as f64) } else { f32::NEG_INFINITY };
         if !self.offline {
             self.integrated = self.gated();
         }
@@ -165,13 +180,9 @@ impl Loudness {
     }
 
     pub fn gated(&self) -> f32 {
-        let gated: Vec<f64> = self.blocks.iter().copied().filter(|&e| lufs(e) > -70.0).collect();
-        if gated.is_empty() {
-            return f32::NEG_INFINITY;
-        }
-        let relative = lufs(gated.iter().sum::<f64>() / gated.len() as f64) - 10.0;
-        let kept: Vec<f64> = gated.into_iter().filter(|&e| lufs(e) > relative).collect();
-        if kept.is_empty() { f32::NEG_INFINITY } else { lufs(kept.iter().sum::<f64>() / kept.len() as f64) }
+        let Some(above) = mean_above(&self.blocks, energy(-70.0)) else { return f32::NEG_INFINITY };
+        let relative = energy(lufs(above) as f64 - 10.0);
+        mean_above(&self.blocks, relative.max(energy(-70.0))).map_or(f32::NEG_INFINITY, lufs)
     }
 
     /// Momentary, short-term and integrated loudness, and the true peak.
@@ -194,7 +205,7 @@ pub(crate) struct Meter {
 
 impl Meter {
     pub fn new(sample_rate: f64) -> Self {
-        let window = (0..FFT).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT as f32).cos()).collect();
+        let window = daw_dsp::hann(FFT);
         let mut edges = [0usize; BANDS + 1];
         for (i, e) in edges.iter_mut().enumerate() {
             let f = 20.0 * 1000f64.powf(i as f64 / BANDS as f64);
@@ -281,7 +292,7 @@ impl Spectrum {
             at: 0,
             fft: rustfft::FftPlanner::new().plan_fft_forward(n),
             scratch: vec![Complex::default(); n],
-            window: (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect(),
+            window: daw_dsp::hann(n),
             bins,
         }
     }
@@ -313,6 +324,19 @@ impl Spectrum {
     }
 }
 
+/// Take every whole stereo frame waiting in `taps`.
+fn frames(taps: &mut rtrb::Consumer<f32>, mut each: impl FnMut(f32, f32)) -> bool {
+    let n = taps.slots() & !1;
+    let Ok(chunk) = taps.read_chunk(n) else { return false };
+    let (a, b) = chunk.as_slices();
+    let mut it = a.iter().chain(b).copied();
+    while let (Some(l), Some(r)) = (it.next(), it.next()) {
+        each(l, r);
+    }
+    chunk.commit_all();
+    n > 0
+}
+
 pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_taps: rtrb::Consumer<f32>, mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("analyser".into())
@@ -327,25 +351,19 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_t
                 if shared.reset_analysis.swap(false, Ordering::Relaxed) {
                     meter.reset();
                 }
-                let mut got = false;
-                while let (Ok(l), Ok(r)) = (taps.pop(), taps.pop()) {
-                    meter.push(l, r);
-                    got = true;
-                }
+                let got = frames(&mut taps, |l, r| meter.push(l, r));
                 let now = shared.watch.load(Ordering::Relaxed);
                 if now != following {
                     following = now;
                     watched_loudness = Loudness::new(sample_rate);
                     meter.out.watch_loudness = [f32::NEG_INFINITY; 4];
                 }
-                let mut heard = false;
-                while let (Ok(l), Ok(r)) = (watch_taps.pop(), watch_taps.pop()) {
+                let mut heard = frames(&mut watch_taps, |l, r| {
                     watched.push(0.5 * (l + r));
                     if watched_loudness.push(l, r) {
                         meter.out.watch_loudness = watched_loudness.readings();
                     }
-                    heard = true;
-                }
+                });
                 if heard {
                     watched.run(&mut meter.out.watch);
                 } else if meter.out.watch.iter().any(|v| *v > 0.0) {
@@ -418,7 +436,7 @@ mod tests {
 pub fn average_spectrum(stereo: &[f32], rate: u32, freqs: &[f32]) -> Vec<f32> {
     const N: usize = 8192;
     let fft = rustfft::FftPlanner::<f32>::new().plan_fft_forward(N);
-    let window: Vec<f32> = (0..N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos()).collect();
+    let window = daw_dsp::hann(N);
     let mono: Vec<f32> = stereo.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])).collect();
     let mut power = vec![0.0f64; N / 2];
     let mut frames = 0;

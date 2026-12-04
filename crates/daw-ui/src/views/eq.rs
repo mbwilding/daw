@@ -271,6 +271,27 @@ fn curves(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> Shape 
     sh
 }
 
+/// What the curves were last drawn from: the EQ, the band selected and the display's size.
+type CurvesFrom = (Eq, Option<usize>, [u32; 3]);
+
+thread_local! {
+    static CURVES_SEEN: std::cell::RefCell<(Option<CurvesFrom>, u64)> = const { std::cell::RefCell::new((None, 0)) };
+}
+
+/// The curves, drawn again only when what they show changes. An EQ compares but doesn't hash,
+/// so its version counts the changes seen.
+fn curves_memo(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> El {
+    let inputs = (*e, selected, [w.to_bits(), h.to_bits(), range.to_bits()]);
+    let version = CURVES_SEEN.with_borrow_mut(|(seen, version)| {
+        if seen.as_ref() != Some(&inputs) {
+            *seen = Some(inputs);
+            *version += 1;
+        }
+        *version
+    });
+    memo("eq-curves", version, || canvas(curves(e, selected, w, h, range).view_box(w, h)).absolute(0.0, 0.0).size(w, h))
+}
+
 fn node_labels(e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
     e.bands
         .iter()
@@ -289,14 +310,13 @@ fn node_labels(e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
 
 /// Pick a track to shape this one like: its sound and this track's before the EQ are compared
 /// and bands added to make up the difference.
-fn match_button(s: &State, id: TrackId, slot: usize, busy: bool) -> El {
-    let p = &s.project;
-    let others: Vec<(String, String)> = p.tracks.iter().filter(|t| t.id != id && !t.items.is_empty()).map(|t| (t.id.0.to_string(), t.name.clone())).collect();
-    fxkit::action("eq-match", if busy { "Matching…" } else { "Match…" }, "Match another track's sound", 96.0).on_press_tx(move |_: &mut State, tx: &mut Tx| {
+fn match_button(id: TrackId, slot: usize, busy: bool) -> El {
+    fxkit::action("eq-match", if busy { "Matching…" } else { "Match…" }, "Match another track's sound", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        let others: Vec<(String, String)> = s.project.tracks.iter().filter(|t| t.id != id && !t.items.is_empty()).map(|t| (t.id.0.to_string(), t.name.clone())).collect();
         if busy || others.is_empty() {
             return;
         }
-        tx.popup_menu(PopupMenu::picker(others.clone(), ""), "eq-match", move |s: &mut State, picked, _| {
+        tx.popup_menu(PopupMenu::picker(others, ""), "eq-match", move |s: &mut State, picked, _| {
             let Some(reference) = picked.and_then(|p| p.parse().ok()).map(TrackId) else { return };
             if let Err(e) = s.eq_match(id, slot, reference) {
                 s.notice = Some(e);
@@ -346,7 +366,7 @@ fn eq_bar(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     });
     let matching = s.matching.as_ref().is_some_and(|m| Some(m.track) == owner);
     let key = owner.filter(|_| e.keyed()).map(|id| fxkit::key_inline(s, id, slot));
-    bar(phase.into_iter().chain([character, auto, invert, scale, sketch]).chain(owner.map(|id| match_button(s, id, slot, matching))), key)
+    bar(phase.into_iter().chain([character, auto, invert, scale, sketch]).chain(owner.map(|id| match_button(id, slot, matching))), key)
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
@@ -454,7 +474,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let range = s.eq_range;
     let selected = s.eq_band.filter(|&i| e.bands[i].used);
     let layers = vec![
-        canvas(curves(e, selected, w, h, range).view_box(w, h)).absolute(0.0, 0.0).size(w, h),
+        curves_memo(e, selected, w, h, range),
         el().absolute(0.0, 0.0).size(w, h).children(node_labels(e, w, h, range)),
         el().absolute(0.0, 0.0).size(w, h).children(live_dots(s, e, w, h, range)),
     ]

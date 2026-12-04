@@ -29,10 +29,11 @@ impl State {
 
     /// Select tracks exactly, the last of them taking the keys and menus.
     pub fn select_tracks(&mut self, ids: &[TrackId]) {
-        self.picked = ids.iter().copied().filter(|&id| self.project.track(id).is_some()).collect();
-        self.selected = self.picked.last().copied();
-        if self.picked.len() < 2 {
-            self.picked.clear();
+        let kept: Vec<TrackId> = ids.iter().copied().filter(|&id| self.project.track(id).is_some()).collect();
+        self.selected = kept.last().copied();
+        self.picked.clear();
+        if kept.len() >= 2 {
+            self.picked.extend(kept);
         }
         self.item = None;
     }
@@ -52,7 +53,7 @@ impl State {
             }
             run.retain(|&r| r != id);
             run.push(id);
-            self.picked = run;
+            self.picked = run.into_iter().collect();
             self.selected = Some(id);
             return;
         }
@@ -64,12 +65,8 @@ impl State {
                 now.push(id);
             }
             let last = if now.contains(&id) { Some(id) } else { now.last().copied() };
-            self.picked = now;
+            self.picked = now.into_iter().chain(last).collect();
             self.selected = last;
-            if let Some(l) = last {
-                self.picked.retain(|&r| r != l);
-                self.picked.push(l);
-            }
             if self.picked.len() < 2 {
                 self.picked.clear();
             }

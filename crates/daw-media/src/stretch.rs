@@ -26,8 +26,8 @@ pub fn stretch(source: &Arc<Clip>, warp: &Warp, key: impl Into<PathBuf>, progres
     let head = |h: i64| (warp.source_at(h as f64 / rate) * rate).round() as i64 + lin;
     let mut input = Vec::new();
     let read = |from: i64, n: usize, buf: &mut Vec<f32>| {
-        buf.clear();
-        buf.extend((from..from + n as i64).flat_map(|f| usize::try_from(f).ok().and_then(|f| pinned.clip().frame(f)).unwrap_or([0.0; 2])));
+        buf.resize(n * 2, 0.0);
+        pinned.clip().read(from, buf);
     };
     let preroll = (rate * 0.15).ceil() as usize + BLOCK;
     let mut ih = head(0);

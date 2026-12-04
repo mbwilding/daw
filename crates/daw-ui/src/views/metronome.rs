@@ -6,7 +6,7 @@ use crate::theme::*;
 use crate::views::instrument::knob;
 use daw_core::Wave;
 use daw_core::settings::{ClickSound, Metronome};
-use rune_ui::{Align, El, FileDialogOptions, Side, Tx, col, el, row, text};
+use rune_ui::{Align, El, Side, Tx, col, row, text};
 use std::path::Path;
 
 impl State {
@@ -54,12 +54,10 @@ impl State {
     fn choose_click_sample(&mut self, first: bool, tx: &mut Tx) {
         let m = &self.settings.metronome;
         let near = sound(m, first).sample.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        let options = FileDialogOptions {
-            title: if first { "Sample for the first beat" } else { "Sample for the other beats" }.into(),
-            directory: near.or_else(|| self.browser.dir.clone()),
-            filters: vec![("Audio".into(), daw_media::AUDIO_EXTENSIONS.iter().map(|e| e.to_string()).collect())],
-            ..FileDialogOptions::default()
-        };
+        let mut options = self.audio_file_options(if first { "Sample for the first beat" } else { "Sample for the other beats" });
+        if near.is_some() {
+            options.directory = near;
+        }
         tx.open_file(options, move |s: &mut State, r, _| {
             if let Some(path) = s.chosen(r) {
                 s.metronome_with(|m| sound_mut(m, first).sample = Some(path));
@@ -113,17 +111,7 @@ fn voice(s: &State, first: bool) -> El {
 }
 
 fn tick(key: &str, on: bool, name: &str, press: impl Fn(&mut Metronome) + 'static) -> El {
-    let mark = el().size(16.0, 16.0).radius(4.0).border(1.5, if on { CYAN() } else { fg(0.3) }).center().children(on.then(|| el().size(8.0, 8.0).radius(2.0).fill(CYAN())));
-    row()
-        .key(key)
-        .gap(10.0)
-        .py(3.0)
-        .center_y()
-        .role("checkbox")
-        .label(name.to_string())
-        .on_press(move |s: &mut State| s.metronome_with(|m| press(m)))
-        .child(mark)
-        .child(text(name.to_string()).font(BODY).color(TEXT()))
+    kit::field::tick(key, on, false, name, true, move |s: &mut State| s.metronome_with(|m| press(m)))
 }
 
 const WAVES: [(Wave, &str); 4] = [(Wave::Sine, "Sine"), (Wave::Triangle, "Triangle"), (Wave::Square, "Square"), (Wave::Saw, "Saw")];
@@ -133,22 +121,13 @@ pub fn view(s: &State) -> El {
     let (vlo, vhi) = Metronome::VOLUME;
     let (llo, lhi) = Metronome::LENGTH;
     let d = Metronome::default();
-    let volume = knob("click-volume".into(), "Volume", format!("{:+.1} dB", m.volume_db), m.volume_db as f64, NumberRange { per_point: 0.25, min: vlo as f64, max: vhi as f64, reset: d.volume_db as f64 }, |s: &mut State, v, g| s.metronome_gesture(g, |m| m.volume_db = v as f32));
+    let volume = knob("click-volume".into(), "Volume", kit::scale::db_unit(m.volume_db), m.volume_db as f64, NumberRange { per_point: 0.25, min: vlo as f64, max: vhi as f64, reset: d.volume_db as f64 }, |s: &mut State, v, g| s.metronome_gesture(g, |m| m.volume_db = v as f32));
     let length = knob("click-length".into(), "Length", format!("{:.0} ms", m.length_ms), m.length_ms as f64, NumberRange { per_point: 1.0, min: llo as f64, max: lhi as f64, reset: d.length_ms as f64 }, |s: &mut State, v, g| s.metronome_gesture(g, |m| m.length_ms = v as f32));
     let tones = m.accent.sample.is_none() || m.beat.sample.is_none();
     let waves = kit::segmented(&WAVES, m.wave, |s: &mut State, w| s.metronome_with(|m| m.wave = w));
-    let card = col()
-        .key("metronome-settings")
-        .w(420.0)
-        .padding(18.0)
+    let card = kit::dialog::<State>("metronome-settings", "Metronome", 420.0, 18.0)
         .gap(14.0)
-        .radius(14.0)
         .fill(PANEL().alpha(0.98))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label("Metronome")
-        .on_press(|_: &mut State| {})
         .anchored("metronome", Side::Bottom, Align::Center, 8.0)
         .child(
             row()
@@ -171,5 +150,5 @@ pub fn view(s: &State) -> El {
         )
         .child(text("For every project. It plays straight to the output, so the master bus, its meter and the analyser never hear it.").font(SMALL).color(GHOST()).wrap().max_w(384.0))
         .child(row().w_full().justify_end().child(kit::text_button("metronome-reset", "Reset", None).on_press(|s: &mut State| s.set_metronome(Metronome::default()))));
-    el().key("metronome-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(|s: &mut State| s.metronome_open = false).child(card)
+    kit::clear_scrim("metronome-scrim", card, |s: &mut State| s.metronome_open = false)
 }

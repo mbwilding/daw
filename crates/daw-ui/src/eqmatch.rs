@@ -5,8 +5,6 @@ use crate::app::State;
 use crate::kit::Gesture;
 use daw_core::fx::{Builtin, EQ_BANDS, Eq, EqBand};
 use daw_core::{Project, TrackId};
-use std::collections::HashMap;
-use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 /// The most of each track listened to, from its first item.
@@ -36,44 +34,24 @@ impl State {
             return Err(format!("The EQ has all {EQ_BANDS} bands in use"));
         }
         self.capture_plugins();
-        let mut before = self.project.clone();
-        if let Some(t) = before.track_mut(id) {
-            t.fx.truncate(slot);
-            t.automation.retain(|l| !matches!(l.target, daw_core::automation::Target::Param { fx, .. } if fx as usize >= slot));
-        }
-        let mine = daw_core::freeze::alone(&before, id)?;
+        let mine = crate::freeze::alone_upto(&self.project, id, slot)?;
         let theirs = daw_core::freeze::alone(&self.project, reference)?;
         let name = self.project.track(reference).map_or(String::new(), |t| t.name.clone());
-        let mut clips = HashMap::new();
-        for p in [&mine.0, &theirs.0] {
-            let keys = p.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::audio_key);
-            for path in p.media().map(Path::to_path_buf).chain(keys) {
-                let c = self.media.get(&path).ok_or_else(|| format!("{} is still loading; match again once it's ready", path.display()))?;
-                clips.insert(path, c);
+        let clips = self.clips_for([&mine.0, &theirs.0]).map_err(|p| format!("{} is still loading; match again once it's ready", p[0].display()))?;
+        let (catalog, rate) = (self.catalog.clone(), self.media.rate());
+        let done = self.on_thread("eq-match", move || {
+            let freqs = daw_dsp::eqmatch::freqs();
+            let spectrum = |(p, start, end): &(Project, f64, f64)| {
+                let out = daw_engine::render_range(p, rate, &catalog, |path| clips.get(path).cloned(), (*start, end.min(start + LISTEN_SECS)), 0.0, |_| {});
+                daw_engine::average_spectrum(&out, rate, &freqs)
+            };
+            let (from, to) = (spectrum(&mine), spectrum(&theirs));
+            if from.iter().chain(&to).all(|v| *v < -150.0) {
+                Err("There's no sound to match".to_string())
+            } else {
+                Ok(daw_dsp::eqmatch::fit(&eq, &from, &to, rate as f32, free))
             }
-        }
-        let (catalog, rate, wake) = (self.catalog.clone(), self.media.rate(), self.waker.clone());
-        let (tx, done) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("eq-match".into())
-            .spawn(move || {
-                let freqs = daw_dsp::eqmatch::freqs();
-                let spectrum = |(p, start, end): &(Project, f64, f64)| {
-                    let out = daw_engine::render_range(p, rate, &catalog, |path| clips.get(path).cloned(), (*start, end.min(start + LISTEN_SECS)), 0.0, |_| {});
-                    daw_engine::average_spectrum(&out, rate, &freqs)
-                };
-                let (from, to) = (spectrum(&mine), spectrum(&theirs));
-                let result = if from.iter().chain(&to).all(|v| *v < -150.0) {
-                    Err("There's no sound to match".to_string())
-                } else {
-                    Ok(daw_dsp::eqmatch::fit(&eq, &from, &to, rate as f32, free))
-                };
-                let _ = tx.send(result);
-                if let Some(w) = wake {
-                    w();
-                }
-            })
-            .map_err(|e| e.to_string())?;
+        })?;
         self.matching = Some(Matching { track: id, slot, reference: name, done });
         self.notice = Some("Matching the EQ…".into());
         Ok(())

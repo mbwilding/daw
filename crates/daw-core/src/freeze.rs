@@ -3,7 +3,7 @@
 //! automation stay live.
 
 use crate::automation::Target;
-use crate::project::{Item, Project, TrackId};
+use crate::project::{Item, Project, Track, TrackId};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -22,15 +22,20 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
     if !p.tracks.iter().any(|t| t.frozen.is_some()) {
         return Cow::Borrowed(p);
     }
-    let mut q = p.clone();
-    for t in q.tracks.iter_mut() {
-        let Some(f) = t.frozen.clone() else { continue };
-        t.items = vec![Item::audio(f.path, f.start, f.length)];
-        t.fx.clear();
-        t.midi_out = None;
-        t.automation.retain(|l| !matches!(l.target, Target::Param { .. }));
-    }
-    Cow::Owned(q)
+    let tracks = p
+        .tracks
+        .iter()
+        .map(|t| {
+            let Some(f) = &t.frozen else { return t.clone() };
+            Track {
+                items: vec![Item::audio(f.path.clone(), f.start, f.length)],
+                midi_out: None,
+                automation: t.automation.iter().filter(|l| !matches!(l.target, Target::Param { .. })).cloned().collect(),
+                ..t.shell()
+            }
+        })
+        .collect();
+    Cow::Owned(p.with(tracks, p.master.clone()))
 }
 
 /// What to render to freeze track `id`: the track alone, as it sounds before its fader, and
@@ -54,17 +59,20 @@ pub fn alone(p: &Project, id: TrackId) -> Result<(Project, f64, f64), String> {
     if t.items.is_empty() || end <= start {
         return Err(format!("{} has no items", t.name));
     }
-    let mut alone = t.clone();
-    alone.parent = None;
-    alone.sends.clear();
-    alone.volume_db = 0.0;
-    alone.pan = 0.0;
-    alone.mute = false;
-    alone.solo = false;
-    alone.output = Default::default();
-    alone.automation.retain(|l| matches!(l.target, Target::Param { .. }));
-    let master = crate::project::Master::default();
-    Ok((Project { tracks: vec![alone], master, ..p.clone() }, start, end))
+    let alone = Track {
+        items: t.items.clone(),
+        fx: t.fx.clone(),
+        automation: t.automation.iter().filter(|l| matches!(l.target, Target::Param { .. })).cloned().collect(),
+        parent: None,
+        sends: Vec::new(),
+        volume_db: 0.0,
+        pan: 0.0,
+        mute: false,
+        solo: false,
+        output: Default::default(),
+        ..t.shell()
+    };
+    Ok((p.with(vec![alone], crate::project::Master::default()), start, end))
 }
 
 #[cfg(test)]

@@ -332,16 +332,12 @@ pub enum ModTarget {
 pub struct Slot {
     pub source: u8,
     /// Which of the source's outputs: an XY pad's second is its Y.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub output: u8,
     pub target: ModTarget,
     /// −1 to 1 of the target's whole range.
     pub amount: f32,
     pub on: bool,
-}
-
-fn is_zero(v: &u8) -> bool {
-    *v == 0
 }
 
 const fn p(name: &'static str, min: f32, max: f32, default: f32, unit: Unit, log: bool) -> Param {
@@ -422,53 +418,32 @@ impl SourceKind {
         }
     }
 
+    fields! { $
+        fn (this, i) {
+            match (this, i) {
+                (SourceKind::Lfo(l), _) => [r!(l.rate_hz), r!(l.offset), r!(l.balance), r!(l.glide), r!(l.phase)].into_iter().nth(i),
+                (SourceKind::Envelope(e), _) => [r!(e.threshold_db), r!(e.delay_ms), r!(e.attack_ms), r!(e.decay_ms), r!(e.sustain), r!(e.hold_ms), r!(e.release_ms)].into_iter().nth(i),
+                (SourceKind::Follower(f), _) => [r!(f.attack_ms), r!(f.release_ms), r!(f.gain_db)].into_iter().nth(i),
+                (SourceKind::Xy(x), _) => {
+                    if x.slider && i == 0 {
+                        Some(r!(x.y))
+                    } else {
+                        [r!(x.x), r!(x.y)].into_iter().nth(i)
+                    }
+                }
+                (SourceKind::Midi(_), _) => None,
+            }
+        }
+    }
+
     pub fn get(&self, i: usize) -> Option<f32> {
-        Some(match (self, i) {
-            (SourceKind::Lfo(l), 0) => l.rate_hz,
-            (SourceKind::Lfo(l), 1) => l.offset,
-            (SourceKind::Lfo(l), 2) => l.balance,
-            (SourceKind::Lfo(l), 3) => l.glide,
-            (SourceKind::Lfo(l), 4) => l.phase,
-            (SourceKind::Envelope(e), 0) => e.threshold_db,
-            (SourceKind::Envelope(e), 1) => e.delay_ms,
-            (SourceKind::Envelope(e), 2) => e.attack_ms,
-            (SourceKind::Envelope(e), 3) => e.decay_ms,
-            (SourceKind::Envelope(e), 4) => e.sustain,
-            (SourceKind::Envelope(e), 5) => e.hold_ms,
-            (SourceKind::Envelope(e), 6) => e.release_ms,
-            (SourceKind::Follower(f), 0) => f.attack_ms,
-            (SourceKind::Follower(f), 1) => f.release_ms,
-            (SourceKind::Follower(f), 2) => f.gain_db,
-            (SourceKind::Xy(x), 0) if x.slider => x.y,
-            (SourceKind::Xy(x), 0) => x.x,
-            (SourceKind::Xy(x), 1) => x.y,
-            _ => return None,
-        })
+        self.field_ref(i).copied()
     }
 
     pub fn set(&mut self, i: usize, v: f32) {
         let Some(p) = self.params().get(i).copied() else { return };
-        let v = v.clamp(p.min, p.max);
-        match (self, i) {
-            (SourceKind::Lfo(l), 0) => l.rate_hz = v,
-            (SourceKind::Lfo(l), 1) => l.offset = v,
-            (SourceKind::Lfo(l), 2) => l.balance = v,
-            (SourceKind::Lfo(l), 3) => l.glide = v,
-            (SourceKind::Lfo(l), 4) => l.phase = v,
-            (SourceKind::Envelope(e), 0) => e.threshold_db = v,
-            (SourceKind::Envelope(e), 1) => e.delay_ms = v,
-            (SourceKind::Envelope(e), 2) => e.attack_ms = v,
-            (SourceKind::Envelope(e), 3) => e.decay_ms = v,
-            (SourceKind::Envelope(e), 4) => e.sustain = v,
-            (SourceKind::Envelope(e), 5) => e.hold_ms = v,
-            (SourceKind::Envelope(e), 6) => e.release_ms = v,
-            (SourceKind::Follower(f), 0) => f.attack_ms = v,
-            (SourceKind::Follower(f), 1) => f.release_ms = v,
-            (SourceKind::Follower(f), 2) => f.gain_db = v,
-            (SourceKind::Xy(x), 0) if x.slider => x.y = v,
-            (SourceKind::Xy(x), 0) => x.x = v,
-            (SourceKind::Xy(x), 1) => x.y = v,
-            _ => {}
+        if let Some(f) = self.field(i) {
+            *f = v.clamp(p.min, p.max);
         }
     }
 }

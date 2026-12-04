@@ -162,12 +162,8 @@ pub struct Macro {
     pub name: String,
     pub steps: Vec<String>,
     /// Undo everything it changed as one step.
-    #[serde(default = "yes")]
+    #[serde(default = "crate::serde_util::yes")]
     pub one_undo: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 /// Save As's choices, remembered from the last time, as Reaper does.

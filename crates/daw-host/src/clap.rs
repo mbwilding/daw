@@ -179,7 +179,7 @@ unsafe extern "C" fn is_audio_thread(_: *const clap_host) -> bool {
 static THREAD_CHECK: clap_host_thread_check = clap_host_thread_check { is_main_thread: Some(is_main_thread), is_audio_thread: Some(is_audio_thread) };
 
 unsafe extern "C" fn log(_: *const clap_host, severity: clap_log_severity, msg: *const c_char) {
-    if severity >= CLAP_LOG_WARNING {
+    if severity >= CLAP_LOG_WARNING && !threads::is_audio() {
         log::info!("clap plugin: {}", unsafe { text(msg) });
     }
 }
@@ -765,14 +765,7 @@ impl Audio for ClapAudio {
             crate::audio::fill(&mut port.bufs, key, frames);
         }
         if let Some(port) = self.main_in.and_then(|i| self.ins.get_mut(i)) {
-            match port.bufs.len() {
-                0 => {}
-                1 => port.bufs[0][..frames].iter_mut().enumerate().for_each(|(i, s)| *s = 0.5 * (input[0][i] + input[1][i])),
-                _ => {
-                    port.bufs[0][..frames].copy_from_slice(input[0]);
-                    port.bufs[1][..frames].copy_from_slice(input[1]);
-                }
-            }
+            crate::audio::fill(&mut port.bufs, Some(input), frames);
         }
         self.params.clear();
         self.midi.clear();
@@ -822,20 +815,7 @@ impl Audio for ClapAudio {
             status != CLAP_PROCESS_ERROR
         };
         self.steady += frames as i64;
-        match self.main_out.and_then(|i| self.outs.get(i)).filter(|_| ok) {
-            Some(port) if port.bufs.len() >= 2 => {
-                out_l.copy_from_slice(&port.bufs[0][..frames]);
-                out_r.copy_from_slice(&port.bufs[1][..frames]);
-            }
-            Some(port) if port.bufs.len() == 1 => {
-                out_l.copy_from_slice(&port.bufs[0][..frames]);
-                out_r.copy_from_slice(&port.bufs[0][..frames]);
-            }
-            _ => {
-                out_l.copy_from_slice(input[0]);
-                out_r.copy_from_slice(input[1]);
-            }
-        }
+        crate::audio::drain(self.main_out.and_then(|i| self.outs.get(i)).filter(|_| ok).map(|p| &p.bufs[..]), input, [out_l, out_r], frames);
     }
 
     fn stop(&mut self) {

@@ -1,7 +1,7 @@
 use crate::graph::Graph;
 use crate::processor::Shared;
 use daw_media::{Clip, PAGE, Page};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -10,7 +10,6 @@ use std::time::Duration;
 const AHEAD: f64 = 4.0;
 const BEHIND: f64 = 0.5;
 
-#[derive(Clone)]
 struct Span {
     clip: Arc<Clip>,
     start: i64,
@@ -20,7 +19,7 @@ struct Span {
 
 #[derive(Default)]
 struct Want {
-    spans: Vec<Span>,
+    spans: Arc<[Span]>,
     preview: Option<Arc<Clip>>,
     looping: Option<(i64, i64)>,
     cursor: i64,
@@ -47,7 +46,7 @@ impl Streamer {
     }
 
     pub fn graph(&self, g: &Graph) {
-        let spans = g.nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(|r| Span { clip: r.clip.clone(), start: r.start, end: r.end, offset: r.offset }).collect();
+        let spans: Arc<[Span]> = g.nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(|r| Span { clip: r.clip.clone(), start: r.start, end: r.end, offset: r.offset }).collect();
         let looping = g.looping.then_some(g.loop_range);
         self.update(|w| {
             w.spans = spans;
@@ -81,8 +80,10 @@ impl Drop for Streamer {
 
 fn run(want: &(Mutex<Want>, Condvar), shared: &Shared, rate: f64) {
     let (ahead, behind) = ((AHEAD * rate) as i64, (BEHIND * rate) as i64);
-    let mut known: Vec<Arc<Clip>> = Vec::new();
+    let key = |c: &Arc<Clip>| Arc::as_ptr(c) as usize;
+    let mut known: HashMap<usize, Arc<Clip>> = HashMap::new();
     let mut retired: Vec<(u64, Box<Page>)> = Vec::new();
+    let mut needed: HashSet<(usize, usize)> = HashSet::new();
     loop {
         let (spans, preview, looping, cursor) = {
             let (lock, cv) = want;
@@ -94,14 +95,10 @@ fn run(want: &(Mutex<Want>, Condvar), shared: &Shared, rate: f64) {
             (w.spans.clone(), w.preview.clone(), w.looping, w.cursor)
         };
         let pos = shared.pos.load(Ordering::Relaxed);
-        let mut windows = vec![(pos - behind, pos + ahead), (cursor - behind, cursor + ahead)];
-        if let Some((a, _)) = looping {
-            windows.push((a, a + ahead));
-        }
-        let mut needed: HashSet<(usize, usize)> = HashSet::new();
-        let key = |c: &Arc<Clip>| Arc::as_ptr(c) as usize;
-        for &(w0, w1) in &windows {
-            for s in &spans {
+        let windows = [Some((pos - behind, pos + ahead)), Some((cursor - behind, cursor + ahead)), looping.map(|(a, _)| (a, a + ahead))];
+        needed.clear();
+        for (w0, w1) in windows.into_iter().flatten() {
+            for s in spans.iter() {
                 let (a, b) = (w0.max(s.start), w1.min(s.end));
                 if a >= b {
                     continue;
@@ -123,11 +120,9 @@ fn run(want: &(Mutex<Want>, Condvar), shared: &Shared, rate: f64) {
             }
         }
         for c in spans.iter().map(|s| &s.clip).chain(preview.iter()) {
-            if !known.iter().any(|k| Arc::ptr_eq(k, c)) {
-                known.push(c.clone());
-            }
+            known.entry(key(c)).or_insert_with(|| c.clone());
         }
-        known.retain(|c| {
+        known.retain(|_, c| {
             let mut any = false;
             for page in 0..c.page_count() {
                 if !c.resident(page) {

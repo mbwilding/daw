@@ -14,15 +14,20 @@ pub fn in_key(info: &DeviceInfo) -> Option<String> {
     info.input.as_ref().map(|i| format!("{}/{}", info.host, i.name))
 }
 
+/// The device's output and input keys, kept while it's open.
+pub fn keys(info: &DeviceInfo) -> (String, Option<String>) {
+    (out_key(info), in_key(info))
+}
+
 const NO_PORTS: &Ports = &Ports { count: None, names: Vec::new() };
 
 impl State {
     fn out_ports(&self) -> &Ports {
-        self.engine.as_ref().and_then(|e| self.settings.output_ports.get(&out_key(e.info()))).unwrap_or(NO_PORTS)
+        self.engine.as_ref().and_then(|_| self.settings.output_ports.get(&self.port_keys.0)).unwrap_or(NO_PORTS)
     }
 
     fn in_ports(&self) -> &Ports {
-        self.engine.as_ref().and_then(|e| in_key(e.info())).and_then(|k| self.settings.input_ports.get(&k)).unwrap_or(NO_PORTS)
+        self.engine.as_ref().and(self.port_keys.1.as_ref()).and_then(|k| self.settings.input_ports.get(k)).unwrap_or(NO_PORTS)
     }
 
     /// The output channels offered: the device's, or fewer when chosen.
@@ -45,7 +50,7 @@ impl State {
     /// An output pair's name, such as "Out 3/4 · Monitors L / Monitors R".
     pub fn pair_name(&self, k: u16) -> String {
         let p = self.out_ports();
-        named(format!("Out {}/{}", 2 * k + 1, 2 * k + 2), [p.name(2 * k as usize), p.name(2 * k as usize + 1)])
+        named(short(k), [p.name(2 * k as usize), p.name(2 * k as usize + 1)])
     }
 
     /// An input's name, such as "In 1 · Vocal".

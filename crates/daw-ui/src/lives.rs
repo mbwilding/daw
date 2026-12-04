@@ -5,7 +5,8 @@ use daw_core::{Project, TrackId, clock};
 use daw_engine::{Analysis, BANDS, Feed};
 use rune_ui::{Live, LiveText};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::fmt::Write;
 use std::rc::Rc;
 
 pub struct Lives {
@@ -52,6 +53,22 @@ pub struct Lives {
     /// while playing.
     pub pulse: Live<[f32; 4]>,
     tracks: RefCell<HashMap<TrackId, Rc<Meter>>>,
+    shown: Shown,
+}
+
+/// The texts as last set, to set them again only when they change.
+#[derive(Default)]
+struct Shown {
+    cpu: RefCell<String>,
+    momentary: RefCell<String>,
+    short_term: RefCell<String>,
+    integrated: RefCell<String>,
+    peak: RefCell<String>,
+    correlation: RefCell<String>,
+    loudness: [RefCell<String>; 4],
+    next: RefCell<String>,
+    /// Where the playhead was last placed, in seconds as bits, and the tempo it was read in.
+    placed: RefCell<Option<(u64, daw_core::Tempo)>>,
 }
 
 /// How many points the effect spectrum's curve passes through.
@@ -68,16 +85,33 @@ const HISTORY_FRAMES: u32 = 3;
 
 #[derive(Default)]
 struct History {
-    input: Vec<f32>,
-    reduction: Vec<f32>,
+    input: VecDeque<f32>,
+    reduction: VecDeque<f32>,
     frames: u32,
     loudest: f32,
     deepest: f32,
     smoothed: f32,
 }
 
-fn lufs_text(v: f32) -> String {
-    if v.is_finite() { format!("{v:.1}").replace('-', "−") } else { "−∞".into() }
+/// `v` in decibels to one place, signed with `minus`, or `inf` when it isn't finite.
+fn write_db(out: &mut String, v: f32, minus: &str, inf: &str) {
+    if !v.is_finite() {
+        return out.push_str(inf);
+    }
+    if v.is_sign_negative() {
+        out.push_str(minus);
+    }
+    let _ = write!(out, "{:.1}", v.abs());
+}
+
+pub fn db_text(v: f32, minus: &str, inf: &str) -> String {
+    let mut out = String::new();
+    write_db(&mut out, v, minus, inf);
+    out
+}
+
+fn write_lufs(out: &mut String, v: f32) {
+    write_db(out, v, "−", "−∞");
 }
 
 impl Lives {
@@ -108,12 +142,25 @@ impl Lives {
             fx_loudness: std::array::from_fn(|_| LiveText::new("−∞".to_string())),
             fx_history: std::array::from_fn(|_| Live::new([0.0; 4])),
             fx_reduction: std::array::from_fn(|_| Live::new([0.0; 4])),
-            history: RefCell::new(History { input: vec![0.0; HISTORY], reduction: vec![0.0; HISTORY], smoothed: -200.0, ..History::default() }),
+            history: RefCell::new(History { input: VecDeque::from(vec![0.0; HISTORY]), reduction: VecDeque::from(vec![0.0; HISTORY]), smoothed: -200.0, ..History::default() }),
             fx_dot: Live::new([-100.0, -100.0]),
             fx_graph: Cell::new([0.0, -60.0, 0.0]),
             view: Cell::new(0.0),
             pulse: Live::new([0.0; 4]),
             tracks: RefCell::new(HashMap::new()),
+            shown: Shown::default(),
+        }
+    }
+
+    /// Set `live` to what `write` gives, when that isn't what `shown` says it already shows.
+    fn show(&self, live: &LiveText, shown: &RefCell<String>, write: impl FnOnce(&mut String)) {
+        let mut next = self.shown.next.borrow_mut();
+        next.clear();
+        write(&mut next);
+        let mut shown = shown.borrow_mut();
+        if *shown != *next {
+            std::mem::swap(&mut *shown, &mut *next);
+            live.set(shown.as_str());
         }
     }
 
@@ -135,6 +182,17 @@ impl Lives {
         let x = ((project.tempo.to_bars(secs) - self.view.get()) as f32 / bars) * self.lane_width.get();
         let x = if x < -1.0 { -10_000.0 } else { x };
         self.playhead.set([x, 0.0]);
+        let mut placed = self.shown.placed.borrow_mut();
+        if placed.as_ref().is_some_and(|(at, tempo)| *at == secs.to_bits() && *tempo == project.tempo) {
+            return;
+        }
+        match placed.as_mut() {
+            Some((at, tempo)) => {
+                *at = secs.to_bits();
+                tempo.clone_from(&project.tempo);
+            }
+            None => *placed = Some((secs.to_bits(), project.tempo.clone())),
+        }
         self.bbt.set(project.tempo.bbt(secs));
         self.clock.set(clock(secs));
     }
@@ -151,21 +209,34 @@ impl Lives {
         }
         self.master.apply(feed.map(|f| f.master).unwrap_or(silent), dt);
         moving |= self.master.active();
+        let s = &self.shown;
         if let Some(f) = feed {
-            self.cpu.set(format!("{:.0}%", (f.load * 100.0).min(999.0)));
+            self.show(&self.cpu, &s.cpu, |o| {
+                let _ = write!(o, "{:.0}%", (f.load * 100.0).min(999.0));
+            });
             self.cpu_bar.set(f.load);
         }
         if let Some(a) = analysis {
             for (level, v) in self.spectrum.iter().zip(a.spectrum) {
                 level.set(v);
             }
-            self.momentary.set(lufs_text(a.momentary));
-            self.short_term.set(lufs_text(a.short_term));
-            self.integrated.set(format!("{} LUFS", lufs_text(a.integrated)));
-            self.peak.set(if a.peak_db.is_finite() { format!("{} dB", lufs_text(a.peak_db)) } else { "−∞".into() });
-            self.correlation.set(format!("{:+.2}", a.correlation));
-            for (live, v) in self.fx_loudness.iter().zip(a.watch_loudness) {
-                live.set(lufs_text(v));
+            self.show(&self.momentary, &s.momentary, |o| write_lufs(o, a.momentary));
+            self.show(&self.short_term, &s.short_term, |o| write_lufs(o, a.short_term));
+            self.show(&self.integrated, &s.integrated, |o| {
+                write_lufs(o, a.integrated);
+                o.push_str(" LUFS");
+            });
+            self.show(&self.peak, &s.peak, |o| {
+                write_lufs(o, a.peak_db);
+                if a.peak_db.is_finite() {
+                    o.push_str(" dB");
+                }
+            });
+            self.show(&self.correlation, &s.correlation, |o| {
+                let _ = write!(o, "{:+.2}", a.correlation);
+            });
+            for ((live, shown), v) in self.fx_loudness.iter().zip(&s.loudness).zip(a.watch_loudness) {
+                self.show(live, shown, |o| write_lufs(o, v));
             }
         }
         moving
@@ -209,10 +280,10 @@ impl Lives {
         h.frames += 1;
         if h.frames >= HISTORY_FRAMES {
             let (loudest, deepest) = (h.loudest, h.deepest);
-            h.input.remove(0);
-            h.input.push(((loudest + HISTORY_DB) / HISTORY_DB).clamp(0.0, 1.0));
-            h.reduction.remove(0);
-            h.reduction.push((-deepest / REDUCTION_DB).clamp(0.0, 1.0));
+            h.input.pop_front();
+            h.input.push_back(((loudest + HISTORY_DB) / HISTORY_DB).clamp(0.0, 1.0));
+            h.reduction.pop_front();
+            h.reduction.push_back((-deepest / REDUCTION_DB).clamp(0.0, 1.0));
             h.frames = 0;
             h.loudest = -200.0;
             h.deepest = 0.0;

@@ -4,7 +4,7 @@ use daw_core::{Envelope, Instrument, mix};
 use daw_dsp::SynthEngine;
 use daw_dsp::synth::SourceAudio;
 use std::sync::{Mutex, Weak};
-use daw_media::Clip;
+use daw_media::{Clip, PAGE, Page};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -149,6 +149,32 @@ impl Default for Controls {
     }
 }
 
+/// Reads a clip's frames as [`Clip::frame`] does, fetching a page only on moving into another.
+pub(crate) struct Reader<'a> {
+    clip: &'a Clip,
+    index: usize,
+    page: Option<&'a Page>,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(clip: &'a Clip) -> Self {
+        Reader { clip, index: usize::MAX, page: None }
+    }
+
+    #[inline]
+    pub fn frame(&mut self, i: usize) -> Option<[f32; 2]> {
+        if i >= self.clip.frames() {
+            return None;
+        }
+        if i / PAGE != self.index {
+            self.index = i / PAGE;
+            self.page = self.clip.page(self.index);
+        }
+        let j = (i % PAGE) * 2;
+        self.page.map(|p| [p.0[j], p.0[j + 1]])
+    }
+}
+
 /// A clip as the Synthesiser reads it, copied once while the clip lives.
 pub fn source_audio(clip: &Arc<Clip>) -> Arc<SourceAudio> {
     static CACHE: Mutex<Vec<(Weak<Clip>, Arc<SourceAudio>)>> = Mutex::new(Vec::new());
@@ -157,7 +183,9 @@ pub fn source_audio(clip: &Arc<Clip>) -> Arc<SourceAudio> {
     if let Some((_, a)) = c.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(clip))) {
         return a.clone();
     }
-    let a = Arc::new(SourceAudio { rate: clip.rate as f32, frames: (0..clip.frames()).map(|i| clip.frame(i).unwrap_or([0.0; 2])).collect() });
+    let mut frames = vec![[0.0; 2]; clip.frames()];
+    clip.read(0, frames.as_flattened_mut());
+    let a = Arc::new(SourceAudio { rate: clip.rate as f32, frames });
     c.push((Arc::downgrade(clip), a.clone()));
     a
 }
@@ -346,13 +374,14 @@ impl Voices {
                     let step = v.step * bend(v) as f64 * clip.rate as f64 / rate as f64;
                     let frames = clip.frames();
                     let level = v.velocity * gain;
+                    let mut read = Reader::new(clip);
                     for frame in out.as_chunks_mut::<2>().0 {
                         let i = v.at as usize;
                         if i + 1 >= frames {
                             v.amp.stage = Stage::Idle;
                             break;
                         }
-                        let (Some(x0), Some(x1)) = (clip.frame(i), clip.frame(i + 1)) else {
+                        let (Some(x0), Some(x1)) = (read.frame(i), read.frame(i + 1)) else {
                             v.at += step;
                             continue;
                         };

@@ -51,3 +51,13 @@ pub fn cache() -> Option<PathBuf> {
 pub fn settings() -> Option<PathBuf> {
     data().map(|d| d.join("settings.yaml"))
 }
+
+/// The first of `first`, then `nth(2)`, `nth(3)` and on, that no file `{name}{ext}` in `dir`
+/// has taken.
+pub fn free_name(dir: &std::path::Path, first: &str, ext: &str, nth: impl Fn(u32) -> String) -> String {
+    let taken = |n: &str| dir.join(format!("{n}{ext}")).exists();
+    if !taken(first) {
+        return first.to_string();
+    }
+    (2..).map(nth).find(|n| !taken(n)).expect("a free name")
+}

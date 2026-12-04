@@ -7,6 +7,8 @@
 
 use crate::edit::Edit;
 use crate::project::{FxSlot, Item, Project, Track, TrackId};
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 /// The bits below a person's number in an id.
 pub const PEER_SHIFT: u32 = 40;
@@ -53,8 +55,9 @@ impl Project {
     /// Take each track's personal state from `from`, and the project's own: its name, looping,
     /// the metronome and where new ids come from.
     pub fn keep_personal(&mut self, from: &Project) {
+        let by_id = by_id(&from.tracks);
         for t in &mut self.tracks {
-            if let Some(f) = from.track(t.id) {
+            if let Some(f) = by_id.get(&t.id) {
                 t.keep_personal(f);
             } else {
                 t.reset_personal();
@@ -87,46 +90,25 @@ impl Project {
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _ } = b;
     let mut out = Vec::new();
-    for t in &a.tracks {
-        if b.track(t.id).is_none() {
-            out.push(Edit::RemoveTrack { id: t.id });
-        }
-    }
+    let was = by_id(&a.tracks);
+    out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
     for t in tracks {
-        let Some(old) = a.track(t.id) else { continue };
-        for i in &old.items {
-            if !t.items.iter().any(|x| x.id == i.id) {
-                out.push(Edit::DropItem { track: t.id, id: i.id });
-            }
-        }
-        for s in &old.fx {
-            if !t.fx.iter().any(|x| x.id == s.id) {
-                out.push(Edit::DropSlot { owner: Some(t.id), id: s.id });
-            }
-        }
+        let Some(old) = was.get(&t.id) else { continue };
+        out.extend(dropped(&old.items, &t.items, |i| i.id).map(|id| Edit::DropItem { track: t.id, id }));
+        out.extend(dropped(&old.fx, &t.fx, |s| s.id).map(|id| Edit::DropSlot { owner: Some(t.id), id }));
     }
-    for s in &a.master.fx {
-        if !master.fx.iter().any(|x| x.id == s.id) {
-            out.push(Edit::DropSlot { owner: None, id: s.id });
-        }
-    }
-    let mut order: Vec<TrackId> = a.tracks.iter().map(|t| t.id).filter(|&id| b.track(id).is_some()).collect();
-    for (k, t) in tracks.iter().enumerate() {
-        if order.get(k) == Some(&t.id) {
-            continue;
-        }
-        if let Some(from) = order.iter().position(|&id| id == t.id) {
-            order.remove(from);
-            out.push(Edit::MoveTrack { id: t.id, index: k });
+    out.extend(dropped(&a.master.fx, &master.fx, |s| s.id).map(|id| Edit::DropSlot { owner: None, id }));
+    reorder(&a.tracks, tracks, |t| t.id, |x, y| x.id == y.id, |index, t, moved| {
+        out.push(if moved {
+            Edit::MoveTrack { id: t.id, index }
         } else {
             let mut fresh = t.clone();
             fresh.reset_personal();
-            out.push(Edit::InsertTrack { index: k, track: Box::new(fresh) });
-        }
-        order.insert(k.min(order.len()), t.id);
-    }
+            Edit::InsertTrack { index, track: Box::new(fresh) }
+        })
+    });
     for t in tracks {
-        if let Some(old) = a.track(t.id) {
+        if let Some(old) = was.get(&t.id) {
             track(old, t, &mut out);
         }
     }
@@ -221,31 +203,45 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
     if &a.frozen != frozen {
         out.push(Edit::Freeze { id, frozen: frozen.clone() });
     }
-    let mut now: Vec<&Item> = a.items.iter().filter(|i| items.iter().any(|x| x.id == i.id)).collect();
-    for (k, item) in items.iter().enumerate() {
-        if now.get(k).is_some_and(|i| *i == item) {
-            continue;
-        }
-        if let Some(from) = now.iter().position(|i| i.id == item.id) {
-            now.remove(from);
-        }
-        now.insert(k.min(now.len()), item);
-        out.push(Edit::PutItem { track: id, index: k, item: Box::new(item.clone()) });
-    }
+    reorder(&a.items, items, |i| i.id, Item::eq, |index, item, _| out.push(Edit::PutItem { track: id, index, item: Box::new(item.clone()) }));
     slots(Some(id), &a.fx, fx, out);
 }
 
 fn slots(owner: Option<TrackId>, a: &[FxSlot], b: &[FxSlot], out: &mut Vec<Edit>) {
-    let mut now: Vec<&FxSlot> = a.iter().filter(|s| b.iter().any(|x| x.id == s.id)).collect();
-    for (k, slot) in b.iter().enumerate() {
-        if now.get(k).is_some_and(|s| *s == slot) {
+    reorder(a, b, |s| s.id, FxSlot::eq, |index, slot, _| out.push(Edit::PutSlot { owner, index, slot: Box::new(slot.clone()) }));
+}
+
+/// Tracks by id; the first of any sharing one, as [`Project::track`] finds.
+fn by_id(tracks: &[Track]) -> HashMap<TrackId, &Track> {
+    let mut map = HashMap::with_capacity(tracks.len());
+    for t in tracks {
+        map.entry(t.id).or_insert(t);
+    }
+    map
+}
+
+/// The ids of what's in `a` but not `b`, in `a`'s order.
+fn dropped<'x, T, K: Eq + Hash + 'x>(a: &'x [T], b: &[T], id: impl Fn(&T) -> K + 'x) -> impl Iterator<Item = K> + 'x {
+    let kept: HashSet<K> = b.iter().map(&id).collect();
+    a.iter().map(id).filter(move |k| !kept.contains(k))
+}
+
+/// Walk `b` in order against what `a` has of it, calling `put` with each index where what's
+/// there isn't `same` as `b`'s, and whether `a` had it somewhere else. Applied in turn, those
+/// puts turn the one order into the other.
+fn reorder<'x, T, K: Eq + Hash>(a: &'x [T], b: &'x [T], id: impl Fn(&T) -> K, same: impl Fn(&T, &T) -> bool, mut put: impl FnMut(usize, &'x T, bool)) {
+    let kept: HashSet<K> = b.iter().map(&id).collect();
+    let mut now: Vec<&T> = a.iter().filter(|x| kept.contains(&id(x))).collect();
+    for (k, x) in b.iter().enumerate() {
+        if now.get(k).is_some_and(|n| same(n, x)) {
             continue;
         }
-        if let Some(from) = now.iter().position(|s| s.id == slot.id) {
+        let from = now.iter().position(|n| id(n) == id(x));
+        if let Some(from) = from {
             now.remove(from);
         }
-        now.insert(k.min(now.len()), slot);
-        out.push(Edit::PutSlot { owner, index: k, slot: Box::new(slot.clone()) });
+        now.insert(k.min(now.len()), x);
+        put(k, x, from.is_some());
     }
 }
 

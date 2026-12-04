@@ -167,38 +167,50 @@ pub const FILTER: [Param; 4] = [p("Cutoff", 20.0, 20_000.0, 2000.0, Unit::Hz, tr
 pub const UTILITY: [Param; 4] = [p("Gain", -48.0, 24.0, 0.0, Unit::Db, false), p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false), p("Width", 0.0, 2.0, 1.0, Unit::Percent, false), p("Mono below", 10.0, 500.0, 10.0, Unit::Hz, true)];
 
 impl Chorus {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        [&mut self.rate_hz, &mut self.depth_ms, &mut self.delay_ms, &mut self.voices, &mut self.spread, &mut self.feedback, &mut self.low_cut, &mut self.high_cut, &mut self.mix].into_iter().nth(i)
+    fields! { $
+        pub(super) fn (this, i) {
+            [r!(this.rate_hz), r!(this.depth_ms), r!(this.delay_ms), r!(this.voices), r!(this.spread), r!(this.feedback), r!(this.low_cut), r!(this.high_cut), r!(this.mix)].into_iter().nth(i)
+        }
     }
 }
 
 impl Flanger {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        [&mut self.rate_hz, &mut self.depth, &mut self.delay_ms, &mut self.feedback, &mut self.spread, &mut self.mix].into_iter().nth(i)
+    fields! { $
+        pub(super) fn (this, i) {
+            [r!(this.rate_hz), r!(this.depth), r!(this.delay_ms), r!(this.feedback), r!(this.spread), r!(this.mix)].into_iter().nth(i)
+        }
     }
 }
 
 impl Phaser {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        [&mut self.rate_hz, &mut self.depth, &mut self.freq, &mut self.feedback, &mut self.stages, &mut self.spread, &mut self.mix].into_iter().nth(i)
+    fields! { $
+        pub(super) fn (this, i) {
+            [r!(this.rate_hz), r!(this.depth), r!(this.freq), r!(this.feedback), r!(this.stages), r!(this.spread), r!(this.mix)].into_iter().nth(i)
+        }
     }
 }
 
 impl Shifter {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        [&mut self.shift_hz, &mut self.feedback, &mut self.spread, &mut self.mix].into_iter().nth(i)
+    fields! { $
+        pub(super) fn (this, i) {
+            [r!(this.shift_hz), r!(this.feedback), r!(this.spread), r!(this.mix)].into_iter().nth(i)
+        }
     }
 }
 
 impl Dimension {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        [&mut self.size, &mut self.rate_hz, &mut self.detune, &mut self.width, &mut self.mix].into_iter().nth(i)
+    fields! { $
+        pub(super) fn (this, i) {
+            [r!(this.size), r!(this.rate_hz), r!(this.detune), r!(this.width), r!(this.mix)].into_iter().nth(i)
+        }
     }
 }
 
 impl FilterFx {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        [&mut self.cutoff, &mut self.resonance, &mut self.drive, &mut self.mix].into_iter().nth(i)
+    fields! { $
+        pub(super) fn (this, i) {
+            [r!(this.cutoff), r!(this.resonance), r!(this.drive), r!(this.mix)].into_iter().nth(i)
+        }
     }
 
     /// The same filter as the Synthesiser's, for drawing and running it.
@@ -208,7 +220,9 @@ impl FilterFx {
 }
 
 impl Utility {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        [&mut self.gain_db, &mut self.pan, &mut self.width, &mut self.mono_below].into_iter().nth(i)
+    fields! { $
+        pub(super) fn (this, i) {
+            [r!(this.gain_db), r!(this.pan), r!(this.width), r!(this.mono_below)].into_iter().nth(i)
+        }
     }
 }

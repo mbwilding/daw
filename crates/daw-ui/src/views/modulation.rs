@@ -29,8 +29,10 @@ pub fn color(kind: &SourceKind) -> Color {
     }
 }
 
-pub fn modulation(s: &State, owner: Option<TrackId>, slot: usize) -> Modulation {
-    s.chain(owner).get(slot).map(|f| f.modulation.clone()).unwrap_or_default()
+static NONE: Modulation = Modulation { sources: Vec::new(), slots: Vec::new() };
+
+pub fn modulation(s: &State, owner: Option<TrackId>, slot: usize) -> &Modulation {
+    s.chain(owner).get(slot).map_or(&NONE, |f| &f.modulation)
 }
 
 pub fn change(s: &mut State, owner: Option<TrackId>, slot: usize, label: &str, g: Gesture, f: impl FnOnce(&mut Modulation)) {
@@ -64,7 +66,7 @@ pub fn selected(s: &State, m: &Modulation) -> Option<usize> {
 /// The row of tabs under the display: the effect's controls, then each source.
 pub fn tabs(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     let m = modulation(s, owner, slot);
-    let chosen = selected(s, &m);
+    let chosen = selected(s, m);
     let tab = |key: String, label: El, on: bool, c: Color| {
         row()
             .key(key)
@@ -111,13 +113,13 @@ pub fn panel(s: &State, owner: Option<TrackId>, slot: usize, i: usize) -> El {
     let c = color(&src.kind);
     let head = head(owner, slot, i, src, c);
     let body: Vec<El> = match &src.kind {
-        SourceKind::Lfo(l) => lfo(s, owner, slot, i, l, c),
+        SourceKind::Lfo(l) => lfo(s, owner, slot, i, l, &src.kind, c),
         SourceKind::Envelope(e) => envelope(owner, slot, i, e, c),
         SourceKind::Follower(f) => follower(owner, slot, i, f, c),
         SourceKind::Midi(mi) => midi(owner, slot, i, mi, c),
         SourceKind::Xy(x) => xy(s, owner, slot, i, x, c),
     };
-    controls(std::iter::once(head).chain(body).chain([targets(s, owner, slot, &m, i)]))
+    controls(std::iter::once(head).chain(body).chain([targets(s, owner, slot, m, i)]))
 }
 
 fn head(owner: Option<TrackId>, slot: usize, i: usize, src: &Source, c: Color) -> El {
@@ -180,7 +182,8 @@ pub(crate) fn lfo_shape(l: &Lfo, w: f32, h: f32, selected: Option<usize>, live: 
 
 const GRAPH_W: f32 = 240.0;
 
-fn lfo(s: &State, owner: Option<TrackId>, slot: usize, i: usize, l: &Lfo, c: Color) -> Vec<El> {
+#[allow(clippy::too_many_arguments)]
+fn lfo(s: &State, owner: Option<TrackId>, slot: usize, i: usize, l: &Lfo, kind: &SourceKind, c: Color) -> Vec<El> {
     let n = l.steps.len();
     let chosen = s.mod_step.filter(|&k| k < n);
     let live = s.mod_out[i * 2];
@@ -230,13 +233,10 @@ fn lfo(s: &State, owner: Option<TrackId>, slot: usize, i: usize, l: &Lfo, c: Col
         s.mod_step = None;
     });
     let graph = group("Steps", [row().gap(6.0).child(steps_graph).child(col().gap(6.0).child(more).child(fewer))]);
-    let kind = SourceKind::Lfo(l.clone());
-    let sync_names: Vec<&'static str> = std::iter::once("Free").chain(SYNCS.iter().map(|s| s.1)).collect();
-    let at = l.sync.and_then(|b| SYNCS.iter().position(|s| s.0 == b)).map_or(0, |k| k + 1);
-    let sync = sync_picker(format!("mod-sync-{i}"), sync_names, at, move |s: &mut State, k| {
+    let sync = sync_picker(format!("mod-sync-{i}"), l.sync, move |s: &mut State, sync| {
         change_source(s, owner, slot, i, "LFO sync", Gesture::Step, |kind| {
             if let SourceKind::Lfo(l) = kind {
-                l.sync = k.checked_sub(1).map(|k| SYNCS[k].0);
+                l.sync = sync;
             }
         })
     });
@@ -254,8 +254,8 @@ fn lfo(s: &State, owner: Option<TrackId>, slot: usize, i: usize, l: &Lfo, c: Col
             }
         })
     });
-    let rate = if l.sync.is_some() { source_dial(owner, slot, i, &kind, 1, c) } else { source_dial(owner, slot, i, &kind, 0, c) };
-    let timing = group("Timing", [col().gap(5.0).child(sync).child(retrigger).child(snap), rate, source_dial(owner, slot, i, &kind, 2, c), source_dial(owner, slot, i, &kind, 3, c), source_dial(owner, slot, i, &kind, 4, c)]);
+    let rate = if l.sync.is_some() { source_dial(owner, slot, i, kind, 1, c) } else { source_dial(owner, slot, i, kind, 0, c) };
+    let timing = group("Timing", [col().gap(5.0).child(sync).child(retrigger).child(snap), rate, source_dial(owner, slot, i, kind, 2, c), source_dial(owner, slot, i, kind, 3, c), source_dial(owner, slot, i, kind, 4, c)]);
     let mut cards = vec![graph, timing];
     if let Some(k) = chosen {
         let step: Step = l.steps[k];
@@ -282,17 +282,15 @@ fn s_after(l: &Lfo) -> usize {
     l.steps.len().saturating_sub(1)
 }
 
-pub(crate) fn sync_picker(key: String, names: Vec<&'static str>, at: usize, pick: impl Fn(&mut State, usize) + Clone + 'static) -> El {
-    let label = names.get(at).copied().unwrap_or("Free");
-    let anchor = key.clone();
-    text_button(&key, &format!("{label} ▾"), None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-        let menu = names.iter().enumerate().fold(PopupMenu::new(), |m, (k, n)| m.item(PopupItem::new(format!("{k}"), *n).checked(k == at)));
-        let pick = pick.clone();
-        tx.popup_menu(menu, &anchor, move |s: &mut State, picked, _| {
-            if let Some(k) = picked.and_then(|p| p.parse::<usize>().ok()) {
-                pick(s, k);
-            }
-        });
+/// Free running or synced to a length of the beat, as a dropdown; `pick` gets the length.
+pub(crate) fn sync_picker(key: String, sync: Option<f32>, pick: impl Fn(&mut State, Option<f32>) + 'static) -> El {
+    let at = sync.and_then(|b| SYNCS.iter().position(|s| s.0 == b)).map_or(0, |k| k + 1);
+    let label = at.checked_sub(1).map_or("Free", |k| SYNCS[k].1);
+    let menu = move |_: &State| std::iter::once("Free").chain(SYNCS.iter().map(|s| s.1)).enumerate().fold(PopupMenu::new(), |m, (k, n)| m.item(PopupItem::new(format!("{k}"), n).checked(k == at)));
+    crate::kit::on_menu(text_button(&key, &format!("{label} ▾"), None), key, menu, move |s: &mut State, p| {
+        if let Ok(k) = p.parse::<usize>() {
+            pick(s, k.checked_sub(1).map(|k| SYNCS[k].0));
+        }
     })
 }
 

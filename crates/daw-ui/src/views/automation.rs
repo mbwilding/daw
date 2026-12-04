@@ -102,13 +102,13 @@ impl State {
     /// A lane's value as its target shows it.
     pub fn auto_text(&self, lane: LaneId, v: f64) -> String {
         if let LaneId::Take(..) = lane {
-            return if v <= daw_core::automation::VOLUME_MIN { "−∞ dB".into() } else { format!("{v:+.1} dB") };
+            return if v <= daw_core::automation::VOLUME_MIN { "−∞ dB".into() } else { crate::kit::scale::db_unit(v as f32) };
         }
         let (LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _)) = lane else { return format!("{v:.1}") };
         let Some(t) = self.project.track(id) else { return String::new() };
         match t.automation.get(i).map(|l| l.target) {
             Some(Target::Volume) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
-            Some(Target::Volume) => format!("{v:+.1} dB"),
+            Some(Target::Volume) => crate::kit::scale::db_unit(v as f32),
             Some(Target::Pan) if v.abs() < 0.005 => "Centre".into(),
             Some(Target::Pan) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
             Some(Target::Mute) => if v >= 0.5 { "Muted" } else { "On" }.into(),
@@ -198,16 +198,7 @@ pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
         .enumerate()
         .map(|(i, l)| {
             let off = l.off;
-            let head = row()
-                .w(panel)
-                .h_full()
-                .pl(34.0)
-                .pr(10.0)
-                .gap(6.0)
-                .center_y()
-                .fill(SIDE().alpha(0.35))
-                .child(el().size(3.0, 22.0).radius(1.5).fill(color.alpha(if off { 0.3 } else { 0.9 })))
-                .child(text(s.auto_name(t, l.target)).font(SMALL).color(if off { FAINT() } else { TEXT() }).truncate().grow(1.0).min_w(0.0))
+            let head = lane_head(panel, color.alpha(if off { 0.3 } else { 0.9 }), s.auto_name(t, l.target), if off { FAINT() } else { TEXT() })
                 .child(chip(&format!("auto-off-{}-{i}", id.0), "Off", off, MUTE(), "Ignore this lane while playing", 30.0).on_press(move |s: &mut State| {
                     let Some(mut lanes) = s.project.track(id).map(|t| t.automation.clone()) else { return };
                     if let Some(l) = lanes.get_mut(i) {
@@ -222,13 +213,7 @@ pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
                         s.set_automation(id, lanes);
                     }
                 }));
-            row()
-                .key(format!("auto-{}-{i}", id.0))
-                .w_full()
-                .h(LANE_H)
-                .child(head)
-                .child(super::curve::lane(s, LaneId::Auto(id, i), &format!("auto-lane-{}-{i}", id.0), width, LANE_H))
-                .child(el().absolute(0.0, LANE_H - 1.0).w_full().h(1.0).fill(fg(0.04)))
+            lane_row(s, format!("auto-{}-{i}", id.0), head, LaneId::Auto(id, i), &format!("auto-lane-{}-{i}", id.0), width)
         })
         .collect();
     let add = row()
@@ -253,29 +238,37 @@ pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
         .child(text("Automation").font(SMALL).color(FAINT()));
     for item in enveloped(t) {
         let (iid, name) = (item.id, item.take().map_or(String::new(), |k| k.name.clone()));
-        let head = row()
-            .w(panel)
-            .h_full()
-            .pl(34.0)
-            .pr(10.0)
-            .gap(6.0)
-            .center_y()
-            .fill(SIDE().alpha(0.35))
-            .child(el().size(3.0, 22.0).radius(1.5).fill(rgb(item.color.unwrap_or(t.color)).alpha(0.9)))
-            .child(text(format!("Take volume · {name}")).font(SMALL).color(TEXT()).truncate().grow(1.0).min_w(0.0))
+        let head = lane_head(panel, rgb(item.color.unwrap_or(t.color)).alpha(0.9), format!("Take volume · {name}"), TEXT())
             .child(ghost_button(&format!("take-env-remove-{}-{}", id.0, iid.0), icon::CLOSE, 24.0, "Remove this take envelope").on_press(move |s: &mut State| s.remove_take_envelope(id, iid)));
-        out.push(
-            row()
-                .key(format!("take-env-{}-{}", id.0, iid.0))
-                .w_full()
-                .h(LANE_H)
-                .child(head)
-                .child(super::curve::lane(s, LaneId::Take(id, iid), &format!("take-lane-{}-{}", id.0, iid.0), width, LANE_H))
-                .child(el().absolute(0.0, LANE_H - 1.0).w_full().h(1.0).fill(fg(0.04))),
-        );
+        out.push(lane_row(s, format!("take-env-{}-{}", id.0, iid.0), head, LaneId::Take(id, iid), &format!("take-lane-{}-{}", id.0, iid.0), width));
     }
     out.push(row().w_full().h(ADD_H).child(row().w(panel).h_full().pl(30.0).center_y().fill(SIDE().alpha(0.35)).child(add)).child(el().absolute(0.0, ADD_H - 1.0).w_full().h(1.0).fill(fg(0.05))));
     out
+}
+
+/// A lane's head: its colour, then its name; callers add its buttons.
+fn lane_head(panel: f32, tint: rune_ui::Color, name: String, ink: rune_ui::Color) -> El {
+    row()
+        .w(panel)
+        .h_full()
+        .pl(34.0)
+        .pr(10.0)
+        .gap(6.0)
+        .center_y()
+        .fill(SIDE().alpha(0.35))
+        .child(el().size(3.0, 22.0).radius(1.5).fill(tint))
+        .child(text(name).font(SMALL).color(ink).truncate().grow(1.0).min_w(0.0))
+}
+
+/// A lane: its head on the left, its curve across the timeline.
+fn lane_row(s: &State, key: String, head: El, lane: LaneId, lane_key: &str, width: f32) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(LANE_H)
+        .child(head)
+        .child(super::curve::lane(s, lane, lane_key, width, LANE_H))
+        .child(el().absolute(0.0, LANE_H - 1.0).w_full().h(1.0).fill(fg(0.04)))
 }
 
 #[cfg(test)]

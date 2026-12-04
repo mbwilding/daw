@@ -5,7 +5,7 @@ use crate::app::State;
 use crate::kit::{self, label};
 use crate::theme::*;
 use daw_core::gather::{self, MediaMode};
-use rune_ui::{El, FileDialogOptions, Tx, col, el, row, text};
+use rune_ui::{El, FileDialogOptions, Tx, row, text};
 use std::path::{Path, PathBuf};
 
 pub struct SaveDialog {
@@ -75,18 +75,25 @@ impl State {
     }
 }
 
-fn tick(key: &str, on: bool, round: bool, name: &str, press: impl Fn(&mut State) + 'static) -> El {
-    let mark = el().size(16.0, 16.0).radius(if round { 8.0 } else { 4.0 }).border(1.5, if on { CYAN() } else { fg(0.3) }).center().children(on.then(|| el().size(8.0, 8.0).radius(if round { 4.0 } else { 2.0 }).fill(CYAN())));
+/// A folder's path with a Browse button that picks another, from `start`, giving it to `set`.
+pub fn folder_box(key: &str, folder: &Path, title: &'static str, start: fn(&State) -> Option<PathBuf>, set: fn(&mut State, PathBuf)) -> El {
     row()
-        .key(key)
-        .gap(10.0)
-        .py(3.0)
+        .w_full()
+        .gap(8.0)
         .center_y()
-        .role(if round { "radio" } else { "checkbox" })
-        .label(name.to_string())
-        .on_press(move |s: &mut State| press(s))
-        .child(mark)
-        .child(text(name.to_string()).font(BODY).color(TEXT()))
+        .child(row().grow(1.0).min_w(0.0).h(32.0).px(10.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.1)).child(text(kit::shown(folder)).font(BODY).color(TEXT()).truncate()))
+        .child(kit::text_button(key, "Browse…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let options = FileDialogOptions { title: title.into(), directory: start(s), ..FileDialogOptions::default() };
+            tx.open_folder(options, move |s: &mut State, r, _| {
+                if let Some(dir) = s.chosen(r) {
+                    set(s, dir);
+                }
+            });
+        }))
+}
+
+fn close(s: &mut State) {
+    s.save_dialog = None;
 }
 
 fn dialog(s: &mut State) -> Option<&mut SaveDialog> {
@@ -96,49 +103,29 @@ fn dialog(s: &mut State) -> Option<&mut SaveDialog> {
 pub fn view(s: &State, d: &SaveDialog) -> El {
     let path = d.path(&s.save_name.text);
     let exists = path.exists();
-    let folder = d.folder.display().to_string();
-    let location = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(row().grow(1.0).min_w(0.0).h(32.0).px(10.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.1)).child(text(folder).font(BODY).color(TEXT()).truncate()))
-        .child(kit::text_button("save-browse", "Browse…", None).on_press_tx(|s: &mut State, tx: &mut Tx| {
-            let start = s.save_dialog.as_ref().map(|d| d.folder.clone());
-            let options = FileDialogOptions { title: "Choose where to save".into(), directory: start, ..FileDialogOptions::default() };
-            tx.open_folder(options, |s: &mut State, r, _| {
-                if let (Some(dir), Some(d)) = (s.chosen(r), s.save_dialog.as_mut()) {
-                    d.folder = dir;
-                }
-            });
-        }));
+    let location = folder_box("save-browse", &d.folder, "Choose where to save", |s| s.save_dialog.as_ref().map(|d| d.folder.clone()), |s, dir| {
+        if let Some(d) = dialog(s) {
+            d.folder = dir;
+        }
+    });
     let name = kit::field::plain("save-name", &s.save_name, "Project name", |s: &mut State| &mut s.save_name)
         .on_submit(|s: &mut State, _| s.confirm_save_dialog());
     let media = d.media;
-    let card = col()
-        .key("save-dialog")
-        .w(520.0)
-        .padding(20.0)
+    let card = kit::dialog::<State>("save-dialog", "Save project as", 520.0, 20.0)
         .gap(12.0)
-        .radius(14.0)
-        .fill(PANEL().alpha(0.97))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label("Save project as")
-        .on_press(|_: &mut State| {})
         .child(text("Save project as").font(TITLE).color(TEXT()))
         .child(label("Name"))
         .child(name)
         .child(label("Location"))
         .child(location)
-        .child(tick("save-subfolder", d.subfolder, false, "Create subdirectory for project", |s| {
+        .child(kit::field::tick("save-subfolder", d.subfolder, false, "Create subdirectory for project", true, |s: &mut State| {
             if let Some(d) = dialog(s) {
                 d.subfolder = !d.subfolder;
             }
         }))
         .child(label("Media"))
         .children(MediaMode::ALL.into_iter().map(|m| {
-            tick(&format!("save-media-{m:?}"), media == m, true, m.label(), move |s| {
+            kit::field::tick(&format!("save-media-{m:?}"), media == m, true, m.label(), true, move |s: &mut State| {
                 if let Some(d) = dialog(s) {
                     d.media = m;
                 }
@@ -147,13 +134,9 @@ pub fn view(s: &State, d: &SaveDialog) -> El {
         .children((media == MediaMode::Move).then(|| text("Moving takes the files away from where they were, so other projects that use them won't find them.").font(SMALL).color(AMBER_TEXT()).wrap().max_w(480.0)))
         .child(text(format!("Saves to {}", crate::kit::shown(&path))).font(SMALL).color(DIM()).wrap().max_w(480.0))
         .children(exists.then(|| text("A project with this name is already there and will be replaced.").font(SMALL).color(AMBER_TEXT())))
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .justify_end()
-                .child(kit::text_button("save-cancel", "Cancel", None).on_press(|s: &mut State| s.save_dialog = None))
-                .child(kit::text_button("save-confirm", if exists { "Replace" } else { "Save" }, Some(CYAN())).on_press(|s: &mut State| s.confirm_save_dialog())),
-        );
-    el().key("save-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.save_dialog = None).child(card)
+        .child(kit::dialog_actions([
+            kit::cancel("save-cancel", close),
+            kit::text_button("save-confirm", if exists { "Replace" } else { "Save" }, Some(CYAN())).on_press(|s: &mut State| s.confirm_save_dialog()),
+        ]));
+    kit::scrim("save-scrim", card, close)
 }

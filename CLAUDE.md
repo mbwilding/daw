@@ -8,6 +8,11 @@
   - app actions are menu items with a `Cmd` in `views/menus.rs`, which the `command` tool lists and runs (a test fails if a menu item has no `Cmd`);
   - anything else gets a tool in `crates/daw-ui/src/mcp/tools.rs` with a typed argument struct, so its schema is derived too.
 - Run `cargo test -p daw-ui -p daw` after touching any of these. The tests cover the MCP session, the tool schemas and `.mcp.json`. Rebuild (`cargo build`) and reconnect with `/mcp` to pick up new tools.
+- **Lean and shared.** Keep these in mind in every change:
+  - pick the data structure for how it's used: `VecDeque` for queues and rolling windows, `rtrb` ring buffers or channels between threads, a map, set or kept index for lookups by key, fixed arrays or boxed slices for sizes known up front, `partition_point` on sorted data instead of scanning;
+  - don't allocate or clone where a borrow, slice, `&str`, `Cow`, `mem::take`/`mem::replace` or a reused buffer does. Take `&T`/`&[T]`/`&str` when a function only reads, and return an iterator when the caller only walks it;
+  - never allocate, lock or format on the audio thread (`assert_no_alloc` guards it); view builders run on every rebuild, so keep cloning and lookups in loops out of them;
+  - before writing something, look for the function or `kit` component that already does it. When the same shape appears a second time, make it one function or component and use it in both places.
 - Host CLAP, VST3, AU and VST2 plugins.
 - **Collaborate.** Others can join a session over the network (no server: the host is the authority, guests send it `Edit`s). Every feature must work while collaborating:
   - shared state (content and the mix) changes only through `daw_core::Edit`, addressing things by id, never by position in a list;

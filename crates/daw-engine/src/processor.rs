@@ -139,6 +139,9 @@ impl Shared {
 
 pub(crate) const PREVIEW_GAIN: f32 = 0.7;
 
+/// Lifts the sustain pedal and stops every note.
+const RELEASE: [[u8; 3]; 2] = [[0xB0, 64, 0], [0xB0, 123, 0]];
+
 /// The fade at `frames` into a fade `over` frames long, or none.
 #[inline]
 fn edge(frames: i64, over: f32, shape: daw_core::FadeShape) -> f32 {
@@ -158,7 +161,23 @@ impl Click {
         self.voice = if downbeat && spec.accent { 0 } else { 1 };
     }
 
-    fn next(&mut self, spec: &crate::graph::ClickSpec) -> [f32; 2] {
+    /// Add the click into interleaved stereo `out`, starting a beat at each trigger's frame.
+    fn add(&mut self, spec: &crate::graph::ClickSpec, triggers: &[(usize, bool)], out: &mut [f32]) {
+        let mut next = 0;
+        let mut read = None;
+        for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            while next < triggers.len() && triggers[next].0 == i {
+                self.trigger(triggers[next].1, spec);
+                read = None;
+                next += 1;
+            }
+            let [l, r] = self.next(spec, &mut read);
+            frame[0] += l;
+            frame[1] += r;
+        }
+    }
+
+    fn next<'a>(&mut self, spec: &'a crate::graph::ClickSpec, read: &mut Option<crate::instrument::Reader<'a>>) -> [f32; 2] {
         let v = &spec.voices[self.voice];
         if let Some(c) = &v.sample {
             if self.at >= c.frames() {
@@ -166,10 +185,7 @@ impl Click {
             }
             let at = self.at;
             self.at += 1;
-            return c.page(at / PAGE).map_or([0.0; 2], |p| {
-                let j = (at % PAGE) * 2;
-                [p.0[j] * spec.gain, p.0[j + 1] * spec.gain]
-            });
+            return read.get_or_insert_with(|| crate::instrument::Reader::new(c)).frame(at).map_or([0.0; 2], |[l, r]| [l * spec.gain, r * spec.gain]);
         }
         if self.at >= spec.len {
             return [0.0; 2];
@@ -234,10 +250,8 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
         if watch != node | *k as u64 {
             continue;
         }
-        if let Some(taps) = taps.as_mut().filter(|t| t.slots() >= buf.len()) {
-            for &s in buf.iter() {
-                let _ = taps.push(s);
-            }
+        if let Some(taps) = taps.as_mut() {
+            crate::record::push(taps, buf.len(), buf.iter().copied());
         }
         if let Some(out) = fx.as_ref().and_then(|f| f.mod_outputs()) {
             for (slot, v) in shared.mod_out.iter().zip(out.iter().flatten()) {
@@ -330,8 +344,7 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
         }
     }
     if playing {
-        let first = node.midi.partition_point(|e| e.frame < pos);
-        for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
+        for e in crate::graph::window(&node.midi, pos, end) {
             if node.events.len() < node.events.capacity() {
                 node.events.push(daw_host::Event { frame: (e.frame - pos) as u32, data: e.message });
             }
@@ -347,10 +360,7 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
         }
     }
     if node.mono {
-        for f in buf.as_chunks_mut::<2>().0 {
-            let m = (f[0] + f[1]) * 0.5;
-            *f = [m, m];
-        }
+        daw_dsp::mono(buf);
     }
     if let Some(d) = node.source_delay.as_mut() {
         d.run(buf);
@@ -536,15 +546,15 @@ impl Processor {
         for v in self.graph.nodes.iter_mut().flat_map(|n| n.fx.iter_mut()).filter_map(|(_, s)| instrument(s)) {
             v.release_all();
         }
-        for node in self.graph.nodes.iter_mut().filter(|n| n.events.capacity() >= 2) {
-            node.events.truncate(node.events.capacity() - 2);
-            node.events.push(daw_host::Event { frame: 0, data: [0xB0, 64, 0] });
-            node.events.push(daw_host::Event { frame: 0, data: [0xB0, 123, 0] });
+        for node in self.graph.nodes.iter_mut().filter(|n| n.events.capacity() >= RELEASE.len()) {
+            node.events.truncate(node.events.capacity() - RELEASE.len());
+            node.events.extend(RELEASE.map(|data| daw_host::Event { frame: 0, data }));
         }
         for i in 0..self.graph.nodes.len() {
             if let Some(out) = self.graph.nodes[i].out {
-                self.send_out(out, at, [0xB0, 123, 0]);
-                self.send_out(out, at, [0xB0, 64, 0]);
+                for m in RELEASE.into_iter().rev() {
+                    self.send_out(out, at, m);
+                }
             }
         }
     }
@@ -554,10 +564,10 @@ impl Processor {
     fn chase(&mut self) {
         let pos = self.pos;
         for node in self.graph.nodes.iter_mut() {
-            let end = node.midi.partition_point(|e| e.frame < pos);
+            let before = &node.controllers[..node.controllers.partition_point(|e| e.frame < pos)];
             for v in node.fx.iter_mut().filter_map(|(_, s)| instrument(s)) {
                 v.reset_controllers();
-                for e in node.midi[..end].iter().filter(|e| e.is_controller()) {
+                for e in before {
                     v.message(e.message);
                 }
             }
@@ -677,7 +687,7 @@ impl Processor {
             match self.commands.pop() {
                 Ok(Command::Graph(mut graph)) => {
                     for node in graph.nodes.iter_mut() {
-                        let Some(old) = self.graph.nodes.iter_mut().find(|o| o.track == node.track) else { continue };
+                        let Some(old) = node.prev.and_then(|k| self.graph.nodes.get_mut(k)).filter(|o| o.track == node.track) else { continue };
                         crate::graph::adopt_chain(&mut node.fx, &mut old.fx);
                     }
                     crate::graph::adopt_chain(&mut graph.master_fx, &mut self.graph.master_fx);
@@ -785,8 +795,7 @@ impl Processor {
             let clock = self.clock + offset as i64;
             for node in &g.nodes {
                 let Some((port, channel)) = node.out else { continue };
-                let first = node.midi.partition_point(|e| e.frame < pos);
-                for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
+                for e in crate::graph::window(&node.midi, pos, end) {
                     let member = e.message[0] & 0x0F;
                     let status = (e.message[0] & 0xF0) | if member != 0 { member } else { channel & 0x0F };
                     let _ = self.midi_out.push(OutMidi { port, clock: clock + (e.frame - pos), message: [status, e.message[1], e.message[2]] });
@@ -833,9 +842,7 @@ impl Processor {
                 for o in &node.outs {
                     let Some((_, crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. })) = node.fx.iter().find(|(k, _)| *k == o.stage) else { continue };
                     let Some(src) = p.extra(o.pair) else { continue };
-                    for (d, s) in g.buffers[o.to][..n * 2].iter_mut().zip(src) {
-                        *d += s;
-                    }
+                    add_into(&mut g.buffers[o.to][..n * 2], src);
                 }
                 let audible = node.audible;
                 for s in node.sends.iter_mut().filter(|s| s.pre && (audible || s.delay.is_some())) {
@@ -871,19 +878,17 @@ impl Processor {
                 if let Some(d) = node.out_delay.as_mut() {
                     d.run(&mut g.buffers[slot][..n * 2]);
                 }
-                if let Some(p) = parent {
-                    mix_into(&mut g.buffers, slot, p, n, [1.0; 2], None);
+                if let Some(p) = parent
+                    && let Some((src, dst)) = pair(&mut g.buffers, slot, p)
+                {
+                    add_into(&mut dst[..n * 2], &src[..n * 2]);
                 }
                 let src = &g.buffers[slot][..n * 2];
                 if node.to_master {
-                    for (m, s) in mix.iter_mut().zip(src) {
-                        *m += s;
-                    }
+                    add_into(mix, src);
                 }
                 for &k in &node.hw {
-                    for (m, s) in self.direct[k][offset * 2..(offset + n) * 2].iter_mut().zip(src) {
-                        *m += s;
-                    }
+                    add_into(&mut self.direct[k][offset * 2..(offset + n) * 2], src);
                 }
             }
             from = to;
@@ -935,19 +940,9 @@ impl Processor {
             }
             self.master_peak[0] = self.master_peak[0].max(frame[0].abs());
             self.master_peak[1] = self.master_peak[1].max(frame[1].abs());
-            let _ = self.taps.push(frame[0]);
-            let _ = self.taps.push(frame[1]);
         }
-        let mut next = 0;
-        for (i, frame) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            while next < triggers.len() && triggers[next].0 == i {
-                self.click.trigger(triggers[next].1, &g.click);
-                next += 1;
-            }
-            let [l, r] = self.click.next(&g.click);
-            frame[0] += l;
-            frame[1] += r;
-        }
+        crate::record::push(&mut self.taps, mix.len() & !1, mix.iter().copied());
+        self.click.add(&g.click, &triggers, mix);
         if self.playing {
             self.pos += n as i64;
         }
@@ -987,16 +982,7 @@ impl Processor {
 /// Add `from`'s first `n` frames, scaled by `gain` and through `delay` when there is one, into
 /// `to`.
 fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usize, gain: [f32; 2], delay: Option<&mut crate::graph::Delay>) {
-    if from == to {
-        return;
-    }
-    let (src, dst) = if from < to {
-        let (lo, hi) = buffers.split_at_mut(to);
-        (&lo[from], &mut hi[0])
-    } else {
-        let (lo, hi) = buffers.split_at_mut(from);
-        (&hi[0], &mut lo[to])
-    };
+    let Some((src, dst)) = pair(buffers, from, to) else { return };
     let pairs = dst[..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0);
     match delay {
         Some(line) => {
@@ -1012,5 +998,25 @@ fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usi
                 d[1] += s[1] * gain[1];
             }
         }
+    }
+}
+
+/// `from`'s buffer to read and `to`'s to write, unless they're the same.
+fn pair(buffers: &mut [crate::graph::Buffer], from: usize, to: usize) -> Option<(&crate::graph::Buffer, &mut crate::graph::Buffer)> {
+    if from < to {
+        let (lo, hi) = buffers.split_at_mut(to);
+        Some((&lo[from], &mut hi[0]))
+    } else if from > to {
+        let (lo, hi) = buffers.split_at_mut(from);
+        Some((&hi[0], &mut lo[to]))
+    } else {
+        None
+    }
+}
+
+/// Add `src` into `dst`, as far as the shorter goes.
+fn add_into(dst: &mut [f32], src: &[f32]) {
+    for (d, s) in dst.iter_mut().zip(src) {
+        *d += s;
     }
 }

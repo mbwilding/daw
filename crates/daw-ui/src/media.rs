@@ -5,6 +5,9 @@ use daw_core::{Edit, Item, Rgb, Take, TrackId};
 use daw_media::{Status, is_audio, is_image};
 use std::path::{Path, PathBuf};
 
+/// Decoded audio by the path or key the engine asks for it under.
+pub(crate) type Clips = std::collections::HashMap<PathBuf, std::sync::Arc<daw_media::Clip>>;
+
 /// An audio file being dragged from the browser.
 #[derive(Clone, Debug)]
 pub struct MediaDrag(pub PathBuf);
@@ -556,8 +559,8 @@ impl State {
             return Ok(paths);
         }
         self.capture_plugins();
-        let project = self.project.clone();
-        let paths = self.start_render_of(&project, spec.clone(), base)?;
+        let (jobs, clips) = self.render_ready(&self.project, &spec, &base)?;
+        let paths = self.spawn_render(self.project.clone(), spec.clone(), jobs, clips);
         self.render_spec = spec;
         Ok(paths)
     }
@@ -568,7 +571,7 @@ impl State {
         self.capture_plugins();
         let name = base.file_stem().map_or_else(|| "Render".into(), |n| n.to_string_lossy().into_owned());
         let files: Vec<PathBuf> = jobs.into_iter().map(|j| j.path).collect();
-        self.render_queue.push(QueuedRender { name, spec: spec.clone(), base, project: self.project.clone(), files: files.clone() });
+        self.render_queue.push_back(QueuedRender { name, spec: spec.clone(), base, project: self.project.clone(), files: files.clone() });
         self.render_spec = spec;
         Ok(files)
     }
@@ -592,14 +595,14 @@ impl State {
     /// Start the first queued render. A queued render that can't start stays first and stops
     /// the queue.
     fn next_queued(&mut self) {
-        let Some(q) = self.render_queue.first() else {
+        let Some(q) = self.render_queue.front() else {
             self.render_queue_running = false;
             return;
         };
-        let (project, spec, base) = (q.project.clone(), q.spec.clone(), q.base.clone());
-        match self.start_render_of(&project, spec, base) {
-            Ok(_) => {
-                self.render_queue.remove(0);
+        match self.render_ready(&q.project, &q.spec, &q.base) {
+            Ok((jobs, clips)) => {
+                let q = self.render_queue.pop_front().expect("the first is there");
+                self.spawn_render(q.project, q.spec, jobs, clips);
             }
             Err(e) => {
                 self.render_queue_running = false;
@@ -608,28 +611,37 @@ impl State {
         }
     }
 
-    fn start_render_of(&mut self, project: &daw_core::Project, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
-        let jobs = daw_core::render::plan(project, &spec, &base, &stamp())?;
+    /// The decoded audio of every file `projects` play, by path, or each one not ready yet.
+    pub(crate) fn clips_for<'a>(&self, projects: impl IntoIterator<Item = &'a daw_core::Project>) -> Result<Clips, Vec<PathBuf>> {
+        let mut clips = Clips::new();
+        let mut missing = Vec::new();
+        for p in projects {
+            let keys = p.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_key);
+            for path in p.media().map(Path::to_path_buf).chain(keys) {
+                match self.media.get(&path) {
+                    Some(c) => {
+                        clips.insert(path, c);
+                    }
+                    None => missing.push(path),
+                }
+            }
+        }
+        if missing.is_empty() { Ok(clips) } else { Err(missing) }
+    }
+
+    /// The files `spec` makes of `project` and the audio they need, once it's all there.
+    fn render_ready(&self, project: &daw_core::Project, spec: &daw_core::render::RenderSpec, base: &Path) -> Result<(Vec<daw_core::render::Job>, Clips), String> {
+        let jobs = daw_core::render::plan(project, spec, base, &stamp())?;
         if let Some(dir) = base.parent().filter(|d| !d.as_os_str().is_empty()).filter(|_| !spec.dry_run) {
             std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
         }
-        let project = project.clone();
+        let clips = self.clips_for([project]).map_err(|m| format!("{} file(s) are still loading or missing; render again once they're ready", m.len()))?;
+        Ok((jobs, clips))
+    }
+
+    fn spawn_render(&mut self, project: daw_core::Project, spec: daw_core::render::RenderSpec, jobs: Vec<daw_core::render::Job>, clips: Clips) -> Vec<PathBuf> {
         let catalog = self.catalog.clone();
         let rate = self.media.rate();
-        let mut clips = std::collections::HashMap::new();
-        let mut waiting = 0;
-        let keys = project.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_key);
-        for p in project.media().map(Path::to_path_buf).chain(keys) {
-            match self.media.get(&p) {
-                Some(c) => {
-                    clips.insert(p, c);
-                }
-                None => waiting += 1,
-            }
-        }
-        if waiting > 0 {
-            return Err(format!("{waiting} file(s) are still loading or missing; render again once they're ready"));
-        }
         let paths: Vec<PathBuf> = jobs.iter().map(|j| j.path.clone()).collect();
         let (done, rx) = std::sync::mpsc::channel();
         let wake = self.waker.clone();
@@ -724,7 +736,8 @@ impl State {
                         let job = &jobs[j];
                         let stereo = to_stereo(&audio, ch);
                         let levels = daw_engine::finish::measure(&stereo, at);
-                        if !spec.dry_run && let Err(e) = write_render(&job.project(&project), &spec, at, &audio, ch, job, |x| step(0.9 + x * 0.1)) {
+                        let heard = if j == k || !write_needs_project(&spec) { std::borrow::Cow::Borrowed(&p) } else { std::borrow::Cow::Owned(job.project(&project)) };
+                        if !spec.dry_run && let Err(e) = write_render(&heard, &spec, at, &audio, ch, job, |x| step(0.9 + x * 0.1)) {
                             return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
                         }
                         let secs = audio.len() as f64 / ch.max(1) as f64 / at as f64;
@@ -737,7 +750,7 @@ impl State {
         self.rendering = Some(rx);
         self.render_progress = 0.0;
         self.notice = Some("Rendering…".into());
-        Ok(paths)
+        paths
     }
 
     /// Report a finished render. Returns whether one finished.
@@ -824,7 +837,7 @@ impl Rendered {
     /// Its peak, true peak and loudness, as a line.
     pub fn levels_line(&self) -> String {
         let l = &self.levels;
-        let v = |x: f32| if x.is_finite() { format!("{x:.1}") } else { "-inf".into() };
+        let v = |x: f32| crate::lives::db_text(x, "-", "-inf");
         format!("peak {} dBFS, true peak {} dBTP, {} LUFS-I, short-term max {} LUFS, RMS {} dBFS", v(l.peak), v(l.true_peak), v(l.lufs), v(l.short_term), v(l.rms))
     }
 }
@@ -899,6 +912,11 @@ fn to_stereo(audio: &[f32], channels: u16) -> std::borrow::Cow<'_, [f32]> {
         1 => audio.iter().flat_map(|&s| [s, s]).collect(),
         n => audio.chunks(n as usize).flat_map(|f| [f.iter().step_by(2).sum::<f32>(), f.iter().skip(1).step_by(2).sum::<f32>()]).collect(),
     }
+}
+
+/// Whether [`write_render`] reads the project the file hears: for cues or a video's pictures.
+fn write_needs_project(spec: &daw_core::render::RenderSpec) -> bool {
+    (spec.cues && spec.format.takes_cues()) || spec.format.is_video()
 }
 
 /// Write one rendered file as `spec` asks, `audio` being interleaved with `channels` channels

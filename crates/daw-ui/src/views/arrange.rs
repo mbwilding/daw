@@ -9,6 +9,8 @@ use crate::kit::{self, Gesture, chip, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::{Edit, Item, Project, Track, TrackId, mix};
 use daw_media::Status;
+use std::collections::HashMap;
+use std::rc::Rc;
 use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, MagnifyEvent, El, LineCap, Path, PayloadHover, PayloadHoverPhase, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, canvas, col, el, row, text};
 
 pub const PANEL_W: f32 = 272.0;
@@ -20,36 +22,34 @@ pub const LEAST_H: f32 = HEADER_H + ROW_H;
 const TAKE_H: f32 = 30.0;
 const TEMPO_H: f32 = 64.0;
 
-/// How many take lanes a track shows: none unless it shows take lanes and has takes to comp.
-fn take_rows(t: &Track) -> usize {
-    let most = t.items.iter().map(|i| i.takes.len()).max().unwrap_or(0);
-    if t.lanes && most > 1 { most } else { 0 }
+/// How a track's row is laid out, worked out once per row of the view.
+#[derive(Clone, Copy)]
+struct RowLayout {
+    /// How tall its items draw their waveforms.
+    wave_h: f32,
+    /// How many take lanes it shows: none unless it shows take lanes and has takes to comp.
+    takes: usize,
+    /// Each take lane's height: the waveform area shared evenly between them, never under `TAKE_H`.
+    lane_h: f32,
+    /// Its height in the arrange view, taller when its take lanes or an inline editor need
+    /// more room than its waveforms have.
+    row_h: f32,
+    /// Its whole height: its items, then any automation lanes.
+    track_h: f32,
 }
 
-/// How much taller a track is while one of its MIDI items is edited in place.
-fn inline_extra(s: &State, t: &Track) -> f32 {
-    let open = s.piano.inline.is_some_and(|id| t.items.iter().any(|i| i.id == id && i.notes().is_some()));
-    if open { (super::piano::INLINE_BODY_H - wave_h(t)).max(0.0) } else { 0.0 }
-}
-
-
-/// A track's height in the arrange view, taller when its take lanes or an inline editor need
-/// more room than its waveforms have.
-fn row_h(s: &State, t: &Track) -> f32 {
-    base_h(t) + lanes_extra(t).max(inline_extra(s, t))
-}
-
-/// Each take lane's height: the waveform area shared evenly between them, never under `TAKE_H`.
-fn lane_h(t: &Track) -> f32 {
-    match take_rows(t) {
-        0 => 0.0,
-        n => (wave_h(t) / n as f32).max(TAKE_H),
+impl RowLayout {
+    fn of(s: &State, t: &Track) -> Self {
+        let wave_h = base_h(t) - 10.0 - 18.0;
+        let most = t.items.iter().map(|i| i.takes.len()).max().unwrap_or(0);
+        let takes = if t.lanes && most > 1 { most } else { 0 };
+        let lane_h = if takes == 0 { 0.0 } else { (wave_h / takes as f32).max(TAKE_H) };
+        let lanes_extra = (takes as f32 * lane_h - wave_h).max(0.0);
+        let open = s.piano.inline.is_some_and(|id| t.items.iter().any(|i| i.id == id && i.notes().is_some()));
+        let inline_extra = if open { (super::piano::INLINE_BODY_H - wave_h).max(0.0) } else { 0.0 };
+        let row_h = base_h(t) + lanes_extra.max(inline_extra);
+        Self { wave_h, takes, lane_h, row_h, track_h: row_h + super::automation::height(t) }
     }
-}
-
-/// How much taller the track is for its take lanes than its waveforms would be.
-fn lanes_extra(t: &Track) -> f32 {
-    (take_rows(t) as f32 * lane_h(t) - wave_h(t)).max(0.0)
 }
 
 /// The track's own row height, without take lanes or an open piano roll.
@@ -57,19 +57,13 @@ fn base_h(t: &Track) -> f32 {
     t.height.unwrap_or(ROW_H)
 }
 
-/// How tall the track's items draw their waveforms.
-fn wave_h(t: &Track) -> f32 {
-    base_h(t) - 10.0 - 18.0
+/// Every row's whole height, for finding the row under a drag.
+fn heights(s: &State, rows: &[TrackId]) -> Vec<f32> {
+    rows.iter().map(|&id| s.project.track(id).map_or(ROW_H, |t| RowLayout::of(s, t).track_h)).collect()
 }
 
-/// A track's whole height: its items, then any automation lanes.
-fn track_h(s: &State, t: &Track) -> f32 {
-    row_h(s, t) + super::automation::height(t)
-}
-
-/// The row under a point `dy` below the middle of row `from`, among rows of their own heights.
-fn row_at(s: &State, rows: &[TrackId], from: usize, dy: f32) -> usize {
-    let heights: Vec<f32> = rows.iter().map(|&id| s.project.track(id).map_or(ROW_H, |t| track_h(s, t))).collect();
+/// The row under a point `dy` below the middle of row `from`, among rows `heights` tall.
+fn row_at(heights: &[f32], from: usize, dy: f32) -> usize {
     let top: f32 = heights[..from.min(heights.len())].iter().sum();
     let y = top + heights.get(from).copied().unwrap_or(ROW_H) / 2.0 + dy;
     let mut edge = 0.0;
@@ -80,6 +74,13 @@ fn row_at(s: &State, rows: &[TrackId], from: usize, dy: f32) -> usize {
         }
     }
     heights.len().saturating_sub(1)
+}
+
+/// The item being dragged and what the drag would make of it, worked out once per view.
+struct Dragged {
+    drag: ItemDrag,
+    to: TrackId,
+    next: Item,
 }
 
 /// Live followers of the pointer or playhead land at once instead of easing.
@@ -461,7 +462,7 @@ fn auto_chip(t: &Track) -> El {
     };
     let writes = t.auto_mode != Mode::Read;
     let aria = format!("Show {} automation, {} mode: right click to change", t.name, t.auto_mode.label().to_lowercase());
-    let c = chip(&format!("auto-{}", id.0), label, t.show_automation, color, &aria, 24.0);
+    let c = chip(&format!("auto-{}", id.0), label, t.show_automation, color, aria, 24.0);
     let c = if writes && !t.show_automation { c.border(1.0, color).color(color) } else { c };
     c.on_press(move |s: &mut State| s.toggle_automation(id)).on_secondary_press(move |s: &mut State, at, tx| {
         let Some(mode) = s.project.track(id).map(|t| t.auto_mode) else { return };
@@ -474,11 +475,23 @@ fn auto_chip(t: &Track) -> El {
     })
 }
 
-fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
-    let p = &s.project;
+/// Where a track's row sits in the routing, worked out once for every row of the view.
+#[derive(Clone, Copy)]
+struct RowInfo {
+    depth: usize,
+    audible: bool,
+    folder: bool,
+    /// Its place among the shown tracks.
+    shown: usize,
+    /// Its place in the project's tracks.
+    index: usize,
+    layout: RowLayout,
+}
+
+fn header(s: &State, t: &Track, info: RowInfo) -> El {
     let id = t.id;
     let color = rgb(t.color);
-    let folder = p.is_folder(id);
+    let RowInfo { depth, audible, folder, .. } = info;
     let selected = s.track_selected(id);
     let meter = s.lives.track(id);
 
@@ -491,20 +504,16 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
     let toggles = row()
         .gap(4.0)
         .child(
-            chip(&format!("arm-{}", id.0), "R", t.armed, REC(), &format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(t.input)), 24.0)
+            chip(&format!("arm-{}", id.0), "R", t.armed, REC(), format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(t.input)), 24.0)
                 .on_press(move |s: &mut State| toggle(s, id, "Arm"))
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
         )
-        .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), &format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
-        .child(
-            chip(&format!("mute-{}", id.0), "M", t.mute || t.listen_mute, if t.mute { MUTE() } else { MUTE().alpha(0.5) }, &crate::tracksel::mute_label(t), 24.0)
-                .on_press(move |s: &mut State| toggle(s, id, "Mute"))
-                .on_secondary_press(move |s: &mut State, _, _| toggle(s, id, "Listen")),
-        )
-        .child(chip(&format!("solo-{}", id.0), "S", t.solo, CYAN(), &format!("Solo {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Solo")))
+        .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
+        .child(super::mute_chip(&format!("mute-{}", id.0), t, 24.0))
+        .child(super::solo_chip(&format!("solo-{}", id.0), t, 24.0))
         .child(auto_chip(t))
         .child(
-            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), &format!("{} FX chain", t.name), 30.0).on_press(move |s: &mut State| {
+            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain", t.name), 30.0).on_press(move |s: &mut State| {
                 s.selected = Some(id);
                 s.show_dock(Dock::Fx);
             }),
@@ -589,20 +598,20 @@ fn toggle(s: &mut State, id: daw_core::TrackId, what: &str) {
 
 /// Choose which input channels a track records, and whether to hear them.
 fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
-    let Some(t) = s.project.track(id).cloned() else { return };
+    let Some((armed, monitor, input)) = s.project.track(id).map(|t| (t.armed, t.monitor, t.input)) else { return };
     let channels = s.in_channels();
     let label = |input: daw_core::Input| s.input_label(input);
     let mono = (0..channels).map(|c| daw_core::Input { channel: c as u16, stereo: false });
     let stereo = (0..channels.saturating_sub(1)).step_by(2).map(|c| daw_core::Input { channel: c as u16, stereo: true });
     let inputs: Vec<daw_core::Input> = mono.chain(stereo).collect();
     let picks = inputs.iter().map(|i| (format!("in-{}-{}", i.channel, i.stereo), label(*i)));
-    let current = format!("in-{}-{}", t.input.channel, t.input.stereo);
+    let current = format!("in-{}-{}", input.channel, input.stereo);
     let name = s.engine.as_ref().and_then(|e| e.info().input.as_ref().map(|i| i.name.clone())).unwrap_or_else(|| "No input device".into());
     let menu = PopupMenu::new()
         .item(PopupItem::new("device", name).enabled(false))
         .separator()
-        .item(PopupItem::new("arm", "Armed").checked(t.armed))
-        .item(PopupItem::new("monitor", "Monitor input").checked(t.monitor))
+        .item(PopupItem::new("arm", "Armed").checked(armed))
+        .item(PopupItem::new("monitor", "Monitor input").checked(monitor))
         .separator()
         .submenu("Input", PopupMenu::picker(picks, &current));
     tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
@@ -693,14 +702,24 @@ fn wave_lanes(item: &Item, channels: usize) -> Vec<fn(&daw_media::Column) -> [f3
     }
 }
 
-fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, item: &Item, (from, to): (f64, f64), (w, h): (f32, f32), color: Color) -> Shape {
+/// `warp` is how the item's audio take plays, as `Item::warp` gives it.
+#[allow(clippy::too_many_arguments)]
+fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, item: &Item, warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color) -> Shape {
     let cols = (w.round() as usize).clamp(2, 4096);
     let rate = rate as f64;
-    let peaks = match item.warp() {
+    let peaks = match warp {
         None => peaks.detail((item.offset + item.length * from) * rate, item.length * (to - from) * rate, cols),
         Some(warp) => {
             let at = |c: usize| warp.source_at(item.offset + item.length * (from + (to - from) * c as f64 / cols as f64)) * rate;
-            (0..cols).map(|c| peaks.detail(at(c), at(c + 1) - at(c), 1)[0]).collect()
+            let mut prev = at(0);
+            (0..cols)
+                .map(|c| {
+                    let next = at(c + 1);
+                    let column = peaks.column(prev, next - prev);
+                    prev = next;
+                    column
+                })
+                .collect()
         }
     };
     let lanes = wave_lanes(item, channels);
@@ -801,29 +820,32 @@ fn thumbnails(strip: &crate::video::Strip, item: &Item, w: f32, (a, b): (f32, f3
     }))
 }
 
-fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) -> El {
+#[allow(clippy::too_many_arguments)]
+fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackId]>, fades_now: (f64, f64), dragged: Option<&Dragged>) -> El {
     let item = &t.items[index];
     let id = item.id.0;
     let r = ItemRef { track: t.id, index };
     let tint = item.color.unwrap_or(t.color);
     let color = rgb(tint);
     let selected = s.item == Some(r);
-    let dragging = s.item_drag.filter(|d| d.item == r);
-    let (leaving, shown) = dragging.map_or_else(|| (false, item.clone()), |d| {
-        let (to, next) = drag_result(s, d, item, rows);
-        (to != t.id, next)
-    });
-    let item = &shown;
+    let held = dragged.filter(|d| d.drag.item == r);
+    let dragging = held.map(|d| d.drag);
+    let (leaving, item) = match held {
+        Some(d) => (d.to != t.id, &d.next),
+        None => (false, item),
+    };
+    let audible = info.audible;
+    let layout = info.layout;
     let x = pos_x(s, item.position);
     let w = len_w(s, item.length).max(6.0);
-    let h = row_h(s, t) - 10.0;
+    let h = layout.row_h - 10.0;
     let name = item.take().map(|t| t.name.clone()).unwrap_or_default();
     let name = if item.takes.len() > 1 { format!("{name} · take {}/{}", item.active_take + 1, item.takes.len()) } else { name };
     let name = if item.audio_path().is_some() && item.rate != 1.0 { format!("{name} · {}", rate_text(item.rate)) } else { name };
     let name = if item.audio_path().is_some() && item.pitch != 0.0 { format!("{name} · {:+} st", item.pitch) } else { name };
     let live = audible && !item.muted;
     let status = item.source_key().and_then(|path| s.media.status(&path));
-    let wave_h = wave_h(t);
+    let wave_h = layout.wave_h;
     let inline = s.piano.inline == Some(item.id);
     let lane = s.lives.lane_width.get();
     let visible = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
@@ -837,22 +859,21 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
     } else if let Some(notes) = item.notes() {
         let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
         let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
-        let (item, tempo) = (item.clone(), s.project.tempo.clone());
-        let key = (key, tempo_key(&tempo));
-        el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, move || canvas(mini_roll(&item, &tempo, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h)))
+        let tempo = &s.project.tempo;
+        let key = (key, tempo_key(tempo));
+        el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, || canvas(mini_roll(item, tempo, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h)))
     } else {
         match status {
         Some(Status::Ready(clip)) => {
-            let lane = s.lives.lane_width.get();
-            let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
+            let (a, b) = visible;
             let span = (a as f64 / w as f64, b as f64 / w as f64);
             let vw = (b - a).max(1.0);
-            let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), item.warp().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels);
+            let warp = item.warp();
+            let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels);
             let stretching = item.warp().and(item.audio_key()).and_then(|k| s.media.progress(&k));
             let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
-            let item = item.clone();
-            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, &item, span, (vw, wave_h), tone)).absolute(a, 0.0).size(vw, wave_h))).children(stretching.map(|p| badge("Stretching…", Some(p), a)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, wave_h), tone)).absolute(a, 0.0).size(vw, wave_h))).children(stretching.map(|p| badge("Stretching…", Some(p), a)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {
@@ -861,10 +882,10 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
                 let path = item.source_key();
                 let path = path.as_deref();
                 let pct = path.and_then(|p| s.media.progress(p));
-                let (a, b) = ((-x).clamp(0.0, w), (s.lives.lane_width.get() - x).clamp(0.0, w));
+                let (a, b) = visible;
                 let wave = path.and_then(|p| s.media.partial(p)).filter(|_| b - a >= 1.0).map(|(peaks, rate)| {
                     let span = (a as f64 / w as f64, b as f64 / w as f64);
-                    canvas(waveform(&peaks, rate, 1, item, span, (b - a, wave_h), if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) })).absolute(a, 0.0).size(b - a, wave_h)
+                    canvas(waveform(&peaks, rate, 1, item, item.warp().as_ref(), span, (b - a, wave_h), if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) })).absolute(a, 0.0).size(b - a, wave_h)
                 });
                 el().w_full().h(wave_h).children(wave).child(loading_badge(pct, a))
             }
@@ -872,10 +893,9 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         }
     };
     let is_midi = item.notes().is_some();
-    let lanes = (take_rows(t) > 0 && !inline).then(|| take_lanes(s, r, item, x, w, lane_h(t), color, live));
-    let body_h = if lanes.is_some() { take_rows(t) as f32 * lane_h(t) } else { wave_h };
+    let lanes = (layout.takes > 0 && !inline).then(|| take_lanes(s, r, item, x, w, layout.lane_h, color, live));
+    let body_h = if lanes.is_some() { layout.takes as f32 * layout.lane_h } else { wave_h };
     let body = lanes.unwrap_or(body);
-    let rows_owned = rows.to_vec();
     col()
         .key(format!("item-{id}"))
         .motion(if dragging.is_some() { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
@@ -909,12 +929,12 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         .child(body)
         .children(stretch_rates(s, item, w))
         .children(stretch_markers(s, r, item, w, body_h, rows))
-        .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { t.fades(index) }, w, h, color))
+        .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
         .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, len_w(s, item.fade_in), w, rows)))
         .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, w - len_w(s, item.fade_out), w, rows)))
-        .on_drag(drag_handler(r, DragMode::Move, rows_owned))
+        .on_drag(drag_handler(r, DragMode::Move, rows.clone()))
         .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.item = Some(r);
             if is_midi {
@@ -935,6 +955,7 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
     let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
     let vw = (b - a).max(1.0);
     let span = (a as f64 / w as f64, b as f64 / w as f64);
+    let warp = take_warp(item);
     col().w_full().children(item.takes.iter().enumerate().map(|(k, take)| {
         let active = k == item.active_take;
         let tone = if active && live { color.mix(fg(1.0), 0.25) } else { color.alpha(0.3) };
@@ -943,10 +964,8 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
             && let Some(Status::Ready(clip)) = s.media.status(path)
             && lane_h >= 6.0
         {
-            let mut one = item.clone();
-            one.active_take = k;
-            let key = ((vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), one.warp().map_or(0, |w| w.key())), one.channels.label(), clip.source_channels);
-            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, move || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, &one, span, (vw, lane_h), tone)).absolute(a, 0.0).size(vw, lane_h)));
+            let key = ((vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels);
+            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, lane_h), tone)).absolute(a, 0.0).size(vw, lane_h)));
         }
         strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(a + 4.0, 0.0));
         strip
@@ -955,6 +974,17 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
             .cursor(Cursor::Crosshair)
             .on_drag(move |s: &mut State, d: &mut Drag, _| swipe(s, r, k, x, d))
     }))
+}
+
+/// How an audio take of the item plays, whichever take is active.
+fn take_warp(item: &Item) -> Option<daw_core::Warp> {
+    if item.audio_path().is_some() {
+        return item.warp();
+    }
+    let k = item.takes.iter().position(|t| matches!(t.source, daw_core::Source::Audio { .. }))?;
+    let mut one = item.clone();
+    one.active_take = k;
+    one.warp()
 }
 
 /// Swiping across take `take`'s lane from an item at `x` in the lane.
@@ -1012,7 +1042,8 @@ fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color)
     let row = ((h - 6.0) / span).clamp(1.5, 6.0);
     let mid = (lo as f32 + hi as f32) / 2.0;
     let (b0, b1) = (tempo.to_bars(item.position), tempo.to_bars(item.end()));
-    let x = |qn: f64| ((tempo.to_bars(item.note_secs(tempo, qn)) - b0) / (b1 - b0).max(1e-9) * w as f64) as f32;
+    let clock = item.note_clock(tempo);
+    let x = |qn: f64| ((tempo.to_bars(clock.secs(qn)) - b0) / (b1 - b0).max(1e-9) * w as f64) as f32;
     for n in notes {
         let (x0, x1) = (x(n.start), x(n.start + n.length));
         if x1 <= 0.0 || x0 >= w {
@@ -1053,7 +1084,7 @@ fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Co
 
 /// The dot on the line under an item's name where a fade meets full level: drag it to change
 /// the fade, right click it for the fade's shape. It keeps clear of the rounded corners.
-fn fade_handle(r: ItemRef, mode: DragMode, at: f32, w: f32, rows: &[TrackId]) -> El {
+fn fade_handle(r: ItemRef, mode: DragMode, at: f32, w: f32, rows: &Rc<[TrackId]>) -> El {
     const D: f32 = 9.0;
     let out = mode == DragMode::FadeOut;
     let x = at.clamp(8.0, (w - 8.0).max(8.0)) - D / 2.0;
@@ -1067,7 +1098,7 @@ fn fade_handle(r: ItemRef, mode: DragMode, at: f32, w: f32, rows: &[TrackId]) ->
         .cursor(Cursor::ResizeEw)
         .role("slider")
         .label(if out { "Fade out: drag to change, right click for its shape" } else { "Fade in: drag to change, right click for its shape" })
-        .on_drag(drag_handler(r, mode, rows.to_vec()))
+        .on_drag(drag_handler(r, mode, rows.clone()))
         .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| fade_menu(s, r, out, at, tx))
 }
 
@@ -1136,7 +1167,7 @@ fn stretch_rates(s: &State, item: &Item, w: f32) -> Vec<El> {
 /// change the rate before it, each as Options > Mouse modifiers sets for the keys held;
 /// Alt+click removes one and a double click plays the stretch before it at the source's speed
 /// again. Markers closer than a tab's width to the last one shown wait for a closer zoom.
-fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &[TrackId]) -> Vec<El> {
+fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc<[TrackId]>) -> Vec<El> {
     if item.audio_path().is_none() {
         return Vec::new();
     }
@@ -1171,14 +1202,14 @@ fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &[T
                 .role("slider")
                 .label("Stretch marker rate: drag up for faster, down for slower")
                 .child(canvas(tab.view_box(11.0, 8.0)).absolute(0.0, 0.0).size(11.0, 8.0))
-                .on_drag(drag_handler(r, DragMode::Rate(k), rows.to_vec()));
+                .on_drag(drag_handler(r, DragMode::Rate(k), rows.clone()));
             let line = el()
                 .absolute(0.0, RATE_GRIP)
                 .size(11.0, (h - RATE_GRIP).max(0.0))
                 .cursor(if held == Some(DragMode::Marker(k)) { Cursor::Grabbing } else { Cursor::ResizeEw })
                 .role("slider")
                 .label("Stretch marker: drag to move, Alt+click to remove, double click to reset its rate")
-                .on_drag(drag_handler(r, DragMode::Marker(k), rows.to_vec()));
+                .on_drag(drag_handler(r, DragMode::Marker(k), rows.clone()));
             el().key(format!("stretch-{}-{k}", item.id.0))
                 .absolute(left, 18.0)
                 .size(11.0, h)
@@ -1190,11 +1221,11 @@ fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &[T
         .collect()
 }
 
-fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &[TrackId]) -> El {
-    el().absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.to_vec()))
+fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &Rc<[TrackId]>) -> El {
+    el().absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.clone()))
 }
 
-fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 'static {
+fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 'static {
     move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
         use crate::mouse;
         let place = match mode {
@@ -1228,8 +1259,8 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut 
                     }
                     return;
                 }
-                let Some(item) = s.item(r).cloned() else { return };
-                let (to, next) = drag_result(s, drag, &item, &rows);
+                let Some(item) = s.item(r) else { return };
+                let (to, next) = drag_result(s, drag, item, &rows, &heights(s, &rows));
                 match mode {
                     DragMode::Move if drag.act.copies() => s.copy_item_to(r, to, next.position),
                     DragMode::Move => s.move_item(r, to, next.position),
@@ -1244,7 +1275,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Vec<TrackId>) -> impl Fn(&mut 
 }
 
 /// What a drag would make of an item: the track under the pointer and the moved or trimmed item.
-fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackId, Item) {
+fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &[f32]) -> (TrackId, Item) {
     let lane = s.lives.lane_width.get().max(1.0);
     let t = &s.project.tempo;
     let moved = (d.dx / lane * s.bars) as f64;
@@ -1298,8 +1329,8 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
     }
     next.fade_in = next.fade_in.min(next.length);
     next.fade_out = next.fade_out.min(next.length - next.fade_in);
-    let from = rows.iter().position(|&id| id == d.item.track).unwrap_or(0) as i64;
-    let to = row_at(s, rows, from as usize, d.dy);
+    let from = rows.iter().position(|&id| id == d.item.track).unwrap_or(0);
+    let to = row_at(heights, from, d.dy);
     (rows.get(to).copied().unwrap_or(d.item.track), next)
 }
 
@@ -1345,7 +1376,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .submenu(format!("Takes ({})", item.takes.len()), takes)
         .submenu("Stretch", stretch_menu(s, &item))
         .item(PopupItem::new("take-envelope", "Take volume envelope").checked(item.take().is_some_and(|k| k.volume.is_some())).enabled(item.audio_path().is_some()))
-        .submenu_enabled(format!("Channels ({})", item.channels.label()), PopupMenu::picker(daw_core::ChannelMode::for_source(s.source_channels(r)).into_iter().map(|m| (format!("channels-{m:?}"), m.label())), &format!("channels-{:?}", item.channels)), item.audio_path().is_some())
+        .submenu_enabled(format!("Channels ({})", item.channels.label()), PopupMenu::picker(daw_core::ChannelMode::for_source(s.source_channels(r)).map(|m| (format!("channels-{m:?}"), m.label())), &format!("channels-{:?}", item.channels)), item.audio_path().is_some())
         .item(PopupItem::new("explode", "Explode multichannel audio to new one-channel items").enabled(s.source_channels(r) > 1))
         .submenu("Colour", colours)
         .separator()
@@ -1374,7 +1405,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         Some("delete-take") => s.delete_take(r),
         Some(id) if id.starts_with("stretch-") => s.stretch_command(r, &id[8..]),
         Some(id) if id.starts_with("channels-") => {
-            if let Some(m) = daw_core::ChannelMode::for_source(s.source_channels(r)).into_iter().find(|m| format!("{m:?}") == id[9..]) {
+            if let Some(m) = daw_core::ChannelMode::for_source(s.source_channels(r)).find(|m| format!("{m:?}") == id[9..]) {
                 s.change_item("Item channels", r, |i| i.channels = m);
             }
         }
@@ -1444,17 +1475,19 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     let image = daw_media::is_image(path);
     let known = if image { Some(crate::media::IMAGE_SECS) } else { s.media.length(path) };
     let length = known.unwrap_or(2.0);
-    let loading = !image && s.media.get(path).is_none();
+    let clip = if image { None } else { s.media.get(path) };
+    let loading = !image && clip.is_none();
     let item = if image { Item::image(path, at, length) } else { Item::audio(path, at, length) };
     let (x, w) = (pos_x(s, at), len_w(s, length).max(if known.is_some() { 6.0 } else { 120.0 }));
     let lane = s.lives.lane_width.get();
     let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
     let thumbs = (image || daw_media::is_video(path)).then(|| s.thumbs.get(path)).flatten().map(|strip| thumbnails(&strip, &item, w, (a, b), wave_h, if image { 0.9 } else { 0.5 }));
-    let channels = s.media.get(path).map_or(1, |c| c.source_channels);
-    let peaks = s.media.get(path).map(|c| (std::sync::Arc::new(c.peaks.clone()), c.rate)).or_else(|| s.media.partial(path)).filter(|_| !image && b - a >= 1.0);
+    let channels = clip.as_ref().map_or(1, |c| c.source_channels);
+    let partial = if image || clip.is_some() { None } else { s.media.partial(path) };
+    let peaks = clip.as_ref().map(|c| (&c.peaks, c.rate)).or(partial.as_ref().map(|(p, rate)| (&**p, *rate))).filter(|_| !image && b - a >= 1.0);
     let wave = peaks.map(|(peaks, rate)| {
         let span = (a as f64 / w as f64, b as f64 / w as f64);
-        canvas(waveform(&peaks, rate, channels, &item, span, (b - a, wave_h), CYAN().alpha(0.8))).absolute(a, 0.0).size(b - a, wave_h)
+        canvas(waveform(peaks, rate, channels, &item, None, span, (b - a, wave_h), CYAN().alpha(0.8))).absolute(a, 0.0).size(b - a, wave_h)
     });
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     exact(
@@ -1471,14 +1504,13 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     )
 }
 
-fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
-    let p = &s.project;
+fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Option<&Dragged>) -> El {
     let id = t.id;
     let color = rgb(t.color);
-    let landing = s.item_drag.filter(|d| d.item.track != id).and_then(|d| s.item(d.item).map(|i| (drag_result(s, d, i, rows), i))).filter(|((to, _), _)| *to == id);
+    let landing = dragged.filter(|d| d.drag.item.track != id && d.to == id);
     let target = landing.is_some();
     let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(if target { color.alpha(0.08) } else { fg(0.0) });
-    if p.is_folder(id) {
+    if info.folder {
         l = l.child(el().absolute(0.0, base_h(t) / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
     }
     let (first, last) = (s.project.tempo.bar_start(s.view), s.project.tempo.bar_start(s.view + s.bars as f64));
@@ -1493,20 +1525,22 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
                 .border(1.5, VIOLET().alpha(0.8)),
         );
     }
-    let dragged = s.item_drag.map(|d| d.item);
+    let held = s.item_drag.map(|d| d.item);
+    let fades = t.fades_all();
     for (index, item) in t.items.iter().enumerate() {
-        if item.end() >= first && item.position <= last || dragged == Some(ItemRef { track: id, index }) {
-            l = l.child(item_el(s, t, index, audible, rows));
+        if item.end() >= first && item.position <= last || held == Some(ItemRef { track: id, index }) {
+            l = l.child(item_el(s, t, index, info, rows, fades[index], dragged));
         }
     }
-    if let Some(((_, next), from)) = landing {
-        let tint = rgb(from.color.or_else(|| s.project.track(s.item_drag.map_or(id, |d| d.item.track)).map(|t| t.color)).unwrap_or(t.color));
+    if let Some(Dragged { drag, next, .. }) = landing {
+        let from = s.project.track(drag.item.track);
+        let tint = rgb(from.and_then(|f| f.items.get(drag.item.index)).and_then(|i| i.color).or(from.map(|f| f.color)).unwrap_or(t.color));
         l = l.child(exact(el().key("drop-landing").absolute(pos_x(s, next.position), 5.0).size(len_w(s, next.length).max(6.0), base_h(t) - 10.0).radius(7.0).fill(tint.alpha(0.3)).border(1.5, fg(0.85))));
     }
     if let Some(d) = s.item_drag.filter(|d| d.item.track == id && d.act.copies())
         && let Some(i) = s.item(d.item)
     {
-        l = l.child(exact(el().key("copy-source").absolute(pos_x(s, i.position), 5.0).size(len_w(s, i.length).max(6.0), row_h(s, t) - 10.0).radius(6.0).fill(color.alpha(0.14)).border(1.0, color.alpha(0.5))));
+        l = l.child(exact(el().key("copy-source").absolute(pos_x(s, i.position), 5.0).size(len_w(s, i.length).max(6.0), info.layout.row_h - 10.0).radius(6.0).fill(color.alpha(0.14)).border(1.0, color.alpha(0.5))));
     }
     if let Some((Some(over), at)) = s.drop_hover
         && over == id
@@ -1524,8 +1558,8 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
         l = l.child(exact(
             el().key(format!("swipe-{}", id.0))
                 .motion(Spring::NONE)
-                .absolute(x0, 5.0 + 18.0 + w.take as f32 * lane_h(t))
-                .size((x1 - x0).max(2.0), lane_h(t))
+                .absolute(x0, 5.0 + 18.0 + w.take as f32 * info.layout.lane_h)
+                .size((x1 - x0).max(2.0), info.layout.lane_h)
                 .radius(4.0)
                 .fill(fg(0.16))
                 .border(1.5, fg(0.8)),
@@ -1638,22 +1672,21 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
     .accepts_files(crate::media::placeable)
 }
 
-fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
+fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged: Option<&Dragged>) -> El {
     let id = t.id;
-    let audible = mix::audible(&s.project, id);
-    let depth = s.project.depth(id);
-    let index = super::shown(&s.project).iter().position(|&r| r == id).unwrap_or(0);
+    let index = info.shown;
+    let row_h = info.layout.row_h;
     let row = row()
         .key(format!("track-{}", id.0))
         .w_full()
-        .h(row_h(s, t))
+        .h(row_h)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| s.click_track(id, tx.mods()))
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
-        .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
-        .child(if t.frozen.is_some() { lane(s, t, audible, rows).opacity(0.55) } else { lane(s, t, audible, rows) })
-        .child(el().absolute(0.0, row_h(s, t) - 1.0).w_full().h(1.0).fill(fg(0.05)))
-        .child(resize_handle(s, t))
-        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h(s, t)).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
+        .child(header(s, t, *info).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
+        .child(if t.frozen.is_some() { lane(s, t, info, rows, dragged).opacity(0.55) } else { lane(s, t, info, rows, dragged) })
+        .child(el().absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
+        .child(resize_handle(s, t, row_h))
+        .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
     let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
     let row = if autos.is_empty() { row } else { col().key(format!("track-box-{}", id.0)).w_full().child(row).children(autos) };
@@ -1662,9 +1695,8 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
 
 /// The strip along a track's bottom edge: drag it to make the track taller or shorter, double
 /// click it for the default height.
-fn resize_handle(s: &State, t: &Track) -> El {
+fn resize_handle(s: &State, t: &Track, bottom: f32) -> El {
     let id = t.id;
-    let bottom = row_h(s, t);
     let active = s.track_resize.is_some_and(|(r, _)| r == id);
     el().key(format!("track-resize-{}", id.0))
         .absolute(0.0, bottom - 4.0)
@@ -1769,9 +1801,28 @@ pub fn view(s: &State, height: f32) -> El {
         )
         .child(ruler(s, width));
 
-    let rows: Vec<TrackId> = super::order(s);
-    let visible: Vec<&Track> = rows.iter().filter_map(|&id| p.track(id)).collect();
-    let rows_h: f32 = visible.iter().map(|t| track_h(s, t)).sum();
+    let routing = p.routing();
+    let rows: Vec<TrackId> = super::order_in(s, &routing);
+    let audible = mix::audible_all(&routing);
+    let shown: HashMap<TrackId, usize> = super::shown_in(&routing).into_iter().enumerate().map(|(k, id)| (id, k)).collect();
+    let info = |id: TrackId| {
+        let index = routing.index(id);
+        RowInfo {
+            depth: routing.depth(id),
+            audible: index.is_some_and(|k| audible[k]),
+            folder: routing.is_folder(id),
+            shown: shown.get(&id).copied().unwrap_or(0),
+            index: index.unwrap_or(usize::MAX),
+            layout: routing.track(id).map_or(RowLayout { wave_h: ROW_H - 28.0, takes: 0, lane_h: 0.0, row_h: ROW_H, track_h: ROW_H }, |t| RowLayout::of(s, t)),
+        }
+    };
+    let infos: Rc<[RowInfo]> = rows.iter().map(|&id| info(id)).collect();
+    let heights: Vec<f32> = infos.iter().map(|i| i.layout.track_h).collect();
+    let rows_h: f32 = heights.iter().sum();
+    let dragged: Rc<Option<Dragged>> = Rc::new(s.item_drag.and_then(|d| {
+        let (to, next) = drag_result(s, d, s.item(d.item)?, &rows, &heights);
+        Some(Dragged { drag: d, to, next })
+    }));
     let tail = el()
         .key("arrange-empty")
         .w_full()
@@ -1847,28 +1898,30 @@ pub fn view(s: &State, height: f32) -> El {
     let below = if new_track_hint { 48.0 + ROW_H } else { 12.0 };
     let tail = tail.children(s.pending.iter().filter(|p| p.track.is_none()).enumerate().map(|(k, p)| drop_ghost(s, &format!("pending-new-{k}"), &p.path, p.position, PANEL_W, below + k as f32 * ROW_H, ROW_H)));
     let ghost = s.float().filter(|f| f.from == super::DragFrom::Arrange).and_then(|f| {
-        let t = p.track(f.id)?;
+        let t = routing.track(f.id)?;
         let at = (f.place * ROW_H).clamp(0.0, (rows.len().max(1) - 1) as f32 * ROW_H);
-        let depth = s.track_drag.map_or(p.depth(f.id), |d| super::drop_depth(p, &d));
+        let depth = s.track_drag.map_or(routing.depth(f.id), |d| super::drop_depth(&routing, &d));
+        let info = info(f.id);
         Some(exact(
             el().key("track-ghost")
                 .absolute(0.0, at)
-                .size(PANEL_W, row_h(s, t))
+                .size(PANEL_W, info.layout.row_h)
                 .fill(PANEL())
                 .border(1.0, CYAN().alpha(0.35))
                 .shadow(0.0, 18.0, SHADOW())
                 .opacity(0.96)
-                .child(header(s, t, depth, mix::audible(p, f.id))),
+                .child(header(s, t, RowInfo { depth, ..info })),
         ))
     });
-    let ids: std::rc::Rc<[TrackId]> = rows.into();
+    let ids: Rc<[TrackId]> = rows.into();
     let keys = ids.clone();
+    let version = ids.clone();
     let tracks = col().key("track-rows").w_full().growth(rune_ui::GrowthSpec::default()).virtual_rows(
         ids.len(),
         ROW_H,
         move |_: &State, i| format!("row-{}", keys[i].0).into(),
-        move |s: &State, i| s.project.track(ids[i]).map_or_else(el, |t| track_row(s, t, &ids)),
-    );
+        move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref())),
+    ).virtual_rows_version(&version[..]);
     let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(tracks).child(tail).children(ghost);
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
@@ -2009,7 +2062,7 @@ mod tests {
         let r = ItemRef { track: s.project.tracks[0].id, index: 0 };
         let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
         let item = s.item(r).unwrap().clone();
-        drag_result(s, ItemDrag { item: r, mode: DragMode::Move, act, dx, dy }, &item, &rows)
+        drag_result(s, ItemDrag { item: r, mode: DragMode::Move, act, dx, dy }, &item, &rows, &heights(s, &rows))
     }
 
     #[test]
@@ -2090,7 +2143,8 @@ mod tests {
         item.add_stretch_marker(2.0);
         item.add_stretch_marker(4.0);
         s.project.tracks[0].items[0] = item.clone();
-        let drag = |mode, act, dx, dy| drag_result(&s, ItemDrag { item: r, mode, act, dx, dy }, &item, &rows).1;
+        let heights = heights(&s, &rows);
+        let drag = |mode, act, dx, dy| drag_result(&s, ItemDrag { item: r, mode, act, dx, dy }, &item, &rows, &heights).1;
         let faster = drag(DragMode::Rate(1), Act::RateRipple, 0.0, -100.0);
         assert!(faster.stretch[1].pos < 2.0 && faster.length < 8.0, "a faster stretch pulls the rest of the item in");
         assert!((faster.stretch[2].pos - faster.stretch[1].pos - 2.0).abs() < 1e-9, "later stretches keep their length");

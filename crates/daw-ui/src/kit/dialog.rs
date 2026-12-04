@@ -1,0 +1,39 @@
+use super::button::text_button;
+use crate::theme::*;
+use rune_ui::{El, col, el, row};
+
+/// A modal dialog's card, `w` points wide, named `title` for screen readers. Presses inside
+/// stay inside, so they don't reach the scrim behind it.
+pub fn dialog<S: 'static>(key: &str, title: &str, w: f32, padding: f32) -> El {
+    col()
+        .key(key)
+        .w(w)
+        .padding(padding)
+        .radius(14.0)
+        .fill(PANEL().alpha(0.97))
+        .border(1.0, fg(0.1))
+        .shadow(20.0, 60.0, SHADOW())
+        .role("dialog")
+        .label(title)
+        .on_press(|_: &mut S| {})
+}
+
+/// The dimmed backdrop behind a dialog, centring it. A press on it closes the dialog.
+pub fn scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) -> El {
+    clear_scrim(key, card, close).fill(hex(0x000000).alpha(0.45)).center()
+}
+
+/// A backdrop that leaves what's behind as it is, for a dialog placed by its own anchor.
+pub fn clear_scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) -> El {
+    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(close).child(card)
+}
+
+/// A dialog's buttons, along its bottom on the right.
+pub fn dialog_actions(buttons: impl IntoIterator<Item = El>) -> El {
+    row().w_full().gap(10.0).justify_end().children(buttons)
+}
+
+/// A dialog's Cancel button.
+pub fn cancel<S: 'static>(key: &str, close: impl Fn(&mut S) + 'static) -> El {
+    text_button(key, "Cancel", None).on_press(close)
+}

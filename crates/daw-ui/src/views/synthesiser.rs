@@ -4,10 +4,10 @@
 use super::fxkit::{self, arc_in, circle, mod_ring, picker, toggle};
 use super::modulation::{lfo_shape, plain_dial, sync_picker};
 use crate::app::State;
-use crate::kit::{Gesture, NumberRange, chip, text_button};
+use crate::kit::{Gesture, NumberRange, chip, on_menu, text_button};
 use crate::theme::*;
 use daw_core::fx::{Param, Unit};
-use daw_core::modulation::{STEPS, SYNCS};
+use daw_core::modulation::STEPS;
 use daw_core::synthesiser::*;
 use super::instrument::Inst;
 use daw_core::Instrument;
@@ -109,16 +109,7 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
         sh = mod_ring(sh, norm, r.amount, 0.0, r.source.bipolar() || r.bipolar, 14.6, source_color(r.source));
     }
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
-    let face = col()
-        .w(58.0)
-        .gap(3.0)
-        .py(6.0)
-        .center()
-        .radius(8.0)
-        .hover_fill(fg(0.04))
-        .child(text(label).font(TINY).color(FAINT()))
-        .child(canvas(sh.view_box(32.0, 32.0)).size(32.0, 32.0))
-        .child(text(p.format(value)).font(MONO).color(TEXT()));
+    let face = crate::kit::dial_face(label, sh, p.format(value)).w(58.0);
     let wheel_put = put.clone();
     let set = move |s: &mut State, v: f64, g: Gesture| s.change_synth(id, label, g, |x| put(x, p.denormalise(v as f32)));
     crate::kit::drag_number(&format!("syn-{}-{target}", id.key()), norm as f64, range, face, label, set)
@@ -133,17 +124,7 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
 fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32; 3], color: Color, set: impl Fn(&mut State, i32, Gesture) + 'static) -> El {
     let p = Param { name: label, min: min as f32, max: max as f32, default: reset as f32, unit: Unit::Plain, log: false };
     let norm = p.normalise(value as f32);
-    let face = col()
-        .min_w(58.0)
-        .px(4.0)
-        .gap(3.0)
-        .py(6.0)
-        .center()
-        .radius(8.0)
-        .hover_fill(fg(0.04))
-        .child(text(label).font(TINY).color(FAINT()))
-        .child(canvas(arc_in(norm, min < 0 && max > 0, color, 13.0).view_box(32.0, 32.0)).size(32.0, 32.0))
-        .child(text(format!("{value}")).font(MONO).color(TEXT()));
+    let face = crate::kit::dial_face(label, arc_in(norm, min < 0 && max > 0, color, 13.0), value.to_string()).min_w(58.0).px(4.0);
     let range = NumberRange { per_point: 0.08, min: min as f64, max: max as f64, reset: reset as f64 };
     crate::kit::drag_number(&key, value as f64, range, face, label, move |s: &mut State, v, g| set(s, v.round() as i32, g))
 }
@@ -201,12 +182,7 @@ fn audio_shape(a: &daw_dsp::synth::SourceAudio, osc: &Osc, color: Color) -> Shap
 }
 
 fn pick_audio(s: &mut State, tx: &mut Tx, id: Inst, o: usize) {
-    let options = rune_ui::FileDialogOptions {
-        title: format!("Audio for {}", OSC_NAMES[o]),
-        directory: s.browser.dir.clone(),
-        filters: vec![("Audio".into(), daw_media::AUDIO_EXTENSIONS.iter().map(|e| e.to_string()).collect())],
-        ..rune_ui::FileDialogOptions::default()
-    };
+    let options = s.audio_file_options(format!("Audio for {}", OSC_NAMES[o]));
     tx.open_file(options, move |s: &mut State, r, _| {
         if let Some(path) = s.chosen(r) {
             s.media.request(&path);
@@ -496,9 +472,7 @@ fn lfo_panel(s: &State, syn: &Synthesiser, id: Inst, i: usize) -> Vec<El> {
         });
         s.synth_step = None;
     });
-    let sync_names: Vec<&'static str> = std::iter::once("Free").chain(SYNCS.iter().map(|s| s.1)).collect();
-    let at = l.lfo.sync.and_then(|b| SYNCS.iter().position(|s| s.0 == b)).map_or(0, |k| k + 1);
-    let sync = sync_picker(format!("syn-sync-{i}"), sync_names, at, move |s: &mut State, k| s.change_synth(id, "LFO sync", Gesture::Step, |x| x.lfos[i].lfo.sync = k.checked_sub(1).map(|k| SYNCS[k].0)));
+    let sync = sync_picker(format!("syn-sync-{i}"), l.lfo.sync, move |s: &mut State, sync| s.change_synth(id, "LFO sync", Gesture::Step, |x| x.lfos[i].lfo.sync = sync));
     let mode = picker(&format!("syn-lfo-mode-{i}"), &LfoMode::ALL, LfoMode::name, l.mode, Some(c), move |s: &mut State, v| s.change_synth(id, "LFO mode", Gesture::Step, |x| x.lfos[i].mode = v));
     let chaos = picker(&format!("syn-lfo-chaos-{i}"), &Chaos::ALL, Chaos::name, l.chaos, None, move |s: &mut State, v| s.change_synth(id, "LFO shape", Gesture::Step, |x| x.lfos[i].chaos = v));
     let mut knobs = row().gap(0.0).center_y();
@@ -578,35 +552,26 @@ fn matrix(syn: &Synthesiser, id: Inst) -> El {
         };
         let on = chip(&format!("syn-route-on-{k}"), if r.on { "On" } else { "Off" }, r.on, c, "Turn this link on or off", 40.0).on_press(move |s: &mut State| set(s, "Link", Gesture::Step, Box::new(|r| r.on = !r.on)));
         let src_key = format!("syn-route-src-{k}");
-        let anchor = src_key.clone();
-        let source = text_button(&src_key, &format!("{} ▾", r.source.label()), Some(c)).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-            tx.popup_menu(source_menu(false), &anchor, move |s: &mut State, picked, _| {
-                if let Some(src) = picked.and_then(|p| p.parse::<usize>().ok()).and_then(|i| ModSource::all().get(i).copied()) {
-                    set(s, "Source", Gesture::Step, Box::new(move |r| r.source = src));
-                }
-            });
+        let source = on_menu(text_button(&src_key, &format!("{} ▾", r.source.label()), Some(c)), src_key, |_| source_menu(false), move |s: &mut State, p| {
+            if let Some(src) = p.parse::<usize>().ok().and_then(|i| ModSource::all().get(i).copied()) {
+                set(s, "Source", Gesture::Step, Box::new(move |r| r.source = src));
+            }
         });
         let target_key = format!("syn-route-target-{k}");
-        let anchor = target_key.clone();
         let name = syn.target_name(r.target);
-        let menu = target_menu(syn, r.target);
-        let target = text_button(&target_key, &format!("{name} ▾"), None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-            tx.popup_menu(menu.clone(), &anchor, move |s: &mut State, picked, _| {
-                if let Some(t) = picked.and_then(|p| p.parse::<u16>().ok()) {
-                    set(s, "Target", Gesture::Step, Box::new(move |r| r.target = t));
-                }
-            });
+        let current = r.target;
+        let menu = move |s: &State| s.synthesiser(id).map_or_else(PopupMenu::new, |syn| target_menu(syn, current));
+        let target = on_menu(text_button(&target_key, &format!("{name} ▾"), None), target_key, menu, move |s: &mut State, p| {
+            if let Ok(t) = p.parse::<u16>() {
+                set(s, "Target", Gesture::Step, Box::new(move |r| r.target = t));
+            }
         });
         let amount = plain_dial(format!("syn-route-amt-{k}"), Param { name: "Amount", min: -1.0, max: 1.0, default: 0.0, unit: Unit::Percent, log: false }, r.amount, c, move |s: &mut State, v, g| set(s, "Amount", g, Box::new(move |r| r.amount = v)));
         let curve = plain_dial(format!("syn-route-curve-{k}"), Param { name: "Curve", min: -1.0, max: 1.0, default: 0.0, unit: Unit::Plain, log: false }, r.curve, c, move |s: &mut State, v, g| set(s, "Curve", g, Box::new(move |r| r.curve = v)));
         let aux_key = format!("syn-route-aux-{k}");
-        let anchor = aux_key.clone();
-        let aux = text_button(&aux_key, &format!("× {} ▾", r.aux.map_or("None".into(), |a| a.label())), None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-            tx.popup_menu(source_menu(true), &anchor, move |s: &mut State, picked, _| {
-                let Some(p) = picked else { return };
-                let aux = p.parse::<usize>().ok().and_then(|i| ModSource::all().get(i).copied());
-                set(s, "Scaled by", Gesture::Step, Box::new(move |r| r.aux = aux));
-            });
+        let aux = on_menu(text_button(&aux_key, &format!("× {} ▾", r.aux.map_or("None".into(), |a| a.label())), None), aux_key, |_| source_menu(true), move |s: &mut State, p| {
+            let aux = p.parse::<usize>().ok().and_then(|i| ModSource::all().get(i).copied());
+            set(s, "Scaled by", Gesture::Step, Box::new(move |r| r.aux = aux));
         });
         let bipolar = chip(&format!("syn-route-bi-{k}"), "±", r.bipolar, c, "Swing the source either side of zero", 28.0).on_press(move |s: &mut State| set(s, "Bipolar", Gesture::Step, Box::new(|r| r.bipolar = !r.bipolar)));
         let remove = text_button(&format!("syn-route-del-{k}"), "✕", None).on_press(move |s: &mut State| {
@@ -932,15 +897,8 @@ fn rack_card(syn: &Synthesiser, id: Inst, k: usize, chosen: Option<(usize, usize
         row().gap(4.0).center_y().child(power).child(name).children(lane).child(up).child(down).child(remove)
     });
     let add_key = format!("syn-rack-add-{k}");
-    let anchor = add_key.clone();
-    let add = text_button(&add_key, "+ Add effect", Some(c)).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-        let menu = RACK_KINDS.iter().fold(PopupMenu::new(), |m, kind| m.item(PopupItem::new(*kind, *kind)));
-        tx.popup_menu(menu, &anchor, move |s: &mut State, picked, _| {
-            if let Some(kind) = picked {
-                s.add_rack_fx(id, k, kind);
-            }
-        });
-    });
+    let menu = |_: &State| RACK_KINDS.iter().fold(PopupMenu::new(), |m, kind| m.item(PopupItem::new(*kind, *kind)));
+    let add = on_menu(text_button(&add_key, "+ Add effect", Some(c)), add_key, menu, move |s: &mut State, kind| s.add_rack_fx(id, k, kind));
     let empty = rack.is_empty().then(|| text("Nothing here yet".to_string()).font(SMALL).color(FAINT()));
     card(format!("syn-rack-card-{k}"), head(Bus::ALL[k].name(), None, feed), std::iter::once(split_row).chain(rows).chain(empty).chain((rack.len() < RACK_LEN).then_some(add)))
 }

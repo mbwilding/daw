@@ -21,7 +21,7 @@ pub enum Reading {
 impl Reading {
     pub const ALL: [Reading; 2] = [Reading::Tape, Reading::Stretch];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Reading::Tape => "Tape",
             Reading::Stretch => "Stretch",
@@ -44,7 +44,7 @@ pub enum Routing {
 impl Routing {
     pub const ALL: [Routing; 3] = [Routing::Serial, Routing::Parallel, Routing::PerChannel];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Routing::Serial => "Serial",
             Routing::Parallel => "Parallel",
@@ -68,7 +68,7 @@ pub enum EchoShape {
 impl EchoShape {
     pub const ALL: [EchoShape; 7] = [EchoShape::LowPass, EchoShape::HighPass, EchoShape::BandPass, EchoShape::Bell, EchoShape::LowShelf, EchoShape::HighShelf, EchoShape::Notch];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             EchoShape::LowPass => "Low pass",
             EchoShape::HighPass => "High pass",
@@ -122,7 +122,7 @@ impl FilterStyle {
         FilterStyle::Vintage,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             FilterStyle::Clean => "Clean",
             FilterStyle::Smooth => "Smooth",
@@ -376,37 +376,39 @@ pub static PARAMS: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(||
 });
 
 impl Delay {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        if i < TAP_START {
-            let d = self;
-            return [
-                &mut d.beats,
-                &mut d.time_ms,
-                &mut d.offset,
-                &mut d.spread,
-                &mut d.feedback,
-                &mut d.feedback_pan,
-                &mut d.cross,
-                &mut d.width,
-                &mut d.mix,
-                &mut d.drive,
-                &mut d.lofi,
-                &mut d.diffuse,
-                &mut d.dynamics,
-                &mut d.pitch,
-                &mut d.input_db,
-                &mut d.output_db,
-            ]
-            .into_iter()
-            .nth(i);
+    fields! { $
+        pub(super) fn (this, i) {
+            if i < TAP_START {
+                let d = this;
+                return [
+                    r!(d.beats),
+                    r!(d.time_ms),
+                    r!(d.offset),
+                    r!(d.spread),
+                    r!(d.feedback),
+                    r!(d.feedback_pan),
+                    r!(d.cross),
+                    r!(d.width),
+                    r!(d.mix),
+                    r!(d.drive),
+                    r!(d.lofi),
+                    r!(d.diffuse),
+                    r!(d.dynamics),
+                    r!(d.pitch),
+                    r!(d.input_db),
+                    r!(d.output_db),
+                ]
+                .into_iter()
+                .nth(i);
+            }
+            if i < FILTER_START {
+                let j = i - TAP_START;
+                let t = at!(this.taps, j / TAP.len())?;
+                return [r!(t.time), r!(t.level_db), r!(t.pan)].into_iter().nth(j % TAP.len());
+            }
+            let j = i - FILTER_START;
+            let f = at!(this.filters, j / FILTER.len())?;
+            [r!(f.freq), r!(f.gain_db), r!(f.q), r!(f.pan)].into_iter().nth(j % FILTER.len())
         }
-        if i < FILTER_START {
-            let j = i - TAP_START;
-            let t = self.taps.get_mut(j / TAP.len())?;
-            return [&mut t.time, &mut t.level_db, &mut t.pan].into_iter().nth(j % TAP.len());
-        }
-        let j = i - FILTER_START;
-        let f = self.filters.get_mut(j / FILTER.len())?;
-        [&mut f.freq, &mut f.gain_db, &mut f.q, &mut f.pan].into_iter().nth(j % FILTER.len())
     }
 }

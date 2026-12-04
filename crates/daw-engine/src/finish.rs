@@ -79,10 +79,7 @@ pub fn finish(audio: &mut Vec<f32>, rate: u32, spec: &RenderSpec, together: Opti
     }
     let rate = to;
     if spec.mono {
-        for f in audio.as_chunks_mut::<2>().0 {
-            let m = (f[0] + f[1]) * 0.5;
-            *f = [m, m];
-        }
+        daw_dsp::mono(audio);
     }
     fade(audio, rate, spec.fade_in, spec.fade_out);
     let mut gain = 0.0;

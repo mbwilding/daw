@@ -3,7 +3,7 @@
 use crate::app::State;
 use crate::kit;
 use crate::theme::*;
-use rune_ui::{El, ScrollSpec, col, el, row, text};
+use rune_ui::{El, ScrollSpec, col, row, text};
 
 fn spdx_links(licence: &str) -> String {
     let ids = licence.split(|c: char| c == '/' || c == '(' || c == ')' || c.is_whitespace()).filter(|w| !w.is_empty() && !matches!(*w, "OR" | "AND" | "WITH"));
@@ -42,19 +42,10 @@ pub fn view(selected: usize) -> El {
         .children(p.texts.is_empty().then(|| text(format!("This crate ships without a licence file. The standard text of its licence:
 {}", spdx_links(p.licence))).font(SMALL).color(DIM()).wrap()))
         .children(p.texts.iter().map(|t| text(*t).font(MONO).color(TEXT_2()).wrap()));
-    let card = col()
-        .key("about")
-        .w(900.0)
+    let card = kit::dialog::<State>("about", "About daw", 900.0, 20.0)
         .h(640.0)
-        .padding(20.0)
         .gap(14.0)
-        .radius(14.0)
         .fill(PANEL().alpha(0.98))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label("About daw")
-        .on_press(|_: &mut State| {})
         .child(
             row()
                 .w_full()
@@ -71,5 +62,5 @@ pub fn view(selected: usize) -> El {
                 .child(col().key("about-list").w(280.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(list))
                 .child(col().key(format!("about-text-{selected}")).grow(1.0).min_w(0.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(detail)),
         );
-    el().key("about-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.about = None).child(card)
+    kit::scrim("about-scrim", card, |s: &mut State| s.about = None)
 }

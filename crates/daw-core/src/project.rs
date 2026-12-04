@@ -1,6 +1,8 @@
 use crate::tempo::Tempo;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TrackId(pub u64);
@@ -78,7 +80,7 @@ impl PluginFormat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FxSlot {
     /// Unique within its chain and kept as the chain changes, so automation can find it.
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub id: u32,
     pub name: String,
     pub format: PluginFormat,
@@ -104,12 +106,17 @@ pub struct FxSlot {
 }
 
 impl FxSlot {
+    fn empty(name: String, format: PluginFormat) -> Self {
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, instrument: None }
+    }
+
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None, sidechain: None, modulation: Default::default(), impulse: None, instrument: None }
+        FxSlot { builtin: Some(b), ..Self::empty(b.kind().into(), PluginFormat::Builtin) }
     }
 
     pub fn instrument(i: crate::instrument::Instrument) -> Self {
-        FxSlot { id: 0, name: i.name().into(), format: PluginFormat::Builtin, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, instrument: Some(i) }
+        let name = i.name().into();
+        FxSlot { instrument: Some(i), ..Self::empty(name, PluginFormat::Builtin) }
     }
 
     /// Whether it plays MIDI: a built-in instrument or an instrument plugin.
@@ -118,11 +125,14 @@ impl FxSlot {
     }
 
     pub fn plugin(name: impl Into<String>, format: PluginFormat, plugin: crate::plugin::PluginRef) -> Self {
-        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin), sidechain: None, modulation: Default::default(), impulse: None, instrument: None }
+        FxSlot { plugin: Some(plugin), ..Self::empty(name.into(), format) }
     }
 
     /// Give each slot in a chain without an id, or sharing one, an id of its own.
     pub fn number(chain: &mut [FxSlot]) {
+        if chain.iter().enumerate().all(|(k, s)| s.id != 0 && chain[..k].iter().all(|o| o.id != s.id)) {
+            return;
+        }
         let mut next = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
         let mut seen = std::collections::HashSet::new();
         for s in chain {
@@ -142,7 +152,7 @@ pub struct TrackSend {
     /// Taken after the effects but before the track's fader and pan, so it ignores them.
     pub pre_fader: bool,
     /// Where the send sits between the receiving track's left and right.
-    #[serde(default, skip_serializing_if = "is_zero32")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub pan: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mute: bool,
@@ -154,10 +164,6 @@ impl TrackSend {
     }
 }
 
-fn is_zero32(v: &f32) -> bool {
-    *v == 0.0
-}
-
 /// A MIDI note. `start` and `length` are in beats from the start of its source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Note {
@@ -166,7 +172,7 @@ pub struct Note {
     pub pitch: u8,
     pub velocity: u8,
     /// Names the note for its per-note expression; 0 when it has none.
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub id: u32,
 }
 
@@ -244,15 +250,17 @@ impl Take {
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
-        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: Source::Audio { path }, volume: None }
+        Self::named(path.into(), |path| Source::Audio { path })
     }
 
     pub fn image(path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
+        Self::named(path.into(), |path| Source::Image { path })
+    }
+
+    /// A take of the file at `path`, named after it.
+    fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: Source::Image { path }, volume: None }
+        Take { name, source: source(path), volume: None }
     }
 }
 
@@ -272,9 +280,9 @@ pub struct Item {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
-    #[serde(default, skip_serializing_if = "FadeShape::is_default")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fade_in_shape: FadeShape,
-    #[serde(default, skip_serializing_if = "FadeShape::is_default")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fade_out_shape: FadeShape,
     pub takes: Vec<Take>,
     pub active_take: usize,
@@ -283,19 +291,19 @@ pub struct Item {
     #[serde(default)]
     pub color: Option<Rgb>,
     /// How fast the source plays outside stretch markers: 2 is twice as fast.
-    #[serde(default = "one", skip_serializing_if = "is_one")]
+    #[serde(default = "crate::serde_util::one::<f64>", skip_serializing_if = "crate::serde_util::is_one")]
     pub rate: f64,
     /// Semitones the pitch moves by.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub pitch: f64,
     /// Whether the pitch stays put when the rate changes; otherwise it moves with it, as on tape.
-    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub preserve_pitch: bool,
     /// Moments of the source pinned to places along the stretched take, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stretch: Vec<crate::StretchMarker>,
     /// Which of its source's channels it plays, and how.
-    #[serde(default, skip_serializing_if = "ChannelMode::is_normal")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub channels: ChannelMode,
 }
 
@@ -339,28 +347,23 @@ pub enum ChannelMode {
 impl ChannelMode {
     pub const ALL: [ChannelMode; 5] = [ChannelMode::Normal, ChannelMode::Reverse, ChannelMode::Mono, ChannelMode::Left, ChannelMode::Right];
 
-    pub fn is_normal(&self) -> bool {
-        *self == ChannelMode::Normal
-    }
-
-    pub fn label(self) -> String {
+    pub fn label(self) -> Cow<'static, str> {
         match self {
             ChannelMode::Normal => "Stereo".into(),
             ChannelMode::Reverse => "Stereo, swapped".into(),
             ChannelMode::Mono => "Mono (left and right mixed)".into(),
             ChannelMode::Left => "Mono, left only".into(),
             ChannelMode::Right => "Mono, right only".into(),
-            ChannelMode::Channel(n) => format!("Mono, channel {}", n + 1),
-            ChannelMode::Pair(n) => format!("Stereo, channels {}/{}", n + 1, n + 2),
+            ChannelMode::Channel(n) => format!("Mono, channel {}", n + 1).into(),
+            ChannelMode::Pair(n) => format!("Stereo, channels {}/{}", n + 1, n + 2).into(),
         }
     }
 
     /// The modes a source with `channels` channels offers.
-    pub fn for_source(channels: usize) -> Vec<ChannelMode> {
-        let mut all = Self::ALL.to_vec();
-        all.extend((2..channels).map(|n| ChannelMode::Channel(n as u16)));
-        all.extend((2..channels.saturating_sub(1)).step_by(2).map(|n| ChannelMode::Pair(n as u16)));
-        all
+    pub fn for_source(channels: usize) -> impl Iterator<Item = ChannelMode> {
+        let singles = (2..channels).map(|n| ChannelMode::Channel(n as u16));
+        let pairs = (2..channels.saturating_sub(1)).step_by(2).map(|n| ChannelMode::Pair(n as u16));
+        Self::ALL.into_iter().chain(singles).chain(pairs)
     }
 
     /// Whether this mode plays one channel.
@@ -440,36 +443,15 @@ impl FadeShape {
             FadeShape::SCurve => "s-curve",
         }
     }
-
-    pub fn is_default(&self) -> bool {
-        *self == FadeShape::default()
-    }
-}
-
-fn one() -> f64 {
-    1.0
-}
-
-fn is_one(v: &f64) -> bool {
-    *v == 1.0
-}
-
-fn is_zero(v: &f64) -> bool {
-    *v == 0.0
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn is_yes(v: &bool) -> bool {
-    *v
 }
 
 impl Item {
     /// How the audio is stretched, unless it plays as it is or isn't audio.
     pub fn warp(&self) -> Option<crate::Warp> {
         self.audio_path()?;
+        if self.stretch.is_empty() && self.rate == 1.0 && self.pitch == 0.0 {
+            return None;
+        }
         let w = crate::Warp::new(&self.stretch, self.rate, self.pitch, self.preserve_pitch);
         (!w.is_identity()).then_some(w)
     }
@@ -477,18 +459,23 @@ impl Item {
     /// What the engine plays for this item: the audio file, or its stretched sound, which the
     /// media pool renders under this name.
     pub fn audio_key(&self) -> Option<PathBuf> {
+        self.clip_key().map(Cow::into_owned)
+    }
+
+    /// [`Item::audio_key`], borrowed when it's the file itself.
+    pub fn clip_key(&self) -> Option<Cow<'_, Path>> {
         let path = self.source_key()?;
         let Some(w) = self.warp() else { return Some(path) };
-        Some(PathBuf::from(format!("{}#stretch-{:016x}-{:016x}", path.display(), self.stretch_family(), w.key())))
+        Some(Cow::Owned(PathBuf::from(format!("{}#stretch-{:016x}-{:016x}", path.display(), self.stretch_family(), w.key()))))
     }
 
     /// What the media pool decodes for this item before any stretch: the audio file, or the
     /// channels of it that its channel mode picks.
-    pub fn source_key(&self) -> Option<PathBuf> {
+    pub fn source_key(&self) -> Option<Cow<'_, Path>> {
         let path = self.audio_path()?;
         Some(match self.channels.picks() {
-            Some(p) => channel_key(path, p),
-            None => path.to_path_buf(),
+            Some(p) => Cow::Owned(channel_key(path, p)),
+            None => Cow::Borrowed(path),
         })
     }
 
@@ -558,12 +545,17 @@ impl Item {
 
     /// When something `qn` quarter notes into the item's MIDI, from its source's start, sounds.
     pub fn note_secs(&self, tempo: &crate::Tempo, qn: f64) -> f64 {
-        tempo.secs_at(tempo.qn_at(self.position - self.offset) + qn)
+        self.note_clock(tempo).secs(qn)
     }
 
     /// How many quarter notes into the item's MIDI `secs` is.
     pub fn note_qn(&self, tempo: &crate::Tempo, secs: f64) -> f64 {
-        tempo.qn_at(secs) - tempo.qn_at(self.position - self.offset)
+        self.note_clock(tempo).qn(secs)
+    }
+
+    /// Turns the item's MIDI beats to seconds and back, finding where its source starts once.
+    pub fn note_clock<'a>(&self, tempo: &'a crate::Tempo) -> NoteClock<'a> {
+        NoteClock { tempo, origin: tempo.qn_at(self.position - self.offset) }
     }
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
@@ -684,6 +676,26 @@ impl Item {
     }
 }
 
+/// An item's MIDI beats on the timeline, from [`Item::note_clock`].
+#[derive(Clone, Copy, Debug)]
+pub struct NoteClock<'a> {
+    tempo: &'a crate::Tempo,
+    /// The quarter note the item's source starts at.
+    origin: f64,
+}
+
+impl NoteClock<'_> {
+    /// When something `qn` quarter notes into the item's MIDI sounds.
+    pub fn secs(&self, qn: f64) -> f64 {
+        self.tempo.secs_at(self.origin + qn)
+    }
+
+    /// How many quarter notes into the item's MIDI `secs` is.
+    pub fn qn(&self, secs: f64) -> f64 {
+        self.tempo.qn_at(secs) - self.origin
+    }
+}
+
 /// An external MIDI port and channel, 0 to 15.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MidiOut {
@@ -705,7 +717,7 @@ pub struct Input {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Output {
     /// Play through the track's folder, or the master when it has none.
-    #[serde(default = "yes")]
+    #[serde(default = "crate::serde_util::yes")]
     pub master: bool,
     /// Device output pairs it also plays straight to: 0 is outputs 1 and 2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -715,12 +727,6 @@ pub struct Output {
 impl Default for Output {
     fn default() -> Self {
         Output { master: true, pairs: Vec::new() }
-    }
-}
-
-impl Output {
-    pub fn is_default(&self) -> bool {
-        *self == Output::default()
     }
 }
 
@@ -772,13 +778,13 @@ pub struct Track {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
     /// Where the track plays on this machine.
-    #[serde(default, skip_serializing_if = "Output::is_default")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub output: Output,
     /// One of a plugin's extra output pairs, played on this track beside its own sound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_out: Option<PluginOut>,
     /// What moving the track's controls does to its automation while it plays.
-    #[serde(default, skip_serializing_if = "crate::automation::Mode::is_read")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub auto_mode: crate::automation::Mode,
     /// The render that plays in place of the items, instrument and effects, while frozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -802,12 +808,68 @@ impl Track {
                 fo = fo.max(i.end() - j.position);
             }
         }
-        let total = fi + fo;
-        if total > i.length && total > 0.0 {
-            let k = i.length / total;
-            (fi * k, fo * k)
-        } else {
-            (fi, fo)
+        fit_fades(i.length, (fi, fo))
+    }
+
+    /// [`Track::fades`] for every item, by index, in one sweep along the track.
+    pub fn fades_all(&self) -> Vec<(f64, f64)> {
+        let items = &self.items;
+        let mut out: Vec<(f64, f64)> = items.iter().map(|i| (i.fade_in, i.fade_out)).collect();
+        let mut order: Vec<usize> = (0..items.len()).filter(|&k| !items[k].muted).collect();
+        order.sort_by(|&a, &b| items[a].position.total_cmp(&items[b].position));
+        let mut open: Vec<usize> = Vec::new();
+        for (n, &k) in order.iter().enumerate() {
+            let i = &items[k];
+            open.retain(|&j| i.position < items[j].end());
+            for j in open.iter().map(|&j| &items[j]) {
+                if j.position < i.position && j.end() < i.end() {
+                    out[k].0 = out[k].0.max(j.end() - i.position);
+                }
+            }
+            for j in order[n + 1..].iter().map(|&j| &items[j]).take_while(|j| j.position < i.end()) {
+                if i.position < j.position && i.end() < j.end() {
+                    out[k].1 = out[k].1.max(i.end() - j.position);
+                }
+            }
+            open.push(k);
+        }
+        for (f, i) in out.iter_mut().zip(items) {
+            *f = fit_fades(i.length, *f);
+        }
+        out
+    }
+
+    /// A copy without its items, effects or automation, for building a changed track without
+    /// cloning what's replaced.
+    pub fn shell(&self) -> Track {
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen } = self;
+        Track {
+            id: *id,
+            name: name.clone(),
+            color: *color,
+            volume_db: *volume_db,
+            pan: *pan,
+            mono: *mono,
+            mute: *mute,
+            listen_mute: *listen_mute,
+            solo: *solo,
+            armed: *armed,
+            lanes: *lanes,
+            midi_out: midi_out.clone(),
+            monitor: *monitor,
+            input: *input,
+            parent: *parent,
+            collapsed: *collapsed,
+            items: Vec::new(),
+            fx: Vec::new(),
+            sends: sends.clone(),
+            automation: Vec::new(),
+            show_automation: *show_automation,
+            height: *height,
+            output: output.clone(),
+            plugin_out: *plugin_out,
+            auto_mode: *auto_mode,
+            frozen: frozen.clone(),
         }
     }
 
@@ -840,6 +902,17 @@ impl Track {
             output: Output::default(),
             plugin_out: None,
         }
+    }
+}
+
+/// Fades shortened in proportion when together they're longer than the item.
+fn fit_fades(length: f64, (fi, fo): (f64, f64)) -> (f64, f64) {
+    let total = fi + fo;
+    if total > length && total > 0.0 {
+        let k = length / total;
+        (fi * k, fo * k)
+    } else {
+        (fi, fo)
     }
 }
 
@@ -953,52 +1026,27 @@ impl Project {
         self.tracks.iter_mut().find(|t| t.id == id)
     }
 
+    /// The folders `id` is inside, innermost first, stopping at one that isn't there or a loop.
+    pub fn ancestors(&self, id: TrackId) -> impl Iterator<Item = TrackId> + '_ {
+        ancestors(id, self.tracks.len(), |id| self.track(id))
+    }
+
     pub fn depth(&self, id: TrackId) -> usize {
-        let mut depth = 0;
-        let mut at = self.track(id).and_then(|t| t.parent);
-        while let Some(p) = at {
-            depth += 1;
-            at = self.track(p).and_then(|t| t.parent);
-            if depth > self.tracks.len() {
-                break;
-            }
-        }
-        depth
+        self.ancestors(id).count()
     }
 
     pub fn is_ancestor(&self, ancestor: TrackId, of: TrackId) -> bool {
-        let mut at = self.track(of).and_then(|t| t.parent);
-        let mut guard = 0;
-        while let Some(p) = at {
-            if p == ancestor {
-                return true;
-            }
-            guard += 1;
-            if guard > self.tracks.len() {
-                break;
-            }
-            at = self.track(p).and_then(|t| t.parent);
-        }
-        false
+        self.ancestors(of).any(|p| p == ancestor)
+    }
+
+    /// How tracks feed each other, worked out once to ask many routing questions.
+    pub fn routing(&self) -> Routing<'_> {
+        Routing::new(self)
     }
 
     /// Whether `from`'s sound reaches `to`, through folders and sends.
     pub fn feeds(&self, from: TrackId, to: TrackId) -> bool {
-        let mut seen = vec![from];
-        let mut k = 0;
-        while let Some(&at) = seen.get(k) {
-            k += 1;
-            if at == to {
-                return true;
-            }
-            let Some(t) = self.track(at) else { continue };
-            for next in t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(self.keyed_by(at)).chain(self.tapped_by(at)) {
-                if !seen.contains(&next) {
-                    seen.push(next);
-                }
-            }
-        }
-        false
+        self.routing().feeds(from, to)
     }
 
     /// The tracks playing an output of one of `id`'s plugins.
@@ -1014,33 +1062,7 @@ impl Project {
     /// Track indices in the order their sound is worked out: each after every track that feeds
     /// it through a folder, a send or a sidechain.
     pub fn process_order(&self) -> Vec<usize> {
-        let n = self.tracks.len();
-        let outs = |t: &Track| -> Vec<usize> {
-            let mut v: Vec<usize> = t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(self.keyed_by(t.id)).chain(self.tapped_by(t.id)).filter_map(|id| self.index_of(id)).filter(|&j| self.tracks[j].id != t.id).collect();
-            v.dedup();
-            v
-        };
-        let edges: Vec<Vec<usize>> = self.tracks.iter().map(outs).collect();
-        let mut waiting = vec![0usize; n];
-        for e in &edges {
-            for &j in e {
-                waiting[j] += 1;
-            }
-        }
-        let mut order: Vec<usize> = Vec::with_capacity(n);
-        let mut ready: Vec<usize> = (0..n).rev().filter(|&i| waiting[i] == 0).collect();
-        while let Some(i) = ready.pop() {
-            order.push(i);
-            for &j in edges[i].iter().rev() {
-                waiting[j] -= 1;
-                if waiting[j] == 0 {
-                    ready.push(j);
-                }
-            }
-        }
-        let left: Vec<usize> = (0..n).filter(|i| !order.contains(i)).collect();
-        order.extend(left);
-        order
+        self.routing().process_order()
     }
 
     /// Whether the track plays MIDI: through an instrument in its chain or an external MIDI port.
@@ -1058,20 +1080,13 @@ impl Project {
     }
 
     pub fn hidden(&self, id: TrackId) -> bool {
-        let mut at = self.track(id).and_then(|t| t.parent);
-        let mut guard = 0;
-        while let Some(p) = at {
-            let Some(t) = self.track(p) else { break };
-            if t.collapsed {
-                return true;
-            }
-            guard += 1;
-            if guard > self.tracks.len() {
-                break;
-            }
-            at = t.parent;
-        }
-        false
+        self.ancestors(id).map_while(|p| self.track(p)).any(|t| t.collapsed)
+    }
+
+    /// A copy with `tracks` and `master` in place of its own, which are never cloned.
+    pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id } = self;
+        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id }
     }
 
     pub fn end(&self) -> f64 {
@@ -1108,7 +1123,7 @@ impl Project {
             FxSlot::number(&mut t.fx);
         }
         FxSlot::number(&mut self.master.fx);
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::with_capacity(self.tracks.iter().map(|t| t.items.len()).sum());
         let mine = crate::sync::peer_of(self.next_id);
         let mut next = self.next_id.max(self.tracks.iter().flat_map(|t| &t.items).filter(|i| crate::sync::peer_of(i.id.0) == mine).map(|i| i.id.0 + 1).max().unwrap_or(1));
         for t in &mut self.tracks {
@@ -1137,7 +1152,8 @@ impl Project {
     /// audible track with an unmuted item there, and how far into the file. Like Reaper, higher
     /// tracks cover lower ones.
     pub fn picture_at(&self, secs: f64, is_video: impl Fn(&std::path::Path) -> bool) -> Option<(&std::path::Path, f64)> {
-        self.tracks.iter().filter(|t| crate::mix::audible(self, t.id)).find_map(|t| {
+        let audible = crate::mix::audible_all(&self.routing());
+        self.tracks.iter().zip(audible).filter(|(_, a)| *a).find_map(|(t, _)| {
             t.items.iter().rev().filter(|i| !i.muted && secs >= i.position && secs < i.end()).find_map(|i| match i.image_path() {
                 Some(p) => Some((p, 0.0)),
                 None => i.audio_path().filter(|p| is_video(p)).map(|p| (p, i.warp().map_or(i.time_to_take(secs), |w| w.source_at(i.time_to_take(secs))))),
@@ -1159,6 +1175,174 @@ impl Project {
     }
 }
 
-fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
+/// The folders `id` is inside, innermost first, found through `track`. A missing folder is the
+/// last; a loop stops after as many steps as there are tracks.
+fn ancestors<'a>(id: TrackId, count: usize, track: impl Fn(TrackId) -> Option<&'a Track>) -> impl Iterator<Item = TrackId> {
+    let mut at = track(id).and_then(|t| t.parent);
+    std::iter::from_fn(move || {
+        let p = at?;
+        at = track(p).and_then(|t| t.parent);
+        Some(p)
+    })
+    .take(count + 1)
+}
+
+/// How a project's tracks feed each other, worked out once so that routing questions asked of
+/// every track don't each search the track list.
+pub struct Routing<'a> {
+    tracks: &'a [Track],
+    index: HashMap<TrackId, usize>,
+    /// The tracks, by index in order, with an effect each track drives as a sidechain.
+    keyed: HashMap<TrackId, Vec<usize>>,
+    /// The tracks, by index in order, playing an output of one of each track's plugins.
+    tapped: HashMap<TrackId, Vec<usize>>,
+    folders: HashSet<TrackId>,
+}
+
+impl<'a> Routing<'a> {
+    pub fn new(p: &'a Project) -> Self {
+        let tracks = p.tracks.as_slice();
+        let mut index = HashMap::with_capacity(tracks.len());
+        let mut keyed: HashMap<TrackId, Vec<usize>> = HashMap::new();
+        let mut tapped: HashMap<TrackId, Vec<usize>> = HashMap::new();
+        let mut folders = HashSet::new();
+        for (k, t) in tracks.iter().enumerate() {
+            index.entry(t.id).or_insert(k);
+            folders.extend(t.parent);
+            for key in t.fx.iter().filter_map(|s| s.sidechain).filter(|&key| key != t.id) {
+                let by = keyed.entry(key).or_default();
+                if by.last() != Some(&k) {
+                    by.push(k);
+                }
+            }
+            if let Some(o) = t.plugin_out.filter(|o| o.track != t.id) {
+                tapped.entry(o.track).or_default().push(k);
+            }
+        }
+        Routing { tracks, index, keyed, tapped, folders }
+    }
+
+    pub fn tracks(&self) -> &'a [Track] {
+        self.tracks
+    }
+
+    pub fn index(&self, id: TrackId) -> Option<usize> {
+        self.index.get(&id).copied()
+    }
+
+    pub fn track(&self, id: TrackId) -> Option<&'a Track> {
+        self.index(id).map(|k| &self.tracks[k])
+    }
+
+    /// The folders `id` is inside, innermost first.
+    pub fn ancestors(&self, id: TrackId) -> impl Iterator<Item = TrackId> + '_ {
+        ancestors(id, self.tracks.len(), |id| self.track(id))
+    }
+
+    pub fn depth(&self, id: TrackId) -> usize {
+        self.ancestors(id).count()
+    }
+
+    pub fn is_ancestor(&self, ancestor: TrackId, of: TrackId) -> bool {
+        self.ancestors(of).any(|p| p == ancestor)
+    }
+
+    /// Whether a folder `id` is inside is folded.
+    pub fn hidden(&self, id: TrackId) -> bool {
+        self.ancestors(id).map_while(|p| self.track(p)).any(|t| t.collapsed)
+    }
+
+    pub fn is_folder(&self, id: TrackId) -> bool {
+        self.folders.contains(&id)
+    }
+
+    /// The tracks, by index in order, with an effect `id` drives as a sidechain.
+    pub fn keyed_by(&self, id: TrackId) -> &[usize] {
+        self.keyed.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// The tracks, by index in order, playing an output of one of `id`'s plugins.
+    pub fn tapped_by(&self, id: TrackId) -> &[usize] {
+        self.tapped.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Where track `t`'s sound goes: its folder, its sends, and the tracks it keys or that tap
+    /// its plugins.
+    fn outs<'s>(&'s self, t: &'s Track) -> impl Iterator<Item = TrackId> + 's {
+        let tracks = self.tracks;
+        let by = move |m: &'s HashMap<TrackId, Vec<usize>>| m.get(&t.id).into_iter().flatten().map(move |&k| tracks[k].id);
+        t.parent.into_iter().chain(t.sends.iter().map(|s| s.to)).chain(by(&self.keyed)).chain(by(&self.tapped))
+    }
+
+    /// Every track, by index, that the sound of the tracks at `starts` reaches. Stops with
+    /// `None` as soon as `stop` is true of a track reached.
+    fn reach(&self, starts: impl IntoIterator<Item = usize>, mut stop: impl FnMut(TrackId) -> bool) -> Option<Vec<bool>> {
+        let mut seen = vec![false; self.tracks.len()];
+        let mut todo: Vec<usize> = starts.into_iter().collect();
+        for &k in &todo {
+            seen[k] = true;
+        }
+        while let Some(k) = todo.pop() {
+            for next in self.outs(&self.tracks[k]) {
+                if stop(next) {
+                    return None;
+                }
+                if let Some(j) = self.index(next)
+                    && !seen[j]
+                {
+                    seen[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+        Some(seen)
+    }
+
+    /// Whether `from`'s sound reaches `to`, through folders and sends.
+    pub fn feeds(&self, from: TrackId, to: TrackId) -> bool {
+        from == to || self.index(from).is_some_and(|k| self.reach([k], |id| id == to).is_none())
+    }
+
+    /// Whether each track, by index, hears the sound of any track in `from`.
+    pub fn fed_by(&self, from: impl IntoIterator<Item = TrackId>) -> Vec<bool> {
+        self.reach(from.into_iter().filter_map(|id| self.index(id)), |_| false).unwrap_or_default()
+    }
+
+    /// Track indices in the order their sound is worked out: each after every track that feeds
+    /// it through a folder, a send or a sidechain.
+    pub fn process_order(&self) -> Vec<usize> {
+        let n = self.tracks.len();
+        let edges: Vec<Vec<usize>> = self
+            .tracks
+            .iter()
+            .map(|t| {
+                let mut v: Vec<usize> = self.outs(t).filter_map(|id| self.index(id)).filter(|&j| self.tracks[j].id != t.id).collect();
+                v.dedup();
+                v
+            })
+            .collect();
+        let mut waiting = vec![0usize; n];
+        for e in &edges {
+            for &j in e {
+                waiting[j] += 1;
+            }
+        }
+        let mut order: Vec<usize> = Vec::with_capacity(n);
+        let mut ready: Vec<usize> = (0..n).rev().filter(|&i| waiting[i] == 0).collect();
+        while let Some(i) = ready.pop() {
+            order.push(i);
+            for &j in edges[i].iter().rev() {
+                waiting[j] -= 1;
+                if waiting[j] == 0 {
+                    ready.push(j);
+                }
+            }
+        }
+        let mut placed = vec![false; n];
+        for &i in &order {
+            placed[i] = true;
+        }
+        order.extend((0..n).filter(|&i| !placed[i]));
+        order
+    }
 }

@@ -21,7 +21,7 @@ pub enum ReverbStyle {
 impl ReverbStyle {
     pub const ALL: [ReverbStyle; 3] = [ReverbStyle::Modern, ReverbStyle::Vintage, ReverbStyle::Plate];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             ReverbStyle::Modern => "Modern",
             ReverbStyle::Vintage => "Vintage",
@@ -42,7 +42,7 @@ pub enum DecayShape {
 impl DecayShape {
     pub const ALL: [DecayShape; 4] = [DecayShape::Bell, DecayShape::LowShelf, DecayShape::HighShelf, DecayShape::Notch];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             DecayShape::Bell => "Bell",
             DecayShape::LowShelf => "Low shelf",
@@ -251,36 +251,38 @@ pub static PARAMS: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(||
 });
 
 impl Reverb {
-    pub(super) fn field(&mut self, i: usize) -> Option<&mut f32> {
-        if i < DECAY_START {
-            let r = self;
-            return [
-                &mut r.space,
-                &mut r.decay_rate,
-                &mut r.predelay_ms,
-                &mut r.predelay_beats,
-                &mut r.character,
-                &mut r.thickness,
-                &mut r.distance,
-                &mut r.brightness,
-                &mut r.width,
-                &mut r.ducking,
-                &mut r.gate_hold_ms,
-                &mut r.gate_beats,
-                &mut r.mix,
-                &mut r.input_db,
-                &mut r.output_db,
-            ]
-            .into_iter()
-            .nth(i);
+    fields! { $
+        pub(super) fn (this, i) {
+            if i < DECAY_START {
+                let r = this;
+                return [
+                    r!(r.space),
+                    r!(r.decay_rate),
+                    r!(r.predelay_ms),
+                    r!(r.predelay_beats),
+                    r!(r.character),
+                    r!(r.thickness),
+                    r!(r.distance),
+                    r!(r.brightness),
+                    r!(r.width),
+                    r!(r.ducking),
+                    r!(r.gate_hold_ms),
+                    r!(r.gate_beats),
+                    r!(r.mix),
+                    r!(r.input_db),
+                    r!(r.output_db),
+                ]
+                .into_iter()
+                .nth(i);
+            }
+            if i < POST_START {
+                let j = i - DECAY_START;
+                let b = at!(this.decay, j / DECAY.len())?;
+                return [r!(b.freq), r!(b.ratio), r!(b.q)].into_iter().nth(j % DECAY.len());
+            }
+            let j = i - POST_START;
+            let b = at!(this.post, j / POST.len())?;
+            [r!(b.freq), r!(b.gain_db), r!(b.q)].into_iter().nth(j % POST.len())
         }
-        if i < POST_START {
-            let j = i - DECAY_START;
-            let b = self.decay.get_mut(j / DECAY.len())?;
-            return [&mut b.freq, &mut b.ratio, &mut b.q].into_iter().nth(j % DECAY.len());
-        }
-        let j = i - POST_START;
-        let b = self.post.get_mut(j / POST.len())?;
-        [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(j % POST.len())
     }
 }

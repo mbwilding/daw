@@ -1,4 +1,4 @@
-use crate::{Clip, Peaks, PeaksBuilder, Progress, load_with, prune_cache};
+use crate::{Clip, Peaks, Progress, load_with, prune_cache};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -201,20 +201,14 @@ fn work(inner: &Inner, rx: &Mutex<Receiver<Job>>) {
         };
         let shown = std::sync::atomic::AtomicU32::new(0);
         let start = std::time::Instant::now();
-        let peaks = Mutex::new((PeaksBuilder::default(), start.checked_sub(PEAKS_EVERY).unwrap_or(start)));
+        let drawn_at = std::cell::Cell::new(start.checked_sub(PEAKS_EVERY).unwrap_or(start));
         let progress = |p: Progress| {
             let pct = (p.fraction.clamp(0.0, 1.0) * 100.0) as u32;
             let mut changed = pct > shown.load(Ordering::Relaxed);
-            let mut b = peaks.lock().unwrap();
-            if b.0.rate != p.rate {
-                b.0 = PeaksBuilder::new(p.rate);
-            }
-            b.0.feed(p.planes, false);
-            let drawn = (b.1.elapsed() >= PEAKS_EVERY).then(|| {
-                b.1 = std::time::Instant::now();
-                (Arc::new(b.0.peaks()), p.rate)
+            let drawn = (drawn_at.get().elapsed() >= PEAKS_EVERY).then(|| {
+                drawn_at.set(std::time::Instant::now());
+                (Arc::new(p.peaks.peaks()), p.peaks.rate)
             });
-            drop(b);
             if changed || drawn.is_some() {
                 shown.store(pct.max(shown.load(Ordering::Relaxed)), Ordering::Relaxed);
                 let mut loading = inner.loading.lock().unwrap();

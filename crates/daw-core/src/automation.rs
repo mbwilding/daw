@@ -45,10 +45,6 @@ impl Mode {
             Mode::Write => "Write",
         }
     }
-
-    pub fn is_read(&self) -> bool {
-        *self == Mode::Read
-    }
 }
 
 /// The lowest volume a lane draws, which plays as silence.
@@ -120,12 +116,11 @@ impl AutoItem {
     }
 
     /// The pattern's points on the timeline, every repeat of them that starts inside the item.
-    pub fn points(&self) -> Vec<Point> {
+    pub fn points(&self) -> impl Iterator<Item = Point> + '_ {
         let repeats = if self.span > 0.0 { (self.length / self.span).ceil().max(1.0) as usize } else { 1 };
         (0..repeats)
-            .flat_map(|k| self.pattern.points.iter().map(move |p| Point { at: self.position + k as f64 * self.span + p.at, ..*p }))
+            .flat_map(move |k| self.pattern.points.iter().map(move |p| Point { at: self.position + k as f64 * self.span + p.at, ..*p }))
             .filter(|p| p.at <= self.end() + 1e-9)
-            .collect()
     }
 }
 
@@ -161,7 +156,7 @@ impl Lane {
         if let Some(v) = base.value_at(a).filter(|_| a > edge) {
             pts.push(Point::new(a - edge, v));
         }
-        pts.extend(item.points().into_iter().filter(|p| p.at < b - edge));
+        pts.extend(item.points().filter(|p| p.at < b - edge));
         if let Some(v) = item.value_at(b - edge) {
             pts.push(Point::new(b - edge, v));
         }
@@ -192,7 +187,7 @@ mod tests {
         assert_eq!(l.value_at(5.0), Some(-10.0));
         assert_eq!(l.value_at(7.0), Some(-10.0), "the second repeat");
         assert_eq!(l.value_at(9.0), Some(-6.0), "the line again after it");
-        assert_eq!(l.items[0].points().len(), 5, "three starts and two ends fit in five seconds");
+        assert_eq!(l.items[0].points().count(), 5, "three starts and two ends fit in five seconds");
     }
 
     #[test]

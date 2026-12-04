@@ -31,6 +31,14 @@ impl State {
     /// Write the project aside if it has changed and isn't saved. Clears the autosave once the
     /// project is saved. Holds off while a recovery is waiting for an answer.
     pub fn autosave_tick(&mut self) {
+        if let Some((revision, done)) = &self.autosave.saving
+            && let Ok(saved) = done.try_recv()
+        {
+            if saved {
+                self.autosave.revision = Some(*revision);
+            }
+            self.autosave.saving = None;
+        }
         if !self.autosave.enabled || self.recovery.is_some() {
             return;
         }
@@ -41,17 +49,19 @@ impl State {
             return;
         }
         let revision = self.history.revision();
-        if self.autosave.revision == Some(revision) || self.autosave.at.is_some_and(|t| t.elapsed() < EVERY) {
+        if self.autosave.saving.is_some() || self.autosave.revision == Some(revision) || self.autosave.at.is_some_and(|t| t.elapsed() < EVERY) {
             return;
         }
         self.autosave.at = Some(Instant::now());
         self.capture_plugins();
-        let Some((project, path)) = files() else { return };
-        let _ = project.parent().map(std::fs::create_dir_all);
+        let Some((file, path)) = files() else { return };
         let original = self.path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        if file::save(&self.project, &project).is_ok() && std::fs::write(&path, original).is_ok() {
-            self.autosave.revision = Some(revision);
-        }
+        let project = self.project.clone();
+        let done = self.on_thread("autosave", move || {
+            let _ = file.parent().map(std::fs::create_dir_all);
+            file::save(&project, &file).is_ok() && std::fs::write(&path, original).is_ok()
+        });
+        self.autosave.saving = done.ok().map(|done| (revision, done));
     }
 
     /// Look for an autosave left behind by a session that ended with unsaved changes.
@@ -87,6 +97,8 @@ pub struct Autosave {
     pub enabled: bool,
     revision: Option<u64>,
     at: Option<Instant>,
+    /// The revision being written on a thread, which says whether it was.
+    saving: Option<(u64, std::sync::mpsc::Receiver<bool>)>,
 }
 
 /// "3 minutes ago" and the like.

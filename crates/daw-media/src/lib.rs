@@ -56,6 +56,29 @@ pub enum MediaError {
     Decode(String),
 }
 
+/// A tag by its common name, with the names an ID3v2 tag, a Vorbis comment and a WAV file's
+/// INFO list give it.
+pub(crate) struct Tag {
+    pub name: &'static str,
+    pub id3: &'static [u8; 4],
+    pub vorbis: &'static str,
+    pub riff: &'static [u8; 4],
+}
+
+static TAGS: [Tag; 6] = [
+    Tag { name: "title", id3: b"TIT2", vorbis: "TITLE", riff: b"INAM" },
+    Tag { name: "artist", id3: b"TPE1", vorbis: "ARTIST", riff: b"IART" },
+    Tag { name: "album", id3: b"TALB", vorbis: "ALBUM", riff: b"IPRD" },
+    Tag { name: "genre", id3: b"TCON", vorbis: "GENRE", riff: b"IGNR" },
+    Tag { name: "date", id3: b"TDRC", vorbis: "DATE", riff: b"ICRD" },
+    Tag { name: "comment", id3: b"COMM", vorbis: "COMMENT", riff: b"ICMT" },
+];
+
+/// Those of `tags` with a known common name, in order.
+pub(crate) fn known_tags<'a>(tags: &'a [(&str, String)]) -> impl Iterator<Item = (&'static Tag, &'a str)> {
+    tags.iter().filter_map(|(k, v)| TAGS.iter().find(|t| t.name == *k).map(|t| (t, v.as_str())))
+}
+
 pub fn is_audio(path: &std::path::Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| AUDIO_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
@@ -190,7 +213,7 @@ mod tests {
         assert!(!clip.resident(1));
         let again = load(&path, 48_000, Some(&dir)).unwrap();
         assert!(again.is_streamed());
-        assert_eq!(again.peaks.base(), clip.peaks.base());
+        assert!(again.peaks.base().eq(clip.peaks.base()));
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -884,6 +884,7 @@ impl Host {
                 crate::threads::mark_audio();
                 let h = s.header();
                 let mut done = 0u64;
+                let mut events: Vec<Event> = Vec::with_capacity(MAX_EVENTS);
                 loop {
                     g.wait();
                     let hd = unsafe { &mut *h };
@@ -898,7 +899,8 @@ impl Host {
                         main.send(pv.id, pv.v);
                     }
                     let frames = (hd.frames as usize).min(max);
-                    let events: Vec<Event> = hd.event[..(hd.events as usize).min(MAX_EVENTS)].iter().map(|e| Event { frame: e.frame, data: [e.data[0], e.data[1], e.data[2]] }).collect();
+                    events.clear();
+                    events.extend(hd.event[..(hd.events as usize).min(MAX_EVENTS)].iter().map(|e| Event { frame: e.frame, data: [e.data[0], e.data[1], e.data[2]] }));
                     let ch = |k: usize| unsafe { std::slice::from_raw_parts_mut(s.channel(k, max), frames) };
                     let io = Io { input: [&*ch(0), &*ch(1)], output: [ch(4), ch(5)], key: (hd.keyed != 0).then(|| [&*ch(2), &*ch(3)]), frames };
                     audio.process(io, &events);

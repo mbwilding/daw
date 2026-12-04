@@ -312,17 +312,7 @@ pub fn add_menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
 
 fn plugin_knob(key: u64, p: &PanelParam) -> El {
     let index = p.index;
-    let face = col()
-        .w(84.0)
-        .gap(3.0)
-        .py(6.0)
-        .px(6.0)
-        .radius(8.0)
-        .fill(fg(0.035))
-        .border(1.0, fg(0.07))
-        .hover_fill(fg(0.07))
-        .child(text(p.name.clone()).font(TINY).color(FAINT()).truncate())
-        .child(text(p.text.clone()).font(MONO).color(TEXT()).truncate());
+    let face = crate::kit::value_tile(p.name.as_str(), p.text.as_str(), 84.0);
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.default };
     crate::kit::drag_number(&format!("plugin-{key}-{index}"), p.value, range, face, &p.name, move |s: &mut State, v, _| s.set_plugin_param(key, index, v))
 }
@@ -332,17 +322,7 @@ fn missing_knob(owner: Option<TrackId>, slot: usize, id: u32, c: &crate::collab:
     let span = (c.max - c.min).abs().max(1e-9);
     let value = saved.unwrap_or(c.default);
     let norm = |v: f64| ((v - c.min) / span).clamp(0.0, 1.0);
-    let face = col()
-        .w(84.0)
-        .gap(3.0)
-        .py(6.0)
-        .px(6.0)
-        .radius(8.0)
-        .fill(fg(0.035))
-        .border(1.0, fg(0.07))
-        .hover_fill(fg(0.07))
-        .child(text(c.name.clone()).font(TINY).color(FAINT()).truncate())
-        .child(text(if c.steps > 0 { format!("{}", value.round()) } else { format!("{value:.2}") }).font(MONO).color(TEXT()).truncate());
+    let face = crate::kit::value_tile(c.name.as_str(), if c.steps > 0 { format!("{}", value.round()) } else { format!("{value:.2}") }, 84.0);
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: norm(c.default) };
     let (name, min, steps) = (c.name.clone(), c.min, c.steps);
     crate::kit::drag_number(&format!("missing-{id}-{}", c.name), norm(value), range, face, &c.name, move |s: &mut State, v, g| {

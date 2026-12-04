@@ -145,8 +145,8 @@ impl State {
 
     /// Write changed plugin settings into the project.
     pub fn capture_plugins(&mut self) {
-        if let Some(e) = self.engine.as_mut() {
-            e.capture(&mut self.project);
+        if self.engine.as_mut().is_some_and(|e| e.capture(&mut self.project)) {
+            self.changes += 1;
         }
     }
 }

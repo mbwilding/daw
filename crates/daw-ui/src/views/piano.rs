@@ -10,6 +10,7 @@ use crate::theme::*;
 use daw_core::{Cc, Expr, ExprPoint, Item, Note, NoteExpression, note_name};
 use daw_midi::{Chord, Key as MusicKey, Scale};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
+use std::borrow::Cow;
 
 pub const KEYS_W: f32 = 52.0;
 pub const ROW: f32 = 11.0;
@@ -149,8 +150,9 @@ fn frame(s: &State, item: &Item, size: [f32; 2]) -> Frame {
 
 fn frame_in(s: &State, item: &Item, [w, h]: [f32; 2], roll: Roll) -> Frame {
     let t = &s.project.tempo;
-    let origin = item.note_qn(t, item.position);
-    let beats = (item.note_qn(t, item.end()) - origin).max(1e-6);
+    let clock = item.note_clock(t);
+    let origin = clock.qn(item.position);
+    let beats = (clock.qn(item.end()) - origin).max(1e-6);
     let (row, low) = match roll {
         Roll::Dock => (ROW, s.piano.low),
         Roll::Inline => (INLINE_ROW, s.piano.inline_low),
@@ -266,8 +268,8 @@ fn grid_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
 }
 
 fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
-    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame_in(s, &item, [d.w, d.h], roll);
+    let Some((r, item)) = target(s) else { return };
+    let f = frame_in(s, item, [d.w, d.h], roll);
     match d.phase {
         Phase::Down => {
             let list = item.notes().unwrap_or(&[]).to_vec();
@@ -360,17 +362,18 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             s.piano.drag = Some(drag);
         }
         Phase::Up => {
-            if let Some([x0, y0, x1, y1]) = s.piano.marquee.take() {
-                let (a, b) = (f.beat_at(x0.min(x1)), f.beat_at(x0.max(x1)));
-                let (hi, lo) = (f.pitch_at(y0.min(y1)), f.pitch_at(y0.max(y1)));
-                for (i, n) in item.notes().unwrap_or(&[]).iter().enumerate() {
-                    if n.start < b && n.start + n.length > a && (lo..=hi).contains(&n.pitch) && !s.piano.selected.contains(&i) {
-                        s.piano.selected.push(i);
-                    }
+            let Some([x0, y0, x1, y1]) = s.piano.marquee else { return finish(s, d.cancelled()) };
+            let (a, b) = (f.beat_at(x0.min(x1)), f.beat_at(x0.max(x1)));
+            let (hi, lo) = (f.pitch_at(y0.min(y1)), f.pitch_at(y0.max(y1)));
+            let notes = item.notes().unwrap_or(&[]);
+            let mut picked = marks(&s.piano.selected, notes.len());
+            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(i, n)| n.start < b && n.start + n.length > a && (lo..=hi).contains(&n.pitch) && !picked[*i]).map(|(i, _)| i).collect();
+            s.piano.marquee = None;
+            for i in boxed {
+                if !std::mem::replace(&mut picked[i], true) {
+                    s.piano.selected.push(i);
                 }
-                return;
             }
-            finish(s, d.cancelled());
         }
     }
 }
@@ -406,13 +409,27 @@ fn finish(s: &mut State, cancelled: bool) {
 }
 
 fn delete_at(s: &mut State, x: f32, y: f32, size: [f32; 2], roll: Roll) {
-    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame_in(s, &item, size, roll);
+    let Some((r, item)) = target(s) else { return };
+    let f = frame_in(s, item, size, roll);
     let notes = item.notes().unwrap_or(&[]);
     let Some((index, _)) = hit(&f, notes, x, y) else { return };
-    let doomed = if s.piano.selected.contains(&index) { s.piano.selected.clone() } else { vec![index] };
-    let kept = notes.iter().enumerate().filter(|(i, _)| !doomed.contains(i)).map(|(_, n)| *n).collect();
+    let mut doomed = marks(&s.piano.selected, notes.len());
+    if !doomed[index] {
+        doomed = marks(&[index], notes.len());
+    }
+    let kept = notes.iter().zip(doomed).filter(|(_, gone)| !gone).map(|(n, _)| *n).collect();
     store(s, r, "Delete notes", kept, Vec::new());
+}
+
+/// Which of `count` notes are among `selected`, to look up by index.
+fn marks(selected: &[usize], count: usize) -> Vec<bool> {
+    let mut on = vec![false; count];
+    for &i in selected {
+        if let Some(m) = on.get_mut(i) {
+            *m = true;
+        }
+    }
+    on
 }
 
 /// The selected notes, or every note when none are.
@@ -422,8 +439,8 @@ fn chosen(s: &State, count: usize) -> Vec<usize> {
 
 impl State {
     fn edit_notes(&mut self, label: &str, f: impl FnOnce(&mut Vec<Note>, &[usize], &Frame) -> bool) {
-        let Some((r, item)) = target(self).map(|(r, i)| (r, i.clone())) else { return };
-        let f2 = frame(self, &item, self.lives.piano_size.get());
+        let Some((r, item)) = target(self) else { return };
+        let f2 = frame(self, item, self.lives.piano_size.get());
         let mut notes = item.notes().unwrap_or(&[]).to_vec();
         let which = chosen(self, notes.len());
         if which.is_empty() || !f(&mut notes, &which, &f2) {
@@ -467,9 +484,11 @@ impl State {
     }
 
     fn delete_notes(&mut self) {
-        let Some((r, item)) = target(self).map(|(r, i)| (r, i.clone())) else { return };
-        let doomed = std::mem::take(&mut self.piano.selected);
-        let kept = item.notes().unwrap_or(&[]).iter().enumerate().filter(|(i, _)| !doomed.contains(i)).map(|(_, n)| *n).collect();
+        let Some((r, item)) = target(self) else { return };
+        let notes = item.notes().unwrap_or(&[]);
+        let doomed = marks(&self.piano.selected, notes.len());
+        let kept = notes.iter().zip(doomed).filter(|(_, gone)| !gone).map(|(n, _)| *n).collect();
+        self.piano.selected.clear();
         store(self, r, "Delete notes", kept, Vec::new());
     }
 }
@@ -500,8 +519,8 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
 }
 
 fn velocity_drag(s: &mut State, d: &mut Drag) {
-    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame(s, &item, [d.w, 1.0]);
+    let Some((r, item)) = target(s) else { return };
+    let f = frame(s, item, [d.w, 1.0]);
     let level = |y: f32| ((1.0 - (y - 4.0) / (d.h - 8.0)).clamp(0.0, 1.0) * 126.0 + 1.0).round() as u8;
     match d.phase {
         Phase::Down => {
@@ -533,8 +552,8 @@ fn cc_value(y: f32, h: f32) -> u8 {
 /// Paint controller values along the drag, one per grid step, filling the steps a fast drag
 /// skips over.
 fn cc_drag(s: &mut State, d: &mut Drag, controller: u8) {
-    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame(s, &item, [d.w, 1.0]);
+    let Some((r, item)) = target(s) else { return };
+    let f = frame(s, item, [d.w, 1.0]);
     let step = step(s);
     let (x, y) = if d.phase == Phase::Down { (d.start_x, d.start_y) } else { (d.x, d.y) };
     match d.phase {
@@ -636,15 +655,15 @@ fn expr_paint(s: &mut State, f: &Frame, n: Note, range: (f32, f32), [x, y, h]: [
 }
 
 fn expr_drag(s: &mut State, d: &mut Drag, kind: Expr) {
-    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame(s, &item, [d.w, 1.0]);
+    let Some((r, item)) = target(s) else { return };
+    let f = frame(s, item, [d.w, 1.0]);
     let notes = item.notes().unwrap_or(&[]);
-    let range = shown_range(s, &item, kind);
+    let range = shown_range(s, item, kind);
     match d.phase {
         Phase::Down => {
             let Some(index) = note_at(s, notes, &f, d.start_x) else { return };
             let n = notes[index];
-            let points = curve(&item, &n, kind).map(|e| e.points.clone()).unwrap_or_default();
+            let points = curve(item, &n, kind).map(|e| e.points.clone()).unwrap_or_default();
             s.piano.expr_drag = Some(ExprDrag { item: r, note: index, points, last: None });
             expr_paint(s, &f, n, range, [d.start_x, d.start_y, d.h]);
         }
@@ -658,7 +677,7 @@ fn expr_drag(s: &mut State, d: &mut Drag, kind: Expr) {
             if d.cancelled() {
                 return;
             }
-            let mut item = item;
+            let Some(mut item) = s.item(r).cloned() else { return };
             if let Some((notes, expr)) = item.expression_mut() {
                 daw_core::expression::set_curve(notes, expr, drag.note, kind, drag.points);
             }
@@ -678,7 +697,7 @@ fn expr_erase(s: &mut State, x: f32, w: f32, kind: Expr) {
 }
 
 /// Each note's expression of one kind, drawn over the note's length from its neutral line.
-fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[usize], kind: Expr, color: rune_ui::Color, w: f32) -> Shape {
+fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[bool], kind: Expr, color: rune_ui::Color, w: f32) -> Shape {
     let f = frame(s, item, [w, 1.0]);
     let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], fg(0.06));
     let range = shown_range(s, item, kind);
@@ -689,16 +708,18 @@ fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[usize], kind:
         if x1 < 0.0 || x0 > w {
             continue;
         }
-        let sel = selected.contains(&i);
+        let sel = selected.get(i).copied().unwrap_or(false);
         sh = sh.rect([x0, base, (x1 - x0).max(1.0), 1.0], fg(if sel { 0.35 } else { 0.15 }));
-        let points = match drag {
-            Some(d) if d.note == i => d.points.clone(),
-            _ => curve(item, n, kind).map(|e| e.points.clone()).unwrap_or_default(),
+        let line = match drag {
+            Some(d) if d.note == i => Cow::Owned(NoteExpression { note: 0, kind, points: d.points.clone() }),
+            _ => match curve(item, n, kind) {
+                Some(e) => Cow::Borrowed(e),
+                None => continue,
+            },
         };
-        if points.is_empty() {
+        if line.points.is_empty() {
             continue;
         }
-        let line = NoteExpression { note: 0, kind, points };
         let tone = if sel { color.mix(fg(1.0), 0.45) } else { color };
         let (a, b) = (x0.max(0.0), x1.min(w));
         let mut xs: Vec<f32> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).collect();
@@ -717,8 +738,8 @@ fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[usize], kind:
 }
 
 fn keys_drag(s: &mut State, d: &mut Drag) {
-    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    let f = frame(s, &item, [1.0, d.h]);
+    let Some((r, item)) = target(s) else { return };
+    let f = frame(s, item, [1.0, d.h]);
     match d.phase {
         Phase::Down | Phase::Move => {
             let pitch = f.pitch_at(d.y);
@@ -762,7 +783,8 @@ fn ghosts(s: &State, r: ItemRef, item: &Item, f: &Frame) -> Vec<Note> {
         .filter(|(k, other)| *k != r.index && other.id != item.id && !other.muted)
         .flat_map(|(_, other)| {
             let shift = tempo.qn_at(other.position - other.offset) - f.anchor;
-            let (a, b) = (other.note_qn(tempo, other.position), other.note_qn(tempo, other.end()));
+            let clock = other.note_clock(tempo);
+            let (a, b) = (clock.qn(other.position), clock.qn(other.end()));
             other.notes().unwrap_or(&[]).iter().filter(move |n| n.start < b && n.start + n.length > a).map(move |n| {
                 let start = n.start.max(a);
                 let end = (n.start + n.length).min(b);
@@ -774,7 +796,7 @@ fn ghosts(s: &State, r: ItemRef, item: &Item, f: &Frame) -> Vec<Note> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], color: rune_ui::Color, [w, h]: [f32; 2], view: Roll) -> Shape {
+fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[bool], color: rune_ui::Color, [w, h]: [f32; 2], view: Roll) -> Shape {
     let f = frame_in(s, item, [w, h], view);
     let row = f.row;
     let mut sh = Shape::new();
@@ -812,16 +834,14 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
         sh = std::mem::take(&mut sh).rect([x, 0.0, 1.0, h], fg(a));
     });
     let visible = |n: &Note| n.pitch <= f.top && n.pitch as i32 > f.top as i32 - f.rows as i32;
-    if s.piano.ghosts {
-        for n in ghosts(s, r, item, &f).iter().filter(|n| visible(n)) {
-            let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
-            sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0], 3.0, fg(0.07));
-        }
+    for n in ghosts.iter().filter(|n| visible(n)) {
+        let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
+        sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0], 3.0, fg(0.07));
     }
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| visible(n)) {
         let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
         let y = f.y(n.pitch);
-        let picked = selected.contains(&i);
+        let picked = selected.get(i).copied().unwrap_or(false);
         let a = 0.45 + 0.55 * n.velocity as f32 / 127.0;
         let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0];
         if picked {
@@ -844,13 +864,34 @@ fn roll(s: &State, r: ItemRef, item: &Item, notes: &[Note], selected: &[usize], 
     sh.view_box(w, h)
 }
 
-fn velocities(s: &State, item: &Item, notes: &[Note], selected: &[usize], color: rune_ui::Color, w: f32) -> Shape {
+/// The roll drawn `w` by `h`, built again only when something it shows changes.
+#[allow(clippy::too_many_arguments)]
+fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], selected: &[bool], color: rune_ui::Color, [w, h]: [f32; 2], view: Roll) -> El {
+    use std::hash::{Hash, Hasher};
+    let f = frame_in(s, item, [w, h], view);
+    let ghosts = if s.piano.ghosts { ghosts(s, r, item, &f) } else { Vec::new() };
+    let mut k = std::collections::hash_map::DefaultHasher::new();
+    let note = |n: &Note, k: &mut std::collections::hash_map::DefaultHasher| (n.start.to_bits(), n.length.to_bits(), n.pitch, n.velocity, n.id).hash(k);
+    notes.iter().for_each(|n| note(n, &mut k));
+    ghosts.iter().for_each(|n| note(n, &mut k));
+    for e in item.expression().iter().filter(|e| e.kind == Expr::Pitch) {
+        e.note.hash(&mut k);
+        e.points.iter().for_each(|p| (p.at.to_bits(), p.value.to_bits()).hash(&mut k));
+    }
+    (notes.len(), ghosts.len(), selected, [w, h, color.r, color.g, color.b, color.a].map(f32::to_bits)).hash(&mut k);
+    (f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), f.top, f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock).hash(&mut k);
+    super::arrange::tempo_key(&s.project.tempo).hash(&mut k);
+    s.piano.marquee.filter(|_| s.piano.marquee_roll == view).map(|m| m.map(f32::to_bits)).hash(&mut k);
+    memo(id, k.finish(), || canvas(roll(s, item, notes, &ghosts, selected, color, [w, h], view)).absolute(0.0, 0.0).size(w, h))
+}
+
+fn velocities(s: &State, item: &Item, notes: &[Note], selected: &[bool], color: rune_ui::Color, w: f32) -> Shape {
     let f = frame(s, item, [w, 1.0]);
     let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], fg(0.06));
     for (i, n) in notes.iter().enumerate() {
         let x = f.x(n.start);
         let hgt = (LANE_H - 8.0) * n.velocity as f32 / 127.0;
-        let tone = if selected.contains(&i) { color.mix(fg(1.0), 0.45) } else { color.alpha(0.85) };
+        let tone = if selected.get(i).copied().unwrap_or(false) { color.mix(fg(1.0), 0.45) } else { color.alpha(0.85) };
         sh = sh.rect([x, LANE_H - 4.0 - hgt, 3.0, hgt], tone);
         sh = sh.rect([x - 2.0, LANE_H - 4.0 - hgt, 7.0, 2.0], fg(0.7));
     }
@@ -977,7 +1018,7 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
     let root_label = key.map_or("C", |k| daw_midi::PITCH_CLASSES[(k.root % 12) as usize]);
     let scale_label = key.map_or("No key", |k| k.scale.name());
     let snap = s.project.key_snap && key.is_some();
-    let chords = row().gap(3.0).children(Chord::ALL.iter().map(|&c| chip(&format!("chord-{}", c.name()), c.name(), s.piano.chord == c, VIOLET(), &format!("Place {}", c.name()), 46.0).on_press(move |s: &mut State| s.piano.chord = c)));
+    let chords = row().gap(3.0).children(Chord::ALL.iter().map(|&c| chip(&format!("chord-{}", c.name()), c.name(), s.piano.chord == c, VIOLET(), format!("Place {}", c.name()), 46.0).on_press(move |s: &mut State| s.piano.chord = c)));
     let selected = s.piano.selected.len();
     let what = if selected > 0 { format!("{selected} of {count} selected") } else { format!("{count} notes") };
     let pooled = if item.pool().is_some() { " · pooled" } else { "" };
@@ -1015,7 +1056,8 @@ pub fn view(s: &State) -> El {
     let (w, h) = (w.max(10.0), h.max(ROW));
     let color = rgb(item.color.or(s.project.track(r.track).map(|t| t.color)).unwrap_or(daw_core::PALETTE[0]));
     let shown = notes(s, r, item);
-    let selected = &s.piano.selected;
+    let selected = marks(&s.piano.selected, shown.len());
+    let selected = &selected[..];
     let f = frame(s, item, [w, h]);
     let track = s.project.track(r.track);
     let mut through: Vec<String> = track.map(|t| t.fx.iter().filter(|f| !f.bypass && f.plays_notes()).map(|f| f.name.clone()).collect()).unwrap_or_default();
@@ -1028,7 +1070,7 @@ pub fn view(s: &State) -> El {
         .h_full()
         .min_w(0.0)
         .cursor(drag_cursor(s, r).or(s.hovered("piano-grid")).unwrap_or(Cursor::Crosshair))
-        .child(canvas(roll(s, r, item, shown, selected, color, [w, h], Roll::Dock)).absolute(0.0, 0.0).size(w, h))
+        .child(roll_canvas(s, "piano-roll".into(), r, item, shown, selected, color, [w, h], Roll::Dock))
         .on_drag(grid_drag)
         .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, _| delete_at(s, at.x, at.y, [at.w, at.h], Roll::Dock))
         .on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e));
@@ -1082,7 +1124,7 @@ pub fn view(s: &State) -> El {
 /// editor's own drawing and gestures.
 pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: rune_ui::Color) -> El {
     let shown = notes(s, r, item);
-    let selected: &[usize] = if s.item == Some(r) { &s.piano.selected } else { &[] };
+    let selected = if s.item == Some(r) { marks(&s.piano.selected, shown.len()) } else { Vec::new() };
     let f = frame_in(s, item, [w, h], Roll::Inline);
     let labels = (0..f.rows).filter_map(|k| {
         let p = f.top as i32 - k as i32;
@@ -1096,7 +1138,7 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
         .cursor(drag_cursor(s, r).or(s.hovered(surface)).unwrap_or(Cursor::Crosshair))
         .role("group")
         .label("Notes: click to add, drag to move or stretch, double or right click to delete, E or Escape to close")
-        .child(canvas(roll(s, r, item, shown, selected, color, [w, h], Roll::Inline)).absolute(0.0, 0.0).size(w, h))
+        .child(roll_canvas(s, format!("inline-roll-{}", item.id.0), r, item, shown, &selected, color, [w, h], Roll::Inline))
         .children(labels)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if d.phase == Phase::Down && s.item != Some(r) {

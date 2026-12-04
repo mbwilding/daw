@@ -11,7 +11,7 @@ pub struct RenderSpec {
     #[serde(default)]
     pub bounds: Bounds,
     /// Render the whole mix through the master.
-    #[serde(default = "yes")]
+    #[serde(default = "crate::serde_util::yes")]
     pub mix: bool,
     /// Tracks to render a stem each for, as `stem_sound` says.
     #[serde(default)]
@@ -21,11 +21,11 @@ pub struct RenderSpec {
     pub stem_sound: StemSound,
     /// Write a stem whose track plays only mono audio as a mono file, as REAPER's "Tracks with
     /// only mono media to mono files" does. Its plugins and pan aren't looked at.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mono_media: bool,
     /// Put the stems in one multichannel file (WAV, FLAC or AIFF) for each span, one or two
     /// channels each in the order of `stems`, instead of a file each.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub one_file: bool,
     #[serde(default)]
     pub format: RenderFormat,
@@ -36,7 +36,7 @@ pub struct RenderSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate: Option<u32>,
     /// Fold the stereo down to one channel.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mono: bool,
     /// Seconds rendered past the end, for reverb and release tails.
     #[serde(default = "tail")]
@@ -48,49 +48,37 @@ pub struct RenderSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<f32>,
     /// Add dither when writing 16 or 24 bit samples.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dither: bool,
     #[serde(default)]
     pub shaping: Shaping,
     /// Seconds each file fades in from silence and out to it.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fade_in: f64,
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fade_out: f64,
     /// Tags written into the files.
     #[serde(default)]
     pub metadata: Metadata,
     /// Write the markers and regions inside the render as cue points (WAV).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cues: bool,
     /// Put the rendered files on new tracks where they were rendered from.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub add_to_project: bool,
     /// Number new files rather than replace ones already there.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_existing: bool,
     /// Measure each file's levels without writing anything.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dry_run: bool,
     /// The items `Items` bounds render, each to a file of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemId>,
 }
 
-fn yes() -> bool {
-    true
-}
-
 fn tail() -> f64 {
     1.0
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
-
-fn is_zero(v: &f64) -> bool {
-    *v == 0.0
 }
 
 impl Default for RenderSpec {
@@ -164,11 +152,11 @@ pub struct Normalise {
     /// The level aimed at: dBFS for peaks and RMS, LUFS for loudness.
     pub target: f32,
     /// Only turn down what is over the target, never up.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub only_louder: bool,
     /// Give every file the gain the first one (the mix, when it's rendered) needs, so stems
     /// still add up to it.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub together: bool,
 }
 
@@ -446,33 +434,33 @@ impl Job {
             }
             return p;
         }
-        let mut p = soloed(project, self.solo);
+        let mut p = match (self.solo, self.sound) {
+            (Some(id), StemSound::Raw) => {
+                let tracks = project.tracks.iter().filter(|t| t.id == id).map(|t| crate::project::Track {
+                    solo: true,
+                    items: t.items.clone(),
+                    fx: t.fx.iter().filter(|s| s.plays_notes() && !s.bypass).cloned().collect(),
+                    parent: None,
+                    sends: Vec::new(),
+                    volume_db: 0.0,
+                    pan: 0.0,
+                    mute: false,
+                    listen_mute: false,
+                    frozen: None,
+                    output: Default::default(),
+                    plugin_out: None,
+                    ..t.shell()
+                });
+                let master = crate::project::Master { fx: Vec::new(), volume_db: 0.0, pan: 0.0, outputs: project.master.outputs.clone() };
+                project.with(tracks.collect(), master)
+            }
+            _ => soloed(project, self.solo),
+        };
         if let Some(id) = self.item {
             for t in p.tracks.iter_mut().filter(|t| Some(t.id) == self.solo) {
                 for i in &mut t.items {
                     i.muted |= i.id != id;
                 }
-            }
-        }
-        if self.solo.is_some() && self.sound == StemSound::Raw {
-            p.master.fx.clear();
-            p.master.volume_db = 0.0;
-            p.master.pan = 0.0;
-        }
-        if let (Some(id), StemSound::Raw) = (self.solo, self.sound) {
-            p.tracks.retain(|t| t.id == id);
-            for t in &mut p.tracks {
-                t.parent = None;
-                t.sends.clear();
-                t.fx.retain(|s| s.plays_notes() && !s.bypass);
-                t.volume_db = 0.0;
-                t.pan = 0.0;
-                t.mute = false;
-                t.listen_mute = false;
-                t.automation.clear();
-                t.frozen = None;
-                t.output = Default::default();
-                t.plugin_out = None;
             }
         }
         p
@@ -604,18 +592,9 @@ pub fn plan(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) ->
 /// its file, or is on a mono track. With `children`, the tracks in its folder count too; with
 /// `item`, only that item.
 pub fn mono_media(project: &Project, track: TrackId, children: bool, item: Option<ItemId>, channels: impl Fn(&crate::Item) -> usize) -> bool {
-    let inside = |mut at: Option<TrackId>| {
-        for _ in 0..=project.tracks.len() {
-            match at {
-                Some(id) if id == track => return true,
-                Some(id) => at = project.track(id).and_then(|t| t.parent),
-                None => return false,
-            }
-        }
-        false
-    };
+    let routing = project.routing();
     let mut any = false;
-    for t in project.tracks.iter().filter(|t| t.id == track || (children && inside(t.parent))) {
+    for t in project.tracks.iter().filter(|t| t.id == track || (children && routing.is_ancestor(track, t.id))) {
         for i in t.items.iter().filter(|i| !i.muted && item.is_none_or(|id| i.id == id)) {
             if i.audio_path().is_none() || !(t.mono || i.channels.is_mono() || channels(i) == 1) {
                 return false;

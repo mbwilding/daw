@@ -5,7 +5,7 @@ use crate::kit::{self, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::fx::Shaping;
 use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, StemSound, WILDCARDS};
-use rune_ui::{El, FileDialogOptions, PopupMenu, Tx, col, el, row, text, text_input};
+use rune_ui::{El, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
 
 /// Which tracks get a stem of their own.
@@ -104,45 +104,36 @@ impl State {
     }
 }
 
+fn close(s: &mut State) {
+    s.render_dialog = None;
+}
+
 fn dialog(s: &mut State) -> Option<&mut RenderDialog> {
     s.render_dialog.as_mut()
 }
 
-fn tick(key: &str, on: bool, round: bool, name: &str, enabled: bool, press: impl Fn(&mut State) + 'static) -> El {
-    let accent = if enabled { CYAN() } else { fg(0.2) };
-    let mark = el().size(16.0, 16.0).radius(if round { 8.0 } else { 4.0 }).border(1.5, if on { accent } else { fg(0.3) }).center().children(on.then(|| el().size(8.0, 8.0).radius(if round { 4.0 } else { 2.0 }).fill(accent)));
-    let r = row().key(key).gap(10.0).py(3.0).center_y().role(if round { "radio" } else { "checkbox" }).label(name.to_string()).child(mark).child(text(name.to_string()).font(BODY).color(if enabled { TEXT() } else { GHOST() }));
-    if enabled { r.on_press(move |s: &mut State| press(s)) } else { r }
+type Options = fn(&State, &RenderDialog) -> Vec<(String, String)>;
+
+fn picker(key: &str, value: &str, current: String, options: Options, pick: fn(&mut RenderDialog, &str)) -> El {
+    picker_w(key, 180.0, value, current, options, pick)
 }
 
-fn picker(key: &str, value: String, options: Vec<(String, String)>, current: String, pick: fn(&mut RenderDialog, &str)) -> El {
-    picker_w(key, 180.0, value, options, current, pick)
+fn picker_w(key: &str, w: f32, value: &str, current: String, options: Options, pick: fn(&mut RenderDialog, &str)) -> El {
+    kit::picker(
+        key,
+        value,
+        w,
+        move |s: &State| PopupMenu::picker(s.render_dialog.as_ref().map_or(Vec::new(), |d| options(s, d)), &current),
+        move |s: &mut State, id| {
+            if let Some(d) = dialog(s) {
+                pick(d, id);
+            }
+        },
+    )
 }
 
-fn picker_w(key: &str, w: f32, value: String, options: Vec<(String, String)>, current: String, pick: fn(&mut RenderDialog, &str)) -> El {
-    let anchor = key.to_string();
-    row()
-        .key(key)
-        .w(w)
-        .h(32.0)
-        .px(10.0)
-        .center_y()
-        .justify_between()
-        .radius(8.0)
-        .fill(fg(0.04))
-        .border(1.0, fg(0.1))
-        .hover_fill(fg(0.08))
-        .role("button")
-        .label(value.clone())
-        .child(text(value).font(BODY).color(TEXT()).truncate())
-        .child(kit::icon::CHEVRON_DOWN.el(12.0, DIM()))
-        .on_press_tx(move |_: &mut State, tx: &mut Tx| {
-            tx.popup_menu(PopupMenu::picker(options.clone(), &current), anchor.clone(), move |s: &mut State, picked, _| {
-                if let (Some(id), Some(d)) = (picked, dialog(s)) {
-                    pick(d, id);
-                }
-            });
-        })
+fn fades(_: &State, _: &RenderDialog) -> Vec<(String, String)> {
+    FADES.iter().map(|&t| (t.to_string(), secs(t))).collect()
 }
 
 /// The renders waiting, each removable, and a button to run them.
@@ -178,7 +169,7 @@ fn queue(s: &State) -> Option<El> {
 }
 
 fn field(name: &str, control: El) -> El {
-    row().w_full().gap(12.0).center_y().justify_between().child(text(name.to_string()).font(BODY).color(TEXT_2()).truncate().min_w(0.0)).child(control)
+    kit::field::labelled(name, 12.0, control)
 }
 
 fn field_if(name: &str, enabled: bool, control: El) -> El {
@@ -199,7 +190,7 @@ fn secs(v: f64) -> String {
     if v == 0.0 { "None".into() } else { format!("{v} s") }
 }
 
-fn khz(rate: u32) -> String {
+pub fn khz(rate: u32) -> String {
     let k = rate as f64 / 1000.0;
     if k.fract() == 0.0 { format!("{k:.0} kHz") } else { format!("{k:.1} kHz") }
 }
@@ -209,7 +200,7 @@ fn level(v: f32) -> String {
 }
 
 fn toggle(key: &str, on: bool, name: &str, enabled: bool, flip: fn(&mut RenderDialog)) -> El {
-    tick(key, on, false, name, enabled, move |s| {
+    kit::field::tick(key, on, false, name, enabled, move |s: &mut State| {
         if let Some(d) = dialog(s) {
             flip(d);
         }
@@ -250,7 +241,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     let regions = p.regions.len();
     let bound = |key: &str, b: Bounds, name: String, enabled: bool| {
         let on = std::mem::discriminant(&bounds) == std::mem::discriminant(&b);
-        tick(key, on, true, &name, enabled, move |s| {
+        kit::field::tick(key, on, true, &name, enabled, move |s: &mut State| {
             if let Some(d) = dialog(s) {
                 d.spec.bounds = b;
             }
@@ -258,7 +249,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     };
     let (sel_a, sel_b) = selection.unwrap_or((0.0, 0.0));
     let stem = |key: &str, v: Stems, name: String, enabled: bool| {
-        tick(key, d.stems == v, true, &name, enabled, move |s| {
+        kit::field::tick(key, d.stems == v, true, &name, enabled, move |s: &mut State| {
             if let Some(d) = dialog(s) {
                 d.stems = v;
             }
@@ -270,25 +261,15 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         1 => p.track(picked[0]).map_or("Selected track as a stem".into(), |t| format!("{} as a stem", t.name)),
         n => format!("{n} selected tracks as stems"),
     };
-    let sounds: Vec<(String, String)> = StemSound::ALL.iter().map(|v| (format!("{v:?}"), v.label().to_string())).collect();
     let format = spec.format;
-    let formats: Vec<(String, String)> = RenderFormat::ALL.iter().map(|f| (format!("{f:?}"), f.label().to_string())).collect();
-    let tails: Vec<(String, String)> = TAILS.iter().map(|&t| (t.to_string(), secs(t))).collect();
-    let fades: Vec<(String, String)> = FADES.iter().map(|&t| (t.to_string(), secs(t))).collect();
     let project_rate = s.media.rate();
     let written = format.rate_for(spec.rate.unwrap_or(project_rate));
-    let rates: Vec<(String, String)> = std::iter::once(("project".to_string(), format!("Project, {}", khz(project_rate)))).chain(RATES.iter().map(|&r| (r.to_string(), khz(r)))).collect();
     let rate_shown = match spec.rate {
         None => format!("Project, {}", khz(project_rate)),
         Some(r) => khz(r),
     };
     let rate_note = (written != spec.rate.unwrap_or(project_rate)).then(|| format!("{} is written at {}", format.label(), khz(written)));
-    let bitrates: Vec<(String, String)> = format.bitrates().iter().map(|&k| (k.to_string(), format!("{k} kbps"))).collect();
-    let measures: Vec<(String, String)> = std::iter::once(("off".to_string(), "Off".to_string())).chain(Measure::ALL.iter().map(|m| (format!("{m:?}"), m.label().to_string()))).collect();
     let norm = spec.normalise;
-    let target_opts: Vec<(String, String)> = norm.map_or(Vec::new(), |n| targets(n.measure).iter().map(|&v| (v.to_string(), format!("{v} {}", n.measure.unit()))).collect());
-    let limits: Vec<(String, String)> = std::iter::once(("off".to_string(), "Off".to_string())).chain(LIMITS.iter().map(|&v| (v.to_string(), format!("{v} dBTP")))).collect();
-    let shapings: Vec<(String, String)> = Shaping::ALL.iter().map(|sh| (format!("{sh:?}"), sh.name().to_string())).collect();
     let plan = s.render_choice().map(|(spec, base)| daw_core::render::plan(p, &spec, &base, &crate::media::stamp()));
     let ready = matches!(plan, Some(Ok(_)));
     let busy = s.rendering.is_some();
@@ -305,20 +286,11 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         Some(Ok(jobs)) if !spec.keep_existing => jobs.iter().filter(|j| j.path.exists()).count(),
         _ => 0,
     };
-    let location = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(row().grow(1.0).min_w(0.0).h(32.0).px(10.0).center_y().radius(8.0).fill(fg(0.04)).border(1.0, fg(0.1)).child(text(crate::kit::shown(&d.folder)).font(BODY).color(TEXT()).truncate()))
-        .child(kit::text_button("render-browse", "Browse…", None).on_press_tx(|s: &mut State, tx: &mut Tx| {
-            let start = s.render_dialog.as_ref().map(|d| d.folder.clone());
-            let options = FileDialogOptions { title: "Choose where renders go".into(), directory: start, ..FileDialogOptions::default() };
-            tx.open_folder(options, |s: &mut State, r, _| {
-                if let (Some(dir), Some(d)) = (s.chosen(r), s.render_dialog.as_mut()) {
-                    d.folder = dir;
-                }
-            });
-        }));
+    let location = super::save::folder_box("render-browse", &d.folder, "Choose where renders go", |s| s.render_dialog.as_ref().map(|d| d.folder.clone()), |s, dir| {
+        if let Some(d) = dialog(s) {
+            d.folder = dir;
+        }
+    });
     let name = text_input(&s.render_name, BODY)
         .key("render-name")
         .single_line()
@@ -333,9 +305,9 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .label("File name")
         .on_edit(|s: &mut State| &mut s.render_name)
         .on_submit(|s: &mut State, _| s.confirm_render_dialog());
-    let wildcards: Vec<(String, String)> = WILDCARDS.iter().map(|(w, what)| (w.to_string(), format!("{w}  {what}"))).collect();
-    let wildcard_button = kit::text_button("render-wildcards", "Wildcards", None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-        tx.popup_menu(PopupMenu::picker(wildcards.clone(), ""), "render-wildcards".to_string(), |s: &mut State, picked, tx| {
+    let wildcard_button = kit::text_button("render-wildcards", "Wildcards", None).on_press_tx(|_: &mut State, tx: &mut Tx| {
+        let wildcards = WILDCARDS.iter().map(|(w, what)| (w.to_string(), format!("{w}  {what}")));
+        tx.popup_menu(PopupMenu::picker(wildcards, ""), "render-wildcards".to_string(), |s: &mut State, picked, tx| {
             if let Some(w) = picked {
                 let mut name = s.render_name.text.clone();
                 if !name.is_empty() && !name.ends_with(' ') && !name.ends_with('-') {
@@ -360,7 +332,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     let dither_ok = format.bits().is_some();
     let output = pair(
         vec![
-            field("Format", picker("render-format", format.label().into(), formats, format!("{format:?}"), |d, id| {
+            field("Format", picker("render-format", format.label(), format!("{format:?}"), |_, _| RenderFormat::ALL.iter().map(|f| (format!("{f:?}"), f.label().to_string())).collect(), |d, id| {
                 if let Some(f) = RenderFormat::ALL.into_iter().find(|f| format!("{f:?}") == id) {
                     d.spec.format = f;
                     if !f.bitrates().contains(&d.spec.kbps()) {
@@ -369,21 +341,21 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
                 }
             })),
             field_if("Bit rate", lossy_audio, {
-                let p = picker("render-bitrate", format!("{} kbps", spec.kbps()), bitrates, spec.kbps().to_string(), |d, id| d.spec.bitrate = id.parse().ok());
+                let p = picker("render-bitrate", &format!("{} kbps", spec.kbps()), spec.kbps().to_string(), |_, d| d.spec.format.bitrates().iter().map(|&k| (k.to_string(), format!("{k} kbps"))).collect(), |d, id| d.spec.bitrate = id.parse().ok());
                 if lossy_audio { p } else { p.disabled(true) }
             }),
-            field("Tail", picker("render-tail", secs(spec.tail), tails, spec.tail.to_string(), |d, id| d.spec.tail = id.parse().unwrap_or(1.0))),
+            field("Tail", picker("render-tail", &secs(spec.tail), spec.tail.to_string(), |_, _| TAILS.iter().map(|&t| (t.to_string(), secs(t))).collect(), |d, id| d.spec.tail = id.parse().unwrap_or(1.0))),
         ],
         vec![
-            field("Sample rate", picker("render-rate", rate_shown, rates, spec.rate.map_or("project".into(), |r| r.to_string()), |d, id| d.spec.rate = id.parse().ok())),
-            field("Channels", picker("render-channels", if spec.mono { "Mono".into() } else { "Stereo".into() }, vec![("stereo".into(), "Stereo".into()), ("mono".into(), "Mono".into())], if spec.mono { "mono".into() } else { "stereo".into() }, |d, id| d.spec.mono = id == "mono")),
-            field("Fade in", picker("render-fade-in", secs(spec.fade_in), fades.clone(), spec.fade_in.to_string(), |d, id| d.spec.fade_in = id.parse().unwrap_or(0.0))),
-            field("Fade out", picker("render-fade-out", secs(spec.fade_out), fades, spec.fade_out.to_string(), |d, id| d.spec.fade_out = id.parse().unwrap_or(0.0))),
+            field("Sample rate", picker("render-rate", &rate_shown, spec.rate.map_or("project".into(), |r| r.to_string()), |s, _| std::iter::once(("project".to_string(), format!("Project, {}", khz(s.media.rate())))).chain(RATES.iter().map(|&r| (r.to_string(), khz(r)))).collect(), |d, id| d.spec.rate = id.parse().ok())),
+            field("Channels", picker("render-channels", if spec.mono { "Mono" } else { "Stereo" }, if spec.mono { "mono".into() } else { "stereo".into() }, |_, _| vec![("stereo".into(), "Stereo".into()), ("mono".into(), "Mono".into())], |d, id| d.spec.mono = id == "mono")),
+            field("Fade in", picker("render-fade-in", &secs(spec.fade_in), spec.fade_in.to_string(), fades, |d, id| d.spec.fade_in = id.parse().unwrap_or(0.0))),
+            field("Fade out", picker("render-fade-out", &secs(spec.fade_out), spec.fade_out.to_string(), fades, |d, id| d.spec.fade_out = id.parse().unwrap_or(0.0))),
         ],
     );
     let levels = pair(
         vec![
-            field("Normalise", picker("render-normalise", norm.map_or("Off".into(), |n| n.measure.label().to_string()), measures, norm.map_or("off".into(), |n| format!("{:?}", n.measure)), |d, id| {
+            field("Normalise", picker("render-normalise", norm.map_or("Off", |n| n.measure.label()), norm.map_or("off".into(), |n| format!("{:?}", n.measure)), |_, _| std::iter::once(("off".to_string(), "Off".to_string())).chain(Measure::ALL.iter().map(|m| (format!("{m:?}"), m.label().to_string()))).collect(), |d, id| {
                 d.spec.normalise = Measure::ALL.into_iter().find(|m| format!("{m:?}") == id).map(|measure| {
                     let was = d.spec.normalise;
                     let keep = was.filter(|w| w.measure.unit() == measure.unit()).map(|w| w.target);
@@ -391,7 +363,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
                 });
             })),
             field_if("Target", norm.is_some(), {
-                let p = picker("render-target", norm.map_or("—".into(), |n| format!("{} {}", n.target, n.measure.unit())), target_opts, norm.map_or(String::new(), |n| n.target.to_string()), |d, id| {
+                let p = picker("render-target", &norm.map_or("—".into(), |n| format!("{} {}", n.target, n.measure.unit())), norm.map_or(String::new(), |n| n.target.to_string()), |_, d| d.spec.normalise.map_or(Vec::new(), |n| targets(n.measure).iter().map(|&v| (v.to_string(), format!("{v} {}", n.measure.unit()))).collect()), |d, id| {
                     if let (Some(n), Ok(v)) = (d.spec.normalise.as_mut(), id.parse()) {
                         n.target = v;
                     }
@@ -410,10 +382,10 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
             }),
         ],
         vec![
-            field("Limit true peak", picker("render-limit", spec.limit.map_or("Off".into(), |v| format!("{v} dBTP")), limits, spec.limit.map_or("off".into(), |v| v.to_string()), |d, id| d.spec.limit = id.parse().ok())),
+            field("Limit true peak", picker("render-limit", &spec.limit.map_or("Off".into(), |v| format!("{v} dBTP")), spec.limit.map_or("off".into(), |v| v.to_string()), |_, _| std::iter::once(("off".to_string(), "Off".to_string())).chain(LIMITS.iter().map(|&v| (v.to_string(), format!("{v} dBTP")))).collect(), |d, id| d.spec.limit = id.parse().ok())),
             toggle("render-dither", spec.dither && dither_ok, if dither_ok { "Dither" } else { "Dither (16 and 24-bit only)" }, dither_ok, |d| d.spec.dither = !d.spec.dither),
             field_if("Noise shaping", spec.dither && dither_ok, {
-                let p = picker("render-shaping", spec.shaping.name().into(), shapings, format!("{:?}", spec.shaping), |d, id| {
+                let p = picker("render-shaping", spec.shaping.name(), format!("{:?}", spec.shaping), |_, _| Shaping::ALL.iter().map(|sh| (format!("{sh:?}"), sh.name().to_string())).collect(), |d, id| {
                     if let Some(sh) = Shaping::ALL.into_iter().find(|sh| format!("{sh:?}") == id) {
                         d.spec.shaping = sh;
                     }
@@ -485,7 +457,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
                         .child(stem("render-stems-selected", Stems::Selected, selected, !picked.is_empty()))
                         .child(stem("render-stems-all", Stems::All, "Every track as a stem".into(), !p.tracks.is_empty()))
                         .child(field_if("Stems", d.stems != Stems::None, {
-                            let p = picker_w("render-stem-sound", 200.0, spec.stem_sound.label().into(), sounds, format!("{:?}", spec.stem_sound), |d, id| {
+                            let p = picker_w("render-stem-sound", 200.0, spec.stem_sound.label(), format!("{:?}", spec.stem_sound), |_, _| StemSound::ALL.iter().map(|v| (format!("{v:?}"), v.label().to_string())).collect(), |d, id| {
                                 if let Some(v) = StemSound::ALL.into_iter().find(|v| format!("{v:?}") == id) {
                                     d.spec.stem_sound = v;
                                 }
@@ -509,39 +481,25 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .children((replaces > 0).then(|| text(if replaces == 1 { "One file is already there and will be replaced.".to_string() } else { format!("{replaces} files are already there and will be replaced.") }).font(SMALL).color(AMBER_TEXT())))
         .children(stats(s))
         .children(queue(s));
-    let card = col()
-        .key("render-dialog")
-        .w(720.0)
+    let card = kit::dialog::<State>("render-dialog", "Render", 720.0, 20.0)
         .max_h(tall)
-        .padding(20.0)
         .gap(10.0)
-        .radius(14.0)
-        .fill(PANEL().alpha(0.97))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label("Render")
-        .on_press(|_: &mut State| {})
         .child(text("Render").font(TITLE).color(TEXT()))
         .child(body)
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .justify_end()
-                .child(kit::text_button("render-cancel", "Cancel", None).on_press(|s: &mut State| s.render_dialog = None))
-                .child({
-                    let b = kit::text_button("render-dry-run", "Dry run", None).help("Measure each file's levels without writing anything");
-                    if ready && !busy { b.on_press(|s: &mut State| s.dry_run_render_dialog()) } else { b.opacity(0.5) }
-                })
-                .child({
-                    let b = kit::text_button("render-queue-add", "Add to queue", None);
-                    if ready { b.on_press(|s: &mut State| s.queue_render_dialog()) } else { b.opacity(0.5) }
-                })
-                .child({
-                    let b = kit::text_button("render-confirm", if busy { "Render next" } else { "Render" }, Some(CYAN()));
-                    if ready { b.on_press(|s: &mut State| s.confirm_render_dialog()) } else { b.opacity(0.5) }
-                }),
-        );
-    el().key("render-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.render_dialog = None).child(card)
+        .child(kit::dialog_actions([
+            kit::cancel("render-cancel", close),
+            {
+                let b = kit::text_button("render-dry-run", "Dry run", None).help("Measure each file's levels without writing anything");
+                if ready && !busy { b.on_press(|s: &mut State| s.dry_run_render_dialog()) } else { b.opacity(0.5) }
+            },
+            {
+                let b = kit::text_button("render-queue-add", "Add to queue", None);
+                if ready { b.on_press(|s: &mut State| s.queue_render_dialog()) } else { b.opacity(0.5) }
+            },
+            {
+                let b = kit::text_button("render-confirm", if busy { "Render next" } else { "Render" }, Some(CYAN()));
+                if ready { b.on_press(|s: &mut State| s.confirm_render_dialog()) } else { b.opacity(0.5) }
+            },
+        ]));
+    kit::scrim("render-scrim", card, close)
 }

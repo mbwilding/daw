@@ -5,7 +5,7 @@
 use crate::app::State;
 use crate::kit;
 use crate::theme::*;
-use rune_ui::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune_ui::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 
 #[derive(Default)]
 pub struct Actions {
@@ -410,19 +410,9 @@ pub fn view(s: &State, a: &Actions) -> El {
             })
     });
     let empty = list.is_empty().then(|| text("No action matches").font(SMALL).color(DIM()).py(10.0));
-    let card = col()
-        .key("actions")
-        .w(760.0)
+    let card = kit::dialog::<State>("actions", "Actions and keys", 760.0, 16.0)
         .max_h(580.0)
-        .padding(16.0)
         .gap(10.0)
-        .radius(14.0)
-        .fill(PANEL().alpha(0.97))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label("Actions and keys")
-        .on_press(|_: &mut State| {})
         .child(kit::field::search("actions-search", &a.query, "Search actions", |s: &mut State| &mut s.actions.get_or_insert_with(Default::default).query))
         .child(col().key("actions-list").w_full().max_h(420.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(rows).children(empty))
         .child(
@@ -438,7 +428,7 @@ pub fn view(s: &State, a: &Actions) -> El {
                     s.notice = Some("Every action has its default keys again".into());
                 })),
         );
-    el().key("actions-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.actions = None).child(card)
+    kit::scrim("actions-scrim", card, |s: &mut State| s.actions = None)
 }
 
 /// The custom action editor: its name, the actions it runs in order, whether it undoes as one
@@ -494,21 +484,7 @@ pub fn custom_view(s: &State, c: &Custom) -> El {
         .gap(10.0)
         .child(kit::label("Name"))
         .child(row().w_full().child(kit::field::plain("custom-name", &c.name, "Name", |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).name)))
-        .child(
-            row()
-                .key("custom-one-undo")
-                .gap(8.0)
-                .py(4.0)
-                .center_y()
-                .role("checkbox")
-                .checked(c.one_undo)
-                .label("Undo everything it changes as one step")
-                .child(
-                    el().w(16.0).h(16.0).radius(4.0).center().fill(if c.one_undo { CYAN() } else { fg(0.04) }).border(1.0, if c.one_undo { CYAN() } else { fg(0.25) }).children(c.one_undo.then(|| text("✓").font(SMALL).color(BG()))),
-                )
-                .child(text("Undo everything it changes as one step").font(SMALL).color(TEXT_2()))
-                .on_press(|s: &mut State| s.custom_mut(|c| c.one_undo = !c.one_undo)),
-        )
+        .child(kit::field::check("custom-one-undo", "Undo everything it changes as one step", c.one_undo).on_press(|s: &mut State| s.custom_mut(|c| c.one_undo = !c.one_undo)))
         .child(kit::label("Runs, in order"))
         .child(col().key("custom-steps").w_full().max_h(320.0).gap(3.0).scroll(rune_ui::ScrollSpec::default()).children(steps).children(none));
     let right = col()
@@ -517,32 +493,20 @@ pub fn custom_view(s: &State, c: &Custom) -> El {
         .gap(8.0)
         .child(kit::field::search("custom-search", &c.query, "Search actions to add", |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).query))
         .child(col().key("custom-pick").w_full().max_h(380.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(pick));
-    let mut buttons = row().w_full().gap(10.0).center_y().child(el().grow(1.0));
-    if let Some(was) = c.was.clone() {
-        buttons = buttons.child(kit::text_button("custom-delete", "Remove", Some(REC())).on_press(move |s: &mut State| {
+    let remove = c.was.clone().map(|was| {
+        kit::text_button("custom-delete", "Remove", Some(REC())).on_press(move |s: &mut State| {
             s.custom = None;
             crate::views::menus::run(s, crate::views::menus::Cmd::MacroRemove(was.clone()));
-        }));
-    }
-    let buttons = buttons
-        .child(kit::text_button("custom-cancel", "Cancel", None).on_press(|s: &mut State| s.custom = None))
-        .child(kit::text_button("custom-save", "Keep", Some(CYAN())).on_press(|s: &mut State| s.save_editing()));
-    let card = col()
-        .key("custom-action")
-        .w(780.0)
-        .padding(18.0)
+        })
+    });
+    let close = |s: &mut State| s.custom = None;
+    let buttons = kit::dialog_actions(remove.into_iter().chain([kit::cancel("custom-cancel", close), kit::text_button("custom-save", "Keep", Some(CYAN())).on_press(|s: &mut State| s.save_editing())]));
+    let card = kit::dialog::<State>("custom-action", "Custom action", 780.0, 18.0)
         .gap(14.0)
-        .radius(14.0)
-        .fill(PANEL().alpha(0.97))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label("Custom action")
-        .on_press(|_: &mut State| {})
         .child(text(if c.was.is_some() { "Change custom action" } else { "New custom action" }).font(TITLE).color(TEXT()))
         .child(row().w_full().gap(18.0).child(left).child(right))
         .child(buttons);
-    el().key("custom-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.custom = None).child(card)
+    kit::scrim("custom-scrim", card, close)
 }
 
 #[cfg(test)]

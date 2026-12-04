@@ -18,29 +18,53 @@ pub struct LiveNote {
 /// loop only the pass being played shows.
 pub fn live_notes(events: &[(i64, [u8; 3])], now: f64, rate: f64) -> Vec<LiveNote> {
     let mut notes = Vec::new();
-    let mut held: [Option<f64>; 128] = [None; 128];
-    let mut last = i64::MIN;
-    for &(f, [status, pitch, velocity]) in events {
-        if f < last {
-            notes.clear();
-            held = [None; 128];
-        }
-        last = f;
-        let at = f as f64 / rate;
-        let pitch = pitch.min(127);
-        match status & 0xF0 {
-            0x90 if velocity > 0 => held[pitch as usize] = Some(at),
-            0x80 | 0x90 => {
-                if let Some(start) = held[pitch as usize].take() {
-                    notes.push(LiveNote { start, end: at.max(start), pitch });
-                }
-            }
-            _ => {}
-        }
-    }
-    let end = now.max(last as f64 / rate);
-    notes.extend(held.iter().enumerate().filter_map(|(p, h)| h.map(|start| LiveNote { start, end: end.max(start), pitch: p as u8 })));
+    NoteReader::default().read(&mut notes, events, now, rate);
     notes
+}
+
+/// [`live_notes`] kept up as events come in, reading each once.
+#[derive(Clone, Debug)]
+pub struct NoteReader {
+    held: [Option<f64>; 128],
+    last: i64,
+    /// Events read so far, and notes finished, which come first in the list.
+    read: usize,
+    done: usize,
+}
+
+impl Default for NoteReader {
+    fn default() -> Self {
+        Self { held: [None; 128], last: i64::MIN, read: 0, done: 0 }
+    }
+}
+
+impl NoteReader {
+    /// Bring `notes` up to all of `events`, of which those read before are unchanged.
+    pub fn read(&mut self, notes: &mut Vec<LiveNote>, events: &[(i64, [u8; 3])], now: f64, rate: f64) {
+        notes.truncate(self.done);
+        for &(f, [status, pitch, velocity]) in events.get(self.read..).unwrap_or_default() {
+            if f < self.last {
+                notes.clear();
+                self.held = [None; 128];
+            }
+            self.last = f;
+            let at = f as f64 / rate;
+            let pitch = pitch.min(127);
+            match status & 0xF0 {
+                0x90 if velocity > 0 => self.held[pitch as usize] = Some(at),
+                0x80 | 0x90 => {
+                    if let Some(start) = self.held[pitch as usize].take() {
+                        notes.push(LiveNote { start, end: at.max(start), pitch });
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.read = events.len();
+        self.done = notes.len();
+        let end = now.max(self.last as f64 / rate);
+        notes.extend(self.held.iter().enumerate().filter_map(|(p, h)| h.map(|start| LiveNote { start, end: end.max(start), pitch: p as u8 })));
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +85,7 @@ pub struct Rec {
     pub events: Vec<(i64, [u8; 3])>,
     /// The MIDI played so far, drawn while recording.
     pub notes: Vec<LiveNote>,
+    pub reader: NoteReader,
 }
 
 impl State {
@@ -325,7 +350,7 @@ impl State {
         let now = e.secs();
         if !r.midi.is_empty() {
             r.events.extend(e.take_midi());
-            r.notes = live_notes(&r.events, now, rate);
+            r.reader.read(&mut r.notes, &r.events, now, rate);
         }
         if let Some((a, b)) = r.looping {
             return Some((r.from.max(a), b));
@@ -351,6 +376,11 @@ mod tests {
         assert_eq!(live_notes(&ev, 3.0, 100.0)[1], LiveNote { start: 1.0, end: 3.0, pitch: 64 });
         let looped = [(500, [0x90, 60, 100]), (600, [0x80, 60, 0]), (100, [0x90, 67, 100])];
         assert_eq!(live_notes(&looped, 1.5, 100.0), vec![LiveNote { start: 1.0, end: 1.5, pitch: 67 }]);
+        let (mut reader, mut notes) = (NoteReader::default(), Vec::new());
+        for (k, now) in [(1, 0.5), (3, 4.5), (4, 3.0)] {
+            reader.read(&mut notes, &ev[..k], now, 100.0);
+            assert_eq!(notes, live_notes(&ev[..k], now, 100.0), "read as they come, the same notes");
+        }
     }
 
     fn rec(looping: Option<(f64, f64)>) -> Option<Rec> {

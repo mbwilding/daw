@@ -31,6 +31,7 @@ pub use dynamics::{Limiter, compression_db, compressor_db};
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
 pub use reverb::{reverb_decay_curve, reverb_fit, reverb_post_response};
+pub use spectral::hann;
 pub use synth::SynthEngine;
 
 /// How many gain readings [`Fx::changes`] can give: one per EQ band at most.
@@ -67,6 +68,14 @@ fn ramp(buf: &mut [f32], from: &mut f32, to: f32) {
         f[1] *= g;
     }
     *from = to;
+}
+
+/// Fold interleaved stereo to mono in place, both channels the same.
+pub fn mono(buf: &mut [f32]) {
+    for f in buf.as_chunks_mut::<2>().0 {
+        let m = (f[0] + f[1]) * 0.5;
+        *f = [m, m];
+    }
 }
 
 enum Kind {
@@ -235,8 +244,8 @@ impl Fx {
             let key = key.map(|k| &k[at * 2..(at + n) * 2]);
             let beats = ctx.beats + at as f64 / self.rate as f64 * ctx.bpm as f64 / 60.0;
             mods.tick(chunk, key, &modulate::Ctx { beats, ..ctx }, n);
-            let applied = mods.apply(&self.base);
-            if applied != self.running {
+            if mods.moves(&self.base, &self.running) {
+                let applied = mods.apply(&self.base);
                 self.apply(&applied);
             }
             match key {

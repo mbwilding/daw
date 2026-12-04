@@ -1156,7 +1156,9 @@ impl Audio for Vst3Audio {
         }
         self.changes.used.set(0);
         self.out_changes.used.set(0);
-        while let Some((id, n)) = self.queue.next() {
+        while self.changes.used.get() < MAX_PARAMS
+            && let Some((id, n)) = self.queue.next()
+        {
             self.changes.add(id, 0, n);
         }
         let list = unsafe { &mut *self.events.list.get() };
@@ -1165,14 +1167,7 @@ impl Audio for Vst3Audio {
             self.translate(e, list);
         }
         if let Some(bus) = self.main_in.and_then(|i| self.ins.get_mut(i)) {
-            match bus.bufs.len() {
-                0 => {}
-                1 => bus.bufs[0][..frames].iter_mut().enumerate().for_each(|(i, s)| *s = 0.5 * (input[0][i] + input[1][i])),
-                _ => {
-                    bus.bufs[0][..frames].copy_from_slice(input[0]);
-                    bus.bufs[1][..frames].copy_from_slice(input[1]);
-                }
-            }
+            crate::audio::fill(&mut bus.bufs, Some(input), frames);
         }
         let changes = self.changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
         let out_changes = self.out_changes.as_com_ref::<IParameterChanges>().map_or(std::ptr::null_mut(), |r| r.as_ptr());
@@ -1199,20 +1194,7 @@ impl Audio for Vst3Audio {
                 self.queue.report(q.id.get(), v);
             }
         }
-        match self.main_out.and_then(|i| self.outs.get(i)).filter(|_| done) {
-            Some(b) if b.bufs.len() >= 2 => {
-                out_l.copy_from_slice(&b.bufs[0][..frames]);
-                out_r.copy_from_slice(&b.bufs[1][..frames]);
-            }
-            Some(b) if b.bufs.len() == 1 => {
-                out_l.copy_from_slice(&b.bufs[0][..frames]);
-                out_r.copy_from_slice(&b.bufs[0][..frames]);
-            }
-            _ => {
-                out_l.copy_from_slice(input[0]);
-                out_r.copy_from_slice(input[1]);
-            }
-        }
+        crate::audio::drain(self.main_out.and_then(|i| self.outs.get(i)).filter(|_| done).map(|b| &b.bufs[..]), input, [out_l, out_r], frames);
     }
 
     fn stop(&mut self) {

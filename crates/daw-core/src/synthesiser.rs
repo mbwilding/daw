@@ -432,7 +432,7 @@ impl FilterKind {
         FilterKind::Diffuser,
     ];
 
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             FilterKind::LowPass24 => "Low pass 24",
             FilterKind::LowPass12 => "Low pass 12",
@@ -1171,66 +1171,57 @@ pub static PARAMS: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(||
     v
 });
 
-macro_rules! field {
-    ($s:expr, $i:expr, $($m:tt)*) => {{
-        let i = $i;
-        if i < SUB_START {
-            let o = & $($m)* $s.oscs[(i / OSC.len()).min(OSCS - 1)];
-            match i % OSC.len() {
-                9 => Some(& $($m)* o.warp_amounts[0]),
-                10 => Some(& $($m)* o.warp_amounts[1]),
-                k if k < 9 => [& $($m)* o.position, & $($m)* o.level, & $($m)* o.pan, & $($m)* o.semitones, & $($m)* o.fine, & $($m)* o.detune, & $($m)* o.blend, & $($m)* o.width, & $($m)* o.phase].into_iter().nth(k),
-                k => [& $($m)* o.grain_ms, & $($m)* o.density, & $($m)* o.spray, & $($m)* o.grain_pitch, & $($m)* o.scan, & $($m)* o.shift, & $($m)* o.low_cut, & $($m)* o.high_cut].into_iter().nth(k - 11),
-            }
-        } else if i < NOISE_START {
-            [& $($m)* $s.sub.level, & $($m)* $s.sub.pan].into_iter().nth(i - SUB_START)
-        } else if i < FILTER_START {
-            [& $($m)* $s.noise.level, & $($m)* $s.noise.pan].into_iter().nth(i - NOISE_START)
-        } else if i < ENV_START {
-            let j = i - FILTER_START;
-            let f = & $($m)* $s.filters[(j / FILTER.len()).min(FILTERS - 1)];
-            [& $($m)* f.cutoff, & $($m)* f.resonance, & $($m)* f.drive, & $($m)* f.mix, & $($m)* f.pan, & $($m)* f.key_track].into_iter().nth(j % FILTER.len())
-        } else if i < LFO_START {
-            let j = i - ENV_START;
-            let e = & $($m)* $s.envs[(j / ENV.len()).min(ENVS - 1)];
-            [& $($m)* e.attack, & $($m)* e.hold, & $($m)* e.decay, & $($m)* e.sustain, & $($m)* e.release].into_iter().nth(j % ENV.len())
-        } else if i < MACRO_START {
-            let j = i - LFO_START;
-            match $s.lfos.get(j / LFO.len()) {
-                Some(_) => {
-                    let l = & $($m)* $s.lfos[j / LFO.len()];
-                    [& $($m)* l.lfo.rate_hz, & $($m)* l.rise].into_iter().nth(j % LFO.len())
-                }
-                None => None,
-            }
-        } else if i < GLIDE {
-            match i - MACRO_START {
-                k if k < MACROS => Some(& $($m)* $s.macros[k]),
-                _ => None,
-            }
-        } else if i == GLIDE {
-            Some(& $($m)* $s.glide)
-        } else if i == GAIN {
-            Some(& $($m)* $s.gain_db)
-        } else {
-            None
-        }
-    }};
-}
-
 impl Synthesiser {
     pub fn params() -> &'static [Param] {
         &PARAMS
     }
 
+    fields! { $
+        fn (this, i) {
+            if i < SUB_START {
+                let o = r!(this.oscs[(i / OSC.len()).min(OSCS - 1)]);
+                match i % OSC.len() {
+                    9 => Some(r!(o.warp_amounts[0])),
+                    10 => Some(r!(o.warp_amounts[1])),
+                    k if k < 9 => [r!(o.position), r!(o.level), r!(o.pan), r!(o.semitones), r!(o.fine), r!(o.detune), r!(o.blend), r!(o.width), r!(o.phase)].into_iter().nth(k),
+                    k => [r!(o.grain_ms), r!(o.density), r!(o.spray), r!(o.grain_pitch), r!(o.scan), r!(o.shift), r!(o.low_cut), r!(o.high_cut)].into_iter().nth(k - 11),
+                }
+            } else if i < NOISE_START {
+                [r!(this.sub.level), r!(this.sub.pan)].into_iter().nth(i - SUB_START)
+            } else if i < FILTER_START {
+                [r!(this.noise.level), r!(this.noise.pan)].into_iter().nth(i - NOISE_START)
+            } else if i < ENV_START {
+                let j = i - FILTER_START;
+                let f = r!(this.filters[(j / FILTER.len()).min(FILTERS - 1)]);
+                [r!(f.cutoff), r!(f.resonance), r!(f.drive), r!(f.mix), r!(f.pan), r!(f.key_track)].into_iter().nth(j % FILTER.len())
+            } else if i < LFO_START {
+                let j = i - ENV_START;
+                let e = r!(this.envs[(j / ENV.len()).min(ENVS - 1)]);
+                [r!(e.attack), r!(e.hold), r!(e.decay), r!(e.sustain), r!(e.release)].into_iter().nth(j % ENV.len())
+            } else if i < MACRO_START {
+                let j = i - LFO_START;
+                let l = at!(this.lfos, j / LFO.len())?;
+                [r!(l.lfo.rate_hz), r!(l.rise)].into_iter().nth(j % LFO.len())
+            } else if i < GLIDE {
+                at!(this.macros, i - MACRO_START)
+            } else if i == GLIDE {
+                Some(r!(this.glide))
+            } else if i == GAIN {
+                Some(r!(this.gain_db))
+            } else {
+                None
+            }
+        }
+    }
+
     pub fn get(&self, i: usize) -> Option<f32> {
-        field!(self, i,).copied()
+        self.field_ref(i).copied()
     }
 
     /// Set parameter `i`, clamped to its range.
     pub fn set(&mut self, i: usize, value: f32) {
         let Some(p) = PARAMS.get(i).copied() else { return };
-        if let Some(v) = field!(self, i, mut) {
+        if let Some(v) = self.field(i) {
             *v = value.clamp(p.min, p.max);
         }
     }

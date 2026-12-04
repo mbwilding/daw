@@ -56,7 +56,11 @@ impl State {
 
     /// The panels docked under the arrange view, in tab order.
     pub fn docked_panels(&self) -> Vec<Panel> {
-        Panel::ALL.into_iter().filter(|p| (*p != Panel::Console || cfg!(debug_assertions)) && !self.is_floating(*p)).collect()
+        self.docked().collect()
+    }
+
+    fn docked(&self) -> impl Iterator<Item = Panel> + '_ {
+        Panel::ALL.into_iter().filter(|p| (*p != Panel::Console || cfg!(debug_assertions)) && !self.is_floating(*p))
     }
 
     /// Give `p` a window of its own, or bring its window forward.
@@ -69,10 +73,9 @@ impl State {
             self.settings.floating.push(p);
             self.save_settings();
         }
-        if self.dock == p
-            && let Some(next) = self.docked_panels().first()
-        {
-            self.dock = *next;
+        if self.dock == p {
+            let next = self.docked().next().unwrap_or(p);
+            self.dock = next;
         }
         let Some(tx) = tx.filter(|_| crate::app::windowed()) else { return };
         let mut options = WindowOptions { min_size: Some((360.0, 220.0)), ..WindowOptions::default() };
@@ -258,53 +261,45 @@ fn place(h: &WindowHandle, f: &Frame) {
     h.resize_instant((f.w as f32 / scale, f.h as f32 / scale));
 }
 
-fn view_for(p: Panel) -> fn(&State, &mut Cx<State>) -> El {
-    match p {
-        Panel::Mixer => |s, cx| window_view(s, cx, Panel::Mixer),
-        Panel::Midi => |s, cx| window_view(s, cx, Panel::Midi),
-        Panel::Fx => |s, cx| window_view(s, cx, Panel::Fx),
-        Panel::Routing => |s, cx| window_view(s, cx, Panel::Routing),
-        Panel::Analyser => |s, cx| window_view(s, cx, Panel::Analyser),
-        Panel::Video => |s, cx| window_view(s, cx, Panel::Video),
-        Panel::Scripts => |s, cx| window_view(s, cx, Panel::Scripts),
-        Panel::Console => |s, cx| window_view(s, cx, Panel::Console),
-    }
+/// `f::<K>` for panel `p`, `K` being its place in [`Panel::ALL`]: a window's callbacks are plain
+/// functions, so each panel gets its own.
+macro_rules! per_panel {
+    ($p:expr, $f:ident) => {
+        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
+    };
+}
+const _: () = assert!(Panel::ALL.len() == 8, "per_panel names a function for each panel");
+
+fn view_at<const K: usize>(s: &State, cx: &mut Cx<State>) -> El {
+    window_view(s, cx, Panel::ALL[K])
 }
 
 /// Closing a panel's window docks the panel again.
-fn close_request_for(p: Panel) -> fn(&mut State, &mut Tx) -> CloseResponse {
-    fn go(s: &mut State, p: Panel) -> CloseResponse {
-        s.remember_frames();
-        s.windows.retain(|(q, _)| *q != p);
-        s.settings.floating.retain(|q| *q != p);
-        s.dock = p;
-        s.save_settings();
-        CloseResponse::Close
-    }
-    match p {
-        Panel::Mixer => |s, _| go(s, Panel::Mixer),
-        Panel::Midi => |s, _| go(s, Panel::Midi),
-        Panel::Fx => |s, _| go(s, Panel::Fx),
-        Panel::Routing => |s, _| go(s, Panel::Routing),
-        Panel::Analyser => |s, _| go(s, Panel::Analyser),
-        Panel::Video => |s, _| go(s, Panel::Video),
-        Panel::Scripts => |s, _| go(s, Panel::Scripts),
-        Panel::Console => |s, _| go(s, Panel::Console),
-    }
+fn close_request_at<const K: usize>(s: &mut State, _: &mut Tx) -> CloseResponse {
+    let p = Panel::ALL[K];
+    s.remember_frames();
+    s.windows.retain(|(q, _)| *q != p);
+    s.settings.floating.retain(|q| *q != p);
+    s.dock = p;
+    s.save_settings();
+    CloseResponse::Close
 }
 
 /// A window gone some other way, as when the app quits, stays floating in the settings.
+fn closed_at<const K: usize>(s: &mut State, _: &mut Tx) {
+    s.windows.retain(|(q, _)| *q != Panel::ALL[K]);
+}
+
+fn view_for(p: Panel) -> fn(&State, &mut Cx<State>) -> El {
+    per_panel!(p, view_at)
+}
+
+fn close_request_for(p: Panel) -> fn(&mut State, &mut Tx) -> CloseResponse {
+    per_panel!(p, close_request_at)
+}
+
 fn closed_for(p: Panel) -> fn(&mut State, &mut Tx) {
-    match p {
-        Panel::Mixer => |s, _| s.windows.retain(|(q, _)| *q != Panel::Mixer),
-        Panel::Midi => |s, _| s.windows.retain(|(q, _)| *q != Panel::Midi),
-        Panel::Fx => |s, _| s.windows.retain(|(q, _)| *q != Panel::Fx),
-        Panel::Routing => |s, _| s.windows.retain(|(q, _)| *q != Panel::Routing),
-        Panel::Analyser => |s, _| s.windows.retain(|(q, _)| *q != Panel::Analyser),
-        Panel::Video => |s, _| s.windows.retain(|(q, _)| *q != Panel::Video),
-        Panel::Scripts => |s, _| s.windows.retain(|(q, _)| *q != Panel::Scripts),
-        Panel::Console => |s, _| s.windows.retain(|(q, _)| *q != Panel::Console),
-    }
+    per_panel!(p, closed_at)
 }
 
 /// A panel's window: the panel filling it, under a bar that docks it back.

@@ -8,7 +8,7 @@ use super::Role;
 use crate::app::State;
 use daw_core::{Project, TrackId};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
@@ -36,9 +36,14 @@ pub struct Proxies {
     running: Option<Render>,
     /// Host: what each guest was last sent for each track.
     given: HashMap<(u16, TrackId), Option<Key>>,
+    /// Host: what each track would render from and to, while the project stays as it was.
+    keys: HashMap<TrackId, (u32, Key)>,
+    keyed: Option<(u64, u64)>,
     last: f64,
     /// Guest: the renders to play, at this computer's paths.
     pub have: HashMap<TrackId, Proxy>,
+    /// Guest: the tracks whose render has arrived.
+    pub ready: HashSet<TrackId>,
 }
 
 impl Proxies {
@@ -48,8 +53,16 @@ impl Proxies {
 
     pub fn json(&self) -> serde_json::Value {
         let host: Vec<_> = self.made.iter().map(|(t, (_, p))| serde_json::json!({ "track": t.0, "upto": p.upto, "seconds": p.length })).collect();
-        let guest: Vec<_> = self.have.iter().map(|(t, p)| serde_json::json!({ "track": t.0, "upto": p.upto, "ready": p.path.exists() })).collect();
+        let guest: Vec<_> = self.have.iter().map(|(t, p)| serde_json::json!({ "track": t.0, "upto": p.upto, "ready": self.ready.contains(t) })).collect();
         serde_json::json!({ "rendered": host, "playing": guest, "rendering": self.running.as_ref().map(|r| r.track.0) })
+    }
+
+    /// A file reached this guest at `path`: any render kept there can play.
+    pub(super) fn arrived(&mut self, path: &Path) {
+        if !path.exists() {
+            return;
+        }
+        self.ready.extend(self.have.iter().filter(|(_, x)| x.path == path).map(|(t, _)| *t));
     }
 }
 
@@ -61,13 +74,8 @@ pub(super) fn upto(t: &daw_core::Track, plugins: &[String]) -> Option<u32> {
 
 /// The track alone up to effect `upto`, to render, and the stretch it covers.
 fn source(p: &Project, id: TrackId, upto: u32) -> Option<(Project, f64, f64)> {
-    let (mut alone, start, end) = daw_core::freeze::alone(p, id).ok()?;
-    let t = alone.tracks.first_mut()?;
-    let k = t.fx.iter().position(|s| s.id == upto)?;
-    t.fx.truncate(k + 1);
-    let kept: Vec<u32> = t.fx.iter().map(|s| s.id).collect();
-    t.automation.retain(|l| !matches!(l.target, daw_core::automation::Target::Param { fx, .. } if !kept.contains(&fx)));
-    Some((alone, start, end))
+    let keep = p.track(id)?.fx.iter().position(|s| s.id == upto)? + 1;
+    crate::freeze::alone_upto(p, id, keep).ok()
 }
 
 fn key(alone: &Project, upto: u32) -> Key {
@@ -77,16 +85,16 @@ fn key(alone: &Project, upto: u32) -> Key {
     *h.finalize().as_bytes()
 }
 
-/// `p` as a guest plays it: each track with a render plays it in place of its items and the
-/// effects up to the one the render reaches.
-pub fn overlay<'a>(p: &'a Project, have: &HashMap<TrackId, Proxy>) -> Cow<'a, Project> {
-    let usable = |t: &daw_core::Track| have.get(&t.id).filter(|x| x.path.exists() && t.fx.iter().any(|s| s.id == x.upto));
-    if !p.tracks.iter().any(|t| usable(t).is_some()) {
+/// `p` as a guest plays it: each track with a render that has arrived plays it in place of its
+/// items and the effects up to the one the render reaches.
+pub fn overlay<'a>(p: &'a Project, have: &HashMap<TrackId, Proxy>, ready: &HashSet<TrackId>) -> Cow<'a, Project> {
+    let usable = |t: &daw_core::Track| ready.contains(&t.id).then(|| have.get(&t.id)).flatten();
+    if !p.tracks.iter().any(|t| usable(t).is_some_and(|x| t.fx.iter().any(|s| s.id == x.upto))) {
         return Cow::Borrowed(p);
     }
     let mut q = p.clone();
     for t in &mut q.tracks {
-        let Some(x) = have.get(&t.id).filter(|x| x.path.exists()) else { continue };
+        let Some(x) = usable(t) else { continue };
         let Some(k) = t.fx.iter().position(|s| s.id == x.upto) else { continue };
         let gone: Vec<u32> = t.fx.drain(..=k).map(|s| s.id).collect();
         t.items = vec![daw_core::Item::audio(x.path.clone(), x.start, x.length)];
@@ -96,18 +104,12 @@ pub fn overlay<'a>(p: &'a Project, have: &HashMap<TrackId, Proxy>) -> Cow<'a, Pr
 }
 
 /// The project as the engine should play it here: with the renders a guest plays in place of
-/// plugins it lacks, and the tracks muted for this person alone silent.
+/// plugins it lacks. The engine keeps tracks muted for this person alone silent itself.
 pub fn engine_view<'a>(p: &'a Project, c: Option<&super::Collab>) -> Cow<'a, Project> {
-    let mut view = match c {
-        Some(c) if c.is_guest() && !c.proxy.have.is_empty() => overlay(p, &c.proxy.have),
+    match c {
+        Some(c) if c.is_guest() && !c.proxy.ready.is_empty() => overlay(p, &c.proxy.have, &c.proxy.ready),
         _ => Cow::Borrowed(p),
-    };
-    if view.tracks.iter().any(|t| t.listen_mute) {
-        for t in view.to_mut().tracks.iter_mut() {
-            t.mute |= t.listen_mute;
-        }
     }
-    view
 }
 
 impl State {
@@ -117,10 +119,16 @@ impl State {
         match proxy {
             Some(mut p) => {
                 p.path = c.local_path(&p.path);
+                if p.path.exists() {
+                    c.proxy.ready.insert(track);
+                } else {
+                    c.proxy.ready.remove(&track);
+                }
                 c.proxy.have.insert(track, p);
             }
             None => {
                 c.proxy.have.remove(&track);
+                c.proxy.ready.remove(&track);
             }
         }
         self.sync();
@@ -149,10 +157,22 @@ impl State {
                 }
             }
         }
+        let stamp = (self.changes, self.history.revision());
+        if c.proxy.keyed != Some(stamp) {
+            c.proxy.keys.clear();
+            c.proxy.keyed = Some(stamp);
+        }
         let mut start = None;
         for (&track, (u, _)) in &wanted {
-            let Some((alone, ..)) = source(&self.project, track, *u) else { continue };
-            let k = key(&alone, *u);
+            let k = match c.proxy.keys.get(&track) {
+                Some(&(at, k)) if at == *u => k,
+                _ => {
+                    let Some((alone, ..)) = source(&self.project, track, *u) else { continue };
+                    let k = key(&alone, *u);
+                    c.proxy.keys.insert(track, (*u, k));
+                    k
+                }
+            };
             if c.proxy.made.get(&track).is_some_and(|(m, _)| *m == k) {
                 continue;
             }
@@ -199,31 +219,21 @@ impl State {
 
     fn render_proxy(&mut self, track: TrackId, upto: u32, key: Key) {
         let Some((alone, start, end)) = source(&self.project, track, upto) else { return };
-        let mut clips = HashMap::new();
-        let keys = alone.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::audio_key);
-        for p in alone.media().map(Path::to_path_buf).chain(keys) {
-            let Some(c) = self.media.get(&p) else { return };
-            clips.insert(p, c);
-        }
+        let Ok(clips) = self.clips_for([&alone]) else { return };
         let dir = super::folder("renders");
         let hex: String = key[..6].iter().map(|b| format!("{b:02x}")).collect();
         let path: PathBuf = dir.join(format!("track {}-{hex}.wav", track.0));
         let controls = self.controls(&alone);
-        let (catalog, rate, wake) = (self.catalog.clone(), self.media.rate(), self.waker.clone());
-        let (tx, done) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new().name("collab-render".into()).spawn(move || {
+        let (catalog, rate) = (self.catalog.clone(), self.media.rate());
+        let spawned = self.on_thread("collab-render", move || {
             let out = daw_engine::render_range(&alone, rate, &catalog, |p| clips.get(p).cloned(), (start, end), TAIL, |_| {});
             let frames = out.len() / 2;
-            let result = std::fs::create_dir_all(&dir)
+            std::fs::create_dir_all(&dir)
                 .map_err(|e| e.to_string())
                 .and_then(|()| daw_media::write_wav(&path, rate, &out, daw_media::WavFormat::Float32).map_err(|e| e.to_string()))
-                .map(|()| Proxy { path, start, length: frames as f64 / rate as f64, upto, controls: Vec::new() });
-            let _ = tx.send(result);
-            if let Some(w) = wake {
-                w();
-            }
+                .map(|()| Proxy { path, start, length: frames as f64 / rate as f64, upto, controls: Vec::new() })
         });
-        if spawned.is_ok()
+        if let Ok(done) = spawned
             && let Some(c) = self.collab.as_mut()
         {
             c.proxy.running = Some(Render { track, key, done, controls });

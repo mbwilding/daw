@@ -514,13 +514,7 @@ impl Audio for AuAudio {
         self.input.frames = frames;
         if let Some(k) = self.key.as_mut() {
             k.frames = frames;
-            match key {
-                Some([l, r]) => {
-                    k.bufs[0][..frames].copy_from_slice(l);
-                    k.bufs[1][..frames].copy_from_slice(r);
-                }
-                None => k.bufs.iter_mut().for_each(|b| b[..frames].fill(0.0)),
-            }
+            crate::audio::fill(&mut k.bufs, key, frames);
         }
         let ts = TimeStamp { sample_time: self.time, flags: 1, ..Default::default() };
         self.time += frames as f64;

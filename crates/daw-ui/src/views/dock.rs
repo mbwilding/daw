@@ -94,14 +94,8 @@ fn routing(s: &State) -> El {
     };
     let out = s.output_summary(t);
     let id = t.id;
-    let picker = kit::text_button("routing-output", &out, None).label(format!("{} plays to {out}; choose where", t.name)).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-        let Some(menu) = s.project.track(id).map(|t| s.output_menu(t)) else { return };
-        tx.popup_menu(menu, "routing-output", move |s: &mut State, picked, _| {
-            if let Some(p) = picked {
-                s.pick_output(id, p);
-            }
-        });
-    });
+    let face = kit::text_button("routing-output", &out, None).label(format!("{} plays to {out}; choose where", t.name));
+    let picker = kit::on_menu(face, "routing-output", move |s: &State| s.project.track(id).map_or_else(PopupMenu::new, |t| s.output_menu(t)), move |s: &mut State, p| s.pick_output(id, p));
     let line = |from: &str, c: Color| row().gap(10.0).center_y().child(kit::dot(c, 7.0)).child(text(from.to_string()).font(BODY).color(TEXT_2())).child(text("→").font(BODY).color(GHOST())).child(picker);
     let color = rgb(t.color);
     col()
@@ -145,16 +139,9 @@ fn receives(s: &State, id: daw_core::TrackId) -> Option<El> {
 
 /// Send `k` of track `t`: where it goes, its level and pan, pre or post fader, mute, remove.
 fn send_row(s: &State, t: &daw_core::Track, k: usize) -> El {
-    let (id, snd) = (t.id, t.sends[k].clone());
+    let (id, snd) = (t.id, &t.sends[k]);
     let to = s.project.track(snd.to);
-    let name = to.map(|x| x.name.clone()).unwrap_or_else(|| "?".into());
-    let set = move |s: &State, f: &dyn Fn(&mut daw_core::TrackSend)| {
-        let mut sends = s.project.track(id).map(|t| t.sends.clone()).unwrap_or_default();
-        if let Some(x) = sends.get_mut(k) {
-            f(x);
-        }
-        Edit::SetSends { id, sends }
-    };
+    let name = to.map_or("?", |x| x.name.as_str());
     let key = format!("send-{}-{}", id.0, snd.to.0);
     let level = kit::drag_number(
         &format!("{key}-level"),
@@ -163,26 +150,27 @@ fn send_row(s: &State, t: &daw_core::Track, k: usize) -> El {
         row().w(76.0).h(26.0).px(8.0).center_y().radius(6.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(text(kit::scale::db_text(snd.level_db)).font(MONO).color(TEXT())),
         &format!("Send to {name} level"),
         move |s: &mut State, v, g| {
-            let e = set(s, &|x| x.level_db = if v <= -80.0 { daw_core::mix::MIN_DB } else { v as f32 });
-            s.gesture("Send level", e, g)
+            if let Some(e) = s.send_edit(id, k, |x| x.level_db = if v <= -80.0 { daw_core::mix::MIN_DB } else { v as f32 }) {
+                s.gesture("Send level", e, g)
+            }
         },
     );
     let pan = kit::pan_knob(&format!("{key}-pan"), snd.pan, rgb(t.color), &format!("Send to {name} pan"), move |s: &mut State, v, g| {
-        let e = set(s, &|x| x.pan = v);
-        s.gesture("Send pan", e, g)
+        if let Some(e) = s.send_edit(id, k, |x| x.pan = v) {
+            s.gesture("Send pan", e, g)
+        }
     });
     let pre = kit::chip(&format!("{key}-pre"), "Pre", snd.pre_fader, AMBER(), "Pre-fader send", 40.0).on_press(move |s: &mut State| {
-        let e = set(s, &|x| x.pre_fader = !x.pre_fader);
-        s.edit("Send pre-fader", e)
+        if let Some(e) = s.send_edit(id, k, |x| x.pre_fader = !x.pre_fader) {
+            s.edit("Send pre-fader", e)
+        }
     });
     let mute = kit::chip(&format!("{key}-mute"), "M", snd.mute, REC(), "Mute send", 28.0).on_press(move |s: &mut State| {
-        let e = set(s, &|x| x.mute = !x.mute);
-        s.edit("Mute send", e)
+        if let Some(e) = s.send_edit(id, k, |x| x.mute = !x.mute) {
+            s.edit("Mute send", e)
+        }
     });
-    let remove = kit::ghost_button(&format!("{key}-remove"), icon::CLOSE, 26.0, &format!("Remove send to {name}")).on_press(move |s: &mut State| {
-        let sends = s.project.track(id).map(|t| t.sends.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| x.clone()).collect()).unwrap_or_default();
-        s.edit("Remove send", Edit::SetSends { id, sends })
-    });
+    let remove = kit::ghost_button(&format!("{key}-remove"), icon::CLOSE, 26.0, format!("Remove send to {name}")).on_press(move |s: &mut State| s.remove_send(id, k));
     row()
         .gap(10.0)
         .center_y()
@@ -198,17 +186,17 @@ fn send_row(s: &State, t: &daw_core::Track, k: usize) -> El {
 /// Pick a track for `id` to send to, leaving out ones that would feed back.
 pub(crate) fn add_send_menu(s: &State, id: daw_core::TrackId, anchor: &str, tx: &mut Tx) {
     let Some(t) = s.project.track(id) else { return };
-    let open: Vec<&daw_core::Track> = s.project.tracks.iter().filter(|x| x.id != id && !s.project.feeds(x.id, id) && !t.sends.iter().any(|snd| snd.to == x.id)).collect();
+    let routing = s.project.routing();
+    let open: Vec<&daw_core::Track> = s.project.tracks.iter().filter(|x| x.id != id && !routing.feeds(x.id, id) && !t.sends.iter().any(|snd| snd.to == x.id)).collect();
     let menu = if open.is_empty() {
         PopupMenu::new().item(PopupItem::new("none", "No other tracks").enabled(false))
     } else {
         open.iter().fold(PopupMenu::new(), |m, x| m.item(PopupItem::new(format!("{}", x.id.0), x.name.clone())))
     };
     tx.popup_menu(menu, anchor.to_string(), move |s: &mut State, picked, _| {
-        let Some(to) = picked.and_then(|p| p.parse().ok()).map(daw_core::TrackId) else { return };
-        let mut sends = s.project.track(id).map(|t| t.sends.clone()).unwrap_or_default();
-        sends.push(daw_core::TrackSend::new(to));
-        s.edit("Add send", Edit::SetSends { id, sends });
+        if let Some(to) = picked.and_then(|p| p.parse().ok()).map(daw_core::TrackId) {
+            s.add_send(id, to);
+        }
     });
 }
 
@@ -217,18 +205,8 @@ pub(crate) fn add_send_menu(s: &State, id: daw_core::TrackId, anchor: &str, tx: 
 fn tabs(s: &State) -> El {
     let current = (!s.settings.hide_dock).then_some(s.dock);
     row().gap(2.0).role("tablist").children(s.docked_panels().into_iter().map(|p| {
-        let on = Some(p) == current;
-        let mut tab = row()
+        kit::tab(p.name(), Some(p) == current)
             .key(format!("dock-tab-{}", p.id()))
-            .h(34.0)
-            .px(14.0)
-            .gap(7.0)
-            .center_y()
-            .radius(9.0)
-            .role("tab")
-            .focusable(true)
-            .label(p.name())
-            .hover_fill(fg(0.04))
             .on_press(move |s: &mut State| if s.dock == p && !s.settings.hide_dock { s.toggle_dock() } else { s.show_dock(p) })
             .on_drag(move |s: &mut State, d: &mut rune_ui::Drag, tx: &mut Tx| {
                 if d.phase == rune_ui::Phase::Up && d.dy < -TEAR {
@@ -242,11 +220,7 @@ fn tabs(s: &State) -> El {
                         s.float_panel(p, Some(tx));
                     }
                 });
-            });
-        if on {
-            tab = tab.fill(fg(0.06)).child(kit::dot(CYAN(), 7.0));
-        }
-        tab.child(text(p.name()).font(SMALL).color(if on { TEXT() } else { DIM() }))
+            })
     }))
 }
 

@@ -24,6 +24,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 /// How often changes and whereabouts go out, at most.
 const DIFF_SECS: f64 = 1.0 / 30.0;
+/// How often the project is compared even when nothing said it changed.
+const RECHECK_SECS: f64 = 1.0;
 const PRESENCE_SECS: f64 = 0.1;
 /// How long a finished recording's level is kept to draw while its file arrives.
 const LIVE_KEEP_SECS: f64 = 120.0;
@@ -75,7 +77,10 @@ pub struct Collab {
     pub presence: HashMap<u16, Presence>,
     /// The song and mix as everyone else was last told.
     seen: Project,
+    /// The project's change count and revision when it was last compared with `seen`.
+    diffed: Option<(u64, u64)>,
     last_diff: f64,
+    last_check: f64,
     last_capture: f64,
     last_presence: f64,
     sent_presence: Option<Presence>,
@@ -109,7 +114,9 @@ impl Collab {
             people: Vec::new(),
             presence: HashMap::new(),
             seen,
+            diffed: None,
             last_diff: 0.0,
+            last_check: 0.0,
             last_capture: 0.0,
             last_presence: 0.0,
             sent_presence: None,
@@ -164,7 +171,7 @@ impl Collab {
 
     /// This guest hears the host's render of `track`, for a plugin it lacks.
     pub fn rendered(&self, track: TrackId) -> bool {
-        self.proxy.have.get(&track).is_some_and(|p| p.path.exists())
+        self.proxy.have.contains_key(&track) && self.proxy.ready.contains(&track)
     }
 
     /// Changes this guest has made that the host hasn't confirmed.
@@ -191,11 +198,12 @@ impl Collab {
         }
     }
 
-    fn conns(&self) -> Vec<&Conn> {
-        match &self.role {
-            Role::Host { guests, .. } => guests.iter().map(|g| &g.conn).collect(),
-            Role::Guest { conn, .. } => conn.iter().collect(),
-        }
+    fn conns(&self) -> impl Iterator<Item = &Conn> {
+        let (guests, host) = match &self.role {
+            Role::Host { guests, .. } => (guests.as_slice(), None),
+            Role::Guest { conn, .. } => (&[][..], conn.as_ref()),
+        };
+        guests.iter().map(|g| &g.conn).chain(host)
     }
 
     /// To everyone else: from the host to every guest, from a guest to the host.
@@ -340,11 +348,16 @@ impl State {
         if let Role::Host { listener, .. } = &c.role {
             net::unmap_port(listener.port);
         } else {
-            self.path = None;
-            self.history.touch();
+            self.left_as_guest();
         }
         self.sync();
         self.notice = Some("Left the session".into());
+    }
+
+    /// The host's project stays open here as a new, unsaved one.
+    fn left_as_guest(&mut self) {
+        self.path = None;
+        self.history.touch();
     }
 
     /// Where files guests send are kept: beside the project, or in the app's folder.
@@ -372,7 +385,7 @@ impl State {
         let mut redraw = !events.is_empty();
         let edits_in = events.iter().any(|e| matches!(e, Event::Msg { msg: Msg::Edits { .. }, .. }));
         if edits_in || t - c.last_diff >= DIFF_SECS {
-            self.send_changes(t);
+            self.send_changes(t, edits_in);
         }
         let mut rebuild = false;
         for e in events {
@@ -397,26 +410,33 @@ impl State {
         redraw
     }
 
-    /// Send what changed in the song and mix since last time.
-    fn send_changes(&mut self, t: f64) {
+    /// Send what changed in the song and mix since last time. Compares the project only when
+    /// something changed it, unless `force`, or a while has passed.
+    fn send_changes(&mut self, t: f64, force: bool) {
         let Some(c) = self.collab.as_mut() else { return };
         c.last_diff = t;
         if !c.ready() {
             return;
         }
-        self.project.assign_item_ids();
         if t - c.last_capture >= PLUGIN_SECS && self.engine.as_ref().is_some_and(daw_engine::Engine::unsaved_plugins) {
-            if let Some(c) = self.collab.as_mut() {
-                c.last_capture = t;
-            }
+            c.last_capture = t;
             self.capture_plugins();
         }
+        let stamp = (self.changes, self.history.revision());
         let Some(c) = self.collab.as_mut() else { return };
+        if !force && c.diffed == Some(stamp) && t - c.last_check < RECHECK_SECS {
+            return;
+        }
+        c.diffed = Some(stamp);
+        c.last_check = t;
+        self.project.assign_item_ids();
         let edits = diff(&c.seen, &self.project);
         if edits.is_empty() {
             return;
         }
-        c.seen = self.project.clone();
+        if !edits.iter().all(|e| e.clone().apply(&mut c.seen).is_ok()) {
+            c.seen.clone_from(&self.project);
+        }
         match &mut c.role {
             Role::Host { .. } => c.broadcast(&Msg::Edits { by: 0, edits, whole: true }),
             Role::Guest { pending, .. } => pending.push_back(Batch { sent: false, edits }),
@@ -475,7 +495,7 @@ impl State {
             }
         }
         p.keep_personal(&self.project);
-        c.seen = p.clone();
+        c.seen.clone_from(&p);
         let item = self.item.and_then(|r| self.item(r)).map(|i| i.id);
         self.project = p;
         self.refresh_refs(item);
@@ -540,8 +560,9 @@ impl State {
             conn.send(Msg::Refused { why: "a different version of daw".into() });
             return conn.close();
         }
-        self.send_changes(self.collab.as_ref().map_or(0.0, |c| c.now));
+        self.send_changes(self.collab.as_ref().map_or(0.0, |c| c.now), true);
         let Some(c) = self.collab.as_mut() else { return };
+        c.seen.name.clone_from(&self.project.name);
         let name = hello.name.clone();
         c.people.push(Person { peer, name: name.clone(), colour: colour(peer) });
         conn.send(Msg::Welcome { peer, next_id: self.project.first_id(peer as u64), project: Box::new(c.seen.clone()), people: c.people.clone() });
@@ -556,8 +577,7 @@ impl State {
         let Some(c) = self.collab.as_mut() else { return };
         if c.is_guest() {
             self.collab = None;
-            self.path = None;
-            self.history.touch();
+            self.left_as_guest();
             self.notice = Some(format!("The session ended ({why}). The project stays open here, unsaved"));
             return;
         }
@@ -588,6 +608,7 @@ impl State {
                 if path != local {
                     let _ = std::fs::rename(&path, &local);
                 }
+                c.proxy.arrived(&local);
                 self.media.retry(&local);
                 self.sync();
             }
@@ -678,7 +699,7 @@ impl State {
         mine.name = project.name.clone();
         mine.metronome = self.project.metronome;
         project.keep_personal(&mine);
-        c.seen = project.clone();
+        c.seen.clone_from(&project);
         c.status = format!("In {}'s session", c.person(0).map_or("the host", |p| p.name.as_str()));
         if let Role::Guest { base, .. } = &mut c.role {
             *base = Some(Box::new(project.clone()));
@@ -773,7 +794,6 @@ impl State {
     /// Send the level of anything recording here as it comes in.
     fn send_live(&mut self) {
         let recording = self.is_recording();
-        let midi = self.recording.as_ref().filter(|r| !r.stopping && !r.midi.is_empty()).map(|r| (r.from, r.midi.clone(), r.notes.clone()));
         let rate = self.media.rate().max(1) as f64;
         let Some(c) = self.collab.as_mut() else { return };
         if !c.ready() {
@@ -806,13 +826,13 @@ impl State {
             c.broadcast(&Msg::Live { by: c.me, track: take.track, start: take.start as f64 / rate, per: daw_engine::LIVE_FRAMES as f64 / rate, from, peaks: take.peaks[from..].to_vec() });
         }
         drop(live);
-        if let Some((start, tracks, notes)) = midi
-            && c.now - c.notes_sent >= NOTES_SECS
+        if c.now - c.notes_sent >= NOTES_SECS
+            && let Some(r) = self.recording.as_ref().filter(|r| !r.stopping && !r.midi.is_empty())
         {
             c.notes_sent = c.now;
-            for track in tracks {
+            for &track in &r.midi {
                 c.live_sent.entry(track).or_insert(0);
-                c.broadcast(&Msg::LiveNotes { by: c.me, track, start, notes: notes.clone() });
+                c.broadcast(&Msg::LiveNotes { by: c.me, track, start: r.from, notes: r.notes.clone() });
             }
         }
     }
@@ -941,6 +961,7 @@ pub fn scene(s: &mut State) {
             track.fx.push(slot);
         }
         c.proxy.have.insert(t, proto::Proxy { path, start: 0.0, length: 1.0, upto: 7, controls });
+        c.proxy.ready.insert(t);
     }
     c.follow = true;
     s.collab = Some(c);

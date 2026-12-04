@@ -231,7 +231,7 @@ pub fn render(s: &mut State) {
     let folder = std::env::temp_dir().join("Renders");
     for (name, files) in [("Demo song - master", 1), ("Demo song - stems", 6)] {
         let files = (0..files).map(|k| folder.join(format!("{name} {k}.wav"))).collect();
-        s.render_queue.push(crate::media::QueuedRender { name: name.into(), spec: spec.clone(), base: folder.join(name), project: s.project.clone(), files });
+        s.render_queue.push_back(crate::media::QueuedRender { name: name.into(), spec: spec.clone(), base: folder.join(name), project: s.project.clone(), files });
     }
     s.render_dialog = Some(crate::views::render::RenderDialog { spec, folder, stems: crate::views::render::Stems::All });
 }

@@ -23,7 +23,7 @@ pub fn run(o: &Options) -> Result<(), String> {
     let (project, clips, what) = match &o.project {
         Some(path) => {
             let p = daw_core::file::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let clips = load(&p, o.rate)?;
+            let clips = crate::render::clips(&p, o.rate, |path, e| Err(format!("{}: {e}", path.display())))?;
             let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
             (p, clips, name)
         }
@@ -61,22 +61,6 @@ pub fn run(o: &Options) -> Result<(), String> {
         println!("(a debug build: use a release build for numbers worth comparing)");
     }
     Ok(())
-}
-
-/// Every audio file the project plays, decoded at `rate`, and stretched where it's stretched.
-fn load(p: &Project, rate: u32) -> Result<HashMap<PathBuf, Arc<Clip>>, String> {
-    let mut clips = HashMap::new();
-    for path in p.media() {
-        if !clips.contains_key(path) {
-            let c = daw_media::decode(path, rate).map_err(|e| format!("{}: {e}", path.display()))?;
-            clips.insert(path.to_path_buf(), Arc::new(c));
-        }
-    }
-    for item in p.tracks.iter().flat_map(|t| &t.items) {
-        let (Some(warp), Some(key), Some(source)) = (item.warp(), item.audio_key(), item.audio_path().and_then(|p| clips.get(p).cloned())) else { continue };
-        clips.entry(key.clone()).or_insert_with(|| Arc::new(daw_media::stretch(&source, &warp, key, &|_| {})));
-    }
-    Ok(clips)
 }
 
 /// A busy mix: audio tracks with a chain each, in folders with bus compression, synths playing

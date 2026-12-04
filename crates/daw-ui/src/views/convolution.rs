@@ -68,12 +68,7 @@ impl State {
 }
 
 fn pick(s: &mut State, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
-    let options = rune_ui::FileDialogOptions {
-        title: "Impulse response".into(),
-        directory: s.browser.dir.clone(),
-        filters: vec![("Audio".into(), daw_media::AUDIO_EXTENSIONS.iter().map(|e| e.to_string()).collect())],
-        ..rune_ui::FileDialogOptions::default()
-    };
+    let options = s.audio_file_options("Impulse response");
     tx.open_file(options, move |s: &mut State, r, _| {
         if let Some(path) = s.chosen(r)
             && let Err(e) = s.set_impulse(owner, slot, &path)

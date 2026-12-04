@@ -51,6 +51,11 @@ pub struct Spectral {
     keyed: bool,
 }
 
+/// A Hann window of `n` points, for FFT frames.
+pub fn hann(n: usize) -> Vec<f32> {
+    (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect()
+}
+
 impl Spectral {
     pub fn new(rate: f32) -> Spectral {
         let n = 2048 * ((rate / 48_000.0).round() as usize).max(1).next_power_of_two();
@@ -59,7 +64,7 @@ impl Spectral {
         let fft = planner.plan_fft_forward(n);
         let ifft = planner.plan_fft_inverse(n);
         let scratch = vec![C::default(); fft.get_inplace_scratch_len().max(ifft.get_inplace_scratch_len())];
-        let window = (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect();
+        let window = hann(n);
         let band = || Band {
             on: false,
             keyed: false,

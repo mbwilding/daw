@@ -62,31 +62,6 @@ pub fn fader<S: 'static>(key: &str, db: f32, height: f32, color: Color, aria: &s
     drag(body, top, |start, d| scale::top_to_db((start + d.dy / d.h.max(1.0)).clamp(0.0, 1.0)), db, on)
 }
 
-/// A compact fader for docked strips.
-pub fn mini_fader<S: 'static>(key: &str, db: f32, height: f32, color: Color, aria: &str, on: impl Fn(&mut S, f32, Gesture) + 'static) -> El {
-    let on: OnChange<S, f32> = Rc::new(on);
-    let top = scale::db_to_top(db);
-    let y = top * height;
-    let (step, reset) = (on.clone(), on.clone());
-    let body = el()
-        .key(key)
-        .grow(1.0)
-        .h(height)
-        .role("slider")
-        .focusable(true)
-        .label(format!("{aria} {}", scale::db_text(db)))
-        .child(el().absolute(0.0, 0.0).w_full().h(height).center().child(el().w(3.0).h_full().radius(2.0).fill(fg(0.08))))
-        .child(el().absolute(0.0, y).w_full().h(height - y).center().child(el().w(3.0).h_full().radius(2.0).fill(color.alpha(0.55))))
-        .child(
-            el().absolute(0.0, y - 7.0).w_full().h(14.0).center().child(
-                row().size(26.0, 14.0).radius(4.0).gradient(THUMB_TOP(), KNOB()).border(1.0, fg(0.25)).center().child(el().w(16.0).h(2.0).fill(color).box_shadow(glow(color, 5.0, 1.0))),
-            ),
-        )
-        .on_step(move |s: &mut S, delta, _| step(s, (db.max(-60.0) + delta as f32 * 0.5).min(daw_core::mix::MAX_DB), Gesture::Step))
-        .on_double_press(move |s: &mut S| reset(s, 0.0, Gesture::Step));
-    drag(body, top, |start, d| scale::top_to_db((start + d.dy / d.h.max(1.0)).clamp(0.0, 1.0)), db, on)
-}
-
 fn arc(a0: f32, a1: f32, r: f32) -> Vec<[f32; 2]> {
     (0..=32)
         .map(|k| {
@@ -148,4 +123,32 @@ pub fn drag_number<S: 'static>(key: &str, value: f64, r: NumberRange, face: El, 
         .on_step(move |s: &mut S, delta, _| step(s, (value + delta as f64).clamp(min, max), Gesture::Step))
         .on_double_press(move |s: &mut S| reset(s, reset_to, Gesture::Step));
     drag(body, value as f32, move |start, d| ((start as f64 - d.dy as f64 * per_point).clamp(min, max) * 100.0).round() / 100.0, value, on)
+}
+
+/// The face of a dragged value: its name over its value, on a tile `w` wide.
+pub fn value_tile(label: impl Into<String>, value: impl Into<String>, w: f32) -> El {
+    rune_ui::col()
+        .w(w)
+        .gap(3.0)
+        .py(6.0)
+        .px(6.0)
+        .radius(8.0)
+        .fill(fg(0.035))
+        .border(1.0, fg(0.07))
+        .hover_fill(fg(0.07))
+        .child(rune_ui::text(label).font(TINY).color(FAINT()).truncate())
+        .child(rune_ui::text(value).font(MONO).color(TEXT()).truncate())
+}
+
+/// The face of a dial: its name, `arc` drawn in a 32 point square, and its value.
+pub fn dial_face(label: impl Into<String>, arc: Shape, value: impl Into<String>) -> El {
+    rune_ui::col()
+        .gap(3.0)
+        .py(6.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(fg(0.04))
+        .child(rune_ui::text(label).font(TINY).color(FAINT()))
+        .child(canvas(arc.view_box(32.0, 32.0)).size(32.0, 32.0))
+        .child(rune_ui::text(value).font(MONO).color(TEXT()))
 }

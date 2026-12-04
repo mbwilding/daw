@@ -58,38 +58,16 @@ fn mins(secs: f64) -> String {
 }
 
 fn card(title: &str, body: El) -> El {
-    let card = col()
-        .key("collab")
-        .w(520.0)
-        .padding(20.0)
-        .gap(14.0)
-        .radius(14.0)
-        .fill(PANEL().alpha(0.97))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label(title.to_string())
-        .on_press(|_: &mut State| {})
-        .child(text(title.to_string()).font(TITLE).color(TEXT()))
-        .child(body);
-    el().key("collab-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.collab_dialog = None).child(card)
+    let card = kit::dialog::<State>("collab", title, 520.0, 20.0).gap(14.0).child(text(title.to_string()).font(TITLE).color(TEXT())).child(body);
+    kit::scrim("collab-scrim", card, close)
+}
+
+fn close(s: &mut State) {
+    s.collab_dialog = None;
 }
 
 fn field(label: &str, input: El) -> El {
     col().w_full().gap(6.0).child(kit::label(label)).child(row().w_full().child(input))
-}
-
-fn check(key: &str, label: &str, on: bool) -> El {
-    row()
-        .key(key.to_string())
-        .gap(8.0)
-        .py(4.0)
-        .center_y()
-        .role("checkbox")
-        .checked(on)
-        .label(label.to_string())
-        .child(el().w(16.0).h(16.0).radius(4.0).center().fill(if on { CYAN() } else { fg(0.04) }).border(1.0, if on { CYAN() } else { fg(0.25) }).children(on.then(|| text("✓").font(SMALL).color(BG()))))
-        .child(text(label.to_string()).font(SMALL).color(TEXT_2()))
 }
 
 pub fn view(s: &State, d: &Dialog) -> El {
@@ -129,7 +107,7 @@ fn setup(s: &State, d: &Dialog) -> El {
         body = body.child(text(e).font(SMALL).color(AMBER_TEXT()).wrap());
     }
     let go = kit::text_button("collab-go", if d.join { "Join" } else { "Start hosting" }, Some(CYAN())).on_press(|s: &mut State| s.collab_go());
-    body = body.child(row().w_full().gap(10.0).child(el().grow(1.0)).child(kit::text_button("collab-cancel", "Cancel", None).on_press(|s: &mut State| s.collab_dialog = None)).child(go));
+    body = body.child(kit::dialog_actions([kit::cancel("collab-cancel", close), go]));
     card("Collaborate", body)
 }
 
@@ -202,7 +180,7 @@ fn people(s: &State, c: &crate::collab::Collab) -> El {
     }
     let mut actions = row().w_full().gap(10.0).center_y();
     if c.is_guest() {
-        actions = actions.child(check("collab-follow", "Follow the host's playback", c.follow).on_press(|s: &mut State| {
+        actions = actions.child(kit::field::check("collab-follow", "Follow the host's playback", c.follow).on_press(|s: &mut State| {
             if let Some(c) = s.collab.as_mut() {
                 c.follow = !c.follow;
             }
@@ -218,7 +196,7 @@ fn people(s: &State, c: &crate::collab::Collab) -> El {
             s.leave_session();
             s.collab_dialog = None;
         }))
-        .child(kit::text_button("collab-close", "Close", None).on_press(|s: &mut State| s.collab_dialog = None));
+        .child(kit::text_button("collab-close", "Close", None).on_press(close));
     card(&title, body.child(actions))
 }
 

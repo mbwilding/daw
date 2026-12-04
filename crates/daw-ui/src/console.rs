@@ -26,14 +26,11 @@ static LINES: Mutex<VecDeque<Line>> = Mutex::new(VecDeque::new());
 static COUNT: AtomicU64 = AtomicU64::new(0);
 static LOGGER: std::sync::OnceLock<Logger> = std::sync::OnceLock::new();
 
+/// The levels, worst first, as lines name them.
+pub const LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
+
 fn level(l: log::Level) -> &'static str {
-    match l {
-        log::Level::Error => "error",
-        log::Level::Warn => "warn",
-        log::Level::Info => "info",
-        log::Level::Debug => "debug",
-        log::Level::Trace => "trace",
-    }
+    LEVELS[l as usize - 1]
 }
 
 impl log::Log for Logger {
@@ -78,19 +75,27 @@ pub fn count() -> u64 {
 /// The latest `limit` lines at `level` or worse whose text or source holds `filter`, oldest
 /// first.
 pub fn lines(limit: usize, level: Option<&str>, filter: &str) -> Vec<Line> {
-    let rank = |l: &str| ["error", "warn", "info", "debug", "trace"].iter().position(|x| *x == l).unwrap_or(4);
+    let rank = |l: &str| LEVELS.iter().position(|x| *x == l).unwrap_or(4);
     let most = level.map_or(4, rank);
     let filter = filter.to_lowercase();
     let lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<Line> = lines
         .iter()
         .rev()
-        .filter(|l| rank(l.level) <= most && (filter.is_empty() || l.text.to_lowercase().contains(&filter) || l.source.contains(&filter)))
+        .filter(|l| rank(l.level) <= most && (filter.is_empty() || holds_lower(&l.text, &filter) || l.source.contains(&filter)))
         .take(limit)
         .cloned()
         .collect();
     out.reverse();
     out
+}
+
+/// Whether `text`, lowercased, holds `lower`.
+fn holds_lower(text: &str, lower: &str) -> bool {
+    text.char_indices().any(|(i, _)| {
+        let mut rest = text[i..].chars().flat_map(char::to_lowercase);
+        lower.chars().all(|c| rest.next() == Some(c))
+    })
 }
 
 pub fn clear() {
@@ -106,4 +111,15 @@ pub struct Stats {
     pub dropouts: u64,
     pub generation: u64,
     pub frame_ms: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_filter_ignores_case() {
+        assert!(super::holds_lower("Plugin FAILED to load", "failed to"));
+        assert!(super::holds_lower("ÄBC", "äb"));
+        assert!(!super::holds_lower("Plugin", "plugins"));
+        assert_eq!(super::level(log::Level::Warn), "warn");
+    }
 }

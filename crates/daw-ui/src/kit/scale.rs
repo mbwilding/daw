@@ -44,6 +44,11 @@ pub fn db_text(db: f32) -> String {
     if !db.is_finite() || db <= -100.0 { "−∞".into() } else if db.abs() < 0.05 { "0.0".into() } else { format!("{db:+.1}").replace('-', "−") }
 }
 
+/// A level with its sign and unit, such as "+1.5 dB".
+pub fn db_unit(db: f32) -> String {
+    format!("{db:+.1} dB")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

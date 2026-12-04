@@ -19,12 +19,12 @@ pub fn segmented<S: 'static, T: Copy + PartialEq + 'static>(items: &[(T, &str)],
 /// A row of panel tabs with a trailing slot.
 pub fn tab_bar<S: 'static, T: Copy + PartialEq + 'static>(items: &[(T, &str)], current: impl Into<Option<T>>, pick: fn(&mut S, T)) -> El {
     let current = current.into();
-    row().gap(2.0).role("tablist").children(items.iter().map(|&(value, name)| {
-        let on = Some(value) == current;
-        let mut tab = row().h(34.0).px(14.0).gap(7.0).center_y().radius(9.0).role("tab").focusable(true).label(name).hover_fill(fg(0.04)).on_press(move |s: &mut S| pick(s, value));
-        if on {
-            tab = tab.fill(fg(0.06)).child(dot(CYAN(), 7.0));
-        }
-        tab.child(text(name).font(SMALL).color(if on { TEXT() } else { DIM() }))
-    }))
+    row().gap(2.0).role("tablist").children(items.iter().map(|&(value, name)| tab(name, Some(value) == current).on_press(move |s: &mut S| pick(s, value))))
+}
+
+/// One panel tab, lit while `on`, for a caller to give its handlers.
+pub fn tab(name: &str, on: bool) -> El {
+    let tab = row().h(34.0).px(14.0).gap(7.0).center_y().radius(9.0).role("tab").focusable(true).label(name).hover_fill(fg(0.04));
+    let tab = if on { tab.fill(fg(0.06)).child(dot(CYAN(), 7.0)) } else { tab };
+    tab.child(text(name).font(SMALL).color(if on { TEXT() } else { DIM() }))
 }

@@ -1,4 +1,5 @@
-use crate::project::{Input, Item, ItemId, Marker, Output, Project, Rgb, Source, Track, TrackId};
+use crate::mix::{clamp_db, clamp_pan};
+use crate::project::{FxSlot, Input, Item, ItemId, Marker, Output, Project, Rgb, Source, Track, TrackId};
 use crate::tempo::{MAX_BPM, MIN_BPM};
 
 /// A change to the project, undone as one step.
@@ -92,6 +93,13 @@ pub enum Scope {
 }
 
 impl Edit {
+    /// The variant's name, as the edit's JSON keys it, read from its serialisation without
+    /// building it.
+    pub fn name(&self) -> &'static str {
+        use serde::Serialize;
+        self.serialize(VariantName).err().map_or("Edit", |n| n.0)
+    }
+
     /// Whether everyone in a session gets this edit. A batch is shared if any of it is.
     pub fn scope(&self) -> Scope {
         match self {
@@ -133,16 +141,103 @@ impl Edit {
             | Edit::SetMarkers { .. }
             | Edit::SetLoop { .. } => Scope::Shared,
             Edit::Batch(steps) => {
-                let scopes: Vec<Scope> = steps.iter().map(Edit::scope).collect();
-                if scopes.contains(&Scope::Shared) || scopes.is_empty() {
-                    Scope::Shared
-                } else if scopes.contains(&Scope::Personal) {
-                    Scope::Personal
-                } else {
-                    Scope::Machine
-                }
+                let rank = |s: &Scope| match s {
+                    Scope::Machine => 0,
+                    Scope::Personal => 1,
+                    Scope::Shared => 2,
+                };
+                steps.iter().map(Edit::scope).max_by_key(rank).unwrap_or(Scope::Shared)
             }
         }
+    }
+}
+
+/// A serializer that stops at an enum's variant, giving its name as the error.
+struct VariantName;
+
+#[derive(Debug)]
+struct Named(&'static str);
+
+impl std::fmt::Display for Named {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Named {}
+
+impl serde::ser::Error for Named {
+    fn custom<T: std::fmt::Display>(_: T) -> Self {
+        Named("Edit")
+    }
+}
+
+macro_rules! not_a_variant {
+    ($($f:ident($($t:ty),*) -> $r:ty;)*) => {
+        $(fn $f(self, $(_: $t),*) -> Result<$r, Named> {
+            Err(Named("Edit"))
+        })*
+    };
+}
+
+impl serde::Serializer for VariantName {
+    type Ok = ();
+    type Error = Named;
+    type SerializeSeq = serde::ser::Impossible<(), Named>;
+    type SerializeTuple = serde::ser::Impossible<(), Named>;
+    type SerializeTupleStruct = serde::ser::Impossible<(), Named>;
+    type SerializeTupleVariant = serde::ser::Impossible<(), Named>;
+    type SerializeMap = serde::ser::Impossible<(), Named>;
+    type SerializeStruct = serde::ser::Impossible<(), Named>;
+    type SerializeStructVariant = serde::ser::Impossible<(), Named>;
+
+    not_a_variant! {
+        serialize_bool(bool) -> ();
+        serialize_i8(i8) -> ();
+        serialize_i16(i16) -> ();
+        serialize_i32(i32) -> ();
+        serialize_i64(i64) -> ();
+        serialize_u8(u8) -> ();
+        serialize_u16(u16) -> ();
+        serialize_u32(u32) -> ();
+        serialize_u64(u64) -> ();
+        serialize_f32(f32) -> ();
+        serialize_f64(f64) -> ();
+        serialize_char(char) -> ();
+        serialize_str(&str) -> ();
+        serialize_bytes(&[u8]) -> ();
+        serialize_none() -> ();
+        serialize_unit() -> ();
+        serialize_unit_struct(&'static str) -> ();
+        serialize_seq(Option<usize>) -> Self::SerializeSeq;
+        serialize_tuple(usize) -> Self::SerializeTuple;
+        serialize_tuple_struct(&'static str, usize) -> Self::SerializeTupleStruct;
+        serialize_map(Option<usize>) -> Self::SerializeMap;
+        serialize_struct(&'static str, usize) -> Self::SerializeStruct;
+    }
+
+    fn serialize_some<T: ?Sized + serde::Serialize>(self, _: &T) -> Result<(), Named> {
+        Err(Named("Edit"))
+    }
+
+    fn serialize_newtype_struct<T: ?Sized + serde::Serialize>(self, _: &'static str, _: &T) -> Result<(), Named> {
+        Err(Named("Edit"))
+    }
+
+    fn serialize_unit_variant(self, _: &'static str, _: u32, variant: &'static str) -> Result<(), Named> {
+        Err(Named(variant))
+    }
+
+    fn serialize_newtype_variant<T: ?Sized + serde::Serialize>(self, _: &'static str, _: u32, variant: &'static str, _: &T) -> Result<(), Named> {
+        Err(Named(variant))
+    }
+
+    fn serialize_tuple_variant(self, _: &'static str, _: u32, variant: &'static str, _: usize) -> Result<Self::SerializeTupleVariant, Named> {
+        Err(Named(variant))
+    }
+
+    fn serialize_struct_variant(self, _: &'static str, _: u32, variant: &'static str, _: usize) -> Result<Self::SerializeStructVariant, Named> {
+        Err(Named(variant))
     }
 }
 
@@ -183,6 +278,29 @@ fn comp_pieces(item: &Item, take: usize, (a, b): (f64, f64)) -> Vec<Item> {
     pieces.push(mid);
     pieces.extend(right);
     pieces
+}
+
+/// The edits that put `pieces` where item `index` of `track` is: the first in its place, the
+/// rest after it.
+fn replace_item(track: TrackId, index: usize, pieces: Vec<Item>, edits: &mut Vec<Edit>) {
+    for (k, item) in pieces.into_iter().enumerate() {
+        let (index, item) = (index + k, Box::new(item));
+        edits.push(if k == 0 { Edit::SetItem { track, index, item } } else { Edit::InsertItem { track, index, item } });
+    }
+}
+
+/// Take the entry whose `key` is `id` out of `list`, and say where it was.
+fn take_by<T, K: PartialEq>(list: &mut Vec<T>, id: K, key: impl Fn(&T) -> K) -> Option<(usize, T)> {
+    let k = list.iter().position(|x| key(x) == id)?;
+    Some((k, list.remove(k)))
+}
+
+/// The effect chain of a track, or of the master with `None`.
+fn chain_mut(p: &mut Project, owner: Option<TrackId>) -> Result<&mut Vec<FxSlot>, EditError> {
+    Ok(match owner {
+        Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx,
+        None => &mut p.master.fx,
+    })
 }
 
 impl Edit {
@@ -254,49 +372,52 @@ impl Edit {
     pub fn move_marker(project: &Project, index: usize, position: f64) -> Option<Edit> {
         let mut marker = project.markers.get(index)?.clone();
         marker.position = position.max(0.0);
-        let mut rest = project.markers.clone();
-        rest.remove(index);
-        let to = rest.partition_point(|m| m.position <= marker.position);
+        let to = project.markers.partition_point(|m| m.position <= marker.position);
+        let to = if to > index { to - 1 } else { to };
         Some(Edit::Batch(vec![Edit::RemoveMarker { index }, Edit::InsertMarker { index: to, marker }]))
     }
 
     /// Replace item `index` on `track` with `item`. When its MIDI is pooled, every take in the
     /// pool gets the same notes and controllers.
     pub fn set_item(p: &Project, track: TrackId, index: usize, item: Item) -> Option<Edit> {
-        let pool = item.pool();
-        if pool.is_none() {
+        let (Some(pool), Some(notes)) = (item.pool(), item.notes()) else {
             p.track(track)?.items.get(index)?;
             return Some(Edit::SetItem { track, index, item: Box::new(item) });
-        }
-        let (notes, cc, expr) = (item.notes().map(<[_]>::to_vec), item.cc().to_vec(), item.expression().to_vec());
+        };
+        let (cc, expr) = (item.cc(), item.expression());
+        let pooled = |take: &crate::project::Take| matches!(take.source, Source::Midi { pool: Some(q), .. } if q == pool);
         let mut edits = Vec::new();
+        let mut mine = None;
         for t in &p.tracks {
-            let mut items = t.items.clone();
-            let mut changed = false;
             if t.id == track {
-                *items.get_mut(index)? = item.clone();
-                changed = true;
+                t.items.get(index)?;
             }
-            if let (Some(pool), Some(notes)) = (pool, &notes) {
-                for (k, other) in items.iter_mut().enumerate() {
-                    if t.id == track && k == index {
-                        continue;
-                    }
-                    for take in &mut other.takes {
-                        if let Source::Midi { notes: n, cc: c, pool: Some(q), expression: x } = &mut take.source
-                            && *q == pool
-                        {
-                            *n = notes.clone();
-                            *c = cc.clone();
-                            *x = expr.clone();
-                            changed = true;
-                        }
+            for (k, other) in t.items.iter().enumerate() {
+                if t.id == track && k == index {
+                    mine = Some(edits.len());
+                    continue;
+                }
+                if !other.takes.iter().any(pooled) {
+                    continue;
+                }
+                let mut other = other.clone();
+                for take in &mut other.takes {
+                    if let Source::Midi { notes: n, cc: c, pool: Some(q), expression: x } = &mut take.source
+                        && *q == pool
+                    {
+                        n.clear();
+                        n.extend_from_slice(notes);
+                        c.clear();
+                        c.extend_from_slice(cc);
+                        x.clear();
+                        x.extend_from_slice(expr);
                     }
                 }
+                edits.push(Edit::SetItem { track: t.id, index: k, item: Box::new(other) });
             }
-            if changed {
-                edits.push(Edit::SetItems { track: t.id, items });
-            }
+        }
+        if let Some(k) = mine {
+            edits.insert(k, Edit::SetItem { track, index, item: Box::new(item) });
         }
         Some(if edits.len() == 1 { edits.pop().expect("one edit") } else { Edit::Batch(edits) })
     }
@@ -312,9 +433,7 @@ impl Edit {
             if let Some(Source::Midi { pool, .. }) = original.takes.get_mut(original.active_take).map(|t| &mut t.source) {
                 *pool = Some(id);
             }
-            let mut items = t.items.clone();
-            items[index] = original.clone();
-            edits.push(Edit::SetItems { track, items });
+            edits.push(Edit::SetItem { track, index, item: Box::new(original.clone()) });
         }
         let mut copy = original.clone();
         copy.id = ItemId(0);
@@ -330,14 +449,13 @@ impl Edit {
     /// Make `take` play for the part of item `index` between `a` and `b`, splitting it there;
     /// without an overlap, for the whole item.
     pub fn comp(p: &Project, track: TrackId, index: usize, take: usize, span: (f64, f64)) -> Option<Edit> {
-        let t = p.track(track)?;
-        let item = t.items.get(index)?;
+        let item = p.track(track)?.items.get(index)?;
         if take >= item.takes.len() {
             return None;
         }
-        let mut items = t.items.clone();
-        items.splice(index..=index, comp_pieces(item, take, span));
-        Some(Edit::SetItems { track, items })
+        let mut edits = Vec::new();
+        replace_item(track, index, comp_pieces(item, take, span), &mut edits);
+        Some(Edit::Batch(edits))
     }
 
     /// Make `take` play between `a` and `b` on every item of the track that has it, splitting
@@ -345,42 +463,49 @@ impl Edit {
     pub fn comp_span(p: &Project, track: TrackId, take: usize, (a, b): (f64, f64)) -> Option<Edit> {
         let t = p.track(track)?;
         let (a, b) = (a.min(b), a.max(b));
-        let mut changed = false;
-        let items = t
-            .items
-            .iter()
-            .flat_map(|item| {
-                if take < item.takes.len() && item.position < b && a < item.end() {
-                    let pieces = comp_pieces(item, take, (a, b));
-                    changed |= pieces.len() != 1 || pieces[0].active_take != item.active_take;
-                    pieces
-                } else {
-                    vec![item.clone()]
+        let mut edits = Vec::new();
+        let mut at = 0;
+        for item in &t.items {
+            let mut n = 1;
+            if take < item.takes.len() && item.position < b && a < item.end() {
+                let pieces = comp_pieces(item, take, (a, b));
+                n = pieces.len();
+                if n != 1 || pieces[0].active_take != item.active_take {
+                    replace_item(track, at, pieces, &mut edits);
                 }
-            })
-            .collect();
-        changed.then_some(Edit::SetItems { track, items })
+            }
+            at += n;
+        }
+        (!edits.is_empty()).then_some(Edit::Batch(edits))
     }
 
     /// Split every item on `track` that crosses any of `at`, as one step.
     pub fn split_items(project: &Project, track: TrackId, at: &[f64]) -> Option<Edit> {
-        let mut items = project.track(track)?.items.clone();
-        let mut changed = false;
-        for &cut in at {
-            let mut next = Vec::with_capacity(items.len() + 1);
-            for item in items {
-                match item.split(cut) {
-                    Some((left, right)) => {
-                        next.push(left);
-                        next.push(right);
-                        changed = true;
-                    }
-                    None => next.push(item),
+        let mut edits = Vec::new();
+        let mut index = 0;
+        for item in &project.track(track)?.items {
+            let mut pieces: Vec<Item> = Vec::new();
+            for &cut in at {
+                if pieces.is_empty() {
+                    pieces.extend(item.split(cut).into_iter().flat_map(|(l, r)| [l, r]));
+                    continue;
                 }
+                let mut next = Vec::with_capacity(pieces.len() + 1);
+                for piece in pieces {
+                    match piece.split(cut) {
+                        Some((left, right)) => next.extend([left, right]),
+                        None => next.push(piece),
+                    }
+                }
+                pieces = next;
             }
-            items = next;
+            let n = pieces.len().max(1);
+            if !pieces.is_empty() {
+                replace_item(track, index, pieces, &mut edits);
+            }
+            index += n;
         }
-        changed.then_some(Edit::SetItems { track, items })
+        (!edits.is_empty()).then_some(Edit::Batch(edits))
     }
 
     /// Apply to `project` and return the edit that reverts it.
@@ -408,8 +533,8 @@ impl Edit {
                 p.tracks.insert(index.min(p.tracks.len()), track);
                 Edit::MoveTrack { id, index: from }
             }
-            Edit::Volume { id, db } => swap(p, id, |t| &mut t.volume_db, db.clamp(crate::mix::MIN_DB, crate::mix::MAX_DB), |id, db| Edit::Volume { id, db })?,
-            Edit::Pan { id, pan } => swap(p, id, |t| &mut t.pan, pan.clamp(-1.0, 1.0), |id, pan| Edit::Pan { id, pan })?,
+            Edit::Volume { id, db } => swap(p, id, |t| &mut t.volume_db, clamp_db(db), |id, db| Edit::Volume { id, db })?,
+            Edit::Pan { id, pan } => swap(p, id, |t| &mut t.pan, clamp_pan(pan), |id, pan| Edit::Pan { id, pan })?,
             Edit::Mute { id, on } => swap(p, id, |t| &mut t.mute, on, |id, on| Edit::Mute { id, on })?,
             Edit::Mono { id, on } => swap(p, id, |t| &mut t.mono, on, |id, on| Edit::Mono { id, on })?,
             Edit::Solo { id, on } => swap(p, id, |t| &mut t.solo, on, |id, on| Edit::Solo { id, on })?,
@@ -451,8 +576,8 @@ impl Edit {
                     if s.to == id || p.feeds(s.to, id) {
                         return Err(EditError::Cycle);
                     }
-                    s.level_db = s.level_db.clamp(crate::mix::MIN_DB, crate::mix::MAX_DB);
-                    s.pan = s.pan.clamp(-1.0, 1.0);
+                    s.level_db = clamp_db(s.level_db);
+                    s.pan = clamp_pan(s.pan);
                     if !kept.iter().any(|k| k.to == s.to) {
                         kept.push(s);
                     }
@@ -468,12 +593,8 @@ impl Edit {
                 }
                 swap(p, id, |t| &mut t.parent, parent, |id, parent| Edit::Parent { id, parent })?
             }
-            Edit::SetFx { owner, fx } => {
-                let chain = match owner {
-                    Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx,
-                    None => &mut p.master.fx,
-                };
-                let mut fx = fx;
+            Edit::SetFx { owner, mut fx } => {
+                let chain = chain_mut(p, owner)?;
                 let first = chain.iter().chain(&fx).map(|s| s.id).max().unwrap_or(0) + 1;
                 for (id, s) in (first..).zip(fx.iter_mut().filter(|s| s.id == 0)) {
                     s.id = id;
@@ -482,11 +603,11 @@ impl Edit {
                 Edit::SetFx { owner, fx: std::mem::replace(chain, fx) }
             }
             Edit::MasterVolume { db } => {
-                let old = std::mem::replace(&mut p.master.volume_db, db.clamp(crate::mix::MIN_DB, crate::mix::MAX_DB));
+                let old = std::mem::replace(&mut p.master.volume_db, clamp_db(db));
                 Edit::MasterVolume { db: old }
             }
             Edit::MasterPan { pan } => {
-                let old = std::mem::replace(&mut p.master.pan, pan.clamp(-1.0, 1.0));
+                let old = std::mem::replace(&mut p.master.pan, clamp_pan(pan));
                 Edit::MasterPan { pan: old }
             }
             Edit::SetTempo { tempo } => {
@@ -547,7 +668,10 @@ impl Edit {
                 }
                 Edit::InsertItem { track, index, item: Box::new(items.remove(index)) }
             }
-            Edit::SetItem { track, index, item } => {
+            Edit::SetItem { track, index, mut item } => {
+                if item.id.0 == 0 {
+                    item.id = p.alloc_item();
+                }
                 let items = &mut p.track_mut(track).ok_or(EditError::NoTrack(track))?.items;
                 let slot = items.get_mut(index).ok_or(EditError::NoItem(track, index))?;
                 Edit::SetItem { track, index, item: Box::new(std::mem::replace(slot, *item)) }
@@ -586,29 +710,27 @@ impl Edit {
                 if item.id.0 == 0 {
                     item.id = p.alloc_item();
                 }
-                p.note_id(item.id.0);
+                let id = item.id;
+                p.note_id(id.0);
                 let items = &mut p.track_mut(track).ok_or(EditError::NoTrack(track))?.items;
-                let old = items.iter().position(|i| i.id == item.id).map(|k| (k, items.remove(k)));
-                items.insert(index.min(items.len()), *item.clone());
+                let old = take_by(items, id, |i| i.id);
+                items.insert(index.min(items.len()), *item);
                 match old {
                     Some((k, was)) => Edit::PutItem { track, index: k, item: Box::new(was) },
-                    None => Edit::DropItem { track, id: item.id },
+                    None => Edit::DropItem { track, id },
                 }
             }
             Edit::DropItem { track, id } => {
                 let items = &mut p.track_mut(track).ok_or(EditError::NoTrack(track))?.items;
-                let k = items.iter().position(|i| i.id == id).ok_or_else(|| EditError::Invalid(format!("no item {} on that track", id.0)))?;
-                Edit::PutItem { track, index: k, item: Box::new(items.remove(k)) }
+                let (index, was) = take_by(items, id, |i| i.id).ok_or_else(|| EditError::Invalid(format!("no item {} on that track", id.0)))?;
+                Edit::PutItem { track, index, item: Box::new(was) }
             }
             Edit::PutSlot { owner, index, mut slot } => {
-                let chain = match owner {
-                    Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx,
-                    None => &mut p.master.fx,
-                };
+                let chain = chain_mut(p, owner)?;
                 if slot.id == 0 {
                     slot.id = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
                 }
-                let old = chain.iter().position(|s| s.id == slot.id).map(|k| (k, chain.remove(k)));
+                let old = take_by(chain, slot.id, |s| s.id);
                 if let Some((_, was)) = &old
                     && let (Some(o), Some(n)) = (&was.plugin, slot.plugin.as_mut())
                     && o.id == n.id
@@ -623,12 +745,8 @@ impl Edit {
                 }
             }
             Edit::DropSlot { owner, id } => {
-                let chain = match owner {
-                    Some(t) => &mut p.track_mut(t).ok_or(EditError::NoTrack(t))?.fx,
-                    None => &mut p.master.fx,
-                };
-                let k = chain.iter().position(|s| s.id == id).ok_or_else(|| EditError::Invalid(format!("no effect {id} in that chain")))?;
-                Edit::PutSlot { owner, index: k, slot: Box::new(chain.remove(k)) }
+                let (index, was) = take_by(chain_mut(p, owner)?, id, |s| s.id).ok_or_else(|| EditError::Invalid(format!("no effect {id} in that chain")))?;
+                Edit::PutSlot { owner, index, slot: Box::new(was) }
             }
             Edit::SetMarkers { mut markers } => {
                 markers.sort_by(|a, b| a.position.total_cmp(&b.position));
@@ -708,20 +826,22 @@ impl History {
         self.undo.push((label.into(), edit));
     }
 
-    pub fn undo(&mut self, p: &mut Project) -> Option<String> {
+    /// Undo the last step, giving its name.
+    pub fn undo(&mut self, p: &mut Project) -> Option<&str> {
         let (label, edit) = self.undo.pop()?;
         let redo = edit.apply(p).ok()?;
-        self.redo.push((label.clone(), redo));
+        self.redo.push((label, redo));
         self.revision += 1;
-        Some(label)
+        self.redo_label()
     }
 
-    pub fn redo(&mut self, p: &mut Project) -> Option<String> {
+    /// Redo the last step undone, giving its name.
+    pub fn redo(&mut self, p: &mut Project) -> Option<&str> {
         let (label, edit) = self.redo.pop()?;
         let undo = edit.apply(p).ok()?;
-        self.undo.push((label.clone(), undo));
+        self.undo.push((label, undo));
         self.revision += 1;
-        Some(label)
+        self.undo_label()
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -762,6 +882,15 @@ mod tests {
             p.tracks.push(t);
         }
         p
+    }
+
+    #[test]
+    fn an_edit_is_named_as_its_json_keys_it() {
+        let id = TrackId(1);
+        for e in [Edit::Volume { id, db: -3.0 }, Edit::Batch(Vec::new()), Edit::RemoveTrack { id }] {
+            let json = serde_json::to_value(&e).unwrap();
+            assert_eq!(json.as_object().and_then(|o| o.keys().next()).map(String::as_str), Some(e.name()));
+        }
     }
 
     #[test]
@@ -812,7 +941,7 @@ mod tests {
         h.apply(&mut p, "Solo", Edit::Solo { id: b, on: true }).unwrap();
         h.apply(&mut p, "Volume", Edit::Volume { id: b, db: -6.0 }).unwrap();
         h.squash(depth, "Both");
-        assert_eq!(h.undo(&mut p).as_deref(), Some("Both"));
+        assert_eq!(h.undo(&mut p), Some("Both"));
         assert!(p.tracks[0].mute && !p.tracks[1].solo && p.tracks[1].volume_db == 0.0);
         h.redo(&mut p);
         assert!(p.tracks[1].solo && p.tracks[1].volume_db == -6.0);
@@ -907,6 +1036,11 @@ mod tests {
         t.items[0].fade_in = 3.5;
         let (fi, fo) = t.fades(0);
         assert!((fi + fo - 4.0).abs() < 1e-9 && fi > fo);
+        t.items.push(Item::audio("d.wav", 0.5, 2.0));
+        t.items.push(Item { muted: true, ..Item::audio("e.wav", 5.0, 3.0) });
+        t.items.push(Item::audio("f.wav", 6.5, 2.0));
+        let one_by_one: Vec<_> = (0..t.items.len()).map(|k| t.fades(k)).collect();
+        assert_eq!(t.fades_all(), one_by_one, "a sweep finds what each item finds alone");
     }
 
     #[test]
@@ -989,7 +1123,13 @@ mod tests {
         let mut item = Item::audio("a.wav", 0.0, 4.0);
         item.takes.push(crate::project::Take::audio("b.wav"));
         Edit::InsertItem { track: id, index: 0, item: Box::new(item) }.apply(&mut p).unwrap();
-        Edit::comp(&p, id, 0, 1, (1.0, 2.0)).unwrap().apply(&mut p).unwrap();
+        let before = p.clone();
+        let undo = Edit::comp(&p, id, 0, 1, (1.0, 2.0)).unwrap().apply(&mut p).unwrap();
+        let after = p.clone();
+        let redo = undo.apply(&mut p).unwrap();
+        assert_eq!(Project { next_id: before.next_id, ..p.clone() }, before, "undo puts the one item back");
+        redo.apply(&mut p).unwrap();
+        assert_eq!(p, after, "redo makes the same pieces with the same ids");
         let items = &p.track(id).unwrap().items;
         let got: Vec<_> = items.iter().map(|i| (i.position, i.length, i.offset, i.active_take)).collect();
         assert_eq!(got, vec![(0.0, 1.0, 0.0, 0), (1.0, 1.0, 1.0, 1), (2.0, 2.0, 2.0, 0)]);

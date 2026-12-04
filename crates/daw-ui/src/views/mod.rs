@@ -34,7 +34,7 @@ pub mod toolbar;
 use crate::app::{Screen, State};
 use crate::kit::hairline;
 use crate::theme::*;
-use daw_core::{Project, TrackId};
+use daw_core::{Project, Routing, TrackId};
 use rune_ui::{Curve, Drag, Easing, El, Phase, Transition, Tx, col, el, row, text};
 
 /// Where a track drag started, which draws its ghost.
@@ -78,43 +78,74 @@ pub struct Float {
 }
 
 pub fn shown(p: &Project) -> Vec<TrackId> {
-    p.tracks.iter().filter(|t| !p.hidden(t.id)).map(|t| t.id).collect()
+    shown_in(&p.routing())
 }
 
-fn carried(p: &Project, id: TrackId) -> impl Fn(&TrackId) -> bool + '_ {
-    move |&t| t == id || p.is_ancestor(id, t)
+pub fn shown_in(r: &Routing) -> Vec<TrackId> {
+    r.tracks().iter().filter(|t| !r.hidden(t.id)).map(|t| t.id).collect()
+}
+
+fn carried<'a>(r: &'a Routing, id: TrackId) -> impl Fn(&TrackId) -> bool + 'a {
+    move |&t| t == id || r.is_ancestor(id, t)
 }
 
 /// The shown tracks in the order they are drawn: as they would be after the drop while a
 /// track is dragged.
 pub fn order(s: &State) -> Vec<TrackId> {
-    let all = shown(&s.project);
+    order_in(s, &s.project.routing())
+}
+
+pub fn order_in(s: &State, r: &Routing) -> Vec<TrackId> {
+    let all = shown_in(r);
     let Some(d) = s.track_drag else { return all };
-    let (block, mut rest): (Vec<TrackId>, Vec<TrackId>) = all.into_iter().partition(carried(&s.project, d.id));
+    let (block, mut rest): (Vec<TrackId>, Vec<TrackId>) = all.into_iter().partition(carried(r, d.id));
     let at = d.slot.min(rest.len());
     rest.splice(at..at, block);
     rest
 }
 
 /// The gap among all shown tracks that a drag's slot drops into.
-fn gap(p: &Project, d: &TrackDrag) -> usize {
-    let all = shown(p);
-    let inside = carried(p, d.id);
+fn gap(r: &Routing, d: &TrackDrag) -> usize {
+    let all = shown_in(r);
+    let inside = carried(r, d.id);
     let rest: Vec<TrackId> = all.iter().copied().filter(|t| !inside(t)).collect();
     rest.get(d.slot).and_then(|t| all.iter().position(|x| x == t)).unwrap_or(all.len())
 }
 
 /// How deep the dragged track would sit after the drop.
-pub fn drop_depth(p: &Project, d: &TrackDrag) -> usize {
-    let all = shown(p);
-    match gap(p, d).checked_sub(1).map(|k| all[k]) {
-        Some(a) if !carried(p, d.id)(&a) => p.depth(a) + usize::from(p.is_folder(a) && p.track(a).is_some_and(|t| !t.collapsed)),
-        Some(_) => p.depth(d.id),
+pub fn drop_depth(r: &Routing, d: &TrackDrag) -> usize {
+    let all = shown_in(r);
+    match gap(r, d).checked_sub(1).map(|k| all[k]) {
+        Some(a) if !carried(r, d.id)(&a) => r.depth(a) + usize::from(r.is_folder(a) && r.track(a).is_some_and(|t| !t.collapsed)),
+        Some(_) => r.depth(d.id),
         None => 0,
     }
 }
 
+/// A track's mute chip: a right click mutes it for you only.
+pub fn mute_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
+    let id = t.id;
+    crate::kit::chip(key, "M", t.mute || t.listen_mute, if t.mute { MUTE() } else { MUTE().alpha(0.5) }, crate::tracksel::mute_label(t), w)
+        .on_press(move |s: &mut State| s.toggle_track(id, "Mute"))
+        .on_secondary_press(move |s: &mut State, _, _| s.toggle_track(id, "Listen"))
+}
+
+pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
+    let id = t.id;
+    crate::kit::chip(key, "S", t.solo, CYAN(), format!("Solo {}", t.name), w).on_press(move |s: &mut State| s.toggle_track(id, "Solo"))
+}
+
 impl State {
+    /// Options for choosing an audio file, starting in the browser's folder.
+    pub fn audio_file_options(&self, title: impl Into<String>) -> rune_ui::FileDialogOptions {
+        rune_ui::FileDialogOptions {
+            title: title.into(),
+            directory: self.browser.dir.clone(),
+            filters: vec![("Audio".into(), daw_media::AUDIO_EXTENSIONS.iter().map(|e| e.to_string()).collect())],
+            ..rune_ui::FileDialogOptions::default()
+        }
+    }
+
     pub fn float(&self) -> Option<Float> {
         if let Some(d) = self.track_drag {
             return Some(Float { id: d.id, from: d.from, place: d.place(), size: d.size, pitch: d.pitch });
@@ -142,7 +173,8 @@ pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usi
         Phase::Move if moved.abs() > 4.0 || s.track_drag.is_some() => {
             let origin = s.track_drag.filter(|t| t.id == id).map_or(index as f32 * pitch, |t| t.origin);
             let mut t = TrackDrag { id, from, slot: 0, origin, moved, size, pitch };
-            let room = shown(&s.project).iter().filter(|x| !carried(&s.project, id)(x)).count();
+            let r = s.project.routing();
+            let room = shown_in(&r).iter().filter(|x| !carried(&r, id)(x)).count();
             t.slot = t.place().round().clamp(0.0, room as f32) as usize;
             tx.animated();
             s.settling = None;
@@ -153,7 +185,7 @@ pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usi
             let Some(t) = s.track_drag.take() else { return };
             s.settling = Some(Float { id, from, place: 0.0, size: t.size, pitch: t.pitch });
             if !d.cancelled()
-                && let Some(e) = daw_core::Edit::move_track_to(&s.project, id, gap(&s.project, &t))
+                && let Some(e) = daw_core::Edit::move_track_to(&s.project, id, gap(&s.project.routing(), &t))
             {
                 s.edit("Move track", e);
             }

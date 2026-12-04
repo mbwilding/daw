@@ -2,8 +2,8 @@
 
 use crate::app::State;
 use daw_core::freeze::Frozen;
-use daw_core::{Edit, TrackId};
-use std::path::{Path, PathBuf};
+use daw_core::{Edit, Project, TrackId};
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
 /// Seconds rendered past a frozen track's last item, for reverb and delay tails.
@@ -34,36 +34,38 @@ impl State {
         }
         self.capture_plugins();
         let (alone, start, end) = daw_core::freeze::source(&self.project, id)?;
-        let mut clips = std::collections::HashMap::new();
-        let keys = alone.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::audio_key);
-        for p in alone.media().map(Path::to_path_buf).chain(keys) {
-            let c = self.media.get(&p).ok_or_else(|| format!("{} is still loading; freeze again once it's ready", p.display()))?;
-            clips.insert(p, c);
-        }
+        let clips = self.clips_for([&alone]).map_err(|p| format!("{} is still loading; freeze again once it's ready", p[0].display()))?;
         let path = self.frozen_path(id).ok_or("There's nowhere to keep the render")?;
-        let (catalog, rate, wake) = (self.catalog.clone(), self.media.rate(), self.waker.clone());
-        let (tx, done) = std::sync::mpsc::channel();
+        let (catalog, rate) = (self.catalog.clone(), self.media.rate());
+        let done = self.on_thread("freeze", move || {
+            let out = daw_engine::render_range(&alone, rate, &catalog, |p| clips.get(p).cloned(), (start, end), TAIL, |_| {});
+            let quiet = out.as_chunks::<2>().0.iter().rposition(|f| f[0].abs().max(f[1].abs()) > 1e-5).map_or(0, |i| i + 1);
+            let keep = quiet.max(((end - start) * rate as f64) as usize).min(out.len() / 2);
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .map_err(|e| e.to_string())
+                .and_then(|()| daw_media::write_wav(&path, rate, &out[..keep * 2], daw_media::WavFormat::Float32).map_err(|e| e.to_string()))
+                .map(|()| Frozen { path, start, length: keep as f64 / rate as f64 })
+        })?;
+        self.freezing = Some(Freezing { track: id, done });
+        self.notice = Some("Freezing…".into());
+        Ok(())
+    }
+
+    /// Run `work` on a thread called `name`, and wake the window once its result is sent.
+    pub(crate) fn on_thread<T: Send + 'static>(&self, name: &str, work: impl FnOnce() -> T + Send + 'static) -> Result<Receiver<T>, String> {
+        let wake = self.waker.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
-            .name("freeze".into())
+            .name(name.into())
             .spawn(move || {
-                let out = daw_engine::render_range(&alone, rate, &catalog, |p| clips.get(p).cloned(), (start, end), TAIL, |_| {});
-                let quiet = out.as_chunks::<2>().0.iter().rposition(|f| f[0].abs().max(f[1].abs()) > 1e-5).map_or(0, |i| i + 1);
-                let keep = quiet.max(((end - start) * rate as f64) as usize).min(out.len() / 2);
-                let result = path
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .map_err(|e| e.to_string())
-                    .and_then(|()| daw_media::write_wav(&path, rate, &out[..keep * 2], daw_media::WavFormat::Float32).map_err(|e| e.to_string()))
-                    .map(|()| Frozen { path, start, length: keep as f64 / rate as f64 });
-                let _ = tx.send(result);
+                let _ = tx.send(work());
                 if let Some(w) = wake {
                     w();
                 }
             })
             .map_err(|e| e.to_string())?;
-        self.freezing = Some(Freezing { track: id, done });
-        self.notice = Some("Freezing…".into());
-        Ok(())
+        Ok(rx)
     }
 
     /// Where a track's render goes: a Frozen folder beside the project, or the data folder
@@ -96,9 +98,22 @@ impl State {
     }
 }
 
+/// Track `id` alone, as [`daw_core::freeze::alone`] gives it, with only its first `keep`
+/// effects and without the automation of those it drops.
+pub(crate) fn alone_upto(p: &Project, id: TrackId, keep: usize) -> Result<(Project, f64, f64), String> {
+    let (mut alone, start, end) = daw_core::freeze::alone(p, id)?;
+    if let Some(t) = alone.tracks.first_mut() {
+        t.fx.truncate(keep);
+        let fx = &t.fx;
+        t.automation.retain(|l| !matches!(l.target, daw_core::automation::Target::Param { fx: f, .. } if !fx.iter().any(|s| s.id == f)));
+    }
+    Ok((alone, start, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_frozen_track_sounds_as_it_did_and_thaws() {

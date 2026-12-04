@@ -7,7 +7,7 @@ use crate::synthesiser::FilterKind;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Setting {
     pub name: &'static str,
-    pub options: Vec<&'static str>,
+    pub options: &'static [&'static str],
     /// The option chosen, or 1 for a switch that's on.
     pub at: usize,
 }
@@ -21,21 +21,24 @@ impl Setting {
 struct Walk<'a> {
     write: Option<(usize, usize)>,
     n: usize,
-    out: &'a mut Vec<Setting>,
+    /// Where the settings are listed, when they're being read.
+    out: Option<&'a mut Vec<Setting>>,
 }
 
 impl Walk<'_> {
-    fn visit(&mut self, name: &'static str, options: &[&'static str], at: usize) -> usize {
+    fn visit(&mut self, name: &'static str, options: &'static [&'static str], at: usize) -> usize {
         let k = self.n;
         self.n += 1;
-        self.out.push(Setting { name, options: options.to_vec(), at });
+        if let Some(out) = self.out.as_mut() {
+            out.push(Setting { name, options, at });
+        }
         match self.write {
             Some((i, v)) if i == k => v.min(options.len().max(2) - 1),
             _ => at,
         }
     }
 
-    fn count(&mut self, name: &'static str, options: &[&'static str], n: usize) -> usize {
+    fn count(&mut self, name: &'static str, options: &'static [&'static str], n: usize) -> usize {
         self.visit(name, options, n.clamp(1, options.len()) - 1) + 1
     }
 
@@ -46,14 +49,24 @@ impl Walk<'_> {
 
 macro_rules! pick {
     ($w:expr, $name:expr, $ty:ident, $field:expr) => {{
+        const NAMES: &[&str] = &{
+            let mut names = [""; $ty::ALL.len()];
+            let mut i = 0;
+            while i < names.len() {
+                names[i] = $ty::ALL[i].name();
+                i += 1;
+            }
+            names
+        };
         let at = $ty::ALL.iter().position(|x| *x == $field).unwrap_or(0);
-        $field = $ty::ALL[$w.visit($name, &$ty::ALL.map($ty::name), at)];
+        $field = $ty::ALL[$w.visit($name, NAMES, at)];
     }};
 }
 
 /// How many bands an EQ in a rack offers.
 pub const RACK_EQ_BANDS: usize = 8;
-const COUNTS: [&str; RACK_EQ_BANDS] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+const COUNTS: &[&str; RACK_EQ_BANDS] = &["1", "2", "3", "4", "5", "6", "7", "8"];
+const MB_COUNTS: &[&str] = COUNTS.split_at(MB_BANDS).0;
 const SHAPE_NAMES: [&str; RACK_EQ_BANDS] = ["Shape 1", "Shape 2", "Shape 3", "Shape 4", "Shape 5", "Shape 6", "Shape 7", "Shape 8"];
 const MODE_NAMES: [&str; MB_BANDS] = ["Mode 1", "Mode 2", "Mode 3", "Mode 4", "Mode 5", "Mode 6"];
 /// Where a band added to an EQ in a rack sits, by how many there are.
@@ -102,7 +115,7 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
     match b {
         Builtin::Eq(e) => {
             let used = e.bands.iter().filter(|b| b.used).count();
-            let n = w.count("Bands", &COUNTS, used);
+            let n = w.count("Bands", COUNTS, used);
             if n != used {
                 eq_count(e, n);
             }
@@ -115,7 +128,7 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
         }
         Builtin::Multiband(m) => {
             let used = m.bands.iter().filter(|b| b.used).count();
-            let n = w.count("Bands", &COUNTS[..MB_BANDS], used);
+            let n = w.count("Bands", MB_COUNTS, used);
             if n != used {
                 mb_count(m, n);
             }
@@ -209,13 +222,13 @@ impl Builtin {
     /// Its choices and switches, in a fixed order.
     pub fn settings(&self) -> Vec<Setting> {
         let mut out = Vec::new();
-        walk(&mut self.clone(), &mut Walk { write: None, n: 0, out: &mut out });
+        walk(&mut self.clone(), &mut Walk { write: None, n: 0, out: Some(&mut out) });
         out
     }
 
     /// Set setting `i` to option `at` (0 or 1 for a switch).
     pub fn set_setting(&mut self, i: usize, at: usize) {
-        walk(self, &mut Walk { write: Some((i, at)), n: 0, out: &mut Vec::new() });
+        walk(self, &mut Walk { write: Some((i, at)), n: 0, out: None });
     }
 }
 

@@ -267,6 +267,83 @@ pub fn crossfade(from: &[[f32; 2]], into: &mut [[f32; 2]]) {
     }
 }
 
+/// A sound split into up to `N` bands by linear phase filters designed together, and the dry
+/// sound held back to meet them.
+pub(crate) struct Bands<const N: usize> {
+    conv: Convolver,
+    design: Designer,
+    sets: Morph<[Kernel; N]>,
+    out: [Vec<[f32; 2]>; N],
+    alt: Vec<[f32; 2]>,
+    shape: Vec<C>,
+    freqs: Vec<f32>,
+    dry: crate::detect::Lookahead,
+}
+
+impl<const N: usize> Bands<N> {
+    /// Filters as long as `resolution` asks, with the dry held back `extra` frames past them.
+    pub fn new(resolution: daw_core::fx::Resolution, rate: f32, extra: usize) -> Self {
+        let len = taps(resolution, rate);
+        let design = Designer::new(len, len / 2);
+        let parts = design.parts();
+        let set = || std::array::from_fn(|_| Kernel::new(parts));
+        let late = BLOCK + design.delay() + extra;
+        let mut dry = crate::detect::Lookahead::frames(late);
+        dry.set_len(late);
+        Bands {
+            conv: Convolver::new(parts),
+            sets: Morph::new(set(), set()),
+            out: std::array::from_fn(|_| vec![[0.0; 2]; BLOCK]),
+            alt: vec![[0.0; 2]; BLOCK],
+            shape: vec![C::default(); design.bins()],
+            freqs: (0..design.bins()).map(|i| design.freq(i, rate)).collect(),
+            dry,
+            design,
+        }
+    }
+
+    pub fn latency(&self) -> usize {
+        BLOCK + self.design.delay()
+    }
+
+    /// Design the first `n` bands, `gain(band, freq)` giving each band's share of a frequency.
+    /// They take over with a crossfade at the next block.
+    pub fn design(&mut self, n: usize, mut gain: impl FnMut(usize, f32) -> f32) {
+        let kernels = self.sets.next();
+        for (j, kernel) in kernels.iter_mut().enumerate().take(n) {
+            for (s, &f) in self.shape.iter_mut().zip(&self.freqs) {
+                *s = C::new(gain(j, f), 0.0);
+            }
+            self.design.design(&self.shape, kernel);
+        }
+    }
+
+    /// Take in a frame; hand back the dry sound held back, and the first `n` bands' parts in
+    /// `parts`.
+    #[inline]
+    pub fn split(&mut self, x: [f32; 2], n: usize, parts: &mut [[f32; 2]]) -> [f32; 2] {
+        let at = self.conv.fill();
+        for (j, part) in parts.iter_mut().enumerate().take(n) {
+            *part = self.out[j][at];
+        }
+        let dry = self.dry.push(x);
+        if self.conv.push(x) {
+            let (cur, next) = self.sets.step();
+            for j in 0..n {
+                match next {
+                    Some(next) => {
+                        self.conv.mono(&cur[j], &mut self.alt);
+                        self.conv.mono(&next[j], &mut self.out[j]);
+                        crossfade(&self.alt, &mut self.out[j]);
+                    }
+                    None => self.conv.mono(&cur[j], &mut self.out[j]),
+                }
+            }
+        }
+        dry
+    }
+}
+
 /// The kernel length for a resolution at a sample rate, longer at higher rates so the low end
 /// stays as fine.
 pub fn taps(resolution: daw_core::fx::Resolution, rate: f32) -> usize {

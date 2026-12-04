@@ -1,4 +1,4 @@
-use crate::{Clip, MediaError, Peaks};
+use crate::{Clip, MediaError, Peaks, PeaksBuilder};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{Fft, FixedSync, Resampler};
 use std::path::Path;
+use symphonia::core::audio::conv::FromSample;
+use symphonia::core::audio::sample::Sample;
+use symphonia::core::audio::{Audio, AudioBuffer, GenericAudioBufferRef};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -13,11 +16,62 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 
-/// How far a decode has got: the fraction of the file read, and the audio so far at `rate`.
+/// How far a decode has got: the fraction of the file read, and the waveform of the audio so
+/// far, whose frames count at `peaks.rate`.
 pub struct Progress<'a> {
     pub fraction: f32,
-    pub planes: &'a [Vec<f32>; 2],
-    pub rate: u32,
+    pub peaks: &'a PeaksBuilder,
+}
+
+/// Stereo audio decoded from a file, with its waveform built as it arrived.
+#[derive(Default)]
+pub(crate) struct Decoded {
+    pub planes: [Vec<f32>; 2],
+    pub peaks: PeaksBuilder,
+    pub source_rate: u32,
+    pub channels: usize,
+}
+
+impl Decoded {
+    /// Room for the `frames` a header promises, if it can be had.
+    pub(crate) fn reserve(&mut self, frames: u64) {
+        let frames = usize::try_from(frames).unwrap_or(usize::MAX);
+        for p in &mut self.planes {
+            let _ = p.try_reserve_exact(frames);
+        }
+    }
+
+    /// Bring the waveform up to the audio so far, counting frames at `rate`, and tell `progress`.
+    pub(crate) fn report(&mut self, fraction: f32, rate: u32, progress: &dyn Fn(Progress)) {
+        if self.peaks.rate != rate {
+            self.peaks = PeaksBuilder::new(rate);
+        }
+        self.peaks.feed(&self.planes, false);
+        progress(Progress { fraction, peaks: &self.peaks });
+    }
+
+    /// The whole waveform at `rate`, reusing the one built as the audio arrived if it counts at `rate`.
+    fn peaks(&mut self, rate: u32) -> Peaks {
+        if self.peaks.rate != rate {
+            return Peaks::build(&self.planes, rate);
+        }
+        self.peaks.feed(&self.planes, true);
+        std::mem::take(&mut self.peaks).finish()
+    }
+
+    fn into_clip(mut self, path: &Path, rate: u32) -> Clip {
+        let peaks = self.peaks(rate);
+        Clip::with_peaks(path, rate, self.planes, peaks).source(self.source_rate, self.channels)
+    }
+}
+
+/// The channels of interleaved `audio` into `planes`, one each.
+pub(crate) fn deinterleave(audio: &[f32], planes: &mut [Vec<f32>]) {
+    let n = planes.len();
+    for (c, p) in planes.iter_mut().enumerate() {
+        p.clear();
+        p.extend(audio.iter().skip(c).step_by(n).copied());
+    }
 }
 
 /// Files longer than this many seconds stream from the disk cache instead of staying in memory.
@@ -30,11 +84,7 @@ const VERSION: u32 = 3;
 /// past the second are dropped, unless `path` is a [`daw_core::project::channel_key`] that picks
 /// others.
 pub fn decode(path: &Path, rate: u32) -> Result<Clip, MediaError> {
-    let (planes, source_rate, channels) = decode_planes(path, rate, &|_| {})?;
-    let mut clip = Clip::from_planes(path, rate, planes);
-    clip.source_rate = source_rate;
-    clip.source_channels = channels;
-    Ok(clip)
+    Ok(decode_planes(path, rate, &|_| {})?.into_clip(path, rate))
 }
 
 /// Like `decode`, but long files are written to `cache` once and streamed from there, and a
@@ -46,32 +96,22 @@ pub fn load(path: &Path, rate: u32, cache: Option<&Path>) -> Result<Clip, MediaE
 /// `load`, telling `progress` how far decoding has got as it goes.
 pub fn load_with(path: &Path, rate: u32, cache: Option<&Path>, progress: &dyn Fn(Progress)) -> Result<Clip, MediaError> {
     let Some(dir) = cache else {
-        let (planes, source_rate, channels) = decode_planes(path, rate, progress)?;
-        let mut clip = Clip::from_planes(path, rate, planes);
-        clip.source_rate = source_rate;
-        clip.source_channels = channels;
-        return Ok(clip);
+        return Ok(decode_planes(path, rate, progress)?.into_clip(path, rate));
     };
     let (pcm, meta) = cache_files(dir, path, rate)?;
     if let Some(clip) = from_cache(path, rate, &pcm, &meta) {
         return Ok(clip);
     }
-    let (planes, source_rate, channels) = decode_planes(path, rate, progress)?;
-    let frames = planes[0].len();
+    let mut d = decode_planes(path, rate, progress)?;
+    let frames = d.planes[0].len();
     if (frames as u64) <= STREAM_ABOVE_SECS.load(Ordering::Relaxed) * rate as u64 {
-        let mut clip = Clip::from_planes(path, rate, planes);
-        clip.source_rate = source_rate;
-        clip.source_channels = channels;
-        return Ok(clip);
+        return Ok(d.into_clip(path, rate));
     }
-    let peaks = Peaks::build(&planes, rate);
+    let peaks = d.peaks(rate);
     std::fs::create_dir_all(dir)?;
-    write_cache(&pcm, &meta, &planes, &peaks, source_rate, channels)?;
-    drop(planes);
-    let mut clip = Clip::from_cache(path, rate, frames, peaks, &pcm)?;
-    clip.source_rate = source_rate;
-    clip.source_channels = channels;
-    Ok(clip)
+    write_cache(&pcm, &meta, &d.planes, &peaks, d.source_rate, d.channels)?;
+    drop(d.planes);
+    Ok(Clip::from_cache(path, rate, frames, peaks, &pcm)?.source(d.source_rate, d.channels))
 }
 
 fn cache_files(dir: &Path, path: &Path, rate: u32) -> Result<(PathBuf, PathBuf), MediaError> {
@@ -84,36 +124,38 @@ fn cache_files(dir: &Path, path: &Path, rate: u32) -> Result<(PathBuf, PathBuf),
     Ok((dir.join(format!("{stem}.pcm")), dir.join(format!("{stem}.meta"))))
 }
 
+/// The next `n` bytes of `rest`.
+fn take<'a>(rest: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+    let (s, r) = rest.split_at_checked(n)?;
+    *rest = r;
+    Some(s)
+}
+
+fn take_u32(rest: &mut &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(take(rest, 4)?.try_into().ok()?))
+}
+
+fn take_u64(rest: &mut &[u8]) -> Option<u64> {
+    Some(u64::from_le_bytes(take(rest, 8)?.try_into().ok()?))
+}
+
 fn from_cache(path: &Path, rate: u32, pcm: &Path, meta: &Path) -> Option<Clip> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(meta).ok()?.read_to_end(&mut bytes).ok()?;
-    let mut at = 0usize;
-    let mut take = |n: usize| -> Option<Vec<u8>> {
-        let s = bytes.get(at..at + n)?.to_vec();
-        at += n;
-        Some(s)
-    };
-    if take(4)? != MAGIC {
+    let bytes = std::fs::read(meta).ok()?;
+    let rest = &mut bytes.as_slice();
+    if take(rest, 4)? != MAGIC.as_slice() || take_u32(rest)? != VERSION {
         return None;
     }
-    let u32_of = |b: Vec<u8>| u32::from_le_bytes(b.try_into().unwrap());
-    let u64_of = |b: Vec<u8>| u64::from_le_bytes(b.try_into().unwrap());
-    if u32_of(take(4)?) != VERSION {
-        return None;
-    }
-    let source_rate = u32_of(take(4)?);
-    let channels = u32_of(take(4)?) as usize;
-    let frames = u64_of(take(8)?) as usize;
-    let count = u64_of(take(8)?) as usize;
-    let data = take(count * 16)?;
-    let base = data.as_chunks::<16>().0.iter().map(|c| std::array::from_fn(|k| f32::from_le_bytes([c[4 * k], c[4 * k + 1], c[4 * k + 2], c[4 * k + 3]]))).collect();
-    let bright = take(count)?;
+    let source_rate = take_u32(rest)?;
+    let channels = take_u32(rest)? as usize;
+    let frames = take_u64(rest)? as usize;
+    let count = take_u64(rest)? as usize;
+    let data = take(rest, count * 16)?;
+    let bright = take(rest, count)?;
     if std::fs::metadata(pcm).ok()?.len() != frames as u64 * 8 {
         return None;
     }
-    let mut clip = Clip::from_cache(path, rate, frames, Peaks::from_base(base, bright), pcm).ok()?;
-    clip.source_rate = source_rate;
-    clip.source_channels = channels;
+    let base = data.as_chunks::<16>().0.iter().map(|c| std::array::from_fn(|k| f32::from_le_bytes([c[4 * k], c[4 * k + 1], c[4 * k + 2], c[4 * k + 3]])));
+    let clip = Clip::from_cache(path, rate, frames, Peaks::from_base(base, bright.iter().copied()), pcm).ok()?.source(source_rate, channels);
     if let Ok(f) = std::fs::File::options().write(true).open(meta) {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
@@ -121,26 +163,32 @@ fn from_cache(path: &Path, rate: u32, pcm: &Path, meta: &Path) -> Option<Clip> {
 }
 
 fn write_cache(pcm: &Path, meta: &Path, planes: &[Vec<f32>; 2], peaks: &Peaks, source_rate: u32, channels: usize) -> std::io::Result<()> {
+    const CHUNK: usize = 1 << 14;
     let tmp = pcm.with_extension("tmp");
-    let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-    for (l, r) in planes[0].iter().zip(&planes[1]) {
-        w.write_all(&l.to_le_bytes())?;
-        w.write_all(&r.to_le_bytes())?;
+    let mut w = std::fs::File::create(&tmp)?;
+    let mut bytes = Vec::with_capacity(CHUNK * 8);
+    for (l, r) in planes[0].chunks(CHUNK).zip(planes[1].chunks(CHUNK)) {
+        bytes.clear();
+        for (l, r) in l.iter().zip(r) {
+            bytes.extend_from_slice(&l.to_le_bytes());
+            bytes.extend_from_slice(&r.to_le_bytes());
+        }
+        w.write_all(&bytes)?;
     }
-    w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    w.sync_all()?;
     std::fs::rename(&tmp, pcm)?;
-    let base = peaks.base();
-    let mut m = Vec::with_capacity(32 + base.len() * 17);
+    let count = peaks.base_len();
+    let mut m = Vec::with_capacity(32 + count * 17);
     m.extend_from_slice(MAGIC);
     m.extend_from_slice(&VERSION.to_le_bytes());
     m.extend_from_slice(&source_rate.to_le_bytes());
     m.extend_from_slice(&(channels as u32).to_le_bytes());
     m.extend_from_slice(&(planes[0].len() as u64).to_le_bytes());
-    m.extend_from_slice(&(base.len() as u64).to_le_bytes());
-    for v in base.iter().flatten() {
+    m.extend_from_slice(&(count as u64).to_le_bytes());
+    for v in peaks.base().flatten() {
         m.extend_from_slice(&v.to_le_bytes());
     }
-    m.extend_from_slice(peaks.base_bright());
+    m.extend(peaks.base_bright());
     let tmp = meta.with_extension("mtmp");
     std::fs::write(&tmp, m)?;
     std::fs::rename(&tmp, meta)
@@ -160,7 +208,7 @@ pub fn prune_cache(dir: &Path, days: u64) {
     }
 }
 
-fn decode_planes(key: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+fn decode_planes(key: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<Decoded, MediaError> {
     let (path, picks) = daw_core::project::split_channel_key(key);
     let picks = picks.unwrap_or([0, 1]);
     match symphonia_planes(&path, rate, picks, progress) {
@@ -203,7 +251,7 @@ impl symphonia::core::io::MediaSource for Counted {
     }
 }
 
-fn symphonia_planes(path: &Path, rate: u32, [a, b]: [usize; 2], progress: &dyn Fn(Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+fn symphonia_planes(path: &Path, rate: u32, picks: [usize; 2], progress: &dyn Fn(Progress)) -> Result<Decoded, MediaError> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata()?.len().max(1);
     let at = std::sync::Arc::new(AtomicU64::new(0));
@@ -215,13 +263,14 @@ fn symphonia_planes(path: &Path, rate: u32, [a, b]: [usize; 2], progress: &dyn F
     let mut format = symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).map_err(unsupported)?;
     let track = format.first_track_known_codec(TrackType::Audio).ok_or_else(|| MediaError::Unsupported("no audio track".into()))?;
     let id = track.id;
+    let frames = track.num_frames;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).cloned().ok_or_else(|| MediaError::Unsupported("no codec parameters".into()))?;
     let mut decoder = symphonia::default::get_codecs().make_audio_decoder(&params, &AudioDecoderOptions::default()).map_err(unsupported)?;
 
-    let mut source_rate = params.sample_rate.unwrap_or(0);
-    let mut channels = params.channels.as_ref().map(|c| c.count()).unwrap_or(0);
-    let mut planes: [Vec<f32>; 2] = Default::default();
-    let mut scratch: Vec<Vec<f32>> = Vec::new();
+    let mut out = Decoded { source_rate: params.sample_rate.unwrap_or(0), channels: params.channels.as_ref().map(|c| c.count()).unwrap_or(0), ..Default::default() };
+    if let Some(n) = frames {
+        out.reserve(n);
+    }
     loop {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
@@ -237,22 +286,45 @@ fn symphonia_planes(path: &Path, rate: u32, [a, b]: [usize; 2], progress: &dyn F
             Err(Error::DecodeError(_)) => continue,
             Err(e) => return Err(MediaError::Decode(e.to_string())),
         };
-        source_rate = buf.spec().rate();
-        channels = buf.spec().channels().count();
-        buf.copy_to_vecs_planar(&mut scratch);
-        let left = scratch.get(a).unwrap_or(&scratch[0]);
-        let right = scratch.get(b).unwrap_or(left);
-        planes[0].extend_from_slice(left);
-        planes[1].extend_from_slice(right);
-        progress(Progress { fraction: at.load(Ordering::Relaxed) as f32 / len as f32, planes: &planes, rate: source_rate });
+        out.source_rate = buf.spec().rate();
+        out.channels = buf.spec().channels().count();
+        pick(&buf, picks, &mut out.planes);
+        out.report(at.load(Ordering::Relaxed) as f32 / len as f32, out.source_rate, progress);
     }
-    if source_rate == 0 || planes[0].is_empty() {
+    if out.source_rate == 0 || out.planes[0].is_empty() {
         return Err(MediaError::Decode("no audio decoded".into()));
     }
-    if source_rate != rate {
-        planes = resample(planes, source_rate, rate)?;
+    if out.source_rate != rate {
+        out.planes = resample(&out.planes, out.source_rate, rate)?;
     }
-    Ok((planes, source_rate, channels))
+    Ok(out)
+}
+
+/// Add channels `a` and `b` of `buf` to `planes`, the first channel standing in for one it lacks.
+fn pick(buf: &GenericAudioBufferRef, picks: [usize; 2], planes: &mut [Vec<f32>; 2]) {
+    fn copy<S: Sample>(buf: &AudioBuffer<S>, [a, b]: [usize; 2], planes: &mut [Vec<f32>; 2])
+    where
+        f32: FromSample<S>,
+    {
+        let Some(first) = buf.plane(0) else { return };
+        let left = buf.plane(a).unwrap_or(first);
+        let right = buf.plane(b).unwrap_or(left);
+        planes[0].extend(left.iter().map(|&s| f32::from_sample(s)));
+        planes[1].extend(right.iter().map(|&s| f32::from_sample(s)));
+    }
+    use GenericAudioBufferRef as B;
+    match *buf {
+        B::U8(x) => copy(x, picks, planes),
+        B::U16(x) => copy(x, picks, planes),
+        B::U24(x) => copy(x, picks, planes),
+        B::U32(x) => copy(x, picks, planes),
+        B::S8(x) => copy(x, picks, planes),
+        B::S16(x) => copy(x, picks, planes),
+        B::S24(x) => copy(x, picks, planes),
+        B::S32(x) => copy(x, picks, planes),
+        B::F32(x) => copy(x, picks, planes),
+        B::F64(x) => copy(x, picks, planes),
+    }
 }
 
 fn unsupported(e: Error) -> MediaError {
@@ -264,23 +336,27 @@ pub fn resample_stereo(audio: &[f32], from: u32, to: u32) -> Result<Vec<f32>, Me
     if from == to || audio.is_empty() {
         return Ok(audio.to_vec());
     }
-    let planes = [audio.iter().step_by(2).copied().collect(), audio.iter().skip(1).step_by(2).copied().collect()];
-    let [l, r] = resample(planes, from, to)?;
-    Ok(l.into_iter().zip(r).flat_map(|(l, r)| [l, r]).collect())
+    let mut planes: [Vec<f32>; 2] = Default::default();
+    deinterleave(audio, &mut planes);
+    let [l, r] = resample(&planes, from, to)?;
+    let mut out = Vec::with_capacity(l.len() * 2);
+    for (l, r) in l.into_iter().zip(r) {
+        out.extend([l, r]);
+    }
+    Ok(out)
 }
 
-fn resample(planes: [Vec<f32>; 2], from: u32, to: u32) -> Result<[Vec<f32>; 2], MediaError> {
+fn resample(planes: &[Vec<f32>; 2], from: u32, to: u32) -> Result<[Vec<f32>; 2], MediaError> {
     let frames = planes[0].len();
     let err = |e: &dyn std::fmt::Display| MediaError::Decode(format!("resampling: {e}"));
     let mut r = Fft::<f32>::new(from as usize, to as usize, 1024, 2, FixedSync::Input).map_err(|e| err(&e))?;
-    let input = planes.to_vec();
     let needed = r.process_all_needed_output_len(frames);
-    let mut output = vec![vec![0.0f32; needed]; 2];
-    let src = SequentialSliceOfVecs::new(&input, 2, frames).map_err(|e| err(&e))?;
-    let mut dst = SequentialSliceOfVecs::new_mut(&mut output, 2, needed).map_err(|e| err(&e))?;
+    let mut output = [vec![0.0f32; needed], vec![0.0f32; needed]];
+    let src = SequentialSliceOfVecs::new(&planes[..], 2, frames).map_err(|e| err(&e))?;
+    let mut dst = SequentialSliceOfVecs::new_mut(&mut output[..], 2, needed).map_err(|e| err(&e))?;
     let (_, produced) = r.process_all_into_buffer(&src, &mut dst, frames, None).map_err(|e| err(&e))?;
-    let [mut l, mut rr]: [Vec<f32>; 2] = output.try_into().map_err(|_| MediaError::Decode("resampling".into()))?;
-    l.truncate(produced);
-    rr.truncate(produced);
-    Ok([l, rr])
+    for p in &mut output {
+        p.truncate(produced);
+    }
+    Ok(output)
 }

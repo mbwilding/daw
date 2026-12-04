@@ -3,9 +3,11 @@
 
 pub mod button;
 pub mod control;
+pub mod dialog;
 pub mod field;
 pub mod icon;
 pub mod meter;
+pub mod picker;
 pub mod scale;
 pub mod surface;
 pub mod tabs;
@@ -17,8 +19,10 @@ pub fn shown(p: &std::path::Path) -> String {
 }
 
 pub use button::{chip, ghost_button, icon_button, text_button, unavailable};
-pub use control::{Gesture, NumberRange, drag_number, fader, mini_fader, pan_knob, pan_text};
+pub use dialog::{cancel, clear_scrim, dialog, dialog_actions, scrim};
+pub use control::{Gesture, NumberRange, dial_face, drag_number, fader, pan_knob, pan_text, value_tile};
 pub use icon::Icon;
 pub use meter::{Axis, Level, Meter, Palette};
+pub use picker::{on_menu, picker};
 pub use surface::{caption, card, dot, empty_state, hairline, label, pill, stat, vrule, well};
-pub use tabs::{segmented, tab_bar};
+pub use tabs::{segmented, tab, tab_bar};

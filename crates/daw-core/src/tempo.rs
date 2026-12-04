@@ -88,9 +88,8 @@ impl Tempo {
     }
 
     /// Every tempo point, the start included.
-    pub fn points(&self) -> Vec<Point> {
-        let first = Point { at: 0.0, value: self.bpm, shape: self.shape, tension: 0.0 };
-        std::iter::once(first).chain(self.changes.iter().copied()).collect()
+    pub fn points(&self) -> impl Iterator<Item = Point> + '_ {
+        std::iter::once(self.start()).chain(self.changes.iter().copied())
     }
 
     /// Replace the tempo points. The first becomes the start, whatever its position.
@@ -167,7 +166,18 @@ impl Tempo {
 
     /// The tempo at `qn` quarter notes.
     pub fn bpm_at_qn(&self, qn: f64) -> f64 {
-        crate::curve::Curve { points: self.points() }.value_at(qn).unwrap_or(self.bpm)
+        let start = self.start();
+        if qn <= start.at {
+            return start.value;
+        }
+        let i = self.changes.partition_point(|q| q.at <= qn);
+        let a = i.checked_sub(1).map_or(start, |k| self.changes[k]);
+        let Some(b) = self.changes.get(i) else { return a.value };
+        let span = b.at - a.at;
+        if span <= 0.0 {
+            return b.value;
+        }
+        a.value + (b.value - a.value) * a.shape.ease(a.tension, (qn - a.at) / span)
     }
 
     pub fn bpm_at(&self, secs: f64) -> f64 {
@@ -177,7 +187,8 @@ impl Tempo {
     /// The time signature of bar `bar`, counted from 0.
     pub fn signature(&self, bar: f64) -> (u32, u32) {
         let b = bar.floor().max(0.0) as u32;
-        self.signatures.iter().take_while(|s| s.bar <= b).last().map_or((self.num, self.den), |s| (s.num, s.den))
+        let i = self.signatures.partition_point(|s| s.bar <= b);
+        i.checked_sub(1).map_or((self.num, self.den), |k| (self.signatures[k].num, self.signatures[k].den))
     }
 
     fn bar_len(num: u32, den: u32) -> f64 {
@@ -381,6 +392,17 @@ mod tests {
             assert!((t.qn_at(t.secs_at(qn)) - qn).abs() < 1e-6, "{qn}");
         }
         assert!(t.secs_at(4.0) > expected);
+    }
+
+    #[test]
+    fn the_tempo_at_a_beat_follows_the_points() {
+        let mut t = Tempo::new(90.0, 4, 4);
+        t.shape = Shape::Linear;
+        t.changes = vec![Point::new(4.0, 120.0).shaped(Shape::FastEnd), Point::new(8.0, 60.0).shaped(Shape::Square), Point::new(8.0, 70.0), Point::new(12.0, 100.0)];
+        let curve = crate::curve::Curve { points: t.points().collect() };
+        for qn in [-1.0, 0.0, 1.5, 4.0, 6.3, 8.0, 9.0, 12.0, 20.0] {
+            assert_eq!(t.bpm_at_qn(qn), curve.value_at(qn).unwrap(), "{qn}");
+        }
     }
 
     #[test]

@@ -74,6 +74,8 @@ pub struct Engine {
     /// it again: the project, the clips it found and the metronome.
     built: Option<Built>,
     builds: u64,
+    /// Where the graph last sent put each track and plugin.
+    places: graph::Places,
     /// Plugins changed since their settings were last written to the project.
     stale: HashSet<u64>,
     plugins_changed: bool,
@@ -88,10 +90,10 @@ struct Built {
 /// Which clip each item, sampler zone and metronome sound found, by address, to tell when one
 /// arrives or changes.
 fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
-    let items = project.tracks.iter().flat_map(|t| t.items.iter().filter_map(|i| i.audio_key()));
-    let zones = project.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref().map(|i| i.files().into_iter().map(Path::to_path_buf).collect::<Vec<_>>()));
-    let clicks = metronome.samples().map(Path::to_path_buf);
-    items.chain(zones.flatten()).chain(clicks).map(|p| clips(&p).map_or(0, |c| Arc::as_ptr(&c) as usize)).collect()
+    let at = |p: &Path| clips(p).map_or(0, |c| Arc::as_ptr(&c) as usize);
+    let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.clip_key()).map(|k| at(&k));
+    let zones = project.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref()).flat_map(|i| i.files()).map(at);
+    items.chain(zones).chain(metronome.samples().map(at)).collect()
 }
 
 const CRASHED: &str = "It stopped in its own process; its sound is passed by until it starts again.";
@@ -132,6 +134,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
     let (mix_tx, mix_rx) = rtrb::RingBuffer::new(ring / 4);
     let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None, &mut |_| None));
+    let places = graph::Places::of(&graph);
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
     let (out_tx, out_rx) = rtrb::RingBuffer::new(4096);
@@ -171,6 +174,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         track_latency: HashMap::new(),
         built: None,
         builds: 0,
+        places,
         stale: HashSet::new(),
         plugins_changed: false,
     };
@@ -306,19 +310,18 @@ impl Engine {
         let project: &Project = &playable;
         self.generation += 1;
         let found = found(project, &self.metronome, &clips);
-        if let Some(b) = &self.built
+        let rate = self.sample_rate();
+        if let Some(b) = &mut self.built
             && b.found == found
             && b.metronome == self.metronome
             && graph::mix_only(&b.project, project)
         {
-            let m = graph::Mix::new(project, &b.project, self.generation, self.sample_rate() as f32);
-            self.built = Some(Built { project: project.clone(), found, metronome: self.metronome.clone() });
+            let m = graph::Mix::new(project, &b.project, self.generation, rate as f32);
+            graph::copy_mix(&mut b.project, project);
             self.send(Command::Mix(Box::new(m)));
             return;
         }
-        self.built = Some(Built { project: project.clone(), found, metronome: self.metronome.clone() });
         self.builds += 1;
-        let rate = self.sample_rate();
         let offline = self.info.host == "Offline";
         let (hosted, failed, catalog, stale) = (&mut self.plugins, &mut self.failed, &self.catalog, &self.stale);
         let mut seen = HashSet::new();
@@ -359,7 +362,7 @@ impl Engine {
         self.stale.retain(|k| seen.contains(k));
         if let Some(sender) = self.midi_out.as_mut() {
             for node in &mut g.nodes {
-                node.out = project.track(node.track).and_then(|t| t.midi_out.as_ref()).and_then(|o| Some((sender.port(&o.port)?, o.channel)));
+                node.out = project.tracks.get(node.slot).and_then(|t| t.midi_out.as_ref()).and_then(|o| Some((sender.port(&o.port)?, o.channel)));
             }
         }
         self.shared.monitoring.store(g.monitoring, Ordering::Relaxed);
@@ -367,6 +370,9 @@ impl Engine {
         if let Some(s) = &self.streamer {
             s.graph(&g);
         }
+        self.places.link(&mut g);
+        self.places = graph::Places::of(&g);
+        self.built = Some(Built { project: playable.into_owned(), found, metronome: self.metronome.clone() });
         self.send(Command::Graph(Box::new(g)));
     }
 
@@ -546,9 +552,9 @@ impl Engine {
 
     /// The watched effect's gain changes in dB: one per multiband band, one for the other
     /// dynamics, none for the rest.
-    pub fn changes(&self) -> Vec<f32> {
+    pub fn changes(&self) -> ([f32; daw_dsp::METERS], usize) {
         let n = (self.shared.change_count.load(Ordering::Relaxed) as usize).min(daw_dsp::METERS);
-        self.shared.changes[..n].iter().map(|c| f32::from_bits(c.load(Ordering::Relaxed))).collect()
+        (std::array::from_fn(|i| f32::from_bits(self.shared.changes[i].load(Ordering::Relaxed))), n)
     }
 
     /// Start writing input to the plan's tracks. The transport must be rolling for audio to
@@ -865,6 +871,24 @@ mod tests {
     }
 
     #[test]
+    fn colouring_a_compressor_builds_the_graph_again_and_compensates_it() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
+        p.tracks.push(t);
+        let (mut engine, _proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.latency(), 0);
+        if let Some(daw_core::Builtin::Compressor(c)) = p.tracks[0].fx[0].builtin.as_mut() {
+            c.character = daw_core::fx::CompCharacter::Tube;
+            c.oversampling = daw_core::fx::Oversampling::X4;
+        }
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.builds(), 2, "the oversampler isn't built on the audio thread");
+        assert!(engine.latency() > 0, "and its delay is made up for");
+    }
+
+    #[test]
     fn a_gate_keyed_from_a_muted_track_opens_on_its_sound() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut bass = p.new_track();
@@ -1131,15 +1155,15 @@ mod tests {
         let source = clip(48_000, 0.5);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
         engine.sync(&p, |_| Some(source.clone()));
-        assert!(engine.changes().is_empty());
+        assert_eq!(engine.changes().1, 0);
         engine.watch(Some((Some(0), 0)));
         engine.play();
         run(&mut proc, 4800);
-        let changes = engine.changes();
-        assert_eq!(changes.len(), daw_core::fx::MB_BANDS);
+        let (changes, n) = engine.changes();
+        assert_eq!(n, daw_core::fx::MB_BANDS);
         assert!(changes[0] < -3.0, "{changes:?}");
         engine.watch(None);
-        assert!(engine.changes().is_empty());
+        assert_eq!(engine.changes().1, 0);
     }
 
     fn clip(frames: usize, value: f32) -> Arc<Clip> {

@@ -2,6 +2,7 @@
 //! every platform writes them the same way.
 
 use crate::MediaError;
+use crate::decode::deinterleave;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -13,29 +14,17 @@ fn fail(what: &str) -> MediaError {
     MediaError::Decode(what.to_string())
 }
 
-/// The channels of interleaved `audio`, each on its own.
-fn planes(audio: &[f32], channels: usize) -> Vec<Vec<f32>> {
-    (0..channels).map(|c| audio.iter().skip(c).step_by(channels).copied().collect()).collect()
-}
-
 /// An ID3v2.4 tag holding `tags` in UTF-8.
 fn id3(tags: &[(&str, String)]) -> Vec<u8> {
     let syncsafe = |n: usize| [(n >> 21) as u8 & 0x7F, (n >> 14) as u8 & 0x7F, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F];
     let mut frames = Vec::new();
-    for (k, v) in tags {
-        let (id, body): (&[u8; 4], Vec<u8>) = match *k {
-            "title" => (b"TIT2", v.as_bytes().to_vec()),
-            "artist" => (b"TPE1", v.as_bytes().to_vec()),
-            "album" => (b"TALB", v.as_bytes().to_vec()),
-            "genre" => (b"TCON", v.as_bytes().to_vec()),
-            "date" => (b"TDRC", v.as_bytes().to_vec()),
-            "comment" => (b"COMM", [b"eng\0".as_slice(), v.as_bytes()].concat()),
-            _ => continue,
-        };
-        frames.extend_from_slice(id);
-        frames.extend_from_slice(&syncsafe(body.len() + 1));
+    for (tag, v) in crate::known_tags(tags) {
+        let lang: &[u8] = if tag.id3 == b"COMM" { b"eng\0" } else { b"" };
+        frames.extend_from_slice(tag.id3);
+        frames.extend_from_slice(&syncsafe(lang.len() + v.len() + 1));
         frames.extend_from_slice(&[0, 0, 3]);
-        frames.extend_from_slice(&body);
+        frames.extend_from_slice(lang);
+        frames.extend_from_slice(v.as_bytes());
     }
     if frames.is_empty() {
         return frames;
@@ -76,16 +65,20 @@ pub fn write_mp3(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps: u
     let mut f = std::fs::File::create(path).map_err(io)?;
     let tag = id3(tags);
     f.write_all(&tag).map_err(io)?;
-    let p = planes(audio, channels);
-    let frames = p[0].len();
+    let frames = audio.len() / channels;
     const CHUNK: usize = 8192;
     let mut buf = vec![0u8; CHUNK * 5 / 4 + 7200];
     let mut at = 0;
     while at < frames {
         let n = CHUNK.min(frames - at);
-        let left = p[0][at..].as_ptr();
-        let right = p[channels - 1][at..].as_ptr();
-        let wrote = unsafe { lame::lame_encode_buffer_ieee_float(l.0, left, right, n as i32, buf.as_mut_ptr(), buf.len() as i32) };
+        let block = audio[at * channels..(at + n) * channels].as_ptr();
+        let wrote = unsafe {
+            if channels == 1 {
+                lame::lame_encode_buffer_ieee_float(l.0, block, block, n as i32, buf.as_mut_ptr(), buf.len() as i32)
+            } else {
+                lame::lame_encode_buffer_interleaved_ieee_float(l.0, block, n as i32, buf.as_mut_ptr(), buf.len() as i32)
+            }
+        };
         if wrote < 0 {
             return Err(fail("LAME could not encode"));
         }
@@ -105,24 +98,6 @@ pub fn write_mp3(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps: u
     Ok(())
 }
 
-/// The names Vorbis comments give `tags`.
-fn comments(tags: &[(&str, String)]) -> Vec<(&'static str, String)> {
-    tags.iter()
-        .filter_map(|(k, v)| {
-            let key = match *k {
-                "title" => "TITLE",
-                "artist" => "ARTIST",
-                "album" => "ALBUM",
-                "genre" => "GENRE",
-                "date" => "DATE",
-                "comment" => "COMMENT",
-                _ => return None,
-            };
-            Some((key, v.clone()))
-        })
-        .collect()
-}
-
 /// Write `audio` as Ogg Vorbis with aoTuV, aiming at `kbps`.
 pub fn write_vorbis(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps: u32, tags: &[(&str, String)], mut progress: impl FnMut(f32)) -> Result<(), MediaError> {
     use std::num::{NonZeroU8, NonZeroU32};
@@ -134,15 +109,15 @@ pub fn write_vorbis(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps
     let mut b = vorbis_rs::VorbisEncoderBuilder::new_with_serial(rate_nz, ch, f, serial);
     let target = NonZeroU32::new(kbps.max(32) * 1000).ok_or_else(|| fail("no bit rate"))?;
     b.bitrate_management_strategy(vorbis_rs::VorbisBitrateManagementStrategy::Vbr { target_bitrate: target });
-    b.comment_tags(comments(tags)).map_err(err)?;
+    b.comment_tags(crate::known_tags(tags).map(|(t, v)| (t.vorbis, v))).map_err(err)?;
     let mut enc = b.build().map_err(err)?;
-    let p = planes(audio, channels);
-    let frames = p[0].len();
+    let frames = audio.len() / channels;
     const CHUNK: usize = 4096;
+    let mut block = vec![Vec::with_capacity(CHUNK); channels];
     let mut at = 0;
     while at < frames {
         let n = CHUNK.min(frames - at);
-        let block: Vec<&[f32]> = p.iter().map(|c| &c[at..at + n]).collect();
+        deinterleave(&audio[at * channels..(at + n) * channels], &mut block);
         enc.encode_audio_block(&block).map_err(err)?;
         at += n;
         progress(at as f32 / frames.max(1) as f32);
@@ -253,24 +228,33 @@ pub fn write_opus(path: &Path, rate: u32, audio: &[f32], channels: usize, kbps: 
     let mut tags_packet = b"OpusTags".to_vec();
     tags_packet.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
     tags_packet.extend_from_slice(vendor);
-    let list = comments(tags);
-    tags_packet.extend_from_slice(&(list.len() as u32).to_le_bytes());
-    for (k, v) in &list {
-        let c = format!("{k}={v}");
-        tags_packet.extend_from_slice(&(c.len() as u32).to_le_bytes());
-        tags_packet.extend_from_slice(c.as_bytes());
+    tags_packet.extend_from_slice(&(crate::known_tags(tags).count() as u32).to_le_bytes());
+    for (t, v) in crate::known_tags(tags) {
+        tags_packet.extend_from_slice(&((t.vorbis.len() + 1 + v.len()) as u32).to_le_bytes());
+        tags_packet.extend_from_slice(t.vorbis.as_bytes());
+        tags_packet.push(b'=');
+        tags_packet.extend_from_slice(v.as_bytes());
     }
     ogg.add(&tags_packet);
     ogg.flush(0, false).map_err(io)?;
     const FRAME: usize = 960;
     let frames = audio.len() / channels;
     let total = frames + pre_skip;
-    let mut padded = audio.to_vec();
-    padded.resize(total.div_ceil(FRAME) * FRAME * channels, 0.0);
+    let size = FRAME * channels;
+    let mut tail = vec![0.0f32; size];
     let mut packet = vec![0u8; 4000];
     let mut granule = 0i64;
     let end = (pre_skip + frames) as i64;
-    for (k, block) in padded.chunks(FRAME * channels).enumerate() {
+    for k in 0..total.div_ceil(FRAME) {
+        let block = match audio.get(k * size..(k + 1) * size) {
+            Some(b) => b,
+            None => {
+                let rest = audio.get(k * size..).unwrap_or_default();
+                tail[..rest.len()].copy_from_slice(rest);
+                tail[rest.len()..].fill(0.0);
+                &tail[..]
+            }
+        };
         let n = unsafe { unsafe_op::opus_encode_float(enc.0, block.as_ptr(), FRAME as i32, packet.as_mut_ptr(), packet.len() as i32) };
         if n < 0 {
             return Err(fail("libopus could not encode"));
