@@ -3,7 +3,7 @@ use crate::app::State;
 use crate::kit::{self, Gesture, Meter, Palette, caption, chip, icon, meter, scale};
 use crate::theme::*;
 use daw_core::{Edit, FxSlot, PluginFormat, Project, Track, TrackId};
-use rune_ui::{Color, Drag, El, LineCap, Path, Shape, Tx, canvas, col, el, row, text};
+use rune_ui::{Color, Drag, DragPayload, El, LineCap, Path, PayloadDragOutcome, PayloadHover, Shape, Tx, canvas, col, el, row, text};
 
 const GAP: f32 = 8.0;
 pub const FADER_H: f32 = 196.0;
@@ -88,12 +88,134 @@ fn subtitle(p: &Project, t: &Track) -> String {
     }
 }
 
+/// Which cable is being dragged: a new send, one of the track's sends, or its output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteWire {
+    New,
+    Send(usize),
+    Output,
+}
+
+/// A routing cable carried by the pointer, from track `from`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteDrag {
+    pub from: TrackId,
+    pub wire: RouteWire,
+}
+
+impl State {
+    /// Plug cable `d` into track `to`, or the master when `None`.
+    pub fn route_to(&mut self, d: RouteDrag, to: Option<TrackId>) {
+        let Some(t) = self.project.track(d.from) else { return };
+        if to == Some(d.from) {
+            return;
+        }
+        let mut sends = t.sends.clone();
+        let parent = t.parent;
+        let result = match (d.wire, to) {
+            (RouteWire::Output, None) if parent.is_some() => Ok(("Play into the master", Edit::Parent { id: d.from, parent: None })),
+            (RouteWire::Output, None) => return,
+            (RouteWire::Output, Some(f)) if parent == Some(f) => return,
+            (RouteWire::Output, Some(f)) if !self.project.is_folder(f) => Err("Only a folder or the master takes a track's output. Drag from I/O to send to it instead"),
+            (RouteWire::Output, Some(f)) if self.project.feeds(f, d.from) || self.project.is_ancestor(d.from, f) => Err("That would feed the track back into itself"),
+            (RouteWire::Output, Some(f)) => Ok(("Play into folder", Edit::Parent { id: d.from, parent: Some(f) })),
+            (_, None) => Err("Sends go to tracks. Every track already reaches the master"),
+            (_, Some(x)) if self.project.feeds(x, d.from) => Err("That would feed the track back into itself"),
+            (RouteWire::Send(k), Some(x)) if sends.get(k).is_some_and(|s| s.to == x) => return,
+            (_, Some(x)) if sends.iter().any(|s| s.to == x) => Err("It already sends there"),
+            (RouteWire::New, Some(x)) => {
+                sends.push(daw_core::TrackSend::new(x));
+                Ok(("Add send", Edit::SetSends { id: d.from, sends }))
+            }
+            (RouteWire::Send(k), Some(x)) => match sends.get_mut(k) {
+                Some(s) => {
+                    s.to = x;
+                    Ok(("Move send", Edit::SetSends { id: d.from, sends }))
+                }
+                None => return,
+            },
+        };
+        match result {
+            Ok((label, e)) => self.edit(label, e),
+            Err(why) => self.notice = Some(why.into()),
+        }
+    }
+
+    /// A cable let go away from every strip: a send pulled out is removed.
+    fn route_dropped(&mut self, d: RouteDrag, outcome: PayloadDragOutcome) {
+        self.route_drag = None;
+        self.route_hover = None;
+        if let (RouteWire::Send(k), PayloadDragOutcome::Cancelled | PayloadDragOutcome::ReleasedOutside { .. }) = (d.wire, outcome)
+            && let Some(t) = self.project.track(d.from)
+            && k < t.sends.len()
+        {
+            let sends = t.sends.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| x.clone()).collect();
+            self.edit("Remove send", Edit::SetSends { id: d.from, sends });
+        }
+    }
+}
+
+/// Makes `e` carry cable `d` when dragged.
+fn cable(e: El, d: RouteDrag, label: String) -> El {
+    e.drag_payload(d)
+        .drag_preview_label(label)
+        .on_payload_drag_start(move |s: &mut State, _: &DragPayload, _: &mut Tx| s.route_drag = Some(d))
+        .on_payload_drag_end(move |s: &mut State, outcome, _: &mut Tx| s.route_dropped(d, outcome))
+}
+
+/// Makes `e` take cables plugged into track `to` (the master when `None`) and devices.
+fn socket(e: El, to: Option<TrackId>) -> El {
+    let target = to.map_or(super::devices::Target::Master, super::devices::Target::Track);
+    e.accepts_payload(|_: &State, p: &DragPayload| p.is::<RouteDrag>() || p.is::<super::devices::DeviceDrag>())
+        .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
+            if let Some(d) = p.downcast_ref::<RouteDrag>() {
+                s.route_hover = None;
+                s.route_to(*d, to);
+            } else if let Some(d) = p.downcast_ref::<super::devices::DeviceDrag>() {
+                s.device_hover = None;
+                s.drop_device(target, &d.0);
+            }
+        })
+        .on_payload_hover(move |s: &mut State, h: &PayloadHover, _| {
+            if h.payload().is::<RouteDrag>() {
+                if h.over() {
+                    s.route_hover = Some(to);
+                } else if s.route_hover == Some(to) {
+                    s.route_hover = None;
+                }
+            } else {
+                super::devices::hover(s, target, h);
+            }
+        })
+}
+
+/// The handle a strip's cables are pulled from: drag it onto another strip to send there,
+/// or click it to pick one.
+fn io_handle(id: TrackId, name: &str, key: String) -> El {
+    let anchor = key.clone();
+    let face = row()
+        .key(key)
+        .h(18.0)
+        .px(6.0)
+        .center()
+        .radius(5.0)
+        .fill(fg(0.05))
+        .border(1.0, fg(0.1))
+        .hover_fill(fg(0.12))
+        .role("button")
+        .label(format!("{name} routing"))
+        .help("Drag onto another strip to send there, or click to choose")
+        .child(text("I/O").font(SCALE).color(DIM()))
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| super::dock::add_send_menu(s, id, &anchor, tx));
+    cable(face, RouteDrag { from: id, wire: RouteWire::New }, format!("Send from {name}"))
+}
+
 /// A routing link: from a strip to its folder or the master, or a send. A track playing
 /// straight to a device output has no output wire.
 struct Wire {
     from: usize,
     to: Option<usize>,
-    send: bool,
+    wire: RouteWire,
     color: Color,
 }
 
@@ -102,23 +224,34 @@ fn wires(shown: &[&Track]) -> Vec<Wire> {
     let mut out = Vec::new();
     for (i, t) in shown.iter().enumerate() {
         if t.output.is_none() {
-            out.push(Wire { from: i, to: t.parent.and_then(slot), send: false, color: rgb(t.color) });
+            out.push(Wire { from: i, to: t.parent.and_then(slot), wire: RouteWire::Output, color: rgb(t.color) });
         }
-        for s in &t.sends {
+        for (k, s) in t.sends.iter().enumerate() {
             if let Some(to) = slot(s.to) {
-                out.push(Wire { from: i, to: Some(to), send: true, color: rgb(t.color) });
+                out.push(Wire { from: i, to: Some(to), wire: RouteWire::Send(k), color: rgb(t.color) });
             }
         }
     }
     out
 }
 
-fn wire_shape(w: &Wire, x0: f32, x1: f32, g: Geo, n: usize) -> Shape {
-    let h = (26.0 + (x1 - x0).abs() * 0.09).min(g.band_h - 40.0);
+fn lift(x0: f32, x1: f32, g: Geo) -> f32 {
+    (26.0 + (x1 - x0).abs() * 0.09).min(g.band_h - 40.0)
+}
+
+/// The point a fraction `f` along a cable from `x0` to `x1`.
+fn along(x0: f32, x1: f32, f: f32, g: Geo) -> [f32; 2] {
+    let u = 1.0 - f;
+    let x = x0 * (u * u * u + 3.0 * u * u * f) + x1 * (3.0 * u * f * f + f * f * f);
+    [x, g.band_h - 12.0 - lift(x0, x1, g) * 3.0 * u * f]
+}
+
+fn wire_shape(send: bool, color: Color, x0: f32, x1: f32, g: Geo, n: usize) -> Shape {
+    let h = lift(x0, x1, g);
     let y = g.band_h - 12.0;
     let path = Path::new().move_to([x0, y]).cubic_to([x0, y - h], [x1, y - h], [x1, y]);
-    let wide = if w.send { 1.5 } else { 2.2 };
-    Shape::new().stroke_path(&path, wide * 4.0, LineCap::Round, w.color.alpha(0.12)).stroke_path(&path, wide, LineCap::Round, w.color).view_box(g.width(n), g.band_h)
+    let wide = if send { 1.5 } else { 2.2 };
+    Shape::new().stroke_path(&path, wide * 4.0, LineCap::Round, color.alpha(0.12)).stroke_path(&path, wide, LineCap::Round, color).view_box(g.width(n), g.band_h)
 }
 
 fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
@@ -130,11 +263,47 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
         Some(i) => g.centre_at(s.slots.get(&shown[i].id).map_or(i as f32, |x| x.clamp(0.0, last))),
         None => g.centre(None, n),
     };
-    for (k, w) in wires(shown).iter().enumerate() {
+    let pitch = g.w + GAP;
+    for i in 0..=n {
+        let (to, x) = match shown.get(i) {
+            Some(t) => (Some(t.id), centre(Some(i))),
+            None => (None, centre(None)),
+        };
+        let w = if i < n { pitch } else { g.master_w };
+        let lit = s.route_drag.is_some() && s.route_hover == Some(to);
+        band = band.child(socket(el().key(format!("routing-socket-{i}")).absolute(x - w / 2.0, 0.0).size(w, band_h).fill(if lit { CYAN().alpha(0.08) } else { Color::TRANSPARENT }), to));
+    }
+    let slot_of = |id: TrackId| shown.iter().position(|t| t.id == id);
+    let moving = s.route_drag.filter(|d| d.wire != RouteWire::New);
+    let all = wires(shown);
+    for (k, w) in all.iter().enumerate() {
+        let from = shown[w.from].id;
+        if moving == Some(RouteDrag { from, wire: w.wire }) {
+            continue;
+        }
         let (x0, x1) = (centre(Some(w.from)), centre(w.to));
-        let key = (width as i32, band_h as i32, x0 as i32, x1 as i32, w.send, shown[w.from].color.0);
-        let meter = s.lives.track(shown[w.from].id);
-        band = band.child(memo(format!("wire-{k}"), key, || canvas(wire_shape(w, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h)).live_opacity(&meter.activity));
+        let send = w.wire != RouteWire::Output;
+        let key = (width as i32, band_h as i32, x0 as i32, x1 as i32, send, shown[w.from].color.0);
+        let meter = s.lives.track(from);
+        band = band.child(memo(format!("wire-{k}"), key, || canvas(wire_shape(send, w.color, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h)).live_opacity(&meter.activity));
+    }
+    if let Some(d) = s.route_drag
+        && let (Some(i), Some(to)) = (slot_of(d.from), s.route_hover)
+        && to != Some(d.from)
+    {
+        let (x0, x1) = (centre(Some(i)), centre(to.and_then(slot_of)));
+        band = band.child(canvas(wire_shape(d.wire != RouteWire::Output, CYAN(), x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h));
+    }
+    for w in &all {
+        let t = shown[w.from];
+        let (x0, x1) = (centre(Some(w.from)), centre(w.to));
+        let [x, y] = along(x0, x1, if w.wire == RouteWire::Output { 0.5 } else { 0.62 }, g);
+        let (key, label, what) = match w.wire {
+            RouteWire::Send(k) => (format!("routing-plug-{}-{k}", t.id.0), format!("Send from {}", t.name), "Drag to another strip to move this send, or off the strips to remove it"),
+            _ => (format!("routing-plug-{}", t.id.0), format!("{} output", t.name), "Drag to a folder or the master to play into it"),
+        };
+        let plug = el().key(key).absolute(x - 6.0, y - 6.0).size(12.0, 12.0).radius(6.0).fill(BG()).border(2.0, w.color).hover_fill(w.color).role("button").label(label.clone()).help(what);
+        band = band.child(cable(plug, RouteDrag { from: t.id, wire: w.wire }, label));
     }
     let nodes = (0..=n).fold(Shape::new(), |sh, i| {
         let (slot, color) = if i < n { (Some(i), rgb(shown[i].color)) } else { (None, TEXT()) };
@@ -148,7 +317,13 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
         sh.fill(ring.clone(), BG()).stroke(ring.into_iter().chain([[x + 5.0, y]]).collect::<Vec<_>>(), 2.0, color)
     });
     let legend = |name: &str, c: Color| row().gap(6.0).center_y().child(kit::dot(c, 6.0)).child(text(name.to_string()).font(SMALL).color(DIM()));
+    let starts = shown.iter().enumerate().map(|(i, t)| {
+        let x = centre(Some(i));
+        let node = el().key(format!("routing-node-{}", t.id.0)).absolute(x - 8.0, band_h - 20.0).size(16.0, 16.0).radius(8.0).hover_fill(rgb(t.color).alpha(0.4)).role("button").label(format!("New send from {}", t.name)).help("Drag onto another strip to send there");
+        cable(node, RouteDrag { from: t.id, wire: RouteWire::New }, format!("Send from {}", t.name))
+    });
     band.child(canvas(nodes.view_box(width, band_h)).absolute(0.0, 0.0).size(width, band_h))
+        .children(starts.collect::<Vec<_>>())
         .child(kit::label("Routing").absolute(14.0, 12.0))
         .child(
             row()
@@ -349,16 +524,21 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .radius(14.0)
         .fill(if master { STRIP_MASTER().alpha(0.82) } else { STRIP().alpha(0.74) })
         .backdrop_blur(crate::theme::blur(14.0))
-        .border(1.0, if s.device_hover == Some(target) { CYAN().alpha(0.8) } else if selected { color.alpha(0.66) } else { fg(0.07) })
+        .border(1.0, if s.device_hover == Some(target) || (s.route_drag.is_some_and(|d| Some(d.from) != id) && s.route_hover == Some(id)) { CYAN().alpha(0.8) } else if selected { color.alpha(0.66) } else { fg(0.07) })
         .child(el().w_full().h(4.0).radius(2.0).fill(color).box_shadow(glow(color, 14.0, 0.9)))
-        .child(col().gap(2.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
+        .child(
+            row()
+                .gap(6.0)
+                .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
+                .children(id.map(|tid| io_handle(tid, &name, g.key(&format!("io-{key}"))))),
+        )
         .child(insert_list(s, fx, &name, id, g))
         .children(g.sends.then(|| send_list(s, track, color, &g.key(&format!("sends-{key}")))))
         .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
         .child(fader_area)
         .child(readout)
         .child(buttons);
-    card = super::devices::target(card, target);
+    card = socket(card, id);
     if let Some(tid) = id {
         let index = shown(&s.project).iter().position(|t| t.id == tid).unwrap_or(0);
         card = card
@@ -485,4 +665,85 @@ pub fn compact(s: &State, g: Geo) -> El {
             .children(strips(s, g))
             .children(ghost(s, 16.0, 12.0, 16.0, g)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cables_plug_into_strips_move_and_pull_out() {
+        let mut s = State::new();
+        crate::demo::routing(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let (drums, pad, bus) = (ids[0], ids[2], ids[ids.len() - 1]);
+        let sends = |s: &State, id| s.project.track(id).unwrap().sends.iter().map(|x| x.to).collect::<Vec<_>>();
+        s.route_to(RouteDrag { from: drums, wire: RouteWire::New }, Some(bus));
+        assert_eq!(sends(&s, drums), vec![bus]);
+        s.route_to(RouteDrag { from: drums, wire: RouteWire::New }, Some(bus));
+        assert_eq!((sends(&s, drums).len(), s.notice.is_some()), (1, true), "no second send to the same track");
+        s.route_to(RouteDrag { from: bus, wire: RouteWire::New }, Some(drums));
+        assert!(sends(&s, bus).is_empty(), "a send that would feed back is refused");
+        s.route_to(RouteDrag { from: pad, wire: RouteWire::Send(0) }, Some(drums));
+        assert_eq!(sends(&s, pad), vec![drums]);
+        s.route_dropped(RouteDrag { from: pad, wire: RouteWire::Send(0) }, PayloadDragOutcome::Escaped);
+        assert_eq!(sends(&s, pad), vec![drums], "escape keeps it");
+        s.route_dropped(RouteDrag { from: pad, wire: RouteWire::Send(0) }, PayloadDragOutcome::Cancelled);
+        assert!(sends(&s, pad).is_empty(), "let go off the strips, it's pulled out");
+        s.notice = None;
+        s.route_to(RouteDrag { from: pad, wire: RouteWire::Output }, Some(drums));
+        assert_eq!((s.project.track(pad).unwrap().parent, s.notice.is_some()), (None, true), "only folders take outputs");
+        s.edit("Folder", Edit::Parent { id: ids[1], parent: Some(drums) });
+        s.route_to(RouteDrag { from: pad, wire: RouteWire::Output }, Some(drums));
+        assert_eq!(s.project.track(pad).unwrap().parent, Some(drums));
+        s.route_to(RouteDrag { from: pad, wire: RouteWire::Output }, None);
+        assert_eq!(s.project.track(pad).unwrap().parent, None);
+    }
+
+    fn sends(rt: &mut rune_ui::Runtime<State>, id: TrackId) -> Vec<TrackId> {
+        let mut out = Vec::new();
+        rt.update(|s, _| out = s.project.track(id).unwrap().sends.iter().map(|x| x.to).collect());
+        out
+    }
+
+    fn pull(rt: &mut rune_ui::Runtime<State>, from: [f32; 2], to: [f32; 2]) {
+        rt.pointer_move(from[0], from[1]);
+        rt.frame(0.1);
+        rt.pointer_down(from[0], from[1]);
+        rt.frame(0.12);
+        for k in 1..=12 {
+            let f = k as f32 / 12.0;
+            rt.pointer_move(from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f);
+            rt.frame(0.12 + k as f64 / 60.0);
+        }
+        rt.pointer_up(to[0], to[1]);
+        rt.frame(0.5);
+        rt.frame(0.52);
+    }
+
+    #[test]
+    fn dragging_io_onto_a_strip_sends_there_and_a_plug_pulled_off_unplugs() {
+        let mut s = State::new();
+        crate::demo::routing(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let (drums, bass, pad) = (ids[0], ids[1], ids[2]);
+        s.dock = crate::app::Dock::Mixer;
+        let mut rt = crate::cursor::window(s);
+        let centre = |r: [f32; 4]| [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0];
+        let io = centre(crate::cursor::rect(&rt, &format!("dock-io-{}", drums.0)));
+        let strip = centre(crate::cursor::rect(&rt, &format!("strip-{}", bass.0)));
+        pull(&mut rt, io, strip);
+        assert_eq!(sends(&mut rt, drums), vec![bass], "the docked mixer's I/O sends to the strip it's dropped on");
+
+        rt.update(|s, _| s.screen = crate::app::Screen::Mixer);
+        rt.frame(1.0);
+        rt.frame(1.02);
+        let plug = centre(crate::cursor::rect(&rt, &format!("routing-plug-{}-0", pad.0)));
+        let strip = centre(crate::cursor::rect(&rt, &format!("strip-{}", drums.0)));
+        pull(&mut rt, plug, strip);
+        assert_eq!(sends(&mut rt, pad), vec![drums], "a send's plug moves it to another strip");
+        let plug = centre(crate::cursor::rect(&rt, &format!("routing-plug-{}-0", pad.0)));
+        pull(&mut rt, plug, [plug[0], 60.0]);
+        assert!(sends(&mut rt, pad).is_empty(), "dropped off the strips it's removed");
+    }
 }

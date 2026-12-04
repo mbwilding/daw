@@ -52,6 +52,8 @@ Own process, in a plugin's FX panel, runs it in a `daw plugin-host` process of i
 
 ## Plugin outputs
 
+Routing is patched with cables. On the mixer screen, drag from a strip's node in the routing band onto another strip to send there; drag a cable's plug to another strip to move it, off the strips to remove a send, or an output's plug onto a folder or the master. Every strip, docked or not, has an I/O handle: drag it onto another strip to send there, or click it to pick one. Cables that would feed back are refused. Over MCP these are the `SetSends` and `Parent` edits.
+
 A plugin with more than one stereo output, such as a drum sampler, shows "Tracks for outputs 3 to N" in the FX tab. It adds a track for each extra pair, after the plugin's track, and each plays its pair through its own effects, fader and sends. The Routing tab shows which plugin a track plays, with a button to stop. Over MCP, it's the `PluginOut` edit.
 
 ## Effect editors

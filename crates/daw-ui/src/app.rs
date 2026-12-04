@@ -153,6 +153,9 @@ pub struct State {
     pub drop_file: Option<std::path::PathBuf>,
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
+    /// A routing cable being dragged, and the strip it's over: `Some(None)` for the master.
+    pub route_drag: Option<views::mixer::RouteDrag>,
+    pub route_hover: Option<Option<TrackId>>,
     pub pictures: crate::pictures::Pictures,
     pub video: crate::video::Monitor,
     pub thumbs: crate::video::Thumbs,
@@ -294,6 +297,8 @@ impl State {
             drop_hover: None,
             drop_file: None,
             device_hover: None,
+            route_drag: None,
+            route_hover: None,
             pictures: Default::default(),
             video: Default::default(),
             thumbs: crate::video::Thumbs::new(None),
@@ -1457,6 +1462,17 @@ pub fn run(options: Options) {
                 if let Some(t) = s.project.tracks.last() {
                     s.edit("Output", daw_core::Edit::Output { id: t.id, output: Some(1) });
                 }
+            }),
+            ("mixer-cable", |s| {
+                crate::demo::routing(s);
+                s.screen = Screen::Mixer;
+                let (from, to) = (s.project.tracks[0].id, s.project.tracks.last().map(|t| t.id));
+                s.route_drag = Some(crate::views::mixer::RouteDrag { from, wire: crate::views::mixer::RouteWire::New });
+                s.route_hover = Some(to);
+            }),
+            ("dock-mixer", |s| {
+                crate::demo::routing(s);
+                s.dock = Dock::Mixer;
             }),
             ("script-panels", |s| {
                 crate::demo::items(s);
