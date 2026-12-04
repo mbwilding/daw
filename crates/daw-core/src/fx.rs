@@ -334,7 +334,31 @@ pub struct EqBand {
     /// A bell narrows as its gain grows and widens as it shrinks, as on an analogue desk.
     #[serde(default, skip_serializing_if = "is_false")]
     pub gain_q: bool,
+    /// A dynamic band's threshold follows its own long term level, the threshold setting how
+    /// far above it the band starts to move.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_threshold: bool,
+    /// A dynamic band listens through its own band pass, at `trigger_freq` and `trigger_q`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub free: bool,
+    #[serde(default = "eq_trigger_freq")]
+    pub trigger_freq: f32,
+    #[serde(default = "one")]
+    pub trigger_q: f32,
+    /// A spectral band judges each frequency by itself at 0, and by the whole band at 1.
+    #[serde(default)]
+    pub density: f32,
+    /// A spectral band's threshold rises by this many dB per octave above its frequency.
+    #[serde(default)]
+    pub tilt: f32,
 }
+
+fn eq_trigger_freq() -> f32 {
+    1000.0
+}
+
+/// How many dials each EQ band's dynamics have.
+pub const EQ_DYN_PARAMS: usize = 8;
 
 impl EqBand {
     /// The Q it plays with at `gain_db`.
@@ -383,6 +407,12 @@ impl Default for EqBand {
             solo: false,
             spectral: false,
             gain_q: false,
+            auto_threshold: false,
+            free: false,
+            trigger_freq: eq_trigger_freq(),
+            trigger_q: 1.0,
+            density: 0.0,
+            tilt: 0.0,
         }
     }
 }
@@ -1776,11 +1806,15 @@ pub enum Builtin {
     Utility(Utility),
 }
 
-const EQ_DYN: [Param; 4] = [
+const EQ_DYN: [Param; EQ_DYN_PARAMS] = [
     p("Threshold", -60.0, 0.0, -30.0, Unit::Db, false),
     p("Range", -24.0, 24.0, -6.0, Unit::Db, false),
     p("Attack", 0.1, 200.0, 5.0, Unit::Ms, true),
     p("Release", 5.0, 2000.0, 120.0, Unit::Ms, true),
+    p("Trigger freq", 10.0, 30_000.0, 1000.0, Unit::Hz, true),
+    p("Trigger Q", 0.025, 40.0, 1.0, Unit::Plain, true),
+    p("Density", 0.0, 1.0, 0.0, Unit::Percent, false),
+    p("Tilt", -6.0, 6.0, 0.0, Unit::Db, false),
 ];
 const EQ_BAND: [Param; 3] = [p("Freq", 10.0, 30_000.0, 1000.0, Unit::Hz, true), p("Gain", -30.0, 30.0, 0.0, Unit::Db, false), p("Q", 0.025, 40.0, 1.0, Unit::Plain, true)];
 const MB_BAND: [Param; 12] = [
@@ -2060,12 +2094,12 @@ impl Builtin {
                     [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(i % 3)
                 } else if i == n {
                     Some(&mut e.output_db)
-                } else if i - n - 1 < e.bands.len() * 4 {
+                } else if i - n - 1 < e.bands.len() * EQ_DYN_PARAMS {
                     let j = i - n - 1;
-                    let b = &mut e.bands[j / 4];
-                    [&mut b.threshold_db, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms].into_iter().nth(j % 4)
+                    let b = &mut e.bands[j / EQ_DYN_PARAMS];
+                    [&mut b.threshold_db, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.trigger_freq, &mut b.trigger_q, &mut b.density, &mut b.tilt].into_iter().nth(j % EQ_DYN_PARAMS)
                 } else {
-                    (i - n - 1 == e.bands.len() * 4).then_some(&mut e.input_db)
+                    (i - n - 1 == e.bands.len() * EQ_DYN_PARAMS).then_some(&mut e.input_db)
                 }
             }
             Builtin::Multiband(m) => {
@@ -2189,7 +2223,7 @@ mod tests {
         assert_eq!(Builtin::new("EQ").unwrap().params()[4].name, "Band 2 Gain");
         let eq = Builtin::new("EQ").unwrap();
         assert_eq!(eq.params()[3 * EQ_BANDS].name, "Output", "new parameters go after the old ones");
-        assert_eq!(eq.params()[3 * EQ_BANDS + 1 + 4 * 2 + 1].name, "Band 3 Range");
+        assert_eq!(eq.params()[3 * EQ_BANDS + 1 + EQ_DYN_PARAMS * 2 + 1].name, "Band 3 Range");
         assert_eq!(eq.params().last().unwrap().name, "Input");
         assert_eq!(Builtin::new("Multiband").unwrap().params().last().unwrap().name, "Input");
         assert_eq!(Builtin::new("Multiband").unwrap().params()[9].name, "Band 1 Link");

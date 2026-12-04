@@ -1809,7 +1809,8 @@ pub fn run(options: Options) {
                     e.bands[1] = EqBand { used: true, shape: FilterShape::LowShelf, freq: 120.0, gain_db: 6.0, slope: 48, ..EqBand::default() };
                     e.bands[2] = EqBand { used: true, shape: FilterShape::HighCut, freq: 12_000.0, slope: daw_core::fx::BRICKWALL, q: 0.71, ..EqBand::default() };
                     e.bands[3] = EqBand { used: true, shape: FilterShape::Bell, freq: 2500.0, gain_db: 3.0, q: 1.0, gain_q: true, ..EqBand::default() };
-                    s.eq_band = Some(3);
+                    e.bands[4] = EqBand { used: true, shape: FilterShape::Bell, freq: 400.0, q: 1.0, dynamic: true, free: true, auto_threshold: true, trigger_freq: 5000.0, ..EqBand::default() };
+                    s.eq_band = Some(4);
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),

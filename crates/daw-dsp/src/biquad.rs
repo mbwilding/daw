@@ -265,6 +265,27 @@ struct Dynamic {
     /// The gain change last set on the filter, to retune only when it moves.
     set: f32,
     settings: EqBand,
+    /// The long term level it hears in dB, when its threshold follows it.
+    auto: Option<f32>,
+}
+
+/// Where an automatic threshold sits on its own: the default threshold, which a band's set
+/// threshold is counted from.
+pub(crate) const AUTO_FROM: f32 = -30.0;
+
+/// The threshold a band with an automatic threshold uses, for the long term level `level` it
+/// hears: a peak 3 dB over an even level is where it starts at the default.
+#[inline]
+pub(crate) fn auto_threshold(threshold: f32, level: f32) -> f32 {
+    level + 3.0 + (threshold - AUTO_FROM)
+}
+
+/// Fold a block's level into a long term one, `keep` of the old staying, ignoring silence.
+#[inline]
+pub(crate) fn follow_level(long: &mut f32, now: f32, keep: f32) {
+    if now > -70.0 {
+        *long = keep * *long + (1.0 - keep) * now;
+    }
 }
 
 /// What the soloed band lets through: its own region of the spectrum.
@@ -377,12 +398,14 @@ impl EqFx {
             if d.on {
                 self.any_dynamic = true;
                 d.keyed = b.keyed;
-                let (shape, q) = match b.shape {
-                    FilterShape::LowShelf => (Shape::LowPass, FRAC_1_SQRT_2),
-                    FilterShape::HighShelf => (Shape::HighPass, FRAC_1_SQRT_2),
-                    _ => (Shape::BandPass, b.q.max(0.3)),
+                let (shape, freq, q) = match b.shape {
+                    _ if b.free => (Shape::BandPass, b.trigger_freq, b.trigger_q.max(0.1)),
+                    FilterShape::LowShelf => (Shape::LowPass, b.freq, FRAC_1_SQRT_2),
+                    FilterShape::HighShelf => (Shape::HighPass, b.freq, FRAC_1_SQRT_2),
+                    _ => (Shape::BandPass, b.freq, b.q.max(0.3)),
                 };
-                d.listen.set(shape, b.freq, q, 0.0, rate);
+                d.listen.set(shape, freq, q, 0.0, rate);
+                d.auto = if b.auto_threshold { Some(d.auto.unwrap_or(AUTO_FROM - 3.0)) } else { None };
                 let mode = if b.range_db < 0.0 { DynamicsMode::Compress } else { DynamicsMode::Expand };
                 d.curve = crate::detect::Curve { threshold: b.threshold_db, ratio: 2.0, knee: 6.0, range: b.range_db, mode };
                 d.env.set(b.attack_ms, b.release_ms, 0.0, rate);
@@ -442,12 +465,19 @@ impl EqFx {
                         _ => &*chunk,
                     };
                     let mut loudest = 0.0f32;
+                    let mut power = 0.0f32;
                     for f in heard.as_chunks::<2>().0 {
                         let v = [d.listen.tick(0, f[0]), d.listen.tick(1, f[1])];
                         loudest = loudest.max(v[0].abs()).max(v[1].abs());
+                        power += 0.5 * (v[0] * v[0] + v[1] * v[1]);
+                    }
+                    let frames = chunk.len() / 2;
+                    if let Some(level) = d.auto.as_mut() {
+                        let now = 10.0 * (power / frames.max(1) as f32).max(1e-12).log10();
+                        follow_level(level, now, crate::coeff(1000.0, rate / frames.max(1) as f32));
+                        d.curve.threshold = auto_threshold(d.settings.threshold_db, *level);
                     }
                     let target = d.curve.gain(crate::detect::to_db(loudest));
-                    let frames = chunk.len() / 2;
                     let mut env = d.env.env;
                     for _ in 0..frames {
                         env = d.env.follow(target);
@@ -517,6 +547,41 @@ mod tests {
 
     fn band(shape: FilterShape, freq: f32, gain_db: f32) -> EqBand {
         EqBand { used: true, shape, freq, gain_db, q: if shape.has_slope() { FRAC_1_SQRT_2 } else { 1.0 }, ..EqBand::default() }
+    }
+
+    fn settle(e: &Eq, tones: &[(f32, f32)], seconds: usize) -> f32 {
+        let mut fx = EqFx::new(e, RATE);
+        let n = 48_000 * seconds;
+        let mut buf: Vec<f32> = (0..2 * n).map(|i| tones.iter().map(|(f, a)| a * (std::f32::consts::TAU * f * (i / 2) as f32 / RATE).sin()).sum()).collect();
+        let input = buf.clone();
+        fx.process(&mut buf);
+        let at = |x: &[f32]| {
+            let f = tones[0].0;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, s) in x[2 * (n - 24_000)..].iter().step_by(2).enumerate() {
+                let t = std::f32::consts::TAU * f * i as f32 / RATE;
+                re += s * t.cos();
+                im += s * t.sin();
+            }
+            (re * re + im * im).sqrt()
+        };
+        crate::detect::to_db(at(&buf) / at(&input))
+    }
+
+    #[test]
+    fn free_triggers_and_automatic_thresholds() {
+        let dynamic = EqBand { dynamic: true, threshold_db: -30.0, range_db: -12.0, attack_ms: 1.0, ..band(FilterShape::Bell, 200.0, 0.0) };
+        let mut free = Eq::default();
+        free.add(EqBand { free: true, trigger_freq: 5000.0, trigger_q: 2.0, ..dynamic });
+        assert!(settle(&free, &[(200.0, 0.5)], 1).abs() < 0.5, "it hears nothing where it listens");
+        assert!(settle(&free, &[(200.0, 0.5), (5000.0, 0.5)], 1) < -6.0, "highs where it listens move the band");
+
+        let mut set = Eq::default();
+        set.add(dynamic);
+        let mut auto = Eq::default();
+        auto.add(EqBand { auto_threshold: true, ..dynamic });
+        assert!(settle(&set, &[(200.0, 0.3)], 4) < -6.0, "a set threshold catches a steady loud tone");
+        assert!(settle(&auto, &[(200.0, 0.3)], 4) > -3.0, "an automatic one rises to meet it");
     }
 
     #[test]

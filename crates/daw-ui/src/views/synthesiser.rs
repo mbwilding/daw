@@ -826,14 +826,17 @@ fn band_label(name: &'static str) -> (Option<&'static str>, &'static str) {
 
 /// Which parameters of a built-in have dials here: the bands not in use are left out.
 fn shown_params(b: &daw_core::fx::Builtin) -> Vec<usize> {
-    use daw_core::fx::{Builtin, DELAY_FILTER_START, DELAY_TAP_START, REVERB_DECAY_START, REVERB_POST_START};
+    use daw_core::fx::{Builtin, DELAY_FILTER_START, DELAY_TAP_START, EQ_DYN_PARAMS, REVERB_DECAY_START, REVERB_POST_START};
     let n = b.params().len();
     let keep = |i: usize| match b {
         Builtin::Eq(e) => {
             let n = e.bands.len() * 3;
             match i {
                 i if i < n => e.bands[i / 3].used,
-                i if i > n && i - n - 1 < e.bands.len() * 4 => e.bands.get((i - n - 1) / 4).is_some_and(|b| b.used && b.dynamic),
+                i if i > n && i - n - 1 < e.bands.len() * EQ_DYN_PARAMS => {
+                    let (j, k) = ((i - n - 1) / EQ_DYN_PARAMS, (i - n - 1) % EQ_DYN_PARAMS);
+                    e.bands.get(j).is_some_and(|b| b.used && b.dynamic && (k < 4 || (k < 6 && b.free && !b.spectral) || (k >= 6 && b.spectral)))
+                }
                 _ => true,
             }
         }

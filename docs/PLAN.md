@@ -363,7 +363,7 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 * Multiband: minimum phase, free triggering with its own filters per band, link per band, crossover slopes from 6 to 48 dB/oct, mix to 200% and oversampling.
 
 ### Phase 18: EQ to Pro-Q 4
-* Status: stage 1 done: shapes, slopes and gain Q. Still to come: dynamics and the rest.
+* Status: stages 1 and 2 done: shapes, slopes, gain Q and dynamics. Still to come: splitting, gain scale, phase invert, output pan, display ranges and sketching.
 * Flat tilt and all pass shapes, slopes from 0 to 96 dB/oct in fractions plus brickwall, frequency 10 Hz to 30 kHz and gain to ±30 dB, analogue gain Q interaction.
 * Dynamic bands with automatic or set threshold, free triggering with their own filters, and spectral density and tilt.
 * Splitting a band into left and right or mid and side, gain scale, phase invert, output pan, display ranges, and sketching a curve to get bands.

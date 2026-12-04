@@ -24,6 +24,13 @@ struct Band {
     to: usize,
     env: Vec<f32>,
     reading: f32,
+    /// Each bin's distance in octaves from the band's frequency, for the tilt.
+    octaves: Vec<f32>,
+    density: f32,
+    tilt: f32,
+    /// The band's long term level in dB, when its threshold follows it.
+    auto: Option<f32>,
+    keep: f32,
 }
 
 pub struct Spectral {
@@ -53,7 +60,23 @@ impl Spectral {
         let ifft = planner.plan_fft_inverse(n);
         let scratch = vec![C::default(); fft.get_inplace_scratch_len().max(ifft.get_inplace_scratch_len())];
         let window = (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect();
-        let band = || Band { on: false, keyed: false, curve: Curve::default(), timing: Ballistics::default(), settings: EqBand::default(), weight: vec![0.0; bins], from: 0, to: 0, env: vec![0.0; bins], reading: 0.0 };
+        let band = || Band {
+            on: false,
+            keyed: false,
+            curve: Curve::default(),
+            timing: Ballistics::default(),
+            settings: EqBand::default(),
+            weight: vec![0.0; bins],
+            from: 0,
+            to: 0,
+            env: vec![0.0; bins],
+            reading: 0.0,
+            octaves: vec![0.0; bins],
+            density: 0.0,
+            tilt: 0.0,
+            auto: None,
+            keep: 0.0,
+        };
         Spectral {
             n,
             hop: n / 4,
@@ -93,6 +116,15 @@ impl Spectral {
             let mode = if b.range_db < 0.0 { DynamicsMode::Compress } else { DynamicsMode::Expand };
             band.curve = Curve { threshold: b.threshold_db, ratio: 2.0, knee: 6.0, range: b.range_db, mode };
             band.timing.set(b.attack_ms, b.release_ms, 0.0, frame_rate);
+            band.density = b.density.clamp(0.0, 1.0);
+            band.tilt = b.tilt;
+            band.auto = if b.auto_threshold { Some(band.auto.unwrap_or(crate::biquad::AUTO_FROM - 3.0)) } else { None };
+            band.keep = crate::coeff(1000.0, frame_rate);
+            if band.settings.freq != b.freq || band.to == 0 {
+                for (i, o) in band.octaves.iter_mut().enumerate() {
+                    *o = ((i as f32 * rate / n as f32).max(1.0) / b.freq).log2();
+                }
+            }
             let shape = |s: &EqBand| (s.shape, s.freq, s.q, s.slope, s.range_db);
             if shape(&band.settings) != shape(b) || band.to == 0 {
                 let range = b.range_db;
@@ -147,14 +179,26 @@ impl Spectral {
         let level = |x: &[C], i: usize| {
             let m = x[(n - i) % n].conj();
             let (l, r) = ((x[i] + m) * 0.5, (x[i] - m) * 0.5);
-            to_db(l.norm().max(r.norm()) * calibrate)
+            l.norm().max(r.norm()) * calibrate
         };
         self.gains.fill(0.0);
         for band in self.bands.iter_mut().filter(|b| b.on) {
             let heard = if band.keyed && keyed { &self.key_frame } else { &self.frame };
             let mut most = 0.0f32;
+            let whole = if band.density > 0.0 || band.auto.is_some() {
+                let power: f32 = (band.from..band.to).map(|i| level(heard, i).powi(2) * band.weight[i]).sum();
+                10.0 * power.max(1e-12).log10()
+            } else {
+                0.0
+            };
+            if let Some(long) = band.auto.as_mut() {
+                crate::biquad::follow_level(long, whole - 3.0, band.keep);
+                band.curve.threshold = crate::biquad::auto_threshold(band.settings.threshold_db, *long);
+            }
             for i in band.from..band.to {
-                let target = band.curve.gain(level(heard, i));
+                let own = to_db(level(heard, i));
+                let heard = own + (whole - own) * band.density - band.tilt * band.octaves[i];
+                let target = band.curve.gain(heard);
                 let env = band.timing.step(band.env[i], target);
                 band.env[i] = env;
                 let change = env * band.weight[i];
@@ -227,6 +271,41 @@ mod tests {
         let quiet_change = to_db(level(&out, 2500.0) / level(&inp, 2500.0));
         assert!(loud_change < -8.0, "the loud tone comes down: {loud_change}");
         assert!(quiet_change.abs() < 1.5, "the quiet one beside it stays: {quiet_change}");
+    }
+
+    fn tone_change(e: &Eq, tones: &[(f32, f32)], at: f32) -> f32 {
+        let input: Vec<f32> = (0..2 * 48_000).map(|i| tones.iter().map(|(f, a)| a * (std::f32::consts::TAU * f * (i / 2) as f32 / RATE).sin()).sum()).collect();
+        let out = run(e, &input);
+        let level = |x: &[f32]| {
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, s) in x.iter().step_by(2).enumerate() {
+                let t = std::f32::consts::TAU * at * i as f32 / RATE;
+                re += s * t.cos();
+                im += s * t.sin();
+            }
+            (re * re + im * im).sqrt()
+        };
+        to_db(level(&out[2 * 30_000..]) / level(&input[2 * 30_000..]))
+    }
+
+    #[test]
+    fn density_judges_by_the_whole_band_and_tilt_raises_the_threshold() {
+        let spectral = |density: f32, tilt: f32| EqBand { dynamic: true, spectral: true, threshold_db: -30.0, range_db: -12.0, attack_ms: 1.0, q: 0.5, density, tilt, ..EqBand::at(2000.0, 0.0) };
+        let mut apart = Eq::default();
+        apart.add(spectral(0.0, 0.0));
+        let mut together = Eq::default();
+        together.add(spectral(1.0, 0.0));
+        let tones = [(2000.0, 0.5), (2500.0, 0.003)];
+        assert!(tone_change(&apart, &tones, 2500.0).abs() < 1.5, "alone, the quiet tone stays");
+        assert!(tone_change(&together, &tones, 2500.0) < -4.0, "judged with the band, it comes down too");
+
+        let mut flat = Eq::default();
+        flat.add(spectral(0.0, 0.0));
+        let mut tilted = Eq::default();
+        tilted.add(spectral(0.0, 6.0));
+        let above = [(4000.0, 0.06)];
+        assert!(tone_change(&flat, &above, 4000.0) < -1.0, "over the threshold an octave up");
+        assert!(tone_change(&tilted, &above, 4000.0).abs() < 0.5, "under it once the threshold tilts up 6 dB there");
     }
 
     #[test]

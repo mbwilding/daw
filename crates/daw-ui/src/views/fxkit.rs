@@ -685,6 +685,8 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
         "Transient link" => "Transient",
         "Release link" => "Release",
         "Trigger low" => "Listen low",
+        "Trigger freq" => "Listen",
+        "Trigger Q" => "Listen Q",
         "Trigger high" => "Listen high",
         n => n,
     };

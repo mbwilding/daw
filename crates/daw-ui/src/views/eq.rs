@@ -7,7 +7,7 @@ use crate::app::State;
 use crate::kit::{Axis, Gesture};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Character, EQ_BANDS, Eq, EqBand, EqPhase, FilterShape, Placement, slope_name};
+use daw_core::fx::{Builtin, Character, EQ_BANDS, EQ_DYN_PARAMS, Eq, EqBand, EqPhase, FilterShape, Placement, slope_name};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, el, text};
 
 const RANGES: [f32; 4] = [6.0, 12.0, 18.0, 30.0];
@@ -35,7 +35,7 @@ enum Listen {
 /// The first of each band's dynamic parameters: threshold, range, attack and release.
 const DYNAMIC: usize = 3 * EQ_BANDS + 1;
 const OUTPUT: usize = 3 * EQ_BANDS;
-const INPUT: usize = DYNAMIC + 4 * EQ_BANDS;
+const INPUT: usize = DYNAMIC + EQ_DYN_PARAMS * EQ_BANDS;
 
 fn node_y(b: &EqBand, h: f32, range: f32) -> f32 {
     let g = if b.shape.has_gain() { b.gain_db } else { 0.0 };
@@ -189,6 +189,14 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         "spectral" => e.bands[i].spectral = !e.bands[i].spectral,
         "key" => e.bands[i].keyed = !e.bands[i].keyed,
         "gain-q" => e.bands[i].gain_q = !e.bands[i].gain_q,
+        "auto-threshold" => e.bands[i].auto_threshold = !e.bands[i].auto_threshold,
+        "free" => {
+            let b = &mut e.bands[i];
+            b.free = !b.free;
+            if b.free {
+                (b.trigger_freq, b.trigger_q) = (b.freq, b.q.max(0.3));
+            }
+        }
         _ => band_act(&mut e.bands, i, id),
     });
     if id == "delete" {
@@ -333,15 +341,30 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let gain: Vec<usize> = [(0, true), (1, band.shape.has_gain()), (2, band.shape.has_q())].into_iter().filter(|(_, on)| *on).map(|(k, _)| 3 * i + k).collect();
     let mut toggles = vec![toggle("eq-dynamic", "Dynamic", band.dynamic, c, "Move the band's gain with the level it hears (D)", move |s: &mut State| act(s, owner, slot, i, "dynamic"))];
     let gain_q = (band.shape == FilterShape::Bell).then(|| switches(vec![toggle("eq-gain-q", "Gain Q", band.gain_q, c, "Narrow the bell as its gain grows and widen it as it shrinks, as an analogue desk does", move |s: &mut State| act(s, owner, slot, i, "gain-q"))]));
+    let mut more = Vec::new();
     if band.dynamic {
         toggles.push(toggle("eq-spectral", "Spectral", band.spectral, c, "Move each frequency in the band on its own, so only the loud ones come down", move |s: &mut State| act(s, owner, slot, i, "spectral")));
         if owner.is_some() {
             toggles.push(toggle("eq-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut State| act(s, owner, slot, i, "key")));
         }
+        more.push(toggle("eq-auto-threshold", "Auto", band.auto_threshold, c, "Follow the band's own long term level, the threshold setting how far above it to start", move |s: &mut State| act(s, owner, slot, i, "auto-threshold")));
+        if !band.spectral {
+            more.push(toggle("eq-free", "Free", band.free, CYAN(), "Listen through a band pass of its own instead of the band", move |s: &mut State| act(s, owner, slot, i, "free")));
+        }
     }
     let mut dynamic = vec![switches(toggles)];
+    if !more.is_empty() {
+        dynamic.push(switches(more));
+    }
     if band.dynamic {
-        dynamic.extend(fxkit::knobs_in(owner, slot, &b, (0..4).map(|k| DYNAMIC + 4 * i + k), c));
+        let mut dials = vec![0, 1, 2, 3];
+        if band.free && !band.spectral {
+            dials.extend([4, 5]);
+        }
+        if band.spectral {
+            dials.extend([6, 7]);
+        }
+        dynamic.extend(fxkit::knobs_in(owner, slot, &b, dials.into_iter().map(|k| DYNAMIC + EQ_DYN_PARAMS * i + k), c));
     }
     controls([head, group("Shape", gain_q.into_iter().chain(fxkit::knobs_in(owner, slot, &b, gain, c))), group("Dynamics", dynamic), output])
 }
