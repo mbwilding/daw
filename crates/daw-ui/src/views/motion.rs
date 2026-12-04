@@ -3,6 +3,7 @@
 //! it draws most plainly.
 
 use super::fxkit::{bar, change, circle, controls, display_h, editor, freq_x, grab, knob_group, picker, toggle, under, x_freq};
+use super::fxkit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -268,6 +269,10 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
     }
     let shown = shown
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drag", hit, apply))
+        .mod_drops(owner, slot, |b, [x, y], [w, h]| {
+            let [across, up] = axes(b);
+            if x / w.max(1.0) > 1.0 - y / h.max(1.0) { across.or(up) } else { up.or(across) }
+        })
         .help(HINT)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair });
     let groups: Vec<El> = cards(b).iter().map(|(title, ids)| knob_group(title, owner, slot, b, ids.iter().copied())).collect();

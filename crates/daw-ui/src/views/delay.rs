@@ -2,6 +2,7 @@
 //! loop's filters over the spectrum, and cards for the time, feedback, loop effects and taps.
 
 use super::fxkit::{self, change, circle, controls, display_h, editor, group, knobs_in, picker, read, ring, toggle, under};
+use super::fxkit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -564,7 +565,8 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &Delay) -> El {
         .cursor(if s.delay_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
-        .on_drag(move |s: &mut State, dr: &mut Drag, tx: &mut Tx| echo_drag(s, dr, tx, owner, slot));
+        .on_drag(move |s: &mut State, dr: &mut Drag, tx: &mut Tx| echo_drag(s, dr, tx, owner, slot))
+        .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Time"));
     let rate = super::eq::RATE;
     let filters = fxkit::display(s, "delay-filters", [fw, h], DB, 12.0, vec![canvas(filter_shape(d, rate, chosen_filter, [fw, h]).view_box(fw, h)).absolute(0.0, 0.0).size(fw, h)])
         .w(fw)

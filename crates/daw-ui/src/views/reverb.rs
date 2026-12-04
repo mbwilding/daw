@@ -2,6 +2,7 @@
 //! the EQ after it, over the live spectrum, with cards for the space, character and dynamics.
 
 use super::fxkit::{self, bar, change, circle, controls, display_h, editor, group, knobs_in, picker, read, ring, toggle, under};
+use super::fxkit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -339,6 +340,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
+        .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Space"))
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let Some(r) = read::<Reverb>(s, owner, slot) else { return };
             if let Some(i) = hit(&r, s.reverb_post, [p.x, p.y], [p.w, p.h]) {

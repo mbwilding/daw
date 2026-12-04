@@ -4,6 +4,7 @@
 //! hold Alt to listen to it.
 
 use super::fxkit::{self, CHANGE_DB, Part, band_act, band_act_label, band_color, band_head, band_menu, bar, change, change_bars, change_y, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, picker, read, region_drag, region_hit, region_shape, second, switches, toggle, unlisten, x_freq};
+use super::fxkit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -32,6 +33,13 @@ pub struct MbGrab {
 fn hit(m: &Multiband, selected: Option<usize>, x: f32, w: f32) -> Option<(usize, Part)> {
     let under = |i: usize, b: &DynBand| region_hit(b.low, b.high, x, w).map(|p| (i, p));
     selected.and_then(|i| m.bands.get(i).filter(|b| b.used).and_then(|b| under(i, b))).or_else(|| m.bands.iter().enumerate().filter(|(_, b)| b.used).find_map(|(i, b)| under(i, b)))
+}
+
+/// The threshold of the band a modulation source is dropped on.
+pub(super) fn threshold_target(b: &Builtin, [x, _]: [f32; 2], [w, _]: [f32; 2]) -> Option<usize> {
+    let Builtin::Multiband(m) = b else { return None };
+    let (i, _) = hit(m, None, x, w)?;
+    fxkit::param_named(b, &format!("Band {} Threshold", i + 1))
 }
 
 /// An octave wide region about `f`, for listening as the mouse sweeps.
@@ -275,6 +283,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
     layers.push(canvas(regions(m, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h));
     let shown = display(s, "fx-display", [w, h], CHANGE_DB, 6.0, layers)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
+        .mod_drops(owner, slot, threshold_target)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))

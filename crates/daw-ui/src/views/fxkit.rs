@@ -345,6 +345,32 @@ pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
     row().key("fx-cards").w_full().h(CARDS_H).scroll_x().child(row().w_full().h(CARDS_H).gap(GAP).children(groups))
 }
 
+/// Let modulation sources dropped on `el` connect to the parameter `target` picks for the
+/// effect, from where they landed and the display's size.
+pub trait ModDrops {
+    fn mod_drops(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> Self;
+}
+
+impl ModDrops for El {
+    fn mod_drops(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
+        mod_drops(self, owner, slot, target)
+    }
+}
+
+fn mod_drops(el: El, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
+    el.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: rune_ui::PointerEvent, _: &mut Tx| {
+        let Some(b) = s.chain(owner).get(slot).and_then(|f| f.builtin) else { return };
+        if let Some(i) = target(&b, [p.x, p.y], [p.w, p.h]) {
+            super::modulation::connect(s, owner, slot, *d, daw_core::modulation::ModTarget::Param(i as u16));
+        }
+    })
+}
+
+/// The index of `b`'s parameter called `name`.
+pub fn param_named(b: &Builtin, name: &str) -> Option<usize> {
+    b.params().iter().position(|p| p.name == name)
+}
+
 fn full_screen_button(on: bool) -> El {
     let (icon, aria) = if on { (crate::kit::icon::EXIT_FULL_SCREEN, "Leave full screen (Escape)") } else { (crate::kit::icon::FULL_SCREEN, "Fill the screen with this editor") };
     crate::kit::ghost_button("fx-full", icon, 28.0, aria).on_press_tx(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "fx-full", tx))

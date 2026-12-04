@@ -3,6 +3,7 @@
 //! resize it; scroll to widen it; hold Alt to hear what it takes out.
 
 use super::fxkit::{self, CHANGE_DB, Part, bar, change, change_bars, change_y, controls, display, editor, freq_x, grab, knob_group, listen, listening, picker, read, region_drag, region_hit, region_shape, second, toggle, unlisten};
+use super::fxkit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -109,6 +110,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     layers.push(canvas(region.view_box(w, h)).absolute(0.0, 0.0).size(w, h));
     let shown = display(s, "fx-display", [w, h], CHANGE_DB, 6.0, layers)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
+        .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Threshold"))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))

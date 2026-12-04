@@ -2,6 +2,7 @@
 //! drag, a scrolling history of level and gain reduction (or the shaped wave), and knobs.
 
 use super::fxkit::{bar, card, change, circle, controls, editor, group, grab, knob_group, knob_row, knobs, picker, ring, toggle, under, well};
+use super::fxkit::ModDrops;
 use crate::app::State;
 use crate::kit::{Gesture, stat};
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
@@ -170,6 +171,12 @@ fn history(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
         .children(labels)
         .cursor(Cursor::ResizeNs)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Threshold", history_hit, history_apply))
+        .mod_drops(owner, slot, level_target)
+}
+
+/// What a modulation source dropped on the graphs moves: the threshold, or the limiter's gain.
+fn level_target(b: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<usize> {
+    super::fxkit::param_named(b, "Threshold").or_else(|| super::fxkit::param_named(b, "Gain"))
 }
 
 fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
@@ -182,6 +189,7 @@ fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) ->
         .child(dot)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Transfer curve", transfer_hit, transfer_apply))
+        .mod_drops(owner, slot, level_target)
 }
 
 /// The sidechain key on the bar's right, when the effect sits on a track.
@@ -363,6 +371,22 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sources_dropped_on_the_graphs_move_the_level() {
+        let name = |kind: &str| {
+            let b = Builtin::new(kind).unwrap();
+            level_target(&b, [0.0; 2], [1.0; 2]).map(|i| b.params()[i].name)
+        };
+        assert_eq!(name("Compressor"), Some("Threshold"));
+        assert_eq!(name("Gate"), Some("Threshold"));
+        assert_eq!(name("Limiter"), Some("Gain"));
+        let mut m = daw_core::fx::Multiband::default();
+        m.bands[0] = daw_core::fx::DynBand { used: true, low: 10.0, high: 30_000.0, ..m.bands[0] };
+        let b = Builtin::Multiband(m);
+        let i = super::super::multiband::threshold_target(&b, [10.0, 0.0], [1000.0, 300.0]).unwrap();
+        assert_eq!(b.params()[i].name, "Band 1 Threshold");
+    }
     use crate::views::fxkit::H;
 
     #[test]
