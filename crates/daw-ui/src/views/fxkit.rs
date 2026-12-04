@@ -1,21 +1,28 @@
 //! The parts every effect editor is built from, so they look and behave alike: typed access
-//! to a slot's settings, the frequency display, wells, knobs and knob groups, pickers, toggles,
-//! band headers and band menus, and the sidechain picker.
+//! to a slot's settings, the frequency display, the mode bar and cards under it, dials,
+//! pickers, toggles, band cards and band menus, the sidechain picker, holding to listen and
+//! stepping values from the wheel and keys.
 
-use super::instrument::knob;
 use crate::app::State;
-use crate::kit::{Gesture, NumberRange, chip, text_button};
+use crate::kit::{Gesture, NumberRange};
 use crate::theme::*;
-use daw_core::TrackId;
 use daw_core::fx::{self, Builtin, DynBand, EqBand, Param, Placement};
+use daw_core::{Edit, TrackId};
 use daw_engine::{WATCH_HIGH, WATCH_LOW};
-use rune_ui::{Color, Cursor, Drag, El, ElementShader, Phase, PopupItem, PopupMenu, Shape, ShaderSpec, ShaderUniforms, Tx, canvas, col, el, row, text};
+use rune_ui::{Color, Cursor, Drag, El, ElementShader, Mods, Phase, PopupItem, PopupMenu, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, col, el, row, text};
 
 /// The gain change meters' full scale, in dB.
 pub const CHANGE_DB: f32 = 24.0;
 
 /// How tall the editors' displays are.
 pub const H: f32 = 196.0;
+
+/// Widths every editor shares, so controls line up from card to card and editor to editor.
+const DIAL_W: f32 = 60.0;
+const PICK_W: f32 = 132.0;
+const SWITCH_W: f32 = 92.0;
+/// The least height of a card's contents: three pickers stacked, or a row of dials.
+const CARD_H: f32 = 100.0;
 
 /// One kind of built-in's settings, read from and written to a [`Builtin`].
 pub trait Settings: Copy + 'static {
@@ -63,7 +70,24 @@ pub fn change<T: Settings>(s: &mut State, owner: Option<TrackId>, slot: usize, l
 pub fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name: fn(T) -> &'static str, current: T, color: Option<Color>, pick: impl Fn(&mut State, T) + Clone + 'static) -> El {
     let at = all.iter().position(|v| *v == current).unwrap_or(0);
     let anchor = key.to_string();
-    text_button(key, name(current), color).on_press_tx(move |_: &mut State, tx: &mut Tx| {
+    let ink = color.map(|c| c.mix(TEXT(), 0.5)).unwrap_or(TEXT_2());
+    let face = row()
+        .key(key)
+        .min_w(PICK_W)
+        .h(30.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .role("button")
+        .focusable(true)
+        .label(name(current))
+        .fill(color.map(|c| c.alpha(0.14)).unwrap_or(fg(0.04)))
+        .border(1.0, color.map(|c| c.alpha(0.45)).unwrap_or(fg(0.08)))
+        .hover_fill(color.map(|c| c.alpha(0.22)).unwrap_or(fg(0.09)))
+        .child(text(name(current)).font(SMALL).color(ink).grow(1.0))
+        .child(text("▾").font(SMALL).color(FAINT()));
+    face.on_press_tx(move |_: &mut State, tx: &mut Tx| {
         let menu = PopupMenu::picker(all.iter().enumerate().map(|(i, v)| (i.to_string(), name(*v))), &at.to_string());
         let pick = pick.clone();
         tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| {
@@ -189,15 +213,53 @@ pub fn change_y(db: f32, h: f32) -> f32 {
     h / 2.0 - db.clamp(-CHANGE_DB, CHANGE_DB) / CHANGE_DB * (h / 2.0)
 }
 
-/// A switch, lit in `color` while on.
+/// A switch, lit in `color` while on. Switches share a width so a column of them lines up.
 pub fn toggle(key: &str, label: &str, on: bool, color: Color, help: &str, press: impl Fn(&mut State) + 'static) -> El {
-    chip(key, label, on, color, help, 18.0 + 7.5 * label.chars().count() as f32).on_press(press)
+    switch(key, label, on, color, help, SWITCH_W.max(36.0 + 7.0 * label.chars().count() as f32)).on_press(press)
 }
 
-/// How an effect processes: its phase mode, with the filter length under it while the mode is
-/// linear phase, then any further pickers.
-#[allow(clippy::too_many_arguments)]
-pub fn processing<T: Copy + PartialEq + 'static>(
+/// A switch the size and type of a picker, with a light that glows in `color` while on.
+fn switch(key: &str, label: &str, on: bool, color: Color, help: &str, w: f32) -> El {
+    let light = el().size(6.0, 6.0).radius(3.0).fill(if on { color } else { fg(0.14) }).box_shadow(glow(color, if on { 6.0 } else { 0.0 }, if on { 0.8 } else { 0.0 }));
+    row()
+        .key(key)
+        .w(w)
+        .h(30.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(8.0)
+        .role("switch")
+        .focusable(true)
+        .label(help)
+        .help(help)
+        .fill(if on { color.alpha(0.14) } else { fg(0.04) })
+        .border(1.0, if on { color.alpha(0.45) } else { fg(0.08) })
+        .hover_fill(if on { color.alpha(0.22) } else { fg(0.09) })
+        .child(light)
+        .child(text(label.to_string()).font(SMALL).color(if on { color.mix(TEXT(), 0.6) } else { TEXT_2() }))
+}
+
+/// A plain button the size and type of a picker.
+pub fn action(key: &str, label: &str, help: &str, w: f32) -> El {
+    row()
+        .key(key)
+        .w(w)
+        .h(30.0)
+        .center()
+        .radius(8.0)
+        .role("button")
+        .focusable(true)
+        .label(help)
+        .help(help)
+        .fill(fg(0.04))
+        .border(1.0, fg(0.08))
+        .hover_fill(fg(0.09))
+        .child(text(label.to_string()).font(SMALL).color(TEXT_2()))
+}
+
+/// The phase mode picker, and the filter length picker beside it while the mode is linear phase.
+pub fn phase_pickers<T: Copy + PartialEq + 'static>(
     prefix: &str,
     all: &'static [T],
     name: fn(T) -> &'static str,
@@ -205,20 +267,47 @@ pub fn processing<T: Copy + PartialEq + 'static>(
     resolution: Option<fx::Resolution>,
     pick: impl Fn(&mut State, T) + Clone + 'static,
     pick_resolution: impl Fn(&mut State, fx::Resolution) + Clone + 'static,
-    more: impl IntoIterator<Item = El>,
-) -> El {
+) -> Vec<El> {
     let length = resolution.map(|r| picker(&format!("{prefix}-resolution"), &fx::Resolution::ALL, fx::Resolution::name, r, None, pick_resolution));
-    group("Processing", [col().gap(5.0).child(picker(&format!("{prefix}-phase"), all, name, phase, Some(TEAL()), pick)).children(length).children(more)])
+    std::iter::once(picker(&format!("{prefix}-phase"), all, name, phase, Some(TEAL()), pick)).chain(length).collect()
 }
 
-/// A titled group of controls.
+/// The bar under a display: how the effect works on the left, its sidechain key on the right.
+pub fn bar(left: impl IntoIterator<Item = El>, right: impl IntoIterator<Item = El>) -> El {
+    row().w_full().gap(6.0).center_y().flex_wrap().children(left).child(el().grow(1.0)).children(right)
+}
+
+/// A card of controls, titled.
 pub fn group(title: &str, children: impl IntoIterator<Item = El>) -> El {
-    col().gap(6.0).child(text(title.to_string()).font(TINY).color(FAINT())).child(row().gap(6.0).items_start().children(children))
+    card(text(title.to_uppercase()).font(TINY).color(FAINT()), children)
 }
 
-/// The groups of controls under an editor's display, wrapping onto more rows when narrow.
+fn card(title: El, children: impl IntoIterator<Item = El>) -> El {
+    col()
+        .grow(1.0)
+        .gap(8.0)
+        .px(10.0)
+        .py(10.0)
+        .radius(10.0)
+        .fill(fg(0.025))
+        .border(1.0, fg(0.06))
+        .child(row().w_full().h(22.0).center_y().child(title))
+        .child(row().gap(6.0).min_h(CARD_H).items_start().justify_center().children(children))
+}
+
+/// The cards under an editor's bar, wrapping onto more rows when narrow.
 pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
-    row().w_full().gap(18.0).items_start().flex_wrap().children(groups)
+    row().w_full().gap(8.0).flex_wrap().children(groups)
+}
+
+/// What a display, its bar and its cards make together.
+pub fn editor(display: El, bar: El, cards: El) -> El {
+    col().grow(1.0).min_w(0.0).gap(8.0).child(display).child(bar).child(cards)
+}
+
+/// A card standing in for the selected band's while none is, saying how to work the display.
+pub fn no_band(what: &str) -> El {
+    group("No band selected", [hint(what).max_w(520.0)])
 }
 
 /// Quiet text saying what dragging and clicking does.
@@ -226,23 +315,33 @@ pub fn hint(what: &str) -> El {
     text(what.to_string()).font(SMALL).color(FAINT()).grow(1.0).wrap()
 }
 
-/// Knobs for a built-in's parameters, by index.
-pub fn knobs(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>) -> Vec<El> {
-    indices.into_iter().filter(|&i| i < b.params().len()).map(|i| param_knob(owner, slot, b, i)).collect()
+/// Switches stacked in a card.
+pub fn switches(children: impl IntoIterator<Item = El>) -> El {
+    col().gap(5.0).children(children)
 }
 
-/// A titled group of knobs.
+/// Dials for a built-in's parameters, by index.
+pub fn knobs(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>) -> Vec<El> {
+    knobs_in(owner, slot, b, indices, TEAL())
+}
+
+/// Dials lit in `color`, for a band's own parameters.
+pub fn knobs_in(owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>, color: Color) -> Vec<El> {
+    indices.into_iter().filter(|&i| i < b.params().len()).map(|i| dial(owner, slot, b, i, color)).collect()
+}
+
+/// A card of dials.
 pub fn knob_group(title: &str, owner: Option<TrackId>, slot: usize, b: &Builtin, indices: impl IntoIterator<Item = usize>) -> El {
     group(title, knobs(owner, slot, b, indices))
 }
 
-/// Every knob of a simple effect, its sidechain picker if it takes one, and a hint.
+/// Every dial of a simple effect in one card, its sidechain picker if it takes one, and a hint.
 pub fn knob_row(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, hint_text: &str) -> El {
     let key = match owner {
-        Some(id) if b.keyable() => Some(sidechain(s, id, slot)),
+        Some(id) if b.keyable() => Some(group("Key", [key_button(s, id, slot)])),
         _ => None,
     };
-    row().gap(18.0).center_y().child(row().gap(6.0).children(knobs(owner, slot, b, 0..b.params().len()))).children(key).child(hint(hint_text))
+    controls(std::iter::once(knob_group(b.kind(), owner, slot, b, 0..b.params().len())).chain(key).chain([hint(hint_text)]))
 }
 
 /// A dark rounded panel for a display, keyed so its size can be measured.
@@ -318,27 +417,30 @@ pub fn band_act<B: Banded>(bands: &mut [B], i: usize, id: &str) {
     }
 }
 
-/// The selected band's colour and number, with switches to turn it on and off and solo it, a
-/// button to delete it, and a picker for where in the stereo signal it works.
-pub fn band_head<B: Banded>(prefix: &str, i: usize, band: B, act: impl Fn(&mut State, &str) + Clone + 'static) -> El {
+/// The selected band's card: its colour and number with switches to turn it on and off and solo
+/// it and a button to delete it, then where in the stereo signal it works with `under` stacked
+/// below and `beside` in columns to the right.
+pub fn band_head<B: Banded>(prefix: &str, i: usize, band: B, act: impl Fn(&mut State, &str) + Clone + 'static, under: impl IntoIterator<Item = El>, beside: impl IntoIterator<Item = El>) -> El {
     let mut band = band;
     let (on, solo, place) = (*band.on(), *band.solo(), *band.placement());
     let c = band_color(i);
     let (a, b, d, p) = (act.clone(), act.clone(), act.clone(), act);
-    col()
-        .gap(5.0)
-        .child(row().gap(6.0).center_y().child(crate::kit::dot(if on { c } else { GHOST() }, 8.0)).child(text(format!("Band {}", i + 1)).font(NAME).color(TEXT())))
-        .child(
-            row()
-                .gap(4.0)
-                .child(chip(&format!("{prefix}-band-on"), if on { "On" } else { "Off" }, on, c, "Enable band", 38.0).on_press(move |s: &mut State| a(s, "toggle")))
-                .child(chip(&format!("{prefix}-band-solo"), "S", solo, AMBER(), "Solo: hear only this band", 26.0).on_press(move |s: &mut State| b(s, "solo")))
-                .child(text_button(&format!("{prefix}-band-del"), "✕", None).on_press(move |s: &mut State| d(s, "delete"))),
-        )
-        .child(picker(&format!("{prefix}-place"), &Placement::ALL, Placement::name, place, (place != Placement::Stereo).then_some(c), move |s: &mut State, v| {
-            let k = Placement::ALL.iter().position(|x| *x == v).unwrap_or(0);
-            p(s, &format!("place:{k}"))
-        }))
+    let small = |e: El| e.h(22.0).px(7.0);
+    let title = row()
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .child(crate::kit::dot(if on { c } else { GHOST() }, 7.0))
+        .child(text(format!("BAND {}", i + 1)).font(TINY).color(if on { c } else { FAINT() }).px(2.0))
+        .child(el().grow(1.0))
+        .child(small(switch(&format!("{prefix}-band-on"), if on { "On" } else { "Off" }, on, c, "Enable band (E)", 50.0)).on_press(move |s: &mut State| a(s, "toggle")))
+        .child(small(switch(&format!("{prefix}-band-solo"), "S", solo, AMBER(), "Solo: hear only this band (S)", 38.0)).on_press(move |s: &mut State| b(s, "solo")))
+        .child(small(action(&format!("{prefix}-band-del"), "✕", "Delete band (Delete)", 24.0)).on_press(move |s: &mut State| d(s, "delete")));
+    let place = picker(&format!("{prefix}-place"), &Placement::ALL, Placement::name, place, (place != Placement::Stereo).then_some(c), move |s: &mut State, v| {
+        let k = Placement::ALL.iter().position(|x| *x == v).unwrap_or(0);
+        p(s, &format!("place:{k}"))
+    });
+    card(title, std::iter::once(col().gap(6.0).child(place).children(under)).chain(beside))
 }
 
 /// The end of every band's right-click menu: placement, solo, on and off, and delete.
@@ -437,20 +539,122 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
         .children(layers)
 }
 
-/// A knob for one of a built-in's parameters.
-pub fn param_knob(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize) -> El {
+/// An arc from the bottom left round to the bottom right, lit from its rest to the value: from
+/// the bottom for most, from the top for a value either side of zero.
+fn arc(norm: f32, bipolar: bool, color: Color) -> Shape {
+    use std::f32::consts::PI;
+    const R: f32 = 13.0;
+    const C: f32 = 16.0;
+    let (start, sweep) = (0.75 * PI, 1.5 * PI);
+    let points = |from: f32, to: f32| -> Vec<[f32; 2]> {
+        let n = ((to - from).abs() / 0.1).ceil().max(1.0) as usize;
+        (0..=n).map(|i| from + (to - from) * i as f32 / n as f32).map(|a| [C + R * a.cos(), C + R * a.sin()]).collect()
+    };
+    let at = start + sweep * norm;
+    let rest = start + if bipolar { sweep * 0.5 } else { 0.0 };
+    let mut sh = Shape::new().stroke(points(start, start + sweep), 3.0, fg(0.09));
+    if (at - rest).abs() > 0.01 {
+        sh = sh.stroke(points(rest.min(at), rest.max(at)), 3.0, color);
+    }
+    sh.stroke(vec![[C + R * 0.25 * at.cos(), C + R * 0.25 * at.sin()], [C + R * 0.75 * at.cos(), C + R * 0.75 * at.sin()]], 2.0, TEXT())
+}
+
+/// A dial for one of a built-in's parameters, lit in `color`: drag up and down, scroll, or step
+/// with the arrow keys, Shift for fine; double click to reset.
+pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color) -> El {
     let p: Param = b.params()[index];
     let value = b.get(index).unwrap_or(p.default);
+    let norm = p.normalise(value);
     let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
     let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ")).map_or(p.name, |(_, n)| n);
-    knob(key, name, p.format(value), p.normalise(value) as f64, range, move |s: &mut State, v, g| {
-        s.change_builtin(owner, slot, name, g, |b| b.set(index, p.denormalise(v as f32)));
+    let set = move |s: &mut State, v: f64, g: Gesture| s.change_builtin(owner, slot, name, g, |b| b.set(index, p.denormalise(v as f32)));
+    let face = col()
+        .w(DIAL_W)
+        .gap(3.0)
+        .py(6.0)
+        .center()
+        .radius(8.0)
+        .hover_fill(fg(0.04))
+        .child(text(name.to_string()).font(TINY).color(FAINT()))
+        .child(canvas(arc(norm, p.min < 0.0 && p.max > 0.0, color).view_box(32.0, 32.0)).size(32.0, 32.0))
+        .child(text(p.format(value)).font(MONO).color(TEXT()));
+    crate::kit::drag_number(&key, norm as f64, range, face, name, set).on_wheel(move |s: &mut State, e: WheelEvent, _| {
+        set(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);
+        true
     })
+}
+
+/// Move parameter `index` by a wheel's turn, as its dial would.
+pub fn wheel_param(s: &mut State, owner: Option<TrackId>, slot: usize, index: usize, e: &WheelEvent) {
+    let Some(b) = s.chain(owner).get(slot).and_then(|x| x.builtin) else { return };
+    let Some(p) = b.params().get(index).copied() else { return };
+    let norm = p.normalise(b.get(index).unwrap_or(p.default));
+    let to = (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0);
+    let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ")).map_or(p.name, |(_, n)| n);
+    s.change_builtin(owner, slot, name, Gesture::Step, |b| b.set(index, p.denormalise(to)));
+}
+
+/// Whether the keys held ask for the second thing a wheel does, the Ctrl or Cmd one.
+pub fn second(m: Mods) -> bool {
+    m.ctrl || m.cmd
+}
+
+/// Hear only part of the sound while the mouse is held: `f` changes the settings for now, and
+/// [`unlisten`] puts them back. Nothing reaches the undo history or the automation.
+pub fn listen(s: &mut State, owner: Option<TrackId>, slot: usize, f: impl FnOnce(&mut Builtin)) {
+    let mut fx = s.chain(owner).to_vec();
+    let Some(b) = fx.get_mut(slot).and_then(|x| x.builtin.as_mut()) else { return };
+    f(b);
+    if let Ok(inverse) = (Edit::SetFx { owner, fx }).apply(&mut s.project) {
+        if s.fx_listen.is_none() {
+            s.fx_listen = Some(inverse);
+        }
+        s.sync();
+    }
+}
+
+pub fn listening(s: &State) -> bool {
+    s.fx_listen.is_some()
+}
+
+/// Let go of what [`listen`] changed.
+pub fn unlisten(s: &mut State) {
+    if let Some(inverse) = s.fx_listen.take() {
+        let _ = inverse.apply(&mut s.project);
+        s.sync();
+    }
+}
+
+/// A region widened by a wheel's turn about its middle, up to widen and down to narrow.
+pub fn widen(lo: f32, hi: f32, dy: f32, fine: bool) -> (f32, f32) {
+    let mid = (lo * hi).sqrt();
+    let half = ((hi / lo).log2() / 2.0 * (dy * if fine { 0.002 } else { 0.01 }).exp()).clamp(0.05, 5.0);
+    ((mid * (-half).exp2()).max(10.0), (mid * half.exp2()).min(30_000.0))
+}
+
+/// A region slid `steps` twelfths of an octave, or 48ths when fine.
+pub fn slide(lo: f32, hi: f32, steps: f32, fine: bool) -> (f32, f32) {
+    let k = (steps / if fine { 48.0 } else { 12.0 }).exp2();
+    if lo * k < 10.0 || hi * k > 30_000.0 { (lo, hi) } else { (lo * k, hi * k) }
+}
+
+/// A frequency `steps` twelfths of an octave from `f`, or 48ths when fine.
+pub fn nudge_freq(f: f32, steps: f32, fine: bool) -> f32 {
+    (f * (steps / if fine { 48.0 } else { 12.0 }).exp2()).clamp(10.0, 30_000.0)
 }
 
 /// Which track drives the effect in `slot`: its own sound, or another track's.
 pub fn sidechain(s: &State, id: TrackId, slot: usize) -> El {
+    col().gap(6.0).child(text("Key").font(TINY).color(FAINT())).child(key_button(s, id, slot))
+}
+
+/// The sidechain picker on one line, for an editor's bar.
+pub fn key_inline(s: &State, id: TrackId, slot: usize) -> El {
+    row().gap(8.0).center_y().child(text("KEY").font(TINY).color(FAINT())).child(key_button(s, id, slot))
+}
+
+fn key_button(s: &State, id: TrackId, slot: usize) -> El {
     let p = &s.project;
     let current = s.chain(Some(id)).get(slot).and_then(|x| x.sidechain);
     let name = current.and_then(|k| p.track(k)).map_or("Its own sound".to_string(), |t| t.name.clone());
@@ -459,11 +663,11 @@ pub fn sidechain(s: &State, id: TrackId, slot: usize) -> El {
         .collect();
     let chosen = current.map_or("own".to_string(), |k| k.0.to_string());
     let anchor = format!("fx-key-{}-{slot}", id.0);
-    col().gap(6.0).child(text("Key").font(TINY).color(FAINT())).child(
+    {
         row()
             .key(anchor.clone())
             .w(220.0)
-            .h(28.0)
+            .h(30.0)
             .px(10.0)
             .center_y()
             .justify_between()
@@ -485,7 +689,25 @@ pub fn sidechain(s: &State, id: TrackId, slot: usize) -> El {
                         }
                     });
                 });
-            }),
-    )
+            })
+    }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regions_widen_about_their_middle_and_slide_whole() {
+        let (lo, hi) = widen(1000.0, 4000.0, 50.0, false);
+        assert!(lo < 1000.0 && hi > 4000.0);
+        assert!(((lo * hi).sqrt() - 2000.0).abs() < 1.0);
+        let (lo, hi) = widen(1000.0, 4000.0, -50.0, false);
+        assert!(lo > 1000.0 && hi < 4000.0);
+        let (lo, hi) = slide(1000.0, 4000.0, 12.0, false);
+        assert!((lo - 2000.0).abs() < 0.5 && (hi - 8000.0).abs() < 2.0);
+        assert_eq!(slide(12.0, 100.0, -12.0, false), (12.0, 100.0), "stops at the edge");
+        assert!((nudge_freq(1000.0, 48.0, true) - 2000.0).abs() < 0.5);
+    }
+}

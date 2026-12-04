@@ -2,13 +2,13 @@
 //! to move it (Shift for fine), scroll to change its Q, right-click for its shape, slope and
 //! stereo placement.
 
-use super::fxkit::{self, CHANGE_DB, H, band_act, band_act_label, band_color, band_head, band_menu, change, circle, controls, display, freq_x, group, hint, knob_group, picker, processing, read, ring, toggle, x_freq};
+use super::fxkit::{self, CHANGE_DB, H, band_act, band_act_label, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, picker, read, ring, second, switches, toggle, unlisten, x_freq};
 use crate::app::State;
-use crate::kit::{Axis, Gesture, chip, text_button};
+use crate::kit::{Axis, Gesture};
 use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, Character, EQ_BANDS, Eq, EqBand, EqPhase, FilterShape, Placement, SLOPES};
-use rune_ui::{Cursor, Drag, El, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, text};
+use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, el, text};
 
 const RANGES: [f32; 4] = [6.0, 12.0, 18.0, 30.0];
 const POINTS: usize = 260;
@@ -22,6 +22,14 @@ pub struct EqGrab {
     freq: f32,
     gain: f32,
     q: f32,
+    /// Held with Alt to listen: to the band, or to a narrow sweep that follows the mouse.
+    listen: Option<Listen>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Listen {
+    Band,
+    Sweep,
 }
 
 /// The first of each band's dynamic parameters: threshold, range, attack and release.
@@ -62,6 +70,43 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
     let Some(e) = read::<Eq>(s, owner, slot) else { return };
     let (w, h, range) = (d.w, d.h, s.eq_range);
     match d.phase {
+        Phase::Down if tx.mods().alt => {
+            let over = hit(&e, d.x, d.y, w, h, range);
+            let (band, how) = match over {
+                Some(i) => (i, Listen::Band),
+                None => match e.bands.iter().position(|b| !b.used) {
+                    Some(k) => (k, Listen::Sweep),
+                    None => return,
+                },
+            };
+            let at = x_freq(d.x, w);
+            s.eq_grab = Some(EqGrab { band, freq: at, gain: 0.0, q: 0.0, listen: Some(how) });
+            if how == Listen::Band {
+                s.eq_band = Some(band);
+            }
+            listen(s, owner, slot, |b| {
+                let Builtin::Eq(e) = b else { return };
+                e.bands.iter_mut().for_each(|b| b.solo = false);
+                if how == Listen::Sweep {
+                    e.bands[band] = EqBand { used: true, q: 4.0, freq: at, ..EqBand::default() };
+                }
+                e.bands[band].solo = true;
+            });
+        }
+        Phase::Move if s.eq_grab.is_some_and(|g| g.listen == Some(Listen::Sweep)) => {
+            let Some(g) = s.eq_grab else { return };
+            let at = x_freq(d.x, w);
+            listen(s, owner, slot, |b| {
+                if let Builtin::Eq(e) = b {
+                    e.bands[g.band].freq = at;
+                }
+            });
+        }
+        Phase::Move if s.eq_grab.is_some_and(|g| g.listen.is_some()) => {}
+        Phase::Up if listening(s) => {
+            s.eq_grab = None;
+            unlisten(s);
+        }
         Phase::Down => {
             s.eq_grab = None;
             match (hit(&e, d.x, d.y, w, h, range), d.clicks) {
@@ -69,7 +114,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 (Some(i), _) => {
                     let b = e.bands[i];
                     s.eq_band = Some(i);
-                    s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q });
+                    s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None });
                     change::<Eq>(s, owner, slot, "Move band", Gesture::Begin, |_| {});
                 }
                 (None, 2) => {
@@ -77,7 +122,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                     let band = EqBand::at(x_freq(d.x, w), gain);
                     let Some(i) = e.bands.iter().position(|b| !b.used) else { return };
                     s.eq_band = Some(i);
-                    s.eq_grab = Some(EqGrab { band: i, freq: band.freq, gain: band.gain_db, q: band.q });
+                    s.eq_grab = Some(EqGrab { band: i, freq: band.freq, gain: band.gain_db, q: band.q, listen: None });
                     change::<Eq>(s, owner, slot, "Add band", Gesture::Begin, |e| e.bands[i] = band);
                 }
                 (None, _) => s.eq_band = None,
@@ -111,8 +156,15 @@ fn wheel(s: &mut State, e: WheelEvent, owner: Option<TrackId>, slot: usize) -> b
     let [w, h] = s.lives.fx_size.get();
     let Some(i) = hit(&eq, e.x, e.y, w, h, s.eq_range).or(s.eq_band.filter(|&i| eq.bands[i].used)) else { return false };
     s.eq_band = Some(i);
-    let factor = (e.dy * 0.01).exp();
-    change::<Eq>(s, owner, slot, "Band Q", Gesture::Step, |eq| eq.bands[i].q = (eq.bands[i].q * factor).clamp(0.025, 40.0));
+    let fine = if e.mods.shift { 0.2 } else { 1.0 };
+    if second(e.mods) && eq.bands[i].shape.has_gain() {
+        change::<Eq>(s, owner, slot, "Band gain", Gesture::Step, |eq| eq.bands[i].gain_db = (eq.bands[i].gain_db + e.dy * 0.05 * fine).clamp(-30.0, 30.0));
+    } else if e.mods.alt && eq.bands[i].is_dynamic() {
+        change::<Eq>(s, owner, slot, "Band range", Gesture::Step, |eq| eq.bands[i].range_db = (eq.bands[i].range_db + e.dy * 0.05 * fine).clamp(-24.0, 24.0));
+    } else {
+        let factor = (e.dy * 0.01 * fine).exp();
+        change::<Eq>(s, owner, slot, "Band Q", Gesture::Step, |eq| eq.bands[i].q = (eq.bands[i].q * factor).clamp(0.025, 40.0));
+    }
     true
 }
 
@@ -220,7 +272,7 @@ fn node_labels(e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
 fn match_button(s: &State, id: TrackId, slot: usize, busy: bool) -> El {
     let p = &s.project;
     let others: Vec<(String, String)> = p.tracks.iter().filter(|t| t.id != id && !t.items.is_empty()).map(|t| (t.id.0.to_string(), t.name.clone())).collect();
-    text_button("eq-match", if busy { "Matching…" } else { "Match…" }, None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
+    fxkit::action("eq-match", if busy { "Matching…" } else { "Match…" }, "Match another track's sound", 96.0).on_press_tx(move |_: &mut State, tx: &mut Tx| {
         if busy || others.is_empty() {
             return;
         }
@@ -247,21 +299,19 @@ fn live_dots(s: &State, e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
         .collect()
 }
 
-fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
-    let b = Builtin::Eq(*e);
+/// The bar under the display: phase, filter length, character, auto gain, the display's range,
+/// matching, and the sidechain key when a band listens to it.
+fn eq_bar(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let range = s.eq_range;
-    let scale = chip("eq-range", &format!("±{range:.0} dB"), false, TEAL(), "Display range", 62.0).on_press(move |s: &mut State| {
+    let scale = fxkit::action("eq-range", &format!("±{range:.0} dB"), "Display range", 72.0).on_press(move |s: &mut State| {
         let k = RANGES.iter().position(|r| *r == s.eq_range).unwrap_or(2);
         s.eq_range = RANGES[(k + 1) % RANGES.len()];
     });
     let auto = toggle("eq-auto-gain", "Auto gain", e.auto_gain, TEAL(), "Make up for the bands' overall lift or cut", move |s: &mut State| {
         change::<Eq>(s, owner, slot, "Auto gain", Gesture::Step, |e| e.auto_gain = !e.auto_gain)
     });
-    let matching = s.matching.as_ref().is_some_and(|m| Some(m.track) == owner);
-    let tools = col().gap(5.0).child(scale).child(auto).children(owner.map(|id| match_button(s, id, slot, matching)));
-    let output = group("Output", [tools, fxkit::param_knob(owner, slot, &b, OUTPUT)]);
     let character = picker("eq-character", &Character::ALL, Character::name, e.character, None, move |s: &mut State, v| change::<Eq>(s, owner, slot, "Character", Gesture::Step, |e| e.character = v));
-    let how = processing(
+    let phase = phase_pickers(
         "eq",
         &EqPhase::ALL,
         EqPhase::name,
@@ -269,37 +319,93 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         (e.phase == EqPhase::Linear).then_some(e.resolution),
         move |s: &mut State, v| change::<Eq>(s, owner, slot, "Phase mode", Gesture::Step, |e| e.phase = v),
         move |s: &mut State, v| change::<Eq>(s, owner, slot, "Resolution", Gesture::Step, |e| e.resolution = v),
-        [character],
     );
-    let key = match owner {
-        Some(id) if e.keyed() => Some(group("Key", [fxkit::sidechain(s, id, slot)])),
-        _ => None,
-    };
+    let matching = s.matching.as_ref().is_some_and(|m| Some(m.track) == owner);
+    let key = owner.filter(|_| e.keyed()).map(|id| fxkit::key_inline(s, id, slot));
+    bar(phase.into_iter().chain([character, auto, scale]).chain(owner.map(|id| match_button(s, id, slot, matching))), key)
+}
+
+fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
+    let b = Builtin::Eq(*e);
+    let output = knob_group("Output", owner, slot, &b, [OUTPUT]);
     let Some(i) = s.eq_band.filter(|&i| e.bands[i].used) else {
-        return controls([hint("Double-click to add a band · drag to move, Shift for fine · scroll for Q · right-click for shape"), how, output].into_iter().chain(key));
+        return controls([fxkit::no_band(HINT), output]);
     };
     let band = e.bands[i];
     let c = band_color(i);
-    let head = band_head("eq", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id));
     let shape = picker("eq-shape", &FilterShape::ALL, FilterShape::name, band.shape, Some(c), move |s: &mut State, v| {
         let k = FilterShape::ALL.iter().position(|x| *x == v).unwrap_or(0);
         act(s, owner, slot, i, &format!("shape:{k}"));
     });
     let slope = band.shape.has_slope().then(|| picker("eq-slope", &SLOPES, slope_name, band.slope, None, move |s: &mut State, v| act(s, owner, slot, i, &format!("slope:{v}"))));
-    let filter = group("Filter", [col().gap(5.0).child(shape).children(slope)]);
+    let head = band_head("eq", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), std::iter::once(shape).chain(slope), []);
     let gain = if band.shape.has_gain() { vec![3 * i, 3 * i + 1, 3 * i + 2] } else { vec![3 * i, 3 * i + 2] };
-    let mut switches = vec![toggle("eq-dynamic", "Dynamic", band.dynamic, c, "Move the band's gain with the level it hears", move |s: &mut State| act(s, owner, slot, i, "dynamic"))];
+    let mut toggles = vec![toggle("eq-dynamic", "Dynamic", band.dynamic, c, "Move the band's gain with the level it hears (D)", move |s: &mut State| act(s, owner, slot, i, "dynamic"))];
     if band.dynamic {
-        switches.push(toggle("eq-spectral", "Spectral", band.spectral, c, "Move each frequency in the band on its own, so only the loud ones come down", move |s: &mut State| act(s, owner, slot, i, "spectral")));
+        toggles.push(toggle("eq-spectral", "Spectral", band.spectral, c, "Move each frequency in the band on its own, so only the loud ones come down", move |s: &mut State| act(s, owner, slot, i, "spectral")));
+        if owner.is_some() {
+            toggles.push(toggle("eq-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut State| act(s, owner, slot, i, "key")));
+        }
     }
-    if band.dynamic && owner.is_some() {
-        switches.push(toggle("eq-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut State| act(s, owner, slot, i, "key")));
-    }
-    let mut dynamic = vec![col().gap(5.0).children(switches)];
+    let mut dynamic = vec![switches(toggles)];
     if band.dynamic {
-        dynamic.extend(fxkit::knobs(owner, slot, &b, (0..4).map(|k| DYNAMIC + 4 * i + k)));
+        dynamic.extend(fxkit::knobs_in(owner, slot, &b, (0..4).map(|k| DYNAMIC + 4 * i + k), c));
     }
-    controls([head, filter, knob_group("Band", owner, slot, &b, gain), group("Dynamic", dynamic), how, output].into_iter().chain(key))
+    controls([head, group("Shape", fxkit::knobs_in(owner, slot, &b, gain, c)), group("Dynamics", dynamic), output])
+}
+
+const HINT: &str = "Double-click to add a band · drag to move, Shift for fine · scroll for Q, Ctrl for gain, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click for shape · Tab picks a band, arrows move it, Delete removes it";
+
+/// Keys while the display has focus: Tab and Shift+Tab pick a band, Escape lets it go, the
+/// arrows move it (Shift for fine), Delete removes it, S solos it, E turns it on or off and D
+/// makes it dynamic.
+fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool {
+    let Some(e) = read::<Eq>(s, owner, slot) else { return false };
+    let m = k.mods;
+    let used: Vec<usize> = (0..EQ_BANDS).filter(|&i| e.bands[i].used).collect();
+    let selected = s.eq_band.filter(|&i| e.bands[i].used);
+    match &k.key {
+        Key::Tab if !used.is_empty() => {
+            let at = selected.and_then(|i| used.iter().position(|&u| u == i));
+            let n = used.len();
+            s.eq_band = Some(used[at.map_or(0, |a| if m.shift { (a + n - 1) % n } else { (a + 1) % n })]);
+            return true;
+        }
+        Key::Escape if selected.is_some() => {
+            s.eq_band = None;
+            return true;
+        }
+        _ => {}
+    }
+    let Some(i) = selected else { return false };
+    let fine = m.shift;
+    let has_gain = e.bands[i].shape.has_gain();
+    match &k.key {
+        Key::Delete | Key::Backspace => act(s, owner, slot, i, "delete"),
+        Key::Left | Key::Right => {
+            let steps = if k.key == Key::Left { -1.0 } else { 1.0 };
+            change::<Eq>(s, owner, slot, "Band frequency", Gesture::Step, |e| e.bands[i].freq = fxkit::nudge_freq(e.bands[i].freq, steps, fine));
+        }
+        Key::Up | Key::Down => {
+            let up = k.key == Key::Up;
+            change::<Eq>(s, owner, slot, if has_gain { "Band gain" } else { "Band Q" }, Gesture::Step, |e| {
+                let b = &mut e.bands[i];
+                if has_gain {
+                    b.gain_db = (b.gain_db + if up { 1.0 } else { -1.0 } * if fine { 0.1 } else { 0.5 }).clamp(-30.0, 30.0);
+                } else {
+                    b.q = (b.q * if up { 1.1f32 } else { 1.0 / 1.1 }).clamp(0.025, 40.0);
+                }
+            });
+        }
+        Key::Text(t) if !m.cmd && !m.ctrl && !m.alt => match t.to_lowercase().as_str() {
+            "s" => act(s, owner, slot, i, "solo"),
+            "e" => act(s, owner, slot, i, "toggle"),
+            "d" => act(s, owner, slot, i, "dynamic"),
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
 }
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
@@ -322,10 +428,82 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
                 band_menu_at(s, tx, p.window(), owner, slot, i);
             }
         })
+        .focusable(true)
+        .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
+        .help(HINT)
         .cursor(if s.eq_grab.is_some() { Cursor::Grabbing } else { s.hovered("eq").unwrap_or(Cursor::Default) });
     let shown = crate::cursor::hover(shown, "eq", move |s, p| {
         let over = read::<Eq>(s, owner, slot).and_then(|e| hit(&e, p.x, p.y, p.w, p.h, s.eq_range));
         if over.is_some() { Cursor::Grab } else { Cursor::Default }
     });
-    col().grow(1.0).min_w(0.0).gap(10.0).child(shown).child(band_panel(s, owner, slot, e))
+    editor(shown, eq_bar(s, owner, slot, e), band_panel(s, owner, slot, e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune_ui::Mods;
+
+    fn press(s: &mut State, owner: Option<TrackId>, key: Key, mods: Mods) -> bool {
+        super::key(s, &KeyEvent { key, mods }, owner, 0)
+    }
+
+    fn setup() -> (State, Option<TrackId>) {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = Some(s.project.tracks[1].id);
+        s.add_fx(id, "EQ");
+        change::<Eq>(&mut s, id, 0, "Bands", Gesture::Step, |e| {
+            e.add(EqBand::at(100.0, 3.0));
+            e.add(EqBand::at(1000.0, -2.0));
+        });
+        (s, id)
+    }
+
+    #[test]
+    fn keys_pick_move_solo_and_delete_bands() {
+        let (mut s, id) = setup();
+        let none = Mods::default();
+        assert!(!press(&mut s, id, Key::Left, none), "nothing selected, nothing moves");
+        assert!(press(&mut s, id, Key::Tab, none));
+        let first = s.eq_band.unwrap();
+        assert!(press(&mut s, id, Key::Tab, none));
+        assert_ne!(s.eq_band, Some(first));
+        assert!(press(&mut s, id, Key::Tab, Mods { shift: true, ..none }));
+        assert_eq!(s.eq_band, Some(first));
+        let before = read::<Eq>(&s, id, 0).unwrap().bands[first];
+        press(&mut s, id, Key::Right, none);
+        press(&mut s, id, Key::Up, none);
+        press(&mut s, id, Key::Text("s".into()), none);
+        let after = read::<Eq>(&s, id, 0).unwrap().bands[first];
+        assert!((after.freq / before.freq - 2f32.powf(1.0 / 12.0)).abs() < 1e-3);
+        assert!((after.gain_db - before.gain_db - 0.5).abs() < 1e-4);
+        assert!(after.solo);
+        press(&mut s, id, Key::Delete, none);
+        assert!(!read::<Eq>(&s, id, 0).unwrap().bands[first].used);
+        assert_eq!(s.eq_band, None);
+    }
+
+    #[test]
+    fn listening_leaves_no_trace() {
+        let (mut s, id) = setup();
+        let label = s.history.undo_label().map(str::to_string);
+        let before = read::<Eq>(&s, id, 0).unwrap();
+        listen(&mut s, id, 0, |b| {
+            if let Builtin::Eq(e) = b {
+                e.bands[0].solo = true;
+            }
+        });
+        listen(&mut s, id, 0, |b| {
+            if let Builtin::Eq(e) = b {
+                e.bands[0].freq = 5000.0;
+            }
+        });
+        assert!(read::<Eq>(&s, id, 0).unwrap().bands[0].solo);
+        unlisten(&mut s);
+        let after = read::<Eq>(&s, id, 0).unwrap();
+        assert_eq!(after.bands[0].freq, before.bands[0].freq);
+        assert!(!after.bands[0].solo);
+        assert_eq!(s.history.undo_label().map(str::to_string), label);
+    }
 }

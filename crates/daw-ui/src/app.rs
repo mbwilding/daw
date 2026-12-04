@@ -50,6 +50,8 @@ pub struct State {
     pub eq_grab: Option<crate::views::eq::EqGrab>,
     /// A built-in effect's display handle being dragged, and the effect as it was before.
     pub fx_grab: Option<(u8, daw_core::Builtin)>,
+    /// What to put back when the mouse lets go of listening to part of an effect.
+    pub fx_listen: Option<daw_core::Edit>,
     pub mb_band: Option<usize>,
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub selected: Option<TrackId>,
@@ -206,6 +208,7 @@ impl State {
             eq_range: 18.0,
             eq_grab: None,
             fx_grab: None,
+            fx_listen: None,
             mb_band: None,
             mb_grab: None,
             selected: None,
@@ -1240,6 +1243,7 @@ fn fx_scene(s: &mut State) {
     fx[2].bypass = true;
     s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
     s.dock = Dock::Fx;
+    s.settings.sizes.dock.insert(Dock::Fx, 520.0);
     s.fx_focus = Some(0);
     s.eq_band = Some(2);
     let n = daw_engine::WATCH_BANDS;

@@ -1,7 +1,7 @@
 //! Graphical editors for the compressor, gate, limiter and saturation: a transfer curve to
 //! drag, a scrolling history of level and gain reduction (or the shaped wave), and knobs.
 
-use super::fxkit::{H, change, circle, controls, group, grab, hint, knob_group, knob_row, picker, ring, sidechain, toggle, under, well};
+use super::fxkit::{H, bar, change, circle, controls, editor, group, grab, knob_group, knob_row, picker, ring, toggle, under, well};
 use crate::app::State;
 use crate::kit::{Gesture, stat};
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
@@ -9,7 +9,7 @@ use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Oversampling, Placement};
 use daw_dsp::detect::Curve;
-use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, canvas, col, el, row, text};
+use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, col, el, row, text};
 
 thread_local! {
     static INPUT: ShaderSpec = ShaderSpec::new(include_str!("spectrum.wgsl"));
@@ -181,55 +181,56 @@ fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) ->
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Transfer curve", transfer_hit, transfer_apply))
 }
 
-fn key_group(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, filters: [usize; 2], extra: Vec<El>) -> Option<El> {
-    let id = owner?;
-    Some(group("Key", [col().gap(6.0).child(sidechain(s, id, slot)).child(row().gap(6.0).children(extra))].into_iter().chain(super::fxkit::knobs(owner, slot, b, filters))))
+/// The sidechain key on the bar's right, when the effect sits on a track.
+fn key_bar(s: &State, owner: Option<TrackId>, slot: usize) -> Vec<El> {
+    owner.map(|id| super::fxkit::key_inline(s, id, slot)).into_iter().collect()
 }
 
-fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<TrackId>, slot: usize) -> El {
+fn key_filter(b: &Builtin, owner: Option<TrackId>, slot: usize) -> Option<El> {
+    owner.map(|_| knob_group("Key filter", owner, slot, b, [9, 10]))
+}
+
+fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<TrackId>, slot: usize) -> (El, El) {
     let set = move |label: &'static str, f: fn(&mut Compressor)| move |s: &mut State| change::<Compressor>(s, owner, slot, label, Gesture::Step, f);
     let style = picker("comp-style", &CompressorStyle::ALL, CompressorStyle::name, c.style, Some(CYAN()), move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Style", Gesture::Step, |c| c.style = v));
-    let switches = col()
-        .gap(5.0)
-        .child(style)
-        .child(toggle("comp-auto-release", "Auto release", c.auto_release, CYAN(), "Release faster after short peaks and slower after long ones", set("Auto release", |c| c.auto_release = !c.auto_release)))
-        .child(toggle("comp-auto-gain", "Auto gain", c.auto_gain, CYAN(), "Make up for the gain the curve takes away", set("Auto gain", |c| c.auto_gain = !c.auto_gain)));
     let place = picker("comp-place", &Placement::ALL, Placement::name, c.placement, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Placement", Gesture::Step, |c| c.placement = v));
-    let key = key_group(s, b, owner, slot, [9, 10], vec![]);
-    controls(
+    let top = bar(
         [
-            group("Style", [switches]),
-            knob_group("Curve", owner, slot, b, [0, 1, 4, 6]),
-            knob_group("Timing", owner, slot, b, [2, 3, 7, 8]),
-            group("Stereo", [col().gap(5.0).child(place).child(super::fxkit::param_knob(owner, slot, b, 11))]),
-            knob_group("Output", owner, slot, b, [5, 12]),
-        ]
-        .into_iter()
-        .chain(key)
-        .chain([hint("Drag the curve: across for the threshold, up and down for the ratio")]),
-    )
+            style,
+            place,
+            toggle("comp-auto-release", "Auto release", c.auto_release, CYAN(), "Release faster after short peaks and slower after long ones", set("Auto release", |c| c.auto_release = !c.auto_release)),
+            toggle("comp-auto-gain", "Auto gain", c.auto_gain, CYAN(), "Make up for the gain the curve takes away", set("Auto gain", |c| c.auto_gain = !c.auto_gain)),
+        ],
+        key_bar(s, owner, slot),
+    );
+    let cards = controls(
+        [knob_group("Curve", owner, slot, b, [0, 1, 4, 6]), knob_group("Timing", owner, slot, b, [2, 3, 7, 8])]
+            .into_iter()
+            .chain(key_filter(b, owner, slot))
+            .chain([knob_group("Output", owner, slot, b, [11, 5, 12])]),
+    );
+    (top, cards)
 }
 
-fn gate_controls(s: &State, b: &Builtin, g: &Gate, owner: Option<TrackId>, slot: usize) -> El {
-    let on = g.duck;
-    let duck = move || toggle("gate-duck", "Duck", on, CYAN(), "Turn down while the key is loud instead of while it is quiet", move |s: &mut State| change::<Gate>(s, owner, slot, "Duck", Gesture::Step, |g| g.duck = !g.duck));
-    let key = key_group(s, b, owner, slot, [9, 10], vec![duck()]);
-    let mode = if owner.is_none() { Some(group("Mode", [duck()])) } else { None };
-    controls(
-        mode.into_iter()
-            .chain([knob_group("Curve", owner, slot, b, [0, 4, 5, 6, 7]), knob_group("Timing", owner, slot, b, [1, 2, 3, 8]), knob_group("Output", owner, slot, b, [11])])
-            .chain(key)
-            .chain([hint("Drag the curve: across for the threshold, up and down for the range")]),
-    )
+fn gate_controls(s: &State, b: &Builtin, g: &Gate, owner: Option<TrackId>, slot: usize) -> (El, El) {
+    let duck = toggle("gate-duck", "Duck", g.duck, CYAN(), "Turn down while the key is loud instead of while it is quiet", move |s: &mut State| change::<Gate>(s, owner, slot, "Duck", Gesture::Step, |g| g.duck = !g.duck));
+    let top = bar([duck], key_bar(s, owner, slot));
+    let cards = controls(
+        [knob_group("Curve", owner, slot, b, [0, 4, 5, 6, 7]), knob_group("Timing", owner, slot, b, [1, 2, 3, 8])]
+            .into_iter()
+            .chain(key_filter(b, owner, slot))
+            .chain([knob_group("Output", owner, slot, b, [11])]),
+    );
+    (top, cards)
 }
 
-fn limiter_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackId>, slot: usize) -> El {
+fn limiter_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackId>, slot: usize) -> (El, El) {
     let style = picker("lim-style", &LimiterStyle::ALL, LimiterStyle::name, l.style, Some(CYAN()), move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Style", Gesture::Step, |l| l.style = v));
     let dither = picker("lim-dither", &Dither::ALL, Dither::name, l.dither, None, move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Dither", Gesture::Step, |l| l.dither = v));
     let true_peak = toggle("lim-true-peak", "True peak", l.true_peak, CYAN(), "Catch the peaks between samples too", move |s: &mut State| change::<Limiter>(s, owner, slot, "True peak", Gesture::Step, |l| l.true_peak = !l.true_peak));
     let oversampling = picker("lim-oversampling", &Oversampling::ALL, Oversampling::name, l.oversampling, None, move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Oversampling", Gesture::Step, |l| l.oversampling = v));
     let lives = &s.lives;
-    let reading = |name: &str, key: &str, live: &rune_ui::LiveText| stat(name, text("−∞").key(key).font(MONO).color(TEXT()).w(64.0).live_text(live));
+    let reading = |name: &str, key: &str, live: &rune_ui::LiveText| stat(name, text("−∞").key(key).font(MONO).color(TEXT()).w(72.0).live_text(live));
     let loudness = group(
         "Output loudness",
         [
@@ -239,26 +240,36 @@ fn limiter_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackId>,
             reading("True peak", "lim-true-peak-db", &lives.fx_loudness[3]),
         ],
     );
-    controls([
-        group("Style", [col().gap(5.0).child(style).child(true_peak).child(oversampling).child(dither)]),
+    let top = bar([style, oversampling, dither, true_peak], []);
+    let cards = controls([
         knob_group("Level", owner, slot, b, [0, 1]),
         knob_group("Timing", owner, slot, b, [3, 2, 4, 5]),
         loudness,
-        hint("Drag the curve: across for gain, up and down for the ceiling"),
-    ])
+    ]);
+    (top, cards)
 }
 
 /// The compressor, gate or limiter: its transfer curve with the input's live point, the input
 /// level and gain reduction scrolling past, and its controls grouped by what they do.
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
-    let top = row().gap(12.0).child(transfer_view(s, b, owner, slot)).child(history(s, b, owner, slot));
-    let below = match b {
+    let second_param = if matches!(b, Builtin::Gate(_)) { 4 } else { 1 };
+    let tip = match b {
+        Builtin::Compressor(_) => "Drag the curve across for the threshold, up and down for the ratio · scroll for the threshold, Ctrl for the ratio",
+        Builtin::Gate(_) => "Drag the curve across for the threshold, up and down for the range · scroll for the threshold, Ctrl for the range",
+        _ => "Drag the curve across for gain, up and down for the ceiling · scroll for gain, Ctrl for the ceiling",
+    };
+    let curve = transfer_view(s, b, owner, slot).help(tip).on_wheel(move |s: &mut State, e: WheelEvent, _| {
+        super::fxkit::wheel_param(s, owner, slot, if super::fxkit::second(e.mods) { second_param } else { 0 }, &e);
+        true
+    });
+    let top = row().gap(12.0).child(curve).child(history(s, b, owner, slot));
+    let (strip, cards) = match b {
         Builtin::Compressor(c) => compressor_controls(s, b, c, owner, slot),
         Builtin::Gate(g) => gate_controls(s, b, g, owner, slot),
         Builtin::Limiter(l) => limiter_controls(s, b, l, owner, slot),
-        _ => knob_row(s, b, owner, slot, ""),
+        _ => return col().grow(1.0).min_w(0.0).gap(10.0).child(top).child(knob_row(s, b, owner, slot, "")),
     };
-    col().grow(1.0).min_w(0.0).gap(10.0).child(top).child(below)
+    editor(top, strip, cards)
 }
 
 /// The saturation's output for an input sample, before its tone filter.
