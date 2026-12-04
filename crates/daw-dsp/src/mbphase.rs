@@ -195,14 +195,14 @@ impl Parallel {
                 match solo {
                     Some(s) if s == owner => {
                         for c in 0..2 {
-                            out[c] += rest[c] + work[c] * g;
+                            out[c] += rest[c] + work[c] * g[c];
                             flat[c] += seg[c];
                         }
                     }
                     Some(_) => {}
                     None => {
                         for c in 0..2 {
-                            out[c] += work[c] * (g - 1.0);
+                            out[c] += work[c] * (g[c] - 1.0);
                         }
                     }
                 }

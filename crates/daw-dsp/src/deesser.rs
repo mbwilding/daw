@@ -5,8 +5,8 @@
 
 use crate::biquad::{Biquad, Shape};
 use crate::coeff;
-use crate::detect::{Ballistics, Curve, Lookahead, db_fast, to_db};
-use daw_core::fx::{DeEssBand, DeEssMode, DeEsser};
+use crate::detect::{Ballistics, Curve, Lookahead, db_fast, split, to_db};
+use daw_core::fx::{Channels, DeEssBand, DeEssMode, DeEsser};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 /// The band, as two high passes at its low edge and a low pass at its high edge.
@@ -75,6 +75,7 @@ pub struct DeEsserFx {
     voice: bool,
     wide: bool,
     hear: bool,
+    placement: Channels,
     /// The level of the whole voice, averaged, for voice mode.
     whole: [f32; 2],
     whole_coeff: f32,
@@ -92,6 +93,7 @@ impl DeEsserFx {
             voice: true,
             wide: false,
             hear: false,
+            placement: Channels::Stereo,
             whole: [0.0; 2],
             whole_coeff: coeff(30.0, rate),
             look: Lookahead::new(rate),
@@ -110,6 +112,7 @@ impl DeEsserFx {
         self.voice = d.mode == DeEssMode::Voice;
         self.wide = d.band == DeEssBand::Wide;
         self.hear = d.listen;
+        self.placement = d.placement;
         self.look.set(d.lookahead_ms, rate);
     }
 
@@ -119,7 +122,7 @@ impl DeEsserFx {
 
     pub fn process(&mut self, buf: &mut [f32]) {
         for f in buf.as_chunks_mut::<2>().0 {
-            let x = *f;
+            let x = split(self.placement.hears(), *f).0;
             let s = self.listen.run(x);
             let mut level = [to_db(s[0].abs()), to_db(s[1].abs())];
             if self.voice {
@@ -135,13 +138,15 @@ impl DeEsserFx {
                 let heard = level[c] + (loud - level[c]) * self.link;
                 g[c] = db_fast(self.env[c].follow(self.curve.gain(heard)));
             }
-            let delayed = self.look.push(x);
-            if self.wide {
-                *f = if self.hear { [delayed[0] * (1.0 - g[0]), delayed[1] * (1.0 - g[1])] } else { [delayed[0] * g[0], delayed[1] * g[1]] };
+            let (delayed, rest) = split(self.placement.works(), self.look.push(*f));
+            let rest = if self.hear { [0.0; 2] } else { rest };
+            let out = if self.wide {
+                if self.hear { [delayed[0] * (1.0 - g[0]), delayed[1] * (1.0 - g[1])] } else { [delayed[0] * g[0], delayed[1] * g[1]] }
             } else {
                 let (low, high) = self.cut.run(delayed);
-                *f = if self.hear { [high[0] * (1.0 - g[0]), high[1] * (1.0 - g[1])] } else { [low[0] + high[0] * g[0], low[1] + high[1] * g[1]] };
-            }
+                if self.hear { [high[0] * (1.0 - g[0]), high[1] * (1.0 - g[1])] } else { [low[0] + high[0] * g[0], low[1] + high[1] * g[1]] }
+            };
+            *f = [rest[0] + out[0], rest[1] + out[1]];
         }
     }
 

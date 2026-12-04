@@ -7,7 +7,7 @@ use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, DeEssBand, DeEssMode, DeEsser};
+use daw_core::fx::{Builtin, Channels, DeEssBand, DeEssMode, DeEsser};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, Shape, Tx, WheelEvent, canvas};
 
 fn hit(b: &Builtin, [x, _]: [f32; 2], [w, _]: [f32; 2]) -> Option<u8> {
@@ -34,7 +34,8 @@ fn deess_bar(owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let listen = toggle("deess-listen", "Listen", d.listen, AMBER(), "Hear only what it takes out (L), or hold Alt on the display", move |s: &mut State| {
         change::<DeEsser>(s, owner, slot, "Listen", Gesture::Step, |d| d.listen = !d.listen)
     });
-    bar([mode, band, listen], [])
+    let place = picker("deess-place", &Channels::ALL, Channels::name, d.placement, None, move |s: &mut State, v| change::<DeEsser>(s, owner, slot, "Placement", Gesture::Step, |d| d.placement = v));
+    bar([mode, band, place, listen], [])
 }
 
 fn controls_for(owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {

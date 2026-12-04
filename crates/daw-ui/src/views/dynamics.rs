@@ -7,7 +7,7 @@ use crate::kit::{Gesture, stat};
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, COMPRESSOR_SIDE, CompCharacter, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Oversampling, PULSES, Placement, SideShape, Trigger, pulse_name};
+use daw_core::fx::{Builtin, COMPRESSOR_SIDE, Channels, CompCharacter, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Oversampling, PULSES, SideShape, Trigger, pulse_name};
 use daw_dsp::detect::Curve;
 use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, el, row, text};
 
@@ -192,7 +192,7 @@ fn key_bar(s: &State, owner: Option<TrackId>, slot: usize) -> Vec<El> {
 fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<TrackId>, slot: usize) -> (El, El) {
     let set = move |label: &'static str, f: fn(&mut Compressor)| move |s: &mut State| change::<Compressor>(s, owner, slot, label, Gesture::Step, f);
     let style = picker("comp-style", &CompressorStyle::ALL, CompressorStyle::name, c.style, Some(CYAN()), move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Style", Gesture::Step, |c| c.style = v));
-    let place = picker("comp-place", &Placement::ALL, Placement::name, c.placement, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Placement", Gesture::Step, |c| c.placement = v));
+    let place = picker("comp-place", &Channels::ALL, Channels::name, c.placement, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Placement", Gesture::Step, |c| c.placement = v));
     let character = picker("comp-character", &CompCharacter::ALL, CompCharacter::name, c.character, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Character", Gesture::Step, |c| c.character = v));
     let oversampling = picker("comp-oversampling", &Oversampling::ALL, Oversampling::name, c.oversampling, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Oversampling", Gesture::Step, |c| c.oversampling = v));
     let top = bar(
@@ -274,12 +274,13 @@ fn side_bands(b: &Builtin, c: &Compressor, owner: Option<TrackId>, slot: usize) 
 
 fn gate_controls(s: &State, b: &Builtin, g: &Gate, owner: Option<TrackId>, slot: usize) -> (El, El) {
     let duck = toggle("gate-duck", "Duck", g.duck, CYAN(), "Turn down while the key is loud instead of while it is quiet", move |s: &mut State| change::<Gate>(s, owner, slot, "Duck", Gesture::Step, |g| g.duck = !g.duck));
-    let top = bar([duck], key_bar(s, owner, slot));
+    let place = picker("gate-place", &Channels::ALL, Channels::name, g.placement, None, move |s: &mut State, v| change::<Gate>(s, owner, slot, "Placement", Gesture::Step, |g| g.placement = v));
+    let top = bar([place, duck], key_bar(s, owner, slot));
     let cards = controls(
         [
             knob_group("Curve", owner, slot, b, [0, 4, 5, 6, 7]),
             knob_group("Timing", owner, slot, b, [1, 2, 3, 8]),
-            knob_group("Detector", owner, slot, b, [9, 10]),
+            knob_group("Detector", owner, slot, b, [9, 10, 14]),
             knob_group("Gain", owner, slot, b, [12, 11, 13]),
         ],
     );

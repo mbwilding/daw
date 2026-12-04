@@ -15,26 +15,41 @@ pub(crate) const SEGMENTS: usize = EDGES + 1;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Band {
     curve: Curve,
-    env: Ballistics,
+    env: [Ballistics; 2],
     gain: f32,
+    link: f32,
     pub placement: Placement,
     pub keyed: bool,
 }
 
 impl Band {
-    fn configure(&mut self, b: &DynBand, rate: f32) {
+    fn configure(&mut self, b: &DynBand, link: f32, rate: f32) {
         self.curve = Curve { threshold: b.threshold_db, ratio: b.ratio.max(1.0), knee: b.knee_db.max(0.0), range: b.range_db, mode: b.mode };
-        self.env.set(b.attack_ms, b.release_ms, 0.0, rate);
+        self.link = link.clamp(0.0, 1.0);
+        for e in &mut self.env {
+            e.set(b.attack_ms, b.release_ms, 0.0, rate);
+        }
         self.gain = b.gain_db;
         self.placement = b.placement;
         self.keyed = b.keyed;
     }
 
+    /// Each channel's gain, sharing the louder one's level by the link.
     #[inline]
-    pub fn gain(&mut self, heard: [f32; 2]) -> f32 {
+    pub fn gain(&mut self, heard: [f32; 2]) -> [f32; 2] {
         let (work, _) = split(self.placement, heard);
-        let target = self.curve.gain(to_db(work[0].abs().max(work[1].abs())));
-        db(self.env.follow(target) + self.gain)
+        let level = [to_db(work[0].abs()), to_db(work[1].abs())];
+        let loud = level[0].max(level[1]);
+        std::array::from_fn(|c| {
+            let target = self.curve.gain(level[c] + (loud - level[c]) * self.link);
+            db(self.env[c].follow(target) + self.gain)
+        })
+    }
+
+    /// The gain change now, in dB, of the channel that has moved further.
+    pub fn depth(&self) -> f32 {
+        let [a, b] = [self.env[0].env, self.env[1].env];
+        if a.abs() >= b.abs() { a } else { b }
     }
 }
 
@@ -189,7 +204,7 @@ impl MultibandFx {
         self.key.configure(&edges[..n], rate);
         self.owners = owners;
         for (band, b) in self.bands.iter_mut().zip(&m.bands) {
-            band.configure(b, rate);
+            band.configure(b, m.link, rate);
         }
         self.solo = m.soloed();
         self.keyed = m.keyed();
@@ -246,7 +261,7 @@ impl MultibandFx {
                         };
                         band.gain(det)
                     }
-                    None => 1.0,
+                    None => [1.0; 2],
                 };
                 if self.solo.is_some() && owner != self.solo {
                     continue;
@@ -254,7 +269,7 @@ impl MultibandFx {
                 let (work, rest) = split(owner.map_or(Placement::Stereo, |b| self.bands[b].placement), seg);
                 for c in 0..2 {
                     flat[c] += seg[c];
-                    out[c] += rest[c] + work[c] * g;
+                    out[c] += rest[c] + work[c] * g[c];
                 }
             }
             f[0] = (flat[0] + (out[0] - flat[0]) * self.mix) * self.output;
@@ -264,7 +279,7 @@ impl MultibandFx {
 
     /// Each band's gain change in dB.
     pub fn changes(&self) -> [f32; MB_BANDS] {
-        std::array::from_fn(|i| self.bands[i].env.env)
+        std::array::from_fn(|i| self.bands[i].depth())
     }
 }
 
@@ -359,6 +374,22 @@ mod tests {
         }
         let lin = Multiband { phase: MbPhase::Linear, lookahead_ms: 2.0, ..Multiband::default() };
         assert_eq!(MultibandFx::with(&lin, RATE).latency(), 96 + crate::fir::BLOCK + 2048);
+    }
+
+    #[test]
+    fn unlinked_bands_turn_each_channel_down_by_itself() {
+        let mut m = Multiband { link: 0.0, ..Multiband::default() };
+        m.bands[0] = region(500.0, 2000.0);
+        let input: Vec<f32> = (0..48_000).flat_map(|i| {
+            let s = (std::f32::consts::TAU * 1000.0 * i as f32 / RATE).sin();
+            [s, 0.01 * s]
+        }).collect();
+        let out = run(&m, &input);
+        let side = |c: usize| out[48_000..].iter().skip(c).step_by(2).fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(side(0) < 0.5 && (side(1) - 0.01).abs() < 0.002, "{} and {}", side(0), side(1));
+        let linked = run(&Multiband { link: 1.0, ..m }, &input);
+        let right = linked[48_000..].iter().skip(1).step_by(2).fold(0.0f32, |a, x| a.max(x.abs()));
+        assert!(right < 0.006, "linked, the loud left turns the right down too: {right}");
     }
 
     #[test]

@@ -111,6 +111,58 @@ impl Placement {
     }
 }
 
+/// Which channels a dynamics effect works on and which it listens to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Channels {
+    #[default]
+    Stereo,
+    Left,
+    Right,
+    Mid,
+    Side,
+    /// Works on the side when the mid is loud.
+    SideByMid,
+    /// Works on the mid when the side is loud.
+    MidBySide,
+}
+
+impl Channels {
+    pub const ALL: [Channels; 7] = [Channels::Stereo, Channels::Left, Channels::Right, Channels::Mid, Channels::Side, Channels::SideByMid, Channels::MidBySide];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Channels::Stereo => "Stereo",
+            Channels::Left => "Left",
+            Channels::Right => "Right",
+            Channels::Mid => "Mid",
+            Channels::Side => "Side",
+            Channels::SideByMid => "Side, by the mid",
+            Channels::MidBySide => "Mid, by the side",
+        }
+    }
+
+    /// The part it changes.
+    pub fn works(self) -> Placement {
+        match self {
+            Channels::Stereo => Placement::Stereo,
+            Channels::Left => Placement::Left,
+            Channels::Right => Placement::Right,
+            Channels::Mid | Channels::MidBySide => Placement::Mid,
+            Channels::Side | Channels::SideByMid => Placement::Side,
+        }
+    }
+
+    /// The part its detector hears.
+    pub fn hears(self) -> Placement {
+        match self {
+            Channels::SideByMid => Placement::Mid,
+            Channels::MidBySide => Placement::Side,
+            c => c.works(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterShape {
@@ -597,6 +649,9 @@ pub struct Multiband {
     pub resolution: Resolution,
     #[serde(default)]
     pub input_db: f32,
+    /// How much the channels share each band's gain: 1 for both alike.
+    #[serde(default = "one")]
+    pub link: f32,
 }
 
 fn one() -> f32 {
@@ -605,7 +660,7 @@ fn one() -> f32 {
 
 impl Default for Multiband {
     fn default() -> Self {
-        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0, phase: MbPhase::Crossover, resolution: Resolution::Medium, input_db: 0.0 }
+        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0, phase: MbPhase::Crossover, resolution: Resolution::Medium, input_db: 0.0, link: 1.0 }
     }
 }
 
@@ -977,6 +1032,8 @@ pub struct DeEsser {
     /// How much the channels share one gain: 1 for both alike.
     #[serde(default = "one")]
     pub link: f32,
+    #[serde(default)]
+    pub placement: Channels,
     pub release_ms: f32,
     #[serde(default)]
     pub mode: DeEssMode,
@@ -989,7 +1046,7 @@ pub struct DeEsser {
 
 impl Default for DeEsser {
     fn default() -> Self {
-        DeEsser { threshold_db: -24.0, range_db: 12.0, low_hz: 5500.0, high_hz: 16_000.0, lookahead_ms: 5.0, link: 1.0, release_ms: 60.0, mode: DeEssMode::Voice, band: DeEssBand::Split, listen: false }
+        DeEsser { threshold_db: -24.0, range_db: 12.0, low_hz: 5500.0, high_hz: 16_000.0, lookahead_ms: 5.0, link: 1.0, placement: Channels::Stereo, release_ms: 60.0, mode: DeEssMode::Voice, band: DeEssBand::Split, listen: false }
     }
 }
 
@@ -1043,9 +1100,10 @@ pub struct Compressor {
     /// How much the channels share one gain: 1 for both alike.
     #[serde(default = "one")]
     pub link: f32,
-    /// Compress the whole stereo signal, one channel, or its mid or side.
+    /// Compress the whole stereo signal, one channel, or its mid or side, each by itself or
+    /// by the other.
     #[serde(default)]
-    pub placement: Placement,
+    pub placement: Channels,
     /// Dry and compressed together: 1 for all compressed.
     #[serde(default = "one")]
     pub mix: f32,
@@ -1105,7 +1163,7 @@ impl Default for Compressor {
             key_low: off_low(),
             key_high: off_high(),
             link: 1.0,
-            placement: Placement::Stereo,
+            placement: Channels::Stereo,
             mix: 1.0,
             auto_gain: false,
             input_db: 0.0,
@@ -1150,6 +1208,11 @@ pub struct Gate {
     pub input_db: f32,
     #[serde(default)]
     pub output_db: f32,
+    /// How much the channels share one gain: 1 for both alike.
+    #[serde(default = "one")]
+    pub link: f32,
+    #[serde(default)]
+    pub placement: Channels,
 }
 
 impl Default for Gate {
@@ -1170,6 +1233,8 @@ impl Default for Gate {
             mix: 1.0,
             input_db: 0.0,
             output_db: 0.0,
+            link: 1.0,
+            placement: Channels::Stereo,
         }
     }
 }
@@ -1450,7 +1515,7 @@ static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     v.extend(banded(EQ_BANDS, &EQ_DYN, &[INPUT]));
     v
 });
-static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), LOOKAHEAD, INPUT]));
+static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), LOOKAHEAD, INPUT, LINK]));
 
 const INPUT: Param = p("Input", -36.0, 36.0, 0.0, Unit::Db, false);
 const OUTPUT: Param = p("Output", -36.0, 36.0, 0.0, Unit::Db, false);
@@ -1479,7 +1544,7 @@ const COMPRESSOR_BASE: [Param; 16] = [
     p("Drive", 0.0, 24.0, 6.0, Unit::Db, false),
     p("Dry", DRY_OFF, 12.0, DRY_OFF, Unit::Db, false),
 ];
-const GATE: [Param; 14] = [
+const GATE: [Param; 15] = [
     p("Threshold", -80.0, 0.0, -45.0, Unit::Db, false),
     p("Attack", 0.05, 50.0, 1.0, Unit::Ms, true),
     p("Hold", 0.0, 500.0, 30.0, Unit::Ms, false),
@@ -1494,6 +1559,7 @@ const GATE: [Param; 14] = [
     MIX,
     INPUT,
     OUTPUT,
+    LINK,
 ];
 const LIMITER: [Param; 6] = [
     p("Gain", 0.0, 24.0, 0.0, Unit::Db, false),
@@ -1668,7 +1734,7 @@ impl Builtin {
                     let b = &mut m.bands[i / 9];
                     [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db].into_iter().nth(i % 9)
                 } else {
-                    [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms, &mut m.input_db].into_iter().nth(i - n)
+                    [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms, &mut m.input_db, &mut m.link].into_iter().nth(i - n)
                 }
             }
             Builtin::Compressor(c) => {
@@ -1713,6 +1779,7 @@ impl Builtin {
                 &mut g.mix,
                 &mut g.input_db,
                 &mut g.output_db,
+                &mut g.link,
             ]
             .into_iter()
             .nth(i),
@@ -1780,9 +1847,9 @@ mod tests {
         assert_eq!(eq.params()[3 * EQ_BANDS].name, "Output", "new parameters go after the old ones");
         assert_eq!(eq.params()[3 * EQ_BANDS + 1 + 4 * 2 + 1].name, "Band 3 Range");
         assert_eq!(eq.params().last().unwrap().name, "Input");
-        assert_eq!(Builtin::new("Multiband").unwrap().params().last().unwrap().name, "Input");
+        assert_eq!(Builtin::new("Multiband").unwrap().params().last().unwrap().name, "Link");
         assert_eq!(Builtin::new("Compressor").unwrap().params()[13].name, "Input");
-        assert_eq!(Builtin::new("Gate").unwrap().params()[12..].iter().map(|p| p.name).collect::<Vec<_>>(), ["Input", "Output"]);
+        assert_eq!(Builtin::new("Gate").unwrap().params()[12..].iter().map(|p| p.name).collect::<Vec<_>>(), ["Input", "Output", "Link"]);
         assert_eq!(Builtin::new("Saturation").unwrap().params()[4].name, "Input");
     }
 

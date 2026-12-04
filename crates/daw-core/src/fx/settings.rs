@@ -124,7 +124,7 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
         }
         Builtin::Compressor(c) => {
             pick!(w, "Style", CompressorStyle, c.style);
-            pick!(w, "Placement", Placement, c.placement);
+            pick!(w, "Placement", Channels, c.placement);
             pick!(w, "Character", CompCharacter, c.character);
             pick!(w, "Oversampling", Oversampling, c.oversampling);
             w.switch("Character after", &mut c.character_after);
@@ -134,7 +134,10 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             pick!(w, "Trigger", Trigger, c.side.trigger);
             w.switch("Audition", &mut c.side.audition);
         }
-        Builtin::Gate(g) => w.switch("Duck", &mut g.duck),
+        Builtin::Gate(g) => {
+            pick!(w, "Placement", Channels, g.placement);
+            w.switch("Duck", &mut g.duck);
+        }
         Builtin::Limiter(l) => {
             pick!(w, "Style", LimiterStyle, l.style);
             pick!(w, "Oversampling", Oversampling, l.oversampling);
@@ -149,6 +152,7 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
         Builtin::DeEsser(d) => {
             pick!(w, "Mode", DeEssMode, d.mode);
             pick!(w, "Band", DeEssBand, d.band);
+            pick!(w, "Placement", Channels, d.placement);
         }
         Builtin::Delay(d) => {
             pick!(w, "Routing", Routing, d.routing);

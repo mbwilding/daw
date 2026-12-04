@@ -5,7 +5,7 @@ use crate::deesser::Crossover;
 use crate::detect::{Ballistics, Curve, Detector, KeyFilter, Lookahead, TruePeak, db_fast, split, to_db};
 use crate::oversample::Oversampler;
 use crate::{coeff, db};
-use daw_core::fx::{self, CompCharacter as Character, CompressorStyle, SideShape, Trigger, DynamicsMode, LimiterStyle, Placement};
+use daw_core::fx::{self, Channels, CompCharacter as Character, CompressorStyle, DynamicsMode, LimiterStyle, SideShape, Trigger};
 
 /// How many dB a compressor turns a level down: nothing below the knee, `ratio` past it, and
 /// a smooth bend `knee` dB wide around the threshold.
@@ -363,7 +363,7 @@ pub struct Compressor {
     makeup: f32,
     mix: f32,
     dry: f32,
-    placement: Placement,
+    placement: Channels,
     feedback: bool,
     release: Release,
     auto_release: bool,
@@ -393,7 +393,7 @@ impl Compressor {
             makeup: 0.0,
             mix: 1.0,
             dry: 0.0,
-            placement: Placement::Stereo,
+            placement: Channels::Stereo,
             feedback: false,
             release: Release::Even,
             auto_release: false,
@@ -484,7 +484,7 @@ impl Compressor {
             let sound = match key {
                 Some(k) => [k[2 * i], k[2 * i + 1]],
                 None if self.feedback => self.last,
-                None => split(self.placement, input).0,
+                None => split(self.placement.hears(), input).0,
             };
             let sound = if self.side.trigger == Trigger::Sound { self.key.run(sound) } else { sound };
             let heard = self.side.hear(sound);
@@ -514,7 +514,7 @@ impl Compressor {
             if self.auto_release {
                 scale *= (1.0 + (self.slow - depth).max(0.0) / 3.0).min(4.0) / (1.0 + (depth - self.slow).max(0.0) / 6.0);
             }
-            let (work, rest) = split(self.placement, self.look.push(input));
+            let (work, rest) = split(self.placement.works(), self.look.push(input));
             let mut wet = [0.0f32; 2];
             if let Some(b) = self.bands.as_deref_mut() {
                 let (bands, hear, play) = b;
@@ -564,11 +564,25 @@ pub struct Gate {
     key: KeyFilter,
     env: [Ballistics; 2],
     look: Lookahead,
+    placement: Channels,
 }
 
 impl Gate {
     pub fn new(rate: f32) -> Self {
-        Gate { curve: Curve::default(), close: 0.0, open: [false; 2], hold: 0, held: [0; 2], duck: false, mix: 1.0, detector: Detector::default(), key: KeyFilter::default(), env: [Ballistics::default(); 2], look: Lookahead::new(rate) }
+        Gate {
+            curve: Curve::default(),
+            close: 0.0,
+            open: [false; 2],
+            hold: 0,
+            held: [0; 2],
+            duck: false,
+            mix: 1.0,
+            detector: Detector::default(),
+            key: KeyFilter::default(),
+            env: [Ballistics::default(); 2],
+            look: Lookahead::new(rate),
+            placement: Channels::Stereo,
+        }
     }
 
     pub fn configure(&mut self, g: &fx::Gate, rate: f32) {
@@ -577,8 +591,9 @@ impl Gate {
         self.hold = (g.hold_ms.max(0.0) * 0.001 * rate) as usize;
         self.duck = g.duck;
         self.mix = g.mix.clamp(0.0, 1.0);
-        self.detector.set(0.0, 1.0, rate);
+        self.detector.set(0.0, g.link, rate);
         self.detector.hold_peaks(10.0, rate);
+        self.placement = g.placement;
         self.key.set(g.key_low, g.key_high, rate);
         for e in &mut self.env {
             e.set(g.release_ms, g.attack_ms, 0.0, rate);
@@ -598,7 +613,7 @@ impl Gate {
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
         let range = self.curve.range;
         for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let heard = key.map_or(*frame, |k| [k[2 * i], k[2 * i + 1]]);
+            let heard = key.map_or_else(|| split(self.placement.hears(), *frame).0, |k| [k[2 * i], k[2 * i + 1]]);
             let levels = self.detector.level(self.key.run(heard));
             let mut g = [1.0f32; 2];
             for c in 0..2 {
@@ -617,9 +632,9 @@ impl Gate {
                 let change = if self.duck { range - env } else { env };
                 g[c] = db_fast(change);
             }
-            let x = self.look.push(*frame);
+            let (x, rest) = split(self.placement.works(), self.look.push(*frame));
             for c in 0..2 {
-                frame[c] = x[c] + (x[c] * g[c] - x[c]) * self.mix;
+                frame[c] = rest[c] + x[c] + (x[c] * g[c] - x[c]) * self.mix;
             }
         }
     }
@@ -1042,13 +1057,46 @@ mod tests {
 
     #[test]
     fn mid_side_compression_leaves_the_other_part_alone() {
-        let mut c = compressor(|c| c.placement = Placement::Side);
+        let mut c = compressor(|c| c.placement = Channels::Side);
         let mut buf: Vec<f32> = (0..48_000).flat_map(|i| {
             let s = (std::f32::consts::TAU * 200.0 * i as f32 / RATE).sin();
             [s, s]
         }).collect();
         c.process(&mut buf);
         assert!((peak(&buf[48_000..]) - 1.0).abs() < 1e-3, "a mono signal has no side to compress");
+    }
+
+    /// A second of a 200 Hz mid at `mid` and a 3 kHz side at `side`, through `f`, measured as
+    /// the side's peak at the end.
+    fn side_after(mid: f32, side: f32, f: &mut dyn FnMut(&mut [f32])) -> f32 {
+        let wave = |hz: f32, i: usize| (std::f32::consts::TAU * hz * i as f32 / RATE).sin();
+        let mut buf: Vec<f32> = (0..48_000).flat_map(|i| [mid * wave(200.0, i) + side * wave(3000.0, i), mid * wave(200.0, i) - side * wave(3000.0, i)]).collect();
+        f(&mut buf);
+        buf[48_000..].as_chunks::<2>().0.iter().map(|[l, r]| (0.5 * (l - r)).abs()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn the_mid_can_trigger_the_side_and_the_side_the_mid() {
+        let mut by_mid = compressor(|c| c.placement = Channels::SideByMid);
+        assert!(side_after(1.0, 0.05, &mut |b| by_mid.process(b)) < 0.02, "a loud mid turns a quiet side down");
+        let mut by_mid = compressor(|c| c.placement = Channels::SideByMid);
+        assert!((side_after(0.01, 1.0, &mut |b| by_mid.process(b)) - 1.0).abs() < 0.02, "a loud side alone doesn't");
+        let mut gate = Gate::new(RATE);
+        gate.configure(&fx::Gate { placement: Channels::SideByMid, threshold_db: -30.0, ..Default::default() }, RATE);
+        assert!(side_after(0.001, 1.0, &mut |b| gate.process(b)) < 0.01, "a quiet mid shuts the side even when it is loud");
+    }
+
+    #[test]
+    fn the_gate_opens_each_channel_by_itself_when_unlinked() {
+        let mut g = Gate::new(RATE);
+        g.configure(&fx::Gate { link: 0.0, threshold_db: -30.0, ..Default::default() }, RATE);
+        let mut buf: Vec<f32> = (0..48_000).flat_map(|i| {
+            let s = (std::f32::consts::TAU * 200.0 * i as f32 / RATE).sin();
+            [s, 0.003 * s]
+        }).collect();
+        g.process(&mut buf);
+        let right = buf[48_000..].as_chunks::<2>().0.iter().map(|f| f[1].abs()).fold(0.0, f32::max);
+        assert!(right < 0.0003, "the quiet right shuts though the left is open: {right}");
     }
 
     #[test]
