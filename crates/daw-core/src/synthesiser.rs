@@ -139,10 +139,18 @@ pub enum Warp {
     /// Amplitude modulation from the oscillator before it.
     Am,
     Ring,
+    /// Sync with each restart faded in and out, for a smoother edge.
+    WindowSync,
+    /// Folds the wave back on itself as it's driven past the top.
+    Fold,
+    /// Rounds the wave over as it's driven harder.
+    Drive,
+    /// Holds the wave in steps across its cycle.
+    Crush,
 }
 
 impl Warp {
-    pub const ALL: [Warp; 12] = [Warp::Off, Warp::Sync, Warp::BendPlus, Warp::BendMinus, Warp::Pwm, Warp::Asym, Warp::Mirror, Warp::Flip, Warp::Quantise, Warp::Fm, Warp::Am, Warp::Ring];
+    pub const ALL: [Warp; 16] = [Warp::Off, Warp::Sync, Warp::WindowSync, Warp::BendPlus, Warp::BendMinus, Warp::Pwm, Warp::Asym, Warp::Mirror, Warp::Flip, Warp::Quantise, Warp::Crush, Warp::Fold, Warp::Drive, Warp::Fm, Warp::Am, Warp::Ring];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -158,6 +166,10 @@ impl Warp {
             Warp::Fm => "FM",
             Warp::Am => "AM",
             Warp::Ring => "Ring",
+            Warp::WindowSync => "Window sync",
+            Warp::Fold => "Fold",
+            Warp::Drive => "Drive",
+            Warp::Crush => "Crush",
         }
     }
 }
@@ -231,6 +243,8 @@ pub struct Osc {
     /// A spectral oscillator's lowest and highest frequencies.
     pub low_cut: f32,
     pub high_cut: f32,
+    /// Multiplies its pitch, for tuning by ratio: 2 an octave up, 1.5 a fifth.
+    pub ratio: f32,
     /// The lowest and highest notes it plays.
     pub keys: [u8; 2],
     /// The softest and hardest velocities it plays.
@@ -276,6 +290,7 @@ impl Default for Osc {
             shift: 0.0,
             low_cut: 20.0,
             high_cut: 20_000.0,
+            ratio: 1.0,
             keys: [0, 127],
             velocities: [1, 127],
         }

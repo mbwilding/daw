@@ -242,22 +242,23 @@ fn osc_card(s: &State, syn: &Synthesiser, id: TrackId, o: usize) -> El {
     };
     let random = toggle(&format!("syn-rand-{o}"), "Random phase", osc.random_phase, c, "Start each note's cycle at a random point", move |s: &mut State| set(s, "Random phase", Box::new(|x| x.random_phase = !x.random_phase)));
     let send = picker(&format!("syn-send-{o}"), &Send::ALL, Send::name, osc.send, None, move |s: &mut State, v| set(s, "Send", Box::new(move |x| x.send = v)));
+    let ratio = plain_dial(format!("syn-ratio-{o}"), Param { name: "Ratio", min: 0.125, max: 16.0, default: 1.0, unit: Unit::Plain, log: true }, osc.ratio, c, move |s: &mut State, v, g| s.change_synth(id, "Ratio", g, |x| x.oscs[o].ratio = v));
     let root = number(format!("syn-root-{o}"), "Root", osc.root as i32, [0, 127, 60], c, move |s, v, g| s.change_synth(id, "Root", g, |x| x.oscs[o].root = v as u8));
     let mode_row = match osc.mode {
-        OscMode::Wavetable => vec![warp(0).child(dial(syn, id, b + 8, "Phase", c)), warp(1), row().gap(6.0).center_y().child(send).child(random)],
+        OscMode::Wavetable => vec![warp(0).child(dial(syn, id, b + 8, "Phase", c)), warp(1).child(ratio), row().gap(6.0).center_y().child(send).child(random)],
         OscMode::Sample => vec![
             row().gap(0.0).center_y().child(root).child(toggle(&format!("syn-loop-{o}"), "Loop", osc.looped, c, "Start again from the position at the end", move |s: &mut State| set(s, "Loop", Box::new(|x| x.looped = !x.looped)))),
-            warp(0),
+            warp(0).child(ratio),
             row().gap(6.0).center_y().child(send),
         ],
         OscMode::Granular => vec![
             row().gap(0.0).child(dial(syn, id, b + OSC_GRAIN, "Size", c)).child(dial(syn, id, b + OSC_DENSITY, "Density", c)).child(dial(syn, id, b + OSC_SPRAY, "Spray", c)).child(dial(syn, id, b + OSC_GRAIN_PITCH, "Pitch", c)).child(dial(syn, id, b + OSC_SCAN, "Scan", c)),
-            row().gap(0.0).center_y().child(root).child(picker(&format!("syn-window-{o}"), &GrainWindow::ALL, GrainWindow::name, osc.window, None, move |s: &mut State, w| set(s, "Grain window", Box::new(move |x| x.window = w)))),
+            row().gap(0.0).center_y().child(root).child(ratio).child(picker(&format!("syn-window-{o}"), &GrainWindow::ALL, GrainWindow::name, osc.window, None, move |s: &mut State, w| set(s, "Grain window", Box::new(move |x| x.window = w)))),
             row().gap(6.0).center_y().child(send),
         ],
         OscMode::Spectral => vec![
             row().gap(0.0).child(dial(syn, id, b + OSC_SCAN, "Scan", c)).child(dial(syn, id, b + OSC_SHIFT, "Shift", c)).child(dial(syn, id, b + OSC_LOW, "Low cut", c)).child(dial(syn, id, b + OSC_HIGH, "High cut", c)),
-            warp(0),
+            warp(0).child(ratio),
             row().gap(6.0).center_y().child(send).child(random),
         ],
     };

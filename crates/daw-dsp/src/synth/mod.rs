@@ -403,7 +403,11 @@ fn sub_wave(shape: SubShape, t: f32, dt: f32) -> f32 {
 #[inline]
 fn warp_phase(w: Warp, a: f32, t: f32, src: f32) -> f32 {
     match w {
-        Warp::Sync => (t * (1.0 + a * 15.0)).fract(),
+        Warp::Sync | Warp::WindowSync => (t * (1.0 + a * 15.0)).fract(),
+        Warp::Crush => {
+            let q = 2.0 + (1.0 - a) * (1.0 - a) * 254.0;
+            (t * q).floor() / q
+        }
         Warp::BendPlus | Warp::BendMinus => {
             let e = if w == Warp::BendPlus { 1.0 + a * 3.0 } else { 1.0 / (1.0 + a * 3.0) };
             if t < 0.5 { 0.5 * (2.0 * t).powf(e) } else { 1.0 - 0.5 * (2.0 - 2.0 * t).powf(e) }
@@ -436,11 +440,16 @@ fn warp_out(w: Warp, a: f32, t: f32, x: f32, src: f32) -> f32 {
         Warp::Am => x * (1.0 - a + a * (0.5 + 0.5 * src)),
         Warp::Ring => x * (1.0 - a + a * src),
         Warp::Pwm if t >= 1.0 - a * 0.95 => 0.0,
+        Warp::WindowSync => x * (1.0 - (a * 4.0).min(1.0) * (1.0 - (std::f32::consts::PI * t).sin())),
+        Warp::Fold => (x * (1.0 + a * 7.0) * std::f32::consts::FRAC_PI_2).sin(),
+        Warp::Drive => {
+            let k = 1.0 + a * 15.0;
+            (x * k).tanh() / k.tanh()
+        }
         _ => x,
     }
 }
 
-/// One track's Synthesiser and its sounding voices.
 /// The arpeggiator's keys and where it is in its pattern.
 struct ArpRun {
     keys: Vec<(u8, u8)>,
@@ -459,6 +468,7 @@ impl ArpRun {
     }
 }
 
+/// One track's Synthesiser and its sounding voices.
 pub struct SynthEngine {
     s: Synthesiser,
     tables: [Arc<Wavetable>; OSCS],
@@ -953,7 +963,7 @@ impl SynthEngine {
             }
             let b = OSC_START + o * OSC_PARAMS;
             let units = (osc.unison as usize).clamp(1, UNISON);
-            let note = pitch + osc.octave as f32 * 12.0 + vals[b + OSC_SEMITONES] + vals[b + OSC_FINE] / 100.0;
+            let note = pitch + osc.octave as f32 * 12.0 + vals[b + OSC_SEMITONES] + vals[b + OSC_FINE] / 100.0 + 12.0 * osc.ratio.clamp(0.0625, 16.0).log2();
             let (level, pan, detune, blend, width) = (vals[b + 1], vals[b + 2], vals[b + 5], vals[b + 6], vals[b + 7]);
             let mut dts = [0.0f32; UNISON];
             let mut gains = [[0.0f32; 2]; UNISON];
@@ -982,7 +992,7 @@ impl SynthEngine {
             let run = &mut v.runs[o];
             match (osc.mode, self.audio[o].as_deref()) {
                 (OscMode::Wavetable, _) => {
-                    let sync = [(w0, a0), (w1, a1)].iter().map(|&(w, a)| if w == Warp::Sync { 1.0 + a * 15.0 } else { 1.0 }).fold(1.0, f32::max);
+                    let sync = [(w0, a0), (w1, a1)].iter().map(|&(w, a)| if matches!(w, Warp::Sync | Warp::WindowSync) { 1.0 + a * 15.0 } else { 1.0 }).fold(1.0, f32::max);
                     let table = &self.tables[o];
                     let level_i = table.level(dts[units - 1] * sync);
                     let phases = &mut v.phases[o];
@@ -1325,6 +1335,22 @@ mod tests {
         let mut chord = held(&e);
         chord.sort();
         assert_eq!(chord, [60, 65], "latched, held to C major, played together");
+    }
+
+    #[test]
+    fn a_ratio_multiplies_the_pitch_and_crush_steps_the_wave() {
+        let mut s = Synthesiser::default();
+        s.oscs[0].position = 0.0;
+        s.oscs[0].random_phase = false;
+        s.oscs[0].ratio = 1.5;
+        s.filters[0].on = false;
+        let mut e = SynthEngine::new(&s, RATE);
+        e.message([0x90, 69, 100]);
+        let c = crossings(&run(&mut e, 0.5)[24_000..]);
+        assert!((c as f32 - 660.0 * 0.25).abs() <= 2.0, "{c}");
+        let stepped = (0..1000).map(|i| warp_phase(Warp::Crush, 0.9, i as f32 / 1000.0, 0.0)).collect::<Vec<_>>();
+        assert!(stepped.windows(2).filter(|w| w[0] != w[1]).count() < 10);
+        assert!((warp_out(Warp::Drive, 1.0, 0.0, 1.0, 0.0) - 1.0).abs() < 1e-5, "full scale stays full scale");
     }
 
     #[test]
