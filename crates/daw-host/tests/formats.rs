@@ -232,6 +232,41 @@ fn clap_notes_and_expression_go_natively_to_its_own_process() {
     clap_notes(true);
 }
 
+/// A VST3 plugin gets notes with ids, a member channel's bend as its note's tuning
+/// expression, and controllers as the parameters its MIDI mapping names.
+fn vst3_notes(apart: bool) {
+    let path = installed(Format::Vst3, if apart { "-notes-apart" } else { "-notes" });
+    let info = daw_host::describe(Format::Vst3, &path).unwrap().remove(0);
+    let mut plugin = open(&info, apart);
+    let mut audio = start(&mut plugin, 48_000.0, 256);
+    let mut block = |input: f32, events: &[daw_host::Event]| {
+        let mut buf = vec![input; 128];
+        audio.process(&mut buf, events);
+        buf[64]
+    };
+    let quiet = block(0.0, &[]);
+    let held = block(0.0, &[daw_host::Event { frame: 0, data: [0x91, 60, 100] }]);
+    assert!((held - quiet - 0.25).abs() < 1e-3, "the note arrives: {quiet} {held}");
+    let up = 8192 + 8192 / 4;
+    let bent = block(0.0, &[daw_host::Event { frame: 0, data: [0xE1, (up & 0x7F) as u8, (up >> 7) as u8] }]);
+    assert!((bent - held - 0.12).abs() < 1e-3, "a 12 semitone bend on its channel tunes its note: {held} {bent}");
+    let off = block(0.0, &[daw_host::Event { frame: 0, data: [0x81, 60, 0] }]);
+    assert!((off - quiet - 0.12).abs() < 1e-3, "{off}");
+    let level = block(0.1, &[]) - off;
+    let loud = block(0.1, &[daw_host::Event { frame: 0, data: [0xB0, 7, 127] }]) - off;
+    assert!(loud > level * 3.0, "MIDI volume turns the gain up through the plugin's mapping: {level} {loud}");
+}
+
+#[test]
+fn vst3_notes_expression_and_controllers() {
+    vst3_notes(false);
+}
+
+#[test]
+fn vst3_notes_expression_and_controllers_in_its_own_process() {
+    vst3_notes(true);
+}
+
 #[cfg(feature = "vst2")]
 #[test]
 fn vst2_round_trip() {

@@ -759,6 +759,9 @@ impl crate::Driver for Driver {
         self.inst.active.store(true, Ordering::Release);
         let channels = |list: &[(bool, SpeakerArrangement)]| list.iter().map(|&(m, a)| (a.count_ones(), m)).collect::<Vec<_>>();
         let mut a = Vst3Audio::new(self.inst.clone(), queue, &channels(&ins), &channels(&outs), max_frames as usize, rate);
+        if let Some(mapping) = self.controller().and_then(|c| c.cast::<IMidiMapping>()) {
+            a.map_midi(&mapping);
+        }
         a.key_bus = aux.map(|i| i as usize).filter(|&i| ins.get(i).is_some_and(|b| b.1.count_ones() > 0));
         Ok(Box::new(a))
     }
@@ -994,9 +997,23 @@ struct Vst3Audio {
     out_changes: ComWrapper<Changes>,
     events: ComWrapper<Events>,
     context: Box<ProcessContext>,
+    /// The parameter each channel's controllers, channel pressure and pitch bend move, from
+    /// the plugin's MIDI mapping: `channel * CONTROLLERS + controller`.
+    midi_map: Vec<Option<ParamID>>,
+    /// The note id of each held key, by channel and key, or -1.
+    held: [[int32; 128]; 16],
+    /// The note an MPE member channel plays, so its bend and pressure go to that note.
+    voice: [int32; 16],
+    next_note: int32,
 }
 
 unsafe impl Send for Vst3Audio {}
+
+const CONTROLLERS: usize = ControllerNumbers_::kCountCtrlNumber as usize;
+/// Semitones a member channel's full bend reaches, as the engine sends MPE.
+const MPE_BEND: f64 = 48.0;
+/// Semitones either way a VST3 tuning expression spans.
+const TUNING_RANGE: f64 = 120.0;
 
 impl Vst3Audio {
     fn new(inst: Arc<Instance>, queue: AudioEnd, ins: &[(u32, bool)], outs: &[(u32, bool)], frames: usize, rate: f64) -> Self {
@@ -1029,26 +1046,87 @@ impl Vst3Audio {
             out_changes: ComWrapper::new(Changes::new()),
             events: ComWrapper::new(Events { list: UnsafeCell::new(Vec::with_capacity(MAX_EVENTS)) }),
             context,
+            midi_map: vec![None; 16 * CONTROLLERS],
+            held: [[-1; 128]; 16],
+            voice: [-1; 16],
+            next_note: 0,
         }
     }
 
-    fn note(e: &Event) -> Option<vst3::Steinberg::Vst::Event> {
-        let [status, pitch, velocity] = e.data;
-        let channel = (status & 0x0F) as int16;
+    /// What the plugin's MIDI mapping assigns each channel's controllers to.
+    fn map_midi(&mut self, mapping: &ComPtr<IMidiMapping>) {
+        for ch in 0..16 {
+            for ctrl in 0..CONTROLLERS {
+                let mut id: ParamID = 0;
+                if unsafe { mapping.getMidiControllerAssignment(0, ch as int16, ctrl as CtrlNumber, &mut id) } == kResultTrue {
+                    self.midi_map[ch * CONTROLLERS + ctrl] = Some(id);
+                }
+            }
+        }
+    }
+
+    /// `e` as VST3 has it: notes with ids, a member channel's bend, pressure and slide as its
+    /// note's expression, and other controllers as the parameters the plugin maps them to.
+    fn translate(&mut self, e: &Event, list: &mut Vec<vst3::Steinberg::Vst::Event>) {
+        let [status, a, b] = e.data;
+        let ch = (status & 0x0F) as usize;
         let mut ev: vst3::Steinberg::Vst::Event = unsafe { std::mem::zeroed() };
         ev.sampleOffset = e.frame as int32;
+        let voice = (ch > 0).then_some(self.voice[ch]).filter(|&id| id >= 0);
+        let expression = |ev: &mut vst3::Steinberg::Vst::Event, id: int32, kind: NoteExpressionTypeIDs, value: f64| {
+            ev.r#type = Event_::EventTypes_::kNoteExpressionValueEvent as u16;
+            ev.__field0.noteExpressionValue = NoteExpressionValueEvent { typeId: kind, noteId: id, value: value.clamp(0.0, 1.0) };
+        };
+        let controller = |ctrl: usize, value: f64| {
+            if let Some(id) = self.midi_map[ch * CONTROLLERS + ctrl] {
+                self.changes.add(id, e.frame as i32, value.clamp(0.0, 1.0));
+            }
+        };
         match status & 0xF0 {
-            0x90 if velocity > 0 => {
+            0x90 if b > 0 => {
+                let id = self.next_note;
+                self.next_note = self.next_note.wrapping_add(1) & int32::MAX;
+                self.held[ch][a as usize & 127] = id;
+                self.voice[ch] = id;
                 ev.r#type = Event_::EventTypes_::kNoteOnEvent as u16;
-                ev.__field0.noteOn = NoteOnEvent { channel, pitch: pitch as int16, tuning: 0.0, velocity: velocity as f32 / 127.0, length: 0, noteId: -1 };
+                ev.__field0.noteOn = NoteOnEvent { channel: ch as int16, pitch: a as int16, tuning: 0.0, velocity: b as f32 / 127.0, length: 0, noteId: id };
             }
             0x80 | 0x90 => {
+                let id = std::mem::replace(&mut self.held[ch][a as usize & 127], -1);
+                if self.voice[ch] == id {
+                    self.voice[ch] = -1;
+                }
                 ev.r#type = Event_::EventTypes_::kNoteOffEvent as u16;
-                ev.__field0.noteOff = NoteOffEvent { channel, pitch: pitch as int16, velocity: velocity as f32 / 127.0, noteId: -1, tuning: 0.0 };
+                ev.__field0.noteOff = NoteOffEvent { channel: ch as int16, pitch: a as int16, velocity: b as f32 / 127.0, noteId: id, tuning: 0.0 };
             }
-            _ => return None,
+            0xA0 => {
+                ev.r#type = Event_::EventTypes_::kPolyPressureEvent as u16;
+                ev.__field0.polyPressure = PolyPressureEvent { channel: ch as int16, pitch: a as int16, pressure: b as f32 / 127.0, noteId: self.held[ch][a as usize & 127] };
+            }
+            0xE0 => {
+                let raw = ((b as i32) << 7 | a as i32) as f64;
+                match voice {
+                    Some(id) => expression(&mut ev, id, NoteExpressionTypeIDs_::kTuningTypeID, 0.5 + (raw - 8192.0) / 8192.0 * MPE_BEND / (2.0 * TUNING_RANGE)),
+                    None => return controller(ControllerNumbers_::kPitchBend as usize, raw / 16383.0),
+                }
+            }
+            0xD0 => match voice {
+                Some(id) => {
+                    ev.r#type = Event_::EventTypes_::kPolyPressureEvent as u16;
+                    let pitch = self.held[ch].iter().position(|&n| n == id).unwrap_or(0);
+                    ev.__field0.polyPressure = PolyPressureEvent { channel: ch as int16, pitch: pitch as int16, pressure: a as f32 / 127.0, noteId: id };
+                }
+                None => return controller(ControllerNumbers_::kAfterTouch as usize, a as f64 / 127.0),
+            },
+            0xB0 => match voice {
+                Some(id) if a == 74 => expression(&mut ev, id, NoteExpressionTypeIDs_::kBrightnessTypeID, b as f64 / 127.0),
+                _ => return controller(a as usize & 127, b as f64 / 127.0),
+            },
+            _ => return,
         }
-        Some(ev)
+        if list.len() < MAX_EVENTS {
+            list.push(ev);
+        }
     }
 }
 
@@ -1083,8 +1161,8 @@ impl Audio for Vst3Audio {
         }
         let list = unsafe { &mut *self.events.list.get() };
         list.clear();
-        for e in events.iter().filter_map(Self::note).take(MAX_EVENTS) {
-            list.push(e);
+        for e in events {
+            self.translate(e, list);
         }
         if let Some(bus) = self.main_in.and_then(|i| self.ins.get_mut(i)) {
             match bus.bufs.len() {

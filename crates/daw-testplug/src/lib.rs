@@ -1,6 +1,8 @@
 //! A gain plugin exported as CLAP, VST2 and VST3 from one library, for the host's tests.
-//! Gain is in dB; Mode is a stepped switch that does nothing but round trip. As CLAP it also
-//! adds a quarter to its output for every MIDI note held, so tests can hear notes arrive. Each
+//! Gain is in dB; Mode is a stepped switch that does nothing but round trip. As CLAP and VST3
+//! it also adds a quarter to its output for every MIDI note held, and a hundredth for each
+//! semitone of tuning expression, so tests can hear notes arrive; as VST3 MIDI volume moves the
+//! gain. Each
 //! format has a stereo sidechain input whose sound it adds to its output, and a second output
 //! pair that plays its input untouched.
 
@@ -21,7 +23,7 @@ pub struct Settings {
     gain: AtomicU64,
     mode: AtomicU64,
     held: std::sync::atomic::AtomicI32,
-    /// The last CLAP tuning expression, in semitones: it lifts the output by a hundredth each.
+    /// The last tuning expression, in semitones: it lifts the output by a hundredth each.
     tuning: AtomicU64,
 }
 

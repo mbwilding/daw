@@ -78,15 +78,25 @@ impl IComponentTrait for Processor {
     }
     unsafe fn getBusCount(&self, media: MediaType, dir: BusDirection) -> i32 {
         match (media == MediaTypes_::kAudio as MediaType, dir == BusDirections_::kInput as BusDirection) {
-            (false, _) => 0,
+            (false, true) => 1,
+            (false, false) => 0,
             (true, _) => 2,
         }
     }
     unsafe fn getBusInfo(&self, media: MediaType, dir: BusDirection, index: i32, bus: *mut BusInfo) -> tresult {
-        if media != MediaTypes_::kAudio as MediaType || index < 0 || index >= unsafe { self.getBusCount(media, dir) } {
+        if index < 0 || index >= unsafe { self.getBusCount(media, dir) } {
             return kInvalidArgument;
         }
         let bus = unsafe { &mut *bus };
+        if media != MediaTypes_::kAudio as MediaType {
+            bus.mediaType = media;
+            bus.direction = dir;
+            bus.channelCount = 16;
+            copy16("MIDI", &mut bus.name);
+            bus.busType = BusTypes_::kMain as BusType;
+            bus.flags = BusInfo_::BusFlags_::kDefaultActive as _;
+            return kResultOk;
+        }
         bus.mediaType = media;
         bus.direction = dir;
         bus.channelCount = 2;
@@ -151,10 +161,35 @@ impl IAudioProcessorTrait for Processor {
                 }
             }
         }
+        if let Some(events) = unsafe { ComRef::from_raw(d.inputEvents) } {
+            for i in 0..unsafe { events.getEventCount() } {
+                let mut e: Event = unsafe { std::mem::zeroed() };
+                if unsafe { events.getEvent(i, &mut e) } != kResultOk {
+                    continue;
+                }
+                let held = &self.settings.held;
+                match e.r#type as u32 {
+                    t if t == Event_::EventTypes_::kNoteOnEvent as u32 => {
+                        held.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    t if t == Event_::EventTypes_::kNoteOffEvent as u32 => {
+                        held.store((held.load(std::sync::atomic::Ordering::Relaxed) - 1).max(0), std::sync::atomic::Ordering::Relaxed);
+                    }
+                    t if t == Event_::EventTypes_::kNoteExpressionValueEvent as u32 => {
+                        let x = unsafe { e.__field0.noteExpressionValue };
+                        if x.typeId == NoteExpressionTypeIDs_::kTuningTypeID {
+                            self.settings.set_tuning((x.value - 0.5) * 240.0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         if d.numInputs < 1 || d.numOutputs < 1 {
             return kResultOk;
         }
         let g = self.settings.factor();
+        let lift = self.settings.held.load(std::sync::atomic::Ordering::Relaxed) as f32 * 0.25 + self.settings.tuning() as f32 * 0.01;
         let n = d.numSamples as usize;
         unsafe {
             let (i, o) = (&*d.inputs, &*d.outputs);
@@ -162,7 +197,7 @@ impl IAudioProcessorTrait for Processor {
                 let src = std::slice::from_raw_parts(*i.__field0.channelBuffers32.add(c), n);
                 let dst = std::slice::from_raw_parts_mut(*o.__field0.channelBuffers32.add(c), n);
                 for (d, s) in dst.iter_mut().zip(src) {
-                    *d = s * g;
+                    *d = s * g + lift;
                 }
                 if d.numOutputs >= 2 {
                     let x = &*d.outputs.add(1);
@@ -191,7 +226,19 @@ struct Controller {
 }
 
 impl Class for Controller {
-    type Interfaces = (IEditController,);
+    type Interfaces = (IEditController, IMidiMapping);
+}
+
+/// MIDI volume (CC 7) moves the gain, so tests can see controllers reach a VST3 plugin.
+impl IMidiMappingTrait for Controller {
+    unsafe fn getMidiControllerAssignment(&self, bus: i32, _: i16, ctrl: CtrlNumber, id: *mut ParamID) -> tresult {
+        if bus == 0 && ctrl == 7 {
+            unsafe { *id = GAIN };
+            kResultTrue
+        } else {
+            kResultFalse
+        }
+    }
 }
 
 impl Controller {
