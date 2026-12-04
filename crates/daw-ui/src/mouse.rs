@@ -26,10 +26,13 @@ pub enum Act {
     RateBothRipple,
     RateBoth,
     RateBothContents,
+    SelectTime,
+    DrawMidi,
+    DrawMidiFree,
 }
 
 impl Act {
-    pub const ALL: [Act; 20] = [
+    pub const ALL: [Act; 23] = [
         Act::Move,
         Act::MoveFree,
         Act::Copy,
@@ -50,6 +53,9 @@ impl Act {
         Act::RateBothRipple,
         Act::RateBoth,
         Act::RateBothContents,
+        Act::SelectTime,
+        Act::DrawMidi,
+        Act::DrawMidiFree,
     ];
 
     pub fn id(self) -> &'static str {
@@ -74,6 +80,9 @@ impl Act {
             Act::RateBothRipple => "rate-both-ripple",
             Act::RateBoth => "rate-both",
             Act::RateBothContents => "rate-both-contents",
+            Act::SelectTime => "select-time",
+            Act::DrawMidi => "draw-midi",
+            Act::DrawMidiFree => "draw-midi-free",
         }
     }
 
@@ -99,6 +108,9 @@ impl Act {
             Act::RateBothRipple => "Edit rates on both sides, ripple markers",
             Act::RateBoth => "Edit rates on both sides",
             Act::RateBothContents => "Edit rates on both sides, move contents under marker",
+            Act::SelectTime => "Select time",
+            Act::DrawMidi => "Draw a new MIDI item",
+            Act::DrawMidiFree => "Draw a new MIDI item, ignoring snap",
         }
     }
 
@@ -107,7 +119,7 @@ impl Act {
     }
 
     pub fn free(self) -> bool {
-        matches!(self, Act::MoveFree | Act::CopyFree | Act::TrimFree | Act::MarkerFree | Act::PairFree)
+        matches!(self, Act::MoveFree | Act::CopyFree | Act::TrimFree | Act::MarkerFree | Act::PairFree | Act::DrawMidiFree)
     }
 
     /// How dragging a stretch marker's rate changes the markers.
@@ -130,7 +142,8 @@ impl Act {
 }
 
 /// The places a drag can start: id, name, and what it can do there.
-pub const PLACES: [(&str, &str, &[Act]); 4] = [
+pub const PLACES: [(&str, &str, &[Act]); 5] = [
+    ("empty", "Dragging in a track's empty space", &[Act::SelectTime, Act::DrawMidi, Act::DrawMidiFree]),
     ("item", "Dragging an item", &[Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree, Act::TimeOnly, Act::TrackOnly]),
     ("edge", "Dragging an item's edge", &[Act::Trim, Act::TrimFree]),
     ("stretch", "Dragging a stretch marker", &[Act::Marker, Act::MarkerFree, Act::Contents, Act::Pair, Act::PairFree]),
@@ -142,6 +155,8 @@ pub const COMBOS: [&str; 7] = ["none", "shift", "mod", "alt", "mod+shift", "alt+
 
 fn default(place: &str, combo: &str) -> Act {
     match (place, combo) {
+        ("empty", "mod+alt") => Act::DrawMidi,
+        ("empty", _) => Act::SelectTime,
         ("item", "shift") => Act::MoveFree,
         ("item", "mod") => Act::Copy,
         ("item", "mod+shift") => Act::CopyFree,

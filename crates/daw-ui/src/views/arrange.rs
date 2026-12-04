@@ -4,7 +4,7 @@ use super::devices::{DeviceDrag, Target};
 use crate::grid::Grid;
 use daw_core::tempo::{Line, Step};
 use crate::media::{DragMode, ItemDrag, ItemRef, MediaDrag};
-use crate::mouse::Act;
+use crate::mouse::{self, Act};
 use crate::kit::{self, Gesture, chip, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::{Edit, Item, Project, Track, TrackId, mix};
@@ -604,8 +604,18 @@ fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, t
 
 /// The grid-snapped time under `x` points into the lane.
 fn secs_at(s: &State, x: f32) -> f64 {
+    snap(s, secs_free(s, x))
+}
+
+/// The time under `x` points into the lane.
+fn secs_free(s: &State, x: f32) -> f64 {
     let lane = s.lives.lane_width.get().max(1.0);
-    snap(s, s.project.tempo.bar_start(s.view + (x / lane * s.bars) as f64))
+    s.project.tempo.bar_start(s.view + (x / lane * s.bars) as f64).max(0.0)
+}
+
+/// How far into the lane `secs` sits, in points.
+fn x_of(s: &State, secs: f64) -> f32 {
+    ((s.project.tempo.to_bars(secs) - s.view) as f32 / s.bars.max(0.01)) * s.lives.lane_width.get()
 }
 
 /// The area between a top and bottom line, from `(x, top, bottom)` columns, as triangles: a
@@ -1337,6 +1347,17 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
         l = l.child(el().absolute(0.0, base_h(t) / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
     }
     let (first, last) = (s.project.tempo.bar_start(s.view), s.project.tempo.bar_start(s.view + s.bars as f64));
+    if let Some((_, a, b)) = s.midi_draw.filter(|d| d.0 == id) {
+        let (x0, x1) = (x_of(s, a.min(b)), x_of(s, a.max(b)));
+        l = l.child(
+            el().key(format!("midi-draw-{}", id.0))
+                .absolute(x0, 2.0)
+                .size((x1 - x0).max(2.0), base_h(t) - 4.0)
+                .radius(6.0)
+                .fill(VIOLET().alpha(0.18))
+                .border(1.5, VIOLET().alpha(0.8)),
+        );
+    }
     let dragged = s.item_drag.map(|d| d.item);
     for (index, item) in t.items.iter().enumerate() {
         if item.end() >= first && item.position <= last || dragged == Some(ItemRef { track: id, index }) {
@@ -1399,7 +1420,42 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
     l.on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, false))
     .on_magnify(magnify)
     .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
-    .on_drag(move |s: &mut State, d: &mut Drag, _| match d.phase {
+    .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+        Phase::Down if d.clicks == 2 => {
+            let t = &s.project.tempo;
+            let bar = t.to_bars(secs_free(s, d.x)).floor();
+            let (a, b) = (t.bar_start(bar), t.bar_start(bar + 1.0));
+            s.insert_midi_item(id, a, b);
+        }
+        Phase::Down if matches!(mouse::act(&s.settings, "empty", mouse::combo(tx.mods())), Act::DrawMidi | Act::DrawMidiFree) => {
+            s.selected = Some(id);
+            s.item = None;
+            let free = mouse::act(&s.settings, "empty", mouse::combo(tx.mods())).free();
+            let at = if free { secs_free(s, d.x) } else { secs_at(s, d.x) };
+            s.midi_draw = Some((id, at, at));
+        }
+        Phase::Move if s.midi_draw.is_some() => {
+            let free = mouse::act(&s.settings, "empty", mouse::combo(tx.mods())).free();
+            let at = if free { secs_free(s, d.x) } else { secs_at(s, d.x) };
+            if let Some((_, _, to)) = s.midi_draw.as_mut() {
+                *to = at;
+            }
+        }
+        Phase::Up if s.midi_draw.is_some() => {
+            let Some((track, a, b)) = s.midi_draw.take() else { return };
+            let (a, b) = (a.min(b), a.max(b));
+            if d.cancelled() {
+                return;
+            }
+            if b - a > 1e-6 {
+                s.insert_midi_item(track, a, b);
+            } else {
+                let t = &s.project.tempo;
+                let bar = t.to_bars(a).floor();
+                let (start, end) = (t.bar_start(bar), t.bar_start(bar + 1.0));
+                s.insert_midi_item(track, start, end);
+            }
+        }
         Phase::Down => {
             s.selected = Some(id);
             s.item = None;
@@ -1423,6 +1479,10 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
                 s.selection = None;
             }
         }
+    })
+    .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
+        let at = secs_free(s, p.x);
+        menus::lane_context(s, id, Some(at), p.window(), tx);
     })
     .on_payload_drop_as(move |s: &mut State, m: &MediaDrag, pt: PointerEvent, _| {
         s.drop_hover = None;
@@ -1759,6 +1819,33 @@ mod tests {
         let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
         let item = s.item(r).unwrap().clone();
         drag_result(s, ItemDrag { item: r, mode: DragMode::Move, act, dx, dy }, &item, &rows)
+    }
+
+    #[test]
+    fn new_midi_items_come_from_drawing_or_a_menu_in_empty_space() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        assert_eq!(mouse::act(&s.settings, "empty", "mod+alt"), Act::DrawMidi, "Ctrl+Alt drag draws, as in REAPER");
+        assert_eq!(mouse::act(&s.settings, "empty", "none"), Act::SelectTime);
+        let id = s.project.tracks.last().unwrap().id;
+        let before = s.project.track(id).unwrap().items.len();
+        s.insert_midi_item(id, 2.0, 5.0);
+        let t = s.project.track(id).unwrap();
+        assert_eq!(t.items.len(), before + 1);
+        let item = t.items.last().unwrap();
+        assert!((item.position - 2.0).abs() < 1e-9 && (item.length - 3.0).abs() < 1e-9);
+        assert!(s.project.plays_midi(id), "the track can play it");
+        assert_eq!(s.history.undo_label(), Some("New MIDI item"));
+        s.insert_midi_item(id, 4.0, 4.0);
+        assert_eq!(s.project.track(id).unwrap().items.len(), before + 1, "nothing for no length");
+        let t = &s.project.tempo;
+        let at = t.bar_start(6.0) + 0.1;
+        s.selected = Some(id);
+        s.context_at = Some(at);
+        s.new_midi_item();
+        let item = s.project.track(id).unwrap().items.last().unwrap().clone();
+        assert!((item.position - s.project.tempo.bar_start(6.0)).abs() < 1e-9, "the menu puts it in the bar right clicked");
+        assert_eq!(s.context_at, None);
     }
 
     #[test]

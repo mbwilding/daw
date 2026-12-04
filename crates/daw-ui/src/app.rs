@@ -52,6 +52,11 @@ pub struct State {
     pub eq_sketch: Option<Vec<[f32; 2]>>,
     /// The effect editor fills the screen.
     pub fx_full: bool,
+    /// A MIDI item being drawn in a track's empty space: its track, and where the drag began
+    /// and is now, in seconds.
+    pub midi_draw: Option<(daw_core::TrackId, f64, f64)>,
+    /// Where in time a track's empty space was right clicked, for its menu's new MIDI item.
+    pub context_at: Option<f64>,
     /// A built-in effect's display handle being dragged, and the effect as it was before.
     pub fx_grab: Option<(u8, daw_core::Builtin)>,
     /// What to put back when the mouse lets go of listening to part of an effect.
@@ -241,6 +246,8 @@ impl State {
             eq_grab: None,
             eq_sketch: None,
             fx_full: false,
+            midi_draw: None,
+            context_at: None,
             fx_grab: None,
             fx_listen: None,
             mod_tab: None,
@@ -1738,6 +1745,12 @@ pub fn run(options: Options) {
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
             ("fx-convolution", |s| builtin_scene(s, "Convolution")),
+            ("midi-draw", |s| {
+                crate::demo::items(s);
+                let id = s.project.tracks.last().map(|t| t.id).unwrap();
+                let t = &s.project.tempo;
+                s.midi_draw = Some((id, t.bar_start(2.0), t.bar_start(4.0)));
+            }),
             ("fx-full", |s| {
                 builtin_scene(s, "EQ");
                 s.fx_full = true;

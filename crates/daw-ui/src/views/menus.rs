@@ -149,6 +149,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
         "Insert" => PopupMenu::new().item(keyed(s, item("add-track", "New track"))).item(keyed(s, item("add-marker", "Marker at playhead"))).item(keyed(s, item("add-region", "Region from time selection")).enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
             .item(item("new-midi", "MIDI item")),
         "Track" => PopupMenu::new()
+            .item(item("new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item" }).enabled(has))
+            .separator()
             .item(keyed(s, item("track-add", "New track")))
             .item(item("rename", "Rename").enabled(has))
             .item(item("automation", "Show automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
@@ -805,6 +807,13 @@ pub fn open(s: &State, name: &'static str, anchor: String, tx: &mut Tx) {
 
 /// A track's right click menu.
 pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
+    s.context_at = None;
+    lane_context(s, id, None, at, tx);
+}
+
+/// A track's right click menu from its empty space, `secs` being where in time it was clicked.
+pub fn lane_context(s: &mut State, id: daw_core::TrackId, secs: Option<f64>, at: rune_ui::PointerPress, tx: &mut Tx) {
+    s.context_at = secs;
     s.selected = Some(id);
     tx.popup_menu(build(s, "Track"), at, |s: &mut State, picked, tx| {
         if let Some(id) = picked {
