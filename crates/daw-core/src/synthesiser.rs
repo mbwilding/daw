@@ -584,6 +584,11 @@ pub enum ModSource {
     Env(u8),
     Lfo(u8),
     Macro(u8),
+    /// An oscillator's sound: at audio rate on the oscillators' pitch and the filters' cutoff,
+    /// and as its level elsewhere.
+    Osc(u8),
+    /// A filter's output, as an oscillator's.
+    Filter(u8),
 }
 
 impl ModSource {
@@ -592,7 +597,21 @@ impl ModSource {
         v.extend((0..ENVS as u8).map(ModSource::Env));
         v.extend((0..LFOS as u8).map(ModSource::Lfo));
         v.extend((0..MACROS as u8).map(ModSource::Macro));
+        v.extend((0..OSCS as u8).map(ModSource::Osc));
+        v.extend((0..FILTERS as u8).map(ModSource::Filter));
         v
+    }
+
+    /// Whether it's a sound, moving pitch and cutoff sample by sample.
+    pub fn audio(self) -> bool {
+        matches!(self, ModSource::Osc(_) | ModSource::Filter(_))
+    }
+
+    /// Whether `target` follows this source sample by sample: an oscillator's pitch or a
+    /// filter's cutoff, from a sound.
+    pub fn audio_target(self, target: u16) -> bool {
+        let t = target as usize;
+        self.audio() && ((OSC_START..OSC_START + OSCS * OSC_PARAMS).contains(&t) && matches!((t - OSC_START) % OSC_PARAMS, OSC_SEMITONES | OSC_FINE) || (FILTER_START..FILTER_START + FILTERS * FILTER_PARAMS).contains(&t) && (t - FILTER_START) % FILTER_PARAMS == FILTER_CUTOFF)
     }
 
     pub fn label(self) -> String {
@@ -607,12 +626,14 @@ impl ModSource {
             ModSource::Env(i) => format!("Env {}", i + 1),
             ModSource::Lfo(i) => format!("LFO {}", i + 1),
             ModSource::Macro(i) => format!("Macro {}", i + 1),
+            ModSource::Osc(i) => format!("Osc {}", ["A", "B", "C"].get(i as usize).unwrap_or(&"?")),
+            ModSource::Filter(i) => format!("Filter {}", ["A", "B"].get(i as usize).unwrap_or(&"?")),
         }
     }
 
     /// Whether it swings either side of zero rather than from 0 to 1.
     pub fn bipolar(self) -> bool {
-        matches!(self, ModSource::PitchBend | ModSource::Lfo(_))
+        matches!(self, ModSource::PitchBend | ModSource::Lfo(_) | ModSource::Osc(_) | ModSource::Filter(_))
     }
 }
 

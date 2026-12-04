@@ -271,6 +271,8 @@ struct Voice {
     sub_phase: f32,
     noise: [f32; 4],
     fm: [[f32; CTRL]; OSCS],
+    /// Each filter's output last block, mono, as a source.
+    filt: [[f32; CTRL]; FILTERS],
     filters: [VoiceFilter; FILTERS],
     runs: [OscRun; OSCS],
     amp: f32,
@@ -296,6 +298,7 @@ impl Voice {
             sub_phase: 0.0,
             noise: [0.0; 4],
             fm: [[0.0; CTRL]; OSCS],
+            filt: [[0.0; CTRL]; FILTERS],
             filters: [VoiceFilter::default(), VoiceFilter::default()],
             runs: [OscRun::new(), OscRun::new(), OscRun::new()],
             amp: 0.0,
@@ -497,6 +500,8 @@ pub struct SynthEngine {
     base: [f32; PARAM_COUNT],
     base_n: [f32; PARAM_COUNT],
     routes: Vec<Route>,
+    /// Links from a sound to an oscillator's pitch or a filter's cutoff, run sample by sample.
+    audio_routes: Vec<Route>,
     voices: Vec<Voice>,
     free: [LfoRun; LFOS],
     held: Vec<(u8, u8)>,
@@ -514,6 +519,40 @@ pub struct SynthEngine {
     rack_routes: Vec<Route>,
     rack_tick: u8,
     zones: [Vec<Zone>; OSCS],
+}
+
+/// How far a full step of cutoff modulation moves it: the cutoff's whole range.
+const CUTOFF_SPAN: f32 = 1000.0;
+/// Frames a swept filter keeps one tuning for.
+const SWEEP: usize = 8;
+
+/// Filter `buf`, retuning every few frames by the audio offsets when there are any.
+fn filter_run(f: &mut VoiceFilter, buf: &mut [[f32; 2]], swept: Option<&[f32; CTRL]>, tune: impl Fn(f32) -> Tuned) {
+    let Some(off) = swept else {
+        return f.process(&tune(1.0), buf);
+    };
+    for (c, chunk) in buf.chunks_mut(SWEEP).enumerate() {
+        let at = &off[c * SWEEP..c * SWEEP + chunk.len()];
+        let mean = at.iter().sum::<f32>() / at.len() as f32;
+        f.process(&tune(CUTOFF_SPAN.powf(mean.clamp(-1.0, 1.0))), chunk);
+    }
+}
+
+/// Keep a filter's output, mono, as a source.
+fn keep(to: &mut [f32; CTRL], from: &[[f32; 2]]) {
+    for (t, f) in to.iter_mut().zip(from) {
+        *t = 0.5 * (f[0] + f[1]);
+    }
+}
+
+/// The sound a source names: an oscillator's this block (or last, for those after the one
+/// reading it), or a filter's.
+fn audio_buf(v: &Voice, s: ModSource) -> &[f32; CTRL] {
+    match s {
+        ModSource::Osc(o) => &v.fm[(o as usize).min(OSCS - 1)],
+        ModSource::Filter(k) => &v.filt[(k as usize).min(FILTERS - 1)],
+        _ => &v.fm[0],
+    }
 }
 
 /// Splits a rack's sound into parts and sums them back: Linkwitz–Riley crossovers, the low part
@@ -609,7 +648,8 @@ impl SynthEngine {
             rate,
             base,
             base_n,
-            routes: s.matrix.iter().filter(|r| r.on && (r.target as usize) < PARAM_COUNT).copied().collect(),
+            routes: s.matrix.iter().filter(|r| r.on && (r.target as usize) < PARAM_COUNT && !r.source.audio_target(r.target)).copied().collect(),
+            audio_routes: s.matrix.iter().filter(|r| r.on && r.source.audio_target(r.target)).copied().collect(),
             voices: (0..VOICES).map(|_| Voice::new(base)).collect(),
             free: [LfoRun::default(); LFOS],
             held: Vec::with_capacity(128),
@@ -1125,6 +1165,10 @@ impl SynthEngine {
                 None => 0.0,
             },
             ModSource::Macro(i) => self.base.get(MACRO_START + i as usize).copied().unwrap_or(0.0),
+            ModSource::Osc(_) | ModSource::Filter(_) => {
+                let b = audio_buf(v, s);
+                (b.iter().map(|x| x * x).sum::<f32>() / CTRL as f32).sqrt() * std::f32::consts::SQRT_2
+            }
         }
     }
 
@@ -1141,6 +1185,21 @@ impl SynthEngine {
             x *= self.source(v, aux);
         }
         r.amount * x
+    }
+
+    /// The audio routes' offset to parameter `target` at each frame, in its normalised units.
+    fn audio_offsets(&self, v: &Voice, target: usize, n: usize) -> Option<[f32; CTRL]> {
+        let mut out: Option<[f32; CTRL]> = None;
+        for r in self.audio_routes.iter().filter(|r| r.target as usize == target) {
+            let src = audio_buf(v, r.source);
+            let scale = r.amount * r.aux.map_or(1.0, |a| self.source(v, a));
+            let o = out.get_or_insert([0.0; CTRL]);
+            for i in 0..n {
+                let x = src[i];
+                o[i] += scale * if r.curve != 0.0 { x.signum() * curve(x.abs().min(1.0), r.curve) } else { x };
+            }
+        }
+        out
     }
 
     /// Move the rack effects' linked settings, by the newest voice's sources.
@@ -1238,6 +1297,16 @@ impl SynthEngine {
             let (a0, a1) = (vals[b + OSC_WARP], vals[b + OSC_WARP + 1]);
             let position = vals[b + OSC_POSITION];
             let src = if o == 0 { v.fm[OSCS - 1] } else { v.fm[o - 1] };
+            let mut bend = [1.0f32; CTRL];
+            let semis = self.audio_offsets(v, b + OSC_SEMITONES, n);
+            let cents = self.audio_offsets(v, b + OSC_FINE, n);
+            if semis.is_some() || cents.is_some() {
+                let (ps, pf) = (&params[b + OSC_SEMITONES], &params[b + OSC_FINE]);
+                for i in 0..n {
+                    let st = semis.map_or(0.0, |x| x[i] * (ps.max - ps.min)) + cents.map_or(0.0, |x| x[i] * (pf.max - pf.min) / 100.0);
+                    bend[i] = (st / 12.0).clamp(-8.0, 8.0).exp2();
+                }
+            }
             let mut mono = [0.0f32; CTRL];
             let run = &mut v.runs[o];
             match (osc.mode, self.audio[o].as_deref()) {
@@ -1259,8 +1328,8 @@ impl SynthEngine {
                             m += x * weights[j];
                             l += x * gains[j][0];
                             r += x * gains[j][1];
-                            let p = t0 + dts[j];
-                            phases[j] = if p >= 1.0 { p - 1.0 } else { p };
+                            let p = t0 + dts[j] * bend[i];
+                            phases[j] = p - p.floor();
                         }
                         mono[i] = m;
                         send(&mut bufs, osc.send, i, l, r);
@@ -1291,7 +1360,7 @@ impl SynthEngine {
                                 m += 0.5 * (x0 + x1) * weights[j];
                                 l += x0 * gains[j][0];
                                 r += x1 * gains[j][1];
-                                let mut next = head + (dts[j] * rate / root * a.rate / rate) as f64;
+                                let mut next = head + (dts[j] * bend[i] * rate / root * a.rate / rate) as f64;
                                 if looped && next >= le {
                                     next = ls + (next - le) % span;
                                 } else if next >= len {
@@ -1322,7 +1391,7 @@ impl SynthEngine {
                             m += 0.5 * (x0 + x1) * weights[j];
                             l += x0 * gains[j][0];
                             r += x1 * gains[j][1];
-                            let mut next = head + (dts[j] * rate / root * a.rate / rate) as f64;
+                            let mut next = head + (dts[j] * bend[i] * rate / root * a.rate / rate) as f64;
                             if next >= len {
                                 next = if osc.looped { run.start + (next - len) % loop_len } else { -1.0 };
                             }
@@ -1397,8 +1466,8 @@ impl SynthEngine {
                             m += x * weights[j];
                             l += x * gains[j][0];
                             r += x * gains[j][1];
-                            let p = p0 + dts[j];
-                            phases[j] = if p >= 1.0 { p - 1.0 } else { p };
+                            let p = p0 + dts[j] * bend[i];
+                            phases[j] = p - p.floor();
                         }
                         mono[i] = m;
                         send(&mut bufs, osc.send, i, l, r);
@@ -1449,16 +1518,19 @@ impl SynthEngine {
         }
 
         let [mut a, mut bb, direct] = bufs;
-        let tune = |k: usize| {
+        let tune = |k: usize, by: f32| {
             let f = &self.s.filters[k];
             let b = FILTER_START + k * FILTER_PARAMS;
-            let fc = vals[b + FILTER_CUTOFF] * ((pitch - 60.0) / 12.0 * vals[b + 5]).exp2();
+            let fc = vals[b + FILTER_CUTOFF] * ((pitch - 60.0) / 12.0 * vals[b + 5]).exp2() * by;
             Tuned::new(f, fc, vals[b + 1], vals[b + 2], vals[b + 3], vals[b + 4], rate)
         };
         let (fa, fb) = (self.s.filters[0].on, self.s.filters[1].on);
         if fa {
-            v.filters[0].process(&tune(0), &mut a[..n]);
+            let swept = self.audio_offsets(v, FILTER_START + FILTER_CUTOFF, n);
+            filter_run(&mut v.filters[0], &mut a[..n], swept.as_ref(), |by| tune(0, by));
+            keep(&mut v.filt[0], &a[..n]);
         }
+        let swept = if fb { self.audio_offsets(v, FILTER_START + FILTER_PARAMS + FILTER_CUTOFF, n) } else { None };
         match self.s.routing {
             FilterRouting::Serial => {
                 for i in 0..n {
@@ -1466,14 +1538,17 @@ impl SynthEngine {
                     bb[i][1] += a[i][1];
                 }
                 if fb {
-                    v.filters[1].process(&tune(1), &mut bb[..n]);
+                    filter_run(&mut v.filters[1], &mut bb[..n], swept.as_ref(), |by| tune(1, by));
                 }
             }
             FilterRouting::Parallel => {
                 if fb {
-                    v.filters[1].process(&tune(1), &mut bb[..n]);
+                    filter_run(&mut v.filters[1], &mut bb[..n], swept.as_ref(), |by| tune(1, by));
                 }
             }
+        }
+        if fb {
+            keep(&mut v.filt[1], &bb[..n]);
         }
 
         let vs = self.s.voicing.velocity.clamp(0.0, 1.0);
@@ -1666,6 +1741,49 @@ mod tests {
         };
         let (still, down) = (level(0.0), level(-0.6));
         assert!(down < still * 0.1, "the macro turns the utility's gain down: {down} against {still}");
+    }
+
+    #[test]
+    fn oscillators_move_pitch_and_cutoff_at_audio_rate() {
+        let rms = |b: &[f32]| (b.iter().map(|x| x * x).sum::<f32>() / b.len() as f32).sqrt();
+        let render = |f: &dyn Fn(&mut Synthesiser)| {
+            let mut s = Synthesiser::default();
+            s.oscs[0].position = 0.0;
+            s.oscs[0].random_phase = false;
+            s.oscs[1] = Osc { on: true, level: 0.0, position: 0.0, random_phase: false, ..s.oscs[1] };
+            s.filters[0].on = false;
+            f(&mut s);
+            let mut e = SynthEngine::new(&s, RATE);
+            e.message([0x90, 57, 100]);
+            run(&mut e, 0.5)[12_000..].to_vec()
+        };
+        let plain = render(&|_| {});
+        let fm = render(&|s| {
+            s.connect(ModSource::Osc(1), (OSC_START + OSC_SEMITONES) as u16, 0.25);
+        });
+        let diff: Vec<f32> = plain.iter().zip(&fm).map(|(a, b)| a - b).collect();
+        assert!(fm.iter().all(|x| x.is_finite()) && rms(&diff) > rms(&plain) * 0.3, "B bends A's pitch every sample");
+        assert!(crossings(&fm) > crossings(&plain), "FM adds partials above the note");
+
+        let dark = |amount: f32| {
+            render(&|s| {
+                s.oscs[0].table = Table::Basic;
+                s.oscs[0].position = 1.0;
+                s.filters[0] = Filter { on: true, kind: FilterKind::LowPass24, cutoff: 150.0, ..Filter::default() };
+                s.matrix.clear();
+                if amount != 0.0 {
+                    s.connect(ModSource::Osc(1), FILTER_START as u16, amount);
+                }
+            })
+        };
+        let (still, swept) = (dark(0.0), dark(0.6));
+        assert!(rms(&swept) > rms(&still) * 1.5, "B opens A's cutoff with each cycle: {} against {}", rms(&swept), rms(&still));
+
+        let followed = render(&|s| {
+            s.oscs[1].level = 0.0;
+            s.connect(ModSource::Osc(1), GAIN as u16, -0.5);
+        });
+        assert!(rms(&followed) < rms(&plain) * 0.8, "elsewhere B's level turns the gain down");
     }
 
     #[test]

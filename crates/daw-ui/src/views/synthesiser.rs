@@ -50,6 +50,7 @@ pub fn source_color(s: ModSource) -> Color {
         ModSource::Env(_) => AMBER(),
         ModSource::Lfo(_) => VIOLET(),
         ModSource::Macro(_) => TEAL(),
+        ModSource::Osc(_) | ModSource::Filter(_) => CYAN(),
         _ => ORANGE(),
     }
 }
@@ -520,11 +521,13 @@ fn modulation(s: &State, syn: &Synthesiser, id: TrackId) -> El {
     let envs = (0..ENVS).map(|i| handle(s, ModSource::Env(i as u8), 52.0));
     let lfos = (0..LFOS).map(|i| handle(s, ModSource::Lfo(i as u8), 52.0));
     let more = [ModSource::Velocity, ModSource::Note, ModSource::ModWheel, ModSource::Aftertouch, ModSource::PitchBend, ModSource::Timbre, ModSource::Random].map(|src| handle(s, src, 82.0));
+    let sounds = (0..OSCS as u8).map(ModSource::Osc).chain((0..FILTERS as u8).map(ModSource::Filter)).map(|src| handle(s, src, 70.0)).collect::<Vec<_>>();
     let macros = chip("syn-macros", "Macros", matches!(s.synth_source, ModSource::Macro(_)), TEAL(), "Show the macros", 64.0).on_press(|s: &mut State| s.synth_source = ModSource::Macro(0));
     let panel = match s.synth_source {
         ModSource::Env(i) => env_panel(syn, id, i as usize),
         ModSource::Lfo(i) => lfo_panel(s, syn, id, i as usize),
         ModSource::Macro(_) => macro_panel(s, syn, id),
+        other if other.audio() => vec![text(format!("{} moves oscillators' pitch and filters' cutoff sample by sample, for FM and audio rate sweeps. On anything else it follows its level.", other.label())).font(SMALL).color(FAINT()).wrap()],
         other => vec![text(format!("{} comes from the keyboard. Drag its handle onto a dial to use it.", other.label())).font(SMALL).color(FAINT()).wrap()],
     };
     col()
@@ -535,7 +538,7 @@ fn modulation(s: &State, syn: &Synthesiser, id: TrackId) -> El {
         .fill(fg(0.025))
         .border(1.0, fg(0.06))
         .child(row().gap(4.0).flex_wrap().children(envs).children(lfos).child(macros))
-        .child(row().gap(4.0).flex_wrap().children(more))
+        .child(row().gap(4.0).flex_wrap().children(more).children(sounds))
         .child(row().gap(12.0).flex_wrap().children(panel))
 }
 
