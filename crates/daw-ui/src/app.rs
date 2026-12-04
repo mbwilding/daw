@@ -89,6 +89,10 @@ pub struct State {
     /// When the delay's tap button was last pressed, for tap tempo.
     pub delay_tapped: Vec<std::time::Instant>,
     pub selected: Option<TrackId>,
+    /// The tracks selected along with `selected`, when it's one of them.
+    pub picked: Vec<TrackId>,
+    /// Where each selected track's fader or pan started, while one of them is being moved.
+    pub mix_from: Vec<(TrackId, f32)>,
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
     pub save_dialog: Option<views::save::SaveDialog>,
@@ -246,6 +250,8 @@ impl State {
             eq_grab: None,
             eq_sketch: None,
             fx_full: false,
+            picked: Vec::new(),
+            mix_from: Vec::new(),
             midi_draw: None,
             context_at: None,
             fx_grab: None,
@@ -1747,6 +1753,12 @@ pub fn run(options: Options) {
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
             ("fx-convolution", |s| builtin_scene(s, "Convolution")),
+            ("tracks-picked", |s| {
+                crate::demo::items(s);
+                let ids: Vec<_> = s.project.tracks.iter().map(|t| t.id).collect();
+                s.select_tracks(&[ids[0], ids[2]]);
+                s.toggle_track(ids[2], "Solo");
+            }),
             ("fades", |s| {
                 crate::demo::items(s);
                 let pad = crate::media::ItemRef { track: s.project.tracks[2].id, index: 0 };

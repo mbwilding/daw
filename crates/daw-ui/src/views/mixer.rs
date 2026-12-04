@@ -486,13 +486,19 @@ fn pan_edit(id: Option<TrackId>, pan: f32) -> Edit {
 fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     let StripSpec { key, id, name, sub, color, db, pan, meter: m, palette, fx, track } = spec;
     let master = id.is_none();
-    let selected = id.is_some() && s.selected == id;
+    let selected = id.is_some_and(|i| s.track_selected(i));
     let target = id.map_or(super::devices::Target::Master, super::devices::Target::Track);
     let h = g.fader_h;
     let docked = g.docked_here();
     let fader_key = g.key(&if master { "fader-master".to_string() } else { format!("fader-{key}") });
-    let fader = kit::fader(&fader_key, db, h, color, &format!("{name} volume"), move |s: &mut State, db, gst: Gesture| s.gesture("Volume", volume_edit(id, db), gst));
-    let knob = kit::pan_knob(&g.key(&format!("pan-{key}")), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| s.gesture("Pan", pan_edit(id, pan), gst));
+    let fader = kit::fader(&fader_key, db, h, color, &format!("{name} volume"), move |s: &mut State, db, gst: Gesture| match id {
+        Some(t) => s.mix_gesture(t, false, db, gst),
+        None => s.gesture("Volume", volume_edit(id, db), gst),
+    });
+    let knob = kit::pan_knob(&g.key(&format!("pan-{key}")), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| match id {
+        Some(t) => s.mix_gesture(t, true, pan, gst),
+        None => s.gesture("Pan", pan_edit(id, pan), gst),
+    });
     let fader_area = el()
         .key(g.key(&if master { "fader-well".to_string() } else { format!("fader-well-{key}") }))
         .grow(1.0)
@@ -511,8 +517,8 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
             let (mute, solo) = (t.mute, t.solo);
             row()
                 .gap(4.0)
-                .child(chip(&g.key(&format!("strip-mute-{key}")), "M", mute, MUTE(), &format!("Mute {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.edit("Mute", Edit::Mute { id: tid, on: !mute })))
-                .child(chip(&g.key(&format!("strip-solo-{key}")), "S", solo, CYAN(), &format!("Solo {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.edit("Solo", Edit::Solo { id: tid, on: !solo })))
+                .child(chip(&g.key(&format!("strip-mute-{key}")), "M", mute, MUTE(), &format!("Mute {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.toggle_track(tid, "Mute")))
+                .child(chip(&g.key(&format!("strip-solo-{key}")), "S", solo, CYAN(), &format!("Solo {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.toggle_track(tid, "Solo")))
         }
         None => row().h(24.0).center().child(text("Out 1/2").font(MONO).color(GHOST())),
     };
@@ -542,7 +548,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     if let Some(tid) = id {
         let index = shown(&s.project).iter().position(|t| t.id == tid).unwrap_or(0);
         card = card
-            .on_press(move |s: &mut State| s.selected = Some(tid))
+            .on_press_tx(move |s: &mut State, tx: &mut Tx| s.click_track(tid, tx.mods()))
             .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, tid, at, tx))
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, tid, index, width + GAP, g.from));
     }

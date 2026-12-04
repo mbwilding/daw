@@ -28,6 +28,7 @@ pub mod pictures;
 pub mod plugins;
 mod recording;
 mod timeline;
+mod tracksel;
 pub mod kit;
 pub mod theme;
 mod views;

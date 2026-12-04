@@ -52,7 +52,7 @@ pub fn all() -> Vec<Tool> {
         tool("undo", "Undo the last change.", undo),
         tool("redo", "Redo the last undone change.", redo),
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
-        tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`.", command),
+        tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`; mute, solo, arm and monitor act on every selected track when it is one of several.", command),
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
         tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), keeping its style and mix. One undo step.", reverb_match),
         tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesiser oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
@@ -184,7 +184,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         "loop": { "on": p.looping, "start": p.loop_range.0, "end": p.loop_range.1 },
         "metronome": p.metronome,
         "time_selection": s.selection,
-        "selected_track": s.selected.map(|t| t.0),
+        "selected_track": s.selected.map(|t| t.0), "selected_tracks": s.selected_tracks().iter().map(|t| t.0).collect::<Vec<_>>(),
         "screen": format!("{:?}", s.screen),
         "dock": format!("{:?}", s.dock),
         "visible_bars": { "from": s.view + 1.0, "count": s.bars },
@@ -1159,6 +1159,10 @@ pub struct View {
     /// Select a track.
     #[serde(default)]
     select: Option<u64>,
+    /// Select several tracks, as Ctrl-clicking does: muting, soloing, arming or moving the
+    /// fader or pan of one of them then does them all. The last is the one commands act on.
+    #[serde(default)]
+    select_tracks: Option<Vec<u64>>,
     /// Show an effect in the FX panel.
     #[serde(default)]
     fx: Option<FxFocus>,
@@ -1181,7 +1185,11 @@ pub struct View {
 
 fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
     if let Some(t) = track(s, a.select)? {
-        s.selected = Some(t);
+        s.select_tracks(&[t]);
+    }
+    if let Some(ids) = a.select_tracks {
+        let ids = ids.into_iter().map(|i| track(s, Some(i)).and_then(|t| t.ok_or_else(|| "no track".to_string()))).collect::<Result<Vec<_>, _>>()?;
+        s.select_tracks(&ids);
     }
     if let Some(f) = a.fx {
         let owner = track(s, f.track)?;
@@ -1226,7 +1234,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
     if let Some(q) = a.browser_search {
         s.browser.search = rune_ui::TextEdit::new(&q);
     }
-    Ok(json!({ "browser": { "tab": s.browser.tab, "search": s.browser.search.text, "hidden": s.settings.hide_browser }, "screen": format!("{:?}", s.screen), "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
+    Ok(json!({ "browser": { "tab": s.browser.tab, "search": s.browser.search.text, "hidden": s.settings.hide_browser }, "screen": format!("{:?}", s.screen), "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "selected_tracks": s.selected_tracks().iter().map(|t| t.0).collect::<Vec<_>>(), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
 }
 
 #[derive(Deserialize, JsonSchema)]

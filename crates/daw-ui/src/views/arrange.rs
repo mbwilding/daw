@@ -477,7 +477,7 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
     let id = t.id;
     let color = rgb(t.color);
     let folder = p.is_folder(id);
-    let selected = s.selected == Some(id);
+    let selected = s.track_selected(id);
     let meter = s.lives.track(id);
 
     let name: El = if s.renaming == Some(id) {
@@ -562,14 +562,7 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
 }
 
 fn toggle(s: &mut State, id: daw_core::TrackId, what: &str) {
-    let Some(t) = s.project.track(id) else { return };
-    let edit = match what {
-        "Arm" => Edit::Arm { id, on: !t.armed },
-        "Mute" => Edit::Mute { id, on: !t.mute },
-        "Monitor" => Edit::Monitor { id, on: !t.monitor },
-        _ => Edit::Solo { id, on: !t.solo },
-    };
-    s.edit(what, edit);
+    s.toggle_track(id, what);
 }
 
 /// Choose which input channels a track records, and whether to hear them.
@@ -1537,10 +1530,7 @@ fn track_row(s: &State, t: &Track, rows: &[TrackId]) -> El {
         .key(format!("track-{}", id.0))
         .w_full()
         .h(row_h(s, t))
-        .on_press(move |s: &mut State| {
-            s.selected = Some(id);
-            s.item = None;
-        })
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| s.click_track(id, tx.mods()))
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
         .child(header(s, t, depth, audible).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
         .child(if t.frozen.is_some() { lane(s, t, audible, rows).opacity(0.55) } else { lane(s, t, audible, rows) })

@@ -29,6 +29,7 @@ pub fn targets(p: &Project, edit: &Edit) -> Vec<(TrackId, Target, f64)> {
         Edit::Volume { id, db } => vec![(*id, Target::Volume, (*db as f64).max(daw_core::automation::VOLUME_MIN))],
         Edit::Pan { id, pan } => vec![(*id, Target::Pan, *pan as f64)],
         Edit::Mute { id, on } => vec![(*id, Target::Mute, if *on { 1.0 } else { 0.0 })],
+        Edit::Batch(edits) => edits.iter().flat_map(|e| targets(p, e)).collect(),
         Edit::SetFx { owner: Some(id), fx } => {
             let Some(old) = p.track(*id) else { return Vec::new() };
             let mut out = Vec::new();
