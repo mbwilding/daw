@@ -327,6 +327,7 @@ FabFilter's modulation system, for any built-in effect.
 * Five effects in the loop: drive, lo-fi, diffuse, dynamics (gate to pumping compression) and pitch (an octave either way, mirrored on the right, in or after the loop).
 * Up to six filters in the loop: analogue low, high and band pass in ten styles plus clean, bell, shelf and notch, each with frequency, gain, Q or slope and pan, routed in series, in parallel or per channel.
 * Every parameter modulatable through Phase 12.
+* Status: done. `daw-dsp`'s `echo` runs two lines read through a cubic, gliding to a new time like tape or crossing over to it, with up to 16 taps, feedback to 200% held by a soft ceiling, cross feedback, polarity, ping pong from either side and freeze. The loop runs up to six filters (state variable low, high and band pass in ten analogue styles plus clean, and bell, shelves and notch), then drive, lo-fi, diffusion, dynamics and a pitch shifter in or after the loop, mirrored on the right if asked. Every number is a parameter, so modulation and automation reach it. The editor shows both lines' echoes and the taps in time beside the loop filters over the spectrum, with tap tempo and even, ramped and random taps.
 
 ### Phase 14: Reverb to Pro-R 2
 * Modern, vintage and plate algorithms; space from a 200 ms ambience to a ten second hall; decay rate 25% to 400%; predelay to 500 ms or synced; character, thickness, distance, brightness and width to 200%.

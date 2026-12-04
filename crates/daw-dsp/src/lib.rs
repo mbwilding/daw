@@ -7,6 +7,7 @@ mod deesser;
 pub mod detect;
 pub mod eqmatch;
 mod dynamics;
+mod echo;
 mod eqphase;
 mod fir;
 mod mbphase;
@@ -24,6 +25,7 @@ pub use multiband::regions;
 pub use saturate::transfer;
 pub use dynamics::compression_db;
 pub use detect::TruePeak;
+pub use echo::{echo_response, filter_response as echo_filter_response};
 pub use space::{reverb_damping, reverb_decay, reverb_size};
 
 /// How many gain readings [`Fx::changes`] can give: one per EQ band at most.
@@ -65,7 +67,7 @@ enum Kind {
     Multiband(Box<multiband::MultibandFx>),
     Compressor(Box<dynamics::Compressor>),
     Gate(Box<dynamics::Gate>),
-    Delay(space::Delay),
+    Delay(Box<echo::Echo>),
     Reverb(Box<space::Reverb>),
     Limiter(Box<dynamics::Limiter>),
     Saturation(Box<saturate::SaturationFx>),
@@ -79,7 +81,7 @@ impl Fx {
             Builtin::Multiband(m) => Kind::Multiband(Box::new(multiband::MultibandFx::with(m, rate))),
             Builtin::Compressor(_) => Kind::Compressor(Box::new(dynamics::Compressor::new(rate))),
             Builtin::Gate(_) => Kind::Gate(Box::new(dynamics::Gate::new(rate))),
-            Builtin::Delay(_) => Kind::Delay(space::Delay::new(rate, bpm)),
+            Builtin::Delay(_) => Kind::Delay(Box::new(echo::Echo::new(rate))),
             Builtin::Reverb(_) => Kind::Reverb(Box::new(space::Reverb::new(rate))),
             Builtin::Limiter(l) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate, l.oversampling))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),

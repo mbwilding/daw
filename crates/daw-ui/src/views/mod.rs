@@ -5,6 +5,7 @@ pub mod audio;
 pub mod automation;
 pub mod curve;
 pub mod deesser;
+pub mod delay;
 pub mod browser;
 pub mod devices;
 pub mod dock;

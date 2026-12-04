@@ -12,7 +12,7 @@ use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, P
 
 const RANGES: [f32; 4] = [6.0, 12.0, 18.0, 30.0];
 const POINTS: usize = 260;
-const RATE: f32 = 48_000.0;
+pub(crate) const RATE: f32 = 48_000.0;
 const HIT: f32 = 12.0;
 
 /// A band being dragged, as it was when the drag began.

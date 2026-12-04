@@ -1,57 +1,6 @@
-//! Delay and reverb.
+//! The reverb.
 
 use daw_core::fx;
-
-const MAX_DELAY_SECS: f32 = 8.0;
-
-/// A tempo synced stereo delay with a darkening feedback path and optional ping pong.
-pub struct Delay {
-    buf: Vec<[f32; 2]>,
-    at: usize,
-    time: usize,
-    feedback: f32,
-    lp: f32,
-    low: [f32; 2],
-    mix: f32,
-    cross: f32,
-}
-
-impl Delay {
-    pub fn new(rate: f32, bpm: f32) -> Self {
-        let longest = (4.0 * 60.0 / bpm.max(1.0)).min(MAX_DELAY_SECS);
-        Delay { buf: vec![[0.0; 2]; (longest * rate) as usize + 2], at: 0, time: 1, feedback: 0.0, lp: 1.0, low: [0.0; 2], mix: 0.0, cross: 0.0 }
-    }
-
-    pub fn configure(&mut self, d: &fx::Delay, rate: f32, bpm: f32) {
-        let secs = d.beats * 60.0 / bpm.max(1.0);
-        self.time = ((secs * rate) as usize).clamp(1, self.buf.len() - 1);
-        self.feedback = d.feedback.clamp(0.0, 0.95);
-        self.lp = 1.0 - (-std::f32::consts::TAU * d.tone / rate).exp();
-        self.mix = d.mix;
-        self.cross = d.ping_pong;
-    }
-
-    pub fn process(&mut self, buf: &mut [f32]) {
-        let n = self.buf.len();
-        for frame in buf.as_chunks_mut::<2>().0 {
-            let read = self.buf[(self.at + n - self.time) % n];
-            for c in 0..2 {
-                self.low[c] += self.lp * (read[c] - self.low[c]);
-            }
-            let [l, r] = self.low;
-            let x = [frame[0], frame[1]];
-            let mono = 0.5 * (x[0] + x[1]);
-            let feed = |own: f32, other: f32| (1.0 - self.cross) * own + self.cross * other;
-            self.buf[self.at] = [
-                (1.0 - self.cross) * x[0] + self.cross * mono + self.feedback * feed(l, r),
-                (1.0 - self.cross) * x[1] + self.feedback * feed(r, l),
-            ];
-            self.at = (self.at + 1) % n;
-            frame[0] = x[0] * (1.0 - self.mix) + read[0] * self.mix;
-            frame[1] = x[1] * (1.0 - self.mix) + read[1] * self.mix;
-        }
-    }
-}
 
 struct Comb {
     buf: Vec<f32>,
@@ -182,35 +131,6 @@ impl Reverb {
 mod tests {
     use super::*;
     use crate::test::*;
-
-    #[test]
-    fn echoes_land_on_the_beat_and_fade() {
-        let mut d = Delay::new(RATE, 120.0);
-        d.configure(&fx::Delay { beats: 0.5, feedback: 0.5, tone: 20_000.0, mix: 0.5, ping_pong: 0.0 }, RATE, 120.0);
-        let mut buf = vec![0.0; 2 * 48_000];
-        buf[0] = 1.0;
-        buf[1] = 1.0;
-        d.process(&mut buf);
-        let at = |f: usize| buf[f * 2];
-        assert_eq!(at(0), 0.5);
-        assert!(at(11_999).abs() < 1e-6);
-        assert!(at(12_000) > 0.4);
-        assert!(at(24_000) > 0.15 && at(24_000) < at(12_000));
-    }
-
-    #[test]
-    fn ping_pong_alternates_sides() {
-        let mut d = Delay::new(RATE, 120.0);
-        d.configure(&fx::Delay { beats: 0.5, feedback: 0.6, tone: 20_000.0, mix: 1.0, ping_pong: 1.0 }, RATE, 120.0);
-        let mut buf = vec![0.0; 2 * 48_000];
-        buf[0] = 1.0;
-        buf[1] = 1.0;
-        d.process(&mut buf);
-        let (l1, r1) = (buf[24_000], buf[24_001]);
-        let (l2, r2) = (buf[48_000], buf[48_001]);
-        assert!(l1 > 0.5 && r1.abs() < 1e-6, "first echo on the left");
-        assert!(r2 > 0.1 && l2.abs() < 1e-6, "second on the right");
-    }
 
     #[test]
     fn the_reverb_rings_on_and_dies_away() {

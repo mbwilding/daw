@@ -62,6 +62,11 @@ pub struct State {
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub sat_band: Option<usize>,
     pub sat_grab: Option<crate::views::saturation::SatGrab>,
+    pub delay_tap: Option<usize>,
+    pub delay_filter: Option<usize>,
+    pub delay_grab: Option<crate::views::delay::DelayGrab>,
+    /// When the delay's tap button was last pressed, for tap tempo.
+    pub delay_tapped: Vec<std::time::Instant>,
     pub selected: Option<TrackId>,
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
@@ -223,6 +228,10 @@ impl State {
             mb_band: None,
             mb_grab: None,
             sat_band: None,
+            delay_tap: None,
+            delay_filter: None,
+            delay_grab: None,
+            delay_tapped: Vec::new(),
             sat_grab: None,
             selected: None,
             renaming: None,
@@ -1567,6 +1576,26 @@ pub fn run(options: Options) {
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
             ("fx-delay", |s| builtin_scene(s, "Delay")),
+            ("fx-delay-taps", |s| {
+                builtin_scene(s, "Delay");
+                let id = Some(s.project.tracks[1].id);
+                crate::views::fxkit::change::<daw_core::fx::Delay>(s, id, 0, "Delay", crate::kit::Gesture::Step, |d| {
+                    use daw_core::fx::EchoShape;
+                    d.ping_pong = true;
+                    d.spread = 1.5;
+                    d.feedback = 0.55;
+                    d.even_taps(3);
+                    d.filters[0].freq = 4200.0;
+                    d.filters[0].q = 1.6;
+                    d.add_filter(EchoShape::HighPass, 180.0);
+                    let bell = d.add_filter(EchoShape::Bell, 1200.0).unwrap();
+                    d.filters[bell].gain_db = -6.0;
+                    d.drive = 0.3;
+                    d.diffuse = 0.2;
+                });
+                s.delay_tap = Some(1);
+                s.delay_filter = Some(0);
+            }),
             ("fx-reverb", |s| builtin_scene(s, "Reverb")),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
             ("fx-eq-dynamic", |s| {

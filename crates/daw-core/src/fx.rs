@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+mod delay;
+pub use delay::{Delay, EchoFilter, EchoShape, FILTERS as DELAY_FILTERS, FilterStyle, Reading, Routing, TAPS, Tap};
+pub use delay::{FILTER_START as DELAY_FILTER_START, LONGEST as DELAY_LONGEST, TAP_START as DELAY_TAP_START};
+
 /// How a parameter is shown and dragged.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Unit {
@@ -923,23 +927,6 @@ impl Default for Gate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Delay {
-    /// Delay time in beats, so it follows the tempo.
-    pub beats: f32,
-    pub feedback: f32,
-    /// Cutoff of the low pass in the feedback path.
-    pub tone: f32,
-    pub mix: f32,
-    pub ping_pong: f32,
-}
-
-impl Default for Delay {
-    fn default() -> Self {
-        Delay { beats: 0.75, feedback: 0.35, tone: 6000.0, mix: 0.25, ping_pong: 0.0 }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Reverb {
     pub size: f32,
     pub damping: f32,
@@ -1256,13 +1243,6 @@ const GATE: [Param; 14] = [
     INPUT,
     OUTPUT,
 ];
-const DELAY: [Param; 5] = [
-    p("Time", 0.0625, 4.0, 0.75, Unit::Beats, true),
-    p("Feedback", 0.0, 0.95, 0.35, Unit::Percent, false),
-    p("Tone", 500.0, 20_000.0, 6000.0, Unit::Hz, true),
-    p("Mix", 0.0, 1.0, 0.25, Unit::Percent, false),
-    p("Ping pong", 0.0, 1.0, 0.0, Unit::Percent, false),
-];
 const REVERB: [Param; 5] = [
     p("Size", 0.0, 1.0, 0.7, Unit::Percent, false),
     p("Damping", 0.0, 1.0, 0.5, Unit::Percent, false),
@@ -1329,6 +1309,7 @@ impl Builtin {
             Builtin::Compressor(c) => (c.input_db, 0.0),
             Builtin::Gate(g) => (g.input_db, g.output_db),
             Builtin::Saturation(s) => (s.input_db, 0.0),
+            Builtin::Delay(d) => (d.input_db, d.output_db),
             _ => (0.0, 0.0),
         }
     }
@@ -1388,7 +1369,7 @@ impl Builtin {
             Builtin::Multiband(_) => &MULTIBAND,
             Builtin::Compressor(_) => &COMPRESSOR,
             Builtin::Gate(_) => &GATE,
-            Builtin::Delay(_) => &DELAY,
+            Builtin::Delay(_) => &delay::PARAMS,
             Builtin::Reverb(_) => &REVERB,
             Builtin::Limiter(_) => &LIMITER,
             Builtin::Saturation(_) => &SATURATION,
@@ -1459,7 +1440,7 @@ impl Builtin {
             ]
             .into_iter()
             .nth(i),
-            Builtin::Delay(d) => [&mut d.beats, &mut d.feedback, &mut d.tone, &mut d.mix, &mut d.ping_pong].into_iter().nth(i),
+            Builtin::Delay(d) => d.field(i),
             Builtin::Reverb(r) => [&mut r.size, &mut r.damping, &mut r.predelay_ms, &mut r.width, &mut r.mix].into_iter().nth(i),
             Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link].into_iter().nth(i),
             Builtin::Saturation(s) => match i.checked_sub(5) {

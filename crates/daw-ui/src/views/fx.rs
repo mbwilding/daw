@@ -449,7 +449,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::Multiband(m)) => super::multiband::view(s, owner, k, m),
         Some(b @ (Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_))) => super::dynamics::view(s, owner, k, b),
         Some(Builtin::Saturation(m)) => super::saturation::view(s, owner, k, m),
-        Some(b @ Builtin::Delay(_)) => super::space::delay(s, owner, k, b),
+        Some(Builtin::Delay(d)) => super::delay::view(s, owner, k, d),
         Some(b @ Builtin::Reverb(_)) => super::space::reverb(s, owner, k, b),
         Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
     });
