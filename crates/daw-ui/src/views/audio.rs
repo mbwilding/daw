@@ -343,6 +343,46 @@ mod tests {
     }
 
     #[test]
+    fn tab_walks_the_dialog_and_escape_closes_it() {
+        use rune_ui::{Key, KeyEvent, Mods};
+        let info = daw_engine::DeviceInfo { host: "ASIO".into(), name: "Fireface".into(), sample_rate: 48_000, channels: 2, error: None, note: None, input: Some(daw_engine::InputInfo { name: "Fireface".into(), channels: 2, note: None }), input_error: None };
+        let mut s = crate::app::State::new();
+        let mut channels = super::Channels::new(&s.settings, &info);
+        channels.naming = true;
+        s.audio_dialog = Some(super::AudioDialog { hosts: Vec::new(), draft: s.settings.audio.clone(), channels: Some(channels) });
+        let tab = KeyEvent { key: Key::Tab, mods: Mods::default() };
+        assert!(!crate::app::on_key_capture(&mut s, &tab, &mut rune_ui::Tx::default()), "Tab reaches the dialog");
+
+        let mut rt = crate::cursor::window(s);
+        let r = crate::cursor::rect(&rt, "audio-name-input-0");
+        rt.pointer_down(r[0] + 10.0, r[1] + r[3] / 2.0);
+        rt.pointer_up(r[0] + 10.0, r[1] + r[3] / 2.0);
+        rt.frame(0.1);
+        let press = |rt: &mut rune_ui::Runtime<crate::app::State>, ev: KeyEvent, t: f64| {
+            rt.key(ev);
+            rt.frame(t);
+            rt.presented_focus_key().map(str::to_string)
+        };
+        assert_eq!(press(&mut rt, tab.clone(), 0.2).as_deref(), Some("audio-name-input-1"));
+        assert_eq!(press(&mut rt, tab.clone(), 0.3).as_deref(), Some("audio-name-output-0"));
+        assert_eq!(press(&mut rt, KeyEvent { key: Key::Tab, mods: Mods { shift: true, ..Mods::default() } }, 0.4).as_deref(), Some("audio-name-input-1"));
+        let mut seen = Vec::new();
+        for k in 0..40 {
+            seen.push(press(&mut rt, tab.clone(), 0.5 + k as f64 * 0.01));
+        }
+        let names: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(seen.iter().flatten().all(|k| k.starts_with("audio-")), "Tab stays in the dialog: {seen:?}");
+        assert!(["audio-apply", "audio-in-count", "audio-out-count"].iter().all(|k| seen.iter().flatten().any(|s| s == k)), "{seen:?}");
+        assert!(names.iter().any(|k| k == "audio-dialog"));
+
+        press(&mut rt, KeyEvent { key: Key::Escape, mods: Mods::default() }, 1.0);
+        rt.frame(1.5);
+        let mut open = true;
+        rt.update(|s, _| open = s.audio_dialog.is_some());
+        assert!(!open, "Escape closes it");
+    }
+
+    #[test]
     fn a_device_that_fixes_its_buffer_still_offers_that_size() {
         assert_eq!(buffer_sizes(80, 80), vec![80]);
         assert_eq!(buffer_sizes(100, 120), vec![100, 120]);

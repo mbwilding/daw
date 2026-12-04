@@ -711,6 +711,8 @@ fn leveled(nodes: Vec<Node>, count: usize) -> (Vec<Node>, Vec<usize>) {
 /// One metronome sound: a sample when it's loaded, else a tone.
 pub struct ClickVoice {
     pub freq: f32,
+    /// Scales the tone to sound as loud as a sine at its pitch.
+    pub trim: f32,
     pub sample: Option<Arc<Clip>>,
 }
 
@@ -729,7 +731,11 @@ pub struct ClickSpec {
 
 impl ClickSpec {
     pub fn new(m: &daw_core::settings::Metronome, sample_rate: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> ClickSpec {
-        let voice = |s: &daw_core::settings::ClickSound| ClickVoice { freq: s.pitch_hz, sample: s.sample.as_deref().and_then(clips) };
+        let voice = |s: &daw_core::settings::ClickSound| ClickVoice {
+            freq: s.pitch_hz,
+            trim: click_trim(m.wave, s.pitch_hz as f64, sample_rate),
+            sample: s.sample.as_deref().and_then(clips),
+        };
         ClickSpec {
             gain: mix::db_to_gain(m.volume_db),
             voices: [voice(&m.accent), voice(&m.beat)],
@@ -740,6 +746,35 @@ impl ClickSpec {
             record: m.during_record,
         }
     }
+}
+
+/// The partials of a click tone peaking at 1, folded back below Nyquist as the plain waveform
+/// aliases.
+fn click_partials(wave: daw_core::Wave, freq: f64, sample_rate: f64) -> impl Iterator<Item = (f64, f64)> + Clone {
+    use std::f64::consts::PI;
+    (1..=256u32).filter_map(move |n| {
+        let n = n as f64;
+        let odd = n % 2.0 == 1.0;
+        let peak = match wave {
+            daw_core::Wave::Sine => (n == 1.0).then_some(1.0)?,
+            daw_core::Wave::Square => odd.then_some(4.0 / (PI * n))?,
+            daw_core::Wave::Triangle => odd.then_some(8.0 / (PI * PI * n * n))?,
+            daw_core::Wave::Saw => 2.0 / (PI * n),
+        };
+        let folded = (n * freq + sample_rate / 2.0).rem_euclid(sample_rate) - sample_rate / 2.0;
+        Some((folded.abs(), peak))
+    })
+}
+
+/// The level a click tone plays at so every wave sounds as loud as a sine at that pitch, by
+/// ISO 532-1 loudness at a moderate listening level.
+pub fn click_trim(wave: daw_core::Wave, freq: f64, sample_rate: f64) -> f32 {
+    const LISTENING_DB: f64 = 70.0;
+    if wave == daw_core::Wave::Sine {
+        return 1.0;
+    }
+    let sine = daw_dsp::loudness::sone(&daw_dsp::loudness::levels(click_partials(daw_core::Wave::Sine, freq, sample_rate), LISTENING_DB));
+    daw_dsp::loudness::gain_for(sine, click_partials(wave, freq, sample_rate), LISTENING_DB) as f32
 }
 
 pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Graph {
@@ -869,6 +904,20 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_click_wave_sounds_as_loud_as_a_sine() {
+        use daw_core::Wave::*;
+        for freq in [880.0, 1320.0, 1760.0] {
+            let [square, saw, triangle] = [Square, Saw, Triangle].map(|w| super::click_trim(w, freq, 48000.0));
+            assert!(square < saw && saw < triangle && triangle <= 1.05, "{freq} Hz");
+            let sone = |w, trim: f32| daw_dsp::loudness::sone(&daw_dsp::loudness::levels(super::click_partials(w, freq, 48000.0).map(|(f, a)| (f, a * trim as f64)), 70.0));
+            let sine = sone(Sine, 1.0);
+            for (w, trim) in [(Square, square), (Saw, saw), (Triangle, triangle)] {
+                assert!((sone(w, trim) / sine - 1.0).abs() < 0.01, "{w:?} at {freq} Hz");
+            }
+        }
+    }
 
     #[test]
     fn a_convolution_plays_through_its_impulse_response() {

@@ -32,6 +32,7 @@ pub fn face(key: &str, value: &str, w: f32) -> El {
         .border(1.0, fg(0.1))
         .hover_fill(fg(0.08))
         .role("button")
+        .focusable(true)
         .label(value)
         .child(text(value).font(BODY).color(TEXT()).truncate())
         .child(icon::CHEVRON_DOWN.el(12.0, DIM()))

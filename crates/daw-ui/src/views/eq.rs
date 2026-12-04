@@ -113,15 +113,15 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         }
         Phase::Down => {
             s.eq_grab = None;
-            match (hit(&e, d.x, d.y, w, h, range), d.clicks) {
-                (Some(i), 2) => act(s, owner, slot, i, "toggle"),
+            match (hit(&e, d.x, d.y, w, h, range), crate::kit::double(d.clicks)) {
+                (Some(i), true) => act(s, owner, slot, i, "toggle"),
                 (Some(i), _) => {
                     let b = e.bands[i];
                     s.eq_band = Some(i);
                     s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None });
                     change::<Eq>(s, owner, slot, "Move band", Gesture::Begin, |_| {});
                 }
-                (None, 2) => {
+                (None, true) => {
                     let gain = (h / 2.0 - d.y) / (h / 2.0) * range;
                     let band = EqBand::at(x_freq(d.x, w), gain);
                     let Some(i) = e.bands.iter().position(|b| !b.used) else { return };
@@ -529,6 +529,36 @@ mod tests {
             e.add(EqBand::at(1000.0, -2.0));
         });
         (s, id)
+    }
+
+    #[test]
+    fn double_clicking_a_band_again_toggles_it_again() {
+        let (mut s, id) = setup();
+        s.selected = id;
+        s.dock = crate::app::Dock::Fx;
+        s.fx_focus = Some(0);
+        let range = s.eq_range;
+        let mut rt = crate::cursor::window(s);
+        let r = crate::cursor::rect(&rt, "fx-display");
+        let band = EqBand::at(100.0, 3.0);
+        let (x, y) = (r[0] + freq_x(band.freq, r[2]), r[1] + node_y(&band, r[3], range));
+        let mut t = 0.0;
+        let mut toggles = |rt: &mut rune_ui::Runtime<State>, presses: usize| {
+            let mut was = None;
+            rt.update(|s, _| was = read::<Eq>(s, id, 0).map(|e| e.bands[0].on));
+            for _ in 0..presses {
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            }
+            t += 1.0;
+            rt.frame(t);
+            let mut now = None;
+            rt.update(|s, _| now = read::<Eq>(s, id, 0).map(|e| e.bands[0].on));
+            was.unwrap() != now.unwrap()
+        };
+        assert!(toggles(&mut rt, 2), "a double-click toggles the band");
+        assert!(!toggles(&mut rt, 4), "a second double-click straight after toggles it back");
+        assert!(toggles(&mut rt, 2), "and later ones keep toggling");
     }
 
     #[test]

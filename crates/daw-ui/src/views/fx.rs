@@ -206,6 +206,16 @@ impl State {
         self.show_dock(crate::app::Dock::Fx);
     }
 
+    /// Show what was just added to the end of a chain: its editor in the FX panel, and a
+    /// plugin's own window.
+    pub fn show_added(&mut self, owner: Option<TrackId>) {
+        let Some(slot) = self.chain(owner).len().checked_sub(1) else { return };
+        self.show_fx(owner, slot);
+        if self.chain(owner)[slot].plugin.is_some() {
+            self.open_plugin_editor(owner, slot);
+        }
+    }
+
     pub fn add_fx(&mut self, owner: Option<TrackId>, kind: &str) {
         let Some(b) = Builtin::new(kind) else { return };
         self.change_chain(owner, &format!("Add {kind}"), Gesture::Step, |fx| fx.push(FxSlot::builtin(b)));
@@ -244,6 +254,7 @@ pub fn instrument_menu(s: &State, id: TrackId, anchor: &str, tx: &mut Tx) {
         let Some(Some((format, plugin))) = picked.and_then(|p| p.split_once('|')).map(|(_, rest)| rest.split_once('|')) else { return };
         if let Some(f) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) {
             s.add_plugin(Some(id), f, plugin);
+            s.show_added(Some(id));
         }
     });
 }
@@ -296,16 +307,18 @@ pub fn add_menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
         if picked == "rescan" {
             return s.rescan_plugins();
         }
-        if let (Some(kind), Some(id)) = (picked.strip_prefix("inst|"), owner) {
-            return s.add_instrument(id, kind);
-        }
-        match picked.split_once('|').map(|(_, rest)| rest.split_once('|')) {
-            Some(Some((format, id))) => {
+        let before = s.chain(owner).len();
+        match (picked.strip_prefix("inst|"), owner, picked.split_once('|').map(|(_, rest)| rest.split_once('|'))) {
+            (Some(kind), Some(id), _) => s.add_instrument(id, kind),
+            (_, _, Some(Some((format, id)))) => {
                 if let Some(f) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) {
                     s.add_plugin(owner, f, id);
                 }
             }
             _ => s.add_fx(owner, picked),
+        }
+        if s.chain(owner).len() > before {
+            s.show_added(owner);
         }
     });
 }

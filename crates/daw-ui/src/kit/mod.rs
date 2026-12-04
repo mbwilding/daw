@@ -12,6 +12,12 @@ pub mod scale;
 pub mod surface;
 pub mod tabs;
 
+/// Whether a press is the second of a pair, as [`rune_ui::El::on_double_press`] counts them:
+/// a third quick press starts a new pair, so double-clicking again acts again.
+pub fn double(clicks: u32) -> bool {
+    clicks >= 2 && clicks.is_multiple_of(2)
+}
+
 /// A path as this system writes it, with one kind of separator throughout.
 pub fn shown(p: &std::path::Path) -> String {
     let s = p.display().to_string();

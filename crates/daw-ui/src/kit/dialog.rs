@@ -18,14 +18,17 @@ pub fn dialog<S: 'static>(key: &str, title: &str, w: f32, padding: f32) -> El {
         .on_press(|_: &mut S| {})
 }
 
-/// The dimmed backdrop behind a dialog, centring it. A press on it closes the dialog.
+/// The dimmed backdrop behind a dialog, centring it. A press on it or Escape closes the dialog,
+/// and Tab stays inside it.
 pub fn scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) -> El {
     clear_scrim(key, card, close).fill(hex(0x000000).alpha(0.45)).center()
 }
 
 /// A backdrop that leaves what's behind as it is, for a dialog placed by its own anchor.
 pub fn clear_scrim<S: 'static>(key: &str, card: El, close: impl Fn(&mut S) + 'static) -> El {
-    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(close).child(card)
+    let close = std::rc::Rc::new(close);
+    let dismiss = close.clone();
+    el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).on_press(move |s: &mut S| close(s)).modal(false, move |s: &mut S| dismiss(s)).child(card)
 }
 
 /// A dialog's buttons, along its bottom on the right.

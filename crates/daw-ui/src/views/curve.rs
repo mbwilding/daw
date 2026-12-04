@@ -352,7 +352,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag) {
                 return;
             }
             if let Some(index) = f.hit(t, &base, d.x, d.y) {
-                if d.clicks >= 2 {
+                if crate::kit::double(d.clicks) {
                     if !(spec.fixed_first && index == 0) {
                         let mut pts = base;
                         pts.remove(index);

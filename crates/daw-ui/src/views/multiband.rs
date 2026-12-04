@@ -89,15 +89,15 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         }
         Phase::Down => {
             s.mb_grab = None;
-            match (hit(&m, s.mb_band, d.x, w), d.clicks) {
-                (Some((i, _)), 2) => act(s, owner, slot, i, "toggle"),
+            match (hit(&m, s.mb_band, d.x, w), crate::kit::double(d.clicks)) {
+                (Some((i, _)), true) => act(s, owner, slot, i, "toggle"),
                 (Some((i, part)), _) => {
                     let b = m.bands[i];
                     s.mb_band = Some(i);
                     s.mb_grab = Some(MbGrab { band: i, part, low: b.low, high: b.high, range: b.range_db, listen: None });
                     change::<Multiband>(s, owner, slot, "Move band", Gesture::Begin, |_| {});
                 }
-                (None, 2) => {
+                (None, true) => {
                     let mut next = m;
                     let Some(i) = next.add(x_freq(d.x, w)) else { return };
                     let b = next.bands[i];

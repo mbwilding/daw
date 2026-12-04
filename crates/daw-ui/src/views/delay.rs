@@ -227,7 +227,7 @@ fn echo_drag(s: &mut State, dr: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, 
     let size = [dr.w, dr.h];
     let tempo = bpm(s);
     match dr.phase {
-        Phase::Down if dr.clicks == 2 => {
+        Phase::Down if crate::kit::double(dr.clicks) => {
             s.delay_grab = None;
             let secs = d.seconds(tempo);
             let t = (x_t(dr.x, span(secs), dr.w) / secs[0]).clamp(0.0, 1.0);
@@ -301,7 +301,7 @@ fn filter_drag(s: &mut State, dr: &mut Drag, tx: &mut Tx, owner: Option<TrackId>
     let Some(d) = read::<Delay>(s, owner, slot) else { return };
     let size = [dr.w, dr.h];
     match dr.phase {
-        Phase::Down if dr.clicks == 2 => {
+        Phase::Down if crate::kit::double(dr.clicks) => {
             s.delay_grab = None;
             let freq = fxkit::x_freq(dr.x, dr.w);
             let shape = if freq < 300.0 {

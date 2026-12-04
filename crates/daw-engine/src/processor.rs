@@ -195,10 +195,10 @@ impl Click {
         let phase = (t * v.freq / self.sample_rate).fract();
         let wave = match spec.wave {
             daw_core::Wave::Sine => (phase * std::f32::consts::TAU).sin(),
-            daw_core::Wave::Square => if phase < 0.5 { 0.7 } else { -0.7 },
+            daw_core::Wave::Square => if phase < 0.5 { 1.0 } else { -1.0 },
             daw_core::Wave::Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
-            daw_core::Wave::Saw => (2.0 * phase - 1.0) * 0.7,
-        };
+            daw_core::Wave::Saw => 2.0 * phase - 1.0,
+        } * v.trim;
         let decay = (-t / (spec.len as f32 / 4.4)).exp();
         let tail = ((spec.len as f32 - t) / (0.002 * self.sample_rate)).min(1.0);
         let s = wave * decay * tail * spec.gain;

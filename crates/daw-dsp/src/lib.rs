@@ -11,6 +11,7 @@ mod dynamics;
 mod echo;
 mod eqphase;
 mod fir;
+pub mod loudness;
 mod mbphase;
 pub mod modulate;
 mod motion;

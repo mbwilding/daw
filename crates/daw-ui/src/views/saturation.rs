@@ -65,7 +65,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 }
             });
         }
-        Phase::Down if d.clicks == 2 => {
+        Phase::Down if crate::kit::double(d.clicks) => {
             s.sat_grab = None;
             let mut next = m;
             let Some(i) = next.add(fxkit::x_freq(d.x, w)) else { return };

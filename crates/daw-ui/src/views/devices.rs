@@ -1,7 +1,7 @@
 //! Effects and instruments, built in and plugins, as the browser lists them and as they're
 //! dragged onto tracks, strips and chains.
 
-use crate::app::{Dock, State};
+use crate::app::State;
 use crate::kit::icon;
 use crate::theme::*;
 use daw_core::fx::Builtin;
@@ -236,6 +236,6 @@ impl State {
                 }
             }
         }
-        self.show_dock(Dock::Fx);
+        self.show_added(owner);
     }
 }

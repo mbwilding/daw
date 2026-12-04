@@ -110,6 +110,8 @@ pub struct State {
     pub render_spec: daw_core::render::RenderSpec,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
+    /// The pop-up menu open in the main window, drawn there.
+    pub popup: Option<rune_ui::PopupMenuRequest>,
     pub windows_opened: bool,
     pub frames_checked: f64,
     /// The name a layout is being saved under, while asking for it.
@@ -312,6 +314,7 @@ impl State {
             render_stats: Vec::new(),
             render_spec: Default::default(),
             windows: Vec::new(),
+            popup: None,
             windows_opened: false,
             frames_checked: 0.0,
             layout_name: None,
@@ -1278,12 +1281,13 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
 }
 
 /// Space plays and pauses wherever focus is, ahead of a focused button that would otherwise
-/// take it as a press. Text fields keep it for typing.
+/// take it as a press. Text fields keep it for typing. Tab is kept for a binding of its own,
+/// except in a dialog, where it walks the dialog's controls.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.capture_key(e) || s.actions_key(e, tx) || s.custom_key(e) {
         return true;
     }
-    if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd {
+    if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd && !s.dialog_open() {
         return true;
     }
     if tx.text_focused() || s.actions.is_some() || s.custom.is_some() || crate::keys::find(&s.settings, e, tx).as_deref() != Some("play-pause") {
@@ -1308,12 +1312,6 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match &e.key {
-        Key::Escape if s.metronome_open => s.metronome_open = false,
-        Key::Escape if s.about.is_some() => s.about = None,
-        Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
-        Key::Escape if s.render_dialog.is_some() => s.render_dialog = None,
-        Key::Escape if s.save_dialog.is_some() => s.save_dialog = None,
-        Key::Escape if s.layout_name.is_some() => s.layout_name = None,
         Key::Escape if s.fx_full => views::menus::pick(s, "fx-full", tx),
         Key::Escape if s.selection.is_some() => s.selection = None,
         _ => return false,
@@ -1366,7 +1364,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         dock: cx.layout_size("dock-mixer"),
         dock_fader_h: cx.layout_size("dock-fader-well").map(|[_, h]| h - 16.0),
     };
-    views::root(s, sizes)
+    views::root(s, sizes).children(crate::popup::layers(s))
 }
 
 const HEADLESS_FLAGS: [&str; 8] = ["--snap", "--trace", "--tree", "--frames", "--strip", "--first-pixels", "--list-scenes", "--video"];
@@ -2197,7 +2195,7 @@ pub fn run(options: Options) {
         min_size: Some((1100.0, 720.0)),
         ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
-    rune_ui::App::new(spec).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
+    rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
 }
 
 #[cfg(test)]

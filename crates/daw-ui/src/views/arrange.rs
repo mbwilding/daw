@@ -1613,7 +1613,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     .on_magnify(magnify)
     .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
     .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
-        Phase::Down if d.clicks == 2 => {
+        Phase::Down if crate::kit::double(d.clicks) => {
             let t = &s.project.tempo;
             let bar = t.to_bars(secs_free(s, d.x)).floor();
             let (a, b) = (t.bar_start(bar), t.bar_start(bar + 1.0));
@@ -1831,7 +1831,7 @@ pub fn view(s: &State, height: f32) -> El {
         .role("button")
         .label("Drag to select time, double click to add a track")
         .on_drag(|s: &mut State, d: &mut Drag, _| {
-            if d.phase == Phase::Down && d.clicks == 2 {
+            if d.phase == Phase::Down && crate::kit::double(d.clicks) {
                 s.add_track();
                 return;
             }

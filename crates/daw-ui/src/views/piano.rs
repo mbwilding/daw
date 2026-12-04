@@ -275,7 +275,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             let list = item.notes().unwrap_or(&[]).to_vec();
             let (x, y) = (d.start_x, d.start_y);
             let shift = tx.mods().shift;
-            if d.clicks >= 2 && !shift {
+            if crate::kit::double(d.clicks) && !shift {
                 if let Some((index, _)) = hit(&f, &list, x, y)
                     && s.piano.added.take() != Some(list[index])
                 {

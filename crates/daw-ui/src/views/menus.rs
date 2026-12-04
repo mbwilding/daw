@@ -831,7 +831,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 }
                 Cmd::Instrument(kind) => {
                     s.add_instrument(t.id, kind);
-                    s.show_dock(Dock::Fx);
+                    s.show_added(Some(t.id));
                 }
                 _ => unreachable!(),
             }

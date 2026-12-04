@@ -24,6 +24,7 @@ mod demo;
 mod lives;
 pub mod mcp;
 mod pinch;
+mod popup;
 mod ports;
 mod media;
 pub mod pictures;

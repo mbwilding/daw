@@ -98,7 +98,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
     let post = s.reverb_post;
     let size = [d.w, d.h];
     match d.phase {
-        Phase::Down if d.clicks == 2 => {
+        Phase::Down if crate::kit::double(d.clicks) => {
             s.reverb_grab = None;
             let freq = fxkit::x_freq(d.x, d.w);
             let mut next = r;

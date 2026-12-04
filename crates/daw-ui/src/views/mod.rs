@@ -136,6 +136,19 @@ pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
 }
 
 impl State {
+    /// Whether one of the dialogs [`root`] lays over the window is open.
+    pub fn dialog_open(&self) -> bool {
+        self.metronome_open
+            || self.audio_dialog.is_some()
+            || self.about.is_some()
+            || self.save_dialog.is_some()
+            || self.render_dialog.is_some()
+            || self.layout_name.is_some()
+            || self.actions.is_some()
+            || self.custom.is_some()
+            || self.collab_dialog.is_some()
+    }
+
     /// Options for choosing an audio file, starting in the browser's folder.
     pub fn audio_file_options(&self, title: impl Into<String>) -> rune_ui::FileDialogOptions {
         rune_ui::FileDialogOptions {
