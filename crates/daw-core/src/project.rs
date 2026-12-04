@@ -962,7 +962,8 @@ impl Project {
         }
         FxSlot::number(&mut self.master.fx);
         let mut seen = std::collections::HashSet::new();
-        let mut next = self.next_id.max(self.tracks.iter().flat_map(|t| &t.items).map(|i| i.id.0 + 1).max().unwrap_or(1));
+        let mine = crate::sync::peer_of(self.next_id);
+        let mut next = self.next_id.max(self.tracks.iter().flat_map(|t| &t.items).filter(|i| crate::sync::peer_of(i.id.0) == mine).map(|i| i.id.0 + 1).max().unwrap_or(1));
         for t in &mut self.tracks {
             for i in &mut t.items {
                 if i.id.0 == 0 || !seen.insert(i.id) {

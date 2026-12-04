@@ -12,6 +12,7 @@
 - **Collaborate.** Others can join a session over the network (no server: the host is the authority, guests send it `Edit`s). Every feature must work while collaborating:
   - shared state (content and the mix) changes only through `daw_core::Edit`, addressing things by id, never by position in a list;
   - every `Edit` variant says in `Edit::scope()` whether it's shared, personal (solo, selection, view, playhead) or this machine's (arm, monitor, inputs, ports, devices), so new variants can't compile without choosing;
+  - a session sends what changed by comparing the project with how it was (`daw_core::sync::diff`), which names every field of `Project` and `Track`: a new field won't compile until it's sent there or listed as personal (and kept by `keep_personal`). State that isn't in `Project` isn't shared at all;
   - personal and machine state stays out of what's sent; media is referenced so it can be sent by content hash; something a guest lacks (a plugin, a file) must degrade to something they can still hear and change;
   - long work and network traffic run on threads that talk to the UI thread over channels: `State` and `Project` are never shared behind locks.
   Run `cargo test -p daw-core -p daw-ui` after touching edits or project state.

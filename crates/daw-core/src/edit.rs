@@ -58,6 +58,19 @@ pub enum Edit {
     /// is its index in the active take, points are in beats from its start. No points takes
     /// the curve away. Pooled copies follow.
     NoteExpression { track: TrackId, index: usize, note: usize, kind: crate::Expr, points: Vec<crate::ExprPoint> },
+    /// Put an item on a track by its id: the one with that id moves to `index` and becomes
+    /// this, or it's added there.
+    PutItem { track: TrackId, index: usize, item: Box<Item> },
+    /// Take the item with this id off the track.
+    DropItem { track: TrackId, id: crate::project::ItemId },
+    /// Put an effect into a track's chain, or the master's with `None`, by its slot id, as
+    /// PutItem does.
+    PutSlot { owner: Option<TrackId>, index: usize, slot: Box<crate::project::FxSlot> },
+    DropSlot { owner: Option<TrackId>, id: u32 },
+    /// Replace every marker; they're kept in time order.
+    SetMarkers { markers: Vec<Marker> },
+    /// The stretch of time that loops, in seconds.
+    SetLoop { range: (f64, f64) },
     Batch(Vec<Edit>),
 }
 
@@ -105,7 +118,13 @@ impl Edit {
             | Edit::RemoveMarker { .. }
             | Edit::SetRegions { .. }
             | Edit::SetKey { .. }
-            | Edit::NoteExpression { .. } => Scope::Shared,
+            | Edit::NoteExpression { .. }
+            | Edit::PutItem { .. }
+            | Edit::DropItem { .. }
+            | Edit::PutSlot { .. }
+            | Edit::DropSlot { .. }
+            | Edit::SetMarkers { .. }
+            | Edit::SetLoop { .. } => Scope::Shared,
             Edit::Batch(steps) => {
                 let scopes: Vec<Scope> = steps.iter().map(Edit::scope).collect();
                 if scopes.contains(&Scope::Shared) || scopes.is_empty() {
@@ -362,7 +381,10 @@ impl Edit {
         Ok(match self {
             Edit::InsertTrack { index, track } => {
                 let id = track.id;
-                p.next_id = p.next_id.max(id.0 + 1);
+                p.note_id(id.0);
+                for i in &track.items {
+                    p.note_id(i.id.0);
+                }
                 let mut track = *track;
                 crate::FxSlot::number(&mut track.fx);
                 p.tracks.insert(index.min(p.tracks.len()), track);
@@ -541,6 +563,62 @@ impl Edit {
                 let (notes, expr) = item.expression_mut().ok_or_else(|| EditError::Invalid("not a MIDI item".into()))?;
                 crate::expression::set_curve(notes, expr, note, kind, points).ok_or_else(|| EditError::Invalid(format!("no note {note}")))?;
                 Edit::set_item(p, track, index, item).ok_or(EditError::NoItem(track, index))?.apply(p)?
+            }
+            Edit::PutItem { track, index, mut item } => {
+                if item.id.0 == 0 {
+                    item.id = p.alloc_item();
+                }
+                p.note_id(item.id.0);
+                let items = &mut p.track_mut(track).ok_or(EditError::NoTrack(track))?.items;
+                let old = items.iter().position(|i| i.id == item.id).map(|k| (k, items.remove(k)));
+                items.insert(index.min(items.len()), *item.clone());
+                match old {
+                    Some((k, was)) => Edit::PutItem { track, index: k, item: Box::new(was) },
+                    None => Edit::DropItem { track, id: item.id },
+                }
+            }
+            Edit::DropItem { track, id } => {
+                let items = &mut p.track_mut(track).ok_or(EditError::NoTrack(track))?.items;
+                let k = items.iter().position(|i| i.id == id).ok_or_else(|| EditError::Invalid(format!("no item {} on that track", id.0)))?;
+                Edit::PutItem { track, index: k, item: Box::new(items.remove(k)) }
+            }
+            Edit::PutSlot { owner, index, mut slot } => {
+                let chain = match owner {
+                    Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx,
+                    None => &mut p.master.fx,
+                };
+                if slot.id == 0 {
+                    slot.id = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+                }
+                let old = chain.iter().position(|s| s.id == slot.id).map(|k| (k, chain.remove(k)));
+                if let Some((_, was)) = &old
+                    && let (Some(o), Some(n)) = (&was.plugin, slot.plugin.as_mut())
+                    && o.id == n.id
+                {
+                    n.instance = o.instance;
+                }
+                let id = slot.id;
+                chain.insert(index.min(chain.len()), *slot);
+                match old {
+                    Some((k, was)) => Edit::PutSlot { owner, index: k, slot: Box::new(was) },
+                    None => Edit::DropSlot { owner, id },
+                }
+            }
+            Edit::DropSlot { owner, id } => {
+                let chain = match owner {
+                    Some(t) => &mut p.track_mut(t).ok_or(EditError::NoTrack(t))?.fx,
+                    None => &mut p.master.fx,
+                };
+                let k = chain.iter().position(|s| s.id == id).ok_or_else(|| EditError::Invalid(format!("no effect {id} in that chain")))?;
+                Edit::PutSlot { owner, index: k, slot: Box::new(chain.remove(k)) }
+            }
+            Edit::SetMarkers { mut markers } => {
+                markers.sort_by(|a, b| a.position.total_cmp(&b.position));
+                Edit::SetMarkers { markers: std::mem::replace(&mut p.markers, markers) }
+            }
+            Edit::SetLoop { range } => {
+                let range = (range.0.max(0.0), range.1.max(range.0.max(0.0)));
+                Edit::SetLoop { range: std::mem::replace(&mut p.loop_range, range) }
             }
             Edit::SetKey { key, snap } => {
                 let old = Edit::SetKey { key: p.key, snap: p.key_snap };
