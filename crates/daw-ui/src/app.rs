@@ -1725,6 +1725,11 @@ pub fn run(options: Options) {
                     let top = m.add(3500.0).unwrap();
                     m.bands[top] = daw_core::fx::SatBand { style: SatStyle::Tape, drive_db: 6.0, tone: 0.3, mix: 0.7, ..m.bands[top] };
                     s.sat_band = Some(mid);
+                    let lfo = fx[0].modulation.add(daw_core::modulation::SourceKind::new("LFO").unwrap()).unwrap();
+                    fx[0].modulation.connect(lfo, 0, daw_core::modulation::ModTarget::Param((5 + daw_core::fx::SAT_BAND_PARAMS * mid) as u16));
+                    if let Some(sl) = fx[0].modulation.slots.last_mut() {
+                        sl.amount = 0.2;
+                    }
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),

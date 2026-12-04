@@ -318,7 +318,7 @@ FabFilter's modulation system, for any built-in effect.
 * Slots: a source to any parameter, or to another slot's amount or a source's own parameter, with an amount from −100% to 100%, on and off. Up to 50 slots and 16 sources per effect.
 * The editor: a strip of sources under each editor's cards, dragged onto a dial or display handle to connect, rings on modulated dials showing their range live, and a slot list per target.
 * Exit: modulation lives on the effect's slot and changes through `Edit::SetFx`, sources run every 32 frames on the audio thread without allocating, and an LFO on a dial is heard and shown.
-* Status: done for dials. `daw_core::modulation` holds the sources and slots on each `FxSlot`, so the `edit` schema carries them. `daw_dsp::modulate::Modulator` runs the sources every 32 frames inside `Fx::run_block`, fed the track's MIDI and the song position, and reconfigures the effect only when the modulated settings change; the effect keeps its own settings apart, so automation and editing still see them. Modulation edits ride a `Mix` like any other setting, with new modulators built off the audio thread and swapped in carrying the running state. The editor puts a row of sources under the display, each opening its panel in place of the cards (the LFO's step editor, the envelope's shape, the follower, MIDI and XY pad) with its targets, amounts and on switches. Display handles don't take drops yet.
+* Status: done for dials. `daw_core::modulation` holds the sources and slots on each `FxSlot`, so the `edit` schema carries them. `daw_dsp::modulate::Modulator` runs the sources every 32 frames inside `Fx::run_block`, fed the track's MIDI and the song position, and reconfigures the effect only when the modulated settings change; the effect keeps its own settings apart, so automation and editing still see them. Modulation edits ride a `Mix` like any other setting, with new modulators built off the audio thread and swapped in carrying the running state. The editor puts a row of sources under the display, each opening its panel in place of the cards (the LFO's step editor, the envelope's shape, the follower, MIDI and XY pad) with its targets, amounts and on switches. The saturation's and EQ's display handles take drops too.
 
 ### Phase 13: Delay to Timeless 3
 * Two delay lines, left and right, a base time free from 5 ms or synced with dotted and triplet offsets, the right or left up to 400% of it, tap tempo, and tape (pitch bends as time moves) or stretch (pitch holds) reading.
@@ -372,7 +372,7 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 * The styles grow to Saturn's families: tube, tape, amp, transformer and saturation in subtle to extreme versions, with smudge, breakdown, foldback, rectify and destroy.
 * Feedback with its frequency per band, crossover slopes from 6 to 48 dB/oct, stereo or mid/side channel mode, drive balance, linear phase, and good (8x) or superb (32x) quality.
 * Modulation through Phase 12.
-* Status: stages 1 and 2 done: style families, feedback, slopes, channel mode, drive balance, linear phase and quality to 32x. Still to come: modulation.
+* Status: done. Every dial is a modulation target through Phase 12, and the display's band handles take dropped sources for their drive and show its reach.
 
 ## Risks
 

@@ -465,6 +465,11 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     }))
     .collect::<Vec<_>>();
     let shown = display(s, "fx-display", [w, h], range, if range > 12.0 { 6.0 } else { 3.0 }, layers)
+        .on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: PointerEvent, _: &mut Tx| {
+            let Some(i) = read::<Eq>(s, owner, slot).and_then(|e| hit(&e, p.x, p.y, p.w, p.h, s.eq_range)) else { return };
+            s.eq_band = Some(i);
+            super::modulation::connect(s, owner, slot, *d, daw_core::modulation::ModTarget::Param((3 * i + 1) as u16));
+        })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
         .on_wheel(move |s: &mut State, ev: WheelEvent, _| wheel(s, ev, owner, slot))
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {

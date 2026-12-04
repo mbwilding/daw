@@ -385,7 +385,7 @@ pub fn with_modulation<T>(view: ModView, f: impl FnOnce() -> T) -> T {
 }
 
 /// Where each slot moving `target` takes it, as (colour, amount, live offset) in normalised units.
-fn rings(owner: Option<TrackId>, slot: usize, target: daw_core::modulation::ModTarget) -> Vec<(Color, f32, f32, bool)> {
+pub(crate) fn rings(owner: Option<TrackId>, slot: usize, target: daw_core::modulation::ModTarget) -> Vec<(Color, f32, f32, bool)> {
     MODS.with(|v| {
         let v = v.borrow();
         let Some(v) = v.as_ref().filter(|v| v.owner == owner && v.slot == slot) else { return Vec::new() };

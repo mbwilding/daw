@@ -219,6 +219,27 @@ fn bands_shape(m: &Saturation, selected: Option<usize>, w: f32, h: f32) -> Shape
     sh
 }
 
+/// Each modulated band's drive: a bar for how far its sources can take it and a dot where it is.
+fn moving(m: &Saturation, owner: Option<TrackId>, slot: usize, w: f32, h: f32) -> Shape {
+    let (spans, n) = m.spans();
+    let drive_param = Builtin::Saturation(*m).params()[GLOBALS];
+    let reach = drive_param.max - drive_param.min;
+    let mut sh = Shape::new();
+    for (k, &(i, lo, hi)) in spans[..n].iter().enumerate() {
+        let x0 = if k == 0 { 0.0 } else { fxkit::freq_x(lo, w) };
+        let x1 = if k + 1 == n { w } else { fxkit::freq_x(hi, w) };
+        let drive = m.bands[i].drive_db;
+        for (j, (c, amount, live, bipolar)) in fxkit::rings(owner, slot, drive_target(i)).into_iter().enumerate() {
+            let x = (x0 + x1) / 2.0 + 14.0 + 7.0 * j as f32;
+            let from = if bipolar { drive - amount * reach } else { drive };
+            let (a, b) = (drive_y(drive + amount * reach, h), drive_y(from, h));
+            sh = sh.rect([x - 1.5, a.min(b), 3.0, (a - b).abs()], c.alpha(0.45));
+            sh = circle(sh, [x, drive_y(drive + live * reach, h)], 3.5, c);
+        }
+    }
+    sh
+}
+
 fn labels(m: &Saturation, w: f32, h: f32) -> Vec<El> {
     let (spans, n) = m.spans();
     let scale = [0.0f32, 12.0, 24.0, 36.0].map(|d| text(if d == 0.0 { "0".to_string() } else { format!("+{d:.0}") }).font(SCALE).color(GHOST()).absolute(w - 22.0, drive_y(d, h) - 11.0));
@@ -290,16 +311,29 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) ->
     controls([head, group("Band", dials), group("Feedback", ring), global])
 }
 
-const HINT: &str = "Double-click to split a band · drag a band up and down for drive, a crossover to move it · scroll for drive, Ctrl for mix, Alt for dynamics · hold Alt to listen to a band · right-click for its style · Tab picks a band, arrows move it";
+/// Band `i`'s drive, as a modulation target.
+fn drive_target(i: usize) -> daw_core::modulation::ModTarget {
+    daw_core::modulation::ModTarget::Param((GLOBALS + PER * i) as u16)
+}
+
+const HINT: &str = "Drop a modulation source on a band to move its drive · Double-click to split a band · drag a band up and down for drive, a crossover to move it · scroll for drive, Ctrl for mix, Alt for dynamics · hold Alt to listen to a band · right-click for its style · Tab picks a band, arrows move it";
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
     let [w, _] = s.lives.fx_size.get();
     let h = fxkit::display_h(s);
     let selected = s.sat_band.filter(|&i| i < SAT_BANDS && m.bands[i].used);
     let shown_band = selected.unwrap_or_else(|| m.spans().0[0].0);
-    let mut layers = vec![canvas(bands_shape(m, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
+    let mut layers = vec![
+        canvas(bands_shape(m, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h),
+        canvas(moving(m, owner, slot, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h),
+    ];
     layers.extend(labels(m, w, h));
     let shown = display(s, "fx-display", [w, h], 18.0, f32::INFINITY, layers)
+        .on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: PointerEvent, _: &mut Tx| {
+            let Some(i) = read::<Saturation>(s, owner, slot).and_then(|m| m.band_at(fxkit::x_freq(p.x, p.w))) else { return };
+            s.sat_band = Some(i);
+            super::modulation::connect(s, owner, slot, *d, drive_target(i));
+        })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .focusable(true)
@@ -382,5 +416,14 @@ mod tests {
         let m = read::<Saturation>(&s, id, 0).unwrap();
         assert_eq!(m.spans().1, 2);
         assert_eq!(s.sat_band, None);
+    }
+
+    #[test]
+    fn a_band_handle_modulates_that_band_drive() {
+        let m = Saturation::default();
+        for i in 0..SAT_BANDS {
+            let daw_core::modulation::ModTarget::Param(k) = drive_target(i) else { panic!() };
+            assert_eq!(Builtin::Saturation(m).params()[k as usize].name, format!("Band {} Drive", i + 1));
+        }
     }
 }
