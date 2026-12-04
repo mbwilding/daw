@@ -1811,11 +1811,55 @@ pub struct SatBand {
     pub placement: Placement,
     #[serde(default, skip_serializing_if = "is_false")]
     pub solo: bool,
+    /// How much of the band's output goes back into it, through a band pass at
+    /// `feedback_freq`, so it rings there.
+    #[serde(default)]
+    pub feedback: f32,
+    #[serde(default = "thousand")]
+    pub feedback_freq: f32,
+}
+
+fn thousand() -> f32 {
+    1000.0
 }
 
 impl Default for SatBand {
     fn default() -> Self {
-        SatBand { used: false, on: true, style: SatStyle::Smooth, low: 10.0, drive_db: 0.0, dynamics: 0.0, tone: 0.0, mix: 1.0, level_db: 0.0, placement: Placement::Stereo, solo: false }
+        SatBand {
+            used: false,
+            on: true,
+            style: SatStyle::Smooth,
+            low: 10.0,
+            drive_db: 0.0,
+            dynamics: 0.0,
+            tone: 0.0,
+            mix: 1.0,
+            level_db: 0.0,
+            placement: Placement::Stereo,
+            solo: false,
+            feedback: 0.0,
+            feedback_freq: 1000.0,
+        }
+    }
+}
+
+/// Which pair of channels the saturation bends apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SatChannels {
+    #[default]
+    Stereo,
+    MidSide,
+}
+
+impl SatChannels {
+    pub const ALL: [SatChannels; 2] = [SatChannels::Stereo, SatChannels::MidSide];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SatChannels::Stereo => "Left and right",
+            SatChannels::MidSide => "Mid and side",
+        }
     }
 }
 
@@ -1852,11 +1896,35 @@ pub struct Saturation {
     pub bands: [SatBand; SAT_BANDS],
     #[serde(default)]
     pub oversampling: Oversampling,
+    /// How steeply the bands' edges fall away.
+    #[serde(default)]
+    pub slope: MbSlope,
+    #[serde(default)]
+    pub channels: SatChannels,
+    /// Moves up to 12 dB of drive from the first channel (left or mid) to the second (right
+    /// or side), or back when below 0.
+    #[serde(default)]
+    pub balance: f32,
+    /// Split the bands with linear phase filters, at the cost of some delay.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub linear: bool,
 }
 
 impl Default for Saturation {
     fn default() -> Self {
-        Saturation { drive_db: 9.0, tone: 0.5, mix: 1.0, output_db: 0.0, input_db: 0.0, bands: first_band(), oversampling: Oversampling::Off }
+        Saturation {
+            drive_db: 9.0,
+            tone: 0.5,
+            mix: 1.0,
+            output_db: 0.0,
+            input_db: 0.0,
+            bands: first_band(),
+            oversampling: Oversampling::Off,
+            slope: MbSlope::Db24,
+            channels: SatChannels::Stereo,
+            balance: 0.0,
+            linear: false,
+        }
     }
 }
 
@@ -2052,17 +2120,20 @@ const DE_ESSER: [Param; 7] = [
     LINK,
     p("Release", 5.0, 500.0, 60.0, Unit::Ms, true),
 ];
-const SAT_BAND: [Param; 6] = [
+pub const SAT_BAND_PARAMS: usize = 8;
+const SAT_BAND: [Param; SAT_BAND_PARAMS] = [
     p("Drive", -12.0, 36.0, 0.0, Unit::Db, false),
     p("Dynamics", -1.0, 1.0, 0.0, Unit::Percent, false),
     p("Tone", -1.0, 1.0, 0.0, Unit::Percent, false),
     p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false),
     p("Level", -24.0, 24.0, 0.0, Unit::Db, false),
     p("Low", 10.0, 30_000.0, 10.0, Unit::Hz, true),
+    p("Feedback", 0.0, 1.0, 0.0, Unit::Percent, false),
+    p("Feedback freq", 20.0, 20_000.0, 1000.0, Unit::Hz, true),
 ];
 static SATURATION: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     let mut v = vec![p("Drive", 0.0, 36.0, 9.0, Unit::Db, false), p("Tone", 0.0, 1.0, 0.5, Unit::Percent, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), p("Output", -24.0, 12.0, 0.0, Unit::Db, false), INPUT];
-    v.extend(banded(SAT_BANDS, &SAT_BAND, &[]));
+    v.extend(banded(SAT_BANDS, &SAT_BAND, &[p("Balance", -1.0, 1.0, 0.0, Unit::Percent, false)]));
     v
 });
 
@@ -2151,7 +2222,7 @@ impl Builtin {
             Builtin::Eq(e) => e.phase as u32 | (e.resolution as u32) << 2 | (e.spectral() as u32) << 5,
             Builtin::Multiband(m) => m.phase as u32 | (m.resolution as u32) << 2 | (m.oversampling as u32) << 6,
             Builtin::Limiter(l) => l.true_peak as u32 | (l.oversampling as u32) << 1,
-            Builtin::Saturation(s) => s.oversampling as u32,
+            Builtin::Saturation(s) => s.oversampling as u32 | (s.linear as u32) << 3,
             Builtin::Gate(g) => g.oversampling as u32,
             Builtin::DeEsser(d) => d.oversampling as u32,
             _ => 0,
@@ -2294,9 +2365,10 @@ impl Builtin {
             Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link, &mut l.release_link].into_iter().nth(i),
             Builtin::Saturation(s) => match i.checked_sub(5) {
                 None => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db, &mut s.input_db].into_iter().nth(i),
+                Some(j) if j == SAT_BANDS * SAT_BAND_PARAMS => Some(&mut s.balance),
                 Some(j) => {
-                    let b = s.bands.get_mut(j / 6)?;
-                    [&mut b.drive_db, &mut b.dynamics, &mut b.tone, &mut b.mix, &mut b.level_db, &mut b.low].into_iter().nth(j % 6)
+                    let b = s.bands.get_mut(j / SAT_BAND_PARAMS)?;
+                    [&mut b.drive_db, &mut b.dynamics, &mut b.tone, &mut b.mix, &mut b.level_db, &mut b.low, &mut b.feedback, &mut b.feedback_freq].into_iter().nth(j % SAT_BAND_PARAMS)
                 }
             },
             Builtin::DeEsser(d) => [&mut d.threshold_db, &mut d.range_db, &mut d.low_hz, &mut d.high_hz, &mut d.lookahead_ms, &mut d.link, &mut d.release_ms].into_iter().nth(i),

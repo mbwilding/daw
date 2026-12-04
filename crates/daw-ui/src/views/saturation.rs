@@ -3,16 +3,17 @@
 //! them. Double-click to split a band, drag a crossover to move it, right-click for a style,
 //! scroll for drive and hold Alt to listen to one band.
 
-use super::fxkit::{self, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, group, knob_group, listen, listening, picker, read, ring, second, unlisten, well};
+use super::fxkit::{self, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, group, knob_group, listen, listening, picker, read, ring, second, toggle, unlisten, well};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Oversampling, SAT_BANDS, SatFamily, SatStyle, Saturation};
+use daw_core::fx::{Builtin, MbSlope, Oversampling, SAT_BAND_PARAMS, SAT_BANDS, SatChannels, SatFamily, SatStyle, Saturation};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, row, text};
 
 const GLOBALS: usize = 5;
-const PER: usize = 6;
+const PER: usize = SAT_BAND_PARAMS;
+const BALANCE: usize = GLOBALS + PER * SAT_BANDS;
 const LOWEST: f32 = -12.0;
 const HIGHEST: f32 = 36.0;
 /// How far a steady input reaches across the curve.
@@ -258,12 +259,17 @@ fn curve_shape(m: &Saturation, i: usize, side: f32) -> Shape {
 
 fn sat_bar(owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
     let os = picker("sat-oversampling", &Oversampling::ALL, Oversampling::name, m.oversampling, None, move |s: &mut State, v| change::<Saturation>(s, owner, slot, "Oversampling", Gesture::Step, |m| m.oversampling = v));
-    bar([os], [])
+    let slope = picker("sat-slope", &MbSlope::ALL, MbSlope::name, m.slope, None, move |s: &mut State, v| change::<Saturation>(s, owner, slot, "Slope", Gesture::Step, |m| m.slope = v));
+    let channels = picker("sat-channels", &SatChannels::ALL, SatChannels::name, m.channels, None, move |s: &mut State, v| change::<Saturation>(s, owner, slot, "Channels", Gesture::Step, |m| m.channels = v));
+    let linear = toggle("sat-linear", "Linear phase", m.linear, TEAL(), "Split the bands without phase shift, at the cost of some delay", move |s: &mut State| {
+        change::<Saturation>(s, owner, slot, "Linear phase", Gesture::Step, |m| m.linear = !m.linear)
+    });
+    bar([os, slope, channels, linear], [])
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
     let b = Builtin::Saturation(*m);
-    let global = knob_group("Global", owner, slot, &b, [4, 0, 1, 2, 3]);
+    let global = knob_group("Global", owner, slot, &b, [4, 0, 1, BALANCE, 2, 3]);
     let Some(i) = s.sat_band.filter(|&i| m.bands[i].used) else {
         return controls([fxkit::no_band(HINT), global]);
     };
@@ -280,7 +286,8 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) ->
     let style = picker("sat-style", band.style.family().styles(), SatStyle::name, band.style, Some(c), pick_style);
     let head = band_head("sat", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), [family, style], []);
     let dials = fxkit::knobs_in(owner, slot, &b, (0..5).map(|k| GLOBALS + PER * i + k), c);
-    controls([head, group("Band", dials), global])
+    let ring = fxkit::knobs_in(owner, slot, &b, (6..8).map(|k| GLOBALS + PER * i + k), c);
+    controls([head, group("Band", dials), group("Feedback", ring), global])
 }
 
 const HINT: &str = "Double-click to split a band · drag a band up and down for drive, a crossover to move it · scroll for drive, Ctrl for mix, Alt for dynamics · hold Alt to listen to a band · right-click for its style · Tab picks a band, arrows move it";

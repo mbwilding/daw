@@ -129,10 +129,6 @@ fn chain(stages: &mut [Biquad], mut f: [f32; 2]) -> [f32; 2] {
 }
 
 impl Splitter {
-    pub(crate) fn configure(&mut self, edges: &[f32], rate: f32) {
-        self.configure_slope(edges, 4, rate);
-    }
-
     /// Edges falling away at `order` (1, 2, 4 or 8) times 6 dB/oct, Linkwitz–Riley from 12 up.
     pub(crate) fn configure_slope(&mut self, edges: &[f32], order: usize, rate: f32) {
         for (k, &f) in edges.iter().enumerate() {

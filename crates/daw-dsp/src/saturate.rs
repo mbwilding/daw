@@ -3,12 +3,15 @@
 //! takes a tilt and a dry mix. With one smooth band it is exactly the saturation that came
 //! before it had bands.
 
+use crate::biquad::{Biquad, Shape};
 use crate::db;
-use crate::detect::{split, to_db};
+use crate::detect::{Lookahead, split, to_db};
 use crate::dynamics::tanh;
+use crate::fir::{self, BLOCK, Convolver, Designer, Kernel, Morph};
 use crate::multiband::{SEGMENTS, Splitter};
 use crate::oversample::Oversampler;
-use daw_core::fx::{Oversampling, Placement, SAT_BANDS, SatBand, SatStyle, Saturation};
+use daw_core::fx::{Oversampling, Placement, Resolution, SAT_BANDS, SatBand, SatChannels, SatStyle, Saturation};
+use rustfft::num_complex::Complex32 as C;
 
 /// The bits a bit crushed band keeps, as a step size, for a drive in dB.
 fn crush_step(drive_db: f32) -> f32 {
@@ -116,10 +119,22 @@ struct Band {
     held: [f32; 2],
     count: f32,
     q: f32,
+    feedback: f32,
+    ring: Biquad,
+    last: [f32; 2],
+    /// Each channel's share of the drive, from the balance.
+    gains: [f32; 2],
+    mid_side: bool,
 }
 
 impl Band {
-    fn configure(&mut self, b: &SatBand, global_db: f32, rate: f32) {
+    fn configure(&mut self, b: &SatBand, s: &Saturation, rate: f32) {
+        self.feedback = b.feedback.clamp(0.0, 0.95);
+        self.ring.set(Shape::BandPass, b.feedback_freq.clamp(20.0, rate * 0.45), 1.5, 0.0, rate);
+        let balance = s.balance.clamp(-1.0, 1.0) * 12.0;
+        self.gains = [db(-balance), db(balance)];
+        self.mid_side = s.channels == SatChannels::MidSide;
+        let global_db = s.drive_db;
         self.on = b.on;
         self.style = b.style;
         self.drive_db = global_db + b.drive_db;
@@ -157,6 +172,23 @@ impl Band {
         }
         self.hold = 1.0 + heat * heat * 63.0 * rate / 48_000.0;
         self.q = crush_step(self.drive_db);
+    }
+
+    /// The band's part of the sound through its channel pair, drive balance and feedback.
+    #[inline]
+    fn run(&mut self, x: [f32; 2]) -> [f32; 2] {
+        let mut w = if self.mid_side { [(x[0] + x[1]) * 0.5, (x[0] - x[1]) * 0.5] } else { x };
+        for c in 0..2 {
+            if self.feedback > 0.0 {
+                w[c] += self.feedback * self.ring.tick(c, self.last[c]);
+            }
+            w[c] *= self.gains[c];
+        }
+        let y = self.bend(w);
+        if self.feedback > 0.0 {
+            self.last = y;
+        }
+        if self.mid_side { [y[0] + y[1], y[0] - y[1]] } else { y }
     }
 
     /// The band's part of the sound, bent.
@@ -219,9 +251,96 @@ impl Band {
     }
 }
 
+/// The bands split with linear phase filters, at the base rate.
+struct Linear {
+    conv: Convolver,
+    design: Designer,
+    sets: Morph<[Kernel; SAT_BANDS]>,
+    out: [Vec<[f32; 2]>; SAT_BANDS],
+    alt: Vec<[f32; 2]>,
+    shape: Vec<C>,
+    freqs: Vec<f32>,
+    /// The dry sound, delayed to meet the bands.
+    dry: Lookahead,
+    /// The spans and order the kernels were made for.
+    made: ([(usize, f32, f32); SAT_BANDS], usize, usize),
+}
+
+impl Linear {
+    fn new(rate: f32, extra: usize) -> Box<Linear> {
+        let len = fir::taps(Resolution::Medium, rate);
+        let design = Designer::new(len, len / 2);
+        let parts = design.parts();
+        let set = || std::array::from_fn(|_| Kernel::new(parts));
+        let latency = BLOCK + design.delay();
+        let mut dry = Lookahead::frames(latency + extra);
+        dry.set_len(latency + extra);
+        Box::new(Linear {
+            conv: Convolver::new(parts),
+            sets: Morph::new(set(), set()),
+            out: std::array::from_fn(|_| vec![[0.0; 2]; BLOCK]),
+            alt: vec![[0.0; 2]; BLOCK],
+            shape: vec![C::default(); design.bins()],
+            freqs: (0..design.bins()).map(|i| design.freq(i, rate)).collect(),
+            dry,
+            made: ([(0, 0.0, 0.0); SAT_BANDS], 0, 0),
+            design,
+        })
+    }
+
+    fn latency(&self) -> usize {
+        BLOCK + self.design.delay()
+    }
+
+    fn configure(&mut self, spans: &[(usize, f32, f32)], order: usize, rate: f32) {
+        let mut key = ([(0, 0.0, 0.0); SAT_BANDS], spans.len(), order);
+        key.0[..spans.len()].copy_from_slice(spans);
+        if key == self.made {
+            return;
+        }
+        self.made = key;
+        let kernels = self.sets.next();
+        let low = |f: f32, edge: f32| 1.0 / (1.0 + (f / edge.clamp(10.0, rate * 0.45)).powi(order as i32));
+        for j in 0..spans.len() {
+            for (s, &f) in self.shape.iter_mut().zip(&self.freqs) {
+                let left = spans[..j].iter().map(|sp| 1.0 - low(f, sp.2)).product::<f32>();
+                *s = C::new(if j + 1 < spans.len() { left * low(f, spans[j].2) } else { left }, 0.0);
+            }
+            self.design.design(&self.shape, &mut kernels[j]);
+        }
+    }
+
+    /// Take in a frame; hand back the delayed dry sound and each band's part.
+    #[inline]
+    fn split(&mut self, x: [f32; 2], n: usize, segs: &mut [[f32; 2]; SEGMENTS]) -> [f32; 2] {
+        let at = self.conv.fill();
+        for (j, seg) in segs.iter_mut().enumerate().take(n) {
+            *seg = self.out[j][at];
+        }
+        let dry = self.dry.push(x);
+        if self.conv.push(x) {
+            let (cur, next) = self.sets.step();
+            for j in 0..n {
+                match next {
+                    Some(next) => {
+                        self.conv.mono(&cur[j], &mut self.alt);
+                        self.conv.mono(&next[j], &mut self.out[j]);
+                        fir::crossfade(&self.alt, &mut self.out[j]);
+                    }
+                    None => self.conv.mono(&cur[j], &mut self.out[j]),
+                }
+            }
+        }
+        dry
+    }
+}
+
 pub struct SaturationFx {
     os: Option<Oversampler>,
     splitter: Splitter,
+    /// Linear phase splitting, with an oversampler for each band when oversampling.
+    linear: Option<Box<Linear>>,
+    band_os: Vec<Oversampler>,
     /// The band each segment belongs to, low to high.
     owners: [usize; SAT_BANDS],
     count: usize,
@@ -236,12 +355,16 @@ pub struct SaturationFx {
 }
 
 impl SaturationFx {
-    /// A saturation built for `s`'s oversampling, which it keeps: another factor needs another.
+    /// A saturation built for `s`'s oversampling and phase, which it keeps: others need another.
     pub fn new(s: &Saturation, rate: f32) -> Self {
-        let os = (s.oversampling != Oversampling::Off).then(|| Oversampler::new(s.oversampling.factor()));
+        let factor = (s.oversampling != Oversampling::Off).then(|| s.oversampling.factor());
+        let band_os: Vec<Oversampler> = if s.linear { factor.map(|f| (0..SAT_BANDS).map(|_| Oversampler::new(f)).collect()).unwrap_or_default() } else { Vec::new() };
+        let extra = band_os.first().map_or(0, Oversampler::latency);
         let mut fx = SaturationFx {
-            os,
+            os: factor.filter(|_| !s.linear).map(Oversampler::new),
             splitter: Splitter::default(),
+            linear: s.linear.then(|| Linear::new(rate, extra)),
+            band_os,
             owners: [0; SAT_BANDS],
             count: 0,
             bands: [Band::default(); SAT_BANDS],
@@ -258,75 +381,116 @@ impl SaturationFx {
     }
 
     pub fn latency(&self) -> usize {
-        self.os.as_ref().map_or(0, |o| o.latency())
+        match &self.linear {
+            Some(lin) => lin.latency() + self.band_os.first().map_or(0, Oversampler::latency),
+            None => self.os.as_ref().map_or(0, |o| o.latency()),
+        }
     }
 
-    pub fn configure(&mut self, s: &Saturation, rate: f32) {
-        let rate = rate * self.os.as_ref().map_or(1, |o| o.factor()) as f32;
+    pub fn configure(&mut self, s: &Saturation, base: f32) {
+        let factor = self.os.as_ref().or(self.band_os.first()).map_or(1, |o| o.factor());
+        let rate = base * factor as f32;
         let (spans, n) = s.spans();
         let mut edges = [0.0; SAT_BANDS];
         for (k, &(i, _, _)) in spans[..n].iter().enumerate() {
             self.owners[k] = i;
             if k > 0 {
-                edges[k - 1] = spans[k].1.clamp(10.0, rate * 0.45);
+                edges[k - 1] = spans[k].1.clamp(10.0, base * 0.45);
             }
         }
         self.count = n;
-        self.splitter.configure(&edges[..n.saturating_sub(1)], rate);
+        let order = s.slope.order();
+        match self.linear.as_mut() {
+            Some(lin) => lin.configure(&spans[..n], order, base),
+            None => self.splitter.configure_slope(&edges[..n.saturating_sub(1)], order, rate),
+        }
         for (band, b) in self.bands.iter_mut().zip(&s.bands) {
-            band.configure(b, s.drive_db, rate);
+            band.configure(b, s, rate);
         }
         self.solo = s.soloed();
         self.tilt = (s.tone - 0.5) * 0.8;
         self.mix = s.mix;
         self.out = db(s.output_db);
-        self.lp = 1.0 - (-std::f32::consts::TAU * 1000.0 / rate).exp();
+        self.lp = 1.0 - (-std::f32::consts::TAU * 1000.0 / base).exp();
+    }
+
+    /// What segment `k` adds to the wet sound.
+    #[inline]
+    fn part(&mut self, k: usize, seg: [f32; 2]) -> [f32; 2] {
+        let i = self.owners[k];
+        if self.solo.is_some_and(|s| s != i) {
+            return [0.0; 2];
+        }
+        let band = &mut self.bands[i];
+        if !band.on {
+            return seg;
+        }
+        let (work, rest) = split(band.placement, seg);
+        let y = band.run(work);
+        std::array::from_fn(|c| rest[c] + (work[c] * (1.0 - band.mix) + y[c] * band.mix) * band.level)
+    }
+
+    /// The wet sound toned and mixed with the dry.
+    #[inline]
+    fn finish(&mut self, x: [f32; 2], wet: [f32; 2], lp: f32) -> [f32; 2] {
+        std::array::from_fn(|c| {
+            self.low[c] += lp * (wet[c] - self.low[c]);
+            let high = wet[c] - self.low[c];
+            let toned = self.low[c] * (1.0 - self.tilt) + high * (1.0 + self.tilt);
+            (x[c] * (1.0 - self.mix) + toned * self.mix) * self.out
+        })
     }
 
     #[inline]
-    fn frame(&mut self, x: [f32; 2]) -> [f32; 2] {
+    fn frame(&mut self, x: [f32; 2], lp: f32) -> [f32; 2] {
         self.splitter.split(x, &mut self.segs);
         let mut wet = [0.0f32; 2];
         for k in 0..self.count {
-            let i = self.owners[k];
-            if self.solo.is_some_and(|s| s != i) {
-                continue;
-            }
-            let seg = self.segs[k];
-            let band = &mut self.bands[i];
-            if !band.on {
-                wet = [wet[0] + seg[0], wet[1] + seg[1]];
-                continue;
-            }
-            let (work, rest) = split(band.placement, seg);
-            let y = band.bend(work);
-            for c in 0..2 {
-                wet[c] += rest[c] + (work[c] * (1.0 - band.mix) + y[c] * band.mix) * band.level;
-            }
+            let p = self.part(k, self.segs[k]);
+            wet = [wet[0] + p[0], wet[1] + p[1]];
         }
-        let mut out = [0.0; 2];
-        for c in 0..2 {
-            self.low[c] += self.lp * (wet[c] - self.low[c]);
-            let high = wet[c] - self.low[c];
-            let toned = self.low[c] * (1.0 - self.tilt) + high * (1.0 + self.tilt);
-            out[c] = (x[c] * (1.0 - self.mix) + toned * self.mix) * self.out;
-        }
-        out
+        self.finish(x, wet, lp)
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
+        if let Some(mut lin) = self.linear.take() {
+            let mut band_os = std::mem::take(&mut self.band_os);
+            for f in buf.as_chunks_mut::<2>().0 {
+                let dry = lin.split(*f, self.count, &mut self.segs);
+                let mut wet = [0.0f32; 2];
+                for k in 0..self.count {
+                    let seg = self.segs[k];
+                    let p = match band_os.get_mut(k) {
+                        Some(os) => {
+                            for v in os.up(seg).iter_mut() {
+                                *v = self.part(k, *v);
+                            }
+                            os.down()
+                        }
+                        None => self.part(k, seg),
+                    };
+                    wet = [wet[0] + p[0], wet[1] + p[1]];
+                }
+                *f = self.finish(dry, wet, self.lp);
+            }
+            self.band_os = band_os;
+            self.linear = Some(lin);
+            return;
+        }
+        let factor = self.os.as_ref().map_or(1, |o| o.factor()) as f32;
+        let lp = if factor > 1.0 { 1.0 - (1.0 - self.lp).powf(1.0 / factor) } else { self.lp };
         for f in buf.as_chunks_mut::<2>().0 {
             let x = *f;
             *f = match self.os.take() {
                 Some(mut os) => {
                     for v in os.up(x).iter_mut() {
-                        *v = self.frame(*v);
+                        *v = self.frame(*v, lp);
                     }
                     let y = os.down();
                     self.os = Some(os);
                     y
                 }
-                None => self.frame(x),
+                None => self.frame(x, lp),
             };
         }
     }
@@ -374,6 +538,72 @@ mod tests {
         let dry = buf.clone();
         SaturationFx::new(&s, RATE).process(&mut buf);
         assert!((rms(&buf[4800..]) - rms(&dry[4800..])).abs() < 0.01, "{} vs {}", rms(&buf[4800..]), rms(&dry[4800..]));
+    }
+
+    #[test]
+    fn every_slope_and_linear_phase_sum_back_flat() {
+        for linear in [false, true] {
+            for slope in daw_core::fx::MbSlope::ALL {
+                let mut s = Saturation { drive_db: 0.0, slope, linear, ..Saturation::default() };
+                s.bands[0].style = SatStyle::HardClip;
+                s.add(300.0).unwrap();
+                s.add(3000.0).unwrap();
+                let mut fx = SaturationFx::new(&s, RATE);
+                let mut buf = sine(1000.0, 0.25, 24_000);
+                let dry = buf.clone();
+                fx.process(&mut buf);
+                let (a, b) = (rms(&buf[2 * 12_000..]), rms(&dry[2 * 12_000..]));
+                assert!((a - b).abs() < 0.01, "{slope:?} linear {linear}: {a} vs {b}");
+                if linear {
+                    let lag = 2 * fx.latency();
+                    let worst = buf[2 * 12_000..].iter().zip(&dry[2 * 12_000 - lag..]).map(|(y, x)| (y - x).abs()).fold(0.0, f32::max);
+                    assert!(worst < 0.01, "{slope:?} linear phase only delays: {worst}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn linear_phase_oversampling_stays_in_step() {
+        let mut s = Saturation { drive_db: 0.0, linear: true, oversampling: Oversampling::X4, ..Saturation::default() };
+        s.bands[0].style = SatStyle::HardClip;
+        s.add(1000.0).unwrap();
+        let mut fx = SaturationFx::new(&s, RATE);
+        let mut buf = sine(500.0, 0.25, 24_000);
+        let dry = buf.clone();
+        fx.process(&mut buf);
+        let lag = 2 * fx.latency();
+        let worst = buf[2 * 12_000..].iter().zip(&dry[2 * 12_000 - lag..]).map(|(y, x)| (y - x).abs()).fold(0.0, f32::max);
+        assert!(worst < 0.02, "{worst}");
+    }
+
+    #[test]
+    fn feedback_rings_at_its_frequency() {
+        let level = |feedback: f32| {
+            let mut s = Saturation { drive_db: 0.0, ..Saturation::default() };
+            s.bands[0] = SatBand { feedback, feedback_freq: 3000.0, ..s.bands[0] };
+            let mut buf = sine(3000.0, 0.02, 24_000);
+            SaturationFx::new(&s, RATE).process(&mut buf);
+            rms(&buf[2 * 12_000..])
+        };
+        let (off, on) = (level(0.0), level(0.8));
+        assert!(on > off * 2.0, "{off} then {on}");
+        assert!(on < 2.0, "it stays bounded: {on}");
+    }
+
+    #[test]
+    fn mid_side_and_balance_choose_what_is_driven() {
+        let out = |channels: SatChannels| {
+            let mut s = Saturation { drive_db: 12.0, channels, balance: 1.0, ..Saturation::default() };
+            s.bands[0].style = SatStyle::HardClip;
+            let mut buf = sine(440.0, 0.5, 4800);
+            SaturationFx::new(&s, RATE).process(&mut buf);
+            buf
+        };
+        let stereo = out(SatChannels::Stereo);
+        assert!(stereo.chunks(2).any(|f| (f[0] - f[1]).abs() > 0.1), "the right is driven harder than the left");
+        let ms = out(SatChannels::MidSide);
+        assert!(ms.chunks(2).all(|f| (f[0] - f[1]).abs() < 1e-5), "a mono sound has no side to drive");
     }
 
     #[test]

@@ -826,7 +826,7 @@ fn band_label(name: &'static str) -> (Option<&'static str>, &'static str) {
 
 /// Which parameters of a built-in have dials here: the bands not in use are left out.
 fn shown_params(b: &daw_core::fx::Builtin) -> Vec<usize> {
-    use daw_core::fx::{Builtin, DELAY_FILTER_START, DELAY_TAP_START, EQ_DYN_PARAMS, REVERB_DECAY_START, REVERB_POST_START};
+    use daw_core::fx::{Builtin, DELAY_FILTER_START, DELAY_TAP_START, EQ_DYN_PARAMS, REVERB_DECAY_START, REVERB_POST_START, SAT_BAND_PARAMS, SAT_BANDS};
     let n = b.params().len();
     let keep = |i: usize| match b {
         Builtin::Eq(e) => {
@@ -841,7 +841,7 @@ fn shown_params(b: &daw_core::fx::Builtin) -> Vec<usize> {
             }
         }
         Builtin::Multiband(m) => i >= m.bands.len() * 12 || m.bands[i / 12].used && (i % 12 < 10 || m.bands[i / 12].free),
-        Builtin::Saturation(s) => i < 5 || s.bands.get((i - 5) / 6).is_some_and(|b| b.used),
+        Builtin::Saturation(s) => !(5..5 + SAT_BANDS * SAT_BAND_PARAMS).contains(&i) || s.bands.get((i - 5) / SAT_BAND_PARAMS).is_some_and(|b| b.used),
         Builtin::Delay(d) if i >= DELAY_FILTER_START => d.filters.get((i - DELAY_FILTER_START) / 4).is_some_and(|f| f.used),
         Builtin::Delay(d) if i >= DELAY_TAP_START => d.taps.get((i - DELAY_TAP_START) / 3).is_some_and(|t| t.used),
         Builtin::Reverb(r) if i >= REVERB_POST_START => r.post.get((i - REVERB_POST_START) / 3).is_some_and(|b| b.used),

@@ -159,6 +159,9 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
                 pick!(w, SAT_STYLE_NAMES[k], SatStyle, band.style);
             }
             pick!(w, "Oversampling", Oversampling, s.oversampling);
+            pick!(w, "Slope", MbSlope, s.slope);
+            pick!(w, "Channels", SatChannels, s.channels);
+            w.switch("Linear phase", &mut s.linear);
         }
         Builtin::DeEsser(d) => {
             pick!(w, "Mode", DeEssMode, d.mode);

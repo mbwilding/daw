@@ -372,7 +372,7 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 * The styles grow to Saturn's families: tube, tape, amp, transformer and saturation in subtle to extreme versions, with smudge, breakdown, foldback, rectify and destroy.
 * Feedback with its frequency per band, crossover slopes from 6 to 48 dB/oct, stereo or mid/side channel mode, drive balance, linear phase, and good (8x) or superb (32x) quality.
 * Modulation through Phase 12.
-* Status: stage 1 done: style families. Still to come: feedback, slopes, channel mode, drive balance and linear phase.
+* Status: stages 1 and 2 done: style families, feedback, slopes, channel mode, drive balance, linear phase and quality to 32x. Still to come: modulation.
 
 ## Risks
 
