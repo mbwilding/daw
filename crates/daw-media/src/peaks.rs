@@ -1,21 +1,31 @@
 /// Frames per bucket at the finest level.
 pub const BASE: usize = 64;
 
-/// Min, max and brightness of both channels together, at levels of 64, 128, 256 ... frames per
-/// bucket, so a waveform at any zoom reads from a level close to one bucket per column.
+/// Each channel's min and max, and the brightness of both together, at levels of 64, 128, 256
+/// ... frames per bucket, so a waveform at any zoom reads from a level close to one bucket per
+/// column. A bucket is `[left min, left max, right min, right max]`.
 #[derive(Clone, Debug, Default)]
 pub struct Peaks {
-    levels: Vec<Vec<[f32; 2]>>,
+    levels: Vec<Vec<[f32; 4]>>,
     bright: Vec<Vec<u8>>,
 }
 
 /// One column of a drawn waveform.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Column {
+    /// Both channels together.
     pub lo: f32,
     pub hi: f32,
+    /// The left's and the right's min and max.
+    pub sides: [[f32; 2]; 2],
     /// Roughly where the energy sits, from 0 (lows) to 1 (highs).
     pub bright: f32,
+}
+
+const EMPTY: [f32; 4] = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+
+fn merge(a: [f32; 4], b: &[f32; 4]) -> [f32; 4] {
+    [a[0].min(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].max(b[3])]
 }
 
 /// Brightness from the zero crossing rate: about 80 Hz maps to 0 and 8 kHz to 1, on a log scale.
@@ -32,7 +42,7 @@ fn brightness(crossings: usize, frames: usize, rate: u32) -> u8 {
 #[derive(Clone, Debug, Default)]
 pub struct PeaksBuilder {
     pub rate: u32,
-    base: Vec<[f32; 2]>,
+    base: Vec<[f32; 4]>,
     bright: Vec<u8>,
     seen: usize,
 }
@@ -50,7 +60,9 @@ impl PeaksBuilder {
             return;
         }
         for (l, r) in planes[0][self.seen..end].chunks(BASE).zip(planes[1][self.seen..end].chunks(BASE)) {
-            self.base.push(l.iter().chain(r).fold([f32::MAX, f32::MIN], |[lo, hi], &s| [lo.min(s), hi.max(s)]));
+            let range = |side: &[f32]| side.iter().fold([f32::MAX, f32::MIN], |[lo, hi], &s| [lo.min(s), hi.max(s)]);
+            let ([a, b], [c, d]) = (range(l), range(r));
+            self.base.push([a, b, c, d]);
             let mono = l.iter().zip(r).map(|(a, b)| a + b);
             let mut prev = 0.0f32;
             let mut crossings = 0;
@@ -79,11 +91,11 @@ impl Peaks {
     }
 
     /// Rebuild the coarser levels from the finest.
-    pub fn from_base(base: Vec<[f32; 2]>, bright: Vec<u8>) -> Self {
+    pub fn from_base(base: Vec<[f32; 4]>, bright: Vec<u8>) -> Self {
         let mut levels = vec![base];
         let mut bright = vec![bright];
         while levels.last().is_some_and(|l| l.len() > 1) {
-            let next = levels.last().unwrap().chunks(2).map(|p| p.iter().fold([f32::MAX, f32::MIN], |[lo, hi], b| [lo.min(b[0]), hi.max(b[1])])).collect();
+            let next = levels.last().unwrap().chunks(2).map(|p| p.iter().fold(EMPTY, merge)).collect();
             levels.push(next);
             let b = bright.last().unwrap().chunks(2).map(|p| (p.iter().map(|&v| v as u32).sum::<u32>() / p.len() as u32) as u8).collect();
             bright.push(b);
@@ -91,7 +103,7 @@ impl Peaks {
         Self { levels, bright }
     }
 
-    pub fn base(&self) -> &[[f32; 2]] {
+    pub fn base(&self) -> &[[f32; 4]] {
         self.levels.first().map_or(&[], Vec::as_slice)
     }
 
@@ -120,10 +132,10 @@ impl Peaks {
                 if span.is_empty() {
                     return Column::default();
                 }
-                let [lo, hi] = span.iter().fold([f32::MAX, f32::MIN], |[lo, hi], p| [lo.min(p[0]), hi.max(p[1])]);
+                let [l0, l1, r0, r1] = span.iter().fold(EMPTY, merge);
                 let tones = &bright[a.min(bright.len())..b.min(bright.len())];
                 let bright = if tones.is_empty() { 0.0 } else { tones.iter().map(|&v| v as f32).sum::<f32>() / tones.len() as f32 / 255.0 };
-                Column { lo, hi, bright }
+                Column { lo: l0.min(r0), hi: l1.max(r1), sides: [[l0, l1], [r0, r1]], bright }
             })
             .collect()
     }
@@ -157,6 +169,9 @@ mod tests {
         }
         b.feed(&so_far, true);
         assert_eq!(b.peaks().detail(0.0, 10_000.0, 50), whole.detail(0.0, 10_000.0, 50));
+        let quiet: Vec<f32> = wave.iter().map(|s| s * 0.5).collect();
+        let sides = Peaks::build(&[wave.clone(), quiet], rate).detail(0.0, 10_000.0, 1)[0];
+        assert!((sides.sides[0][1] - 2.0 * sides.sides[1][1]).abs() < 1e-3 && sides.hi == sides.sides[0][1], "each channel keeps its own peaks");
         let mut half = PeaksBuilder::new(rate);
         half.feed(&[wave[..5_000].to_vec(), wave[..5_000].to_vec()], false);
         assert_eq!(half.peaks().columns(0.0, 4_992.0, 10), whole.columns(0.0, 4_992.0, 10), "the first half draws before the rest arrives");

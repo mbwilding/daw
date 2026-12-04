@@ -676,7 +676,24 @@ pub fn strip(columns: impl IntoIterator<Item = (f32, f32, f32)>) -> Vec<[f32; 2]
 }
 
 /// The waveform for the part of `item` between `from` and `to`, as fractions of its length.
-fn waveform(peaks: &daw_media::Peaks, rate: u32, item: &Item, (from, to): (f64, f64), w: f32, h: f32, color: Color) -> Shape {
+/// What each lane of an item's waveform draws, top to bottom, as REAPER does: a stereo file's
+/// left over its right, one lane for a mono file or an item playing one channel.
+fn wave_lanes(item: &Item, channels: usize) -> Vec<fn(&daw_media::Column) -> [f32; 2]> {
+    use daw_core::ChannelMode as M;
+    let left: fn(&daw_media::Column) -> [f32; 2] = |c| c.sides[0];
+    let right: fn(&daw_media::Column) -> [f32; 2] = |c| c.sides[1];
+    let both: fn(&daw_media::Column) -> [f32; 2] = |c| [c.lo, c.hi];
+    match item.channels {
+        _ if channels < 2 => vec![both],
+        M::Normal | M::Pair(_) => vec![left, right],
+        M::Reverse => vec![right, left],
+        M::Mono => vec![both],
+        M::Left | M::Channel(_) => vec![left],
+        M::Right => vec![right],
+    }
+}
+
+fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, item: &Item, (from, to): (f64, f64), (w, h): (f32, f32), color: Color) -> Shape {
     let cols = (w.round() as usize).clamp(2, 4096);
     let rate = rate as f64;
     let peaks = match item.warp() {
@@ -686,29 +703,41 @@ fn waveform(peaks: &daw_media::Peaks, rate: u32, item: &Item, (from, to): (f64, 
             (0..cols).map(|c| peaks.detail(at(c), at(c + 1) - at(c), 1)[0]).collect()
         }
     };
-    let (mid, half, step) = (h / 2.0, h / 2.0 - 1.0, w / (cols - 1) as f32);
-    let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
-    let mut shape = Shape::new().triangles(strip(peaks.iter().enumerate().map(|(i, p)| (i as f32 * step, y(p.hi).min(y(p.lo) - 0.6), y(p.lo)))), [color]);
-    // Highs tint toward white, column by column, over the silhouette.
-    let mut run_start = 0;
-    let level = |b: f32| ((b - 0.35).max(0.0) / 0.65 * 4.0).round() as u8;
-    for i in 1..=peaks.len() {
-        let same = i < peaks.len() && level(peaks[i].bright) == level(peaks[run_start].bright);
-        if same {
-            continue;
+    let lanes = wave_lanes(item, channels);
+    let lane_h = h / lanes.len() as f32;
+    let step = w / (cols - 1) as f32;
+    let mut shape = Shape::new();
+    for (n, pick) in lanes.iter().enumerate() {
+        let (mid, half) = (lane_h * (n as f32 + 0.5), lane_h / 2.0 - 1.0);
+        let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
+        shape = shape.triangles(strip(peaks.iter().enumerate().map(|(i, p)| {
+            let [lo, hi] = pick(p);
+            (i as f32 * step, y(hi).min(y(lo) - 0.6), y(lo))
+        })), [color]);
+        // Highs tint toward white, column by column, over the silhouette.
+        let mut run_start = 0;
+        let level = |b: f32| ((b - 0.35).max(0.0) / 0.65 * 4.0).round() as u8;
+        for i in 1..=peaks.len() {
+            let same = i < peaks.len() && level(peaks[i].bright) == level(peaks[run_start].bright);
+            if same {
+                continue;
+            }
+            let k = level(peaks[run_start].bright);
+            if k > 0 {
+                let span = &peaks[run_start..i];
+                let x0 = run_start as f32 * step;
+                let column = |j: usize, p: &daw_media::Column| {
+                    let [lo, hi] = pick(p);
+                    (x0 + j as f32 * step, y(hi * 0.92), y(lo * 0.92))
+                };
+                let band = match span {
+                    [p] => strip([column(0, p), column(1, p)]),
+                    _ => strip(span.iter().enumerate().map(|(j, p)| column(j, p))),
+                };
+                shape = shape.triangles(band, [fg(0.2 * k as f32)]);
+            }
+            run_start = i;
         }
-        let k = level(peaks[run_start].bright);
-        if k > 0 {
-            let span = &peaks[run_start..i];
-            let x0 = run_start as f32 * step;
-            let column = |j: usize, p: &daw_media::Column| (x0 + j as f32 * step, y(p.hi * 0.92), y(p.lo * 0.92));
-            let band = match span {
-                [p] => strip([column(0, p), column(1, p)]),
-                _ => strip(span.iter().enumerate().map(|(j, p)| column(j, p))),
-            };
-            shape = shape.triangles(band, [fg(0.2 * k as f32)]);
-        }
-        run_start = i;
     }
     shape.view_box(w, h)
 }
@@ -818,12 +847,12 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
             let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
             let span = (a as f64 / w as f64, b as f64 / w as f64);
             let vw = (b - a).max(1.0);
-            let key = (vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), item.warp().map_or(0, |w| w.key()));
+            let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), item.warp().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels);
             let stretching = item.warp().and(item.audio_key()).and_then(|k| s.media.progress(&k));
             let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
             let item = item.clone();
-            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip.peaks, clip.rate, &item, span, vw, wave_h, tone)).absolute(a, 0.0).size(vw, wave_h))).children(stretching.map(|p| badge("Stretching…", Some(p), a)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, move || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, &item, span, (vw, wave_h), tone)).absolute(a, 0.0).size(vw, wave_h))).children(stretching.map(|p| badge("Stretching…", Some(p), a)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {
@@ -835,7 +864,7 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
                 let (a, b) = ((-x).clamp(0.0, w), (s.lives.lane_width.get() - x).clamp(0.0, w));
                 let wave = path.and_then(|p| s.media.partial(p)).filter(|_| b - a >= 1.0).map(|(peaks, rate)| {
                     let span = (a as f64 / w as f64, b as f64 / w as f64);
-                    canvas(waveform(&peaks, rate, item, span, b - a, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) })).absolute(a, 0.0).size(b - a, wave_h)
+                    canvas(waveform(&peaks, rate, 1, item, span, (b - a, wave_h), if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) })).absolute(a, 0.0).size(b - a, wave_h)
                 });
                 el().w_full().h(wave_h).children(wave).child(loading_badge(pct, a))
             }
@@ -910,8 +939,8 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
         {
             let mut one = item.clone();
             one.active_take = k;
-            let key = (vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), one.warp().map_or(0, |w| w.key()));
-            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, move || canvas(waveform(&clip.peaks, clip.rate, &one, span, vw, lane_h, tone)).absolute(a, 0.0).size(vw, lane_h)));
+            let key = ((vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), one.warp().map_or(0, |w| w.key())), one.channels.label(), clip.source_channels);
+            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, move || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, &one, span, (vw, lane_h), tone)).absolute(a, 0.0).size(vw, lane_h)));
         }
         strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(a + 4.0, 0.0));
         strip
@@ -1413,10 +1442,11 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     let lane = s.lives.lane_width.get();
     let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
     let thumbs = (image || daw_media::is_video(path)).then(|| s.thumbs.get(path)).flatten().map(|strip| thumbnails(&strip, &item, w, (a, b), wave_h, if image { 0.9 } else { 0.5 }));
+    let channels = s.media.get(path).map_or(1, |c| c.source_channels);
     let peaks = s.media.get(path).map(|c| (std::sync::Arc::new(c.peaks.clone()), c.rate)).or_else(|| s.media.partial(path)).filter(|_| !image && b - a >= 1.0);
     let wave = peaks.map(|(peaks, rate)| {
         let span = (a as f64 / w as f64, b as f64 / w as f64);
-        canvas(waveform(&peaks, rate, &item, span, b - a, wave_h, CYAN().alpha(0.8))).absolute(a, 0.0).size(b - a, wave_h)
+        canvas(waveform(&peaks, rate, channels, &item, span, (b - a, wave_h), CYAN().alpha(0.8))).absolute(a, 0.0).size(b - a, wave_h)
     });
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     exact(
@@ -1929,6 +1959,24 @@ fn others(s: &State, width: f32, grid_h: f32) -> Vec<El> {
 #[cfg(test)]
 mod snap_tests {
     use super::*;
+
+    #[test]
+    fn a_stereo_item_draws_its_left_over_its_right() {
+        use daw_core::ChannelMode as M;
+        let c = daw_media::Column { lo: -0.8, hi: 0.8, sides: [[-0.8, 0.8], [-0.2, 0.2]], bright: 0.0 };
+        let mut item = Item::audio("a.wav", 0.0, 1.0);
+        let drawn = |item: &Item, channels| wave_lanes(item, channels).iter().map(|f| f(&c)).collect::<Vec<_>>();
+        assert_eq!(drawn(&item, 2), [[-0.8, 0.8], [-0.2, 0.2]]);
+        assert_eq!(drawn(&item, 1), [[-0.8, 0.8]], "a mono file is one lane");
+        item.channels = M::Reverse;
+        assert_eq!(drawn(&item, 2), [[-0.2, 0.2], [-0.8, 0.8]]);
+        item.channels = M::Right;
+        assert_eq!(drawn(&item, 2), [[-0.2, 0.2]], "playing one channel draws that one");
+        item.channels = M::Channel(3);
+        assert_eq!(drawn(&item, 6).len(), 1);
+        item.channels = M::Pair(2);
+        assert_eq!(drawn(&item, 6).len(), 2);
+    }
 
     #[test]
     fn the_snap_step_coarsens_to_what_the_grid_shows() {

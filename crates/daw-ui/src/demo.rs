@@ -11,7 +11,9 @@ fn clip(name: &str, secs: f64, f: impl Fn(f64, &mut u32) -> f32) -> Arc<Clip> {
     let frames = (secs * RATE as f64) as usize;
     let mut seed = 0x9E37_79B9u32;
     let mono: Vec<f32> = (0..frames).map(|i| f(i as f64 / RATE as f64, &mut seed)).collect();
-    Arc::new(Clip::from_planes(PathBuf::from(format!("demo/{name}.wav")), RATE, [mono.clone(), mono]))
+    let mut c = Clip::from_planes(PathBuf::from(format!("demo/{name}.wav")), RATE, [mono.clone(), mono]);
+    c.source_channels = 1;
+    Arc::new(c)
 }
 
 fn noise(seed: &mut u32) -> f32 {

@@ -24,7 +24,7 @@ pub struct Progress<'a> {
 pub static STREAM_ABOVE_SECS: AtomicU64 = AtomicU64::new(30);
 
 const MAGIC: &[u8; 4] = b"DAWP";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// Decode a whole file into memory as stereo at `rate`. Mono is copied to both sides; channels
 /// past the second are dropped, unless `path` is a [`daw_core::project::channel_key`] that picks
@@ -105,8 +105,8 @@ fn from_cache(path: &Path, rate: u32, pcm: &Path, meta: &Path) -> Option<Clip> {
     let channels = u32_of(take(4)?) as usize;
     let frames = u64_of(take(8)?) as usize;
     let count = u64_of(take(8)?) as usize;
-    let data = take(count * 8)?;
-    let base = data.as_chunks::<8>().0.iter().map(|c| [f32::from_le_bytes([c[0], c[1], c[2], c[3]]), f32::from_le_bytes([c[4], c[5], c[6], c[7]])]).collect();
+    let data = take(count * 16)?;
+    let base = data.as_chunks::<16>().0.iter().map(|c| std::array::from_fn(|k| f32::from_le_bytes([c[4 * k], c[4 * k + 1], c[4 * k + 2], c[4 * k + 3]]))).collect();
     let bright = take(count)?;
     if std::fs::metadata(pcm).ok()?.len() != frames as u64 * 8 {
         return None;
@@ -130,16 +130,15 @@ fn write_cache(pcm: &Path, meta: &Path, planes: &[Vec<f32>; 2], peaks: &Peaks, s
     w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     std::fs::rename(&tmp, pcm)?;
     let base = peaks.base();
-    let mut m = Vec::with_capacity(32 + base.len() * 8);
+    let mut m = Vec::with_capacity(32 + base.len() * 17);
     m.extend_from_slice(MAGIC);
     m.extend_from_slice(&VERSION.to_le_bytes());
     m.extend_from_slice(&source_rate.to_le_bytes());
     m.extend_from_slice(&(channels as u32).to_le_bytes());
     m.extend_from_slice(&(planes[0].len() as u64).to_le_bytes());
     m.extend_from_slice(&(base.len() as u64).to_le_bytes());
-    for [lo, hi] in base {
-        m.extend_from_slice(&lo.to_le_bytes());
-        m.extend_from_slice(&hi.to_le_bytes());
+    for v in base.iter().flatten() {
+        m.extend_from_slice(&v.to_le_bytes());
     }
     m.extend_from_slice(peaks.base_bright());
     let tmp = meta.with_extension("mtmp");
