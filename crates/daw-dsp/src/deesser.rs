@@ -6,6 +6,7 @@
 use crate::biquad::{Biquad, Shape};
 use crate::coeff;
 use crate::detect::{Ballistics, Curve, Lookahead, db_fast, split, to_db};
+use crate::oversample::GainStage;
 use daw_core::fx::{Channels, DeEssBand, DeEssMode, DeEsser};
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -75,7 +76,9 @@ pub struct DeEsserFx {
     voice: bool,
     wide: bool,
     hear: bool,
+    audition: bool,
     placement: Channels,
+    os: Option<Box<GainStage>>,
     /// The level of the whole voice, averaged, for voice mode.
     whole: [f32; 2],
     whole_coeff: f32,
@@ -93,7 +96,9 @@ impl DeEsserFx {
             voice: true,
             wide: false,
             hear: false,
+            audition: false,
             placement: Channels::Stereo,
+            os: None,
             whole: [0.0; 2],
             whole_coeff: coeff(30.0, rate),
             look: Lookahead::new(rate),
@@ -112,18 +117,29 @@ impl DeEsserFx {
         self.voice = d.mode == DeEssMode::Voice;
         self.wide = d.band == DeEssBand::Wide;
         self.hear = d.listen;
+        self.audition = d.audition;
         self.placement = d.placement;
+        GainStage::follow(&mut self.os, d.oversampling);
         self.look.set(d.lookahead_ms, rate);
     }
 
     pub fn latency(&self) -> usize {
-        self.look.latency()
+        self.look.latency() + self.os.as_ref().map_or(0, |o| o.latency())
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        for f in buf.as_chunks_mut::<2>().0 {
-            let x = split(self.placement.hears(), *f).0;
+        self.process_keyed(buf, None);
+    }
+
+    /// Listen to `key`'s band, or `buf`'s own without one.
+    pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
+        for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let x = key.map_or_else(|| split(self.placement.hears(), *f).0, |k| [k[2 * i], k[2 * i + 1]]);
             let s = self.listen.run(x);
+            if self.audition {
+                *f = s;
+                continue;
+            }
             let mut level = [to_db(s[0].abs()), to_db(s[1].abs())];
             if self.voice {
                 for c in 0..2 {
@@ -140,13 +156,17 @@ impl DeEsserFx {
             }
             let (delayed, rest) = split(self.placement.works(), self.look.push(*f));
             let rest = if self.hear { [0.0; 2] } else { rest };
-            let out = if self.wide {
-                if self.hear { [delayed[0] * (1.0 - g[0]), delayed[1] * (1.0 - g[1])] } else { [delayed[0] * g[0], delayed[1] * g[1]] }
+            let (gained, other) = if self.wide {
+                (delayed, rest)
             } else {
                 let (low, high) = self.cut.run(delayed);
-                if self.hear { [high[0] * (1.0 - g[0]), high[1] * (1.0 - g[1])] } else { [low[0] + high[0] * g[0], low[1] + high[1] * g[1]] }
+                (high, if self.hear { rest } else { [rest[0] + low[0], rest[1] + low[1]] })
             };
-            *f = [rest[0] + out[0], rest[1] + out[1]];
+            let g = if self.hear { g.map(|g| 1.0 - g) } else { g };
+            *f = match self.os.as_deref_mut() {
+                Some(os) => os.run(gained, other, g),
+                None => [other[0] + gained[0] * g[0], other[1] + gained[1] * g[1]],
+            };
         }
     }
 
@@ -166,6 +186,27 @@ mod tests {
         let mut buf = sine(freq, amp, 48_000);
         fx.process(&mut buf);
         to_db(rms(&buf[48_000..]) / (amp * std::f32::consts::FRAC_1_SQRT_2))
+    }
+
+    #[test]
+    fn oversampled_keyed_and_auditioned() {
+        let d = DeEsser { mode: DeEssMode::Allround, lookahead_ms: 0.0, ..DeEsser::default() };
+        let over = DeEsser { oversampling: daw_core::fx::Oversampling::X4, ..d };
+        assert!(run(over, 8000.0, 0.5) < -6.0, "still catches sibilance");
+        assert!(run(over, 300.0, 0.5).abs() < 0.5, "and passes the rest flat");
+
+        let mut fx = DeEsserFx::new(RATE);
+        fx.configure(&d, RATE);
+        let mut buf = sine(8000.0, 0.05, 48_000);
+        let key = sine(8000.0, 0.5, 48_000);
+        fx.process_keyed(&mut buf, Some(&key));
+        assert!(rms(&buf[48_000..]) < 0.05 * 0.7 * 0.5, "a sibilant key turns quiet highs down");
+
+        let mut fx = DeEsserFx::new(RATE);
+        fx.configure(&DeEsser { audition: true, ..d }, RATE);
+        let mut low = sine(300.0, 0.5, 48_000);
+        fx.process(&mut low);
+        assert!(peak(&low[48_000..]) < 0.05, "audition plays only the band it listens to");
     }
 
     #[test]

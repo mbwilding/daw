@@ -237,7 +237,7 @@ impl Fx {
 
     /// Run the effect with `key` driving its detector, for the effects that take one.
     pub fn process_keyed(&mut self, buf: &mut [f32], key: &[f32]) {
-        if !matches!(self.kind, Kind::Compressor(_) | Kind::Gate(_) | Kind::Eq(_) | Kind::Multiband(_) | Kind::Limiter(_)) {
+        if !matches!(self.kind, Kind::Compressor(_) | Kind::Gate(_) | Kind::Eq(_) | Kind::Multiband(_) | Kind::Limiter(_) | Kind::DeEsser(_)) {
             return self.process(buf);
         }
         let (input, output) = self.running.gains();
@@ -248,6 +248,7 @@ impl Fx {
             Kind::Eq(k) => k.process_keyed(buf, Some(key)),
             Kind::Multiband(k) => k.process_keyed(buf, Some(key)),
             Kind::Limiter(k) => k.process_keyed(buf, Some(key)),
+            Kind::DeEsser(k) => k.process_keyed(buf, Some(key)),
             _ => {}
         }
         ramp(buf, &mut self.output, db(output));

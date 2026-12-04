@@ -169,6 +169,53 @@ impl Oversampler {
     }
 }
 
+/// Applies a gain that moves each frame to part of the sound at a higher rate, so a fast
+/// gain change doesn't fold back, and brings the rest along with the same delay.
+pub struct GainStage {
+    gained: Oversampler,
+    other: Oversampler,
+    last: [f32; 2],
+}
+
+impl GainStage {
+    pub fn new(factor: usize) -> GainStage {
+        GainStage { gained: Oversampler::new(factor), other: Oversampler::new(factor), last: [1.0; 2] }
+    }
+
+    pub fn factor(&self) -> usize {
+        self.gained.factor()
+    }
+
+    pub fn latency(&self) -> usize {
+        self.gained.latency()
+    }
+
+    /// `gained` times `g`, plus `other`, the gain sliding from the last frame's to `g`.
+    #[inline]
+    pub fn run(&mut self, gained: [f32; 2], other: [f32; 2], g: [f32; 2]) -> [f32; 2] {
+        let n = self.gained.factor() as f32;
+        let last = self.last;
+        for (j, f) in self.gained.up(gained).iter_mut().enumerate() {
+            let t = (j + 1) as f32 / n;
+            for c in 0..2 {
+                f[c] *= last[c] + (g[c] - last[c]) * t;
+            }
+        }
+        self.other.up(other);
+        self.last = g;
+        let (a, b) = (self.gained.down(), self.other.down());
+        [a[0] + b[0], a[1] + b[1]]
+    }
+
+    /// Keep a stage at `o`'s factor, making or dropping it as it changes.
+    pub fn follow(stage: &mut Option<Box<GainStage>>, o: daw_core::fx::Oversampling) {
+        let factor = o.factor();
+        if stage.as_ref().map_or(1, |s| s.factor()) != factor {
+            *stage = (factor > 1).then(|| Box::new(GainStage::new(factor)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,3 +251,4 @@ mod tests {
         }
     }
 }
+

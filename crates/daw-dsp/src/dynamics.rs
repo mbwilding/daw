@@ -3,7 +3,7 @@
 use crate::biquad::{Biquad, Shape as Bq};
 use crate::deesser::Crossover;
 use crate::detect::{Ballistics, Curve, Detector, KeyFilter, Lookahead, TruePeak, db_fast, split, to_db};
-use crate::oversample::Oversampler;
+use crate::oversample::{GainStage, Oversampler};
 use crate::{coeff, db};
 use daw_core::fx::{self, Channels, CompCharacter as Character, CompressorStyle, DynamicsMode, GateStyle, LimiterStyle, SideShape, Trigger};
 
@@ -566,9 +566,7 @@ pub struct Gate {
     look: Lookahead,
     placement: Channels,
     side: Box<Side>,
-    /// The worked channels and the rest, raised to apply a fast gain without folding back.
-    os: Option<Box<[Oversampler; 2]>>,
-    last: [f32; 2],
+    os: Option<Box<GainStage>>,
 }
 
 impl Gate {
@@ -588,7 +586,6 @@ impl Gate {
             placement: Channels::Stereo,
             side: Box::new(Side::new(rate)),
             os: None,
-            last: [1.0; 2],
         }
     }
 
@@ -612,15 +609,12 @@ impl Gate {
         for e in &mut self.env {
             e.set(g.release_ms * release, g.attack_ms * attack, 0.0, rate);
         }
-        let factor = g.oversampling.factor();
-        if self.os.as_ref().map_or(1, |o| o[0].factor()) != factor {
-            self.os = (factor > 1).then(|| Box::new([Oversampler::new(factor), Oversampler::new(factor)]));
-        }
+        GainStage::follow(&mut self.os, g.oversampling);
         self.look.set(g.lookahead_ms, rate);
     }
 
     pub fn latency(&self) -> usize {
-        self.look.latency() + self.os.as_ref().map_or(0, |o| o[0].latency())
+        self.look.latency() + self.os.as_ref().map_or(0, |o| o.latency())
     }
 
     /// The block about to run: the MIDI reaching it, the tempo and where the song is.
@@ -669,22 +663,10 @@ impl Gate {
                 g[c] = 1.0 + (db_fast(self.change(env)) - 1.0) * self.mix;
             }
             let (x, rest) = split(self.placement.works(), self.look.push(*frame));
-            match self.os.as_deref_mut() {
-                Some([work, others]) => {
-                    let n = work.factor() as f32;
-                    for (j, f) in work.up(x).iter_mut().enumerate() {
-                        let t = (j + 1) as f32 / n;
-                        for c in 0..2 {
-                            f[c] *= self.last[c] + (g[c] - self.last[c]) * t;
-                        }
-                    }
-                    others.up(rest);
-                    let (x, rest) = (work.down(), others.down());
-                    *frame = [x[0] + rest[0], x[1] + rest[1]];
-                }
-                None => *frame = [rest[0] + x[0] * g[0], rest[1] + x[1] * g[1]],
-            }
-            self.last = g;
+            *frame = match self.os.as_deref_mut() {
+                Some(os) => os.run(x, rest, g),
+                None => [rest[0] + x[0] * g[0], rest[1] + x[1] * g[1]],
+            };
         }
     }
 

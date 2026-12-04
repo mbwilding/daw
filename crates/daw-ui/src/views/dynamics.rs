@@ -185,7 +185,7 @@ fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) ->
 }
 
 /// The sidechain key on the bar's right, when the effect sits on a track.
-fn key_bar(s: &State, owner: Option<TrackId>, slot: usize) -> Vec<El> {
+pub(super) fn key_bar(s: &State, owner: Option<TrackId>, slot: usize) -> Vec<El> {
     owner.map(|id| super::fxkit::key_inline(s, id, slot)).into_iter().collect()
 }
 

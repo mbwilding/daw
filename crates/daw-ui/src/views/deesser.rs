@@ -7,7 +7,7 @@ use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Channels, DeEssBand, DeEssMode, DeEsser};
+use daw_core::fx::{Builtin, Channels, DeEssBand, DeEssMode, DeEsser, Oversampling};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, Shape, Tx, WheelEvent, canvas};
 
 fn hit(b: &Builtin, [x, _]: [f32; 2], [w, _]: [f32; 2]) -> Option<u8> {
@@ -28,14 +28,16 @@ fn apply(b: &mut Builtin, h: u8, _: [f32; 2], [dx, dy]: [f32; 2], [w, height]: [
     }
 }
 
-fn deess_bar(owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
+fn deess_bar(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let mode = picker("deess-mode", &DeEssMode::ALL, DeEssMode::name, d.mode, Some(AMBER()), move |s: &mut State, v| change::<DeEsser>(s, owner, slot, "De-esser mode", Gesture::Step, |d| d.mode = v));
     let band = picker("deess-band", &DeEssBand::ALL, DeEssBand::name, d.band, None, move |s: &mut State, v| change::<DeEsser>(s, owner, slot, "De-esser band", Gesture::Step, |d| d.band = v));
     let listen = toggle("deess-listen", "Listen", d.listen, AMBER(), "Hear only what it takes out (L), or hold Alt on the display", move |s: &mut State| {
         change::<DeEsser>(s, owner, slot, "Listen", Gesture::Step, |d| d.listen = !d.listen)
     });
     let place = picker("deess-place", &Channels::ALL, Channels::name, d.placement, None, move |s: &mut State, v| change::<DeEsser>(s, owner, slot, "Placement", Gesture::Step, |d| d.placement = v));
-    bar([mode, band, place, listen], [])
+    let oversampling = picker("deess-oversampling", &Oversampling::ALL, Oversampling::name, d.oversampling, None, move |s: &mut State, v| change::<DeEsser>(s, owner, slot, "Oversampling", Gesture::Step, |d| d.oversampling = v));
+    let audition = toggle("deess-audition", "Audition", d.audition, AMBER(), "Hear what the detector hears", move |s: &mut State| change::<DeEsser>(s, owner, slot, "Audition", Gesture::Step, |d| d.audition = !d.audition));
+    bar([mode, band, place, oversampling, listen, audition], super::dynamics::key_bar(s, owner, slot))
 }
 
 fn controls_for(owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
@@ -115,7 +117,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let shown = crate::cursor::hover(shown, "deesser", move |s, p| {
         read::<DeEsser>(s, owner, slot).and_then(|d| region_hit(d.low_hz, d.high_hz, p.x, p.w)).map_or(Cursor::Default, |part| part.cursor(false))
     });
-    editor(s, owner, slot, shown, deess_bar(owner, slot, d), controls_for(owner, slot, d))
+    editor(s, owner, slot, shown, deess_bar(s, owner, slot, d), controls_for(owner, slot, d))
 }
 
 #[cfg(test)]

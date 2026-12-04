@@ -162,6 +162,9 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             pick!(w, "Mode", DeEssMode, d.mode);
             pick!(w, "Band", DeEssBand, d.band);
             pick!(w, "Placement", Channels, d.placement);
+            pick!(w, "Oversampling", Oversampling, d.oversampling);
+            w.switch("Listen", &mut d.listen);
+            w.switch("Audition", &mut d.audition);
         }
         Builtin::Delay(d) => {
             pick!(w, "Routing", Routing, d.routing);

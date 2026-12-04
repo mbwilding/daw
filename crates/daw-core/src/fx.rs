@@ -1172,11 +1172,16 @@ pub struct DeEsser {
     /// Play only what it takes out.
     #[serde(default, skip_serializing_if = "is_false")]
     pub listen: bool,
+    /// Play what the detector hears.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub audition: bool,
+    #[serde(default)]
+    pub oversampling: Oversampling,
 }
 
 impl Default for DeEsser {
     fn default() -> Self {
-        DeEsser { threshold_db: -24.0, range_db: 12.0, low_hz: 5500.0, high_hz: 16_000.0, lookahead_ms: 5.0, link: 1.0, placement: Channels::Stereo, release_ms: 60.0, mode: DeEssMode::Voice, band: DeEssBand::Split, listen: false }
+        DeEsser { threshold_db: -24.0, range_db: 12.0, low_hz: 5500.0, high_hz: 16_000.0, lookahead_ms: 5.0, link: 1.0, placement: Channels::Stereo, release_ms: 60.0, mode: DeEssMode::Voice, band: DeEssBand::Split, listen: false, audition: false, oversampling: Oversampling::Off }
     }
 }
 
@@ -1835,7 +1840,7 @@ impl Builtin {
     }
 
     pub fn keyable(&self) -> bool {
-        matches!(self, Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Eq(_) | Builtin::Multiband(_) | Builtin::Limiter(_))
+        matches!(self, Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Eq(_) | Builtin::Multiband(_) | Builtin::Limiter(_) | Builtin::DeEsser(_))
     }
 
     /// What decides how long it delays its output: a change to this rebuilds the graph so
@@ -1853,6 +1858,7 @@ impl Builtin {
             Builtin::Limiter(l) => l.true_peak as u32 | (l.oversampling as u32) << 1,
             Builtin::Saturation(s) => s.oversampling as u32,
             Builtin::Gate(g) => g.oversampling as u32,
+            Builtin::DeEsser(d) => d.oversampling as u32,
             _ => 0,
         }
     }
