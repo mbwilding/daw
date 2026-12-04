@@ -483,21 +483,7 @@ fn rail() -> El {
 }
 
 fn tabs(current: Tab) -> El {
-    row().padding(3.0).gap(2.0).radius(10.0).fill(fg(0.03)).border(1.0, fg(0.05)).role("tablist").children([(Tab::Media, "Media"), (Tab::Plugins, "Plugins"), (Tab::Projects, "Projects")].into_iter().map(|(tab, name)| {
-        let on = tab == current;
-        row()
-            .key(format!("browser-tab-{name}"))
-            .grow(1.0)
-            .py(6.0)
-            .center()
-            .radius(7.0)
-            .fill(if on { fg(0.08) } else { fg(0.0) })
-            .hover_fill(fg(0.06))
-            .role("tab")
-            .label(name)
-            .on_press(move |s: &mut State| s.browser.tab = tab)
-            .child(text(name).font(SMALL).color(if on { TEXT() } else { DIM() }))
-    }))
+    kit::segmented(&[(Tab::Media, "Media"), (Tab::Plugins, "Plugins"), (Tab::Projects, "Projects")], current, |s: &mut State, t| s.browser.tab = t)
 }
 
 fn section(name: &str, rows: Vec<El>) -> Option<El> {
