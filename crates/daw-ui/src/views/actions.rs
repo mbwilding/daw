@@ -493,7 +493,7 @@ pub fn custom_view(s: &State, c: &Custom) -> El {
         .w(330.0)
         .gap(10.0)
         .child(kit::label("Name"))
-        .child(row().w_full().child(kit::field::inline("custom-name", &c.name, |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).name)))
+        .child(row().w_full().child(kit::field::plain("custom-name", &c.name, "Name", |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).name)))
         .child(
             row()
                 .key("custom-one-undo")

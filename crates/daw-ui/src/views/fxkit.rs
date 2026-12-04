@@ -372,6 +372,11 @@ pub fn param_named(b: &Builtin, name: &str) -> Option<usize> {
     b.params().iter().position(|p| p.name == name)
 }
 
+/// A label laid over a graph, on a backing so the trace under it doesn't hide it.
+pub fn tag(label: impl Into<String>, color: Color, x: f32, y: f32) -> El {
+    row().absolute(x, y).px(4.0).py(1.0).radius(4.0).fill(WELL().alpha(0.82)).child(text(label.into()).font(SCALE).color(color))
+}
+
 pub fn full_screen_button(on: bool) -> El {
     let (icon, aria) = if on { (crate::kit::icon::EXIT_FULL_SCREEN, "Leave full screen (Escape)") } else { (crate::kit::icon::FULL_SCREEN, "Fill the screen with this editor") };
     crate::kit::ghost_button("fx-full", icon, 28.0, aria).on_press_tx(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "fx-full", tx))
@@ -712,7 +717,13 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
     let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
     let words = if p.name.starts_with("Band ") { 2 } else if p.name.starts_with("Side band ") { 3 } else { 0 };
     let name = if words > 0 { p.name.splitn(words + 1, ' ').last().unwrap_or(p.name) } else { p.name };
-    let label = match name {
+    let target = daw_core::modulation::ModTarget::Param(index as u16);
+    mod_dial(key, p, value, short_label(name), color, Some((owner, slot, target)), move |s: &mut State, v, g| s.change_builtin(owner, slot, name, g, |b| b.set(index, v)))
+}
+
+/// A parameter's name, short enough to sit over its dial beside the others.
+pub fn short_label(name: &'static str) -> &'static str {
+    match name {
         "Key low cut" => "Low cut",
         "Key high cut" => "High cut",
         "Transient link" => "Transient",
@@ -720,12 +731,11 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
         "Trigger low" => "Listen low",
         "Trigger freq" => "Listen",
         "Feedback freq" => "Freq",
+        "Feedback pan" => "Pan",
         "Trigger Q" => "Listen Q",
         "Trigger high" => "Listen high",
         n => n,
-    };
-    let target = daw_core::modulation::ModTarget::Param(index as u16);
-    mod_dial(key, p, value, label, color, Some((owner, slot, target)), move |s: &mut State, v, g| s.change_builtin(owner, slot, name, g, |b| b.set(index, v)))
+    }
 }
 
 /// A dial for any value with a [`Param`]'s range, `set` taking the new value. With a target it

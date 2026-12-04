@@ -1005,7 +1005,7 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
 pub fn view(s: &State) -> El {
     let Some((r, item)) = target(s) else {
         let hint = if s.item.is_some() { "The selected item is audio. Select a MIDI item, or make one." } else { "Select a MIDI item, or make one at the edit cursor." };
-        return col().grow(1.0).center().gap(12.0).child(empty_state(icon::PIANO, "No MIDI item open", hint)).child(text_button("new-midi", "New MIDI item", Some(VIOLET())).on_press(|s: &mut State| s.new_midi_item()));
+        return empty_state(icon::PIANO, "No MIDI item open", hint).child(text_button("new-midi", "New MIDI item", Some(VIOLET())).on_press(|s: &mut State| s.new_midi_item()));
     };
     let [w, h] = s.lives.piano_size.get();
     let (w, h) = (w.max(10.0), h.max(ROW));
@@ -1068,7 +1068,7 @@ pub fn view(s: &State) -> El {
         .role("button")
         .label("Choose the lane")
         .hover_fill(fg(0.05))
-        .child(text(s.piano.lane.name()).font(TINY).color(TEXT_2()).wrap())
+        .child(text(s.piano.lane.name()).font(TINY).color(TEXT_2()).wrap().align(rune_ui::Align::Center).max_w(KEYS_W - 8.0))
         .on_press_tx(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
     let vel = row().h(LANE_H).child(picker).child(strip);
     col().grow(1.0).min_h(0.0).child(header).child(lane).child(vel)
@@ -1082,7 +1082,7 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
     let f = frame_in(s, item, [w, h], Roll::Inline);
     let labels = (0..f.rows).filter_map(|k| {
         let p = f.top as i32 - k as i32;
-        (p >= 0 && (p as u8).is_multiple_of(12)).then(|| text(note_name(p as u8)).font(TINY).color(FAINT()).absolute(3.0, k as f32 * INLINE_ROW - 3.0))
+        (p >= 0 && (p as u8).is_multiple_of(12)).then(|| row().absolute(2.0, k as f32 * INLINE_ROW - 3.0).px(2.0).radius(3.0).fill(WELL().alpha(0.75)).child(text(note_name(p as u8)).font(TINY).color(DIM())))
     });
     let surface: &'static str = if s.item == Some(r) { "piano-inline" } else { "piano-inline-other" };
     let e = el().key(format!("inline-{}", item.id.0))

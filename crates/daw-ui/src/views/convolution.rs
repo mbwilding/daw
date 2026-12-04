@@ -7,7 +7,7 @@ use crate::app::State;
 use crate::theme::*;
 use daw_core::fx::{Builtin, Convolution};
 use daw_core::{Edit, TrackId};
-use rune_ui::{Cursor, Drag, El, Shape, Tx, canvas, text};
+use rune_ui::{Cursor, Drag, El, Shape, Tx, canvas, col, text};
 use std::path::Path;
 
 /// Seconds the display spans at least.
@@ -92,13 +92,23 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, c: &Convolution) -> 
     let caption = match &path {
         Some(p) if s.media.get(p).is_some() => file_name(p),
         Some(p) => format!("Loading {}…", file_name(p)),
-        None => "No impulse response: load one to hear it".into(),
+        None => String::new(),
     };
+    let empty = path.is_none().then(|| {
+        col()
+            .absolute(0.0, 0.0)
+            .size(w, h)
+            .center()
+            .gap(4.0)
+            .child(text("No impulse response").font(NAME).color(TEXT_2()))
+            .child(text("Load a recording of a space's echo to play the sound through it").font(SMALL).color(FAINT()))
+    });
     let shown = well("fx-display", h)
         .grow(1.0)
         .min_w(0.0)
-        .child(canvas(shape(s, path.as_deref(), c, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h))
-        .child(text(caption).font(SCALE).color(TEXT_2()).absolute(10.0, 6.0))
+        .children(path.is_some().then(|| canvas(shape(s, path.as_deref(), c, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
+        .children((!caption.is_empty()).then(|| fxkit::tag(caption, TEXT_2(), 6.0, 5.0)))
+        .children(empty)
         .help(HINT)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drag", hit, apply))

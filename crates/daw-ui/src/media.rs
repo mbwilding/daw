@@ -600,7 +600,7 @@ impl State {
                     self.rendering = None;
                     let failed = result.is_err();
                     self.notice = Some(match result {
-                        Ok((paths, secs)) if paths.len() == 1 => format!("Rendered {secs:.1} s to {}", paths[0].display()),
+                        Ok((paths, secs)) if paths.len() == 1 => format!("Rendered {secs:.1} s to {}", crate::kit::shown(&paths[0])),
                         Ok((paths, secs)) => format!("Rendered {} files, {secs:.1} s in all, to {}", paths.len(), paths[0].parent().map_or(String::new(), |d| d.display().to_string())),
                         Err(e) => format!("Render failed: {e}"),
                     });

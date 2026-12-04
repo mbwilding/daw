@@ -51,5 +51,5 @@ pub fn empty_state(icon: Icon, title: &str, body: &str) -> El {
         .padding(20.0)
         .child(row().size(44.0, 44.0).center().radius(12.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(icon.el(20.0, DIM())))
         .child(text(title).font(NAME).color(TEXT_2()))
-        .child(text(body).font(SMALL).color(FAINT()).wrap().align(rune_ui::Align::Center).max_w(320.0))
+        .child(text(body).font(SMALL).color(FAINT()).wrap().align(rune_ui::Align::Center).max_w(360.0))
 }

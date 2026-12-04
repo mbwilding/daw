@@ -10,6 +10,12 @@ pub mod scale;
 pub mod surface;
 pub mod tabs;
 
+/// A path as this system writes it, with one kind of separator throughout.
+pub fn shown(p: &std::path::Path) -> String {
+    let s = p.display().to_string();
+    if cfg!(windows) { s.replace('/', "\\") } else { s }
+}
+
 pub use button::{chip, ghost_button, icon_button, text_button, unavailable};
 pub use control::{Gesture, NumberRange, drag_number, fader, mini_fader, pan_knob, pan_text};
 pub use icon::Icon;

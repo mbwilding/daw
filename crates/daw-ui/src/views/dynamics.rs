@@ -160,8 +160,9 @@ fn history(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
     let line = history_y(corner(b), h);
     grid = grid.rect([0.0, line, w, 1.5], AMBER().alpha(0.8));
     let name = if matches!(b, Builtin::Limiter(_)) { "Limits from" } else { "Threshold" };
-    labels.push(text(format!("{name} {:.1} dB", corner(b)).replace('-', "−")).font(SCALE).color(AMBER_TEXT()).absolute(8.0, (line - 14.0).max(2.0)));
-    labels.push(text(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB")).font(SCALE).color(GHOST()).absolute(8.0, h - 14.0));
+    let at = if line < 20.0 { line + 5.0 } else { line - 19.0 };
+    labels.push(super::fxkit::tag(format!("{name} {:.1} dB", corner(b)).replace('-', "−"), AMBER_TEXT(), 6.0, at));
+    labels.push(super::fxkit::tag(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB"), GHOST(), 6.0, h - 19.0));
     well("fx-display", h)
         .grow(1.0)
         .min_w(0.0)

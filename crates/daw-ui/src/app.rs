@@ -862,7 +862,7 @@ impl State {
         let mut p = file::load(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
         p.name = project_name(path);
         self.replace(p, Some(path.to_path_buf()));
-        self.notice = Some(format!("Opened {}", path.display()));
+        self.notice = Some(format!("Opened {}", crate::kit::shown(path)));
         log::info!("opened {}", path.display());
         self.remember_recent(path);
         Ok(())
@@ -879,7 +879,7 @@ impl State {
         if !path.is_file() {
             self.settings.remove_recent(&path);
             self.save_settings();
-            return Err(format!("{} isn't there any more, so it's off the recent list", path.display()));
+            return Err(format!("{} isn't there any more, so it's off the recent list", crate::kit::shown(&path)));
         }
         self.try_open(&path)?;
         Ok(path)
@@ -951,7 +951,7 @@ impl State {
         self.history.mark_saved();
         log::info!("saved {}", path.display());
         self.remember_recent(path);
-        self.notice = Some(format!("Saved {}", path.display()));
+        self.notice = Some(format!("Saved {}", crate::kit::shown(path)));
         Ok(())
     }
 

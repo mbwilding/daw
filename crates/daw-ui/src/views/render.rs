@@ -178,7 +178,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     let peaks: Vec<(String, String)> = std::iter::once(("off".to_string(), "Off".to_string())).chain(PEAKS.iter().map(|&db| (db.to_string(), format!("Peak at {db} dBFS")))).collect();
     let plan = s.render_choice().map(|(spec, base)| daw_core::render::plan(p, &spec, &base));
     let summary = match &plan {
-        Some(Ok(jobs)) if jobs.len() == 1 => (format!("Writes {}", jobs[0].path.display()), DIM()),
+        Some(Ok(jobs)) if jobs.len() == 1 => (format!("Writes {}", crate::kit::shown(&jobs[0].path)), DIM()),
         Some(Ok(jobs)) => (format!("Writes {} files, starting with {}", jobs.len(), jobs[0].path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())), DIM()),
         Some(Err(e)) => (format!("Can't render: {e}"), AMBER_TEXT()),
         None => (String::new(), DIM()),

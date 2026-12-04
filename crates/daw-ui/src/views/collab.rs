@@ -110,15 +110,15 @@ fn setup(s: &State, d: &Dialog) -> El {
         .w_full()
         .gap(12.0)
         .child(tabs)
-        .child(field("Your name", kit::field::inline("collab-name", &d.name, |s: &mut State| &mut s.collab_dialog.get_or_insert_with(Default::default).name)));
+        .child(field("Your name", kit::field::plain("collab-name", &d.name, "Your name", |s: &mut State| &mut s.collab_dialog.get_or_insert_with(Default::default).name)));
     if d.join {
         body = body
-            .child(field("Invite code, or the host's address", kit::field::inline("collab-target", &d.target, |s: &mut State| &mut s.collab_dialog.get_or_insert_with(Default::default).target)))
-            .child(field("Password (only with an address)", kit::field::inline("collab-password", &d.password, |s: &mut State| &mut s.collab_dialog.get_or_insert_with(Default::default).password)))
+            .child(field("Invite code, or the host's address", kit::field::plain("collab-target", &d.target, "Invite code or address", |s: &mut State| &mut s.collab_dialog.get_or_insert_with(Default::default).target)))
+            .child(field("Password (only with an address)", kit::field::plain("collab-password", &d.password, "Password", |s: &mut State| &mut s.collab_dialog.get_or_insert_with(Default::default).password)))
             .child(text("Joining replaces the open project with the host's. Each person keeps their own solo, arming, inputs and playhead; the song and mix are shared.").font(SMALL).color(DIM()).wrap());
     } else {
         body = body
-            .child(field("Password (leave empty for one made up)", kit::field::inline("collab-password", &d.password, |s: &mut State| &mut s.collab_dialog.get_or_insert_with(Default::default).password)))
+            .child(field("Password (leave empty for one made up)", kit::field::plain("collab-password", &d.password, "Password", |s: &mut State| &mut s.collab_dialog.get_or_insert_with(Default::default).password)))
             .child(text(format!("Others join with the invite code. It listens on port {}; the router is asked to open it, or forward it yourself, or share a VPN such as Tailscale.", s.settings.collab.port)).font(SMALL).color(DIM()).wrap());
     }
     if let Some(e) = &d.error {

@@ -5,7 +5,7 @@ use crate::app::State;
 use crate::kit::{self, label};
 use crate::theme::*;
 use daw_core::gather::{self, MediaMode};
-use rune_ui::{El, FileDialogOptions, Tx, col, el, row, text, text_input};
+use rune_ui::{El, FileDialogOptions, Tx, col, el, row, text};
 use std::path::{Path, PathBuf};
 
 pub struct SaveDialog {
@@ -57,7 +57,7 @@ impl State {
         let g = gather::gather(&mut self.project, &dir, media);
         self.try_save(&path)?;
         self.sync();
-        let mut said = format!("Saved {}", path.display());
+        let mut said = format!("Saved {}", crate::kit::shown(&path));
         if g.copied > 0 {
             said += &format!(", copied {} file{}", g.copied, if g.copied == 1 { "" } else { "s" });
         }
@@ -111,18 +111,7 @@ pub fn view(s: &State, d: &SaveDialog) -> El {
                 }
             });
         }));
-    let name = text_input(&s.save_name, BODY)
-        .key("save-name")
-        .single_line()
-        .w_full()
-        .px(10.0)
-        .py(7.0)
-        .radius(8.0)
-        .fill(WELL())
-        .border(1.0, fg(0.12))
-        .color(TEXT())
-        .label("Project name")
-        .on_edit(|s: &mut State| &mut s.save_name)
+    let name = kit::field::plain("save-name", &s.save_name, "Project name", |s: &mut State| &mut s.save_name)
         .on_submit(|s: &mut State, _| s.confirm_save_dialog());
     let media = d.media;
     let card = col()
@@ -156,7 +145,7 @@ pub fn view(s: &State, d: &SaveDialog) -> El {
             })
         }))
         .children((media == MediaMode::Move).then(|| text("Moving takes the files away from where they were, so other projects that use them won't find them.").font(SMALL).color(AMBER_TEXT()).wrap().max_w(480.0)))
-        .child(text(format!("Saves to {}", path.display())).font(SMALL).color(DIM()).wrap().max_w(480.0))
+        .child(text(format!("Saves to {}", crate::kit::shown(&path))).font(SMALL).color(DIM()).wrap().max_w(480.0))
         .children(exists.then(|| text("A project with this name is already there and will be replaced.").font(SMALL).color(AMBER_TEXT())))
         .child(
             row()

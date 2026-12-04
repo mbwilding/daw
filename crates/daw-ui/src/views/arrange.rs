@@ -553,14 +553,18 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
             .help(format!("You don't have a plugin on {}, so you hear {host}'s render of it. Its fader, pan, sends and later effects still work, and it's rendered again when it changes.", t.name))
             .child(text("Render").font(SMALL).color(VIOLET()))
     });
-    let title = row().gap(6.0).center_y().child(lead).child(name).children(frozen).children(freezing);
-    let meter_row = row()
-        .gap(10.0)
-        .center_y()
-        .pl(24.0)
-        .child(kit::meter::horizontal(&meter.mono, 140.0 - indent - if rendered.is_some() { 64.0 } else { 0.0 }, 6.0, color))
-        .child(text("−∞").key(format!("db-{}", id.0)).font(MONO).color(FAINT()).w(44.0).live_text(&meter.readout))
-        .children(rendered);
+    let title = row().gap(6.0).center_y().child(lead).child(name).children(frozen).children(freezing).children(rendered);
+    let tall = base_h(t) >= 72.0;
+    let body = if tall {
+        let readout = text("−∞").key(format!("db-{}", id.0)).font(MONO).color(FAINT()).w(44.0).live_text(&meter.readout);
+        col()
+            .gap(6.0)
+            .child(title)
+            .child(row().pl(24.0).gap(8.0).center_y().child(toggles).child(el().grow(1.0)).child(readout))
+            .child(row().pl(24.0).child(kit::meter::horizontal(&meter.mono, PANEL_W - 44.0 - indent, 4.0, color)))
+    } else {
+        col().child(row().gap(8.0).center_y().child(title.grow(1.0).min_w(0.0)).child(toggles))
+    };
 
     row()
         .w(PANEL_W)
@@ -573,11 +577,9 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
                 .min_w(0.0)
                 .pl(6.0 + indent)
                 .pr(10.0)
-                .py(8.0)
-                .gap(6.0)
+                .py(6.0)
                 .justify_center()
-                .child(row().gap(8.0).center_y().child(title.grow(1.0).min_w(0.0)).child(toggles))
-                .children((base_h(t) >= 64.0).then_some(meter_row)),
+                .child(body),
         )
 }
 
@@ -1370,7 +1372,7 @@ fn badge(what: &str, pct: Option<f32>, x: f32) -> El {
         None => what.into(),
     };
     el().absolute(0.0, 0.0).w_full().h_full()
-        .child(row().absolute(x + 6.0, 2.0).h(16.0).px(6.0).center_y().radius(5.0).fill(PANEL().alpha(0.75)).child(text(label).font(TINY).color(TEXT_2())))
+        .child(row().absolute(x + 6.0, 2.0).raise().h(16.0).px(6.0).center_y().radius(5.0).fill(PANEL().alpha(0.75)).child(text(label).font(TINY).color(TEXT_2())))
         .child(el().pin(Some(0.0), None, None, Some(0.0)).h(2.0).w_frac(pct.unwrap_or(0.0)).fill(CYAN().alpha(0.8)))
 }
 
@@ -1400,10 +1402,9 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
             .size(w, row_h - 10.0)
             .radius(7.0)
             .clip_rounded(7.0)
-            .fill(CYAN().alpha(0.14))
+            .fill(PANEL().mix(CYAN(), 0.16).alpha(0.94))
             .border(1.0, CYAN().alpha(0.7))
-            .opacity(0.85)
-            .child(row().h(18.0).px(6.0).center_y().child(text(name).font(TINY).color(CYAN_TEXT()).truncate()))
+            .child(row().h(18.0).px(6.0).center_y().fill(CYAN().alpha(0.22)).child(text(name).font(TINY).color(TEXT()).truncate()))
             .child(el().w_full().h(wave_h).children(thumbs).children(wave).children(loading.then(|| loading_badge(s.media.progress(path), a)))),
     )
 }
@@ -1485,7 +1486,7 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
                 .border(1.0, REC().alpha(0.7))
                 .opacity(1.0)
                 .box_shadow(glow(REC(), 14.0, 0.5))
-                .child(text(label).font(SMALL).color(REC()).truncate().absolute(8.0, 4.0))
+                .child(row().absolute(0.0, 0.0).w_full().h(20.0).px(8.0).gap(6.0).center_y().fill(REC().alpha(0.3)).child(kit::dot(REC(), 7.0)).child(text(label).font(SMALL).color(TEXT()).truncate()))
                 .children(live_wave(s, id, None, x0, wave_h, REC().mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w))),
         ));
     }

@@ -327,12 +327,18 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
     if r.freeze {
         caption.push_str(" · frozen");
     }
-    let mut layers = vec![canvas(shape(r, post, chosen, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h), text(caption).font(SCALE).color(TEXT_2()).absolute(10.0, 6.0)];
+    let mut layers = vec![canvas(shape(r, post, chosen, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
     if !post {
+        let mut last = f32::INFINITY;
         for secs in [0.5, 1.0, 2.0, 5.0, 10.0] {
-            layers.push(text(format!("{secs} s")).font(SCALE).color(GHOST()).absolute(6.0, secs_y(secs, h) - 12.0));
+            let y = secs_y(secs, h) - 12.0;
+            if y >= 26.0 && last - y >= 14.0 {
+                layers.push(text(format!("{secs} s")).font(SCALE).color(GHOST()).absolute(6.0, y));
+                last = y;
+            }
         }
     }
+    layers.push(fxkit::tag(caption, TEXT_2(), 6.0, 5.0));
     let shown = fxkit::display(s, "fx-display", [w, h], DB, if post { 12.0 } else { f32::INFINITY }, layers)
         .help(if post { POST_HINT } else { HINT })
         .cursor(if s.reverb_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })

@@ -134,7 +134,8 @@ fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32;
     let p = Param { name: label, min: min as f32, max: max as f32, default: reset as f32, unit: Unit::Plain, log: false };
     let norm = p.normalise(value as f32);
     let face = col()
-        .w(58.0)
+        .min_w(58.0)
+        .px(4.0)
         .gap(3.0)
         .py(6.0)
         .center()
@@ -824,7 +825,7 @@ fn band_label(name: &'static str) -> (Option<&'static str>, &'static str) {
     {
         return (Some(&name[..a.len() + 1 + n.len()]), rest);
     }
-    (None, name)
+    (None, fxkit::short_label(name))
 }
 
 /// Which parameters of a built-in have dials here: the bands not in use are left out.

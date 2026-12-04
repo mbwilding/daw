@@ -37,7 +37,8 @@ impl Geo {
     }
 
     pub fn docked(size: Option<[f32; 2]>, fader_h: Option<f32>, tracks: usize) -> Self {
-        Geo { fader_h: fader_h.unwrap_or(DOCK_FADER_H).max(40.0), from: DragFrom::Dock, inserts: 2, sends: false, ..Geo::fit(size, None, tracks) }
+        let tight = size.is_some_and(|[_, h]| h < 300.0);
+        Geo { fader_h: fader_h.unwrap_or(DOCK_FADER_H).max(40.0), from: DragFrom::Dock, inserts: if tight { 0 } else { 2 }, sends: false, ..Geo::fit(size, None, tracks) }
     }
 
     fn docked_here(&self) -> bool {
@@ -543,7 +544,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
                 .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
                 .children(id.map(|tid| io_handle(tid, &name, g.key(&format!("io-{key}"))))),
         )
-        .child(insert_list(s, fx, &name, id, g))
+        .children((g.inserts > 0).then(|| insert_list(s, fx, &name, id, g)))
         .children(g.sends.then(|| send_list(s, track, color, &g.key(&format!("sends-{key}")))))
         .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
         .child(fader_area)
@@ -661,11 +662,10 @@ fn strips(s: &State, g: Geo) -> Vec<El> {
     vec![tracks, strip(s, master_spec(s, "master"), g.master_w, g)]
 }
 
-/// The mixer docked under the arrange view: the same strips, with what doesn't fit left out.
-/// The mixer under the arrange view. When the panel is too short for the strips they keep
+/// The mixer under the arrange view, leaving out the inserts when it's short. When the panel is too short for the strips they keep
 /// their height and the panel scrolls, rather than squashing.
 pub fn compact(s: &State, g: Geo) -> El {
-    col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().child(
+    col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).child(
         row()
             .key("dock-mixer-strips")
             .min_h(g.height)

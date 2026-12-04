@@ -16,6 +16,11 @@ pub fn search<S: 'static>(key: &str, edit: &TextEdit, placeholder: &str, access:
         .child(text_input(edit, BODY).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT()).placeholder(placeholder, GHOST()).label(placeholder).on_edit(access))
 }
 
+/// A single line field in a form, called `label` for screen readers.
+pub fn plain<S: 'static>(key: &str, edit: &TextEdit, label: &str, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
+    text_input(edit, BODY).key(key).single_line().w_full().px(10.0).py(7.0).radius(8.0).fill(WELL()).border(1.0, fg(0.12)).color(TEXT()).label(label).on_edit(access)
+}
+
 /// An inline single line editor, used for renaming in place.
 pub fn inline<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
     text_input(edit, NAME).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT()).px(6.0).py(3.0).radius(6.0).fill(WELL()).border(1.0, CYAN().alpha(0.6)).on_edit(access)
