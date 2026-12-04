@@ -452,6 +452,23 @@ fn warp_out(w: Warp, a: f32, t: f32, x: f32, src: f32) -> f32 {
 }
 
 /// The arpeggiator's keys and where it is in its pattern.
+/// The clip playing, where it is, and the notes it holds down with the steps they have left.
+struct SeqRun {
+    clip: Option<usize>,
+    key: u8,
+    fresh: bool,
+    pos: f64,
+    step: u8,
+    transpose: i8,
+    sounding: Vec<(u8, u8)>,
+}
+
+impl SeqRun {
+    fn new() -> SeqRun {
+        SeqRun { clip: None, key: 0, fresh: false, pos: 0.0, step: 0, transpose: 0, sounding: Vec::with_capacity(128) }
+    }
+}
+
 struct ArpRun {
     keys: Vec<(u8, u8)>,
     down: usize,
@@ -493,6 +510,7 @@ pub struct SynthEngine {
     splitters: [Splitter; 3],
     bus: [Vec<f32>; 3],
     arp: ArpRun,
+    seq: SeqRun,
     rack_routes: Vec<Route>,
     rack_tick: u8,
     zones: [Vec<Zone>; OSCS],
@@ -605,6 +623,7 @@ impl SynthEngine {
             splitters: std::array::from_fn(|k| Splitter::new(s.effects.splits[k], s.effects.crossovers[k], rate)),
             bus: std::array::from_fn(|_| vec![0.0; CTRL * 2]),
             arp: ArpRun::new(),
+            seq: SeqRun::new(),
             rack_routes: s.matrix.iter().filter(|r| r.on && matches!(s.target(r.target), Some(Target::Rack(..)))).copied().collect(),
             rack_tick: 0,
             zones: Default::default(),
@@ -623,6 +642,7 @@ impl SynthEngine {
         std::mem::swap(&mut self.voices, &mut old.voices);
         std::mem::swap(&mut self.held, &mut old.held);
         std::mem::swap(&mut self.arp, &mut old.arp);
+        std::mem::swap(&mut self.seq, &mut old.seq);
         (self.free, self.clock, self.last_pitch, self.bpm, self.ctl, self.members, self.seed) = (old.free, old.clock, old.last_pitch, old.bpm, old.ctl, old.members, old.seed);
         for (new, old) in self.splitters.iter_mut().zip(old.splitters.iter_mut()) {
             new.adopt(old);
@@ -702,6 +722,19 @@ impl SynthEngine {
     }
 
     fn note_on(&mut self, channel: u8, pitch: u8, velocity: u8) {
+        if self.s.sequencer.on {
+            if let Some(k) = self.s.sequencer.clip_for(pitch) {
+                self.seq_stop();
+                self.seq.clip = Some(k);
+                self.seq.key = pitch;
+                self.seq.fresh = true;
+                return;
+            }
+            if self.seq.clip.is_some() {
+                self.seq.transpose = (pitch as i32 - self.s.sequencer.root as i32).clamp(-48, 48) as i8;
+                return;
+            }
+        }
         let pitch = self.s.keyboard.map(pitch);
         if !self.s.arp.on {
             return self.play_on(channel, pitch, velocity);
@@ -720,6 +753,14 @@ impl SynthEngine {
     }
 
     fn note_off(&mut self, channel: u8, pitch: u8) {
+        if self.seq.clip.is_some() && self.s.sequencer.on {
+            if pitch == self.seq.key {
+                self.seq_stop();
+            }
+            if self.s.sequencer.clip_for(pitch).is_some() || pitch != self.seq.key {
+                return;
+            }
+        }
         let pitch = self.s.keyboard.map(pitch);
         if !self.s.arp.on {
             return self.play_off(channel, pitch);
@@ -732,6 +773,68 @@ impl SynthEngine {
         if a.keys.is_empty() {
             self.arp_release();
         }
+    }
+
+    fn seq_stop(&mut self) {
+        self.seq.clip = None;
+        self.seq.transpose = 0;
+        let mut sounding = std::mem::take(&mut self.seq.sounding);
+        for &(p, _) in &sounding {
+            self.play_off(0, p);
+        }
+        sounding.clear();
+        self.seq.sounding = sounding;
+    }
+
+    fn seq_fire(&mut self, k: usize) {
+        let step = self.seq.step;
+        let base = self.s.sequencer.root as i32 + self.seq.transpose as i32;
+        let notes = &self.s.sequencer.clips[k].notes;
+        for i in 0..notes.len() {
+            let n = self.s.sequencer.clips[k].notes[i];
+            if n.step != step || self.seq.sounding.len() >= self.seq.sounding.capacity() {
+                continue;
+            }
+            let pitch = self.s.keyboard.map((base + n.pitch as i32).clamp(0, 127) as u8);
+            self.play_on(0, pitch, n.velocity.max(1));
+            self.seq.sounding.push((pitch, n.length.max(1)));
+        }
+    }
+
+    /// Step the playing clip on by `n` frames, letting notes go at their ends and starting
+    /// those on each new step.
+    fn seq_tick(&mut self, n: usize) {
+        let Some(k) = self.seq.clip.filter(|_| self.s.sequencer.on) else {
+            if !self.seq.sounding.is_empty() {
+                self.seq_stop();
+            }
+            return;
+        };
+        let steps = self.s.sequencer.clips[k].steps.clamp(1, CLIP_STEPS);
+        let step_len = self.s.sequencer.rate.max(1.0 / 64.0) as f64 * 60.0 / self.bpm as f64 * self.rate as f64;
+        if self.seq.fresh {
+            self.seq.fresh = false;
+            self.seq.pos = 0.0;
+            self.seq.step = 0;
+            self.seq_fire(k);
+        }
+        if self.seq.pos >= step_len {
+            self.seq.pos -= step_len;
+            self.seq.step = (self.seq.step + 1) % steps;
+            let mut i = 0;
+            while i < self.seq.sounding.len() {
+                let (p, left) = self.seq.sounding[i];
+                if left <= 1 {
+                    self.seq.sounding.swap_remove(i);
+                    self.play_off(0, p);
+                } else {
+                    self.seq.sounding[i].1 = left - 1;
+                    i += 1;
+                }
+            }
+            self.seq_fire(k);
+        }
+        self.seq.pos += n as f64;
     }
 
     fn arp_release(&mut self) {
@@ -894,6 +997,8 @@ impl SynthEngine {
     }
 
     pub fn release_all(&mut self) {
+        self.seq.clip = None;
+        self.seq.sounding.clear();
         self.held.clear();
         self.arp.keys.clear();
         self.arp.playing.clear();
@@ -959,6 +1064,7 @@ impl SynthEngine {
             }
         }
         self.arp_tick(n);
+        self.seq_tick(n);
         let global = self.ctl.volume * self.ctl.expression;
         let mut voices = std::mem::take(&mut self.voices);
         let mut bus = std::mem::take(&mut self.bus);
@@ -1560,6 +1666,38 @@ mod tests {
         };
         let (still, down) = (level(0.0), level(-0.6));
         assert!(down < still * 0.1, "the macro turns the utility's gain down: {down} against {still}");
+    }
+
+    #[test]
+    fn a_trigger_key_loops_its_clip_and_other_keys_move_it() {
+        let mut s = Synthesiser::default();
+        s.sequencer.on = true;
+        s.sequencer.rate = 0.25;
+        let clip = &mut s.sequencer.clips[2];
+        clip.steps = 4;
+        clip.toggle(0, 0, 100);
+        clip.toggle(2, 7, 100);
+        let mut e = SynthEngine::new(&s, RATE);
+        let held = |e: &SynthEngine| {
+            let mut p: Vec<u8> = e.voices.iter().filter(|v| v.active() && v.held).map(|v| v.pitch).collect();
+            p.sort();
+            p
+        };
+        let step = (0.25 * 60.0 / 120.0 * RATE) as usize;
+        e.message([0x90, 26, 100]);
+        run(&mut e, 0.01);
+        assert_eq!(held(&e), [60], "D1 starts the third clip at its root");
+        run_frames(&mut e, step * 2);
+        assert_eq!(held(&e), [67], "the first note let go after its step, the fifth on step 2");
+        e.message([0x90, 62, 100]);
+        run_frames(&mut e, step * 2);
+        assert_eq!(held(&e), [62], "it loops, moved up a tone by D4");
+        e.message([0x80, 26, 0]);
+        run(&mut e, 0.01);
+        assert!(held(&e).is_empty(), "letting the trigger go stops it");
+        e.message([0x90, 64, 100]);
+        run(&mut e, 0.01);
+        assert_eq!(held(&e), [64], "with no clip playing, keys play as usual");
     }
 
     #[test]

@@ -63,6 +63,8 @@ pub struct State {
     pub sat_band: Option<usize>,
     pub sat_grab: Option<crate::views::saturation::SatGrab>,
     pub synth_tab: crate::views::synthesiser::SynthTab,
+    /// The clip shown in the Synthesiser's sequencer.
+    pub synth_clip: usize,
     /// The Synthesiser source shown under its sound.
     pub synth_source: daw_core::synthesiser::ModSource,
     pub synth_step: Option<usize>,
@@ -244,6 +246,7 @@ impl State {
             reverb_band: None,
             reverb_post: false,
             synth_tab: Default::default(),
+            synth_clip: 0,
             synth_source: daw_core::synthesiser::ModSource::Env(1),
             synth_step: None,
             synth_fx: None,
@@ -1332,6 +1335,12 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.effects.racks[1] = vec![rack("Phaser"), rack("Compressor")];
     syn.effects.racks[2] = vec![rack("EQ"), rack("Multiband")];
     syn.effects.splits[1] = Split::LowHigh;
+    syn.sequencer.on = true;
+    for (step, pitch) in [(0, 0), (3, 7), (6, 12), (8, -5), (10, 3), (12, 0), (14, 10)] {
+        syn.sequencer.clips[0].toggle(step, pitch, 100);
+    }
+    syn.sequencer.clips[0].notes[0].length = 2;
+    syn.sequencer.clips[3].toggle(0, 0, 100);
     syn.effects.racks[1][1].lane = 1;
     syn.effects.outs = [Bus::Main, Bus::Bus1, Bus::Main];
     syn.connect(ModSource::Lfo(0), rack_target(0, 2, 8), 0.3);

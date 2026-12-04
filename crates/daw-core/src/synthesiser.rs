@@ -773,6 +773,75 @@ impl Scale {
     }
 }
 
+/// How many clips the sequencer holds, one for each key of its trigger octave.
+pub const CLIPS: usize = 12;
+/// The most steps a clip runs.
+pub const CLIP_STEPS: u8 = 64;
+
+/// A note in a clip: where it starts and how long it lasts in steps, and its pitch in semitones
+/// from the sequencer's root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ClipNote {
+    pub step: u8,
+    pub length: u8,
+    pub pitch: i8,
+    pub velocity: u8,
+}
+
+/// A loop of notes the sequencer plays while its key is held.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Clip {
+    pub steps: u8,
+    pub notes: Vec<ClipNote>,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Clip { steps: 16, notes: Vec::new() }
+    }
+}
+
+impl Clip {
+    /// Add a note one step long at `step` and `pitch`, or remove the note starting there.
+    pub fn toggle(&mut self, step: u8, pitch: i8, velocity: u8) {
+        match self.notes.iter().position(|n| n.pitch == pitch && (n.step..n.step + n.length.max(1)).contains(&step)) {
+            Some(i) => {
+                self.notes.remove(i);
+            }
+            None if step < self.steps => self.notes.push(ClipNote { step, length: 1, pitch, velocity }),
+            None => {}
+        }
+    }
+}
+
+/// Clips of notes, each started by a key in the trigger octave and looped while it's held.
+/// Keys outside that octave move the playing clip from its root.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Sequencer {
+    pub on: bool,
+    /// Beats per step.
+    pub rate: f32,
+    /// The octave whose keys start the clips, C of octave 4 being middle C.
+    pub trigger: i8,
+    /// The note a clip's pitch 0 plays.
+    pub root: u8,
+    pub clips: [Clip; CLIPS],
+}
+
+impl Default for Sequencer {
+    fn default() -> Self {
+        Sequencer { on: false, rate: 0.25, trigger: 1, root: 60, clips: Default::default() }
+    }
+}
+
+impl Sequencer {
+    /// The clip a key starts, if it's in the trigger octave.
+    pub fn clip_for(&self, pitch: u8) -> Option<usize> {
+        let c = (self.trigger as i32 + 1) * 12;
+        (c..c + CLIPS as i32).contains(&(pitch as i32)).then(|| (pitch as i32 - c) as usize)
+    }
+}
+
 /// What the keys play: moved by a number of semitones, then held to a scale.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Keyboard {
@@ -951,6 +1020,8 @@ pub struct Synthesiser {
     pub effects: Effects,
     pub arp: Arp,
     pub keyboard: Keyboard,
+    #[serde(default)]
+    pub sequencer: Sequencer,
 }
 
 impl Default for Synthesiser {
@@ -979,6 +1050,7 @@ impl Default for Synthesiser {
             effects: Effects::default(),
             arp: Arp::default(),
             keyboard: Keyboard::default(),
+            sequencer: Sequencer::default(),
         }
     }
 }
@@ -1297,5 +1369,18 @@ mod tests {
             s.connect(ModSource::Macro(0), t, 0.1);
         }
         assert_eq!(s.connect(ModSource::Macro(1), 0, 0.1), None);
+    }
+
+    #[test]
+    fn clips_toggle_notes_and_trigger_from_their_octave() {
+        let mut c = Clip::default();
+        c.toggle(3, 5, 90);
+        c.notes[0].length = 4;
+        c.toggle(5, 5, 90);
+        assert!(c.notes.is_empty(), "a press anywhere on a note takes it away");
+        c.toggle(20, 0, 90);
+        assert!(c.notes.is_empty(), "past the clip's end does nothing");
+        let q = Sequencer::default();
+        assert_eq!([q.clip_for(24), q.clip_for(35), q.clip_for(36), q.clip_for(23)], [Some(0), Some(11), None, None]);
     }
 }

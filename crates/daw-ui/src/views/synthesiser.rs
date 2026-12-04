@@ -622,7 +622,7 @@ fn matrix(syn: &Synthesiser, id: TrackId) -> El {
     col().key("syn-matrix").gap(6.0).children(empty).children(rows).children(add)
 }
 
-fn voicing(syn: &Synthesiser, id: TrackId) -> El {
+fn voicing(s: &State, syn: &Synthesiser, id: TrackId) -> El {
     let v = syn.voicing;
     let c = CYAN();
     let flag = |key: &str, label: &str, on: bool, help: &str, f: fn(&mut Voicing)| toggle(key, label, on, c, help, move |s: &mut State| s.change_synth(id, "Voicing", Gesture::Step, |x| f(&mut x.voicing)));
@@ -635,7 +635,88 @@ fn voicing(syn: &Synthesiser, id: TrackId) -> El {
         .child(flag("syn-legato", "Legato", v.legato, "In mono, a note played over another glides without starting again", |v| v.legato = !v.legato))
         .child(flag("syn-always", "Always glide", v.always_glide, "Glide every note, not only overlapping ones", |v| v.always_glide = !v.always_glide));
     let top = row().key("syn-voicing").gap(12.0).items_start().child(flags).child(polyphony).child(dial(syn, id, GLIDE, "Glide", c)).child(velocity).child(bend).child(dial(syn, id, GAIN, "Gain", c));
-    col().gap(10.0).child(top).child(row().gap(10.0).flex_wrap().items_start().child(arp_card(syn, id)).child(keyboard_card(syn, id)).child(ranges_card(syn, id)))
+    col().gap(10.0).child(top).child(row().gap(10.0).flex_wrap().items_start().child(arp_card(syn, id)).child(keyboard_card(syn, id)).child(ranges_card(syn, id))).child(clips_card(s, syn, id))
+}
+
+/// The lowest and highest pitch a clip's grid shows, from the root.
+const CLIP_RANGE: [i8; 2] = [-12, 12];
+const CLIP_ROW: f32 = 11.0;
+
+fn note_name(pitch: i32) -> String {
+    format!("{}{}", Keyboard::ROOTS[pitch.rem_euclid(12) as usize], pitch.div_euclid(12) - 1)
+}
+
+fn clip_shape(clip: &Clip, w: f32, cell: f32, color: Color) -> Shape {
+    let rows = (CLIP_RANGE[1] - CLIP_RANGE[0] + 1) as f32;
+    let h = rows * CLIP_ROW;
+    let y = |p: i8| (CLIP_RANGE[1] - p) as f32 * CLIP_ROW;
+    let mut sh = Shape::new();
+    for p in CLIP_RANGE[0]..=CLIP_RANGE[1] {
+        if [1, 3, 6, 8, 10].contains(&p.rem_euclid(12)) {
+            sh = sh.rect([0.0, y(p), w, CLIP_ROW], fg(0.025));
+        }
+    }
+    sh = sh.rect([0.0, y(0), w, CLIP_ROW], color.alpha(0.08));
+    for s in 0..=clip.steps {
+        sh = sh.rect([s as f32 * cell, 0.0, 1.0, h], fg(if s % 4 == 0 { 0.12 } else { 0.04 }));
+    }
+    for n in &clip.notes {
+        if (CLIP_RANGE[0]..=CLIP_RANGE[1]).contains(&n.pitch) {
+            let x = n.step as f32 * cell;
+            let len = (n.length.max(1) as f32 * cell).min(w - x);
+            sh = sh.rect([x + 1.0, y(n.pitch) + 1.0, (len - 2.0).max(2.0), CLIP_ROW - 2.0], color.alpha(0.35 + 0.65 * n.velocity as f32 / 127.0));
+        }
+    }
+    sh
+}
+
+fn clips_card(s: &State, syn: &Synthesiser, id: TrackId) -> El {
+    let q = &syn.sequencer;
+    let c = TEAL();
+    let k = s.synth_clip.min(CLIPS - 1);
+    let clip = &q.clips[k];
+    let set = move |s: &mut State, label: &str, g: Gesture, f: Box<dyn FnOnce(&mut Sequencer)>| s.change_synth(id, label, g, |x| f(&mut x.sequencer));
+    let power: Box<dyn Fn(&mut State)> = Box::new(move |s: &mut State| set(s, "Clip sequencer", Gesture::Step, Box::new(|q| q.on = !q.on)));
+    let rate = picker("syn-seq-rate", &ARP_RATES, Arp::rate_name, ARP_RATES.into_iter().min_by(|x, y| (x - q.rate).abs().total_cmp(&(y - q.rate).abs())).unwrap_or(0.25), None, move |s: &mut State, r| set(s, "Clip rate", Gesture::Step, Box::new(move |q| q.rate = r)));
+    let trigger = number("syn-seq-trigger".into(), "Trigger octave", q.trigger as i32, [-1, 8, 1], c, move |s, n, g| set(s, "Trigger octave", g, Box::new(move |q| q.trigger = n as i8)));
+    let root = number("syn-seq-root".into(), "Root", q.root as i32, [0, 127, 60], c, move |s, n, g| set(s, "Clip root", g, Box::new(move |q| q.root = n as u8)));
+    let steps = number("syn-seq-steps".into(), "Steps", clip.steps as i32, [1, CLIP_STEPS as i32, 16], c, move |s, n, g| set(s, "Clip steps", g, Box::new(move |q| q.clips[k].steps = n as u8)));
+    let base = (q.trigger as i32 + 1) * 12;
+    let chips = row().gap(3.0).children((0..CLIPS).map(|j| {
+        let label = format!("{}{}", note_name(base + j as i32), if q.clips[j].notes.is_empty() { "" } else { " •" });
+        chip(&format!("syn-seq-clip-{j}"), &label, j == k, c, "Show this clip; its key starts it", 50.0).on_press(move |s: &mut State| s.synth_clip = j)
+    }));
+    let cell = (720.0 / clip.steps.max(1) as f32).clamp(10.0, 40.0);
+    let w = cell * clip.steps.max(1) as f32;
+    let h = (CLIP_RANGE[1] - CLIP_RANGE[0] + 1) as f32 * CLIP_ROW;
+    let grid = canvas(clip_shape(clip, w, cell, c).view_box(w, h))
+        .key("syn-seq-grid")
+        .size(w, h)
+        .radius(6.0)
+        .clip_rounded(6.0)
+        .fill(WELL().alpha(0.9))
+        .help("Click to add a note or take one away")
+        .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| {
+            if d.phase != rune_ui::Phase::Down {
+                return;
+            }
+            let step = (d.x / cell).floor().max(0.0) as u8;
+            let pitch = (CLIP_RANGE[1] as f32 - (d.y / CLIP_ROW).floor()).clamp(CLIP_RANGE[0] as f32, CLIP_RANGE[1] as f32) as i8;
+            set(s, "Clip note", Gesture::Step, Box::new(move |q| q.clips[k].toggle(step, pitch, 100)));
+        });
+    let names = el().w(30.0).h(h).children([CLIP_RANGE[1], 0, CLIP_RANGE[0]].map(|p| {
+        let y = (CLIP_RANGE[1] - p) as f32 * CLIP_ROW;
+        text(note_name(q.root as i32 + p as i32)).font(TINY).color(if p == 0 { TEXT_2() } else { FAINT() }).absolute(0.0, (y - 1.0).min(h - 12.0))
+    }));
+    let grid = row().gap(4.0).child(names).child(grid);
+    let width = (w + 34.0).max(CLIPS as f32 * 53.0) + 20.0;
+    let clear = text_button("syn-seq-clear", "Clear", None).on_press(move |s: &mut State| set(s, "Clear clip", Gesture::Step, Box::new(move |q| q.clips[k].notes.clear())));
+    card(
+        "syn-seq".into(),
+        head("Clip sequencer", Some((q.on, c, power)), [rate]),
+        [row().gap(0.0).center_y().child(trigger).child(root).child(text(note_name(q.root as i32)).font(SMALL).color(TEXT_2()).w(40.0)).child(steps).child(clear), chips, grid],
+    )
+    .w(width)
 }
 
 const ARP_RATES: [f32; 8] = [0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.5, 1.0, 2.0, 4.0];
@@ -958,7 +1039,7 @@ pub fn view(s: &State, id: TrackId, syn: &Synthesiser) -> El {
             .child(modulation(s, syn, id)),
         SynthTab::Matrix => col().gap(10.0).child(matrix(syn, id)).child(modulation(s, syn, id)),
         SynthTab::Effects => col().gap(10.0).child(effects(s, syn, id)).child(modulation(s, syn, id)),
-        SynthTab::Voicing => voicing(syn, id),
+        SynthTab::Voicing => voicing(s, syn, id),
     };
     col().gap(10.0).min_w(0.0).child(tabs).child(body)
 }
