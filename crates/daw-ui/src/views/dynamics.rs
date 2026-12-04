@@ -186,9 +186,6 @@ fn key_bar(s: &State, owner: Option<TrackId>, slot: usize) -> Vec<El> {
     owner.map(|id| super::fxkit::key_inline(s, id, slot)).into_iter().collect()
 }
 
-fn key_filter(b: &Builtin, owner: Option<TrackId>, slot: usize) -> Option<El> {
-    owner.map(|_| knob_group("Key filter", owner, slot, b, [9, 10]))
-}
 
 fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<TrackId>, slot: usize) -> (El, El) {
     let set = move |label: &'static str, f: fn(&mut Compressor)| move |s: &mut State| change::<Compressor>(s, owner, slot, label, Gesture::Step, f);
@@ -204,10 +201,12 @@ fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<Tra
         key_bar(s, owner, slot),
     );
     let cards = controls(
-        [knob_group("Curve", owner, slot, b, [0, 1, 4, 6]), knob_group("Timing", owner, slot, b, [2, 3, 7, 8])]
-            .into_iter()
-            .chain(key_filter(b, owner, slot))
-            .chain([knob_group("Output", owner, slot, b, [11, 5, 12])]),
+        [
+            knob_group("Curve", owner, slot, b, [0, 1, 4, 6]),
+            knob_group("Timing", owner, slot, b, [2, 3, 7, 8]),
+            knob_group("Detector", owner, slot, b, [9, 10, 11]),
+            knob_group("Gain", owner, slot, b, [13, 5, 12]),
+        ],
     );
     (top, cards)
 }
@@ -216,10 +215,12 @@ fn gate_controls(s: &State, b: &Builtin, g: &Gate, owner: Option<TrackId>, slot:
     let duck = toggle("gate-duck", "Duck", g.duck, CYAN(), "Turn down while the key is loud instead of while it is quiet", move |s: &mut State| change::<Gate>(s, owner, slot, "Duck", Gesture::Step, |g| g.duck = !g.duck));
     let top = bar([duck], key_bar(s, owner, slot));
     let cards = controls(
-        [knob_group("Curve", owner, slot, b, [0, 4, 5, 6, 7]), knob_group("Timing", owner, slot, b, [1, 2, 3, 8])]
-            .into_iter()
-            .chain(key_filter(b, owner, slot))
-            .chain([knob_group("Output", owner, slot, b, [11])]),
+        [
+            knob_group("Curve", owner, slot, b, [0, 4, 5, 6, 7]),
+            knob_group("Timing", owner, slot, b, [1, 2, 3, 8]),
+            knob_group("Detector", owner, slot, b, [9, 10]),
+            knob_group("Gain", owner, slot, b, [12, 11, 13]),
+        ],
     );
     (top, cards)
 }

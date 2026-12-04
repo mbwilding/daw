@@ -32,6 +32,25 @@ pub struct Fx {
     rate: f32,
     bpm: f32,
     kind: Kind,
+    /// The gains before and after, as they reached the end of the last block.
+    input: f32,
+    output: f32,
+}
+
+/// Scale `buf` by a gain moving from `from` to `to` across it, so a change doesn't click.
+fn ramp(buf: &mut [f32], from: &mut f32, to: f32) {
+    if *from == 1.0 && to == 1.0 {
+        return;
+    }
+    let frames = buf.len() / 2;
+    let step = (to - *from) / frames.max(1) as f32;
+    let mut g = *from;
+    for f in buf.as_chunks_mut::<2>().0 {
+        g += step;
+        f[0] *= g;
+        f[1] *= g;
+    }
+    *from = to;
 }
 
 enum Kind {
@@ -59,7 +78,8 @@ impl Fx {
             Builtin::Saturation(_) => Kind::Saturation(dynamics::Saturation::default()),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
         };
-        let mut fx = Fx { settings: *settings, rate, bpm, kind };
+        let (input, output) = settings.gains();
+        let mut fx = Fx { settings: *settings, rate, bpm, kind, input: db(input), output: db(output) };
         fx.configure(settings);
         fx
     }
@@ -93,6 +113,8 @@ impl Fx {
         if same {
             let settings = self.settings;
             std::mem::swap(&mut self.kind, &mut old.kind);
+            std::mem::swap(&mut self.input, &mut old.input);
+            std::mem::swap(&mut self.output, &mut old.output);
             self.configure(&settings);
         }
         same
@@ -100,16 +122,29 @@ impl Fx {
 
     /// Run the effect with `key` driving its detector, for the effects that take one.
     pub fn process_keyed(&mut self, buf: &mut [f32], key: &[f32]) {
+        if !matches!(self.kind, Kind::Compressor(_) | Kind::Gate(_) | Kind::Eq(_) | Kind::Multiband(_)) {
+            return self.process(buf);
+        }
+        let (input, output) = self.settings.gains();
+        ramp(buf, &mut self.input, db(input));
         match &mut self.kind {
             Kind::Compressor(k) => k.process_keyed(buf, Some(key)),
             Kind::Gate(k) => k.process_keyed(buf, Some(key)),
             Kind::Eq(k) => k.process_keyed(buf, Some(key)),
             Kind::Multiband(k) => k.process_keyed(buf, Some(key)),
-            _ => self.process(buf),
+            _ => {}
         }
+        ramp(buf, &mut self.output, db(output));
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
+        let (input, output) = self.settings.gains();
+        ramp(buf, &mut self.input, db(input));
+        self.run(buf);
+        ramp(buf, &mut self.output, db(output));
+    }
+
+    fn run(&mut self, buf: &mut [f32]) {
         match &mut self.kind {
             Kind::Eq(k) => k.process(buf),
             Kind::Multiband(k) => k.process(buf),
@@ -234,5 +269,30 @@ mod tests {
             }
             assert!(buf.iter().all(|s| s.is_finite()), "{kind}");
         }
+    }
+
+    #[test]
+    fn input_and_output_gains_ramp_in_without_a_jump() {
+        let mut b = Builtin::new("Gate").unwrap();
+        if let Builtin::Gate(g) = &mut b {
+            g.threshold_db = -80.0;
+        }
+        let mut fx = Fx::new(&b, RATE, 120.0);
+        let mut warm = vec![0.5; 2 * 4800];
+        fx.process(&mut warm);
+        if let Builtin::Gate(g) = &mut b {
+            g.input_db = 6.0;
+            g.output_db = -12.0;
+        }
+        fx.configure(&b);
+        let mut buf = vec![0.5; 2 * 512];
+        fx.process(&mut buf);
+        let first = buf[0] / warm[warm.len() - 1];
+        assert!((first - 1.0).abs() < 0.01, "starts where it was, {first}");
+        let want = db(6.0 - 12.0);
+        let mut more = vec![0.5; 2 * 512];
+        fx.process(&mut more);
+        let last = more[more.len() - 1] / warm[warm.len() - 1];
+        assert!((last - want).abs() < 0.01, "ends at the new gains, {last} not {want}");
     }
 }

@@ -286,13 +286,13 @@ fn card(title: El, children: impl IntoIterator<Item = El>) -> El {
     col()
         .grow(1.0)
         .gap(8.0)
-        .px(10.0)
+        .px(8.0)
         .py(10.0)
         .radius(10.0)
         .fill(fg(0.025))
         .border(1.0, fg(0.06))
         .child(row().w_full().h(22.0).center_y().child(title))
-        .child(row().gap(6.0).min_h(CARD_H).items_start().justify_center().children(children))
+        .child(row().gap(2.0).min_h(CARD_H).items_start().justify_center().children(children))
 }
 
 /// The cards under an editor's bar, wrapping onto more rows when narrow.
@@ -576,7 +576,11 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
         .center()
         .radius(8.0)
         .hover_fill(fg(0.04))
-        .child(text(name.to_string()).font(TINY).color(FAINT()))
+        .child(text(match name {
+            "Key low cut" => "Low cut",
+            "Key high cut" => "High cut",
+            n => n,
+        }.to_string()).font(TINY).color(FAINT()))
         .child(canvas(arc(norm, p.min < 0.0 && p.max > 0.0, color).view_box(32.0, 32.0)).size(32.0, 32.0))
         .child(text(p.format(value)).font(MONO).color(TEXT()));
     crate::kit::drag_number(&key, norm as f64, range, face, name, set).on_wheel(move |s: &mut State, e: WheelEvent, _| {

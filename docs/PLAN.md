@@ -302,6 +302,13 @@ The rest of what the Pro range does that Phase 9 left out.
 * Exit: each mode and option is a field of its built-in, so the `edit` schema carries it; old projects open sounding as before; changing a mode that changes the latency rebuilds the graph so delay compensation follows.
 * Status: done. `daw-dsp`'s `fir` module is a uniformly partitioned convolver with stereo packed into one complex FFT, mono, per channel and mid/side matrix kernels, a kernel designer and crossfaded kernel swaps. The EQ's natural and linear phase are designed from the analogue band responses in `analog`, with dynamic bands redesigning at most every 1024 frames. The multiband's dynamic and linear phase add each band's change back to the dry sound. `oversample` cascades half band stages and pads to a whole frame of delay. `spectral` runs short overlapping spectra with an envelope per frequency. Modes that need other buffers are part of `Builtin::layout`, which joins the latency key and stops a running effect being handed to one built for another mode. Release builds redesign a maximum resolution mid/side EQ in about 1.5 ms.
 
+### Phase 11: Multiband saturation and gain staging
+The saturation grows to the depth of FabFilter Saturn, in its own look and under its own name, and every editor gets an input and an output gain.
+* Saturation: up to six bands split by crossovers that sum back flat, each with its own style (smooth, warm tube, clean tube, tape, transformer, amp, hard clip, foldback, rectify, bit crush and decimate), drive, dynamics (squash or expand the band as it saturates), tone, mix and level, with solo, on and off, and left, right, mid or side placement. Input, drive, tone, mix and output for the whole, and oversampling from 2x to 32x.
+* Its editor: crossovers dragged over the live spectrum, each band's drive a handle dragged up and down, the selected band's curve beside the display, and the same mode bar, cards, hold to listen, wheel and keys as the other editors.
+* Gain staging: an input gain on the EQ, multiband, compressor, gate and saturation, and an output gain on the gate, so no editor ends on a lone dial. Gain moves ramp across a block so automating them doesn't click.
+* Exit: an old saturation loads as one smooth band and sounds as before, new parameters come after the old ones, and every new control is in the `edit` schema.
+
 ## Risks
 
 | Risk | Mitigation |

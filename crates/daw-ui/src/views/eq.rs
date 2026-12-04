@@ -35,6 +35,7 @@ enum Listen {
 /// The first of each band's dynamic parameters: threshold, range, attack and release.
 const DYNAMIC: usize = 3 * EQ_BANDS + 1;
 const OUTPUT: usize = 3 * EQ_BANDS;
+const INPUT: usize = DYNAMIC + 4 * EQ_BANDS;
 
 fn slope_name(slope: u8) -> &'static str {
     match slope {
@@ -327,7 +328,7 @@ fn eq_bar(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let b = Builtin::Eq(*e);
-    let output = knob_group("Output", owner, slot, &b, [OUTPUT]);
+    let output = knob_group("Gain", owner, slot, &b, [INPUT, OUTPUT]);
     let Some(i) = s.eq_band.filter(|&i| e.bands[i].used) else {
         return controls([fxkit::no_band(HINT), output]);
     };

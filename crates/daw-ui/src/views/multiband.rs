@@ -15,6 +15,7 @@ const PARAMS: usize = 9;
 const OUTPUT: usize = PARAMS * MB_BANDS;
 const MIX: usize = OUTPUT + 1;
 const LOOKAHEAD: usize = OUTPUT + 2;
+const INPUT: usize = OUTPUT + 3;
 
 /// A band being dragged, as it was when the drag began.
 #[derive(Clone, Copy, Debug)]
@@ -167,7 +168,7 @@ fn mb_bar(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
     let b = Builtin::Multiband(*m);
-    let globals = knob_group("Output", owner, slot, &b, [LOOKAHEAD, MIX, OUTPUT]);
+    let globals = knob_group("Global", owner, slot, &b, [INPUT, LOOKAHEAD, MIX, OUTPUT]);
     let Some(i) = s.mb_band.filter(|&i| m.bands[i].used) else {
         return controls([fxkit::no_band(HINT), globals]);
     };

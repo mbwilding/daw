@@ -448,11 +448,13 @@ pub struct Eq {
     pub resolution: Resolution,
     #[serde(default)]
     pub character: Character,
+    #[serde(default)]
+    pub input_db: f32,
 }
 
 impl Default for Eq {
     fn default() -> Self {
-        Eq { bands: [EqBand::default(); EQ_BANDS], output_db: 0.0, auto_gain: false, phase: EqPhase::ZeroLatency, resolution: Resolution::Medium, character: Character::Clean }
+        Eq { bands: [EqBand::default(); EQ_BANDS], output_db: 0.0, auto_gain: false, phase: EqPhase::ZeroLatency, resolution: Resolution::Medium, character: Character::Clean, input_db: 0.0 }
     }
 }
 
@@ -568,6 +570,8 @@ pub struct Multiband {
     /// The length of the linear phase band filters.
     #[serde(default)]
     pub resolution: Resolution,
+    #[serde(default)]
+    pub input_db: f32,
 }
 
 fn one() -> f32 {
@@ -576,7 +580,7 @@ fn one() -> f32 {
 
 impl Default for Multiband {
     fn default() -> Self {
-        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0, phase: MbPhase::Crossover, resolution: Resolution::Medium }
+        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0, phase: MbPhase::Crossover, resolution: Resolution::Medium, input_db: 0.0 }
     }
 }
 
@@ -834,6 +838,8 @@ pub struct Compressor {
     /// Lift the output by about as much as it turns down.
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_gain: bool,
+    #[serde(default)]
+    pub input_db: f32,
 }
 
 impl Default for Compressor {
@@ -856,6 +862,7 @@ impl Default for Compressor {
             placement: Placement::Stereo,
             mix: 1.0,
             auto_gain: false,
+            input_db: 0.0,
         }
     }
 }
@@ -886,6 +893,10 @@ pub struct Gate {
     pub duck: bool,
     #[serde(default = "one")]
     pub mix: f32,
+    #[serde(default)]
+    pub input_db: f32,
+    #[serde(default)]
+    pub output_db: f32,
 }
 
 impl Default for Gate {
@@ -904,6 +915,8 @@ impl Default for Gate {
             key_high: off_high(),
             duck: false,
             mix: 1.0,
+            input_db: 0.0,
+            output_db: 0.0,
         }
     }
 }
@@ -977,11 +990,13 @@ pub struct Saturation {
     pub tone: f32,
     pub mix: f32,
     pub output_db: f32,
+    #[serde(default)]
+    pub input_db: f32,
 }
 
 impl Default for Saturation {
     fn default() -> Self {
-        Saturation { drive_db: 9.0, tone: 0.5, mix: 1.0, output_db: 0.0 }
+        Saturation { drive_db: 9.0, tone: 0.5, mix: 1.0, output_db: 0.0, input_db: 0.0 }
     }
 }
 
@@ -1029,10 +1044,13 @@ fn banded(bands: usize, each: &[Param], tail: &[Param]) -> Vec<Param> {
 /// pointing at the same parameter.
 static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     let mut v = banded(EQ_BANDS, &EQ_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false)]);
-    v.extend(banded(EQ_BANDS, &EQ_DYN, &[]));
+    v.extend(banded(EQ_BANDS, &EQ_DYN, &[INPUT]));
     v
 });
-static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), LOOKAHEAD]));
+static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), LOOKAHEAD, INPUT]));
+
+const INPUT: Param = p("Input", -36.0, 36.0, 0.0, Unit::Db, false);
+const OUTPUT: Param = p("Output", -36.0, 36.0, 0.0, Unit::Db, false);
 
 const LOOKAHEAD: Param = p("Lookahead", 0.0, 20.0, 0.0, Unit::Ms, false);
 const KEY_LOW: Param = p("Key low cut", 10.0, 30_000.0, 10.0, Unit::Hz, true);
@@ -1040,7 +1058,7 @@ const KEY_HIGH: Param = p("Key high cut", 10.0, 30_000.0, 30_000.0, Unit::Hz, tr
 const LINK: Param = p("Link", 0.0, 1.0, 1.0, Unit::Percent, false);
 const MIX: Param = p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false);
 
-const COMPRESSOR: [Param; 13] = [
+const COMPRESSOR: [Param; 14] = [
     p("Threshold", -60.0, 0.0, -18.0, Unit::Db, false),
     p("Ratio", 1.0, 20.0, 4.0, Unit::Ratio, true),
     p("Attack", 0.1, 200.0, 10.0, Unit::Ms, true),
@@ -1054,8 +1072,9 @@ const COMPRESSOR: [Param; 13] = [
     KEY_HIGH,
     LINK,
     MIX,
+    INPUT,
 ];
-const GATE: [Param; 12] = [
+const GATE: [Param; 14] = [
     p("Threshold", -80.0, 0.0, -45.0, Unit::Db, false),
     p("Attack", 0.05, 50.0, 1.0, Unit::Ms, true),
     p("Hold", 0.0, 500.0, 30.0, Unit::Ms, false),
@@ -1068,6 +1087,8 @@ const GATE: [Param; 12] = [
     KEY_LOW,
     KEY_HIGH,
     MIX,
+    INPUT,
+    OUTPUT,
 ];
 const DELAY: [Param; 5] = [
     p("Time", 0.0625, 4.0, 0.75, Unit::Beats, true),
@@ -1100,7 +1121,7 @@ const DE_ESSER: [Param; 7] = [
     LINK,
     p("Release", 5.0, 500.0, 60.0, Unit::Ms, true),
 ];
-const SATURATION: [Param; 4] = [p("Drive", 0.0, 36.0, 9.0, Unit::Db, false), p("Tone", 0.0, 1.0, 0.5, Unit::Percent, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), p("Output", -24.0, 12.0, 0.0, Unit::Db, false)];
+const SATURATION: [Param; 5] = [p("Drive", 0.0, 36.0, 9.0, Unit::Db, false), p("Tone", 0.0, 1.0, 0.5, Unit::Percent, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), p("Output", -24.0, 12.0, 0.0, Unit::Db, false), INPUT];
 
 impl Builtin {
     pub const KINDS: [&'static str; 9] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation", "De-esser"];
@@ -1119,6 +1140,19 @@ impl Builtin {
             "De-esser" => Builtin::DeEsser(DeEsser::default()),
             _ => return None,
         })
+    }
+
+    /// The gain in dB before the effect and the gain after it that the host applies, for the
+    /// effects whose own processing doesn't.
+    pub fn gains(&self) -> (f32, f32) {
+        match self {
+            Builtin::Eq(e) => (e.input_db, 0.0),
+            Builtin::Multiband(m) => (m.input_db, 0.0),
+            Builtin::Compressor(c) => (c.input_db, 0.0),
+            Builtin::Gate(g) => (g.input_db, g.output_db),
+            Builtin::Saturation(s) => (s.input_db, 0.0),
+            _ => (0.0, 0.0),
+        }
     }
 
     /// Whether another track's sound can drive it, as a sidechain.
@@ -1193,10 +1227,12 @@ impl Builtin {
                     [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(i % 3)
                 } else if i == n {
                     Some(&mut e.output_db)
-                } else {
+                } else if i - n - 1 < e.bands.len() * 4 {
                     let j = i - n - 1;
-                    let b = e.bands.get_mut(j / 4)?;
+                    let b = &mut e.bands[j / 4];
                     [&mut b.threshold_db, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms].into_iter().nth(j % 4)
+                } else {
+                    (i - n - 1 == e.bands.len() * 4).then_some(&mut e.input_db)
                 }
             }
             Builtin::Multiband(m) => {
@@ -1205,7 +1241,7 @@ impl Builtin {
                     let b = &mut m.bands[i / 9];
                     [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db].into_iter().nth(i % 9)
                 } else {
-                    [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms].into_iter().nth(i - n)
+                    [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms, &mut m.input_db].into_iter().nth(i - n)
                 }
             }
             Builtin::Compressor(c) => [
@@ -1222,6 +1258,7 @@ impl Builtin {
                 &mut c.key_high,
                 &mut c.link,
                 &mut c.mix,
+                &mut c.input_db,
             ]
             .into_iter()
             .nth(i),
@@ -1238,13 +1275,15 @@ impl Builtin {
                 &mut g.key_low,
                 &mut g.key_high,
                 &mut g.mix,
+                &mut g.input_db,
+                &mut g.output_db,
             ]
             .into_iter()
             .nth(i),
             Builtin::Delay(d) => [&mut d.beats, &mut d.feedback, &mut d.tone, &mut d.mix, &mut d.ping_pong].into_iter().nth(i),
             Builtin::Reverb(r) => [&mut r.size, &mut r.damping, &mut r.predelay_ms, &mut r.width, &mut r.mix].into_iter().nth(i),
             Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link].into_iter().nth(i),
-            Builtin::Saturation(s) => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db].into_iter().nth(i),
+            Builtin::Saturation(s) => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db, &mut s.input_db].into_iter().nth(i),
             Builtin::DeEsser(d) => [&mut d.threshold_db, &mut d.range_db, &mut d.low_hz, &mut d.high_hz, &mut d.lookahead_ms, &mut d.link, &mut d.release_ms].into_iter().nth(i),
         }
     }
@@ -1291,6 +1330,11 @@ mod tests {
         let eq = Builtin::new("EQ").unwrap();
         assert_eq!(eq.params()[3 * EQ_BANDS].name, "Output", "new parameters go after the old ones");
         assert_eq!(eq.params()[3 * EQ_BANDS + 1 + 4 * 2 + 1].name, "Band 3 Range");
+        assert_eq!(eq.params().last().unwrap().name, "Input");
+        assert_eq!(Builtin::new("Multiband").unwrap().params().last().unwrap().name, "Input");
+        assert_eq!(Builtin::new("Compressor").unwrap().params()[13].name, "Input");
+        assert_eq!(Builtin::new("Gate").unwrap().params()[12..].iter().map(|p| p.name).collect::<Vec<_>>(), ["Input", "Output"]);
+        assert_eq!(Builtin::new("Saturation").unwrap().params()[4].name, "Input");
     }
 
     #[test]

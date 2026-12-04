@@ -713,7 +713,7 @@ mod tests {
     #[test]
     fn saturation_rounds_peaks_off() {
         let mut s = Saturation::default();
-        s.configure(&fx::Saturation { drive_db: 24.0, tone: 0.5, mix: 1.0, output_db: 0.0 }, RATE);
+        s.configure(&fx::Saturation { drive_db: 24.0, ..Default::default() }, RATE);
         let mut buf = sine(100.0, 1.0, 4800);
         s.process(&mut buf);
         assert!(peak(&buf) <= 1.001);
