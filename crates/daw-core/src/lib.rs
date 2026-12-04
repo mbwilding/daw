@@ -38,7 +38,7 @@ pub use fx::Builtin;
 pub use plugin::{Blob, PluginRef};
 pub use instrument::{Envelope, Instrument, Sampler, Wave, Zone, note_name, parse_note};
 pub use synthesiser::Synthesiser;
-pub use project::{Cc, FadeShape, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, PluginOut, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
+pub use project::{Cc, ChannelMode, FadeShape, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, PluginOut, Source, Take, Master, PluginFormat, Project, Rgb, Track, TrackId, TrackSend, PALETTE};
 pub use settings::{RecordSettings, AudioSettings, Settings, Theme};
 pub use automation::{AutoItem, Lane, Mode, Target};
 pub use curve::{Curve, Point, Shape};

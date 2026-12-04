@@ -101,6 +101,8 @@ pub struct Node {
     pub items: Vec<Region>,
     /// Input channels heard through the track: left, and right when stereo.
     pub input: Option<(usize, Option<usize>)>,
+    /// Mix the items and input to mono before the effects.
+    pub mono: bool,
     /// The track's notes and controllers in time order, offs before ons at the same frame.
     pub midi: Vec<MidiEvent>,
     /// Armed with an instrument, so it plays MIDI input.
@@ -261,6 +263,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && x.parent == y.parent
             && x.armed == y.armed
             && x.monitor == y.monitor
+            && x.mono == y.mono
             && x.input == y.input
             && x.midi_out == y.midi_out
             && x.output == y.output
@@ -533,6 +536,7 @@ pub struct Region {
     pub clip: Arc<Clip>,
     /// The take's volume envelope in dB, by frames from `start`.
     pub volume: Option<Box<daw_core::Curve>>,
+    pub channels: daw_core::ChannelMode,
 }
 
 /// An immutable render plan compiled off the audio thread. Nodes run deepest first, so a
@@ -649,7 +653,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .filter_map(|(k, i)| {
                     let clip = clips(&i.audio_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = t.fades(k);
-                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), clip, volume: i.volume_envelope().map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - i.position) * sample_rate, ..*p }).collect() })) })
+                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: i.volume_envelope().map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - i.position) * sample_rate, ..*p }).collect() })) })
                 })
                 .collect();
             let mut midi = Vec::new();
@@ -719,7 +723,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, mono: t.mono, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);

@@ -88,6 +88,7 @@ impl State {
             "Mute" => t.mute,
             "Listen" => t.listen_mute,
             "Monitor" => t.monitor,
+            "Mono" => t.mono,
             _ => t.solo,
         };
         let edits: Vec<Edit> = self
@@ -98,6 +99,7 @@ impl State {
                 "Mute" => Edit::Mute { id, on },
                 "Listen" => Edit::ListenMute { id, on },
                 "Monitor" => Edit::Monitor { id, on },
+                "Mono" => Edit::Mono { id, on },
                 _ => Edit::Solo { id, on },
             })
             .collect();

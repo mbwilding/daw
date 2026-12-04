@@ -203,6 +203,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("outdent", "Move out of folder").enabled(track.is_some_and(|t| t.parent.is_some())))
             .separator()
             .item(item("mute", "Mute").enabled(has).checked(track.is_some_and(|t| t.mute)))
+            .item(item("mono", "Mono").enabled(has).checked(track.is_some_and(|t| t.mono)))
             .item(item("solo", "Solo").enabled(has).checked(track.is_some_and(|t| t.solo)))
             .item(item("listen-mute", "Mute for me only").enabled(has).checked(track.is_some_and(|t| t.listen_mute)))
             .item(item("arm", "Arm for recording").enabled(has).checked(track.is_some_and(|t| t.armed)))
@@ -325,6 +326,7 @@ pub enum Cmd {
     Indent,
     Outdent,
     Mute,
+    Mono,
     Solo,
     Arm,
     Monitor,
@@ -447,6 +449,7 @@ impl Cmd {
             "indent" => Cmd::Indent,
             "outdent" => Cmd::Outdent,
             "mute" => Cmd::Mute,
+            "mono" => Cmd::Mono,
             "solo" => Cmd::Solo,
             "arm" => Cmd::Arm,
             "monitor" => Cmd::Monitor,
@@ -797,6 +800,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Indent => s.indent(t.id),
                 Cmd::Outdent => s.outdent(t.id),
                 Cmd::Mute => s.toggle_track(t.id, "Mute"),
+                Cmd::Mono => s.toggle_track(t.id, "Mono"),
                 Cmd::Solo => s.toggle_track(t.id, "Solo"),
                 Cmd::ListenMute => s.toggle_track(t.id, "Listen"),
                 Cmd::Arm => s.toggle_track(t.id, "Arm"),

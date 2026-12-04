@@ -314,8 +314,9 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
                             let tk = t + k;
                             let gain = r.gain * (ea + de * k as f32) * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
                             let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
-                            buf[i] += page.0[j] * gain;
-                            buf[i + 1] += page.0[j + 1] * gain;
+                            let [l, r] = r.channels.apply([page.0[j], page.0[j + 1]]);
+                            buf[i] += l * gain;
+                            buf[i + 1] += r * gain;
                         }
                     }
                     None => misses += 1,
@@ -339,6 +340,12 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
                 f[0] += samples[i * ch + l];
                 f[1] += samples[i * ch + r];
             }
+        }
+    }
+    if node.mono {
+        for f in buf.as_chunks_mut::<2>().0 {
+            let m = (f[0] + f[1]) * 0.5;
+            *f = [m, m];
         }
     }
     if let Some(d) = node.source_delay.as_mut() {

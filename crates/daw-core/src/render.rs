@@ -215,6 +215,8 @@ pub enum Bounds {
     Loop,
     /// Each region as its own file.
     Regions,
+    /// Each region that overlaps two times in seconds, such as a time selection, as its own file.
+    RegionsIn { start: f64, end: f64 },
     /// Between two times in seconds, such as a time selection.
     Range { start: f64, end: f64 },
     /// Each of the spec's `items` as a file of its own, through its track's effects, sends
@@ -480,7 +482,17 @@ pub fn plan(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) ->
         Bounds::Loop if project.has_loop() => vec![(None, project.loop_range.0, project.loop_range.1)],
         Bounds::Loop => return Err("there are no loop points".into()),
         Bounds::Regions if project.regions.is_empty() => return Err("there are no regions".into()),
-        Bounds::Regions => project.regions.iter().enumerate().map(|(k, r)| (Some((if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { r.name.clone() }, k + 1)), r.start, r.end)).collect(),
+        Bounds::Regions | Bounds::RegionsIn { .. } => {
+            let within = |r: &crate::project::Region| match spec.bounds {
+                Bounds::RegionsIn { start, end } => r.end > start && r.start < end,
+                _ => true,
+            };
+            let spans: Vec<Span> = project.regions.iter().enumerate().filter(|(_, r)| within(r)).map(|(k, r)| (Some((if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { r.name.clone() }, k + 1)), r.start, r.end)).collect();
+            if spans.is_empty() {
+                return Err("no region is in the time selection".into());
+            }
+            spans
+        }
         Bounds::Range { start, end } => vec![(None, start.max(0.0), end)],
         Bounds::Items => Vec::new(),
     };
@@ -638,6 +650,17 @@ mod tests {
         let spec = RenderSpec { stems_through_master: true, ..spec };
         let job = &plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0];
         assert_eq!(job.project(&p).master.volume_db, -6.0);
+    }
+
+    #[test]
+    fn regions_in_a_range_render_alone() {
+        let p = project();
+        let spec = RenderSpec { bounds: Bounds::RegionsIn { start: 5.0, end: 6.0 }, ..Default::default() };
+        let jobs = plan(&p, &spec, Path::new("Song.wav"), &Stamp::default()).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!((jobs[0].start, jobs[0].end), (4.0, 8.0));
+        assert!(jobs[0].path.to_string_lossy().contains("Region 2"));
+        assert!(plan(&p, &RenderSpec { bounds: Bounds::RegionsIn { start: 9.0, end: 10.0 }, ..Default::default() }, Path::new("a.wav"), &Stamp::default()).is_err());
     }
 
     #[test]

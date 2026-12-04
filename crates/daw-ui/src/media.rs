@@ -150,7 +150,7 @@ impl State {
         }
     }
 
-    fn change_item(&mut self, label: &str, r: ItemRef, f: impl FnOnce(&mut Item)) {
+    pub fn change_item(&mut self, label: &str, r: ItemRef, f: impl FnOnce(&mut Item)) {
         if let Some(mut item) = self.item(r).cloned() {
             f(&mut item);
             self.set_item(label, r, item);

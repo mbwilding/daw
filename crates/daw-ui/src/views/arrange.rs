@@ -1308,6 +1308,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .submenu(format!("Takes ({})", item.takes.len()), takes)
         .submenu("Stretch", stretch_menu(s, &item))
         .item(PopupItem::new("take-envelope", "Take volume envelope").checked(item.take().is_some_and(|k| k.volume.is_some())).enabled(item.audio_path().is_some()))
+        .submenu_enabled(format!("Channels ({})", item.channels.label()), PopupMenu::picker(daw_core::ChannelMode::ALL.map(|m| (format!("channels-{m:?}"), m.label().to_string())), &format!("channels-{:?}", item.channels)), item.audio_path().is_some())
         .submenu("Colour", colours)
         .separator()
         .item(PopupItem::new("delete", "Delete"));
@@ -1332,6 +1333,11 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         }
         Some("delete-take") => s.delete_take(r),
         Some(id) if id.starts_with("stretch-") => s.stretch_command(r, &id[8..]),
+        Some(id) if id.starts_with("channels-") => {
+            if let Some(m) = daw_core::ChannelMode::ALL.into_iter().find(|m| format!("{m:?}") == id[9..]) {
+                s.change_item("Item channels", r, |i| i.channels = m);
+            }
+        }
         Some("track") => s.set_item_color(r, None),
         Some(id) if id.starts_with("take-") => {
             if let Ok(k) = id[5..].parse() {

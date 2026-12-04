@@ -47,6 +47,7 @@ impl State {
             Bounds::Regions if self.project.regions.is_empty() => Bounds::Project,
             Bounds::Items if self.item.is_none() => Bounds::Project,
             Bounds::Range { .. } => self.selection.map_or(Bounds::Project, |(start, end)| Bounds::Range { start, end }),
+            Bounds::RegionsIn { .. } => self.selection.filter(|_| !self.project.regions.is_empty()).map_or(Bounds::Regions, |(start, end)| Bounds::RegionsIn { start, end }),
             b => b,
         };
         let stems = if spec.stems.is_empty() { Stems::None } else { Stems::Selected };
@@ -451,6 +452,14 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
                             1 => "1 region".into(),
                             n => format!("{n} regions, a file each"),
                         }, regions > 0))
+                        .child({
+                            let inside = selection.map_or(0, |(a, b)| p.regions.iter().filter(|r| r.end > a && r.start < b).count());
+                            bound("render-regions-in", Bounds::RegionsIn { start: sel_a, end: sel_b }, match (selection.is_some(), inside) {
+                                (false, _) => "Regions in the time selection".into(),
+                                (true, 1) => "1 region in the time selection".into(),
+                                (true, n) => format!("{n} regions in the time selection"),
+                            }, inside > 0)
+                        })
                         .child(bound("render-item", Bounds::Items, match s.item.and_then(|r| s.item(r)) {
                             Some(i) => format!("Selected item, {:.1} s, through its track", i.length),
                             None => "Selected item".into(),

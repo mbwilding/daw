@@ -40,5 +40,8 @@ mod tests {
             assert!(parts.iter().any(|p| p.name == name && !p.licence.is_empty() && !p.texts.is_empty()), "{name} has no licence text");
         }
         assert!(find("rune").texts.iter().any(|t| t.contains("MIT")));
+        assert!(find("mp3lame-sys").texts.iter().any(|t| t.contains("LIBRARY GENERAL PUBLIC LICENSE") || t.contains("LESSER GENERAL PUBLIC LICENSE")), "LAME's own licence is shown");
+        assert!(find("aotuv_lancer_vorbis_sys").texts.len() >= 2, "libogg's and libvorbis's licences are shown");
+        assert!(!find("unsafe-libopus").texts.is_empty());
     }
 }

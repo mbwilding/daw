@@ -6,6 +6,7 @@ mod peaks;
 mod pool;
 mod stretch;
 mod transients;
+mod lossy;
 pub mod video;
 mod write;
 mod encode;

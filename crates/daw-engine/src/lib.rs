@@ -744,6 +744,35 @@ mod tests {
     }
 
     #[test]
+    fn items_pick_their_channels_and_a_mono_track_pans_one_channel() {
+        use daw_core::ChannelMode;
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("lr.wav", 0.0, 10.0));
+        p.tracks.push(t);
+        let lr = Arc::new(Clip::from_planes("lr.wav", 48_000, [vec![0.4; 480_000], vec![0.1; 480_000]]));
+        let frame = |p: &Project| {
+            let (mut engine, mut proc) = Engine::offline(p, 48_000);
+            engine.sync(p, |_| Some(lr.clone()));
+            engine.play();
+            let out = run(&mut proc, 4_800);
+            [out[9_000], out[9_001]]
+        };
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+        for (mode, want) in [(ChannelMode::Normal, [0.4, 0.1]), (ChannelMode::Reverse, [0.1, 0.4]), (ChannelMode::Mono, [0.25, 0.25]), (ChannelMode::Left, [0.4, 0.4]), (ChannelMode::Right, [0.1, 0.1])] {
+            p.tracks[0].items[0].channels = mode;
+            let got = frame(&p);
+            assert!(near(got, want), "{mode:?}: {got:?}");
+        }
+        p.tracks[0].items[0].channels = ChannelMode::Normal;
+        p.tracks[0].mono = true;
+        assert!(near(frame(&p), [0.25, 0.25]), "a mono track mixes its items to one channel");
+        p.tracks[0].pan = 1.0;
+        let right = frame(&p);
+        assert!(right[0].abs() < 1e-4 && (right[1] - 0.25 * std::f32::consts::SQRT_2).abs() < 1e-3, "and pan places it: {right:?}");
+    }
+
+    #[test]
     fn a_mix_change_reaches_the_running_graph_without_building_it_again() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();

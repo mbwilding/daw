@@ -294,6 +294,58 @@ pub struct Item {
     /// Moments of the source pinned to places along the stretched take, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stretch: Vec<crate::StretchMarker>,
+    /// Which of its source's channels it plays, and how.
+    #[serde(default, skip_serializing_if = "ChannelMode::is_normal")]
+    pub channels: ChannelMode,
+}
+
+/// Which channels of a stereo source an item plays. A mono source plays the same either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelMode {
+    #[default]
+    Normal,
+    /// Left and right swapped.
+    Reverse,
+    /// Left and right mixed to one, on both sides.
+    Mono,
+    /// The left channel on both sides.
+    Left,
+    /// The right channel on both sides.
+    Right,
+}
+
+impl ChannelMode {
+    pub const ALL: [ChannelMode; 5] = [ChannelMode::Normal, ChannelMode::Reverse, ChannelMode::Mono, ChannelMode::Left, ChannelMode::Right];
+
+    pub fn is_normal(&self) -> bool {
+        *self == ChannelMode::Normal
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChannelMode::Normal => "Stereo",
+            ChannelMode::Reverse => "Stereo, swapped",
+            ChannelMode::Mono => "Mono (left and right mixed)",
+            ChannelMode::Left => "Mono, left only",
+            ChannelMode::Right => "Mono, right only",
+        }
+    }
+
+    /// A frame as this mode plays it.
+    #[inline]
+    pub fn apply(self, [l, r]: [f32; 2]) -> [f32; 2] {
+        match self {
+            ChannelMode::Normal => [l, r],
+            ChannelMode::Reverse => [r, l],
+            ChannelMode::Mono => {
+                let m = (l + r) * 0.5;
+                [m, m]
+            }
+            ChannelMode::Left => [l, l],
+            ChannelMode::Right => [r, r],
+        }
+    }
 }
 
 /// How a fade's level moves from silence to full.
@@ -461,7 +513,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new() }
+        Self { id: ItemId(0), channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new() }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -611,6 +663,10 @@ pub struct Track {
     pub color: Rgb,
     pub volume_db: f32,
     pub pan: f32,
+    /// A mono track mixes its items and input to one channel before its effects, so its pan
+    /// places them; a stereo track's pan balances its two sides.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mono: bool,
     pub mute: bool,
     /// Silent for this person only, in a shared session; the shared mute is `mute`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -691,6 +747,7 @@ impl Track {
             pan: 0.0,
             mute: false,
             listen_mute: false,
+            mono: false,
             solo: false,
             armed: false,
             lanes: false,

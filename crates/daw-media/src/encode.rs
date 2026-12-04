@@ -1,4 +1,5 @@
-//! Writing a render as audio with FFmpeg's encoders: FLAC, AIFF, AAC, MP3, Ogg Vorbis and Opus.
+//! Writing a render as compressed audio: FLAC, AIFF and AAC with FFmpeg's own encoders, and MP3,
+//! Ogg Vorbis and Opus with the encoders compiled in beside it.
 
 use crate::MediaError;
 use crate::video::init;
@@ -39,22 +40,17 @@ impl Codec {
             Codec::Flac { .. } => "flac",
             Codec::Aiff { .. } => "aiff",
             Codec::Aac { .. } => "ipod",
-            Codec::Mp3 { .. } => "mp3",
-            Codec::Vorbis { .. } => "ogg",
-            Codec::Opus { .. } => "opus",
+            _ => "",
         }
     }
 
-    /// The encoder, preferring the reference libraries when the build has them.
+    /// FFmpeg's encoder for it, for the formats FFmpeg writes.
     fn encoder(self) -> Option<ff::Codec> {
-        let by_name = |names: &[&str]| names.iter().find_map(|n| encoder::find_by_name(n));
         match self {
             Codec::Flac { .. } => encoder::find(codec::Id::FLAC),
             Codec::Aiff { bits } => encoder::find(if bits > 16 { codec::Id::PCM_S24BE } else { codec::Id::PCM_S16BE }),
             Codec::Aac { .. } => encoder::find(codec::Id::AAC),
-            Codec::Mp3 { .. } => by_name(&["libmp3lame"]).or_else(|| encoder::find(codec::Id::MP3)),
-            Codec::Vorbis { .. } => by_name(&["libvorbis", "vorbis"]),
-            Codec::Opus { .. } => by_name(&["libopus", "opus"]),
+            Codec::Mp3 { .. } | Codec::Vorbis { .. } | Codec::Opus { .. } => None,
         }
     }
 
@@ -72,10 +68,10 @@ impl Codec {
         }
     }
 
-    /// Whether this build of FFmpeg can write it.
+    /// Whether this build can write it.
     pub fn available(self) -> bool {
         init();
-        self.encoder().is_some()
+        matches!(self, Codec::Mp3 { .. } | Codec::Vorbis { .. } | Codec::Opus { .. }) || self.encoder().is_some()
     }
 }
 
@@ -100,17 +96,18 @@ fn sample_format(found: &ff::Codec, bits: u8) -> Sample {
 /// `codec`, tagged with `tags` by their common names (title, artist, album, genre, date,
 /// comment). `progress` hears 0 to 1.
 pub fn write_audio(path: &Path, rate: u32, audio: &[f32], channels: u16, codec: Codec, tags: &[(&str, String)], mut progress: impl FnMut(f32)) -> Result<(), MediaError> {
+    let channels = channels.clamp(1, 2) as usize;
+    match codec {
+        Codec::Mp3 { kbps } => return crate::lossy::write_mp3(path, rate, audio, channels, kbps, tags, progress),
+        Codec::Vorbis { kbps } => return crate::lossy::write_vorbis(path, rate, audio, channels, kbps, tags, progress),
+        Codec::Opus { kbps } => return crate::lossy::write_opus(path, rate, audio, channels, kbps, tags, progress),
+        _ => {}
+    }
     init();
     fn fail(what: &'static str) -> impl Fn(ff::Error) -> MediaError {
         move |e| MediaError::Decode(format!("{what}: {e}"))
     }
     let found = codec.encoder().ok_or_else(|| MediaError::Unsupported(format!("this build has no {} encoder", codec.extension())))?;
-    if channels == 1 && found.name() == "vorbis" {
-        // FFmpeg's own Vorbis encoder only writes stereo.
-        let both: Vec<f32> = audio.iter().flat_map(|&s| [s, s]).collect();
-        return write_audio(path, rate, &both, 2, codec, tags, progress);
-    }
-    let channels = channels.clamp(1, 2) as usize;
     let layout = if channels == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO };
     if let Some(rates) = found.audio().ok().and_then(|a| a.rates()) {
         let rates: Vec<i32> = rates.collect();
@@ -153,10 +150,6 @@ pub fn write_audio(path: &Path, rate: u32, audio: &[f32], channels: u16, codec: 
     let mut options = ff::Dictionary::new();
     if matches!(codec, Codec::Aiff { .. }) {
         options.set("write_id3v2", "1");
-    }
-    if matches!(codec, Codec::Mp3 { .. }) && found.name() != "libmp3lame" {
-        // Media Foundation's packets hold several frames, so a Xing count would cut it short.
-        options.set("write_xing", "0");
     }
     octx.write_header_with(options).map_err(fail("writing"))?;
     let tb = octx.stream(index).map(|s| s.time_base()).unwrap_or(ff::Rational(1, rate as i32));
@@ -263,10 +256,7 @@ mod tests {
         let mono: Vec<f32> = audio.chunks(2).map(|f| f[0]).collect();
         let tags = [("title", "Tone".to_string()), ("artist", "Someone".to_string())];
         for codec in [Codec::Flac { bits: 16 }, Codec::Aiff { bits: 24 }, Codec::Aiff { bits: 16 }, Codec::Mp3 { kbps: 192 }, Codec::Vorbis { kbps: 192 }, Codec::Opus { kbps: 128 }] {
-            if !codec.available() {
-                eprintln!("no {codec:?} encoder in this build");
-                continue;
-            }
+            assert!(codec.available(), "{codec:?}");
             for (k, (data, channels)) in [(&audio, 2), (&mono, 1)].into_iter().enumerate() {
                 let path = dir.join(format!("tone{k}.{}", codec.extension()));
                 write_audio(&path, 48_000, data, channels, codec, &tags, |_| {}).unwrap_or_else(|e| panic!("{codec:?}: {e}"));

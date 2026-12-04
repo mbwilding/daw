@@ -161,6 +161,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
         color,
         volume_db,
         pan,
+        mono,
         mute,
         listen_mute: _,
         solo: _,
@@ -197,6 +198,9 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
     }
     if &a.mute != mute {
         out.push(Edit::Mute { id, on: *mute });
+    }
+    if &a.mono != mono {
+        out.push(Edit::Mono { id, on: *mono });
     }
     if &a.parent != parent {
         out.push(Edit::Parent { id, parent: *parent });

@@ -10,7 +10,12 @@ use std::path::{Path, PathBuf};
 const LICENCE_FILES: [&str; 6] = ["LICENSE", "LICENCE", "COPYING", "UNLICENSE", "NOTICE", "COPYRIGHT"];
 
 /// Crates that compile libraries bundled in these folders of theirs, under their own licences.
-const VENDORED: [(&str, &[&str]); 1] = [("signalsmith-stretch", &["signalsmith-stretch", "signalsmith-linear"])];
+const VENDORED: [(&str, &[&str]); 4] = [
+    ("signalsmith-stretch", &["signalsmith-stretch", "signalsmith-linear"]),
+    ("mp3lame-sys", &["lame-4.0"]),
+    ("aotuv_lancer_vorbis_sys", &["ogg_vendor", "vorbis_vendor"]),
+    ("ogg_next_sys", &["ogg_vendor"]),
+];
 
 struct Entry {
     name: String,

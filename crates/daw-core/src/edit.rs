@@ -10,6 +10,8 @@ pub enum Edit {
     Volume { id: TrackId, db: f32 },
     Pan { id: TrackId, pan: f32 },
     Mute { id: TrackId, on: bool },
+    /// Make a track mono or stereo.
+    Mono { id: TrackId, on: bool },
     Solo { id: TrackId, on: bool },
     /// Silence a track for this person only, in a shared session.
     ListenMute { id: TrackId, on: bool },
@@ -99,6 +101,7 @@ impl Edit {
             | Edit::Volume { .. }
             | Edit::Pan { .. }
             | Edit::Mute { .. }
+            | Edit::Mono { .. }
             | Edit::Rename { .. }
             | Edit::Color { .. }
             | Edit::Parent { .. }
@@ -406,6 +409,7 @@ impl Edit {
             Edit::Volume { id, db } => swap(p, id, |t| &mut t.volume_db, db.clamp(crate::mix::MIN_DB, crate::mix::MAX_DB), |id, db| Edit::Volume { id, db })?,
             Edit::Pan { id, pan } => swap(p, id, |t| &mut t.pan, pan.clamp(-1.0, 1.0), |id, pan| Edit::Pan { id, pan })?,
             Edit::Mute { id, on } => swap(p, id, |t| &mut t.mute, on, |id, on| Edit::Mute { id, on })?,
+            Edit::Mono { id, on } => swap(p, id, |t| &mut t.mono, on, |id, on| Edit::Mono { id, on })?,
             Edit::Solo { id, on } => swap(p, id, |t| &mut t.solo, on, |id, on| Edit::Solo { id, on })?,
             Edit::ListenMute { id, on } => swap(p, id, |t| &mut t.listen_mute, on, |id, on| Edit::ListenMute { id, on })?,
             Edit::Arm { id, on } => swap(p, id, |t| &mut t.armed, on, |id, on| Edit::Arm { id, on })?,

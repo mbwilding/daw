@@ -190,6 +190,25 @@ fn socket(e: El, to: Option<TrackId>) -> El {
         })
 }
 
+/// Whether the track is mono or stereo, and the switch between them.
+fn mono_switch(t: &Track, name: &str, key: String) -> El {
+    let (id, mono) = (t.id, t.mono);
+    row()
+        .key(key)
+        .h(18.0)
+        .px(6.0)
+        .center()
+        .radius(5.0)
+        .fill(if mono { CYAN().alpha(0.16) } else { fg(0.05) })
+        .border(1.0, if mono { CYAN().alpha(0.6) } else { fg(0.1) })
+        .hover_fill(fg(0.12))
+        .role("switch")
+        .label(format!("{name} mono"))
+        .help(if mono { "Mono: the items and input are mixed to one channel, and pan places them. Click for stereo" } else { "Stereo: pan balances the two sides. Click to make the track mono" })
+        .child(text(if mono { "MONO" } else { "ST" }).font(SCALE).color(if mono { CYAN() } else { DIM() }))
+        .on_press(move |s: &mut State| s.toggle_track(id, "Mono"))
+}
+
 /// The handle a strip's cables are pulled from: drag it onto another strip to send there,
 /// or click it to pick one.
 fn io_handle(id: TrackId, name: &str, key: String) -> El {
@@ -546,7 +565,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         )
         .children((g.inserts > 0).then(|| insert_list(s, fx, &name, id, g)))
         .children(g.sends.then(|| send_list(s, track, color, &g.key(&format!("sends-{key}")))))
-        .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)))
+        .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)).children(track.map(|t| mono_switch(t, &name, g.key(&format!("mono-{key}"))))))
         .child(fader_area)
         .child(readout)
         .child(buttons);
