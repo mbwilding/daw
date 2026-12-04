@@ -157,6 +157,11 @@ impl State {
         }
     }
 
+    /// The shape of item `r`'s fade out, or its fade in.
+    pub fn set_fade_shape(&mut self, r: ItemRef, out: bool, shape: daw_core::FadeShape) {
+        self.change_item("Fade shape", r, |i| if out { i.fade_out_shape = shape } else { i.fade_in_shape = shape });
+    }
+
     pub fn set_item_color(&mut self, r: ItemRef, color: Option<Rgb>) {
         self.change_item("Item colour", r, |i| i.color = color);
     }

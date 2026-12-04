@@ -135,16 +135,10 @@ impl Shared {
 
 pub(crate) const PREVIEW_GAIN: f32 = 0.7;
 
-/// An equal power fade from 0 to 1 over `x` in 0..1, flat past 1.
-#[inline]
-fn curve(x: f32) -> f32 {
-    if x >= 1.0 { 1.0 } else { (x.max(0.0) * std::f32::consts::FRAC_PI_2).sin() }
-}
-
 /// The fade at `frames` into a fade `over` frames long, or none.
 #[inline]
-fn edge(frames: i64, over: f32) -> f32 {
-    if over > 0.0 { curve(frames as f32 / over) } else { 1.0 }
+fn edge(frames: i64, over: f32, shape: daw_core::FadeShape) -> f32 {
+    if over > 0.0 && (frames as f32) < over { shape.gain(frames as f32 / over) } else { 1.0 }
 }
 
 /// The metronome sounding: which voice and how far into it.
@@ -318,7 +312,7 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
                         let de = (eb - ea) / run as f32;
                         for k in 0..run {
                             let tk = t + k;
-                            let gain = r.gain * (ea + de * k as f32) * edge(tk - r.start, fi) * edge(r.end - 1 - tk, fo);
+                            let gain = r.gain * (ea + de * k as f32) * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
                             let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
                             buf[i] += page.0[j] * gain;
                             buf[i + 1] += page.0[j + 1] * gain;

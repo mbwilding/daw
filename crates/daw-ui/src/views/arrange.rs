@@ -852,8 +852,8 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { t.fades(index) }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, len_w(s, item.fade_in).min(w - 10.0).max(0.0), rows)))
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, (w - len_w(s, item.fade_out) - 10.0).max(0.0), rows)))
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, len_w(s, item.fade_in), w, rows)))
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, w - len_w(s, item.fade_out), w, rows)))
         .on_drag(drag_handler(r, DragMode::Move, rows_owned))
         .on_double_press(move |s: &mut State| {
             s.item = Some(r);
@@ -964,41 +964,60 @@ fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color)
 
 const EDGE: f32 = 6.0;
 
-/// Shading over the faded parts of an item, following the fade curve.
+/// Height of an item's name bar, above its waveform.
+const BAR_H: f32 = 18.0;
+
+/// Shading over the faded parts of an item's waveform, following each fade's shape.
 fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Color) -> El {
     let shade = INK().alpha(0.45);
     let line = color.mix(fg(1.0), 0.6);
     let span = |secs: f64| (secs / item.length.max(1e-9)) as f32 * w;
     let (fi, fo) = (span(fade_in), span(fade_out));
+    let body = (h - BAR_H).max(1.0);
     let mut shape = Shape::new();
-    let steps = 24;
-    let curve = |k: usize| ((k as f32 / steps as f32) * std::f32::consts::FRAC_PI_2).sin();
-    if fi > 1.0 {
-        let edge: Vec<[f32; 2]> = (0..=steps).map(|k| [fi * k as f32 / steps as f32, h - h * curve(k)]).collect();
+    let steps = 32;
+    let y = |k: usize, s: daw_core::FadeShape| BAR_H + body * (1.0 - s.gain(k as f32 / steps as f32));
+    for (len, from, dir, s) in [(fi, 0.0, 1.0, item.fade_in_shape), (fo, w, -1.0, item.fade_out_shape)] {
+        if len <= 1.0 {
+            continue;
+        }
+        let edge: Vec<[f32; 2]> = (0..=steps).map(|k| [from + dir * len * k as f32 / steps as f32, y(k, s)]).collect();
         let mut area = edge.clone();
-        area.push([0.0, 0.0]);
-        shape = shape.fill_path(&Path::new().polygon(area).close(), shade).stroke(edge, 1.5, line);
-    }
-    if fo > 1.0 {
-        let edge: Vec<[f32; 2]> = (0..=steps).map(|k| [w - fo * k as f32 / steps as f32, h - h * curve(k)]).collect();
-        let mut area = edge.clone();
-        area.push([w, 0.0]);
+        area.push([from, BAR_H]);
         shape = shape.fill_path(&Path::new().polygon(area).close(), shade).stroke(edge, 1.5, line);
     }
     canvas(shape.view_box(w.max(1.0), h)).absolute(0.0, 0.0).size(w.max(1.0), h)
 }
 
-fn fade_handle(r: ItemRef, mode: DragMode, x: f32, rows: &[TrackId]) -> El {
-    el().absolute(x, 0.0)
-        .size(10.0, 10.0)
-        .radius(3.0)
-        .fill(fg(0.28))
-        .border(1.0, INK().alpha(0.4))
-        .hover_fill(fg(0.9))
+/// The dot on the line under an item's name where a fade meets full level: drag it to change
+/// the fade, right click it for the fade's shape. It keeps clear of the rounded corners.
+fn fade_handle(r: ItemRef, mode: DragMode, at: f32, w: f32, rows: &[TrackId]) -> El {
+    const D: f32 = 9.0;
+    let out = mode == DragMode::FadeOut;
+    let x = at.clamp(8.0, (w - 8.0).max(8.0)) - D / 2.0;
+    el().key(format!("fade-{}", if out { "out" } else { "in" }))
+        .absolute(x, BAR_H - D / 2.0)
+        .size(D, D)
+        .radius(D / 2.0)
+        .fill(fg(0.55))
+        .border(1.5, INK().alpha(0.5))
+        .hover_fill(fg(1.0))
         .cursor(Cursor::ResizeEw)
         .role("slider")
-        .label(if mode == DragMode::FadeIn { "Fade in" } else { "Fade out" })
+        .label(if out { "Fade out: drag to change, right click for its shape" } else { "Fade in: drag to change, right click for its shape" })
         .on_drag(drag_handler(r, mode, rows.to_vec()))
+        .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| fade_menu(s, r, out, at, tx))
+}
+
+fn fade_menu(s: &mut State, r: ItemRef, out: bool, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let Some(item) = s.item(r) else { return };
+    let current = if out { item.fade_out_shape } else { item.fade_in_shape };
+    let menu = PopupMenu::picker(daw_core::FadeShape::ALL.map(|f| (f.id().to_string(), f.label().to_string())), current.id());
+    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+        if let Some(shape) = picked.and_then(|p| daw_core::FadeShape::ALL.into_iter().find(|f| f.id() == p)) {
+            s.set_fade_shape(r, out, shape);
+        }
+    });
 }
 
 /// A playback rate as Reaper shows one: up to three decimals, then ×.
@@ -1836,6 +1855,23 @@ mod tests {
         let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
         let item = s.item(r).unwrap().clone();
         drag_result(s, ItemDrag { item: r, mode: DragMode::Move, act, dx, dy }, &item, &rows)
+    }
+
+    #[test]
+    fn each_fade_has_a_shape_of_its_own() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let r = ItemRef { track: s.project.tracks[0].id, index: 0 };
+        s.set_fade_shape(r, true, daw_core::FadeShape::SCurve);
+        let item = s.item(r).unwrap();
+        assert_eq!((item.fade_in_shape, item.fade_out_shape), (daw_core::FadeShape::EqualPower, daw_core::FadeShape::SCurve));
+        s.undo();
+        assert_eq!(s.item(r).unwrap().fade_out_shape, daw_core::FadeShape::EqualPower);
+        for f in daw_core::FadeShape::ALL {
+            assert_eq!((f.gain(0.0), f.gain(1.0)), (0.0, 1.0), "{f:?} runs from silence to full");
+            assert!(f.gain(0.25) < f.gain(0.75));
+        }
+        assert!(daw_core::FadeShape::Fast.gain(0.2) > daw_core::FadeShape::Linear.gain(0.2) && daw_core::FadeShape::Slow.gain(0.2) < daw_core::FadeShape::Linear.gain(0.2));
     }
 
     #[test]

@@ -1747,6 +1747,15 @@ pub fn run(options: Options) {
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
             ("fx-convolution", |s| builtin_scene(s, "Convolution")),
+            ("fades", |s| {
+                crate::demo::items(s);
+                let pad = crate::media::ItemRef { track: s.project.tracks[2].id, index: 0 };
+                if let Some(mut i) = s.item(pad).cloned() {
+                    (i.fade_in, i.fade_out) = (i.length * 0.3, i.length * 0.25);
+                    i.fade_out_shape = daw_core::FadeShape::SCurve;
+                    s.set_item("Fades", pad, i);
+                }
+            }),
             ("midi-draw", |s| {
                 crate::demo::items(s);
                 let id = s.project.tracks.last().map(|t| t.id).unwrap();

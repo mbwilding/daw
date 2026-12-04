@@ -272,6 +272,10 @@ pub struct Item {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
+    #[serde(default, skip_serializing_if = "FadeShape::is_default")]
+    pub fade_in_shape: FadeShape,
+    #[serde(default, skip_serializing_if = "FadeShape::is_default")]
+    pub fade_out_shape: FadeShape,
     pub takes: Vec<Take>,
     pub active_take: usize,
     pub muted: bool,
@@ -290,6 +294,59 @@ pub struct Item {
     /// Moments of the source pinned to places along the stretched take, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stretch: Vec<crate::StretchMarker>,
+}
+
+/// How a fade's level moves from silence to full.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum FadeShape {
+    Linear,
+    #[default]
+    EqualPower,
+    /// Most of the change near the silent end.
+    Fast,
+    /// Most of the change near the full end.
+    Slow,
+    SCurve,
+}
+
+impl FadeShape {
+    pub const ALL: [FadeShape; 5] = [FadeShape::Linear, FadeShape::EqualPower, FadeShape::Fast, FadeShape::Slow, FadeShape::SCurve];
+
+    /// The level `x` of the way from the silent end, both from 0 to 1.
+    pub fn gain(self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        match self {
+            FadeShape::Linear => x,
+            FadeShape::EqualPower => (x * std::f32::consts::FRAC_PI_2).sin(),
+            FadeShape::Fast => 1.0 - (1.0 - x).powi(3),
+            FadeShape::Slow => x * x * x,
+            FadeShape::SCurve => x * x * (3.0 - 2.0 * x),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FadeShape::Linear => "Linear",
+            FadeShape::EqualPower => "Equal power",
+            FadeShape::Fast => "Fast",
+            FadeShape::Slow => "Slow",
+            FadeShape::SCurve => "S-curve",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            FadeShape::Linear => "linear",
+            FadeShape::EqualPower => "equal-power",
+            FadeShape::Fast => "fast",
+            FadeShape::Slow => "slow",
+            FadeShape::SCurve => "s-curve",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == FadeShape::default()
+    }
 }
 
 fn one() -> f64 {
@@ -404,7 +461,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new() }
+        Self { id: ItemId(0), position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new() }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
