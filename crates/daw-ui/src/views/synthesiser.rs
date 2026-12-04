@@ -724,7 +724,7 @@ impl State {
         let Some(mut fx) = daw_core::fx::Builtin::new(kind) else { return };
         fx.seed();
         let Some(at) = self.synthesiser(id).map(|s| s.effects.racks[k].len()).filter(|&n| n < RACK_LEN) else { return };
-        self.change_rack(id, "Add effect", Gesture::Step, |e| e.racks[k].push(RackFx { on: true, fx }));
+        self.change_rack(id, "Add effect", Gesture::Step, |e| e.racks[k].push(RackFx::new(fx)));
         self.synth_fx = Some((k, at));
     }
 }
@@ -767,6 +767,19 @@ fn shown_params(b: &daw_core::fx::Builtin) -> Vec<usize> {
 fn rack_card(syn: &Synthesiser, id: TrackId, k: usize, chosen: Option<(usize, usize)>) -> El {
     let c = RACK_COLORS[k]();
     let rack = &syn.effects.racks[k];
+    let split = syn.effects.splits[k];
+    let split_pick = picker(&format!("syn-rack-split-{k}"), &Split::ALL, Split::name, split, None, move |s: &mut State, v| s.change_rack(id, "Split", Gesture::Step, |e| e.splits[k] = v));
+    let crossings = match split {
+        Split::LowHigh => 1,
+        Split::LowMidHigh => 2,
+        _ => 0,
+    };
+    let cross = (0..crossings).map(|j| {
+        let name = if crossings == 1 { "Crossover" } else { ["Low to mid", "Mid to high"][j] };
+        let param = Param { name, min: 40.0, max: 16_000.0, default: [250.0, 2500.0][j], unit: Unit::Hz, log: true };
+        plain_dial(format!("syn-rack-cross-{k}-{j}"), param, syn.effects.crossovers[k][j], c, move |s: &mut State, v, g| s.change_rack(id, "Crossover", g, |e| e.crossovers[k][j] = v))
+    });
+    let split_row = row().gap(6.0).center_y().child(split_pick).children(cross);
     let feed = (k > 0).then(|| {
         let to_main = syn.effects.to_main[k - 1];
         chip(&format!("syn-rack-feed-{k}"), if to_main { "→ Main" } else { "→ Out" }, to_main, c, "Send this bus through the main rack, or straight out", 64.0)
@@ -814,7 +827,18 @@ fn rack_card(syn: &Synthesiser, id: TrackId, k: usize, chosen: Option<(usize, us
                 s.synth_fx = None;
             }
         });
-        row().gap(4.0).center_y().child(power).child(name).child(up).child(down).child(remove)
+        let lane = (split != Split::Off).then(|| {
+            let lanes = split.lanes();
+            let at = split.lane(r.lane);
+            text_button(&format!("syn-rack-lane-{k}-{i}"), lanes[at], Some(c)).help("Which part of the split it works on: click for the next").on_press(move |s: &mut State| {
+                s.change_rack(id, "Split part", Gesture::Step, |e| {
+                    if let Some(r) = e.racks[k].get_mut(i) {
+                        r.lane = ((at + 1) % lanes.len()) as u8;
+                    }
+                })
+            })
+        });
+        row().gap(4.0).center_y().child(power).child(name).children(lane).child(up).child(down).child(remove)
     });
     let add_key = format!("syn-rack-add-{k}");
     let anchor = add_key.clone();
@@ -827,7 +851,7 @@ fn rack_card(syn: &Synthesiser, id: TrackId, k: usize, chosen: Option<(usize, us
         });
     });
     let empty = rack.is_empty().then(|| text("Nothing here yet".to_string()).font(SMALL).color(FAINT()));
-    card(format!("syn-rack-card-{k}"), head(Bus::ALL[k].name(), None, feed), rows.chain(empty).chain((rack.len() < RACK_LEN).then_some(add)))
+    card(format!("syn-rack-card-{k}"), head(Bus::ALL[k].name(), None, feed), std::iter::once(split_row).chain(rows).chain(empty).chain((rack.len() < RACK_LEN).then_some(add)))
 }
 
 fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {

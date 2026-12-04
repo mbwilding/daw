@@ -822,6 +822,53 @@ impl Bus {
 pub struct RackFx {
     pub on: bool,
     pub fx: crate::fx::Builtin,
+    /// Which of the rack's split parts it works on, from 0; ignored when the rack isn't split.
+    #[serde(default)]
+    pub lane: u8,
+}
+
+impl RackFx {
+    pub fn new(fx: crate::fx::Builtin) -> RackFx {
+        RackFx { on: true, fx, lane: 0 }
+    }
+}
+
+/// How a rack splits its sound into parts, each with its own effects, summed after.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum Split {
+    #[default]
+    Off,
+    LowHigh,
+    LowMidHigh,
+    MidSide,
+}
+
+impl Split {
+    pub const ALL: [Split; 4] = [Split::Off, Split::LowHigh, Split::LowMidHigh, Split::MidSide];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Split::Off => "No split",
+            Split::LowHigh => "Low and high",
+            Split::LowMidHigh => "Low, mid and high",
+            Split::MidSide => "Mid and side",
+        }
+    }
+
+    /// Its parts' names; none when off.
+    pub fn lanes(self) -> &'static [&'static str] {
+        match self {
+            Split::Off => &[],
+            Split::LowHigh => &["Low", "High"],
+            Split::LowMidHigh => &["Low", "Mid", "High"],
+            Split::MidSide => &["Mid", "Side"],
+        }
+    }
+
+    /// The part an effect set to `lane` works on.
+    pub fn lane(self, lane: u8) -> usize {
+        (lane as usize).min(self.lanes().len().saturating_sub(1))
+    }
 }
 
 /// The longest a rack gets.
@@ -859,11 +906,21 @@ pub struct Effects {
     pub outs: [Bus; 3],
     /// Whether each bus feeds the main rack after its own, rather than going straight out.
     pub to_main: [bool; 2],
+    /// How each rack splits its sound.
+    #[serde(default)]
+    pub splits: [Split; 3],
+    /// Each rack's crossovers in Hz: low to mid (or high), and mid to high.
+    #[serde(default = "crossovers")]
+    pub crossovers: [[f32; 2]; 3],
+}
+
+fn crossovers() -> [[f32; 2]; 3] {
+    [[250.0, 2500.0]; 3]
 }
 
 impl Default for Effects {
     fn default() -> Self {
-        Effects { racks: Default::default(), outs: [Bus::Main; 3], to_main: [true; 2] }
+        Effects { racks: Default::default(), outs: [Bus::Main; 3], to_main: [true; 2], splits: [Split::Off; 3], crossovers: crossovers() }
     }
 }
 
@@ -1189,7 +1246,7 @@ mod tests {
     #[test]
     fn links_to_a_rack_effect_follow_it_when_it_moves_and_go_with_it() {
         let mut s = Synthesiser::default();
-        let fx = |k: &str| RackFx { on: true, fx: crate::fx::Builtin::new(k).unwrap() };
+        let fx = |k: &str| RackFx::new(crate::fx::Builtin::new(k).unwrap());
         s.effects.racks[1] = vec![fx("Chorus"), fx("Delay"), fx("Phaser")];
         assert!(s.connect(ModSource::Lfo(0), rack_target(1, 1, 8), 0.5).is_some());
         assert!(s.connect(ModSource::Lfo(1), rack_target(1, 2, 0), 0.5).is_some());

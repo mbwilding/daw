@@ -40,18 +40,25 @@ const VOICE_DB: f32 = -12.0;
 
 /// A fourth order Linkwitz–Riley crossover: two low passes and two high passes.
 #[derive(Clone, Copy, Default)]
-struct Crossover([Biquad; 4]);
+pub(crate) struct Crossover([Biquad; 4]);
 
 impl Crossover {
-    fn set(&mut self, freq: f32, rate: f32) {
+    pub(crate) fn set(&mut self, freq: f32, rate: f32) {
         for (i, b) in self.0.iter_mut().enumerate() {
             b.set(if i < 2 { Shape::LowPass } else { Shape::HighPass }, freq, FRAC_1_SQRT_2, 0.0, rate);
         }
     }
 
+    /// Carry on from where `old` was, keeping this one's frequency.
+    pub(crate) fn keep_state(&mut self, old: &Crossover) {
+        for (n, o) in self.0.iter_mut().zip(&old.0) {
+            n.z = o.z;
+        }
+    }
+
     /// The parts below and above the crossover.
     #[inline]
-    fn run(&mut self, f: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    pub(crate) fn run(&mut self, f: [f32; 2]) -> ([f32; 2], [f32; 2]) {
         let [a, b, c, d] = &mut self.0;
         let low = [b.tick(0, a.tick(0, f[0])), b.tick(1, a.tick(1, f[1]))];
         let high = [d.tick(0, c.tick(0, f[0])), d.tick(1, c.tick(1, f[1]))];

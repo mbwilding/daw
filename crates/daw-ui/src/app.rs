@@ -1326,11 +1326,13 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     let rack = |kind: &str| {
         let mut fx = daw_core::fx::Builtin::new(kind).unwrap();
         fx.seed();
-        RackFx { on: true, fx }
+        RackFx::new(fx)
     };
     syn.effects.racks[0] = vec![rack("Saturation"), rack("Chorus"), rack("Delay"), rack("Reverb")];
     syn.effects.racks[1] = vec![rack("Phaser"), rack("Compressor")];
     syn.effects.racks[2] = vec![rack("EQ"), rack("Multiband")];
+    syn.effects.splits[1] = Split::LowHigh;
+    syn.effects.racks[1][1].lane = 1;
     syn.effects.outs = [Bus::Main, Bus::Bus1, Bus::Main];
     syn.connect(ModSource::Lfo(0), rack_target(0, 2, 8), 0.3);
     syn.arp = Arp { on: true, mode: ArpMode::UpDown, octaves: 2, ..Arp::default() };

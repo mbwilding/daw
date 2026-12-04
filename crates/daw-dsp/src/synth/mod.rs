@@ -490,11 +490,76 @@ pub struct SynthEngine {
     members: [Member; 16],
     seed: u32,
     racks: [Vec<crate::Fx>; 3],
+    splitters: [Splitter; 3],
     bus: [Vec<f32>; 3],
     arp: ArpRun,
     rack_routes: Vec<Route>,
     rack_tick: u8,
     zones: [Vec<Zone>; OSCS],
+}
+
+/// Splits a rack's sound into parts and sums them back: Linkwitz–Riley crossovers, the low part
+/// passed through the upper crossover's allpass so the three line up, or mid and side.
+struct Splitter {
+    split: Split,
+    cross: [crate::deesser::Crossover; 2],
+    align: crate::deesser::Crossover,
+    lanes: [Vec<f32>; 3],
+}
+
+impl Splitter {
+    fn new(split: Split, freqs: [f32; 2], rate: f32) -> Splitter {
+        let nyquist = rate * 0.45;
+        let (a, b) = (freqs[0].clamp(20.0, nyquist), freqs[1].clamp(20.0, nyquist));
+        let (a, b) = (a.min(b), a.max(b));
+        let mut cross = [crate::deesser::Crossover::default(); 2];
+        cross[0].set(a, rate);
+        cross[1].set(b, rate);
+        let mut align = crate::deesser::Crossover::default();
+        align.set(b, rate);
+        Splitter { split, cross, align, lanes: std::array::from_fn(|_| vec![0.0; CTRL * 2]) }
+    }
+
+    fn adopt(&mut self, old: &mut Splitter) {
+        if self.split == old.split {
+            for (n, o) in self.cross.iter_mut().zip(&old.cross) {
+                n.keep_state(o);
+            }
+            self.align.keep_state(&old.align);
+        }
+    }
+
+    fn split(&mut self, buf: &[f32]) {
+        let [l0, l1, l2] = &mut self.lanes;
+        for (f, &x) in buf.as_chunks::<2>().0.iter().enumerate() {
+            let (a, b, c) = match self.split {
+                Split::MidSide => {
+                    let (m, s) = ((x[0] + x[1]) * 0.5, (x[0] - x[1]) * 0.5);
+                    ([m, m], [s, -s], [0.0; 2])
+                }
+                Split::LowHigh => {
+                    let (lo, hi) = self.cross[0].run(x);
+                    (lo, hi, [0.0; 2])
+                }
+                _ => {
+                    let (lo, rest) = self.cross[0].run(x);
+                    let (mid, hi) = self.cross[1].run(rest);
+                    let (p, q) = self.align.run(lo);
+                    ([p[0] + q[0], p[1] + q[1]], mid, hi)
+                }
+            };
+            l0[f * 2..f * 2 + 2].copy_from_slice(&a);
+            l1[f * 2..f * 2 + 2].copy_from_slice(&b);
+            l2[f * 2..f * 2 + 2].copy_from_slice(&c);
+        }
+    }
+
+    fn join(&self, buf: &mut [f32]) {
+        let parts = self.split.lanes().len();
+        for (i, y) in buf.iter_mut().enumerate() {
+            *y = self.lanes[..parts].iter().map(|l| l[i]).sum();
+        }
+    }
 }
 
 /// A multisample oscillator's region with its audio.
@@ -537,6 +602,7 @@ impl SynthEngine {
             members: [Member::default(); 16],
             seed: 0x9E37_79B9,
             racks: std::array::from_fn(|k| s.effects.racks[k].iter().take(RACK_LEN).map(|r| crate::Fx::new(&r.fx, rate, 120.0)).collect()),
+            splitters: std::array::from_fn(|k| Splitter::new(s.effects.splits[k], s.effects.crossovers[k], rate)),
             bus: std::array::from_fn(|_| vec![0.0; CTRL * 2]),
             arp: ArpRun::new(),
             rack_routes: s.matrix.iter().filter(|r| r.on && matches!(s.target(r.target), Some(Target::Rack(..)))).copied().collect(),
@@ -558,6 +624,9 @@ impl SynthEngine {
         std::mem::swap(&mut self.held, &mut old.held);
         std::mem::swap(&mut self.arp, &mut old.arp);
         (self.free, self.clock, self.last_pitch, self.bpm, self.ctl, self.members, self.seed) = (old.free, old.clock, old.last_pitch, old.bpm, old.ctl, old.members, old.seed);
+        for (new, old) in self.splitters.iter_mut().zip(old.splitters.iter_mut()) {
+            new.adopt(old);
+        }
         for (new, old) in self.racks.iter_mut().zip(old.racks.iter_mut()) {
             for (n, o) in new.iter_mut().zip(old.iter_mut()) {
                 n.set_tempo(self.bpm);
@@ -913,11 +982,24 @@ impl SynthEngine {
     }
 
     fn run_rack(&mut self, k: usize, buf: &mut [f32]) {
+        let split = self.s.effects.splits[k];
+        if split == Split::Off {
+            for (fx, r) in self.racks[k].iter_mut().zip(&self.s.effects.racks[k]) {
+                if r.on {
+                    fx.process(buf);
+                }
+            }
+            return;
+        }
+        let sp = &mut self.splitters[k];
+        sp.split(buf);
+        let n = buf.len();
         for (fx, r) in self.racks[k].iter_mut().zip(&self.s.effects.racks[k]) {
             if r.on {
-                fx.process(buf);
+                fx.process(&mut sp.lanes[split.lane(r.lane)][..n]);
             }
         }
+        sp.join(buf);
     }
 
     fn source(&self, v: &Voice, s: ModSource) -> f32 {
@@ -1368,7 +1450,7 @@ mod tests {
     #[test]
     fn parts_reach_their_bus_and_its_rack_and_a_delay_rings_on_after_the_notes() {
         use daw_core::fx::{Builtin, Delay, Utility};
-        let quiet = RackFx { on: true, fx: Builtin::Utility(Utility { gain_db: -48.0, ..Utility::default() }) };
+        let quiet = RackFx::new(Builtin::Utility(Utility { gain_db: -48.0, ..Utility::default() }));
         let level = |outs: [Bus; 3], to_main: bool, rack: usize| {
             let mut s = Synthesiser::default();
             s.effects.outs = outs;
@@ -1385,7 +1467,7 @@ mod tests {
         assert!(level([Bus::Main, Bus::Main, Bus::Bus2], false, 2) > loud * 0.5, "only the direct part goes to bus 2, and it has none");
 
         let mut s = Synthesiser::default();
-        s.effects.racks[0].push(RackFx { on: true, fx: Builtin::Delay(Delay { mix: 0.5, feedback: 0.6, ..Delay::default() }) });
+        s.effects.racks[0].push(RackFx::new(Builtin::Delay(Delay { mix: 0.5, feedback: 0.6, ..Delay::default() })));
         let mut e = SynthEngine::new(&s, RATE);
         e.message([0x90, 60, 100]);
         run(&mut e, 0.2);
@@ -1469,7 +1551,7 @@ mod tests {
         use daw_core::fx::{Builtin, Utility};
         let level = |amount: f32| {
             let mut s = Synthesiser::default();
-            s.effects.racks[0].push(RackFx { on: true, fx: Builtin::Utility(Utility::default()) });
+            s.effects.racks[0].push(RackFx::new(Builtin::Utility(Utility::default())));
             s.macros[0] = 1.0;
             s.connect(ModSource::Macro(0), rack_target(0, 0, 0), amount);
             let mut e = SynthEngine::new(&s, RATE);
@@ -1478,6 +1560,44 @@ mod tests {
         };
         let (still, down) = (level(0.0), level(-0.6));
         assert!(down < still * 0.1, "the macro turns the utility's gain down: {down} against {still}");
+    }
+
+    #[test]
+    fn a_split_rack_sums_back_flat_and_works_on_each_part_alone() {
+        use daw_core::fx::{Builtin, Utility};
+        let tone = |hz: f32, i: usize| (i as f32 * std::f32::consts::TAU * hz / RATE).sin();
+        let run_split = |split: Split, lanes: &[(u8, f32)], l: f32, r: f32, hz: f32| {
+            let mut s = Synthesiser::default();
+            s.effects.splits[0] = split;
+            s.effects.crossovers[0] = [300.0, 3000.0];
+            for &(lane, gain_db) in lanes {
+                s.effects.racks[0].push(RackFx { lane, ..RackFx::new(Builtin::Utility(Utility { gain_db, ..Utility::default() })) });
+            }
+            let mut e = SynthEngine::new(&s, RATE);
+            let mut out = vec![0.0; 4800 * 2];
+            let mut i = 0;
+            for chunk in out.chunks_mut(CTRL * 2) {
+                for f in chunk.as_chunks_mut::<2>().0 {
+                    f[0] = l * tone(hz, i);
+                    f[1] = r * tone(hz, i);
+                    i += 1;
+                }
+                e.run_rack(0, chunk);
+            }
+            let tail = &out[2400 * 2..];
+            let rms = |c: usize| (tail.iter().skip(c).step_by(2).map(|x| x * x).sum::<f32>() / 2400.0).sqrt() * std::f32::consts::SQRT_2;
+            [rms(0), rms(1)]
+        };
+        for hz in [80.0, 1000.0, 8000.0] {
+            for split in [Split::LowHigh, Split::LowMidHigh, Split::MidSide] {
+                let [l, r] = run_split(split, &[], 0.5, 0.3, hz);
+                assert!((l - 0.5).abs() < 0.03 && (r - 0.3).abs() < 0.03, "{split:?} at {hz} Hz sums back flat: {l} {r}");
+            }
+        }
+        let low_cut = |hz| run_split(Split::LowMidHigh, &[(0, -60.0)], 0.5, 0.5, hz)[0];
+        assert!(low_cut(60.0) < 0.05 && low_cut(1000.0) > 0.4 && low_cut(10_000.0) > 0.4, "only the low part is turned down");
+        let [l, r] = run_split(Split::MidSide, &[(1, -60.0)], 0.5, 0.1, 1000.0);
+        assert!((l - 0.3).abs() < 0.02 && (r - 0.3).abs() < 0.02, "no side leaves only the mid: {l} {r}");
     }
 
     #[test]
@@ -1496,7 +1616,7 @@ mod tests {
                 Builtin::Multiband(m) if cut => m.bands.iter_mut().filter(|b| b.used).for_each(|b| b.gain_db = -24.0),
                 _ => {}
             }
-            s.effects.racks[0].push(RackFx { on: true, fx });
+            s.effects.racks[0].push(RackFx::new(fx));
             let mut e = SynthEngine::new(&s, RATE);
             e.message([0x90, 57, 100]);
             peak(&run(&mut e, 0.4)[9600..])
