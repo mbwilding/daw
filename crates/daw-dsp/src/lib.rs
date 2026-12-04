@@ -192,8 +192,10 @@ impl Fx {
     /// Run a block, with the MIDI that arrived in it (frame, message) and where the song is,
     /// updating modulation every [`modulate::CHUNK`] frames.
     pub fn run_block<E: IntoIterator<Item = (u32, [u8; 3])> + Clone>(&mut self, buf: &mut [f32], key: Option<&[f32]>, events: E, ctx: modulate::Ctx) {
-        if let Kind::Compressor(k) = &mut self.kind {
-            k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing);
+        match &mut self.kind {
+            Kind::Compressor(k) => k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing),
+            Kind::Gate(k) => k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing),
+            _ => {}
         }
         let Some(mut mods) = self.mods.take() else {
             return match key {

@@ -5,7 +5,7 @@ use crate::deesser::Crossover;
 use crate::detect::{Ballistics, Curve, Detector, KeyFilter, Lookahead, TruePeak, db_fast, split, to_db};
 use crate::oversample::Oversampler;
 use crate::{coeff, db};
-use daw_core::fx::{self, Channels, CompCharacter as Character, CompressorStyle, DynamicsMode, LimiterStyle, SideShape, Trigger};
+use daw_core::fx::{self, Channels, CompCharacter as Character, CompressorStyle, DynamicsMode, GateStyle, LimiterStyle, SideShape, Trigger};
 
 /// How many dB a compressor turns a level down: nothing below the knee, `ratio` past it, and
 /// a smooth bend `knee` dB wide around the threshold.
@@ -558,13 +558,17 @@ pub struct Gate {
     open: [bool; 2],
     hold: usize,
     held: [usize; 2],
-    duck: bool,
+    style: GateStyle,
     mix: f32,
     detector: Detector,
     key: KeyFilter,
     env: [Ballistics; 2],
     look: Lookahead,
     placement: Channels,
+    side: Box<Side>,
+    /// The worked channels and the rest, raised to apply a fast gain without folding back.
+    os: Option<Box<[Oversampler; 2]>>,
+    last: [f32; 2],
 }
 
 impl Gate {
@@ -575,34 +579,62 @@ impl Gate {
             open: [false; 2],
             hold: 0,
             held: [0; 2],
-            duck: false,
+            style: GateStyle::Clean,
             mix: 1.0,
             detector: Detector::default(),
             key: KeyFilter::default(),
             env: [Ballistics::default(); 2],
             look: Lookahead::new(rate),
             placement: Channels::Stereo,
+            side: Box::new(Side::new(rate)),
+            os: None,
+            last: [1.0; 2],
         }
     }
 
     pub fn configure(&mut self, g: &fx::Gate, rate: f32) {
         self.curve = Curve { threshold: g.threshold_db, ratio: g.ratio.max(1.0), knee: g.knee_db.max(0.0), range: g.range_db.min(-0.01), mode: DynamicsMode::Expand };
-        self.close = g.threshold_db - g.hysteresis_db.max(0.0);
-        self.hold = (g.hold_ms.max(0.0) * 0.001 * rate) as usize;
-        self.duck = g.duck;
+        let (attack, release, hold, hysteresis, rms) = match g.style {
+            GateStyle::Classic => (0.5, 0.7, 0.0, 4.0, 0.0),
+            GateStyle::Vocal => (1.5, 1.5, 0.0, 0.0, 10.0),
+            GateStyle::Guitar => (1.0, 3.0, 60.0, 2.0, 0.0),
+            _ => (1.0, 1.0, 0.0, 0.0, 0.0),
+        };
+        self.close = g.threshold_db - g.hysteresis_db.max(hysteresis);
+        self.hold = ((g.hold_ms.max(0.0) + hold) * 0.001 * rate) as usize;
+        self.style = g.style;
         self.mix = g.mix.clamp(0.0, 1.0);
-        self.detector.set(0.0, g.link, rate);
+        self.detector.set(rms, g.link, rate);
         self.detector.hold_peaks(10.0, rate);
         self.placement = g.placement;
         self.key.set(g.key_low, g.key_high, rate);
+        self.side.set(&g.side, rate);
         for e in &mut self.env {
-            e.set(g.release_ms, g.attack_ms, 0.0, rate);
+            e.set(g.release_ms * release, g.attack_ms * attack, 0.0, rate);
+        }
+        let factor = g.oversampling.factor();
+        if self.os.as_ref().map_or(1, |o| o[0].factor()) != factor {
+            self.os = (factor > 1).then(|| Box::new([Oversampler::new(factor), Oversampler::new(factor)]));
         }
         self.look.set(g.lookahead_ms, rate);
     }
 
     pub fn latency(&self) -> usize {
-        self.look.latency()
+        self.look.latency() + self.os.as_ref().map_or(0, |o| o[0].latency())
+    }
+
+    /// The block about to run: the MIDI reaching it, the tempo and where the song is.
+    pub fn cue(&mut self, events: impl IntoIterator<Item = (u32, [u8; 3])>, bpm: f32, beats: f64, playing: bool) {
+        self.side.cue(events, bpm, beats, playing);
+    }
+
+    /// The gain change for how far open it is, `env` running from the range up to 0.
+    fn change(&self, env: f32) -> f32 {
+        match self.style {
+            GateStyle::Ducking => self.curve.range - env,
+            GateStyle::Upward => env - self.curve.range,
+            _ => env,
+        }
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -611,10 +643,15 @@ impl Gate {
 
     /// Open the gate on `key`, or on `buf` itself without one.
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
-        let range = self.curve.range;
         for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let heard = key.map_or_else(|| split(self.placement.hears(), *frame).0, |k| [k[2 * i], k[2 * i + 1]]);
-            let levels = self.detector.level(self.key.run(heard));
+            let sound = key.map_or_else(|| split(self.placement.hears(), *frame).0, |k| [k[2 * i], k[2 * i + 1]]);
+            let sound = if self.side.trigger == Trigger::Sound { self.key.run(sound) } else { sound };
+            let heard = self.side.hear(sound);
+            if self.side.audition {
+                *frame = heard;
+                continue;
+            }
+            let levels = self.detector.level(heard);
             let mut g = [1.0f32; 2];
             for c in 0..2 {
                 if levels[c] >= self.curve.threshold {
@@ -629,19 +666,31 @@ impl Gate {
                 }
                 let target = if self.open[c] || self.held[c] > 0 { 0.0 } else { self.curve.gain(levels[c]) };
                 let env = self.env[c].follow(target);
-                let change = if self.duck { range - env } else { env };
-                g[c] = db_fast(change);
+                g[c] = 1.0 + (db_fast(self.change(env)) - 1.0) * self.mix;
             }
             let (x, rest) = split(self.placement.works(), self.look.push(*frame));
-            for c in 0..2 {
-                frame[c] = rest[c] + x[c] + (x[c] * g[c] - x[c]) * self.mix;
+            match self.os.as_deref_mut() {
+                Some([work, others]) => {
+                    let n = work.factor() as f32;
+                    for (j, f) in work.up(x).iter_mut().enumerate() {
+                        let t = (j + 1) as f32 / n;
+                        for c in 0..2 {
+                            f[c] *= self.last[c] + (g[c] - self.last[c]) * t;
+                        }
+                    }
+                    others.up(rest);
+                    let (x, rest) = (work.down(), others.down());
+                    *frame = [x[0] + rest[0], x[1] + rest[1]];
+                }
+                None => *frame = [rest[0] + x[0] * g[0], rest[1] + x[1] * g[1]],
             }
+            self.last = g;
         }
     }
 
     pub fn reduction_db(&self) -> f32 {
-        let env = self.env[0].env.min(self.env[1].env);
-        if self.duck { self.curve.range - env } else { env }
+        let [a, b] = self.env.map(|e| self.change(e.env));
+        if a.abs() >= b.abs() { a } else { b }
     }
 }
 
@@ -1194,7 +1243,7 @@ mod tests {
         };
         let gentle = run(fx::Gate { ratio: 2.0, threshold_db: -30.0, ..Default::default() }, db(-40.0));
         assert!((gentle + 50.0).abs() < 1.0, "2:1 below the threshold doubles the distance: {gentle}");
-        let ducked = run(fx::Gate { duck: true, range_db: -12.0, threshold_db: -30.0, ..Default::default() }, db(-10.0));
+        let ducked = run(fx::Gate { style: fx::GateStyle::Ducking, range_db: -12.0, threshold_db: -30.0, ..Default::default() }, db(-10.0));
         assert!((ducked + 22.0).abs() < 1.0, "a loud key turns it down by the range: {ducked}");
         let mut g = Gate::new(RATE);
         g.configure(&fx::Gate { threshold_db: -30.0, hysteresis_db: 10.0, hold_ms: 0.0, ..Default::default() }, RATE);
@@ -1203,6 +1252,44 @@ mod tests {
         let mut between = sine(200.0, db(-35.0), 48_000);
         g.process(&mut between);
         assert!((to_db(peak(&between[48_000..])) + 35.0).abs() < 0.1, "stays open until 10 dB under");
+    }
+
+    #[test]
+    fn upward_gates_lift_and_notes_open_the_gate() {
+        let run = |s: fx::Gate, amp: f32| {
+            let mut g = Gate::new(RATE);
+            g.configure(&s, RATE);
+            let mut buf = sine(200.0, amp, 48_000);
+            g.process(&mut buf);
+            to_db(peak(&buf[48_000..]))
+        };
+        let up = fx::Gate { style: fx::GateStyle::Upward, range_db: -6.0, threshold_db: -30.0, ..Default::default() };
+        assert!((run(up, db(-20.0)) + 14.0).abs() < 0.5, "open lifts by the range");
+        assert!((run(up, db(-50.0)) + 50.0).abs() < 0.5, "closed leaves it be");
+
+        let mut g = Gate::new(RATE);
+        g.configure(&fx::Gate { range_db: -60.0, threshold_db: -30.0, side: fx::SideChain { trigger: Trigger::Notes, ..Default::default() }, ..Default::default() }, RATE);
+        g.cue([(12_000, [0x90, 60, 127]), (18_000, [0x80, 60, 0])], 120.0, 0.0, true);
+        let mut buf = vec![0.1f32; 2 * 48_000];
+        g.process(&mut buf);
+        let at = |ms: f32| buf[2 * (ms * 48.0) as usize].abs();
+        assert!(at(200.0) < 0.01, "shut before the note");
+        assert!(at(340.0) > 0.09, "open while it's held");
+        assert!(at(950.0) < 0.01, "shut again after");
+    }
+
+    #[test]
+    fn an_oversampled_gate_still_gates() {
+        let mut g = Gate::new(RATE);
+        g.configure(&fx::Gate { threshold_db: -30.0, range_db: -40.0, oversampling: fx::Oversampling::X4, ..Default::default() }, RATE);
+        let lag = g.latency();
+        assert!(lag > 0, "going up and down takes time");
+        let mut loud = sine(200.0, db(-10.0), 48_000);
+        g.process(&mut loud);
+        assert!((to_db(peak(&loud[48_000..])) + 10.0).abs() < 0.2, "open passes it");
+        let mut quiet = sine(200.0, db(-40.0), 48_000);
+        g.process(&mut quiet);
+        assert!((to_db(peak(&quiet[48_000..])) + 80.0).abs() < 1.0, "closed takes the range off");
     }
 
     fn limiter(f: impl FnOnce(&mut fx::Limiter)) -> Limiter {

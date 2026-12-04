@@ -135,8 +135,11 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             w.switch("Audition", &mut c.side.audition);
         }
         Builtin::Gate(g) => {
+            pick!(w, "Style", GateStyle, g.style);
             pick!(w, "Placement", Channels, g.placement);
-            w.switch("Duck", &mut g.duck);
+            pick!(w, "Oversampling", Oversampling, g.oversampling);
+            pick!(w, "Trigger", Trigger, g.side.trigger);
+            w.switch("Audition", &mut g.side.audition);
         }
         Builtin::Limiter(l) => {
             pick!(w, "Style", LimiterStyle, l.style);

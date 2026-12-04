@@ -766,6 +766,40 @@ impl CompressorStyle {
     }
 }
 
+/// How a gate opens and closes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateStyle {
+    /// Even and exact: does what the knobs say.
+    #[default]
+    Clean,
+    /// Fast and hard, with some hysteresis so it doesn't chatter.
+    Classic,
+    /// Averaged level and a gentle close, for voices.
+    Vocal,
+    /// Holds through a note's decay and lets it ring out slowly.
+    Guitar,
+    /// Lifts what is over the threshold instead of turning down what is under it.
+    Upward,
+    /// Turns down while what it hears is loud.
+    Ducking,
+}
+
+impl GateStyle {
+    pub const ALL: [GateStyle; 6] = [GateStyle::Clean, GateStyle::Classic, GateStyle::Vocal, GateStyle::Guitar, GateStyle::Upward, GateStyle::Ducking];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GateStyle::Clean => "Clean",
+            GateStyle::Classic => "Classic",
+            GateStyle::Vocal => "Vocal",
+            GateStyle::Guitar => "Guitar",
+            GateStyle::Upward => "Upward",
+            GateStyle::Ducking => "Ducking",
+        }
+    }
+}
+
 /// What a dynamics effect's detector hears.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -876,7 +910,21 @@ impl Default for SideChain {
     }
 }
 
+/// The dials of a side chain EQ: each band's frequency, gain and Q, starting where it starts.
+fn side_params() -> impl Iterator<Item = Param> {
+    (0..SIDE_BANDS).flat_map(|b| {
+        let start = [SIDE_STARTS[b].1, 0.0, 0.71];
+        EQ_BAND.iter().zip(start).map(move |(p, default)| Param { name: Box::leak(format!("Side band {} {}", b + 1, p.name).into_boxed_str()), default, ..*p })
+    })
+}
+
 impl SideChain {
+    /// Side chain dial `k`, counted from its first.
+    fn field(&mut self, k: usize) -> Option<&mut f32> {
+        let b = self.eq.get_mut(k / 3)?;
+        [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(k % 3)
+    }
+
     /// Use the first free band, returning it.
     pub fn add(&mut self) -> Option<usize> {
         let i = self.eq.iter().position(|b| !b.used)?;
@@ -1281,9 +1329,8 @@ pub struct Gate {
     pub key_low: f32,
     #[serde(default = "off_high")]
     pub key_high: f32,
-    /// Turn down while the key is loud instead, to duck.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub duck: bool,
+    #[serde(default)]
+    pub style: GateStyle,
     #[serde(default = "one")]
     pub mix: f32,
     #[serde(default)]
@@ -1295,6 +1342,11 @@ pub struct Gate {
     pub link: f32,
     #[serde(default)]
     pub placement: Channels,
+    #[serde(default)]
+    pub side: SideChain,
+    /// Applies the gain at a higher rate, so fast opening doesn't fold back.
+    #[serde(default)]
+    pub oversampling: Oversampling,
 }
 
 impl Default for Gate {
@@ -1311,12 +1363,14 @@ impl Default for Gate {
             lookahead_ms: 0.0,
             key_low: off_low(),
             key_high: off_high(),
-            duck: false,
+            style: GateStyle::Clean,
             mix: 1.0,
             input_db: 0.0,
             output_db: 0.0,
             link: 1.0,
             placement: Channels::Stereo,
+            side: SideChain::default(),
+            oversampling: Oversampling::Off,
         }
     }
 }
@@ -1619,10 +1673,14 @@ fn banded(bands: usize, each: &[Param], tail: &[Param]) -> Vec<Param> {
 pub const COMPRESSOR_SIDE: usize = 16;
 static COMPRESSOR: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     let mut v = COMPRESSOR_BASE.to_vec();
-    v.extend((0..SIDE_BANDS).flat_map(|b| {
-        let start = [SIDE_STARTS[b].1, 0.0, 0.71];
-        EQ_BAND.iter().zip(start).map(move |(p, default)| Param { name: Box::leak(format!("Side band {} {}", b + 1, p.name).into_boxed_str()), default, ..*p })
-    }));
+    v.extend(side_params());
+    v
+});
+/// The gate's dials, then its side chain bands'.
+pub const GATE_SIDE: usize = 15;
+static GATE: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
+    let mut v = GATE_BASE.to_vec();
+    v.extend(side_params());
     v
 });
 static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
@@ -1659,7 +1717,7 @@ const COMPRESSOR_BASE: [Param; 16] = [
     p("Drive", 0.0, 24.0, 6.0, Unit::Db, false),
     p("Dry", DRY_OFF, 12.0, DRY_OFF, Unit::Db, false),
 ];
-const GATE: [Param; 15] = [
+const GATE_BASE: [Param; 15] = [
     p("Threshold", -80.0, 0.0, -45.0, Unit::Db, false),
     p("Attack", 0.05, 50.0, 1.0, Unit::Ms, true),
     p("Hold", 0.0, 500.0, 30.0, Unit::Ms, false),
@@ -1750,6 +1808,32 @@ impl Builtin {
     }
 
     /// Whether another track's sound can drive it, as a sidechain.
+    /// What its detector hears, for the effects with a side chain.
+    pub fn side(&self) -> Option<&SideChain> {
+        match self {
+            Builtin::Compressor(c) => Some(&c.side),
+            Builtin::Gate(g) => Some(&g.side),
+            _ => None,
+        }
+    }
+
+    pub fn side_mut(&mut self) -> Option<&mut SideChain> {
+        match self {
+            Builtin::Compressor(c) => Some(&mut c.side),
+            Builtin::Gate(g) => Some(&mut g.side),
+            _ => None,
+        }
+    }
+
+    /// The index of its first side chain dial.
+    pub fn side_params(&self) -> Option<usize> {
+        match self {
+            Builtin::Compressor(_) => Some(COMPRESSOR_SIDE),
+            Builtin::Gate(_) => Some(GATE_SIDE),
+            _ => None,
+        }
+    }
+
     pub fn keyable(&self) -> bool {
         matches!(self, Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Eq(_) | Builtin::Multiband(_) | Builtin::Limiter(_))
     }
@@ -1768,6 +1852,7 @@ impl Builtin {
             Builtin::Multiband(m) => m.phase as u32 | (m.resolution as u32) << 2,
             Builtin::Limiter(l) => l.true_peak as u32 | (l.oversampling as u32) << 1,
             Builtin::Saturation(s) => s.oversampling as u32,
+            Builtin::Gate(g) => g.oversampling as u32,
             _ => 0,
         }
     }
@@ -1855,9 +1940,7 @@ impl Builtin {
             }
             Builtin::Compressor(c) => {
                 if i >= COMPRESSOR_SIDE {
-                    let k = i - COMPRESSOR_SIDE;
-                    let b = c.side.eq.get_mut(k / 3)?;
-                    return [&mut b.freq, &mut b.gain_db, &mut b.q].into_iter().nth(k % 3);
+                    return c.side.field(i - COMPRESSOR_SIDE);
                 }
                 [
                 &mut c.threshold_db,
@@ -1880,7 +1963,11 @@ impl Builtin {
             .into_iter()
             .nth(i)
             }
-            Builtin::Gate(g) => [
+            Builtin::Gate(g) => {
+                if i >= GATE_SIDE {
+                    return g.side.field(i - GATE_SIDE);
+                }
+                [
                 &mut g.threshold_db,
                 &mut g.attack_ms,
                 &mut g.hold_ms,
@@ -1898,7 +1985,8 @@ impl Builtin {
                 &mut g.link,
             ]
             .into_iter()
-            .nth(i),
+            .nth(i)
+            }
             Builtin::Delay(d) => d.field(i),
             Builtin::Reverb(r) => r.field(i),
             Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link, &mut l.release_link].into_iter().nth(i),
@@ -1965,7 +2053,7 @@ mod tests {
         assert_eq!(eq.params().last().unwrap().name, "Input");
         assert_eq!(Builtin::new("Multiband").unwrap().params().last().unwrap().name, "Link");
         assert_eq!(Builtin::new("Compressor").unwrap().params()[13].name, "Input");
-        assert_eq!(Builtin::new("Gate").unwrap().params()[12..].iter().map(|p| p.name).collect::<Vec<_>>(), ["Input", "Output", "Link"]);
+        assert_eq!(Builtin::new("Gate").unwrap().params()[12..GATE_SIDE].iter().map(|p| p.name).collect::<Vec<_>>(), ["Input", "Output", "Link"]);
         assert_eq!(Builtin::new("Saturation").unwrap().params()[4].name, "Input");
     }
 

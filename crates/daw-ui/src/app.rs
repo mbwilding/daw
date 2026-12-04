@@ -1684,6 +1684,18 @@ pub fn run(options: Options) {
             }),
             ("fx-modulation-envelope", |s| mod_scene(s, 1)),
             ("fx-limiter", |s| builtin_scene(s, "Limiter")),
+            ("fx-gate-side", |s| {
+                builtin_scene(s, "Gate");
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Gate(g)) = fx[0].builtin.as_mut() {
+                    g.style = daw_core::fx::GateStyle::Guitar;
+                    g.oversampling = daw_core::fx::Oversampling::X4;
+                    g.side.add();
+                    g.side.add();
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+            }),
             ("fx-limiter-target", |s| {
                 builtin_scene(s, "Limiter");
                 let id = s.project.tracks[1].id;

@@ -7,7 +7,7 @@ use crate::kit::{Gesture, stat};
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, COMPRESSOR_SIDE, Channels, CompCharacter, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, LoudnessTarget, Oversampling, PULSES, Shaping, SideShape, Trigger, pulse_name};
+use daw_core::fx::{Builtin, Channels, CompCharacter, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, GateStyle, Limiter, LimiterStyle, LoudnessTarget, Oversampling, PULSES, Shaping, SideChain, SideShape, Trigger, pulse_name};
 use daw_dsp::detect::Curve;
 use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, el, row, text};
 
@@ -33,7 +33,8 @@ fn gate_curve(g: &Gate) -> Curve {
 fn transfer(b: &Builtin, x: f32) -> f32 {
     match b {
         Builtin::Compressor(c) => x + daw_dsp::compressor_db(c, x),
-        Builtin::Gate(g) if g.duck => x + g.range_db - gate_curve(g).gain(x),
+        Builtin::Gate(g) if g.style == GateStyle::Ducking => x + g.range_db - gate_curve(g).gain(x),
+        Builtin::Gate(g) if g.style == GateStyle::Upward => x + gate_curve(g).gain(x) - g.range_db,
         Builtin::Gate(g) => x + gate_curve(g).gain(x),
         Builtin::Limiter(l) => (x + l.gain_db).min(l.ceiling_db),
         _ => x,
@@ -213,41 +214,50 @@ fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<Tra
         [
             knob_group("Curve", owner, slot, b, [0, 1, 4, 6]),
             knob_group("Timing", owner, slot, b, [2, 3, 7, 8]),
-            side_card(c, owner, slot),
+            side_card(c.side, owner, slot),
             knob_group("Detector", owner, slot, b, [9, 10, 11]),
         ]
         .into_iter()
-        .chain(side_bands(b, c, owner, slot))
+        .chain(side_bands(b, owner, slot))
         .chain([knob_group("Gain", owner, slot, b, [13, 5, 12, 15]), colour]),
     );
     (top, cards)
 }
 
 /// What the detector hears: the trigger, the pulse's length or a new EQ band, and audition.
-fn side_card(c: &Compressor, owner: Option<TrackId>, slot: usize) -> El {
-    let side = c.side;
-    let trigger = picker("comp-trigger", &Trigger::ALL, Trigger::name, side.trigger, None, move |s: &mut State, v| change::<Compressor>(s, owner, slot, "Trigger", Gesture::Step, |c| c.side.trigger = v));
+/// Change the side chain of whichever effect is in the slot.
+fn side_change(s: &mut State, owner: Option<TrackId>, slot: usize, label: &str, f: impl FnOnce(&mut SideChain)) {
+    s.change_builtin(owner, slot, label, Gesture::Step, |b| {
+        if let Some(side) = b.side_mut() {
+            f(side);
+        }
+    });
+}
+
+fn side_card(side: SideChain, owner: Option<TrackId>, slot: usize) -> El {
+    let trigger = picker("comp-trigger", &Trigger::ALL, Trigger::name, side.trigger, None, move |s: &mut State, v| side_change(s, owner, slot, "Trigger", |c| c.trigger = v));
     let third = match side.trigger {
         Trigger::Pulse => picker("comp-pulse", &PULSES, pulse_name, PULSES.into_iter().find(|p| (p - side.pulse).abs() < 1e-4).unwrap_or(1.0), None, move |s: &mut State, v| {
-            change::<Compressor>(s, owner, slot, "Pulse", Gesture::Step, |c| c.side.pulse = v)
+            side_change(s, owner, slot, "Pulse", |c| c.pulse = v)
         }),
         Trigger::Sound if side.eq.iter().any(|b| !b.used) => {
-            crate::kit::text_button("comp-side-add", "+ EQ band", None).help("Add a band to the EQ on what the detector hears").on_press(move |s: &mut State| change::<Compressor>(s, owner, slot, "Side chain band", Gesture::Step, |c| {
-                c.side.add();
+            crate::kit::text_button("comp-side-add", "+ EQ band", None).help("Add a band to the EQ on what the detector hears").on_press(move |s: &mut State| side_change(s, owner, slot, "Side chain band", |c| {
+                c.add();
             }))
         }
         _ => el(),
     };
-    let audition = toggle("comp-audition", "Audition", side.audition, AMBER(), "Play what the detector hears", move |s: &mut State| change::<Compressor>(s, owner, slot, "Audition", Gesture::Step, |c| c.side.audition = !c.side.audition));
+    let audition = toggle("comp-audition", "Audition", side.audition, AMBER(), "Play what the detector hears", move |s: &mut State| side_change(s, owner, slot, "Audition", |c| c.audition = !c.audition));
     group("Side chain", [rune_ui::col().gap(6.0).w(190.0).child(trigger).child(audition).child(third)])
 }
 
 /// A card for each side chain EQ band in use: its shape (press to change), remove, and dials.
-fn side_bands(b: &Builtin, c: &Compressor, owner: Option<TrackId>, slot: usize) -> Vec<El> {
-    if c.side.trigger != Trigger::Sound {
+fn side_bands(b: &Builtin, owner: Option<TrackId>, slot: usize) -> Vec<El> {
+    let (Some(side), Some(first)) = (b.side(), b.side_params()) else { return Vec::new() };
+    if side.trigger != Trigger::Sound {
         return Vec::new();
     }
-    c.side
+    side
         .eq
         .iter()
         .enumerate()
@@ -261,11 +271,11 @@ fn side_bands(b: &Builtin, c: &Compressor, owner: Option<TrackId>, slot: usize) 
                 .role("button")
                 .focusable(true)
                 .help("Change the band's shape")
-                .on_press(move |s: &mut State| change::<Compressor>(s, owner, slot, "Side chain band shape", Gesture::Step, move |c| c.side.eq[k].shape = next));
+                .on_press(move |s: &mut State| side_change(s, owner, slot, "Side chain band shape", move |c| c.eq[k].shape = next));
             let remove = text("×").key(format!("comp-side-remove-{k}")).font(SMALL).color(FAINT()).role("button").focusable(true).help("Remove the band").on_press(move |s: &mut State| {
-                change::<Compressor>(s, owner, slot, "Remove side chain band", Gesture::Step, move |c| c.side.eq[k].used = false)
+                side_change(s, owner, slot, "Remove side chain band", move |c| c.eq[k].used = false)
             });
-            let base = COMPRESSOR_SIDE + 3 * k;
+            let base = first + 3 * k;
             let dials: Vec<usize> = if matches!(band.shape, SideShape::LowCut | SideShape::HighCut) { vec![base, base + 2] } else { vec![base, base + 1, base + 2] };
             card(row().w_full().gap(6.0).child(shape).child(el().grow(1.0)).child(remove), knobs(owner, slot, b, dials))
         })
@@ -273,16 +283,20 @@ fn side_bands(b: &Builtin, c: &Compressor, owner: Option<TrackId>, slot: usize) 
 }
 
 fn gate_controls(s: &State, b: &Builtin, g: &Gate, owner: Option<TrackId>, slot: usize) -> (El, El) {
-    let duck = toggle("gate-duck", "Duck", g.duck, CYAN(), "Turn down while the key is loud instead of while it is quiet", move |s: &mut State| change::<Gate>(s, owner, slot, "Duck", Gesture::Step, |g| g.duck = !g.duck));
+    let style = picker("gate-style", &GateStyle::ALL, GateStyle::name, g.style, Some(CYAN()), move |s: &mut State, v| change::<Gate>(s, owner, slot, "Style", Gesture::Step, |g| g.style = v));
     let place = picker("gate-place", &Channels::ALL, Channels::name, g.placement, None, move |s: &mut State, v| change::<Gate>(s, owner, slot, "Placement", Gesture::Step, |g| g.placement = v));
-    let top = bar([place, duck], key_bar(s, owner, slot));
+    let oversampling = picker("gate-oversampling", &Oversampling::ALL, Oversampling::name, g.oversampling, None, move |s: &mut State, v| change::<Gate>(s, owner, slot, "Oversampling", Gesture::Step, |g| g.oversampling = v));
+    let top = bar([style, place, oversampling], key_bar(s, owner, slot));
     let cards = controls(
         [
             knob_group("Curve", owner, slot, b, [0, 4, 5, 6, 7]),
             knob_group("Timing", owner, slot, b, [1, 2, 3, 8]),
+            side_card(g.side, owner, slot),
             knob_group("Detector", owner, slot, b, [9, 10, 14]),
-            knob_group("Gain", owner, slot, b, [12, 11, 13]),
-        ],
+        ]
+        .into_iter()
+        .chain(side_bands(b, owner, slot))
+        .chain([knob_group("Gain", owner, slot, b, [12, 11, 13])]),
     );
     (top, cards)
 }
