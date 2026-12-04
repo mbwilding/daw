@@ -94,12 +94,19 @@ pub fn overlay<'a>(p: &'a Project, have: &HashMap<TrackId, Proxy>) -> Cow<'a, Pr
     Cow::Owned(q)
 }
 
-/// The project as the engine should play it here.
+/// The project as the engine should play it here: with the renders a guest plays in place of
+/// plugins it lacks, and the tracks muted for this person alone silent.
 pub fn engine_view<'a>(p: &'a Project, c: Option<&super::Collab>) -> Cow<'a, Project> {
-    match c {
+    let mut view = match c {
         Some(c) if c.is_guest() && !c.proxy.have.is_empty() => overlay(p, &c.proxy.have),
         _ => Cow::Borrowed(p),
+    };
+    if view.tracks.iter().any(|t| t.listen_mute) {
+        for t in view.to_mut().tracks.iter_mut() {
+            t.mute |= t.listen_mute;
+        }
     }
+    view
 }
 
 impl State {

@@ -86,6 +86,7 @@ impl State {
         let on = !match what {
             "Arm" => t.armed,
             "Mute" => t.mute,
+            "Listen" => t.listen_mute,
             "Monitor" => t.monitor,
             _ => t.solo,
         };
@@ -95,6 +96,7 @@ impl State {
             .map(|id| match what {
                 "Arm" => Edit::Arm { id, on },
                 "Mute" => Edit::Mute { id, on },
+                "Listen" => Edit::ListenMute { id, on },
                 "Monitor" => Edit::Monitor { id, on },
                 _ => Edit::Solo { id, on },
             })
@@ -122,6 +124,15 @@ impl State {
         if matches!(g, Gesture::Commit | Gesture::Cancel | Gesture::Step) {
             self.mix_from.clear();
         }
+    }
+}
+
+/// The mute button's description: shared, or for this person only.
+pub fn mute_label(t: &daw_core::Track) -> String {
+    if t.listen_mute && !t.mute {
+        format!("{} is muted for you only; right click to hear it again", t.name)
+    } else {
+        format!("Mute {} for everyone; right click to mute it for you only", t.name)
     }
 }
 
@@ -160,3 +171,4 @@ mod tests {
         assert_eq!(s.selected_tracks(), [ids[3]]);
     }
 }
+

@@ -112,6 +112,7 @@ pub struct State {
     pub actions: Option<crate::views::actions::Actions>,
     /// The shared session this window is in, hosting or joined.
     pub collab: Option<crate::collab::Collab>,
+    pub collab_dialog: Option<crate::views::collab::Dialog>,
     /// The custom action being made or changed.
     pub custom: Option<crate::views::actions::Custom>,
     /// How many custom actions are running inside one another.
@@ -295,6 +296,7 @@ impl State {
             layout_name: None,
             actions: None,
             collab: None,
+            collab_dialog: None,
             custom: None,
             macro_depth: 0,
             colours: None,
@@ -1983,6 +1985,16 @@ pub fn run(options: Options) {
                 if let Some(c) = s.custom.as_mut() {
                     c.query = TextEdit::new("track");
                 }
+            }),
+            ("collab", |s| {
+                crate::demo::items(s);
+                crate::collab::scene(s);
+                s.collab_dialog = Some(Default::default());
+            }),
+            ("collab-arrange", |s| {
+                crate::demo::items(s);
+                crate::collab::scene(s);
+                s.project.tracks[1].listen_mute = true;
             }),
             ("inline", |s| {
                 crate::demo::midi(s);

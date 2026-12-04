@@ -612,6 +612,9 @@ pub struct Track {
     pub volume_db: f32,
     pub pan: f32,
     pub mute: bool,
+    /// Silent for this person only, in a shared session; the shared mute is `mute`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listen_mute: bool,
     pub solo: bool,
     pub armed: bool,
     /// Show each item's takes stacked, for comping.
@@ -687,6 +690,7 @@ impl Track {
             volume_db: 0.0,
             pan: 0.0,
             mute: false,
+            listen_mute: false,
             solo: false,
             armed: false,
             lanes: false,

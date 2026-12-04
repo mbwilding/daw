@@ -54,6 +54,7 @@ pub fn all() -> Vec<Tool> {
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`; mute, solo, arm and monitor act on every selected track when it is one of several.", command),
         tool("actions", "The action list, as REAPER's: every action with its keys and mouse or MIDI triggers, filtered by `query`. Bind keys (a chord such as \"mod+shift+k\", or none to clear) or a trigger (\"mouse:middle\", \"shift+mouse:back\", \"mod+alt+mouse:forward\", \"midi:note:9:36\" or \"midi:cc:0:64\", channel from 0) to an action id. Make, change or remove custom actions, which run several actions in order under one name (their id is macro:NAME) and with one_undo set undo as one step. Run any action with the command tool.", actions),
+        tool("collaborate", "Share the session with others over the network, with no server: host (answers the invite code and password to give them), join by invite code or host name and password (replacing the open project with the host's, so save first), leave, list the people in it with where each is playing, follow the host's playback, or start everyone playing from a place. Volume, pan, mute, effects and the song are shared; solo, the listen mute (command listen-mute), arming and inputs are each person's own. A guest without one of the host's plugins hears the host's render of that track.", collaborate),
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
         tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), keeping its style and mix. One undo step.", reverb_match),
         tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesiser oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
@@ -138,6 +139,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
                 "pan": t.pan,
                 "mute": t.mute,
                 "solo": t.solo,
+                "listen_mute": t.listen_mute,
                 "armed": t.armed,
                 "monitor": t.monitor,
                 "take_lanes": t.lanes,
@@ -191,6 +193,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         "visible_bars": { "from": s.view + 1.0, "count": s.bars },
         "snap": { "on": s.snap, "grid": s.grid.label() },
         "notice": s.notice,
+        "collab": s.collab_info(),
         "undo": s.history.undo_label(),
         "redo": s.history.redo_label(),
         "rendering": s.rendering.is_some(),
@@ -478,8 +481,84 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
                 s.open_actions(tx);
             }
         }
+        Ran::Ui(Ui::Collaborate(join)) => {
+            if let Some(tx) = cx.tx.as_deref_mut() {
+                s.open_collab(join, tx);
+            }
+        }
+        Ran::Ui(Ui::CopyText(text)) => {
+            if let Some(tx) = cx.tx.as_deref_mut() {
+                tx.copy(text);
+            }
+        }
     }
     Ok(json!({ "done": id, "notice": s.notice }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CollabAction {
+    /// What the session is: role, people, unconfirmed changes and renders.
+    Info,
+    Host,
+    Join,
+    Leave,
+    /// Follow the host's playback, or stop (`on`).
+    Follow,
+    /// Start everyone playing from `at`, or the edit cursor.
+    PlayAll,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CollabArgs {
+    action: CollabAction,
+    /// Join: an invite code, or the host's name or address with an optional :port.
+    #[serde(default)]
+    target: Option<String>,
+    /// Host: the password to use (one is made up without it). Join: needed with an address.
+    #[serde(default)]
+    password: Option<String>,
+    /// The name others see.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    on: Option<bool>,
+    #[serde(default)]
+    at: Option<f64>,
+}
+
+fn collaborate(s: &mut State, a: CollabArgs, _: &mut Ctx) -> Result<Value, String> {
+    if let Some(n) = a.name.filter(|n| !n.trim().is_empty()) {
+        s.settings.collab.name = n.trim().to_string();
+        s.save_settings();
+    }
+    match a.action {
+        CollabAction::Info => {}
+        CollabAction::Host => {
+            let code = s.host_session(a.password)?;
+            let password = s.collab.as_ref().map(|c| c.password.clone());
+            return Ok(json!({ "invite": code, "password": password, "collab": s.collab_info() }));
+        }
+        CollabAction::Join => s.join_session(a.target.as_deref().ok_or("give target: an invite code or the host's address")?, a.password.as_deref())?,
+        CollabAction::Leave => {
+            if s.collab.is_none() {
+                return Err("not in a session".into());
+            }
+            s.leave_session();
+        }
+        CollabAction::Follow => {
+            let c = s.collab.as_mut().filter(|c| c.is_guest()).ok_or("only a guest follows the host")?;
+            c.follow = a.on.unwrap_or(!c.follow);
+        }
+        CollabAction::PlayAll => {
+            if s.collab.is_none() {
+                return Err("not in a session".into());
+            }
+            let at = a.at.unwrap_or(s.cursor);
+            s.play_for_everyone(at);
+        }
+    }
+    Ok(s.collab_info())
 }
 
 #[derive(Deserialize, JsonSchema)]

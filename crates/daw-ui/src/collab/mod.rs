@@ -804,3 +804,24 @@ fn send_file(conn: Conn, path: PathBuf, key: String) {
 
 #[cfg(test)]
 mod tests;
+
+/// A session with others in it, to see how it looks.
+pub fn scene(s: &mut State) {
+    let mut c = Collab::new(1, Role::Guest { conn: None, base: Some(s.project.clone()), pending: VecDeque::new() }, String::new(), s.project.clone());
+    c.people = ["Sam", "Alex", "Jo"].iter().enumerate().map(|(k, n)| Person { peer: k as u16, name: n.to_string(), colour: colour(k as u16) }).collect();
+    s.settings.collab.name = "Alex".into();
+    let tracks: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+    let bar = s.project.tempo.bar_start(1.0);
+    c.presence.insert(0, Presence { peer: 0, playhead: bar * 3.5, playing: true, recording: false, track: tracks.first().copied() });
+    c.presence.insert(2, Presence { peer: 2, playhead: bar * 6.0, playing: false, recording: true, track: tracks.get(2).copied() });
+    let peaks: Vec<[f32; 2]> = (0..600).map(|i| {
+        let v = ((i as f32 * 0.05).sin().abs() * 0.6 + 0.2) * (1.0 + (i as f32 * 0.31).sin()) * 0.5;
+        [-v, v]
+    }).collect();
+    if let Some(&t) = tracks.get(2) {
+        c.live.push(RemoteLive { by: 2, track: t, start: bar * 4.0, per: bar * 2.0 / 600.0, peaks, done: None });
+    }
+    c.follow = true;
+    s.collab = Some(c);
+    s.cursor = bar * 2.0;
+}

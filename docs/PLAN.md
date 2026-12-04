@@ -374,6 +374,13 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 * Modulation through Phase 12.
 * Status: done. Every dial is a modulation target through Phase 12, and the display's band handles take dropped sources for their drive and show its reach.
 
+### Phase 20: Collaborate
+* Others join a session on the host's computer by invite code (UPnP opens the port) or host and password, over TCP encrypted with Noise and keyed by the password. No server.
+* The host is the authority. Each person's song and mix changes go to it as the difference from what was last sent (`daw_core::sync::diff`), by id; it applies them in order and passes them on, and guests lay their own unconfirmed changes over its project. Ids come from a range per person, so nothing clashes.
+* Solo, the listen mute, arming, inputs, the playhead and the view are personal; mute, volume, pan, effects and content are shared.
+* Media is sent to whoever lacks it; recordings show their level to everyone as they come in. A guest missing a plugin plays the host's render of the track up to it.
+* Status: done. Left for later: sending audio while it records, so the file is there the moment it stops, and plain sliders for a missing plugin's parameters.
+
 ## Risks
 
 | Risk | Mitigation |

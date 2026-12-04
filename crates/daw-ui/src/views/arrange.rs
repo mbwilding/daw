@@ -494,7 +494,11 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
         )
         .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), &format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
-        .child(chip(&format!("mute-{}", id.0), "M", t.mute, MUTE(), &format!("Mute {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Mute")))
+        .child(
+            chip(&format!("mute-{}", id.0), "M", t.mute || t.listen_mute, if t.mute { MUTE() } else { MUTE().alpha(0.5) }, &crate::tracksel::mute_label(t), 24.0)
+                .on_press(move |s: &mut State| toggle(s, id, "Mute"))
+                .on_secondary_press(move |s: &mut State, _, _| toggle(s, id, "Listen")),
+        )
         .child(chip(&format!("solo-{}", id.0), "S", t.solo, CYAN(), &format!("Solo {}", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Solo")))
         .child(auto_chip(t))
         .child(
@@ -697,13 +701,25 @@ fn waveform(peaks: &daw_media::Peaks, rate: u32, item: &Item, (from, to): (f64, 
 fn live_wave(s: &State, track: TrackId, within: Option<(f64, f64)>, x0: f32, h: f32, color: Color) -> Option<El> {
     let rate = s.media.rate() as f64;
     let live = s.live.lock().ok()?;
-    let take = live.iter().find(|t| t.track == track && !t.peaks.is_empty())?;
-    if within.is_some_and(|(a, b)| !(a - 0.001..b).contains(&(take.start as f64 / rate))) {
-        return None;
+    if let Some(take) = live.iter().find(|t| t.track == track && !t.peaks.is_empty()) {
+        let start = take.start as f64 / rate;
+        if within.is_some_and(|(a, b)| !(a - 0.001..b).contains(&start)) {
+            return None;
+        }
+        return peaks_wave(s, start, daw_engine::LIVE_FRAMES as f64 / rate, &take.peaks, x0, h, color);
     }
-    let start = pos_x(s, take.start as f64 / rate);
-    let per = len_w(s, daw_engine::LIVE_FRAMES as f64 / rate).max(1e-4);
-    let total = take.peaks.len() as f32 * per;
+    drop(live);
+    let c = s.collab.as_ref()?;
+    let (a, b) = within?;
+    let take = c.live.iter().rev().find(|l| l.track == track && !l.peaks.is_empty() && (a - 0.001..b).contains(&l.start))?;
+    peaks_wave(s, take.start, take.per, &take.peaks, x0, h, color)
+}
+
+/// Peaks `per` seconds apart from `start`, drawn across the lane for a parent at `x0`.
+fn peaks_wave(s: &State, start: f64, per: f64, peaks: &[[f32; 2]], x0: f32, h: f32, color: Color) -> Option<El> {
+    let start = pos_x(s, start);
+    let per = len_w(s, per).max(1e-4);
+    let total = peaks.len() as f32 * per;
     let lane = s.lives.lane_width.get();
     let (a, b) = ((-start).max(0.0), (lane - start).min(total));
     if b - a < 1.0 {
@@ -714,11 +730,10 @@ fn live_wave(s: &State, track: TrackId, within: Option<(f64, f64)>, x0: f32, h: 
     let peaks: Vec<[f32; 2]> = (0..cols)
         .map(|c| {
             let i0 = ((a + c as f32 * step) / per) as usize;
-            let i1 = (((a + (c + 1) as f32 * step) / per) as usize).max(i0 + 1).min(take.peaks.len());
-            take.peaks[i0.min(take.peaks.len() - 1)..i1].iter().fold([0.0f32; 2], |m, p| [m[0].min(p[0]), m[1].max(p[1])])
+            let i1 = (((a + (c + 1) as f32 * step) / per) as usize).max(i0 + 1).min(peaks.len());
+            peaks[i0.min(peaks.len() - 1)..i1].iter().fold([0.0f32; 2], |m, p| [m[0].min(p[0]), m[1].max(p[1])])
         })
         .collect();
-    drop(live);
     let w = b - a;
     let (mid, half) = (h / 2.0, h / 2.0 - 1.0);
     let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
@@ -1458,6 +1473,25 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
                 .children(live_wave(s, id, None, x0, wave_h, REC().mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w))),
         ));
     }
+    if let Some(c) = &s.collab {
+        for r in c.live.iter().filter(|r| r.track == id && r.done.is_none()) {
+            let who = c.person(r.by);
+            let colour = who.map_or(VIOLET(), |p| rgb(p.colour));
+            let (x0, x1) = (pos_x(s, r.start), pos_x(s, r.start + r.per * r.peaks.len() as f64));
+            let wave_h = base_h(t) - 4.0 - 24.0;
+            l = l.child(exact(
+                el().key(format!("rec-{}-{}", r.by, id.0))
+                    .absolute(x0, 2.0)
+                    .size((x1 - x0).max(2.0), base_h(t) - 4.0)
+                    .radius(6.0)
+                    .clip_rounded(6.0)
+                    .fill(PANEL().mix(colour, 0.22).alpha(0.88))
+                    .border(1.0, colour.alpha(0.7))
+                    .child(text(format!("{} recording", who.map_or("Someone", |p| p.name.as_str()))).font(SMALL).color(colour).truncate().absolute(8.0, 4.0))
+                    .children(peaks_wave(s, r.start, r.per, &r.peaks, x0, wave_h, colour.mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w))),
+            ));
+        }
+    }
     l.on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, false))
     .on_magnify(magnify)
     .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
@@ -1814,7 +1848,37 @@ pub fn view(s: &State, height: f32) -> El {
             (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, HEADER_H).size(1.0, grid_h).fill(REC().alpha(0.4))))
         }))
         .children((cursor_x >= PANEL_W).then(|| exact(el().key("edit-cursor").absolute(cursor_x, HEADER_H).size(1.0, grid_h).fill(fg(0.22)))))
+        .children(others(s, width, grid_h))
         .child(playhead)
+}
+
+/// Where everyone else in the session is playing, as a line in their colour with their name.
+fn others(s: &State, width: f32, grid_h: f32) -> Vec<El> {
+    let Some(c) = &s.collab else { return Vec::new() };
+    c.presence
+        .iter()
+        .filter(|(peer, _)| **peer != c.me)
+        .filter_map(|(peer, x)| {
+            let p = c.person(*peer)?;
+            let at = pos_x(s, x.playhead);
+            (0.0..=width).contains(&at).then(|| {
+                let colour = rgb(p.colour);
+                [
+                    exact(el().key(format!("playhead-{peer}")).absolute(PANEL_W + at, HEADER_H).size(1.5, grid_h).fill(colour.alpha(if x.playing { 0.85 } else { 0.45 }))),
+                    exact(
+                        el().key(format!("playhead-name-{peer}"))
+                            .absolute(PANEL_W + at + 1.5, HEADER_H)
+                            .px(5.0)
+                            .py(1.0)
+                            .radius(3.0)
+                            .fill(colour.alpha(0.9))
+                            .child(text(p.name.clone()).font(TINY).color(BG()).max_w(110.0).truncate()),
+                    ),
+                ]
+            })
+        })
+        .flatten()
+        .collect()
 }
 
 #[cfg(test)]

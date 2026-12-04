@@ -114,11 +114,12 @@ pub fn view(s: &State, width: f32) -> El {
         .fill(PANEL().alpha(0.78))
         .backdrop_blur(crate::theme::blur(18.0))
         .child(row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(format!("{}{dirty}", s.project.name)).font(BODY).color(TEXT_2()).max_w(200.0).truncate()))
-        .child(menu_bar(width >= 1560.0))
+        .child(menu_bar(width >= if s.collab.is_some() { 1660.0 } else { 1600.0 }))
         .child(el().grow(1.0))
         .child(segmented(&[(Screen::Arrange, "Arrange"), (Screen::Mixer, "Mixer")], s.screen, |s: &mut State, v| s.screen = v))
         .child(transport(s))
         .child(time(s))
         .child(el().grow(1.0))
+        .children(crate::views::collab::pill(s))
         .child(status(s, width))
 }

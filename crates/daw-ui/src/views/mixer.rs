@@ -514,10 +514,15 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     let buttons: El = match track {
         Some(t) => {
             let tid = t.id;
-            let (mute, solo) = (t.mute, t.solo);
+            let (mute, solo, mine) = (t.mute, t.solo, t.listen_mute);
+            let mute_label = crate::tracksel::mute_label(t);
             row()
                 .gap(4.0)
-                .child(chip(&g.key(&format!("strip-mute-{key}")), "M", mute, MUTE(), &format!("Mute {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.toggle_track(tid, "Mute")))
+                .child(
+                    chip(&g.key(&format!("strip-mute-{key}")), "M", mute || mine, if mute { MUTE() } else { MUTE().alpha(0.5) }, &mute_label, (width - 24.0) / 2.0)
+                        .on_press(move |s: &mut State| s.toggle_track(tid, "Mute"))
+                        .on_secondary_press(move |s: &mut State, _, _| s.toggle_track(tid, "Listen")),
+                )
                 .child(chip(&g.key(&format!("strip-solo-{key}")), "S", solo, CYAN(), &format!("Solo {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.toggle_track(tid, "Solo")))
         }
         None => row().h(24.0).center().child(text("Out 1/2").font(MONO).color(GHOST())),

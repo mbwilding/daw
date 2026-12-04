@@ -3,7 +3,7 @@
 use crate::app::{Dock, Screen, State};
 use rune_ui::{PopupItem, PopupMenu, Tx};
 
-pub const MENUS: [&str; 9] = ["File", "Edit", "View", "Insert", "Transport", "Track", "Options", "Actions", "Help"];
+pub const MENUS: [&str; 10] = ["File", "Edit", "View", "Insert", "Transport", "Track", "Options", "Actions", "Collaborate", "Help"];
 
 fn item(id: &str, title: &str) -> PopupItem {
     PopupItem::new(id, title)
@@ -80,6 +80,22 @@ fn actions_menu(s: &State) -> PopupMenu {
         .separator()
         .submenu_enabled("Change custom action", edit, !list.is_empty())
         .submenu_enabled("Remove custom action", remove, !list.is_empty())
+}
+
+/// Hosting, joining and leaving a shared session, and what to do in one.
+fn collaborate_menu(s: &State) -> PopupMenu {
+    let c = s.collab.as_ref();
+    let (host, guest) = (c.is_some_and(|c| c.is_host()), c.is_some_and(|c| c.is_guest()));
+    PopupMenu::new()
+        .item(item("collab-host", "Host a session…").enabled(c.is_none()))
+        .item(item("collab-join", "Join a session…").enabled(c.is_none()))
+        .separator()
+        .item(item("collab-people", &format!("People ({})", c.map_or(0, |c| c.people.len()))).enabled(c.is_some()))
+        .item(item("collab-copy", "Copy invite").enabled(host))
+        .item(item("collab-follow", "Follow the host's playback").enabled(guest).checked(c.is_some_and(|c| c.follow)))
+        .item(item("collab-play-all", "Play for everyone").enabled(c.is_some()))
+        .separator()
+        .item(item("collab-leave", if host { "End session" } else { "Leave session" }).enabled(c.is_some()))
 }
 
 fn transport_menu(s: &State) -> PopupMenu {
@@ -188,6 +204,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(item("mute", "Mute").enabled(has).checked(track.is_some_and(|t| t.mute)))
             .item(item("solo", "Solo").enabled(has).checked(track.is_some_and(|t| t.solo)))
+            .item(item("listen-mute", "Mute for me only").enabled(has).checked(track.is_some_and(|t| t.listen_mute)))
             .item(item("arm", "Arm for recording").enabled(has).checked(track.is_some_and(|t| t.armed)))
             .item(item("monitor", "Monitor input").enabled(has).checked(track.is_some_and(|t| t.monitor)))
             .item(item("lanes", "Show take lanes").enabled(has).checked(track.is_some_and(|t| t.lanes)))
@@ -236,6 +253,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             ),
         "Transport" => transport_menu(s),
         "Actions" => actions_menu(s),
+        "Collaborate" => collaborate_menu(s),
         "Help" => PopupMenu::new().item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
@@ -355,6 +373,14 @@ pub enum Cmd {
     LayoutSave,
     LayoutDelete(usize),
     LayoutReset,
+    /// Open the dialog to host a session, or to join one.
+    Collaborate(bool),
+    CollabPeople,
+    CollabCopy,
+    CollabFollow,
+    CollabPlayAll,
+    CollabLeave,
+    ListenMute,
 }
 
 impl Cmd {
@@ -461,6 +487,14 @@ impl Cmd {
             "recent-clear" => Cmd::RecentClear,
             r if r.starts_with("recent-max-") => Cmd::RecentMax(r[11..].parse().ok()?),
             r if r.starts_with("recent-") => Cmd::Recent(r[7..].parse().ok()?),
+            "collab-host" => Cmd::Collaborate(false),
+            "collab-join" => Cmd::Collaborate(true),
+            "collab-people" => Cmd::CollabPeople,
+            "collab-copy" => Cmd::CollabCopy,
+            "collab-follow" => Cmd::CollabFollow,
+            "collab-play-all" => Cmd::CollabPlayAll,
+            "collab-leave" => Cmd::CollabLeave,
+            "listen-mute" => Cmd::ListenMute,
             "layout-save" => Cmd::LayoutSave,
             "layout-reset" => Cmd::LayoutReset,
             f if f.starts_with("float-") => Cmd::Float(Dock::parse(&f[6..])?),
@@ -496,7 +530,7 @@ fn recent_menu(s: &State) -> PopupMenu {
 }
 
 /// What a command leaves to the window: a file dialog, quitting, or a text field.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ui {
     Open,
     Save,
@@ -522,6 +556,9 @@ pub enum Ui {
     ScriptFile,
     /// Open the folder of scripts.
     ScriptFolder,
+    /// Open the dialog to host or join a session, or the people in it.
+    Collaborate(bool),
+    CopyText(String),
 }
 
 #[derive(Debug, PartialEq)]
@@ -572,6 +609,25 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AudioSettings => s.open_audio_settings(),
         Cmd::About => s.about = Some(0),
         Cmd::Actions => return Ran::Ui(Ui::Actions),
+        Cmd::Collaborate(join) => return Ran::Ui(Ui::Collaborate(join)),
+        Cmd::CollabPeople => return Ran::Ui(Ui::Collaborate(false)),
+        Cmd::CollabCopy => {
+            let Some(code) = s.collab.as_ref().and_then(|c| c.invite()) else { return Ran::Done };
+            s.notice = Some("Invite copied".into());
+            return Ran::Ui(Ui::CopyText(code));
+        }
+        Cmd::CollabFollow => {
+            if let Some(c) = s.collab.as_mut().filter(|c| c.is_guest()) {
+                c.follow = !c.follow;
+            }
+        }
+        Cmd::CollabPlayAll => {
+            if s.collab.is_some() {
+                let at = s.cursor;
+                s.play_for_everyone(at);
+            }
+        }
+        Cmd::CollabLeave => s.leave_session(),
         Cmd::CrashReports => {
             let Some(dir) = crate::crash::folder() else {
                 s.notice = Some("There's no folder for crash reports here".into());
@@ -742,6 +798,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Outdent => s.outdent(t.id),
                 Cmd::Mute => s.toggle_track(t.id, "Mute"),
                 Cmd::Solo => s.toggle_track(t.id, "Solo"),
+                Cmd::ListenMute => s.toggle_track(t.id, "Listen"),
                 Cmd::Arm => s.toggle_track(t.id, "Arm"),
                 Cmd::Monitor => s.toggle_track(t.id, "Monitor"),
                 Cmd::Lanes => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
@@ -827,6 +884,8 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         }
         Ui::LayoutReset => s.reset_layout(Some(tx)),
         Ui::Actions => s.open_actions(tx),
+        Ui::Collaborate(join) => s.open_collab(join, tx),
+        Ui::CopyText(text) => tx.copy(text),
         Ui::PaletteFile => {
             if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {
                 let _ = tx.open_path(f);

@@ -11,6 +11,8 @@ pub enum Edit {
     Pan { id: TrackId, pan: f32 },
     Mute { id: TrackId, on: bool },
     Solo { id: TrackId, on: bool },
+    /// Silence a track for this person only, in a shared session.
+    ListenMute { id: TrackId, on: bool },
     Arm { id: TrackId, on: bool },
     Monitor { id: TrackId, on: bool },
     Lanes { id: TrackId, on: bool },
@@ -89,7 +91,7 @@ impl Edit {
     /// Whether everyone in a session gets this edit. A batch is shared if any of it is.
     pub fn scope(&self) -> Scope {
         match self {
-            Edit::Solo { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } => Scope::Personal,
+            Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } => Scope::Personal,
             Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } => Scope::Machine,
             Edit::InsertTrack { .. }
             | Edit::RemoveTrack { .. }
@@ -405,6 +407,7 @@ impl Edit {
             Edit::Pan { id, pan } => swap(p, id, |t| &mut t.pan, pan.clamp(-1.0, 1.0), |id, pan| Edit::Pan { id, pan })?,
             Edit::Mute { id, on } => swap(p, id, |t| &mut t.mute, on, |id, on| Edit::Mute { id, on })?,
             Edit::Solo { id, on } => swap(p, id, |t| &mut t.solo, on, |id, on| Edit::Solo { id, on })?,
+            Edit::ListenMute { id, on } => swap(p, id, |t| &mut t.listen_mute, on, |id, on| Edit::ListenMute { id, on })?,
             Edit::Arm { id, on } => swap(p, id, |t| &mut t.armed, on, |id, on| Edit::Arm { id, on })?,
             Edit::Monitor { id, on } => swap(p, id, |t| &mut t.monitor, on, |id, on| Edit::Monitor { id, on })?,
             Edit::Lanes { id, on } => swap(p, id, |t| &mut t.lanes, on, |id, on| Edit::Lanes { id, on })?,

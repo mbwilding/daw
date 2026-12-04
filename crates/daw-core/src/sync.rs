@@ -19,8 +19,9 @@ pub fn peer_of(id: u64) -> u64 {
 impl Track {
     /// Clear what belongs to one person or machine, for a track arriving from someone else.
     pub fn reset_personal(&mut self) {
-        let Track { solo, armed, lanes, midi_out, monitor, input, collapsed, show_automation, height, output, .. } = self;
+        let Track { solo, listen_mute, armed, lanes, midi_out, monitor, input, collapsed, show_automation, height, output, .. } = self;
         *solo = false;
+        *listen_mute = false;
         *armed = false;
         *lanes = false;
         *midi_out = None;
@@ -35,6 +36,7 @@ impl Track {
     /// Take what belongs to one person or machine from `from`.
     pub fn keep_personal(&mut self, from: &Track) {
         self.solo = from.solo;
+        self.listen_mute = from.listen_mute;
         self.armed = from.armed;
         self.lanes = from.lanes;
         self.midi_out = from.midi_out.clone();
@@ -160,6 +162,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
         volume_db,
         pan,
         mute,
+        listen_mute: _,
         solo: _,
         armed: _,
         lanes: _,

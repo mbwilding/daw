@@ -8,6 +8,7 @@ pub mod curve;
 pub mod deesser;
 pub mod delay;
 pub mod browser;
+pub mod collab;
 pub mod devices;
 pub mod dock;
 pub mod dynamics;
@@ -278,6 +279,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(c) = &s.custom {
         root = root.child(actions::custom_view(s, c));
+    }
+    if let Some(d) = &s.collab_dialog {
+        root = root.child(collab::view(s, d));
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));

@@ -108,6 +108,14 @@ Actions > Action list (Ctrl+Shift+P, ⌘⇧P on macOS) lists every action, as ev
 
 Custom actions run several actions in order as one, like REAPER's. Actions > New custom action names one and builds it from the action list, with steps moved up or down and removed; Record a custom action instead notes each action run from the menus, keys, the action list or MCP until it's chosen again. With Undo everything it changes as one step ticked (the default) a single undo takes all of it back. They run from the Actions menu, take keys and triggers like any action, can run each other, and live in the settings under `macros`. Over MCP the `actions` tool lists, binds and makes them.
 
+## Collaborate
+
+Collaborate > Host a session lets others work on the open project from their own computers, with no server in between. It gives an invite code to send them, which carries this computer's addresses, the port (47800 unless set under `collab` in the settings) and a password; the router is asked to open the port by UPnP, and the People panel says whether it did. Without that, people on the same network can still join, and others need the port forwarded or a VPN both are on, such as Tailscale. Collaborate > Join takes the code, or the host's name or address and the password.
+
+Everyone can change the song and the mix: items, notes, effects, automation, markers, tempo, volume, pan and mute. Each change reaches the host, which passes it on, so everyone hears the same mix within a moment. Solo, arming, inputs, monitoring, the playhead and the view are each person's own; right click a track's M to mute it for yourself only. Undo takes back your own changes.
+
+Anyone can record. Their take's level grows on everyone's screen as it comes in, in their colour, and the file follows when they stop. Files reach whoever lacks them. MIDI plays through each person's own instruments; when someone lacks one of the host's plugins, the host renders that track up to the plugin and sends it, and they hear the render with the rest of the track's chain, fader and sends still live. The People panel (the dots in the toolbar) lists who's in, where each is playing or recording, and has Follow the host's playback and Play for everyone; others' playheads show on the timeline with their names. Over MCP the `collaborate` tool hosts, joins, leaves and lists people, and `get_state` has the session under `collab`.
+
 ## Measuring
 
 ```
