@@ -49,18 +49,20 @@ pub fn probe_secs(path: &Path) -> Option<f64> {
 }
 
 /// Decode a file's sound to stereo at `rate`, with the source's rate and channel count.
-pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(crate::Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+pub fn decode_audio(path: &Path, rate: u32, [a, b]: [usize; 2], progress: &dyn Fn(crate::Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+    let picked = [a, b] != [0, 1];
     let size = std::fs::metadata(path).map(|m| m.len().max(1)).unwrap_or(1);
     let mut input = open(path)?;
     let stream = input.streams().best(media::Type::Audio).ok_or_else(|| MediaError::Unsupported("no audio track".into()))?;
     let index = stream.index();
     let mut decoder = codec::context::Context::from_parameters(stream.parameters()).and_then(|c| c.decoder().audio()).map_err(|e| MediaError::Unsupported(e.to_string()))?;
     let mut planes: [Vec<f32>; 2] = Default::default();
-    fn push(out: &frame::Audio, planes: &mut [Vec<f32>; 2]) {
+    let push = |out: &frame::Audio, planes: &mut [Vec<f32>; 2]| {
         let n = out.samples();
-        planes[0].extend_from_slice(&out.plane::<f32>(0)[..n]);
-        planes[1].extend_from_slice(&out.plane::<f32>(if out.planes() > 1 { 1 } else { 0 })[..n]);
-    }
+        let at = |k: usize| if k < out.planes() { k } else { 0 };
+        planes[0].extend_from_slice(&out.plane::<f32>(at(a))[..n]);
+        planes[1].extend_from_slice(&out.plane::<f32>(at(b))[..n]);
+    };
     let mut resampler: Option<(resampling::Context, Sample, ChannelLayout, u32, ChannelLayout)> = None;
     let (mut source_rate, mut channels) = (decoder.rate(), decoder.channels() as usize);
     let mut take = |frame: &frame::Audio, planes: &mut [Vec<f32>; 2]| -> Result<(), MediaError> {
@@ -70,7 +72,7 @@ pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(crate::Progress)) 
         };
         if resampler.as_ref().is_none_or(|(_, f, l, r, _)| (*f, *l, *r) != (frame.format(), layout, frame.rate())) {
             // Mono stays mono and is copied to both sides, rather than mixed down 3 dB.
-            let to = if layout.channels() == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO };
+            let to = if picked { layout } else if layout.channels() == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO };
             let ctx = resampling::Context::get(frame.format(), layout, frame.rate(), Sample::F32(sample::Type::Planar), to, rate).map_err(err)?;
             resampler = Some((ctx, frame.format(), layout, frame.rate(), to));
         }
@@ -464,7 +466,7 @@ mod tests {
                 assert!(near(&img, COLOURS[t as usize]), "{ext} at {t}");
             }
             assert!(near(&f.near(0.3, 32).unwrap(), COLOURS[0]), "{ext}");
-            let (planes, source_rate, channels) = decode_audio(&path, 44_100, &|_| {}).unwrap();
+            let (planes, source_rate, channels) = decode_audio(&path, 44_100, [0, 1], &|_| {}).unwrap();
             assert!((probe_secs(&path).unwrap() - 3.0).abs() < 0.2);
             assert_eq!((source_rate, channels), (48_000, 2));
             assert!((planes[0].len() as f64 / 44_100.0 - 3.0).abs() < 0.1);

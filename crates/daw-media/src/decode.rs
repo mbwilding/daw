@@ -27,7 +27,8 @@ const MAGIC: &[u8; 4] = b"DAWP";
 const VERSION: u32 = 2;
 
 /// Decode a whole file into memory as stereo at `rate`. Mono is copied to both sides; channels
-/// past the second are dropped.
+/// past the second are dropped, unless `path` is a [`daw_core::project::channel_key`] that picks
+/// others.
 pub fn decode(path: &Path, rate: u32) -> Result<Clip, MediaError> {
     let (planes, source_rate, channels) = decode_planes(path, rate, &|_| {})?;
     let mut clip = Clip::from_planes(path, rate, planes);
@@ -74,7 +75,7 @@ pub fn load_with(path: &Path, rate: u32, cache: Option<&Path>, progress: &dyn Fn
 }
 
 fn cache_files(dir: &Path, path: &Path, rate: u32) -> Result<(PathBuf, PathBuf), MediaError> {
-    let m = std::fs::metadata(path)?;
+    let m = std::fs::metadata(daw_core::project::split_channel_key(path).0)?;
     let mut h = std::hash::DefaultHasher::new();
     (VERSION, rate, m.len()).hash(&mut h);
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()).hash(&mut h);
@@ -160,10 +161,12 @@ pub fn prune_cache(dir: &Path, days: u64) {
     }
 }
 
-fn decode_planes(path: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
-    match symphonia_planes(path, rate, progress) {
+fn decode_planes(key: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+    let (path, picks) = daw_core::project::split_channel_key(key);
+    let picks = picks.unwrap_or([0, 1]);
+    match symphonia_planes(&path, rate, picks, progress) {
         Err(MediaError::Io(e)) => Err(MediaError::Io(e)),
-        Err(first) => crate::video::decode_audio(path, rate, progress).map_err(|_| first),
+        Err(first) => crate::video::decode_audio(&path, rate, picks, progress).map_err(|_| first),
         ok => ok,
     }
 }
@@ -201,7 +204,7 @@ impl symphonia::core::io::MediaSource for Counted {
     }
 }
 
-fn symphonia_planes(path: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
+fn symphonia_planes(path: &Path, rate: u32, [a, b]: [usize; 2], progress: &dyn Fn(Progress)) -> Result<([Vec<f32>; 2], u32, usize), MediaError> {
     let file = std::fs::File::open(path)?;
     let len = file.metadata()?.len().max(1);
     let at = std::sync::Arc::new(AtomicU64::new(0));
@@ -238,8 +241,8 @@ fn symphonia_planes(path: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Resu
         source_rate = buf.spec().rate();
         channels = buf.spec().channels().count();
         buf.copy_to_vecs_planar(&mut scratch);
-        let left = &scratch[0];
-        let right = scratch.get(1).unwrap_or(left);
+        let left = scratch.get(a).unwrap_or(&scratch[0]);
+        let right = scratch.get(b).unwrap_or(left);
         planes[0].extend_from_slice(left);
         planes[1].extend_from_slice(right);
         progress(Progress { fraction: at.load(Ordering::Relaxed) as f32 / len as f32, planes: &planes, rate: source_rate });

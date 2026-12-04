@@ -158,6 +158,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
             .separator()
             .item(item("take-envelope", "Take volume envelope").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).and_then(|i| i.take()).is_some_and(|k| k.volume.is_some())))
+            .item(item("explode", "Explode multichannel audio to new one-channel items").enabled(s.item.is_some_and(|r| s.source_channels(r) > 1)))
             .submenu("Scripts", scripts_menu(s)),
         "View" => {
             let m = PopupMenu::new()
@@ -360,6 +361,7 @@ pub enum Cmd {
     ScriptPanelNew,
     ScriptFolder,
     TakeEnvelope,
+    Explode,
     MacroRemove(String),
     PaletteNew,
     PaletteFolder,
@@ -477,6 +479,7 @@ impl Cmd {
                 Cmd::Mouse(place, combo, act)
             }
             "take-envelope" => Cmd::TakeEnvelope,
+            "explode" => Cmd::Explode,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
             m if m.starts_with("macro:") => Cmd::Macro(m[6..].to_string()),
             "palette-none" => Cmd::Palette(None),
@@ -785,6 +788,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::TakeEnvelope => s.toggle_take_envelope(),
+        Cmd::Explode => {
+            if let Some(r) = s.item {
+                s.explode_or_say(r);
+            }
+        }
         Cmd::MacroRemove(name) => {
             s.settings.macros.retain(|m| m.name != name);
             let id = format!("macro:{name}");

@@ -403,9 +403,12 @@ impl State {
         for path in view.media().chain(self.settings.metronome.samples()) {
             self.media.request(path);
         }
+        for key in view.tracks.iter().flat_map(|t| &t.items).filter(|i| i.channels.picks().is_some()).filter_map(daw_core::Item::source_key) {
+            self.media.request(&key);
+        }
         let mut families = std::collections::HashMap::new();
         for item in self.project.tracks.iter().flat_map(|t| &t.items) {
-            let (Some(warp), Some(key), Some(source)) = (item.warp(), item.audio_key(), item.audio_path().and_then(|p| self.media.get(p))) else { continue };
+            let (Some(warp), Some(key), Some(source)) = (item.warp(), item.audio_key(), item.source_key().and_then(|p| self.media.get(&p))) else { continue };
             self.media.request_stretch(&key, item.stretch_family(), source, warp);
             families.insert(key, item.stretch_family());
         }

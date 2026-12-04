@@ -367,6 +367,9 @@ pub(crate) struct Ports {
     pub midi_out: rtrb::Producer<OutMidi>,
 }
 
+/// Tracks whose output an offline render keeps, and what each has sent so far.
+type Capture = (Vec<daw_core::TrackId>, Vec<Vec<f32>>);
+
 /// The audio thread's half of the engine. Never allocates, locks or blocks.
 pub struct Processor {
     graph: Box<Graph>,
@@ -412,6 +415,8 @@ pub struct Processor {
     pool: crate::pool::Pool,
     /// What tracks play straight to each device output pair in the block.
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
+    /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
+    capture: Option<Box<Capture>>,
 }
 
 impl Processor {
@@ -455,7 +460,20 @@ impl Processor {
             lead: 0,
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
+            capture: None,
         }
+    }
+
+    /// Keep what each of `tracks` sends on after its fader and pan, as interleaved stereo. For
+    /// offline rendering: keeping it allocates.
+    pub fn capture(&mut self, tracks: Vec<daw_core::TrackId>) {
+        let outs = vec![Vec::new(); tracks.len()];
+        self.capture = Some(Box::new((tracks, outs)));
+    }
+
+    /// What [`Processor::capture`] has kept, in its order of tracks.
+    pub fn captured(&mut self) -> Vec<Vec<f32>> {
+        self.capture.take().map_or_else(Vec::new, |c| c.1)
     }
 
     /// Set how far behind the callback its audio plays, so MIDI out lines up with it.
@@ -831,6 +849,11 @@ impl Processor {
                 let held = &mut self.peaks[slot];
                 held[0] = held[0].max(peak[0]);
                 held[1] = held[1].max(peak[1]);
+                if let Some(c) = self.capture.as_mut()
+                    && let Some(at) = c.0.iter().position(|t| *t == g.nodes[k].track)
+                {
+                    c.1[at].extend_from_slice(&g.buffers[slot][..n * 2]);
+                }
                 let node = &mut g.nodes[k];
                 for s in node.sends.iter_mut().filter(|s| !s.pre && (audible || s.delay.is_some())) {
                     mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());

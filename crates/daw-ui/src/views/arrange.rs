@@ -793,7 +793,7 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
     let name = if item.audio_path().is_some() && item.rate != 1.0 { format!("{name} · {}", rate_text(item.rate)) } else { name };
     let name = if item.audio_path().is_some() && item.pitch != 0.0 { format!("{name} · {:+} st", item.pitch) } else { name };
     let live = audible && !item.muted;
-    let status = item.audio_path().and_then(|path| s.media.status(path));
+    let status = item.source_key().and_then(|path| s.media.status(&path));
     let wave_h = wave_h(t);
     let inline = s.piano.inline == Some(item.id);
     let lane = s.lives.lane_width.get();
@@ -829,7 +829,8 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {
             Some(wave) => el().w_full().h(wave_h).child(wave),
             None => {
-                let path = item.audio_path();
+                let path = item.source_key();
+                let path = path.as_deref();
                 let pct = path.and_then(|p| s.media.progress(p));
                 let (a, b) = ((-x).clamp(0.0, w), (s.lives.lane_width.get() - x).clamp(0.0, w));
                 let wave = path.and_then(|p| s.media.partial(p)).filter(|_| b - a >= 1.0).map(|(peaks, rate)| {
@@ -1214,7 +1215,7 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId]) -> (TrackI
     let moved = (d.dx / lane * s.bars) as f64;
     let shift = |secs: f64| t.bar_start(t.to_bars(secs) + moved);
     let min = t.qn_secs(item.position, 1.0) / 16.0;
-    let source = item.audio_path().and_then(|p| s.media.get(p)).map_or(f64::MAX, |c| item.take_secs(c.secs()));
+    let source = item.source_key().and_then(|p| s.media.get(&p)).map_or(f64::MAX, |c| item.take_secs(c.secs()));
     let snap = |secs: f64| if d.act.free() { secs } else { snap(s, secs) };
     let mut next = item.clone();
     match d.mode {
@@ -1308,7 +1309,8 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .submenu(format!("Takes ({})", item.takes.len()), takes)
         .submenu("Stretch", stretch_menu(s, &item))
         .item(PopupItem::new("take-envelope", "Take volume envelope").checked(item.take().is_some_and(|k| k.volume.is_some())).enabled(item.audio_path().is_some()))
-        .submenu_enabled(format!("Channels ({})", item.channels.label()), PopupMenu::picker(daw_core::ChannelMode::ALL.map(|m| (format!("channels-{m:?}"), m.label().to_string())), &format!("channels-{:?}", item.channels)), item.audio_path().is_some())
+        .submenu_enabled(format!("Channels ({})", item.channels.label()), PopupMenu::picker(daw_core::ChannelMode::for_source(s.source_channels(r)).into_iter().map(|m| (format!("channels-{m:?}"), m.label())), &format!("channels-{:?}", item.channels)), item.audio_path().is_some())
+        .item(PopupItem::new("explode", "Explode multichannel audio to new one-channel items").enabled(s.source_channels(r) > 1))
         .submenu("Colour", colours)
         .separator()
         .item(PopupItem::new("delete", "Delete"));
@@ -1323,6 +1325,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
             s.toggle_take_envelope();
         }
         Some("mute") => s.toggle_item_mute(r),
+        Some("explode") => s.explode_or_say(r),
         Some("duplicate") => s.duplicate_item(r, false),
         Some("duplicate-pooled") => s.duplicate_item(r, true),
         Some("delete") => s.delete_item(r),
@@ -1334,7 +1337,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         Some("delete-take") => s.delete_take(r),
         Some(id) if id.starts_with("stretch-") => s.stretch_command(r, &id[8..]),
         Some(id) if id.starts_with("channels-") => {
-            if let Some(m) = daw_core::ChannelMode::ALL.into_iter().find(|m| format!("{m:?}") == id[9..]) {
+            if let Some(m) = daw_core::ChannelMode::for_source(s.source_channels(r)).into_iter().find(|m| format!("{m:?}") == id[9..]) {
                 s.change_item("Item channels", r, |i| i.channels = m);
             }
         }

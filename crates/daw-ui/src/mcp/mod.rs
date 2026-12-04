@@ -419,6 +419,62 @@ mod tests {
     }
 
     #[test]
+    fn a_recorder_file_explodes_and_its_stems_share_one_file() {
+        let dir = std::env::temp_dir().join(format!("daw-mcp-explode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("poly.wav");
+        let mut s = State::new();
+        let rate = s.media.rate();
+        let levels = [0.1f32, 0.2, 0.3, 0.4];
+        let data: Vec<f32> = (0..rate as usize).flat_map(|_| levels).collect();
+        daw_media::write_wav_with(&wav, rate, &data, 4, daw_media::WavFormat::Float32, &[], &[]).unwrap();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let a = s.project.tracks[0].id;
+        let item = daw_core::Item::audio(&wav, 0.0, 1.0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": a.0, "index": 0, "item": item } } })).0);
+        let wait = |s: &mut State, keys: &[std::path::PathBuf]| {
+            let start = std::time::Instant::now();
+            while keys.iter().any(|k| s.media.get(k).is_none()) {
+                assert!(start.elapsed().as_secs() < 20, "timed out");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                s.media_poll();
+            }
+        };
+        wait(&mut s, std::slice::from_ref(&wav));
+        s.item = Some(crate::media::ItemRef { track: a, index: 0 });
+        let (err, text) = call(&mut s, "command", json!({ "id": "explode" }));
+        assert!(!err, "{text}");
+        let kids: Vec<_> = s.project.tracks.iter().filter(|t| t.parent == Some(a)).cloned().collect();
+        assert_eq!(kids.len(), 4, "a track for each channel");
+        assert!(kids.iter().all(|t| t.mono && t.items.len() == 1));
+        use daw_core::ChannelMode as M;
+        assert_eq!(kids.iter().map(|t| t.items[0].channels).collect::<Vec<_>>(), [M::Left, M::Right, M::Channel(2), M::Channel(3)]);
+        assert!(s.project.tracks[0].items[0].muted, "the original is muted");
+        let keys: Vec<_> = kids.iter().filter_map(|t| t.items[0].source_key()).collect();
+        wait(&mut s, &keys);
+
+        let ids: Vec<u64> = kids.iter().map(|t| t.id.0).collect();
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Take"), "mix": false, "stems": ids, "stem_sound": "raw", "mono_media": true, "one_file": true, "format": "wav32", "tail": 0.0, "wait": true }));
+        assert!(!err, "{text}");
+        let file = dir.join("Take - Stems.wav");
+        assert_eq!(daw_media::decode(&file, rate).unwrap().source_channels, 4, "a mono channel for each mono stem");
+        for (k, want) in levels.iter().enumerate() {
+            let c = daw_media::decode(&daw_core::project::channel_key(&file, [k, k]), rate).unwrap();
+            let got = c.frame(rate as usize / 2).unwrap()[0];
+            assert!((got - want).abs() < 1e-3, "channel {k}: {got}");
+        }
+
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Folder"), "mix": false, "stems": [a.0], "stem_sound": "track", "mono_media": true, "format": "wav32", "tail": 0.0, "wait": true }));
+        assert!(!err, "{text}");
+        let folder = daw_media::decode(&dir.join("Folder - Track 1.wav"), rate).unwrap();
+        assert_eq!(folder.source_channels, 1, "a folder of mono tracks is a mono stem");
+        let got = folder.frame(rate as usize / 2).unwrap()[0];
+        assert!((got - 1.0).abs() < 1e-3, "the folder sums its channels in one pass: {got}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn regions_render_as_files_with_a_stem_each() {
         let dir = std::env::temp_dir().join(format!("daw-mcp-render-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

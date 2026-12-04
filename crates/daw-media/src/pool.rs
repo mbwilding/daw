@@ -127,7 +127,7 @@ impl Pool {
         }
         let (inner, path) = (self.inner.clone(), path.to_path_buf());
         let _ = std::thread::Builder::new().name("media-probe".into()).spawn(move || {
-            let Some(secs) = crate::probe_secs(&path) else { return };
+            let Some(secs) = crate::probe_secs(&daw_core::project::split_channel_key(&path).0) else { return };
             let clips = inner.clips.lock().unwrap();
             if matches!(clips.get(&path), Some(Status::Loading)) {
                 inner.loading.lock().unwrap().entry(path).or_default().secs = Some(secs);

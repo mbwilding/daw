@@ -299,7 +299,24 @@ pub struct Item {
     pub channels: ChannelMode,
 }
 
-/// Which channels of a stereo source an item plays. A mono source plays the same either way.
+/// The media pool's name for channels `a` and `b` of `path`.
+pub fn channel_key(path: &std::path::Path, [a, b]: [usize; 2]) -> PathBuf {
+    PathBuf::from(format!("{}#ch-{a}-{b}", path.display()))
+}
+
+/// The file a media pool name reads, and the channels it picks, if it picks them.
+pub fn split_channel_key(key: &std::path::Path) -> (PathBuf, Option<[usize; 2]>) {
+    let s = key.to_string_lossy();
+    if let Some((path, rest)) = s.rsplit_once("#ch-")
+        && let Some((a, b)) = rest.split_once('-')
+        && let (Ok(a), Ok(b)) = (a.parse(), b.parse())
+    {
+        return (PathBuf::from(path), Some([a, b]));
+    }
+    (key.to_path_buf(), None)
+}
+
+/// Which channels of its source an item plays. A mono source plays the same either way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelMode {
@@ -313,6 +330,10 @@ pub enum ChannelMode {
     Left,
     /// The right channel on both sides.
     Right,
+    /// One channel of a multichannel source, counted from 0, on both sides.
+    Channel(u16),
+    /// Two channels of a multichannel source, from this one, as left and right.
+    Pair(u16),
 }
 
 impl ChannelMode {
@@ -322,13 +343,37 @@ impl ChannelMode {
         *self == ChannelMode::Normal
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            ChannelMode::Normal => "Stereo",
-            ChannelMode::Reverse => "Stereo, swapped",
-            ChannelMode::Mono => "Mono (left and right mixed)",
-            ChannelMode::Left => "Mono, left only",
-            ChannelMode::Right => "Mono, right only",
+            ChannelMode::Normal => "Stereo".into(),
+            ChannelMode::Reverse => "Stereo, swapped".into(),
+            ChannelMode::Mono => "Mono (left and right mixed)".into(),
+            ChannelMode::Left => "Mono, left only".into(),
+            ChannelMode::Right => "Mono, right only".into(),
+            ChannelMode::Channel(n) => format!("Mono, channel {}", n + 1),
+            ChannelMode::Pair(n) => format!("Stereo, channels {}/{}", n + 1, n + 2),
+        }
+    }
+
+    /// The modes a source with `channels` channels offers.
+    pub fn for_source(channels: usize) -> Vec<ChannelMode> {
+        let mut all = Self::ALL.to_vec();
+        all.extend((2..channels).map(|n| ChannelMode::Channel(n as u16)));
+        all.extend((2..channels.saturating_sub(1)).step_by(2).map(|n| ChannelMode::Pair(n as u16)));
+        all
+    }
+
+    /// Whether this mode plays one channel.
+    pub fn is_mono(self) -> bool {
+        matches!(self, ChannelMode::Mono | ChannelMode::Left | ChannelMode::Right | ChannelMode::Channel(_))
+    }
+
+    /// The source channels decoded as left and right, when they aren't the first two.
+    pub fn picks(self) -> Option<[usize; 2]> {
+        match self {
+            ChannelMode::Channel(n) => Some([n as usize; 2]),
+            ChannelMode::Pair(n) => Some([n as usize, n as usize + 1]),
+            _ => None,
         }
     }
 
@@ -336,7 +381,7 @@ impl ChannelMode {
     #[inline]
     pub fn apply(self, [l, r]: [f32; 2]) -> [f32; 2] {
         match self {
-            ChannelMode::Normal => [l, r],
+            ChannelMode::Normal | ChannelMode::Channel(_) | ChannelMode::Pair(_) => [l, r],
             ChannelMode::Reverse => [r, l],
             ChannelMode::Mono => {
                 let m = (l + r) * 0.5;
@@ -432,9 +477,19 @@ impl Item {
     /// What the engine plays for this item: the audio file, or its stretched sound, which the
     /// media pool renders under this name.
     pub fn audio_key(&self) -> Option<PathBuf> {
-        let path = self.audio_path()?;
-        let Some(w) = self.warp() else { return Some(path.to_path_buf()) };
+        let path = self.source_key()?;
+        let Some(w) = self.warp() else { return Some(path) };
         Some(PathBuf::from(format!("{}#stretch-{:016x}-{:016x}", path.display(), self.stretch_family(), w.key())))
+    }
+
+    /// What the media pool decodes for this item before any stretch: the audio file, or the
+    /// channels of it that its channel mode picks.
+    pub fn source_key(&self) -> Option<PathBuf> {
+        let path = self.audio_path()?;
+        Some(match self.channels.picks() {
+            Some(p) => channel_key(path, p),
+            None => path.to_path_buf(),
+        })
     }
 
     /// Renders of this item's stretched sound share this, so the last one can play while the

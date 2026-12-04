@@ -491,7 +491,9 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
                                 }
                             });
                             if d.stems != Stems::None { p } else { p.disabled(true) }
-                        }).pt(4.0)),
+                        }).pt(4.0))
+                        .child(toggle("render-mono-media", spec.mono_media, "Tracks with only mono media to mono files", d.stems != Stems::None && !spec.mono, |d| d.spec.mono_media = !d.spec.mono_media))
+                        .child(toggle("render-one-file", spec.one_file, "Stems in one multichannel file", d.stems != Stems::None && spec.format.holds_many_channels(), |d| d.spec.one_file = !d.spec.one_file)),
                 ),
         )
         .child(section("Output"))

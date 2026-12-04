@@ -13,13 +13,20 @@ pub struct RenderSpec {
     /// Render the whole mix through the master.
     #[serde(default = "yes")]
     pub mix: bool,
-    /// Tracks to render a file each for, soloed through the master so their folder, sends and
-    /// master effects stay in.
+    /// Tracks to render a stem each for, as `stem_sound` says.
     #[serde(default)]
     pub stems: Vec<TrackId>,
     /// How much of the mix each stem keeps.
     #[serde(default)]
     pub stem_sound: StemSound,
+    /// Write a stem whose track plays only mono audio as a mono file, as REAPER's "Tracks with
+    /// only mono media to mono files" does. Its plugins and pan aren't looked at.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mono_media: bool,
+    /// Put the stems in one multichannel file (WAV, FLAC or AIFF) for each span, one or two
+    /// channels each in the order of `stems`, instead of a file each.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub one_file: bool,
     #[serde(default)]
     pub format: RenderFormat,
     /// Kbit/s for MP3, AAC, Ogg Vorbis and Opus; none takes the format's usual.
@@ -93,6 +100,8 @@ impl Default for RenderSpec {
             mix: true,
             stems: Vec::new(),
             stem_sound: StemSound::default(),
+            mono_media: false,
+            one_file: false,
             format: RenderFormat::default(),
             bitrate: None,
             rate: None,
@@ -128,7 +137,8 @@ pub enum StemSound {
     /// The track soloed through its folder, sends and the master, as it sounds in the mix.
     #[default]
     ThroughMaster,
-    /// As the track reaches the master, leaving the master's effects, fader and pan out.
+    /// As the track sends it on, after its effects, fader and pan: a folder with its children,
+    /// without its sends, its own folder or the master. Every such stem renders in one pass.
     Track,
     /// The track's items alone: no effects, fader, pan, sends, automation, folder or master.
     /// An instrument still plays its notes, with nothing after it.
@@ -141,7 +151,7 @@ impl StemSound {
     pub fn label(self) -> &'static str {
         match self {
             StemSound::ThroughMaster => "Through the master",
-            StemSound::Track => "Without the master",
+            StemSound::Track => "Track output, one pass",
             StemSound::Raw => "Raw, no effects or mixing",
         }
     }
@@ -356,6 +366,11 @@ impl RenderFormat {
     }
 
     /// Whether the file can hold cue points.
+    /// Whether a file of this format can hold more than two channels.
+    pub fn holds_many_channels(self) -> bool {
+        matches!(self, Self::Wav16 | Self::Wav24 | Self::Wav32 | Self::Flac16 | Self::Flac24 | Self::Aiff16 | Self::Aiff24)
+    }
+
     pub fn takes_cues(self) -> bool {
         matches!(self, Self::Wav16 | Self::Wav24 | Self::Wav32)
     }
@@ -417,11 +432,20 @@ pub struct Job {
     pub item: Option<ItemId>,
     /// How much of the mix the stem keeps.
     pub sound: StemSound,
+    /// Stems written together into this one multichannel file, in channel order.
+    pub tracks: Vec<TrackId>,
 }
 
 impl Job {
     /// `project` as this file hears it: its track soloed, and only its item on that track.
     pub fn project(&self, project: &Project) -> Project {
+        if self.item.is_none() && self.sound == StemSound::Track && (self.solo.is_some() || !self.tracks.is_empty()) {
+            let mut p = project.clone();
+            for t in &mut p.tracks {
+                t.solo = false;
+            }
+            return p;
+        }
         let mut p = soloed(project, self.solo);
         if let Some(id) = self.item {
             for t in p.tracks.iter_mut().filter(|t| Some(t.id) == self.solo) {
@@ -430,7 +454,7 @@ impl Job {
                 }
             }
         }
-        if self.solo.is_some() && self.sound != StemSound::ThroughMaster {
+        if self.solo.is_some() && self.sound == StemSound::Raw {
             p.master.fx.clear();
             p.master.volume_db = 0.0;
             p.master.pan = 0.0;
@@ -551,6 +575,13 @@ pub fn plan(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) ->
     if who.is_empty() {
         return Err("choose the mix or some tracks to render".into());
     }
+    if spec.one_file && !spec.stems.is_empty() {
+        if !spec.format.holds_many_channels() {
+            return Err("one multichannel file needs WAV, FLAC or AIFF".into());
+        }
+        who.retain(Option::is_none);
+        who.push(Some(("Stems".into(), 0, spec.stems[0])));
+    }
     let pattern = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "$project".into());
     let dir = base.parent().unwrap_or(Path::new(""));
     let mut jobs = Vec::new();
@@ -561,10 +592,45 @@ pub fn plan(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) ->
             let name = expand(&pattern, project, &names, jobs.len() + 1, stamp);
             let path = free(dir, &name, spec.format.extension(), &mut used, spec.keep_existing);
             let solo = track.as_ref().map(|t| t.2);
-            jobs.push(Job { path, start: *start, end: *end, solo, item: None, sound: spec.stem_sound });
+            let tracks = if track.is_some() && spec.one_file { spec.stems.clone() } else { Vec::new() };
+            jobs.push(Job { path, start: *start, end: *end, solo: solo.filter(|_| tracks.is_empty()), item: None, sound: spec.stem_sound, tracks });
         }
     }
     Ok(jobs)
+}
+
+/// Whether all `track` plays is one channel, as REAPER's "only mono media" asks: it has items,
+/// none of them MIDI, and each is a mono file (`channels` gives a file's), plays one channel of
+/// its file, or is on a mono track. With `children`, the tracks in its folder count too; with
+/// `item`, only that item.
+pub fn mono_media(project: &Project, track: TrackId, children: bool, item: Option<ItemId>, channels: impl Fn(&crate::Item) -> usize) -> bool {
+    let inside = |mut at: Option<TrackId>| {
+        for _ in 0..=project.tracks.len() {
+            match at {
+                Some(id) if id == track => return true,
+                Some(id) => at = project.track(id).and_then(|t| t.parent),
+                None => return false,
+            }
+        }
+        false
+    };
+    let mut any = false;
+    for t in project.tracks.iter().filter(|t| t.id == track || (children && inside(t.parent))) {
+        for i in t.items.iter().filter(|i| !i.muted && item.is_none_or(|id| i.id == id)) {
+            if i.audio_path().is_none() || !(t.mono || i.channels.is_mono() || channels(i) == 1) {
+                return false;
+            }
+            any = true;
+        }
+    }
+    any
+}
+
+impl Job {
+    /// Whether this file is a stem written as mono for `spec`'s `mono_media`.
+    pub fn mono_media(&self, project: &Project, spec: &RenderSpec, channels: impl Fn(&crate::Item) -> usize) -> bool {
+        spec.mono_media && self.solo.is_some_and(|t| mono_media(project, t, self.sound != StemSound::Raw, self.item, channels))
+    }
 }
 
 /// A file for each of the spec's items, named after its take.
@@ -585,7 +651,7 @@ fn plan_items(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) 
         let names = Names { track: Some((&track.name, k + 1)), stem: false, region: None, item: Some(&take) };
         let name = expand(&pattern, project, &names, jobs.len() + 1, stamp);
         let path = free(dir, &name, spec.format.extension(), &mut used, spec.keep_existing);
-        jobs.push(Job { path, start: item.position, end: item.end(), solo: Some(track.id), item: Some(id), sound: StemSound::ThroughMaster });
+        jobs.push(Job { path, start: item.position, end: item.end(), solo: Some(track.id), item: Some(id), sound: StemSound::ThroughMaster, tracks: Vec::new() });
     }
     Ok(jobs)
 }
@@ -682,15 +748,48 @@ mod tests {
     }
 
     #[test]
-    fn a_stem_can_leave_the_master_out() {
+    fn track_output_stems_hear_the_project_with_no_solo() {
         let mut p = project();
-        p.master.volume_db = -6.0;
+        p.tracks[1].solo = true;
         let spec = RenderSpec { mix: false, stems: vec![p.tracks[0].id], stem_sound: StemSound::Track, ..Default::default() };
         let job = &plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0];
-        assert_eq!(job.project(&p).master.volume_db, 0.0);
+        assert!(job.project(&p).tracks.iter().all(|t| !t.solo));
         let spec = RenderSpec { stem_sound: StemSound::ThroughMaster, ..spec };
         let job = &plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0];
-        assert_eq!(job.project(&p).master.volume_db, -6.0);
+        assert!(job.project(&p).tracks[0].solo && !job.project(&p).tracks[1].solo);
+    }
+
+    #[test]
+    fn stems_can_share_one_multichannel_file() {
+        let p = project();
+        let ids = vec![p.tracks[0].id, p.tracks[1].id];
+        let spec = RenderSpec { mix: true, stems: ids.clone(), one_file: true, bounds: Bounds::Regions, ..Default::default() };
+        let jobs = plan(&p, &spec, Path::new("Song.wav"), &Stamp::default()).unwrap();
+        assert_eq!(jobs.len(), 4, "the mix and one stems file for each region");
+        assert!(jobs[0].tracks.is_empty() && jobs[1].tracks == ids && jobs[1].solo.is_none());
+        assert!(jobs[1].path.to_string_lossy().contains("Stems"));
+        assert!(plan(&p, &RenderSpec { format: RenderFormat::Mp3, ..spec }, Path::new("a.mp3"), &Stamp::default()).is_err());
+    }
+
+    #[test]
+    fn only_mono_media_makes_a_mono_stem() {
+        let mut p = project();
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        p.tracks[0].items = vec![crate::Item::audio("mono.wav", 0.0, 1.0)];
+        p.tracks[1].items = vec![crate::Item::audio("stereo.wav", 0.0, 1.0)];
+        let channels = |i: &crate::Item| if i.audio_path() == Some(Path::new("mono.wav")) { 1 } else { 2 };
+        assert!(mono_media(&p, a, true, None, channels));
+        assert!(!mono_media(&p, b, true, None, channels));
+        p.tracks[1].items[0].channels = crate::ChannelMode::Left;
+        assert!(mono_media(&p, b, true, None, channels), "an item playing one channel is mono");
+        p.tracks[1].parent = Some(a);
+        p.tracks[1].items[0].channels = crate::ChannelMode::Normal;
+        assert!(!mono_media(&p, a, true, None, channels), "a folder hears its children");
+        assert!(mono_media(&p, a, false, None, channels), "a raw stem only its own items");
+        p.tracks[0].items.push(crate::Item::midi(0.0, 1.0, Vec::new()));
+        assert!(!mono_media(&p, a, false, None, channels), "an instrument may play in stereo");
+        p.tracks[0].items.clear();
+        assert!(!mono_media(&p, a, false, None, channels), "an empty track isn't");
     }
 
     #[test]

@@ -150,6 +150,74 @@ impl State {
         }
     }
 
+    /// How many channels item `r`'s audio file has, or 0 while it loads or for MIDI.
+    pub fn source_channels(&self, r: ItemRef) -> usize {
+        self.item(r).and_then(Item::audio_path).and_then(|p| self.media.get(p)).map_or(0, |c| c.source_channels)
+    }
+
+    /// REAPER's explode: each channel of item `r`'s audio as a mono item on a new mono track in
+    /// a folder under its own, with the item itself muted. Returns the new tracks.
+    pub fn explode_channels(&mut self, r: ItemRef) -> Result<Vec<daw_core::TrackId>, String> {
+        let item = self.item(r).ok_or("no item there")?.clone();
+        item.audio_path().ok_or("not an audio item")?;
+        let channels = self.source_channels(r);
+        if channels < 2 {
+            return Err(if channels == 0 { "its audio is still loading".into() } else { "its audio has one channel".into() });
+        }
+        let at = self.project.index_of(r.track).ok_or("no track there")?;
+        let name = self.project.tracks[at].name.clone();
+        let color = self.project.tracks[at].color;
+        let under = |p: &daw_core::Project, mut id: Option<daw_core::TrackId>| {
+            let mut guard = 0;
+            while let Some(t) = id.and_then(|i| p.track(i)) {
+                if t.parent == Some(r.track) {
+                    return true;
+                }
+                id = t.parent;
+                guard += 1;
+                if guard > p.tracks.len() {
+                    break;
+                }
+            }
+            false
+        };
+        let mut index = at + 1;
+        while index < self.project.tracks.len() && under(&self.project, Some(self.project.tracks[index].id)) {
+            index += 1;
+        }
+        let mut edits = Vec::new();
+        let mut ids = Vec::new();
+        for n in 0..channels {
+            let mut track = self.project.new_track();
+            track.name = format!("{name} ch {}", n + 1);
+            track.color = color;
+            track.parent = Some(r.track);
+            track.mono = true;
+            let mut one = item.clone();
+            one.id = self.project.alloc_item();
+            one.muted = false;
+            one.channels = match n {
+                0 => daw_core::ChannelMode::Left,
+                1 => daw_core::ChannelMode::Right,
+                n => daw_core::ChannelMode::Channel(n as u16),
+            };
+            track.items = vec![one];
+            ids.push(track.id);
+            edits.push(Edit::InsertTrack { index: index + n, track: Box::new(track) });
+        }
+        let mut muted = item;
+        muted.muted = true;
+        edits.push(Edit::SetItem { track: r.track, index: r.index, item: Box::new(muted) });
+        self.edit("Explode multichannel audio", Edit::Batch(edits));
+        Ok(ids)
+    }
+
+    pub fn explode_or_say(&mut self, r: ItemRef) {
+        if let Err(e) = self.explode_channels(r) {
+            self.notice = Some(format!("Can't explode: {e}"));
+        }
+    }
+
     pub fn change_item(&mut self, label: &str, r: ItemRef, f: impl FnOnce(&mut Item)) {
         if let Some(mut item) = self.item(r).cloned() {
             f(&mut item);
@@ -264,8 +332,8 @@ impl State {
     /// are on the timeline.
     pub fn stretch_at_transients(&mut self, r: ItemRef, sensitivity: f32) -> Result<Vec<f64>, String> {
         let item = self.item(r).ok_or("no item there")?.clone();
-        let path = item.audio_path().ok_or("not an audio item")?;
-        let clip = self.media.get(path).ok_or("its audio is still loading")?;
+        let path = item.source_key().ok_or("not an audio item")?;
+        let clip = self.media.get(&path).ok_or("its audio is still loading")?;
         let warp = daw_core::Warp::new(&item.stretch, item.rate, item.pitch, item.preserve_pitch);
         let (a, b) = (warp.source_at(item.offset), warp.source_at(item.offset + item.length));
         let hits: Vec<f64> = daw_media::transients(&clip, sensitivity, 0.05).into_iter().filter(|&t| t > a && t < b).map(|t| warp.pos_at(t)).collect();
@@ -555,7 +623,14 @@ impl State {
                         w();
                     }
                 };
+                use daw_core::render::StemSound;
+                let channels_of = |i: &Item| i.audio_path().and_then(|p| clips.get(p)).map_or(2, |c| c.source_channels);
+                let one_pass = |j: &daw_core::render::Job| j.item.is_none() && j.sound == StemSound::Track && j.solo.is_some() && j.tracks.is_empty();
+                let mut finished = vec![false; jobs.len()];
                 for (k, job) in jobs.iter().enumerate() {
+                    if finished[k] {
+                        continue;
+                    }
                     let mut step = |p: f32| {
                         let pct = (((k as f32 + p) / count) * 100.0) as u32;
                         if pct > shown {
@@ -564,18 +639,74 @@ impl State {
                         }
                     };
                     let p = job.project(&project);
-                    let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), (job.start, job.end), spec.tail, |x| step(x * 0.85));
-                    let (at, gain) = match daw_engine::finish::finish(&mut out, rate, &spec, together) {
-                        Ok(f) => f,
-                        Err(e) => return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display())))),
-                    };
-                    together.get_or_insert(gain);
-                    let levels = daw_engine::finish::measure(&out, at);
-                    if !spec.dry_run && let Err(e) = write_render(&p, &spec, at, &out, job, |x| step(0.9 + x * 0.1)) {
-                        return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
+                    let span = (job.start, job.end);
+                    let fail = |e: String| RenderMsg::Done(Err(format!("{}: {e}", job.path.display())));
+                    let mut written: Vec<(usize, Vec<f32>, u16, u32, f32)> = Vec::new();
+                    if one_pass(job) {
+                        let group: Vec<usize> = (k..jobs.len()).filter(|&j| !finished[j] && one_pass(&jobs[j]) && (jobs[j].start, jobs[j].end) == span).collect();
+                        let ids: Vec<_> = group.iter().filter_map(|&j| jobs[j].solo).collect();
+                        let outs = daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &ids, |x| step(x * 0.85));
+                        for (&j, mut out) in group.iter().zip(outs) {
+                            let mono = spec.mono || jobs[j].mono_media(&project, &spec, channels_of);
+                            match finish_stem(&mut out, rate, &spec, mono, together) {
+                                Ok((at, gain)) => {
+                                    together.get_or_insert(gain);
+                                    let (audio, ch) = fold(out, mono);
+                                    written.push((j, audio, ch, at, gain));
+                                }
+                                Err(e) => return tell(fail(e)),
+                            }
+                        }
+                    } else if !job.tracks.is_empty() {
+                        let outs: Vec<Vec<f32>> = if job.sound == StemSound::Track {
+                            daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &job.tracks, |x| step(x * 0.85))
+                        } else {
+                            let n = job.tracks.len() as f32;
+                            job.tracks.iter().enumerate().map(|(i, &t)| {
+                                let one = daw_core::render::Job { solo: Some(t), tracks: Vec::new(), ..job.clone() };
+                                daw_engine::render_range(&one.project(&project), rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step((i as f32 + x) / n * 0.85))
+                            }).collect()
+                        };
+                        let mut lanes: Vec<Vec<f32>> = Vec::new();
+                        let (mut at, mut gain) = (rate, 0.0);
+                        for (&t, mut out) in job.tracks.iter().zip(outs) {
+                            let mono = spec.mono || (spec.mono_media && daw_core::render::mono_media(&project, t, job.sound != StemSound::Raw, None, channels_of));
+                            match finish_stem(&mut out, rate, &spec, mono, together) {
+                                Ok(f) => (at, gain) = f,
+                                Err(e) => return tell(fail(e)),
+                            }
+                            together.get_or_insert(gain);
+                            lanes.push(out.iter().step_by(2).copied().collect());
+                            if !mono {
+                                lanes.push(out.iter().skip(1).step_by(2).copied().collect());
+                            }
+                        }
+                        let frames = lanes.iter().map(Vec::len).max().unwrap_or(0);
+                        let audio: Vec<f32> = (0..frames).flat_map(|f| lanes.iter().map(move |l| l.get(f).copied().unwrap_or(0.0))).collect();
+                        written.push((k, audio, lanes.len() as u16, at, gain));
+                    } else {
+                        let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step(x * 0.85));
+                        let mono = spec.mono || job.mono_media(&project, &spec, channels_of);
+                        match finish_stem(&mut out, rate, &spec, mono, together) {
+                            Ok((at, gain)) => {
+                                together.get_or_insert(gain);
+                                let (audio, ch) = if job.solo.is_none() && spec.format.is_video() { (out, 2) } else { fold(out, mono) };
+                                written.push((k, audio, ch, at, gain));
+                            }
+                            Err(e) => return tell(fail(e)),
+                        }
                     }
-                    let secs = out.len() as f64 / 2.0 / at as f64;
-                    done_files.push(Rendered { path: job.path.clone(), start: job.start, secs, levels, gain });
+                    for (j, audio, ch, at, gain) in written {
+                        finished[j] = true;
+                        let job = &jobs[j];
+                        let stereo = to_stereo(&audio, ch);
+                        let levels = daw_engine::finish::measure(&stereo, at);
+                        if !spec.dry_run && let Err(e) = write_render(&job.project(&project), &spec, at, &audio, ch, job, |x| step(0.9 + x * 0.1)) {
+                            return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
+                        }
+                        let secs = audio.len() as f64 / ch.max(1) as f64 / at as f64;
+                        done_files.push(Rendered { path: job.path.clone(), start: job.start, secs, levels, gain });
+                    }
                 }
                 tell(RenderMsg::Done(Ok(Finished { files: done_files, dry_run: spec.dry_run, add: spec.add_to_project })));
             })
@@ -723,19 +854,37 @@ fn cues(project: &daw_core::Project, job: &daw_core::render::Job, rate: u32) -> 
     all
 }
 
-/// Write one rendered file as `spec` asks, `out` being interleaved stereo at `rate`.
-fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec, rate: u32, out: &[f32], job: &daw_core::render::Job, progress: impl FnMut(f32)) -> Result<(), String> {
+/// Finish a stereo render for `spec`, as mono when `mono`. Returns its rate and the gain used.
+fn finish_stem(out: &mut Vec<f32>, rate: u32, spec: &daw_core::render::RenderSpec, mono: bool, together: Option<f32>) -> Result<(u32, f32), String> {
+    if mono == spec.mono {
+        return daw_engine::finish::finish(out, rate, spec, together).map_err(|e| e.to_string());
+    }
+    let spec = daw_core::render::RenderSpec { mono, ..spec.clone() };
+    daw_engine::finish::finish(out, rate, &spec, together).map_err(|e| e.to_string())
+}
+
+/// A finished stereo render as the channels it's written with: its left alone when `mono`.
+fn fold(out: Vec<f32>, mono: bool) -> (Vec<f32>, u16) {
+    if mono { (out.into_iter().step_by(2).collect(), 1) } else { (out, 2) }
+}
+
+/// `audio` with `channels` channels, mixed to stereo for measuring: each mono channel on both
+/// sides, pairs as left and right.
+fn to_stereo(audio: &[f32], channels: u16) -> std::borrow::Cow<'_, [f32]> {
+    match channels {
+        2 => audio.into(),
+        1 => audio.iter().flat_map(|&s| [s, s]).collect(),
+        n => audio.chunks(n as usize).flat_map(|f| [f.iter().step_by(2).sum::<f32>(), f.iter().skip(1).step_by(2).sum::<f32>()]).collect(),
+    }
+}
+
+/// Write one rendered file as `spec` asks, `audio` being interleaved with `channels` channels
+/// at `rate`.
+fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec, rate: u32, audio: &[f32], channels: u16, job: &daw_core::render::Job, progress: impl FnMut(f32)) -> Result<(), String> {
     use daw_core::render::RenderFormat as F;
     use daw_media::{Codec, WavFormat, write_audio, write_wav_with};
     let title = job.path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
     let tags = spec.metadata.tags(&title);
-    let mono: Vec<f32>;
-    let (audio, channels) = if spec.mono && !spec.format.is_video() {
-        mono = out.iter().step_by(2).copied().collect();
-        (&mono[..], 1)
-    } else {
-        (out, 2)
-    };
     let cues = if spec.cues && spec.format.takes_cues() { cues(project, job, rate) } else { Vec::new() };
     let kbps = spec.kbps();
     let path = &job.path;
@@ -753,6 +902,6 @@ fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec
         F::Aac => enc(Codec::Aac { kbps }, progress),
         F::Ogg => enc(Codec::Vorbis { kbps }, progress),
         F::Opus => enc(Codec::Opus { kbps }, progress),
-        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, out, path, job.start, progress),
+        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, &to_stereo(audio, channels), path, job.start, progress),
     }
 }

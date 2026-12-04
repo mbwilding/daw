@@ -92,15 +92,20 @@ fn sample_format(found: &ff::Codec, bits: u8) -> Sample {
     prefer.into_iter().find(|p| takes.contains(p) && fits(p)).or_else(|| takes.first().copied()).unwrap_or(Sample::F32(sample::Type::Planar))
 }
 
-/// Write `audio`, interleaved with `channels` (1 or 2) channels, at `rate` to `path` as
+/// Write `audio`, interleaved with `channels` channels (1 or 2 for the lossy codecs, up to 8
+/// for FLAC), at `rate` to `path` as
 /// `codec`, tagged with `tags` by their common names (title, artist, album, genre, date,
 /// comment). `progress` hears 0 to 1.
 pub fn write_audio(path: &Path, rate: u32, audio: &[f32], channels: u16, codec: Codec, tags: &[(&str, String)], mut progress: impl FnMut(f32)) -> Result<(), MediaError> {
-    let channels = channels.clamp(1, 2) as usize;
+    let channels = channels.max(1) as usize;
+    if matches!(codec, Codec::Flac { .. }) && channels > 8 {
+        return Err(MediaError::Unsupported(format!("FLAC holds at most 8 channels, not {channels}")));
+    }
+    let lossy = channels.min(2);
     match codec {
-        Codec::Mp3 { kbps } => return crate::lossy::write_mp3(path, rate, audio, channels, kbps, tags, progress),
-        Codec::Vorbis { kbps } => return crate::lossy::write_vorbis(path, rate, audio, channels, kbps, tags, progress),
-        Codec::Opus { kbps } => return crate::lossy::write_opus(path, rate, audio, channels, kbps, tags, progress),
+        Codec::Mp3 { kbps } => return crate::lossy::write_mp3(path, rate, audio, lossy, kbps, tags, progress),
+        Codec::Vorbis { kbps } => return crate::lossy::write_vorbis(path, rate, audio, lossy, kbps, tags, progress),
+        Codec::Opus { kbps } => return crate::lossy::write_opus(path, rate, audio, lossy, kbps, tags, progress),
         _ => {}
     }
     init();
@@ -108,7 +113,11 @@ pub fn write_audio(path: &Path, rate: u32, audio: &[f32], channels: u16, codec: 
         move |e| MediaError::Decode(format!("{what}: {e}"))
     }
     let found = codec.encoder().ok_or_else(|| MediaError::Unsupported(format!("this build has no {} encoder", codec.extension())))?;
-    let layout = if channels == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO };
+    let layout = match channels {
+        1 => ChannelLayout::MONO,
+        2 => ChannelLayout::STEREO,
+        n => ChannelLayout::default(n as i32),
+    };
     if let Some(rates) = found.audio().ok().and_then(|a| a.rates()) {
         let rates: Vec<i32> = rates.collect();
         if !rates.is_empty() && !rates.contains(&(rate as i32)) {
@@ -246,6 +255,33 @@ mod tests {
         let peak = (0..back.frames()).filter_map(|i| back.frame(i)).map(|f| f[0].abs()).fold(0.0, f32::max);
         assert!((peak - 0.5).abs() < 0.05, "peak {peak}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multichannel_files_write_and_each_channel_reads_back_alone() {
+        let dir = std::env::temp_dir().join(format!("daw-multi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frames = 4_800;
+        let audio: Vec<f32> = (0..frames).flat_map(|_| (0..6).map(|c| 0.1 * (c + 1) as f32)).collect();
+        let wav = dir.join("six.wav");
+        crate::write_wav_with(&wav, 48_000, &audio, 6, crate::WavFormat::Float32, &[], &[]).unwrap();
+        let mut files = vec![wav];
+        for (name, codec) in [("six.flac", Codec::Flac { bits: 24 }), ("six.aiff", Codec::Aiff { bits: 24 })] {
+            let path = dir.join(name);
+            write_audio(&path, 48_000, &audio, 6, codec, &[], |_| {}).unwrap_or_else(|e| panic!("{name}: {e}"));
+            files.push(path);
+        }
+        for path in &files {
+            let whole = crate::decode(path, 48_000).unwrap();
+            assert_eq!(whole.source_channels, 6, "{}", path.display());
+            for (picks, want) in [([0, 1], [0.1, 0.2]), ([3, 3], [0.4, 0.4]), ([4, 5], [0.5, 0.6])] {
+                let clip = crate::decode(&daw_core::project::channel_key(path, picks), 48_000).unwrap();
+                let got = clip.frame(2_000).unwrap();
+                assert!((got[0] - want[0]).abs() < 1e-4 && (got[1] - want[1]).abs() < 1e-4, "{}: {picks:?} gave {got:?}", path.display());
+            }
+        }
+        assert!(write_audio(&dir.join("nine.flac"), 48_000, &vec![0.0; 900], 9, Codec::Flac { bits: 16 }, &[], |_| {}).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -19,10 +19,10 @@ pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
 pub use instrument::source_audio;
 pub use processor::{Feed, LiveMidi, Processor};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
-pub use render::{TAIL_SECS, render, render_range};
+pub use render::{TAIL_SECS, render, render_range, render_stems};
 pub use daw_host;
 
-use daw_core::Project;
+use daw_core::{Project, TrackId};
 use daw_media::Clip;
 use processor::{Command, Garbage, Shared};
 use std::path::Path;
@@ -68,6 +68,8 @@ pub struct Engine {
     /// Why a plugin slot couldn't start, by instance key, until the catalog changes.
     failed: HashMap<u64, String>,
     latency: usize,
+    /// Frames of plugin latency from each track's sources to its output.
+    track_latency: HashMap<TrackId, usize>,
     /// What the running graph was built from, so a change to the mix alone can skip building
     /// it again: the project, the clips it found and the metronome.
     built: Option<Built>,
@@ -166,6 +168,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         plugins: HashMap::new(),
         failed: HashMap::new(),
         latency: 0,
+        track_latency: HashMap::new(),
         built: None,
         builds: 0,
         stale: HashSet::new(),
@@ -291,6 +294,11 @@ impl Engine {
         self.latency
     }
 
+    /// Frames of plugin latency from a track's sources to its output, as of the last sync.
+    pub fn track_latency(&self, id: TrackId) -> usize {
+        self.track_latency.get(&id).copied().unwrap_or(0)
+    }
+
     /// Recompile the render graph from the project and hand it to the audio thread. `clips`
     /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
     pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
@@ -345,6 +353,7 @@ impl Engine {
             graph::Stage::Plugin { .. } | graph::Stage::Instrument(_) => 0,
         });
         self.latency = g.latency;
+        self.track_latency = g.nodes.iter().map(|n| (n.track, n.latency)).collect();
         hosted.retain(|k, _| seen.contains(k));
         failed.retain(|k, _| seen.contains(k));
         self.stale.retain(|k| seen.contains(k));
@@ -770,6 +779,36 @@ mod tests {
         p.tracks[0].pan = 1.0;
         let right = frame(&p);
         assert!(right[0].abs() < 1e-4 && (right[1] - 0.25 * std::f32::consts::SQRT_2).abs() < 1e-3, "and pan places it: {right:?}");
+    }
+
+    #[test]
+    fn stems_in_one_pass_are_each_track_as_it_leaves_and_line_up() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut folder = p.new_track();
+        folder.volume_db = -12.0;
+        let mut a = p.new_track();
+        a.parent = Some(folder.id);
+        a.volume_db = -6.0;
+        a.items.push(daw_core::Item::audio("dc.wav", 0.25, 1.0));
+        let mut b = p.new_track();
+        b.items.push(daw_core::Item::audio("click.wav", 0.0, 1.0));
+        b.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+        let ids = [folder.id, a.id, b.id];
+        p.tracks.extend([folder, a, b]);
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 48_000], vec![0.25; 48_000]]));
+        let mut click = vec![0.0; 48_000];
+        click[24_000] = 0.1;
+        let click = Arc::new(Clip::from_planes("click.wav", 48_000, [click.clone(), click]));
+        let clips = |path: &Path| Some(if path == Path::new("dc.wav") { dc.clone() } else { click.clone() });
+        let stems = render_stems(&p, 48_000, &daw_host::Catalog::default(), clips, (0.0, 1.0), 0.0, &ids, |_| {});
+        assert_eq!(stems.len(), 3);
+        assert!(stems.iter().all(|s| s.len() == 96_000));
+        let g = |db: f32| daw_core::mix::db_to_gain(db) * 0.25;
+        assert!(stems[1][2 * 11_990].abs() < 1e-6 && stems[1][2 * 12_010] > 0.0 && (stems[1][2 * 30_000] - g(-6.0)).abs() < 1e-4, "a track leaves at its own fader, before its folder's");
+        assert!((stems[0][2 * 30_000] - g(-18.0)).abs() < 1e-4, "a folder carries its children through its own fader");
+        let peak = (0..48_000).max_by(|&x, &y| stems[2][2 * x].abs().total_cmp(&stems[2][2 * y].abs())).unwrap();
+        assert_eq!(peak, 24_000, "a plugin's latency is taken off its stem");
+        assert!(stems[0][2 * 24_000].abs() < 0.3, "no other track leaks in");
     }
 
     #[test]

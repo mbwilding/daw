@@ -1,5 +1,5 @@
 use crate::Engine;
-use daw_core::Project;
+use daw_core::{Project, TrackId};
 use daw_media::Clip;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,7 +17,20 @@ pub fn render(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: 
 }
 
 /// Render from `start` to `end` seconds, and `tail` seconds on for effects to ring out.
-pub fn render_range(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, mut progress: impl FnMut(f32)) -> Vec<f32> {
+pub fn render_range(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(f32)) -> Vec<f32> {
+    run(project, rate, catalog, clips, span, tail, &[], progress).0
+}
+
+/// Render each of `tracks` as it leaves the track, after its effects, fader and pan, in one
+/// pass: a folder with its children, without its sends, its folder or the master. Each is
+/// interleaved stereo lined up with the timeline.
+#[allow(clippy::too_many_arguments)]
+pub fn render_stems(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, tracks: &[TrackId], progress: impl FnMut(f32)) -> Vec<Vec<f32>> {
+    run(project, rate, catalog, clips, span, tail, tracks, progress).1
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, tracks: &[TrackId], mut progress: impl FnMut(f32)) -> (Vec<f32>, Vec<Vec<f32>>) {
     let project = Project { metronome: false, looping: false, ..daw_core::freeze::playable(project).into_owned() };
     let frames = ((end - start).max(0.0) + tail.max(0.0)) * rate as f64;
     let frames = frames.ceil() as usize;
@@ -30,7 +43,11 @@ pub fn render_range(project: &Project, rate: u32, catalog: &daw_host::Catalog, c
     engine.sync(&project, clips);
     engine.seek(start.max(0.0));
     engine.play();
-    let skip = engine.latency();
+    let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t)).collect();
+    let skip = latencies.iter().copied().fold(engine.latency(), usize::max);
+    if !tracks.is_empty() {
+        processor.capture(tracks.to_vec());
+    }
     let mut out = vec![0.0f32; (frames + skip) * 2];
     let chunks = out.len().div_ceil(CHUNK * 2).max(1);
     for (k, chunk) in out.chunks_mut(CHUNK * 2).enumerate() {
@@ -46,6 +63,18 @@ pub fn render_range(project: &Project, rate: u32, catalog: &daw_host::Catalog, c
         engine.poll();
         progress((k + 1) as f32 / chunks as f32);
     }
-    out.drain(..skip * 2);
-    out
+    let stems = processor
+        .captured()
+        .into_iter()
+        .zip(&latencies)
+        .map(|(mut s, &lat)| {
+            s.resize((frames + skip) * 2, 0.0);
+            s.drain(..lat * 2);
+            s.truncate(frames * 2);
+            s
+        })
+        .collect();
+    out.drain(..engine.latency() * 2);
+    out.truncate(frames * 2);
+    (out, stems)
 }
