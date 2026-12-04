@@ -20,6 +20,20 @@ impl Kernel {
         Kernel(vec![C::default(); parts * SIZE])
     }
 
+    /// The filter whose taps are `taps`, in `parts` partitions.
+    pub fn from_taps(taps: &[f32], parts: usize) -> Kernel {
+        let fft = FftPlanner::new().plan_fft_forward(SIZE);
+        let mut k = Kernel::new(parts);
+        for (p, chunk) in taps.chunks(BLOCK).take(parts).enumerate() {
+            let slot = &mut k.0[p * SIZE..][..SIZE];
+            for (s, t) in slot.iter_mut().zip(chunk) {
+                *s = C::new(*t, 0.0);
+            }
+            fft.process(slot);
+        }
+        k
+    }
+
     fn part(&self, p: usize) -> &[C] {
         &self.0[p * SIZE..][..SIZE]
     }

@@ -3,6 +3,7 @@ pub mod actions;
 pub mod arrange;
 pub mod audio;
 pub mod automation;
+pub mod convolution;
 pub mod curve;
 pub mod deesser;
 pub mod delay;

@@ -1981,6 +1981,43 @@ impl Saturation {
     }
 }
 
+/// Convolution: the sound through a recorded space's impulse response, the audio file on its
+/// effect slot, with predelay, cuts and width on what it adds.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Convolution {
+    pub mix: f32,
+    pub predelay_ms: f32,
+    pub low_cut: f32,
+    pub high_cut: f32,
+    /// How wide the added sound is: 0 mono, 1 as recorded, 2 wider.
+    pub width: f32,
+    pub output_db: f32,
+    #[serde(default)]
+    pub input_db: f32,
+}
+
+impl Default for Convolution {
+    fn default() -> Self {
+        Convolution { mix: 0.3, predelay_ms: 0.0, low_cut: 20.0, high_cut: 20_000.0, width: 1.0, output_db: 0.0, input_db: 0.0 }
+    }
+}
+
+impl Convolution {
+    fn field(&mut self, i: usize) -> Option<&mut f32> {
+        [&mut self.mix, &mut self.predelay_ms, &mut self.low_cut, &mut self.high_cut, &mut self.width, &mut self.output_db, &mut self.input_db].into_iter().nth(i)
+    }
+}
+
+const CONVOLUTION: [Param; 7] = [
+    p("Mix", 0.0, 1.0, 0.3, Unit::Percent, false),
+    p("Predelay", 0.0, 500.0, 0.0, Unit::Ms, false),
+    p("Low cut", 20.0, 2000.0, 20.0, Unit::Hz, true),
+    p("High cut", 1000.0, 20_000.0, 20_000.0, Unit::Hz, true),
+    p("Width", 0.0, 2.0, 1.0, Unit::Percent, false),
+    p("Output", -24.0, 12.0, 0.0, Unit::Db, false),
+    p("Input", -36.0, 36.0, 0.0, Unit::Db, false),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[allow(clippy::large_enum_variant)]
 pub enum Builtin {
@@ -1990,6 +2027,7 @@ pub enum Builtin {
     Gate(Gate),
     Delay(Delay),
     Reverb(Reverb),
+    Convolution(Convolution),
     Limiter(Limiter),
     Saturation(Saturation),
     DeEsser(DeEsser),
@@ -2138,7 +2176,7 @@ static SATURATION: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(||
 });
 
 impl Builtin {
-    pub const KINDS: [&'static str; 16] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"];
+    pub const KINDS: [&'static str; 17] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"];
 
     /// A built-in by name from [`Builtin::KINDS`], at its defaults.
     pub fn new(kind: &str) -> Option<Builtin> {
@@ -2149,6 +2187,7 @@ impl Builtin {
             "Gate" => Builtin::Gate(Gate::default()),
             "Delay" => Builtin::Delay(Delay::default()),
             "Reverb" => Builtin::Reverb(Reverb::default()),
+            "Convolution" => Builtin::Convolution(Convolution::default()),
             "Limiter" => Builtin::Limiter(Limiter::default()),
             "Saturation" => Builtin::Saturation(Saturation::default()),
             "De-esser" => Builtin::DeEsser(DeEsser::default()),
@@ -2174,6 +2213,7 @@ impl Builtin {
             Builtin::Saturation(s) => (s.input_db, 0.0),
             Builtin::Delay(d) => (d.input_db, d.output_db),
             Builtin::Reverb(r) => (r.input_db, r.output_db),
+            Builtin::Convolution(c) => (c.input_db, c.output_db),
             _ => (0.0, 0.0),
         }
     }
@@ -2249,6 +2289,7 @@ impl Builtin {
             Builtin::Gate(_) => "Gate",
             Builtin::Delay(_) => "Delay",
             Builtin::Reverb(_) => "Reverb",
+            Builtin::Convolution(_) => "Convolution",
             Builtin::Limiter(_) => "Limiter",
             Builtin::Saturation(_) => "Saturation",
             Builtin::DeEsser(_) => "De-esser",
@@ -2270,6 +2311,7 @@ impl Builtin {
             Builtin::Gate(_) => &GATE,
             Builtin::Delay(_) => &delay::PARAMS,
             Builtin::Reverb(_) => &reverb::PARAMS,
+            Builtin::Convolution(_) => &CONVOLUTION,
             Builtin::Limiter(_) => &LIMITER,
             Builtin::Saturation(_) => &SATURATION,
             Builtin::DeEsser(_) => &DE_ESSER,
@@ -2362,6 +2404,7 @@ impl Builtin {
             }
             Builtin::Delay(d) => d.field(i),
             Builtin::Reverb(r) => r.field(i),
+            Builtin::Convolution(c) => c.field(i),
             Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link, &mut l.release_link].into_iter().nth(i),
             Builtin::Saturation(s) => match i.checked_sub(5) {
                 None => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db, &mut s.input_db].into_iter().nth(i),

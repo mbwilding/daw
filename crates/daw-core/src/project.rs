@@ -95,15 +95,18 @@ pub struct FxSlot {
     /// A built-in's modulation sources and where they go.
     #[serde(default, skip_serializing_if = "crate::modulation::Modulation::is_empty")]
     pub modulation: crate::modulation::Modulation,
+    /// The impulse response a convolution plays the sound through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impulse: Option<std::path::PathBuf>,
 }
 
 impl FxSlot {
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None, sidechain: None, modulation: Default::default() }
+        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None, sidechain: None, modulation: Default::default(), impulse: None }
     }
 
     pub fn plugin(name: impl Into<String>, format: PluginFormat, plugin: crate::plugin::PluginRef) -> Self {
-        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin), sidechain: None, modulation: Default::default() }
+        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin), sidechain: None, modulation: Default::default(), impulse: None }
     }
 
     /// Give each slot in a chain without an id, or sharing one, an id of its own.
@@ -938,7 +941,8 @@ impl Project {
     pub fn media(&self) -> impl Iterator<Item = &std::path::Path> {
         let samples = self.tracks.iter().filter_map(|t| t.instrument.as_ref().map(|i| i.files()));
         let frozen = self.tracks.iter().filter_map(|t| t.frozen.as_ref().map(|f| f.path.as_path()));
-        self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen)
+        let impulses = self.tracks.iter().flat_map(|t| &t.fx).chain(&self.master.fx).filter_map(|f| f.impulse.as_deref());
+        self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen).chain(impulses)
     }
 }
 

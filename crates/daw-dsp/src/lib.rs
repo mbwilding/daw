@@ -3,6 +3,7 @@
 
 mod analog;
 mod biquad;
+mod convolve;
 mod deesser;
 pub mod detect;
 pub mod eqmatch;
@@ -25,6 +26,7 @@ use daw_core::fx::Builtin;
 pub use biquad::{Biquad, band_response, eq_response};
 pub use multiband::regions;
 pub use saturate::transfer;
+pub use convolve::LONGEST_SECS;
 pub use dynamics::{compression_db, compressor_db};
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
@@ -47,6 +49,8 @@ pub struct Fx {
     /// The gains before and after, as they reached the end of the last block.
     input: f32,
     output: f32,
+    /// Which impulse response a convolution plays, so a new one isn't swapped for the old.
+    impulse: u64,
 }
 
 /// Scale `buf` by a gain moving from `from` to `to` across it, so a change doesn't click.
@@ -72,6 +76,7 @@ enum Kind {
     Gate(Box<dynamics::Gate>),
     Delay(Box<echo::Echo>),
     Reverb(Box<reverb::ReverbFx>),
+    Convolution(Box<convolve::ConvolutionFx>),
     Limiter(Box<dynamics::Limiter>),
     Saturation(Box<saturate::SaturationFx>),
     DeEsser(Box<deesser::DeEsserFx>),
@@ -87,15 +92,25 @@ impl Fx {
             Builtin::Gate(_) => Kind::Gate(Box::new(dynamics::Gate::new(rate))),
             Builtin::Delay(_) => Kind::Delay(Box::new(echo::Echo::new(rate))),
             Builtin::Reverb(_) => Kind::Reverb(Box::new(reverb::ReverbFx::new(rate))),
+            Builtin::Convolution(_) => Kind::Convolution(Box::new(convolve::ConvolutionFx::new(rate))),
             Builtin::Limiter(l) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate, l.oversampling))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
             b => Kind::Motion(Box::new(motion::Motion::new(b, rate).expect("a motion effect"))),
         };
         let (input, output) = settings.gains();
-        let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input: db(input), output: db(output) };
+        let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input: db(input), output: db(output), impulse: 0 };
         fx.configure(settings);
         fx
+    }
+
+    /// Give a convolution the impulse response `ir` to play, known by `id`. Off the audio
+    /// thread: it designs the filters.
+    pub fn set_impulse(&mut self, id: u64, ir: [&[f32]; 2]) {
+        if let Kind::Convolution(k) = &mut self.kind {
+            k.set_impulse(ir);
+            self.impulse = id;
+        }
     }
 
     /// Follow a new tempo, for the times that sync to it.
@@ -159,6 +174,7 @@ impl Fx {
             (Kind::Gate(k), Builtin::Gate(s)) => k.configure(s, rate),
             (Kind::Delay(k), Builtin::Delay(s)) => k.configure(s, rate, bpm),
             (Kind::Reverb(k), Builtin::Reverb(s)) => k.configure(s, rate, bpm),
+            (Kind::Convolution(k), Builtin::Convolution(s)) => k.configure(s, rate),
             (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
             (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
             (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
@@ -175,7 +191,7 @@ impl Fx {
     /// Take over `old`'s running state when it is the same kind of effect at the same rate
     /// and tempo, keeping this one's settings. `old` is left with this one's fresh state.
     pub fn adopt(&mut self, old: &mut Fx) -> bool {
-        let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.running.kind() == old.running.kind() && self.rate == old.rate && self.bpm == old.bpm && self.running.layout() == old.running.layout();
+        let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.running.kind() == old.running.kind() && self.rate == old.rate && self.bpm == old.bpm && self.running.layout() == old.running.layout() && self.impulse == old.impulse;
         if same {
             let settings = self.base;
             std::mem::swap(&mut self.kind, &mut old.kind);
@@ -269,6 +285,7 @@ impl Fx {
             Kind::Gate(k) => k.process(buf),
             Kind::Delay(k) => k.process(buf),
             Kind::Reverb(k) => k.process(buf),
+            Kind::Convolution(k) => k.process(buf),
             Kind::Limiter(k) => k.process(buf),
             Kind::Saturation(k) => k.process(buf),
             Kind::DeEsser(k) => k.process(buf),
@@ -286,6 +303,7 @@ impl Fx {
             Kind::Multiband(k) => k.latency(),
             Kind::DeEsser(k) => k.latency(),
             Kind::Saturation(k) => k.latency(),
+            Kind::Convolution(k) => k.latency(),
             _ => 0,
         }
     }

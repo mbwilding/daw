@@ -1737,6 +1737,7 @@ pub fn run(options: Options) {
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
+            ("fx-convolution", |s| builtin_scene(s, "Convolution")),
             ("fx-full", |s| {
                 builtin_scene(s, "EQ");
                 s.fx_full = true;

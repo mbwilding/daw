@@ -254,7 +254,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.bypass == y.bypass && x.modulation.hears_notes() == y.modulation.hears_notes() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.bypass == y.bypass && x.impulse == y.impulse && x.modulation.hears_notes() == y.modulation.hears_notes() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -431,7 +431,7 @@ pub enum Stage {
 pub type Plugins<'a> = dyn FnMut(&daw_core::FxSlot) -> Option<Option<daw_host::Processor>> + 'a;
 
 /// A chain's effects ready to run: built-ins that aren't bypassed, and every plugin.
-pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64, plugins: &mut Plugins) -> Vec<(usize, Stage)> {
+pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Vec<(usize, Stage)> {
     slots
         .iter()
         .enumerate()
@@ -440,11 +440,32 @@ pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64, plugins: &mut Plug
             None if s.bypass => None,
             None => {
                 let mut fx = daw_dsp::Fx::new(s.builtin.as_ref()?, rate as f32, bpm as f32);
+                if let Some(clip) = s.impulse.as_deref().and_then(clips).filter(|c| c.rate as f64 == rate) {
+                    let (id, ir) = impulse(&clip, rate);
+                    fx.set_impulse(id, [&ir[0], &ir[1]]);
+                }
                 fx.modulate(&s.modulation);
                 Some((k, Stage::Builtin(fx)))
             }
         })
         .collect()
+}
+
+/// An impulse response's channels, up to the longest a convolution plays, and an id for it.
+fn impulse(clip: &Clip, rate: f64) -> (u64, [Vec<f32>; 2]) {
+    let frames = clip.frames().min((daw_dsp::LONGEST_SECS as f64 * rate) as usize);
+    let _ = clip.ensure(0..frames);
+    let mut ir = [Vec::with_capacity(frames), Vec::with_capacity(frames)];
+    for i in 0..frames {
+        let [l, r] = clip.frame(i).unwrap_or([0.0; 2]);
+        ir[0].push(l);
+        ir[1].push(r);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    clip.path.hash(&mut h);
+    frames.hash(&mut h);
+    (h.finish(), ir)
 }
 
 /// Hand running built-in state from `old` to the same slots in `new`.
@@ -651,7 +672,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 let c = t.input.channel as usize;
                 (c, t.input.stereo.then_some(c + 1))
             });
-            let fx = chain(&t.fx, sample_rate, project.tempo.bpm, plugins);
+            let fx = chain(&t.fx, sample_rate, project.tempo.bpm, clips, plugins);
             let auto = autos(t, &fx);
             let keys = t
                 .fx
@@ -709,7 +730,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         looping: repeat.is_some(),
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
         loop_whole: whole,
-        master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm, plugins),
+        master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm, clips, plugins),
         click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),
         latency: 0,
     }
@@ -718,6 +739,27 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_convolution_plays_through_its_impulse_response() {
+        let mut slot = daw_core::FxSlot::builtin(daw_core::fx::Builtin::new("Convolution").unwrap());
+        if let Some(daw_core::fx::Builtin::Convolution(c)) = slot.builtin.as_mut() {
+            c.mix = 1.0;
+        }
+        slot.impulse = Some(std::path::PathBuf::from("room.wav"));
+        let mut planes = [vec![0.0f32; 3000], vec![0.0f32; 3000]];
+        planes[0][2000] = 1.0;
+        planes[1][2000] = 1.0;
+        let clip = Arc::new(Clip::from_planes("room.wav", 48_000, planes));
+        let stages = chain(std::slice::from_ref(&slot), 48_000.0, 120.0, &|p: &Path| (p == Path::new("room.wav")).then(|| clip.clone()), &mut |_| None);
+        let Some((_, Stage::Builtin(mut fx))) = stages.into_iter().next() else { panic!("a built-in stage") };
+        let mut buf = vec![0.0f32; 2 * 4000];
+        buf[0] = 1.0;
+        buf[1] = 1.0;
+        fx.process(&mut buf);
+        let at = 2 * (fx.latency() + 2000);
+        assert!((buf[at] - 1.0).abs() < 1e-3, "the echo lands where the response has it: {}", buf[at]);
+    }
 
     #[test]
     fn children_are_processed_before_their_folder() {

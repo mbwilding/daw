@@ -451,6 +451,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::Saturation(m)) => super::saturation::view(s, owner, k, m),
         Some(Builtin::Delay(d)) => super::delay::view(s, owner, k, d),
         Some(Builtin::Reverb(r)) => super::reverb::view(s, owner, k, r),
+        Some(Builtin::Convolution(c)) => super::convolution::view(s, owner, k, c),
         Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
         Some(b) => super::motion::view(s, owner, k, b),
     });
