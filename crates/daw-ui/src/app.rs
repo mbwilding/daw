@@ -1991,6 +1991,20 @@ pub fn run(options: Options) {
                 crate::collab::scene(s);
                 s.collab_dialog = Some(Default::default());
             }),
+            ("collab-host", |s| {
+                crate::demo::items(s);
+                s.settings.collab.name = "Sam".into();
+                s.collab_dialog = Some(crate::views::collab::Dialog { name: TextEdit::new("Sam"), ..Default::default() });
+            }),
+            ("collab-join", |s| {
+                crate::demo::items(s);
+                s.collab_dialog = Some(crate::views::collab::Dialog { join: true, name: TextEdit::new("Alex"), target: TextEdit::new("daw-4AQKBQHUAUAA2RJQ6IXEK7QDM2XA9TFRW4HN"), error: Some("save or close your project first: joining replaces it with the host's".into()), ..Default::default() });
+            }),
+            ("collab-hosting", |s| {
+                crate::demo::items(s);
+                crate::collab::hosting_scene(s);
+                s.collab_dialog = Some(Default::default());
+            }),
             ("collab-arrange", |s| {
                 crate::demo::items(s);
                 crate::collab::scene(s);

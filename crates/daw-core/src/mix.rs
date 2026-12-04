@@ -22,7 +22,8 @@ pub fn pan_gains(pan: f32) -> [f32; 2] {
 /// everything its sound reaches (its folder path and where it sends) audible.
 pub fn audible(project: &Project, id: TrackId) -> bool {
     let Some(track) = project.track(id) else { return false };
-    if track.mute || project.tracks.iter().any(|t| t.mute && project.is_ancestor(t.id, id)) {
+    let muted = |t: &crate::project::Track| t.mute || t.listen_mute;
+    if muted(track) || project.tracks.iter().any(|t| muted(t) && project.is_ancestor(t.id, id)) {
         return false;
     }
     if !project.tracks.iter().any(|t| t.solo) {

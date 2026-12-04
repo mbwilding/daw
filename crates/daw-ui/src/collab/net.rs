@@ -279,6 +279,13 @@ pub struct Listener {
     stop: Arc<AtomicBool>,
 }
 
+impl Listener {
+    /// One that listens to nothing, to show a session.
+    pub fn idle(port: u16) -> Self {
+        Self { port, stop: Arc::new(AtomicBool::new(true)) }
+    }
+}
+
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);

@@ -145,6 +145,11 @@ impl Collab {
         self.people.iter().find(|p| p.peer == peer)
     }
 
+    /// This guest hears the host's render of `track`, for a plugin it lacks.
+    pub fn rendered(&self, track: TrackId) -> bool {
+        self.proxy.have.get(&track).is_some_and(|p| p.path.exists())
+    }
+
     /// Changes this guest has made that the host hasn't confirmed.
     pub fn unconfirmed(&self) -> usize {
         match &self.role {
@@ -805,6 +810,19 @@ fn send_file(conn: Conn, path: PathBuf, key: String) {
 #[cfg(test)]
 mod tests;
 
+/// The same as hosted here, to see how it looks.
+pub fn hosting_scene(s: &mut State) {
+    scene(s);
+    let Some(c) = s.collab.as_mut() else { return };
+    c.me = 0;
+    c.password = "K7QD-M2XA-9TFR-W4HN".into();
+    let addrs = vec![std::net::SocketAddr::from(([192, 168, 1, 20], 47800)), std::net::SocketAddr::from(([203, 0, 113, 7], 47800))];
+    c.role = Role::Host { listener: net::Listener::idle(47800), guests: Vec::new(), invite: Invite { addrs, password: c.password.clone() }, mapped: Some(Ok(std::net::IpAddr::from([203, 0, 113, 7]))) };
+    c.presence.remove(&0);
+    c.presence.insert(1, Presence { peer: 1, playhead: 12.0, playing: false, recording: false, track: s.project.tracks.get(1).map(|t| t.id) });
+    s.settings.collab.name = "Sam".into();
+}
+
 /// A session with others in it, to see how it looks.
 pub fn scene(s: &mut State) {
     let mut c = Collab::new(1, Role::Guest { conn: None, base: Some(s.project.clone()), pending: VecDeque::new() }, String::new(), s.project.clone());
@@ -820,6 +838,9 @@ pub fn scene(s: &mut State) {
     }).collect();
     if let Some(&t) = tracks.get(2) {
         c.live.push(RemoteLive { by: 2, track: t, start: bar * 4.0, per: bar * 2.0 / 600.0, peaks, done: None });
+    }
+    if let (Some(&t), Ok(path)) = (tracks.get(3), std::env::current_exe()) {
+        c.proxy.have.insert(t, proto::Proxy { path, start: 0.0, length: 1.0, upto: 0 });
     }
     c.follow = true;
     s.collab = Some(c);

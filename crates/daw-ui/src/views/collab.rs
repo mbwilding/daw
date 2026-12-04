@@ -122,7 +122,11 @@ fn setup(s: &State, d: &Dialog) -> El {
             .child(text(format!("Others join with the invite code. It listens on port {}; the router is asked to open it, or forward it yourself, or share a VPN such as Tailscale.", s.settings.collab.port)).font(SMALL).color(DIM()).wrap());
     }
     if let Some(e) = &d.error {
-        body = body.child(text(e.clone()).font(SMALL).color(AMBER_TEXT()).wrap());
+        let mut e = e.clone();
+        if let Some(f) = e.get(..1) {
+            e.replace_range(..1, &f.to_uppercase());
+        }
+        body = body.child(text(e).font(SMALL).color(AMBER_TEXT()).wrap());
     }
     let go = kit::text_button("collab-go", if d.join { "Join" } else { "Start hosting" }, Some(CYAN())).on_press(|s: &mut State| s.collab_go());
     body = body.child(row().w_full().gap(10.0).child(el().grow(1.0)).child(kit::text_button("collab-cancel", "Cancel", None).on_press(|s: &mut State| s.collab_dialog = None)).child(go));

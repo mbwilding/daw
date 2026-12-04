@@ -538,13 +538,27 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
             .on_press(move |s: &mut State| s.toggle_freeze(id))
     });
     let freezing = (s.freezing.as_ref().map(|f| f.track) == Some(id)).then(|| text("Freezing…").font(SMALL).color(DIM()));
+    let rendered = s.collab.as_ref().filter(|c| c.rendered(id)).map(|c| {
+        let host = c.person(0).map_or("the host".to_string(), |p| p.name.clone());
+        row()
+            .key(format!("rendered-{}", id.0))
+            .h(18.0)
+            .px(6.0)
+            .center_y()
+            .radius(5.0)
+            .fill(VIOLET().alpha(0.14))
+            .border(1.0, VIOLET().alpha(0.45))
+            .help(format!("You don't have a plugin on {}, so you hear {host}'s render of it. Its fader, pan, sends and later effects still work, and it's rendered again when it changes.", t.name))
+            .child(text("Render").font(SMALL).color(VIOLET()))
+    });
     let title = row().gap(6.0).center_y().child(lead).child(name).children(frozen).children(freezing);
     let meter_row = row()
         .gap(10.0)
         .center_y()
         .pl(24.0)
-        .child(kit::meter::horizontal(&meter.mono, 140.0 - indent, 6.0, color))
-        .child(text("−∞").key(format!("db-{}", id.0)).font(MONO).color(FAINT()).w(44.0).live_text(&meter.readout));
+        .child(kit::meter::horizontal(&meter.mono, 140.0 - indent - if rendered.is_some() { 64.0 } else { 0.0 }, 6.0, color))
+        .child(text("−∞").key(format!("db-{}", id.0)).font(MONO).color(FAINT()).w(44.0).live_text(&meter.readout))
+        .children(rendered);
 
     row()
         .w(PANEL_W)
@@ -1487,7 +1501,8 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
                     .clip_rounded(6.0)
                     .fill(PANEL().mix(colour, 0.22).alpha(0.88))
                     .border(1.0, colour.alpha(0.7))
-                    .child(text(format!("{} recording", who.map_or("Someone", |p| p.name.as_str()))).font(SMALL).color(colour).truncate().absolute(8.0, 4.0))
+                    .label(format!("{} recording", who.map_or("Someone", |p| p.name.as_str())))
+                    .child(row().gap(5.0).center_y().absolute(8.0, 4.0).child(kit::dot(REC(), 6.0)).child(text(who.map_or("Someone", |p| p.name.as_str()).to_string()).font(SMALL).color(colour).truncate()))
                     .children(peaks_wave(s, r.start, r.per, &r.peaks, x0, wave_h, colour.mix(fg(1.0), 0.45)).map(|w| el().absolute(0.0, 20.0).w_full().h(wave_h).child(w))),
             ));
         }
