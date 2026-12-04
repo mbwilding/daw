@@ -121,6 +121,7 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             for (k, band) in m.bands.iter_mut().filter(|b| b.used).enumerate() {
                 pick!(w, MODE_NAMES[k], DynamicsMode, band.mode);
             }
+            pick!(w, "Slope", MbSlope, m.slope);
         }
         Builtin::Compressor(c) => {
             pick!(w, "Style", CompressorStyle, c.style);

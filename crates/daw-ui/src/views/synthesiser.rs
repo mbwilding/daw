@@ -837,7 +837,7 @@ fn shown_params(b: &daw_core::fx::Builtin) -> Vec<usize> {
                 _ => true,
             }
         }
-        Builtin::Multiband(m) => i >= m.bands.len() * 9 || m.bands[i / 9].used,
+        Builtin::Multiband(m) => i >= m.bands.len() * 12 || m.bands[i / 12].used && (i % 12 < 10 || m.bands[i / 12].free),
         Builtin::Saturation(s) => i < 5 || s.bands.get((i - 5) / 6).is_some_and(|b| b.used),
         Builtin::Delay(d) if i >= DELAY_FILTER_START => d.filters.get((i - DELAY_FILTER_START) / 4).is_some_and(|f| f.used),
         Builtin::Delay(d) if i >= DELAY_TAP_START => d.taps.get((i - DELAY_TAP_START) / 3).is_some_and(|t| t.used),

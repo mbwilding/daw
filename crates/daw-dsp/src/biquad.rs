@@ -17,6 +17,7 @@ pub enum Shape {
     AllPass,
     LowPass1,
     HighPass1,
+    AllPass1,
 }
 
 /// A stereo biquad in transposed direct form II.
@@ -50,6 +51,7 @@ impl Biquad {
             Shape::AllPass => (1.0 - alpha, -2.0 * cos, 1.0 + alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
             Shape::LowPass1 => (k, k, 0.0, 1.0 + k, k - 1.0, 0.0),
             Shape::HighPass1 => (1.0, -1.0, 0.0, 1.0 + k, k - 1.0, 0.0),
+            Shape::AllPass1 => (k - 1.0, k + 1.0, 0.0, 1.0 + k, k - 1.0, 0.0),
             Shape::LowShelf => {
                 let k = 2.0 * a.sqrt() * alpha;
                 (a * ((a + 1.0) - (a - 1.0) * cos + k), 2.0 * a * ((a - 1.0) - (a + 1.0) * cos), a * ((a + 1.0) - (a - 1.0) * cos - k), (a + 1.0) + (a - 1.0) * cos + k, -2.0 * ((a - 1.0) + (a + 1.0) * cos), (a + 1.0) + (a - 1.0) * cos - k)

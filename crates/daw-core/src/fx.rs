@@ -445,18 +445,56 @@ pub enum MbPhase {
     Crossover,
     /// Only bands that are acting touch the sound: at rest it passes with no phase shift.
     Dynamic,
+    /// Each band is a shelf or bell whose gain follows it, so only the phase shift of an
+    /// analogue EQ comes with the change, and none at rest.
+    Minimum,
     /// Bands split with no phase shift at all, with a delay set by the resolution.
     Linear,
 }
 
 impl MbPhase {
-    pub const ALL: [MbPhase; 3] = [MbPhase::Crossover, MbPhase::Dynamic, MbPhase::Linear];
+    pub const ALL: [MbPhase; 4] = [MbPhase::Crossover, MbPhase::Dynamic, MbPhase::Minimum, MbPhase::Linear];
 
     pub fn name(self) -> &'static str {
         match self {
             MbPhase::Crossover => "Crossover",
             MbPhase::Dynamic => "Dynamic phase",
+            MbPhase::Minimum => "Minimum phase",
             MbPhase::Linear => "Linear phase",
+        }
+    }
+}
+
+/// How steeply the multiband's bands fall away at their edges.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MbSlope {
+    Db6,
+    Db12,
+    #[default]
+    Db24,
+    Db48,
+}
+
+impl MbSlope {
+    pub const ALL: [MbSlope; 4] = [MbSlope::Db6, MbSlope::Db12, MbSlope::Db24, MbSlope::Db48];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            MbSlope::Db6 => "6 dB/oct",
+            MbSlope::Db12 => "12 dB/oct",
+            MbSlope::Db24 => "24 dB/oct",
+            MbSlope::Db48 => "48 dB/oct",
+        }
+    }
+
+    /// The order of each edge's low and high pass.
+    pub fn order(self) -> usize {
+        match self {
+            MbSlope::Db6 => 1,
+            MbSlope::Db12 => 2,
+            MbSlope::Db24 => 4,
+            MbSlope::Db48 => 8,
         }
     }
 }
@@ -593,6 +631,24 @@ pub struct DynBand {
     /// Listen to the slot's sidechain key, through the band's filters, instead of the input.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keyed: bool,
+    /// How much the channels share the band's gain: 1 for both alike.
+    #[serde(default = "one")]
+    pub link: f32,
+    /// Listen through its own filters, from `trigger_low` to `trigger_high`, instead of the band's.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub free: bool,
+    #[serde(default = "trigger_low")]
+    pub trigger_low: f32,
+    #[serde(default = "trigger_high")]
+    pub trigger_high: f32,
+}
+
+fn trigger_low() -> f32 {
+    100.0
+}
+
+fn trigger_high() -> f32 {
+    400.0
 }
 
 impl Default for DynBand {
@@ -613,6 +669,10 @@ impl Default for DynBand {
             placement: Placement::Stereo,
             solo: false,
             keyed: false,
+            link: 1.0,
+            free: false,
+            trigger_low: trigger_low(),
+            trigger_high: trigger_high(),
         }
     }
 }
@@ -649,9 +709,11 @@ pub struct Multiband {
     pub resolution: Resolution,
     #[serde(default)]
     pub input_db: f32,
-    /// How much the channels share each band's gain: 1 for both alike.
-    #[serde(default = "one")]
-    pub link: f32,
+    #[serde(default)]
+    pub slope: MbSlope,
+    /// Runs the whole multiband at a higher rate, but for linear phase.
+    #[serde(default)]
+    pub oversampling: Oversampling,
 }
 
 fn one() -> f32 {
@@ -660,7 +722,7 @@ fn one() -> f32 {
 
 impl Default for Multiband {
     fn default() -> Self {
-        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0, phase: MbPhase::Crossover, resolution: Resolution::Medium, input_db: 0.0, link: 1.0 }
+        Multiband { bands: [DynBand::default(); MB_BANDS], output_db: 0.0, mix: 1.0, lookahead_ms: 0.0, phase: MbPhase::Crossover, resolution: Resolution::Medium, input_db: 0.0, slope: MbSlope::Db24, oversampling: Oversampling::Off }
     }
 }
 
@@ -669,7 +731,8 @@ impl Multiband {
     pub fn add(&mut self, freq: f32) -> Option<usize> {
         let i = self.bands.iter().position(|b| !b.used)?;
         let half = std::f32::consts::SQRT_2;
-        self.bands[i] = DynBand { used: true, low: (freq / half).max(10.0), high: (freq * half).min(30_000.0), ..DynBand::default() };
+        let (low, high) = ((freq / half).max(10.0), (freq * half).min(30_000.0));
+        self.bands[i] = DynBand { used: true, low, high, trigger_low: low, trigger_high: high, ..DynBand::default() };
         Some(i)
     }
 
@@ -1653,7 +1716,7 @@ const EQ_DYN: [Param; 4] = [
     p("Release", 5.0, 2000.0, 120.0, Unit::Ms, true),
 ];
 const EQ_BAND: [Param; 3] = [p("Freq", 10.0, 30_000.0, 1000.0, Unit::Hz, true), p("Gain", -30.0, 30.0, 0.0, Unit::Db, false), p("Q", 0.025, 40.0, 1.0, Unit::Plain, true)];
-const MB_BAND: [Param; 9] = [
+const MB_BAND: [Param; 12] = [
     p("Low", 10.0, 30_000.0, 100.0, Unit::Hz, true),
     p("High", 10.0, 30_000.0, 400.0, Unit::Hz, true),
     p("Threshold", -60.0, 0.0, -24.0, Unit::Db, false),
@@ -1663,6 +1726,9 @@ const MB_BAND: [Param; 9] = [
     p("Release", 5.0, 5000.0, 150.0, Unit::Ms, true),
     p("Knee", 0.0, 30.0, 6.0, Unit::Db, false),
     p("Gain", -30.0, 30.0, 0.0, Unit::Db, false),
+    LINK,
+    p("Trigger low", 10.0, 30_000.0, 100.0, Unit::Hz, true),
+    p("Trigger high", 10.0, 30_000.0, 400.0, Unit::Hz, true),
 ];
 
 /// Per band parameters named "Band 3 Freq" and so on, then the effect's own.
@@ -1693,7 +1759,7 @@ static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     v.extend(banded(EQ_BANDS, &EQ_DYN, &[INPUT]));
     v
 });
-static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), LOOKAHEAD, INPUT, LINK]));
+static MULTIBAND: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| banded(MB_BANDS, &MB_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false), p("Mix", 0.0, 2.0, 1.0, Unit::Percent, false), LOOKAHEAD, INPUT]));
 
 const INPUT: Param = p("Input", -36.0, 36.0, 0.0, Unit::Db, false);
 const OUTPUT: Param = p("Output", -36.0, 36.0, 0.0, Unit::Db, false);
@@ -1854,7 +1920,7 @@ impl Builtin {
     pub fn layout(&self) -> u32 {
         match self {
             Builtin::Eq(e) => e.phase as u32 | (e.resolution as u32) << 2 | (e.spectral() as u32) << 5,
-            Builtin::Multiband(m) => m.phase as u32 | (m.resolution as u32) << 2,
+            Builtin::Multiband(m) => m.phase as u32 | (m.resolution as u32) << 2 | (m.oversampling as u32) << 6,
             Builtin::Limiter(l) => l.true_peak as u32 | (l.oversampling as u32) << 1,
             Builtin::Saturation(s) => s.oversampling as u32,
             Builtin::Gate(g) => g.oversampling as u32,
@@ -1936,12 +2002,13 @@ impl Builtin {
                 }
             }
             Builtin::Multiband(m) => {
-                let n = m.bands.len() * 9;
+                let each = MB_BAND.len();
+                let n = m.bands.len() * each;
                 if i < n {
-                    let b = &mut m.bands[i / 9];
-                    [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db].into_iter().nth(i % 9)
+                    let b = &mut m.bands[i / each];
+                    [&mut b.low, &mut b.high, &mut b.threshold_db, &mut b.ratio, &mut b.range_db, &mut b.attack_ms, &mut b.release_ms, &mut b.knee_db, &mut b.gain_db, &mut b.link, &mut b.trigger_low, &mut b.trigger_high].into_iter().nth(i % each)
                 } else {
-                    [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms, &mut m.input_db, &mut m.link].into_iter().nth(i - n)
+                    [&mut m.output_db, &mut m.mix, &mut m.lookahead_ms, &mut m.input_db].into_iter().nth(i - n)
                 }
             }
             Builtin::Compressor(c) => {
@@ -2057,7 +2124,8 @@ mod tests {
         assert_eq!(eq.params()[3 * EQ_BANDS].name, "Output", "new parameters go after the old ones");
         assert_eq!(eq.params()[3 * EQ_BANDS + 1 + 4 * 2 + 1].name, "Band 3 Range");
         assert_eq!(eq.params().last().unwrap().name, "Input");
-        assert_eq!(Builtin::new("Multiband").unwrap().params().last().unwrap().name, "Link");
+        assert_eq!(Builtin::new("Multiband").unwrap().params().last().unwrap().name, "Input");
+        assert_eq!(Builtin::new("Multiband").unwrap().params()[9].name, "Band 1 Link");
         assert_eq!(Builtin::new("Compressor").unwrap().params()[13].name, "Input");
         assert_eq!(Builtin::new("Gate").unwrap().params()[12..GATE_SIDE].iter().map(|p| p.name).collect::<Vec<_>>(), ["Input", "Output", "Link"]);
         assert_eq!(Builtin::new("Saturation").unwrap().params()[4].name, "Input");

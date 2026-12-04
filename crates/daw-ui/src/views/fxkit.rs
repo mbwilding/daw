@@ -677,12 +677,15 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
     let p: Param = b.params()[index];
     let value = b.get(index).unwrap_or(p.default);
     let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
-    let name = p.name.rsplit_once(' ').filter(|_| p.name.starts_with("Band ") || p.name.starts_with("Side band ")).map_or(p.name, |(_, n)| n);
+    let words = if p.name.starts_with("Band ") { 2 } else if p.name.starts_with("Side band ") { 3 } else { 0 };
+    let name = if words > 0 { p.name.splitn(words + 1, ' ').last().unwrap_or(p.name) } else { p.name };
     let label = match name {
         "Key low cut" => "Low cut",
         "Key high cut" => "High cut",
         "Transient link" => "Transient",
         "Release link" => "Release",
+        "Trigger low" => "Listen low",
+        "Trigger high" => "Listen high",
         n => n,
     };
     let target = daw_core::modulation::ModTarget::Param(index as u16);

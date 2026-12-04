@@ -3,20 +3,19 @@
 //! range, drag its edges to resize, right-click to compress or expand, scroll to widen it, and
 //! hold Alt to listen to it.
 
-use super::fxkit::{self, CHANGE_DB, Part, band_act, band_act_label, band_color, band_head, band_menu, bar, change, change_bars, change_y, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, read, region_drag, region_hit, region_shape, second, switches, toggle, unlisten, x_freq};
+use super::fxkit::{self, CHANGE_DB, Part, band_act, band_act_label, band_color, band_head, band_menu, bar, change, change_bars, change_y, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, picker, read, region_drag, region_hit, region_shape, second, switches, toggle, unlisten, x_freq};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, DynBand, DynamicsMode, MB_BANDS, MbPhase, Multiband};
+use daw_core::fx::{Builtin, DynBand, DynamicsMode, MB_BANDS, MbPhase, MbSlope, Multiband, Oversampling};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas};
 
-const PARAMS: usize = 9;
+const PARAMS: usize = 12;
 const OUTPUT: usize = PARAMS * MB_BANDS;
 const MIX: usize = OUTPUT + 1;
 const LOOKAHEAD: usize = OUTPUT + 2;
 const INPUT: usize = OUTPUT + 3;
-const LINK: usize = OUTPUT + 4;
 
 /// A band being dragged, as it was when the drag began.
 #[derive(Clone, Copy, Debug)]
@@ -164,12 +163,15 @@ fn mb_bar(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
         move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Phase mode", Gesture::Step, |m| m.phase = v),
         move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Resolution", Gesture::Step, |m| m.resolution = v),
     );
-    bar(phase, owner.filter(|_| m.keyed()).map(|id| fxkit::key_inline(s, id, slot)))
+    let slope = picker("mb-slope", &MbSlope::ALL, MbSlope::name, m.slope, None, move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Slope", Gesture::Step, |m| m.slope = v));
+    let oversampling = matches!(m.phase, MbPhase::Crossover | MbPhase::Dynamic)
+        .then(|| picker("mb-oversampling", &Oversampling::ALL, Oversampling::name, m.oversampling, None, move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Oversampling", Gesture::Step, |m| m.oversampling = v)));
+    bar(phase.into_iter().chain([slope]).chain(oversampling), owner.filter(|_| m.keyed()).map(|id| fxkit::key_inline(s, id, slot)))
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
     let b = Builtin::Multiband(*m);
-    let globals = knob_group("Global", owner, slot, &b, [INPUT, LOOKAHEAD, LINK, MIX, OUTPUT]);
+    let globals = knob_group("Global", owner, slot, &b, [INPUT, LOOKAHEAD, MIX, OUTPUT]);
     let Some(i) = s.mb_band.filter(|&i| m.bands[i].used) else {
         return controls([fxkit::no_band(HINT), globals]);
     };
@@ -182,10 +184,21 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
     if owner.is_some() {
         modes.push(toggle("mb-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut State| act(s, owner, slot, i, "key")));
     }
+    let free = toggle("mb-free", "Free", band.free, CYAN(), "Listen through its own filters instead of the band's", move |s: &mut State| {
+        change::<Multiband>(s, owner, slot, "Free trigger", Gesture::Step, |m| {
+            let b = &mut m.bands[i];
+            b.free = !b.free;
+            if b.free {
+                (b.trigger_low, b.trigger_high) = (b.low, b.high);
+            }
+        })
+    });
     let head = band_head("mb", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), [], [switches(modes)]);
     let at = |k: usize| PARAMS * i + k;
     let dials = |title: &str, ks: &[usize]| group(title, fxkit::knobs_in(owner, slot, &b, ks.iter().map(|&k| at(k)), c));
-    controls([head, dials("Band", &[0, 1, 8]), dials("Dynamics", &[2, 3, 4, 7]), dials("Timing", &[5, 6]), globals])
+    let listen: &[usize] = if band.free { &[9, 10, 11] } else { &[9] };
+    let detector = group("Detector", std::iter::once(rune_ui::col().gap(6.0).child(free)).chain(fxkit::knobs_in(owner, slot, &b, listen.iter().map(|&k| at(k)), c)));
+    controls([head, dials("Band", &[0, 1, 8]), dials("Dynamics", &[2, 3, 4, 7]), dials("Timing", &[5, 6]), detector, globals])
 }
 
 const HINT: &str = "Double-click to add a band · drag it to move and set its range, its edges to resize · scroll to widen, Ctrl for threshold, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click to compress or expand · Tab picks a band, arrows move it";

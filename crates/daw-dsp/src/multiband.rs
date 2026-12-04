@@ -5,9 +5,39 @@
 use crate::biquad::{Biquad, Shape};
 use crate::db;
 use crate::detect::{Ballistics, Curve, Lookahead, split, to_db};
-use crate::mbphase::Parallel;
+use crate::mbphase::{Parallel, Split};
+use crate::oversample::GainStage;
 use daw_core::fx::{DynBand, MB_BANDS, MbPhase, Multiband, Placement};
 use std::f32::consts::FRAC_1_SQRT_2;
+
+/// The low or high pass sections of an edge of `order`: first order, or second with its Q.
+pub(crate) fn stages(order: usize) -> &'static [Option<f32>] {
+    match order {
+        1 => &[None],
+        2 => &[None, None],
+        4 => &[Some(FRAC_1_SQRT_2), Some(FRAC_1_SQRT_2)],
+        _ => &[Some(0.5412), Some(1.3066), Some(0.5412), Some(1.3066)],
+    }
+}
+
+/// What an edge's low and high passes sum to, which the parts below it pass through to line up.
+fn allpasses(order: usize) -> &'static [Option<f32>] {
+    match order {
+        1 => &[],
+        2 => &[None],
+        4 => &[Some(FRAC_1_SQRT_2)],
+        _ => &[Some(0.5412), Some(1.3066)],
+    }
+}
+
+pub(crate) fn set_stage(b: &mut Biquad, low: bool, q: Option<f32>, f: f32, rate: f32) {
+    match (q, low) {
+        (None, true) => b.set(Shape::LowPass1, f, FRAC_1_SQRT_2, 0.0, rate),
+        (None, false) => b.set(Shape::HighPass1, f, FRAC_1_SQRT_2, 0.0, rate),
+        (Some(q), true) => b.set(Shape::LowPass, f, q, 0.0, rate),
+        (Some(q), false) => b.set(Shape::HighPass, f, q, 0.0, rate),
+    }
+}
 
 const EDGES: usize = 2 * MB_BANDS;
 pub(crate) const SEGMENTS: usize = EDGES + 1;
@@ -18,14 +48,23 @@ pub(crate) struct Band {
     env: [Ballistics; 2],
     gain: f32,
     link: f32,
+    /// How far past full the mix pushes the change.
+    deeper: f32,
     pub placement: Placement,
     pub keyed: bool,
+    free: bool,
+    trigger: Split,
 }
 
 impl Band {
-    fn configure(&mut self, b: &DynBand, link: f32, rate: f32) {
+    fn configure(&mut self, b: &DynBand, deeper: f32, order: usize, rate: f32) {
         self.curve = Curve { threshold: b.threshold_db, ratio: b.ratio.max(1.0), knee: b.knee_db.max(0.0), range: b.range_db, mode: b.mode };
-        self.link = link.clamp(0.0, 1.0);
+        self.link = b.link.clamp(0.0, 1.0);
+        self.deeper = deeper;
+        self.free = b.free;
+        if b.free {
+            self.trigger.set(b.trigger_low.min(b.trigger_high), b.trigger_high.max(b.trigger_low), order, rate);
+        }
         for e in &mut self.env {
             e.set(b.attack_ms, b.release_ms, 0.0, rate);
         }
@@ -34,16 +73,27 @@ impl Band {
         self.keyed = b.keyed;
     }
 
-    /// Each channel's gain, sharing the louder one's level by the link.
+    /// What the detector hears: the band's own region, or `raw` through its own filters.
     #[inline]
-    pub fn gain(&mut self, heard: [f32; 2]) -> [f32; 2] {
+    pub fn listen(&mut self, region: [f32; 2], raw: [f32; 2]) -> [f32; 2] {
+        if self.free { self.trigger.run(raw) } else { region }
+    }
+
+    /// Each channel's gain in dB, sharing the louder one's level by the link.
+    #[inline]
+    pub fn gain_db(&mut self, heard: [f32; 2]) -> [f32; 2] {
         let (work, _) = split(self.placement, heard);
         let level = [to_db(work[0].abs()), to_db(work[1].abs())];
         let loud = level[0].max(level[1]);
         std::array::from_fn(|c| {
             let target = self.curve.gain(level[c] + (loud - level[c]) * self.link);
-            db(self.env[c].follow(target) + self.gain)
+            self.env[c].follow(target) * self.deeper + self.gain
         })
+    }
+
+    #[inline]
+    pub fn gain(&mut self, heard: [f32; 2]) -> [f32; 2] {
+        self.gain_db(heard).map(db)
     }
 
     /// The gain change now, in dB, of the channel that has moved further.
@@ -56,53 +106,76 @@ impl Band {
 /// Splits a signal into the segments between the crossover edges.
 #[derive(Clone)]
 pub(crate) struct Splitter {
-    /// Two low passes then two high passes per edge.
-    splits: [[Biquad; 4]; EDGES],
-    /// For each segment, the allpass of every edge above it.
-    allpass: [[Biquad; EDGES]; SEGMENTS],
+    /// The low passes then the high passes of each edge.
+    splits: [[[Biquad; 4]; 2]; EDGES],
+    /// For each segment, the allpasses of every edge above it.
+    allpass: [[[Biquad; 2]; EDGES]; SEGMENTS],
     edges: usize,
+    order: usize,
 }
 
 impl Default for Splitter {
     fn default() -> Self {
-        Splitter { splits: [[Biquad::default(); 4]; EDGES], allpass: [[Biquad::default(); EDGES]; SEGMENTS], edges: 0 }
+        Splitter { splits: [[[Biquad::default(); 4]; 2]; EDGES], allpass: [[[Biquad::default(); 2]; EDGES]; SEGMENTS], edges: 0, order: 4 }
     }
+}
+
+#[inline]
+fn chain(stages: &mut [Biquad], mut f: [f32; 2]) -> [f32; 2] {
+    for b in stages {
+        f = [b.tick(0, f[0]), b.tick(1, f[1])];
+    }
+    f
 }
 
 impl Splitter {
     pub(crate) fn configure(&mut self, edges: &[f32], rate: f32) {
+        self.configure_slope(edges, 4, rate);
+    }
+
+    /// Edges falling away at `order` (1, 2, 4 or 8) times 6 dB/oct, Linkwitz–Riley from 12 up.
+    pub(crate) fn configure_slope(&mut self, edges: &[f32], order: usize, rate: f32) {
         for (k, &f) in edges.iter().enumerate() {
-            let [a, b, c, d] = &mut self.splits[k];
-            a.set(Shape::LowPass, f, FRAC_1_SQRT_2, 0.0, rate);
-            b.set(Shape::LowPass, f, FRAC_1_SQRT_2, 0.0, rate);
-            c.set(Shape::HighPass, f, FRAC_1_SQRT_2, 0.0, rate);
-            d.set(Shape::HighPass, f, FRAC_1_SQRT_2, 0.0, rate);
+            for (side, low) in [(0, true), (1, false)] {
+                for (b, &q) in self.splits[k][side].iter_mut().zip(stages(order)) {
+                    set_stage(b, low, q, f, rate);
+                }
+            }
             for seg in &mut self.allpass[..k] {
-                seg[k].set(Shape::AllPass, f, FRAC_1_SQRT_2, 0.0, rate);
+                for (b, &q) in seg[k].iter_mut().zip(allpasses(order)) {
+                    match q {
+                        Some(q) => b.set(Shape::AllPass, f, q, 0.0, rate),
+                        None => b.set(Shape::AllPass1, f, FRAC_1_SQRT_2, 0.0, rate),
+                    }
+                }
             }
         }
-        if edges.len() != self.edges {
-            self.splits.iter_mut().flatten().for_each(Biquad::reset);
-            self.allpass.iter_mut().flatten().for_each(Biquad::reset);
+        if edges.len() != self.edges || order != self.order {
+            self.splits.iter_mut().flatten().flatten().for_each(Biquad::reset);
+            self.allpass.iter_mut().flatten().flatten().for_each(Biquad::reset);
         }
         self.edges = edges.len();
+        self.order = order;
     }
 
     #[inline]
     pub(crate) fn split(&mut self, f: [f32; 2], out: &mut [[f32; 2]; SEGMENTS]) {
         let n = self.edges;
+        let (count, aps) = (stages(self.order).len(), allpasses(self.order).len());
+        let flip = if self.order == 2 { -1.0 } else { 1.0 };
         let mut rest = f;
         for (k, seg_out) in out.iter_mut().enumerate().take(n + 1) {
             let mut seg = if k < n {
-                let [a, b, c, d] = &mut self.splits[k];
-                let low = [b.tick(0, a.tick(0, rest[0])), b.tick(1, a.tick(1, rest[1]))];
-                rest = [d.tick(0, c.tick(0, rest[0])), d.tick(1, c.tick(1, rest[1]))];
-                low
+                let [low, high] = &mut self.splits[k];
+                let l = chain(&mut low[..count], rest);
+                let h = chain(&mut high[..count], rest);
+                rest = [h[0] * flip, h[1] * flip];
+                l
             } else {
                 rest
             };
             for ap in self.allpass[k].iter_mut().take(n).skip(k + 1) {
-                seg = [ap.tick(0, seg[0]), ap.tick(1, seg[1])];
+                seg = chain(&mut ap[..aps], seg);
             }
             *seg_out = seg;
         }
@@ -122,14 +195,55 @@ pub struct MultibandFx {
     keyed: bool,
     mix: f32,
     output: f32,
-    /// The dynamic or linear phase path, in place of the crossover.
+    /// The dynamic, minimum or linear phase path, in place of the crossover.
     parallel: Option<Box<Parallel>>,
+    stages: Option<Box<Stages>>,
+}
+
+/// One band's part of a frame: what its gain multiplies, what passes beside it, and the gain.
+pub(crate) type Part = ([f32; 2], [f32; 2], [f32; 2]);
+
+/// The bands' gains applied at a higher rate, so fast changes don't fold back, and the dry
+/// part brought along with the same delay.
+pub(crate) struct Stages {
+    bands: [GainStage; MB_BANDS],
+    dry: GainStage,
+}
+
+impl Stages {
+    /// Gains at `m`'s oversampling, for the crossover and dynamic phase: the others change
+    /// the sound with filters or take too long already.
+    pub(crate) fn for_(m: &Multiband) -> Option<Box<Stages>> {
+        let f = m.oversampling.factor();
+        (f > 1 && matches!(m.phase, MbPhase::Crossover | MbPhase::Dynamic)).then(|| Box::new(Stages { bands: std::array::from_fn(|_| GainStage::new(f)), dry: GainStage::new(f) }))
+    }
+
+    pub(crate) fn latency(stages: &Option<Box<Stages>>) -> usize {
+        stages.as_ref().map_or(0, |s| s.dry.latency())
+    }
+}
+
+/// The dry part plus each band's, through `stages` when oversampling.
+#[inline]
+pub(crate) fn sum(stages: Option<&mut Stages>, dry: [f32; 2], parts: &[Part; MB_BANDS]) -> [f32; 2] {
+    match stages {
+        Some(st) => {
+            let mut y = st.dry.run([0.0; 2], dry, [1.0; 2]);
+            for (stage, &(gained, other, g)) in st.bands.iter_mut().zip(parts) {
+                let v = stage.run(gained, other, g);
+                y = [y[0] + v[0], y[1] + v[1]];
+            }
+            y
+        }
+        None => parts.iter().fold(dry, |y, &(gained, other, g)| [y[0] + other[0] + gained[0] * g[0], y[1] + other[1] + gained[1] * g[1]]),
+    }
 }
 
 impl MultibandFx {
-    /// A multiband built for `m`'s phase mode, which it keeps: another mode needs another one.
+    /// A multiband built for `m`'s phase mode and oversampling, which it keeps: another needs
+    /// another one.
     pub fn with(m: &Multiband, rate: f32) -> Self {
-        let mut fx = MultibandFx { parallel: (m.phase != MbPhase::Crossover).then(|| Box::new(Parallel::new(m, rate))), ..MultibandFx::new(rate) };
+        let mut fx = MultibandFx { parallel: (m.phase != MbPhase::Crossover).then(|| Box::new(Parallel::new(m, rate))), stages: Stages::for_(m), ..MultibandFx::new(rate) };
         fx.configure(m, rate);
         fx
     }
@@ -147,6 +261,7 @@ impl MultibandFx {
             mix: 1.0,
             output: 1.0,
             parallel: None,
+            stages: None,
         }
     }
 }
@@ -168,6 +283,7 @@ pub fn regions(m: &Multiband) -> Vec<(usize, f32, f32)> {
 impl MultibandFx {
     /// Runs on the audio thread when only settings change, so it works without allocating.
     pub fn configure(&mut self, m: &Multiband, rate: f32) {
+        let order = m.slope.order();
         let mut edges = [0.0f32; EDGES];
         let mut n = 0;
         let mut owners = [None; SEGMENTS];
@@ -199,12 +315,13 @@ impl MultibandFx {
                 n += 1;
             }
         }
-        self.audio.configure(&edges[..n], rate);
-        self.ahead.configure(&edges[..n], rate);
-        self.key.configure(&edges[..n], rate);
+        self.audio.configure_slope(&edges[..n], order, rate);
+        self.ahead.configure_slope(&edges[..n], order, rate);
+        self.key.configure_slope(&edges[..n], order, rate);
         self.owners = owners;
+        let deeper = m.mix.clamp(1.0, 2.0);
         for (band, b) in self.bands.iter_mut().zip(&m.bands) {
-            band.configure(b, m.link, rate);
+            band.configure(b, deeper, order, rate);
         }
         self.solo = m.soloed();
         self.keyed = m.keyed();
@@ -217,7 +334,7 @@ impl MultibandFx {
     }
 
     pub fn latency(&self) -> usize {
-        self.parallel.as_ref().map_or(self.look.latency(), |p| p.latency())
+        self.parallel.as_ref().map_or(self.look.latency(), |p| p.latency()) + Stages::latency(&self.stages)
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -226,7 +343,7 @@ impl MultibandFx {
 
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
         if let Some(p) = self.parallel.as_mut() {
-            p.process(buf, key, &mut self.bands, self.solo, self.keyed, self.mix, self.output);
+            p.process(buf, key, &mut self.bands, self.stages.as_deref_mut(), self.solo, self.keyed, self.mix, self.output);
             return;
         }
         let n = self.audio.edges;
@@ -244,21 +361,27 @@ impl MultibandFx {
             if let Some(k) = key.filter(|_| keyed) {
                 self.key.split([k[2 * i], k[2 * i + 1]], &mut keys);
             }
-            let mut flat = [0.0f32; 2];
-            let mut out = [0.0f32; 2];
+            let mut gaps = [0.0f32; 2];
+            let mut parts: [Part; MB_BANDS] = [([0.0; 2], [0.0; 2], [1.0; 2]); MB_BANDS];
             for k in 0..=n {
                 let seg = segs[k];
                 let owner = self.owners[k];
                 let g = match owner {
                     Some(b) => {
                         let band = &mut self.bands[b];
-                        let det = if band.keyed && keyed {
+                        let from_key = band.keyed && keyed;
+                        let det = if from_key {
                             keys[k]
                         } else if ahead {
                             heard[k]
                         } else {
                             seg
                         };
+                        let raw = match key {
+                            Some(key) if from_key => [key[2 * i], key[2 * i + 1]],
+                            _ => input,
+                        };
+                        let det = band.listen(det, raw);
                         band.gain(det)
                     }
                     None => [1.0; 2],
@@ -266,14 +389,16 @@ impl MultibandFx {
                 if self.solo.is_some() && owner != self.solo {
                     continue;
                 }
-                let (work, rest) = split(owner.map_or(Placement::Stereo, |b| self.bands[b].placement), seg);
-                for c in 0..2 {
-                    flat[c] += seg[c];
-                    out[c] += rest[c] + work[c] * g[c];
+                match owner {
+                    Some(b) => {
+                        let (work, rest) = split(self.bands[b].placement, seg);
+                        parts[b] = (work, rest, g.map(|g| 1.0 + (g - 1.0) * self.mix));
+                    }
+                    None => gaps = [gaps[0] + seg[0], gaps[1] + seg[1]],
                 }
             }
-            f[0] = (flat[0] + (out[0] - flat[0]) * self.mix) * self.output;
-            f[1] = (flat[1] + (out[1] - flat[1]) * self.mix) * self.output;
+            let y = sum(self.stages.as_deref_mut(), gaps, &parts);
+            *f = [y[0] * self.output, y[1] * self.output];
         }
     }
 
@@ -348,7 +473,7 @@ mod tests {
 
     #[test]
     fn dynamic_and_linear_phase_pass_bands_at_rest_untouched_and_work_on_their_regions() {
-        for phase in [MbPhase::Dynamic, MbPhase::Linear] {
+        for phase in [MbPhase::Dynamic, MbPhase::Minimum, MbPhase::Linear] {
             let mut m = Multiband { phase, ..Multiband::default() };
             m.bands[0] = DynBand { threshold_db: 0.0, ..region(80.0, 300.0) };
             m.bands[1] = DynBand { threshold_db: 0.0, ..region(2000.0, 6000.0) };
@@ -378,8 +503,8 @@ mod tests {
 
     #[test]
     fn unlinked_bands_turn_each_channel_down_by_itself() {
-        let mut m = Multiband { link: 0.0, ..Multiband::default() };
-        m.bands[0] = region(500.0, 2000.0);
+        let mut m = Multiband::default();
+        m.bands[0] = DynBand { link: 0.0, ..region(500.0, 2000.0) };
         let input: Vec<f32> = (0..48_000).flat_map(|i| {
             let s = (std::f32::consts::TAU * 1000.0 * i as f32 / RATE).sin();
             [s, 0.01 * s]
@@ -387,9 +512,58 @@ mod tests {
         let out = run(&m, &input);
         let side = |c: usize| out[48_000..].iter().skip(c).step_by(2).fold(0.0f32, |a, x| a.max(x.abs()));
         assert!(side(0) < 0.5 && (side(1) - 0.01).abs() < 0.002, "{} and {}", side(0), side(1));
-        let linked = run(&Multiband { link: 1.0, ..m }, &input);
+        m.bands[0].link = 1.0;
+        let linked = run(&m, &input);
         let right = linked[48_000..].iter().skip(1).step_by(2).fold(0.0f32, |a, x| a.max(x.abs()));
         assert!(right < 0.006, "linked, the loud left turns the right down too: {right}");
+    }
+
+    #[test]
+    fn every_slope_sums_flat_and_free_triggers_listen_elsewhere() {
+        let cases = daw_core::fx::MbSlope::ALL.map(|s| (s, daw_core::fx::Oversampling::Off)).into_iter().chain([(daw_core::fx::MbSlope::Db24, daw_core::fx::Oversampling::X2)]);
+        for (slope, oversampling) in cases {
+            {
+                let mut m = Multiband { slope, oversampling, ..Multiband::default() };
+                m.bands[0] = DynBand { threshold_db: 0.0, ..region(80.0, 300.0) };
+                m.bands[1] = DynBand { threshold_db: 0.0, ..region(2000.0, 6000.0) };
+                for freq in [40.0, 150.0, 300.0, 1000.0, 3100.0, 12_000.0] {
+                    let out = run(&m, &sine(freq, 0.3, 48_000));
+                    let change = to_db(rms(&out[48_000..]) / rms(&sine(freq, 0.3, 24_000)));
+                    assert!(change.abs() < 0.1, "{slope:?} {oversampling:?} {freq} Hz: {change} dB");
+                }
+            }
+        }
+        let mut m = Multiband::default();
+        m.bands[0] = DynBand { free: true, trigger_low: 2000.0, trigger_high: 6000.0, ..region(50.0, 200.0) };
+        let low = run(&m, &sine(100.0, 1.0, 48_000));
+        assert!(to_db(peak(&low[48_000..])).abs() < 0.2, "it hears nothing up where it listens");
+        let mut both: Vec<f32> = sine(100.0, 0.5, 48_000);
+        for (v, h) in both.iter_mut().zip(sine(4000.0, 0.5, 48_000)) {
+            *v += h;
+        }
+        let out = run(&m, &both);
+        assert!(rms(&out[48_000..]) < rms(&both[48_000..]) * 0.8, "highs where it listens turn the lows down");
+    }
+
+    #[test]
+    fn mix_past_full_and_oversampling_work_on_the_band() {
+        let depth = |mix: f32, oversampling| {
+            let mut m = Multiband { mix, oversampling, ..Multiband::default() };
+            m.bands[0] = DynBand { range_db: -40.0, ..region(50.0, 200.0) };
+            to_db(peak(&run(&m, &sine(100.0, 1.0, 48_000))[48_000..]))
+        };
+        let (full, double) = (depth(1.0, daw_core::fx::Oversampling::Off), depth(2.0, daw_core::fx::Oversampling::Off));
+        assert!(double < full - 4.0, "200% goes further: {full} {double}");
+        let over = depth(1.0, daw_core::fx::Oversampling::X2);
+        assert!((over - full).abs() < 1.0, "oversampled, it works the same: {full} {over}");
+        let m = Multiband { oversampling: daw_core::fx::Oversampling::X4, ..Multiband::default() };
+        assert!(MultibandFx::with(&m, RATE).latency() > 0);
+        assert_eq!(MultibandFx::with(&Multiband { phase: MbPhase::Linear, ..m }, RATE).latency(), crate::fir::BLOCK + 2048, "linear phase doesn't oversample");
+        let dynamic = Multiband { phase: MbPhase::Dynamic, mix: 1.0, ..m };
+        let mut d = dynamic;
+        d.bands[0] = DynBand { range_db: -40.0, ..region(50.0, 200.0) };
+        let out = to_db(peak(&run(&d, &sine(100.0, 1.0, 48_000))[48_000..]));
+        assert!(out < -7.0, "dynamic phase oversampled works on the band: {out}");
     }
 
     #[test]

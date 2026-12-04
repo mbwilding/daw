@@ -1808,6 +1808,23 @@ pub fn run(options: Options) {
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
                 s.fx_focus = Some(1);
             }),
+            ("fx-multiband-free", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Multiband(m)) = fx[1].builtin.as_mut() {
+                    m.phase = daw_core::fx::MbPhase::Minimum;
+                    m.slope = daw_core::fx::MbSlope::Db48;
+                    m.oversampling = daw_core::fx::Oversampling::X4;
+                    if let Some(i) = m.bands.iter().position(|b| b.used) {
+                        let b = &mut m.bands[i];
+                        (b.free, b.trigger_low, b.trigger_high, b.link) = (true, 2000.0, 6000.0, 0.5);
+                        s.mb_band = Some(i);
+                    }
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+                s.fx_focus = Some(1);
+            }),
             ("fx-plugin", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;
