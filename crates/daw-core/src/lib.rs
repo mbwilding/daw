@@ -19,6 +19,7 @@ pub mod project;
 pub mod scale;
 pub mod settings;
 pub mod stretch;
+pub mod sfz;
 pub mod synthesiser;
 pub mod render;
 pub mod tempo;

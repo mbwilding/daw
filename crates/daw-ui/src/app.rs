@@ -1303,6 +1303,13 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.oscs[1] = Osc { on: true, mode: OscMode::Granular, position: 0.3, density: 6.0, spray: 0.3, level: 0.5, send: Send::B, ..Osc::default() };
     syn.audio[1] = s.project.tracks.iter().flat_map(|t| &t.items).find_map(|i| i.audio_path()).map(std::path::Path::to_path_buf);
     syn.oscs[2] = Osc { on: false, table: Table::Fm, position: 0.7, ..Osc::default() };
+    syn.oscs[2] = Osc { on: true, mode: OscMode::Multisample, level: 0.4, ..syn.oscs[2] };
+    syn.regions[2] = (0..6)
+        .flat_map(|k| {
+            let low = 36 + k * 8;
+            [[1, 80], [81, 127]].map(|velocities| Region { path: format!("piano/{low}-{}.wav", velocities[0]).into(), root: low + 4, keys: [low, low + 7], velocities, tune: 0.0, gain_db: 0.0, looped: false, loop_frames: None })
+        })
+        .collect();
     syn.sub.on = true;
     syn.filters[0] = Filter { on: true, kind: FilterKind::LowPass24, cutoff: 1800.0, resonance: 0.45, drive: 0.2, ..Filter::default() };
     syn.filters[1] = Filter { on: true, kind: FilterKind::Formant, cutoff: 700.0, resonance: 0.3, ..Filter::default() };

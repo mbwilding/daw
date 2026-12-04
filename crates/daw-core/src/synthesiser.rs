@@ -66,10 +66,12 @@ pub enum OscMode {
     Granular,
     /// Its audio file's spectrum, resynthesised at the note's pitch.
     Spectral,
+    /// Several samples, each played across its own keys and velocities, as from an SFZ file.
+    Multisample,
 }
 
 impl OscMode {
-    pub const ALL: [OscMode; 4] = [OscMode::Wavetable, OscMode::Sample, OscMode::Granular, OscMode::Spectral];
+    pub const ALL: [OscMode; 5] = [OscMode::Wavetable, OscMode::Sample, OscMode::Granular, OscMode::Spectral, OscMode::Multisample];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -77,11 +79,34 @@ impl OscMode {
             OscMode::Sample => "Sample",
             OscMode::Granular => "Granular",
             OscMode::Spectral => "Spectral",
+            OscMode::Multisample => "Multisample",
         }
     }
 
     pub fn needs_audio(self) -> bool {
-        self != OscMode::Wavetable
+        !matches!(self, OscMode::Wavetable | OscMode::Multisample)
+    }
+}
+
+/// One sample of a multisample oscillator and the notes it plays.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Region {
+    pub path: PathBuf,
+    /// The note it sounds at its own pitch.
+    pub root: u8,
+    pub keys: [u8; 2],
+    pub velocities: [u8; 2],
+    /// Cents it's tuned by.
+    pub tune: f32,
+    pub gain_db: f32,
+    pub looped: bool,
+    /// Where the loop starts and ends, in its frames; the whole sample when none.
+    pub loop_frames: Option<[u32; 2]>,
+}
+
+impl Region {
+    pub fn plays(&self, pitch: u8, velocity: u8) -> bool {
+        (self.keys[0]..=self.keys[1]).contains(&pitch) && (self.velocities[0]..=self.velocities[1]).contains(&velocity)
     }
 }
 
@@ -851,6 +876,8 @@ pub struct Synthesiser {
     pub oscs: [Osc; OSCS],
     /// Each oscillator's audio file, for a table cut from it or its other modes.
     pub audio: [Option<PathBuf>; OSCS],
+    /// Each oscillator's samples for its multisample mode.
+    pub regions: [Vec<Region>; OSCS],
     pub sub: Sub,
     pub noise: Noise,
     pub filters: [Filter; FILTERS],
@@ -880,6 +907,7 @@ impl Default for Synthesiser {
         Synthesiser {
             oscs,
             audio: Default::default(),
+            regions: Default::default(),
             sub: Sub::default(),
             noise: Noise::default(),
             filters,
@@ -1064,11 +1092,11 @@ impl Synthesiser {
 
     /// Every audio file it plays.
     pub fn files(&self) -> impl Iterator<Item = &std::path::Path> {
-        self.audio.iter().flatten().map(PathBuf::as_path)
+        self.audio.iter().flatten().chain(self.regions.iter().flatten().map(|r| &r.path)).map(PathBuf::as_path)
     }
 
     pub fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
-        self.audio.iter_mut().flatten()
+        self.audio.iter_mut().flatten().chain(self.regions.iter_mut().flatten().map(|r| &mut r.path))
     }
 
     /// The first free matrix slot, linking `source` to parameter `target`.

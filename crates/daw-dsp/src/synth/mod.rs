@@ -33,6 +33,7 @@ struct Grain {
 /// An oscillator's running state in one voice, for its audio modes.
 #[derive(Clone)]
 struct OscRun {
+    zone: Option<usize>,
     heads: [f64; UNISON],
     start: f64,
     grains: [Grain; GRAINS],
@@ -45,7 +46,7 @@ struct OscRun {
 
 impl OscRun {
     fn new() -> OscRun {
-        OscRun { heads: [0.0; UNISON], start: 0.0, grains: [Grain::default(); GRAINS], spawn: 0.0, scan: 0.0, frame: 0.0, hop: SPEC_HOP, cycles: [vec![0.0; SPEC_N], vec![0.0; SPEC_N]] }
+        OscRun { zone: None, heads: [0.0; UNISON], start: 0.0, grains: [Grain::default(); GRAINS], spawn: 0.0, scan: 0.0, frame: 0.0, hop: SPEC_HOP, cycles: [vec![0.0; SPEC_N], vec![0.0; SPEC_N]] }
     }
 
     fn restart(&mut self, start: f64, fresh: bool) {
@@ -493,6 +494,13 @@ pub struct SynthEngine {
     arp: ArpRun,
     rack_routes: Vec<Route>,
     rack_tick: u8,
+    zones: [Vec<Zone>; OSCS],
+}
+
+/// A multisample oscillator's region with its audio.
+struct Zone {
+    region: Region,
+    audio: Arc<SourceAudio>,
 }
 
 impl SynthEngine {
@@ -533,6 +541,14 @@ impl SynthEngine {
             arp: ArpRun::new(),
             rack_routes: s.matrix.iter().filter(|r| r.on && matches!(s.target(r.target), Some(Target::Rack(..)))).copied().collect(),
             rack_tick: 0,
+            zones: Default::default(),
+        }
+    }
+
+    /// Give oscillator `o` its multisample regions, each with its audio.
+    pub fn set_zones(&mut self, o: usize, zones: Vec<(Region, Arc<SourceAudio>)>) {
+        if let Some(z) = self.zones.get_mut(o) {
+            *z = zones.into_iter().filter(|(_, a)| !a.is_empty()).map(|(region, audio)| Zone { region, audio }).collect();
         }
     }
 
@@ -590,6 +606,12 @@ impl SynthEngine {
         v.note = pitch as f32;
         if retrigger {
             for (o, run) in v.runs.iter_mut().enumerate() {
+                if self.s.oscs[o].mode == OscMode::Multisample {
+                    run.zone = self.zones[o].iter().position(|z| z.region.plays(pitch, velocity));
+                    let len = run.zone.map_or(0, |k| self.zones[o][k].audio.len());
+                    run.restart(self.base[OSC_START + o * OSC_PARAMS + OSC_POSITION] as f64 * len as f64, fresh);
+                    continue;
+                }
                 let len = self.audio[o].as_ref().map_or(0, |a| a.len());
                 run.restart(self.base[OSC_START + o * OSC_PARAMS + OSC_POSITION] as f64 * len as f64, fresh);
             }
@@ -1056,6 +1078,44 @@ impl SynthEngine {
                         send(&mut bufs, osc.send, i, l, r);
                     }
                 }
+                (OscMode::Multisample, _) => {
+                    if let Some(z) = run.zone.and_then(|k| self.zones[o].get(k)) {
+                        let a = &z.audio;
+                        let len = a.len() as f64;
+                        let root = hz(z.region.root as f32 - z.region.tune / 100.0);
+                        let gain = daw_core::mix::db_to_gain(z.region.gain_db);
+                        let looped = z.region.looped;
+                        let (ls, le) = match z.region.loop_frames {
+                            Some([a, b]) if looped => (a as f64, (b as f64).min(len)),
+                            _ => (0.0, len),
+                        };
+                        let span = (le - ls).max(1.0);
+                        for i in 0..n {
+                            let s = src[i];
+                            let (mut l, mut r, mut m) = (0.0, 0.0, 0.0);
+                            for j in 0..units {
+                                let head = run.heads[j];
+                                if head < 0.0 {
+                                    continue;
+                                }
+                                let x = a.at(head);
+                                let (x0, x1) = (warp_out(w1, a1, 0.0, warp_out(w0, a0, 0.0, x[0] * gain, s), s), warp_out(w1, a1, 0.0, warp_out(w0, a0, 0.0, x[1] * gain, s), s));
+                                m += 0.5 * (x0 + x1) * weights[j];
+                                l += x0 * gains[j][0];
+                                r += x1 * gains[j][1];
+                                let mut next = head + (dts[j] * rate / root * a.rate / rate) as f64;
+                                if looped && next >= le {
+                                    next = ls + (next - le) % span;
+                                } else if next >= len {
+                                    next = -1.0;
+                                }
+                                run.heads[j] = next;
+                            }
+                            mono[i] = m;
+                            send(&mut bufs, osc.send, i, l, r);
+                        }
+                    }
+                }
                 (_, None) => {}
                 (OscMode::Sample, Some(a)) => {
                     let len = a.len() as f64;
@@ -1375,6 +1435,33 @@ mod tests {
         let mut chord = held(&e);
         chord.sort();
         assert_eq!(chord, [60, 65], "latched, held to C major, played together");
+    }
+
+    #[test]
+    fn a_multisample_plays_the_region_for_each_note_and_velocity_at_its_pitch() {
+        let tone = |hz: f32| Arc::new(SourceAudio { rate: RATE, frames: (0..48_000).map(|i| [(i as f32 * std::f32::consts::TAU * hz / RATE).sin(); 2]).collect() });
+        let region = |root: u8, keys: [u8; 2], velocities: [u8; 2]| Region { path: "x.wav".into(), root, keys, velocities, tune: 0.0, gain_db: 0.0, looped: false, loop_frames: None };
+        let mut s = Synthesiser::default();
+        s.oscs[0].mode = OscMode::Multisample;
+        s.oscs[0].position = 0.0;
+        s.filters[0].on = false;
+        let mut e = SynthEngine::new(&s, RATE);
+        e.set_zones(0, vec![(region(57, [0, 63], [1, 127]), tone(220.0)), (region(69, [64, 127], [1, 90]), tone(440.0)), (region(69, [64, 127], [91, 127]), tone(1000.0))]);
+        let pitch_of = |e: &mut SynthEngine, note: u8, vel: u8| {
+            e.release_all();
+            run(e, 0.5);
+            e.message([0x90, note, vel]);
+            crossings(&run(e, 0.5)[24_000..]) as f32 / 0.25
+        };
+        let near = |got: f32, want: f32| (got - want).abs() < 12.0;
+        assert!(near(pitch_of(&mut e, 59, 100), 220.0 * 2f32.powf(2.0 / 12.0)), "a low note bends the low sample");
+        assert!(near(pitch_of(&mut e, 69, 60), 440.0), "a soft high note");
+        assert!(near(pitch_of(&mut e, 69, 120), 1000.0), "a hard one takes the other layer");
+        e.release_all();
+        run(&mut e, 0.5);
+        e.message([0x90, 69, 100]);
+        run(&mut e, 1.2);
+        assert!(peak(&run(&mut e, 0.1)) < 1e-6, "an unlooped sample stops at its end");
     }
 
     #[test]

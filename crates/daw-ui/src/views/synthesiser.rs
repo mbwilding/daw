@@ -210,6 +210,41 @@ fn pick_audio(s: &mut State, tx: &mut Tx, id: TrackId, o: usize) {
     });
 }
 
+fn pick_sfz(s: &mut State, tx: &mut Tx, id: TrackId, o: usize) {
+    let options = rune_ui::FileDialogOptions {
+        title: format!("SFZ instrument for {}", OSC_NAMES[o]),
+        directory: s.browser.dir.clone(),
+        filters: vec![("SFZ".into(), vec!["sfz".into()])],
+        ..rune_ui::FileDialogOptions::default()
+    };
+    tx.open_file(options, move |s: &mut State, r, _| {
+        if let Some(path) = s.chosen(r)
+            && let Err(e) = s.load_sfz(id, o, &path)
+        {
+            s.notice = Some(e);
+        }
+    });
+}
+
+/// Each region as a block across the keys it plays, as high as its velocities, its root marked.
+fn regions_shape(regions: &[Region], color: Color, on: bool) -> Shape {
+    let (w, h) = (SHOW_W, SHOW_H);
+    let x = |k: f32| k / 128.0 * w;
+    let y = |v: f32| h - 4.0 - v / 127.0 * (h - 8.0);
+    let mut sh = Shape::new();
+    for octave in 1..11 {
+        sh = sh.rect([x(octave as f32 * 12.0), 0.0, 1.0, h], fg(if octave == 5 { 0.12 } else { 0.05 }));
+    }
+    let c = if on { color } else { fg(0.3) };
+    for r in regions {
+        let (x0, x1) = (x(r.keys[0] as f32), x(r.keys[1] as f32 + 1.0));
+        let (y0, y1) = (y(r.velocities[1] as f32), y(r.velocities[0] as f32 - 1.0));
+        sh = sh.rect([x0, y0, (x1 - x0 - 1.0).max(1.0), (y1 - y0).max(1.0)], c.alpha(0.22)).rect([x0, y0, (x1 - x0 - 1.0).max(1.0), 1.5], c);
+        sh = sh.rect([x(r.root as f32 + 0.5) - 0.5, y0, 1.0, y1 - y0], TEXT().alpha(0.5));
+    }
+    sh
+}
+
 fn osc_card(s: &State, syn: &Synthesiser, id: TrackId, o: usize) -> El {
     let osc = syn.oscs[o];
     let c = fxkit::band_color(o);
@@ -218,7 +253,15 @@ fn osc_card(s: &State, syn: &Synthesiser, id: TrackId, o: usize) -> El {
     let mode = picker(&format!("syn-mode-{o}"), &OscMode::ALL, OscMode::name, osc.mode, Some(c), move |s: &mut State, m| set(s, "Oscillator mode", Box::new(move |x| x.mode = m)));
     let audio = syn.audio[o].as_ref().and_then(|p| s.media.get(p)).map(|c| daw_engine::source_audio(&c));
     let file = syn.audio[o].as_ref().map(|p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()));
+    let regions = syn.regions[o].len();
     let source = match (&file, osc.mode) {
+        (_, OscMode::Multisample) if regions == 0 => row().gap(6.0).center_y().child(fxkit::action(&format!("syn-load-{o}"), "Load SFZ…", "Choose an SFZ instrument for this oscillator to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o))).child(text("No instrument").font(SMALL).color(FAINT())),
+        (_, OscMode::Multisample) => row()
+            .gap(6.0)
+            .center_y()
+            .child(text(format!("{regions} {}", if regions == 1 { "region" } else { "regions" })).font(SMALL).color(TEXT_2()).grow(1.0).min_w(0.0))
+            .child(text_button(&format!("syn-load-{o}"), "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o)))
+            .child(text_button(&format!("syn-unload-{o}"), "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Multisample", Gesture::Step, |x| x.regions[o].clear()))),
         (None, OscMode::Wavetable) => row().gap(6.0).center_y().child(picker(&format!("syn-table-{o}"), &Table::ALL, Table::name, osc.table, None, move |s: &mut State, t| set(s, "Wavetable", Box::new(move |x| x.table = t)))).child(fxkit::action(&format!("syn-load-{o}"), "From audio…", "Cut a wavetable from an audio file by its pitch", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))),
         (None, _) => row().gap(6.0).center_y().child(fxkit::action(&format!("syn-load-{o}"), "Load audio…", "Choose the audio this oscillator plays", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(text("No file").font(SMALL).color(FAINT())),
         (Some(name), _) => row()
@@ -229,6 +272,7 @@ fn osc_card(s: &State, syn: &Synthesiser, id: TrackId, o: usize) -> El {
             .child(text_button(&format!("syn-unload-{o}"), "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Oscillator audio", Gesture::Step, |x| x.audio[o] = None))),
     };
     let shape = match (osc.mode, &audio) {
+        (OscMode::Multisample, _) => regions_shape(&syn.regions[o], c, osc.on),
         (OscMode::Wavetable, Some(a)) => daw_dsp::synth::audio::table_from(a).map_or_else(Shape::new, |t| wave_shape(&t, osc.position, c, osc.on)),
         (OscMode::Wavetable, None) => wave_shape(&daw_dsp::synth::wavetable(osc.table), osc.position, c, osc.on),
         (_, Some(a)) => audio_shape(a, &osc, c),
@@ -262,6 +306,7 @@ fn osc_card(s: &State, syn: &Synthesiser, id: TrackId, o: usize) -> El {
             row().gap(0.0).center_y().child(root).child(ratio).child(picker(&format!("syn-window-{o}"), &GrainWindow::ALL, GrainWindow::name, osc.window, None, move |s: &mut State, w| set(s, "Grain window", Box::new(move |x| x.window = w)))),
             row().gap(6.0).center_y().child(send),
         ],
+        OscMode::Multisample => vec![warp(0).child(ratio), row().gap(6.0).center_y().child(send)],
         OscMode::Spectral => vec![
             row().gap(0.0).child(dial(syn, id, b + OSC_SCAN, "Scan", c)).child(dial(syn, id, b + OSC_SHIFT, "Shift", c)).child(dial(syn, id, b + OSC_LOW, "Low cut", c)).child(dial(syn, id, b + OSC_HIGH, "High cut", c)),
             warp(0).child(ratio),
@@ -651,6 +696,29 @@ impl State {
         self.change_synth(id, label, g, |x| f(&mut x.effects));
     }
 
+    /// Read an SFZ instrument into oscillator `o`, making it a multisample. Returns how many
+    /// regions it has.
+    pub fn load_sfz(&mut self, id: TrackId, o: usize, path: &std::path::Path) -> Result<usize, String> {
+        if o >= OSCS {
+            return Err(format!("the Synthesiser has {OSCS} oscillators, counting from 0"));
+        }
+        self.synthesiser(id).ok_or("that track's instrument isn't a Synthesiser")?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+        let regions = daw_core::sfz::parse(&text, path.parent().unwrap_or(std::path::Path::new(".")));
+        if regions.is_empty() {
+            return Err(format!("{} has no regions with samples", path.display()));
+        }
+        for r in &regions {
+            self.media.request(&r.path);
+        }
+        let n = regions.len();
+        self.change_synth(id, "Multisample", Gesture::Step, |x| {
+            x.regions[o] = regions;
+            x.oscs[o].mode = OscMode::Multisample;
+        });
+        Ok(n)
+    }
+
     /// Put a `kind` at the end of rack `k` and show it.
     pub fn add_rack_fx(&mut self, id: TrackId, k: usize, kind: &str) {
         let Some(fx) = daw_core::fx::Builtin::new(kind) else { return };
@@ -806,6 +874,28 @@ pub fn view(s: &State, id: TrackId, syn: &Synthesiser) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_sfz_file_makes_an_oscillator_a_multisample_in_one_step() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[1].id;
+        s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synthesiser(Default::default()))) });
+        let dir = std::env::temp_dir().join(format!("daw-sfz-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("kit.sfz");
+        std::fs::write(&file, "<region> sample=kick.wav key=36
+<region> sample=snare.wav key=38").unwrap();
+        assert_eq!(s.load_sfz(id, 1, &file), Ok(2));
+        let syn = s.synthesiser(id).unwrap();
+        assert_eq!((syn.oscs[1].mode, syn.regions[1][1].path.clone()), (OscMode::Multisample, dir.join("snare.wav")));
+        assert!(s.load_sfz(id, 3, &file).is_err());
+        std::fs::write(&file, "// nothing").unwrap();
+        assert!(s.load_sfz(id, 0, &file).is_err());
+        s.undo();
+        assert!(s.synthesiser(id).unwrap().regions[1].is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_effect_added_to_a_bus_is_shown_with_only_the_dials_it_uses() {
