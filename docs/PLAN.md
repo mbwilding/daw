@@ -310,6 +310,62 @@ The saturation grows to the depth of FabFilter Saturn, in its own look and under
 * Exit: an old saturation loads as one smooth band and sounds as before, new parameters come after the old ones, and every new control is in the `edit` schema.
 * Status: done. `daw-dsp`'s `saturate` runs the multiband's crossover tree at the oversampled rate, each band bending its part by its style (`transfer` gives the same curves to the editor) before its dynamics, tone, mix and level, then the old tilt and mix over the whole, so one smooth band matches the old saturation sample for sample. Band parameters come after the old five; oversampling is part of `Builtin::layout`. The host applies the input gains and the gate's output gain around each effect, ramped across the block. Saturn's modulation sources are left out.
 
+The phases below bring every built-in up to the latest FabFilter version of its counterpart (Pro-Q 4, Pro-C 3, Pro-L 2, Pro-MB, Pro-G, Pro-DS, Pro-R 2, Saturn 2, Timeless 3), in our own look and under our own names, and add a synthesiser with the depth of Serum 2. The project isn't released, so none of it keeps old projects, parameter orders or automation loading.
+
+### Phase 12: Modulation
+FabFilter's modulation system, for any built-in effect.
+* Sources: a stepped LFO (up to 16 steps, each with its value, curve, glide and random, a balance between halves, free or synced from 16 bars to 1/64, retrigger or legato on notes, phase offset, snap to semitones), an envelope generator (delay, attack, decay, sustain, hold, release with curves, triggered by audio over a threshold, by the key, or by notes, normal or neutral sustain), an envelope follower (envelope or transient, from the input or the key), a MIDI source (velocity, note, pitch bend, mod wheel, aftertouch or any controller, through a response curve) and XY pads and sliders (bipolar or unipolar).
+* Slots: a source to any parameter, or to another slot's amount or a source's own parameter, with an amount from −100% to 100%, on and off. Up to 50 slots and 16 sources per effect.
+* The editor: a strip of sources under each editor's cards, dragged onto a dial or display handle to connect, rings on modulated dials showing their range live, and a slot list per target.
+* Exit: modulation lives on the effect's slot and changes through `Edit::SetFx`, sources run every 32 frames on the audio thread without allocating, and an LFO on a dial is heard and shown.
+
+### Phase 13: Delay to Timeless 3
+* Two delay lines, left and right, a base time free from 5 ms or synced with dotted and triplet offsets, the right or left up to 400% of it, tap tempo, and tape (pitch bends as time moves) or stretch (pitch holds) reading.
+* Up to 16 taps, each with its time, level and pan, with ramp, random and even spacing.
+* Feedback to 200% into saturation, its pan, cross feedback, polarity per side, ping pong starting left or right, freeze, width and mix.
+* Five effects in the loop: drive, lo-fi, diffuse, dynamics (gate to pumping compression) and pitch (an octave either way, mirrored on the right, in or after the loop).
+* Up to six filters in the loop: analogue low, high and band pass in ten styles plus clean, bell, shelf and notch, each with frequency, gain, Q or slope and pan, routed in series, in parallel or per channel.
+* Every parameter modulatable through Phase 12.
+
+### Phase 14: Reverb to Pro-R 2
+* Modern, vintage and plate algorithms; space from a 200 ms ambience to a ten second hall; decay rate 25% to 400%; predelay to 500 ms or synced; character, thickness, distance, brightness and width to 200%.
+* Ducking, an auto gate with hold and sync, freeze (also held only while pressed), and mix with lock.
+* A decay rate EQ (six bands of bell, shelves and notch, drawn over the decay time per frequency) and a post EQ (six bands of bell, shelves and cuts to 96 dB/oct, each on left, right, mid or side), with auto gain.
+* Impulse response import: analyse a WAV or AIFF and set space, decay, decay EQ and post EQ to match.
+
+### Phase 15: Synthesiser
+An instrument with the depth of Serum 2, under the name Synthesiser, replacing the simple synth.
+* Three oscillators, each a wavetable, sample, multisample (SFZ), granular (up to 256 grains with size, density, position, spray, pitch and window) or spectral (resynthesis with timbre shift, scan rate and band limits) source, with smooth table interpolation, two warps at once (sync, window sync, bends, PWM, asym, flip, mirror, remap, quantise, FM, PM, AM and ring from another source, filter and distortion warps), unison to 16 with detune, blend, width and stack, tuning in semitones, harmonics or ratio, phase and random phase; plus a sub and a noise oscillator.
+* Wavetables made from audio by pitch estimation, and a set of built-in tables.
+* Two filters in series or parallel with many types (ladder, state variable, comb, formant, phaser, flanger, diffuser and more) and a drive with a clean mode.
+* A mixer of every source and filter with level, pan and routing to the filters and two effect buses.
+* Four envelopes with curves, tempo sync and invert legato; ten LFOs drawn freely with an X and Y grid, triggered, envelope or free, to 1 kHz, with Lorenz and Rössler chaos; eight macros; a matrix of source, target, amount, curve and auxiliary source with its own curve, bypass and order. Oscillators and filters can be sources.
+* Thirteen effects (hyper dimension, distortion with overdrive, flanger, phaser, chorus, delay, compressor, multiband, reverb with vintage, nitrous and basin types, EQ, filter, frequency shifter, convolution, utility) and low/high, low/mid/high and mid/side splitters, on a main chain and two buses.
+* An arpeggiator and a clip sequencer of 12 slots each, a keyboard with transpose, key, scale, swing and per-oscillator note and velocity ranges, polyphony, mono, legato, portamento and MPE.
+* The chorus, flanger, phaser, frequency shifter and convolution also join the built-in effects.
+
+### Phase 16: Compressor to Pro-C 3
+* Fourteen styles: clean, versatile, smooth, punch, upward, to the max (three bands up and down), opto electric, vari-mu, classic, opto, vocal, mastering, bus and pumping.
+* Character (tube, diode or bright, with drive, before or after), auto threshold, knee to 72 dB, attack from 5 µs to 250 ms, hold to 500 ms, look-ahead to 20 ms, dry gain, mix to 200% and oversampling to 32x.
+* A side chain with a six band EQ, triggered by the input, the key, a pulse synced to the tempo, or notes, and audition of what triggers it.
+* Stereo link from independent to linked, then mid, side, mid triggering side, or side triggering mid. The gate, de-esser and multiband share these.
+
+### Phase 17: Limiter, gate, de-esser and multiband to their latest
+* Limiter: eight styles (adding allround, modern and bus), separate transient and release linking, dither to 24, 22, 20, 18 or 16 bits with basic, optimised or weighted noise shaping, DC filter, key triggering, unity gain, audition of what it takes away, and loudness targets.
+* Gate: classic, clean, vocal, guitar, upward and ducking styles, note triggering, the shared side chain and link, and oversampling.
+* De-esser: the shared link and oversampling, the key as its input, and audition of the side chain.
+* Multiband: minimum phase, free triggering with its own filters per band, link per band, crossover slopes from 6 to 48 dB/oct, mix to 200% and oversampling.
+
+### Phase 18: EQ to Pro-Q 4
+* Flat tilt and all pass shapes, slopes from 0 to 96 dB/oct in fractions plus brickwall, frequency 10 Hz to 30 kHz and gain to ±30 dB, analogue gain Q interaction.
+* Dynamic bands with automatic or set threshold, free triggering with their own filters, and spectral density and tilt.
+* Splitting a band into left and right or mid and side, gain scale, phase invert, output pan, display ranges, and sketching a curve to get bands.
+
+### Phase 19: Saturation to Saturn 2
+* The styles grow to Saturn's families: tube, tape, amp, transformer and saturation in subtle to extreme versions, with smudge, breakdown, foldback, rectify and destroy.
+* Feedback with its frequency per band, crossover slopes from 6 to 48 dB/oct, stereo or mid/side channel mode, drive balance, linear phase, and good (8x) or superb (32x) quality.
+* Modulation through Phase 12.
+
 ## Risks
 
 | Risk | Mitigation |
