@@ -687,8 +687,8 @@ fn ranges_card(syn: &Synthesiser, id: TrackId) -> El {
     card("syn-ranges".into(), head("Note and velocity ranges", None, []), rows)
 }
 
-/// The built-ins a rack offers: those whose dials say all there is to them.
-const RACK_KINDS: [&str; 14] = ["Compressor", "Gate", "Limiter", "Saturation", "De-esser", "Delay", "Reverb", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"];
+/// The built-ins a rack offers.
+const RACK_KINDS: [&str; 16] = ["EQ", "Multiband", "Compressor", "Gate", "Limiter", "Saturation", "De-esser", "Delay", "Reverb", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"];
 const RACK_COLORS: [fn() -> Color; 3] = [CYAN, VIOLET, AMBER];
 
 impl State {
@@ -721,11 +721,23 @@ impl State {
 
     /// Put a `kind` at the end of rack `k` and show it.
     pub fn add_rack_fx(&mut self, id: TrackId, k: usize, kind: &str) {
-        let Some(fx) = daw_core::fx::Builtin::new(kind) else { return };
+        let Some(mut fx) = daw_core::fx::Builtin::new(kind) else { return };
+        fx.seed();
         let Some(at) = self.synthesiser(id).map(|s| s.effects.racks[k].len()).filter(|&n| n < RACK_LEN) else { return };
         self.change_rack(id, "Add effect", Gesture::Step, |e| e.racks[k].push(RackFx { on: true, fx }));
         self.synth_fx = Some((k, at));
     }
+}
+
+/// A parameter's band, as "Band 2" in "Band 2 Gain", and the rest of its name.
+fn band_label(name: &'static str) -> (Option<&'static str>, &'static str) {
+    let mut words = name.splitn(3, ' ');
+    if let (Some(a), Some(n), Some(rest)) = (words.next(), words.next(), words.next())
+        && n.chars().all(|c| c.is_ascii_digit())
+    {
+        return (Some(&name[..a.len() + 1 + n.len()]), rest);
+    }
+    (None, name)
 }
 
 /// Which parameters of a built-in have dials here: the bands not in use are left out.
@@ -733,6 +745,15 @@ fn shown_params(b: &daw_core::fx::Builtin) -> Vec<usize> {
     use daw_core::fx::{Builtin, DELAY_FILTER_START, DELAY_TAP_START, REVERB_DECAY_START, REVERB_POST_START};
     let n = b.params().len();
     let keep = |i: usize| match b {
+        Builtin::Eq(e) => {
+            let n = e.bands.len() * 3;
+            match i {
+                i if i < n => e.bands[i / 3].used,
+                i if i > n && i - n - 1 < e.bands.len() * 4 => e.bands.get((i - n - 1) / 4).is_some_and(|b| b.used && b.dynamic),
+                _ => true,
+            }
+        }
+        Builtin::Multiband(m) => i >= m.bands.len() * 9 || m.bands[i / 9].used,
         Builtin::Saturation(s) => i < 5 || s.bands.get((i - 5) / 6).is_some_and(|b| b.used),
         Builtin::Delay(d) if i >= DELAY_FILTER_START => d.filters.get((i - DELAY_FILTER_START) / 4).is_some_and(|f| f.used),
         Builtin::Delay(d) if i >= DELAY_TAP_START => d.taps.get((i - DELAY_TAP_START) / 3).is_some_and(|t| t.used),
@@ -825,20 +846,40 @@ fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {
             room if room > 0.0 => ((room - 40.0) / 68.0).floor().max(4.0) as usize,
             _ => 12,
         };
-        let knobs: Vec<El> = shown_params(&fx)
-            .into_iter()
-            .map(|p| {
-                let param = fx.params()[p];
-                link_dial(syn, id, rack_target(k, i, p), param, fx.get(p).unwrap_or(param.default), param.name, c, move |x, v| {
-                    if let Some(r) = x.effects.racks[k].get_mut(i) {
-                        r.fx.set(p, v);
-                    }
-                })
-            })
-            .collect();
+        let mut groups: Vec<(Option<&'static str>, Vec<El>)> = vec![(None, Vec::new())];
+        for p in shown_params(&fx) {
+            let param = fx.params()[p];
+            let (group, label) = band_label(param.name);
+            let knob = link_dial(syn, id, rack_target(k, i, p), param, fx.get(p).unwrap_or(param.default), label, c, move |x, v| {
+                if let Some(r) = x.effects.racks[k].get_mut(i) {
+                    r.fx.set(p, v);
+                }
+            });
+            match groups.iter_mut().find(|(g, _)| *g == group) {
+                Some((_, knobs)) => knobs.push(knob),
+                None => groups.push((group, vec![knob])),
+            }
+        }
         let settings = fx.settings();
-        let extras = (!settings.is_empty()).then(|| {
-            row().gap(10.0).flex_wrap().center_y().children(settings.into_iter().enumerate().map(|(j, st)| {
+        let room = match s.lives.fx_room.get()[0] {
+            room if room > 0.0 => (room - 60.0).min(900.0),
+            _ => 900.0,
+        };
+        let mut lines: Vec<Vec<El>> = Vec::new();
+        let mut used = f32::MAX;
+        for (j, st) in settings.into_iter().enumerate() {
+            let chars = |s: &str| s.chars().count() as f32;
+            let w = if st.is_switch() {
+                (36.0 + 7.0 * chars(st.name)).max(92.0)
+            } else {
+                7.5 * chars(st.name) + 6.0 + (52.0 + 8.0 * st.options.iter().map(|o| chars(o)).fold(0.0, f32::max)).max(132.0)
+            } + 10.0;
+            if used + w > room {
+                lines.push(Vec::new());
+                used = 0.0;
+            }
+            used += w;
+            lines.last_mut().expect("pushed").push({
                 let put = move |s: &mut State, v: usize| {
                     s.change_rack(id, st.name, Gesture::Step, |e| {
                         if let Some(r) = e.racks[k].get_mut(i) {
@@ -853,12 +894,19 @@ fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {
                 } else {
                     row().gap(6.0).center_y().child(text(st.name).font(SMALL).color(TEXT_2())).child(fxkit::choices(&key, st.options, st.at, None, put))
                 }
-            }))
-        });
+            });
+        }
+        let extras = lines.into_iter().map(|line| row().gap(10.0).center_y().children(line));
         let mut rows = Vec::new();
-        let mut knobs = knobs.into_iter().peekable();
-        while knobs.peek().is_some() {
-            rows.push(row().gap(2.0).children(knobs.by_ref().take(per_row)));
+        for (group, knobs) in groups {
+            let mut knobs = knobs.into_iter().peekable();
+            let mut first = true;
+            while knobs.peek().is_some() {
+                let tag = group.map(|g| text(if first { g } else { "" }).font(SMALL).color(TEXT_2()).w(64.0));
+                let take = if group.is_some() { per_row.saturating_sub(1).max(1) } else { per_row };
+                rows.push(row().gap(2.0).center_y().children(tag).children(knobs.by_ref().take(take)));
+                first = false;
+            }
         }
         col()
             .key("syn-rack-dials")

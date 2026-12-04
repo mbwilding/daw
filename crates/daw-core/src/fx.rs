@@ -504,6 +504,17 @@ pub enum DynamicsMode {
     Expand,
 }
 
+impl DynamicsMode {
+    pub const ALL: [DynamicsMode; 2] = [DynamicsMode::Compress, DynamicsMode::Expand];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DynamicsMode::Compress => "Compress",
+            DynamicsMode::Expand => "Expand",
+        }
+    }
+}
+
 /// One region of the multiband: dynamics applied to the frequencies between `low` and `high`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DynBand {

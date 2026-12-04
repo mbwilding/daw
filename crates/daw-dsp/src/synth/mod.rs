@@ -1481,6 +1481,33 @@ mod tests {
     }
 
     #[test]
+    fn an_eq_and_a_multiband_in_a_rack_shape_the_sound() {
+        use daw_core::fx::Builtin;
+        let level = |kind: &str, cut: bool| {
+            let mut s = Synthesiser::default();
+            s.filters[0].on = false;
+            let mut fx = Builtin::new(kind).unwrap();
+            fx.seed();
+            match &mut fx {
+                Builtin::Eq(e) if cut => {
+                    let low = e.bands.iter_mut().find(|b| b.used).unwrap();
+                    (low.freq, low.gain_db) = (20_000.0, -24.0);
+                }
+                Builtin::Multiband(m) if cut => m.bands.iter_mut().filter(|b| b.used).for_each(|b| b.gain_db = -24.0),
+                _ => {}
+            }
+            s.effects.racks[0].push(RackFx { on: true, fx });
+            let mut e = SynthEngine::new(&s, RATE);
+            e.message([0x90, 57, 100]);
+            peak(&run(&mut e, 0.4)[9600..])
+        };
+        for kind in ["EQ", "Multiband"] {
+            let (flat, cut) = (level(kind, false), level(kind, true));
+            assert!(flat > 0.05 && cut < flat * 0.4, "{kind}: {cut} against {flat}");
+        }
+    }
+
+    #[test]
     fn a_ratio_multiplies_the_pitch_and_crush_steps_the_wave() {
         let mut s = Synthesiser::default();
         s.oscs[0].position = 0.0;

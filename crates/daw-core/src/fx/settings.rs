@@ -35,6 +35,10 @@ impl Walk<'_> {
         }
     }
 
+    fn count(&mut self, name: &'static str, options: &[&'static str], n: usize) -> usize {
+        self.visit(name, options, n.clamp(1, options.len()) - 1) + 1
+    }
+
     fn switch(&mut self, name: &'static str, on: &mut bool) {
         *on = self.visit(name, &[], *on as usize) != 0;
     }
@@ -47,10 +51,77 @@ macro_rules! pick {
     }};
 }
 
+/// How many bands an EQ in a rack offers.
+pub const RACK_EQ_BANDS: usize = 8;
+const COUNTS: [&str; RACK_EQ_BANDS] = ["1", "2", "3", "4", "5", "6", "7", "8"];
+const SHAPE_NAMES: [&str; RACK_EQ_BANDS] = ["Shape 1", "Shape 2", "Shape 3", "Shape 4", "Shape 5", "Shape 6", "Shape 7", "Shape 8"];
+const MODE_NAMES: [&str; MB_BANDS] = ["Mode 1", "Mode 2", "Mode 3", "Mode 4", "Mode 5", "Mode 6"];
+/// Where a band added to an EQ in a rack sits, by how many there are.
+const EQ_FREQS: [f32; RACK_EQ_BANDS] = [100.0, 1000.0, 8000.0, 300.0, 3000.0, 50.0, 500.0, 15_000.0];
+
+/// Use `n` of an EQ's bands, adding bells or dropping the last ones.
+fn eq_count(e: &mut Eq, n: usize) {
+    let mut used = e.bands.iter().filter(|b| b.used).count();
+    while used > n {
+        if let Some(b) = e.bands.iter_mut().rev().find(|b| b.used) {
+            b.used = false;
+        }
+        used -= 1;
+    }
+    while used < n {
+        let shape = match used {
+            0 => FilterShape::LowShelf,
+            2 => FilterShape::HighShelf,
+            _ => FilterShape::Bell,
+        };
+        e.add(EqBand { on: true, shape, freq: EQ_FREQS[used.min(RACK_EQ_BANDS - 1)], gain_db: 0.0, q: 1.0, ..EqBand::default() });
+        used += 1;
+    }
+}
+
+/// Split a multiband into `n` bands with crossovers evenly spaced in octaves from 120 Hz to 6 kHz.
+fn mb_count(m: &mut Multiband, n: usize) {
+    let n = n.clamp(1, MB_BANDS);
+    let edge = |k: usize| if n <= 2 { 800.0 } else { 120.0 * 50f32.powf((k - 1) as f32 / (n - 2) as f32) };
+    for (k, b) in m.bands.iter_mut().enumerate() {
+        if k < n {
+            if !b.used {
+                *b = DynBand { used: true, ..DynBand::default() };
+            }
+            b.low = if k == 0 { 10.0 } else { edge(k) };
+            b.high = if k + 1 == n { 30_000.0 } else { edge(k + 1) };
+        } else {
+            b.used = false;
+        }
+    }
+}
+
 const SAT_STYLE_NAMES: [&str; SAT_BANDS] = ["Style", "Style 2", "Style 3", "Style 4", "Style 5", "Style 6"];
 
 fn walk(b: &mut Builtin, w: &mut Walk) {
     match b {
+        Builtin::Eq(e) => {
+            let used = e.bands.iter().filter(|b| b.used).count();
+            let n = w.count("Bands", &COUNTS, used);
+            if n != used {
+                eq_count(e, n);
+            }
+            for (k, band) in e.bands.iter_mut().filter(|b| b.used).take(RACK_EQ_BANDS).enumerate() {
+                pick!(w, SHAPE_NAMES[k], FilterShape, band.shape);
+            }
+            pick!(w, "Character", Character, e.character);
+            w.switch("Auto gain", &mut e.auto_gain);
+        }
+        Builtin::Multiband(m) => {
+            let used = m.bands.iter().filter(|b| b.used).count();
+            let n = w.count("Bands", &COUNTS[..MB_BANDS], used);
+            if n != used {
+                mb_count(m, n);
+            }
+            for (k, band) in m.bands.iter_mut().filter(|b| b.used).enumerate() {
+                pick!(w, MODE_NAMES[k], DynamicsMode, band.mode);
+            }
+        }
         Builtin::Compressor(c) => {
             pick!(w, "Style", CompressorStyle, c.style);
             pick!(w, "Placement", Placement, c.placement);
@@ -99,6 +170,15 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
 }
 
 impl Builtin {
+    /// Give an EQ or multiband with no bands three, as a rack does when adding one.
+    pub fn seed(&mut self) {
+        match self {
+            Builtin::Eq(e) if !e.bands.iter().any(|b| b.used) => eq_count(e, 3),
+            Builtin::Multiband(m) if !m.bands.iter().any(|b| b.used) => mb_count(m, 3),
+            _ => {}
+        }
+    }
+
     /// Its choices and switches, in a fixed order.
     pub fn settings(&self) -> Vec<Setting> {
         let mut out = Vec::new();
@@ -130,5 +210,29 @@ mod tests {
         f.set_setting(0, 99);
         assert_eq!(f.settings()[0].at, FilterKind::ALL.len() - 1, "out of range clamps");
         assert!(Builtin::new("Chorus").unwrap().settings().is_empty());
+    }
+
+    #[test]
+    fn a_rack_eq_and_multiband_choose_how_many_bands() {
+        let mut e = Builtin::new("EQ").unwrap();
+        e.seed();
+        let s = e.settings();
+        assert_eq!((s[0].name, s[0].at, s[1].name), ("Bands", 2, "Shape 1"));
+        e.set_setting(0, 4);
+        let Builtin::Eq(q) = &e else { panic!() };
+        assert_eq!(q.bands.iter().filter(|b| b.used).count(), 5);
+        e.set_setting(0, 0);
+        let Builtin::Eq(q) = &e else { panic!() };
+        assert_eq!(q.bands.iter().filter(|b| b.used).map(|b| b.freq).collect::<Vec<_>>(), [100.0]);
+        let mut m = Builtin::new("Multiband").unwrap();
+        m.seed();
+        let Builtin::Multiband(b) = &m else { panic!() };
+        let used: Vec<_> = b.bands.iter().filter(|b| b.used).collect();
+        assert_eq!(used.len(), 3);
+        assert!(used.windows(2).all(|w| (w[0].high - w[1].low).abs() < 1e-3), "the bands meet");
+        m.set_setting(0, 5);
+        m.set_setting(6, 1);
+        let Builtin::Multiband(b) = &m else { panic!() };
+        assert_eq!((b.bands.iter().filter(|b| b.used).count(), b.bands[5].mode, b.bands[5].high), (6, DynamicsMode::Expand, 30_000.0));
     }
 }

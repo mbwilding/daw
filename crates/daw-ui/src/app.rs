@@ -1323,9 +1323,14 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.connect(ModSource::Lfo(0), (OSC_START + OSC_POSITION) as u16, 0.3);
     syn.connect(ModSource::Macro(0), (FILTER_START + FILTER_PARAMS + FILTER_CUTOFF) as u16, 0.4);
     syn.connect(ModSource::Velocity, (OSC_START + 1) as u16, 0.2);
-    let rack = |kind: &str| RackFx { on: true, fx: daw_core::fx::Builtin::new(kind).unwrap() };
+    let rack = |kind: &str| {
+        let mut fx = daw_core::fx::Builtin::new(kind).unwrap();
+        fx.seed();
+        RackFx { on: true, fx }
+    };
     syn.effects.racks[0] = vec![rack("Saturation"), rack("Chorus"), rack("Delay"), rack("Reverb")];
     syn.effects.racks[1] = vec![rack("Phaser"), rack("Compressor")];
+    syn.effects.racks[2] = vec![rack("EQ"), rack("Multiband")];
     syn.effects.outs = [Bus::Main, Bus::Bus1, Bus::Main];
     syn.connect(ModSource::Lfo(0), rack_target(0, 2, 8), 0.3);
     syn.arp = Arp { on: true, mode: ArpMode::UpDown, octaves: 2, ..Arp::default() };
@@ -1703,6 +1708,14 @@ pub fn run(options: Options) {
             ("synthesiser", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sound)),
             ("synthesiser-matrix", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Matrix)),
             ("synthesiser-effects", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Effects)),
+            ("synthesiser-rack-eq", |s| {
+                synth_scene(s, crate::views::synthesiser::SynthTab::Effects);
+                s.synth_fx = Some((2, 0));
+            }),
+            ("synthesiser-rack-mb", |s| {
+                synth_scene(s, crate::views::synthesiser::SynthTab::Effects);
+                s.synth_fx = Some((2, 1));
+            }),
             ("synthesiser-voicing", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Voicing)),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
             ("fx-chorus", |s| builtin_scene(s, "Chorus")),
