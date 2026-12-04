@@ -469,38 +469,6 @@ pub(crate) fn tanh(x: f32) -> f32 {
     (p / q).clamp(-1.0, 1.0)
 }
 
-#[derive(Default)]
-pub struct Saturation {
-    drive: f32,
-    tilt: f32,
-    mix: f32,
-    out: f32,
-    lp: f32,
-    low: [f32; 2],
-}
-
-impl Saturation {
-    pub fn configure(&mut self, s: &fx::Saturation, rate: f32) {
-        self.drive = db(s.drive_db);
-        self.tilt = (s.tone - 0.5) * 0.8;
-        self.mix = s.mix;
-        self.out = db(s.output_db);
-        self.lp = 1.0 - (-std::f32::consts::TAU * 1000.0 / rate).exp();
-    }
-
-    pub fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.as_chunks_mut::<2>().0 {
-            for (c, x) in frame.iter_mut().enumerate() {
-                let y = tanh(*x * self.drive);
-                self.low[c] += self.lp * (y - self.low[c]);
-                let high = y - self.low[c];
-                let toned = self.low[c] * (1.0 - self.tilt) + high * (1.0 + self.tilt);
-                *x = (*x * (1.0 - self.mix) + toned * self.mix) * self.out;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,15 +676,5 @@ mod tests {
         l.process(&mut buf);
         let lsb = 2f32.powi(-15);
         assert!(buf.iter().all(|v| ((v / lsb) - (v / lsb).round()).abs() < 1e-3));
-    }
-
-    #[test]
-    fn saturation_rounds_peaks_off() {
-        let mut s = Saturation::default();
-        s.configure(&fx::Saturation { drive_db: 24.0, ..Default::default() }, RATE);
-        let mut buf = sine(100.0, 1.0, 4800);
-        s.process(&mut buf);
-        assert!(peak(&buf) <= 1.001);
-        assert!(rms(&buf) > 0.85, "driven hard, a sine is nearly square");
     }
 }

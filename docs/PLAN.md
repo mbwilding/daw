@@ -308,6 +308,7 @@ The saturation grows to the depth of FabFilter Saturn, in its own look and under
 * Its editor: crossovers dragged over the live spectrum, each band's drive a handle dragged up and down, the selected band's curve beside the display, and the same mode bar, cards, hold to listen, wheel and keys as the other editors.
 * Gain staging: an input gain on the EQ, multiband, compressor, gate and saturation, and an output gain on the gate, so no editor ends on a lone dial. Gain moves ramp across a block so automating them doesn't click.
 * Exit: an old saturation loads as one smooth band and sounds as before, new parameters come after the old ones, and every new control is in the `edit` schema.
+* Status: done. `daw-dsp`'s `saturate` runs the multiband's crossover tree at the oversampled rate, each band bending its part by its style (`transfer` gives the same curves to the editor) before its dynamics, tone, mix and level, then the old tilt and mix over the whole, so one smooth band matches the old saturation sample for sample. Band parameters come after the old five; oversampling is part of `Builtin::layout`. The host applies the input gains and the gate's output gain around each effect, ramped across the block. Saturn's modulation sources are left out.
 
 ## Risks
 

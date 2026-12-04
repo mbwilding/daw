@@ -370,6 +370,20 @@ impl Banded for EqBand {
     }
 }
 
+impl Banded for fx::SatBand {
+    fn on(&mut self) -> &mut bool {
+        &mut self.on
+    }
+
+    fn solo(&mut self) -> &mut bool {
+        &mut self.solo
+    }
+
+    fn placement(&mut self) -> &mut Placement {
+        &mut self.placement
+    }
+}
+
 impl Banded for DynBand {
     fn on(&mut self) -> &mut bool {
         &mut self.on
@@ -523,7 +537,9 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
         labels.push(text(format!("−{v:.0}")).font(SCALE).color(GHOST()).absolute(w - 18.0, y(-v) + 2.0));
         v += step;
     }
-    grid = grid.rect([0.0, h / 2.0, w, 1.0], fg(0.09));
+    if step.is_finite() {
+        grid = grid.rect([0.0, h / 2.0, w, 1.0], fg(0.09));
+    }
     let uniforms = s.lives.fx_curve.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
     let spectrum = el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms));
     el().key(key)

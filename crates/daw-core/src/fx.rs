@@ -396,7 +396,8 @@ impl MbPhase {
     }
 }
 
-/// How many times faster than the sample rate the limiter works, to catch what lies between.
+/// How many times faster than the sample rate an effect works, to catch what lies between and
+/// keep what it adds above the top from folding back down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Oversampling {
@@ -983,6 +984,113 @@ impl Default for Limiter {
     }
 }
 
+pub const SAT_BANDS: usize = 6;
+
+/// How a saturation band bends its sound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SatStyle {
+    /// A smooth, even curve, the same on both sides.
+    #[default]
+    Smooth,
+    WarmTube,
+    CleanTube,
+    Tape,
+    Transformer,
+    Amp,
+    HardClip,
+    Foldback,
+    Rectify,
+    BitCrush,
+    Decimate,
+}
+
+impl SatStyle {
+    pub const ALL: [SatStyle; 11] = [
+        SatStyle::Smooth,
+        SatStyle::WarmTube,
+        SatStyle::CleanTube,
+        SatStyle::Tape,
+        SatStyle::Transformer,
+        SatStyle::Amp,
+        SatStyle::HardClip,
+        SatStyle::Foldback,
+        SatStyle::Rectify,
+        SatStyle::BitCrush,
+        SatStyle::Decimate,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SatStyle::Smooth => "Smooth",
+            SatStyle::WarmTube => "Warm tube",
+            SatStyle::CleanTube => "Clean tube",
+            SatStyle::Tape => "Tape",
+            SatStyle::Transformer => "Transformer",
+            SatStyle::Amp => "Amp",
+            SatStyle::HardClip => "Hard clip",
+            SatStyle::Foldback => "Foldback",
+            SatStyle::Rectify => "Rectify",
+            SatStyle::BitCrush => "Bit crush",
+            SatStyle::Decimate => "Decimate",
+        }
+    }
+}
+
+/// One band of the saturation: the part of the sound from its low edge up to the next band's.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SatBand {
+    #[serde(skip)]
+    pub used: bool,
+    pub on: bool,
+    #[serde(default)]
+    pub style: SatStyle,
+    /// Where the band starts. The lowest band reaches to the bottom whatever this says.
+    pub low: f32,
+    /// Added to the saturation's own drive.
+    pub drive_db: f32,
+    /// Below 0 turns the band's loud parts down as it saturates, squashing it; above 0 turns
+    /// its quiet parts down, widening it.
+    #[serde(default)]
+    pub dynamics: f32,
+    /// Below 0 darker, above brighter.
+    #[serde(default)]
+    pub tone: f32,
+    #[serde(default = "one")]
+    pub mix: f32,
+    #[serde(default)]
+    pub level_db: f32,
+    #[serde(default)]
+    pub placement: Placement,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub solo: bool,
+}
+
+impl Default for SatBand {
+    fn default() -> Self {
+        SatBand { used: false, on: true, style: SatStyle::Smooth, low: 10.0, drive_db: 0.0, dynamics: 0.0, tone: 0.0, mix: 1.0, level_db: 0.0, placement: Placement::Stereo, solo: false }
+    }
+}
+
+impl Slot for SatBand {
+    fn used(&self) -> bool {
+        self.used
+    }
+
+    fn mark(&mut self) {
+        self.used = true;
+    }
+}
+
+fn first_band() -> [SatBand; SAT_BANDS] {
+    let mut bands = [SatBand::default(); SAT_BANDS];
+    bands[0].used = true;
+    bands
+}
+
+/// Multiband saturation: up to six bands split by crossovers, each with its own style, drive,
+/// dynamics, tone, mix and level, then a tilt and mix for the whole. A saturation saved before
+/// it had bands loads as one smooth band and sounds the same.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Saturation {
     pub drive_db: f32,
@@ -992,11 +1100,69 @@ pub struct Saturation {
     pub output_db: f32,
     #[serde(default)]
     pub input_db: f32,
+    #[serde(with = "placed", default = "first_band")]
+    #[schemars(with = "Vec<placed::Placed<SatBand>>")]
+    pub bands: [SatBand; SAT_BANDS],
+    #[serde(default)]
+    pub oversampling: Oversampling,
 }
 
 impl Default for Saturation {
     fn default() -> Self {
-        Saturation { drive_db: 9.0, tone: 0.5, mix: 1.0, output_db: 0.0, input_db: 0.0 }
+        Saturation { drive_db: 9.0, tone: 0.5, mix: 1.0, output_db: 0.0, input_db: 0.0, bands: first_band(), oversampling: Oversampling::Off }
+    }
+}
+
+impl Saturation {
+    /// The bands in play, low to high: each one's index and the edges of its part of the sound,
+    /// the lowest starting at 0 Hz and the highest ending at infinity.
+    pub fn spans(&self) -> ([(usize, f32, f32); SAT_BANDS], usize) {
+        let mut out = [(0, 0.0, f32::INFINITY); SAT_BANDS];
+        let mut n = 0;
+        for (i, b) in self.bands.iter().enumerate().filter(|(_, b)| b.used) {
+            out[n] = (i, b.low, f32::INFINITY);
+            n += 1;
+        }
+        out[..n].sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        for k in 0..n {
+            if k == 0 {
+                out[k].1 = 0.0;
+            }
+            out[k].2 = if k + 1 < n { out[k + 1].1 } else { f32::INFINITY };
+        }
+        (out, n)
+    }
+
+    /// The band whose part of the sound holds `freq`.
+    pub fn band_at(&self, freq: f32) -> Option<usize> {
+        let (spans, n) = self.spans();
+        spans[..n].iter().find(|s| freq >= s.1 && freq < s.2).map(|s| s.0)
+    }
+
+    /// Split the band holding `freq` there, the new upper part starting as a copy of it.
+    pub fn add(&mut self, freq: f32) -> Option<usize> {
+        let free = self.bands.iter().position(|b| !b.used)?;
+        let owner = self.band_at(freq)?;
+        self.bands[free] = SatBand { low: freq.clamp(20.0, 20_000.0), solo: false, ..self.bands[owner] };
+        Some(free)
+    }
+
+    /// Remove a band, its part going to the band below, or above for the lowest. The last band
+    /// stays.
+    pub fn remove(&mut self, i: usize) {
+        let (spans, n) = self.spans();
+        if n <= 1 || !self.bands[i].used {
+            return;
+        }
+        if spans[0].0 == i {
+            let next = spans[1].0;
+            self.bands[next].low = self.bands[i].low;
+        }
+        self.bands[i] = SatBand::default();
+    }
+
+    pub fn soloed(&self) -> Option<usize> {
+        self.bands.iter().position(|b| b.used && b.on && b.solo)
     }
 }
 
@@ -1121,7 +1287,19 @@ const DE_ESSER: [Param; 7] = [
     LINK,
     p("Release", 5.0, 500.0, 60.0, Unit::Ms, true),
 ];
-const SATURATION: [Param; 5] = [p("Drive", 0.0, 36.0, 9.0, Unit::Db, false), p("Tone", 0.0, 1.0, 0.5, Unit::Percent, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), p("Output", -24.0, 12.0, 0.0, Unit::Db, false), INPUT];
+const SAT_BAND: [Param; 6] = [
+    p("Drive", -12.0, 36.0, 0.0, Unit::Db, false),
+    p("Dynamics", -1.0, 1.0, 0.0, Unit::Percent, false),
+    p("Tone", -1.0, 1.0, 0.0, Unit::Percent, false),
+    p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false),
+    p("Level", -24.0, 24.0, 0.0, Unit::Db, false),
+    p("Low", 10.0, 30_000.0, 10.0, Unit::Hz, true),
+];
+static SATURATION: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
+    let mut v = vec![p("Drive", 0.0, 36.0, 9.0, Unit::Db, false), p("Tone", 0.0, 1.0, 0.5, Unit::Percent, false), p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false), p("Output", -24.0, 12.0, 0.0, Unit::Db, false), INPUT];
+    v.extend(banded(SAT_BANDS, &SAT_BAND, &[]));
+    v
+});
 
 impl Builtin {
     pub const KINDS: [&'static str; 9] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation", "De-esser"];
@@ -1173,6 +1351,7 @@ impl Builtin {
             Builtin::Eq(e) => e.phase as u32 | (e.resolution as u32) << 2 | (e.spectral() as u32) << 5,
             Builtin::Multiband(m) => m.phase as u32 | (m.resolution as u32) << 2,
             Builtin::Limiter(l) => l.true_peak as u32 | (l.oversampling as u32) << 1,
+            Builtin::Saturation(s) => s.oversampling as u32,
             _ => 0,
         }
     }
@@ -1283,7 +1462,13 @@ impl Builtin {
             Builtin::Delay(d) => [&mut d.beats, &mut d.feedback, &mut d.tone, &mut d.mix, &mut d.ping_pong].into_iter().nth(i),
             Builtin::Reverb(r) => [&mut r.size, &mut r.damping, &mut r.predelay_ms, &mut r.width, &mut r.mix].into_iter().nth(i),
             Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link].into_iter().nth(i),
-            Builtin::Saturation(s) => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db, &mut s.input_db].into_iter().nth(i),
+            Builtin::Saturation(s) => match i.checked_sub(5) {
+                None => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db, &mut s.input_db].into_iter().nth(i),
+                Some(j) => {
+                    let b = s.bands.get_mut(j / 6)?;
+                    [&mut b.drive_db, &mut b.dynamics, &mut b.tone, &mut b.mix, &mut b.level_db, &mut b.low].into_iter().nth(j % 6)
+                }
+            },
             Builtin::DeEsser(d) => [&mut d.threshold_db, &mut d.range_db, &mut d.low_hz, &mut d.high_hz, &mut d.lookahead_ms, &mut d.link, &mut d.release_ms].into_iter().nth(i),
         }
     }
@@ -1345,6 +1530,33 @@ mod tests {
         let old = "!Limiter\ngain_db: 3.0\nceiling_db: -1.0\nrelease_ms: 50.0\n";
         let Builtin::Limiter(l) = serde_yaml_ng::from_str::<Builtin>(old).unwrap() else { panic!() };
         assert_eq!(l.lookahead_ms, 1.5);
+    }
+
+    #[test]
+    fn an_old_saturation_is_one_smooth_band_and_bands_split_and_merge() {
+        let old = "!Saturation
+drive_db: 12.0
+tone: 0.5
+mix: 1.0
+output_db: 0.0
+";
+        let Builtin::Saturation(mut s) = serde_yaml_ng::from_str::<Builtin>(old).unwrap() else { panic!() };
+        assert_eq!(s.spans().1, 1);
+        assert_eq!(s.bands[0].style, SatStyle::Smooth);
+        assert_eq!((s.bands[0].drive_db, s.bands[0].mix, s.bands[0].level_db), (0.0, 1.0, 0.0));
+        let mid = s.add(1000.0).unwrap();
+        let top = s.add(5000.0).unwrap();
+        assert_eq!(s.band_at(50.0), Some(0));
+        assert_eq!(s.band_at(2000.0), Some(mid));
+        assert_eq!(s.band_at(10_000.0), Some(top));
+        let text = crate::yaml::to_string(&Builtin::Saturation(s)).unwrap();
+        let Builtin::Saturation(back) = serde_yaml_ng::from_str::<Builtin>(&text).unwrap() else { panic!() };
+        assert_eq!(back, s);
+        s.remove(0);
+        assert_eq!(s.band_at(50.0), Some(mid), "the lowest band's part goes to the next");
+        s.remove(mid);
+        s.remove(top);
+        assert_eq!(s.spans().1, 1, "the last band stays");
     }
 
     #[test]

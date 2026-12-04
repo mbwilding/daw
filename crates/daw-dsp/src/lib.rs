@@ -12,6 +12,7 @@ mod fir;
 mod mbphase;
 mod multiband;
 mod oversample;
+mod saturate;
 mod space;
 mod spectral;
 
@@ -19,6 +20,7 @@ use daw_core::fx::Builtin;
 
 pub use biquad::{Biquad, band_response, eq_response};
 pub use multiband::regions;
+pub use saturate::transfer;
 pub use dynamics::compression_db;
 pub use detect::TruePeak;
 pub use space::{reverb_damping, reverb_decay, reverb_size};
@@ -61,7 +63,7 @@ enum Kind {
     Delay(space::Delay),
     Reverb(Box<space::Reverb>),
     Limiter(Box<dynamics::Limiter>),
-    Saturation(dynamics::Saturation),
+    Saturation(Box<saturate::SaturationFx>),
     DeEsser(Box<deesser::DeEsserFx>),
 }
 
@@ -75,7 +77,7 @@ impl Fx {
             Builtin::Delay(_) => Kind::Delay(space::Delay::new(rate, bpm)),
             Builtin::Reverb(_) => Kind::Reverb(Box::new(space::Reverb::new(rate))),
             Builtin::Limiter(l) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate, l.oversampling))),
-            Builtin::Saturation(_) => Kind::Saturation(dynamics::Saturation::default()),
+            Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
         };
         let (input, output) = settings.gains();
@@ -167,6 +169,7 @@ impl Fx {
             Kind::Gate(k) => k.latency(),
             Kind::Multiband(k) => k.latency(),
             Kind::DeEsser(k) => k.latency(),
+            Kind::Saturation(k) => k.latency(),
             _ => 0,
         }
     }

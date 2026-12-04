@@ -54,6 +54,8 @@ pub struct State {
     pub fx_listen: Option<daw_core::Edit>,
     pub mb_band: Option<usize>,
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
+    pub sat_band: Option<usize>,
+    pub sat_grab: Option<crate::views::saturation::SatGrab>,
     pub selected: Option<TrackId>,
     pub renaming: Option<TrackId>,
     pub rename: TextEdit,
@@ -211,6 +213,8 @@ impl State {
             fx_listen: None,
             mb_band: None,
             mb_grab: None,
+            sat_band: None,
+            sat_grab: None,
             selected: None,
             renaming: None,
             rename: TextEdit::new(""),
@@ -1204,6 +1208,7 @@ fn builtin_scene(s: &mut State, kind: &str) {
     s.selected = Some(id);
     s.add_fx(Some(id), kind);
     s.dock = Dock::Fx;
+    s.settings.sizes.dock.insert(Dock::Fx, 520.0);
     s.fx_focus = Some(0);
     for k in 0..200 {
         let t = k as f32 / 20.0;
@@ -1495,7 +1500,22 @@ pub fn run(options: Options) {
             ("fx-compressor", |s| builtin_scene(s, "Compressor")),
             ("fx-gate", |s| builtin_scene(s, "Gate")),
             ("fx-limiter", |s| builtin_scene(s, "Limiter")),
-            ("fx-saturation", |s| builtin_scene(s, "Saturation")),
+            ("fx-saturation", |s| {
+                builtin_scene(s, "Saturation");
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Saturation(m)) = fx[0].builtin.as_mut() {
+                    use daw_core::fx::SatStyle;
+                    m.drive_db = 0.0;
+                    m.bands[0] = daw_core::fx::SatBand { style: SatStyle::Transformer, drive_db: 9.0, ..m.bands[0] };
+                    let mid = m.add(220.0).unwrap();
+                    m.bands[mid] = daw_core::fx::SatBand { style: SatStyle::WarmTube, drive_db: 14.0, dynamics: -0.3, ..m.bands[mid] };
+                    let top = m.add(3500.0).unwrap();
+                    m.bands[top] = daw_core::fx::SatBand { style: SatStyle::Tape, drive_db: 6.0, tone: 0.3, mix: 0.7, ..m.bands[top] };
+                    s.sat_band = Some(mid);
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+            }),
             ("fx-delay", |s| builtin_scene(s, "Delay")),
             ("fx-reverb", |s| builtin_scene(s, "Reverb")),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),

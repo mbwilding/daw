@@ -10,7 +10,7 @@ use daw_core::fx::{DynBand, MB_BANDS, MbPhase, Multiband, Placement};
 use std::f32::consts::FRAC_1_SQRT_2;
 
 const EDGES: usize = 2 * MB_BANDS;
-const SEGMENTS: usize = EDGES + 1;
+pub(crate) const SEGMENTS: usize = EDGES + 1;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Band {
@@ -40,7 +40,7 @@ impl Band {
 
 /// Splits a signal into the segments between the crossover edges.
 #[derive(Clone)]
-struct Splitter {
+pub(crate) struct Splitter {
     /// Two low passes then two high passes per edge.
     splits: [[Biquad; 4]; EDGES],
     /// For each segment, the allpass of every edge above it.
@@ -55,7 +55,7 @@ impl Default for Splitter {
 }
 
 impl Splitter {
-    fn configure(&mut self, edges: &[f32], rate: f32) {
+    pub(crate) fn configure(&mut self, edges: &[f32], rate: f32) {
         for (k, &f) in edges.iter().enumerate() {
             let [a, b, c, d] = &mut self.splits[k];
             a.set(Shape::LowPass, f, FRAC_1_SQRT_2, 0.0, rate);
@@ -74,7 +74,7 @@ impl Splitter {
     }
 
     #[inline]
-    fn split(&mut self, f: [f32; 2], out: &mut [[f32; 2]; SEGMENTS]) {
+    pub(crate) fn split(&mut self, f: [f32; 2], out: &mut [[f32; 2]; SEGMENTS]) {
         let n = self.edges;
         let mut rest = f;
         for (k, seg_out) in out.iter_mut().enumerate().take(n + 1) {
