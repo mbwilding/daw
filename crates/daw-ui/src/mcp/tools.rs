@@ -473,6 +473,7 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
         }
         Ran::Ui(Ui::Open | Ui::SaveAs | Ui::Render) => return Err("this asks for a file: use the file tool with a path".into()),
         Ran::Ui(Ui::Rename(_)) => return Err("use edit with Rename".into()),
+        Ran::Ui(Ui::RenameItem(_)) => return Err("use edit with SetItem, changing the active take's name".into()),
         Ran::Ui(Ui::Float(p)) => s.toggle_float(p, cx.tx.as_deref_mut()),
         Ran::Ui(Ui::Layout(i)) => s.apply_saved_layout(i, cx.tx.as_deref_mut())?,
         Ran::Ui(Ui::LayoutReset) => s.reset_layout(cx.tx.as_deref_mut()),

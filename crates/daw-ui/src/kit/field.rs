@@ -25,3 +25,8 @@ pub fn plain<S: 'static>(key: &str, edit: &TextEdit, label: &str, access: for<'a
 pub fn inline<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
     text_input(edit, NAME).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT()).px(6.0).py(3.0).radius(6.0).fill(WELL()).border(1.0, CYAN().alpha(0.6)).on_edit(access)
 }
+
+/// `inline` small enough for an item's title bar.
+pub fn inline_small<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
+    text_input(edit, TINY).key(key).single_line().grow(1.0).min_w(0.0).h(16.0).color(TEXT()).px(4.0).radius(4.0).fill(WELL()).border(1.0, CYAN().alpha(0.6)).on_edit(access)
+}

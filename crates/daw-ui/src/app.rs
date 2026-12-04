@@ -94,6 +94,8 @@ pub struct State {
     /// Where each selected track's fader or pan started, while one of them is being moved.
     pub mix_from: Vec<(TrackId, f32)>,
     pub renaming: Option<TrackId>,
+    /// The item whose name is being edited in its title bar, in `rename`.
+    pub renaming_item: Option<ItemRef>,
     pub rename: TextEdit,
     pub save_dialog: Option<views::save::SaveDialog>,
     pub render_dialog: Option<views::render::RenderDialog>,
@@ -288,6 +290,7 @@ impl State {
             sat_grab: None,
             selected: None,
             renaming: None,
+            renaming_item: None,
             rename: TextEdit::new(""),
             save_dialog: None,
             render_dialog: None,
@@ -849,6 +852,7 @@ impl State {
         self.history = History::default();
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
+        self.renaming_item = None;
         self.item = None;
         self.item_drag = None;
         self.selection = None;
@@ -1221,7 +1225,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.actions.is_none()
         && s.custom.is_none()
-        && !(s.renaming.is_some() && e.key == Key::Enter)
+        && !((s.renaming.is_some() || s.renaming_item.is_some()) && e.key == Key::Enter)
         && let Some(id) = crate::keys::find(&s.settings, e, tx)
     {
         views::menus::pick(s, &id, tx);
@@ -1477,6 +1481,13 @@ pub fn run(options: Options) {
             ("stereo", |s| {
                 crate::demo::items(s);
                 crate::demo::stereo(s);
+            }),
+            ("item-rename", |s| {
+                crate::demo::items(s);
+                let r = crate::media::ItemRef { track: s.project.tracks[2].id, index: 0 };
+                s.item = Some(r);
+                s.renaming_item = Some(r);
+                s.rename = TextEdit::new("Pad swell".to_string());
             }),
             ("copy-drag", |s| {
                 crate::demo::items(s);

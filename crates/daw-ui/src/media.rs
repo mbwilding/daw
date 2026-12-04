@@ -150,6 +150,29 @@ impl State {
         }
     }
 
+    /// Edit item `r`'s name, its playing take's, in its title bar.
+    pub fn start_item_rename(&mut self, r: ItemRef, tx: &mut rune_ui::Tx) {
+        if let Some(name) = self.item(r).and_then(|i| i.take()).map(|t| t.name.clone()) {
+            self.item = Some(r);
+            self.rename = rune_ui::TextEdit::new(name);
+            self.renaming_item = Some(r);
+            tx.focus("rename-item", false);
+        }
+    }
+
+    pub fn finish_item_rename(&mut self) {
+        if let Some(r) = self.renaming_item.take() {
+            let name = self.rename.text.trim().to_string();
+            if self.item(r).and_then(|i| i.take()).is_some_and(|t| t.name != name) {
+                self.change_item("Rename item", r, |i| {
+                    if let Some(t) = i.takes.get_mut(i.active_take) {
+                        t.name = name;
+                    }
+                });
+            }
+        }
+    }
+
     /// How many channels item `r`'s audio file has, or 0 while it loads or for MIDI.
     pub fn source_channels(&self, r: ItemRef) -> usize {
         self.item(r).and_then(Item::audio_path).and_then(|p| self.media.get(p)).map_or(0, |c| c.source_channels)

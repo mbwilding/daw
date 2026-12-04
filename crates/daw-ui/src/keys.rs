@@ -36,6 +36,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("go-end", &["end"]),
     ("delete-selected", &["delete", "backspace"]),
     ("item-duplicate", &["mod+d"]),
+    ("item-rename", &["f2"]),
     ("item-duplicate-pooled", &["mod+shift+d"]),
     ("goto-marker-1", &["1"]),
     ("goto-marker-2", &["2"]),

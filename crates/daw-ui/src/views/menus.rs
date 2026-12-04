@@ -147,6 +147,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" })))
             .item(keyed(s, item("clear-selection", "Clear time selection")).enabled(s.selection.is_some()))
             .item(keyed(s, item("delete-selected", "Delete selected item or track")).enabled(s.item.is_some() || has))
+            .item(keyed(s, item("item-rename", "Rename item…")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate", "Duplicate item")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate-pooled", "Duplicate item, pooled")).enabled(s.item.is_some()))
             .separator()
@@ -362,6 +363,7 @@ pub enum Cmd {
     ScriptFolder,
     TakeEnvelope,
     Explode,
+    RenameItem,
     MacroRemove(String),
     PaletteNew,
     PaletteFolder,
@@ -480,6 +482,7 @@ impl Cmd {
             }
             "take-envelope" => Cmd::TakeEnvelope,
             "explode" => Cmd::Explode,
+            "item-rename" => Cmd::RenameItem,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
             m if m.starts_with("macro:") => Cmd::Macro(m[6..].to_string()),
             "palette-none" => Cmd::Palette(None),
@@ -544,6 +547,7 @@ pub enum Ui {
     Render,
     Quit,
     Rename(daw_core::TrackId),
+    RenameItem(crate::media::ItemRef),
     Instant,
     Float(Dock),
     /// Take the window full screen, or bring it back.
@@ -788,6 +792,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::TakeEnvelope => s.toggle_take_envelope(),
+        Cmd::RenameItem => {
+            if let Some(r) = s.item.filter(|&r| s.item(r).is_some()) {
+                return Ran::Ui(Ui::RenameItem(r));
+            }
+        }
         Cmd::Explode => {
             if let Some(r) = s.item {
                 s.explode_or_say(r);
@@ -882,6 +891,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Render => s.render(tx),
         Ui::Quit => tx.quit(),
         Ui::Rename(id) => s.start_rename(id, tx),
+        Ui::RenameItem(r) => s.start_item_rename(r, tx),
         Ui::Instant => tx.instant(),
         Ui::Float(p) => s.toggle_float(p, Some(tx)),
         Ui::FullScreen(on) => tx.set_full_screen(on),

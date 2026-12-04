@@ -218,7 +218,17 @@ impl State {
         item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression }, volume: None }).collect();
         item.active_take = item.takes.len() - 1;
         let Some(item) = self.punched(item, rec) else { return Vec::new() };
-        rec.midi.iter().filter_map(|&track| self.layered(track, item.clone())).collect()
+        rec.midi
+            .iter()
+            .filter_map(|&track| {
+                let mut item = item.clone();
+                let name = self.project.track(track).map(|t| t.name.clone()).unwrap_or_default();
+                for take in &mut item.takes {
+                    take.name = name.clone();
+                }
+                self.layered(track, item)
+            })
+            .collect()
     }
 
     fn audio_edits(&mut self, list: Vec<Recording>, rate: f64, rec: &Rec) -> Vec<Edit> {
@@ -356,6 +366,26 @@ mod tests {
 
     fn take(path: &str, position: i64, length: i64, track: TrackId, files: usize) -> Recording {
         Recording { track, files: (0..files).map(|k| PathBuf::from(format!("{path}{k}.wav"))).collect(), position, length }
+    }
+
+    #[test]
+    fn recorded_midi_is_named_after_its_track_and_items_rename() {
+        let (mut s, id) = one_track();
+        s.edit("Name", Edit::Rename { id, name: "Keys".into() });
+        let r = Rec { midi: vec![id], from: 0.0, stopped_at: 48_000, events: vec![(0, [0x90, 60, 100]), (24_000, [0x80, 60, 0])], ..Default::default() };
+        let edits = s.midi_edits(&r, 48_000.0);
+        assert!(!edits.is_empty());
+        s.edit("Record", Edit::Batch(edits));
+        let item = &s.project.tracks[0].items[0];
+        assert_eq!(item.take().unwrap().name, "Keys");
+        let r = crate::media::ItemRef { track: id, index: 0 };
+        s.renaming_item = Some(r);
+        s.rename = rune_ui::TextEdit::new("  Hook  ".to_string());
+        s.finish_item_rename();
+        assert_eq!(s.item(r).unwrap().take().unwrap().name, "Hook");
+        assert_eq!(s.renaming_item, None);
+        s.undo();
+        assert_eq!(s.item(r).unwrap().take().unwrap().name, "Keys", "a rename undoes");
     }
 
     #[test]

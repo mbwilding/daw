@@ -899,7 +899,11 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
                 .gap(6.0)
                 .center_y()
                 .fill(color.alpha(if live { 0.85 } else { 0.35 }))
-                .child(text(name).font(TINY).color(INK()).truncate())
+                .child(if s.renaming_item == Some(r) {
+                    kit::field::inline_small("rename-item", &s.rename, |s: &mut State| &mut s.rename).on_submit(|s: &mut State, _| s.finish_item_rename()).on_escape(|s: &mut State, _| s.renaming_item = None)
+                } else {
+                    text(name).font(TINY).color(INK()).truncate()
+                })
                 .children(item.muted.then(|| text("M").font(TINY).color(INK()))),
         )
         .child(body)
@@ -911,10 +915,12 @@ fn item_el(s: &State, t: &Track, index: usize, audible: bool, rows: &[TrackId]) 
         .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, len_w(s, item.fade_in), w, rows)))
         .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, w - len_w(s, item.fade_out), w, rows)))
         .on_drag(drag_handler(r, DragMode::Move, rows_owned))
-        .on_double_press(move |s: &mut State| {
+        .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.item = Some(r);
             if is_midi {
                 s.show_dock(crate::app::Dock::Midi);
+            } else {
+                s.start_item_rename(r, tx);
             }
         })
         .on_secondary_press(move |s: &mut State, at, tx| item_menu(s, r, at, tx))
@@ -1330,6 +1336,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("add-take", browsed.as_ref().and_then(|p| p.file_name()).map_or("Add take from the browser".to_string(), |n| format!("Add {} as a take", n.to_string_lossy()))).enabled(browsed.is_some()))
         .item(PopupItem::new("delete-take", "Delete active take").enabled(item.takes.len() > 1));
     let menu = PopupMenu::new()
+        .item(PopupItem::new("rename", "Rename…    F2"))
         .item(PopupItem::new("edit-inline", "Edit notes in place    E").checked(s.piano.inline == Some(item.id)).enabled(item.notes().is_some()))
         .item(PopupItem::new("split", "Split at edit cursor"))
         .item(PopupItem::new("mute", "Mute").checked(item.muted))
@@ -1343,12 +1350,13 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .submenu("Colour", colours)
         .separator()
         .item(PopupItem::new("delete", "Delete"));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
+    tx.popup_menu(menu, at, move |s: &mut State, picked, ptx| match picked {
         Some("edit-inline") => {
             s.item = Some(r);
             s.toggle_inline();
         }
         Some("split") => s.split_at_cursor(),
+        Some("rename") => s.start_item_rename(r, ptx),
         Some("take-envelope") => {
             s.item = Some(r);
             s.toggle_take_envelope();
@@ -1527,7 +1535,7 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
         && rec.tracks.contains(&id)
     {
         let (x0, x1) = (pos_x(s, a), pos_x(s, b));
-        let label = if rec.looping.is_some() { "Recording takes" } else { "Recording" };
+        let label = format!("{} · {}", if rec.looping.is_some() { "Recording takes" } else { "Recording" }, t.name);
         let wave_h = base_h(t) - 4.0 - 24.0;
         l = l.child(exact(
             el()
