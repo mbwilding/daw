@@ -291,6 +291,16 @@ The built-ins grow to the depth of the FabFilter Pro range, in their own look: t
 * Exit: every editor is built from the shared components, each effect's new controls are reachable over MCP through the `edit` schema, and old projects open with their effects sounding as before.
 * Status: done. `daw-dsp`'s `detect` module holds the gain curve, envelope with hold and scaled release, key filter, detector, look-ahead delay and 4x oversampled true peak reader, and the compressor, gate, limiter, multiband, dynamic EQ bands and de-esser are built from them. The effect editors are built from `views::fxkit`: typed settings access, pickers, toggles, knob groups, band headers and menus shared by the EQ and multiband, band regions shared by the multiband and de-esser, and live gain bars. New settings are fields of the built-ins, so the `edit` schema carries them, and new parameters come after the old ones so saved automation keeps its targets; old projects load at the new defaults and the golden renders are unchanged. EQ match renders both sounds offline and fits up to eight bells, from the EQ's Match button or the `eq_match` tool. The watched effect's output has its own loudness meter, which the limiter shows. Stretch markers follow Reaper's look, colours and mouse modifiers. Tests pass on Windows and Linux.
 
+### Phase 10: Phase modes, oversampling, spectral dynamics and character
+The rest of what the Pro range does that Phase 9 left out.
+* One FFT convolution engine in `daw-dsp`, partitioned so its cost stays even from block to block, that the EQ and multiband share. Kernels change without clicks by crossfading.
+* EQ phase modes: zero latency (the filters as now), natural phase (the analogue filters' own magnitude and phase, with no cramping near the top) and linear phase at five resolutions. Dynamic bands, solo and auto gain work in every mode.
+* Multiband phase modes: the crossover as now, dynamic phase (bands at rest leave the sound untouched, with no phase shift) and linear phase.
+* Limiter oversampling at 2x to 32x, from a shared half band oversampler.
+* Spectral dynamics on EQ bands: a dynamic band can work on each frequency within it on its own, so only the loud parts of its region move.
+* EQ character: clean, subtle or warm saturation of what the bands change, stronger where they lift.
+* Exit: each mode and option is a field of its built-in, so the `edit` schema carries it; old projects open sounding as before; changing a mode that changes the latency rebuilds the graph so delay compensation follows.
+
 ## Risks
 
 | Risk | Mitigation |
