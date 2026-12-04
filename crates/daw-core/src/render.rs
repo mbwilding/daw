@@ -17,10 +17,9 @@ pub struct RenderSpec {
     /// master effects stay in.
     #[serde(default)]
     pub stems: Vec<TrackId>,
-    /// Stems go through the master's effects, fader and pan; off, they come out as the track
-    /// sends them to the master.
-    #[serde(default = "yes")]
-    pub stems_through_master: bool,
+    /// How much of the mix each stem keeps.
+    #[serde(default)]
+    pub stem_sound: StemSound,
     #[serde(default)]
     pub format: RenderFormat,
     /// Kbit/s for MP3, AAC, Ogg Vorbis and Opus; none takes the format's usual.
@@ -93,7 +92,7 @@ impl Default for RenderSpec {
             bounds: Bounds::Project,
             mix: true,
             stems: Vec::new(),
-            stems_through_master: true,
+            stem_sound: StemSound::default(),
             format: RenderFormat::default(),
             bitrate: None,
             rate: None,
@@ -119,6 +118,32 @@ impl RenderSpec {
     /// The bit rate lossy formats encode at.
     pub fn kbps(&self) -> u32 {
         self.bitrate.unwrap_or(self.format.default_kbps())
+    }
+}
+
+/// How much of the mix a stem keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StemSound {
+    /// The track soloed through its folder, sends and the master, as it sounds in the mix.
+    #[default]
+    ThroughMaster,
+    /// As the track reaches the master, leaving the master's effects, fader and pan out.
+    Track,
+    /// The track's items alone: no effects, fader, pan, sends, automation, folder or master.
+    /// An instrument still plays its notes, with nothing after it.
+    Raw,
+}
+
+impl StemSound {
+    pub const ALL: [StemSound; 3] = [StemSound::ThroughMaster, StemSound::Track, StemSound::Raw];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StemSound::ThroughMaster => "Through the master",
+            StemSound::Track => "Without the master",
+            StemSound::Raw => "Raw, no effects or mixing",
+        }
     }
 }
 
@@ -390,8 +415,8 @@ pub struct Job {
     pub solo: Option<TrackId>,
     /// The only item heard on the soloed track.
     pub item: Option<ItemId>,
-    /// The stem leaves the master's effects, fader and pan out.
-    pub pre_master: bool,
+    /// How much of the mix the stem keeps.
+    pub sound: StemSound,
 }
 
 impl Job {
@@ -405,10 +430,26 @@ impl Job {
                 }
             }
         }
-        if self.pre_master {
+        if self.solo.is_some() && self.sound != StemSound::ThroughMaster {
             p.master.fx.clear();
             p.master.volume_db = 0.0;
             p.master.pan = 0.0;
+        }
+        if let (Some(id), StemSound::Raw) = (self.solo, self.sound) {
+            p.tracks.retain(|t| t.id == id);
+            for t in &mut p.tracks {
+                t.parent = None;
+                t.sends.clear();
+                t.fx.retain(|s| s.plays_notes() && !s.bypass);
+                t.volume_db = 0.0;
+                t.pan = 0.0;
+                t.mute = false;
+                t.listen_mute = false;
+                t.automation.clear();
+                t.frozen = None;
+                t.output = None;
+                t.plugin_out = None;
+            }
         }
         p
     }
@@ -520,7 +561,7 @@ pub fn plan(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) ->
             let name = expand(&pattern, project, &names, jobs.len() + 1, stamp);
             let path = free(dir, &name, spec.format.extension(), &mut used, spec.keep_existing);
             let solo = track.as_ref().map(|t| t.2);
-            jobs.push(Job { path, start: *start, end: *end, solo, item: None, pre_master: solo.is_some() && !spec.stems_through_master });
+            jobs.push(Job { path, start: *start, end: *end, solo, item: None, sound: spec.stem_sound });
         }
     }
     Ok(jobs)
@@ -544,7 +585,7 @@ fn plan_items(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) 
         let names = Names { track: Some((&track.name, k + 1)), stem: false, region: None, item: Some(&take) };
         let name = expand(&pattern, project, &names, jobs.len() + 1, stamp);
         let path = free(dir, &name, spec.format.extension(), &mut used, spec.keep_existing);
-        jobs.push(Job { path, start: item.position, end: item.end(), solo: Some(track.id), item: Some(id), pre_master: false });
+        jobs.push(Job { path, start: item.position, end: item.end(), solo: Some(track.id), item: Some(id), sound: StemSound::ThroughMaster });
     }
     Ok(jobs)
 }
@@ -644,12 +685,34 @@ mod tests {
     fn a_stem_can_leave_the_master_out() {
         let mut p = project();
         p.master.volume_db = -6.0;
-        let spec = RenderSpec { mix: false, stems: vec![p.tracks[0].id], stems_through_master: false, ..Default::default() };
+        let spec = RenderSpec { mix: false, stems: vec![p.tracks[0].id], stem_sound: StemSound::Track, ..Default::default() };
         let job = &plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0];
         assert_eq!(job.project(&p).master.volume_db, 0.0);
-        let spec = RenderSpec { stems_through_master: true, ..spec };
+        let spec = RenderSpec { stem_sound: StemSound::ThroughMaster, ..spec };
         let job = &plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0];
         assert_eq!(job.project(&p).master.volume_db, -6.0);
+    }
+
+    #[test]
+    fn a_raw_stem_is_its_items_alone() {
+        let mut p = project();
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        p.tracks[1].parent = Some(a);
+        p.tracks[1].volume_db = -12.0;
+        p.tracks[1].pan = 0.5;
+        p.tracks[1].sends.push(crate::project::TrackSend::new(a));
+        p.tracks[1].fx.push(crate::FxSlot::builtin(crate::Builtin::new("Saturation").unwrap()));
+        p.tracks[1].fx.insert(0, crate::FxSlot::instrument(crate::Instrument::Synthesiser(Box::default())));
+        p.master.volume_db = -6.0;
+        let spec = RenderSpec { mix: false, stems: vec![b], stem_sound: StemSound::Raw, ..Default::default() };
+        let heard = plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0].project(&p);
+        assert_eq!(heard.tracks.len(), 1);
+        let t = &heard.tracks[0];
+        assert_eq!((t.id, t.parent, t.volume_db, t.pan, t.sends.len()), (b, None, 0.0, 0.0, 0));
+        assert_eq!(t.fx.len(), 1, "only the instrument stays");
+        assert!(t.fx[0].plays_notes());
+        assert_eq!(t.items, p.tracks[1].items, "items keep their own gain and fades");
+        assert_eq!(heard.master.volume_db, 0.0);
     }
 
     #[test]

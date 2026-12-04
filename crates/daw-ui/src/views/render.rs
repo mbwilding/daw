@@ -4,7 +4,7 @@ use crate::app::State;
 use crate::kit::{self, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::fx::Shaping;
-use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, WILDCARDS};
+use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, StemSound, WILDCARDS};
 use rune_ui::{El, FileDialogOptions, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
 
@@ -62,8 +62,11 @@ impl State {
         let mut spec = d.spec.clone();
         spec.stems = match d.stems {
             Stems::None => Vec::new(),
-            Stems::Selected => self.selected.into_iter().collect(),
-            Stems::All => self.project.tracks.iter().filter(|t| !t.items.is_empty() || self.project.is_folder(t.id)).map(|t| t.id).collect(),
+            Stems::Selected => self.selected_tracks(),
+            Stems::All => {
+                let raw = d.spec.stem_sound == StemSound::Raw;
+                self.project.tracks.iter().filter(|t| !t.items.is_empty() || (!raw && self.project.is_folder(t.id))).map(|t| t.id).collect()
+            }
         };
         spec.items = self.item.and_then(|r| self.item(r)).map(|i| i.id).into_iter().collect();
         let [title, artist, album, genre, year, comment] = self.render_tags.each_ref().map(|t| t.text.trim().to_string());
@@ -261,7 +264,13 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
             }
         })
     };
-    let selected = s.selected.and_then(|id| p.track(id)).map(|t| t.name.clone());
+    let picked = s.selected_tracks();
+    let selected = match picked.len() {
+        0 => "Selected tracks as stems".to_string(),
+        1 => p.track(picked[0]).map_or("Selected track as a stem".into(), |t| format!("{} as a stem", t.name)),
+        n => format!("{n} selected tracks as stems"),
+    };
+    let sounds: Vec<(String, String)> = StemSound::ALL.iter().map(|v| (format!("{v:?}"), v.label().to_string())).collect();
     let format = spec.format;
     let formats: Vec<(String, String)> = RenderFormat::ALL.iter().map(|f| (format!("{f:?}"), f.label().to_string())).collect();
     let tails: Vec<(String, String)> = TAILS.iter().map(|&t| (t.to_string(), secs(t))).collect();
@@ -473,9 +482,16 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
                         .child(label("Tracks"))
                         .child(toggle("render-mix", spec.mix, "Master mix", true, |d| d.spec.mix = !d.spec.mix))
                         .child(stem("render-stems-none", Stems::None, "No stems".into(), true))
-                        .child(stem("render-stems-selected", Stems::Selected, selected.map_or("Selected track as a stem".into(), |n| format!("{n} as a stem")), s.selected.is_some()))
+                        .child(stem("render-stems-selected", Stems::Selected, selected, !picked.is_empty()))
                         .child(stem("render-stems-all", Stems::All, "Every track as a stem".into(), !p.tracks.is_empty()))
-                        .child(toggle("render-through-master", spec.stems_through_master, "Stems through the master", d.stems != Stems::None, |d| d.spec.stems_through_master = !d.spec.stems_through_master)),
+                        .child(field_if("Stems", d.stems != Stems::None, {
+                            let p = picker_w("render-stem-sound", 200.0, spec.stem_sound.label().into(), sounds, format!("{:?}", spec.stem_sound), |d, id| {
+                                if let Some(v) = StemSound::ALL.into_iter().find(|v| format!("{v:?}") == id) {
+                                    d.spec.stem_sound = v;
+                                }
+                            });
+                            if d.stems != Stems::None { p } else { p.disabled(true) }
+                        }).pt(4.0)),
                 ),
         )
         .child(section("Output"))

@@ -455,6 +455,22 @@ mod tests {
         let stem = daw_media::decode(&dir.join(names[1]), rate).unwrap();
         assert!((0..stem.frames()).all(|f| stem.frame(f).unwrap()[0].abs() < 1e-4), "the empty track's stem is silent");
 
+        let peak = |path: &std::path::Path| {
+            let c = daw_media::decode(path, rate).unwrap();
+            (0..c.frames()).filter_map(|f| c.frame(f)).map(|f| f[0].abs()).fold(0.0f32, f32::max)
+        };
+        assert!(!call(&mut s, "edit", json!({ "edit": { "Volume": { "id": a, "db": -12.0 } } })).0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "MasterVolume": { "db": -6.0 } } })).0);
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Raw"), "mix": false, "stems": [a], "stem_sound": "raw", "format": "wav32", "tail": 0.0, "wait": true }));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Mixed"), "mix": false, "stems": [a], "format": "wav32", "tail": 0.0, "wait": true }));
+        assert!(!err, "{text}");
+        let (raw, mixed) = (peak(&dir.join("Raw - Track 1.wav")), peak(&dir.join("Mixed - Track 1.wav")));
+        assert!((raw - 0.25).abs() < 0.01, "a raw stem is the item as it is: {raw}");
+        assert!((mixed / raw - daw_core::mix::db_to_gain(-18.0)).abs() < 0.01, "a mixed stem keeps the fader and master: {mixed}");
+        assert!(!call(&mut s, "edit", json!({ "edit": { "Volume": { "id": a, "db": 0.0 } } })).0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "MasterVolume": { "db": 0.0 } } })).0);
+
         let wait = |s: &mut State| {
             while s.rendering.is_some() {
                 if !s.render_poll() {
