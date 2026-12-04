@@ -14,7 +14,7 @@ mod render;
 mod stream;
 
 pub use analyser::{Analysis, BANDS, average_spectrum, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
-pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
+pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
 pub use instrument::source_audio;
 pub use processor::{Feed, LiveMidi, Processor};
@@ -597,6 +597,24 @@ impl Engine {
         Some(done)
     }
 
+    /// Whether the device has settings of its own to open, as ASIO drivers do.
+    pub fn has_driver_panel(&self) -> bool {
+        self.info.host == "ASIO" && matches!(self.driver, Some(driver::Driver::Device(..)))
+    }
+
+    /// Open the device's own settings window.
+    pub fn driver_panel(&self) -> Result<(), String> {
+        if !self.has_driver_panel() {
+            return Err("the audio device has no settings of its own".into());
+        }
+        driver::asio_panel()
+    }
+
+    /// The device asked to be opened again, as ASIO drivers do after their settings change.
+    pub fn wants_reopen(&self) -> bool {
+        self.shared.reopen.load(Ordering::Relaxed)
+    }
+
     /// Blocks of input dropped because the disk fell behind, during this recording.
     /// Times the input device dropped samples during the last recording.
     pub fn dropouts(&self) -> u64 {
@@ -877,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn a_track_sent_to_outputs_three_and_four_skips_its_folder_and_the_master() {
+    fn a_track_sent_only_to_outputs_three_and_four_skips_its_folder_and_the_master() {
         let mut p = Project { metronome: false, ..Default::default() };
         let folder = p.new_track();
         let folder_id = folder.id;
@@ -885,7 +903,7 @@ mod tests {
         let mut t = p.new_track();
         t.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
         t.parent = Some(folder_id);
-        t.output = Some(1);
+        t.output = daw_core::Output { master: false, pairs: vec![1] };
         p.tracks.push(t);
         p.master.volume_db = -60.0;
         let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
@@ -923,6 +941,28 @@ mod tests {
         let pan = daw_core::mix::pan_gains(0.0)[0];
         assert!((at(1.5) - 0.25 * pan).abs() < 1e-3, "{}", at(1.5));
         assert!((at(2.5) / at(1.5) - daw_core::mix::db_to_gain(-6.0)).abs() < 1e-3, "{} {}", at(2.5), at(1.5));
+    }
+
+    #[test]
+    fn the_master_plays_to_the_pairs_it_names_and_a_track_can_also_play_straight_out() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
+        t.output = daw_core::Output { master: true, pairs: vec![0] };
+        p.tracks.push(t);
+        p.master.outputs = vec![1];
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(dc.clone()));
+        engine.play();
+        let mut out = vec![0.0f32; 4 * 4_800];
+        for _ in 0..3 {
+            proc.process(&mut out, 4);
+        }
+        let frame = &out[4 * 4_000..4 * 4_001];
+        let pan = daw_core::mix::pan_gains(0.0)[0];
+        assert!((frame[0] - 0.25 * pan).abs() < 1e-4, "the track goes straight to outputs 1 and 2: {frame:?}");
+        assert!((frame[2] - 0.25 * pan).abs() < 1e-4, "and through the master to 3 and 4: {frame:?}");
     }
 
     #[test]

@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+# ASIO on Windows builds against the Steinberg SDK that `cargo ffmpeg` puts in target/vcpkg.
+[package.metadata.vcpkg.target]
+x86_64-pc-windows-msvc = { triplet = "x64-windows-static-md", dependencies = ["asiosdk"] }
+
 [dependencies]
 assert_no_alloc.workspace = true
 cpal = "0.18"
@@ -18,3 +22,10 @@ midir = "0.11"
 rtrb.workspace = true
 rustfft.workspace = true
 triple_buffer = "9.0"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+cpal = { version = "0.18", features = ["asio"] }
+
+# Loads libjack when it's there, so it isn't needed to run.
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["jack"] }

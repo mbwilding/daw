@@ -55,6 +55,7 @@ pub(crate) struct Shared {
     pub stop: AtomicBool,
     pub awake: AtomicBool,
     pub reset_analysis: AtomicBool,
+    /// Frames the device asks for per callback.
     pub frames: AtomicU32,
     pub pos: AtomicI64,
     pub preview_at: AtomicUsize,
@@ -73,6 +74,8 @@ pub(crate) struct Shared {
     pub overruns: AtomicU64,
     /// Times the input device dropped samples while recording.
     pub dropouts: AtomicU64,
+    /// The device asked to be opened again, as ASIO drivers do after their settings change.
+    pub reopen: AtomicBool,
     /// Callbacks that found the audio worked out ahead had run dry.
     pub starved: AtomicU64,
     /// Keep live MIDI played while rolling, for recording.
@@ -120,6 +123,7 @@ impl Shared {
             rec_start: AtomicI64::new(i64::MIN),
             overruns: AtomicU64::new(0),
             dropouts: AtomicU64::new(0),
+            reopen: AtomicBool::new(false),
             starved: AtomicU64::new(0),
             midi_recording: AtomicBool::new(false),
             epoch: Instant::now(),
@@ -614,7 +618,6 @@ impl Processor {
         let started = Instant::now();
         let channels = channels.max(1);
         let frames = out.len() / channels;
-        self.shared.frames.store(frames as u32, Ordering::Relaxed);
         self.commands();
         self.rendered_from = self.pos;
         self.shared.out_anchor.set(self.clock, self.shared.epoch.elapsed().as_nanos() as u64 + self.out_delay);
@@ -633,18 +636,21 @@ impl Processor {
             self.block(n);
             self.clock += n as i64;
             let dst = &mut out[done * channels..(done + n) * channels];
-            let pairs = (channels / 2).min(crate::graph::OUT_PAIRS);
+            let pairs = (channels / 2).clamp(1, crate::graph::OUT_PAIRS);
+            let outs = self.graph.master_outs;
             for (i, frame) in dst.chunks_exact_mut(channels).enumerate() {
-                let (l, r) = (self.mix[i * 2] + self.direct[0][i * 2], self.mix[i * 2 + 1] + self.direct[0][i * 2 + 1]);
+                let m = [self.mix[i * 2], self.mix[i * 2 + 1]];
+                let pair = |k: usize| {
+                    let d = &self.direct[k];
+                    if outs[k] { [m[0] + d[i * 2], m[1] + d[i * 2 + 1]] } else { [d[i * 2], d[i * 2 + 1]] }
+                };
                 if channels == 1 {
+                    let [l, r] = pair(0);
                     frame[0] = 0.5 * (l + r);
                 } else {
-                    frame[0] = l;
-                    frame[1] = r;
-                    frame[2..].iter_mut().for_each(|s| *s = 0.0);
-                    for k in 1..pairs {
-                        frame[2 * k] = self.direct[k][i * 2];
-                        frame[2 * k + 1] = self.direct[k][i * 2 + 1];
+                    frame.fill(0.0);
+                    for k in 0..pairs {
+                        [frame[2 * k], frame[2 * k + 1]] = pair(k);
                     }
                 }
             }
@@ -858,28 +864,25 @@ impl Processor {
                 for s in node.sends.iter_mut().filter(|s| !s.pre && (audible || s.delay.is_some())) {
                     mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
                 }
-                match parent {
-                    Some(p) if p != slot => mix_into(&mut g.buffers, slot, p, n, [1.0; 2], node.out_delay.as_mut()),
-                    _ => {
-                        let src = &g.buffers[slot][..n * 2];
-                        let mix: &mut [f32] = match node.hw {
-                            Some(k) => &mut self.direct[k][offset * 2..(offset + n) * 2],
-                            None => &mut *mix,
-                        };
-                        match node.out_delay.as_mut() {
-                            Some(d) => {
-                                for (m, f) in mix.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
-                                    let o = d.push(*f);
-                                    m[0] += o[0];
-                                    m[1] += o[1];
-                                }
-                            }
-                            None => {
-                                for (m, s) in mix.iter_mut().zip(src) {
-                                    *m += s;
-                                }
-                            }
-                        }
+                let parent = parent.filter(|&p| p != slot);
+                if parent.is_none() && !node.to_master && node.hw.is_empty() {
+                    continue;
+                }
+                if let Some(d) = node.out_delay.as_mut() {
+                    d.run(&mut g.buffers[slot][..n * 2]);
+                }
+                if let Some(p) = parent {
+                    mix_into(&mut g.buffers, slot, p, n, [1.0; 2], None);
+                }
+                let src = &g.buffers[slot][..n * 2];
+                if node.to_master {
+                    for (m, s) in mix.iter_mut().zip(src) {
+                        *m += s;
+                    }
+                }
+                for &k in &node.hw {
+                    for (m, s) in self.direct[k][offset * 2..(offset + n) * 2].iter_mut().zip(src) {
+                        *m += s;
                     }
                 }
             }

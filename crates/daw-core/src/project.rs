@@ -693,15 +693,34 @@ pub struct MidiOut {
 }
 
 /// Which input channels a track records: `channel` alone, or it and the next as a pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+/// The default is input 1 alone: recording is mono unless a pair is chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Input {
     pub channel: u16,
     pub stereo: bool,
 }
 
-impl Default for Input {
+/// Where a track plays on this machine: through its folder or the master, and straight to
+/// device output pairs, as many as it likes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Output {
+    /// Play through the track's folder, or the master when it has none.
+    #[serde(default = "yes")]
+    pub master: bool,
+    /// Device output pairs it also plays straight to: 0 is outputs 1 and 2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<u16>,
+}
+
+impl Default for Output {
     fn default() -> Self {
-        Input { channel: 0, stereo: true }
+        Output { master: true, pairs: Vec::new() }
+    }
+}
+
+impl Output {
+    pub fn is_default(&self) -> bool {
+        *self == Output::default()
     }
 }
 
@@ -752,10 +771,9 @@ pub struct Track {
     /// How tall the track's row is in the arrange view, in points, or the default height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f32>,
-    /// The device output pair the track plays straight to, past its folder and the master:
-    /// 0 is outputs 1 and 2.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output: Option<u16>,
+    /// Where the track plays on this machine.
+    #[serde(default, skip_serializing_if = "Output::is_default")]
+    pub output: Output,
     /// One of a plugin's extra output pairs, played on this track beside its own sound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_out: Option<PluginOut>,
@@ -819,7 +837,7 @@ impl Track {
             height: None,
             auto_mode: Default::default(),
             frozen: None,
-            output: None,
+            output: Output::default(),
             plugin_out: None,
         }
     }
@@ -830,6 +848,19 @@ pub struct Master {
     pub volume_db: f32,
     pub pan: f32,
     pub fx: Vec<FxSlot>,
+    /// The device output pairs the master plays to on this machine: 0 is outputs 1 and 2.
+    #[serde(default = "first_pair")]
+    pub outputs: Vec<u16>,
+}
+
+fn first_pair() -> Vec<u16> {
+    vec![0]
+}
+
+impl Default for Master {
+    fn default() -> Self {
+        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair() }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -884,7 +915,7 @@ impl Default for Project {
             name: "Untitled".into(),
             tempo: Tempo::default(),
             tracks: Vec::new(),
-            master: Master { volume_db: 0.0, pan: 0.0, fx: Vec::new() },
+            master: Master::default(),
             regions: Vec::new(),
             markers: Vec::new(),
             loop_range: (0.0, 0.0),

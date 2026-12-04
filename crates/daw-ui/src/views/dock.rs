@@ -92,16 +92,13 @@ fn routing(s: &State) -> El {
     let Some(t) = s.selected.and_then(|id| s.project.track(id)) else {
         return empty_state(icon::ROUTE, "No track selected", "Select a track to see where its signal goes.");
     };
-    let out = match t.output {
-        Some(k) => super::menus::out_name(k),
-        None => t.parent.and_then(|p| s.project.track(p)).map(|p| p.name.clone()).unwrap_or_else(|| "Master".into()),
-    };
-    let current = t.output.map_or("output-master".to_string(), |k| format!("output-{k}"));
+    let out = s.output_summary(t);
+    let id = t.id;
     let picker = kit::text_button("routing-output", &out, None).label(format!("{} plays to {out}; choose where", t.name)).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-        let options = super::menus::outputs(s);
-        tx.popup_menu(PopupMenu::picker(options, &current), "routing-output", |s: &mut State, picked, tx| {
-            if let Some(id) = picked {
-                super::menus::pick(s, id, tx);
+        let Some(menu) = s.project.track(id).map(|t| s.output_menu(t)) else { return };
+        tx.popup_menu(menu, "routing-output", move |s: &mut State, picked, _| {
+            if let Some(p) = picked {
+                s.pick_output(id, p);
             }
         });
     });

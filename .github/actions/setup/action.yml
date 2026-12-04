@@ -1,5 +1,5 @@
 name: Set up the build
-description: The pinned Rust toolchain, the system libraries, the Rust cache and, on Windows, FFmpeg.
+description: The pinned Rust toolchain, the system libraries, the Rust cache and, on Windows, FFmpeg and the ASIO SDK.
 
 inputs:
   cache-key:
@@ -23,7 +23,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install -y --no-install-recommends nasm pkg-config libclang-dev libasound2-dev libwayland-dev libxkbcommon-dev
+        sudo apt-get install -y --no-install-recommends nasm pkg-config libclang-dev libasound2-dev libjack-jackd2-dev libwayland-dev libxkbcommon-dev
 
     - name: macOS tools
       if: runner.os == 'macOS'
@@ -48,7 +48,7 @@ runs:
       uses: actions/cache@v6
       with:
         path: ${{ runner.temp }}/vcpkg-archives
-        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/daw/Cargo.toml', 'crates/daw-media/Cargo.toml') }}
+        key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/daw/Cargo.toml', 'crates/daw-media/Cargo.toml', 'crates/daw-engine/Cargo.toml') }}
 
     - name: FFmpeg
       if: runner.os == 'Windows'

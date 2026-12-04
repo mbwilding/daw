@@ -8,7 +8,7 @@ You need a recent stable Rust (see `rust-version` in `Cargo.toml`). FFmpeg is li
 
 ### Windows
 
-FFmpeg is built with vcpkg into `target/vcpkg`. You need the Visual Studio C++ build tools, Git, and LLVM (for libclang).
+FFmpeg and the Steinberg ASIO SDK come from vcpkg, in `target/vcpkg`. You need the Visual Studio C++ build tools, Git, and LLVM (for libclang).
 
 ```
 cargo install cargo-vcpkg   # once per machine
@@ -16,7 +16,7 @@ cargo ffmpeg                # once per checkout, and again after cargo clean
 cargo build
 ```
 
-`cargo ffmpeg` clones the pinned vcpkg and builds FFmpeg. The first time takes about ten minutes; after that, vcpkg's binary cache (in `%LOCALAPPDATA%\vcpkg\archives`) restores it in seconds. The vcpkg commit is pinned in `crates/daw/Cargo.toml` and the FFmpeg features in `crates/daw-media/Cargo.toml`.
+`cargo ffmpeg` clones the pinned vcpkg, builds FFmpeg and installs the ASIO SDK headers, which cpal's `asio` feature finds through `CPAL_ASIO_DIR` in `.cargo/config.toml`. The first time takes about ten minutes; after that, vcpkg's binary cache (in `%LOCALAPPDATA%\vcpkg\archives`) restores it in seconds. The vcpkg commit is pinned in `crates/daw/Cargo.toml` and the FFmpeg features in `crates/daw-media/Cargo.toml`.
 
 If the build stops with `FFmpeg not found` (it mentions `FFMPEG_DIR`, vcpkg and pkg-config), `target/vcpkg` is missing: run `cargo ffmpeg`, then build again.
 
@@ -33,7 +33,9 @@ set "NoDefaultCurrentDirectoryInExePath=" && cargo ffmpeg                     # 
 `cargo build` downloads FFmpeg's source and compiles it into the executable, so there's no separate step. You need Git, a C compiler, `make`, `nasm` and libclang:
 
 - macOS: the Xcode command line tools, then `brew install nasm llvm`
-- Debian and Ubuntu: `sudo apt install build-essential git nasm libclang-dev pkg-config libasound2-dev`
+- Debian and Ubuntu: `sudo apt install build-essential git nasm libclang-dev pkg-config libasound2-dev libjack-jackd2-dev`
+
+Linux builds need the JACK headers but load libjack only when it's there, so JACK (or PipeWire's JACK layer) isn't needed to run. macOS uses CoreAudio.
 
 These builds don't include an H.264 encoder, so renders to video use MPEG-4 Part 2 there.
 

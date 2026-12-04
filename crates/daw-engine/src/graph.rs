@@ -96,7 +96,10 @@ pub struct Node {
     pub track: TrackId,
     pub slot: usize,
     pub gain: [f32; 2],
+    /// The folder it plays through, when it plays through one.
     pub parent: Option<usize>,
+    /// Plays into the master: it sends up and has no folder.
+    pub to_master: bool,
     pub audible: bool,
     pub items: Vec<Region>,
     /// Input channels heard through the track: left, and right when stereo.
@@ -127,8 +130,8 @@ pub struct Node {
     pub latency: usize,
     /// Effects driven by another track's sound.
     pub keys: Vec<Key>,
-    /// The device output pair it plays straight to, past the master.
-    pub hw: Option<usize>,
+    /// The device output pairs it also plays straight to.
+    pub hw: Vec<usize>,
     /// Plugins' extra outputs that other tracks play.
     pub outs: Vec<PluginOut>,
 }
@@ -279,6 +282,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
         && a.looping == b.looping
         && a.metronome == b.metronome
         && chain(&a.master.fx, &b.master.fx)
+        && a.master.outputs == b.master.outputs
         && a.tracks.len() == b.tracks.len()
         && a.tracks.iter().zip(&b.tracks).all(|(x, y)| track(x, y))
 }
@@ -324,7 +328,8 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
         out[k] = arrive[node.slot] + own;
         match node.parent.filter(|&p| p != node.slot) {
             Some(p) => arrive[p] = arrive[p].max(out[k]),
-            None => master = master.max(out[k]),
+            None if node.to_master => master = master.max(out[k]),
+            None => {}
         }
         for s in &node.sends {
             arrive[s.slot] = arrive[s.slot].max(out[k]);
@@ -556,6 +561,8 @@ pub struct Graph {
     pub monitoring: bool,
     pub armed: bool,
     pub master_fx: Vec<(usize, Stage)>,
+    /// The device output pairs the master plays to.
+    pub master_outs: [bool; OUT_PAIRS],
     pub click: ClickSpec,
     /// Frames of plugin latency from the sources to the output, at its longest path.
     pub latency: usize,
@@ -642,8 +649,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         .map(|(slot, t)| {
             let g = mix::db_to_gain(t.volume_db);
             let [l, r] = mix::pan_gains(t.pan);
-            let hw = t.output.map(|k| k as usize).filter(|&k| k < OUT_PAIRS);
-            let parent = t.parent.and_then(|p| project.index_of(p)).filter(|&p| p < count && hw.is_none());
+            let hw: Vec<usize> = t.output.pairs.iter().map(|&k| k as usize).filter(|&k| k < OUT_PAIRS).collect();
+            let parent = t.parent.and_then(|p| project.index_of(p)).filter(|&p| p < count && t.output.master);
+            let to_master = t.output.master && parent.is_none();
             let frames = |secs: f64| (secs * sample_rate).round() as i64;
             let items = t
                 .items
@@ -723,7 +731,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, mono: t.mono, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, to_master, audible: mix::audible(project, t.id), items, input, mono: t.mono, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -749,6 +757,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
         loop_whole: whole,
         master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm, clips, plugins),
+        master_outs: std::array::from_fn(|k| project.master.outputs.contains(&(k as u16))),
         click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),
         latency: 0,
     }

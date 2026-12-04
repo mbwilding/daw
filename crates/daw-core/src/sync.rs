@@ -30,7 +30,7 @@ impl Track {
         *collapsed = false;
         *show_automation = false;
         *height = None;
-        *output = None;
+        *output = Default::default();
     }
 
     /// Take what belongs to one person or machine from `from`.
@@ -45,7 +45,7 @@ impl Track {
         self.collapsed = from.collapsed;
         self.show_automation = from.show_automation;
         self.height = from.height;
-        self.output = from.output;
+        self.output = from.output.clone();
     }
 }
 
@@ -64,6 +64,7 @@ impl Project {
         self.looping = from.looping;
         self.metronome = from.metronome;
         self.next_id = from.next_id;
+        self.master.outputs = from.master.outputs.clone();
     }
 
     /// Note an id in use, so ids handed out later from the same person's range come after it.

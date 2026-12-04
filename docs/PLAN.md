@@ -58,7 +58,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Audio backend | WASAPI (shared + exclusive), ASIO (`cpal` `asio` feature) | CoreAudio | ALSA, JACK (PipeWire via its ALSA/JACK layers) |
+| Audio backend | WASAPI (shared + exclusive), ASIO (`cpal` `asio` feature, x64) | CoreAudio | ALSA, JACK (PipeWire via its ALSA/JACK layers) |
 | MIDI | WinMM / WinRT via `midir` | CoreMIDI | ALSA seq, JACK |
 | Plugin formats | CLAP, VST2, VST3 | CLAP, VST2, VST3, AUv2, AUv3 | CLAP, VST2, VST3 |
 | Plugin search paths | `%COMMONPROGRAMFILES%\CLAP`, `\VST3`, user VST2 folders | `/Library/Audio/Plug-Ins/{CLAP,VST,VST3,Components}` and `~/` equivalents | `~/.clap`, `/usr/lib/clap`, `~/.vst`, `~/.vst3`, `/usr/lib/vst3` |
@@ -71,7 +71,7 @@ Rules that keep it portable:
 * No `cfg(target_os)` outside `daw-platform`, `daw-engine::backend` and `daw-plugins::window`.
 * CI builds and tests on all three OSes from day one.
 * File paths in project files are stored relative to the project and normalised to `/`.
-* ASIO needs the Steinberg SDK and LLVM at build time, so it is an opt-in feature, not a default.
+* ASIO needs the Steinberg SDK and LLVM at build time: vcpkg installs the SDK with FFmpeg. JACK needs its headers to build on Linux but loads libjack at run time.
 
 ## Architecture
 

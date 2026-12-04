@@ -491,7 +491,7 @@ fn header(s: &State, t: &Track, depth: usize, audible: bool) -> El {
     let toggles = row()
         .gap(4.0)
         .child(
-            chip(&format!("arm-{}", id.0), "R", t.armed, REC(), &format!("Arm {} for recording ({}); right click for inputs", t.name, t.input.label()), 24.0)
+            chip(&format!("arm-{}", id.0), "R", t.armed, REC(), &format!("Arm {} for recording ({}); right click for inputs", t.name, s.input_label(t.input)), 24.0)
                 .on_press(move |s: &mut State| toggle(s, id, "Arm"))
                 .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| input_menu(s, id, at, tx)),
         )
@@ -590,11 +590,11 @@ fn toggle(s: &mut State, id: daw_core::TrackId, what: &str) {
 /// Choose which input channels a track records, and whether to hear them.
 fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
     let Some(t) = s.project.track(id).cloned() else { return };
-    let channels = s.engine.as_ref().and_then(|e| e.info().input.as_ref().map(|i| i.channels as usize)).unwrap_or(2).max(1);
-    let label = |input: daw_core::Input| input.label();
+    let channels = s.in_channels();
+    let label = |input: daw_core::Input| s.input_label(input);
     let mono = (0..channels).map(|c| daw_core::Input { channel: c as u16, stereo: false });
     let stereo = (0..channels.saturating_sub(1)).step_by(2).map(|c| daw_core::Input { channel: c as u16, stereo: true });
-    let inputs: Vec<daw_core::Input> = stereo.chain(mono).collect();
+    let inputs: Vec<daw_core::Input> = mono.chain(stereo).collect();
     let picks = inputs.iter().map(|i| (format!("in-{}-{}", i.channel, i.stereo), label(*i)));
     let current = format!("in-{}-{}", t.input.channel, t.input.stereo);
     let name = s.engine.as_ref().and_then(|e| e.info().input.as_ref().map(|i| i.name.clone())).unwrap_or_else(|| "No input device".into());

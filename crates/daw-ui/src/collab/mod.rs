@@ -50,7 +50,7 @@ struct Batch {
 
 enum Role {
     Host { listener: net::Listener, guests: Vec<Guest>, invite: Invite, mapped: Option<Result<std::net::IpAddr, String>> },
-    Guest { conn: Option<Conn>, base: Option<Project>, pending: VecDeque<Batch> },
+    Guest { conn: Option<Conn>, base: Option<Box<Project>>, pending: VecDeque<Batch> },
 }
 
 /// A recording someone else is making, as its level comes in.
@@ -468,7 +468,7 @@ impl State {
     fn rebuild_from_host(&mut self) {
         let Some(c) = self.collab.as_mut() else { return };
         let Role::Guest { base: Some(base), pending, .. } = &c.role else { return };
-        let mut p = base.clone();
+        let mut p = Project::clone(base);
         for b in pending {
             for e in &b.edits {
                 let _ = e.clone().apply(&mut p);
@@ -681,7 +681,7 @@ impl State {
         c.seen = project.clone();
         c.status = format!("In {}'s session", c.person(0).map_or("the host", |p| p.name.as_str()));
         if let Role::Guest { base, .. } = &mut c.role {
-            *base = Some(project.clone());
+            *base = Some(Box::new(project.clone()));
         }
         let c = self.collab.take();
         self.replace(project, None);
@@ -916,7 +916,7 @@ pub fn hosting_scene(s: &mut State) {
 
 /// A session with others in it, to see how it looks.
 pub fn scene(s: &mut State) {
-    let mut c = Collab::new(1, Role::Guest { conn: None, base: Some(s.project.clone()), pending: VecDeque::new() }, String::new(), s.project.clone());
+    let mut c = Collab::new(1, Role::Guest { conn: None, base: Some(Box::new(s.project.clone())), pending: VecDeque::new() }, String::new(), s.project.clone());
     c.people = ["Sam", "Alex", "Jo"].iter().enumerate().map(|(k, n)| Person { peer: k as u16, name: n.to_string(), colour: colour(k as u16) }).collect();
     s.settings.collab.name = "Alex".into();
     let tracks: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();

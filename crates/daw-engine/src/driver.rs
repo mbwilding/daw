@@ -251,6 +251,8 @@ fn build_any(probe: &Probe, config: cpal::StreamConfig, slot: &Slot, shared: Arc
         SampleFormat::I16 => build::<i16>(&probe.device, config, channels, slot.clone(), shared, ahead),
         SampleFormat::U16 => build::<u16>(&probe.device, config, channels, slot.clone(), shared, ahead),
         SampleFormat::I32 => build::<i32>(&probe.device, config, channels, slot.clone(), shared, ahead),
+        SampleFormat::I24 => build::<cpal::I24>(&probe.device, config, channels, slot.clone(), shared, ahead),
+        SampleFormat::F64 => build::<f64>(&probe.device, config, channels, slot.clone(), shared, ahead),
         f => Err(format!("unsupported sample format {f}")),
     }
 }
@@ -322,6 +324,8 @@ pub(crate) fn open_input(probe: &Probe, want: &daw_core::AudioSettings, capture:
         SampleFormat::I16 => build_input::<i16>(&device, stream_config, channels, capture, shared, rate),
         SampleFormat::U16 => build_input::<u16>(&device, stream_config, channels, capture, shared, rate),
         SampleFormat::I32 => build_input::<i32>(&device, stream_config, channels, capture, shared, rate),
+        SampleFormat::I24 => build_input::<cpal::I24>(&device, stream_config, channels, capture, shared, rate),
+        SampleFormat::F64 => build_input::<f64>(&device, stream_config, channels, capture, shared, rate),
         f => Err(format!("unsupported input sample format {f}")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -386,6 +390,10 @@ impl Feeder {
     /// Fill `out`, whose first frame plays at `playback` nanoseconds, `delay` after now.
     pub(crate) fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], delay: u64, playback: u64) {
         let channels = self.channels;
+        let frames = (out.len() / channels) as u32;
+        if self.shared.frames.swap(frames, Ordering::Relaxed) != frames {
+            self.shared.fresh.store(true, Ordering::Release);
+        }
         let mut done = 0;
         if let Some(r) = self.ahead.as_mut() {
             let (n, on) = assert_no_alloc::assert_no_alloc(|| r.fill(out, channels, delay));
@@ -454,6 +462,7 @@ fn build<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, 
 where
     T: SizedSample + FromSample<f32>,
 {
+    let watch = shared.clone();
     let mut feeder = Feeder::new(slot, shared, channels, config.sample_rate, ahead);
     device
         .build_output_stream(
@@ -462,10 +471,34 @@ where
                 let ts = info.timestamp();
                 feeder.fill(out, ts.playback.duration_since(ts.callback).as_nanos() as u64, ts.playback.as_nanos() as u64);
             },
-            |err| log::error!("audio stream error: {err}"),
+            move |err: cpal::Error| {
+                log::error!("audio stream error: {err}");
+                if err.kind() == cpal::ErrorKind::StreamInvalidated {
+                    watch.reopen.store(true, Ordering::Relaxed);
+                    watch.fresh.store(true, Ordering::Release);
+                }
+            },
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+/// Open the loaded ASIO driver's own settings, where it keeps its buffer size.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) fn asio_panel() -> Result<(), String> {
+    unsafe extern "C" {
+        #[link_name = "\u{1}?ASIOControlPanel@@YAJXZ"]
+        fn asio_control_panel() -> i32;
+    }
+    match unsafe { asio_control_panel() } {
+        0 | 0x3f48_47a0 => Ok(()),
+        e => Err(format!("the driver couldn't open its settings (ASIO error {e})")),
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+pub(crate) fn asio_panel() -> Result<(), String> {
+    Err("ASIO isn't in this build".into())
 }
 
 /// Drives the processor from a timer when no audio device is available, so transport and
@@ -475,6 +508,7 @@ pub(crate) fn null(mut processor: Processor, sample_rate: u32, shared: Arc<Share
         .name("audio-null".into())
         .spawn(move || {
             let mut buf = vec![0.0f32; NULL_FRAMES * 2];
+            shared.frames.store(NULL_FRAMES as u32, Ordering::Relaxed);
             let period = Duration::from_secs_f64(NULL_FRAMES as f64 / sample_rate as f64);
             let mut next = Instant::now();
             while !shared.stop.load(Ordering::Relaxed) {

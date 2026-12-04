@@ -471,7 +471,7 @@ impl Job {
                 t.listen_mute = false;
                 t.automation.clear();
                 t.frozen = None;
-                t.output = None;
+                t.output = Default::default();
                 t.plugin_out = None;
             }
         }

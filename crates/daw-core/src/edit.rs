@@ -1,4 +1,4 @@
-use crate::project::{Input, Item, ItemId, Marker, Project, Rgb, Source, Track, TrackId};
+use crate::project::{Input, Item, ItemId, Marker, Output, Project, Rgb, Source, Track, TrackId};
 use crate::tempo::{MAX_BPM, MIN_BPM};
 
 /// A change to the project, undone as one step.
@@ -30,9 +30,11 @@ pub enum Edit {
     Freeze { id: TrackId, frozen: Option<crate::freeze::Frozen> },
     /// What moving a track's controls while it plays does to its automation.
     AutoMode { id: TrackId, mode: crate::automation::Mode },
-    /// Play a track straight to a device output pair (0 is outputs 1 and 2), past its folder
-    /// and the master, or back through them with `None`.
-    Output { id: TrackId, output: Option<u16> },
+    /// Where a track plays on this machine: through its folder or the master, and straight to
+    /// device output pairs (0 is outputs 1 and 2).
+    Output { id: TrackId, output: Output },
+    /// The device output pairs the master plays to on this machine.
+    MasterOutputs { outputs: Vec<u16> },
     /// Play one of a plugin's extra output pairs on the track, or stop.
     PluginOut { id: TrackId, out: Option<crate::project::PluginOut> },
     /// A track's sends: copies of its sound to other tracks, before or after its fader.
@@ -94,7 +96,7 @@ impl Edit {
     pub fn scope(&self) -> Scope {
         match self {
             Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } => Scope::Personal,
-            Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } => Scope::Machine,
+            Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } => Scope::Machine,
             Edit::InsertTrack { .. }
             | Edit::RemoveTrack { .. }
             | Edit::MoveTrack { .. }
@@ -423,7 +425,16 @@ impl Edit {
             Edit::Height { id, height } => swap(p, id, |t| &mut t.height, height.map(|h| h.clamp(crate::project::MIN_TRACK_H, crate::project::MAX_TRACK_H)), |id, height| Edit::Height { id, height })?,
             Edit::Freeze { id, frozen } => swap(p, id, |t| &mut t.frozen, frozen, |id, frozen| Edit::Freeze { id, frozen })?,
             Edit::AutoMode { id, mode } => swap(p, id, |t| &mut t.auto_mode, mode, |id, mode| Edit::AutoMode { id, mode })?,
-            Edit::Output { id, output } => swap(p, id, |t| &mut t.output, output, |id, output| Edit::Output { id, output })?,
+            Edit::Output { id, mut output } => {
+                output.pairs.sort_unstable();
+                output.pairs.dedup();
+                swap(p, id, |t| &mut t.output, output, |id, output| Edit::Output { id, output })?
+            }
+            Edit::MasterOutputs { mut outputs } => {
+                outputs.sort_unstable();
+                outputs.dedup();
+                Edit::MasterOutputs { outputs: std::mem::replace(&mut p.master.outputs, outputs) }
+            }
             Edit::PluginOut { id, out } => {
                 if out.is_some_and(|o| o.track == id || o.pair == 0) {
                     return Err(EditError::Invalid("a track plays another track's plugin, from its second output pair on".into()));

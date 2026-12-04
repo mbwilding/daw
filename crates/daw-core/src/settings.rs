@@ -22,10 +22,33 @@ pub struct AudioSettings {
     pub ahead_ms: Option<u32>,
 }
 
+/// How many of a device's channels to offer, and what they're called.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Ports {
+    /// Offer only the first this many channels; `None` offers them all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u16>,
+    /// Names by channel, from the first; an empty one has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+}
+
+impl Ports {
+    pub fn name(&self, channel: usize) -> Option<&str> {
+        self.names.get(channel).map(|n| n.trim()).filter(|n| !n.is_empty())
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Settings {
     #[serde(default)]
     pub audio: AudioSettings,
+    /// Each input device's channels as this machine uses them, by `host/device name`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub input_ports: std::collections::BTreeMap<String, Ports>,
+    /// Each output device's channels as this machine uses them, by `host/device name`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub output_ports: std::collections::BTreeMap<String, Ports>,
     /// Your name and port for shared sessions.
     #[serde(default)]
     pub collab: CollabSettings,

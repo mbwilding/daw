@@ -1,3 +1,7 @@
 [alias]
 # Build FFmpeg for Windows into target/vcpkg, once per checkout (see CLAUDE.md).
 ffmpeg = "vcpkg build --manifest-path crates/daw/Cargo.toml"
+
+[env]
+# The ASIO SDK headers `cargo ffmpeg` installs, for cpal's asio-sys.
+CPAL_ASIO_DIR = { value = "target/vcpkg/installed/x64-windows-static-md/include/asiosdk", relative = true }

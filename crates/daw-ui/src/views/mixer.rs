@@ -77,16 +77,41 @@ pub fn format_color(f: PluginFormat) -> Color {
     }
 }
 
-fn subtitle(p: &Project, t: &Track) -> String {
-    if let Some(k) = t.output {
-        return format!("To {}", menus::out_name(k));
+fn subtitle(s: &State, t: &Track) -> String {
+    let to = s.output_summary(t);
+    match s.project.children(t.id).count() {
+        0 => format!("→ {to}"),
+        n => format!("Folder · {n} → {to}"),
     }
-    let n = p.children(t.id).count();
-    match (n, t.parent.and_then(|id| p.track(id))) {
-        (0, None) => "Track".into(),
-        (0, Some(f)) => format!("In {}", f.name),
-        (n, _) => format!("Folder · {n} {}", if n == 1 { "track" } else { "tracks" }),
-    }
+}
+
+/// The strip's subtitle, saying where it plays: click it to choose.
+fn output_line(sub: String, id: Option<TrackId>, name: &str, key: String) -> El {
+    let anchor = key.clone();
+    text(sub)
+        .key(key)
+        .font(SUB)
+        .color(FAINT())
+        .truncate()
+        .role("button")
+        .label(format!("{name} output"))
+        .help("Where it plays: click to choose")
+        .hover_fill(fg(0.08))
+        .radius(4.0)
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            let menu = match id {
+                Some(id) => match s.project.track(id) {
+                    Some(t) => s.output_menu(t),
+                    None => return,
+                },
+                None => s.master_output_menu(),
+            };
+            tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| match (picked, id) {
+                (Some(p), Some(id)) => s.pick_output(id, p),
+                (Some(p), None) => s.pick_master_output(p),
+                _ => {}
+            });
+        })
 }
 
 /// Which cable is being dragged: a new send, one of the track's sends, or its output.
@@ -195,8 +220,8 @@ fn mono_switch(t: &Track, name: &str, key: String) -> El {
     let (id, mono) = (t.id, t.mono);
     row()
         .key(key)
+        .w(38.0)
         .h(18.0)
-        .px(6.0)
         .center()
         .radius(5.0)
         .fill(if mono { CYAN().alpha(0.16) } else { fg(0.05) })
@@ -243,7 +268,7 @@ fn wires(shown: &[&Track]) -> Vec<Wire> {
     let slot = |id: TrackId| shown.iter().position(|t| t.id == id);
     let mut out = Vec::new();
     for (i, t) in shown.iter().enumerate() {
-        if t.output.is_none() {
+        if t.output.master {
             out.push(Wire { from: i, to: t.parent.and_then(slot), wire: RouteWire::Output, color: rgb(t.color) });
         }
         for (k, s) in t.sends.iter().enumerate() {
@@ -545,7 +570,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
                 )
                 .child(chip(&g.key(&format!("strip-solo-{key}")), "S", solo, CYAN(), &format!("Solo {name}"), (width - 24.0) / 2.0).on_press(move |s: &mut State| s.toggle_track(tid, "Solo")))
         }
-        None => row().h(24.0).center().child(text("Out 1/2").font(MONO).color(GHOST())),
+        None => row().h(24.0),
     };
     let mut card = col()
         .key(g.key(&format!("strip-{key}")))
@@ -560,7 +585,7 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .child(
             row()
                 .gap(6.0)
-                .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(text(sub).font(SUB).color(FAINT()).truncate()))
+                .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(output_line(sub, id, &name, g.key(&format!("output-{key}")))))
                 .children(id.map(|tid| io_handle(tid, &name, g.key(&format!("io-{key}"))))),
         )
         .children((g.inserts > 0).then(|| insert_list(s, fx, &name, id, g)))
@@ -595,7 +620,7 @@ fn master_spec<'a>(s: &'a State, key: &str) -> StripSpec<'a> {
         key: key.into(),
         id: None,
         name: "Master".into(),
-        sub: "Output".into(),
+        sub: format!("→ {}", s.master_summary()),
         color: TEXT(),
         db: p.master.volume_db,
         pan: p.master.pan,
@@ -621,6 +646,8 @@ pub fn view(s: &State, g: Geo) -> El {
         .padding(16.0)
         .gap(10.0)
         .scroll_x()
+        .label("Mixer: double click empty space to add a track")
+        .on_double_press(|s: &mut State| s.add_track())
         .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center().children((!tracks.is_empty()).then(|| routing(s, &tracks, g))).child(strip_row))
 }
 
@@ -646,7 +673,7 @@ fn ghost(s: &State, x0: f32, y0: f32, bottom: f32, g: Geo) -> Option<El> {
     let f = s.float().filter(|f| f.from == g.from)?;
     let t = s.project.track(f.id)?;
     let meter = s.lives.track(f.id);
-    let card = strip(s, track_spec(t, &meter, format!("ghost-{}", f.id.0), subtitle(&s.project, t)), g.w, g);
+    let card = strip(s, track_spec(t, &meter, format!("ghost-{}", f.id.0), subtitle(s, t)), g.w, g);
     Some(
         row()
             .key(g.key("strip-ghost"))
@@ -673,7 +700,7 @@ fn strips(s: &State, g: Geo) -> Vec<El> {
         move |s: &State, i| match s.project.track(ids[i]) {
             Some(t) => {
                 let m = s.lives.track(t.id);
-                super::hide(s, strip(s, track_spec(t, &m, t.id.0.to_string(), subtitle(&s.project, t)), g.w, g), t.id, g.from)
+                super::hide(s, strip(s, track_spec(t, &m, t.id.0.to_string(), subtitle(s, t)), g.w, g), t.id, g.from)
             }
             None => el(),
         },
@@ -684,7 +711,7 @@ fn strips(s: &State, g: Geo) -> Vec<El> {
 /// The mixer under the arrange view, leaving out the inserts when it's short. When the panel is too short for the strips they keep
 /// their height and the panel scrolls, rather than squashing.
 pub fn compact(s: &State, g: Geo) -> El {
-    col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).child(
+    col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).label("Mixer: double click empty space to add a track").on_double_press(|s: &mut State| s.add_track()).child(
         row()
             .key("dock-mixer-strips")
             .min_h(g.height)

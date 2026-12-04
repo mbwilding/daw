@@ -61,8 +61,9 @@ pub fn alone(p: &Project, id: TrackId) -> Result<(Project, f64, f64), String> {
     alone.pan = 0.0;
     alone.mute = false;
     alone.solo = false;
+    alone.output = Default::default();
     alone.automation.retain(|l| matches!(l.target, Target::Param { .. }));
-    let master = crate::project::Master { volume_db: 0.0, pan: 0.0, fx: Vec::new() };
+    let master = crate::project::Master::default();
     Ok((Project { tracks: vec![alone], master, ..p.clone() }, start, end))
 }
 

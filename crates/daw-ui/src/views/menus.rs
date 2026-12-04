@@ -9,22 +9,6 @@ fn item(id: &str, title: &str) -> PopupItem {
     PopupItem::new(id, title)
 }
 
-/// Where a track can play: through its folder and the master, or straight to a device output
-/// pair the device has.
-pub(crate) fn outputs(s: &State) -> Vec<(String, String)> {
-    let channels = s.engine.as_ref().map_or(2, |e| e.info().channels as usize);
-    let pairs = (channels / 2).clamp(1, daw_engine::OUT_PAIRS);
-    let track = s.selected.and_then(|id| s.project.track(id));
-    let current = track.and_then(|t| t.output).map_or(0, |k| k as usize + 1);
-    let through = track.and_then(|t| t.parent).and_then(|p| s.project.track(p)).map_or("Master".to_string(), |f| f.name.clone());
-    std::iter::once(("output-master".to_string(), through)).chain((0..pairs.max(current)).map(|k| (format!("output-{k}"), out_name(k as u16)))).collect()
-}
-
-/// A device output pair's name, such as "Out 3/4".
-pub fn out_name(k: u16) -> String {
-    format!("Out {}/{}", 2 * k + 1, 2 * k + 2)
-}
-
 /// The built-in colours or a colours file over them, and ways to make and find those files.
 fn colours_menu(s: &State) -> PopupMenu {
     let current = s.settings.palette.as_deref();
@@ -197,7 +181,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 PopupMenu::picker(daw_core::Mode::ALL.map(|m| (format!("auto-mode-{}", m.label().to_lowercase()), m.label().to_string())), &format!("auto-mode-{}", track.map_or(daw_core::Mode::Read, |t| t.auto_mode).label().to_lowercase())),
                 has,
             )
-            .submenu_enabled("Output", PopupMenu::picker(outputs(s), &track.and_then(|t| t.output).map_or("output-master".to_string(), |k| format!("output-{k}"))), has)
+            .submenu_enabled("Output", track.map_or_else(PopupMenu::new, |t| s.output_menu(t)), has)
             .item(item("freeze", "Freeze").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
             .item(item("delete", "Delete").enabled(has))
             .separator()
@@ -226,6 +210,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
             .separator()
             .item(keyed(s, item("audio-settings", "Audio device…")))
+            .item(item("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())))
+            .submenu("Master outputs", s.master_output_menu())
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
             .submenu("Recent projects to keep", RECENT_KEEP.iter().fold(PopupMenu::new(), |m, &n| {
                 m.item(item(&format!("recent-max-{n}"), &if n == 0 { "None".to_string() } else { n.to_string() }).checked(s.settings.recent_max() == n))
@@ -291,6 +277,7 @@ pub enum Cmd {
     Undo,
     Redo,
     AudioSettings,
+    DriverPanel,
     About,
     CrashReports,
     Actions,
@@ -337,7 +324,9 @@ pub enum Cmd {
     MidiChannel(u8),
     Instrument(&'static str),
     AutoMode(daw_core::Mode),
+    /// Turn a track's send to its folder or the master on or off with `None`, or an output pair.
     Output(Option<u16>),
+    MasterOutput(u16),
     Palette(Option<String>),
     Effects(daw_core::settings::Effects),
     Macro(String),
@@ -404,6 +393,7 @@ impl Cmd {
             "undo" => Cmd::Undo,
             "redo" => Cmd::Redo,
             "audio-settings" => Cmd::AudioSettings,
+            "driver-panel" => Cmd::DriverPanel,
             "about" => Cmd::About,
             "crash-reports" => Cmd::CrashReports,
             "actions" => Cmd::Actions,
@@ -490,6 +480,7 @@ impl Cmd {
             "palette-folder" => Cmd::PaletteFolder,
             p if p.starts_with("palette-") => Cmd::Palette(Some(p[8..].to_string())),
             o if o.starts_with("output-") => Cmd::Output(Some(o[7..].parse().ok()?)),
+            o if o.starts_with("master-out-") => Cmd::MasterOutput(o[11..].parse().ok()?),
             m if m.starts_with("auto-mode-") => Cmd::AutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[10..]))?),
             "inst-synth" => Cmd::Instrument("Synthesiser"),
             "inst-sampler" => Cmd::Instrument("Sampler"),
@@ -617,6 +608,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Undo => s.undo(),
         Cmd::Redo => s.redo(),
         Cmd::AudioSettings => s.open_audio_settings(),
+        Cmd::DriverPanel => s.open_driver_panel(),
+        Cmd::MasterOutput(k) => s.toggle_master_output(k),
         Cmd::About => s.about = Some(0),
         Cmd::Actions => return Ran::Ui(Ui::Actions),
         Cmd::Collaborate(join) => return Ran::Ui(Ui::Collaborate(join)),
@@ -825,7 +818,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Lanes => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
                 Cmd::Freeze => s.toggle_freeze(t.id),
                 Cmd::AutoMode(mode) => s.edit("Automation mode", Edit::AutoMode { id: t.id, mode }),
-                Cmd::Output(output) => s.edit("Output", Edit::Output { id: t.id, output }),
+                Cmd::Output(pair) => s.toggle_output(t.id, pair),
                 Cmd::MidiOut(None) => s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: None }),
                 Cmd::MidiOut(Some(port)) => {
                     let channel = t.midi_out.as_ref().map_or(0, |o| o.channel);

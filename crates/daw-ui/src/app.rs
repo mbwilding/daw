@@ -114,6 +114,8 @@ pub struct State {
     pub frames_checked: f64,
     /// The name a layout is being saved under, while asking for it.
     pub layout_name: Option<TextEdit>,
+    /// Takes typing meant for a field that has gone.
+    pub spare_edit: TextEdit,
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
     /// The shared session this window is in, hosting or joined.
@@ -241,6 +243,8 @@ pub struct State {
     pub autorec: crate::autorec::Recorder,
     last_t: f64,
     lane_seen: f32,
+    /// The device's frames per callback as last shown.
+    frames_seen: Option<u32>,
     /// The track whose height is being dragged, and its height when the drag began.
     pub track_resize: Option<(TrackId, f32)>,
     title: String,
@@ -303,6 +307,7 @@ impl State {
             windows_opened: false,
             frames_checked: 0.0,
             layout_name: None,
+            spare_edit: TextEdit::new(""),
             actions: None,
             collab: None,
             collab_dialog: None,
@@ -391,6 +396,7 @@ impl State {
             autorec: Default::default(),
             last_t: 0.0,
             lane_seen: 0.0,
+            frames_seen: None,
             track_resize: None,
             title: String::new(),
         };
@@ -783,7 +789,7 @@ impl State {
     }
 
     pub fn open_audio_settings(&mut self) {
-        self.audio_dialog = Some(views::audio::AudioDialog::new(&self.settings.audio));
+        self.audio_dialog = Some(views::audio::AudioDialog::new(&self.settings, self.engine.as_ref().map(|e| e.info())));
     }
 
     /// Save the dialog's choices and reopen the audio device with them.
@@ -800,9 +806,22 @@ impl State {
 
     pub fn apply_audio(&mut self) {
         let Some(d) = self.audio_dialog.take() else { return };
+        if let Some(c) = &d.channels {
+            c.apply(&mut self.settings);
+        }
+        let reopen = d.draft != self.settings.audio || self.engine.as_ref().is_none_or(|e| e.info().error.is_some());
         self.settings.audio = d.draft;
         self.save_settings();
-        self.restart_audio();
+        if reopen {
+            self.restart_audio();
+        }
+    }
+
+    /// Open the audio driver's own settings, where ASIO drivers keep their buffer size.
+    pub fn open_driver_panel(&mut self) {
+        if let Some(Err(e)) = self.engine.as_ref().map(|e| e.driver_panel()) {
+            self.notice = Some(format!("Audio: {e}"));
+        }
     }
 
     pub fn restart_audio(&mut self) {
@@ -1093,6 +1112,18 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     rebuild |= routing;
     if s.engine.is_some() {
         s.rec_span = s.recording_span();
+    }
+    if s.engine.as_ref().is_some_and(|e| e.wants_reopen()) {
+        s.restart_audio();
+        rebuild = true;
+    }
+    let frames = s.engine.as_ref().and_then(|e| e.buffer_frames());
+    if frames != s.frames_seen {
+        s.frames_seen = frames;
+        if let (Some(f), Some(d), Some(e)) = (frames, s.audio_dialog.as_mut(), s.engine.as_ref()) {
+            d.running_buffer(e.info(), f);
+        }
+        rebuild = true;
     }
     let watch = s.watch_target();
     let Some(engine) = s.engine.as_mut() else {
@@ -1526,7 +1557,7 @@ pub fn run(options: Options) {
                 crate::demo::routing(s);
                 s.screen = Screen::Mixer;
                 if let Some(t) = s.project.tracks.last() {
-                    s.edit("Output", daw_core::Edit::Output { id: t.id, output: Some(1) });
+                    s.edit("Output", daw_core::Edit::Output { id: t.id, output: daw_core::Output { master: false, pairs: vec![1] } });
                 }
             }),
             ("mixer-cable", |s| {
