@@ -140,7 +140,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
                 "armed": t.armed,
                 "monitor": t.monitor,
                 "take_lanes": t.lanes,
-                "instrument": t.instrument.as_ref().map(|i| i.name()),
+                "instruments": t.fx.iter().enumerate().filter(|(_, f)| f.plays_notes()).map(|(slot, f)| json!({ "slot": slot, "name": f.name })).collect::<Vec<_>>(),
                 "sends": t.sends,
                 "items": t.items.iter().enumerate().map(|(index, i)| json!({
                     "index": index,
@@ -515,8 +515,11 @@ fn reverb_match(s: &mut State, a: ReverbMatchArgs, _: &mut Ctx) -> Result<Value,
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SynthSfzArgs {
-    /// The track whose instrument is a Synthesiser.
+    /// The track with the Synthesiser.
     track: u64,
+    /// The Synthesiser's slot in the track's chain; leave out for its first.
+    #[serde(default)]
+    slot: Option<usize>,
     /// The oscillator, from 0 (A) to 2 (C).
     osc: usize,
     /// The .sfz file; its samples are found from its folder.
@@ -525,7 +528,11 @@ pub struct SynthSfzArgs {
 
 fn synth_sfz(s: &mut State, a: SynthSfzArgs, _: &mut Ctx) -> Result<Value, String> {
     let id = track(s, Some(a.track))?.ok_or("no track")?;
-    let regions = s.load_sfz(id, a.osc, std::path::Path::new(&a.path))?;
+    let at = match a.slot {
+        Some(slot) => crate::views::instrument::Inst { track: id, slot },
+        None => s.chain(Some(id)).iter().position(|f| matches!(f.instrument, Some(daw_core::Instrument::Synthesiser(_)))).map(|slot| crate::views::instrument::Inst { track: id, slot }).ok_or("that track has no Synthesiser")?,
+    };
+    let regions = s.load_sfz(at, a.osc, std::path::Path::new(&a.path))?;
     Ok(json!({ "regions": regions }))
 }
 
@@ -645,7 +652,7 @@ pub struct AddEffect {
     /// The track; leave out for the master.
     #[serde(default)]
     track: Option<u64>,
-    /// A built-in effect's kind.
+    /// A built-in effect's kind, or a built-in instrument's: Synthesiser or Sampler.
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -656,6 +663,10 @@ fn add_effect(s: &mut State, a: AddEffect, _: &mut Ctx) -> Result<Value, String>
     let owner = track(s, a.track)?;
     let before = s.chain(owner).len();
     match (a.kind, a.plugin) {
+        (Some(kind), None) if crate::views::devices::INSTRUMENTS.contains(&kind.as_str()) => {
+            let id = owner.ok_or("instruments go on tracks, not the master")?;
+            s.add_instrument(id, &kind);
+        }
         (Some(kind), None) => {
             if !Builtin::KINDS.contains(&kind.as_str()) {
                 return Err(format!("no built-in {kind:?}; there are {}", Builtin::KINDS.join(", ")));
@@ -1240,7 +1251,7 @@ fn search(s: &mut State, a: SearchArgs, _: &mut Ctx) -> Result<Value, String> {
                 (_, Some(why)) => json!({ "unavailable": why }),
                 (Kind::Effect(k), _) => json!({ "tool": "add_effect", "arguments": { "kind": k } }),
                 (Kind::Plugin { format, id }, _) => json!({ "tool": "add_effect", "arguments": { "plugin": { "format": format, "id": id } } }),
-                (Kind::Instrument(k), _) => json!({ "tool": "edit", "edit": "SetInstrument", "instrument": k }),
+                (Kind::Instrument(k), _) => json!({ "tool": "add_effect", "arguments": { "kind": k } }),
             };
             json!({ "name": d.name, "vendor": d.vendor, "format": d.format, "instrument": d.instrument, "add": how })
         })

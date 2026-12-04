@@ -98,15 +98,27 @@ pub struct FxSlot {
     /// The impulse response a convolution plays the sound through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impulse: Option<std::path::PathBuf>,
+    /// A built-in instrument, which plays the track's MIDI and adds its sound to what reaches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<crate::instrument::Instrument>,
 }
 
 impl FxSlot {
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None, sidechain: None, modulation: Default::default(), impulse: None }
+        FxSlot { id: 0, name: b.kind().into(), format: PluginFormat::Builtin, bypass: false, builtin: Some(b), plugin: None, sidechain: None, modulation: Default::default(), impulse: None, instrument: None }
+    }
+
+    pub fn instrument(i: crate::instrument::Instrument) -> Self {
+        FxSlot { id: 0, name: i.name().into(), format: PluginFormat::Builtin, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, instrument: Some(i) }
+    }
+
+    /// Whether it plays MIDI: a built-in instrument or an instrument plugin.
+    pub fn plays_notes(&self) -> bool {
+        self.instrument.is_some() || self.plugin.as_ref().is_some_and(|p| p.instrument)
     }
 
     pub fn plugin(name: impl Into<String>, format: PluginFormat, plugin: crate::plugin::PluginRef) -> Self {
-        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin), sidechain: None, modulation: Default::default(), impulse: None }
+        FxSlot { id: 0, name: name.into(), format, bypass: false, builtin: None, plugin: Some(plugin), sidechain: None, modulation: Default::default(), impulse: None, instrument: None }
     }
 
     /// Give each slot in a chain without an id, or sharing one, an id of its own.
@@ -551,9 +563,6 @@ pub struct Track {
     /// Sends the track's MIDI to an external port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_out: Option<MidiOut>,
-    /// Plays the track's MIDI. Armed tracks with one record MIDI rather than audio.
-    #[serde(default)]
-    pub instrument: Option<crate::instrument::Instrument>,
     /// Hear the input through the track while armed.
     #[serde(default)]
     pub monitor: bool,
@@ -625,7 +634,6 @@ impl Track {
             armed: false,
             lanes: false,
             midi_out: None,
-            instrument: None,
             monitor: false,
             input: Input::default(),
             parent: None,
@@ -831,10 +839,10 @@ impl Project {
         order
     }
 
-    /// Whether the track plays MIDI: through a built-in instrument, an instrument plugin in its
-    /// chain or an external MIDI port.
+    /// Whether the track plays MIDI: through an instrument in its chain or an external MIDI port.
+    /// Armed tracks that do record MIDI rather than audio.
     pub fn plays_midi(&self, id: TrackId) -> bool {
-        self.track(id).is_some_and(|t| t.instrument.is_some() || t.midi_out.is_some() || t.fx.iter().any(|s| s.plugin.as_ref().is_some_and(|p| p.instrument)))
+        self.track(id).is_some_and(|t| t.midi_out.is_some() || t.fx.iter().any(FxSlot::plays_notes))
     }
 
     pub fn is_folder(&self, id: TrackId) -> bool {
@@ -939,7 +947,7 @@ impl Project {
 
     /// Every audio file the project plays.
     pub fn media(&self) -> impl Iterator<Item = &std::path::Path> {
-        let samples = self.tracks.iter().filter_map(|t| t.instrument.as_ref().map(|i| i.files()));
+        let samples = self.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref().map(|i| i.files()));
         let frozen = self.tracks.iter().filter_map(|t| t.frozen.as_ref().map(|f| f.path.as_path()));
         let impulses = self.tracks.iter().flat_map(|t| &t.fx).chain(&self.master.fx).filter_map(|f| f.impulse.as_deref());
         self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen).chain(impulses)

@@ -126,20 +126,6 @@ impl State {
     pub fn add_plugin(&mut self, owner: Option<TrackId>, format: PluginFormat, id: &str) {
         let Some(info) = self.catalog.plugins.iter().find(|p| p.format == format && p.id == id).cloned() else { return };
         let slot = FxSlot::plugin(info.name.clone(), info.format, info.reference());
-        if info.instrument
-            && let Some(id) = owner
-        {
-            let mut edits = Vec::new();
-            if self.project.track(id).is_some_and(|t| t.instrument.is_some()) {
-                edits.push(Edit::SetInstrument { id, instrument: None });
-            }
-            let mut fx: Vec<FxSlot> = self.chain(owner).iter().filter(|s| !s.plugin.as_ref().is_some_and(|p| p.instrument)).cloned().collect();
-            fx.insert(0, slot);
-            edits.push(Edit::SetFx { owner, fx });
-            self.edit(&format!("Add {}", info.name), Edit::Batch(edits));
-            self.fx_focus = Some(0);
-            return;
-        }
         self.change_chain(owner, &format!("Add {}", info.name), Gesture::Step, |fx| fx.push(slot));
         self.fx_focus = Some(self.chain(owner).len().saturating_sub(1));
     }
@@ -226,12 +212,11 @@ impl State {
         self.fx_focus = Some(self.chain(owner).len().saturating_sub(1));
     }
 
-    /// The slot the editor shows, `None` for the track's instrument.
+    /// The slot the editor shows, `None` for an empty chain.
     pub fn focused_fx(&self, owner: Option<TrackId>) -> Option<usize> {
         let n = self.chain(owner).len();
         match self.fx_focus {
             Some(k) if k < n => Some(k),
-            None if owner.is_some() => None,
             _ => n.checked_sub(1),
         }
     }
@@ -281,7 +266,19 @@ fn plugin_menu(list: &[&PluginInfo]) -> PopupMenu {
 
 /// The effects and plugins that can be added to a chain, opened under the button keyed `anchor`.
 pub fn add_menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
-    let mut menu = Builtin::KINDS.iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(*k, *k)));
+    let mut menu = PopupMenu::new();
+    if owner.is_some() {
+        let mut instruments = super::devices::INSTRUMENTS.iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(format!("inst|{k}"), *k)));
+        let plugins: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| p.instrument && daw_host::supports(p.format)).collect();
+        for f in PluginFormat::ALL.into_iter().filter(|&f| f != PluginFormat::Builtin) {
+            let list: Vec<&PluginInfo> = plugins.iter().copied().filter(|p| p.format == f).collect();
+            if !list.is_empty() {
+                instruments = instruments.submenu(f.label(), plugin_menu(&list));
+            }
+        }
+        menu = menu.submenu("Instruments", instruments).separator();
+    }
+    let mut menu = Builtin::KINDS.iter().fold(menu, |m, k| m.item(PopupItem::new(*k, *k)));
     let usable: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| !p.instrument && daw_host::supports(p.format)).collect();
     if !usable.is_empty() {
         menu = menu.separator();
@@ -298,6 +295,9 @@ pub fn add_menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
         let Some(picked) = picked else { return };
         if picked == "rescan" {
             return s.rescan_plugins();
+        }
+        if let (Some(kind), Some(id)) = (picked.strip_prefix("inst|"), owner) {
+            return s.add_instrument(id, kind);
         }
         match picked.split_once('|').map(|(_, rest)| rest.split_once('|')) {
             Some(Some((format, id))) => {
@@ -378,13 +378,9 @@ fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         .center_y()
         .child(crate::kit::caption(&format!("FX · {name}")).grow(1.0))
         .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master));
-    let instrument = owner.and_then(|id| s.project.track(id)).map(|t| {
-        let label = t.instrument.as_ref().map_or("None".to_string(), |i| i.name().to_string());
-        rack_row("fx-instrument".into(), "Instrument".into(), Some(label), VIOLET(), t.instrument.is_some(), focus.is_none()).on_press(|s: &mut State| s.fx_focus = None)
-    });
     let count = chain.len();
     let slots = chain.iter().enumerate().map(|(k, f)| {
-        let color = super::mixer::format_color(f.format);
+        let color = if f.plays_notes() { VIOLET() } else { super::mixer::format_color(f.format) };
         let focused = focus == Some(k);
         let sub = s.plugin_problem(f).map(|_| if s.plugin_crashed(f) { "Crashed" } else { "Not loaded" }.to_string());
         let item = rack_row(format!("fx-slot-{k}"), f.name.clone(), sub, color, !f.bypass, focused).on_press(move |s: &mut State| s.fx_focus = Some(k));
@@ -421,19 +417,22 @@ fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         .w(RACK_W + 80.0)
         .gap(6.0)
         .child(header)
-        .children(instrument)
         .child(col().key("fx-rack").grow(1.0).min_h(0.0).gap(5.0).scroll(rune_ui::ScrollSpec::default()).children(slots))
-        .child(text_button("fx-add", "+ Add effect", Some(TEAL())).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx)))
+        .child(text_button("fx-add", if owner.is_some() { "+ Add instrument or effect" } else { "+ Add effect" }, Some(TEAL())).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx)))
 }
 
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let Some(k) = focus else {
-        return match owner.and_then(|id| s.project.track(id)) {
-            Some(t) => super::instrument::panel(s, t),
+        return match owner {
+            Some(id) => super::instrument::empty(id),
             None => text("Add an effect to the master.").font(SMALL).color(FAINT()),
         };
     };
     let Some(f) = s.chain(owner).get(k) else { return el() };
+    if let (Some(i), Some(track)) = (&f.instrument, owner) {
+        let at = super::instrument::Inst { track, slot: k };
+        return col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(super::instrument::view(s, at, f, i));
+    }
     s.lives.fx_graph.set([0.0, -60.0, 0.0]);
     let view = super::fxkit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out };
     let body = super::fxkit::with_modulation(view, || match &f.builtin {
@@ -477,6 +476,24 @@ pub fn panel(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instruments_are_slots_and_a_track_can_have_several() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        assert!(!s.project.plays_midi(id));
+        s.add_fx(Some(id), "Reverb");
+        s.add_instrument(id, "Synthesiser");
+        s.selected = Some(id);
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::parse("inst-sampler").unwrap());
+        let names: Vec<_> = s.chain(Some(id)).iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Reverb", "Synthesiser", "Sampler"]);
+        assert_eq!(s.focused_fx(Some(id)), Some(2));
+        assert!(s.project.plays_midi(id) && !s.project.tracks[0].items.is_empty(), "audio stays beside them");
+        s.undo();
+        assert_eq!(s.chain(Some(id)).len(), 2, "each is one step");
+    }
 
     #[test]
     fn each_extra_output_pair_gets_one_track_in_one_step() {

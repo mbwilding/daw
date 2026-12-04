@@ -84,7 +84,7 @@ struct Built {
 /// arrives or changes.
 fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
     let items = project.tracks.iter().flat_map(|t| t.items.iter().filter_map(|i| i.audio_key()));
-    let zones = project.tracks.iter().filter_map(|t| t.instrument.as_ref().map(|i| i.files().into_iter().map(Path::to_path_buf).collect::<Vec<_>>()));
+    let zones = project.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref().map(|i| i.files().into_iter().map(Path::to_path_buf).collect::<Vec<_>>()));
     let clicks = metronome.samples().map(Path::to_path_buf);
     items.chain(zones.flatten()).chain(clicks).map(|p| clips(&p).map_or(0, |c| Arc::as_ptr(&c) as usize)).collect()
 }
@@ -333,7 +333,7 @@ impl Engine {
         graph::compensate(&mut g, &mut |stage| match stage {
             graph::Stage::Builtin(fx) => fx.latency(),
             graph::Stage::Plugin { key, bypass: false, .. } => hosted.get_mut(key).map_or(0, |p| p.latency() as usize),
-            graph::Stage::Plugin { .. } => 0,
+            graph::Stage::Plugin { .. } | graph::Stage::Instrument(_) => 0,
         });
         self.latency = g.latency;
         hosted.retain(|k, _| seen.contains(k));
@@ -1259,7 +1259,7 @@ mod stream_tests {
     fn midi_items_play_through_the_track_instrument_and_stop_cleanly() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.instrument = Some(daw_core::Instrument::Synthesiser(Default::default()));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
         let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100, id: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
@@ -1271,6 +1271,32 @@ mod stream_tests {
         engine.stop();
         run(&mut proc, 48_000);
         assert!(peak(&run(&mut proc, 256)) < 1e-5, "released on stop");
+    }
+
+    #[test]
+    fn instruments_are_effects_that_add_to_what_reaches_them() {
+        let note = daw_core::Note { start: 0.0, length: 2.0, pitch: 69, velocity: 100, id: 0 };
+        let level = |count: usize, bypass_first: bool| {
+            let mut p = Project { metronome: false, ..Default::default() };
+            let mut t = p.new_track();
+            for k in 0..count {
+                let mut slot = daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default()));
+                slot.bypass = bypass_first && k == 0;
+                t.fx.push(slot);
+            }
+            t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
+            p.tracks.push(t);
+            let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+            engine.sync(&p, |_| None);
+            engine.play();
+            run(&mut proc, 4_800);
+            peak(&run(&mut proc, 4_800))
+        };
+        let (none, one, two, bypassed) = (level(0, false), level(1, false), level(2, false), level(2, true));
+        assert_eq!(none, 0.0);
+        assert!(one > 0.05);
+        assert!((two / one - 2.0).abs() < 0.05, "a second synthesiser adds its sound: {one} then {two}");
+        assert!((bypassed - one).abs() < 1e-4, "a bypassed one is left out");
     }
 
     #[test]
@@ -1299,7 +1325,7 @@ mod stream_tests {
     fn live_midi_reaches_armed_instrument_tracks_and_is_kept_while_recording() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
-        t.instrument = Some(daw_core::Instrument::Synthesiser(Default::default()));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
         t.armed = true;
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);

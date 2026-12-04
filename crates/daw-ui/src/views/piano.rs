@@ -1014,9 +1014,9 @@ pub fn view(s: &State) -> El {
     let selected = &s.piano.selected;
     let f = frame(s, item, [w, h]);
     let track = s.project.track(r.track);
-    let mut through: Vec<String> = track.and_then(|t| t.instrument.as_ref()).map(|i| i.name().to_string()).into_iter().collect();
+    let mut through: Vec<String> = track.map(|t| t.fx.iter().filter(|f| !f.bypass && f.plays_notes()).map(|f| f.name.clone()).collect()).unwrap_or_default();
     through.extend(track.and_then(|t| t.midi_out.as_ref()).map(|o| format!("{} ch {}", o.port, o.channel + 1)));
-    let routing = if through.is_empty() { "No instrument or MIDI output: set one in the Track menu".to_string() } else { format!("Plays through {}", through.join(" and ")) };
+    let routing = if through.is_empty() { "No instrument or MIDI output: add one in the Track menu or the FX chain".to_string() } else { format!("Plays through {}", through.join(" and ")) };
     let header = toolbar(s, item, shown.len()).child(el().grow(1.0)).child(text(routing).font(TINY).color(FAINT()).truncate().min_w(0.0));
     let grid = el()
         .key("piano-grid")

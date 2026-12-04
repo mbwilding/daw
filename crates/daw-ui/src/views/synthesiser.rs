@@ -9,7 +9,8 @@ use crate::theme::*;
 use daw_core::fx::{Param, Unit};
 use daw_core::modulation::{STEPS, SYNCS};
 use daw_core::synthesiser::*;
-use daw_core::{Edit, Instrument, TrackId};
+use super::instrument::Inst;
+use daw_core::Instrument;
 use rune_ui::{Color, Drag, El, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,21 +57,23 @@ pub fn source_color(s: ModSource) -> Color {
 }
 
 impl State {
-    pub fn synthesiser(&self, id: TrackId) -> Option<&Synthesiser> {
-        match self.project.track(id)?.instrument.as_ref()? {
+    pub fn synthesiser(&self, id: Inst) -> Option<&Synthesiser> {
+        match self.instrument(id)? {
             Instrument::Synthesiser(s) => Some(s),
             _ => None,
         }
     }
 
-    pub fn change_synth(&mut self, id: TrackId, label: &str, g: Gesture, f: impl FnOnce(&mut Synthesiser)) {
-        let Some(mut s) = self.synthesiser(id).cloned() else { return };
-        f(&mut s);
-        self.gesture(label, Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synthesiser(Box::new(s)))) }, g);
+    pub fn change_synth(&mut self, id: Inst, label: &str, g: Gesture, f: impl FnOnce(&mut Synthesiser)) {
+        self.change_instrument(id, label, g, |i| {
+            if let Instrument::Synthesiser(s) = i {
+                f(s);
+            }
+        });
     }
 
     /// Link `source` to parameter `target`, or select the link already there.
-    pub fn synth_connect(&mut self, id: TrackId, source: ModSource, target: u16) {
+    pub fn synth_connect(&mut self, id: Inst, source: ModSource, target: u16) {
         if self.synthesiser(id).is_none_or(|s| s.target(target).is_none() || s.matrix.iter().any(|r| r.source == source && r.target == target)) {
             return;
         }
@@ -90,14 +93,14 @@ fn gesture(d: &Drag) -> Gesture {
 }
 
 /// A dial for parameter `index`, ringed by what moves it. Drop a source on it to link them.
-fn dial(syn: &Synthesiser, id: TrackId, index: usize, label: &'static str, color: Color) -> El {
+fn dial(syn: &Synthesiser, id: Inst, index: usize, label: &'static str, color: Color) -> El {
     let p = Synthesiser::params()[index];
     link_dial(syn, id, index as u16, p, syn.get(index).unwrap_or(p.default), label, color, move |x, v| x.set(index, v))
 }
 
 /// A dial for matrix target `target`, ringed by the links to it, that takes a dropped source.
 #[allow(clippy::too_many_arguments)]
-fn link_dial(syn: &Synthesiser, id: TrackId, target: u16, p: Param, value: f32, label: &'static str, color: Color, put: impl Fn(&mut Synthesiser, f32) + Clone + 'static) -> El {
+fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, label: &'static str, color: Color, put: impl Fn(&mut Synthesiser, f32) + Clone + 'static) -> El {
     let norm = p.normalise(value);
     let bipolar = p.min < 0.0 && p.max > 0.0;
     let rings: Vec<&Route> = syn.matrix.iter().filter(|r| r.on && r.target == target).collect();
@@ -118,7 +121,7 @@ fn link_dial(syn: &Synthesiser, id: TrackId, target: u16, p: Param, value: f32, 
         .child(text(p.format(value)).font(MONO).color(TEXT()));
     let wheel_put = put.clone();
     let set = move |s: &mut State, v: f64, g: Gesture| s.change_synth(id, label, g, |x| put(x, p.denormalise(v as f32)));
-    crate::kit::drag_number(&format!("syn-{}-{target}", id.0), norm as f64, range, face, label, set)
+    crate::kit::drag_number(&format!("syn-{}-{target}", id.key()), norm as f64, range, face, label, set)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| {
             let to = (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0);
             s.change_synth(id, label, Gesture::Step, |x| wheel_put(x, p.denormalise(to)));
@@ -196,7 +199,7 @@ fn audio_shape(a: &daw_dsp::synth::SourceAudio, osc: &Osc, color: Color) -> Shap
     sh.rect([x - 1.0, 0.0, 2.0, h], if osc.on { TEXT() } else { fg(0.3) })
 }
 
-fn pick_audio(s: &mut State, tx: &mut Tx, id: TrackId, o: usize) {
+fn pick_audio(s: &mut State, tx: &mut Tx, id: Inst, o: usize) {
     let options = rune_ui::FileDialogOptions {
         title: format!("Audio for {}", OSC_NAMES[o]),
         directory: s.browser.dir.clone(),
@@ -211,7 +214,7 @@ fn pick_audio(s: &mut State, tx: &mut Tx, id: TrackId, o: usize) {
     });
 }
 
-fn pick_sfz(s: &mut State, tx: &mut Tx, id: TrackId, o: usize) {
+fn pick_sfz(s: &mut State, tx: &mut Tx, id: Inst, o: usize) {
     let options = rune_ui::FileDialogOptions {
         title: format!("SFZ instrument for {}", OSC_NAMES[o]),
         directory: s.browser.dir.clone(),
@@ -246,7 +249,7 @@ fn regions_shape(regions: &[Region], color: Color, on: bool) -> Shape {
     sh
 }
 
-fn osc_card(s: &State, syn: &Synthesiser, id: TrackId, o: usize) -> El {
+fn osc_card(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
     let osc = syn.oscs[o];
     let c = fxkit::band_color(o);
     let b = OSC_START + o * OSC_PARAMS;
@@ -324,7 +327,7 @@ fn osc_card(s: &State, syn: &Synthesiser, id: TrackId, o: usize) -> El {
     card(format!("syn-osc-{o}"), head(OSC_NAMES[o], Some((osc.on, c, power)), [mode]), body)
 }
 
-fn sources_card(syn: &Synthesiser, id: TrackId) -> El {
+fn sources_card(syn: &Synthesiser, id: Inst) -> El {
     let c = CYAN();
     let sub = syn.sub;
     let noise = syn.noise;
@@ -361,7 +364,7 @@ fn response_shape(f: &Filter, c: Color) -> Shape {
     circle(sh.stroke(line, 2.0, if f.on { c } else { fg(0.3) }), [x, y(daw_dsp::synth::filter_response(f, &[f.cutoff])[0])], 4.0, if f.on { TEXT() } else { fg(0.3) })
 }
 
-fn filter_card(syn: &Synthesiser, id: TrackId, k: usize) -> El {
+fn filter_card(syn: &Synthesiser, id: Inst, k: usize) -> El {
     let f = syn.filters[k];
     let c = if k == 0 { VIOLET() } else { AMBER() };
     let b = FILTER_START + k * FILTER_PARAMS;
@@ -426,7 +429,7 @@ fn env_shape(e: &Env, c: Color) -> Shape {
     fxkit::under(Shape::new(), &pts, h, c.alpha(0.12)).stroke(pts, 2.0, c)
 }
 
-fn env_panel(syn: &Synthesiser, id: TrackId, i: usize) -> Vec<El> {
+fn env_panel(syn: &Synthesiser, id: Inst, i: usize) -> Vec<El> {
     let e = syn.envs[i];
     let c = AMBER();
     let b = ENV_START + i * ENV_PARAMS;
@@ -450,7 +453,7 @@ fn env_panel(syn: &Synthesiser, id: TrackId, i: usize) -> Vec<El> {
     ]
 }
 
-fn lfo_panel(s: &State, syn: &Synthesiser, id: TrackId, i: usize) -> Vec<El> {
+fn lfo_panel(s: &State, syn: &Synthesiser, id: Inst, i: usize) -> Vec<El> {
     let Some(l) = syn.lfos.get(i).cloned() else { return Vec::new() };
     let c = VIOLET();
     let b = LFO_START + i * LFO_PARAMS;
@@ -508,7 +511,7 @@ fn lfo_panel(s: &State, syn: &Synthesiser, id: TrackId, i: usize) -> Vec<El> {
     ]
 }
 
-fn macro_panel(s: &State, syn: &Synthesiser, id: TrackId) -> Vec<El> {
+fn macro_panel(s: &State, syn: &Synthesiser, id: Inst) -> Vec<El> {
     let c = TEAL();
     let knobs = (0..MACROS).map(|m| {
         let src = ModSource::Macro(m as u8);
@@ -517,7 +520,7 @@ fn macro_panel(s: &State, syn: &Synthesiser, id: TrackId) -> Vec<El> {
     vec![row().gap(2.0).children(knobs)]
 }
 
-fn modulation(s: &State, syn: &Synthesiser, id: TrackId) -> El {
+fn modulation(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let envs = (0..ENVS).map(|i| handle(s, ModSource::Env(i as u8), 52.0));
     let lfos = (0..LFOS).map(|i| handle(s, ModSource::Lfo(i as u8), 52.0));
     let more = [ModSource::Velocity, ModSource::Note, ModSource::ModWheel, ModSource::Aftertouch, ModSource::PitchBend, ModSource::Timbre, ModSource::Random].map(|src| handle(s, src, 82.0));
@@ -561,7 +564,7 @@ fn target_menu(syn: &Synthesiser, current: u16) -> PopupMenu {
     menu
 }
 
-fn matrix(syn: &Synthesiser, id: TrackId) -> El {
+fn matrix(syn: &Synthesiser, id: Inst) -> El {
     let rows = syn.matrix.iter().enumerate().map(|(k, r)| {
         let r = *r;
         let c = source_color(r.source);
@@ -625,7 +628,7 @@ fn matrix(syn: &Synthesiser, id: TrackId) -> El {
     col().key("syn-matrix").gap(6.0).children(empty).children(rows).children(add)
 }
 
-fn voicing(s: &State, syn: &Synthesiser, id: TrackId) -> El {
+fn voicing(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let v = syn.voicing;
     let c = CYAN();
     let flag = |key: &str, label: &str, on: bool, help: &str, f: fn(&mut Voicing)| toggle(key, label, on, c, help, move |s: &mut State| s.change_synth(id, "Voicing", Gesture::Step, |x| f(&mut x.voicing)));
@@ -673,7 +676,7 @@ fn clip_shape(clip: &Clip, w: f32, cell: f32, color: Color) -> Shape {
     sh
 }
 
-fn clips_card(s: &State, syn: &Synthesiser, id: TrackId) -> El {
+fn clips_card(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let q = &syn.sequencer;
     let c = TEAL();
     let k = s.synth_clip.min(CLIPS - 1);
@@ -729,7 +732,7 @@ fn root_name(r: u8) -> &'static str {
     Keyboard::ROOTS[r as usize % 12]
 }
 
-fn arp_card(syn: &Synthesiser, id: TrackId) -> El {
+fn arp_card(syn: &Synthesiser, id: Inst) -> El {
     let a = syn.arp;
     let c = ORANGE();
     let set = move |s: &mut State, label: &str, g: Gesture, f: Box<dyn FnOnce(&mut Arp)>| s.change_synth(id, label, g, |x| f(&mut x.arp));
@@ -743,7 +746,7 @@ fn arp_card(syn: &Synthesiser, id: TrackId) -> El {
     card("syn-arp".into(), head("Arpeggiator", Some((a.on, c, power)), [mode]), [row().gap(8.0).center_y().child(rate).child(latch), row().gap(0.0).child(octaves).child(gate).child(swing)])
 }
 
-fn keyboard_card(syn: &Synthesiser, id: TrackId) -> El {
+fn keyboard_card(syn: &Synthesiser, id: Inst) -> El {
     let k = syn.keyboard;
     let c = TEAL();
     let transpose = number("syn-key-transpose".into(), "Transpose", k.transpose as i32, [-24, 24, 0], c, move |s, n, g| s.change_synth(id, "Transpose", g, |x| x.keyboard.transpose = n as i8));
@@ -752,7 +755,7 @@ fn keyboard_card(syn: &Synthesiser, id: TrackId) -> El {
     card("syn-keyboard".into(), head("Keyboard", None, []), [row().gap(8.0).center_y().child(root).child(scale), row().child(transpose)])
 }
 
-fn ranges_card(syn: &Synthesiser, id: TrackId) -> El {
+fn ranges_card(syn: &Synthesiser, id: Inst) -> El {
     let rows = (0..OSCS).map(|o| {
         let osc = syn.oscs[o];
         let c = if osc.on { CYAN() } else { fg(0.3) };
@@ -776,17 +779,17 @@ const RACK_KINDS: [&str; 16] = ["EQ", "Multiband", "Compressor", "Gate", "Limite
 const RACK_COLORS: [fn() -> Color; 3] = [CYAN, VIOLET, AMBER];
 
 impl State {
-    fn change_rack(&mut self, id: TrackId, label: &str, g: Gesture, f: impl FnOnce(&mut Effects)) {
+    fn change_rack(&mut self, id: Inst, label: &str, g: Gesture, f: impl FnOnce(&mut Effects)) {
         self.change_synth(id, label, g, |x| f(&mut x.effects));
     }
 
     /// Read an SFZ instrument into oscillator `o`, making it a multisample. Returns how many
     /// regions it has.
-    pub fn load_sfz(&mut self, id: TrackId, o: usize, path: &std::path::Path) -> Result<usize, String> {
+    pub fn load_sfz(&mut self, id: Inst, o: usize, path: &std::path::Path) -> Result<usize, String> {
         if o >= OSCS {
             return Err(format!("the Synthesiser has {OSCS} oscillators, counting from 0"));
         }
-        self.synthesiser(id).ok_or("that track's instrument isn't a Synthesiser")?;
+        self.synthesiser(id).ok_or("that slot isn't a Synthesiser")?;
         let text = std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
         let regions = daw_core::sfz::parse(&text, path.parent().unwrap_or(std::path::Path::new(".")));
         if regions.is_empty() {
@@ -804,7 +807,7 @@ impl State {
     }
 
     /// Put a `kind` at the end of rack `k` and show it.
-    pub fn add_rack_fx(&mut self, id: TrackId, k: usize, kind: &str) {
+    pub fn add_rack_fx(&mut self, id: Inst, k: usize, kind: &str) {
         let Some(mut fx) = daw_core::fx::Builtin::new(kind) else { return };
         fx.seed();
         let Some(at) = self.synthesiser(id).map(|s| s.effects.racks[k].len()).filter(|&n| n < RACK_LEN) else { return };
@@ -851,7 +854,7 @@ fn shown_params(b: &daw_core::fx::Builtin) -> Vec<usize> {
     (0..n).filter(|&i| keep(i)).collect()
 }
 
-fn rack_card(syn: &Synthesiser, id: TrackId, k: usize, chosen: Option<(usize, usize)>) -> El {
+fn rack_card(syn: &Synthesiser, id: Inst, k: usize, chosen: Option<(usize, usize)>) -> El {
     let c = RACK_COLORS[k]();
     let rack = &syn.effects.racks[k];
     let split = syn.effects.splits[k];
@@ -941,7 +944,7 @@ fn rack_card(syn: &Synthesiser, id: TrackId, k: usize, chosen: Option<(usize, us
     card(format!("syn-rack-card-{k}"), head(Bus::ALL[k].name(), None, feed), std::iter::once(split_row).chain(rows).chain(empty).chain((rack.len() < RACK_LEN).then_some(add)))
 }
 
-fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {
+fn effects(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let outs = row().gap(12.0).center_y().children(Effects::OUTS.iter().enumerate().map(|(j, name)| {
         let disabled = j == 0 && syn.routing == FilterRouting::Serial;
         let pick = picker(&format!("syn-out-{j}"), &Bus::ALL, Bus::name, syn.effects.outs[j], Some(RACK_COLORS[syn.effects.outs[j] as usize]()), move |s: &mut State, b| s.change_rack(id, "Output", Gesture::Step, |e| e.outs[j] = b));
@@ -1035,7 +1038,7 @@ fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {
     col().key("syn-effects").w_full().min_w(0.0).gap(10.0).child(outs).child(racks).children(dials)
 }
 
-pub fn view(s: &State, id: TrackId, syn: &Synthesiser) -> El {
+pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
     let tabs = row().gap(4.0).children(SynthTab::ALL.map(|t| chip(&format!("syn-tab-{}", t.name()), t.name(), s.synth_tab == t, CYAN(), t.name(), 76.0).on_press(move |s: &mut State| s.synth_tab = t)));
     let body = match s.synth_tab {
         SynthTab::Sound => col()
@@ -1058,8 +1061,9 @@ mod tests {
     fn an_sfz_file_makes_an_oscillator_a_multisample_in_one_step() {
         let mut s = State::new();
         crate::demo::items(&mut s);
-        let id = s.project.tracks[1].id;
-        s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synthesiser(Default::default()))) });
+        let track = s.project.tracks[1].id;
+        s.add_instrument(track, "Synthesiser");
+        let id = Inst { track, slot: s.chain(Some(track)).len() - 1 };
         let dir = std::env::temp_dir().join(format!("daw-sfz-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("kit.sfz");
@@ -1080,8 +1084,9 @@ mod tests {
     fn an_effect_added_to_a_bus_is_shown_with_only_the_dials_it_uses() {
         let mut s = State::new();
         crate::demo::items(&mut s);
-        let id = s.project.tracks[1].id;
-        s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synthesiser(Default::default()))) });
+        let track = s.project.tracks[1].id;
+        s.add_instrument(track, "Synthesiser");
+        let id = Inst { track, slot: s.chain(Some(track)).len() - 1 };
         s.add_rack_fx(id, 1, "Delay");
         s.add_rack_fx(id, 1, "Chorus");
         assert_eq!(s.synth_fx, Some((1, 1)));
@@ -1098,8 +1103,9 @@ mod tests {
     fn a_source_dropped_on_a_dial_links_once_and_undoes_in_one_step() {
         let mut s = State::new();
         crate::demo::items(&mut s);
-        let id = s.project.tracks[1].id;
-        s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synthesiser(Default::default()))) });
+        let track = s.project.tracks[1].id;
+        s.add_instrument(track, "Synthesiser");
+        let id = Inst { track, slot: s.chain(Some(track)).len() - 1 };
         let before = s.synthesiser(id).unwrap().matrix.len();
         s.synth_connect(id, ModSource::Lfo(2), (OSC_START + OSC_POSITION) as u16);
         s.synth_connect(id, ModSource::Lfo(2), (OSC_START + OSC_POSITION) as u16);

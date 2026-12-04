@@ -232,7 +232,7 @@ pub fn midi(s: &mut State) {
     s.edit("Rename", daw_core::Edit::Rename { id, name: "Keys".into() });
     s.selected = Some(id);
     s.cursor = 0.0;
-    s.edit("Synthesiser", daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synthesiser(Default::default()))) });
+    s.add_instrument(id, "Synthesiser");
     s.new_midi_item();
     let chords: [[u8; 3]; 4] = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]];
     let mut notes = Vec::new();

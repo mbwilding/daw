@@ -5,7 +5,7 @@ use crate::app::{Dock, State};
 use crate::kit::icon;
 use crate::theme::*;
 use daw_core::fx::Builtin;
-use daw_core::{Edit, Instrument, PluginFormat, TrackId};
+use daw_core::{PluginFormat, TrackId};
 use daw_engine::daw_host;
 use rune_ui::{El, PayloadHover, col, el, row, text};
 
@@ -207,10 +207,9 @@ impl State {
             Kind::Effect(k) => self.add_fx(owner, k),
             Kind::Plugin { format, id } => self.add_plugin(owner, *format, id),
             Kind::Instrument(k) => {
-                let Some(id) = owner else { return };
-                let instrument = if *k == "Sampler" { Instrument::Sampler(Default::default()) } else { Instrument::Synthesiser(Default::default()) };
-                self.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(instrument)) });
-                self.fx_focus = None;
+                if let Some(id) = owner {
+                    self.add_instrument(id, k);
+                }
             }
         }
         self.show_dock(Dock::Fx);

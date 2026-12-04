@@ -74,22 +74,22 @@ pub fn song() -> Project {
     let verb_id = p.tracks[verb].id;
 
     let t = &mut p.tracks[kick];
-    t.instrument = Some(synth(Wave::Sine, 0.0, [2000.0, 0.0, 0.0], [0.001, 0.22, 0.0, 0.05], [0.001, 0.1, 1.0, 0.1], 3.0));
+    t.fx.push(FxSlot::instrument(synth(Wave::Sine, 0.0, [2000.0, 0.0, 0.0], [0.001, 0.22, 0.0, 0.05], [0.001, 0.1, 1.0, 0.1], 3.0)));
     t.items.push(part(4, BARS, |_| (0..4).map(|k| note(k as f64, 0.5, 33, 120)).collect()));
 
     let t = &mut p.tracks[bass];
-    t.instrument = Some(synth(Wave::Saw, 6.0, [380.0, 0.35, 2.2], [0.003, 0.25, 0.6, 0.08], [0.001, 0.18, 0.1, 0.1], -3.0));
+    t.fx.push(FxSlot::instrument(synth(Wave::Saw, 6.0, [380.0, 0.35, 2.2], [0.003, 0.25, 0.6, 0.08], [0.001, 0.18, 0.1, 0.1], -3.0)));
     t.items.push(part(4, BARS, |b| (0..8).map(|k| note(k as f64 * 0.5, 0.42, CHORDS[b % 4].1, if k % 2 == 0 { 110 } else { 84 })).collect()));
     t.fx.push(ducker(-30.0, 6.0, kick_id));
 
     let t = &mut p.tracks[pad];
-    t.instrument = Some(synth(Wave::Saw, 14.0, [1500.0, 0.15, 0.8], [0.8, 1.0, 0.8, 1.5], [1.2, 2.0, 0.5, 1.5], -8.0));
+    t.fx.push(FxSlot::instrument(synth(Wave::Saw, 14.0, [1500.0, 0.15, 0.8], [0.8, 1.0, 0.8, 1.5], [1.2, 2.0, 0.5, 1.5], -8.0)));
     t.items.push(part(0, BARS, |b| CHORDS[b % 4].0.iter().map(|&n| note(0.0, 3.9, n, 90)).collect()));
     t.fx.push(ducker(-28.0, 4.0, kick_id));
     t.sends.push(TrackSend { level_db: -9.0, ..TrackSend::new(verb_id) });
 
     let t = &mut p.tracks[arp];
-    t.instrument = Some(synth(Wave::Square, 4.0, [2400.0, 0.3, 1.5], [0.002, 0.12, 0.2, 0.1], [0.001, 0.1, 0.3, 0.1], -11.0));
+    t.fx.push(FxSlot::instrument(synth(Wave::Square, 4.0, [2400.0, 0.3, 1.5], [0.002, 0.12, 0.2, 0.1], [0.001, 0.1, 0.3, 0.1], -11.0)));
     t.items.push(part(8, BARS, |b| {
         let [a, c, e] = CHORDS[b % 4].0;
         let cycle = [a + 12, c + 12, e + 12, a + 24];

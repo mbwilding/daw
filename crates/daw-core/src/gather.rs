@@ -56,7 +56,7 @@ fn paths_mut(p: &mut Project) -> Vec<&mut PathBuf> {
                 }
             }
         }
-        if let Some(i) = &mut t.instrument {
+        for i in t.fx.iter_mut().filter_map(|f| f.instrument.as_mut()) {
             out.extend(i.files_mut());
         }
     }

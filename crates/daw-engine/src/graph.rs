@@ -101,7 +101,6 @@ pub struct Node {
     pub items: Vec<Region>,
     /// Input channels heard through the track: left, and right when stereo.
     pub input: Option<(usize, Option<usize>)>,
-    pub instrument: Option<Box<Voices>>,
     /// The track's notes and controllers in time order, offs before ons at the same frame.
     pub midi: Vec<MidiEvent>,
     /// Armed with an instrument, so it plays MIDI input.
@@ -117,7 +116,7 @@ pub struct Node {
     /// MIDI for the track's plugins in the block being worked out, with room set aside so the
     /// audio thread never grows it. Empty with no room when the track has no plugins.
     pub events: Vec<daw_host::Event>,
-    /// Holds back the track's own items, instrument and input to line up with folder children
+    /// Holds back the track's own items and input to line up with folder children
     /// or sends that reach it later through plugins with latency.
     pub source_delay: Option<Delay>,
     /// Holds back the track's output to its folder or the master, to line up with slower paths.
@@ -254,7 +253,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.bypass == y.bypass && x.impulse == y.impulse && x.modulation.hears_notes() == y.modulation.hears_notes() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.bypass == y.bypass && x.impulse == y.impulse && x.instrument == y.instrument && x.modulation.hears_notes() == y.modulation.hears_notes() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -266,7 +265,6 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && x.midi_out == y.midi_out
             && x.output == y.output
             && x.plugin_out == y.plugin_out
-            && x.instrument == y.instrument
             && x.items == y.items
             && x.automation == y.automation
             && chain(&x.fx, &y.fx)
@@ -330,7 +328,7 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
         }
     }
     for (k, node) in g.nodes.iter_mut().enumerate() {
-        let sources = !node.items.is_empty() || node.instrument.is_some() || node.input.is_some();
+        let sources = !node.items.is_empty() || node.input.is_some();
         node.source_delay = if sources { Delay::new(arrive[node.slot]) } else { None };
         let to = node.parent.filter(|&p| p != node.slot).map_or(master, |p| arrive[p]);
         node.out_delay = Delay::new(to - out[k]);
@@ -421,6 +419,8 @@ fn autos(t: &daw_core::Track, fx: &[(usize, Stage)]) -> Vec<Auto> {
 #[allow(clippy::large_enum_variant)]
 pub enum Stage {
     Builtin(daw_dsp::Fx),
+    /// A built-in instrument, adding what it plays to the sound.
+    Instrument(Box<Voices>),
     /// A hosted plugin. It stays in the graph while bypassed so it keeps running state, and
     /// `run` is only filled for a new instance: a running one moves over from the old graph.
     Plugin { key: u64, bypass: bool, run: Option<daw_host::Processor> },
@@ -438,6 +438,13 @@ pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64, clips: &dyn Fn(&Pa
         .filter_map(|(k, s)| match &s.plugin {
             Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s)? })),
             None if s.bypass => None,
+            None if s.instrument.is_some() => {
+                let v = Voices::new(s.instrument.as_ref()?, rate as f32, clips);
+                for c in v.clips().filter(|c| c.is_streamed()) {
+                    let _ = c.ensure(0..c.frames());
+                }
+                Some((k, Stage::Instrument(Box::new(v))))
+            }
             None => {
                 let mut fx = daw_dsp::Fx::new(s.builtin.as_ref()?, rate as f32, bpm as f32);
                 if let Some(clip) = s.impulse.as_deref().and_then(clips).filter(|c| c.rate as f64 == rate) {
@@ -471,9 +478,18 @@ fn impulse(clip: &Clip, rate: f64) -> (u64, [Vec<f32>; 2]) {
 /// Hand running built-in state from `old` to the same slots in `new`.
 pub fn adopt_chain(new: &mut [(usize, Stage)], old: &mut [(usize, Stage)]) {
     for (k, stage) in new.iter_mut() {
-        let Stage::Builtin(fx) = stage else { continue };
-        if let Some((_, Stage::Builtin(o))) = old.iter_mut().find(|(j, s)| j == k && matches!(s, Stage::Builtin(_))) {
-            fx.adopt(o);
+        match stage {
+            Stage::Builtin(fx) => {
+                if let Some((_, Stage::Builtin(o))) = old.iter_mut().find(|(j, s)| j == k && matches!(s, Stage::Builtin(_))) {
+                    fx.adopt(o);
+                }
+            }
+            Stage::Instrument(v) => {
+                if let Some((_, Stage::Instrument(o))) = old.iter_mut().find(|(j, s)| j == k && matches!(s, Stage::Instrument(_))) {
+                    v.adopt(o);
+                }
+            }
+            Stage::Plugin { .. } => {}
         }
     }
 }
@@ -635,14 +651,11 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), clip, volume: i.volume_envelope().map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - i.position) * sample_rate, ..*p }).collect() })) })
                 })
                 .collect();
-            let instrument = t.instrument.as_ref().map(|i| Box::new(Voices::new(i, sample_rate as f32, clips)));
-            for c in instrument.iter().flat_map(|v| v.clips()).filter(|c| c.is_streamed()) {
-                let _ = c.ensure(0..c.frames());
-            }
             let mut midi = Vec::new();
             let has_plugins = t.fx.iter().any(|s| s.plugin.is_some());
-            let plugin_instrument = t.fx.iter().any(|s| !s.bypass && s.plugin.as_ref().is_some_and(|p| p.instrument));
-            if instrument.is_some() || t.midi_out.is_some() || has_plugins {
+            let instruments = t.fx.iter().any(|s| !s.bypass && s.instrument.is_some());
+            let plays = t.fx.iter().any(|s| !s.bypass && s.plays_notes());
+            if plays || t.midi_out.is_some() || has_plugins {
                 let tempo = &project.tempo;
                 for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
                     let Some(notes) = i.notes() else { continue };
@@ -667,8 +680,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 }
                 midi.sort_by_key(MidiEvent::order);
             }
-            let live = t.armed && (instrument.is_some() || t.midi_out.is_some() || plugin_instrument);
-            let input = (t.armed && t.monitor && instrument.is_none() && !plugin_instrument).then(|| {
+            let live = t.armed && (plays || t.midi_out.is_some());
+            let input = (t.armed && t.monitor && !plays).then(|| {
                 let c = t.input.channel as usize;
                 (c, t.input.stereo.then_some(c + 1))
             });
@@ -705,7 +718,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: [g * l, g * r], pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, instrument, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
+            (rank[slot], Node { track: t.id, slot, gain: [g * l, g * r], parent, audible: mix::audible(project, t.id), items, input, midi, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -809,7 +822,7 @@ mod tests {
         use daw_core::{Expr, ExprPoint, Item, Note};
         let mut p = Project::default();
         let mut t = p.new_track();
-        t.instrument = Some(daw_core::Instrument::Synthesiser(Default::default()));
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
         let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0 };
         let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
         let (notes, expr) = item.expression_mut().unwrap();

@@ -172,12 +172,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("monitor", "Monitor input").enabled(has).checked(track.is_some_and(|t| t.monitor)))
             .item(item("lanes", "Show take lanes").enabled(has).checked(track.is_some_and(|t| t.lanes)))
             .submenu_enabled(
-                "Instrument",
-                PopupMenu::picker([("inst-none", "None"), ("inst-synth", "Synthesiser"), ("inst-sampler", "Sampler")], match track.and_then(|t| t.instrument.as_ref()) {
-                    None => "inst-none",
-                    Some(daw_core::Instrument::Synthesiser(_)) => "inst-synth",
-                    Some(daw_core::Instrument::Sampler(_)) => "inst-sampler",
-                }),
+                "Add instrument",
+                PopupMenu::new().item(item("inst-synth", "Synthesiser")).item(item("inst-sampler", "Sampler")),
                 has,
             )
             .submenu_enabled("MIDI output", midi_out_menu(track), has),
@@ -295,7 +291,7 @@ pub enum Cmd {
     Lanes,
     MidiOut(Option<String>),
     MidiChannel(u8),
-    Instrument(Option<&'static str>),
+    Instrument(&'static str),
     AutoMode(daw_core::Mode),
     Output(Option<u16>),
     Palette(Option<String>),
@@ -397,7 +393,6 @@ impl Cmd {
             "monitor" => Cmd::Monitor,
             "lanes" => Cmd::Lanes,
             "out-none" => Cmd::MidiOut(None),
-            "inst-none" => Cmd::Instrument(None),
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
             "macro-record" => Cmd::MacroRecord,
@@ -418,8 +413,8 @@ impl Cmd {
             p if p.starts_with("palette-") => Cmd::Palette(Some(p[8..].to_string())),
             o if o.starts_with("output-") => Cmd::Output(Some(o[7..].parse().ok()?)),
             m if m.starts_with("auto-mode-") => Cmd::AutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[10..]))?),
-            "inst-synth" => Cmd::Instrument(Some("synth")),
-            "inst-sampler" => Cmd::Instrument(Some("sampler")),
+            "inst-synth" => Cmd::Instrument("Synthesiser"),
+            "inst-sampler" => Cmd::Instrument("Sampler"),
             "recent-clear" => Cmd::RecentClear,
             r if r.starts_with("recent-max-") => Cmd::RecentMax(r[11..].parse().ok()?),
             r if r.starts_with("recent-") => Cmd::Recent(r[7..].parse().ok()?),
@@ -684,14 +679,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                     }
                 }
                 Cmd::Instrument(kind) => {
-                    let instrument = match kind {
-                        Some("synth") => Some(Box::new(daw_core::Instrument::Synthesiser(Default::default()))),
-                        Some(_) => Some(Box::new(daw_core::Instrument::Sampler(Default::default()))),
-                        None => None,
-                    };
-                    if t.instrument.as_ref().map(|i| i.name()) != instrument.as_ref().map(|i| i.name()) {
-                        s.edit("Instrument", Edit::SetInstrument { id: t.id, instrument });
-                    }
+                    s.add_instrument(t.id, kind);
                     s.show_dock(Dock::Fx);
                 }
                 _ => unreachable!(),

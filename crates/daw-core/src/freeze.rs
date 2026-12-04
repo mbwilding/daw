@@ -26,7 +26,6 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
     for t in q.tracks.iter_mut() {
         let Some(f) = t.frozen.clone() else { continue };
         t.items = vec![Item::audio(f.path, f.start, f.length)];
-        t.instrument = None;
         t.fx.clear();
         t.midi_out = None;
         t.automation.retain(|l| !matches!(l.target, Target::Param { .. }));

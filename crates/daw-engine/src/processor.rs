@@ -192,6 +192,13 @@ impl Click {
     }
 }
 
+fn instrument(s: &mut crate::graph::Stage) -> Option<&mut crate::instrument::Voices> {
+    match s {
+        crate::graph::Stage::Instrument(v) => Some(v),
+        _ => None,
+    }
+}
+
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 #[allow(clippy::too_many_arguments)]
 fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, mut taps: Option<&mut rtrb::Producer<f32>>, shared: &Shared) {
@@ -208,6 +215,20 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
                 assert_no_alloc::permit_alloc(|| p.process_keyed(buf, events, key));
+                None
+            }
+            crate::graph::Stage::Instrument(v) => {
+                v.set_tempo(ctx.bpm);
+                let mut at = 0;
+                for e in events {
+                    let k = (e.frame as usize * 2).min(buf.len());
+                    if k > at {
+                        v.render(&mut buf[at..k]);
+                        at = k;
+                    }
+                    v.message(e.data);
+                }
+                v.render(&mut buf[at..]);
                 None
             }
             crate::graph::Stage::Plugin { .. } => continue,
@@ -270,13 +291,10 @@ impl<T> Shard<T> {
     }
 }
 
-/// A track's own sound for the block: its items, instrument and input, held back by its
-/// source delay. Returns how many pages weren't ready.
-fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>, bpm: f32) -> u64 {
+/// A track's own sound for the block: its items and input, held back by its source delay, and
+/// its MIDI for the chain. Returns how many pages weren't ready.
+fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>) -> u64 {
     let mut misses = 0;
-    if let Some(v) = node.instrument.as_mut() {
-        v.set_tempo(bpm);
-    }
     if playing {
         for r in &node.items {
             if r.end <= pos || r.start >= end {
@@ -312,25 +330,13 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
             }
         }
     }
-    let mut at = 0usize;
     if playing {
         let first = node.midi.partition_point(|e| e.frame < pos);
         for e in node.midi[first..].iter().take_while(|e| e.frame < end) {
-            let k = (e.frame - pos) as usize;
-            if let Some(v) = node.instrument.as_mut() {
-                if k > at {
-                    v.render(&mut buf[at * 2..k * 2]);
-                    at = k;
-                }
-                v.message(e.message);
-            }
             if node.events.len() < node.events.capacity() {
-                node.events.push(daw_host::Event { frame: k as u32, data: e.message });
+                node.events.push(daw_host::Event { frame: (e.frame - pos) as u32, data: e.message });
             }
         }
-    }
-    if let Some(v) = node.instrument.as_mut() {
-        v.render(&mut buf[at * 2..]);
     }
     if let (Some((samples, ch)), Some((l, r))) = (input, node.input) {
         let r = r.unwrap_or(l);
@@ -504,7 +510,7 @@ impl Processor {
 
     /// Stop every sounding note, `at` frames into the current block.
     fn release_all(&mut self, at: usize) {
-        for v in self.graph.nodes.iter_mut().filter_map(|n| n.instrument.as_mut()) {
+        for v in self.graph.nodes.iter_mut().flat_map(|n| n.fx.iter_mut()).filter_map(|(_, s)| instrument(s)) {
             v.release_all();
         }
         for node in self.graph.nodes.iter_mut().filter(|n| n.events.capacity() >= 2) {
@@ -525,11 +531,12 @@ impl Processor {
     fn chase(&mut self) {
         let pos = self.pos;
         for node in self.graph.nodes.iter_mut() {
-            let Some(v) = node.instrument.as_mut() else { continue };
-            v.reset_controllers();
             let end = node.midi.partition_point(|e| e.frame < pos);
-            for e in node.midi[..end].iter().filter(|e| e.is_controller()) {
-                v.message(e.message);
+            for v in node.fx.iter_mut().filter_map(|(_, s)| instrument(s)) {
+                v.reset_controllers();
+                for e in node.midi[..end].iter().filter(|e| e.is_controller()) {
+                    v.message(e.message);
+                }
             }
         }
     }
@@ -545,9 +552,6 @@ impl Processor {
                 let node = &mut self.graph.nodes[i];
                 if !(if m.track == 0 { node.live } else { node.track.0 == m.track }) {
                     continue;
-                }
-                if let Some(v) = node.instrument.as_mut() {
-                    v.message(m.message);
                 }
                 if node.events.len() < node.events.capacity() {
                     node.events.push(daw_host::Event { frame: 0, data: m.message });
@@ -649,9 +653,6 @@ impl Processor {
                 Ok(Command::Graph(mut graph)) => {
                     for node in graph.nodes.iter_mut() {
                         let Some(old) = self.graph.nodes.iter_mut().find(|o| o.track == node.track) else { continue };
-                        if let (Some(new), Some(old)) = (node.instrument.as_mut(), old.instrument.as_mut()) {
-                            new.adopt(old);
-                        }
                         crate::graph::adopt_chain(&mut node.fx, &mut old.fx);
                     }
                     crate::graph::adopt_chain(&mut graph.master_fx, &mut self.graph.master_fx);
@@ -742,7 +743,6 @@ impl Processor {
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
         mix.fill(0.0);
         let (pos, end, fade, playing) = (self.pos, self.pos + n as i64, self.fade, self.playing);
-        let bpm = g.tempo.bpm as f32;
         {
             let input = (g.monitoring && self.in_ch > 0).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
             let misses = AtomicU64::new(0);
@@ -752,7 +752,7 @@ impl Processor {
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
-                misses.fetch_add(sources(node, buf, playing, (pos, end), fade, input, bpm), Ordering::Relaxed);
+                misses.fetch_add(sources(node, buf, playing, (pos, end), fade, input), Ordering::Relaxed);
             });
             self.misses += misses.into_inner();
         }

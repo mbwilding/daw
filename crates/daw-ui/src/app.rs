@@ -1319,7 +1319,6 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     let id = s.project.tracks[1].id;
     s.selected = Some(id);
     s.dock = Dock::Fx;
-    s.fx_focus = None;
     let mut syn = Synthesiser::default();
     syn.oscs[0] = Osc { on: true, table: Table::Basic, position: 0.62, unison: 7, detune: 0.22, warps: [Warp::BendPlus, Warp::Off], warp_amounts: [0.35, 0.0], ..Osc::default() };
     syn.oscs[1] = Osc { on: true, mode: OscMode::Granular, position: 0.3, density: 6.0, spray: 0.3, level: 0.5, send: Send::B, ..Osc::default() };
@@ -1361,7 +1360,10 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.arp = Arp { on: true, mode: ArpMode::UpDown, octaves: 2, ..Arp::default() };
     syn.keyboard = Keyboard { root: 9, scale: Scale::Minor, ..Keyboard::default() };
     syn.oscs[1].keys = [36, 72];
-    s.edit("Instrument", daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synthesiser(Box::new(syn)))) });
+    let mut fx = s.project.track(id).map(|t| t.fx.clone()).unwrap_or_default();
+    fx.insert(0, daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn))));
+    s.edit("Synthesiser", daw_core::Edit::SetFx { owner: Some(id), fx });
+    s.fx_focus = Some(0);
     s.settings.sizes.dock.insert(Dock::Fx, 900.0);
     s.synth_tab = tab;
     s.synth_source = ModSource::Lfo(0);
