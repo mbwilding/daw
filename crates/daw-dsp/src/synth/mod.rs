@@ -1,15 +1,123 @@
 //! The Synthesiser's voices. Runs on the audio thread: never allocates once built.
 
+pub mod audio;
 mod filter;
 pub mod tables;
 
+pub use audio::{SourceAudio, Spectra};
 pub use filter::response as filter_response;
 pub use tables::{Wavetable, builtin as wavetable};
 
 use crate::modulate::lfo_at;
 use daw_core::synthesiser::*;
 use filter::{Tuned, VoiceFilter, soft};
+use rustfft::num_complex::Complex;
+use rustfft::{Fft, FftPlanner};
 use std::sync::Arc;
+
+const GRAINS: usize = 32;
+/// A spectral oscillator's cycle length, and how often it's made again.
+const SPEC_N: usize = 1024;
+const SPEC_HOP: usize = 256;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Grain {
+    on: bool,
+    pos: f64,
+    step: f64,
+    age: f32,
+    len: f32,
+    pan: [f32; 2],
+}
+
+/// An oscillator's running state in one voice, for its audio modes.
+#[derive(Clone)]
+struct OscRun {
+    heads: [f64; UNISON],
+    start: f64,
+    grains: [Grain; GRAINS],
+    spawn: f32,
+    scan: f64,
+    frame: f32,
+    hop: usize,
+    cycles: [Vec<f32>; 2],
+}
+
+impl OscRun {
+    fn new() -> OscRun {
+        OscRun { heads: [0.0; UNISON], start: 0.0, grains: [Grain::default(); GRAINS], spawn: 0.0, scan: 0.0, frame: 0.0, hop: SPEC_HOP, cycles: [vec![0.0; SPEC_N], vec![0.0; SPEC_N]] }
+    }
+
+    fn restart(&mut self, start: f64, fresh: bool) {
+        self.heads = [start; UNISON];
+        self.start = start;
+        self.spawn = 0.0;
+        self.scan = 0.0;
+        self.frame = 0.0;
+        self.hop = SPEC_HOP;
+        if fresh {
+            self.grains = [Grain::default(); GRAINS];
+            self.cycles.iter_mut().for_each(|c| c.fill(0.0));
+        }
+    }
+}
+
+/// What a spectral cycle is made from.
+struct Cut {
+    frame: f32,
+    f0: f32,
+    shift: f32,
+    lo: f32,
+    hi: f32,
+    top: f32,
+}
+
+struct SpecFft {
+    fft: Arc<dyn Fft<f32>>,
+    buf: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+}
+
+impl SpecFft {
+    fn new() -> SpecFft {
+        let fft = FftPlanner::new().plan_fft_inverse(SPEC_N);
+        let scratch = vec![Complex::new(0.0, 0.0); fft.get_inplace_scratch_len()];
+        SpecFft { fft, buf: vec![Complex::new(0.0, 0.0); SPEC_N], scratch }
+    }
+
+    /// One cycle at `c.f0` whose harmonics follow the spectrum's envelope at its frame.
+    fn cycle(&mut self, sp: &Spectra, c: &Cut, out: &mut [f32]) {
+        self.buf.fill(Complex::new(0.0, 0.0));
+        let ratio = (c.shift / 12.0).exp2();
+        let n = ((c.hi.min(c.top) / c.f0.max(1.0)) as usize).min(SPEC_N / 2 - 1);
+        let mut energy = 0.0;
+        for k in 1..=n {
+            let hz = k as f32 * c.f0;
+            if hz < c.lo {
+                continue;
+            }
+            let a = sp.envelope(c.frame, hz / ratio);
+            energy += a * a;
+            let phi = std::f32::consts::PI * (k * k) as f32 / n.max(1) as f32;
+            let z = Complex::from_polar(0.5 * a, phi);
+            self.buf[k] = z;
+            self.buf[SPEC_N - k] = z.conj();
+        }
+        self.fft.process_with_scratch(&mut self.buf, &mut self.scratch);
+        let scale = if energy > 1e-12 { sp.level(c.frame) * 0.9 / (energy * 0.5).sqrt() } else { 0.0 };
+        for (o, b) in out.iter_mut().zip(&self.buf) {
+            *o = b.re * scale;
+        }
+    }
+}
+
+#[inline]
+fn read_cycle(c: &[f32], t: f32) -> f32 {
+    let x = t * SPEC_N as f32;
+    let i = (x as usize) % SPEC_N;
+    let f = x - x.floor();
+    c[i] + (c[(i + 1) % SPEC_N] - c[i]) * f
+}
 
 /// Frames between modulation updates.
 const CTRL: usize = 16;
@@ -163,6 +271,7 @@ struct Voice {
     noise: [f32; 4],
     fm: [[f32; CTRL]; OSCS],
     filters: [VoiceFilter; FILTERS],
+    runs: [OscRun; OSCS],
     amp: f32,
 }
 
@@ -187,6 +296,7 @@ impl Voice {
             noise: [0.0; 4],
             fm: [[0.0; CTRL]; OSCS],
             filters: [VoiceFilter::default(), VoiceFilter::default()],
+            runs: [OscRun::new(), OscRun::new(), OscRun::new()],
             amp: 0.0,
         }
     }
@@ -334,6 +444,9 @@ fn warp_out(w: Warp, a: f32, t: f32, x: f32, src: f32) -> f32 {
 pub struct SynthEngine {
     s: Synthesiser,
     tables: [Arc<Wavetable>; OSCS],
+    audio: [Option<Arc<SourceAudio>>; OSCS],
+    spectra: [Option<Arc<Spectra>>; OSCS],
+    spec: SpecFft,
     rate: f32,
     base: [f32; PARAM_COUNT],
     base_n: [f32; PARAM_COUNT],
@@ -351,12 +464,24 @@ pub struct SynthEngine {
 
 impl SynthEngine {
     pub fn new(s: &Synthesiser, rate: f32) -> SynthEngine {
+        SynthEngine::with_audio(s, rate, Default::default())
+    }
+
+    /// An engine whose oscillators have `audio`, each from its file.
+    pub fn with_audio(s: &Synthesiser, rate: f32, audio: [Option<Arc<SourceAudio>>; OSCS]) -> SynthEngine {
         let base = s.values();
         let params = Synthesiser::params();
         let base_n = std::array::from_fn(|i| params[i].normalise(base[i]));
+        let audio: [Option<Arc<SourceAudio>>; OSCS] = std::array::from_fn(|o| audio[o].clone().filter(|a| !a.is_empty()));
         SynthEngine {
             s: s.clone(),
-            tables: std::array::from_fn(|o| wavetable(s.oscs[o].table)),
+            tables: std::array::from_fn(|o| match (&audio[o], s.oscs[o].mode) {
+                (Some(a), OscMode::Wavetable) => audio::table_from(a).unwrap_or_else(|| wavetable(s.oscs[o].table)),
+                _ => wavetable(s.oscs[o].table),
+            }),
+            spectra: std::array::from_fn(|o| audio[o].as_ref().filter(|_| s.oscs[o].mode == OscMode::Spectral).map(audio::spectra_of)),
+            audio,
+            spec: SpecFft::new(),
             rate,
             base,
             base_n,
@@ -416,6 +541,10 @@ impl SynthEngine {
         v.glide_p = if from.is_some() { 0.0 } else { 1.0 };
         v.note = pitch as f32;
         if retrigger {
+            for (o, run) in v.runs.iter_mut().enumerate() {
+                let len = self.audio[o].as_ref().map_or(0, |a| a.len());
+                run.restart(self.base[OSC_START + o * OSC_PARAMS + OSC_POSITION] as f64 * len as f64, fresh);
+            }
             if fresh {
                 v.phases = phases;
                 v.sub_phase = 0.0;
@@ -659,32 +788,137 @@ impl SynthEngine {
                 gains[j][1] *= norm;
             }
             let (w0, w1) = (osc.warps[0], osc.warps[1]);
-            let (a0, a1) = (vals[b + 9], vals[b + 10]);
-            let sync = [(w0, a0), (w1, a1)].iter().map(|&(w, a)| if w == Warp::Sync { 1.0 + a * 15.0 } else { 1.0 }).fold(1.0, f32::max);
-            let table = &self.tables[o];
-            let level_i = table.level(dts[units - 1] * sync);
+            let (a0, a1) = (vals[b + OSC_WARP], vals[b + OSC_WARP + 1]);
             let position = vals[b + OSC_POSITION];
             let src = if o == 0 { v.fm[OSCS - 1] } else { v.fm[o - 1] };
-            let phases = &mut v.phases[o];
             let mut mono = [0.0f32; CTRL];
-            for i in 0..n {
-                let s = src[i];
-                let (mut l, mut r, mut m) = (0.0, 0.0, 0.0);
-                for j in 0..units {
-                    let t0 = phases[j];
-                    let t1 = warp_phase(w0, a0, t0, s);
-                    let t2 = warp_phase(w1, a1, t1, s);
-                    let mut x = table.read(level_i, position, t2);
-                    x = warp_out(w0, a0, t0, x, s);
-                    x = warp_out(w1, a1, t0, x, s);
-                    m += x * weights[j];
-                    l += x * gains[j][0];
-                    r += x * gains[j][1];
-                    let p = t0 + dts[j];
-                    phases[j] = if p >= 1.0 { p - 1.0 } else { p };
+            let run = &mut v.runs[o];
+            match (osc.mode, self.audio[o].as_deref()) {
+                (OscMode::Wavetable, _) => {
+                    let sync = [(w0, a0), (w1, a1)].iter().map(|&(w, a)| if w == Warp::Sync { 1.0 + a * 15.0 } else { 1.0 }).fold(1.0, f32::max);
+                    let table = &self.tables[o];
+                    let level_i = table.level(dts[units - 1] * sync);
+                    let phases = &mut v.phases[o];
+                    for i in 0..n {
+                        let s = src[i];
+                        let (mut l, mut r, mut m) = (0.0, 0.0, 0.0);
+                        for j in 0..units {
+                            let t0 = phases[j];
+                            let t1 = warp_phase(w0, a0, t0, s);
+                            let t2 = warp_phase(w1, a1, t1, s);
+                            let mut x = table.read(level_i, position, t2);
+                            x = warp_out(w0, a0, t0, x, s);
+                            x = warp_out(w1, a1, t0, x, s);
+                            m += x * weights[j];
+                            l += x * gains[j][0];
+                            r += x * gains[j][1];
+                            let p = t0 + dts[j];
+                            phases[j] = if p >= 1.0 { p - 1.0 } else { p };
+                        }
+                        mono[i] = m;
+                        send(&mut bufs, osc.send, i, l, r);
+                    }
                 }
-                mono[i] = m;
-                send(&mut bufs, osc.send, i, l, r);
+                (_, None) => {}
+                (OscMode::Sample, Some(a)) => {
+                    let len = a.len() as f64;
+                    let root = hz(osc.root as f32);
+                    let loop_len = (len - run.start).max(1.0);
+                    for i in 0..n {
+                        let s = src[i];
+                        let (mut l, mut r, mut m) = (0.0, 0.0, 0.0);
+                        for j in 0..units {
+                            let head = run.heads[j];
+                            if head < 0.0 {
+                                continue;
+                            }
+                            let x = a.at(head);
+                            let (x0, x1) = (warp_out(w1, a1, 0.0, warp_out(w0, a0, 0.0, x[0], s), s), warp_out(w1, a1, 0.0, warp_out(w0, a0, 0.0, x[1], s), s));
+                            m += 0.5 * (x0 + x1) * weights[j];
+                            l += x0 * gains[j][0];
+                            r += x1 * gains[j][1];
+                            let mut next = head + (dts[j] * rate / root * a.rate / rate) as f64;
+                            if next >= len {
+                                next = if osc.looped { run.start + (next - len) % loop_len } else { -1.0 };
+                            }
+                            run.heads[j] = next;
+                        }
+                        mono[i] = m;
+                        send(&mut bufs, osc.send, i, l, r);
+                    }
+                }
+                (OscMode::Granular, Some(a)) => {
+                    let len = a.len() as f64;
+                    let grain_len = (vals[b + OSC_GRAIN] * 0.001 * rate).max(16.0);
+                    let density = vals[b + OSC_DENSITY].max(1.0);
+                    let (spray, spread) = (vals[b + OSC_SPRAY], vals[b + OSC_GRAIN_PITCH]);
+                    let step = (hz(note) / hz(osc.root as f32) * a.rate / rate) as f64;
+                    run.scan = (run.scan + (vals[b + OSC_SCAN] * n as f32 * a.rate / rate) as f64).rem_euclid(len.max(1.0));
+                    let base = position as f64 * len + run.scan;
+                    let gain = level / density.sqrt();
+                    for (i, out_m) in mono.iter_mut().enumerate().take(n) {
+                        run.spawn -= 1.0;
+                        if run.spawn <= 0.0 {
+                            run.spawn += grain_len / density;
+                            if let Some(g) = run.grains.iter_mut().find(|g| !g.on) {
+                                let (r1, r2, r3) = (random(&mut self.seed), random(&mut self.seed), random(&mut self.seed));
+                                let p = pan_gains(pan + (r3 * 2.0 - 1.0) * width * 0.5);
+                                *g = Grain {
+                                    on: true,
+                                    pos: base + (r1 as f64 - 0.5) * spray as f64 * 0.5 * len,
+                                    step: step * (((r2 * 2.0 - 1.0) * spread) / 12.0).exp2() as f64,
+                                    age: 0.0,
+                                    len: grain_len,
+                                    pan: [p[0] * gain, p[1] * gain],
+                                };
+                            }
+                        }
+                        let (mut l, mut r, mut m) = (0.0, 0.0, 0.0);
+                        for g in run.grains.iter_mut().filter(|g| g.on) {
+                            let w = osc.window.at(g.age / g.len);
+                            let x = a.at(g.pos);
+                            l += x[0] * w * g.pan[0];
+                            r += x[1] * w * g.pan[1];
+                            m += 0.5 * (x[0] + x[1]) * w;
+                            g.pos += g.step;
+                            g.age += 1.0;
+                            g.on = g.age < g.len;
+                        }
+                        *out_m = m / density.sqrt();
+                        send(&mut bufs, osc.send, i, l, r);
+                    }
+                }
+                (OscMode::Spectral, Some(a)) => {
+                    let Some(sp) = self.spectra[o].as_deref() else { continue };
+                    run.frame += vals[b + OSC_SCAN] * n as f32 * a.rate / rate / audio::HOP as f32;
+                    let phases = &mut v.phases[o];
+                    for i in 0..n {
+                        if run.hop >= SPEC_HOP {
+                            run.hop = 0;
+                            let [old, new] = &mut run.cycles;
+                            old.copy_from_slice(new);
+                            let cut = Cut { frame: position * (sp.count - 1) as f32 + run.frame, f0: hz(note), shift: vals[b + OSC_SHIFT], lo: vals[b + OSC_LOW], hi: vals[b + OSC_HIGH], top: rate * 0.45 };
+                            self.spec.cycle(sp, &cut, new);
+                        }
+                        let t = run.hop as f32 / SPEC_HOP as f32;
+                        run.hop += 1;
+                        let s = src[i];
+                        let (mut l, mut r, mut m) = (0.0, 0.0, 0.0);
+                        for j in 0..units {
+                            let p0 = phases[j];
+                            let x0 = read_cycle(&run.cycles[0], p0);
+                            let mut x = x0 + (read_cycle(&run.cycles[1], p0) - x0) * t;
+                            x = warp_out(w1, a1, p0, warp_out(w0, a0, p0, x, s), s);
+                            m += x * weights[j];
+                            l += x * gains[j][0];
+                            r += x * gains[j][1];
+                            let p = p0 + dts[j];
+                            phases[j] = if p >= 1.0 { p - 1.0 } else { p };
+                        }
+                        mono[i] = m;
+                        send(&mut bufs, osc.send, i, l, r);
+                    }
+                }
             }
             v.fm[o] = mono;
         }
@@ -906,5 +1140,54 @@ mod tests {
                 assert!(out.iter().all(|v| v.is_finite() && v.abs() < 4.0), "{kind:?} {warp:?}");
             }
         }
+    }
+
+    fn tone(hz_: f32, secs: f32) -> Arc<SourceAudio> {
+        Arc::new(SourceAudio { rate: RATE, frames: (0..(secs * RATE) as usize).map(|i| [(i as f32 * std::f32::consts::TAU * hz_ / RATE).sin() * 0.8; 2]).collect() })
+    }
+
+    fn audio_osc(mode: OscMode) -> Synthesiser {
+        let mut s = Synthesiser::default();
+        s.filters[0].on = false;
+        s.oscs[0] = Osc { on: true, mode, root: 57, looped: true, position: 0.0, random_phase: false, ..Osc::default() };
+        s
+    }
+
+    #[test]
+    fn a_sample_an_octave_above_its_root_plays_at_double_speed() {
+        let s = audio_osc(OscMode::Sample);
+        let mut e = SynthEngine::with_audio(&s, RATE, [Some(tone(220.0, 0.5)), None, None]);
+        e.message([0x90, 69, 100]);
+        let out = run(&mut e, 1.0);
+        let c = crossings(&out[48_000..72_000]);
+        assert!((c as f32 - 440.0 * 0.25).abs() <= 3.0, "{c}");
+        let mut once = s.clone();
+        once.oscs[0].looped = false;
+        let mut e = SynthEngine::with_audio(&once, RATE, [Some(tone(220.0, 0.1)), None, None]);
+        e.message([0x90, 57, 100]);
+        let out = run(&mut e, 0.5);
+        assert!(peak(&out[48_000..]) < 1e-6, "stops at its end");
+    }
+
+    #[test]
+    fn spectral_plays_the_note_and_granular_layers_grains() {
+        let s = audio_osc(OscMode::Spectral);
+        let mut e = SynthEngine::with_audio(&s, RATE, [Some(tone(440.0, 1.0)), None, None]);
+        e.message([0x90, 45, 100]);
+        let out = run(&mut e, 0.5);
+        assert!(peak(&out) > 0.05, "{}", peak(&out));
+        let mono: Vec<f32> = out[12_000..36_000].chunks(2).map(|f| f[0]).collect();
+        let period = tables::pitch_period(&mono, RATE).unwrap();
+        assert!((RATE / period - 110.0).abs() < 2.0, "{}", RATE / period);
+        let mut g = audio_osc(OscMode::Granular);
+        g.oscs[0].density = 8.0;
+        g.oscs[0].spray = 0.5;
+        let mut e = SynthEngine::with_audio(&g, RATE, [Some(tone(440.0, 1.0)), None, None]);
+        e.message([0x90, 57, 100]);
+        let out = run(&mut e, 0.5);
+        assert!(peak(&out) > 0.05 && out.iter().all(|v| v.is_finite()));
+        let mut missing = SynthEngine::new(&g, RATE);
+        missing.message([0x90, 57, 100]);
+        assert!(peak(&run(&mut missing, 0.1)) < 1e-9, "no file, no sound");
     }
 }

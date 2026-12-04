@@ -4,6 +4,7 @@
 use crate::fx::{Param, Unit};
 use crate::modulation::Lfo;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 pub const OSCS: usize = 3;
 pub const FILTERS: usize = 2;
@@ -49,6 +50,73 @@ impl Table {
             Table::Fm => "FM",
             Table::Organ => "Organ",
             Table::Digital => "Digital",
+        }
+    }
+}
+
+/// What an oscillator plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum OscMode {
+    /// A wavetable: a built-in one, or one cut from its audio file by pitch.
+    #[default]
+    Wavetable,
+    /// Its audio file, pitched by the note against its root.
+    Sample,
+    /// Short grains of its audio file, layered.
+    Granular,
+    /// Its audio file's spectrum, resynthesised at the note's pitch.
+    Spectral,
+}
+
+impl OscMode {
+    pub const ALL: [OscMode; 4] = [OscMode::Wavetable, OscMode::Sample, OscMode::Granular, OscMode::Spectral];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            OscMode::Wavetable => "Wavetable",
+            OscMode::Sample => "Sample",
+            OscMode::Granular => "Granular",
+            OscMode::Spectral => "Spectral",
+        }
+    }
+
+    pub fn needs_audio(self) -> bool {
+        self != OscMode::Wavetable
+    }
+}
+
+/// The fade over each grain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum GrainWindow {
+    #[default]
+    Hann,
+    Triangle,
+    /// Quick fades at each end.
+    Tukey,
+    /// Fast in, slow out.
+    Decay,
+}
+
+impl GrainWindow {
+    pub const ALL: [GrainWindow; 4] = [GrainWindow::Hann, GrainWindow::Triangle, GrainWindow::Tukey, GrainWindow::Decay];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            GrainWindow::Hann => "Hann",
+            GrainWindow::Triangle => "Triangle",
+            GrainWindow::Tukey => "Tukey",
+            GrainWindow::Decay => "Decay",
+        }
+    }
+
+    /// The window's level at `t` through the grain.
+    pub fn at(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            GrainWindow::Hann => 0.5 - 0.5 * (t * std::f32::consts::TAU).cos(),
+            GrainWindow::Triangle => 1.0 - (2.0 * t - 1.0).abs(),
+            GrainWindow::Tukey => (t.min(1.0 - t) * 8.0).min(1.0),
+            GrainWindow::Decay => (t * 40.0).min(1.0) * (1.0 - t).powi(2),
         }
     }
 }
@@ -143,6 +211,26 @@ pub struct Osc {
     pub warps: [Warp; 2],
     pub warp_amounts: [f32; 2],
     pub send: Send,
+    pub mode: OscMode,
+    /// The note a sample plays at its own pitch.
+    pub root: u8,
+    /// A sample starts again from its position when it reaches its end.
+    pub looped: bool,
+    pub window: GrainWindow,
+    pub grain_ms: f32,
+    /// How many grains overlap.
+    pub density: f32,
+    /// How far each grain's start strays from the position, 0 to 1.
+    pub spray: f32,
+    /// How far each grain's pitch strays, in semitones.
+    pub grain_pitch: f32,
+    /// How fast the read point moves through the file: 1 is as recorded, 0 holds it.
+    pub scan: f32,
+    /// Moves a spectral oscillator's timbre up or down, in semitones.
+    pub shift: f32,
+    /// A spectral oscillator's lowest and highest frequencies.
+    pub low_cut: f32,
+    pub high_cut: f32,
 }
 
 impl Default for Osc {
@@ -165,6 +253,18 @@ impl Default for Osc {
             warps: [Warp::Off; 2],
             warp_amounts: [0.0; 2],
             send: Send::A,
+            mode: OscMode::Wavetable,
+            root: 60,
+            looped: false,
+            window: GrainWindow::Hann,
+            grain_ms: 80.0,
+            density: 4.0,
+            spray: 0.1,
+            grain_pitch: 0.0,
+            scan: 0.0,
+            shift: 0.0,
+            low_cut: 20.0,
+            high_cut: 20_000.0,
         }
     }
 }
@@ -510,6 +610,8 @@ impl Default for Voicing {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Synthesiser {
     pub oscs: [Osc; OSCS],
+    /// Each oscillator's audio file, for a table cut from it or its other modes.
+    pub audio: [Option<PathBuf>; OSCS],
     pub sub: Sub,
     pub noise: Noise,
     pub filters: [Filter; FILTERS],
@@ -535,6 +637,7 @@ impl Default for Synthesiser {
         envs[1] = Env { attack: 0.002, decay: 0.5, sustain: 0.2, release: 0.3, ..Env::default() };
         Synthesiser {
             oscs,
+            audio: Default::default(),
             sub: Sub::default(),
             noise: Noise::default(),
             filters,
@@ -550,7 +653,7 @@ impl Default for Synthesiser {
     }
 }
 
-const OSC: [Param; 11] = [
+const OSC: [Param; 19] = [
     p("Position", 0.0, 1.0, 2.0 / 3.0, Unit::Percent, false),
     p("Level", 0.0, 1.0, 0.75, Unit::Percent, false),
     p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false),
@@ -562,6 +665,14 @@ const OSC: [Param; 11] = [
     p("Phase", 0.0, 1.0, 0.0, Unit::Percent, false),
     p("Warp", 0.0, 1.0, 0.0, Unit::Percent, false),
     p("Warp 2", 0.0, 1.0, 0.0, Unit::Percent, false),
+    p("Grain size", 5.0, 1000.0, 80.0, Unit::Ms, true),
+    p("Density", 1.0, 32.0, 4.0, Unit::Plain, true),
+    p("Spray", 0.0, 1.0, 0.1, Unit::Percent, false),
+    p("Grain pitch", 0.0, 12.0, 0.0, Unit::Plain, false),
+    p("Scan", -2.0, 2.0, 0.0, Unit::Plain, false),
+    p("Shift", -24.0, 24.0, 0.0, Unit::Plain, false),
+    p("Low cut", 20.0, 20_000.0, 20.0, Unit::Hz, true),
+    p("High cut", 20.0, 20_000.0, 20_000.0, Unit::Hz, true),
 ];
 const SUB: [Param; 2] = [p("Level", 0.0, 1.0, 0.6, Unit::Percent, false), p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false)];
 const NOISE: [Param; 2] = [p("Level", 0.0, 1.0, 0.3, Unit::Percent, false), p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false)];
@@ -599,6 +710,15 @@ pub const LFO_PARAMS: usize = LFO.len();
 pub const OSC_POSITION: usize = 0;
 pub const OSC_SEMITONES: usize = 3;
 pub const OSC_FINE: usize = 4;
+pub const OSC_WARP: usize = 9;
+pub const OSC_GRAIN: usize = 11;
+pub const OSC_DENSITY: usize = 12;
+pub const OSC_SPRAY: usize = 13;
+pub const OSC_GRAIN_PITCH: usize = 14;
+pub const OSC_SCAN: usize = 15;
+pub const OSC_SHIFT: usize = 16;
+pub const OSC_LOW: usize = 17;
+pub const OSC_HIGH: usize = 18;
 pub const FILTER_CUTOFF: usize = 0;
 
 const fn p(name: &'static str, min: f32, max: f32, default: f32, unit: Unit, log: bool) -> Param {
@@ -636,7 +756,8 @@ macro_rules! field {
             match i % OSC.len() {
                 9 => Some(& $($m)* o.warp_amounts[0]),
                 10 => Some(& $($m)* o.warp_amounts[1]),
-                k => [& $($m)* o.position, & $($m)* o.level, & $($m)* o.pan, & $($m)* o.semitones, & $($m)* o.fine, & $($m)* o.detune, & $($m)* o.blend, & $($m)* o.width, & $($m)* o.phase].into_iter().nth(k),
+                k if k < 9 => [& $($m)* o.position, & $($m)* o.level, & $($m)* o.pan, & $($m)* o.semitones, & $($m)* o.fine, & $($m)* o.detune, & $($m)* o.blend, & $($m)* o.width, & $($m)* o.phase].into_iter().nth(k),
+                k => [& $($m)* o.grain_ms, & $($m)* o.density, & $($m)* o.spray, & $($m)* o.grain_pitch, & $($m)* o.scan, & $($m)* o.shift, & $($m)* o.low_cut, & $($m)* o.high_cut].into_iter().nth(k - 11),
             }
         } else if i < NOISE_START {
             [& $($m)* $s.sub.level, & $($m)* $s.sub.pan].into_iter().nth(i - SUB_START)
@@ -694,6 +815,15 @@ impl Synthesiser {
     /// Every parameter's value, by index.
     pub fn values(&self) -> [f32; PARAM_COUNT] {
         std::array::from_fn(|i| self.get(i).unwrap_or(0.0))
+    }
+
+    /// Every audio file it plays.
+    pub fn files(&self) -> impl Iterator<Item = &std::path::Path> {
+        self.audio.iter().flatten().map(PathBuf::as_path)
+    }
+
+    pub fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        self.audio.iter_mut().flatten()
     }
 
     /// The first free matrix slot, linking `source` to parameter `target`.

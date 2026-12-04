@@ -56,8 +56,8 @@ fn paths_mut(p: &mut Project) -> Vec<&mut PathBuf> {
                 }
             }
         }
-        if let Some(crate::instrument::Instrument::Sampler(s)) = &mut t.instrument {
-            out.extend(s.zones.iter_mut().map(|z| &mut z.path));
+        if let Some(i) = &mut t.instrument {
+            out.extend(i.files_mut());
         }
     }
     out

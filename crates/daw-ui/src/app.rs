@@ -1297,7 +1297,8 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     s.fx_focus = None;
     let mut syn = Synthesiser::default();
     syn.oscs[0] = Osc { on: true, table: Table::Basic, position: 0.62, unison: 7, detune: 0.22, warps: [Warp::BendPlus, Warp::Off], warp_amounts: [0.35, 0.0], ..Osc::default() };
-    syn.oscs[1] = Osc { on: true, table: Table::Formant, position: 0.4, octave: -1, level: 0.5, send: Send::B, ..Osc::default() };
+    syn.oscs[1] = Osc { on: true, mode: OscMode::Granular, position: 0.3, density: 6.0, spray: 0.3, level: 0.5, send: Send::B, ..Osc::default() };
+    syn.audio[1] = s.project.tracks.iter().flat_map(|t| &t.items).find_map(|i| i.audio_path()).map(std::path::Path::to_path_buf);
     syn.oscs[2] = Osc { on: false, table: Table::Fm, position: 0.7, ..Osc::default() };
     syn.sub.on = true;
     syn.filters[0] = Filter { on: true, kind: FilterKind::LowPass24, cutoff: 1800.0, resonance: 0.45, drive: 0.2, ..Filter::default() };

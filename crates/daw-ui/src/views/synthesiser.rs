@@ -153,13 +153,12 @@ fn well(sh: Shape) -> El {
     canvas(sh.view_box(SHOW_W, SHOW_H)).size(SHOW_W, SHOW_H).radius(8.0).clip_rounded(8.0).fill(WELL().alpha(0.9))
 }
 
-fn wave_shape(table: Table, position: f32, color: Color, on: bool) -> Shape {
-    let t = daw_dsp::synth::wavetable(table);
+fn wave_shape(table: &daw_dsp::synth::Wavetable, position: f32, color: Color, on: bool) -> Shape {
     let (w, h) = (SHOW_W, SHOW_H);
     let mut sh = Shape::new().rect([0.0, h * 0.58, w, 1.0], fg(0.06));
     let line = |pos: f32| -> Vec<[f32; 2]> {
         let (dx, dy) = (pos * 48.0, pos * 22.0);
-        t.shape(pos, 96).iter().enumerate().map(|(i, v)| [10.0 + dx + i as f32 / 95.0 * (w - 70.0), h * 0.62 - dy - v * h * 0.28]).collect()
+        table.shape(pos, 96).iter().enumerate().map(|(i, v)| [10.0 + dx + i as f32 / 95.0 * (w - 70.0), h * 0.62 - dy - v * h * 0.28]).collect()
     };
     for k in (0..8).rev() {
         sh = sh.stroke(line(k as f32 / 7.0), 1.0, fg(0.07));
@@ -167,14 +166,67 @@ fn wave_shape(table: Table, position: f32, color: Color, on: bool) -> Shape {
     sh.stroke(line(position), 2.0, if on { color } else { fg(0.3) })
 }
 
-fn osc_card(syn: &Synthesiser, id: TrackId, o: usize) -> El {
+/// The file's waveform, its read point and, for grains, how long each is.
+fn audio_shape(a: &daw_dsp::synth::SourceAudio, osc: &Osc, color: Color) -> Shape {
+    let (w, h) = (SHOW_W, SHOW_H);
+    let cols = w as usize / 2;
+    let n = a.len().max(1);
+    let mut sh = Shape::new().rect([0.0, h / 2.0, w, 1.0], fg(0.06));
+    for c in 0..cols {
+        let (from, to) = (c * n / cols, ((c + 1) * n / cols).max(c * n / cols + 1));
+        let stride = ((to - from) / 48).max(1);
+        let top = (from..to.min(n)).step_by(stride).map(|i| a.frames[i][0].abs().max(a.frames[i][1].abs())).fold(0.0f32, f32::max);
+        let y = top.min(1.0) * (h / 2.0 - 4.0);
+        sh = sh.rect([c as f32 * 2.0, h / 2.0 - y, 1.5, 2.0 * y + 1.0], color.alpha(if osc.on { 0.45 } else { 0.15 }));
+    }
+    let x = osc.position * w;
+    if osc.mode == OscMode::Granular {
+        let span = (osc.grain_ms * 0.001 * a.rate / n as f32 * w).max(2.0);
+        sh = sh.rect([x, 0.0, span, h], color.alpha(0.16));
+    }
+    sh.rect([x - 1.0, 0.0, 2.0, h], if osc.on { TEXT() } else { fg(0.3) })
+}
+
+fn pick_audio(s: &mut State, tx: &mut Tx, id: TrackId, o: usize) {
+    let options = rune_ui::FileDialogOptions {
+        title: format!("Audio for {}", OSC_NAMES[o]),
+        directory: s.browser.dir.clone(),
+        filters: vec![("Audio".into(), daw_media::AUDIO_EXTENSIONS.iter().map(|e| e.to_string()).collect())],
+        ..rune_ui::FileDialogOptions::default()
+    };
+    tx.open_file(options, move |s: &mut State, r, _| {
+        if let Some(path) = s.chosen(r) {
+            s.media.request(&path);
+            s.change_synth(id, "Oscillator audio", Gesture::Step, |x| x.audio[o] = Some(path));
+        }
+    });
+}
+
+fn osc_card(s: &State, syn: &Synthesiser, id: TrackId, o: usize) -> El {
     let osc = syn.oscs[o];
     let c = fxkit::band_color(o);
     let b = OSC_START + o * OSC_PARAMS;
     let set = move |s: &mut State, label: &str, f: Box<dyn FnOnce(&mut Osc)>| s.change_synth(id, label, Gesture::Step, |x| f(&mut x.oscs[o]));
-    let table = picker(&format!("syn-table-{o}"), &Table::ALL, Table::name, osc.table, Some(c), move |s: &mut State, t| set(s, "Wavetable", Box::new(move |x| x.table = t)));
-    let send = picker(&format!("syn-send-{o}"), &Send::ALL, Send::name, osc.send, None, move |s: &mut State, v| set(s, "Send", Box::new(move |x| x.send = v)));
-    let show = well(wave_shape(osc.table, osc.position, c, osc.on)).on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| {
+    let mode = picker(&format!("syn-mode-{o}"), &OscMode::ALL, OscMode::name, osc.mode, Some(c), move |s: &mut State, m| set(s, "Oscillator mode", Box::new(move |x| x.mode = m)));
+    let audio = syn.audio[o].as_ref().and_then(|p| s.media.get(p)).map(|c| daw_engine::source_audio(&c));
+    let file = syn.audio[o].as_ref().map(|p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()));
+    let source = match (&file, osc.mode) {
+        (None, OscMode::Wavetable) => row().gap(6.0).center_y().child(picker(&format!("syn-table-{o}"), &Table::ALL, Table::name, osc.table, None, move |s: &mut State, t| set(s, "Wavetable", Box::new(move |x| x.table = t)))).child(fxkit::action(&format!("syn-load-{o}"), "From audio…", "Cut a wavetable from an audio file by its pitch", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))),
+        (None, _) => row().gap(6.0).center_y().child(fxkit::action(&format!("syn-load-{o}"), "Load audio…", "Choose the audio this oscillator plays", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(text("No file").font(SMALL).color(FAINT())),
+        (Some(name), _) => row()
+            .gap(6.0)
+            .center_y()
+            .child(text(name.clone()).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
+            .child(text_button(&format!("syn-load-{o}"), "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o)))
+            .child(text_button(&format!("syn-unload-{o}"), "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Oscillator audio", Gesture::Step, |x| x.audio[o] = None))),
+    };
+    let shape = match (osc.mode, &audio) {
+        (OscMode::Wavetable, Some(a)) => daw_dsp::synth::audio::table_from(a).map_or_else(Shape::new, |t| wave_shape(&t, osc.position, c, osc.on)),
+        (OscMode::Wavetable, None) => wave_shape(&daw_dsp::synth::wavetable(osc.table), osc.position, c, osc.on),
+        (_, Some(a)) => audio_shape(a, &osc, c),
+        (_, None) => Shape::new(),
+    };
+    let show = well(shape).on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| {
         let g = gesture(d);
         let to = (d.x / SHOW_W).clamp(0.0, 1.0);
         s.change_synth(id, "Position", g, |x| x.set(b + OSC_POSITION, to));
@@ -184,21 +236,37 @@ fn osc_card(syn: &Synthesiser, id: TrackId, o: usize) -> El {
     let unison = number(format!("syn-uni-{o}"), "Unison", osc.unison as i32, [1, UNISON as i32, 1], c, move |s, v, g| s.change_synth(id, "Unison", g, |x| x.oscs[o].unison = v as u8));
     let warp = |k: usize| {
         let pick = picker(&format!("syn-warp-{o}-{k}"), &Warp::ALL, Warp::name, osc.warps[k], None, move |s: &mut State, w| set(s, "Warp", Box::new(move |x| x.warps[k] = w)));
-        row().gap(4.0).center_y().child(pick).child(dial(syn, id, b + 9 + k, if k == 0 { "Warp" } else { "Warp 2" }, c))
+        row().gap(4.0).center_y().child(pick).child(dial(syn, id, b + OSC_WARP + k, if k == 0 { "Warp" } else { "Warp 2" }, c))
     };
     let random = toggle(&format!("syn-rand-{o}"), "Random phase", osc.random_phase, c, "Start each note's cycle at a random point", move |s: &mut State| set(s, "Random phase", Box::new(|x| x.random_phase = !x.random_phase)));
-    card(
-        format!("syn-osc-{o}"),
-        head(OSC_NAMES[o], Some((osc.on, c, power)), [table]),
-        [
-            show,
-            row().gap(0.0).child(dial(syn, id, b + OSC_POSITION, "Position", c)).child(dial(syn, id, b + 1, "Level", c)).child(dial(syn, id, b + 2, "Pan", c)).child(octave).child(dial(syn, id, b + OSC_SEMITONES, "Semi", c)),
-            row().gap(0.0).child(dial(syn, id, b + OSC_FINE, "Fine", c)).child(unison).child(dial(syn, id, b + 5, "Detune", c)).child(dial(syn, id, b + 6, "Blend", c)).child(dial(syn, id, b + 7, "Width", c)),
-            warp(0).child(dial(syn, id, b + 8, "Phase", c)),
-            warp(1),
+    let send = picker(&format!("syn-send-{o}"), &Send::ALL, Send::name, osc.send, None, move |s: &mut State, v| set(s, "Send", Box::new(move |x| x.send = v)));
+    let root = number(format!("syn-root-{o}"), "Root", osc.root as i32, [0, 127, 60], c, move |s, v, g| s.change_synth(id, "Root", g, |x| x.oscs[o].root = v as u8));
+    let mode_row = match osc.mode {
+        OscMode::Wavetable => vec![warp(0).child(dial(syn, id, b + 8, "Phase", c)), warp(1), row().gap(6.0).center_y().child(send).child(random)],
+        OscMode::Sample => vec![
+            row().gap(0.0).center_y().child(root).child(toggle(&format!("syn-loop-{o}"), "Loop", osc.looped, c, "Start again from the position at the end", move |s: &mut State| set(s, "Loop", Box::new(|x| x.looped = !x.looped)))),
+            warp(0),
+            row().gap(6.0).center_y().child(send),
+        ],
+        OscMode::Granular => vec![
+            row().gap(0.0).child(dial(syn, id, b + OSC_GRAIN, "Size", c)).child(dial(syn, id, b + OSC_DENSITY, "Density", c)).child(dial(syn, id, b + OSC_SPRAY, "Spray", c)).child(dial(syn, id, b + OSC_GRAIN_PITCH, "Pitch", c)).child(dial(syn, id, b + OSC_SCAN, "Scan", c)),
+            row().gap(0.0).center_y().child(root).child(picker(&format!("syn-window-{o}"), &GrainWindow::ALL, GrainWindow::name, osc.window, None, move |s: &mut State, w| set(s, "Grain window", Box::new(move |x| x.window = w)))),
+            row().gap(6.0).center_y().child(send),
+        ],
+        OscMode::Spectral => vec![
+            row().gap(0.0).child(dial(syn, id, b + OSC_SCAN, "Scan", c)).child(dial(syn, id, b + OSC_SHIFT, "Shift", c)).child(dial(syn, id, b + OSC_LOW, "Low cut", c)).child(dial(syn, id, b + OSC_HIGH, "High cut", c)),
+            warp(0),
             row().gap(6.0).center_y().child(send).child(random),
         ],
-    )
+    };
+    let mut body = vec![
+        source,
+        show,
+        row().gap(0.0).child(dial(syn, id, b + OSC_POSITION, "Position", c)).child(dial(syn, id, b + 1, "Level", c)).child(dial(syn, id, b + 2, "Pan", c)).child(octave).child(dial(syn, id, b + OSC_SEMITONES, "Semi", c)),
+        row().gap(0.0).child(dial(syn, id, b + OSC_FINE, "Fine", c)).child(unison).child(dial(syn, id, b + 5, "Detune", c)).child(dial(syn, id, b + 6, "Blend", c)).child(dial(syn, id, b + 7, "Width", c)),
+    ];
+    body.extend(mode_row);
+    card(format!("syn-osc-{o}"), head(OSC_NAMES[o], Some((osc.on, c, power)), [mode]), body)
 }
 
 fn sources_card(syn: &Synthesiser, id: TrackId) -> El {
@@ -509,7 +577,7 @@ pub fn view(s: &State, id: TrackId, syn: &Synthesiser) -> El {
     let body = match s.synth_tab {
         SynthTab::Sound => col()
             .gap(10.0)
-            .child(row().gap(10.0).flex_wrap().children((0..OSCS).map(|o| osc_card(syn, id, o))))
+            .child(row().gap(10.0).flex_wrap().children((0..OSCS).map(|o| osc_card(s, syn, id, o))))
             .child(row().gap(10.0).flex_wrap().child(sources_card(syn, id)).children((0..FILTERS).map(|k| filter_card(syn, id, k))))
             .child(modulation(s, syn, id)),
         SynthTab::Matrix => col().gap(10.0).child(matrix(syn, id)).child(modulation(s, syn, id)),

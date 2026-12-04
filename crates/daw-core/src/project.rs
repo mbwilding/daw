@@ -936,10 +936,7 @@ impl Project {
 
     /// Every audio file the project plays.
     pub fn media(&self) -> impl Iterator<Item = &std::path::Path> {
-        let samples = self.tracks.iter().filter_map(|t| match &t.instrument {
-            Some(crate::instrument::Instrument::Sampler(s)) => Some(s.zones.iter().map(|z| z.path.as_path())),
-            _ => None,
-        });
+        let samples = self.tracks.iter().filter_map(|t| t.instrument.as_ref().map(|i| i.files()));
         let frozen = self.tracks.iter().filter_map(|t| t.frozen.as_ref().map(|f| f.path.as_path()));
         self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen)
     }

@@ -2,6 +2,8 @@
 
 use daw_core::{Envelope, Instrument, mix};
 use daw_dsp::SynthEngine;
+use daw_dsp::synth::SourceAudio;
+use std::sync::{Mutex, Weak};
 use daw_media::Clip;
 use std::path::Path;
 use std::sync::Arc;
@@ -147,10 +149,26 @@ impl Default for Controls {
     }
 }
 
+/// A clip as the Synthesiser reads it, copied once while the clip lives.
+pub fn source_audio(clip: &Arc<Clip>) -> Arc<SourceAudio> {
+    static CACHE: Mutex<Vec<(Weak<Clip>, Arc<SourceAudio>)>> = Mutex::new(Vec::new());
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    c.retain(|(w, _)| w.strong_count() > 0);
+    if let Some((_, a)) = c.iter().find(|(w, _)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(clip))) {
+        return a.clone();
+    }
+    let a = Arc::new(SourceAudio { rate: clip.rate as f32, frames: (0..clip.frames()).map(|i| clip.frame(i).unwrap_or([0.0; 2])).collect() });
+    c.push((Arc::downgrade(clip), a.clone()));
+    a
+}
+
 impl Voices {
     pub fn new(instrument: &Instrument, rate: f32, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Self {
         let (kind, gain_db) = match instrument {
-            Instrument::Synthesiser(s) => (Kind::Synthesiser(Box::new(SynthEngine::new(s, rate))), 0.0),
+            Instrument::Synthesiser(s) => {
+                let audio = std::array::from_fn(|o| s.audio[o].as_deref().and_then(clips).map(|c| source_audio(&c)));
+                (Kind::Synthesiser(Box::new(SynthEngine::with_audio(s, rate, audio))), 0.0)
+            }
             Instrument::Sampler(s) => (
                 Kind::Sampler {
                     zones: s.zones.iter().map(|z| ZoneClip { low: z.low, high: z.high, root: z.root, clip: clips(&z.path) }).collect(),

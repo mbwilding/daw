@@ -15,6 +15,7 @@ mod stream;
 pub use analyser::{Analysis, BANDS, average_spectrum, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
+pub use instrument::source_audio;
 pub use processor::{Feed, LiveMidi, Processor};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
 pub use render::{TAIL_SECS, render, render_range};
@@ -83,10 +84,7 @@ struct Built {
 /// arrives or changes.
 fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
     let items = project.tracks.iter().flat_map(|t| t.items.iter().filter_map(|i| i.audio_key()));
-    let zones = project.tracks.iter().filter_map(|t| match &t.instrument {
-        Some(daw_core::Instrument::Sampler(s)) => Some(s.zones.iter().map(|z| z.path.clone())),
-        _ => None,
-    });
+    let zones = project.tracks.iter().filter_map(|t| t.instrument.as_ref().map(|i| i.files().into_iter().map(Path::to_path_buf).collect::<Vec<_>>()));
     let clicks = metronome.samples().map(Path::to_path_buf);
     items.chain(zones.flatten()).chain(clicks).map(|p| clips(&p).map_or(0, |c| Arc::as_ptr(&c) as usize)).collect()
 }
