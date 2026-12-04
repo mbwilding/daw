@@ -61,6 +61,65 @@ pub enum Edit {
     Batch(Vec<Edit>),
 }
 
+/// Who an edit belongs to in a shared session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+pub enum Scope {
+    /// The song and its mix: sent to everyone in the session.
+    Shared,
+    /// How one person listens and looks: solo, folding, row heights. Never sent.
+    Personal,
+    /// This computer's hardware: arming, monitoring, inputs, ports and outputs. Never sent.
+    Machine,
+}
+
+impl Edit {
+    /// Whether everyone in a session gets this edit. A batch is shared if any of it is.
+    pub fn scope(&self) -> Scope {
+        match self {
+            Edit::Solo { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } => Scope::Personal,
+            Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } => Scope::Machine,
+            Edit::InsertTrack { .. }
+            | Edit::RemoveTrack { .. }
+            | Edit::MoveTrack { .. }
+            | Edit::Volume { .. }
+            | Edit::Pan { .. }
+            | Edit::Mute { .. }
+            | Edit::Rename { .. }
+            | Edit::Color { .. }
+            | Edit::Parent { .. }
+            | Edit::Freeze { .. }
+            | Edit::AutoMode { .. }
+            | Edit::PluginOut { .. }
+            | Edit::SetSends { .. }
+            | Edit::SetFx { .. }
+            | Edit::MasterVolume { .. }
+            | Edit::MasterPan { .. }
+            | Edit::Tempo { .. }
+            | Edit::SetTempo { .. }
+            | Edit::SetAutomation { .. }
+            | Edit::InsertItem { .. }
+            | Edit::RemoveItem { .. }
+            | Edit::SetItem { .. }
+            | Edit::SetItems { .. }
+            | Edit::InsertMarker { .. }
+            | Edit::RemoveMarker { .. }
+            | Edit::SetRegions { .. }
+            | Edit::SetKey { .. }
+            | Edit::NoteExpression { .. } => Scope::Shared,
+            Edit::Batch(steps) => {
+                let scopes: Vec<Scope> = steps.iter().map(Edit::scope).collect();
+                if scopes.contains(&Scope::Shared) || scopes.is_empty() {
+                    Scope::Shared
+                } else if scopes.contains(&Scope::Personal) {
+                    Scope::Personal
+                } else {
+                    Scope::Machine
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum EditError {
     #[error("no track with id {0:?}")]
@@ -607,6 +666,44 @@ mod tests {
             p.tracks.push(t);
         }
         p
+    }
+
+    #[test]
+    fn the_same_edits_make_the_same_project_everywhere() {
+        use crate::project::{FxSlot, Item};
+        let edits = |p: &Project| {
+            let a = p.tracks[0].id;
+            vec![
+                Edit::Volume { id: a, db: -3.0 },
+                Edit::InsertItem { track: a, index: 0, item: Box::new(Item::audio("a.wav", 1.0, 2.0)) },
+                Edit::InsertItem { track: a, index: 1, item: Box::new(Item::audio("b.wav", 4.0, 1.0)) },
+                Edit::SetFx { owner: Some(a), fx: vec![FxSlot::builtin(crate::fx::Builtin::new("EQ").expect("EQ")), FxSlot::builtin(crate::fx::Builtin::new("Compressor").expect("Compressor"))] },
+                Edit::InsertMarker { index: 0, marker: crate::project::Marker { position: 2.0, name: "Verse".into() } },
+                Edit::Batch(vec![Edit::Mute { id: a, on: true }, Edit::Rename { id: a, name: "Gtr".into() }]),
+            ]
+        };
+        let base = with_tracks(2);
+        let (mut one, mut two) = (base.clone(), base.clone());
+        let mut h = History::default();
+        for e in edits(&base) {
+            h.apply(&mut one, "x", e.clone()).unwrap();
+            e.apply(&mut two).unwrap();
+        }
+        assert_eq!(one, two, "ids, slot numbers and order come out the same");
+        while h.undo(&mut one).is_some() {}
+        assert!(one.next_id > base.next_id, "undo never hands an id out again");
+        one.next_id = base.next_id;
+        assert_eq!(one, base);
+    }
+
+    #[test]
+    fn personal_and_machine_edits_are_never_shared() {
+        let id = TrackId(1);
+        assert_eq!(Edit::Solo { id, on: true }.scope(), Scope::Personal);
+        assert_eq!(Edit::Arm { id, on: true }.scope(), Scope::Machine);
+        assert_eq!(Edit::Mute { id, on: true }.scope(), Scope::Shared);
+        assert_eq!(Edit::Batch(vec![Edit::Solo { id, on: true }, Edit::Volume { id, db: 0.0 }]).scope(), Scope::Shared);
+        assert_eq!(Edit::Batch(vec![Edit::Solo { id, on: true }, Edit::Arm { id, on: true }]).scope(), Scope::Personal);
     }
 
     #[test]

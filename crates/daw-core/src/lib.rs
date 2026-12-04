@@ -25,7 +25,7 @@ pub mod render;
 pub mod tempo;
 pub mod yaml;
 
-pub use edit::{Edit, EditError, History};
+pub use edit::{Edit, EditError, History, Scope};
 pub use expression::{Expr, ExprPoint, NoteExpression};
 
 /// The app's version: the one CI releases it as, or the workspace's for a local build.
