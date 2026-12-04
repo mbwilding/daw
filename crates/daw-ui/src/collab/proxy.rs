@@ -3,7 +3,7 @@
 //! of the items and those effects, with the rest of the chain, fader, pan, mute and sends live,
 //! and the host renders again a moment after the track changes.
 
-use super::proto::{Msg, Proxy};
+use super::proto::{Control, Msg, Proxy};
 use super::Role;
 use crate::app::State;
 use daw_core::{Project, TrackId};
@@ -24,6 +24,7 @@ struct Render {
     track: TrackId,
     key: Key,
     done: Receiver<Result<Proxy, String>>,
+    controls: Vec<(u32, Vec<Control>)>,
 }
 
 #[derive(Default)]
@@ -183,6 +184,19 @@ impl State {
         }
     }
 
+    /// The controls of each running plugin in the one track of `alone`.
+    fn controls(&self, alone: &Project) -> Vec<(u32, Vec<Control>)> {
+        let Some(e) = self.engine.as_ref() else { return Vec::new() };
+        let slots = alone.tracks.iter().flat_map(|t| &t.fx).filter_map(|s| Some((s.id, s.plugin.as_ref()?)));
+        slots
+            .filter_map(|(id, r)| {
+                let p = e.plugin_ref(r.instance)?;
+                let list = p.params().iter().zip(p.names()).filter(|(i, _)| !i.hidden).map(|(i, n)| Control { name: n.clone(), min: i.min, max: i.max, default: i.default, steps: i.steps }).collect();
+                Some((id, list))
+            })
+            .collect()
+    }
+
     fn render_proxy(&mut self, track: TrackId, upto: u32, key: Key) {
         let Some((alone, start, end)) = source(&self.project, track, upto) else { return };
         let mut clips = HashMap::new();
@@ -194,6 +208,7 @@ impl State {
         let dir = super::folder("renders");
         let hex: String = key[..6].iter().map(|b| format!("{b:02x}")).collect();
         let path: PathBuf = dir.join(format!("track {}-{hex}.wav", track.0));
+        let controls = self.controls(&alone);
         let (catalog, rate, wake) = (self.catalog.clone(), self.media.rate(), self.waker.clone());
         let (tx, done) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("collab-render".into()).spawn(move || {
@@ -202,7 +217,7 @@ impl State {
             let result = std::fs::create_dir_all(&dir)
                 .map_err(|e| e.to_string())
                 .and_then(|()| daw_media::write_wav(&path, rate, &out, daw_media::WavFormat::Float32).map_err(|e| e.to_string()))
-                .map(|()| Proxy { path, start, length: frames as f64 / rate as f64, upto });
+                .map(|()| Proxy { path, start, length: frames as f64 / rate as f64, upto, controls: Vec::new() });
             let _ = tx.send(result);
             if let Some(w) = wake {
                 w();
@@ -211,7 +226,7 @@ impl State {
         if spawned.is_ok()
             && let Some(c) = self.collab.as_mut()
         {
-            c.proxy.running = Some(Render { track, key, done });
+            c.proxy.running = Some(Render { track, key, done, controls });
         }
     }
 
@@ -219,10 +234,11 @@ impl State {
         let Some(c) = self.collab.as_mut() else { return };
         let Some(r) = &c.proxy.running else { return };
         let Ok(result) = r.done.try_recv() else { return };
-        let (track, key) = (r.track, r.key);
+        let (track, key, controls) = (r.track, r.key, r.controls.clone());
         c.proxy.running = None;
         match result {
-            Ok(p) => {
+            Ok(mut p) => {
+                p.controls = controls;
                 if let Some((_, old)) = c.proxy.made.insert(track, (key, p)) {
                     let _ = std::fs::remove_file(old.path);
                 }

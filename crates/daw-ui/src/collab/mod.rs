@@ -29,6 +29,8 @@ const PRESENCE_SECS: f64 = 0.1;
 const LIVE_KEEP_SECS: f64 = 120.0;
 /// File parts sent at a time.
 const PART: usize = 256 * 1024;
+/// How often plugins' own changes are taken into the project to share, at most.
+const PLUGIN_SECS: f64 = 0.5;
 
 struct Guest {
     peer: u16,
@@ -71,6 +73,7 @@ pub struct Collab {
     /// The song and mix as everyone else was last told.
     seen: Project,
     last_diff: f64,
+    last_capture: f64,
     last_presence: f64,
     sent_presence: Option<Presence>,
     /// Play along with the host.
@@ -101,6 +104,7 @@ impl Collab {
             presence: HashMap::new(),
             seen,
             last_diff: 0.0,
+            last_capture: 0.0,
             last_presence: 0.0,
             sent_presence: None,
             follow: false,
@@ -143,6 +147,11 @@ impl Collab {
 
     pub fn person(&self, peer: u16) -> Option<&Person> {
         self.people.iter().find(|p| p.peer == peer)
+    }
+
+    /// The controls of a plugin this guest lacks, sent with the host's render of its track.
+    pub fn controls(&self, track: TrackId, slot: u32) -> Option<&[proto::Control]> {
+        self.proxy.have.get(&track)?.controls.iter().find(|(s, _)| *s == slot).map(|(_, c)| c.as_slice())
     }
 
     /// This guest hears the host's render of `track`, for a plugin it lacks.
@@ -388,6 +397,12 @@ impl State {
             return;
         }
         self.project.assign_item_ids();
+        if t - c.last_capture >= PLUGIN_SECS && self.engine.as_ref().is_some_and(daw_engine::Engine::unsaved_plugins) {
+            if let Some(c) = self.collab.as_mut() {
+                c.last_capture = t;
+            }
+            self.capture_plugins();
+        }
         let Some(c) = self.collab.as_mut() else { return };
         let edits = diff(&c.seen, &self.project);
         if edits.is_empty() {
@@ -840,7 +855,16 @@ pub fn scene(s: &mut State) {
         c.live.push(RemoteLive { by: 2, track: t, start: bar * 4.0, per: bar * 2.0 / 600.0, peaks, done: None });
     }
     if let (Some(&t), Ok(path)) = (tracks.get(3), std::env::current_exe()) {
-        c.proxy.have.insert(t, proto::Proxy { path, start: 0.0, length: 1.0, upto: 0 });
+        let mut r = daw_core::PluginRef::new("com.example.tape", "Example Audio", None);
+        r.params = daw_core::plugin::Params(vec![("Drive".into(), 6.5), ("Wow".into(), 0.2), ("Flutter".into(), 0.35), ("Hiss".into(), -48.0), ("Speed".into(), 1.0), ("Mix".into(), 0.8)]);
+        let mut slot = daw_core::FxSlot::plugin("Tape Deck", daw_core::PluginFormat::Clap, r);
+        slot.id = 7;
+        let control = |name: &str, min: f64, max: f64, default: f64, steps: u32| proto::Control { name: name.into(), min, max, default, steps };
+        let controls = vec![(7, vec![control("Drive", 0.0, 24.0, 0.0, 0), control("Wow", 0.0, 1.0, 0.0, 0), control("Flutter", 0.0, 1.0, 0.0, 0), control("Hiss", -96.0, 0.0, -96.0, 0), control("Speed", 0.0, 2.0, 1.0, 2), control("Mix", 0.0, 1.0, 1.0, 0)])];
+        if let Some(track) = s.project.tracks.get_mut(3) {
+            track.fx.push(slot);
+        }
+        c.proxy.have.insert(t, proto::Proxy { path, start: 0.0, length: 1.0, upto: 7, controls });
     }
     c.follow = true;
     s.collab = Some(c);

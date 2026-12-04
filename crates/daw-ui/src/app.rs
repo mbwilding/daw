@@ -2005,6 +2005,12 @@ pub fn run(options: Options) {
                 crate::collab::hosting_scene(s);
                 s.collab_dialog = Some(Default::default());
             }),
+            ("collab-plugin", |s| {
+                crate::demo::items(s);
+                crate::collab::scene(s);
+                s.selected = s.project.tracks.get(3).map(|t| t.id);
+                s.show_dock(Dock::Fx);
+            }),
             ("collab-arrange", |s| {
                 crate::demo::items(s);
                 crate::collab::scene(s);

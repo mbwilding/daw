@@ -168,6 +168,15 @@ fn exercise(format: Format, apart: bool) {
     assert!(close(third.values()[0], db(-12.0)), "an edited parameter in the file wins over the saved state");
     let mut audio = start(&mut third, 44_100.0, 64);
     assert!((run(&mut audio, 1.0) - 0.251).abs() < 0.01);
+    let mut shared = back.plugin.clone().unwrap();
+    shared.params.0.iter_mut().find(|(n, _)| n == "Gain").unwrap().1 = db(-6.0);
+    third.follow(&shared);
+    assert!(close(third.values()[0], db(-6.0)), "a change someone else made in a shared session reaches the running plugin");
+    assert!((run(&mut audio, 1.0) - 0.501).abs() < 0.01);
+    third.set(1, mode(1.0));
+    shared.params.0.iter_mut().find(|(n, _)| n == "Gain").unwrap().1 = db(-20.0);
+    third.follow(&shared);
+    assert!(close(third.values()[0], db(-6.0)), "but not over a change of its own not yet saved");
 
     slot.plugin.as_mut().unwrap().params.0.clear();
     let mut fourth = open(info, apart);

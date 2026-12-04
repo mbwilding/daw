@@ -41,6 +41,21 @@ pub struct Proxy {
     pub start: f64,
     pub length: f64,
     pub upto: u32,
+    /// The controls of the plugins it stands in for, by slot id, to turn without them.
+    #[serde(default)]
+    pub controls: Vec<(u32, Vec<Control>)>,
+}
+
+/// A plugin parameter, as someone without the plugin can still set it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Control {
+    /// As the project saves it.
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    /// How many steps it has, or zero when it's continuous.
+    pub steps: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

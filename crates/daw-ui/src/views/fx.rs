@@ -327,7 +327,55 @@ fn plugin_knob(key: u64, p: &PanelParam) -> El {
     crate::kit::drag_number(&format!("plugin-{key}-{index}"), p.value, range, face, &p.name, move |s: &mut State, v, _| s.set_plugin_param(key, index, v))
 }
 
+/// A knob for a parameter of a plugin this computer lacks, set by name in the shared project.
+fn missing_knob(owner: Option<TrackId>, slot: usize, id: u32, c: &crate::collab::proto::Control, saved: Option<f64>) -> El {
+    let span = (c.max - c.min).abs().max(1e-9);
+    let value = saved.unwrap_or(c.default);
+    let norm = |v: f64| ((v - c.min) / span).clamp(0.0, 1.0);
+    let face = col()
+        .w(84.0)
+        .gap(3.0)
+        .py(6.0)
+        .px(6.0)
+        .radius(8.0)
+        .fill(fg(0.035))
+        .border(1.0, fg(0.07))
+        .hover_fill(fg(0.07))
+        .child(text(c.name.clone()).font(TINY).color(FAINT()).truncate())
+        .child(text(if c.steps > 0 { format!("{}", value.round()) } else { format!("{value:.2}") }).font(MONO).color(TEXT()).truncate());
+    let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: norm(c.default) };
+    let (name, min, steps) = (c.name.clone(), c.min, c.steps);
+    crate::kit::drag_number(&format!("missing-{id}-{}", c.name), norm(value), range, face, &c.name, move |s: &mut State, v, g| {
+        let mut v = min + v * span;
+        if steps > 0 {
+            v = v.round();
+        }
+        let name = name.clone();
+        s.change_chain(owner, "Plugin parameter", g, move |fx| {
+            if let Some(r) = fx.get_mut(slot).and_then(|f| f.plugin.as_mut()) {
+                match r.params.0.iter_mut().find(|(n, _)| *n == name) {
+                    Some(p) => p.1 = v,
+                    None => r.params.0.push((name, v)),
+                }
+            }
+        });
+    })
+}
+
 fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El {
+    let running = f.plugin.as_ref().zip(s.engine.as_ref()).is_some_and(|(r, e)| e.plugin_ref(r.instance).is_some());
+    let controls = owner.zip(s.collab.as_ref()).and_then(|(t, c)| c.controls(t, f.id)).filter(|_| !running);
+    if let (Some(controls), Some(r)) = (controls, f.plugin.as_ref()) {
+        let host = s.collab.as_ref().and_then(|c| c.person(0)).map_or("the host".to_string(), |p| p.name.clone());
+        let knobs = controls.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|c| missing_knob(owner, slot, f.id, c, r.params.get(&c.name)))));
+        return col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .gap(10.0)
+            .child(text(format!("{} isn't installed here, so you hear {host}'s render of this track. Its settings still change for everyone, and the render follows a moment later.", f.name)).font(SMALL).color(FAINT()).wrap().w_full())
+            .child(col().key("plugin-params").w_full().max_h(360.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(knobs));
+    }
     if let Some(problem) = s.plugin_problem(f) {
         let again = s.plugin_crashed(f).then(|| row().child(text_button("fx-plugin-restart", "Start it again", Some(TEAL())).on_press(move |s: &mut State| s.restart_plugin(owner, slot))));
         return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(again);

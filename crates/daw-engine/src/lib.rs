@@ -311,14 +311,19 @@ impl Engine {
         self.builds += 1;
         let rate = self.sample_rate();
         let offline = self.info.host == "Offline";
-        let (hosted, failed, catalog) = (&mut self.plugins, &mut self.failed, &self.catalog);
+        let (hosted, failed, catalog, stale) = (&mut self.plugins, &mut self.failed, &self.catalog, &self.stale);
         let mut seen = HashSet::new();
         let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot| {
             let key = slot.plugin.as_ref()?.instance;
             if !seen.insert(key) || failed.contains_key(&key) {
                 return None;
             }
-            if hosted.contains_key(&key) {
+            if let Some(p) = hosted.get_mut(&key) {
+                if !stale.contains(&key)
+                    && let Some(r) = &slot.plugin
+                {
+                    p.follow(r);
+                }
                 return Some(None);
             }
             match start_plugin(catalog, slot, rate, offline) {
@@ -479,6 +484,11 @@ impl Engine {
 
     /// Whether any plugin's settings changed since the last call, from its own window or
     /// automation, so the project has unsaved changes.
+    /// Some plugin has changes the project hasn't taken yet.
+    pub fn unsaved_plugins(&self) -> bool {
+        !self.stale.is_empty()
+    }
+
     pub fn plugins_changed(&mut self) -> bool {
         std::mem::take(&mut self.plugins_changed)
     }

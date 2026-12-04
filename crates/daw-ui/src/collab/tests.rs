@@ -129,7 +129,7 @@ fn a_guest_without_a_plugin_plays_the_hosts_render_and_keeps_the_rest_live() {
     assert_eq!(proxy_upto(&p.tracks[0], &[]), Some(1));
     assert_eq!(proxy_upto(&p.tracks[0], &["com.example.synth".into()]), None);
     let render = wav("render.wav", 0.1);
-    let have = HashMap::from([(id, proto::Proxy { path: render.clone(), start: 0.0, length: 2.0, upto: 1 })]);
+    let have = HashMap::from([(id, proto::Proxy { path: render.clone(), start: 0.0, length: 2.0, upto: 1, controls: Vec::new() })]);
     let view = proxy::overlay(&p, &have);
     let t = &view.tracks[0];
     assert_eq!(t.items[0].audio_path(), Some(render.as_path()));

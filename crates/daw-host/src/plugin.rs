@@ -16,6 +16,8 @@ pub struct Plugin {
     names: Vec<String>,
     values: Vec<f64>,
     dirty: bool,
+    /// The values the project last held, to tell what someone else changed.
+    known: Params,
     driver: Box<dyn Driver>,
     opened: Option<std::time::Instant>,
     pictured: bool,
@@ -58,7 +60,7 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
+        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
         p.refresh();
         p
     }
@@ -148,8 +150,26 @@ impl Plugin {
                 self.set(i, *v);
             }
         }
+        self.known = r.params.clone();
         self.dirty = false;
         Ok(())
+    }
+
+    /// Take on the values in `r` that changed since the project last held them, as when someone
+    /// else in a shared session turned them, unless this plugin has changes of its own to save.
+    pub fn follow(&mut self, r: &PluginRef) {
+        if self.dirty || r.params == self.known {
+            return;
+        }
+        for (name, v) in &r.params.0 {
+            if self.known.get(name).is_some_and(|k| (k - v).abs() < 1e-9) {
+                continue;
+            }
+            if let Some(i) = self.names.iter().position(|n| n == name) {
+                self.automate(i, *v);
+            }
+        }
+        self.known = r.params.clone();
     }
 
     /// Write the plugin's current state and parameter values into the project's reference.
@@ -162,6 +182,7 @@ impl Plugin {
         }
         r.state = parts.into_iter().map(|(k, b)| (k, Blob::from_bytes(&b))).collect();
         r.params = Params(self.params.iter().zip(&self.names).zip(&self.values).filter(|((p, _), _)| !p.hidden).map(|((_, n), &v)| (n.clone(), tidy(v))).collect());
+        self.known = r.params.clone();
         self.dirty = false;
         Ok(())
     }
