@@ -43,6 +43,12 @@ pub(crate) fn drain(bufs: Option<&[Box<[f32]>]>, input: [&[f32]; 2], output: [&m
     r.copy_from_slice(b);
 }
 
+/// Call into a plugin from the audio thread. Its own code may allocate, which the audio
+/// thread's guard allows only here, so the host's side stays checked.
+pub(crate) fn foreign<R>(call: impl FnOnce() -> R) -> R {
+    assert_no_alloc::permit_alloc(call)
+}
+
 /// A format's raw calls on the audio thread.
 pub(crate) trait Audio: Send {
     fn process(&mut self, io: Io, events: &[Event]);

@@ -477,6 +477,11 @@ impl Engine {
         }
     }
 
+    /// Wait until every plugin change made so far reaches the next block.
+    pub fn settle_plugins(&mut self) {
+        self.plugins.values_mut().for_each(daw_host::Plugin::settle);
+    }
+
     /// Whether any plugin has its own window open, so the caller keeps polling for it.
     pub fn editors_open(&self) -> bool {
         self.plugins.values().any(|p| p.editor_open())

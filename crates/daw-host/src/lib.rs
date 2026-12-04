@@ -126,8 +126,11 @@ pub(crate) trait Driver {
     fn params(&mut self) -> Vec<ParamInfo>;
     fn value(&mut self, id: u32) -> Option<f64>;
     /// Set a parameter from the main thread, and return the value to send the audio half,
-    /// which gets every change through the queue once it runs.
-    fn set_value(&mut self, id: u32, value: f64, active: bool) -> f64;
+    /// which gets every change through the queue once it runs, or `None` when the driver
+    /// has already passed it on.
+    fn set_value(&mut self, id: u32, value: f64, active: bool) -> Option<f64>;
+    /// Wait until every change set so far will reach the audio half's next block.
+    fn settle(&mut self) {}
     /// A value the audio half reported, as the main thread shows it.
     fn plain(&mut self, _id: u32, audio: f64) -> f64 {
         audio

@@ -228,7 +228,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
                 Some(fx)
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
-                assert_no_alloc::permit_alloc(|| p.process_keyed(buf, events, key));
+                p.process_keyed(buf, events, key);
                 None
             }
             crate::graph::Stage::Instrument(v) => {
@@ -804,7 +804,7 @@ impl Processor {
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let (t0, t1) = (self.pos as f64 / g.sample_rate, (self.pos + n as i64) as f64 / g.sample_rate);
-        let ctx = daw_dsp::modulate::Ctx { bpm: g.tempo.bpm as f32, beats: g.tempo.qn_at(t0), playing };
+        let ctx = daw_dsp::modulate::Ctx { bpm: g.tempo.bpm_at(t0) as f32, beats: g.tempo.qn_at(t0), playing };
         let mut from = 0;
         for &to in &g.levels {
             {

@@ -496,11 +496,11 @@ impl crate::Driver for Driver {
         unsafe { get(self.inst.plugin, id, &mut v) }.then_some(v)
     }
 
-    fn set_value(&mut self, id: u32, value: f64, active: bool) -> f64 {
+    fn set_value(&mut self, id: u32, value: f64, active: bool) -> Option<f64> {
         if !active {
             self.flush(&[param_event(id, value, 0)]);
         }
-        value
+        Some(value)
     }
 
     fn text(&mut self, id: u32, value: f64) -> Option<String> {
@@ -759,7 +759,7 @@ impl Audio for ClapAudio {
         let Io { input, output, key, frames } = io;
         let [out_l, out_r] = output;
         if !self.started {
-            self.started = unsafe { self.inst.p().start_processing.is_none_or(|s| s(self.inst.plugin)) };
+            self.started = crate::audio::foreign(|| unsafe { self.inst.p().start_processing.is_none_or(|s| s(self.inst.plugin)) });
         }
         if let Some(port) = self.key_port.and_then(|i| self.ins.get_mut(i)) {
             crate::audio::fill(&mut port.bufs, key, frames);
@@ -811,7 +811,7 @@ impl Audio for ClapAudio {
                 in_events: &inp,
                 out_events: &out,
             };
-            let status = unsafe { self.inst.p().process.map_or(CLAP_PROCESS_ERROR, |p| p(self.inst.plugin, &process)) };
+            let status = crate::audio::foreign(|| unsafe { self.inst.p().process.map_or(CLAP_PROCESS_ERROR, |p| p(self.inst.plugin, &process)) });
             status != CLAP_PROCESS_ERROR
         };
         self.steady += frames as i64;
@@ -822,7 +822,7 @@ impl Audio for ClapAudio {
         if std::mem::take(&mut self.started)
             && let Some(stop) = self.inst.p().stop_processing
         {
-            unsafe { stop(self.inst.plugin) };
+            crate::audio::foreign(|| unsafe { stop(self.inst.plugin) });
         }
     }
 }

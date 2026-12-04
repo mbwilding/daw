@@ -77,6 +77,109 @@ fn piece_qn(len: f64, c0: f64, c1: f64, t: f64) -> f64 {
     if k.abs() < 1e-9 { t * c0 / 60.0 } else { c0 / k * ((t * k / 60.0).exp() - 1.0) }
 }
 
+/// Seconds and quarter notes on a timeline, from a tempo or a map laid out from one.
+pub trait Timing {
+    fn secs_at(&self, qn: f64) -> f64;
+    fn qn_at(&self, secs: f64) -> f64;
+}
+
+impl Timing for Tempo {
+    fn secs_at(&self, qn: f64) -> f64 {
+        Tempo::secs_at(self, qn)
+    }
+
+    fn qn_at(&self, secs: f64) -> f64 {
+        Tempo::qn_at(self, secs)
+    }
+}
+
+/// One straight ramp of a laid out tempo, with the seconds at each end.
+#[derive(Clone, Copy, Debug)]
+struct Piece {
+    x0: f64,
+    x1: f64,
+    c0: f64,
+    c1: f64,
+    s0: f64,
+    s1: f64,
+}
+
+/// A tempo with its ramps laid out once, so each lookup is a binary search and one piece
+/// rather than a walk over all of them. Build it where a tempo is read many times; it reads
+/// as the tempo it was built from.
+#[derive(Clone, Debug, Default)]
+pub struct TempoMap {
+    tempo: Tempo,
+    pieces: Box<[Piece]>,
+}
+
+impl TempoMap {
+    pub fn new(tempo: Tempo) -> TempoMap {
+        let mut s = 0.0;
+        let pieces = tempo
+            .pieces()
+            .map(|(x0, x1, c0, c1)| {
+                let s0 = s;
+                s += piece_secs(x1 - x0, c0, c1, x1 - x0);
+                Piece { x0, x1, c0, c1, s0, s1: s }
+            })
+            .collect();
+        TempoMap { tempo, pieces }
+    }
+
+    pub fn tempo(&self) -> &Tempo {
+        &self.tempo
+    }
+
+    /// Seconds from the start to `qn` quarter notes.
+    pub fn secs_at(&self, qn: f64) -> f64 {
+        if qn <= 0.0 {
+            return qn * 60.0 / self.tempo.bpm;
+        }
+        let i = self.pieces.partition_point(|p| p.x1 < qn);
+        if let Some(p) = self.pieces.get(i) {
+            return p.s0 + piece_secs(p.x1 - p.x0, p.c0, p.c1, qn - p.x0);
+        }
+        let last = self.tempo.last();
+        self.pieces.last().map_or(0.0, |p| p.s1) + (qn - last.at) * 60.0 / last.value
+    }
+
+    /// Quarter notes from the start to `secs`.
+    pub fn qn_at(&self, secs: f64) -> f64 {
+        if secs <= 0.0 {
+            return secs * self.tempo.bpm / 60.0;
+        }
+        let i = self.pieces.partition_point(|p| p.s1 < secs);
+        if let Some(p) = self.pieces.get(i) {
+            return p.x0 + piece_qn(p.x1 - p.x0, p.c0, p.c1, secs - p.s0);
+        }
+        let last = self.tempo.last();
+        last.at + (secs - self.pieces.last().map_or(0.0, |p| p.s1)) * last.value / 60.0
+    }
+
+    pub fn bpm_at(&self, secs: f64) -> f64 {
+        self.tempo.bpm_at_qn(self.qn_at(secs))
+    }
+}
+
+impl Timing for TempoMap {
+    fn secs_at(&self, qn: f64) -> f64 {
+        TempoMap::secs_at(self, qn)
+    }
+
+    fn qn_at(&self, secs: f64) -> f64 {
+        TempoMap::qn_at(self, secs)
+    }
+}
+
+impl std::ops::Deref for TempoMap {
+    type Target = Tempo;
+
+    fn deref(&self) -> &Tempo {
+        &self.tempo
+    }
+}
+
 impl Tempo {
     pub fn new(bpm: f64, num: u32, den: u32) -> Tempo {
         Tempo { bpm, num, den, shape: Shape::Square, changes: Vec::new(), signatures: Vec::new() }
@@ -342,6 +445,22 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn a_laid_out_map_reads_the_same_as_its_tempo() {
+        let mut t = Tempo::new(90.0, 4, 4);
+        t.shape = Shape::Linear;
+        t.changes = vec![Point::new(4.0, 120.0).shaped(Shape::FastEnd), Point::new(8.0, 60.0).shaped(Shape::Square), Point::new(8.0, 70.0), Point::new(12.0, 100.0)];
+        for tempo in [Tempo::default(), t] {
+            let map = TempoMap::new(tempo.clone());
+            for k in -8..400 {
+                let x = k as f64 * 0.05;
+                assert!(close(map.secs_at(x), tempo.secs_at(x)), "secs at {x}");
+                assert!(close(map.qn_at(x), tempo.qn_at(x)), "qn at {x}");
+                assert!(close(map.bpm_at(x), tempo.bpm_at(x)), "bpm at {x}");
+            }
+        }
     }
 
     #[test]

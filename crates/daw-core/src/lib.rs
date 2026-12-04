@@ -75,4 +75,4 @@ pub use settings::{RecordSettings, AudioSettings, Ports, Settings, Theme};
 pub use automation::{AutoItem, Lane, Mode, Target};
 pub use curve::{Curve, Point, Shape};
 pub use stretch::{RateEdit, StretchMarker, Warp};
-pub use tempo::{Signature, Tempo, clock};
+pub use tempo::{Signature, Tempo, TempoMap, Timing, clock};

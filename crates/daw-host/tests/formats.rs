@@ -7,6 +7,14 @@ use std::sync::Mutex;
 
 static BUILD: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+/// Run a block as the engine does: the host's side mustn't allocate.
+fn guarded<R>(f: impl FnOnce() -> R) -> R {
+    assert_no_alloc::assert_no_alloc(f)
+}
+
 /// The test plugin library, built for this profile.
 fn library() -> PathBuf {
     let mut built = BUILD.lock().unwrap();
@@ -58,7 +66,7 @@ fn installed(format: Format, tag: &str) -> PathBuf {
 
 fn run(p: &mut daw_host::Processor, level: f32) -> f32 {
     let mut buf = vec![level; 128];
-    p.process(&mut buf, &[]);
+    guarded(|| p.process(&mut buf, &[]));
     buf[64]
 }
 
@@ -136,13 +144,15 @@ fn exercise(format: Format, apart: bool) {
     assert!((run(&mut audio, 1.0) - 0.501).abs() < 0.01);
     assert!(plugin.keyed() && audio.keyed(), "the sidechain input is found");
     let mut buf = vec![1.0; 128];
-    audio.process_keyed(&mut buf, &[], Some(&[0.25; 128]));
+    let key = [0.25; 128];
+    guarded(|| audio.process_keyed(&mut buf, &[], Some(&key)));
     assert!((buf[64] - 0.751).abs() < 0.01, "the key reaches the sidechain: {}", buf[64]);
     assert!((run(&mut audio, 1.0) - 0.501).abs() < 0.01, "and leaves with it");
     assert_eq!((plugin.extra_pairs(), audio.extra_pairs()), (1, 1), "outputs 3 and 4 are found");
     assert!(audio.extra(0).unwrap()[..128].iter().all(|&v| (v - 1.0).abs() < 1e-6), "and carry the dry input");
 
     plugin.set(0, db(-20.0));
+    plugin.settle();
     assert!((run(&mut audio, 1.0) - 0.1).abs() < 0.01, "a change while running reaches the audio thread");
 
     let mut r = info.reference();
@@ -172,6 +182,7 @@ fn exercise(format: Format, apart: bool) {
     shared.params.0.iter_mut().find(|(n, _)| n == "Gain").unwrap().1 = db(-6.0);
     third.follow(&shared);
     assert!(close(third.values()[0], db(-6.0)), "a change someone else made in a shared session reaches the running plugin");
+    third.settle();
     assert!((run(&mut audio, 1.0) - 0.501).abs() < 0.01);
     third.set(1, mode(1.0));
     shared.params.0.iter_mut().find(|(n, _)| n == "Gain").unwrap().1 = db(-20.0);
@@ -209,7 +220,7 @@ fn clap_notes(apart: bool) {
     let mut audio = start(&mut plugin, 48_000.0, 256);
     let mut block = |events: &[daw_host::Event]| {
         let mut buf = vec![0.0; 128];
-        audio.process(&mut buf, events);
+        guarded(|| audio.process(&mut buf, events));
         buf[64]
     };
     let quiet = block(&[]);
@@ -241,7 +252,7 @@ fn vst3_notes(apart: bool) {
     let mut audio = start(&mut plugin, 48_000.0, 256);
     let mut block = |input: f32, events: &[daw_host::Event]| {
         let mut buf = vec![input; 128];
-        audio.process(&mut buf, events);
+        guarded(|| audio.process(&mut buf, events));
         buf[64]
     };
     let quiet = block(0.0, &[]);

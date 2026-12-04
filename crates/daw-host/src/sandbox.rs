@@ -174,6 +174,11 @@ mod op {
     pub const HAS_EDITOR: u8 = 11;
     pub const OPEN_EDITOR: u8 = 12;
     pub const CLOSE_EDITOR: u8 = 13;
+    /// Set a parameter of a running plugin, with no reply: its process passes the value to
+    /// its audio half itself, so automation never waits on the pipe.
+    pub const NUDGE: u8 = 14;
+    /// Answers once every call before it is done, so nudges reach the next block.
+    pub const SETTLE: u8 = 15;
 }
 
 // Shared memory and the wake signal.
@@ -446,6 +451,8 @@ pub(crate) struct Remote {
     dead: Arc<AtomicBool>,
     has_editor: Option<bool>,
     window_open: bool,
+    /// Whether nudges went out since the last settle.
+    nudged: bool,
 }
 
 impl Remote {
@@ -454,10 +461,17 @@ impl Remote {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| Error(format!("couldn't start the plugin's process: {e}")))?;
         let to = child.stdin.take();
         let from = reader(child.stdout.take().expect("piped stdout"), true);
-        let mut r = Remote { child, to, from, dead: Arc::new(AtomicBool::new(false)), has_editor: None, window_open: false };
+        let mut r = Remote { child, to, from, dead: Arc::new(AtomicBool::new(false)), has_editor: None, window_open: false, nudged: false };
         let yaml = serde_yaml_ng::to_string(info).map_err(|e| Error(e.to_string()))?;
         r.call(W::new(op::OPEN).str(&yaml))?;
         Ok(r)
+    }
+
+    /// Send a call that has no answer.
+    fn tell(&mut self, w: W) {
+        if !self.dead.load(Ordering::Relaxed) && !self.to.as_mut().is_some_and(|to| write_frame(to, &w.0).is_ok()) {
+            self.dead.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Send a call and wait for its answer: the body after the success byte.
@@ -523,8 +537,13 @@ impl Driver for Remote {
         self.call(W::new(op::VALUE).u32(id)).ok().and_then(|b| R(&b).opt_f64().ok().flatten())
     }
 
-    fn set_value(&mut self, id: u32, value: f64, active: bool) -> f64 {
-        self.call(W::new(op::SET_VALUE).u32(id).f64(value).bool(active)).ok().and_then(|b| R(&b).f64().ok()).unwrap_or(value)
+    fn set_value(&mut self, id: u32, value: f64, active: bool) -> Option<f64> {
+        if active {
+            self.tell(W::new(op::NUDGE).u32(id).f64(value));
+            self.nudged = true;
+            return None;
+        }
+        Some(self.call(W::new(op::SET_VALUE).u32(id).f64(value).bool(active)).ok().and_then(|b| R(&b).f64().ok()).unwrap_or(value))
     }
 
     fn plain(&mut self, id: u32, audio: f64) -> f64 {
@@ -561,6 +580,12 @@ impl Driver for Remote {
         let buf = || vec![0.0f32; max].into_boxed_slice();
         let patience = Duration::from_secs_f64((max as f64 / rate.max(1.0) * 1.5).max(0.005));
         Ok(Box::new(RemoteAudio { shm, signal, queue, max, keyed, extra: (0..pairs).map(|_| [buf(), buf()]).collect(), posted: 0, behind: false, dead: self.dead.clone(), patience }))
+    }
+
+    fn settle(&mut self) {
+        if std::mem::take(&mut self.nudged) {
+            let _ = self.call(W::new(op::SETTLE));
+        }
     }
 
     fn latency(&mut self) -> u32 {
@@ -743,6 +768,7 @@ pub fn serve() -> i32 {
     let mut host = Host::default();
     loop {
         match calls.recv_timeout(Duration::from_millis(10)) {
+            Ok(call) if call.first() == Some(&op::NUDGE) => host.nudge(&call[1..]),
             Ok(call) => {
                 let reply = match host.handle(&call) {
                     Ok(w) => {
@@ -786,11 +812,22 @@ struct Host {
     driver: Option<Box<dyn Driver>>,
     window: Option<crate::editor::Window>,
     worker: Option<(Arc<Shm>, Arc<Signal>, std::thread::JoinHandle<()>)>,
+    /// Parameter changes for the running plugin's audio half.
+    nudges: Option<rtrb::Producer<(u32, f64)>>,
 }
 
 impl Host {
     fn driver(&mut self) -> Result<&mut Box<dyn Driver>> {
         self.driver.as_mut().ok_or_else(|| Error("no plugin is open".into()))
+    }
+
+    fn nudge(&mut self, call: &[u8]) {
+        let mut r = R(call);
+        let (Ok(id), Ok(v)) = (r.u32(), r.f64()) else { return };
+        let Some(Some(audio)) = self.driver.as_mut().map(|d| d.set_value(id, v, true)) else { return };
+        if let Some(n) = self.nudges.as_mut() {
+            let _ = n.push((id, audio));
+        }
     }
 
     fn handle(&mut self, call: &[u8]) -> Result<W> {
@@ -816,7 +853,7 @@ impl Host {
             }
             op::SET_VALUE => {
                 let (id, v, active) = (r.u32()?, r.f64()?, r.bool()?);
-                w.f64(self.driver()?.set_value(id, v, active))
+                w.f64(self.driver()?.set_value(id, v, active).unwrap_or(v))
             }
             op::PLAIN => {
                 let (id, v) = (r.u32()?, r.f64()?);
@@ -840,6 +877,7 @@ impl Host {
                 self.activate(rate, max, &name)?
             }
             op::LATENCY => w.u32(self.driver()?.latency()),
+            op::SETTLE => w,
             op::IDLE => {
                 let idle = self.driver()?.idle();
                 let mut w = w.u32(idle.edits.len() as u32);
@@ -875,6 +913,7 @@ impl Host {
         let shm = Arc::new(Shm::open(name, shm_len(max))?);
         let signal = Arc::new(Signal::open(name)?);
         let (mut main, audio_end) = queue::pair();
+        let (nudges, mut nudged) = rtrb::RingBuffer::new(1024);
         let mut audio = self.driver()?.activate(rate, max as u32, audio_end)?;
         let (keyed, pairs) = (audio.keyed(), audio.extra_pairs().min(MAX_PAIRS));
         let (s, g) = (shm.clone(), signal.clone());
@@ -897,6 +936,9 @@ impl Host {
                     }
                     for pv in &hd.param_in[..(hd.params_in as usize).min(MAX_PARAMS)] {
                         main.send(pv.id, pv.v);
+                    }
+                    while let Ok((id, v)) = nudged.pop() {
+                        main.send(id, v);
                     }
                     let frames = (hd.frames as usize).min(max);
                     events.clear();
@@ -924,6 +966,7 @@ impl Host {
             })
             .map_err(|e| Error(e.to_string()))?;
         self.worker = Some((shm, signal, thread));
+        self.nudges = Some(nudges);
         Ok(W::default().bool(keyed).u32(pairs as u32))
     }
 
@@ -951,6 +994,7 @@ impl Host {
 
     fn stop(&mut self) {
         self.close_editor();
+        self.nudges = None;
         if let Some((shm, signal, thread)) = self.worker.take() {
             unsafe { (*shm.header()).quit.store(1, Ordering::Release) };
             signal.post();

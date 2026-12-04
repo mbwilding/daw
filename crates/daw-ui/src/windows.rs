@@ -362,44 +362,16 @@ pub fn menu(s: &State) -> rune_ui::PopupMenu {
 /// Asks for a name to save the layout under.
 pub fn name_dialog(s: &State, name: &rune_ui::TextEdit) -> El {
     let taken = s.settings.layouts.iter().any(|l| l.name.eq_ignore_ascii_case(name.text.trim()));
-    let input = rune_ui::text_input(name, BODY)
-        .key("layout-name")
-        .single_line()
-        .w_full()
-        .px(10.0)
-        .py(7.0)
-        .radius(8.0)
-        .fill(WELL())
-        .border(1.0, fg(0.12))
-        .color(TEXT())
-        .label("Layout name")
-        .on_edit(|s: &mut State| s.layout_name.get_or_insert_with(|| rune_ui::TextEdit::new("")))
-        .on_submit(|s: &mut State, _| confirm_name(s));
-    let card = col()
-        .key("layout-dialog")
-        .w(420.0)
-        .padding(20.0)
+    let close = |s: &mut State| s.layout_name = None;
+    let input = kit::field::plain("layout-name", name, "Layout name", |s: &mut State| s.layout_name.get_or_insert_with(|| rune_ui::TextEdit::new(""))).on_submit(|s: &mut State, _| confirm_name(s));
+    let card = kit::dialog::<State>("layout-dialog", "Save layout", 420.0, 20.0)
         .gap(12.0)
-        .radius(14.0)
-        .fill(PANEL().alpha(0.97))
-        .border(1.0, fg(0.1))
-        .shadow(20.0, 60.0, SHADOW())
-        .role("dialog")
-        .label("Save layout")
-        .on_press(|_: &mut State| {})
         .child(text("Save layout").font(TITLE).color(TEXT()))
         .child(text("Keeps the screen, the docked panel and its size, the browser's width, the panels in windows of their own and where every window sits.").font(SMALL).color(DIM()).wrap().max_w(380.0))
         .child(input)
         .children(taken.then(|| text("A layout with this name will be replaced.").font(SMALL).color(AMBER_TEXT())))
-        .child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .justify_end()
-                .child(kit::text_button("layout-cancel", "Cancel", None).on_press(|s: &mut State| s.layout_name = None))
-                .child(kit::text_button("layout-confirm", if taken { "Replace" } else { "Save" }, Some(CYAN())).on_press(confirm_name)),
-        );
-    el().key("layout-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.layout_name = None).child(card)
+        .child(kit::dialog_actions([kit::cancel("layout-cancel", close), kit::text_button("layout-confirm", if taken { "Replace" } else { "Save" }, Some(CYAN())).on_press(confirm_name)]));
+    kit::scrim("layout-scrim", card, close)
 }
 
 fn confirm_name(s: &mut State) {

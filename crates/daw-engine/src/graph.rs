@@ -95,7 +95,7 @@ impl Walk<'_> {
 /// An item's notes with per-note expression as MPE: each note on a member channel of its own
 /// (2 to 16, reused once free), its expression as that channel's pitch bend, pressure and
 /// CC 74, set before the note starts and sent along it.
-fn mpe(item: &daw_core::Item, tempo: &daw_core::Tempo, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
+fn mpe(item: &daw_core::Item, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
     let (Some(notes), expr) = (item.notes(), item.expression()) else { return };
     let mut curves: HashMap<_, [Option<&daw_core::expression::NoteExpression>; 3]> = HashMap::new();
     for e in expr {
@@ -650,7 +650,7 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     pub buffers: Vec<Buffer>,
     pub master: [f32; 2],
-    pub tempo: daw_core::Tempo,
+    pub tempo: daw_core::TempoMap,
     pub sample_rate: f64,
     pub metronome: bool,
     pub looping: bool,
@@ -746,6 +746,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     let count = project.tracks.len().min(MAX_TRACKS);
     let routing = project.routing();
     let audible = mix::audible_all(&routing);
+    let tempo = daw_core::TempoMap::new(project.tempo.clone());
     let mut rank = vec![usize::MAX; project.tracks.len()];
     for (k, i) in routing.process_order().into_iter().enumerate() {
         rank[i] = k;
@@ -775,13 +776,12 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let instruments = t.fx.iter().any(|s| !s.bypass && s.instrument.is_some());
             let plays = t.fx.iter().any(|s| !s.bypass && s.plays_notes());
             if plays || t.midi_out.is_some() || has_plugins {
-                let tempo = &project.tempo;
                 for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
                     let Some(notes) = i.notes() else { continue };
                     if !i.expression().is_empty() {
-                        mpe(i, tempo, &frames, &mut midi);
+                        mpe(i, &tempo, &frames, &mut midi);
                     }
-                    let clock = i.note_clock(tempo);
+                    let clock = i.note_clock(&tempo);
                     for n in notes.iter().filter(|_| i.expression().is_empty()) {
                         let start = clock.secs(n.start).max(i.position);
                         let end = clock.secs(n.start + n.length).min(i.end());
@@ -853,7 +853,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         buffers: vec![[0.0; MAX_BLOCK * 2]; count],
         taps: project.tracks[..count].iter().map(|t| (!routing.keyed_by(t.id).is_empty()).then(|| Box::new([0.0; MAX_BLOCK * 2]))).collect(),
         master: mix::stereo_gain(project.master.volume_db, project.master.pan),
-        tempo: project.tempo.clone(),
+        tempo,
         sample_rate,
         metronome: project.metronome,
         looping: repeat.is_some(),

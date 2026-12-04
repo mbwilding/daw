@@ -147,7 +147,7 @@ impl Instance {
     }
 
     fn call(&self, opcode: i32, index: i32, value: isize, ptr: *mut c_void, opt: f32) -> isize {
-        unsafe { (self.e().dispatcher)(self.effect, opcode, index, value, ptr, opt) }
+        crate::audio::foreign(|| unsafe { (self.e().dispatcher)(self.effect, opcode, index, value, ptr, opt) })
     }
 
     fn string(&self, opcode: i32, index: i32) -> String {
@@ -248,11 +248,11 @@ impl crate::Driver for Driver {
         (id < self.inst.e().num_params as u32).then(|| self.get(id) as f64)
     }
 
-    fn set_value(&mut self, id: u32, value: f64, active: bool) -> f64 {
+    fn set_value(&mut self, id: u32, value: f64, active: bool) -> Option<f64> {
         if !active {
             unsafe { (self.inst.e().set_parameter)(self.inst.effect, id as i32, value as f32) };
         }
-        value
+        Some(value)
     }
 
     fn text(&mut self, id: u32, value: f64) -> Option<String> {
@@ -422,7 +422,7 @@ impl Audio for Vst2Audio {
         }
         let f = if e.flags & flags::CAN_REPLACING != 0 { e.process_replacing } else { e.process };
         if let Some(f) = f {
-            unsafe { f(self.inst.effect, self.in_ptrs.as_ptr(), self.out_ptrs.as_mut_ptr(), frames as i32) };
+            crate::audio::foreign(|| unsafe { f(self.inst.effect, self.in_ptrs.as_ptr(), self.out_ptrs.as_mut_ptr(), frames as i32) });
         }
         crate::audio::drain(Some(&self.outs[..]), input, [out_l, out_r], frames);
     }

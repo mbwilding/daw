@@ -359,11 +359,11 @@ impl crate::Driver for Driver {
         (unsafe { AudioUnitGetParameter(self.u(), id, GLOBAL, 0, &mut v) } == 0).then_some(v as f64)
     }
 
-    fn set_value(&mut self, id: u32, value: f64, active: bool) -> f64 {
+    fn set_value(&mut self, id: u32, value: f64, active: bool) -> Option<f64> {
         if !active {
             unsafe { AudioUnitSetParameter(self.u(), id, GLOBAL, 0, value as f32, 0) };
         }
-        value
+        Some(value)
     }
 
     fn text(&mut self, _id: u32, _value: f64) -> Option<String> {
@@ -487,7 +487,7 @@ fn render(u: AudioUnit, ts: &TimeStamp, bus: u32, frames: usize, outs: &mut [Box
     let [l, r] = outs;
     let mut list = BufferList { count: 2, buffers: [Buffer { channels: 1, size: bytes, data: l.as_mut_ptr() as *mut c_void }, Buffer { channels: 1, size: bytes, data: r.as_mut_ptr() as *mut c_void }] };
     let mut flags = 0;
-    if unsafe { AudioUnitRender(u, &mut flags, ts, bus, frames as u32, &mut list) } != 0 {
+    if crate::audio::foreign(|| unsafe { AudioUnitRender(u, &mut flags, ts, bus, frames as u32, &mut list) }) != 0 {
         return false;
     }
     for (dst, b) in [l, r].into_iter().zip(list.buffers) {
@@ -504,10 +504,10 @@ impl Audio for AuAudio {
         let [out_l, out_r] = output;
         let u = self.inst.unit;
         while let Some((id, v)) = self.queue.next() {
-            unsafe { AudioUnitSetParameter(u, id, GLOBAL, 0, v as f32, 0) };
+            crate::audio::foreign(|| unsafe { AudioUnitSetParameter(u, id, GLOBAL, 0, v as f32, 0) });
         }
         for e in events {
-            unsafe { MusicDeviceMIDIEvent(u, e.data[0] as u32, e.data[1] as u32, e.data[2] as u32, e.frame) };
+            crate::audio::foreign(|| unsafe { MusicDeviceMIDIEvent(u, e.data[0] as u32, e.data[1] as u32, e.data[2] as u32, e.frame) });
         }
         self.input.bufs[0][..frames].copy_from_slice(input[0]);
         self.input.bufs[1][..frames].copy_from_slice(input[1]);

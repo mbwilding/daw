@@ -63,6 +63,7 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
             }
         }
         engine.automate_plugins(&project, a as f64 / rate as f64);
+        engine.settle_plugins();
         processor.process(chunk, 2);
         engine.poll();
         progress((k + 1) as f32 / chunks as f32);

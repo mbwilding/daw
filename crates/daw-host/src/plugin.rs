@@ -116,6 +116,12 @@ impl Plugin {
         self.dirty = true;
     }
 
+    /// Wait until every change made so far will reach the next block, as an offline render
+    /// needs. Live playback doesn't: a change a block late isn't heard.
+    pub fn settle(&mut self) {
+        self.driver.settle();
+    }
+
     /// Set a parameter by its id as automation plays, without marking the plugin changed.
     /// Returns whether the plugin has that parameter.
     pub fn automate_id(&mut self, id: u32, value: f64) -> bool {
@@ -131,7 +137,7 @@ impl Plugin {
         let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
         let id = p.id;
         self.values[index] = v;
-        let audio = self.driver.set_value(id, v, self.queue.is_some());
+        let Some(audio) = self.driver.set_value(id, v, self.queue.is_some()) else { return };
         match self.queue.as_mut() {
             Some(q) => q.send(id, audio),
             None => {

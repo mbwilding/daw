@@ -1,11 +1,14 @@
 //! Hosted plugins in the engine's chains, using the test gain plugin as CLAP.
 
-use daw_core::{FxSlot, Item, PluginFormat, PluginRef, Project};
+use daw_core::{Curve, FxSlot, Item, Lane, PluginFormat, PluginRef, Point, Project, Target};
 use daw_engine::daw_host::{self, Catalog, Format};
 use daw_engine::{Engine, Processor};
 use daw_media::Clip;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
 /// The test plugin built and copied in as a CLAP, once for every test in the run.
 fn installed() -> PathBuf {
@@ -34,7 +37,7 @@ fn install() -> PathBuf {
 
 fn level(p: &mut Processor) -> f32 {
     let mut out = vec![0.0; 1024 * 2];
-    p.process(&mut out, 2);
+    assert_no_alloc::assert_no_alloc(|| p.process(&mut out, 2));
     out[1000]
 }
 
@@ -207,6 +210,9 @@ fn a_plugin_in_its_own_process_renders_the_same_and_its_crash_is_reported() {
     let mut r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
     r.params.0.push(("Gain".into(), -6.0));
     t.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, r));
+    let mut ramp = Lane::new(Target::Param { fx: t.fx[0].id, param: 0 });
+    ramp.curve = Curve::new(vec![Point::new(0.0, -24.0), Point::new(0.5, 0.0)]);
+    t.automation.push(ramp);
     project.tracks.push(t);
     let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.03).sin() * 0.5).collect();
     let source = Arc::new(Clip::from_planes("tone.wav", 48_000, [tone.clone(), tone]));
@@ -216,7 +222,9 @@ fn a_plugin_in_its_own_process_renders_the_same_and_its_crash_is_reported() {
     let apart = render(&project);
     assert_eq!(here.len(), apart.len());
     assert!(here.iter().any(|s| s.abs() > 0.1));
-    assert!(here.iter().zip(&apart).all(|(a, b)| (a - b).abs() < 1e-6), "the same sound from its own process");
+    assert!(here.iter().zip(&apart).all(|(a, b)| (a - b).abs() < 1e-6), "the same sound from its own process, automation and all");
+    let peak = |s: &[f32]| s.iter().fold(0f32, |m, x| m.max(x.abs()));
+    assert!(peak(&here[..4000]) < peak(&here[here.len() - 4000..]) * 0.5, "the gain ramps up");
 
     let key = project.tracks[0].fx[0].plugin.as_ref().unwrap().instance;
     let (mut engine, mut proc) = Engine::offline(&project, 48_000);

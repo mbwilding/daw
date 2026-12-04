@@ -13,6 +13,7 @@ vst2 = ["dep:daw-vst2-sys"]
 vst3 = ["dep:vst3"]
 
 [dependencies]
+assert_no_alloc.workspace = true
 clap-sys = { workspace = true, optional = true }
 daw-core.workspace = true
 daw-vst2-sys = { workspace = true, optional = true }
@@ -24,6 +25,7 @@ serde_yaml_ng.workspace = true
 vst3 = { workspace = true, optional = true }
 
 [dev-dependencies]
+assert_no_alloc.workspace = true
 serde_yaml_ng.workspace = true
 
 [target."cfg(target_os = \"macos\")".dependencies]

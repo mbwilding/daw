@@ -554,7 +554,7 @@ impl Item {
     }
 
     /// Turns the item's MIDI beats to seconds and back, finding where its source starts once.
-    pub fn note_clock<'a>(&self, tempo: &'a crate::Tempo) -> NoteClock<'a> {
+    pub fn note_clock<'a, T: crate::Timing>(&self, tempo: &'a T) -> NoteClock<'a, T> {
         NoteClock { tempo, origin: tempo.qn_at(self.position - self.offset) }
     }
 
@@ -677,14 +677,22 @@ impl Item {
 }
 
 /// An item's MIDI beats on the timeline, from [`Item::note_clock`].
-#[derive(Clone, Copy, Debug)]
-pub struct NoteClock<'a> {
-    tempo: &'a crate::Tempo,
+#[derive(Debug)]
+pub struct NoteClock<'a, T = crate::Tempo> {
+    tempo: &'a T,
     /// The quarter note the item's source starts at.
     origin: f64,
 }
 
-impl NoteClock<'_> {
+impl<T> Clone for NoteClock<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for NoteClock<'_, T> {}
+
+impl<T: crate::Timing> NoteClock<'_, T> {
     /// When something `qn` quarter notes into the item's MIDI sounds.
     pub fn secs(&self, qn: f64) -> f64 {
         self.tempo.secs_at(self.origin + qn)

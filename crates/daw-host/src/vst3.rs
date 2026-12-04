@@ -646,12 +646,12 @@ impl crate::Driver for Driver {
         Some(self.to_plain(id, unsafe { c.getParamNormalized(id) }))
     }
 
-    fn set_value(&mut self, id: u32, value: f64, _active: bool) -> f64 {
+    fn set_value(&mut self, id: u32, value: f64, _active: bool) -> Option<f64> {
         let n = self.to_normal(id, value);
         if let Some(c) = self.controller() {
             unsafe { c.setParamNormalized(id, n) };
         }
-        n
+        Some(n)
     }
 
     fn plain(&mut self, id: u32, audio: f64) -> f64 {
@@ -1148,7 +1148,7 @@ impl Audio for Vst3Audio {
         let Io { input, output, key, frames } = io;
         let [out_l, out_r] = output;
         if !self.started {
-            unsafe { self.inst.processor.setProcessing(1) };
+            crate::audio::foreign(|| unsafe { self.inst.processor.setProcessing(1) });
             self.started = true;
         }
         if let Some(bus) = self.key_bus.and_then(|i| self.ins.get_mut(i)) {
@@ -1186,7 +1186,7 @@ impl Audio for Vst3Audio {
             outputEvents: std::ptr::null_mut(),
             processContext: &mut *self.context,
         };
-        let done = ok(unsafe { self.inst.processor.process(&mut data) });
+        let done = ok(crate::audio::foreign(|| unsafe { self.inst.processor.process(&mut data) }));
         for (q, _) in &self.out_changes.queues[..self.out_changes.used.get()] {
             let n = q.count.get();
             if n > 0 {
@@ -1199,7 +1199,7 @@ impl Audio for Vst3Audio {
 
     fn stop(&mut self) {
         if std::mem::take(&mut self.started) {
-            unsafe { self.inst.processor.setProcessing(0) };
+            crate::audio::foreign(|| unsafe { self.inst.processor.setProcessing(0) });
         }
     }
 }
