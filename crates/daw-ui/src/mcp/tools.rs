@@ -352,6 +352,11 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
             }
         }
         Ran::Ui(Ui::Quit) => cx.quit = true,
+        Ran::Ui(Ui::FullScreen(on)) => {
+            if let Some(tx) = cx.tx.as_deref_mut() {
+                tx.set_full_screen(on);
+            }
+        }
         Ran::Ui(Ui::Save) => {
             let path = s.path.clone().ok_or("the project has no file yet: use the file tool with a path")?;
             s.try_save(&path)?;

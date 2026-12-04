@@ -50,6 +50,8 @@ pub struct State {
     pub eq_grab: Option<crate::views::eq::EqGrab>,
     /// The curve being drawn on the EQ, while sketching.
     pub eq_sketch: Option<Vec<[f32; 2]>>,
+    /// The effect editor fills the screen.
+    pub fx_full: bool,
     /// A built-in effect's display handle being dragged, and the effect as it was before.
     pub fx_grab: Option<(u8, daw_core::Builtin)>,
     /// What to put back when the mouse lets go of listening to part of an effect.
@@ -238,6 +240,7 @@ impl State {
             eq_range: 18.0,
             eq_grab: None,
             eq_sketch: None,
+            fx_full: false,
             fx_grab: None,
             fx_listen: None,
             mod_tab: None,
@@ -1203,6 +1206,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape if s.render_dialog.is_some() => s.render_dialog = None,
         Key::Escape if s.save_dialog.is_some() => s.save_dialog = None,
         Key::Escape if s.layout_name.is_some() => s.layout_name = None,
+        Key::Escape if s.fx_full => views::menus::pick(s, "fx-full", tx),
         Key::Escape if s.selection.is_some() => s.selection = None,
         _ if e.is_command('d') => {
             if let Some(r) = s.item {
@@ -1732,6 +1736,10 @@ pub fn run(options: Options) {
                     }
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+            }),
+            ("fx-full", |s| {
+                builtin_scene(s, "EQ");
+                s.fx_full = true;
             }),
             ("fx-delay", |s| builtin_scene(s, "Delay")),
             ("fx-delay-taps", |s| {

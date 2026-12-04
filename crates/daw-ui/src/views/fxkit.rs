@@ -345,6 +345,11 @@ pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
     row().key("fx-cards").w_full().h(CARDS_H).scroll_x().child(row().w_full().h(CARDS_H).gap(GAP).children(groups))
 }
 
+fn full_screen_button(on: bool) -> El {
+    let (icon, aria) = if on { (crate::kit::icon::EXIT_FULL_SCREEN, "Leave full screen (Escape)") } else { (crate::kit::icon::FULL_SCREEN, "Fill the screen with this editor") };
+    crate::kit::ghost_button("fx-full", icon, 28.0, aria).on_press_tx(|s: &mut State, tx: &mut Tx| super::menus::pick(s, "fx-full", tx))
+}
+
 /// An editor: its name with its modes beside it, the display taking the spare height, and its
 /// cards along the bottom.
 pub fn editor(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El {
@@ -355,7 +360,8 @@ pub fn editor(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: 
         .center_y()
         .child(text(name).font(NAME).color(if bypass { FAINT() } else { TEXT() }))
         .children(bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
-        .child(bar);
+        .child(bar)
+        .child(full_screen_button(s.fx_full));
     let m = super::modulation::modulation(s, owner, slot);
     let cards = match super::modulation::selected(s, &m) {
         Some(i) => super::modulation::panel(s, owner, slot, i),

@@ -138,6 +138,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("toggle-browser", "Browser")).checked(!s.settings.hide_browser))
             .item(keyed(s, item("toggle-dock", "Bottom panel")).checked(!s.settings.hide_dock))
             .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
+            .item(item("fx-full", "Full screen effect editor").checked(s.fx_full))
             .separator()
             .submenu("Panels in windows", crate::windows::float_menu(s))
             .submenu("Layouts", crate::windows::menu(s))
@@ -301,6 +302,8 @@ pub enum Cmd {
     MacroRecord,
     Script(String),
     Ambient,
+    /// Let the effect editor fill the screen, or bring it back.
+    FxFull,
     Mouse(&'static str, &'static str, crate::mouse::Act),
     ScriptNew,
     ScriptPanelNew,
@@ -375,6 +378,7 @@ impl Cmd {
             g if g.starts_with("grid-") => Cmd::Grid(crate::grid::Grid::parse(&g[5..])?),
             "snap" => Cmd::Snap,
             "ambient" => Cmd::Ambient,
+            "fx-full" => Cmd::FxFull,
             "effects-auto" => Cmd::Effects(daw_core::settings::Effects::Auto),
             "effects-full" => Cmd::Effects(daw_core::settings::Effects::Full),
             "effects-low" => Cmd::Effects(daw_core::settings::Effects::Low),
@@ -459,6 +463,8 @@ pub enum Ui {
     Rename(daw_core::TrackId),
     Instant,
     Float(Dock),
+    /// Take the window full screen, or bring it back.
+    FullScreen(bool),
     Layout(usize),
     LayoutSave,
     LayoutReset,
@@ -505,6 +511,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::RecentClear => s.clear_recent(),
         Cmd::RecentMax(n) => s.set_recent_max(n),
         Cmd::Float(p) => return Ran::Ui(Ui::Float(p)),
+        Cmd::FxFull => {
+            s.fx_full = !s.fx_full;
+            return Ran::Ui(Ui::FullScreen(s.fx_full));
+        }
         Cmd::Layout(i) => return Ran::Ui(Ui::Layout(i)),
         Cmd::LayoutSave => return Ran::Ui(Ui::LayoutSave),
         Cmd::LayoutReset => return Ran::Ui(Ui::LayoutReset),
@@ -725,6 +735,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Rename(id) => s.start_rename(id, tx),
         Ui::Instant => tx.instant(),
         Ui::Float(p) => s.toggle_float(p, Some(tx)),
+        Ui::FullScreen(on) => tx.set_full_screen(on),
         Ui::Layout(i) => {
             if let Err(e) = s.apply_saved_layout(i, Some(tx)) {
                 s.notice = Some(e);
@@ -805,6 +816,15 @@ pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerP
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_effect_editor_goes_full_screen_and_back() {
+        let mut s = State::new();
+        assert_eq!(run(&mut s, Cmd::parse("fx-full").unwrap()), Ran::Ui(Ui::FullScreen(true)));
+        assert!(s.fx_full);
+        assert_eq!(run(&mut s, Cmd::FxFull), Ran::Ui(Ui::FullScreen(false)));
+        assert!(!s.fx_full);
+    }
 
     #[test]
     fn a_recorded_macro_runs_its_steps_again() {
