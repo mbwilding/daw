@@ -171,7 +171,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
         "Insert" => PopupMenu::new().item(keyed(s, item("add-track", "New track"))).item(keyed(s, item("add-marker", "Marker at playhead"))).item(keyed(s, item("add-region", "Region from time selection")).enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
             .item(item("new-midi", "MIDI item")),
         "Track" => PopupMenu::new()
-            .item(item("new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item" }).enabled(has))
+            .item(item("track-new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item" }).enabled(has))
             .separator()
             .item(keyed(s, item("track-add", "New track")))
             .item(item("rename", "Rename").enabled(has))
@@ -403,7 +403,7 @@ impl Cmd {
             "clear-selection" => Cmd::ClearSelection,
             "add-marker" => Cmd::AddMarker,
             "add-region" => Cmd::AddRegion,
-            "new-midi" => Cmd::NewMidi,
+            "new-midi" | "track-new-midi" => Cmd::NewMidi,
             "arrange" => Cmd::Screen(Screen::Arrange),
             "mixer" => Cmd::Screen(Screen::Mixer),
             "dock-mixer" => Cmd::Dock(Dock::Mixer),
@@ -1018,8 +1018,12 @@ mod tests {
         }
         let items = all(&s);
         assert!(items.len() > 30);
-        for (path, item) in items {
+        let mut seen = std::collections::HashMap::new();
+        for (path, item) in &items {
             assert!(Cmd::parse(item.id()).is_some(), "{path} > {} ({}) has no command", item.title(), item.id());
+            if let Some(first) = seen.insert(item.id(), path) {
+                panic!("{} is in both {first} and {path}; the narrow window's single menu needs every id once", item.id());
+            }
         }
     }
 }
