@@ -602,6 +602,35 @@ fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, t
     });
 }
 
+/// A drag in empty space selecting time, `x` points into the lane: a click moves the cursor and
+/// clears the selection.
+fn select_time(s: &mut State, d: &Drag, x: f32) {
+    match d.phase {
+        Phase::Down => {
+            s.item = None;
+            let at = secs_at(s, x);
+            s.seek(at);
+        }
+        Phase::Move if d.dx.abs() > 3.0 => {
+            let (a, b) = (secs_at(s, x - d.dx), secs_at(s, x));
+            s.selection = Some((a.min(b), a.max(b)));
+        }
+        Phase::Move => {}
+        Phase::Up if d.dx.abs() > 3.0 && !d.cancelled() => {
+            let range = s.selection;
+            s.set_selection(range);
+            if let Some((a, _)) = s.selection {
+                s.seek(a);
+            }
+        }
+        Phase::Up => {
+            if d.dx.abs() <= 3.0 {
+                s.selection = None;
+            }
+        }
+    }
+}
+
 /// The grid-snapped time under `x` points into the lane.
 fn secs_at(s: &State, x: f32) -> f64 {
     snap(s, secs_free(s, x))
@@ -1456,28 +1485,11 @@ fn lane(s: &State, t: &Track, audible: bool, rows: &[TrackId]) -> El {
                 s.insert_midi_item(track, start, end);
             }
         }
-        Phase::Down => {
-            s.selected = Some(id);
-            s.item = None;
-            let at = secs_at(s, d.x);
-            s.seek(at);
-        }
-        Phase::Move if d.dx.abs() > 3.0 => {
-            let (a, b) = (secs_at(s, d.x - d.dx), secs_at(s, d.x));
-            s.selection = Some((a.min(b), a.max(b)));
-        }
-        Phase::Move => {}
-        Phase::Up if d.dx.abs() > 3.0 && !d.cancelled() => {
-            let range = s.selection;
-            s.set_selection(range);
-            if let Some((a, _)) = s.selection {
-                s.seek(a);
+        _ => {
+            if d.phase == Phase::Down {
+                s.selected = Some(id);
             }
-        }
-        Phase::Up => {
-            if d.dx.abs() <= 3.0 {
-                s.selection = None;
-            }
+            select_time(s, d, d.x);
         }
     })
     .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
@@ -1640,11 +1652,16 @@ pub fn view(s: &State, height: f32) -> El {
         .grow(1.0)
         .min_h(ROW_H)
         .role("button")
-        .label("Double click to add a track")
-        .on_double_press(|s: &mut State| s.add_track())
-        .on_press(|s: &mut State| {
-            s.selected = None;
-            s.item = None;
+        .label("Drag to select time, double click to add a track")
+        .on_drag(|s: &mut State, d: &mut Drag, _| {
+            if d.phase == Phase::Down && d.clicks == 2 {
+                s.add_track();
+                return;
+            }
+            if d.phase == Phase::Down {
+                s.selected = None;
+            }
+            select_time(s, d, (d.x - PANEL_W).max(0.0));
         })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
             let mut e = e;
@@ -1834,7 +1851,7 @@ mod tests {
         assert_eq!(t.items.len(), before + 1);
         let item = t.items.last().unwrap();
         assert!((item.position - 2.0).abs() < 1e-9 && (item.length - 3.0).abs() < 1e-9);
-        assert!(s.project.plays_midi(id), "the track can play it");
+        assert!(!s.project.plays_midi(id), "no instrument is added for it");
         assert_eq!(s.history.undo_label(), Some("New MIDI item"));
         s.insert_midi_item(id, 4.0, 4.0);
         assert_eq!(s.project.track(id).unwrap().items.len(), before + 1, "nothing for no length");

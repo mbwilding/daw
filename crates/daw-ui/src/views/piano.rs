@@ -1170,20 +1170,14 @@ impl State {
         self.insert_midi_item(id, start, end);
     }
 
-    /// An empty MIDI item on track `id` from `start` to `end` in seconds, giving the track a
-    /// synthesiser when nothing on it plays MIDI, then opened in the piano roll. One undo step.
+    /// An empty MIDI item on track `id` from `start` to `end` in seconds, opened in the piano roll.
     pub fn insert_midi_item(&mut self, id: daw_core::TrackId, start: f64, end: f64) {
         let (at, length) = (start.max(0.0), end - start.max(0.0));
         if length <= 1e-6 || self.project.track(id).is_none() {
             return;
         }
-        let mut edits = Vec::new();
-        if !self.project.plays_midi(id) {
-            edits.push(daw_core::Edit::SetInstrument { id, instrument: Some(Box::new(daw_core::Instrument::Synthesiser(Default::default()))) });
-        }
         let index = self.project.track(id).map_or(0, |t| t.items.len());
-        edits.push(daw_core::Edit::InsertItem { track: id, index, item: Box::new(Item::midi(at, length, Vec::new())) });
-        self.edit("New MIDI item", daw_core::Edit::Batch(edits));
+        self.edit("New MIDI item", daw_core::Edit::InsertItem { track: id, index, item: Box::new(Item::midi(at, length, Vec::new())) });
         self.selected = Some(id);
         self.item = Some(ItemRef { track: id, index });
         self.show_dock(Dock::Midi);
