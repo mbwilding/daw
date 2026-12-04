@@ -452,6 +452,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::Delay(d)) => super::delay::view(s, owner, k, d),
         Some(Builtin::Reverb(r)) => super::reverb::view(s, owner, k, r),
         Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
+        Some(b) => super::motion::view(s, owner, k, b),
     });
     col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)
 }

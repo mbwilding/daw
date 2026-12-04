@@ -1668,6 +1668,12 @@ pub fn run(options: Options) {
             ("synthesiser", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sound)),
             ("synthesiser-matrix", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Matrix)),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
+            ("fx-chorus", |s| builtin_scene(s, "Chorus")),
+            ("fx-phaser", |s| builtin_scene(s, "Phaser")),
+            ("fx-shifter", |s| builtin_scene(s, "Frequency shifter")),
+            ("fx-dimension", |s| builtin_scene(s, "Dimension")),
+            ("fx-filter", |s| builtin_scene(s, "Filter")),
+            ("fx-utility", |s| builtin_scene(s, "Utility")),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;

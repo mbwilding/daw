@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 mod delay;
+mod motion;
 mod reverb;
+pub use motion::{Chorus, Dimension, FilterFx, Flanger, Phaser, Shifter, Utility};
 pub use reverb::{DECAY_BANDS, DECAY_START as REVERB_DECAY_START, DecayBand, DecayShape, POST_BANDS, POST_START as REVERB_POST_START, PostBand, Reverb, ReverbStyle};
 pub use delay::{Delay, EchoFilter, EchoShape, FILTERS as DELAY_FILTERS, FilterStyle, Reading, Routing, TAPS, Tap};
 pub use delay::{FILTER_START as DELAY_FILTER_START, LONGEST as DELAY_LONGEST, TAP_START as DELAY_TAP_START};
@@ -68,6 +70,7 @@ impl Param {
         match self.unit {
             Unit::Db => format!("{value:+.1} dB"),
             Unit::Hz if value >= 1000.0 => format!("{:.2} kHz", value / 1000.0),
+            Unit::Hz if value.abs() < 10.0 => format!("{value:.2} Hz"),
             Unit::Hz => format!("{value:.0} Hz"),
             Unit::Ms if value >= 1000.0 => format!("{:.2} s", value / 1000.0),
             Unit::Ms => format!("{value:.1} ms"),
@@ -1154,6 +1157,13 @@ pub enum Builtin {
     Limiter(Limiter),
     Saturation(Saturation),
     DeEsser(DeEsser),
+    Chorus(Chorus),
+    Flanger(Flanger),
+    Phaser(Phaser),
+    Shifter(Shifter),
+    Dimension(Dimension),
+    Filter(FilterFx),
+    Utility(Utility),
 }
 
 const EQ_DYN: [Param; 4] = [
@@ -1264,7 +1274,7 @@ static SATURATION: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(||
 });
 
 impl Builtin {
-    pub const KINDS: [&'static str; 9] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation", "De-esser"];
+    pub const KINDS: [&'static str; 16] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Limiter", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"];
 
     /// A built-in by name from [`Builtin::KINDS`], at its defaults.
     pub fn new(kind: &str) -> Option<Builtin> {
@@ -1278,6 +1288,13 @@ impl Builtin {
             "Limiter" => Builtin::Limiter(Limiter::default()),
             "Saturation" => Builtin::Saturation(Saturation::default()),
             "De-esser" => Builtin::DeEsser(DeEsser::default()),
+            "Chorus" => Builtin::Chorus(Chorus::default()),
+            "Flanger" => Builtin::Flanger(Flanger::default()),
+            "Phaser" => Builtin::Phaser(Phaser::default()),
+            "Frequency shifter" => Builtin::Shifter(Shifter::default()),
+            "Dimension" => Builtin::Dimension(Dimension::default()),
+            "Filter" => Builtin::Filter(FilterFx::default()),
+            "Utility" => Builtin::Utility(Utility::default()),
             _ => return None,
         })
     }
@@ -1343,6 +1360,13 @@ impl Builtin {
             Builtin::Limiter(_) => "Limiter",
             Builtin::Saturation(_) => "Saturation",
             Builtin::DeEsser(_) => "De-esser",
+            Builtin::Chorus(_) => "Chorus",
+            Builtin::Flanger(_) => "Flanger",
+            Builtin::Phaser(_) => "Phaser",
+            Builtin::Shifter(_) => "Frequency shifter",
+            Builtin::Dimension(_) => "Dimension",
+            Builtin::Filter(_) => "Filter",
+            Builtin::Utility(_) => "Utility",
         }
     }
 
@@ -1357,6 +1381,13 @@ impl Builtin {
             Builtin::Limiter(_) => &LIMITER,
             Builtin::Saturation(_) => &SATURATION,
             Builtin::DeEsser(_) => &DE_ESSER,
+            Builtin::Chorus(_) => &motion::CHORUS,
+            Builtin::Flanger(_) => &motion::FLANGER,
+            Builtin::Phaser(_) => &motion::PHASER,
+            Builtin::Shifter(_) => &motion::SHIFTER,
+            Builtin::Dimension(_) => &motion::DIMENSION,
+            Builtin::Filter(_) => &motion::FILTER,
+            Builtin::Utility(_) => &motion::UTILITY,
         }
     }
 
@@ -1434,6 +1465,13 @@ impl Builtin {
                 }
             },
             Builtin::DeEsser(d) => [&mut d.threshold_db, &mut d.range_db, &mut d.low_hz, &mut d.high_hz, &mut d.lookahead_ms, &mut d.link, &mut d.release_ms].into_iter().nth(i),
+            Builtin::Chorus(c) => c.field(i),
+            Builtin::Flanger(f) => f.field(i),
+            Builtin::Phaser(f) => f.field(i),
+            Builtin::Shifter(f) => f.field(i),
+            Builtin::Dimension(d) => d.field(i),
+            Builtin::Filter(f) => f.field(i),
+            Builtin::Utility(u) => u.field(i),
         }
     }
 

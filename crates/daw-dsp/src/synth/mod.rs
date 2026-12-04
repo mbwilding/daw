@@ -1,7 +1,7 @@
 //! The Synthesiser's voices. Runs on the audio thread: never allocates once built.
 
 pub mod audio;
-mod filter;
+pub(crate) mod filter;
 pub mod tables;
 
 pub use audio::{SourceAudio, Spectra};

@@ -66,7 +66,23 @@ macro_rules! settings {
     )*};
 }
 
-settings!(Eq, Multiband, Compressor, Gate, Limiter, Saturation, Delay, Reverb, DeEsser);
+settings!(Eq, Multiband, Compressor, Gate, Limiter, Saturation, Delay, Reverb, DeEsser, Chorus, Flanger, Phaser, Shifter, Dimension, Utility);
+
+impl Settings for fx::FilterFx {
+    fn of(b: &Builtin) -> Option<Self> {
+        match b {
+            Builtin::Filter(x) => Some(*x),
+            _ => None,
+        }
+    }
+
+    fn of_mut(b: &mut Builtin) -> Option<&mut Self> {
+        match b {
+            Builtin::Filter(x) => Some(x),
+            _ => None,
+        }
+    }
+}
 
 /// The settings of the built-in in a chain's slot, when it is that kind.
 pub fn read<T: Settings>(s: &State, owner: Option<TrackId>, slot: usize) -> Option<T> {

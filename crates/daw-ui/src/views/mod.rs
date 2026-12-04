@@ -22,6 +22,7 @@ pub mod panels;
 pub mod piano;
 pub mod render;
 pub mod modulation;
+pub mod motion;
 pub mod reverb;
 pub mod synthesiser;
 pub mod saturation;

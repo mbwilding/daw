@@ -12,6 +12,7 @@ mod eqphase;
 mod fir;
 mod mbphase;
 pub mod modulate;
+mod motion;
 mod multiband;
 mod oversample;
 mod saturate;
@@ -74,6 +75,7 @@ enum Kind {
     Limiter(Box<dynamics::Limiter>),
     Saturation(Box<saturate::SaturationFx>),
     DeEsser(Box<deesser::DeEsserFx>),
+    Motion(Box<motion::Motion>),
 }
 
 impl Fx {
@@ -88,6 +90,7 @@ impl Fx {
             Builtin::Limiter(l) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate, l.oversampling))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
+            b => Kind::Motion(Box::new(motion::Motion::new(b, rate).expect("a motion effect"))),
         };
         let (input, output) = settings.gains();
         let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input: db(input), output: db(output) };
@@ -150,6 +153,11 @@ impl Fx {
             (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
             (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
             (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
+            (Kind::Motion(k), s) => {
+                if !k.configure(s) {
+                    return;
+                }
+            }
             _ => return,
         }
         self.running = *settings;
@@ -158,7 +166,7 @@ impl Fx {
     /// Take over `old`'s running state when it is the same kind of effect at the same rate
     /// and tempo, keeping this one's settings. `old` is left with this one's fresh state.
     pub fn adopt(&mut self, old: &mut Fx) -> bool {
-        let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.rate == old.rate && self.bpm == old.bpm && self.running.layout() == old.running.layout();
+        let same = std::mem::discriminant(&self.kind) == std::mem::discriminant(&old.kind) && self.running.kind() == old.running.kind() && self.rate == old.rate && self.bpm == old.bpm && self.running.layout() == old.running.layout();
         if same {
             let settings = self.base;
             std::mem::swap(&mut self.kind, &mut old.kind);
@@ -248,6 +256,7 @@ impl Fx {
             Kind::Limiter(k) => k.process(buf),
             Kind::Saturation(k) => k.process(buf),
             Kind::DeEsser(k) => k.process(buf),
+            Kind::Motion(k) => k.process(buf),
         }
     }
 
