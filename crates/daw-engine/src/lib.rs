@@ -53,6 +53,8 @@ pub struct Engine {
     session: Option<record::Session>,
     live: record::Live,
     midi_in: Arc<Mutex<rtrb::Producer<LiveMidi>>>,
+    /// Presses of MIDI notes and controllers, for actions bound to them.
+    controls: Arc<Mutex<Vec<[u8; 3]>>>,
     midi_rec: rtrb::Consumer<(i64, [u8; 3])>,
     midi_taken: Vec<(i64, [u8; 3])>,
     midi_ports: Vec<midir::MidiInputConnection<()>>,
@@ -152,6 +154,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         session: None,
         live: Default::default(),
         midi_in: Arc::new(Mutex::new(midi_tx)),
+        controls: Arc::new(Mutex::new(Vec::new())),
         midi_rec,
         midi_taken: Vec::new(),
         midi_ports: Vec::new(),
@@ -597,11 +600,19 @@ impl Engine {
             let name = probe.port_name(&port).unwrap_or_else(|_| "MIDI input".into());
             let Ok(input) = midir::MidiInput::new("daw") else { continue };
             let ring = self.midi_in.clone();
+            let controls = self.controls.clone();
             let shared = self.shared.clone();
             let connected = input.connect(
                 &port,
                 "daw-in",
                 move |_, bytes, _| {
+                    if let [status, a, b, ..] = *bytes
+                        && ((status & 0xF0 == 0x90 && b > 0) || (status & 0xF0 == 0xB0 && b >= 64))
+                        && let Ok(mut c) = controls.lock()
+                        && c.len() < 64
+                    {
+                        c.push([status, a, b]);
+                    }
                     if let [status, a, b, ..] = *bytes
                         && let Ok(mut r) = ring.lock()
                     {
@@ -626,6 +637,11 @@ impl Engine {
     /// Whether output `name` is open, after a sync that uses it.
     pub fn midi_output_open(&self, name: &str) -> bool {
         self.midi_out.as_ref().is_some_and(|s| s.is_open(name))
+    }
+
+    /// The MIDI notes and controllers pressed since the last call, for actions bound to them.
+    pub fn take_controls(&self) -> Vec<[u8; 3]> {
+        self.controls.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default()
     }
 
     /// The MIDI input ports being listened to.

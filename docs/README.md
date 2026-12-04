@@ -104,9 +104,9 @@ A theme can also restyle the view with WGSL fragment shaders kept beside its col
 
 ## Keys
 
-Help > Actions and keys (Ctrl+Shift+P, ⌘⇧P on macOS) lists every action. Type to search, Enter runs the highlighted one, and clicking an action's keys then pressing new ones rebinds it; Backspace clears them. Bindings are kept in the settings file under `keys`, by command id, as chords such as `mod+shift+s`.
+Actions > Action list (Ctrl+Shift+P, ⌘⇧P on macOS) lists every action, as every menu item is one, transport and editing keys included. Type to search, Enter runs the highlighted one, and clicking an action's keys then pressing new ones rebinds it. Clicking its Mouse/MIDI box then pressing the middle, back or forward mouse button (with any of Ctrl, Alt and Shift held) or a MIDI note or controller binds that too; Backspace clears either. Keys are kept in the settings file under `keys`, by command id, as chords such as `mod+shift+s`, and the rest under `triggers`, such as `shift+mouse:back` or `midi:note:9:36`.
 
-Edit > Macros > Record a macro notes each action run from the menus, keys, the action list or MCP until it's chosen again, then keeps them as a macro. Macros run from the same menu, show in the action list where they take keys like any action, and live in the settings under `macros`.
+Custom actions run several actions in order as one, like REAPER's. Actions > New custom action names one and builds it from the action list, with steps moved up or down and removed; Record a custom action instead notes each action run from the menus, keys, the action list or MCP until it's chosen again. With Undo everything it changes as one step ticked (the default) a single undo takes all of it back. They run from the Actions menu, take keys and triggers like any action, can run each other, and live in the settings under `macros`. Over MCP the `actions` tool lists, binds and makes them.
 
 ## Measuring
 

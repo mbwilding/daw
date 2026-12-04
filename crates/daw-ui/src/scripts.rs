@@ -167,7 +167,7 @@ fn engine(name: &str, ctx: &Rc<RefCell<Ctx>>) -> Engine {
     let c = ctx.clone();
     engine.register_fn("add_macro", move |name: &str, steps: Array| {
         let steps = steps.into_iter().map(|s| s.to_string()).collect();
-        c.borrow_mut().out.macros.push(daw_core::settings::Macro { name: name.to_string(), steps });
+        c.borrow_mut().out.macros.push(daw_core::settings::Macro { name: name.to_string(), steps, one_undo: true });
     });
     let c = ctx.clone();
     engine.register_fn("bind", move |id: &str, keys: &str| -> Result<(), Box<EvalAltResult>> {

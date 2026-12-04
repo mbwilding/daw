@@ -53,6 +53,7 @@ pub fn all() -> Vec<Tool> {
         tool("redo", "Redo the last undone change.", redo),
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
         tool("command", "Run a menu command by id, or list every menu command with no id. Track commands act on the selected track, or on `track`; mute, solo, arm and monitor act on every selected track when it is one of several.", command),
+        tool("actions", "The action list, as REAPER's: every action with its keys and mouse or MIDI triggers, filtered by `query`. Bind keys (a chord such as \"mod+shift+k\", or none to clear) or a trigger (\"mouse:middle\", \"shift+mouse:back\", \"mod+alt+mouse:forward\", \"midi:note:9:36\" or \"midi:cc:0:64\", channel from 0) to an action id. Make, change or remove custom actions, which run several actions in order under one name (their id is macro:NAME) and with one_undo set undo as one step. Run any action with the command tool.", actions),
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
         tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), keeping its style and mix. One undo step.", reverb_match),
         tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesiser oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
@@ -322,6 +323,110 @@ fn panel(s: &mut State, a: PanelArgs, _: &mut Ctx) -> Result<Value, String> {
     }
     s.read_panels();
     Ok(shown(s, Some(&script)))
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionsAction {
+    /// List actions, custom actions and triggers.
+    #[default]
+    List,
+    /// Bind `key` to `id` alone, taking it from any other action; no key clears `id`'s keys.
+    BindKey,
+    /// Put every action's keys back to the defaults.
+    ResetKeys,
+    /// Make `trigger` run `id`.
+    BindTrigger,
+    /// Take `trigger` off whatever it runs, or with only `id`, clear all of `id`'s triggers.
+    ClearTrigger,
+    /// Keep custom action `name` running `steps`, replacing the one called `was` if given.
+    SaveCustom,
+    /// Remove custom action `name`.
+    RemoveCustom,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ActionsArgs {
+    #[serde(default)]
+    action: ActionsAction,
+    /// Words every listed action's name or bindings must have.
+    #[serde(default)]
+    query: Option<String>,
+    /// An action id, as listed.
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    trigger: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    /// The name a custom action had, to rename or change it.
+    #[serde(default)]
+    was: Option<String>,
+    /// Action ids, run in order.
+    #[serde(default)]
+    steps: Option<Vec<String>>,
+    /// Undo everything a custom action changes as one step. On unless given.
+    #[serde(default)]
+    one_undo: Option<bool>,
+}
+
+fn actions(s: &mut State, a: ActionsArgs, _: &mut Ctx) -> Result<Value, String> {
+    use crate::views::actions::{entries, trigger_label, triggers_of, valid_trigger};
+    let id = || a.id.clone().ok_or_else(|| "pass id".to_string());
+    let action_id = |id: String| if Cmd::parse(&id).is_some() { Ok(id) } else { Err(format!("no action {id:?}; list them with no action")) };
+    match a.action {
+        ActionsAction::List => {}
+        ActionsAction::BindKey => {
+            let id = action_id(id()?)?;
+            let chord = a.key.as_deref().map(|k| k.parse::<rune_ui::Chord>().map_err(|_| format!("{k:?} isn't a key chord"))).transpose()?;
+            crate::keys::bind(&mut s.settings, &id, chord);
+            s.save_settings();
+        }
+        ActionsAction::ResetKeys => {
+            crate::keys::reset(&mut s.settings);
+            s.save_settings();
+        }
+        ActionsAction::BindTrigger => {
+            let id = action_id(id()?)?;
+            let t = a.trigger.ok_or("pass trigger")?;
+            if !valid_trigger(&t) {
+                return Err(format!("{t:?} isn't a trigger: use mouse:middle, shift+mouse:back, midi:note:CHANNEL:NOTE or midi:cc:CHANNEL:NUMBER"));
+            }
+            s.settings.triggers.insert(t, id);
+            s.save_settings();
+        }
+        ActionsAction::ClearTrigger => {
+            match (a.trigger, a.id) {
+                (Some(t), _) => {
+                    s.settings.triggers.remove(&t).ok_or_else(|| format!("nothing runs from {t:?}"))?;
+                }
+                (None, Some(id)) => s.settings.triggers.retain(|_, v| *v != id),
+                _ => return Err("pass trigger or id".into()),
+            }
+            s.save_settings();
+        }
+        ActionsAction::SaveCustom => {
+            let name = a.name.clone().ok_or("pass name")?;
+            let steps = a.steps.clone().ok_or("pass steps")?;
+            s.save_custom(a.was.as_deref(), &name, steps, a.one_undo.unwrap_or(true))?;
+        }
+        ActionsAction::RemoveCustom => {
+            let name = a.name.clone().ok_or("pass name")?;
+            if !s.settings.macros.iter().any(|m| m.name == name) {
+                return Err(format!("no custom action called {name}"));
+            }
+            menus::run(s, Cmd::MacroRemove(name));
+        }
+    }
+    let list: Vec<Value> = entries(s, a.query.as_deref().unwrap_or(""))
+        .into_iter()
+        .map(|e| json!({ "id": e.id, "name": e.name, "enabled": e.enabled, "keys": crate::keys::bound(&s.settings, &e.id), "triggers": triggers_of(s, &e.id) }))
+        .collect();
+    let custom: Vec<Value> = s.settings.macros.iter().map(|m| json!({ "id": format!("macro:{}", m.name), "name": m.name, "steps": m.steps, "one_undo": m.one_undo })).collect();
+    let triggers: Vec<Value> = s.settings.triggers.iter().map(|(t, id)| json!({ "trigger": t, "label": trigger_label(t), "id": id })).collect();
+    Ok(json!({ "actions": list, "custom": custom, "triggers": triggers }))
 }
 
 #[derive(Deserialize, JsonSchema)]

@@ -30,10 +30,23 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("record", &["r"]),
     ("metronome", &["ctrl+shift+m"]),
     ("actions", &["mod+shift+p"]),
+    ("play-pause", &["space"]),
+    ("stop", &["enter"]),
+    ("go-start", &["home"]),
+    ("go-end", &["end"]),
+    ("delete-selected", &["delete", "backspace"]),
+    ("item-duplicate", &["mod+d"]),
+    ("item-duplicate-pooled", &["mod+shift+d"]),
+    ("goto-marker-1", &["1"]),
+    ("goto-marker-2", &["2"]),
+    ("goto-marker-3", &["3"]),
+    ("goto-marker-4", &["4"]),
+    ("goto-marker-5", &["5"]),
+    ("goto-marker-6", &["6"]),
+    ("goto-marker-7", &["7"]),
+    ("goto-marker-8", &["8"]),
+    ("goto-marker-9", &["9"]),
 ];
-
-/// Actions with keys that no menu holds, with their names.
-pub const UNLISTED: &[(&str, &str)] = &[("record", "Transport > Record")];
 
 /// The keys bound to `id`, as written.
 pub fn bound<'a>(settings: &'a Settings, id: &str) -> Vec<&'a str> {

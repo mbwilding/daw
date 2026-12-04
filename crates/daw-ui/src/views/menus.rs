@@ -3,7 +3,7 @@
 use crate::app::{Dock, Screen, State};
 use rune_ui::{PopupItem, PopupMenu, Tx};
 
-pub const MENUS: [&str; 7] = ["File", "Edit", "View", "Insert", "Track", "Options", "Help"];
+pub const MENUS: [&str; 9] = ["File", "Edit", "View", "Insert", "Transport", "Track", "Options", "Actions", "Help"];
 
 fn item(id: &str, title: &str) -> PopupItem {
     PopupItem::new(id, title)
@@ -63,20 +63,38 @@ fn scripts_menu(s: &State) -> PopupMenu {
         .item(item("script-folder", "Show scripts"))
 }
 
-/// Each macro to run, recording a new one, and removing them.
-fn macros_menu(s: &State) -> PopupMenu {
+/// The action list, each custom action to run, and making, recording, changing and removing
+/// them.
+fn actions_menu(s: &State) -> PopupMenu {
     let list = &s.settings.macros;
     let recording = s.macro_steps.as_ref().map(Vec::len);
     let record = match recording {
         Some(n) => item("macro-record", &format!("Stop recording ({n} {})", if n == 1 { "step" } else { "steps" })).checked(true),
-        None => item("macro-record", "Record a macro"),
+        None => item("macro-record", "Record a custom action"),
     };
+    let edit = list.iter().fold(PopupMenu::new(), |m, x| m.item(item(&format!("macro-edit:{}", x.name), &x.name)));
     let remove = list.iter().fold(PopupMenu::new(), |m, x| m.item(item(&format!("macro-remove:{}", x.name), &x.name)));
+    let menu = PopupMenu::new().item(keyed(s, item("actions", "Action list…"))).item(item("custom-new", "New custom action…")).item(record).separator();
     list.iter()
-        .fold(PopupMenu::new(), |m, x| m.item(keyed(s, item(&format!("macro:{}", x.name), &x.name))))
+        .fold(menu, |m, x| m.item(keyed(s, item(&format!("macro:{}", x.name), &x.name))))
         .separator()
-        .item(record)
-        .submenu_enabled("Remove", remove, !list.is_empty())
+        .submenu_enabled("Change custom action", edit, !list.is_empty())
+        .submenu_enabled("Remove custom action", remove, !list.is_empty())
+}
+
+fn transport_menu(s: &State) -> PopupMenu {
+    let markers = (1..=9).fold(PopupMenu::new(), |m, k| {
+        let name = s.project.markers.get(k - 1).map_or(format!("Marker {k}"), |x| if x.name.is_empty() { format!("Marker {k}") } else { format!("{k}: {}", x.name) });
+        m.item(keyed(s, item(&format!("goto-marker-{k}"), &name)).enabled(k <= s.project.markers.len()))
+    });
+    PopupMenu::new()
+        .item(keyed(s, item("play-pause", if s.playing { "Pause" } else { "Play" })))
+        .item(keyed(s, item("stop", "Stop")))
+        .item(keyed(s, item("record", "Record")))
+        .separator()
+        .item(keyed(s, item("go-start", "Go to start")))
+        .item(keyed(s, item("go-end", "Go to end of project")))
+        .submenu("Go to marker", markers)
 }
 
 /// The item with the first key bound to it.
@@ -112,6 +130,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(keyed(s, item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" })))
             .item(keyed(s, item("clear-selection", "Clear time selection")).enabled(s.selection.is_some()))
+            .item(keyed(s, item("delete-selected", "Delete selected item or track")).enabled(s.item.is_some() || has))
+            .item(keyed(s, item("item-duplicate", "Duplicate item")).enabled(s.item.is_some()))
+            .item(keyed(s, item("item-duplicate-pooled", "Duplicate item, pooled")).enabled(s.item.is_some()))
             .separator()
             .item(keyed(s, item("edit-inline", "Edit MIDI notes in place")).checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
             .separator()
@@ -121,7 +142,6 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
             .separator()
             .item(item("take-envelope", "Take volume envelope").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).and_then(|i| i.take()).is_some_and(|k| k.volume.is_some())))
-            .submenu("Macros", macros_menu(s))
             .submenu("Scripts", scripts_menu(s)),
         "View" => {
             let m = PopupMenu::new()
@@ -214,7 +234,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     daw_core::settings::Effects::Low => "effects-low",
                 }),
             ),
-        "Help" => PopupMenu::new().item(keyed(s, item("actions", "Actions and keys…"))).item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
+        "Transport" => transport_menu(s),
+        "Actions" => actions_menu(s),
+        "Help" => PopupMenu::new().item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
 }
@@ -298,6 +320,17 @@ pub enum Cmd {
     Effects(daw_core::settings::Effects),
     Macro(String),
     MacroRecord,
+    /// Make a custom action, or change the one with this name.
+    CustomEdit(Option<String>),
+    PlayPause,
+    Stop,
+    GoStart,
+    GoEnd,
+    /// Move to the marker at this place in the list.
+    GotoMarker(usize),
+    DeleteSelected,
+    /// Duplicate the selected item, pooled or not.
+    DuplicateItem(bool),
     Script(String),
     Ambient,
     /// Let the effect editor fill the screen, or bring it back.
@@ -396,6 +429,16 @@ impl Cmd {
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
             "macro-record" => Cmd::MacroRecord,
+            "custom-new" => Cmd::CustomEdit(None),
+            m if m.starts_with("macro-edit:") => Cmd::CustomEdit(Some(m[11..].to_string())),
+            "play-pause" => Cmd::PlayPause,
+            "stop" => Cmd::Stop,
+            "go-start" => Cmd::GoStart,
+            "go-end" => Cmd::GoEnd,
+            g if g.starts_with("goto-marker-") => Cmd::GotoMarker(g[12..].parse::<usize>().ok().filter(|k| (1..=9).contains(k))? - 1),
+            "delete-selected" => Cmd::DeleteSelected,
+            "item-duplicate" => Cmd::DuplicateItem(false),
+            "item-duplicate-pooled" => Cmd::DuplicateItem(true),
             "script-new" => Cmd::ScriptNew,
             "script-panel-new" => Cmd::ScriptPanelNew,
             "script-folder" => Cmd::ScriptFolder,
@@ -433,6 +476,9 @@ impl Cmd {
         })
     }
 }
+
+/// How deep custom actions can run inside one another, so one that runs itself stops.
+const MACRO_DEPTH: usize = 8;
 
 /// The choices for how many recent projects to keep.
 const RECENT_KEEP: [usize; 6] = [10, 25, 50, 100, 200, 0];
@@ -610,13 +656,45 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::PaletteFolder => return Ran::Ui(Ui::PaletteFolder),
         Cmd::Macro(name) => {
+            if s.macro_depth >= MACRO_DEPTH {
+                return Ran::Done;
+            }
+            s.macro_depth += 1;
+            let depth = s.history.depth();
             for step in s.macro_of(&name) {
-                if let Some(c) = Cmd::parse(&step).filter(|c| !matches!(c, Cmd::Macro(_) | Cmd::MacroRecord)) {
+                if let Some(c) = Cmd::parse(&step).filter(|c| !matches!(c, Cmd::MacroRecord)) {
                     run(s, c);
                 }
             }
+            s.macro_depth -= 1;
+            if s.macro_one_undo(&name) {
+                s.history.squash(depth, name);
+            }
         }
         Cmd::MacroRecord => s.toggle_macro_recording(),
+        Cmd::CustomEdit(name) => s.edit_custom(name.as_deref()),
+        Cmd::PlayPause => s.set_playing(!s.playing),
+        Cmd::Stop => s.stop(),
+        Cmd::GoStart => s.seek(0.0),
+        Cmd::GoEnd => {
+            let end = s.project.end();
+            s.seek(end);
+        }
+        Cmd::GotoMarker(k) => s.goto_marker(k),
+        Cmd::DeleteSelected => {
+            if let Some(r) = s.item {
+                s.delete_item(r);
+            } else {
+                for id in s.selected_tracks() {
+                    s.delete_track(id);
+                }
+            }
+        }
+        Cmd::DuplicateItem(pooled) => {
+            if let Some(r) = s.item {
+                s.duplicate_item(r, pooled);
+            }
+        }
         Cmd::Script(name) => {
             for step in s.run_script(&name) {
                 if let Some(c) = Cmd::parse(&step).filter(|c| !matches!(c, Cmd::Script(_) | Cmd::Macro(_))) {
@@ -650,7 +728,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::TakeEnvelope => s.toggle_take_envelope(),
         Cmd::MacroRemove(name) => {
             s.settings.macros.retain(|m| m.name != name);
-            s.settings.keys.remove(&format!("macro:{name}"));
+            let id = format!("macro:{name}");
+            s.settings.keys.remove(&id);
+            s.settings.triggers.retain(|_, v| *v != id);
             s.save_settings();
         }
         cmd => {
@@ -701,10 +781,20 @@ pub fn pick(s: &mut State, id: &str, tx: &mut Tx) {
         return;
     }
     if let Cmd::Macro(name) = &cmd {
+        if s.macro_depth >= MACRO_DEPTH {
+            return;
+        }
+        s.record_step(id);
+        s.macro_depth += 1;
+        let depth = s.history.depth();
         for step in s.macro_of(name) {
-            if !step.starts_with("macro") {
+            if step != "macro-record" {
                 pick(s, &step, tx);
             }
+        }
+        s.macro_depth -= 1;
+        if s.macro_one_undo(name) {
+            s.history.squash(depth, name.clone());
         }
         return;
     }
@@ -836,11 +926,11 @@ mod tests {
         assert_eq!(s.settings.macros.len(), 1);
         assert_eq!(s.settings.macros[0].steps, vec!["add-track", "add-track", "snap"]);
         let (tracks, snap) = (s.project.tracks.len(), s.snap);
-        run(&mut s, Cmd::parse("macro:Macro 1").unwrap());
+        run(&mut s, Cmd::parse("macro:Custom action 1").unwrap());
         assert_eq!(s.project.tracks.len(), tracks + 2);
         assert_eq!(s.snap, !snap);
-        assert!(all(&s).iter().any(|(_, i)| i.id() == "macro:Macro 1"), "it's in the menus, so the action list and MCP have it");
-        run(&mut s, Cmd::parse("macro-remove:Macro 1").unwrap());
+        assert!(all(&s).iter().any(|(_, i)| i.id() == "macro:Custom action 1"), "it's in the menus, so the action list and MCP have it");
+        run(&mut s, Cmd::parse("macro-remove:Custom action 1").unwrap());
         assert!(s.settings.macros.is_empty());
     }
 

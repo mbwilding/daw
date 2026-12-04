@@ -110,6 +110,10 @@ pub struct State {
     pub layout_name: Option<TextEdit>,
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
+    /// The custom action being made or changed.
+    pub custom: Option<crate::views::actions::Custom>,
+    /// How many custom actions are running inside one another.
+    pub macro_depth: usize,
     /// The colours file in use.
     pub colours: Option<crate::palette::Watch>,
     /// The actions run so far while a macro records.
@@ -288,6 +292,8 @@ impl State {
             frames_checked: 0.0,
             layout_name: None,
             actions: None,
+            custom: None,
+            macro_depth: 0,
             colours: None,
             macro_steps: None,
             last_script: None,
@@ -1043,6 +1049,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     s.windows_tick(t, tx);
     let before = (s.notice.is_some(), s.notice_id, s.notice_running);
+    s.midi_triggers(tx);
     let asked = crate::mcp::answer(s, tx);
     let rebuild = tick(s, t) | asked;
     if before != (s.notice.is_some(), s.notice_id, s.notice_running) {
@@ -1175,18 +1182,17 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 /// Space plays and pauses wherever focus is, ahead of a focused button that would otherwise
 /// take it as a press. Text fields keep it for typing.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.capture_key(e) || s.actions_key(e, tx) {
+    if s.capture_key(e) || s.actions_key(e, tx) || s.custom_key(e) {
         return true;
     }
     if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd {
         return true;
     }
-    let space = matches!(&e.key, Key::Text(t) if t == " ") && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt;
-    if !space || tx.text_focused() {
+    if tx.text_focused() || s.actions.is_some() || s.custom.is_some() || crate::keys::find(&s.settings, e, tx).as_deref() != Some("play-pause") {
         return false;
     }
     if !tx.key_repeat() {
-        s.set_playing(!s.playing);
+        views::menus::pick(s, "play-pause", tx);
     }
     true
 }
@@ -1196,23 +1202,14 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if s.actions.is_none()
+        && s.custom.is_none()
+        && !(s.renaming.is_some() && e.key == Key::Enter)
         && let Some(id) = crate::keys::find(&s.settings, e, tx)
     {
         views::menus::pick(s, &id, tx);
         return true;
     }
-    let m = e.mods;
     match &e.key {
-        Key::Enter if s.renaming.is_none() => s.stop(),
-        Key::Home => s.seek(0.0),
-        Key::Delete | Key::Backspace => {
-            if let Some(r) = s.item {
-                s.delete_item(r);
-            } else if let Some(id) = s.selected {
-                s.delete_track(id);
-            }
-        }
-        Key::Text(t) if !m.cmd && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() && t != "0" => s.goto_marker((t.as_bytes()[0] - b'1') as usize),
         Key::Escape if s.metronome_open => s.metronome_open = false,
         Key::Escape if s.about.is_some() => s.about = None,
         Key::Escape if s.audio_dialog.is_some() => s.audio_dialog = None,
@@ -1221,11 +1218,6 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Escape if s.layout_name.is_some() => s.layout_name = None,
         Key::Escape if s.fx_full => views::menus::pick(s, "fx-full", tx),
         Key::Escape if s.selection.is_some() => s.selection = None,
-        _ if e.is_command('d') => {
-            if let Some(r) = s.item {
-                s.duplicate_item(r, m.shift);
-            }
-        }
         _ => return false,
     }
     true
@@ -1974,7 +1966,16 @@ pub fn run(options: Options) {
             ("actions", |s| {
                 crate::demo::items(s);
                 s.settings.keys.insert("zoom-fit".into(), vec!["mod+shift+f".into()]);
-                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("zoom"), at: 1, capturing: Some("zoom-out".into()) });
+                s.settings.triggers.insert("mouse:middle".into(), "zoom-fit".into());
+                s.actions = Some(crate::views::actions::Actions { query: TextEdit::new("zoom"), at: 1, capturing: Some("zoom-out".into()), learning: Some("zoom-in".into()) });
+            }),
+            ("custom-action", |s| {
+                crate::demo::items(s);
+                let _ = s.save_custom(None, "Fresh take", vec!["go-start".into(), "add-track".into(), "arm".into(), "record".into()], true);
+                s.edit_custom(Some("Fresh take"));
+                if let Some(c) = s.custom.as_mut() {
+                    c.query = TextEdit::new("track");
+                }
             }),
             ("inline", |s| {
                 crate::demo::midi(s);

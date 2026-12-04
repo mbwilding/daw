@@ -537,6 +537,22 @@ impl History {
         self.revision += 1;
     }
 
+    /// How many steps can be undone, to [`History::squash`] back to.
+    pub fn depth(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Fold every step recorded since `depth` into one called `label`.
+    pub fn squash(&mut self, depth: usize, label: impl Into<String>) {
+        if self.undo.len() <= depth {
+            return;
+        }
+        let mut steps: Vec<Edit> = self.undo.drain(depth..).map(|(_, e)| e).collect();
+        steps.reverse();
+        let edit = if steps.len() == 1 { steps.pop().expect("one step") } else { Edit::Batch(steps) };
+        self.undo.push((label.into(), edit));
+    }
+
     pub fn undo(&mut self, p: &mut Project) -> Option<String> {
         let (label, edit) = self.undo.pop()?;
         let redo = edit.apply(p).ok()?;
@@ -591,6 +607,22 @@ mod tests {
             p.tracks.push(t);
         }
         p
+    }
+
+    #[test]
+    fn squashed_steps_undo_and_redo_together() {
+        let mut p = with_tracks(2);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        let mut h = History::default();
+        h.apply(&mut p, "Mute", Edit::Mute { id: a, on: true }).unwrap();
+        let depth = h.depth();
+        h.apply(&mut p, "Solo", Edit::Solo { id: b, on: true }).unwrap();
+        h.apply(&mut p, "Volume", Edit::Volume { id: b, db: -6.0 }).unwrap();
+        h.squash(depth, "Both");
+        assert_eq!(h.undo(&mut p).as_deref(), Some("Both"));
+        assert!(p.tracks[0].mute && !p.tracks[1].solo && p.tracks[1].volume_db == 0.0);
+        h.redo(&mut p);
+        assert!(p.tracks[1].solo && p.tracks[1].volume_db == -6.0);
     }
 
     #[test]

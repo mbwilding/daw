@@ -82,6 +82,10 @@ pub struct Settings {
     /// "mod+shift+s", or none to leave an action without keys.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keys: std::collections::BTreeMap<String, Vec<String>>,
+    /// Mouse buttons and MIDI controls that run actions: "mouse:back", "shift+mouse:middle",
+    /// "midi:note:9:36" or "midi:cc:0:64" (channel from 0, then number), to a command id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub triggers: std::collections::BTreeMap<String, String>,
     /// What dragging does with keys held, as "place:keys" to an action, in place of the defaults.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mouse: std::collections::BTreeMap<String, String>,
@@ -105,11 +109,18 @@ impl Effects {
     }
 }
 
-/// Actions run one after another, by command id, under a name.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+/// A custom action: actions run one after another, by command id, under a name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Macro {
     pub name: String,
     pub steps: Vec<String>,
+    /// Undo everything it changed as one step.
+    #[serde(default = "yes")]
+    pub one_undo: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Save As's choices, remembered from the last time, as Reaper does.

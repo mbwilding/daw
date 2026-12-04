@@ -160,6 +160,12 @@ pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usi
     }
 }
 
+/// Mouse buttons past the first two run the actions bound to them.
+fn any_press(s: &mut State, button: rune_ui::PointerButton, _: rune_ui::PointerEvent, tx: &mut Tx) {
+    let mods = tx.mods();
+    s.mouse_trigger(button, mods, tx);
+}
+
 pub struct Sizes {
     pub toolbar: f32,
     pub arrange_h: f32,
@@ -204,7 +210,7 @@ fn browser_edge(folded: bool) -> El {
 pub fn root(s: &State, z: Sizes) -> El {
     if s.fx_full && !s.windows.iter().any(|(p, _)| *p == crate::app::Dock::Fx) {
         let editor = dock::body(s, crate::app::Dock::Fx, mixer::Geo::fit(None, None, s.project.tracks.len()));
-        return el().key("root").w_full().h_full().fill(BG()).child(editor);
+        return el().key("root").w_full().h_full().fill(BG()).on_any_press(any_press).child(editor);
     }
     let body = match s.screen {
         Screen::Arrange => row()
@@ -221,6 +227,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         .w_full()
         .h_full()
         .fill(BG())
+        .on_any_press(any_press)
         .radial_gradient([0.78, -0.12], [1100.0, 520.0], [(0.0, hex(0x5B8CFF).alpha(0.10)), (1.0, hex(0x5B8CFF).alpha(0.0))])
         .child(el().absolute(0.0, 0.0).w_full().h_full().radial_gradient([0.06, 1.12], [900.0, 480.0], [(0.0, TEAL().alpha(0.07)), (1.0, TEAL().alpha(0.0))]))
         .child(col().w_full().h_full().child(toolbar::view(s, z.toolbar)).child(hairline()).child(body));
@@ -268,6 +275,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(a) = &s.actions {
         root = root.child(actions::view(s, a));
+    }
+    if let Some(c) = &s.custom {
+        root = root.child(actions::custom_view(s, c));
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));

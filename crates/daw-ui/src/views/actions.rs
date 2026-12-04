@@ -1,5 +1,6 @@
 //! The action list: every command by name, searched as you type, run with Enter or a click, and
-//! each one's keys changed by clicking them and pressing new ones.
+//! each one's keys changed by clicking them and pressing new ones, or a mouse button or MIDI
+//! control learned for it. Custom actions run several actions as one, and can undo as one.
 
 use crate::app::State;
 use crate::kit;
@@ -12,6 +13,66 @@ pub struct Actions {
     pub at: usize,
     /// The action waiting for a key press to bind.
     pub capturing: Option<String>,
+    /// The action waiting for a mouse button or MIDI control to bind.
+    pub learning: Option<String>,
+}
+
+/// A custom action being made or changed.
+#[derive(Default)]
+pub struct Custom {
+    /// The name it had, when changing one.
+    pub was: Option<String>,
+    pub name: TextEdit,
+    pub steps: Vec<String>,
+    pub one_undo: bool,
+    pub query: TextEdit,
+}
+
+/// The mouse buttons and MIDI controls bound to action `id`.
+pub fn triggers_of(s: &State, id: &str) -> Vec<String> {
+    s.settings.triggers.iter().filter(|(_, v)| *v == id).map(|(k, _)| k.clone()).collect()
+}
+
+/// A trigger as people say it: "Shift+Middle mouse", "MIDI note 36 (ch 10)".
+pub fn trigger_label(t: &str) -> String {
+    if let Some(rest) = t.strip_prefix("midi:") {
+        let parts: Vec<&str> = rest.split(':').collect();
+        if let [kind, ch, n] = parts[..] {
+            let ch = ch.parse::<u8>().map_or(0, |c| c + 1);
+            return format!("MIDI {} {n} (ch {ch})", if kind == "note" { "note" } else { "CC" });
+        }
+        return t.to_string();
+    }
+    let Some((mods, button)) = t.split_once(':') else { return t.to_string() };
+    let mut out: Vec<String> = mods
+        .split('+')
+        .filter(|m| *m != "mouse")
+        .map(|m| match m {
+            "mod" if cfg!(target_os = "macos") => "⌘".to_string(),
+            "mod" => "Ctrl".to_string(),
+            "alt" if cfg!(target_os = "macos") => "⌥".to_string(),
+            "alt" => "Alt".to_string(),
+            "shift" => "Shift".to_string(),
+            m => m.to_string(),
+        })
+        .collect();
+    let mut b = button.to_string();
+    if let Some(c) = b.get_mut(0..1) {
+        c.make_ascii_uppercase();
+    }
+    out.push(format!("{b} mouse"));
+    out.join("+")
+}
+
+/// Whether `t` names a trigger: a mouse button with keys held, or a MIDI note or controller.
+pub fn valid_trigger(t: &str) -> bool {
+    if let Some(rest) = t.strip_prefix("midi:") {
+        let p: Vec<&str> = rest.split(':').collect();
+        return matches!(p[..], [k, ch, n] if (k == "note" || k == "cc") && ch.parse::<u8>().is_ok_and(|c| c < 16) && n.parse::<u8>().is_ok_and(|n| n < 128));
+    }
+    let Some((mods, button)) = t.split_once(':') else { return false };
+    let mods: Vec<&str> = mods.split('+').collect();
+    mods.last() == Some(&"mouse") && mods[..mods.len() - 1].iter().all(|m| matches!(*m, "mod" | "alt" | "shift")) && matches!(button, "middle" | "back" | "forward")
 }
 
 pub struct Entry {
@@ -24,13 +85,12 @@ pub struct Entry {
 pub fn entries(s: &State, query: &str) -> Vec<Entry> {
     let mut seen = std::collections::HashSet::new();
     let menus = crate::views::menus::all(s).into_iter().map(|(path, i)| Entry { id: i.id().to_string(), name: format!("{path} > {}", i.title()), enabled: i.is_enabled() });
-    let unlisted = crate::keys::UNLISTED.iter().map(|(id, name)| Entry { id: id.to_string(), name: name.to_string(), enabled: true });
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     menus
-        .chain(unlisted)
         .filter(|e| seen.insert(e.id.clone()))
         .filter(|e| {
-            let hay = format!("{} {}", e.name.to_lowercase(), crate::keys::labels(&s.settings, &e.id).join(" ").to_lowercase());
+            let bound = crate::keys::labels(&s.settings, &e.id).into_iter().chain(triggers_of(s, &e.id).into_iter().map(|t| trigger_label(&t)));
+            let hay = format!("{} {}", e.name.to_lowercase(), bound.collect::<Vec<_>>().join(" ").to_lowercase());
             words.iter().all(|w| hay.contains(w.as_str()))
         })
         .collect()
@@ -42,27 +102,131 @@ impl State {
         self.settings.macros.iter().find(|m| m.name == name).map(|m| m.steps.clone()).unwrap_or_default()
     }
 
-    /// Note an action run while a macro records.
+    /// Note an action run while a custom action records.
     pub fn record_step(&mut self, id: &str) {
-        if let Some(steps) = self.macro_steps.as_mut().filter(|_| !id.starts_with("macro")) {
+        if self.macro_depth > 0 || id.starts_with("macro-") || id == "custom-new" {
+            return;
+        }
+        if let Some(steps) = self.macro_steps.as_mut() {
             steps.push(id.to_string());
         }
+    }
+
+    /// Whether custom action `name` undoes as one step.
+    pub fn macro_one_undo(&self, name: &str) -> bool {
+        self.settings.macros.iter().find(|m| m.name == name).is_some_and(|m| m.one_undo)
+    }
+
+    /// Open the editor for a new custom action, or for the one called `name`.
+    pub fn edit_custom(&mut self, name: Option<&str>) {
+        self.actions = None;
+        let found = name.and_then(|n| self.settings.macros.iter().find(|m| m.name == n)).cloned();
+        let fresh = (1..).map(|k| format!("Custom action {k}")).find(|n| !self.settings.macros.iter().any(|m| &m.name == n)).unwrap_or_default();
+        self.custom = Some(match found {
+            Some(m) => Custom { was: Some(m.name.clone()), name: TextEdit::new(&m.name), steps: m.steps, one_undo: m.one_undo, query: TextEdit::default() },
+            None => Custom { was: None, name: TextEdit::new(&fresh), steps: Vec::new(), one_undo: true, query: TextEdit::default() },
+        });
+    }
+
+    /// Keep custom action `name` running `steps`, in place of the one called `was` if given,
+    /// carrying its keys and triggers to the new name.
+    pub fn save_custom(&mut self, was: Option<&str>, name: &str, steps: Vec<String>, one_undo: bool) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() || name.contains(':') {
+            return Err("give it a name without a colon".into());
+        }
+        if steps.is_empty() {
+            return Err("add at least one action".into());
+        }
+        if was != Some(name) && self.settings.macros.iter().any(|m| m.name == name) {
+            return Err(format!("there's already a custom action called {name}"));
+        }
+        for step in &steps {
+            if crate::views::menus::Cmd::parse(step).is_none() {
+                return Err(format!("{step} isn't an action"));
+            }
+        }
+        let m = daw_core::settings::Macro { name: name.to_string(), steps, one_undo };
+        match was.and_then(|w| self.settings.macros.iter().position(|x| x.name == w)) {
+            Some(k) => {
+                let old = std::mem::replace(&mut self.settings.macros[k], m);
+                if old.name != name {
+                    let (from, to) = (format!("macro:{}", old.name), format!("macro:{name}"));
+                    if let Some(keys) = self.settings.keys.remove(&from) {
+                        self.settings.keys.insert(to.clone(), keys);
+                    }
+                    for v in self.settings.triggers.values_mut().filter(|v| **v == from) {
+                        *v = to.clone();
+                    }
+                }
+            }
+            None => self.settings.macros.push(m),
+        }
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Run the actions bound to a mouse button, or learn it for the action waiting for one.
+    pub fn mouse_trigger(&mut self, button: rune_ui::PointerButton, mods: rune_ui::Mods, tx: &mut Tx) -> bool {
+        let name = match button {
+            rune_ui::PointerButton::Middle => "middle",
+            rune_ui::PointerButton::Back => "back",
+            rune_ui::PointerButton::Forward => "forward",
+            _ => return false,
+        };
+        let mut parts = Vec::new();
+        if mods.cmd {
+            parts.push("mod");
+        }
+        if mods.alt {
+            parts.push("alt");
+        }
+        if mods.shift {
+            parts.push("shift");
+        }
+        parts.push("mouse");
+        self.trigger(format!("{}:{name}", parts.join("+")), tx)
+    }
+
+    /// Run what's bound to each MIDI note or controller pressed since the last frame.
+    pub fn midi_triggers(&mut self, tx: &mut Tx) {
+        let pressed = self.engine.as_ref().map(|e| e.take_controls()).unwrap_or_default();
+        for [status, a, _] in pressed {
+            let kind = if status & 0xF0 == 0x90 { "note" } else { "cc" };
+            self.trigger(format!("midi:{kind}:{}:{a}", status & 0x0F), tx);
+        }
+    }
+
+    /// Learn `trigger` for the action waiting for one, or run the action bound to it.
+    fn trigger(&mut self, trigger: String, tx: &mut Tx) -> bool {
+        if let Some(id) = self.actions.as_mut().and_then(|a| a.learning.take()) {
+            self.settings.triggers.insert(trigger.clone(), id);
+            self.save_settings();
+            self.notice = Some(format!("{} runs it now", trigger_label(&trigger)));
+            return true;
+        }
+        if self.actions.is_some() || self.custom.is_some() {
+            return false;
+        }
+        let Some(id) = self.settings.triggers.get(&trigger).cloned() else { return false };
+        crate::views::menus::pick(self, &id, tx);
+        true
     }
 
     /// Start recording the actions run into a macro, or stop and keep them.
     pub fn toggle_macro_recording(&mut self) {
         let Some(steps) = self.macro_steps.take() else {
             self.macro_steps = Some(Vec::new());
-            self.notice = Some("Recording a macro: the actions you run from menus, keys and the action list go into it".into());
+            self.notice = Some("Recording a custom action: the actions you run from menus, keys and the action list go into it".into());
             return;
         };
         if steps.is_empty() {
             self.notice = Some("Nothing was recorded".into());
             return;
         }
-        let name = (1..).map(|k| format!("Macro {k}")).find(|n| !self.settings.macros.iter().any(|m| &m.name == n)).unwrap_or_default();
-        self.notice = Some(format!("Kept {name} with {} {}; give it keys in Actions and keys", steps.len(), if steps.len() == 1 { "step" } else { "steps" }));
-        self.settings.macros.push(daw_core::settings::Macro { name, steps });
+        let name = (1..).map(|k| format!("Custom action {k}")).find(|n| !self.settings.macros.iter().any(|m| &m.name == n)).unwrap_or_default();
+        self.notice = Some(format!("Kept {name} with {} {}; rename or change it in Actions > Change custom action", steps.len(), if steps.len() == 1 { "step" } else { "steps" }));
+        self.settings.macros.push(daw_core::settings::Macro { name, steps, one_undo: true });
         self.save_settings();
     }
 
@@ -71,7 +235,7 @@ impl State {
         tx.focus("actions-search", false);
     }
 
-    fn run_action(&mut self, id: &str, tx: &mut Tx) {
+    pub fn run_action(&mut self, id: &str, tx: &mut Tx) {
         self.actions = None;
         crate::views::menus::pick(self, id, tx);
     }
@@ -79,6 +243,21 @@ impl State {
     /// Bind the press to the action waiting for one. Escape gives up, Backspace or Delete
     /// clears its keys.
     pub fn capture_key(&mut self, e: &KeyEvent) -> bool {
+        if let Some(id) = self.actions.as_ref().and_then(|a| a.learning.clone()) {
+            match e.key {
+                Key::Escape => {}
+                Key::Backspace | Key::Delete => {
+                    self.settings.triggers.retain(|_, v| *v != id);
+                    self.save_settings();
+                    self.notice = Some("Mouse and MIDI triggers cleared".into());
+                }
+                _ => return true,
+            }
+            if let Some(a) = self.actions.as_mut() {
+                a.learning = None;
+            }
+            return true;
+        }
         let Some(id) = self.actions.as_mut().and_then(|a| a.capturing.take()) else { return false };
         let chord = match e.key {
             Key::Escape => return true,
@@ -102,6 +281,33 @@ impl State {
             _ => None,
         };
         true
+    }
+
+    /// Escape closes the custom action editor.
+    pub fn custom_key(&mut self, e: &KeyEvent) -> bool {
+        if self.custom.is_none() || e.key != Key::Escape {
+            return false;
+        }
+        self.custom = None;
+        true
+    }
+
+    /// Keep the custom action being edited, and close the editor.
+    fn save_editing(&mut self) {
+        let Some(c) = self.custom.take() else { return };
+        match self.save_custom(c.was.as_deref(), &c.name.text, c.steps.clone(), c.one_undo) {
+            Ok(()) => self.notice = Some(format!("Kept {}", c.name.text.trim())),
+            Err(e) => {
+                self.notice = Some(format!("Can't keep it: {e}"));
+                self.custom = Some(c);
+            }
+        }
+    }
+
+    fn custom_mut(&mut self, f: impl FnOnce(&mut Custom)) {
+        if let Some(c) = self.custom.as_mut() {
+            f(c);
+        }
     }
 
     /// Up, Down and Enter in the list. Returns whether the key was the list's.
@@ -158,6 +364,29 @@ pub fn view(s: &State, a: &Actions) -> El {
                     a.capturing = Some(bind_id.clone());
                 }
             });
+        let learning = a.learning.as_deref() == Some(e.id.as_str());
+        let bound: Vec<String> = triggers_of(s, &e.id).into_iter().map(|t| trigger_label(&t)).collect();
+        let learn_text = if learning { "Press a button or control…".to_string() } else if bound.is_empty() { "Mouse/MIDI".to_string() } else { bound.join("  ") };
+        let learn_id = e.id.clone();
+        let learn = row()
+            .key(format!("action-learn-{}", e.id))
+            .h(24.0)
+            .px(8.0)
+            .center_y()
+            .max_w(200.0)
+            .radius(6.0)
+            .fill(if learning { VIOLET().alpha(0.16) } else { fg(0.04) })
+            .border(1.0, if learning { VIOLET().alpha(0.7) } else { fg(0.08) })
+            .hover_fill(fg(0.1))
+            .role("button")
+            .label(format!("Mouse and MIDI for {}: {learn_text}. Click, then press a mouse button or MIDI control", e.name))
+            .child(text(learn_text).font(SMALL).color(if bound.is_empty() && !learning { GHOST() } else { TEXT_2() }).truncate())
+            .on_press(move |s: &mut State| {
+                if let Some(a) = s.actions.as_mut() {
+                    a.capturing = None;
+                    a.learning = Some(learn_id.clone());
+                }
+            });
         let enabled = e.enabled;
         row()
             .key(format!("action-{}", e.id))
@@ -172,6 +401,7 @@ pub fn view(s: &State, a: &Actions) -> El {
             .role("button")
             .label(e.name.clone())
             .child(text(e.name.clone()).font(BODY).color(if enabled { TEXT() } else { GHOST() }).truncate().grow(1.0).min_w(0.0))
+            .child(learn)
             .child(keys)
             .on_press_tx(move |s: &mut State, tx: &mut Tx| {
                 if enabled {
@@ -182,8 +412,8 @@ pub fn view(s: &State, a: &Actions) -> El {
     let empty = list.is_empty().then(|| text("No action matches").font(SMALL).color(DIM()).py(10.0));
     let card = col()
         .key("actions")
-        .w(620.0)
-        .max_h(560.0)
+        .w(760.0)
+        .max_h(580.0)
         .padding(16.0)
         .gap(10.0)
         .radius(14.0)
@@ -200,7 +430,8 @@ pub fn view(s: &State, a: &Actions) -> El {
                 .w_full()
                 .gap(10.0)
                 .center_y()
-                .child(text("Enter runs the highlighted action. Click its keys to change them; Backspace clears them.").font(SMALL).color(DIM()).grow(1.0).wrap())
+                .child(text("Enter runs the highlighted action. Click its keys or Mouse/MIDI to bind new ones; Backspace clears them.").font(SMALL).color(DIM()).grow(1.0).wrap())
+                .child(kit::text_button("actions-custom", "New custom action", Some(CYAN())).on_press(|s: &mut State| s.edit_custom(None)))
                 .child(kit::text_button("actions-reset", "Reset all keys", None).on_press(|s: &mut State| {
                     crate::keys::reset(&mut s.settings);
                     s.save_settings();
@@ -208,4 +439,158 @@ pub fn view(s: &State, a: &Actions) -> El {
                 })),
         );
     el().key("actions-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.actions = None).child(card)
+}
+
+/// The custom action editor: its name, the actions it runs in order, whether it undoes as one
+/// step, and every action to add to it.
+pub fn custom_view(s: &State, c: &Custom) -> El {
+    let names: std::collections::HashMap<String, String> = entries(s, "").into_iter().map(|e| (e.id, e.name)).collect();
+    let last = c.steps.len().saturating_sub(1);
+    let steps = c.steps.iter().enumerate().map(|(k, id)| {
+        let name = names.get(id).cloned().unwrap_or_else(|| id.clone());
+        let small = |key: String, label: &str, on: bool| {
+            row().key(key).w(26.0).h(22.0).center().radius(5.0).hover_fill(fg(0.1)).role("button").label(label.to_string()).child(text(match label {
+                "Move up" => "↑",
+                "Move down" => "↓",
+                _ => "×",
+            }).font(SMALL).color(if on { TEXT_2() } else { GHOST() }))
+        };
+        row()
+            .key(format!("custom-step-{k}"))
+            .w_full()
+            .h(30.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(6.0)
+            .fill(fg(0.04))
+            .child(text(format!("{}", k + 1)).font(MONO).color(DIM()).w(18.0))
+            .child(text(name).font(SMALL).color(TEXT()).truncate().grow(1.0).min_w(0.0))
+            .child(small(format!("custom-up-{k}"), "Move up", k > 0).on_press(move |s: &mut State| s.custom_mut(|c| if k > 0 { c.steps.swap(k, k - 1) })))
+            .child(small(format!("custom-down-{k}"), "Move down", k < last).on_press(move |s: &mut State| s.custom_mut(|c| if k + 1 < c.steps.len() { c.steps.swap(k, k + 1) })))
+            .child(small(format!("custom-remove-{k}"), "Remove", true).on_press(move |s: &mut State| s.custom_mut(|c| {
+                c.steps.remove(k);
+            })))
+    });
+    let none = c.steps.is_empty().then(|| text("Click actions on the right to add them, in the order they run.").font(SMALL).color(DIM()).wrap().py(8.0));
+    let own = c.was.as_ref().map(|w| format!("macro:{w}"));
+    let pick = entries(s, &c.query.text).into_iter().filter(|e| Some(&e.id) != own.as_ref() && !e.id.starts_with("macro-") && e.id != "custom-new").take(200).map(|e| {
+        let id = e.id.clone();
+        row()
+            .key(format!("custom-add-{}", e.id))
+            .w_full()
+            .h(28.0)
+            .px(8.0)
+            .center_y()
+            .radius(6.0)
+            .hover_fill(fg(0.06))
+            .role("button")
+            .label(format!("Add {}", e.name))
+            .child(text(e.name).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
+            .on_press(move |s: &mut State| s.custom_mut(|c| c.steps.push(id.clone())))
+    });
+    let left = col()
+        .w(330.0)
+        .gap(10.0)
+        .child(kit::label("Name"))
+        .child(row().w_full().child(kit::field::inline("custom-name", &c.name, |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).name)))
+        .child(
+            row()
+                .key("custom-one-undo")
+                .gap(8.0)
+                .py(4.0)
+                .center_y()
+                .role("checkbox")
+                .checked(c.one_undo)
+                .label("Undo everything it changes as one step")
+                .child(
+                    el().w(16.0).h(16.0).radius(4.0).center().fill(if c.one_undo { CYAN() } else { fg(0.04) }).border(1.0, if c.one_undo { CYAN() } else { fg(0.25) }).children(c.one_undo.then(|| text("✓").font(SMALL).color(BG()))),
+                )
+                .child(text("Undo everything it changes as one step").font(SMALL).color(TEXT_2()))
+                .on_press(|s: &mut State| s.custom_mut(|c| c.one_undo = !c.one_undo)),
+        )
+        .child(kit::label("Runs, in order"))
+        .child(col().key("custom-steps").w_full().max_h(320.0).gap(3.0).scroll(rune_ui::ScrollSpec::default()).children(steps).children(none));
+    let right = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .child(kit::field::search("custom-search", &c.query, "Search actions to add", |s: &mut State| &mut s.custom.get_or_insert_with(Default::default).query))
+        .child(col().key("custom-pick").w_full().max_h(380.0).gap(1.0).scroll(rune_ui::ScrollSpec::default()).children(pick));
+    let mut buttons = row().w_full().gap(10.0).center_y().child(el().grow(1.0));
+    if let Some(was) = c.was.clone() {
+        buttons = buttons.child(kit::text_button("custom-delete", "Remove", Some(REC())).on_press(move |s: &mut State| {
+            s.custom = None;
+            crate::views::menus::run(s, crate::views::menus::Cmd::MacroRemove(was.clone()));
+        }));
+    }
+    let buttons = buttons
+        .child(kit::text_button("custom-cancel", "Cancel", None).on_press(|s: &mut State| s.custom = None))
+        .child(kit::text_button("custom-save", "Keep", Some(CYAN())).on_press(|s: &mut State| s.save_editing()));
+    let card = col()
+        .key("custom-action")
+        .w(780.0)
+        .padding(18.0)
+        .gap(14.0)
+        .radius(14.0)
+        .fill(PANEL().alpha(0.97))
+        .border(1.0, fg(0.1))
+        .shadow(20.0, 60.0, SHADOW())
+        .role("dialog")
+        .label("Custom action")
+        .on_press(|_: &mut State| {})
+        .child(text(if c.was.is_some() { "Change custom action" } else { "New custom action" }).font(TITLE).color(TEXT()))
+        .child(row().w_full().gap(18.0).child(left).child(right))
+        .child(buttons);
+    el().key("custom-scrim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(hex(0x000000).alpha(0.45)).center().on_press(|s: &mut State| s.custom = None).child(card)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::menus::{Cmd, run};
+
+    #[test]
+    fn a_custom_action_runs_its_steps_and_undoes_as_one() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let tracks = s.project.tracks.len();
+        s.save_custom(None, "Two tracks", vec!["add-track".into(), "add-track".into(), "mute".into()], true).unwrap();
+        run(&mut s, Cmd::Macro("Two tracks".into()));
+        assert_eq!(s.project.tracks.len(), tracks + 2);
+        assert_eq!(s.history.undo_label(), Some("Two tracks"));
+        s.undo();
+        assert_eq!(s.project.tracks.len(), tracks, "one undo takes back every step");
+        s.save_custom(Some("Two tracks"), "Steps", vec!["add-track".into(), "add-track".into()], false).unwrap();
+        run(&mut s, Cmd::Macro("Steps".into()));
+        s.undo();
+        assert_eq!(s.project.tracks.len(), tracks + 1, "without one_undo each step undoes alone");
+    }
+
+    #[test]
+    fn renaming_keeps_bindings_and_a_custom_action_that_runs_itself_stops() {
+        let mut s = State::new();
+        s.save_custom(None, "Loop", vec!["add-track".into(), "macro:Loop".into()], true).unwrap();
+        s.settings.keys.insert("macro:Loop".into(), vec!["mod+k".into()]);
+        s.settings.triggers.insert("mouse:middle".into(), "macro:Loop".into());
+        let before = s.project.tracks.len();
+        run(&mut s, Cmd::Macro("Loop".into()));
+        assert_eq!(s.project.tracks.len(), before + 8, "it runs as deep as it may, then stops");
+        s.save_custom(Some("Loop"), "Again", vec!["add-track".into()], true).unwrap();
+        assert_eq!(crate::keys::bound(&s.settings, "macro:Again"), ["mod+k"]);
+        assert_eq!(s.settings.triggers.get("mouse:middle").map(String::as_str), Some("macro:Again"));
+        assert!(s.save_custom(None, "Again", vec!["add-track".into()], true).is_err(), "names are unique");
+        assert!(s.save_custom(None, "Nothing", vec![], true).is_err());
+        assert!(s.save_custom(None, "Bad", vec!["no-such-thing".into()], true).is_err());
+        run(&mut s, Cmd::MacroRemove("Again".into()));
+        assert!(s.settings.triggers.is_empty() && !s.settings.keys.contains_key("macro:Again"));
+    }
+
+    #[test]
+    fn triggers_name_mouse_buttons_and_midi() {
+        assert!(valid_trigger("mouse:middle") && valid_trigger("mod+shift+mouse:back") && valid_trigger("midi:note:9:36") && valid_trigger("midi:cc:0:64"));
+        assert!(!valid_trigger("mouse:primary") && !valid_trigger("midi:note:16:1") && !valid_trigger("ctrl+mouse:back"));
+        assert_eq!(trigger_label("shift+mouse:back"), "Shift+Back mouse");
+        assert_eq!(trigger_label("midi:note:9:36"), "MIDI note 36 (ch 10)");
+    }
 }
