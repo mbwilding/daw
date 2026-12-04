@@ -1684,6 +1684,19 @@ pub fn run(options: Options) {
             }),
             ("fx-modulation-envelope", |s| mod_scene(s, 1)),
             ("fx-limiter", |s| builtin_scene(s, "Limiter")),
+            ("fx-limiter-target", |s| {
+                builtin_scene(s, "Limiter");
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Limiter(l)) = fx[0].builtin.as_mut() {
+                    l.style = daw_core::fx::LimiterStyle::Modern;
+                    l.dither = daw_core::fx::Dither::Bits16;
+                    l.shaping = daw_core::fx::Shaping::Weighted;
+                    l.target = daw_core::fx::LoudnessTarget::Streaming;
+                    l.release_link = 0.5;
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+            }),
             ("fx-saturation", |s| {
                 builtin_scene(s, "Saturation");
                 let id = s.project.tracks[1].id;

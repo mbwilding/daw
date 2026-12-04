@@ -356,6 +356,7 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 * Stereo link from independent to linked, then mid, side, mid triggering side, or side triggering mid. The gate, de-esser and multiband share these.
 
 ### Phase 17: Limiter, gate, de-esser and multiband to their latest
+* Status: stage 1 done: the limiter. Still to come: the gate, de-esser and multiband.
 * Limiter: eight styles (adding allround, modern and bus), separate transient and release linking, dither to 24, 22, 20, 18 or 16 bits with basic, optimised or weighted noise shaping, DC filter, key triggering, unity gain, audition of what it takes away, and loudness targets.
 * Gate: classic, clean, vocal, guitar, upward and ducking styles, note triggering, the shared side chain and link, and oversampling.
 * De-esser: the shared link and oversampling, the key as its input, and audition of the side chain.

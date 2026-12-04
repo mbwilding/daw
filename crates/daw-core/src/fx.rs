@@ -927,10 +927,16 @@ pub enum LimiterStyle {
     Aggressive,
     /// Slow release with no overshoot.
     Safe,
+    /// Between transparent and punchy, for anything.
+    Allround,
+    /// Catches transients and holds the body in two stages, so it can go loud and stay clean.
+    Modern,
+    /// Gentle and slow, to glue a group together.
+    Bus,
 }
 
 impl LimiterStyle {
-    pub const ALL: [LimiterStyle; 5] = [Self::Transparent, Self::Punchy, Self::Dynamic, Self::Aggressive, Self::Safe];
+    pub const ALL: [LimiterStyle; 8] = [Self::Transparent, Self::Punchy, Self::Dynamic, Self::Allround, Self::Modern, Self::Bus, Self::Aggressive, Self::Safe];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -939,6 +945,73 @@ impl LimiterStyle {
             Self::Dynamic => "Dynamic",
             Self::Aggressive => "Aggressive",
             Self::Safe => "Safe",
+            Self::Allround => "Allround",
+            Self::Modern => "Modern",
+            Self::Bus => "Bus",
+        }
+    }
+}
+
+/// How dither noise is shaped: flat, or pushed up where the ear hears least.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Shaping {
+    #[default]
+    Basic,
+    /// Error feedback that tilts the noise up toward the top.
+    Optimised,
+    /// Error feedback that follows the ear's curve, quietest in the middle.
+    Weighted,
+}
+
+impl Shaping {
+    pub const ALL: [Shaping; 3] = [Shaping::Basic, Shaping::Optimised, Shaping::Weighted];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shaping::Basic => "Basic noise shaping",
+            Shaping::Optimised => "Optimised noise shaping",
+            Shaping::Weighted => "Weighted noise shaping",
+        }
+    }
+}
+
+/// A loudness to aim the limiter's output at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoudnessTarget {
+    #[default]
+    Off,
+    Streaming,
+    Apple,
+    Broadcast,
+    Atsc,
+    Club,
+}
+
+impl LoudnessTarget {
+    pub const ALL: [LoudnessTarget; 6] = [LoudnessTarget::Off, LoudnessTarget::Streaming, LoudnessTarget::Apple, LoudnessTarget::Broadcast, LoudnessTarget::Atsc, LoudnessTarget::Club];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            LoudnessTarget::Off => "No loudness target",
+            LoudnessTarget::Streaming => "Streaming, −14 LUFS",
+            LoudnessTarget::Apple => "Apple Music, −16 LUFS",
+            LoudnessTarget::Broadcast => "EBU R128, −23 LUFS",
+            LoudnessTarget::Atsc => "ATSC A/85, −24 LUFS",
+            LoudnessTarget::Club => "Club, −9 LUFS",
+        }
+    }
+
+    /// The integrated loudness aimed at, in LUFS.
+    pub fn lufs(self) -> Option<f32> {
+        match self {
+            LoudnessTarget::Off => None,
+            LoudnessTarget::Streaming => Some(-14.0),
+            LoudnessTarget::Apple => Some(-16.0),
+            LoudnessTarget::Broadcast => Some(-23.0),
+            LoudnessTarget::Atsc => Some(-24.0),
+            LoudnessTarget::Club => Some(-9.0),
         }
     }
 }
@@ -949,26 +1022,35 @@ impl LimiterStyle {
 pub enum Dither {
     #[default]
     Off,
-    Bits16,
     Bits24,
+    Bits22,
+    Bits20,
+    Bits18,
+    Bits16,
 }
 
 impl Dither {
-    pub const ALL: [Dither; 3] = [Dither::Off, Dither::Bits16, Dither::Bits24];
+    pub const ALL: [Dither; 6] = [Dither::Off, Dither::Bits24, Dither::Bits22, Dither::Bits20, Dither::Bits18, Dither::Bits16];
 
     pub fn name(self) -> &'static str {
         match self {
             Dither::Off => "No dither",
-            Dither::Bits16 => "Dither to 16 bits",
             Dither::Bits24 => "Dither to 24 bits",
+            Dither::Bits22 => "Dither to 22 bits",
+            Dither::Bits20 => "Dither to 20 bits",
+            Dither::Bits18 => "Dither to 18 bits",
+            Dither::Bits16 => "Dither to 16 bits",
         }
     }
 
     pub fn bits(self) -> Option<u32> {
         match self {
             Dither::Off => None,
-            Dither::Bits16 => Some(16),
             Dither::Bits24 => Some(24),
+            Dither::Bits22 => Some(22),
+            Dither::Bits20 => Some(20),
+            Dither::Bits18 => Some(18),
+            Dither::Bits16 => Some(16),
         }
     }
 }
@@ -1251,21 +1333,54 @@ pub struct Limiter {
     pub attack_ms: f32,
     #[serde(default = "limiter_lookahead")]
     pub lookahead_ms: f32,
-    /// How much the channels share one gain: 1 for both alike.
+    /// How much the channels share the gain that catches a peak: 1 for both alike.
     #[serde(default = "one")]
     pub link: f32,
+    /// How much the channels share the gain as it comes back up.
+    #[serde(default = "one")]
+    pub release_link: f32,
     /// Catch the peaks between samples too, so the converted sound stays under the ceiling.
     #[serde(default, skip_serializing_if = "is_false")]
     pub true_peak: bool,
     #[serde(default)]
     pub dither: Dither,
     #[serde(default)]
+    pub shaping: Shaping,
+    #[serde(default)]
     pub oversampling: Oversampling,
+    /// Take out any offset from zero before limiting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dc_filter: bool,
+    /// Turn the output back down by the gain, to hear the limiting at the same loudness.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unity: bool,
+    /// Play only what it takes away.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub audition: bool,
+    #[serde(default)]
+    pub target: LoudnessTarget,
 }
 
 impl Default for Limiter {
     fn default() -> Self {
-        Limiter { gain_db: 0.0, ceiling_db: -0.3, release_ms: 60.0, style: LimiterStyle::Transparent, attack_ms: 0.0, lookahead_ms: limiter_lookahead(), link: 1.0, true_peak: false, dither: Dither::Off, oversampling: Oversampling::Off }
+        Limiter {
+            gain_db: 0.0,
+            ceiling_db: -0.3,
+            release_ms: 60.0,
+            style: LimiterStyle::Transparent,
+            attack_ms: 0.0,
+            lookahead_ms: limiter_lookahead(),
+            link: 1.0,
+            release_link: 1.0,
+            true_peak: false,
+            dither: Dither::Off,
+            shaping: Shaping::Basic,
+            oversampling: Oversampling::Off,
+            dc_filter: false,
+            unity: false,
+            audition: false,
+            target: LoudnessTarget::Off,
+        }
     }
 }
 
@@ -1561,13 +1676,14 @@ const GATE: [Param; 15] = [
     OUTPUT,
     LINK,
 ];
-const LIMITER: [Param; 6] = [
+const LIMITER: [Param; 7] = [
     p("Gain", 0.0, 24.0, 0.0, Unit::Db, false),
     p("Ceiling", -24.0, 0.0, -0.3, Unit::Db, false),
     p("Release", 1.0, 1000.0, 60.0, Unit::Ms, true),
     p("Attack", 0.0, 10.0, 0.0, Unit::Ms, false),
     p("Lookahead", 0.1, 20.0, 1.5, Unit::Ms, true),
-    LINK,
+    p("Transient link", 0.0, 1.0, 1.0, Unit::Percent, false),
+    p("Release link", 0.0, 1.0, 1.0, Unit::Percent, false),
 ];
 const DE_ESSER: [Param; 7] = [
     p("Threshold", -60.0, 0.0, -24.0, Unit::Db, false),
@@ -1635,7 +1751,7 @@ impl Builtin {
 
     /// Whether another track's sound can drive it, as a sidechain.
     pub fn keyable(&self) -> bool {
-        matches!(self, Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Eq(_) | Builtin::Multiband(_))
+        matches!(self, Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Eq(_) | Builtin::Multiband(_) | Builtin::Limiter(_))
     }
 
     /// What decides how long it delays its output: a change to this rebuilds the graph so
@@ -1785,7 +1901,7 @@ impl Builtin {
             .nth(i),
             Builtin::Delay(d) => d.field(i),
             Builtin::Reverb(r) => r.field(i),
-            Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link].into_iter().nth(i),
+            Builtin::Limiter(l) => [&mut l.gain_db, &mut l.ceiling_db, &mut l.release_ms, &mut l.attack_ms, &mut l.lookahead_ms, &mut l.link, &mut l.release_link].into_iter().nth(i),
             Builtin::Saturation(s) => match i.checked_sub(5) {
                 None => [&mut s.drive_db, &mut s.tone, &mut s.mix, &mut s.output_db, &mut s.input_db].into_iter().nth(i),
                 Some(j) => {

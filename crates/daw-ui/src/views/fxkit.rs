@@ -681,6 +681,8 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
     let label = match name {
         "Key low cut" => "Low cut",
         "Key high cut" => "High cut",
+        "Transient link" => "Transient",
+        "Release link" => "Release",
         n => n,
     };
     let target = daw_core::modulation::ModTarget::Param(index as u16);

@@ -685,11 +685,23 @@ pub struct Limiter {
     input: f32,
     ceiling: f32,
     dither: Option<f32>,
+    /// The noise shaping filter, fed the quantisation error of each channel.
+    shape: &'static [f32],
+    errors: [[f32; 3]; 2],
     seed: u32,
+    unity: bool,
+    dc: Option<f32>,
+    dc_state: [[f32; 2]; 2],
     core: Core,
     /// Raises the rate for the core and brings it back down, when oversampling.
     os: Option<Box<Oversampler>>,
+    /// The key, raised to the same rate.
+    key_os: Option<Box<Oversampler>>,
 }
+
+/// Error feedback for noise shaping: none, a first order tilt, and a three tap curve after the
+/// ear's, quietest in the middle.
+const SHAPES: [&[f32]; 3] = [&[], &[1.0], &[1.623, -0.982, 0.109]];
 
 /// The limiter itself, at the rate it works at.
 struct Core {
@@ -698,13 +710,17 @@ struct Core {
     release_ln: f32,
     attack: f32,
     link: f32,
+    release_link: f32,
     style: LimiterStyle,
     true_peak: bool,
+    audition: bool,
     /// The delayed sound, each frame with the gain each channel needs when it plays.
     delay: Box<[([f32; 2], [f32; 2])]>,
     len: usize,
     at: usize,
     window: [MinWindow; 2],
+    /// The gain to come back up to, linked by the release link.
+    window_up: [MinWindow; 2],
     env: [f32; 2],
     slow: f32,
     slow_coeff: f32,
@@ -723,19 +739,27 @@ impl Limiter {
             input: 1.0,
             ceiling: 1.0,
             dither: None,
+            shape: SHAPES[0],
+            errors: [[0.0; 3]; 2],
             seed: 0x9E37_79B9,
+            unity: false,
+            dc: None,
+            dc_state: [[0.0; 2]; 2],
             core: Core {
                 ceiling: 1.0,
                 release: 0.0,
                 release_ln: 0.0,
                 attack: 0.0,
                 link: 1.0,
+                release_link: 1.0,
                 style: LimiterStyle::Transparent,
                 true_peak: false,
+                audition: false,
                 delay: vec![([0.0; 2], [1.0; 2]); max].into_boxed_slice(),
                 len: 1,
                 at: 0,
                 window: [MinWindow::new(max), MinWindow::new(max)],
+                window_up: [MinWindow::new(max), MinWindow::new(max)],
                 env: [1.0; 2],
                 slow: 1.0,
                 slow_coeff: coeff(400.0, rate),
@@ -744,6 +768,7 @@ impl Limiter {
                 fifo_at: 0,
             },
             os: (factor > 1).then(|| Box::new(Oversampler::new(factor))),
+            key_os: (factor > 1).then(|| Box::new(Oversampler::new(factor))),
         };
         l.configure(&fx::Limiter { oversampling, ..fx::Limiter::default() }, rate / factor as f32);
         l
@@ -758,12 +783,17 @@ impl Limiter {
         self.input = db(l.gain_db);
         self.ceiling = db(l.ceiling_db);
         self.dither = l.dither.bits().map(|b| 2f32.powi(1 - b as i32));
+        self.shape = SHAPES[fx::Shaping::ALL.iter().position(|s| *s == l.shaping).unwrap_or(0)];
+        self.unity = l.unity;
+        self.dc = l.dc_filter.then(|| 1.0 - std::f32::consts::TAU * 5.0 / (rate / self.factor() as f32));
         let c = &mut self.core;
         c.ceiling = self.ceiling;
         let release = l.release_ms * match l.style {
             LimiterStyle::Dynamic => 0.5,
             LimiterStyle::Aggressive => 0.35,
             LimiterStyle::Safe => 2.0,
+            LimiterStyle::Allround => 0.8,
+            LimiterStyle::Bus => 3.0,
             _ => 1.0,
         };
         c.release = coeff(release, rate);
@@ -771,11 +801,15 @@ impl Limiter {
         let lookahead = l.lookahead_ms.clamp(0.1, crate::detect::MAX_LOOKAHEAD_MS);
         let attack = match l.style {
             LimiterStyle::Punchy => l.attack_ms.max(lookahead * 0.5),
+            LimiterStyle::Bus => l.attack_ms.max(lookahead * 0.8),
+            LimiterStyle::Allround => l.attack_ms.max(lookahead * 0.25),
             LimiterStyle::Safe => 0.0,
             _ => l.attack_ms,
         };
         c.attack = coeff(attack.min(lookahead), rate);
         c.link = l.link.clamp(0.0, 1.0);
+        c.release_link = l.release_link.clamp(0.0, 1.0);
+        c.audition = l.audition;
         c.style = l.style;
         c.true_peak = l.true_peak;
         let mut len = ((lookahead * 0.001 * rate) as usize).clamp(1, c.delay.len() - 2);
@@ -808,24 +842,53 @@ impl Limiter {
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        for frame in buf.as_chunks_mut::<2>().0 {
-            let x = [frame[0] * self.input, frame[1] * self.input];
+        self.process_keyed(buf, None);
+    }
+
+    /// Limit `buf` by the peaks of `key`, or its own without one.
+    pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
+        for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let mut x = [frame[0] * self.input, frame[1] * self.input];
+            if let Some(r) = self.dc {
+                for (c, v) in x.iter_mut().enumerate() {
+                    let [x1, y1] = self.dc_state[c];
+                    let y = *v - x1 + r * y1;
+                    self.dc_state[c] = [*v, y];
+                    *v = y;
+                }
+            }
+            let k = key.map(|k| [k[2 * i] * self.input, k[2 * i + 1] * self.input]);
             let y = match self.os.as_mut() {
                 Some(os) => {
-                    for f in os.up(x).iter_mut() {
-                        *f = self.core.tick(*f);
+                    let keys = match (k, self.key_os.as_mut()) {
+                        (Some(k), Some(ko)) => Some(ko.up(k)),
+                        _ => None,
+                    };
+                    let up = os.up(x);
+                    for (j, f) in up.iter_mut().enumerate() {
+                        *f = self.core.tick(*f, keys.as_ref().map(|ks| ks[j]));
                     }
                     os.down()
                 }
-                None => self.core.tick(x),
+                None => self.core.tick(x, k),
             };
             for c in 0..2 {
                 let mut y = y[c];
+                if self.core.audition {
+                    frame[c] = y;
+                    continue;
+                }
                 if let Some(lsb) = self.dither {
                     let d = (self.noise() - self.noise()) * lsb;
-                    y = ((y + d) / lsb).round() * lsb;
+                    let e = &mut self.errors[c];
+                    let v = y - self.shape.iter().zip(e.iter()).map(|(h, e)| h * e).sum::<f32>();
+                    let q = ((v + d) / lsb).round() * lsb;
+                    e.rotate_right(1);
+                    e[0] = q - v;
+                    y = q;
                 }
-                frame[c] = y.clamp(-self.ceiling, self.ceiling);
+                y = y.clamp(-self.ceiling, self.ceiling);
+                frame[c] = if self.unity { y / self.input } else { y };
             }
         }
     }
@@ -837,39 +900,48 @@ impl Limiter {
 
 impl Core {
     #[inline]
-    fn tick(&mut self, mut x: [f32; 2]) -> [f32; 2] {
+    fn tick(&mut self, mut x: [f32; 2], key: Option<[f32; 2]>) -> [f32; 2] {
         let n = self.len;
         if self.style == LimiterStyle::Aggressive {
             let soft = self.ceiling * 1.4;
             x = x.map(|v| soft * tanh(v / soft));
         }
+        let heard = key.unwrap_or(x);
         let peaks = if self.true_peak {
             let late = std::mem::replace(&mut self.fifo[self.fifo_at], x);
             self.fifo_at = (self.fifo_at + 1) % TruePeak::LATENCY;
-            let p = self.peaks.push(x);
+            let p = self.peaks.push(heard);
             x = late;
             p
         } else {
-            [x[0].abs(), x[1].abs()]
+            [heard[0].abs(), heard[1].abs()]
         };
         let own = peaks.map(|p| if p > self.ceiling { self.ceiling / p } else { 1.0 });
         let shared = own[0].min(own[1]);
-        let need = own.map(|g| shared.powf(self.link) * g.powf(1.0 - self.link));
+        let linked = |l: f32| own.map(|g| shared.powf(l) * g.powf(1.0 - l));
+        let need = linked(self.link);
+        let up = linked(self.release_link);
         let (out, needed) = std::mem::replace(&mut self.delay[self.at], (x, need));
         self.at = if self.at + 1 >= n { 0 } else { self.at + 1 };
         let deepest = self.env[0].min(self.env[1]);
         self.slow = self.slow_coeff * self.slow + (1.0 - self.slow_coeff) * deepest;
         let release = match self.style {
-            LimiterStyle::Transparent | LimiterStyle::Dynamic if deepest < self.slow => (self.release_ln * 2.0).exp(),
+            LimiterStyle::Transparent | LimiterStyle::Dynamic | LimiterStyle::Allround | LimiterStyle::Modern if deepest < self.slow => (self.release_ln * 2.0).exp(),
             _ => self.release,
         };
         let mut y = [0.0f32; 2];
         for c in 0..2 {
-            let target = self.window[c].push(need[c], n + 1);
+            let down = self.window[c].push(need[c], n + 1);
+            let back = self.window_up[c].push(up[c], n + 1);
             let env = self.env[c];
-            let next = if target < env { self.attack * env + (1.0 - self.attack) * target } else { target + (env - target) * release };
+            let next = if down < env {
+                self.attack * env + (1.0 - self.attack) * down
+            } else {
+                let to = back.min(1.0);
+                to + (env - to) * release
+            };
             self.env[c] = next.min(needed[c]);
-            y[c] = out[c] * self.env[c];
+            y[c] = if self.audition { out[c] * (1.0 - self.env[c]) } else { out[c] * self.env[c] };
         }
         y
     }
@@ -1221,5 +1293,64 @@ mod tests {
         l.process(&mut buf);
         let lsb = 2f32.powi(-15);
         assert!(buf.iter().all(|v| ((v / lsb) - (v / lsb).round()).abs() < 1e-3));
+    }
+
+    #[test]
+    fn noise_shaping_pushes_the_error_up_and_stays_on_the_grid() {
+        let tilt = |shaping: fx::Shaping| {
+            let mut l = limiter(|l| (l.dither, l.shaping, l.gain_db) = (fx::Dither::Bits20, shaping, 0.0));
+            let dry = sine(100.0, 0.25, 48_000);
+            let mut buf = dry.clone();
+            l.process(&mut buf);
+            let lsb = 2f32.powi(-19);
+            assert!(buf.iter().all(|v| ((v / lsb) - (v / lsb).round()).abs() < 2e-2), "{shaping:?} lands on 20 bits");
+            let lag = 2 * l.latency();
+            let e: Vec<f32> = buf[lag..].iter().zip(&dry).step_by(2).map(|(a, b)| a - b).collect();
+            let level: f32 = e.iter().map(|x| x * x).sum();
+            let change: f32 = e.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+            change / level
+        };
+        let (basic, optimised, weighted) = (tilt(fx::Shaping::Basic), tilt(fx::Shaping::Optimised), tilt(fx::Shaping::Weighted));
+        assert!(optimised > basic * 1.2 && weighted > basic * 1.2, "the error moves to the top: {basic} {optimised} {weighted}");
+    }
+
+    #[test]
+    fn release_link_brings_the_quiet_side_down_with_the_loud_one() {
+        let right = |release_link: f32| {
+            let mut l = limiter(|l| (l.link, l.release_link) = (0.0, release_link));
+            let mut buf: Vec<f32> = (0..48_000).flat_map(|i| [if i % 4800 < 2400 { 1.0 } else { 0.1 }, 0.2]).collect();
+            l.process(&mut buf);
+            buf[48_000..].iter().skip(1).step_by(2).fold(1.0f32, |a, x| a.min(x.abs()))
+        };
+        let (apart, together) = (right(0.0), right(1.0));
+        assert!((apart - 0.4).abs() < 0.01, "unlinked, the right only takes the gain: {apart}");
+        assert!(together < 0.3, "linked, it follows the left down as it releases: {together}");
+    }
+
+    #[test]
+    fn dc_filter_unity_gain_audition_and_key() {
+        let mut dc = limiter(|l| (l.dc_filter, l.gain_db) = (true, 0.0));
+        let mut buf = vec![0.3f32; 2 * 48_000];
+        dc.process(&mut buf);
+        assert!(buf[2 * 47_000..].iter().all(|v| v.abs() < 0.01), "the offset is gone");
+
+        let mut unity = limiter(|l| (l.unity, l.gain_db) = (true, 12.0));
+        assert!((settle_limiter(&mut unity, 0.05) - to_db(0.05)).abs() < 0.2, "quiet sound comes out as it went in");
+
+        let mut listen = limiter(|l| l.audition = true);
+        assert!(settle_limiter(&mut listen, 0.05) < -60.0, "nothing taken from a quiet sound");
+        assert!(settle_limiter(&mut listen, 1.0) > -12.0, "plenty from a loud one");
+
+        let mut keyed = limiter(|l| l.gain_db = 0.0);
+        let mut buf = sine(200.0, 0.1, 48_000);
+        let key = sine(200.0, 2.0, 48_000);
+        keyed.process_keyed(&mut buf, Some(&key));
+        assert!(peak(&buf[48_000..]) < 0.06, "a loud key turns a quiet sound down");
+    }
+
+    fn settle_limiter(l: &mut Limiter, amp: f32) -> f32 {
+        let mut buf = sine(200.0, amp, 48_000);
+        l.process(&mut buf);
+        to_db(peak(&buf[48_000..]))
     }
 }

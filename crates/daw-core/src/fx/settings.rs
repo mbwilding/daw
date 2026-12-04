@@ -141,7 +141,13 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
         Builtin::Limiter(l) => {
             pick!(w, "Style", LimiterStyle, l.style);
             pick!(w, "Oversampling", Oversampling, l.oversampling);
+            pick!(w, "Dither", Dither, l.dither);
+            pick!(w, "Noise shaping", Shaping, l.shaping);
+            pick!(w, "Loudness target", LoudnessTarget, l.target);
             w.switch("True peak", &mut l.true_peak);
+            w.switch("DC filter", &mut l.dc_filter);
+            w.switch("Unity gain", &mut l.unity);
+            w.switch("Audition", &mut l.audition);
         }
         Builtin::Saturation(s) => {
             for (k, band) in s.bands.iter_mut().enumerate().filter(|(k, b)| *k == 0 || b.used) {

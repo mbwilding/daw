@@ -7,7 +7,7 @@ use crate::kit::{Gesture, stat};
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, COMPRESSOR_SIDE, Channels, CompCharacter, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Oversampling, PULSES, SideShape, Trigger, pulse_name};
+use daw_core::fx::{Builtin, COMPRESSOR_SIDE, Channels, CompCharacter, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, LoudnessTarget, Oversampling, PULSES, Shaping, SideShape, Trigger, pulse_name};
 use daw_dsp::detect::Curve;
 use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, el, row, text};
 
@@ -292,6 +292,12 @@ fn limiter_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackId>,
     let dither = picker("lim-dither", &Dither::ALL, Dither::name, l.dither, None, move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Dither", Gesture::Step, |l| l.dither = v));
     let true_peak = toggle("lim-true-peak", "True peak", l.true_peak, CYAN(), "Catch the peaks between samples too", move |s: &mut State| change::<Limiter>(s, owner, slot, "True peak", Gesture::Step, |l| l.true_peak = !l.true_peak));
     let oversampling = picker("lim-oversampling", &Oversampling::ALL, Oversampling::name, l.oversampling, None, move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Oversampling", Gesture::Step, |l| l.oversampling = v));
+    let shaping = picker("lim-shaping", &Shaping::ALL, Shaping::name, l.shaping, None, move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Noise shaping", Gesture::Step, |l| l.shaping = v));
+    let target = picker("lim-target", &LoudnessTarget::ALL, LoudnessTarget::name, l.target, None, move |s: &mut State, v| change::<Limiter>(s, owner, slot, "Loudness target", Gesture::Step, |l| l.target = v));
+    let set = move |label: &'static str, f: fn(&mut Limiter)| move |s: &mut State| change::<Limiter>(s, owner, slot, label, Gesture::Step, f);
+    let dc = toggle("lim-dc", "DC filter", l.dc_filter, CYAN(), "Take out any offset from zero before limiting", set("DC filter", |l| l.dc_filter = !l.dc_filter));
+    let unity = toggle("lim-unity", "Unity gain", l.unity, CYAN(), "Turn the output back down by the gain, to hear the limiting at the same loudness", set("Unity gain", |l| l.unity = !l.unity));
+    let audition = toggle("lim-audition", "Audition", l.audition, AMBER(), "Play only what it takes away", set("Audition", |l| l.audition = !l.audition));
     let lives = &s.lives;
     let reading = |name: &str, key: &str, live: &rune_ui::LiveText| stat(name, text("−∞").key(key).font(MONO).color(TEXT()).w(72.0).live_text(live));
     let loudness = group(
@@ -301,12 +307,17 @@ fn limiter_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackId>,
             reading("Short-term", "lim-lufs-s", &lives.fx_loudness[1]),
             reading("Integrated", "lim-lufs-i", &lives.fx_loudness[2]),
             reading("True peak", "lim-true-peak-db", &lives.fx_loudness[3]),
-        ],
+        ]
+        .into_iter()
+        .chain(l.target.lufs().map(|v| stat("Target", text(format!("{v:.0}").replace('-', "−")).key("lim-target-lufs").font(MONO).color(AMBER_TEXT()).w(56.0)))),
     );
-    let top = bar([style, oversampling, dither, true_peak], []);
+    let top = bar([style, oversampling, true_peak, dc, unity, audition], key_bar(s, owner, slot));
+    let output = group("Output", [rune_ui::col().gap(6.0).w(220.0).child(dither).children((l.dither != Dither::Off).then_some(shaping)).child(target)]);
     let cards = controls([
         knob_group("Level", owner, slot, b, [0, 1]),
-        knob_group("Timing", owner, slot, b, [3, 2, 4, 5]),
+        knob_group("Timing", owner, slot, b, [3, 2, 4]),
+        knob_group("Link", owner, slot, b, [5, 6]),
+        output,
         loudness,
     ]);
     (top, cards)
