@@ -18,6 +18,16 @@ cargo build
 
 `cargo ffmpeg` clones the pinned vcpkg and builds FFmpeg. The first time takes about ten minutes; after that, vcpkg's binary cache (in `%LOCALAPPDATA%\vcpkg\archives`) restores it in seconds. The vcpkg commit is pinned in `crates/daw/Cargo.toml` and the FFmpeg features in `crates/daw-media/Cargo.toml`.
 
+If the build stops with `FFmpeg not found` (it mentions `FFMPEG_DIR`, vcpkg and pkg-config), `target/vcpkg` is missing: run `cargo ffmpeg`, then build again.
+
+If `cargo ffmpeg` stops with `'bootstrap-vcpkg.bat' is not recognized` and `failed to run vcpkg bootstrap`, the environment variable `NoDefaultCurrentDirectoryInExePath` is set, which stops Windows running programs from the current folder. Some shells and tools set it. Clear it for that one command:
+
+```
+env -u NoDefaultCurrentDirectoryInExePath cargo ffmpeg                        # Git Bash
+$env:NoDefaultCurrentDirectoryInExePath = $null; cargo ffmpeg                 # PowerShell
+set "NoDefaultCurrentDirectoryInExePath=" && cargo ffmpeg                     # cmd
+```
+
 ### macOS and Linux
 
 `cargo build` downloads FFmpeg's source and compiles it into the executable, so there's no separate step. You need Git, a C compiler, `make`, `nasm` and libclang:
