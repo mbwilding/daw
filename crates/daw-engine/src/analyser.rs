@@ -86,6 +86,8 @@ pub(crate) struct Loudness {
     peaks: Vec<f32>,
     blocks: Vec<f64>,
     true_peak: daw_dsp::TruePeak,
+    /// Work out the integrated loudness only when asked, not every 100 ms.
+    offline: bool,
     pub momentary: f32,
     pub short_term: f32,
     pub integrated: f32,
@@ -105,11 +107,17 @@ impl Loudness {
             peaks: Vec::new(),
             blocks: Vec::new(),
             true_peak: daw_dsp::TruePeak::default(),
+            offline: false,
             momentary: f32::NEG_INFINITY,
             short_term: f32::NEG_INFINITY,
             integrated: f32::NEG_INFINITY,
             peak_db: f32::NEG_INFINITY,
         }
+    }
+
+    /// For measuring a whole file: [`Loudness::gated`] gives the integrated loudness at the end.
+    pub fn offline(sample_rate: f64) -> Self {
+        Self { offline: true, ..Self::new(sample_rate) }
     }
 
     pub fn reset(&mut self) {
@@ -148,13 +156,15 @@ impl Loudness {
             self.blocks.push(m);
         }
         self.short_term = if self.subs.len() >= 30 { lufs(mean(&self.subs)) } else { f32::NEG_INFINITY };
-        self.integrated = self.gated();
+        if !self.offline {
+            self.integrated = self.gated();
+        }
         let peak = self.peaks.iter().copied().fold(0.0f32, f32::max);
         self.peak_db = if peak > 1e-6 { 20.0 * peak.log10() } else { f32::NEG_INFINITY };
         true
     }
 
-    fn gated(&self) -> f32 {
+    pub fn gated(&self) -> f32 {
         let gated: Vec<f64> = self.blocks.iter().copied().filter(|&e| lufs(e) > -70.0).collect();
         if gated.is_empty() {
             return f32::NEG_INFINITY;

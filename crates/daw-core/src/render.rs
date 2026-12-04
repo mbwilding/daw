@@ -1,6 +1,7 @@
 //! What a render writes: which stretch of time, which tracks, and in what format, planned out
 //! as the files to make.
 
+use crate::fx::Shaping;
 use crate::project::{ItemId, Project, TrackId};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -16,14 +17,55 @@ pub struct RenderSpec {
     /// master effects stay in.
     #[serde(default)]
     pub stems: Vec<TrackId>,
+    /// Stems go through the master's effects, fader and pan; off, they come out as the track
+    /// sends them to the master.
+    #[serde(default = "yes")]
+    pub stems_through_master: bool,
     #[serde(default)]
     pub format: RenderFormat,
+    /// Kbit/s for MP3, AAC, Ogg Vorbis and Opus; none takes the format's usual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u32>,
+    /// The sample rate written, resampled from the project's; none keeps the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<u32>,
+    /// Fold the stereo down to one channel.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mono: bool,
     /// Seconds rendered past the end, for reverb and release tails.
     #[serde(default = "tail")]
     pub tail: f64,
-    /// Bring each file's peak to this level in dBFS.
+    /// Bring each file to a level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub normalise: Option<f32>,
+    pub normalise: Option<Normalise>,
+    /// Hold the true peak under this many dBTP with a brickwall limiter, after normalising.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f32>,
+    /// Add dither when writing 16 or 24 bit samples.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dither: bool,
+    #[serde(default)]
+    pub shaping: Shaping,
+    /// Seconds each file fades in from silence and out to it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_in: f64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fade_out: f64,
+    /// Tags written into the files.
+    #[serde(default)]
+    pub metadata: Metadata,
+    /// Write the markers and regions inside the render as cue points (WAV).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cues: bool,
+    /// Put the rendered files on new tracks where they were rendered from.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub add_to_project: bool,
+    /// Number new files rather than replace ones already there.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keep_existing: bool,
+    /// Measure each file's levels without writing anything.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dry_run: bool,
     /// The items `Items` bounds render, each to a file of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemId>,
@@ -37,9 +79,128 @@ fn tail() -> f64 {
     1.0
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
 impl Default for RenderSpec {
     fn default() -> Self {
-        RenderSpec { bounds: Bounds::Project, mix: true, stems: Vec::new(), format: RenderFormat::default(), tail: tail(), normalise: None, items: Vec::new() }
+        RenderSpec {
+            bounds: Bounds::Project,
+            mix: true,
+            stems: Vec::new(),
+            stems_through_master: true,
+            format: RenderFormat::default(),
+            bitrate: None,
+            rate: None,
+            mono: false,
+            tail: tail(),
+            normalise: None,
+            limit: None,
+            dither: false,
+            shaping: Shaping::default(),
+            fade_in: 0.0,
+            fade_out: 0.0,
+            metadata: Metadata::default(),
+            cues: false,
+            add_to_project: false,
+            keep_existing: false,
+            dry_run: false,
+            items: Vec::new(),
+        }
+    }
+}
+
+impl RenderSpec {
+    /// The bit rate lossy formats encode at.
+    pub fn kbps(&self) -> u32 {
+        self.bitrate.unwrap_or(self.format.default_kbps())
+    }
+}
+
+/// How a file is brought to a level.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Normalise {
+    pub measure: Measure,
+    /// The level aimed at: dBFS for peaks and RMS, LUFS for loudness.
+    pub target: f32,
+    /// Only turn down what is over the target, never up.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub only_louder: bool,
+    /// Give every file the gain the first one (the mix, when it's rendered) needs, so stems
+    /// still add up to it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub together: bool,
+}
+
+/// What normalising measures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    #[default]
+    Peak,
+    TruePeak,
+    /// Integrated loudness, EBU R128.
+    Lufs,
+    /// The loudest short-term (3 s) loudness.
+    ShortTerm,
+    /// The loudest momentary (400 ms) loudness.
+    Momentary,
+    Rms,
+}
+
+impl Measure {
+    pub const ALL: [Measure; 6] = [Measure::Lufs, Measure::ShortTerm, Measure::Momentary, Measure::Peak, Measure::TruePeak, Measure::Rms];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Measure::Peak => "Peak",
+            Measure::TruePeak => "True peak",
+            Measure::Lufs => "Loudness (LUFS-I)",
+            Measure::ShortTerm => "Loudest short-term (LUFS-S)",
+            Measure::Momentary => "Loudest momentary (LUFS-M)",
+            Measure::Rms => "RMS",
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        match self {
+            Measure::Peak | Measure::Rms => "dBFS",
+            Measure::TruePeak => "dBTP",
+            _ => "LUFS",
+        }
+    }
+}
+
+/// Tags a render writes into its files.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Metadata {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub genre: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub year: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+}
+
+impl Metadata {
+    /// The tags set, by their common names, for a file named `title` when none is given.
+    pub fn tags(&self, title: &str) -> Vec<(&'static str, String)> {
+        let title = if self.title.trim().is_empty() { title.to_string() } else { self.title.clone() };
+        [("title", title), ("artist", self.artist.clone()), ("album", self.album.clone()), ("genre", self.genre.clone()), ("date", self.year.clone()), ("comment", self.comment.clone())]
+            .into_iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .collect()
     }
 }
 
@@ -70,8 +231,13 @@ pub enum RenderFormat {
     Wav32,
     Flac16,
     Flac24,
-    /// AAC at 256 kbit/s in an .m4a file.
+    Aiff16,
+    Aiff24,
+    Mp3,
+    /// AAC in an .m4a file.
     Aac,
+    Ogg,
+    Opus,
     /// Video with the timeline's pictures, H.264 and AAC.
     Mp4,
     Mov,
@@ -79,13 +245,17 @@ pub enum RenderFormat {
 }
 
 impl RenderFormat {
-    pub const ALL: [RenderFormat; 9] = [Self::Wav16, Self::Wav24, Self::Wav32, Self::Flac16, Self::Flac24, Self::Aac, Self::Mp4, Self::Mov, Self::Mkv];
+    pub const ALL: [RenderFormat; 14] = [Self::Wav16, Self::Wav24, Self::Wav32, Self::Flac16, Self::Flac24, Self::Aiff16, Self::Aiff24, Self::Mp3, Self::Aac, Self::Ogg, Self::Opus, Self::Mp4, Self::Mov, Self::Mkv];
 
     pub fn extension(self) -> &'static str {
         match self {
             Self::Wav16 | Self::Wav24 | Self::Wav32 => "wav",
             Self::Flac16 | Self::Flac24 => "flac",
+            Self::Aiff16 | Self::Aiff24 => "aiff",
+            Self::Mp3 => "mp3",
             Self::Aac => "m4a",
+            Self::Ogg => "ogg",
+            Self::Opus => "opus",
             Self::Mp4 => "mp4",
             Self::Mov => "mov",
             Self::Mkv => "mkv",
@@ -99,7 +269,12 @@ impl RenderFormat {
             Self::Wav32 => "WAV 32-bit float",
             Self::Flac16 => "FLAC 16-bit",
             Self::Flac24 => "FLAC 24-bit",
-            Self::Aac => "AAC 256 kbit/s",
+            Self::Aiff16 => "AIFF 16-bit",
+            Self::Aiff24 => "AIFF 24-bit",
+            Self::Mp3 => "MP3",
+            Self::Aac => "AAC",
+            Self::Ogg => "Ogg Vorbis",
+            Self::Opus => "Opus",
             Self::Mp4 => "MP4 video",
             Self::Mov => "MOV video",
             Self::Mkv => "MKV video",
@@ -110,15 +285,68 @@ impl RenderFormat {
         matches!(self, Self::Mp4 | Self::Mov | Self::Mkv)
     }
 
-    /// The format a file name asks for, keeping `bits` for WAV and FLAC.
+    /// Whether it's encoded at a bit rate.
+    pub fn is_lossy(self) -> bool {
+        matches!(self, Self::Mp3 | Self::Aac | Self::Ogg | Self::Opus) || self.is_video()
+    }
+
+    /// The bits of each integer sample, which dither suits; none for float and lossy.
+    pub fn bits(self) -> Option<u8> {
+        match self {
+            Self::Wav16 | Self::Flac16 | Self::Aiff16 => Some(16),
+            Self::Wav24 | Self::Flac24 | Self::Aiff24 => Some(24),
+            _ => None,
+        }
+    }
+
+    /// The rate a file of this format is written at when `wanted` is asked for: Opus is
+    /// always 48 kHz and MP3 goes no higher.
+    pub fn rate_for(self, wanted: u32) -> u32 {
+        match self {
+            Self::Opus => 48_000,
+            Self::Mp3 if wanted > 48_000 => if wanted.is_multiple_of(11_025) { 44_100 } else { 48_000 },
+            Self::Mp3 if wanted < 32_000 => 32_000,
+            _ => wanted,
+        }
+    }
+
+    pub fn default_kbps(self) -> u32 {
+        match self {
+            Self::Mp3 => 320,
+            Self::Opus => 192,
+            _ => 256,
+        }
+    }
+
+    /// The bit rates offered for it.
+    pub fn bitrates(self) -> &'static [u32] {
+        match self {
+            Self::Mp3 => &[128, 160, 192, 256, 320],
+            Self::Opus => &[64, 96, 128, 160, 192, 256],
+            Self::Aac | Self::Ogg => &[128, 160, 192, 256, 320],
+            _ => &[],
+        }
+    }
+
+    /// Whether the file can hold cue points.
+    pub fn takes_cues(self) -> bool {
+        matches!(self, Self::Wav16 | Self::Wav24 | Self::Wav32)
+    }
+
+    /// The format a file name asks for, keeping `bits` for WAV, FLAC and AIFF.
     pub fn from_extension(ext: &str, fallback: RenderFormat) -> Option<RenderFormat> {
-        let deep = matches!(fallback, Self::Wav24 | Self::Wav32 | Self::Flac24);
+        let deep = matches!(fallback.bits(), Some(24)) || fallback == Self::Wav32;
         Some(match ext.to_ascii_lowercase().as_str() {
             "wav" if fallback.extension() == "wav" => fallback,
             "wav" => if deep { Self::Wav24 } else { Self::Wav16 },
             "flac" if fallback.extension() == "flac" => fallback,
             "flac" => if deep { Self::Flac24 } else { Self::Flac16 },
+            "aif" | "aiff" if fallback.extension() == "aiff" => fallback,
+            "aif" | "aiff" => if deep { Self::Aiff24 } else { Self::Aiff16 },
+            "mp3" => Self::Mp3,
             "m4a" | "aac" => Self::Aac,
+            "ogg" => Self::Ogg,
+            "opus" => Self::Opus,
             "mp4" => Self::Mp4,
             "mov" => Self::Mov,
             "mkv" => Self::Mkv,
@@ -126,6 +354,29 @@ impl RenderFormat {
         })
     }
 }
+
+/// When a render was started, for the `$date` and `$time` wildcards.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stamp {
+    /// As YYYY-MM-DD.
+    pub date: String,
+    /// As HH-MM.
+    pub time: String,
+}
+
+/// The wildcards a render's name can hold, and what each becomes.
+pub const WILDCARDS: [(&str, &str); 10] = [
+    ("$project", "the project's name"),
+    ("$track", "the stem's track, or Master"),
+    ("$tracknumber", "the stem's track number"),
+    ("$region", "the region's name"),
+    ("$regionnumber", "the region's number"),
+    ("$item", "the item's take"),
+    ("$index", "the file's number in this render"),
+    ("$date", "today, as 2026-12-04"),
+    ("$time", "the time, as 14-30"),
+    ("$bpm", "the song's tempo"),
+];
 
 /// One file a render writes.
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +388,8 @@ pub struct Job {
     pub solo: Option<TrackId>,
     /// The only item heard on the soloed track.
     pub item: Option<ItemId>,
+    /// The stem leaves the master's effects, fader and pan out.
+    pub pre_master: bool,
 }
 
 impl Job {
@@ -150,85 +403,136 @@ impl Job {
                 }
             }
         }
+        if self.pre_master {
+            p.master.fx.clear();
+            p.master.volume_db = 0.0;
+            p.master.pan = 0.0;
+        }
         p
     }
 }
 
-/// The files `spec` makes from `project`, named from `base` (a path whose extension is
-/// replaced): the mix keeps the name, stems and regions add theirs after a dash.
-pub fn plan(project: &Project, spec: &RenderSpec, base: &Path) -> Result<Vec<Job>, String> {
-    if spec.bounds == Bounds::Items {
-        return plan_items(project, spec, base);
+/// What a file's name is made from.
+struct Names<'a> {
+    track: Option<(&'a str, usize)>,
+    /// A stem's file, whose track's name is added when the pattern doesn't place it.
+    stem: bool,
+    region: Option<(&'a str, usize)>,
+    item: Option<&'a str>,
+}
+
+/// `pattern` with its wildcards filled in. A stem's track and a region's name are added after a
+/// dash when the pattern doesn't place them, so every file is told apart.
+fn expand(pattern: &str, project: &Project, n: &Names, index: usize, stamp: &Stamp) -> String {
+    let track = n.track.map_or("Master".to_string(), |(t, _)| t.to_string());
+    let vars: [(&str, String); 10] = [
+        ("$tracknumber", n.track.map_or(String::new(), |(_, k)| k.to_string())),
+        ("$regionnumber", n.region.map_or(String::new(), |(_, k)| k.to_string())),
+        ("$project", project.name.clone()),
+        ("$track", track),
+        ("$region", n.region.map_or(String::new(), |(r, _)| r.to_string())),
+        ("$item", n.item.unwrap_or_default().to_string()),
+        ("$index", index.to_string()),
+        ("$date", stamp.date.clone()),
+        ("$time", stamp.time.clone()),
+        ("$bpm", format!("{}", (project.tempo.bpm * 100.0).round() / 100.0)),
+    ];
+    let mut name = pattern.to_string();
+    for (k, v) in &vars {
+        name = name.replace(k, &clean(v));
     }
-    let spans: Vec<(Option<String>, f64, f64)> = match spec.bounds {
+    for (part, wildcard) in [(n.region.map(|r| r.0), "$region"), (n.track.filter(|_| n.stem).map(|t| t.0), "$track"), (n.item, "$item")] {
+        if let Some(part) = part
+            && !pattern.contains(wildcard)
+        {
+            name.push_str(" - ");
+            name.push_str(&clean(part));
+        }
+    }
+    let name = clean(&name);
+    if name.is_empty() { "Render".into() } else { name }
+}
+
+/// A path in `dir` named `name` that no other file of this render takes, nor, with `keep`, any
+/// file already there.
+fn free(dir: &Path, name: &str, ext: &str, used: &mut std::collections::HashSet<PathBuf>, keep: bool) -> PathBuf {
+    let mut path = dir.join(format!("{name}.{ext}"));
+    let mut n = 2;
+    while used.contains(&path) || (keep && path.exists()) {
+        path = dir.join(format!("{name} ({n}).{ext}"));
+        n += 1;
+    }
+    used.insert(path.clone());
+    path
+}
+
+/// A stretch to render: its region's name and number if it's one, its start and end.
+type Span = (Option<(String, usize)>, f64, f64);
+
+/// The files `spec` makes from `project`, named from `base`: its folder, and a file name (whose
+/// extension is replaced) that may hold [`WILDCARDS`].
+pub fn plan(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) -> Result<Vec<Job>, String> {
+    if spec.bounds == Bounds::Items {
+        return plan_items(project, spec, base, stamp);
+    }
+    let spans: Vec<Span> = match spec.bounds {
         Bounds::Project => vec![(None, 0.0, project.end())],
         Bounds::Loop if project.has_loop() => vec![(None, project.loop_range.0, project.loop_range.1)],
         Bounds::Loop => return Err("there are no loop points".into()),
         Bounds::Regions if project.regions.is_empty() => return Err("there are no regions".into()),
-        Bounds::Regions => project.regions.iter().enumerate().map(|(k, r)| (Some(if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { r.name.clone() }), r.start, r.end)).collect(),
+        Bounds::Regions => project.regions.iter().enumerate().map(|(k, r)| (Some((if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { r.name.clone() }, k + 1)), r.start, r.end)).collect(),
         Bounds::Range { start, end } => vec![(None, start.max(0.0), end)],
         Bounds::Items => Vec::new(),
     };
     if let Some((_, a, b)) = spans.iter().find(|(_, a, b)| b <= a) {
         return Err(format!("nothing to render between {a:.2} s and {b:.2} s"));
     }
-    let mut who: Vec<(Option<String>, Option<TrackId>)> = Vec::new();
+    let mut who: Vec<Option<(String, usize, TrackId)>> = Vec::new();
     if spec.mix {
-        who.push((None, None));
+        who.push(None);
     }
     for &id in &spec.stems {
-        let t = project.track(id).ok_or_else(|| format!("no track {}", id.0))?;
-        who.push((Some(t.name.clone()), Some(id)));
+        let k = project.tracks.iter().position(|t| t.id == id).ok_or_else(|| format!("no track {}", id.0))?;
+        who.push(Some((project.tracks[k].name.clone(), k + 1, id)));
     }
     if who.is_empty() {
         return Err("choose the mix or some tracks to render".into());
     }
-    let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Render".into());
+    let pattern = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "$project".into());
     let dir = base.parent().unwrap_or(Path::new(""));
     let mut jobs = Vec::new();
     let mut used = std::collections::HashSet::new();
     for (span, start, end) in &spans {
-        for (track, solo) in &who {
-            let mut name = stem.clone();
-            for part in [span, track].into_iter().flatten() {
-                name.push_str(" - ");
-                name.push_str(&clean(part));
-            }
-            let mut path = dir.join(format!("{name}.{}", spec.format.extension()));
-            let mut n = 2;
-            while !used.insert(path.clone()) {
-                path = dir.join(format!("{name} ({n}).{}", spec.format.extension()));
-                n += 1;
-            }
-            jobs.push(Job { path, start: *start, end: *end, solo: *solo, item: None });
+        for track in &who {
+            let names = Names { track: track.as_ref().map(|(n, k, _)| (n.as_str(), *k)), stem: track.is_some(), region: span.as_ref().map(|(n, k)| (n.as_str(), *k)), item: None };
+            let name = expand(&pattern, project, &names, jobs.len() + 1, stamp);
+            let path = free(dir, &name, spec.format.extension(), &mut used, spec.keep_existing);
+            let solo = track.as_ref().map(|t| t.2);
+            jobs.push(Job { path, start: *start, end: *end, solo, item: None, pre_master: solo.is_some() && !spec.stems_through_master });
         }
     }
     Ok(jobs)
 }
 
 /// A file for each of the spec's items, named after its take.
-fn plan_items(project: &Project, spec: &RenderSpec, base: &Path) -> Result<Vec<Job>, String> {
+fn plan_items(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) -> Result<Vec<Job>, String> {
     if spec.items.is_empty() {
         return Err("select an item to render".into());
     }
-    let stem = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Render".into());
+    let pattern = base.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "$project".into());
     let dir = base.parent().unwrap_or(Path::new(""));
     let mut used = std::collections::HashSet::new();
     let mut jobs = Vec::new();
     for &id in &spec.items {
-        let (track, item) = project.tracks.iter().find_map(|t| Some((t, t.items.iter().find(|i| i.id == id)?))).ok_or_else(|| format!("no item {}", id.0))?;
+        let (k, track, item) = project.tracks.iter().enumerate().find_map(|(k, t)| Some((k, t, t.items.iter().find(|i| i.id == id)?))).ok_or_else(|| format!("no item {}", id.0))?;
         if item.length <= 0.0 {
             return Err(format!("item {} is empty", id.0));
         }
         let take = item.take().map(|t| t.name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| track.name.clone());
-        let name = format!("{stem} - {}", clean(&take));
-        let mut path = dir.join(format!("{name}.{}", spec.format.extension()));
-        let mut n = 2;
-        while !used.insert(path.clone()) {
-            path = dir.join(format!("{name} ({n}).{}", spec.format.extension()));
-            n += 1;
-        }
-        jobs.push(Job { path, start: item.position, end: item.end(), solo: Some(track.id), item: Some(id) });
+        let names = Names { track: Some((&track.name, k + 1)), stem: false, region: None, item: Some(&take) };
+        let name = expand(&pattern, project, &names, jobs.len() + 1, stamp);
+        let path = free(dir, &name, spec.format.extension(), &mut used, spec.keep_existing);
+        jobs.push(Job { path, start: item.position, end: item.end(), solo: Some(track.id), item: Some(id), pre_master: false });
     }
     Ok(jobs)
 }
@@ -271,7 +575,7 @@ mod tests {
     fn regions_and_stems_each_get_a_file() {
         let p = project();
         let spec = RenderSpec { bounds: Bounds::Regions, stems: vec![p.tracks[1].id], format: RenderFormat::Flac24, ..Default::default() };
-        let jobs = plan(&p, &spec, Path::new("out/Song.wav")).unwrap();
+        let jobs = plan(&p, &spec, Path::new("out/Song.wav"), &Stamp::default()).unwrap();
         let names: Vec<String> = jobs.iter().map(|j| j.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["Song - Verse.flac", "Song - Verse - Vox_Lead.flac", "Song - Region 2.flac", "Song - Region 2 - Vox_Lead.flac"]);
         assert_eq!((jobs[2].start, jobs[2].end, jobs[3].solo), (4.0, 8.0, Some(p.tracks[1].id)));
@@ -285,14 +589,63 @@ mod tests {
         p.assign_item_ids();
         let (first, second) = (p.tracks[0].items[0].id, p.tracks[0].items[1].id);
         let spec = RenderSpec { bounds: Bounds::Items, items: vec![second, first], ..Default::default() };
-        let jobs = plan(&p, &spec, Path::new("out/Song.wav")).unwrap();
+        let jobs = plan(&p, &spec, Path::new("out/Song.wav"), &Stamp::default()).unwrap();
         let names: Vec<String> = jobs.iter().map(|j| j.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["Song - b.wav", "Song - a.wav"]);
         assert_eq!((jobs[0].start, jobs[0].end), (10.0, 12.0));
         let heard = jobs[0].project(&p);
         assert!(heard.tracks[0].solo && !heard.tracks[1].solo);
         assert_eq!(heard.tracks[0].items.iter().map(|i| i.muted).collect::<Vec<_>>(), [true, false]);
-        assert!(plan(&p, &RenderSpec { bounds: Bounds::Items, ..Default::default() }, Path::new("a.wav")).is_err());
+        assert!(plan(&p, &RenderSpec { bounds: Bounds::Items, ..Default::default() }, Path::new("a.wav"), &Stamp::default()).is_err());
+    }
+
+    #[test]
+    fn wildcards_name_each_file() {
+        let mut p = project();
+        p.name = "Tune".into();
+        let stamp = Stamp { date: "2026-12-04".into(), time: "14-30".into() };
+        let spec = RenderSpec { bounds: Bounds::Regions, stems: vec![p.tracks[0].id], ..Default::default() };
+        let jobs = plan(&p, &spec, Path::new("out/$project $date $regionnumber-$region ($track) $index.wav"), &stamp).unwrap();
+        let names: Vec<String> = jobs.iter().map(|j| j.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names[0], "Tune 2026-12-04 1-Verse (Master) 1.wav");
+        assert_eq!(names[1], "Tune 2026-12-04 1-Verse (Drums) 2.wav");
+        assert_eq!(names[3], "Tune 2026-12-04 2-Region 2 (Drums) 4.wav");
+    }
+
+    #[test]
+    fn files_that_would_share_a_name_are_numbered_and_existing_ones_kept_if_asked() {
+        let dir = std::env::temp_dir().join(format!("daw-render-names-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Song.wav"), b"").unwrap();
+        let p = project();
+        let base = dir.join("Song.wav");
+        assert_eq!(plan(&p, &RenderSpec::default(), &base, &Stamp::default()).unwrap()[0].path, dir.join("Song.wav"));
+        let keep = RenderSpec { keep_existing: true, ..Default::default() };
+        assert_eq!(plan(&p, &keep, &base, &Stamp::default()).unwrap()[0].path, dir.join("Song (2).wav"));
+        let twice = RenderSpec { stems: vec![p.tracks[0].id, p.tracks[0].id], mix: false, ..Default::default() };
+        let jobs = plan(&p, &twice, &dir.join("$project.wav"), &Stamp::default()).unwrap();
+        assert_ne!(jobs[0].path, jobs[1].path);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_stem_can_leave_the_master_out() {
+        let mut p = project();
+        p.master.volume_db = -6.0;
+        let spec = RenderSpec { mix: false, stems: vec![p.tracks[0].id], stems_through_master: false, ..Default::default() };
+        let job = &plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0];
+        assert_eq!(job.project(&p).master.volume_db, 0.0);
+        let spec = RenderSpec { stems_through_master: true, ..spec };
+        let job = &plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap()[0];
+        assert_eq!(job.project(&p).master.volume_db, -6.0);
+    }
+
+    #[test]
+    fn a_file_name_picks_its_format() {
+        assert_eq!(RenderFormat::from_extension("FLAC", RenderFormat::Wav24), Some(RenderFormat::Flac24));
+        assert_eq!(RenderFormat::from_extension("wav", RenderFormat::Flac16), Some(RenderFormat::Wav16));
+        assert_eq!(RenderFormat::from_extension("mp3", RenderFormat::Wav24), Some(RenderFormat::Mp3));
+        assert_eq!(RenderFormat::from_extension("txt", RenderFormat::Wav24), None);
     }
 
     #[test]
@@ -306,8 +659,8 @@ mod tests {
     #[test]
     fn an_empty_choice_says_why() {
         let p = project();
-        assert!(plan(&p, &RenderSpec { mix: false, ..Default::default() }, Path::new("a.wav")).is_err());
-        assert!(plan(&p, &RenderSpec { bounds: Bounds::Loop, ..Default::default() }, Path::new("a.wav")).is_err());
-        assert!(plan(&p, &RenderSpec { bounds: Bounds::Range { start: 3.0, end: 3.0 }, ..Default::default() }, Path::new("a.wav")).is_err());
+        assert!(plan(&p, &RenderSpec { mix: false, ..Default::default() }, Path::new("a.wav"), &Stamp::default()).is_err());
+        assert!(plan(&p, &RenderSpec { bounds: Bounds::Loop, ..Default::default() }, Path::new("a.wav"), &Stamp::default()).is_err());
+        assert!(plan(&p, &RenderSpec { bounds: Bounds::Range { start: 3.0, end: 3.0 }, ..Default::default() }, Path::new("a.wav"), &Stamp::default()).is_err());
     }
 }

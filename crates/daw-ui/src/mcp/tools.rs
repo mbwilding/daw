@@ -63,7 +63,7 @@ pub fn all() -> Vec<Tool> {
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
-        tool("render", "Render as the Render dialog does: the whole project, the loop, a time range or each region as a file, the master mix and stems of chosen tracks (each soloed through the master), as WAV, FLAC, AAC or video, with a tail and optional peak normalising. Files are named from `path`: the mix keeps its name and regions and stems add theirs after a dash. Runs in the background unless `wait` is set; get_state's `rendering` says when it's busy. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
+        tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, each region or the selected items as a file, the master mix and stems of chosen tracks (soloed through the master or not), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video. Set the sample rate, mono, tail, fades, normalising (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `path` names the files and may hold the wildcards $project $track $tracknumber $region $regionnumber $item $index $date $time $bpm; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
         tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
@@ -592,7 +592,14 @@ fn render(s: &mut State, a: RenderArgs, _: &mut Ctx) -> Result<Value, String> {
             return Err(s.notice.clone().unwrap_or_default());
         }
     }
-    Ok(json!({ "files": paths, "done": s.rendering.is_none(), "secs": started.elapsed().as_secs_f64(), "notice": s.notice }))
+    let levels: Vec<Value> = if a.wait { s.render_stats.iter().map(rendered_json).collect() } else { Vec::new() };
+    Ok(json!({ "files": paths, "done": s.rendering.is_none(), "secs": started.elapsed().as_secs_f64(), "notice": s.notice, "levels": levels }))
+}
+
+fn rendered_json(r: &crate::media::Rendered) -> Value {
+    let l = &r.levels;
+    let v = |x: f32| if x.is_finite() { json!((x * 100.0).round() / 100.0) } else { Value::Null };
+    json!({ "path": r.path, "start": r.start, "secs": r.secs, "gain_db": v(r.gain), "peak_dbfs": v(l.peak), "true_peak_dbtp": v(l.true_peak), "lufs_i": v(l.lufs), "lufs_s_max": v(l.short_term), "lufs_m_max": v(l.momentary), "rms_dbfs": v(l.rms) })
 }
 
 #[derive(Deserialize, JsonSchema)]

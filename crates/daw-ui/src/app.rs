@@ -98,8 +98,12 @@ pub struct State {
     pub save_dialog: Option<views::save::SaveDialog>,
     pub render_dialog: Option<views::render::RenderDialog>,
     pub render_name: TextEdit,
+    /// Title, artist, album, genre, year and comment for the files a render writes.
+    pub render_tags: [TextEdit; 6],
     /// How far the running render has got, 0 to 1.
     pub render_progress: f32,
+    /// What the last render made and how loud each file is.
+    pub render_stats: Vec<crate::media::Rendered>,
     /// The render settings used last, to start the dialog from.
     pub render_spec: daw_core::render::RenderSpec,
     /// Panels open in windows of their own.
@@ -288,7 +292,9 @@ impl State {
             save_dialog: None,
             render_dialog: None,
             render_name: TextEdit::new(""),
+            render_tags: Default::default(),
             render_progress: 0.0,
+            render_stats: Vec::new(),
             render_spec: Default::default(),
             windows: Vec::new(),
             windows_opened: false,

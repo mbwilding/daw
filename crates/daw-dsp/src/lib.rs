@@ -27,7 +27,7 @@ pub use biquad::{Biquad, band_response, eq_response};
 pub use multiband::regions;
 pub use saturate::transfer;
 pub use convolve::LONGEST_SECS;
-pub use dynamics::{compression_db, compressor_db};
+pub use dynamics::{Limiter, compression_db, compressor_db};
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
 pub use reverb::{reverb_decay_curve, reverb_fit, reverb_post_response};

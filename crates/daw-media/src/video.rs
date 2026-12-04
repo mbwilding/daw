@@ -56,23 +56,29 @@ pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(crate::Progress)) 
     let index = stream.index();
     let mut decoder = codec::context::Context::from_parameters(stream.parameters()).and_then(|c| c.decoder().audio()).map_err(|e| MediaError::Unsupported(e.to_string()))?;
     let mut planes: [Vec<f32>; 2] = Default::default();
-    let mut resampler: Option<(resampling::Context, Sample, ChannelLayout, u32)> = None;
+    fn push(out: &frame::Audio, planes: &mut [Vec<f32>; 2]) {
+        let n = out.samples();
+        planes[0].extend_from_slice(&out.plane::<f32>(0)[..n]);
+        planes[1].extend_from_slice(&out.plane::<f32>(if out.planes() > 1 { 1 } else { 0 })[..n]);
+    }
+    let mut resampler: Option<(resampling::Context, Sample, ChannelLayout, u32, ChannelLayout)> = None;
     let (mut source_rate, mut channels) = (decoder.rate(), decoder.channels() as usize);
     let mut take = |frame: &frame::Audio, planes: &mut [Vec<f32>; 2]| -> Result<(), MediaError> {
         let layout = match frame.channel_layout() {
             l if l.channels() == frame.channels() as i32 && !l.is_empty() => l,
             _ => ChannelLayout::default(frame.channels() as i32),
         };
-        if resampler.as_ref().is_none_or(|(_, f, l, r)| (*f, *l, *r) != (frame.format(), layout, frame.rate())) {
-            let ctx = resampling::Context::get(frame.format(), layout, frame.rate(), Sample::F32(sample::Type::Planar), ChannelLayout::STEREO, rate).map_err(err)?;
-            resampler = Some((ctx, frame.format(), layout, frame.rate()));
+        if resampler.as_ref().is_none_or(|(_, f, l, r, _)| (*f, *l, *r) != (frame.format(), layout, frame.rate())) {
+            // Mono stays mono and is copied to both sides, rather than mixed down 3 dB.
+            let to = if layout.channels() == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO };
+            let ctx = resampling::Context::get(frame.format(), layout, frame.rate(), Sample::F32(sample::Type::Planar), to, rate).map_err(err)?;
+            resampler = Some((ctx, frame.format(), layout, frame.rate(), to));
         }
-        let (ctx, ..) = resampler.as_mut().expect("made above");
+        let (ctx, .., to) = resampler.as_mut().expect("made above");
         let room = (frame.samples() as u64 * rate as u64 / frame.rate().max(1) as u64) as usize + 64;
-        let mut out = frame::Audio::new(Sample::F32(sample::Type::Planar), room, ChannelLayout::STEREO);
+        let mut out = frame::Audio::new(Sample::F32(sample::Type::Planar), room, *to);
         ctx.run(frame, &mut out).map_err(err)?;
-        planes[0].extend_from_slice(&out.plane::<f32>(0)[..out.samples()]);
-        planes[1].extend_from_slice(&out.plane::<f32>(1)[..out.samples()]);
+        push(&out, planes);
         Ok(())
     };
     let mut decoded = frame::Audio::empty();
@@ -92,14 +98,13 @@ pub fn decode_audio(path: &Path, rate: u32, progress: &dyn Fn(crate::Progress)) 
     while decoder.receive_frame(&mut decoded).is_ok() {
         take(&decoded, &mut planes)?;
     }
-    if let Some((mut ctx, ..)) = resampler {
+    if let Some((mut ctx, .., to)) = resampler {
         loop {
-            let mut out = frame::Audio::new(Sample::F32(sample::Type::Planar), 4096, ChannelLayout::STEREO);
+            let mut out = frame::Audio::new(Sample::F32(sample::Type::Planar), 4096, to);
             if ctx.flush(&mut out).is_err() || out.samples() == 0 {
                 break;
             }
-            planes[0].extend_from_slice(&out.plane::<f32>(0)[..out.samples()]);
-            planes[1].extend_from_slice(&out.plane::<f32>(1)[..out.samples()]);
+            push(&out, &mut planes);
         }
     }
     if planes[0].is_empty() {

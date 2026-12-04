@@ -454,6 +454,50 @@ mod tests {
         assert!((0..intro.frames()).any(|f| intro.frame(f).unwrap()[0].abs() > 0.1), "the mix has the tone");
         let stem = daw_media::decode(&dir.join(names[1]), rate).unwrap();
         assert!((0..stem.frames()).all(|f| stem.frame(f).unwrap()[0].abs() < 1e-4), "the empty track's stem is silent");
+
+        let wait = |s: &mut State| {
+            while s.rendering.is_some() {
+                if !s.render_poll() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        };
+        let spec = json!({
+            "path": dir.join("$project $regionnumber $region"), "bounds": { "kind": "regions" }, "format": "wav24", "tail": 0.0,
+            "rate": 44100, "mono": true, "fade_out": 0.1, "normalise": { "measure": "lufs", "target": -20.0 }, "limit": -1.0,
+            "dither": true, "metadata": { "artist": "Tester" }, "cues": true, "keep_existing": true, "wait": true,
+        });
+        let mut dry = spec.clone();
+        dry["dry_run"] = json!(true);
+        let (err, text) = call(&mut s, "render", dry);
+        assert!(!err, "{text}");
+        let levels: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(levels["levels"].as_array().map(Vec::len), Some(2), "{text}");
+        assert!((levels["levels"][1]["lufs_i"].as_f64().unwrap() + 20.0).abs() < 0.5, "{text}");
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(" 2 Out")), "a dry run writes nothing");
+        let (err, text) = call(&mut s, "render", spec);
+        assert!(!err, "{text}");
+        wait(&mut s);
+        let out = dir.join("Untitled 2 Out.wav");
+        let bytes = std::fs::read(&out).unwrap_or_else(|e| panic!("{e}: {text}"));
+        let u16_at = |k: usize| u16::from_le_bytes([bytes[k], bytes[k + 1]]);
+        let u32_at = |k: usize| u32::from_le_bytes(bytes[k..k + 4].try_into().unwrap());
+        assert_eq!((u16_at(22), u32_at(24), u16_at(34)), (1, 44_100, 24), "mono, 44.1 kHz, 24-bit");
+        let data = bytes.windows(4).position(|w| w == b"data").unwrap();
+        assert!((u32_at(data + 4) as i64 / 3 - 44_100).abs() < 10, "{}", u32_at(data + 4) / 3);
+        assert!(bytes.windows(6).any(|w| w == b"Tester") && bytes.windows(4).any(|w| w == b"cue "), "tags and cues are written");
+        let tracks = s.project.tracks.len();
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Again"), "format": "wav16", "tail": 0.0, "add_to_project": true, "keep_existing": true, "wait": true }));
+        assert!(!err, "{text}");
+        wait(&mut s);
+        let start = std::time::Instant::now();
+        while s.project.tracks.len() == tracks {
+            assert!(start.elapsed().as_secs() < 20, "the render never joined the project");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.media_poll();
+            s.resolve_pending();
+        }
+        assert!(s.project.tracks.last().unwrap().items[0].position.abs() < 1e-9);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

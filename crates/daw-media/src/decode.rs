@@ -257,6 +257,16 @@ fn unsupported(e: Error) -> MediaError {
     MediaError::Unsupported(e.to_string())
 }
 
+/// Interleaved stereo at `from` Hz, at `to` Hz instead.
+pub fn resample_stereo(audio: &[f32], from: u32, to: u32) -> Result<Vec<f32>, MediaError> {
+    if from == to || audio.is_empty() {
+        return Ok(audio.to_vec());
+    }
+    let planes = [audio.iter().step_by(2).copied().collect(), audio.iter().skip(1).step_by(2).copied().collect()];
+    let [l, r] = resample(planes, from, to)?;
+    Ok(l.into_iter().zip(r).flat_map(|(l, r)| [l, r]).collect())
+}
+
 fn resample(planes: [Vec<f32>; 2], from: u32, to: u32) -> Result<[Vec<f32>; 2], MediaError> {
     let frames = planes[0].len();
     let err = |e: &dyn std::fmt::Display| MediaError::Decode(format!("resampling: {e}"));

@@ -203,7 +203,9 @@ pub fn render(s: &mut State) {
     s.edit("Regions", daw_core::Edit::SetRegions { regions });
     s.selection = Some((4.0, 12.0));
     s.render_name = rune_ui::TextEdit::new("Demo song");
-    let spec = daw_core::render::RenderSpec { bounds: daw_core::render::Bounds::Regions, format: daw_core::render::RenderFormat::Flac24, normalise: Some(-1.0), ..Default::default() };
+    let spec = daw_core::render::RenderSpec { bounds: daw_core::render::Bounds::Regions, format: daw_core::render::RenderFormat::Flac24, normalise: Some(daw_core::render::Normalise { measure: daw_core::render::Measure::Lufs, target: -14.0, only_louder: false, together: true }), limit: Some(-1.0), dither: true, cues: true, ..Default::default() };
+    s.render_tags[1] = rune_ui::TextEdit::new("The Demo Band");
+    s.render_stats = vec![crate::media::Rendered { path: std::env::temp_dir().join("Renders").join("Demo song - Verse.flac"), start: 0.0, secs: 8.0, levels: daw_engine::finish::Levels { peak: -1.2, true_peak: -1.0, lufs: -14.0, short_term: -12.6, momentary: -10.9, rms: -15.8 }, gain: 2.5 }];
     let folder = std::env::temp_dir().join("Renders");
     for (name, files) in [("Demo song - master", 1), ("Demo song - stems", 6)] {
         let files = (0..files).map(|k| folder.join(format!("{name} {k}.wav"))).collect();

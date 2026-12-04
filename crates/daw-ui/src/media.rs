@@ -473,7 +473,7 @@ impl State {
 
     /// Put a render in the queue with the project as it is now. Returns where it will go.
     pub fn queue_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
-        let jobs = daw_core::render::plan(&self.project, &spec, &base)?;
+        let jobs = daw_core::render::plan(&self.project, &spec, &base, &stamp())?;
         self.capture_plugins();
         let name = base.file_stem().map_or_else(|| "Render".into(), |n| n.to_string_lossy().into_owned());
         let files: Vec<PathBuf> = jobs.into_iter().map(|j| j.path).collect();
@@ -518,8 +518,8 @@ impl State {
     }
 
     fn start_render_of(&mut self, project: &daw_core::Project, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
-        let jobs = daw_core::render::plan(project, &spec, &base)?;
-        if let Some(dir) = base.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let jobs = daw_core::render::plan(project, &spec, &base, &stamp())?;
+        if let Some(dir) = base.parent().filter(|d| !d.as_os_str().is_empty()).filter(|_| !spec.dry_run) {
             std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
         }
         let project = project.clone();
@@ -547,7 +547,8 @@ impl State {
             .spawn(move || {
                 let count = jobs.len() as f32;
                 let mut shown = 0u32;
-                let mut secs = 0.0;
+                let mut done_files = Vec::new();
+                let mut together = None;
                 let tell = |m: RenderMsg| {
                     let _ = done.send(m);
                     if let Some(w) = &wake {
@@ -563,20 +564,20 @@ impl State {
                         }
                     };
                     let p = job.project(&project);
-                    let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), (job.start, job.end), spec.tail, |x| step(x * 0.9));
-                    if let Some(db) = spec.normalise {
-                        let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-                        if peak > 1e-9 {
-                            let g = daw_core::mix::db_to_gain(db) / peak;
-                            out.iter_mut().for_each(|s| *s *= g);
-                        }
-                    }
-                    if let Err(e) = write_render(&p, rate, &out, &job.path, spec.format, job.start, |x| step(0.9 + x * 0.1)) {
+                    let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), (job.start, job.end), spec.tail, |x| step(x * 0.85));
+                    let (at, gain) = match daw_engine::finish::finish(&mut out, rate, &spec, together) {
+                        Ok(f) => f,
+                        Err(e) => return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display())))),
+                    };
+                    together.get_or_insert(gain);
+                    let levels = daw_engine::finish::measure(&out, at);
+                    if !spec.dry_run && let Err(e) = write_render(&p, &spec, at, &out, job, |x| step(0.9 + x * 0.1)) {
                         return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
                     }
-                    secs += out.len() as f64 / 2.0 / rate as f64;
+                    let secs = out.len() as f64 / 2.0 / at as f64;
+                    done_files.push(Rendered { path: job.path.clone(), start: job.start, secs, levels, gain });
                 }
-                tell(RenderMsg::Done(Ok((jobs.into_iter().map(|j| j.path).collect(), secs))));
+                tell(RenderMsg::Done(Ok(Finished { files: done_files, dry_run: spec.dry_run, add: spec.add_to_project })));
             })
             .expect("spawn render thread");
         self.rendering = Some(rx);
@@ -600,8 +601,16 @@ impl State {
                     self.rendering = None;
                     let failed = result.is_err();
                     self.notice = Some(match result {
-                        Ok((paths, secs)) if paths.len() == 1 => format!("Rendered {secs:.1} s to {}", crate::kit::shown(&paths[0])),
-                        Ok((paths, secs)) => format!("Rendered {} files, {secs:.1} s in all, to {}", paths.len(), paths[0].parent().map_or(String::new(), |d| d.display().to_string())),
+                        Ok(f) => {
+                            let said = f.summary();
+                            if f.add && !f.dry_run {
+                                for r in &f.files {
+                                    self.add_media(std::slice::from_ref(&r.path), None, r.start);
+                                }
+                            }
+                            self.render_stats = f.files;
+                            said
+                        }
                         Err(e) => format!("Render failed: {e}"),
                     });
                     if self.render_queue_running {
@@ -635,21 +644,115 @@ pub struct QueuedRender {
 /// News from a render's thread.
 pub enum RenderMsg {
     Progress(f32),
-    /// The files written and the seconds of audio in all, or why it stopped.
-    Done(Result<(Vec<PathBuf>, f64), String>),
+    Done(Result<Finished, String>),
 }
 
-/// Write one rendered file in `format`.
-fn write_render(project: &daw_core::Project, rate: u32, out: &[f32], path: &Path, format: daw_core::render::RenderFormat, start: f64, progress: impl FnMut(f32)) -> Result<(), String> {
+/// A finished render: each file, and whether it only measured or goes in the project.
+pub struct Finished {
+    pub files: Vec<Rendered>,
+    pub dry_run: bool,
+    pub add: bool,
+}
+
+/// One file a render made, or measured in a dry run.
+#[derive(Clone, Debug)]
+pub struct Rendered {
+    pub path: PathBuf,
+    /// Where in the project it starts.
+    pub start: f64,
+    pub secs: f64,
+    pub levels: daw_engine::finish::Levels,
+    /// The gain normalising gave, in dB.
+    pub gain: f32,
+}
+
+impl Rendered {
+    /// Its peak, true peak and loudness, as a line.
+    pub fn levels_line(&self) -> String {
+        let l = &self.levels;
+        let v = |x: f32| if x.is_finite() { format!("{x:.1}") } else { "-inf".into() };
+        format!("peak {} dBFS, true peak {} dBTP, {} LUFS-I, short-term max {} LUFS, RMS {} dBFS", v(l.peak), v(l.true_peak), v(l.lufs), v(l.short_term), v(l.rms))
+    }
+}
+
+impl Finished {
+    pub fn summary(&self) -> String {
+        let secs: f64 = self.files.iter().map(|r| r.secs).sum();
+        let Some(first) = self.files.first() else { return "Nothing rendered".into() };
+        match (self.dry_run, self.files.len()) {
+            (true, 1) => format!("Measured {secs:.1} s: {}", first.levels_line()),
+            (true, n) => format!("Measured {n} files, {secs:.1} s in all; the first: {}", first.levels_line()),
+            (false, 1) => format!("Rendered {secs:.1} s to {}: {}", crate::kit::shown(&first.path), first.levels_line()),
+            (false, n) => format!("Rendered {n} files, {secs:.1} s in all, to {}", first.path.parent().map_or(String::new(), crate::kit::shown)),
+        }
+    }
+}
+
+/// When a render starts, for the `$date` and `$time` wildcards, in local time.
+pub fn stamp() -> daw_core::render::Stamp {
+    let (y, mo, d, h, mi) = local_now();
+    daw_core::render::Stamp { date: format!("{y:04}-{mo:02}-{d:02}"), time: format!("{h:02}-{mi:02}") }
+}
+
+#[cfg(windows)]
+fn local_now() -> (u16, u16, u16, u16, u16) {
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
+}
+
+#[cfg(unix)]
+fn local_now() -> (u16, u16, u16, u16, u16) {
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&now, &mut tm) };
+    ((tm.tm_year + 1900) as u16, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_hour as u16, tm.tm_min as u16)
+}
+
+/// The markers and regions inside `job`, as cue points `rate` frames from its start.
+fn cues(project: &daw_core::Project, job: &daw_core::render::Job, rate: u32) -> Vec<daw_media::Cue> {
+    let frame = |t: f64| ((t - job.start) * rate as f64).round().max(0.0) as u32;
+    let inside = |t: f64| t >= job.start && t < job.end;
+    let markers = project.markers.iter().filter(|m| inside(m.position)).map(|m| daw_media::Cue { frame: frame(m.position), frames: None, name: m.name.clone() });
+    let regions = project.regions.iter().filter(|r| r.end > job.start && r.start < job.end).map(|r| {
+        let (a, b) = (r.start.max(job.start), r.end.min(job.end));
+        daw_media::Cue { frame: frame(a), frames: Some(frame(b) - frame(a)), name: r.name.clone() }
+    });
+    let mut all: Vec<_> = markers.chain(regions).collect();
+    all.sort_by_key(|c| c.frame);
+    all
+}
+
+/// Write one rendered file as `spec` asks, `out` being interleaved stereo at `rate`.
+fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec, rate: u32, out: &[f32], job: &daw_core::render::Job, progress: impl FnMut(f32)) -> Result<(), String> {
     use daw_core::render::RenderFormat as F;
-    use daw_media::{Codec, WavFormat, write_audio, write_wav};
-    match format {
-        F::Wav16 => write_wav(path, rate, out, WavFormat::Int16).map_err(|e| e.to_string()),
-        F::Wav24 => write_wav(path, rate, out, WavFormat::Int24).map_err(|e| e.to_string()),
-        F::Wav32 => write_wav(path, rate, out, WavFormat::Float32).map_err(|e| e.to_string()),
-        F::Flac16 => write_audio(path, rate, out, Codec::Flac { bits: 16 }, progress).map_err(|e| e.to_string()),
-        F::Flac24 => write_audio(path, rate, out, Codec::Flac { bits: 24 }, progress).map_err(|e| e.to_string()),
-        F::Aac => write_audio(path, rate, out, Codec::Aac { kbps: 256 }, progress).map_err(|e| e.to_string()),
-        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, out, path, start, progress),
+    use daw_media::{Codec, WavFormat, write_audio, write_wav_with};
+    let title = job.path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+    let tags = spec.metadata.tags(&title);
+    let mono: Vec<f32>;
+    let (audio, channels) = if spec.mono && !spec.format.is_video() {
+        mono = out.iter().step_by(2).copied().collect();
+        (&mono[..], 1)
+    } else {
+        (out, 2)
+    };
+    let cues = if spec.cues && spec.format.takes_cues() { cues(project, job, rate) } else { Vec::new() };
+    let kbps = spec.kbps();
+    let path = &job.path;
+    let wav = |f: WavFormat| write_wav_with(path, rate, audio, channels, f, &tags, &cues).map_err(|e| e.to_string());
+    let enc = |c: Codec, progress| write_audio(path, rate, audio, channels, c, &tags, progress).map_err(|e| e.to_string());
+    match spec.format {
+        F::Wav16 => wav(WavFormat::Int16),
+        F::Wav24 => wav(WavFormat::Int24),
+        F::Wav32 => wav(WavFormat::Float32),
+        F::Flac16 => enc(Codec::Flac { bits: 16 }, progress),
+        F::Flac24 => enc(Codec::Flac { bits: 24 }, progress),
+        F::Aiff16 => enc(Codec::Aiff { bits: 16 }, progress),
+        F::Aiff24 => enc(Codec::Aiff { bits: 24 }, progress),
+        F::Mp3 => enc(Codec::Mp3 { kbps }, progress),
+        F::Aac => enc(Codec::Aac { kbps }, progress),
+        F::Ogg => enc(Codec::Vorbis { kbps }, progress),
+        F::Opus => enc(Codec::Opus { kbps }, progress),
+        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, out, path, job.start, progress),
     }
 }

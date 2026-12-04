@@ -1,4 +1,4 @@
-//! Writing a render as compressed audio with FFmpeg's own encoders: FLAC and AAC.
+//! Writing a render as audio with FFmpeg's encoders: FLAC, AIFF, AAC, MP3, Ogg Vorbis and Opus.
 
 use crate::MediaError;
 use crate::video::init;
@@ -7,47 +7,135 @@ use ff::format::{Sample, sample};
 use ff::{ChannelLayout, codec, encoder, frame};
 use std::path::Path;
 
-/// A compressed audio format a render can be written as.
+/// An audio format a render can be written as through FFmpeg.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     /// Lossless, at 16 or 24 bits.
     Flac { bits: u8 },
+    /// Uncompressed AIFF at 16 or 24 bits.
+    Aiff { bits: u8 },
     /// AAC in an MP4 audio file, at a bit rate in kbit/s.
     Aac { kbps: u32 },
+    Mp3 { kbps: u32 },
+    Vorbis { kbps: u32 },
+    /// Opus, which is always 48 kHz.
+    Opus { kbps: u32 },
 }
 
 impl Codec {
     pub fn extension(self) -> &'static str {
         match self {
             Codec::Flac { .. } => "flac",
+            Codec::Aiff { .. } => "aiff",
             Codec::Aac { .. } => "m4a",
+            Codec::Mp3 { .. } => "mp3",
+            Codec::Vorbis { .. } => "ogg",
+            Codec::Opus { .. } => "opus",
         }
+    }
+
+    fn muxer(self) -> &'static str {
+        match self {
+            Codec::Flac { .. } => "flac",
+            Codec::Aiff { .. } => "aiff",
+            Codec::Aac { .. } => "ipod",
+            Codec::Mp3 { .. } => "mp3",
+            Codec::Vorbis { .. } => "ogg",
+            Codec::Opus { .. } => "opus",
+        }
+    }
+
+    /// The encoder, preferring the reference libraries when the build has them.
+    fn encoder(self) -> Option<ff::Codec> {
+        let by_name = |names: &[&str]| names.iter().find_map(|n| encoder::find_by_name(n));
+        match self {
+            Codec::Flac { .. } => encoder::find(codec::Id::FLAC),
+            Codec::Aiff { bits } => encoder::find(if bits > 16 { codec::Id::PCM_S24BE } else { codec::Id::PCM_S16BE }),
+            Codec::Aac { .. } => encoder::find(codec::Id::AAC),
+            Codec::Mp3 { .. } => by_name(&["libmp3lame"]).or_else(|| encoder::find(codec::Id::MP3)),
+            Codec::Vorbis { .. } => by_name(&["libvorbis", "vorbis"]),
+            Codec::Opus { .. } => by_name(&["libopus", "opus"]),
+        }
+    }
+
+    fn kbps(self) -> Option<u32> {
+        match self {
+            Codec::Aac { kbps } | Codec::Mp3 { kbps } | Codec::Vorbis { kbps } | Codec::Opus { kbps } => Some(kbps),
+            _ => None,
+        }
+    }
+
+    fn bits(self) -> u8 {
+        match self {
+            Codec::Flac { bits } | Codec::Aiff { bits } => bits.clamp(16, 24),
+            _ => 0,
+        }
+    }
+
+    /// Whether this build of FFmpeg can write it.
+    pub fn available(self) -> bool {
+        init();
+        self.encoder().is_some()
     }
 }
 
-/// Write interleaved stereo at `rate` to `path` as `codec`. `progress` hears 0 to 1.
-pub fn write_audio(path: &Path, rate: u32, audio: &[f32], codec: Codec, mut progress: impl FnMut(f32)) -> Result<(), MediaError> {
+/// The sample format to hand `found`: the first it takes that holds `bits`, else float.
+fn sample_format(found: &ff::Codec, bits: u8) -> Sample {
+    let takes: Vec<Sample> = found.audio().ok().and_then(|a| a.formats()).map(|f| f.collect()).unwrap_or_default();
+    let fits = |s: &Sample| match s {
+        Sample::I16(_) => bits <= 16,
+        Sample::I32(_) | Sample::F32(_) | Sample::F64(_) => true,
+        _ => false,
+    };
+    let prefer = [Sample::F32(sample::Type::Planar), Sample::F32(sample::Type::Packed), Sample::I32(sample::Type::Packed), Sample::I32(sample::Type::Planar), Sample::I16(sample::Type::Packed), Sample::I16(sample::Type::Planar)];
+    if bits > 0
+        && let Some(s) = takes.iter().find(|s| matches!(s, Sample::I32(_)) || (bits <= 16 && matches!(s, Sample::I16(_))))
+    {
+        return *s;
+    }
+    prefer.into_iter().find(|p| takes.contains(p) && fits(p)).or_else(|| takes.first().copied()).unwrap_or(Sample::F32(sample::Type::Planar))
+}
+
+/// Write `audio`, interleaved with `channels` (1 or 2) channels, at `rate` to `path` as
+/// `codec`, tagged with `tags` by their common names (title, artist, album, genre, date,
+/// comment). `progress` hears 0 to 1.
+pub fn write_audio(path: &Path, rate: u32, audio: &[f32], channels: u16, codec: Codec, tags: &[(&str, String)], mut progress: impl FnMut(f32)) -> Result<(), MediaError> {
     init();
     fn fail(what: &'static str) -> impl Fn(ff::Error) -> MediaError {
         move |e| MediaError::Decode(format!("{what}: {e}"))
     }
-    let (id, format, bits) = match codec {
-        Codec::Flac { bits } => (codec::Id::FLAC, Sample::I32(sample::Type::Packed), bits.clamp(16, 24)),
-        Codec::Aac { .. } => (codec::Id::AAC, Sample::F32(sample::Type::Planar), 0),
-    };
-    let mut octx = ff::format::output_as(path, if id == codec::Id::AAC { "ipod" } else { "flac" }).map_err(fail("can't write that kind of file"))?;
+    let found = codec.encoder().ok_or_else(|| MediaError::Unsupported(format!("this build has no {} encoder", codec.extension())))?;
+    if channels == 1 && found.name() == "vorbis" {
+        // FFmpeg's own Vorbis encoder only writes stereo.
+        let both: Vec<f32> = audio.iter().flat_map(|&s| [s, s]).collect();
+        return write_audio(path, rate, &both, 2, codec, tags, progress);
+    }
+    let channels = channels.clamp(1, 2) as usize;
+    let layout = if channels == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO };
+    if let Some(rates) = found.audio().ok().and_then(|a| a.rates()) {
+        let rates: Vec<i32> = rates.collect();
+        if !rates.is_empty() && !rates.contains(&(rate as i32)) {
+            return Err(MediaError::Unsupported(format!("{} can't be written at {rate} Hz", codec.extension())));
+        }
+    }
+    let bits = codec.bits();
+    let format = sample_format(&found, bits);
+    let mut octx = ff::format::output_as(path, codec.muxer()).map_err(fail("can't write that kind of file"))?;
     let global = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
-    let found = encoder::find(id).ok_or_else(|| MediaError::Unsupported(format!("no {id:?} encoder")))?;
     let mut ctx = codec::context::Context::new_with_codec(found).encoder().audio().map_err(fail("audio encoder"))?;
     ctx.set_rate(rate as i32);
-    ctx.set_channel_layout(ChannelLayout::STEREO);
+    ctx.set_channel_layout(layout);
     ctx.set_format(format);
     ctx.set_time_base(ff::Rational(1, rate as i32));
-    if let Codec::Aac { kbps } = codec {
+    if let Some(kbps) = codec.kbps() {
         ctx.set_bit_rate(kbps as usize * 1000);
     }
-    if bits > 0 {
-        unsafe { (*ctx.as_mut_ptr()).bits_per_raw_sample = bits as i32 };
+    unsafe {
+        let c = ctx.as_mut_ptr();
+        if bits > 0 {
+            (*c).bits_per_raw_sample = bits as i32;
+        }
+        (*c).strict_std_compliance = -2;
     }
     if global {
         ctx.set_flags(codec::Flags::GLOBAL_HEADER);
@@ -57,7 +145,20 @@ pub fn write_audio(path: &Path, rate: u32, audio: &[f32], codec: Codec, mut prog
     st.set_parameters(&enc);
     st.set_time_base(ff::Rational(1, rate as i32));
     let index = st.index();
-    octx.write_header().map_err(fail("writing"))?;
+    let mut meta = ff::Dictionary::new();
+    for (k, v) in tags {
+        meta.set(k, v);
+    }
+    octx.set_metadata(meta);
+    let mut options = ff::Dictionary::new();
+    if matches!(codec, Codec::Aiff { .. }) {
+        options.set("write_id3v2", "1");
+    }
+    if matches!(codec, Codec::Mp3 { .. }) && found.name() != "libmp3lame" {
+        // Media Foundation's packets hold several frames, so a Xing count would cut it short.
+        options.set("write_xing", "0");
+    }
+    octx.write_header_with(options).map_err(fail("writing"))?;
     let tb = octx.stream(index).map(|s| s.time_base()).unwrap_or(ff::Rational(1, rate as i32));
     let drain = |enc: &mut encoder::Audio, octx: &mut ff::format::context::Output| -> Result<(), MediaError> {
         let mut p = ff::Packet::empty();
@@ -68,35 +169,37 @@ pub fn write_audio(path: &Path, rate: u32, audio: &[f32], codec: Codec, mut prog
         }
         Ok(())
     };
-    let total = audio.len() / 2;
-    let chunk = match enc.frame_size() {
-        0 => 4096,
-        n => n as usize,
+    let total = audio.len() / channels;
+    let caps = found.capabilities();
+    let fixed = !caps.contains(codec::capabilities::Capabilities::VARIABLE_FRAME_SIZE) && enc.frame_size() > 0;
+    let chunk = if fixed { enc.frame_size() as usize } else { 4096 };
+    let pad = fixed && !caps.contains(codec::capabilities::Capabilities::SMALL_LAST_FRAME);
+    let shift = if bits > 0 { 32 - bits as i32 } else { 0 };
+    let full = if bits > 0 { (1i64 << (bits - 1)) as f32 } else { 2_147_483_648.0 };
+    let i32_of = |v: f32| -> i32 {
+        let q = (v * full).round().clamp(-full, full - 1.0) as i64;
+        if bits > 0 { (q << shift) as i32 } else { q as i32 }
     };
-    let full = ((1i64 << (bits.max(16) - 1)) - 1) as f32;
+    let i16_of = |v: f32| (v * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
     let mut sent = 0usize;
     while sent < total {
         let n = chunk.min(total - sent);
-        let size = if id == codec::Id::AAC { chunk } else { n };
-        let mut f = frame::Audio::new(format, size, ChannelLayout::STEREO);
+        let size = if pad { chunk } else { n };
+        let mut f = frame::Audio::new(format, size, layout);
         f.set_rate(rate);
-        let src = &audio[sent * 2..(sent + n) * 2];
-        match format {
-            Sample::I32(_) => {
-                let plane = f.plane_mut::<(i32, i32)>(0);
-                for (d, s) in plane.iter_mut().zip(src.as_chunks::<2>().0) {
-                    let q = |v: f32| ((v.clamp(-1.0, 1.0) * full).round() as i32) << (32 - bits.max(16) as i32);
-                    *d = (q(s[0]), q(s[1]));
-                }
-            }
-            _ => {
-                for c in 0..2 {
-                    let plane = f.plane_mut::<f32>(c);
-                    plane.fill(0.0);
-                    for (d, s) in plane.iter_mut().zip(src.as_chunks::<2>().0) {
-                        *d = s[c];
-                    }
-                }
+        let src = &audio[sent * channels..(sent + n) * channels];
+        let at = |i: usize, c: usize| src.get(i * channels + c).copied().unwrap_or(0.0);
+        let planar = format.is_planar();
+        for c in 0..if planar { channels } else { 1 } {
+            let per = if planar { 1 } else { channels };
+            let ch = |k: usize| if planar { (k, c) } else { (k / channels, k % channels) };
+            let len = size * per;
+            match format {
+                Sample::F32(_) => f.plane_mut::<f32>(c)[..len].iter_mut().enumerate().for_each(|(k, d)| *d = at(ch(k).0, ch(k).1)),
+                Sample::F64(_) => f.plane_mut::<f64>(c)[..len].iter_mut().enumerate().for_each(|(k, d)| *d = at(ch(k).0, ch(k).1) as f64),
+                Sample::I32(_) => f.plane_mut::<i32>(c)[..len].iter_mut().enumerate().for_each(|(k, d)| *d = i32_of(at(ch(k).0, ch(k).1))),
+                Sample::I16(_) => f.plane_mut::<i16>(c)[..len].iter_mut().enumerate().for_each(|(k, d)| *d = i16_of(at(ch(k).0, ch(k).1))),
+                _ => return Err(MediaError::Unsupported(format!("{format:?} samples"))),
             }
         }
         f.set_pts(Some(sent as i64));
@@ -128,7 +231,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tone.flac");
         let audio = tone(48_000, 0.5);
-        write_audio(&path, 48_000, &audio, Codec::Flac { bits: 24 }, |_| {}).unwrap();
+        write_audio(&path, 48_000, &audio, 2, Codec::Flac { bits: 24 }, &[], |_| {}).unwrap();
         let back = crate::decode(&path, 48_000).unwrap();
         assert_eq!(back.frames(), audio.len() / 2);
         for i in (0..back.frames()).step_by(997) {
@@ -144,11 +247,38 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tone.m4a");
         let audio = tone(48_000, 1.0);
-        write_audio(&path, 48_000, &audio, Codec::Aac { kbps: 256 }, |_| {}).unwrap();
+        write_audio(&path, 48_000, &audio, 2, Codec::Aac { kbps: 256 }, &[], |_| {}).unwrap();
         let back = crate::decode(&path, 48_000).unwrap();
         assert!((back.secs() - 1.0).abs() < 0.05, "{} s", back.secs());
         let peak = (0..back.frames()).filter_map(|i| back.frame(i)).map(|f| f[0].abs()).fold(0.0, f32::max);
         assert!((peak - 0.5).abs() < 0.05, "peak {peak}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_format_writes_and_reads_back_with_its_tags() {
+        let dir = std::env::temp_dir().join(format!("daw-encode-all-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio: Vec<f32> = tone(48_000, 1.0).chunks(2).flat_map(|f| [f[0], f[0] * 0.8]).collect();
+        let mono: Vec<f32> = audio.chunks(2).map(|f| f[0]).collect();
+        let tags = [("title", "Tone".to_string()), ("artist", "Someone".to_string())];
+        for codec in [Codec::Flac { bits: 16 }, Codec::Aiff { bits: 24 }, Codec::Aiff { bits: 16 }, Codec::Mp3 { kbps: 192 }, Codec::Vorbis { kbps: 192 }, Codec::Opus { kbps: 128 }] {
+            if !codec.available() {
+                eprintln!("no {codec:?} encoder in this build");
+                continue;
+            }
+            for (k, (data, channels)) in [(&audio, 2), (&mono, 1)].into_iter().enumerate() {
+                let path = dir.join(format!("tone{k}.{}", codec.extension()));
+                write_audio(&path, 48_000, data, channels, codec, &tags, |_| {}).unwrap_or_else(|e| panic!("{codec:?}: {e}"));
+                let back = crate::decode(&path, 48_000).unwrap_or_else(|e| panic!("{codec:?}: {e}"));
+                assert!((back.secs() - 1.0).abs() < 0.1, "{codec:?} {} s", back.secs());
+                let peak = (0..back.frames()).filter_map(|i| back.frame(i)).map(|f| f[0].abs()).fold(0.0, f32::max);
+                assert!((peak - 0.5).abs() < 0.08, "{codec:?} peak {peak}");
+                let ictx = ff::format::input(&path).unwrap();
+                let found = ictx.metadata().get("title").map(str::to_string).or_else(|| ictx.streams().next().and_then(|s| s.metadata().get("title").map(str::to_string)));
+                assert_eq!(found.as_deref(), Some("Tone"), "{codec:?} keeps its title");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
