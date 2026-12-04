@@ -1315,6 +1315,7 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.effects.racks[0] = vec![rack("Saturation"), rack("Chorus"), rack("Delay"), rack("Reverb")];
     syn.effects.racks[1] = vec![rack("Phaser"), rack("Compressor")];
     syn.effects.outs = [Bus::Main, Bus::Bus1, Bus::Main];
+    syn.connect(ModSource::Lfo(0), rack_target(0, 2, 8), 0.3);
     syn.arp = Arp { on: true, mode: ArpMode::UpDown, octaves: 2, ..Arp::default() };
     syn.keyboard = Keyboard { root: 9, scale: Scale::Minor, ..Keyboard::default() };
     syn.oscs[1].keys = [36, 72];

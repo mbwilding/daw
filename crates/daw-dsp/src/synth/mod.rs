@@ -491,6 +491,8 @@ pub struct SynthEngine {
     racks: [Vec<crate::Fx>; 3],
     bus: [Vec<f32>; 3],
     arp: ArpRun,
+    rack_routes: Vec<Route>,
+    rack_tick: u8,
 }
 
 impl SynthEngine {
@@ -529,6 +531,8 @@ impl SynthEngine {
             racks: std::array::from_fn(|k| s.effects.racks[k].iter().take(RACK_LEN).map(|r| crate::Fx::new(&r.fx, rate, 120.0)).collect()),
             bus: std::array::from_fn(|_| vec![0.0; CTRL * 2]),
             arp: ArpRun::new(),
+            rack_routes: s.matrix.iter().filter(|r| r.on && matches!(s.target(r.target), Some(Target::Rack(..)))).copied().collect(),
+            rack_tick: 0,
         }
     }
 
@@ -874,6 +878,7 @@ impl SynthEngine {
             self.voice_block(v, &mut bus, n, h, global);
         }
         self.voices = voices;
+        self.modulate_racks();
         let [main, b1, b2] = &mut bus;
         for (k, b) in [(1, b1), (2, b2)] {
             self.run_rack(k, &mut b[..n * 2]);
@@ -913,6 +918,51 @@ impl SynthEngine {
         }
     }
 
+    /// What link `r` adds, in its target's range from 0 to 1, for voice `v`.
+    fn route_value(&self, v: &Voice, r: &Route) -> f32 {
+        let mut x = self.source(v, r.source);
+        if !r.source.bipolar() && r.bipolar {
+            x = 2.0 * x - 1.0;
+        }
+        if r.curve != 0.0 {
+            x = x.signum() * curve(x.abs(), r.curve);
+        }
+        if let Some(aux) = r.aux {
+            x *= self.source(v, aux);
+        }
+        r.amount * x
+    }
+
+    /// Move the rack effects' linked settings, by the newest voice's sources.
+    fn modulate_racks(&mut self) {
+        if self.rack_routes.is_empty() {
+            return;
+        }
+        self.rack_tick = (self.rack_tick + 1) % 4;
+        if self.rack_tick != 1 {
+            return;
+        }
+        let newest = (0..self.voices.len()).filter(|&i| self.voices[i].active()).max_by_key(|&i| self.voices[i].age).unwrap_or(0);
+        for k in 0..3 {
+            for i in 0..self.racks[k].len() {
+                let Some(base) = self.s.effects.racks[k].get(i).map(|r| r.fx) else { continue };
+                let mut b = base;
+                let mut touched = false;
+                for r in &self.rack_routes {
+                    if let Some((_, _, p)) = rack_param(r.target).filter(|t| t.0 == k && t.1 == i) {
+                        let Some(param) = b.params().get(p).copied() else { continue };
+                        let now = param.normalise(b.get(p).unwrap_or(param.default));
+                        b.set(p, param.denormalise((now + self.route_value(&self.voices[newest], r)).clamp(0.0, 1.0)));
+                        touched = true;
+                    }
+                }
+                if touched {
+                    self.racks[k][i].configure(&b);
+                }
+            }
+        }
+    }
+
     fn voice_block(&mut self, v: &mut Voice, outs: &mut [Vec<f32>; 3], n: usize, h: f32, global: f32) {
         let rate = self.rate;
         for (e, run) in v.envs.iter_mut().enumerate() {
@@ -931,17 +981,7 @@ impl SynthEngine {
         v.vals = self.base;
         let mut acc = [0.0f32; PARAM_COUNT];
         for r in &self.routes {
-            let mut x = self.source(v, r.source);
-            if !r.source.bipolar() && r.bipolar {
-                x = 2.0 * x - 1.0;
-            }
-            if r.curve != 0.0 {
-                x = x.signum() * curve(x.abs(), r.curve);
-            }
-            if let Some(aux) = r.aux {
-                x *= self.source(v, aux);
-            }
-            acc[r.target as usize] += r.amount * x;
+            acc[r.target as usize] += self.route_value(v, r);
         }
         for r in &self.routes {
             let t = r.target as usize;
@@ -1335,6 +1375,22 @@ mod tests {
         let mut chord = held(&e);
         chord.sort();
         assert_eq!(chord, [60, 65], "latched, held to C major, played together");
+    }
+
+    #[test]
+    fn a_macro_linked_to_a_rack_effect_moves_it() {
+        use daw_core::fx::{Builtin, Utility};
+        let level = |amount: f32| {
+            let mut s = Synthesiser::default();
+            s.effects.racks[0].push(RackFx { on: true, fx: Builtin::Utility(Utility::default()) });
+            s.macros[0] = 1.0;
+            s.connect(ModSource::Macro(0), rack_target(0, 0, 0), amount);
+            let mut e = SynthEngine::new(&s, RATE);
+            e.message([0x90, 60, 100]);
+            peak(&run(&mut e, 0.3)[9600..])
+        };
+        let (still, down) = (level(0.0), level(-0.6));
+        assert!(down < still * 0.1, "the macro turns the utility's gain down: {down} against {still}");
     }
 
     #[test]

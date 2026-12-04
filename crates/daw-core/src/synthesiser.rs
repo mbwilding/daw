@@ -801,6 +801,29 @@ pub struct RackFx {
 
 /// The longest a rack gets.
 pub const RACK_LEN: usize = 16;
+/// Matrix targets from here on are the racks' effects' parameters.
+pub const RACK_TARGETS: u16 = 0x4000;
+const RACK_PARAMS: usize = 256;
+
+/// The matrix target for parameter `p` of effect `i` in rack `k`.
+pub fn rack_target(k: usize, i: usize, p: usize) -> u16 {
+    RACK_TARGETS + ((k * RACK_LEN + i) * RACK_PARAMS + p) as u16
+}
+
+/// The rack, effect and parameter a matrix target names, when it names one.
+pub fn rack_param(t: u16) -> Option<(usize, usize, usize)> {
+    let x = t.checked_sub(RACK_TARGETS)? as usize;
+    let (slot, p) = (x / RACK_PARAMS, x % RACK_PARAMS);
+    (slot < 3 * RACK_LEN).then_some((slot / RACK_LEN, slot % RACK_LEN, p))
+}
+
+/// What a matrix link moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Param(usize),
+    /// Rack, effect and parameter.
+    Rack(usize, usize, usize),
+}
 
 /// The effect racks: the main one and two buses, and what reaches each.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1053,11 +1076,68 @@ impl Synthesiser {
         if let Some(i) = self.matrix.iter().position(|r| r.source == source && r.target == target) {
             return Some(i);
         }
-        if self.matrix.len() >= ROUTES || target as usize >= PARAMS.len() {
+        if self.matrix.len() >= ROUTES || self.target(target).is_none() {
             return None;
         }
         self.matrix.push(Route::new(source, target, amount));
         Some(self.matrix.len() - 1)
+    }
+
+    /// What matrix target `t` reaches, when it reaches anything.
+    pub fn target(&self, t: u16) -> Option<Target> {
+        match rack_param(t) {
+            Some((k, i, p)) => self.effects.racks.get(k)?.get(i).filter(|r| p < r.fx.params().len()).map(|_| Target::Rack(k, i, p)),
+            None => ((t as usize) < PARAMS.len()).then_some(Target::Param(t as usize)),
+        }
+    }
+
+    /// Matrix target `t`'s name: the parameter's, or the rack, effect and parameter for an effect.
+    pub fn target_name(&self, t: u16) -> String {
+        match self.target(t) {
+            Some(Target::Param(i)) => PARAMS[i].name.to_string(),
+            Some(Target::Rack(k, i, p)) => {
+                let fx = self.effects.racks[k][i].fx;
+                format!("{} · {} · {}", Bus::ALL[k].name(), fx.kind(), fx.params()[p].name)
+            }
+            None => "?".into(),
+        }
+    }
+
+    /// The parameter behind matrix target `t`.
+    pub fn target_param(&self, t: u16) -> Option<Param> {
+        match self.target(t)? {
+            Target::Param(i) => Some(PARAMS[i]),
+            Target::Rack(k, i, p) => Some(self.effects.racks[k][i].fx.params()[p]),
+        }
+    }
+
+    /// Swap effects `i` and `j` of rack `k`, their links going with them.
+    pub fn swap_fx(&mut self, k: usize, i: usize, j: usize) {
+        let n = self.effects.racks[k].len();
+        if i >= n || j >= n {
+            return;
+        }
+        self.effects.racks[k].swap(i, j);
+        for r in &mut self.matrix {
+            if let Some((rk, ri, p)) = rack_param(r.target).filter(|t| t.0 == k) {
+                let to = if ri == i { j } else if ri == j { i } else { ri };
+                r.target = rack_target(rk, to, p);
+            }
+        }
+    }
+
+    /// Take effect `i` out of rack `k`, with its links.
+    pub fn remove_fx(&mut self, k: usize, i: usize) {
+        if i >= self.effects.racks[k].len() {
+            return;
+        }
+        self.effects.racks[k].remove(i);
+        self.matrix.retain(|r| rack_param(r.target).is_none_or(|t| (t.0, t.1) != (k, i)));
+        for r in &mut self.matrix {
+            if let Some((rk, ri, p)) = rack_param(r.target).filter(|t| t.0 == k && t.1 > i) {
+                r.target = rack_target(rk, ri - 1, p);
+            }
+        }
     }
 
     /// A simple patch: one oscillator through one filter that `env_amount` of the second
@@ -1077,6 +1157,23 @@ impl Synthesiser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_to_a_rack_effect_follow_it_when_it_moves_and_go_with_it() {
+        let mut s = Synthesiser::default();
+        let fx = |k: &str| RackFx { on: true, fx: crate::fx::Builtin::new(k).unwrap() };
+        s.effects.racks[1] = vec![fx("Chorus"), fx("Delay"), fx("Phaser")];
+        assert!(s.connect(ModSource::Lfo(0), rack_target(1, 1, 8), 0.5).is_some());
+        assert!(s.connect(ModSource::Lfo(1), rack_target(1, 2, 0), 0.5).is_some());
+        assert!(s.connect(ModSource::Lfo(1), rack_target(2, 0, 0), 0.5).is_none(), "no effect there");
+        assert_eq!(s.target_name(rack_target(1, 1, 8)), "Bus 1 · Delay · Mix");
+        s.swap_fx(1, 0, 1);
+        assert_eq!(s.target_name(s.matrix[1].target), "Bus 1 · Delay · Mix");
+        s.remove_fx(1, 0);
+        assert_eq!(s.matrix.len(), 2, "the delay's link went with it");
+        assert_eq!(s.target_name(s.matrix[1].target), "Bus 1 · Phaser · Rate");
+        assert_eq!(rack_param(rack_target(2, 15, 255)), Some((2, 15, 255)));
+    }
 
     #[test]
     fn the_keyboard_transposes_then_holds_to_its_scale() {

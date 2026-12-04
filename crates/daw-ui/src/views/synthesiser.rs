@@ -69,12 +69,12 @@ impl State {
     }
 
     /// Link `source` to parameter `target`, or select the link already there.
-    pub fn synth_connect(&mut self, id: TrackId, source: ModSource, target: usize) {
-        if self.synthesiser(id).is_some_and(|s| s.matrix.iter().any(|r| r.source == source && r.target as usize == target)) {
+    pub fn synth_connect(&mut self, id: TrackId, source: ModSource, target: u16) {
+        if self.synthesiser(id).is_none_or(|s| s.target(target).is_none() || s.matrix.iter().any(|r| r.source == source && r.target == target)) {
             return;
         }
         self.change_synth(id, "Modulate", Gesture::Step, |s| {
-            s.connect(source, target as u16, DRAG_AMOUNT);
+            s.connect(source, target, DRAG_AMOUNT);
         });
     }
 }
@@ -91,10 +91,15 @@ fn gesture(d: &Drag) -> Gesture {
 /// A dial for parameter `index`, ringed by what moves it. Drop a source on it to link them.
 fn dial(syn: &Synthesiser, id: TrackId, index: usize, label: &'static str, color: Color) -> El {
     let p = Synthesiser::params()[index];
-    let value = syn.get(index).unwrap_or(p.default);
+    link_dial(syn, id, index as u16, p, syn.get(index).unwrap_or(p.default), label, color, move |x, v| x.set(index, v))
+}
+
+/// A dial for matrix target `target`, ringed by the links to it, that takes a dropped source.
+#[allow(clippy::too_many_arguments)]
+fn link_dial(syn: &Synthesiser, id: TrackId, target: u16, p: Param, value: f32, label: &'static str, color: Color, put: impl Fn(&mut Synthesiser, f32) + Clone + 'static) -> El {
     let norm = p.normalise(value);
     let bipolar = p.min < 0.0 && p.max > 0.0;
-    let rings: Vec<&Route> = syn.matrix.iter().filter(|r| r.on && r.target as usize == index).collect();
+    let rings: Vec<&Route> = syn.matrix.iter().filter(|r| r.on && r.target == target).collect();
     let mut sh = arc_in(norm, bipolar, color, if rings.is_empty() { 13.0 } else { 10.5 });
     for r in &rings {
         sh = mod_ring(sh, norm, r.amount, 0.0, r.source.bipolar() || r.bipolar, 14.6, source_color(r.source));
@@ -110,14 +115,15 @@ fn dial(syn: &Synthesiser, id: TrackId, index: usize, label: &'static str, color
         .child(text(label).font(TINY).color(FAINT()))
         .child(canvas(sh.view_box(32.0, 32.0)).size(32.0, 32.0))
         .child(text(p.format(value)).font(MONO).color(TEXT()));
-    let set = move |s: &mut State, v: f64, g: Gesture| s.change_synth(id, label, g, |x| x.set(index, p.denormalise(v as f32)));
-    crate::kit::drag_number(&format!("syn-{}-{index}", id.0), norm as f64, range, face, label, set)
+    let wheel_put = put.clone();
+    let set = move |s: &mut State, v: f64, g: Gesture| s.change_synth(id, label, g, |x| put(x, p.denormalise(v as f32)));
+    crate::kit::drag_number(&format!("syn-{}-{target}", id.0), norm as f64, range, face, label, set)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| {
             let to = (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0);
-            s.change_synth(id, label, Gesture::Step, |x| x.set(index, p.denormalise(to)));
+            s.change_synth(id, label, Gesture::Step, |x| wheel_put(x, p.denormalise(to)));
             true
         })
-        .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, index))
+        .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, target))
 }
 
 fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32; 3], color: Color, set: impl Fn(&mut State, i32, Gesture) + 'static) -> El {
@@ -493,8 +499,18 @@ fn source_menu(none: bool) -> PopupMenu {
     ModSource::all().iter().enumerate().fold(base, |m, (k, src)| m.item(PopupItem::new(format!("{k}"), src.label())))
 }
 
-fn target_menu(current: u16) -> PopupMenu {
-    Synthesiser::params().iter().enumerate().fold(PopupMenu::new(), |m, (k, p)| m.item(PopupItem::new(format!("{k}"), p.name).checked(k == current as usize)))
+fn target_menu(syn: &Synthesiser, current: u16) -> PopupMenu {
+    let mut menu = Synthesiser::params().iter().enumerate().fold(PopupMenu::new(), |m, (k, p)| m.item(PopupItem::new(format!("{k}"), p.name).checked(k == current as usize)));
+    for (k, rack) in syn.effects.racks.iter().enumerate() {
+        for (i, r) in rack.iter().enumerate() {
+            let sub = shown_params(&r.fx).into_iter().fold(PopupMenu::new(), |m, p| {
+                let t = rack_target(k, i, p);
+                m.item(PopupItem::new(format!("{t}"), r.fx.params()[p].name).checked(t == current))
+            });
+            menu = menu.submenu(format!("{} · {}", Bus::ALL[k].name(), r.fx.kind()), sub);
+        }
+    }
+    menu
 }
 
 fn matrix(syn: &Synthesiser, id: TrackId) -> El {
@@ -520,9 +536,10 @@ fn matrix(syn: &Synthesiser, id: TrackId) -> El {
         });
         let target_key = format!("syn-route-target-{k}");
         let anchor = target_key.clone();
-        let name = Synthesiser::params().get(r.target as usize).map_or("?", |p| p.name);
+        let name = syn.target_name(r.target);
+        let menu = target_menu(syn, r.target);
         let target = text_button(&target_key, &format!("{name} ▾"), None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-            tx.popup_menu(target_menu(r.target), &anchor, move |s: &mut State, picked, _| {
+            tx.popup_menu(menu.clone(), &anchor, move |s: &mut State, picked, _| {
                 if let Some(t) = picked.and_then(|p| p.parse::<u16>().ok()) {
                     set(s, "Target", Gesture::Step, Box::new(move |r| r.target = t));
                 }
@@ -692,11 +709,9 @@ fn rack_card(syn: &Synthesiser, id: TrackId, k: usize, chosen: Option<(usize, us
         let shift = move |by: isize| {
             move |s: &mut State| {
                 let to = i as isize + by;
-                s.change_rack(id, "Move effect", Gesture::Step, |e| {
-                    if to >= 0 && (to as usize) < e.racks[k].len() {
-                        e.racks[k].swap(i, to as usize);
-                    }
-                });
+                if to >= 0 {
+                    s.change_synth(id, "Move effect", Gesture::Step, |x| x.swap_fx(k, i, to as usize));
+                }
                 if s.synth_fx == Some((k, i)) && to >= 0 {
                     s.synth_fx = Some((k, to as usize));
                 }
@@ -705,11 +720,7 @@ fn rack_card(syn: &Synthesiser, id: TrackId, k: usize, chosen: Option<(usize, us
         let up = text_button(&format!("syn-rack-up-{k}-{i}"), "▲", None).on_press(shift(-1));
         let down = text_button(&format!("syn-rack-down-{k}-{i}"), "▼", None).on_press(shift(1));
         let remove = text_button(&format!("syn-rack-del-{k}-{i}"), "✕", None).on_press(move |s: &mut State| {
-            s.change_rack(id, "Remove effect", Gesture::Step, |e| {
-                if i < e.racks[k].len() {
-                    e.racks[k].remove(i);
-                }
-            });
+            s.change_synth(id, "Remove effect", Gesture::Step, |x| x.remove_fx(k, i));
             if s.synth_fx.is_some_and(|(rk, _)| rk == k) {
                 s.synth_fx = None;
             }
@@ -746,16 +757,17 @@ fn effects(s: &State, syn: &Synthesiser, id: TrackId) -> El {
             room if room > 0.0 => ((room - 40.0) / 68.0).floor().max(4.0) as usize,
             _ => 12,
         };
-        let knobs: Vec<El> = shown_params(&fx).into_iter().map(|p| {
-            let param = fx.params()[p];
-            plain_dial(format!("syn-rack-dial-{k}-{i}-{p}"), param, fx.get(p).unwrap_or(param.default), c, move |s: &mut State, v, g| {
-                s.change_rack(id, param.name, g, |e| {
-                    if let Some(r) = e.racks[k].get_mut(i) {
+        let knobs: Vec<El> = shown_params(&fx)
+            .into_iter()
+            .map(|p| {
+                let param = fx.params()[p];
+                link_dial(syn, id, rack_target(k, i, p), param, fx.get(p).unwrap_or(param.default), param.name, c, move |x, v| {
+                    if let Some(r) = x.effects.racks[k].get_mut(i) {
                         r.fx.set(p, v);
                     }
                 })
             })
-        }).collect();
+            .collect();
         let mut rows = Vec::new();
         let mut knobs = knobs.into_iter().peekable();
         while knobs.peek().is_some() {
@@ -785,7 +797,7 @@ pub fn view(s: &State, id: TrackId, syn: &Synthesiser) -> El {
             .child(row().gap(10.0).flex_wrap().child(sources_card(syn, id)).children((0..FILTERS).map(|k| filter_card(syn, id, k))))
             .child(modulation(s, syn, id)),
         SynthTab::Matrix => col().gap(10.0).child(matrix(syn, id)).child(modulation(s, syn, id)),
-        SynthTab::Effects => effects(s, syn, id),
+        SynthTab::Effects => col().gap(10.0).child(effects(s, syn, id)).child(modulation(s, syn, id)),
         SynthTab::Voicing => voicing(syn, id),
     };
     col().gap(10.0).min_w(0.0).child(tabs).child(body)
@@ -820,8 +832,8 @@ mod tests {
         let id = s.project.tracks[1].id;
         s.edit("Instrument", Edit::SetInstrument { id, instrument: Some(Box::new(Instrument::Synthesiser(Default::default()))) });
         let before = s.synthesiser(id).unwrap().matrix.len();
-        s.synth_connect(id, ModSource::Lfo(2), OSC_START + OSC_POSITION);
-        s.synth_connect(id, ModSource::Lfo(2), OSC_START + OSC_POSITION);
+        s.synth_connect(id, ModSource::Lfo(2), (OSC_START + OSC_POSITION) as u16);
+        s.synth_connect(id, ModSource::Lfo(2), (OSC_START + OSC_POSITION) as u16);
         let m = &s.synthesiser(id).unwrap().matrix;
         assert_eq!(m.len(), before + 1);
         assert_eq!(m.last().unwrap().amount, DRAG_AMOUNT);
