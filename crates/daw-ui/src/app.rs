@@ -1798,6 +1798,21 @@ pub fn run(options: Options) {
                 }
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
             }),
+            ("fx-eq-shapes", |s| {
+                use daw_core::fx::{EqBand, FilterShape};
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let mut fx = s.chain(Some(id)).to_vec();
+                if let Some(daw_core::fx::Builtin::Eq(e)) = fx[0].builtin.as_mut() {
+                    e.bands = [EqBand::default(); daw_core::fx::EQ_BANDS];
+                    e.bands[0] = EqBand { used: true, shape: FilterShape::FlatTilt, freq: 1000.0, gain_db: -6.0, ..EqBand::default() };
+                    e.bands[1] = EqBand { used: true, shape: FilterShape::LowShelf, freq: 120.0, gain_db: 6.0, slope: 48, ..EqBand::default() };
+                    e.bands[2] = EqBand { used: true, shape: FilterShape::HighCut, freq: 12_000.0, slope: daw_core::fx::BRICKWALL, q: 0.71, ..EqBand::default() };
+                    e.bands[3] = EqBand { used: true, shape: FilterShape::Bell, freq: 2500.0, gain_db: 3.0, q: 1.0, gain_q: true, ..EqBand::default() };
+                    s.eq_band = Some(3);
+                }
+                s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
+            }),
             ("fx-multiband-linear", |s| {
                 fx_scene(s);
                 let id = s.project.tracks[1].id;

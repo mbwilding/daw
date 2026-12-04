@@ -68,7 +68,7 @@ pub fn reverb_decay_curve(r: &Reverb, rate: f32, freqs: &[f32]) -> Vec<f32> {
 }
 
 fn post_band(b: &PostBand) -> EqBand {
-    EqBand { used: true, on: true, shape: b.shape, freq: b.freq, gain_db: b.gain_db, q: b.q, slope: b.slope, placement: b.placement, ..EqBand::default() }
+    EqBand { used: true, on: true, shape: b.shape, freq: b.freq, gain_db: b.gain_db, q: b.q, slope: if matches!(b.shape, FilterShape::LowCut | FilterShape::HighCut) { b.slope } else { 12 }, placement: b.placement, ..EqBand::default() }
 }
 
 /// The post EQ's response in dB at each of `freqs`, auto gain included.

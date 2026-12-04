@@ -175,10 +175,25 @@ pub enum FilterShape {
     Notch,
     BandPass,
     TiltShelf,
+    /// Tilts the whole spectrum about its frequency, by its gain from 20 Hz to 20 kHz.
+    FlatTilt,
+    /// Shifts the phase about its frequency and leaves the level alone.
+    AllPass,
 }
 
 impl FilterShape {
-    pub const ALL: [FilterShape; 8] = [FilterShape::Bell, FilterShape::LowShelf, FilterShape::LowCut, FilterShape::HighShelf, FilterShape::HighCut, FilterShape::Notch, FilterShape::BandPass, FilterShape::TiltShelf];
+    pub const ALL: [FilterShape; 10] = [
+        FilterShape::Bell,
+        FilterShape::LowShelf,
+        FilterShape::LowCut,
+        FilterShape::HighShelf,
+        FilterShape::HighCut,
+        FilterShape::Notch,
+        FilterShape::BandPass,
+        FilterShape::TiltShelf,
+        FilterShape::FlatTilt,
+        FilterShape::AllPass,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -190,21 +205,62 @@ impl FilterShape {
             FilterShape::Notch => "Notch",
             FilterShape::BandPass => "Band pass",
             FilterShape::TiltShelf => "Tilt shelf",
+            FilterShape::FlatTilt => "Flat tilt",
+            FilterShape::AllPass => "All pass",
         }
     }
 
     /// Whether the band's gain does anything.
     pub fn has_gain(self) -> bool {
-        matches!(self, FilterShape::Bell | FilterShape::LowShelf | FilterShape::HighShelf | FilterShape::TiltShelf)
+        matches!(self, FilterShape::Bell | FilterShape::LowShelf | FilterShape::HighShelf | FilterShape::TiltShelf | FilterShape::FlatTilt)
+    }
+
+    /// Whether its Q does anything.
+    pub fn has_q(self) -> bool {
+        self != FilterShape::FlatTilt
+    }
+
+    /// The slopes it can take, in dB per octave.
+    pub fn slopes(self) -> &'static [u8] {
+        match self {
+            FilterShape::LowCut | FilterShape::HighCut => &SLOPES,
+            FilterShape::LowShelf | FilterShape::HighShelf | FilterShape::TiltShelf => &SHELF_SLOPES,
+            _ => &[],
+        }
     }
 
     pub fn has_slope(self) -> bool {
-        matches!(self, FilterShape::LowCut | FilterShape::HighCut)
+        !self.slopes().is_empty()
     }
 }
 
+/// A cut as steep as it can be: an ideal step in natural and linear phase.
+pub const BRICKWALL: u8 = 255;
+
 /// Cut slopes in dB per octave.
-pub const SLOPES: [u8; 9] = [6, 12, 18, 24, 30, 36, 48, 72, 96];
+pub const SLOPES: [u8; 13] = [6, 12, 18, 24, 30, 36, 42, 48, 60, 72, 84, 96, BRICKWALL];
+
+/// Shelf slopes in dB per octave.
+pub const SHELF_SLOPES: [u8; 6] = [6, 12, 18, 24, 36, 48];
+
+pub fn slope_name(slope: u8) -> &'static str {
+    match slope {
+        6 => "6 dB/oct",
+        12 => "12 dB/oct",
+        18 => "18 dB/oct",
+        24 => "24 dB/oct",
+        30 => "30 dB/oct",
+        36 => "36 dB/oct",
+        42 => "42 dB/oct",
+        48 => "48 dB/oct",
+        60 => "60 dB/oct",
+        72 => "72 dB/oct",
+        84 => "84 dB/oct",
+        96 => "96 dB/oct",
+        BRICKWALL => "Brickwall",
+        _ => "Other slope",
+    }
+}
 
 /// Bands that are saved only when placed, keyed by their index.
 trait Slot: Copy + Default {
@@ -275,6 +331,16 @@ pub struct EqBand {
     /// A dynamic band works on each frequency within it on its own, so only the loud ones move.
     #[serde(default, skip_serializing_if = "is_false")]
     pub spectral: bool,
+    /// A bell narrows as its gain grows and widens as it shrinks, as on an analogue desk.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gain_q: bool,
+}
+
+impl EqBand {
+    /// The Q it plays with at `gain_db`.
+    pub fn q_at(&self, gain_db: f32) -> f32 {
+        if self.gain_q && self.shape == FilterShape::Bell { self.q * (0.4 + gain_db.abs() / 12.0).clamp(0.4, 2.0) } else { self.q }
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -316,6 +382,7 @@ impl Default for EqBand {
             keyed: false,
             solo: false,
             spectral: false,
+            gain_q: false,
         }
     }
 }

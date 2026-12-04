@@ -66,6 +66,17 @@ impl Biquad {
         self.active = true;
     }
 
+    /// The bilinear transform of (b0 + b1 s + b2 s²) / (a0 + a1 s + a2 s²), s normalised to
+    /// `freq`, where it is exact.
+    pub fn set_analog(&mut self, num: [f32; 3], den: [f32; 3], freq: f32, rate: f32) {
+        let k = (PI * freq.min(rate * 0.49) / rate).tan();
+        let z = |c: [f32; 3]| [c[0] * k * k + c[1] * k + c[2], 2.0 * (c[0] * k * k - c[2]), c[0] * k * k - c[1] * k + c[2]];
+        let (n, d) = (z(num), z(den));
+        self.b = [n[0] / d[0], n[1] / d[0], n[2] / d[0]];
+        self.a = [d[1] / d[0], d[2] / d[0]];
+        self.active = true;
+    }
+
     pub fn reset(&mut self) {
         self.z = [[0.0; 2]; 2];
     }
@@ -122,8 +133,15 @@ impl BandFilter {
         let b = &EqBand { gain_db, ..*b };
         let old = self.count;
         let s = &mut self.sections;
+        let steep = b.slope != 12;
         self.count = match b.shape {
-            FilterShape::Bell => single(s, Shape::Bell, b, rate),
+            FilterShape::Bell => {
+                s[0].set(Shape::Bell, b.freq, b.q_at(gain_db), b.gain_db, rate);
+                1
+            }
+            FilterShape::LowShelf | FilterShape::HighShelf | FilterShape::TiltShelf if steep => from_analog(s, b, rate),
+            FilterShape::FlatTilt => from_analog(s, b, rate),
+            FilterShape::AllPass => single(s, Shape::AllPass, b, rate),
             FilterShape::LowShelf => single(s, Shape::LowShelf, b, rate),
             FilterShape::HighShelf => single(s, Shape::HighShelf, b, rate),
             FilterShape::Notch => single(s, Shape::Notch, b, rate),
@@ -184,9 +202,19 @@ fn single(s: &mut [Biquad; SECTIONS], shape: Shape, b: &EqBand, rate: f32) -> us
     1
 }
 
+/// The analogue design brought over section by section, each exact at its own frequency.
+fn from_analog(s: &mut [Biquad; SECTIONS], b: &EqBand, rate: f32) -> usize {
+    let (sections, n) = crate::analog::sections_to(b, b.gain_db, rate * 0.45);
+    let n = n.min(SECTIONS);
+    for (d, a) in s.iter_mut().zip(&sections[..n]) {
+        d.set_analog(a.num, a.den, a.freq, rate);
+    }
+    n
+}
+
 /// A Butterworth cut of `slope / 6` orders. Q above 0.71 adds resonance at the corner.
 fn cut(s: &mut [Biquad; SECTIONS], two: Shape, one: Shape, b: &EqBand, rate: f32) -> usize {
-    let order = (b.slope as usize / 6).clamp(1, 2 * SECTIONS - 1);
+    let order = if b.slope == daw_core::fx::BRICKWALL { 2 * SECTIONS } else { (b.slope as usize / 6).clamp(1, 2 * SECTIONS) };
     let pairs = order / 2;
     let mut n = 0;
     if order % 2 == 1 {
