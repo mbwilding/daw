@@ -2,7 +2,7 @@
 //! to move it (Shift for fine), scroll to change its Q, right-click for its shape, slope and
 //! stereo placement.
 
-use super::fxkit::{self, CHANGE_DB, H, band_act, band_act_label, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, picker, read, ring, second, switches, toggle, unlisten, x_freq};
+use super::fxkit::{self, CHANGE_DB, band_act, band_act_label, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, picker, read, ring, second, switches, toggle, unlisten, x_freq};
 use crate::app::State;
 use crate::kit::{Axis, Gesture};
 use crate::theme::*;
@@ -411,7 +411,7 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let [w, _] = s.lives.fx_size.get();
-    let h = H;
+    let h = fxkit::display_h(s);
     let range = s.eq_range;
     let selected = s.eq_band.filter(|&i| e.bands[i].used);
     let layers = vec![
@@ -437,7 +437,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         let over = read::<Eq>(s, owner, slot).and_then(|e| hit(&e, p.x, p.y, p.w, p.h, s.eq_range));
         if over.is_some() { Cursor::Grab } else { Cursor::Default }
     });
-    editor(shown, eq_bar(s, owner, slot, e), band_panel(s, owner, slot, e))
+    editor(s, owner, slot, shown, eq_bar(s, owner, slot, e), band_panel(s, owner, slot, e))
 }
 
 #[cfg(test)]

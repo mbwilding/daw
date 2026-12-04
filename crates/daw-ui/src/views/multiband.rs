@@ -3,7 +3,7 @@
 //! range, drag its edges to resize, right-click to compress or expand, scroll to widen it, and
 //! hold Alt to listen to it.
 
-use super::fxkit::{self, CHANGE_DB, H, Part, band_act, band_act_label, band_color, band_head, band_menu, bar, change, change_bars, change_y, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, read, region_drag, region_hit, region_shape, second, switches, toggle, unlisten, x_freq};
+use super::fxkit::{self, CHANGE_DB, Part, band_act, band_act_label, band_color, band_head, band_menu, bar, change, change_bars, change_y, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, read, region_drag, region_hit, region_shape, second, switches, toggle, unlisten, x_freq};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -255,7 +255,7 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
     let [w, _] = s.lives.fx_size.get();
-    let h = H;
+    let h = fxkit::display_h(s);
     let selected = s.mb_band.filter(|&i| m.bands[i].used);
     let mut layers: Vec<El> = m.bands.iter().enumerate().filter(|(_, b)| b.used && b.on).flat_map(|(i, b)| change_bars(s, i, freq_x(b.low, w), freq_x(b.high, w), h, band_color(i))).collect();
     layers.push(canvas(regions(m, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h));
@@ -274,5 +274,5 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
         })
         .cursor(s.mb_grab.map(|g| g.part.cursor(true)).or(s.hovered("multiband")).unwrap_or(Cursor::Default));
     let shown = crate::cursor::hover(shown, "multiband", move |s, p| read::<Multiband>(s, owner, slot).and_then(|m| hit(&m, s.mb_band, p.x, p.w)).map_or(Cursor::Default, |(_, part)| part.cursor(false)));
-    editor(shown, mb_bar(s, owner, slot, m), band_panel(s, owner, slot, m))
+    editor(s, owner, slot, shown, mb_bar(s, owner, slot, m), band_panel(s, owner, slot, m))
 }

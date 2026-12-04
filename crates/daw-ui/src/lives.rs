@@ -26,6 +26,8 @@ pub struct Lives {
     /// The analyser's spectrum area, so its bars fill it.
     pub spectrum_size: Cell<[f32; 2]>,
     pub fx_size: Cell<[f32; 2]>,
+    /// The room the effect editor has, so its display can take what the controls leave.
+    pub fx_room: Cell<[f32; 2]>,
     /// The watched effect's output spectrum as [`CURVE`] heights, four to a slot, and its gain
     /// changes down and up.
     pub fx_curve: [Live<[f32; 4]>; CURVE / 4],
@@ -95,6 +97,7 @@ impl Lives {
             piano_size: Cell::new([900.0, 160.0]),
             spectrum_size: Cell::new([900.0, 150.0]),
             fx_size: Cell::new([1000.0, 196.0]),
+            fx_room: Cell::new([0.0; 2]),
             fx_curve: std::array::from_fn(|_| Live::new([0.0; 4])),
             fx_held: RefCell::new([0.0; CURVE]),
             fx_down: (0..daw_dsp::METERS).map(|_| Level::default()).collect(),

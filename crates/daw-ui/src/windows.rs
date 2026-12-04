@@ -319,6 +319,9 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
     if let Some(size) = cx.layout_size("fx-display") {
         s.lives.fx_size.set(size);
     }
+    if let Some(size) = cx.layout_size("fx-editor") {
+        s.lives.fx_room.set(size);
+    }
     let body = match p {
         Panel::Mixer => mixer::view(s, mixer::Geo::fit(cx.layout_size("mixer"), cx.layout_size("fader-well").map(|[_, h]| h - 16.0), s.project.tracks.len())),
         other => dock::body(s, other, mixer::Geo::fit(None, None, s.project.tracks.len())),

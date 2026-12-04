@@ -436,7 +436,14 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let Some(f) = s.chain(owner).get(k) else { return el() };
     s.lives.fx_graph.set([0.0, -60.0, 0.0]);
     let body = match &f.builtin {
-        None => plugin_body(s, owner, k, f),
+        None => {
+            let title = row()
+                .gap(8.0)
+                .center_y()
+                .child(text(f.name.clone()).font(NAME).color(if f.bypass { FAINT() } else { TEXT() }))
+                .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())));
+            col().gap(8.0).child(title).child(plugin_body(s, owner, k, f))
+        }
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
         Some(Builtin::Multiband(m)) => super::multiband::view(s, owner, k, m),
         Some(b @ (Builtin::Compressor(_) | Builtin::Gate(_) | Builtin::Limiter(_))) => super::dynamics::view(s, owner, k, b),
@@ -445,12 +452,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(b @ Builtin::Reverb(_)) => super::space::reverb(s, owner, k, b),
         Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
     };
-    let title = row()
-        .gap(8.0)
-        .center_y()
-        .child(text(f.name.clone()).font(NAME).color(if f.bypass { FAINT() } else { TEXT() }))
-        .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())));
-    col().grow(1.0).min_w(0.0).min_h(0.0).gap(8.0).child(title).child(col().key("fx-editor").grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body))
+    col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)
 }
 
 pub fn panel(s: &State) -> El {

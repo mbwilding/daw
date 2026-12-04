@@ -2,7 +2,7 @@
 //! and its gain change as it happens. Drag the band to move it and set the range, or its edges to
 //! resize it; scroll to widen it; hold Alt to hear what it takes out.
 
-use super::fxkit::{self, CHANGE_DB, H, Part, bar, change, change_bars, change_y, controls, display, editor, freq_x, grab, knob_group, listen, listening, picker, read, region_drag, region_hit, region_shape, second, toggle, unlisten};
+use super::fxkit::{self, CHANGE_DB, Part, bar, change, change_bars, change_y, controls, display, editor, freq_x, grab, knob_group, listen, listening, picker, read, region_drag, region_hit, region_shape, second, toggle, unlisten};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -99,11 +99,12 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let [w, _] = s.lives.fx_size.get();
+    let h = fxkit::display_h(s);
     let (lo, hi) = (freq_x(d.low_hz, w), freq_x(d.high_hz, w));
-    let mut layers: Vec<El> = change_bars(s, 0, lo, hi, H, AMBER()).into();
-    let region = region_shape(Shape::new(), d.low_hz, d.high_hz, change_y(-d.range_db, H), AMBER(), true, [w, H]);
-    layers.push(canvas(region.view_box(w, H)).absolute(0.0, 0.0).size(w, H));
-    let shown = display(s, "fx-display", [w, H], CHANGE_DB, 6.0, layers)
+    let mut layers: Vec<El> = change_bars(s, 0, lo, hi, h, AMBER()).into();
+    let region = region_shape(Shape::new(), d.low_hz, d.high_hz, change_y(-d.range_db, h), AMBER(), true, [w, h]);
+    layers.push(canvas(region.view_box(w, h)).absolute(0.0, 0.0).size(w, h));
+    let shown = display(s, "fx-display", [w, h], CHANGE_DB, 6.0, layers)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .focusable(true)
@@ -113,12 +114,13 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let shown = crate::cursor::hover(shown, "deesser", move |s, p| {
         read::<DeEsser>(s, owner, slot).and_then(|d| region_hit(d.low_hz, d.high_hz, p.x, p.w)).map_or(Cursor::Default, |part| part.cursor(false))
     });
-    editor(shown, deess_bar(owner, slot, d), controls_for(owner, slot, d))
+    editor(s, owner, slot, shown, deess_bar(owner, slot, d), controls_for(owner, slot, d))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::fxkit::H;
 
     #[test]
     fn dragging_the_band_moves_it_and_sets_its_range() {

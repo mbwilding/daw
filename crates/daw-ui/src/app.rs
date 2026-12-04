@@ -1187,6 +1187,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(size) = cx.layout_size("fx-display") {
         s.lives.fx_size.set(size);
     }
+    if let Some(size) = cx.layout_size("fx-editor") {
+        s.lives.fx_room.set(size);
+    }
     let sizes = views::Sizes {
         toolbar: cx.layout_size("toolbar").map(|[w, _]| w).unwrap_or(1440.0),
         arrange_h: cx.layout_size("arrange").map(|[_, h]| h).unwrap_or(560.0),
@@ -1208,7 +1211,6 @@ fn builtin_scene(s: &mut State, kind: &str) {
     s.selected = Some(id);
     s.add_fx(Some(id), kind);
     s.dock = Dock::Fx;
-    s.settings.sizes.dock.insert(Dock::Fx, 520.0);
     s.fx_focus = Some(0);
     for k in 0..200 {
         let t = k as f32 / 20.0;
@@ -1248,7 +1250,6 @@ fn fx_scene(s: &mut State) {
     fx[2].bypass = true;
     s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx });
     s.dock = Dock::Fx;
-    s.settings.sizes.dock.insert(Dock::Fx, 520.0);
     s.fx_focus = Some(0);
     s.eq_band = Some(2);
     let n = daw_engine::WATCH_BANDS;

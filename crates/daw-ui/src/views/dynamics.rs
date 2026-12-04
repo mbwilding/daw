@@ -1,7 +1,7 @@
 //! Graphical editors for the compressor, gate, limiter and saturation: a transfer curve to
 //! drag, a scrolling history of level and gain reduction (or the shaped wave), and knobs.
 
-use super::fxkit::{H, bar, change, circle, controls, editor, group, grab, knob_group, knob_row, picker, ring, toggle, under, well};
+use super::fxkit::{bar, change, circle, controls, editor, group, grab, knob_group, knob_row, picker, ring, toggle, under, well};
 use crate::app::State;
 use crate::kit::{Gesture, stat};
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
@@ -9,7 +9,7 @@ use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, Compressor, CompressorStyle, Dither, DynamicsMode, Gate, Limiter, LimiterStyle, Oversampling, Placement};
 use daw_dsp::detect::Curve;
-use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, col, el, row, text};
+use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms, Tx, WheelEvent, canvas, el, row, text};
 
 thread_local! {
     static INPUT: ShaderSpec = ShaderSpec::new(include_str!("spectrum.wgsl"));
@@ -125,8 +125,8 @@ fn transfer_apply(b: &mut Builtin, _: u8, _: [f32; 2], [dx, dy]: [f32; 2], [side
     }
 }
 
-fn history_y(db: f32) -> f32 {
-    H * (1.0 - ((db + HISTORY_DB) / HISTORY_DB).clamp(0.0, 1.0))
+fn history_y(db: f32, h: f32) -> f32 {
+    h * (1.0 - ((db + HISTORY_DB) / HISTORY_DB).clamp(0.0, 1.0))
 }
 
 fn history_hit(_: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<u8> {
@@ -134,8 +134,8 @@ fn history_hit(_: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<u8> {
 }
 
 /// Drag the threshold line up and down, or for the limiter, where limiting starts.
-fn history_apply(b: &mut Builtin, _: u8, _: [f32; 2], [_, dy]: [f32; 2], _: [f32; 2], _: bool) {
-    let by = dy / H * HISTORY_DB;
+fn history_apply(b: &mut Builtin, _: u8, _: [f32; 2], [_, dy]: [f32; 2], [_, h]: [f32; 2], _: bool) {
+    let by = dy / h.max(1.0) * HISTORY_DB;
     match b {
         Builtin::Compressor(c) => c.threshold_db = (c.threshold_db - by).clamp(-60.0, 0.0),
         Builtin::Gate(g) => g.threshold_db = (g.threshold_db - by).clamp(-80.0, 0.0),
@@ -146,36 +146,38 @@ fn history_apply(b: &mut Builtin, _: u8, _: [f32; 2], [_, dy]: [f32; 2], _: [f32
 
 fn history(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
     let w = s.lives.fx_size.get()[0].max(120.0);
+    let h = super::fxkit::display_h(s);
     let input = s.lives.fx_history.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
     let reduction = s.lives.fx_reduction.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
     let mut grid = Shape::new();
     let mut labels = Vec::new();
     for db in [-12.0, -24.0, -36.0, -48.0] {
-        grid = grid.rect([0.0, history_y(db), w, 1.0], fg(0.04));
-        labels.push(text(format!("−{:.0}", -db)).font(SCALE).color(GHOST()).absolute(w - 20.0, history_y(db) + 2.0));
+        grid = grid.rect([0.0, history_y(db, h), w, 1.0], fg(0.04));
+        labels.push(text(format!("−{:.0}", -db)).font(SCALE).color(GHOST()).absolute(w - 20.0, history_y(db, h) + 2.0));
     }
-    let line = history_y(corner(b));
+    let line = history_y(corner(b), h);
     grid = grid.rect([0.0, line, w, 1.5], AMBER().alpha(0.8));
     let name = if matches!(b, Builtin::Limiter(_)) { "Limits from" } else { "Threshold" };
     labels.push(text(format!("{name} {:.1} dB", corner(b)).replace('-', "−")).font(SCALE).color(AMBER_TEXT()).absolute(8.0, (line - 14.0).max(2.0)));
-    labels.push(text(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB")).font(SCALE).color(GHOST()).absolute(8.0, H - 14.0));
-    well("fx-display")
+    labels.push(text(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB")).font(SCALE).color(GHOST()).absolute(8.0, h - 14.0));
+    well("fx-display", h)
         .grow(1.0)
         .min_w(0.0)
-        .child(el().absolute(0.0, 0.0).size(w, H).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(INPUT.with(|s| s.clone())).uniforms(input)))
-        .child(el().absolute(0.0, 0.0).size(w, H).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(REDUCTION.with(|s| s.clone())).uniforms(reduction)))
-        .child(canvas(grid.view_box(w, H)).absolute(0.0, 0.0).size(w, H))
+        .child(el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(INPUT.with(|s| s.clone())).uniforms(input)))
+        .child(el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(REDUCTION.with(|s| s.clone())).uniforms(reduction)))
+        .child(canvas(grid.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
         .children(labels)
         .cursor(Cursor::ResizeNs)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Threshold", history_hit, history_apply))
 }
 
 fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
-    s.lives.fx_graph.set([H, lowest(b), pre_gain(b)]);
+    let h = super::fxkit::display_h(s);
+    s.lives.fx_graph.set([h, lowest(b), pre_gain(b)]);
     let dot = el().absolute(-4.5, -4.5).size(9.0, 9.0).radius(4.5).fill(TEXT()).border(1.5, CYAN()).live_offset(&s.lives.fx_dot);
-    well("fx-transfer")
-        .w(H)
-        .child(canvas(transfer_shape(b, H).view_box(H, H)).absolute(0.0, 0.0).size(H, H))
+    well("fx-transfer", h)
+        .w(h)
+        .child(canvas(transfer_shape(b, h).view_box(h, h)).absolute(0.0, 0.0).size(h, h))
         .child(dot)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Transfer curve", transfer_hit, transfer_apply))
@@ -268,14 +270,15 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         Builtin::Compressor(c) => compressor_controls(s, b, c, owner, slot),
         Builtin::Gate(g) => gate_controls(s, b, g, owner, slot),
         Builtin::Limiter(l) => limiter_controls(s, b, l, owner, slot),
-        _ => return col().grow(1.0).min_w(0.0).gap(10.0).child(top).child(knob_row(s, b, owner, slot, "")),
+        _ => (bar([], []), knob_row(s, b, owner, slot)),
     };
-    editor(top, strip, cards)
+    editor(s, owner, slot, top, strip, cards)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::fxkit::H;
 
     #[test]
     fn dragging_the_curve_moves_threshold_and_ratio_within_range() {

@@ -14,15 +14,31 @@ use rune_ui::{Color, Cursor, Drag, El, ElementShader, Mods, Phase, PopupItem, Po
 /// The gain change meters' full scale, in dB.
 pub const CHANGE_DB: f32 = 24.0;
 
-/// How tall the editors' displays are.
+/// How tall the editors' displays are before the editor has been laid out.
 pub const H: f32 = 196.0;
+/// The least a display shrinks to before the editor scrolls instead.
+const MIN_H: f32 = 110.0;
+/// The title row, with the editor's modes beside its name.
+const HEAD_H: f32 = 34.0;
+/// The row of cards under the display.
+const CARDS_H: f32 = 140.0;
+const GAP: f32 = 8.0;
 
 /// Widths every editor shares, so controls line up from card to card and editor to editor.
 const DIAL_W: f32 = 60.0;
 const PICK_W: f32 = 132.0;
 const SWITCH_W: f32 = 92.0;
-/// The least height of a card's contents: three pickers stacked, or a row of dials.
+/// The height of a card's contents: three pickers stacked, or a row of dials.
 const CARD_H: f32 = 100.0;
+
+/// How tall the display is: whatever the title and the cards leave of the editor's room, the
+/// way a plugin's window gives its spare height to its graph.
+pub fn display_h(s: &State) -> f32 {
+    match s.lives.fx_room.get()[1] {
+        room if room > 0.0 => (room - HEAD_H - CARDS_H - 2.0 * GAP).max(MIN_H).floor(),
+        _ => H,
+    }
+}
 
 /// One kind of built-in's settings, read from and written to a [`Builtin`].
 pub trait Settings: Copy + 'static {
@@ -274,7 +290,7 @@ pub fn phase_pickers<T: Copy + PartialEq + 'static>(
 
 /// The bar under a display: how the effect works on the left, its sidechain key on the right.
 pub fn bar(left: impl IntoIterator<Item = El>, right: impl IntoIterator<Item = El>) -> El {
-    row().w_full().gap(6.0).center_y().flex_wrap().children(left).child(el().grow(1.0)).children(right)
+    row().grow(1.0).min_w(0.0).gap(6.0).center_y().children(left).child(el().grow(1.0)).children(right)
 }
 
 /// A card of controls, titled.
@@ -285,29 +301,39 @@ pub fn group(title: &str, children: impl IntoIterator<Item = El>) -> El {
 fn card(title: El, children: impl IntoIterator<Item = El>) -> El {
     col()
         .grow(1.0)
-        .gap(8.0)
+        .h(CARDS_H)
+        .gap(6.0)
         .px(8.0)
-        .py(10.0)
+        .py(8.0)
         .radius(10.0)
         .fill(fg(0.025))
         .border(1.0, fg(0.06))
-        .child(row().w_full().h(22.0).center_y().child(title))
-        .child(row().gap(2.0).min_h(CARD_H).items_start().justify_center().children(children))
+        .child(row().w_full().h(18.0).center_y().child(title))
+        .child(row().gap(2.0).h(CARD_H).items_start().justify_center().children(children))
 }
 
-/// The cards under an editor's bar, wrapping onto more rows when narrow.
+/// The cards under an editor's display, on one row that scrolls sideways when too narrow.
 pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
-    row().w_full().gap(8.0).flex_wrap().children(groups)
+    row().key("fx-cards").w_full().h(CARDS_H).scroll_x().child(row().w_full().h(CARDS_H).gap(GAP).children(groups))
 }
 
-/// What a display, its bar and its cards make together.
-pub fn editor(display: El, bar: El, cards: El) -> El {
-    col().grow(1.0).min_w(0.0).gap(8.0).child(display).child(bar).child(cards)
+/// An editor: its name with its modes beside it, the display taking the spare height, and its
+/// cards along the bottom.
+pub fn editor(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: El, cards: El) -> El {
+    let (name, bypass) = s.chain(owner).get(slot).map_or((String::new(), false), |f| (f.name.clone(), f.bypass));
+    let head = row()
+        .h(HEAD_H)
+        .gap(16.0)
+        .center_y()
+        .child(text(name).font(NAME).color(if bypass { FAINT() } else { TEXT() }))
+        .children(bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
+        .child(bar);
+    col().grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(cards)
 }
 
 /// A card standing in for the selected band's while none is, saying how to work the display.
 pub fn no_band(what: &str) -> El {
-    group("No band selected", [hint(what).max_w(520.0)])
+    group("No band selected", [hint(what).max_w(380.0)])
 }
 
 /// Quiet text saying what dragging and clicking does.
@@ -336,17 +362,17 @@ pub fn knob_group(title: &str, owner: Option<TrackId>, slot: usize, b: &Builtin,
 }
 
 /// Every dial of a simple effect in one card, its sidechain picker if it takes one, and a hint.
-pub fn knob_row(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, hint_text: &str) -> El {
+pub fn knob_row(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
     let key = match owner {
         Some(id) if b.keyable() => Some(group("Key", [key_button(s, id, slot)])),
         _ => None,
     };
-    controls(std::iter::once(knob_group(b.kind(), owner, slot, b, 0..b.params().len())).chain(key).chain([hint(hint_text)]))
+    controls(std::iter::once(knob_group(b.kind(), owner, slot, b, 0..b.params().len())).chain(key))
 }
 
 /// A dark rounded panel for a display, keyed so its size can be measured.
-pub fn well(key: &str) -> El {
-    el().key(key).h(H).radius(10.0).clip_rounded(10.0).fill(WELL().alpha(0.9)).border(1.0, fg(0.06))
+pub fn well(key: &str, h: f32) -> El {
+    el().key(key).h(h).radius(10.0).clip_rounded(10.0).fill(WELL().alpha(0.9)).border(1.0, fg(0.06))
 }
 
 /// A band of an EQ or a multiband: the switches every band has.

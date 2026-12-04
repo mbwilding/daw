@@ -3,7 +3,7 @@
 //! them. Double-click to split a band, drag a crossover to move it, right-click for a style,
 //! scroll for drive and hold Alt to listen to one band.
 
-use super::fxkit::{self, H, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, group, knob_group, listen, listening, picker, read, ring, second, unlisten, well};
+use super::fxkit::{self, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, group, knob_group, listen, listening, picker, read, ring, second, unlisten, well};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -276,7 +276,7 @@ const HINT: &str = "Double-click to split a band · drag a band up and down for 
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
     let [w, _] = s.lives.fx_size.get();
-    let h = H;
+    let h = fxkit::display_h(s);
     let selected = s.sat_band.filter(|&i| i < SAT_BANDS && m.bands[i].used);
     let shown_band = selected.unwrap_or_else(|| m.spans().0[0].0);
     let mut layers = vec![canvas(bands_shape(m, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
@@ -304,9 +304,9 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> E
         Some(_) => Cursor::ResizeNs,
         None => Cursor::Default,
     });
-    let curve = well("fx-transfer")
-        .w(H)
-        .child(canvas(curve_shape(m, shown_band, H).view_box(H, H)).absolute(0.0, 0.0).size(H, H))
+    let curve = well("fx-transfer", h)
+        .w(h)
+        .child(canvas(curve_shape(m, shown_band, h).view_box(h, h)).absolute(0.0, 0.0).size(h, h))
         .child(text(m.bands[shown_band].style.name()).font(SCALE).color(GHOST()).absolute(8.0, 4.0))
         .cursor(Cursor::ResizeNs)
         .help("The selected band's curve: drag up and down for its drive")
@@ -331,7 +331,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> E
             }
         });
     let top = row().gap(12.0).child(curve).child(shown.grow(1.0).min_w(0.0));
-    editor(top, sat_bar(owner, slot, m), band_panel(s, owner, slot, m))
+    editor(s, owner, slot, top, sat_bar(owner, slot, m), band_panel(s, owner, slot, m))
 }
 
 #[cfg(test)]
