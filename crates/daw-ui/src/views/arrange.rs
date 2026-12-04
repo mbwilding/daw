@@ -883,7 +883,7 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
         {
             let mut one = item.clone();
             one.active_take = k;
-            let key = (vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames());
+            let key = (vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), one.warp().map_or(0, |w| w.key()));
             strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, move || canvas(waveform(&clip.peaks, clip.rate, &one, span, vw, lane_h, tone)).absolute(a, 0.0).size(vw, lane_h)));
         }
         strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(a + 4.0, 0.0));
