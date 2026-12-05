@@ -43,6 +43,7 @@ pub mod modulation;
 pub mod motion;
 pub mod sweep;
 pub mod reverb;
+pub mod rigs;
 pub mod synthesiser;
 pub mod saturation;
 pub mod strip;

@@ -454,9 +454,16 @@ pub fn panel(s: &State) -> El {
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
     let name = owner.and_then(|id| s.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
     let header = col()
-        .w(132.0)
+        .w(if s.rig_naming.is_some() { 300.0 } else { 132.0 })
         .gap(4.0)
-        .child(crate::kit::caption(&format!("FX · {name}")))
+        .child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(crate::kit::caption(&format!("FX · {name}")).grow(1.0).min_w(0.0))
+                .child(text_button("fx-rigs", "Rigs", Some(AMBER())).help("Load a whole rig in place of this chain, or keep this one as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx))),
+        )
+        .children(super::rigs::naming(s))
         .child(
             row()
                 .gap(6.0)

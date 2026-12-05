@@ -482,3 +482,37 @@ fn taps() -> Bank {
     .map(|(n, taps, main_on)| (n, Content::DelayTaps(Taps { taps, main_on })))
     .collect()
 }
+
+fn slot(b: Builtin) -> crate::FxSlot {
+    crate::FxSlot::builtin(b)
+}
+
+/// The starter rigs: whole chains, graph and all, to build guitar and bass sounds from. Their
+/// amps play no capture until one is loaded.
+pub fn rigs() -> Vec<(&'static str, Vec<crate::FxSlot>)> {
+    use crate::flow::{From, branch, insert, set_gain};
+    let (a, c, d, r) = (Amp::default(), Cab::default(), Delay::default(), Reverb::default());
+    let gate = || slot(Builtin::Gate(Gate { threshold_db: -55.0, ..Gate::default() }));
+    let room = |mix: f32| slot(Builtin::Reverb(Reverb { space: 1.2, predelay_ms: 15.0, mix, ..r }));
+    let clean = vec![
+        slot(Builtin::Compressor(Compressor { threshold_db: -24.0, ratio: 3.0, ..Compressor::default() })),
+        slot(Builtin::Amp(Amp { treble_db: 1.5, ..a })),
+        slot(Builtin::Cab(Cab { speaker: Speaker::AmericanAlnico, closed: false, distance: 6.0, room: 0.15, ..c })),
+        slot(Builtin::Chorus(Chorus { mix: 0.25, ..Chorus::default() })),
+        room(0.2),
+    ];
+    let crunch = vec![gate(), slot(Builtin::Amp(Amp { input_db: 6.0, bass_db: -2.0, mid_db: 3.0, ..a })), slot(Builtin::Cab(Cab { speaker: Speaker::British25, position: 0.35, ..c })), slot(Builtin::Delay(Delay { sync: false, time_ms: 120.0, feedback: 0.12, mix: 0.18, ..d }))];
+    let mut lead = vec![gate(), slot(Builtin::Amp(Amp { input_db: 10.0, mid_db: 2.0, presence_db: 2.0, gate_db: -65.0, ..a })), slot(Builtin::Cab(Cab { speaker: Speaker::British30, position: 0.2, ..c }))];
+    let echo = branch(&mut lead, From::Slot(2), slot(Builtin::Delay(Delay { beats: 0.75, feedback: 0.35, mix: 1.0, ..d })));
+    insert(&mut lead, From::Slot(echo), None, slot(Builtin::Reverb(Reverb { style: ReverbStyle::Hall, space: 2.5, predelay_ms: 30.0, mix: 1.0, ..r })));
+    set_gain(&mut lead, From::Slot(2), echo, -9.0);
+    let mut bass = vec![slot(Builtin::Compressor(Compressor { threshold_db: -20.0, ratio: 4.0, ..Compressor::default() })), slot(Builtin::Amp(Amp { input_db: 4.0, bass_db: 2.0, mid_db: -2.0, ..a })), slot(Builtin::Cab(Cab { speaker: Speaker::Bass410, mic: Mic::BigDynamic, low_cut: 25.0, high_cut: 9000.0, ..c }))];
+    let di = branch(&mut bass, From::Slot(0), slot(Builtin::Eq(eq_of(&[cut(FilterShape::HighCut, 5000.0, 12), band(FilterShape::Bell, 80.0, 2.0, 0.8)]))));
+    set_gain(&mut bass, From::Slot(0), di, -4.0);
+    let big = vec![
+        slot(Builtin::Compressor(Compressor { threshold_db: -22.0, ratio: 5.0, ..Compressor::default() })),
+        slot(Builtin::Amp(Amp { input_db: 8.0, depth_db: 3.0, mid_db: 2.0, ..a })),
+        slot(Builtin::Cab(Cab { speaker: Speaker::Bass810, mic: Mic::BigDynamic, distance: 5.0, low_cut: 30.0, high_cut: 7000.0, ..c })),
+    ];
+    vec![("Guitar · Clean", clean), ("Guitar · Crunch", crunch), ("Guitar · Lead, wet beside dry", lead), ("Bass · DI beside the amp", bass), ("Bass · Big 8x10", big)]
+}

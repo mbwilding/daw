@@ -421,7 +421,8 @@ An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, 
 * Cab makes its own response, with no impulse file: a speaker voicing (resonance, cone breakup, horn), a closed or open back, a mic type, and the mic's position, distance and angle, plus a room mic. The response is made minimum phase and played with no latency. It also plays an IR file.
 * Over MCP, `fx_graph` shows and rewires a chain and loads captures and IRs, and `add_effect` places a block on a cable or a path of its own.
 * A model made at another rate runs at its own rate through a windowed sinc bridge, its delay reported for latency compensation. Parsed models are kept by file and cloned for each build, and a cable's level reaches the running graph without building it again.
-* Status: in progress. The graph, the Amp, the Cab, the block view and the MCP tools are done.
+* A slot can play at the output as well as into the slots hearing it, so a split keeps its dry path. Rigs keep a whole chain, graph and all, by name, with five starter rigs for guitar and bass (`rig` over MCP).
+* Status: in progress. The graph, the Amp, the Cab, the block view the MCP tools and rigs are done.
 
 ## Todo
 
@@ -429,7 +430,6 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 
 ### Next
 - [ ] Amp Sim: a capture tool that plays a reamp signal through a hosted plugin or a hardware loop, then trains a NAM WaveNet on it in Rust and writes a standard `.nam`. Sweeping knobs gives a conditioned model, with its knob names stored in the file's metadata.
-- [ ] Amp Sim: rigs, presets of a whole graph, and starter rigs for guitar and bass.
 - [ ] Amp Sim: built-in cab presets voiced against measured speakers.
 - [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
 - [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.

@@ -221,6 +221,20 @@ pub fn factory(bank: &str) -> Vec<(&'static str, Content)> {
     factory::bank(bank)
 }
 
+/// The bank whole chains are kept in.
+pub const RIGS: &str = "Rigs";
+
+/// A whole chain, graph and all.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Rig {
+    pub slots: Vec<FxSlot>,
+}
+
+/// The starter rigs, by name.
+pub fn factory_rigs() -> Vec<(&'static str, Vec<FxSlot>)> {
+    factory::rigs()
+}
+
 /// Where a person's own presets are kept: a folder per bank, a YAML file per preset.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Store {
@@ -282,6 +296,20 @@ impl Store {
     pub fn delete(&self, bank: &str, name: &str) -> Result<(), String> {
         let path = self.path(bank, name)?;
         std::fs::remove_file(&path).map_err(|e| format!("can't delete {name:?}: {e}"))
+    }
+
+    /// Keep a chain as a rig, replacing one of the same name.
+    pub fn save_rig(&self, name: &str, slots: &[FxSlot]) -> Result<(), String> {
+        let path = self.path(RIGS, name)?;
+        std::fs::create_dir_all(self.dir(RIGS)).map_err(|e| e.to_string())?;
+        let text = crate::yaml::to_string(&Rig { slots: slots.to_vec() }).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))
+    }
+
+    pub fn load_rig(&self, name: &str) -> Result<Vec<FxSlot>, String> {
+        let path = self.path(RIGS, name)?;
+        let text = std::fs::read_to_string(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+        serde_yaml_ng::from_str::<Rig>(&text).map(|r| r.slots).map_err(|e| format!("{} isn't a rig: {e}", path.display()))
     }
 
     pub fn root(&self) -> &Path {

@@ -47,6 +47,8 @@ pub struct State {
     pub fx_focus: Option<usize>,
     /// Where the next block added to the chain goes, set by pressing a cable or a block's output.
     pub fx_place: Option<crate::views::blocks::Place>,
+    /// The chain being kept as a rig, and the name typed for it.
+    pub rig_naming: Option<(Option<TrackId>, rune_ui::TextEdit)>,
     pub eq_band: Option<usize>,
     pub eq_range: f32,
     pub eq_grab: Option<crate::views::eq::EqGrab>,
@@ -349,6 +351,7 @@ impl State {
             fx_master: false,
             fx_focus: Some(0),
             fx_place: None,
+            rig_naming: None,
             eq_band: None,
             eq_range: 18.0,
             eq_grab: None,
