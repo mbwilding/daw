@@ -535,22 +535,35 @@ buf = 100; buf[0] = 1.5; buf[1] = 2.5; buf[2] = 3.5; count = 2;
 @serialize
 file_var(0, count);
 file_mem(0, buf, 3);
-file_avail(0) < 0 ? wrote = 1 : read = 1;
+file_avail(0) < 0 ? wrote = 1 : (read = 1; left = file_avail(0));
+strcpy(#name, \"Lead\");
+file_string(0, #name);
+h = #name;
+file_var(0, after);
 ");
+    let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
     let mut a = Instance::new(p.clone(), 48000.0);
     a.start(None);
+    a.set_var("after", 9.0);
     let mut data = Vec::with_capacity(crate::SERIAL_ROOM);
     a.save_state(&mut data);
-    assert_eq!(data, [2.0, 1.5, 2.5, 3.5]);
+    let mut want = floats(&[2.0, 1.5, 2.5, 3.5]);
+    want.extend_from_slice(b"Lead\0");
+    want.extend(floats(&[9.0]));
+    assert_eq!(data, want, "REAPER's bytes: 32-bit floats, and a string ending in a zero");
     assert_eq!((a.var("wrote"), a.var("read")), (Some(1.0), Some(0.0)));
     let mut b = Instance::new(p, 48000.0);
-    b.start(Some(&[7.0, 1.0, 2.0, 3.0]));
+    let mut saved = floats(&[7.0, 1.0, 2.0, 3.0]);
+    saved.extend_from_slice(b"Pad\0");
+    saved.extend(floats(&[4.0]));
+    b.start(Some(&saved));
     assert_eq!(b.var("count"), Some(7.0));
     assert_eq!(&b.memory()[100..103], &[1.0, 2.0, 3.0]);
-    assert_eq!(b.var("read"), Some(1.0));
-    let mut small = Vec::with_capacity(2);
+    assert_eq!((b.var("read"), b.var("left")), (Some(1.0), Some(2.0)), "file_avail counts the values left");
+    assert_eq!((b.string(b.var("h").unwrap()).as_str(), b.var("after")), ("Pad", Some(4.0)));
+    let mut small = Vec::with_capacity(8);
     a.save_state(&mut small);
-    assert_eq!(small, [2.0, 1.5], "what doesn't fit is dropped rather than grown");
+    assert_eq!(small, floats(&[2.0, 1.5]), "what doesn't fit is dropped rather than grown");
 }
 
 #[test]

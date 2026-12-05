@@ -20,8 +20,8 @@ const GMEM_NAMED: usize = 8 << 20;
 const DENORMAL_LIFT: f64 = 1e-30;
 /// The most channels an effect has, `spl0` to `spl63`.
 pub const CHANNELS: usize = 64;
-/// Room for `@serialize` to write, in values, when saving from the audio thread.
-pub const SERIAL_ROOM: usize = 1 << 18;
+/// Room for `@serialize` to write, in bytes, when saving from the audio thread.
+pub const SERIAL_ROOM: usize = 1 << 20;
 
 /// The project's place in time, as the effect's variables show it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -260,7 +260,7 @@ impl Instance {
 
     /// Run `@init`, then bring back saved state through `@serialize` when there is some, then
     /// run `@slider`. Reading the disk is allowed here, so call it off the audio thread.
-    pub fn start(&mut self, state: Option<&[f32]>) {
+    pub fn start(&mut self, state: Option<&[u8]>) {
         self.reset_vars();
         self.m.files.can_read = true;
         self.run(|p| &p.init);
@@ -275,7 +275,7 @@ impl Instance {
     }
 
     /// Run `@serialize` reading `data`. Not for the audio thread.
-    pub fn load_state(&mut self, data: &[f32]) {
+    pub fn load_state(&mut self, data: &[u8]) {
         if self.program.serialize.is_none() {
             return;
         }
@@ -294,7 +294,7 @@ impl Instance {
 
     /// Run `@serialize` writing into `out`, which keeps its room: what doesn't fit is dropped.
     /// Never allocates, so the audio thread can call it.
-    pub fn save_state(&mut self, out: &mut Vec<f32>) {
+    pub fn save_state(&mut self, out: &mut Vec<u8>) {
         out.clear();
         if self.program.serialize.is_none() {
             return;

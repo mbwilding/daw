@@ -47,7 +47,7 @@ fn processing_never_allocates() {
     });
     assert_eq!(i.midi_out(), [MidiEvent::sysex(0, 3), MidiEvent { frame: 1, data: [0x90, 61, 100] }, MidiEvent::sysex(2, 0)]);
     assert_eq!(i.sysex_out(), [0xF0, 0x7E, 0xF7, 0xF0, 0x43, 0x10, 0xF7], "what midirecv passed over goes first");
-    assert_eq!(state.len(), 1);
+    assert_eq!(state.len(), 4);
 }
 
 #[test]

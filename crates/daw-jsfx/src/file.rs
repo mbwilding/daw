@@ -8,26 +8,41 @@ use std::sync::Arc;
 
 const HANDLES: usize = 16;
 
-/// The saved state as `@serialize` reads or writes it: 32-bit floats, as REAPER keeps them.
+/// The saved state as `@serialize` reads or writes it, in REAPER's bytes: a value is a
+/// little endian 32-bit float and a string its bytes and a zero.
 #[derive(Default)]
 pub struct Serial {
     pub active: bool,
     pub writing: bool,
-    pub data: Vec<f32>,
+    pub data: Vec<u8>,
     pub pos: usize,
 }
 
 impl Serial {
     fn put(&mut self, v: f64) {
-        if self.data.len() < self.data.capacity() {
-            self.data.push(v as f32);
+        if self.data.len() + 4 <= self.data.capacity() {
+            self.data.extend_from_slice(&(v as f32).to_le_bytes());
         }
     }
 
     fn take(&mut self) -> Option<f64> {
-        let v = self.data.get(self.pos).copied()?;
-        self.pos += 1;
-        Some(v as f64)
+        let b = self.data.get(self.pos..self.pos + 4)?;
+        self.pos += 4;
+        Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64)
+    }
+
+    fn put_str(&mut self, bytes: &[u8]) {
+        if self.data.len() + bytes.len() < self.data.capacity() {
+            self.data.extend_from_slice(bytes);
+            self.data.push(0);
+        }
+    }
+
+    fn take_str(&mut self) -> &[u8] {
+        let rest = &self.data[self.pos.min(self.data.len())..];
+        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+        self.pos += (end + 1).min(rest.len());
+        &rest[..end]
     }
 }
 
@@ -206,7 +221,7 @@ pub fn call(m: &mut Machine, e: Ext, v: &[Node], p: &[Place]) -> f64 {
             let h = arg(m, 0);
             if h.abs() < 0.5 {
                 let s = &m.files.serial;
-                return if !s.active { 0.0 } else if s.writing { -1.0 } else { s.data.len().saturating_sub(s.pos) as f64 };
+                return if !s.active { 0.0 } else if s.writing { -1.0 } else { (s.data.len().saturating_sub(s.pos) / 4) as f64 };
             }
             handle(h).and_then(|h| m.files.handles[h].as_ref()).map_or(0.0, |f| f.remaining() as f64)
         }
@@ -272,26 +287,30 @@ pub fn call(m: &mut Machine, e: Ext, v: &[Node], p: &[Place]) -> f64 {
         }
         Ext::FileString => {
             let (h, s) = (arg(m, 0), arg(m, 1));
-            if h.abs() >= 0.5 || !m.files.serial.active {
+            let Machine { files, text, scratch, .. } = m;
+            scratch.clear();
+            if h.abs() >= 0.5 {
+                let Some(f) = handle(h).and_then(|h| files.handles[h].as_mut()) else { return 0.0 };
+                let rest = &f.data[f.pos.min(f.data.len())..];
+                if rest.is_empty() {
+                    return 0.0;
+                }
+                let end = rest.iter().position(|&b| b == b'\n').map_or(rest.len(), |i| i + 1);
+                let take = end.min(scratch.capacity());
+                scratch.extend_from_slice(&rest[..take]);
+                f.pos += end;
+                text.set(s, scratch);
+                return take as f64;
+            }
+            if !files.serial.active {
                 return 0.0;
             }
-            let Machine { files, text, scratch, .. } = m;
             if files.serial.writing {
-                let bytes = text.get(s).unwrap_or(&[]);
-                files.serial.put(bytes.len() as f64);
-                for &b in bytes {
-                    files.serial.put(b as f64);
-                }
+                files.serial.put_str(text.get(s).unwrap_or(&[]));
                 return 1.0;
             }
-            let len = files.serial.take().unwrap_or(0.0).max(0.0) as usize;
-            scratch.clear();
-            for _ in 0..len {
-                let Some(b) = files.serial.take() else { break };
-                if scratch.len() < scratch.capacity() {
-                    scratch.push(b as u8);
-                }
-            }
+            let got = files.serial.take_str();
+            scratch.extend_from_slice(&got[..got.len().min(scratch.capacity())]);
             text.set(s, scratch);
             1.0
         }

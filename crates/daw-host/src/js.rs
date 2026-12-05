@@ -67,12 +67,12 @@ pub(crate) fn find(id: &str) -> Option<PluginInfo> {
 /// What the main thread and the running effect pass each other besides parameters.
 struct Link {
     /// Empty buffers for the effect to write its `@serialize` state into.
-    blank: rtrb::Producer<Vec<f32>>,
+    blank: rtrb::Producer<Vec<u8>>,
     /// Buffers it filled.
-    filled: rtrb::Consumer<Vec<f32>>,
+    filled: rtrb::Consumer<Vec<u8>>,
     files: rtrb::Producer<(u32, Option<Arc<[u8]>>)>,
     asked: Option<Instant>,
-    spare: Option<Vec<f32>>,
+    spare: Option<Vec<u8>>,
 }
 
 pub(crate) struct Driver {
@@ -80,7 +80,7 @@ pub(crate) struct Driver {
     params: Vec<ParamInfo>,
     values: Vec<f64>,
     /// The `@serialize` state to start from, then the latest the running effect gave.
-    state: Option<Vec<f32>>,
+    state: Option<Vec<u8>>,
     /// Files a file slider loaded that the running effect may still hold, kept so the audio
     /// thread never frees one.
     files: Vec<Arc<[u8]>>,
@@ -187,7 +187,7 @@ impl crate::Driver for Driver {
         let sliders: String = self.params.iter().zip(&self.values).map(|(p, v)| format!("slider{}={}\n", p.id, (v * 1e6).round() / 1e6)).collect();
         let mut parts = vec![("sliders".to_string(), sliders.into_bytes())];
         if let Some(state) = self.state.as_ref().filter(|s| !s.is_empty()) {
-            parts.push(("serialize".to_string(), state.iter().flat_map(|v| v.to_le_bytes()).collect()));
+            parts.push(("serialize".to_string(), state.clone()));
         }
         self.ask();
         Ok(parts)
@@ -205,7 +205,7 @@ impl crate::Driver for Driver {
                         }
                     }
                 }
-                "serialize" => self.state = Some(bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()),
+                "serialize" => self.state = Some(bytes.clone()),
                 _ => {}
             }
         }
@@ -300,8 +300,8 @@ struct JsAudio {
     midi_in: Box<[MidiEvent]>,
     midi_out: Box<[Event]>,
     out_len: usize,
-    blank: rtrb::Consumer<Vec<f32>>,
-    filled: rtrb::Producer<Vec<f32>>,
+    blank: rtrb::Consumer<Vec<u8>>,
+    filled: rtrb::Producer<Vec<u8>>,
     files: rtrb::Consumer<(u32, Option<Arc<[u8]>>)>,
 }
 

@@ -886,7 +886,7 @@ fn js(c: &Chunk) -> Option<FxSlot> {
     let sliders: String = c
         .lines()
         .next()
-        .map(|l| tokens(l).enumerate().filter_map(|(i, v)| v.parse::<f64>().ok().map(|x| format!("slider{}={x}\n", i + 1))).collect())
+        .map(|l| tokens(l).take(64).enumerate().filter_map(|(i, v)| v.parse::<f64>().ok().map(|x| format!("slider{}={x}\n", i + 1))).collect())
         .unwrap_or_default();
     let mut r = PluginRef::new(path.clone(), "", None);
     if !sliders.is_empty() {
@@ -1618,7 +1618,7 @@ mod tests {
                 >
                 BYPASS 0 0 0
                 <JS utility/volume \"\"
-                  -6 0.5 - - -
+                  -6 0.5 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - 3
                   {serial}
                 >
                 BYPASS 0 1 0
@@ -1632,7 +1632,7 @@ mod tests {
         let js = &p.tracks[0].fx[2];
         let r = js.plugin.as_ref().unwrap();
         assert_eq!((js.name.as_str(), js.format, r.id.as_str()), ("volume", PluginFormat::Js, "utility/volume"));
-        assert_eq!(r.state["sliders"].to_bytes().unwrap(), b"slider1=-6\nslider2=0.5\n");
+        assert_eq!(r.state["sliders"].to_bytes().unwrap(), b"slider1=-6\nslider2=0.5\n", "the preset name after the 64 sliders is no slider");
         assert_eq!(r.state["serialize"].to_bytes().unwrap(), 2.5f32.to_le_bytes());
         let r = fx[0].plugin.as_ref().unwrap();
         assert_eq!((fx[0].name.as_str(), fx[0].format, fx[0].bypass), ("Pro-Q 3", PluginFormat::Vst3, true));
