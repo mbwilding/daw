@@ -196,6 +196,10 @@ pub struct State {
     /// path and pattern with the project.
     pub render_folder: Option<std::path::PathBuf>,
     pub render_pattern: Option<String>,
+    /// A one line question open, such as a note's new name.
+    pub ask: Option<views::midiextras::Ask>,
+    /// File > Export project MIDI's dialog, while it's open.
+    pub midi_export: Option<views::midiextras::MidiExportDialog>,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     /// The pop-up menu open in the main window, drawn there.
@@ -591,6 +595,8 @@ impl State {
             render_spec: Default::default(),
             render_folder: None,
             render_pattern: None,
+            ask: None,
+            midi_export: None,
             windows: Vec::new(),
             popup: None,
             windows_opened: false,

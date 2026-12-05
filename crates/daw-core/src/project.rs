@@ -538,6 +538,11 @@ impl MidiChannel {
         }
     }
 
+    /// Every choice: all channels, then each channel alone, then everything on each.
+    pub fn choices() -> impl Iterator<Item = MidiChannel> {
+        std::iter::once(MidiChannel::All).chain((0..16).map(MidiChannel::Only)).chain((0..16).map(MidiChannel::Force))
+    }
+
     pub fn label(self) -> String {
         match self {
             MidiChannel::All => "All channels".into(),
@@ -1089,6 +1094,13 @@ impl Item {
     }
 
     /// The active take's own tempo, when it ignores the project's.
+    /// Give the MIDI source a tempo of its own, or none to follow the project's.
+    pub fn set_source_tempo(&mut self, to: Option<SourceTempo>) {
+        if let Some(Source::Midi { tempo, .. }) = self.takes.get_mut(self.active_take).map(|t| &mut t.source) {
+            *tempo = to;
+        }
+    }
+
     pub fn source_tempo(&self) -> Option<SourceTempo> {
         match self.take().map(|t| &t.source) {
             Some(Source::Midi { tempo, .. }) => *tempo,

@@ -1437,6 +1437,33 @@ mod tests {
     }
 
     #[test]
+    fn cc_shapes_glide_and_items_force_their_channel() {
+        use daw_core::{Cc, Item, MidiChannel, Shape};
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "out".into(), channel: 0 });
+        p.tracks.push(t);
+        let mut keys = Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 3 }]);
+        let cc = &mut keys.midi_mut().unwrap().1;
+        cc.push(Cc { shape: Shape::Bezier, tension: 0.6, channel: 3, ..Cc::new(0.0, Cc::MOD, 0) });
+        cc.push(Cc { channel: 3, ..Cc::new(2.0, Cc::MOD, 127) });
+        keys.midi_channel = MidiChannel::Force(9);
+        p.tracks[0].items.push(keys);
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _| None);
+        let n = &g.nodes[0];
+        assert!(n.midi.iter().any(|e| e.message == [0x99, 60, 100]), "the note plays on the forced channel");
+        let values: Vec<(i64, u8)> = n.midi.iter().filter(|e| e.message[0] == 0xB9 && e.message[1] == Cc::MOD).map(|e| (e.frame, e.message[2])).collect();
+        assert!(values.len() > 100 && values.windows(2).all(|w| w[1].1 > w[0].1 && w[1].0 >= w[0].0), "the bezier glides up a step at a time");
+        let half = values.iter().find(|(f, _)| *f >= 24_000).unwrap().1;
+        let linear = 64;
+        assert!(half + 10 < linear, "a positive tension bends towards a fast end, so it's under a straight line half way: {half}");
+        let mut only = p.clone();
+        only.tracks[0].items[0].midi_channel = MidiChannel::Only(2);
+        let g = compile(&only, 48_000.0, 1, &|_| None, &mut |_, _| None);
+        assert!(g.nodes[0].midi.is_empty(), "a channel filter leaves out the other channels");
+    }
+
+    #[test]
     fn automation_moves_gain_and_built_in_parameters() {
         use daw_core::{Lane, Point, Shape, Target};
         let mut p = Project::default();

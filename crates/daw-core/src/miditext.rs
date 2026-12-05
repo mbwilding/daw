@@ -46,6 +46,22 @@ impl TextKind {
         TextKind::ALL.into_iter().find(|k| k.meta() == t)
     }
 
+    /// Its name in command ids.
+    pub fn key(self) -> &'static str {
+        match self {
+            TextKind::Text => "text",
+            TextKind::Copyright => "copyright",
+            TextKind::TrackName => "track-name",
+            TextKind::Instrument => "instrument",
+            TextKind::Lyric => "lyric",
+            TextKind::Marker => "marker",
+            TextKind::Cue => "cue",
+            TextKind::Program => "program",
+            TextKind::Device => "device",
+            TextKind::Notation => "notation",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             TextKind::Text => "Text",

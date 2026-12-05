@@ -156,6 +156,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("render", "Render…")).enabled(s.project.end() > 0.0))
             .item(item("render-queue", &format!("Render queue ({})", s.render_queue.len())).enabled(!s.render_queue.is_empty() && !s.render_queue_running))
             .item(item("render-queue-clear", "Clear the render queue").enabled(!s.render_queue.is_empty()))
+            .item(item("render-matrix", "Region render matrix…").enabled(!s.project.regions.is_empty()))
+            .separator()
+            .item(item("midi-export", "Export project MIDI…").enabled(s.project.tracks.iter().any(|t| t.items.iter().any(|i| i.notes().is_some()))))
             .separator()
             .submenu("JS effect code", code_menu(s))
             .separator()
@@ -187,6 +190,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(keyed(s, item("edit-inline", "Edit MIDI notes in place")).checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
             .submenu_enabled("MIDI notes", notes_menu(s), crate::views::piano::target(s).is_some())
+            .submenu("MIDI names, text and lyrics", super::midiextras::menu(s))
             .separator()
             .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio_item))
             .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
@@ -552,6 +556,24 @@ pub enum Cmd {
     NotesTranspose(i32),
     NotesSelectAll,
     NotesSelectNone,
+    /// Load the track's note names from a REAPER note name file.
+    NoteNamesLoad,
+    NoteNamesSave,
+    NoteNamesClear,
+    /// Name the note last clicked.
+    NoteRename,
+    /// Put the lyrics on the clipboard on the open item's notes.
+    LyricsPaste,
+    LyricsLoad,
+    LyricsCopy,
+    LyricsSave,
+    /// Add a text event of this kind at the edit cursor in the open item.
+    MidiText(daw_core::miditext::TextKind),
+    MidiExportItem,
+    /// File > Export project MIDI.
+    MidiExport,
+    /// Open the render dialog on the region render matrix.
+    RenderMatrix,
     Script(String),
     Ambient,
     /// Let the effect editor fill the screen, or bring it back.
@@ -824,6 +846,18 @@ impl Cmd {
             "notes-octave-down" => Cmd::NotesTranspose(-12),
             "notes-select-all" => Cmd::NotesSelectAll,
             "notes-select-none" => Cmd::NotesSelectNone,
+            "note-names-load" => Cmd::NoteNamesLoad,
+            "note-names-save" => Cmd::NoteNamesSave,
+            "note-names-clear" => Cmd::NoteNamesClear,
+            "note-rename" => Cmd::NoteRename,
+            "lyrics-paste" => Cmd::LyricsPaste,
+            "lyrics-load" => Cmd::LyricsLoad,
+            "lyrics-copy" => Cmd::LyricsCopy,
+            "lyrics-save" => Cmd::LyricsSave,
+            m if m.starts_with("midi-text-") => Cmd::MidiText(daw_core::miditext::TextKind::ALL.into_iter().find(|k| k.key() == &m[10..])?),
+            "midi-export-item" => Cmd::MidiExportItem,
+            "midi-export" => Cmd::MidiExport,
+            "render-matrix" => Cmd::RenderMatrix,
             "script-new" => Cmd::ScriptNew,
             "script-panel-new" => Cmd::ScriptPanelNew,
             "script-folder" => Cmd::ScriptFolder,
@@ -955,6 +989,21 @@ pub enum Ui {
     /// Open the dialog to host or join a session, or the people in it.
     Collaborate(bool),
     CopyText(String),
+    Midi(MidiUi),
+    RenderMatrix,
+}
+
+/// The MIDI extras' commands that need the window: file dialogs, the clipboard and focus.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MidiUi {
+    NoteNamesLoad(daw_core::TrackId),
+    NoteNamesSave(daw_core::TrackId),
+    LyricsLoad(crate::media::ItemRef),
+    LyricsSave(crate::media::ItemRef),
+    LyricsPaste(crate::media::ItemRef),
+    ExportItem(crate::media::ItemRef),
+    /// Focus the question just asked.
+    Ask,
 }
 
 #[derive(Debug, PartialEq)]
@@ -1211,6 +1260,44 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NotesTranspose(by) => s.transpose_notes(by),
         Cmd::NotesSelectAll => s.select_all_notes(),
         Cmd::NotesSelectNone => s.piano.selected.clear(),
+        Cmd::NoteNamesLoad | Cmd::NoteNamesSave | Cmd::NoteNamesClear => {
+            let Some(id) = s.note_names_track() else { return Ran::NoTrack };
+            match cmd {
+                Cmd::NoteNamesLoad => return Ran::Ui(Ui::Midi(MidiUi::NoteNamesLoad(id))),
+                Cmd::NoteNamesSave => return Ran::Ui(Ui::Midi(MidiUi::NoteNamesSave(id))),
+                _ => s.set_note_names("Clear note names", id, Vec::new()),
+            }
+        }
+        Cmd::NoteRename | Cmd::MidiText(_) => {
+            match cmd {
+                Cmd::MidiText(kind) => s.ask_text_event(kind, None),
+                _ => s.ask_note_name(None),
+            }
+            if s.ask.is_some() {
+                return Ran::Ui(Ui::Midi(MidiUi::Ask));
+            }
+        }
+        Cmd::LyricsPaste | Cmd::LyricsLoad | Cmd::LyricsCopy | Cmd::LyricsSave | Cmd::MidiExportItem => {
+            let Some(r) = s.midi_item() else {
+                s.notice = Some("Open or select a MIDI item first".into());
+                return Ran::Done;
+            };
+            return Ran::Ui(match cmd {
+                Cmd::LyricsPaste => Ui::Midi(MidiUi::LyricsPaste(r)),
+                Cmd::LyricsLoad => Ui::Midi(MidiUi::LyricsLoad(r)),
+                Cmd::LyricsSave => Ui::Midi(MidiUi::LyricsSave(r)),
+                Cmd::MidiExportItem => Ui::Midi(MidiUi::ExportItem(r)),
+                _ => match s.lyrics_of(r) {
+                    Some(text) => {
+                        s.notice = Some("Lyrics copied".into());
+                        Ui::CopyText(text)
+                    }
+                    None => return Ran::Done,
+                },
+            });
+        }
+        Cmd::MidiExport => s.open_midi_export(),
+        Cmd::RenderMatrix => return Ran::Ui(Ui::RenderMatrix),
         Cmd::Script(name) => {
             for step in s.run_script(&name) {
                 if let Some(c) = Cmd::parse(&step).filter(|c| !matches!(c, Cmd::Script(_) | Cmd::Macro(_))) {
@@ -1495,6 +1582,8 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::InsertMedia => s.insert_media(tx),
         Ui::Collaborate(join) => s.open_collab(join, tx),
         Ui::CopyText(text) => tx.copy(text),
+        Ui::Midi(m) => super::midiextras::finish(s, m, tx),
+        Ui::RenderMatrix => s.open_render_matrix(tx),
         Ui::PaletteFile => {
             if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {
                 let _ = tx.open_path(f);

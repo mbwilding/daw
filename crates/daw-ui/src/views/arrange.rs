@@ -994,7 +994,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
         let tempo = &s.project.tempo;
         let key = (key, tempo_key(tempo));
-        el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, || canvas(mini_roll(item, tempo, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h)))
+        el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, || canvas(mini_roll(item, tempo, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h))).children(lyrics(item, tempo, w, wave_h, visible))
     } else {
         match status {
         Some(Status::Ready(clip)) => {
@@ -1163,6 +1163,18 @@ pub fn tempo_key(t: &daw_core::Tempo) -> u64 {
         h = h.rotate_left(5) ^ s.at.to_bits() ^ (s.num as u64) << 8 ^ s.den as u64;
     }
     h
+}
+
+/// A MIDI item's lyrics along its bottom, each where it's sung, those in view.
+fn lyrics(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, (a, b): (f32, f32)) -> Vec<El> {
+    let words = item.text().iter().filter(|e| e.kind == daw_core::miditext::TextKind::Lyric);
+    if h < 24.0 || words.clone().next().is_none() {
+        return Vec::new();
+    }
+    let (b0, b1) = (tempo.to_bars(item.position), tempo.to_bars(item.end()));
+    let clock = item.note_clock(tempo);
+    let x = |qn: f64| ((tempo.to_bars(clock.secs(qn)) - b0) / (b1 - b0).max(1e-9) * w as f64) as f32;
+    words.map(|e| (x(e.beat), e)).filter(|(x, _)| *x >= a - 60.0 && *x < b).map(|(x, e)| text(e.text.trim_start_matches('/').to_string()).font(TINY).color(TEXT()).absolute(x.max(0.0), h - 13.0)).collect()
 }
 
 fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color) -> Shape {

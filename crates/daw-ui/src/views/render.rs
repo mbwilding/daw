@@ -690,3 +690,24 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         ]));
     kit::scrim("render-scrim", card, close)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::app::State;
+    use daw_core::project::RenderTarget;
+
+    #[test]
+    fn the_matrix_ticks_what_each_region_renders_one_undo_step_each() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        s.project.regions.push(daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 4.0, color: daw_core::PALETTE[0], render: Vec::new() });
+        s.toggle_region_render(0, RenderTarget::Master);
+        s.toggle_region_render(0, RenderTarget::Track(id));
+        assert_eq!(s.project.regions[0].render, [RenderTarget::Master, RenderTarget::Track(id)]);
+        s.toggle_region_render(0, RenderTarget::Master);
+        assert_eq!(s.project.regions[0].render, [RenderTarget::Track(id)]);
+        s.undo();
+        assert_eq!(s.project.regions[0].render.len(), 2);
+    }
+}

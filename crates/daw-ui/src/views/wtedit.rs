@@ -227,7 +227,7 @@ fn png_luminance(path: &Path) -> Result<(Vec<u8>, usize, usize), String> {
     Ok((lum, w, h))
 }
 
-fn pick(s: &mut State, tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>, then: impl FnOnce(&mut State, &Path) -> Result<(), String> + 'static) {
+pub(crate) fn pick(s: &mut State, tx: &mut Tx, title: &str, filters: Vec<(String, Vec<String>)>, then: impl FnOnce(&mut State, &Path) -> Result<(), String> + 'static) {
     let options = rune_ui::FileDialogOptions { title: title.into(), directory: s.browser.dir.clone(), filters, ..rune_ui::FileDialogOptions::default() };
     tx.open_file(options, move |s: &mut State, r, _| {
         if let Some(path) = s.chosen(r)

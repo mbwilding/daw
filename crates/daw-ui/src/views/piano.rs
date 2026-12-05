@@ -34,9 +34,11 @@ pub enum Lane {
     Cc(u8),
     /// One kind of per-note expression, drawn over each note.
     Note(Expr),
+    /// Text, lyric, marker and other text events.
+    Text,
 }
 
-const LANES: [(Lane, &str); 9] = [
+const LANES: [(Lane, &str); 10] = [
     (Lane::Velocity, "Velocity"),
     (Lane::Cc(Cc::MOD), "Mod wheel"),
     (Lane::Cc(Cc::EXPRESSION), "Expression"),
@@ -46,6 +48,7 @@ const LANES: [(Lane, &str); 9] = [
     (Lane::Note(Expr::Pitch), "Note pitch"),
     (Lane::Note(Expr::Pressure), "Note pressure"),
     (Lane::Note(Expr::Timbre), "Note timbre"),
+    (Lane::Text, "Text events"),
 ];
 
 impl Lane {
@@ -118,11 +121,13 @@ pub struct Piano {
     pub added: Option<Note>,
     pub ghosts: bool,
     pub lane: Lane,
+    /// The shape new controller points take, and its tension for a bezier.
+    pub cc_shape: (daw_core::Shape, f32),
 }
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity }
+        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0) }
     }
 }
 
@@ -578,6 +583,7 @@ fn cc_drag(s: &mut State, d: &mut Drag, controller: u8) {
     let Some((r, item)) = target(s) else { return };
     let f = frame(s, item, [d.w, 1.0]);
     let step = step(s);
+    let shape = s.piano.cc_shape;
     let (x, y) = if d.phase == Phase::Down { (d.start_x, d.start_y) } else { (d.x, d.y) };
     match d.phase {
         Phase::Down | Phase::Move => {
@@ -594,7 +600,7 @@ fn cc_drag(s: &mut State, d: &mut Drag, controller: u8) {
                 let b = from + (beat - from) * t;
                 let v = (from_value as f64 + (value as f64 - from_value as f64) * t).round() as u8;
                 drag.cc.retain(|c| c.controller != controller || (c.beat - b).abs() > step * 0.5 - 1e-9);
-                drag.cc.push(Cc::new(b, controller, v));
+                drag.cc.push(Cc { shape: shape.0, tension: shape.1, ..Cc::new(b, controller, v) });
             }
             drag.last = Some((beat, value));
         }
@@ -922,7 +928,7 @@ fn velocities(s: &State, item: &Item, notes: &[Note], selected: &[bool], color: 
     sh.view_box(w, LANE_H)
 }
 
-/// A controller drawn as steps: each value holds until the next.
+/// A controller drawn along its points' shapes: a square one holds until the next.
 fn controller(s: &State, item: &Item, cc: &[Cc], number: u8, color: rune_ui::Color, w: f32) -> Shape {
     let f = frame(s, item, [w, 1.0]);
     let y = |v: u8| LANE_H - 4.0 - (LANE_H - 8.0) * v as f32 / 127.0;
@@ -938,14 +944,29 @@ fn controller(s: &State, item: &Item, cc: &[Cc], number: u8, color: rune_ui::Col
             continue;
         }
         let top = y(c.value);
-        sh = sh.rect([x0, top, (x1 - x0).max(1.0), LANE_H - 4.0 - top], color.alpha(0.22));
-        sh = sh.rect([x0, top - 1.0, (x1 - x0).max(1.0), 2.0], color.mix(fg(1.0), 0.3));
+        match points.get(k + 1).filter(|_| c.shape != daw_core::Shape::Square) {
+            Some(next) => {
+                let (a, b) = (f.x(c.beat), f.x(next.beat));
+                let at = |x: f32| {
+                    let u = c.shape.ease(c.tension as f64, ((x - a) / (b - a).max(1e-3)).clamp(0.0, 1.0) as f64);
+                    y((c.value as f64 + (next.value as f64 - c.value as f64) * u).round() as u8)
+                };
+                let line: Vec<[f32; 2]> = (0..=((x1 - x0) / 3.0).ceil() as usize).map(|i| (x0 + i as f32 * 3.0).min(x1)).map(|x| [x, at(x)]).collect();
+                let mut area = line.clone();
+                area.extend([[x1, LANE_H - 4.0], [x0, LANE_H - 4.0]]);
+                sh = sh.fill_path(&rune_ui::Path::new().polygon(area).close(), color.alpha(0.22)).stroke(line, 2.0, color.mix(fg(1.0), 0.3));
+            }
+            None => {
+                sh = sh.rect([x0, top, (x1 - x0).max(1.0), LANE_H - 4.0 - top], color.alpha(0.22));
+                sh = sh.rect([x0, top - 1.0, (x1 - x0).max(1.0), 2.0], color.mix(fg(1.0), 0.3));
+            }
+        }
         sh = sh.rounded_rect([x0 - 2.5, top - 2.5, 5.0, 5.0], 2.5, fg(0.85));
     }
     sh.view_box(w, LANE_H)
 }
 
-fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>) -> El {
+fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>, names: &[(usize, String)]) -> El {
     let mut sh = Shape::new().rect([0.0, 0.0, KEYS_W, h], hex(0xC9CCD4));
     let mut labels = Vec::new();
     for k in 0..f.rows {
@@ -978,8 +999,10 @@ fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>) -> El {
         if key.is_some_and(|k| k.contains(p)) {
             sh = sh.rounded_rect([KEYS_W - 6.0, y + ROW / 2.0 - 2.0, 4.0, 4.0], 2.0, VIOLET());
         }
-        if p.is_multiple_of(12) {
-            labels.push(text(note_name(p)).font(TINY).color(INK()).absolute(KEYS_W - 28.0, y - 1.0));
+        match names.iter().find(|(row, _)| *row == k) {
+            Some((_, name)) => labels.push(text(name.clone()).font(TINY).color(if black(p) { fg(0.9) } else { INK() }).truncate().max_w(KEYS_W - 4.0).absolute(2.0, y - 1.0)),
+            None if p.is_multiple_of(12) => labels.push(text(note_name(p)).font(TINY).color(INK()).absolute(KEYS_W - 28.0, y - 1.0)),
+            None => {}
         }
     }
     el().size(KEYS_W, h).child(canvas(sh.view_box(KEYS_W, h)).absolute(0.0, 0.0).size(KEYS_W, h)).children(labels)
@@ -1025,11 +1048,21 @@ fn scale_menu(s: &mut State, tx: &mut Tx) {
 fn lane_menu(s: &mut State, tx: &mut Tx) {
     let current = format!("{:?}", s.piano.lane);
     let mut menu = LANES.iter().fold(PopupMenu::new(), |m, (lane, name)| m.item(PopupItem::new(format!("{lane:?}"), *name).checked(format!("{lane:?}") == current)));
+    if let Lane::Cc(_) = s.piano.lane {
+        let shapes = daw_core::Shape::ALL.iter().fold(PopupMenu::new(), |m, sh| m.item(PopupItem::new(format!("shape-{sh:?}"), sh.label()).checked(s.piano.cc_shape.0 == *sh)));
+        menu = menu.separator().submenu("Shape of points drawn, and of those in the time selection (or all)", shapes);
+    }
     if s.piano.lane == Lane::Note(Expr::Pitch) {
         menu = BEND_RANGES.iter().fold(menu.separator(), |m, r| m.item(PopupItem::new(format!("bend-{r}"), format!("Show ±{r} semitones")).checked(s.piano.bend_range == *r)));
     }
     tx.popup_menu(menu, "piano-lane", |s: &mut State, picked, _| {
-        if let Some(r) = picked.and_then(|id| id.strip_prefix("bend-").and_then(|r| r.parse().ok())) {
+        if let Some(shape) = picked.and_then(|id| id.strip_prefix("shape-")).and_then(|k| daw_core::Shape::ALL.into_iter().find(|sh| format!("{sh:?}") == k)) {
+            let tension = if shape == daw_core::Shape::Bezier { 0.5 } else { 0.0 };
+            s.piano.cc_shape = (shape, tension);
+            if let (Some((r, _)), Lane::Cc(n)) = (target(s), s.piano.lane) {
+                s.set_cc_shape(r, n, shape, tension);
+            }
+        } else if let Some(r) = picked.and_then(|id| id.strip_prefix("bend-").and_then(|r| r.parse().ok())) {
             s.piano.bend_range = r;
         } else if let Some(lane) = picked.and_then(|id| LANES.iter().find(|(l, _)| format!("{l:?}") == id)) {
             s.piano.lane = lane.0;
@@ -1102,7 +1135,7 @@ pub fn view(s: &State) -> El {
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.project.key).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
+        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midiextras::row_names(s, r.track, f.top, f.rows)).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
         .child(grid);
     let strip = match s.piano.lane {
         Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).cursor(Cursor::ResizeNs).child(canvas(velocities(s, item, shown, selected, color, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
@@ -1129,6 +1162,7 @@ pub fn view(s: &State) -> El {
             .child(canvas(expressions(s, item, shown, selected, kind, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
             .on_drag(move |s: &mut State, d: &mut Drag, _| expr_drag(s, d, kind))
             .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| expr_erase(s, at.x, at.w, kind)),
+        Lane::Text => super::midiextras::text_lane(r, item, w, |b| f.x(b)).help("Double click to add a text event at the edit cursor; click one to edit it, right click to delete it").on_double_press_tx(|s: &mut State, tx: &mut Tx| s.ask_text_event(daw_core::miditext::TextKind::Text, Some(tx))),
     };
     let picker = col()
         .key("piano-lane")
