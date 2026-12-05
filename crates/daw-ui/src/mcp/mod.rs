@@ -319,6 +319,21 @@ mod tests {
     }
 
     #[test]
+    fn a_js_effect_is_added_by_its_name_or_path() {
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id.0;
+        s.catalog.plugins.push(daw_engine::daw_host::PluginInfo { format: daw_core::PluginFormat::Js, id: "utility/volume".into(), name: "Utility: Volume".into(), vendor: String::new(), version: String::new(), path: "volume".into(), instrument: false });
+        let (err, text) = call(&mut s, "add_effect", json!({ "track": id, "plugin": { "format": "Js", "id": "utility: volume" } }));
+        assert!(!err, "{text}");
+        assert!(!call(&mut s, "add_effect", json!({ "track": id, "plugin": { "format": "Js", "id": "Utility/Volume" } })).0);
+        assert!(call(&mut s, "add_effect", json!({ "track": id, "plugin": { "format": "Js", "id": "nope" } })).0);
+        let fx = &s.project.tracks[0].fx;
+        assert_eq!(fx.len(), 2);
+        assert_eq!((fx[0].format, fx[0].plugin.as_ref().unwrap().id.as_str()), (daw_core::PluginFormat::Js, "utility/volume"));
+    }
+
+    #[test]
     fn built_in_effect_parameters_are_read_and_set_by_name_and_undo() {
         let mut s = State::new();
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);

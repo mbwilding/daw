@@ -8,6 +8,24 @@ pub struct Event {
     pub data: [u8; 3],
 }
 
+/// Where the project is in time at a block's first frame, for plugins that follow it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transport {
+    pub tempo: f64,
+    pub playing: bool,
+    pub seconds: f64,
+    /// Quarter notes from the start.
+    pub beats: f64,
+    pub ts_num: f64,
+    pub ts_denom: f64,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Transport { tempo: 120.0, playing: false, seconds: 0.0, beats: 0.0, ts_num: 4.0, ts_denom: 4.0 }
+    }
+}
+
 /// One block for a format's audio half: a buffer per channel in and out, and the sidechain
 /// key when there is one.
 pub(crate) struct Io<'a> {
@@ -66,6 +84,12 @@ pub(crate) trait Audio: Send {
     }
     /// Called once on the audio thread before it lets the plugin go.
     fn stop(&mut self) {}
+    /// Where the project is for the next block.
+    fn transport(&mut self, _t: &Transport) {}
+    /// The MIDI the last block sent on, for a plugin that passes MIDI along its chain.
+    fn midi_out(&self) -> Option<&[Event]> {
+        None
+    }
     /// How long a block may take before it's passed over, for plugins in another process.
     fn set_patience(&mut self, _patience: std::time::Duration) {}
 }
@@ -156,6 +180,17 @@ impl Processor {
                 *f = [self.output[0][i], self.output[1][i]];
             }
         }
+    }
+
+    /// Tell the plugin where the project is before the next block.
+    pub fn set_transport(&mut self, t: &Transport) {
+        self.audio.transport(t);
+    }
+
+    /// The MIDI the plugin sent on in the last call, in place of what it was given, when it's
+    /// one that passes MIDI along: what follows it in the chain hears this instead.
+    pub fn midi_out(&self) -> Option<&[Event]> {
+        if self.stopped { None } else { self.audio.midi_out() }
     }
 
     /// Stop processing, on the audio thread, before the processor is sent away to be dropped.

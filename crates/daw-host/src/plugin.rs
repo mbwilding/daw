@@ -38,8 +38,12 @@ pub fn load(info: &PluginInfo) -> Result<Plugin> {
     Ok(Plugin::new(info, driver(info)?))
 }
 
-/// [`load`] in a process of its own, so a crash there leaves the rest running.
+/// [`load`] in a process of its own, so a crash there leaves the rest running. A JS effect
+/// can't crash, so it always runs here.
 pub fn load_sandboxed(info: &PluginInfo) -> Result<Plugin> {
+    if info.format == Format::Js {
+        return load(info);
+    }
     threads::mark_main();
     Ok(Plugin::new(info, Box::new(crate::sandbox::Remote::open(info)?)))
 }
@@ -54,6 +58,8 @@ pub(crate) fn driver(info: &PluginInfo) -> Result<Box<dyn Driver>> {
         Format::Vst3 => Box::new(crate::vst3::Driver::open(info)?),
         #[cfg(all(feature = "au", target_os = "macos"))]
         Format::Au => Box::new(crate::au::Driver::open(info)?),
+        #[cfg(feature = "js")]
+        Format::Js => Box::new(crate::js::Driver::open(info)?),
         f => return err(format!("{f:?} plugins can't be hosted in this build")),
     })
 }

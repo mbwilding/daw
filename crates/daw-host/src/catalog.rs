@@ -56,12 +56,23 @@ impl Catalog {
     }
 
     /// The plugin a project refers to: by id, or failing that whatever is at its saved path.
+    /// JS effects match their path whatever its case, as REAPER on Windows and macOS does, and
+    /// one missing from the catalog is looked for under each Effects folder.
     pub fn resolve(&self, format: Format, r: &daw_core::PluginRef) -> Option<PluginInfo> {
-        if let Some(p) = self.of(format).find(|p| p.id == r.id) {
+        let same = |p: &PluginInfo| p.id == r.id || (format == Format::Js && p.id.eq_ignore_ascii_case(&r.id));
+        if let Some(p) = self.of(format).find(|p| same(p)) {
             return Some(p.clone());
         }
-        let path = r.path.as_ref().filter(|p| p.exists())?;
-        describe(format, path).ok()?.into_iter().find(|p| p.id == r.id)
+        if let Some(path) = r.path.as_ref().filter(|p| p.exists())
+            && let Some(found) = describe(format, path).ok().and_then(|d| d.into_iter().find(|p| same(p)))
+        {
+            return Some(found);
+        }
+        #[cfg(feature = "js")]
+        if format == Format::Js {
+            return crate::js::find(&r.id);
+        }
+        None
     }
 }
 
@@ -94,6 +105,16 @@ fn registry_vst_paths() -> Vec<PathBuf> {
 
 #[cfg(not(windows))]
 fn registry_vst_paths() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[cfg(feature = "js")]
+fn js_roots() -> Vec<PathBuf> {
+    crate::js::roots()
+}
+
+#[cfg(not(feature = "js"))]
+fn js_roots() -> Vec<PathBuf> {
     Vec::new()
 }
 
@@ -135,6 +156,7 @@ pub fn search_paths(format: Format) -> Vec<PathBuf> {
         ),
         Format::Vst2 if cfg!(target_os = "macos") => (&["VST_PATH"], mac("VST")),
         Format::Vst2 => (&["LXVST_PATH", "VST_PATH"], [user(".lxvst"), user(".vst")].into_iter().chain(linux_system(&["lxvst", "vst"]).into_iter().map(Some)).collect()),
+        Format::Js => (&[], js_roots().into_iter().map(Some).collect()),
         Format::Au | Format::Builtin => (&[], Vec::new()),
     };
     let mut out: Vec<PathBuf> = Vec::new();
@@ -155,6 +177,8 @@ fn matches(format: Format, path: &Path) -> bool {
         Format::Vst2 if cfg!(windows) => ext == "dll",
         Format::Vst2 if cfg!(target_os = "macos") => ext == "vst",
         Format::Vst2 => ext == "so",
+        #[cfg(feature = "js")]
+        Format::Js => crate::js::is_effect(path),
         _ => false,
     }
 }
@@ -195,14 +219,16 @@ pub fn describe(format: Format, path: &Path) -> Result<Vec<PluginInfo>> {
         Format::Vst3 => crate::vst3::describe(path),
         #[cfg(all(feature = "au", target_os = "macos"))]
         Format::Au => crate::au::describe(),
+        #[cfg(feature = "js")]
+        Format::Js => crate::js::describe(path),
         f => err(format!("{f:?} plugins can't be hosted in this build")),
     }
 }
 
 /// Look through every hosted format's folders plus `extra`, describing each candidate with
 /// `describe`: [`describe`] itself, or a call into a separate process so a plugin that
-/// crashes while loading can't take the caller down with it.
-/// Check every plugin file in the usual folders and `extra`.
+/// crashes while loading can't take the caller down with it. JS effects are only text, so
+/// they're always read here.
 pub fn scan(extra: &[PathBuf], describe: impl FnMut(Format, &Path) -> Result<Vec<PluginInfo>>) -> Catalog {
     update(&Catalog::default(), extra, describe)
 }
@@ -225,6 +251,8 @@ pub fn update(known: &Catalog, extra: &[PathBuf], mut describe: impl FnMut(Forma
                     Some(f) => Err(crate::Error(f.reason.clone())),
                     None => Ok(known.plugins.iter().filter(|p| p.format == format && p.path == path).cloned().collect()),
                 }
+            } else if format == Format::Js {
+                crate::catalog::describe(format, &path)
             } else {
                 describe(format, &path)
             };

@@ -324,6 +324,10 @@ fn instrument(s: &mut crate::graph::Stage) -> Option<&mut crate::instrument::Voi
     }
 }
 
+/// The most MIDI events a plugin that passes MIDI along (a JS effect) hands the rest of its
+/// chain in one block.
+const PASSED_MIDI: usize = 512;
+
 /// A chain's keys, every keyed track's taps by slot, and the chain's own slot with its pairs
 /// past 1/2.
 type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a [crate::graph::Buffer]));
@@ -336,6 +340,9 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
     if let Some(f) = flow.as_deref_mut() {
         f.start(buf);
     }
+    let transport = daw_host::Transport { tempo: ctx.bpm as f64, playing: ctx.playing, seconds: ctx.beats * 60.0 / (ctx.bpm as f64).max(1.0), beats: ctx.beats, ..daw_host::Transport::default() };
+    let mut passed = [daw_host::Event { frame: 0, data: [0; 3] }; PASSED_MIDI];
+    let mut passed_len = None;
     if flowing {
         let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         shared.flow_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
@@ -345,6 +352,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
             f.gather(Some(i), buf);
         }
         'stage: {
+        let events = passed_len.map_or(events, |n| &passed[..n]);
         let key = keys.0.iter().find(|key| key.stage == *k).and_then(|key| if key.from == keys.2.0 { keys.2.1.get(key.pair.wrapping_sub(1)) } else { keys.1.get(key.from)?.as_deref()?.get(key.pair) }).map(|key| &key[..buf.len()]);
         if watch == node | *k as u64 {
             let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
@@ -367,7 +375,13 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
                 Some(fx)
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
+                p.set_transport(&transport);
                 p.process_keyed(buf, events, key);
+                if let Some(out) = p.midi_out() {
+                    let n = out.len().min(PASSED_MIDI);
+                    passed[..n].copy_from_slice(&out[..n]);
+                    passed_len = Some(n);
+                }
                 None
             }
             crate::graph::Stage::Instrument(v) => {

@@ -1461,6 +1461,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
     s.fx_chrome.store = crate::presets::Chrome::find_store();
     let mut engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
     s.live = engine.live();
+    crate::plugins::init();
     if let Some(path) = crate::plugins::catalog_path() {
         s.catalog = daw_engine::daw_host::Catalog::load(&path);
     }

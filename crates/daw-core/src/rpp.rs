@@ -517,9 +517,12 @@ fn fx_chain(c: &Chunk, on: bool) -> Vec<FxSlot> {
     out
 }
 
-/// A VST, VST3, CLAP or AU plugin, found by its id as the scanner records it, with its saved
-/// state where REAPER's form of it can be unwrapped. JS and other kinds are left out.
+/// A VST, VST3, CLAP, AU or JS plugin, found by its id as the scanner records it, with its
+/// saved state where REAPER's form of it can be unwrapped. Other kinds are left out.
 fn plugin(c: &Chunk) -> Option<FxSlot> {
+    if c.name() == "JS" {
+        return js(c);
+    }
     let (kind, rest) = c.arg(0)?.split_once(':')?;
     let (format, instrument) = match (c.name(), kind.trim()) {
         ("VST", "VST") => (PluginFormat::Vst2, false),
@@ -573,6 +576,34 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
     r.instrument = instrument;
     r.state = state;
     Some(FxSlot::plugin(name, format, r))
+}
+
+/// A JS effect, by its path under REAPER's Effects folder. The first line holds each slider's
+/// value, `-` for numbers it has no slider for; base64 lines after it hold what `@serialize`
+/// wrote. The slot is named after the file.
+fn js(c: &Chunk) -> Option<FxSlot> {
+    let path = c.arg(0)?.replace('\\', "/");
+    let sliders: String = c
+        .lines()
+        .next()
+        .map(|l| tokens(l).enumerate().filter_map(|(i, v)| v.parse::<f64>().ok().map(|x| format!("slider{}={x}\n", i + 1))).collect())
+        .unwrap_or_default();
+    let mut r = PluginRef::new(path.clone(), "", None);
+    if !sliders.is_empty() {
+        r.state.insert("sliders".into(), Blob::from_bytes(sliders.as_bytes()));
+    }
+    let mut serial = Vec::new();
+    for line in c.lines().skip(1) {
+        match base64::engine::general_purpose::STANDARD.decode(line.trim()) {
+            Ok(b) => serial.extend(b),
+            Err(_) => break,
+        }
+    }
+    if !serial.is_empty() {
+        r.state.insert("serialize".into(), Blob::from_bytes(&serial));
+    }
+    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+    Some(FxSlot::plugin(name, PluginFormat::Js, r))
 }
 
 /// A plugin's name and vendor from REAPER's "Name (Vendor)", leaving off a channel count after.
@@ -1192,6 +1223,7 @@ mod tests {
         let (head, tail) = data.split_at(40);
         let chunk = b64(&wrapped(1400128611, 0xFEED_5EEE, b"WIDGET = Decapitator;"));
         let params = b64(&wrapped(1, 0xFEED_5EEF, &[0; 8]));
+        let serial = b64(&2.5f32.to_le_bytes());
         let p = project(&format!(
             "<TRACK
               FX 1
@@ -1210,7 +1242,8 @@ mod tests {
                 >
                 BYPASS 0 0 0
                 <JS utility/volume \"\"
-                  0 0 - - -
+                  -6 0.5 - - -
+                  {serial}
                 >
                 BYPASS 0 1 0
                 <VST \"VST: OTT (Xfer Records)\" OTT_x64.dll 0 \"\" 1483101268<5653> \"\"
@@ -1219,8 +1252,12 @@ mod tests {
               >
             >"
         ));
-        let fx = &p.tracks[0].fx;
-        assert_eq!(fx.len(), 3, "JS is left out");
+        let fx: Vec<_> = p.tracks[0].fx.iter().filter(|f| f.format != PluginFormat::Js).cloned().collect();
+        let js = &p.tracks[0].fx[2];
+        let r = js.plugin.as_ref().unwrap();
+        assert_eq!((js.name.as_str(), js.format, r.id.as_str()), ("volume", PluginFormat::Js, "utility/volume"));
+        assert_eq!(r.state["sliders"].to_bytes().unwrap(), b"slider1=-6\nslider2=0.5\n");
+        assert_eq!(r.state["serialize"].to_bytes().unwrap(), 2.5f32.to_le_bytes());
         let r = fx[0].plugin.as_ref().unwrap();
         assert_eq!((fx[0].name.as_str(), fx[0].format, fx[0].bypass), ("Pro-Q 3", PluginFormat::Vst3, true));
         assert_eq!((r.id.as_str(), r.vendor.as_str(), r.instrument), ("72C4DB717A4D459AB97E51745D84B39D", "FabFilter", true));

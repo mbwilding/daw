@@ -264,14 +264,19 @@ fn plugin_item(p: &PluginInfo) -> PopupItem {
     PopupItem::new(format!("plugin|{:?}|{}", p.format, p.id), p.name.clone())
 }
 
-/// One format's plugins, split by vendor once there are too many to scan by eye.
+/// One format's plugins, split by vendor once there are too many to scan by eye, or for JS
+/// effects by the folder they're in.
 fn plugin_menu(list: &[&PluginInfo]) -> PopupMenu {
     if list.len() <= 16 {
         return PopupMenu::new().items(list.iter().map(|p| plugin_item(p)));
     }
     let mut vendors: std::collections::BTreeMap<String, Vec<&PluginInfo>> = Default::default();
     for p in list {
-        vendors.entry(if p.vendor.trim().is_empty() { "Other".into() } else { p.vendor.clone() }).or_default().push(p);
+        let group = match p.id.rsplit_once('/') {
+            Some((folder, _)) if p.format == PluginFormat::Js => folder,
+            _ => p.vendor.trim(),
+        };
+        vendors.entry(if group.is_empty() { "Other".into() } else { group.to_string() }).or_default().push(p);
     }
     vendors.into_iter().fold(PopupMenu::new(), |m, (v, ps)| m.submenu(v, PopupMenu::new().items(ps.into_iter().map(plugin_item))))
 }

@@ -61,10 +61,12 @@ pub enum PluginFormat {
     Vst3,
     Au,
     Vst2,
+    /// A REAPER JS effect, by its path under an Effects folder.
+    Js,
 }
 
 impl PluginFormat {
-    pub const ALL: [PluginFormat; 5] = [PluginFormat::Builtin, PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Au, PluginFormat::Vst2];
+    pub const ALL: [PluginFormat; 6] = [PluginFormat::Builtin, PluginFormat::Clap, PluginFormat::Vst3, PluginFormat::Au, PluginFormat::Vst2, PluginFormat::Js];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -73,6 +75,7 @@ impl PluginFormat {
             PluginFormat::Vst3 => "VST3",
             PluginFormat::Au => "AU",
             PluginFormat::Vst2 => "VST",
+            PluginFormat::Js => "JS",
         }
     }
 }

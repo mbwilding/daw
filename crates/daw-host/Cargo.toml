@@ -6,9 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = ["au", "clap", "vst2", "vst3"]
+default = ["au", "clap", "js", "vst2", "vst3"]
 au = []
 clap = ["dep:clap-sys"]
+js = ["dep:daw-jsfx"]
 vst2 = ["dep:daw-vst2-sys"]
 vst3 = ["dep:vst3"]
 
@@ -16,6 +17,7 @@ vst3 = ["dep:vst3"]
 assert_no_alloc.workspace = true
 clap-sys = { workspace = true, optional = true }
 daw-core.workspace = true
+daw-jsfx = { workspace = true, optional = true }
 daw-vst2-sys = { workspace = true, optional = true }
 libloading = "0.9"
 log.workspace = true

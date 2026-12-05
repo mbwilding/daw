@@ -1,0 +1,11 @@
+[package]
+name = "daw-jsfx"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+assert_no_alloc.workspace = true

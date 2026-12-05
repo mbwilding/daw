@@ -273,3 +273,28 @@ fn a_plugin_in_its_own_process_renders_the_same_and_its_crash_is_reported() {
     }
     assert!(engine.plugin_error(key).is_some());
 }
+
+#[test]
+fn a_js_effect_follows_the_tempo_and_passes_its_midi_down_the_chain() {
+    let dir = std::env::temp_dir().join("daw-engine-tests").join(format!("js-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let up = dir.join("up");
+    std::fs::write(&up, "desc:Octave Up\n@block\nwhile (midirecv(o, a, b, c)) (midisend(o, a, b + 12, c));\n").unwrap();
+    let show = dir.join("show");
+    std::fs::write(&show, "desc:Show\n@block\nwhile (midirecv(o, a, b, c)) ((a & 0xF0) == 0x90 ? pitch = b);\n@sample\nspl0 = pitch / 1000;\nspl1 = tempo / 1000;\n").unwrap();
+    let infos: Vec<_> = [&up, &show].iter().map(|p| daw_host::describe(Format::Js, p).unwrap().remove(0)).collect();
+    let catalog = Catalog { plugins: infos.clone(), ..Default::default() };
+    let mut project = Project { metronome: false, tempo: daw_core::Tempo::new(90.0, 4, 4), ..Default::default() };
+    let mut t = project.new_track();
+    t.items.push(Item::midi(0.0, 2.0, vec![daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0 }]));
+    for i in &infos {
+        t.fx.push(FxSlot::plugin(&i.name, PluginFormat::Js, i.reference()));
+    }
+    project.tracks.push(t);
+    let out = daw_engine::render(&project, 48_000, &catalog, |_| None, |_| {});
+    let gains = daw_core::mix::pan_gains(0.0);
+    let at = |secs: f64| [out[(secs * 48_000.0) as usize * 2], out[(secs * 48_000.0) as usize * 2 + 1]];
+    assert!((at(0.1)[1] - 0.09 * gains[1]).abs() < 1e-4, "it hears the tempo: {:?}", at(0.1));
+    assert_eq!(at(0.1)[0], 0.0);
+    assert!((at(1.2)[0] - 0.072 * gains[0]).abs() < 1e-4, "the second hears the first's note an octave up: {:?}", at(1.2));
+}

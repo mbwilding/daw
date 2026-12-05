@@ -17,6 +17,20 @@ pub fn catalog_path() -> Option<PathBuf> {
     crate::dirs::data().map(|d| d.join("plugins.yaml"))
 }
 
+/// The app's own folder of JS effects, looked through beside REAPER's Effects folder.
+pub fn js_folder() -> Option<PathBuf> {
+    crate::dirs::data().map(|d| d.join("Effects"))
+}
+
+/// Make the app's JS effects folder and tell the host about it. Call before loading the
+/// catalog or any plugin.
+pub fn init() {
+    if let Some(dir) = js_folder() {
+        let _ = std::fs::create_dir_all(&dir);
+        daw_host::set_js_folder(dir);
+    }
+}
+
 fn format_name(f: PluginFormat) -> String {
     format!("{f:?}")
 }
@@ -77,6 +91,7 @@ pub fn scan(known: Option<Catalog>) -> Receiver<Catalog> {
     std::thread::Builder::new()
         .name("plugin-scan".into())
         .spawn(move || {
+            init();
             let _ = done.send(match known {
                 Some(k) => daw_host::update(&k, &[], describe_apart),
                 None => daw_host::scan(&[], describe_apart),

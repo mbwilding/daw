@@ -1073,7 +1073,8 @@ fn file(s: &mut State, a: FileArgs, _: &mut Ctx) -> Result<Value, String> {
 #[derive(Deserialize, JsonSchema)]
 pub struct PluginPick {
     format: PluginFormat,
-    /// The plugin's id, from the plugins tool.
+    /// The plugin's id from the plugins tool, or its name. A JS effect's id is its path under
+    /// the Effects folder, such as "utility/volume".
     id: String,
 }
 
@@ -1131,10 +1132,10 @@ fn add_effect(s: &mut State, a: AddEffect, _: &mut Ctx) -> Result<Value, String>
             s.add_fx(owner, &kind);
         }
         (None, Some(p)) => {
-            if !s.catalog.plugins.iter().any(|i| i.format == p.format && i.id == p.id) {
-                return Err(format!("no {} plugin with id {:?}; see the plugins tool", p.format.label(), p.id));
-            }
-            s.add_plugin(owner, p.format, &p.id);
+            let of_format = || s.catalog.plugins.iter().filter(|i| i.format == p.format);
+            let found = of_format().find(|i| i.id == p.id).or_else(|| of_format().find(|i| i.id.eq_ignore_ascii_case(&p.id) || i.name.eq_ignore_ascii_case(&p.id)));
+            let Some(id) = found.map(|i| i.id.clone()) else { return Err(format!("no {} plugin with id or name {:?}; see the plugins tool", p.format.label(), p.id)) };
+            s.add_plugin(owner, p.format, &id);
         }
         _ => return Err("pass either kind or plugin".into()),
     }

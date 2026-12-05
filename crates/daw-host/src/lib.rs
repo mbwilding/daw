@@ -14,6 +14,8 @@ mod threads;
 
 #[cfg(feature = "clap")]
 mod clap;
+#[cfg(feature = "js")]
+mod js;
 #[cfg(feature = "vst2")]
 mod vst2;
 #[cfg(feature = "vst3")]
@@ -21,11 +23,13 @@ mod vst3;
 #[cfg(all(feature = "au", target_os = "macos"))]
 mod au;
 
-pub use audio::{Event, Processor};
+pub use audio::{Event, Processor, Transport};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, set_dark};
 pub use plugin::{PICTURE_AFTER, Plugin, load, load_sandboxed};
+#[cfg(feature = "js")]
+pub use js::{roots as js_roots, set_folder as set_js_folder};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -101,12 +105,13 @@ pub fn supports(format: Format) -> bool {
         Format::Vst3 => cfg!(feature = "vst3"),
         Format::Vst2 => cfg!(feature = "vst2"),
         Format::Au => cfg!(all(feature = "au", target_os = "macos")),
+        Format::Js => cfg!(feature = "js"),
     }
 }
 
 /// The formats this build hosts, besides the built-ins.
 pub fn formats() -> Vec<Format> {
-    [Format::Clap, Format::Vst3, Format::Vst2, Format::Au].into_iter().filter(|&f| supports(f)).collect()
+    [Format::Clap, Format::Vst3, Format::Vst2, Format::Au, Format::Js].into_iter().filter(|&f| supports(f)).collect()
 }
 
 /// What a plugin did on its own since the last idle.

@@ -99,6 +99,7 @@ pub fn format_color(f: PluginFormat) -> Color {
         PluginFormat::Vst3 => VIOLET(),
         PluginFormat::Au => AMBER(),
         PluginFormat::Vst2 => ORANGE(),
+        PluginFormat::Js => JS(),
     }
 }
 

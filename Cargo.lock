@@ -1480,6 +1480,7 @@ dependencies = [
  "assert_no_alloc",
  "clap-sys",
  "daw-core",
+ "daw-jsfx",
  "daw-vst2-sys",
  "libc",
  "libloading 0.9.1",
@@ -1493,6 +1494,13 @@ dependencies = [
  "vst3",
  "windows-sys 0.101.0",
  "x11-dl",
+]
+
+[[package]]
+name = "daw-jsfx"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
 ]
 
 [[package]]
