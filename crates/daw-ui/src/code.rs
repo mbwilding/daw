@@ -349,7 +349,7 @@ impl State {
 
     /// Keys the code editor takes before its text field: saving, and the completion popup.
     pub fn code_key(&mut self, e: &KeyEvent) -> bool {
-        if e.is_command('s') {
+        if e.is_command('s') && !e.mods.shift {
             self.save_code();
             return true;
         }
@@ -358,7 +358,8 @@ impl State {
             return true;
         }
         let Some(p) = self.code.popup.as_mut() else {
-            if e.key == Key::Escape && self.code.tip.take().is_some() {
+            if e.key == Key::Escape {
+                self.code.tip = None;
                 return true;
             }
             return false;
@@ -378,6 +379,12 @@ impl State {
             _ => return false,
         }
         true
+    }
+
+    /// Whether Ctrl+S saves the open code rather than the project: the code tab is showing
+    /// with a file in it, as the focused editor owns its save in REAPER.
+    pub fn code_owns_save(&self) -> bool {
+        !self.code.docs.is_empty() && self.panel_shown(Dock::Code)
     }
 
     /// Show the documentation for what's at byte `at` of the open file, if anything.
@@ -586,8 +593,9 @@ mod tests {
             let d = s.code.doc().unwrap();
             assert!(d.problems.iter().any(|p| p.severity == daw_jsfx::lang::Severity::Error && p.message.contains("never closed")), "{:?}", d.problems);
             assert!(d.dirty());
-            let (spans, fills) = crate::views::code::marks(d);
-            assert!(!spans.is_empty() && spans.iter().all(|s| s.underline.is_some()));
+            let (spans, fills, waves) = crate::views::code::marks(d);
+            assert!(!spans.is_empty() && spans.iter().all(|s| s.bg.is_some()));
+            assert!(!waves.is_empty(), "a wavy line under each problem");
             assert_eq!(fills.len(), 1, "one marked line");
         });
         assert!(crate::cursor::rect(&rt, "code-problem-0")[2] > 0.0, "the problem is listed");
@@ -608,6 +616,14 @@ mod tests {
             assert!(tip.text.starts_with("function db(v)"), "{}", tip.text);
         });
         assert!(crate::cursor::rect(&rt, "code-tip")[2] > 0.0);
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.31);
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.32);
+        rt.update(|s, _| {
+            assert!(s.code.tip.is_none(), "Esc closes the tip");
+            assert!(s.code.doc().unwrap().edit.focused, "and with nothing to close keeps the code focused");
+        });
         rt.key(KeyEvent { key: Key::Command('s'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } });
         rt.frame(1.4);
         rt.update(|s, _| {
@@ -675,5 +691,42 @@ mod tests {
         d.edit.insert("é");
         d.follow_edit(2 - 7);
         assert!(d.edit.text.is_char_boundary(d.problems[0].start) && d.problems[0].end <= d.edit.text.len());
+    }
+
+    #[test]
+    fn ctrl_s_saves_the_code_while_its_tab_shows_and_hover_follows_a_scroll_across() {
+        let long = format!("desc:Wide\n@init\nfunction db(v) (10 ^ (v / 20));\n@sample\nspl0 = {}db(1);\n", "0 + ".repeat(120));
+        let path = file("wide", &long);
+        let mut s = State::new();
+        s.open_code(&path).unwrap();
+        let d = s.code.doc_mut().unwrap();
+        d.edit.set_caret(0);
+        d.edit.insert("// note\n");
+        s.code_changed();
+        let ctrl_s = KeyEvent { key: Key::Command('s'), mods: Mods { cmd: true, ctrl: true, ..Mods::default() } };
+        assert!(crate::app::on_key_capture(&mut s, &ctrl_s, &mut Tx::default()), "the window takes Ctrl+S before anything focused");
+        assert!(!s.code.doc().unwrap().dirty(), "Ctrl+S saves the open code, not the project");
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with("// note\n"));
+        s.dock = Dock::Mixer;
+        assert!(!s.code_owns_save(), "with the code tab hidden, Ctrl+S is the project's again");
+        s.dock = Dock::Code;
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.1);
+
+        let text = format!("// note\n{long}");
+        let at = text.rfind("db(1)").unwrap() + 1;
+        let (px, py) = crate::views::code::place(&text, at);
+        rt.update(|_, tx| tx.scroll_to_instant(crate::views::code::SCROLL, px - 400.0, 0.0));
+        rt.frame(0.3);
+        rt.frame(0.4);
+        let area = crate::cursor::rect(&rt, crate::views::code::AREA);
+        assert!(area[0] < -100.0, "scrolled across: {area:?}");
+        rt.pointer_move(area[0] + px + 2.0, area[1] + py + 4.0);
+        rt.frame(0.5);
+        rt.frame(0.6);
+        rt.update(|s, _| {
+            let tip = s.code.tip.as_ref().expect("the word under the pointer, scrolled across");
+            assert!(tip.text.starts_with("function db(v)"), "{}", tip.text);
+        });
     }
 }

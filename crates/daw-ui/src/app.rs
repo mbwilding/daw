@@ -1840,6 +1840,10 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
 /// take it as a press. Text fields keep it for typing. Tab is kept for a binding of its own,
 /// except in a dialog, where it walks the dialog's controls.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if e.is_command('s') && !e.mods.shift && !e.mods.alt && s.code_owns_save() {
+        s.save_code();
+        return true;
+    }
     if s.capture_key(e) || s.actions_key(e, tx) || s.custom_key(e) {
         return true;
     }

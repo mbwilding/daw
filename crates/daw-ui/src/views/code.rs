@@ -7,7 +7,7 @@ use crate::kit::{self, text_button};
 use crate::theme::*;
 use daw_jsfx::lang::{self, ItemKind, Kind, Severity};
 use rune_kit::CodeEditor;
-use rune_ui::{Color, El, LineFill, PointerEvent, Span, TextStyle, Tx, col, el, row, text};
+use rune_ui::{Color, El, LineFill, PointerEvent, Shape, Span, TextStyle, Tx, col, el, row, text};
 
 /// The scroll view the code sits in.
 pub const SCROLL: &str = "code-scroll";
@@ -47,6 +47,22 @@ pub(crate) fn place(text: &str, at: usize) -> (f32, f32) {
     let (cw, tw) = char_widths();
     let x = text[start..at].chars().map(|c| if c == '\t' { tw } else { cw }).sum::<f32>();
     (gutter(text) + PAD_X + x, line_y(line))
+}
+
+/// How wide the code is drawn: the gutter, the padding and its longest line.
+fn content_width(text: &str) -> f32 {
+    let (cw, tw) = char_widths();
+    let widest = text.split('\n').map(|l| l.chars().map(|c| if c == '\t' { tw } else { cw }).sum::<f32>()).fold(0.0, f32::max);
+    gutter(text) + 2.0 * PAD_X + widest + 4.0 * cw
+}
+
+/// A wavy line under `x0..x1` with its middle at `y`.
+fn wave(sh: Shape, x0: f32, x1: f32, y: f32, c: Color) -> Shape {
+    const STEP: f32 = 2.0;
+    const DEPTH: f32 = 1.5;
+    let n = (((x1 - x0) / STEP).ceil() as usize).max(2);
+    let points: Vec<[f32; 2]> = (0..=n).map(|i| [(x0 + i as f32 * STEP).min(x1), y + if i % 2 == 0 { -DEPTH } else { DEPTH }]).collect();
+    sh.stroke(points, 1.1, c)
 }
 
 /// The byte under a point in the code area.
@@ -148,9 +164,10 @@ fn severity_colour(s: Severity) -> Color {
 }
 
 /// Underlines and line marks for the problems.
-pub(crate) fn marks(d: &Doc) -> (Vec<Span>, Vec<LineFill>) {
+pub(crate) fn marks(d: &Doc) -> (Vec<Span>, Vec<LineFill>, Shape) {
     let text = &d.edit.text;
     let mut spans = Vec::with_capacity(d.problems.len());
+    let mut waves = Shape::new();
     let mut lines: Vec<(usize, usize, bool)> = Vec::new();
     for p in &d.problems {
         let c = severity_colour(p.severity);
@@ -162,7 +179,16 @@ pub(crate) fn marks(d: &Doc) -> (Vec<Span>, Vec<LineFill>) {
             }
         }
         if a < b {
-            spans.push(Span { underline: Some(c), bg: Some(c.alpha(0.12)), ..Span::new(a, b) });
+            spans.push(Span { bg: Some(c.alpha(0.12)), ..Span::new(a, b) });
+            let mut from = a;
+            for piece in text[a..b].split_inclusive('\n') {
+                let to = from + piece.trim_end_matches('\n').len();
+                if to > from {
+                    let ((x0, y), (x1, _)) = (place(text, from), place(text, to));
+                    waves = wave(waves, x0, x1, y + STYLE.line_px() - 1.5, c);
+                }
+                from += piece.len();
+            }
         }
         let ls = line_start(text, p.start.min(text.len()));
         let le = text[ls..].find('\n').map_or(text.len(), |i| ls + i + 1);
@@ -179,7 +205,7 @@ pub(crate) fn marks(d: &Doc) -> (Vec<Span>, Vec<LineFill>) {
             LineFill::new(a, b.max(a + 1)).bg(c.alpha(0.06)).left_bar(3.0, c).radius(0.0)
         })
         .collect();
-    (spans, fills)
+    (spans, fills, waves)
 }
 
 pub fn view(s: &State) -> El {
@@ -215,7 +241,7 @@ pub fn view(s: &State) -> El {
         .child(save)
         .child(text_button("code-close", "Close", None).on_press(|s: &mut State| s.close_code()));
     let failed = d.failed.as_ref().map(|e| text(format!("The last save didn't compile, so its slots still run the code before it: {e}")).font(SMALL).color(REC()).wrap().w_full().px(10.0).py(4.0));
-    let code = col().key(SCROLL).grow(1.0).min_w(0.0).h_full().scroll(rune_ui::ScrollSpec::default()).child(editor(s, d));
+    let code = col().key(SCROLL).grow(1.0).min_w(0.0).h_full().scroll_xy().child(editor(s, d));
     col().w_full().h_full().min_h(0.0).child(bar).child(kit::hairline()).children(failed).child(row().grow(1.0).min_h(0.0).child(code).child(problems(d)))
 }
 
@@ -228,10 +254,11 @@ fn report<T>(s: &mut State, f: fn(&mut State) -> Result<T, String>) {
 fn editor(s: &State, d: &Doc) -> El {
     let k = rune_kit::Kit::from_palette(rune_kit::PaletteSeed { bg: WELL(), fg: TEXT(), accent: CYAN() });
     let palette = Palette::now();
-    let (spans, fills) = marks(d);
+    let (spans, fills, waves) = marks(d);
     let ed = CodeEditor::new(&d.edit)
         .style(STYLE)
         .plain()
+        .gutter_width(gutter(&d.edit.text))
         .rows(30)
         .label(d.name())
         .read_only(d.read_only)
@@ -256,7 +283,9 @@ fn editor(s: &State, d: &Doc) -> El {
     col()
         .key(AREA)
         .w_full()
+        .min_w(content_width(&d.edit.text))
         .fill(WELL())
+        .shape(waves)
         .on_pointer_move_local(|s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let at = s.code.doc().and_then(|d| offset_at(&d.edit.text, p.x, p.y));
             s.hover_code(at, tx);

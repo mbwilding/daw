@@ -85,20 +85,22 @@ REAPER's JS effects run inside the app, with no REAPER needed: an effect's code 
 
 ### Writing JS effects
 
-A JS effect's page in the FX tab has Edit code, which opens its file in the Code tab under the arrange view (File > JS effect code has the same, with New JS effect, which makes one from a template in the app's Effects folder). The code is coloured by what each word is: sections, header lines, built-in functions and variables, the effect's own functions, parameters, sliders, numbers, strings and comments, in the theme's colours. Typing a word, or Ctrl+Space, offers what can go there with its documentation; arrows pick, Enter or Tab takes it and Esc closes the list. Hovering a word shows its signature and what it does, for every built-in and for the effect's own functions and sliders. A moment after typing stops a worker thread looks the file over with its imports: errors are underlined in red and warnings in amber, their lines get a faint background and a mark at the edge, and the list beside the code jumps to each one. It finds syntax errors, unknown functions, the wrong number of arguments, broken slider lines, imports it can't find and unknown sections, and warns about variables read but never set and sliders never used. Ctrl+S writes the file; when it compiles, every slot running it moves to the new code with its slider values kept, compiled off the audio thread, and when it doesn't, the slots keep the code they had and the error shows above the code. REAPER's own effects open read only, with Save a copy writing yours into the app's Effects folder. Over MCP, the `jsfx` tool gives a file's problems, completions and hover documentation, opens a file in the editor and puts new text in it, and the menu commands `js-new`, `js-edit`, `js-save`, `js-save-copy` and `js-close` do the rest.
+A JS effect's page in the FX tab has Edit code, which opens its file in the Code tab under the arrange view (File > JS effect code has the same, with New JS effect, which makes one from a template in the app's Effects folder). The code is coloured by what each word is: sections, header lines, built-in functions and variables, the effect's own functions, parameters, sliders, numbers, strings and comments, in the theme's colours. Typing a word, or Ctrl+Space, offers what can go there with its documentation; arrows pick, Enter or Tab takes it and Esc closes the list. Hovering a word shows its signature and what it does, for every built-in and for the effect's own functions and sliders. A moment after typing stops a worker thread looks the file over with its imports: errors get a wavy red underline and warnings an amber one, their lines get a faint background and a mark at the edge, and the list beside the code jumps to each one. It finds syntax errors, unknown functions, the wrong number of arguments, broken slider lines, imports it can't find and unknown sections, and warns about variables read but never set and sliders never used. Ctrl+S writes the file (while the Code tab shows a file, Ctrl+S saves it rather than the project, and Esc only closes the completion list or a tip); when it compiles, every slot running it moves to the new code with its slider values kept, compiled off the audio thread, and when it doesn't, the slots keep the code they had and the error shows above the code. REAPER's own effects open read only, with Save a copy writing yours into the app's Effects folder. Over MCP, the `jsfx` tool gives a file's problems, completions and hover documentation, opens a file in the editor and puts new text in it, and the menu commands `js-new`, `js-edit`, `js-save`, `js-save-copy` and `js-close` do the rest.
 
 ### JS effects in other editors
 
 `daw lsp` serves the same help over the Language Server Protocol on stdin and stdout, for `.jsfx` and `.jsfx-inc` files in any editor with an LSP client: problems as you type, completion, hover, signature help, go to definition (into imported files too), the outline and semantic highlighting. Imports are found beside the file and in REAPER's and the app's Effects folders.
 
-VS Code, with a generic LSP client extension such as "Generic LSP Client" (`zsol.vscode-glspc`), in `settings.json`:
+VS Code, with the Generic LSP Client extension (`zsol.vscode-glspc`), whose settings are `glspc.server.command`, `glspc.server.commandArguments` and `glspc.server.languageId`, in `settings.json`:
 
 ```json
-"files.associations": { "*.jsfx": "jsfx", "*.jsfx-inc": "jsfx" },
+"files.associations": { "*.jsfx": "plaintext", "*.jsfx-inc": "plaintext" },
 "glspc.server.command": "daw",
 "glspc.server.commandArguments": ["lsp"],
-"glspc.server.languageId": ["jsfx"]
+"glspc.server.languageId": ["plaintext"]
 ```
+
+VS Code has no JSFX language of its own, so these files open as plain text and the server is started for plain text; put the settings in a workspace's `.vscode/settings.json` (a folder of effects, such as REAPER's Effects folder) so other plain text files elsewhere don't get it. Changing the settings restarts the server.
 
 Neovim (0.11 or later), in `init.lua`:
 
