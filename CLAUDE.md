@@ -2,6 +2,8 @@
 
 ## Rules
 
+- **Work like REAPER.** Behave as REAPER does wherever we can: its shortcuts, mouse modifiers, menus, defaults and how editing, routing and playback respond (live, never waiting on a render where REAPER is instant). Differ only where we can do something clearly better, and say so when we do.
+- **Commit and push when a task is done.** Once a task is complete and its tests pass, commit it to `main` and push, without waiting to be asked. Agents working in their own worktree commit on their branch; whoever merges it into `main` runs the tests and pushes.
 - **One binary.** The project only ever needs `daw` to run. Anything that needs its own process is a subcommand of it (`daw mcp`, `daw render`, the hidden `daw scan-plugin`) or a thread. Never add another binary or a shipped runtime dependency. Test-only artefacts such as `daw-testplug` are fine.
 - **Everything over MCP.** `daw mcp` serves MCP over stdio. It drives the open window live, looking for one on every call. With no window the tools say so; it runs headless (same state and engine) only through the `headless` tool or `--headless`, which Claude uses only when the user asks. `.mcp.json` registers it with Claude Code. Every feature, now and later, must be reachable through it:
   - project changes are `daw_core::Edit` variants, and the `edit` tool's schema is derived from that enum;

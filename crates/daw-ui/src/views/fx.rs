@@ -487,7 +487,7 @@ pub fn panel(s: &State) -> El {
     let board = row().key("fx-blocks").w_full().min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
     let board = col().gap(8.0).child(header).child(board);
     let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
-    col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capturebar::bar(s)).child(editor(s, owner, focus))
+    col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capturebar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))
 }
 
 #[cfg(test)]

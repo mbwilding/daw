@@ -1,10 +1,11 @@
 //! Picking several items, as Reaper does: Ctrl click adds or takes one away, Shift click takes
 //! every item between the last one clicked and this one, across the tracks between. The picked
-//! items move, copy, delete and duplicate together.
+//! items move, copy, delete and duplicate together. Item groups and the media edit leads of
+//! track groups pick and edit their items together, unless grouping is off.
 
 use crate::app::State;
 use crate::media::ItemRef;
-use daw_core::{Edit, ItemId, TrackId};
+use daw_core::{Edit, Item, ItemId, TrackId};
 use rune_ui::Mods;
 
 impl State {
@@ -20,6 +21,57 @@ impl State {
 
     pub fn item_selected(&self, r: ItemRef) -> bool {
         self.item == Some(r) || self.item(r).is_some_and(|i| self.picked_items.contains(&i.id)) && self.selected_items().len() > 1
+    }
+
+    /// The items an edit to `ids` reaches: `ids` first, then with grouping on, the rest of their
+    /// item groups and the items lined up with them on the tracks they lead in media edits.
+    pub fn grouped_items(&self, ids: &[ItemId]) -> Vec<ItemId> {
+        if self.settings.no_item_grouping { ids.to_vec() } else { daw_core::group::linked_items(&self.project, ids, self.settings.media_match) }
+    }
+
+    /// The edits making the change from `old` to `new` to every other item it reaches, by
+    /// [`daw_core::group::mirror`].
+    pub fn mirrored(&self, old: &Item, new: &Item) -> Vec<Edit> {
+        if self.settings.no_item_grouping {
+            return Vec::new();
+        }
+        let ids = self.grouped_items(&[old.id]);
+        ids.iter().skip(1).filter_map(|&id| {
+            let (track, index) = self.project.find_item(id)?;
+            let t = self.project.track(track)?;
+            let other = t.items.get(index)?;
+            let lanes = t.fixed_lanes.as_ref().map(|f| f.lanes.len());
+            let next = daw_core::group::mirror(old, new, other, lanes);
+            (next != *other).then(|| Edit::set_item(&self.project, track, index, next)).flatten()
+        }).collect()
+    }
+
+    /// Put the picked items in an item group of their own.
+    pub fn group_items(&mut self) {
+        let ids: Vec<ItemId> = self.selected_items().iter().filter_map(|&r| self.item(r).map(|i| i.id)).collect();
+        match Edit::group_items(&self.project, &ids) {
+            Some(e) => self.edit("Group items", e),
+            None => self.notice = Some("Pick two or more items to group them".into()),
+        }
+    }
+
+    /// Take the picked items out of their item groups.
+    pub fn ungroup_items(&mut self) {
+        let ids: Vec<ItemId> = self.selected_items().iter().filter_map(|&r| self.item(r)).filter(|i| i.group != 0).map(|i| i.id).collect();
+        if !ids.is_empty() {
+            self.edit("Remove items from group", Edit::GroupItems { ids, group: 0 });
+        }
+    }
+
+    /// Pick every item in the picked items' groups.
+    pub fn select_item_groups(&mut self) {
+        let ids: Vec<ItemId> = self.selected_items().iter().filter_map(|&r| self.item(r).map(|i| i.id)).collect();
+        let groups: Vec<u64> = ids.iter().filter_map(|&id| self.project.find_item(id)).filter_map(|(t, k)| self.project.track(t)?.items.get(k)).map(|i| i.group).filter(|&g| g != 0).collect();
+        let mut all = ids;
+        all.extend(self.project.tracks.iter().flat_map(|t| &t.items).filter(|i| groups.contains(&i.group) && !all.contains(&i.id)).map(|i| i.id).collect::<Vec<_>>());
+        let lead = self.item.and_then(|r| self.item(r)).map(|i| i.id);
+        self.picked_items = if all.len() > 1 { all } else { Vec::new() };
+        self.item = lead.and_then(|id| self.project.find_item(id)).map(|(track, index)| ItemRef { track, index });
     }
 
     /// A click on item `r` with `mods`, as tracks and notes take one.
@@ -44,14 +96,14 @@ impl State {
                 now.push(id);
             }
         } else if mods.cmd {
-            match now.iter().position(|&x| x == id) {
-                Some(k) => {
-                    now.remove(k);
-                }
-                None => now.push(id),
+            let with = self.grouped_items(&[id]);
+            if now.contains(&id) {
+                now.retain(|x| !with.contains(x));
+            } else {
+                now.extend(with.into_iter().filter(|x| !now.contains(x)).collect::<Vec<_>>());
             }
         } else {
-            now = vec![id];
+            now = self.grouped_items(&[id]);
         }
         let lead = if now.contains(&id) { Some(id) } else { now.last().copied() };
         self.item = lead.and_then(|x| self.project.find_item(x)).map(|(track, index)| ItemRef { track, index });
@@ -85,12 +137,12 @@ impl State {
             .collect()
     }
 
-    /// Move, or copy when `copy`, every picked item by `secs` along the timeline and `rows`
-    /// down the tracks of `list`, as one step.
-    pub fn move_items(&mut self, secs: f64, rows: isize, copy: bool, list: &[TrackId]) {
-        let moves: Vec<(ItemId, TrackId, f64)> = self.item_moves(secs, rows, list).into_iter().filter_map(|(r, to, at)| Some((self.item(r)?.id, to, at))).collect();
+    /// Move, or copy when `copy`, every picked item by `secs` along the timeline, `rows` down
+    /// the tracks of `list` and `lanes` down its track's fixed lanes, as one step.
+    pub fn move_items(&mut self, secs: f64, rows: isize, lanes: i32, copy: bool, list: &[TrackId]) {
+        let moves: Vec<(ItemId, TrackId, f64, i32)> = self.item_moves(secs, rows, list).into_iter().filter_map(|(r, to, at)| Some((self.item(r)?.id, to, at, lanes))).collect();
         let lead = self.item.and_then(|r| self.item(r)).map(|i| i.id);
-        if let Some(edit) = Edit::move_items(&self.project, &moves, copy) {
+        if let Some(edit) = Edit::move_items_lanes(&self.project, &moves, copy) {
             self.edit(if copy { "Copy items" } else { "Move items" }, edit);
             if !copy {
                 self.item = lead.and_then(|id| self.project.find_item(id)).map(|(track, index)| ItemRef { track, index });
@@ -100,6 +152,7 @@ impl State {
 
     pub fn delete_items(&mut self) {
         let ids: Vec<ItemId> = self.selected_items().iter().filter_map(|&r| self.item(r).map(|i| i.id)).collect();
+        let ids = self.grouped_items(&ids);
         if let Some(edit) = Edit::remove_items(&self.project, &ids) {
             self.edit(if ids.len() > 1 { "Delete items" } else { "Delete item" }, edit);
             self.item = None;
@@ -142,7 +195,7 @@ mod tests {
         let run = s.selected_items();
         assert!(run.len() >= 3 && run.iter().any(|r| r.track == s.project.tracks[1].id), "Shift takes the tracks between: {run:?}");
         let before: Vec<(TrackId, f64)> = run.iter().map(|&r| (r.track, s.item(r).unwrap().position)).collect();
-        s.move_items(1.0, 0, false, &crate::views::shown(&s.project));
+        s.move_items(1.0, 0, 0, false, &crate::views::shown(&s.project));
         let after: Vec<f64> = s.selected_items().iter().map(|&r| s.item(r).unwrap().position).collect();
         assert_eq!(after.len(), before.len());
         assert!(before.iter().zip(&after).all(|(b, a)| (a - b.1 - 1.0).abs() < 1e-9), "{before:?} {after:?}");

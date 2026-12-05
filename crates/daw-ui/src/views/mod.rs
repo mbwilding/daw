@@ -42,6 +42,7 @@ pub mod mixer;
 pub mod panels;
 pub mod performance;
 pub mod piano;
+pub mod pins;
 pub mod render;
 pub mod modflow;
 pub mod modulation;

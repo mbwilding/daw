@@ -29,10 +29,12 @@ pub enum Act {
     SelectTime,
     DrawMidi,
     DrawMidiFree,
+    Razor,
+    RazorAdd,
 }
 
 impl Act {
-    pub const ALL: [Act; 23] = [
+    pub const ALL: [Act; 25] = [
         Act::Move,
         Act::MoveFree,
         Act::Copy,
@@ -56,6 +58,8 @@ impl Act {
         Act::SelectTime,
         Act::DrawMidi,
         Act::DrawMidiFree,
+        Act::Razor,
+        Act::RazorAdd,
     ];
 
     pub fn id(self) -> &'static str {
@@ -83,6 +87,8 @@ impl Act {
             Act::SelectTime => "select-time",
             Act::DrawMidi => "draw-midi",
             Act::DrawMidiFree => "draw-midi-free",
+            Act::Razor => "razor",
+            Act::RazorAdd => "razor-add",
         }
     }
 
@@ -111,6 +117,8 @@ impl Act {
             Act::SelectTime => "Select time",
             Act::DrawMidi => "Draw a new MIDI item",
             Act::DrawMidiFree => "Draw a new MIDI item, ignoring snap",
+            Act::Razor => "Draw a razor edit area",
+            Act::RazorAdd => "Add a razor edit area",
         }
     }
 
@@ -142,12 +150,13 @@ impl Act {
 }
 
 /// The places a drag can start: id, name, and what it can do there.
-pub const PLACES: [(&str, &str, &[Act]); 5] = [
-    ("empty", "Dragging in a track's empty space", &[Act::SelectTime, Act::DrawMidi, Act::DrawMidiFree]),
+pub const PLACES: [(&str, &str, &[Act]); 6] = [
+    ("empty", "Dragging in a track's empty space", &[Act::SelectTime, Act::DrawMidi, Act::DrawMidiFree, Act::Razor, Act::RazorAdd]),
     ("item", "Dragging an item", &[Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree, Act::TimeOnly, Act::TrackOnly]),
     ("edge", "Dragging an item's edge", &[Act::Trim, Act::TrimFree]),
     ("stretch", "Dragging a stretch marker", &[Act::Marker, Act::MarkerFree, Act::Contents, Act::Pair, Act::PairFree]),
     ("stretch-rate", "Dragging a stretch marker's rate, at its top", &[Act::RateRipple, Act::Rate, Act::RateContents, Act::RateContentsRipple, Act::RateBothRipple, Act::RateBoth, Act::RateBothContents]),
+    ("razor", "Dragging inside razor edit areas", &[Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree]),
 ];
 
 /// The sets of keys that can change a drag, by id.
@@ -156,7 +165,13 @@ pub const COMBOS: [&str; 7] = ["none", "shift", "mod", "alt", "mod+shift", "alt+
 fn default(place: &str, combo: &str) -> Act {
     match (place, combo) {
         ("empty", "mod+alt") => Act::DrawMidi,
+        ("empty", "alt") => Act::Razor,
+        ("empty", "alt+shift") => Act::RazorAdd,
         ("empty", _) => Act::SelectTime,
+        ("razor", "shift") => Act::MoveFree,
+        ("razor", "mod") => Act::Copy,
+        ("razor", "mod+shift") => Act::CopyFree,
+        ("razor", _) => Act::Move,
         ("item", "shift") => Act::MoveFree,
         ("item", "mod") => Act::Copy,
         ("item", "mod+shift") => Act::CopyFree,
@@ -259,5 +274,6 @@ mod tests {
         assert_eq!(act(&s, "stretch-rate", "none").rate_edit(), daw_core::RateEdit { ripple: true, ..Default::default() });
         assert_eq!(act(&s, "stretch-rate", "mod").rate_edit(), daw_core::RateEdit { contents: true, ..Default::default() });
         assert_eq!(parse_id("mouse:stretch:none:trim"), None);
+        assert_eq!((act(&s, "empty", "alt"), act(&s, "empty", "alt+shift"), act(&s, "razor", "mod")), (Act::Razor, Act::RazorAdd, Act::Copy));
     }
 }

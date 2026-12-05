@@ -120,11 +120,19 @@ pub struct FxSlot {
     /// Plays at the output as well as into the slots that hear it, as a split's dry path does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub out: bool,
+    /// When it plays at the output, the channels of its own feeding each of the output's. With
+    /// none each feeds its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_chans: Option<crate::chans::ChanMap>,
+    /// Its pin connector: which channels feed its input pins and which its output pins play to.
+    /// With none, pin 1 takes channel 1 and so on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<crate::chans::Pins>,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, out_chans: None, pins: None }
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {
@@ -550,6 +558,10 @@ pub struct Item {
     /// Which of its track's fixed lanes it sits in, when the track has them.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub lane: u16,
+    /// The item group it's in, as REAPER's: items sharing a group pick, move and trim
+    /// together. 0 is none.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub group: u64,
 }
 
 /// The media pool's name for channels `a` and `b` of `path`.
@@ -809,7 +821,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0 }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, group: 0 }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -1139,6 +1151,62 @@ pub struct Track {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FixedLanes {
     pub lanes: Vec<FixedLane>,
+    /// While several lanes play, an item on a later lane silences what earlier lanes hold
+    /// under it, crossfading through its fades, as REAPER's "media items in higher numbered
+    /// lanes mask playback of lower lanes".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mask: bool,
+    /// What recording over items already on the track does.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub record: LaneRecord,
+    /// The lane every recording goes into, whatever `record` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_into: Option<u16>,
+    /// A recording that needs a lane takes a new one at the bottom, rather than the first
+    /// lane with room for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_bottom: bool,
+    /// The lane comps are made on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comp_lane: Option<u16>,
+    /// The comp lane's areas, in time order: which lane each span of it came from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comp: Vec<CompArea>,
+}
+
+/// What recording over items already on a fixed lane track does, as REAPER's "new recording
+/// that overlaps existing media items".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneRecord {
+    /// Each pass takes a lane of its own, which plays alone.
+    #[default]
+    Lanes,
+    /// Each pass takes a lane of its own, which plays with the lanes already playing.
+    Layers,
+    /// No new lanes: it records into the first lane that plays.
+    Keep,
+}
+
+impl LaneRecord {
+    pub const ALL: [LaneRecord; 3] = [LaneRecord::Lanes, LaneRecord::Layers, LaneRecord::Keep];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LaneRecord::Lanes => "Recording adds lanes (new lanes play alone)",
+            LaneRecord::Layers => "Recording adds lanes in layers (new lanes play along)",
+            LaneRecord::Keep => "Recording doesn't add lanes",
+        }
+    }
+}
+
+/// A span of the comp lane copied from another lane.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CompArea {
+    pub start: f64,
+    pub end: f64,
+    /// The lane it was copied from.
+    pub lane: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1161,7 +1229,7 @@ pub const MAX_FIXED_LANES: usize = 64;
 impl FixedLanes {
     /// `n` lanes, every one playing.
     pub fn new(n: usize) -> Self {
-        FixedLanes { lanes: (0..n.clamp(1, MAX_FIXED_LANES)).map(|_| FixedLane::default()).collect() }
+        FixedLanes { lanes: (0..n.clamp(1, MAX_FIXED_LANES)).map(|_| FixedLane::default()).collect(), ..FixedLanes::default() }
     }
 
     pub fn plays(&self, lane: u16) -> bool {
@@ -1191,7 +1259,7 @@ impl Track {
     }
 
     /// Whether two of its items share a lane, as every item does without fixed lanes.
-    fn same_lane(&self, a: &Item, b: &Item) -> bool {
+    pub(crate) fn same_lane(&self, a: &Item, b: &Item) -> bool {
         self.fixed_lanes.is_none() || a.lane == b.lane
     }
 
@@ -1388,7 +1456,7 @@ impl Track {
 }
 
 /// Fades shortened in proportion when together they're longer than the item.
-fn fit_fades(length: f64, (fi, fo): (f64, f64)) -> (f64, f64) {
+pub(crate) fn fit_fades(length: f64, (fi, fo): (f64, f64)) -> (f64, f64) {
     let total = fi + fo;
     if total > length && total > 0.0 {
         let k = length / total;

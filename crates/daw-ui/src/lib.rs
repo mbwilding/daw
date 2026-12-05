@@ -37,6 +37,7 @@ mod midilearn;
 pub mod pictures;
 pub mod plugins;
 mod presets;
+mod razor;
 mod recording;
 mod timeline;
 mod tracksel;

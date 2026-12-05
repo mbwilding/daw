@@ -335,17 +335,16 @@ impl State {
     }
 
     pub fn delete_item(&mut self, r: ItemRef) {
-        if self.item(r).is_some() {
-            self.edit("Delete item", Edit::RemoveItem { track: r.track, index: r.index });
+        let Some(id) = self.item(r).map(|i| i.id) else { return };
+        if let Some(edit) = Edit::remove_items(&self.project, &self.grouped_items(&[id])) {
+            self.edit("Delete item", edit);
             self.item = None;
         }
     }
 
     pub fn toggle_item_mute(&mut self, r: ItemRef) {
-        if let Some(mut item) = self.item(r).cloned() {
-            item.muted = !item.muted;
-            self.edit(if item.muted { "Mute item" } else { "Unmute item" }, Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) });
-        }
+        let Some(muted) = self.item(r).map(|i| !i.muted) else { return };
+        self.change_item(if muted { "Mute item" } else { "Unmute item" }, r, |i| i.muted = muted);
     }
 
     /// Play item `r`'s source over again to its end, or stop where the source ends.
@@ -596,12 +595,17 @@ impl State {
         self.change_item("Quantise stretch markers", r, |i| i.stretch = markers);
     }
 
-    /// Replace an item after a trim, keeping it where it is.
+    /// Replace an item after a trim, keeping it where it is, and make the same change to the
+    /// items grouped with it.
     pub fn set_item(&mut self, label: &str, r: ItemRef, item: Item) {
-        if self.item(r).is_some_and(|old| *old != item)
-            && let Some(edit) = Edit::set_item(&self.project, r.track, r.index, item)
-        {
+        let Some(old) = self.item(r).filter(|old| **old != item) else { return };
+        let mut edits = self.mirrored(old, &item);
+        let Some(edit) = Edit::set_item(&self.project, r.track, r.index, item) else { return };
+        if edits.is_empty() {
             self.edit(label, edit);
+        } else {
+            edits.insert(0, edit);
+            self.edit(label, Edit::Batch(edits));
         }
     }
 
@@ -653,11 +657,23 @@ impl State {
             self.notice = Some("Put the edit cursor inside an item to split it".into());
             return;
         };
-        let Some((left, right)) = self.item(r).and_then(|i| i.split(at)) else { return };
-        self.edit(
-            "Split item",
-            Edit::Batch(vec![Edit::SetItem { track: r.track, index: r.index, item: Box::new(left) }, Edit::InsertItem { track: r.track, index: r.index + 1, item: Box::new(right) }]),
-        );
+        let Some(id) = self.item(r).map(|i| i.id) else { return };
+        let ids = self.grouped_items(&[id]);
+        let mut edits = Vec::new();
+        for t in self.project.tracks.iter().filter(|t| t.items.iter().any(|i| ids.contains(&i.id) && inside(i))) {
+            let mut items = Vec::with_capacity(t.items.len() + 1);
+            for i in &t.items {
+                match i.split(at).filter(|_| ids.contains(&i.id)) {
+                    Some((left, right)) => items.extend([left, right]),
+                    None => items.push(i.clone()),
+                }
+            }
+            edits.push(Edit::SetItems { track: t.id, items });
+        }
+        if edits.is_empty() {
+            return;
+        }
+        self.edit("Split item", Edit::Batch(edits));
         self.item = Some(ItemRef { track: r.track, index: r.index + 1 });
     }
 

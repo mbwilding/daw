@@ -292,6 +292,10 @@ impl State {
     /// exactly, as repeated loop recording does, otherwise replacing what it overlaps.
     fn layered(&self, track: TrackId, item: Item) -> Option<Edit> {
         let t = self.project.track(track)?;
+        if t.fixed_lanes.is_some() {
+            let (items, lanes) = t.record_lanes(item);
+            return Some(Edit::Batch(vec![Edit::SetItems { track, items }, Edit::FixedLanes { id: track, lanes: Some(lanes) }]));
+        }
         let mut items = Vec::new();
         let mut merged = false;
         for existing in &t.items {
@@ -390,6 +394,29 @@ mod tests {
 
     fn take(path: &str, position: i64, length: i64, track: TrackId, files: usize) -> Recording {
         Recording { track, files: (0..files).map(|k| PathBuf::from(format!("{path}{k}.wav"))).collect(), position, length }
+    }
+
+    #[test]
+    fn recording_on_fixed_lanes_gives_each_pass_a_lane_and_plays_the_last() {
+        let (mut s, id) = one_track();
+        s.edit("Add", Edit::InsertItem { track: id, index: 0, item: Box::new(Item::audio("old.wav", 0.0, 4.0)) });
+        s.toggle_fixed_lanes(id);
+        s.place_recordings(vec![take("loop", 1000, 1000, id, 3)], 1000.0, rec(Some((1.0, 2.0))));
+        let t = s.project.track(id).unwrap();
+        let lanes: Vec<(u16, &str)> = t.items.iter().map(|i| (i.lane, i.take().unwrap().name.as_str())).collect();
+        assert_eq!(lanes, [(0, "old"), (1, "loop0"), (2, "loop1"), (3, "loop2")]);
+        let f = t.fixed_lanes.as_ref().unwrap();
+        assert_eq!(f.lanes.iter().map(|l| l.plays).collect::<Vec<_>>(), [false, false, false, true], "earlier lanes stop playing");
+        s.undo();
+        assert_eq!(s.project.track(id).unwrap().fixed_lanes.as_ref().unwrap().lanes.len(), 1, "the recording undoes as one");
+        s.set_lane_record(id, daw_core::project::LaneRecord::Layers);
+        s.place_recordings(vec![take("over", 1000, 1000, id, 1)], 1000.0, rec(None));
+        let t = s.project.track(id).unwrap();
+        assert!(t.fixed_lanes.as_ref().unwrap().lanes.iter().all(|l| l.plays), "layers play along");
+        s.record_into_lane(id, Some(0));
+        s.place_recordings(vec![take("in", 3000, 500, id, 1)], 1000.0, rec(None));
+        let lane0: Vec<(f64, f64)> = s.project.track(id).unwrap().items.iter().filter(|i| i.lane == 0).map(|i| (i.position, i.end())).collect();
+        assert_eq!(lane0, [(0.0, 3.0), (3.0, 3.5), (3.5, 4.0)], "into the chosen lane, over what's there");
     }
 
     #[test]
