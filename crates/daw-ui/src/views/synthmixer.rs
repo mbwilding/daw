@@ -108,6 +108,10 @@ fn strip(s: &State, syn: &Synthesiser, id: Inst, k: usize, gates: &Gates) -> El 
         .child(el().size(8.0, 8.0).radius(4.0).fill(if heard { c } else { fg(0.14) }).box_shadow(glow(c, if heard { 6.0 } else { 0.0 }, if heard { 0.8 } else { 0.0 })))
         .child(text(STRIP_NAMES[k].to_uppercase()).font(TINY).color(if heard { TEXT_2() } else { FAINT() }));
     let meter = kit::meter::stereo(&s.lives.syn_meters[k], METER_H, 4.0, 2.0, &Palette::of(c));
+    let reading = |label: &str, m: &kit::Meter, what: &str| {
+        row().gap(4.0).center_y().child(text(label).font(TINY).color(FAINT())).child(text("−∞").key(format!("syn-mix-{what}-{k}")).font(MONO).color(TEXT_2()).w(36.0).live_text(&m.readout).label(format!("{} {what}", STRIP_NAMES[k])))
+    };
+    let readings = row().gap(10.0).child(reading("PEAK", &s.lives.syn_meters[k], "peak")).child(reading("RMS", &s.lives.syn_rms[k], "RMS"));
     let chips = row().gap(4.0).children((0..3).map(|w| switch(syn, id, k, w)));
     col()
         .key(format!("syn-mix-strip-{k}"))
@@ -119,6 +123,7 @@ fn strip(s: &State, syn: &Synthesiser, id: Inst, k: usize, gates: &Gates) -> El 
         .border(1.0, fg(0.06))
         .child(title)
         .child(row().gap(6.0).items_start().child(meter).child(dials(knobs(syn, id, k)).w(DIALS_W)))
+        .child(readings)
         .child(chips)
         .child(route(syn, id, k))
 }

@@ -186,6 +186,10 @@ pub(crate) struct Shared {
     /// The loudest peak of each of the watched Synthesiser's mixer channels on each side since
     /// the UI last looked.
     pub synth_meters: [AtomicU32; 2 * daw_core::synthesiser::STRIPS],
+    /// The watched synthesiser's mixer channels' squares summed over the frames since the UI
+    /// last read them, and those frames, for RMS readings.
+    pub synth_power: [AtomicU32; 2 * daw_core::synthesiser::STRIPS],
+    pub synth_frames: AtomicU32,
 }
 
 /// The slot of a [`watch_code`] meaning the end of the chain rather than one effect.
@@ -244,6 +248,8 @@ impl Shared {
             analyser: AtomicU32::new(crate::analyser::packed_default()),
             other: AtomicU64::new(0),
             synth_meters: Default::default(),
+            synth_power: Default::default(),
+            synth_frames: AtomicU32::new(0),
         })
     }
 }
@@ -361,6 +367,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
         }
         let began = Instant::now();
         let mut meters = None;
+        let mut power = None;
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
                 fx.run_block(buf, key, events.iter().map(|e| (e.frame, e.data)), ctx);
@@ -383,6 +390,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
                 }
                 v.render(&mut buf[at..]);
                 meters = v.take_meters();
+                power = v.take_power();
                 None
             }
             crate::graph::Stage::Plugin { .. } => break 'stage,
@@ -405,6 +413,13 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
         }
         for (slot, v) in shared.synth_meters.iter().zip(meters.iter().flatten().flatten()) {
             slot.fetch_max(v.to_bits(), Ordering::Relaxed);
+        }
+        if let Some(power) = power {
+            let frames = buf.len() as f32 / 2.0;
+            for (slot, v) in shared.synth_power.iter().zip(power.iter().flatten()) {
+                let _ = slot.try_update(Ordering::Relaxed, Ordering::Relaxed, |b| Some((f32::from_bits(b) + v * frames).to_bits()));
+            }
+            shared.synth_frames.fetch_add(frames as u32, Ordering::Relaxed);
         }
         if let Some(out) = fx.as_ref().and_then(|f| f.mod_outputs()) {
             for (slot, v) in shared.mod_out.iter().zip(out.iter().flatten()) {

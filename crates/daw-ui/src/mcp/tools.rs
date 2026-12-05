@@ -1551,7 +1551,13 @@ pub enum ParamRef {
 pub struct SetParam {
     /// The parameter's index or name.
     param: ParamRef,
+    #[serde(default)]
     value: f64,
+    /// A built-in's value as its dial takes it typed instead of `value`: a number with or
+    /// without its unit (2.5 kHz, -3 dB, 40%), and for a frequency a note name such as A4,
+    /// C#3 or A4+12 (cents).
+    #[serde(default)]
+    text: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1594,6 +1600,9 @@ fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, S
             ParamRef::Name(n) => p.names().iter().position(|x| x.eq_ignore_ascii_case(n)).ok_or(format!("no parameter {n:?}"))?,
         };
         let info = p.params().get(index).ok_or(format!("no parameter {index}"))?;
+        if set.text.is_some() {
+            return Err("only a built-in reads a typed value: give a plugin's value as a number".into());
+        }
         let v = if a.normalised { info.denormalise(set.value) } else { set.value };
         p.set(index, v);
     }
@@ -1682,7 +1691,12 @@ fn builtin_params(s: &mut State, owner: Option<TrackId>, a: PluginParams, name: 
             ParamRef::Name(n) => params.iter().position(|p| p.name.eq_ignore_ascii_case(n)).ok_or(format!("{name} has no parameter {n:?}"))?,
         };
         let p = params.get(index).ok_or(format!("{name} has no parameter {index}"))?;
-        b.set(index, if a.normalised { p.denormalise(set.value as f32) } else { set.value as f32 });
+        let v = match &set.text {
+            Some(t) => p.parse(t).ok_or(format!("couldn't read {t:?} as {}", p.name))?,
+            None if a.normalised => p.denormalise(set.value as f32),
+            None => set.value as f32,
+        };
+        b.set(index, v);
     }
     if !a.set.is_empty() {
         s.change_chain(owner, "Set parameters", crate::kit::Gesture::Step, |fx| fx[a.slot].builtin = Some(b));

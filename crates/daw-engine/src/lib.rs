@@ -635,6 +635,13 @@ impl Engine {
         std::array::from_fn(|k| std::array::from_fn(|c| f32::from_bits(self.shared.synth_meters[2 * k + c].swap(0, Ordering::Relaxed))))
     }
 
+    /// The watched synthesiser's mixer channels' mean squares on each side since this was last
+    /// asked, for RMS readings.
+    pub fn synth_power(&self) -> [[f32; 2]; daw_core::synthesiser::STRIPS] {
+        let frames = self.shared.synth_frames.swap(0, Ordering::Relaxed).max(1) as f32;
+        std::array::from_fn(|k| std::array::from_fn(|c| f32::from_bits(self.shared.synth_power[2 * k + c].swap(0, Ordering::Relaxed)) / frames))
+    }
+
     /// The watched effect's modulation sources' outputs, two to a source.
     pub fn mod_outputs(&self) -> [f32; 2 * daw_core::modulation::SOURCES] {
         std::array::from_fn(|i| f32::from_bits(self.shared.mod_out[i].load(Ordering::Relaxed)))
@@ -1602,6 +1609,9 @@ mod tests {
         let m = engine.synth_meters();
         assert!(m[0][0] > 0.01 && m[BUS_STRIP + 2][0] > 0.01 && m[1] == [0.0; 2], "{m:?}");
         assert_eq!(engine.synth_meters()[0], [0.0; 2], "reading takes the peaks");
+        let rms = engine.synth_power().map(|s| s.map(f32::sqrt));
+        assert!(rms[0][0] > 0.005 && rms[0][0] < m[0][0] && rms[BUS_STRIP + 2][0] < m[BUS_STRIP + 2][0] && rms[1] == [0.0; 2], "RMS readings sit under the peaks: {rms:?}");
+        assert_eq!(engine.synth_power()[0], [0.0; 2], "and reading takes them too");
         if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
             s.set(strip_switch(0, MUTE), 1.0);
         }

@@ -337,6 +337,12 @@ mod tests {
         assert!(!err, "{text}");
         let Some(daw_core::Builtin::Compressor(c)) = s.project.tracks[0].fx[0].builtin else { panic!("a compressor") };
         assert_ne!((c.ratio, c.threshold_db), (6.0, -30.0), "one undo puts both back");
+        assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "Phaser" })).0);
+        let (err, text) = call(&mut s, "plugin_params", json!({ "track": id, "slot": 1, "set": [{ "param": "freq", "text": "A4" }, { "param": "mix", "text": "25%" }] }));
+        assert!(!err, "{text}");
+        let Some(daw_core::Builtin::Phaser(p)) = s.project.tracks[0].fx[1].builtin else { panic!("a phaser") };
+        assert_eq!((p.freq, p.mix), (440.0, 0.25), "a typed value reads as the dial reads it");
+        assert!(call(&mut s, "plugin_params", json!({ "track": id, "slot": 1, "set": [{ "param": "freq", "text": "loud" }] })).0);
     }
 
     #[test]

@@ -1150,12 +1150,13 @@ pub fn mod_dial(key: String, p: Param, value: f32, label: &'static str, color: C
         _ => None,
     });
     let badge = param.and_then(|(o, sl, i)| midi_badge(o, sl, i));
-    let face = crate::kit::dial_face(name, sh, p.format(value)).w(DIAL_W).children(badge);
+    let face = crate::kit::dial_face_with(name, sh, super::typing::value(&key, p.format(value))).w(DIAL_W).children(badge);
     let wheel = set_norm.clone();
     let dial = crate::kit::drag_number(&key, norm as f64, range, face, name, set_norm).on_wheel(move |s: &mut State, e: WheelEvent, _| {
         wheel(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);
         true
     });
+    let dial = super::typing::typable(dial, &key, p, value, set);
     let dial = match param {
         Some((o, sl, i)) => crate::midilearn::on_dial(dial, o, sl, i as usize),
         None => dial,

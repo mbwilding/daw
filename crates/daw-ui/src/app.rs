@@ -188,6 +188,8 @@ pub struct State {
     pub layout_name: Option<TextEdit>,
     /// Takes typing meant for a field that has gone.
     pub spare_edit: TextEdit,
+    /// The dial a value is being typed into.
+    pub typing: Option<crate::views::typing::Typing>,
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
     /// The shared session this window is in, hosting or joined.
@@ -554,6 +556,7 @@ impl State {
             frames_checked: 0.0,
             layout_name: None,
             spare_edit: TextEdit::new(""),
+            typing: None,
             actions: None,
             collab: None,
             collab_dialog: None,
@@ -1629,6 +1632,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let watched_input = engine.watched_input();
     let watched_output = engine.watched_output();
     let synth_meters = engine.synth_meters();
+    let synth_power = engine.synth_power();
     let flow = engine.flow_levels();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
@@ -1675,8 +1679,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.lives.set_pulse(&s.project, secs, feed.playing);
     }
     s.lives.apply_output(watched_output, dt);
-    for (m, peaks) in s.lives.syn_meters.iter().zip(synth_meters) {
+    for ((m, rms), (peaks, power)) in s.lives.syn_meters.iter().zip(&s.lives.syn_rms).zip(synth_meters.into_iter().zip(synth_power)) {
         m.apply(peaks, dt);
+        rms.apply_rms(power, peaks, dt);
     }
     s.lives.apply_flow(flow, dt);
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
@@ -1774,6 +1779,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return crate::windows::window_view(s, cx, p);
     }
     theme_for(s, cx);
+    crate::views::typing::mirror(s.typing.as_ref());
     if let Some([w, _]) = cx.layout_size("ruler") {
         s.lives.lane_width.set(w);
     }
