@@ -26,6 +26,7 @@ pub mod filetype;
 pub mod grid;
 mod demo;
 mod lives;
+pub mod lsp;
 pub mod mcp;
 mod pinch;
 mod popup;

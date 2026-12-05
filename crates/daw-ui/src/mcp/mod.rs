@@ -157,9 +157,9 @@ fn asks_for_headless(line: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(line).is_ok_and(|m| m["method"] == "tools/call" && m["params"]["name"] == "headless")
 }
 
-/// Keep stdout for MCP alone: anything else printing to it, such as a plugin, goes to stderr.
+/// Keep stdout for the protocol alone (MCP or LSP): anything else printing to it, such as a plugin, goes to stderr.
 #[cfg(windows)]
-fn protocol_out() -> std::fs::File {
+pub(crate) fn protocol_out() -> std::fs::File {
     use std::os::windows::io::{FromRawHandle, RawHandle};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
     unsafe {
@@ -170,7 +170,7 @@ fn protocol_out() -> std::fs::File {
 }
 
 #[cfg(unix)]
-fn protocol_out() -> std::fs::File {
+pub(crate) fn protocol_out() -> std::fs::File {
     use std::os::fd::FromRawFd;
     unsafe {
         let out = libc::dup(1);
