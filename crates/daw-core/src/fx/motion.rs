@@ -9,6 +9,97 @@ pub fn lfo_hz(sync: bool, hz: f32, beats: f32, bpm: f32) -> f32 {
     if sync { bpm.max(1.0) / 60.0 / beats.max(1e-3) } else { hz }
 }
 
+/// The wave a chorus, flanger or phaser sweeps with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LfoShape {
+    #[default]
+    Sine,
+    Triangle,
+}
+
+impl LfoShape {
+    pub const ALL: [LfoShape; 2] = [LfoShape::Sine, LfoShape::Triangle];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            LfoShape::Sine => "Sine",
+            LfoShape::Triangle => "Triangle",
+        }
+    }
+
+    /// The wave at `phase` turns, from −1 to 1, rising through 0 at the start of each turn.
+    #[inline]
+    pub fn at(self, phase: f32) -> f32 {
+        match self {
+            LfoShape::Sine => (phase * std::f32::consts::TAU).sin(),
+            LfoShape::Triangle => 4.0 * ((phase + 0.75).rem_euclid(1.0) - 0.5).abs() - 1.0,
+        }
+    }
+}
+
+/// How the chorus lays out its voices, after the classic units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChorusMode {
+    /// Up to eight voices spread between the two delays, across the stereo field and in time.
+    #[default]
+    Voices,
+    /// Two voices swept by one LFO in opposite directions, one each side, as in a string
+    /// ensemble or a Juno.
+    Ensemble,
+    /// Three voices a third of a turn apart, each with a fast shimmer on its slow sweep.
+    Tri,
+    /// Two short voices swept against each other, each side hearing its own and the other's
+    /// turned over, for width that folds back to mono cleanly.
+    Dimension,
+}
+
+impl ChorusMode {
+    pub const ALL: [ChorusMode; 4] = [ChorusMode::Voices, ChorusMode::Ensemble, ChorusMode::Tri, ChorusMode::Dimension];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            ChorusMode::Voices => "Voices",
+            ChorusMode::Ensemble => "Ensemble",
+            ChorusMode::Tri => "Tri-chorus",
+            ChorusMode::Dimension => "Dimension",
+        }
+    }
+}
+
+/// The most voices a chorus runs.
+pub const CHORUS_VOICES: usize = 8;
+/// How fast the tri-chorus's shimmer runs against its sweep.
+pub const CHORUS_FAST: f32 = 6.3;
+/// How far the detune pulls the voices' rates apart, each way.
+const DETUNE: f32 = 0.3;
+
+/// One chorus voice: where it sits and how it moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChorusVoice {
+    /// The delay at the bottom of its sweep.
+    pub delay_ms: f32,
+    /// Where its LFO starts, in turns.
+    pub phase: f32,
+    /// Its LFO's rate against the chorus's.
+    pub rate: f32,
+    /// −1 left to 1 right.
+    pub pan: f32,
+    /// How much of its sweep is the fast shimmer.
+    pub fast: f32,
+}
+
+/// The delay a flanger's dry sound waits while it flanges through zero, so the wet can run
+/// ahead of it: the longest delay it sweeps.
+pub const FLANGER_TZ_MS: f32 = 10.0;
+/// The shortest delay of a flanger's sweep against its longest.
+const FLANGE_LOW: f32 = 1.0 / 20.0;
+/// How far a phaser's envelope follower moves its notches at full amount, in octaves.
+pub const PHASER_ENV_OCTAVES: f32 = 4.0;
+/// The most stages a phaser runs.
+pub const PHASER_STAGES: usize = 24;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Chorus {
@@ -30,11 +121,76 @@ pub struct Chorus {
     pub sync: bool,
     pub rate_beats: f32,
     pub level_db: f32,
+    pub mode: ChorusMode,
+    /// How far the voices' rates drift apart, 0 to 1.
+    pub detune: f32,
+    /// How far the voices spread across the stereo field, 0 to 1.
+    pub width: f32,
+    pub shape: LfoShape,
 }
 
 impl Default for Chorus {
     fn default() -> Self {
-        Chorus { rate_hz: 0.6, depth_ms: 3.0, delay_ms: 12.0, voices: 4.0, spread: 0.5, feedback: 0.0, low_cut: 80.0, high_cut: 16_000.0, mix: 0.5, delay2_ms: 17.0, sync: false, rate_beats: 4.0, level_db: 0.0 }
+        Chorus {
+            rate_hz: 0.6,
+            depth_ms: 3.0,
+            delay_ms: 12.0,
+            voices: 4.0,
+            spread: 0.5,
+            feedback: 0.0,
+            low_cut: 80.0,
+            high_cut: 16_000.0,
+            mix: 0.5,
+            delay2_ms: 17.0,
+            sync: false,
+            rate_beats: 4.0,
+            level_db: 0.0,
+            mode: ChorusMode::Voices,
+            detune: 0.2,
+            width: 1.0,
+            shape: LfoShape::Sine,
+        }
+    }
+}
+
+impl Chorus {
+    pub fn voice_count(&self) -> usize {
+        match self.mode {
+            ChorusMode::Voices => (self.voices.round() as usize).clamp(1, CHORUS_VOICES),
+            ChorusMode::Ensemble | ChorusMode::Dimension => 2,
+            ChorusMode::Tri => 3,
+        }
+    }
+
+    /// Each voice, the first [`Chorus::voice_count`] of them in use.
+    pub fn voices(&self) -> [ChorusVoice; CHORUS_VOICES] {
+        let n = self.voice_count();
+        let w = self.width.clamp(0.0, 1.0);
+        let mut out = [ChorusVoice::default(); CHORUS_VOICES];
+        for (v, voice) in out.iter_mut().take(n).enumerate() {
+            let t = if n > 1 { v as f32 / (n - 1) as f32 } else { 0.5 };
+            let c = 2.0 * t - 1.0;
+            let rate = 1.0 + self.detune.clamp(0.0, 1.0) * DETUNE * c;
+            *voice = match self.mode {
+                ChorusMode::Voices => ChorusVoice {
+                    delay_ms: if n > 1 { self.delay_ms + (self.delay2_ms - self.delay_ms) * t } else { self.delay_ms },
+                    phase: self.spread.clamp(0.0, 1.0) * v as f32 / n as f32,
+                    rate,
+                    pan: w * c,
+                    fast: 0.0,
+                },
+                ChorusMode::Ensemble | ChorusMode::Dimension => ChorusVoice { delay_ms: self.delay_ms, phase: 0.5 * v as f32, rate, pan: w * c, fast: 0.0 },
+                ChorusMode::Tri => ChorusVoice { delay_ms: self.delay_ms, phase: v as f32 / 3.0, rate, pan: w * c, fast: 0.25 },
+            };
+        }
+        out
+    }
+
+    /// A voice's delay in ms with its sweep at `slow` and its shimmer at `fast`, each −1 to 1.
+    #[inline]
+    pub fn voice_delay(&self, voice: &ChorusVoice, slow: f32, fast: f32) -> f32 {
+        let m = slow * (1.0 - voice.fast) + fast * voice.fast;
+        (voice.delay_ms + self.depth_ms * 0.5 * (1.0 + m)).max(0.1)
     }
 }
 
@@ -50,11 +206,68 @@ pub struct Flanger {
     pub sync: bool,
     pub rate_beats: f32,
     pub level_db: f32,
+    /// Where the sweep sits with no LFO or envelope moving it, 0 to 1.
+    pub manual: f32,
+    /// How far the envelope follower moves the sweep, −1 to 1.
+    pub env_amount: f32,
+    pub env_attack_ms: f32,
+    pub env_release_ms: f32,
+    /// Delay the dry sound too, so the wet sweeps past it and the notches pass through zero.
+    pub through_zero: bool,
+    /// Turn the wet over, so the notches fall where the peaks were and cancel at zero.
+    pub invert: bool,
+    pub shape: LfoShape,
 }
 
 impl Default for Flanger {
     fn default() -> Self {
-        Flanger { rate_hz: 0.25, depth: 0.7, delay_ms: 2.0, feedback: 0.5, spread: 0.25, mix: 0.5, sync: false, rate_beats: 8.0, level_db: 0.0 }
+        Flanger {
+            rate_hz: 0.25,
+            depth: 0.7,
+            delay_ms: 4.0,
+            feedback: 0.5,
+            spread: 0.25,
+            mix: 0.5,
+            sync: false,
+            rate_beats: 8.0,
+            level_db: 0.0,
+            manual: 0.5,
+            env_amount: 0.0,
+            env_attack_ms: 10.0,
+            env_release_ms: 150.0,
+            through_zero: false,
+            invert: false,
+            shape: LfoShape::Triangle,
+        }
+    }
+}
+
+impl Flanger {
+    /// Where the sweep is, 0 to 1, with the LFO at `lfo` (−1 to 1) and the envelope at `env`.
+    #[inline]
+    pub fn sweep(&self, lfo: f32, env: f32) -> f32 {
+        (self.manual + 0.5 * self.depth * lfo + self.env_amount * env).clamp(0.0, 1.0)
+    }
+
+    /// The wet's delay behind the dry at sweep position `pos`, in ms: from a twentieth of the
+    /// delay to all of it, or through zero from the delay ahead to the delay behind.
+    #[inline]
+    pub fn offset_ms(&self, pos: f32) -> f32 {
+        let pos = pos.clamp(0.0, 1.0);
+        if self.through_zero { self.delay_ms * (2.0 * pos - 1.0) } else { self.delay_ms * FLANGE_LOW.powf(1.0 - pos) }
+    }
+
+    /// The sweep position whose delay is `ms`, through zero on the side ahead of the dry when
+    /// `ahead`: the inverse of [`Flanger::offset_ms`].
+    pub fn pos_at(&self, ms: f32, ahead: bool) -> f32 {
+        let d = self.delay_ms.max(1e-3);
+        let pos = if self.through_zero {
+            let t = (ms.abs() / d).min(1.0) * 0.5;
+            if ahead { 0.5 - t } else { 0.5 + t }
+        } else {
+            1.0 - (ms.max(1e-4) / d).ln() / FLANGE_LOW.ln()
+        };
+        pos.clamp(0.0, 1.0)
     }
 }
 
@@ -74,11 +287,53 @@ pub struct Phaser {
     pub sync: bool,
     pub rate_beats: f32,
     pub level_db: f32,
+    /// How far the envelope follower moves the notches, −1 to 1 of four octaves.
+    pub env_amount: f32,
+    pub env_attack_ms: f32,
+    pub env_release_ms: f32,
+    pub shape: LfoShape,
 }
 
 impl Default for Phaser {
     fn default() -> Self {
-        Phaser { rate_hz: 0.4, depth: 1.5, freq: 800.0, feedback: 0.4, stages: 6.0, spread: 0.25, mix: 0.5, depth2: 0.0, sync: false, rate_beats: 4.0, level_db: 0.0 }
+        Phaser {
+            rate_hz: 0.4,
+            depth: 1.5,
+            freq: 800.0,
+            feedback: 0.4,
+            stages: 6.0,
+            spread: 0.25,
+            mix: 0.5,
+            depth2: 0.0,
+            sync: false,
+            rate_beats: 4.0,
+            level_db: 0.0,
+            env_amount: 0.0,
+            env_attack_ms: 10.0,
+            env_release_ms: 150.0,
+            shape: LfoShape::Sine,
+        }
+    }
+}
+
+impl Phaser {
+    /// How many stages run: an even number, so each pair makes a notch.
+    pub fn stage_count(&self) -> usize {
+        ((self.stages * 0.5).round() as usize * 2).clamp(2, PHASER_STAGES)
+    }
+
+    /// How far the notches have moved from the centre, in octaves, with the LFO at `lfo` and
+    /// the envelope at `env`.
+    #[inline]
+    pub fn sweep_octaves(&self, lfo: f32, env: f32) -> f32 {
+        self.depth * lfo + self.env_amount * PHASER_ENV_OCTAVES * env
+    }
+
+    /// Stage `k` of `n`'s frequency with the notches moved `octaves` from the centre.
+    #[inline]
+    pub fn stage_hz(&self, octaves: f32, k: usize, n: usize) -> f32 {
+        let spacing = if n > 1 { self.depth2 / (n - 1) as f32 } else { 0.0 };
+        self.freq * (octaves + spacing * (k as f32 - 0.5 * (n - 1) as f32)).exp2()
     }
 }
 
@@ -204,11 +459,13 @@ const fn rate_beats(default: f32) -> Param {
 
 const LEVEL: Param = p("Level", -24.0, 12.0, 0.0, Unit::Db, false);
 
-pub const CHORUS: [Param; 12] = [
+const ENV: [Param; 3] = [p("Env amount", -1.0, 1.0, 0.0, Unit::Percent, false), p("Env attack", 0.1, 500.0, 10.0, Unit::Ms, true), p("Env release", 5.0, 2000.0, 150.0, Unit::Ms, true)];
+
+pub const CHORUS: [Param; 14] = [
     rate(0.6),
     p("Depth", 0.0, 20.0, 3.0, Unit::Ms, false),
     p("Delay", 1.0, 40.0, 12.0, Unit::Ms, false),
-    p("Voices", 1.0, 4.0, 4.0, Unit::Plain, false),
+    p("Voices", 1.0, CHORUS_VOICES as f32, 4.0, Unit::Count, false),
     p("Spread", 0.0, 1.0, 0.5, Unit::Percent, false),
     p("Feedback", -0.9, 0.9, 0.0, Unit::Percent, false),
     p("Low cut", 10.0, 2000.0, 80.0, Unit::Hz, true),
@@ -217,28 +474,37 @@ pub const CHORUS: [Param; 12] = [
     p("Delay 2", 1.0, 40.0, 17.0, Unit::Ms, false),
     rate_beats(4.0),
     LEVEL,
+    p("Detune", 0.0, 1.0, 0.2, Unit::Percent, false),
+    p("Width", 0.0, 1.0, 1.0, Unit::Percent, false),
 ];
-pub const FLANGER: [Param; 8] = [
+pub const FLANGER: [Param; 12] = [
     rate(0.25),
     p("Depth", 0.0, 1.0, 0.7, Unit::Percent, false),
-    p("Delay", 0.1, 10.0, 2.0, Unit::Ms, true),
+    p("Delay", 0.1, FLANGER_TZ_MS, 4.0, Unit::Ms, true),
     p("Feedback", -0.95, 0.95, 0.5, Unit::Percent, false),
     p("Spread", 0.0, 1.0, 0.25, Unit::Percent, false),
     p("Mix", 0.0, 1.0, 0.5, Unit::Percent, false),
     rate_beats(8.0),
     LEVEL,
+    p("Manual", 0.0, 1.0, 0.5, Unit::Percent, false),
+    ENV[0],
+    ENV[1],
+    ENV[2],
 ];
-pub const PHASER: [Param; 10] = [
+pub const PHASER: [Param; 13] = [
     rate(0.4),
     p("Depth", 0.0, 4.0, 1.5, Unit::Plain, false),
     p("Freq", 40.0, 10_000.0, 800.0, Unit::Hz, true),
     p("Feedback", -0.95, 0.95, 0.4, Unit::Percent, false),
-    p("Stages", 2.0, 12.0, 6.0, Unit::Plain, false),
+    p("Stages", 2.0, PHASER_STAGES as f32, 6.0, Unit::Count, false),
     p("Spread", 0.0, 1.0, 0.25, Unit::Percent, false),
     p("Mix", 0.0, 1.0, 0.5, Unit::Percent, false),
     p("Depth 2", 0.0, 4.0, 0.0, Unit::Plain, false),
     rate_beats(4.0),
     LEVEL,
+    ENV[0],
+    ENV[1],
+    ENV[2],
 ];
 pub const SHIFTER: [Param; 11] = [
     p("Shift", -1.0, 1.0, 0.1, Unit::Percent, false),
@@ -259,7 +525,7 @@ pub const DIMENSION: [Param; 9] = [
     p("Detune", 0.0, 1.0, 0.3, Unit::Percent, false),
     p("Width", 0.0, 1.0, 1.0, Unit::Percent, false),
     p("Mix", 0.0, 1.0, 0.4, Unit::Percent, false),
-    p("Unison", 0.0, 7.0, 0.0, Unit::Plain, false),
+    p("Unison", 0.0, 7.0, 0.0, Unit::Count, false),
     p("Unison mix", 0.0, 1.0, 0.5, Unit::Percent, false),
     rate_beats(4.0),
     LEVEL,
@@ -277,7 +543,7 @@ pub const UTILITY: [Param; 7] = [
 impl Chorus {
     fields! { $
         pub(super) fn (this, i) {
-            [r!(this.rate_hz), r!(this.depth_ms), r!(this.delay_ms), r!(this.voices), r!(this.spread), r!(this.feedback), r!(this.low_cut), r!(this.high_cut), r!(this.mix), r!(this.delay2_ms), r!(this.rate_beats), r!(this.level_db)].into_iter().nth(i)
+            [r!(this.rate_hz), r!(this.depth_ms), r!(this.delay_ms), r!(this.voices), r!(this.spread), r!(this.feedback), r!(this.low_cut), r!(this.high_cut), r!(this.mix), r!(this.delay2_ms), r!(this.rate_beats), r!(this.level_db), r!(this.detune), r!(this.width)].into_iter().nth(i)
         }
     }
 }
@@ -285,7 +551,7 @@ impl Chorus {
 impl Flanger {
     fields! { $
         pub(super) fn (this, i) {
-            [r!(this.rate_hz), r!(this.depth), r!(this.delay_ms), r!(this.feedback), r!(this.spread), r!(this.mix), r!(this.rate_beats), r!(this.level_db)].into_iter().nth(i)
+            [r!(this.rate_hz), r!(this.depth), r!(this.delay_ms), r!(this.feedback), r!(this.spread), r!(this.mix), r!(this.rate_beats), r!(this.level_db), r!(this.manual), r!(this.env_amount), r!(this.env_attack_ms), r!(this.env_release_ms)].into_iter().nth(i)
         }
     }
 }
@@ -293,7 +559,7 @@ impl Flanger {
 impl Phaser {
     fields! { $
         pub(super) fn (this, i) {
-            [r!(this.rate_hz), r!(this.depth), r!(this.freq), r!(this.feedback), r!(this.stages), r!(this.spread), r!(this.mix), r!(this.depth2), r!(this.rate_beats), r!(this.level_db)].into_iter().nth(i)
+            [r!(this.rate_hz), r!(this.depth), r!(this.freq), r!(this.feedback), r!(this.stages), r!(this.spread), r!(this.mix), r!(this.depth2), r!(this.rate_beats), r!(this.level_db), r!(this.env_amount), r!(this.env_attack_ms), r!(this.env_release_ms)].into_iter().nth(i)
         }
     }
 }

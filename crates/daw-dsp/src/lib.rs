@@ -23,6 +23,7 @@ mod saturate;
 mod satvoice;
 mod reverb;
 mod spectral;
+mod sweep;
 pub mod synth;
 
 use daw_core::fx::Builtin;
@@ -39,6 +40,7 @@ pub use echo::{echo_side_response, filter_side_response as echo_filter_side_resp
 pub use filterfx::{filter_fx_band_response, filter_fx_response};
 pub use reverb::{reverb_decay_curve, reverb_fit, reverb_post_response};
 pub use spectral::hann;
+pub use sweep::{SWEEP_READINGS, flanger_response, phaser_notches, phaser_response};
 pub use synth::SynthEngine;
 
 /// How many gain readings [`Fx::changes`] can give: one per EQ band at most.
@@ -370,12 +372,14 @@ impl Fx {
             Kind::Saturation(k) => k.latency(),
             Kind::Convolution(k) => k.latency(),
             Kind::Filter(k) => k.latency(),
+            Kind::Motion(k) => k.latency(),
             _ => 0,
         }
     }
 
     /// Gain changes in dB at the end of the last block: one per band for the multiband and the
-    /// EQ, one for the other dynamics effects, none for the rest.
+    /// EQ, one for the other dynamics effects; for the chorus, flanger and phaser, where their
+    /// sweeps are ([`SWEEP_READINGS`] of them); none for the rest.
     pub fn changes(&self) -> ([f32; METERS], usize) {
         let mut out = [0.0; METERS];
         let one = |out: &mut [f32; METERS], v: f32| {
@@ -395,6 +399,7 @@ impl Fx {
             Kind::Compressor(k) => one(&mut out, k.reduction_db()),
             Kind::Gate(k) => one(&mut out, k.reduction_db()),
             Kind::Limiter(k) => one(&mut out, k.reduction_db()),
+            Kind::Motion(k) => k.readings(&mut out),
             _ => 0,
         };
         (out, n)

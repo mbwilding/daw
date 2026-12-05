@@ -502,6 +502,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::Convolution(c)) => super::convolution::view(s, owner, k, c),
         Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
         Some(Builtin::Filter(f)) => super::filter::view(s, owner, k, f),
+        Some(b @ (Builtin::Chorus(_) | Builtin::Flanger(_) | Builtin::Phaser(_))) => super::sweep::view(s, owner, k, b),
         Some(b) => super::motion::view(s, owner, k, b),
     });
     col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)

@@ -293,9 +293,21 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
                 f.set_compact(compact);
             }
         }
-        Builtin::Chorus(c) => w.switch("Sync", &mut c.sync),
-        Builtin::Flanger(f) => w.switch("Sync", &mut f.sync),
-        Builtin::Phaser(p) => w.switch("Sync", &mut p.sync),
+        Builtin::Chorus(c) => {
+            w.switch("Sync", &mut c.sync);
+            pick!(w, "Mode", ChorusMode, c.mode);
+            pick!(w, "Shape", LfoShape, c.shape);
+        }
+        Builtin::Flanger(f) => {
+            w.switch("Sync", &mut f.sync);
+            w.switch("Through zero", &mut f.through_zero);
+            w.switch("Invert", &mut f.invert);
+            pick!(w, "Shape", LfoShape, f.shape);
+        }
+        Builtin::Phaser(p) => {
+            w.switch("Sync", &mut p.sync);
+            pick!(w, "Shape", LfoShape, p.shape);
+        }
         Builtin::Shifter(f) => {
             w.switch("Sync", &mut f.sync);
             w.switch("Mono input", &mut f.mono);
@@ -368,7 +380,13 @@ mod tests {
         f.set_setting(compact, 1);
         let Builtin::Filter(x) = &f else { panic!() };
         assert_eq!((x.count(), x.compact), (2, true));
-        assert_eq!(Builtin::new("Chorus").unwrap().settings().iter().map(|x| x.name).collect::<Vec<_>>(), ["Sync"]);
+        let mut c = Builtin::new("Chorus").unwrap();
+        assert_eq!(c.settings().iter().map(|x| x.name).collect::<Vec<_>>(), ["Sync", "Mode", "Shape"]);
+        c.set_setting(1, 2);
+        assert!(matches!(c, Builtin::Chorus(x) if x.mode == ChorusMode::Tri));
+        let mut f = Builtin::new("Flanger").unwrap();
+        f.set_setting(1, 1);
+        assert!(matches!(f, Builtin::Flanger(x) if x.through_zero));
     }
 
     #[test]

@@ -10,7 +10,7 @@ mod reverb;
 mod settings;
 pub use settings::Setting;
 pub use limiter::{DisplayMode, LimiterMeter, LoudnessScale, LoudnessTime, MeterScale};
-pub use motion::{Chorus, Dimension, Flanger, Phaser, Shifter, Utility, lfo_hz};
+pub use motion::{CHORUS_FAST, CHORUS_VOICES, Chorus, ChorusMode, ChorusVoice, Dimension, FLANGER_TZ_MS, Flanger, LfoShape, PHASER_ENV_OCTAVES, PHASER_STAGES, Phaser, Shifter, Utility, lfo_hz};
 pub use filter::{BAND_PARAMS as FILTER_BAND_PARAMS, COMPACT_FILTERS, FILTER_START as FILTER_FX_START, FILTERS as FILTER_FX_FILTERS, FilterBand, FilterFx, FilterFxShape, FilterMode, FilterRouting, LONGEST_DELAY as FILTER_LONGEST_DELAY, SLOPES as FILTER_SLOPES};
 pub use filter::{band as filter_band, param as filter_param};
 pub use reverb::{DECAY_BANDS, DECAY_START as REVERB_DECAY_START, DecayBand, DecayShape, LARGEST_ROOM, NitrousMode, POST_BANDS, POST_START as REVERB_POST_START, PostBand, Reverb, ReverbStyle};
@@ -33,6 +33,8 @@ pub enum Unit {
     DbTp,
     /// A switch: off below a half, on from it.
     Switch,
+    /// A whole number of things, such as voices or stages.
+    Count,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,6 +95,7 @@ impl Param {
             Unit::Plain => format!("{value:.2}"),
             Unit::DbTp => format!("{value:+.1} dBTP"),
             Unit::Switch => (if value >= 0.5 { "On" } else { "Off" }).to_string(),
+            Unit::Count => format!("{}", value.round() as i64),
         }
     }
 }
@@ -3092,6 +3095,7 @@ impl Builtin {
             Builtin::Compressor(c) => c.oversampling as u32 | ((c.character != CompCharacter::Off) as u32) << 3 | (c.character_after as u32) << 4 | ((c.style == CompressorStyle::ToTheMax) as u32) << 5,
             Builtin::Convolution(c) => c.shaping(),
             Builtin::Filter(f) => f.layout(),
+            Builtin::Flanger(f) => f.through_zero as u32,
             _ => 0,
         }
     }

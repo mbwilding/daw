@@ -1093,6 +1093,10 @@ pub fn short_label(name: &'static str) -> &'static str {
         "Feedback pan" => "Pan",
         "Trigger Q" => "Listen Q",
         "Trigger high" => "Listen high",
+        "Depth 2" => "Spacing",
+        "Env amount" => "Amount",
+        "Env attack" => "Attack",
+        "Env release" => "Release",
         n => n,
     }
 }

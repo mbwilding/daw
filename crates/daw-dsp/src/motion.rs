@@ -1,7 +1,8 @@
 //! Chorus, flanger, phaser, frequency shifter, dimension and utility.
 
 use crate::biquad::{Biquad, Shape};
-use daw_core::fx::{Builtin, Chorus, Dimension, Flanger, Phaser, Shifter, Utility, lfo_hz};
+use crate::sweep::{ChorusFx, FlangerFx, PhaserFx, SWEEP_READINGS};
+use daw_core::fx::{Builtin, Dimension, Shifter, Utility, lfo_hz};
 use std::f32::consts::{PI, TAU};
 
 /// A delay line read at a fractional delay.
@@ -32,7 +33,7 @@ impl Line {
     }
 }
 
-/// A one pole low pass, for the chorus's cuts and the utility's mono lows.
+/// A one pole low pass, for the utility's mono lows.
 #[derive(Clone, Copy, Default)]
 struct OnePole {
     z: f32,
@@ -48,134 +49,6 @@ impl OnePole {
 
 fn pole(hz: f32, rate: f32) -> f32 {
     1.0 - (-TAU * hz / rate).exp()
-}
-
-pub struct ChorusFx {
-    s: Chorus,
-    rate: f32,
-    hz: f32,
-    lines: [Line; 2],
-    phase: f32,
-    low: [OnePole; 2],
-    high: [OnePole; 2],
-    last: [f32; 2],
-}
-
-impl ChorusFx {
-    fn new(rate: f32) -> Self {
-        ChorusFx { s: Chorus::default(), rate, hz: 0.0, lines: [Line::new((rate * 0.08) as usize), Line::new((rate * 0.08) as usize)], phase: 0.0, low: Default::default(), high: Default::default(), last: [0.0; 2] }
-    }
-
-    fn process(&mut self, buf: &mut [f32]) {
-        let s = self.s;
-        let voices = s.voices.round().clamp(1.0, 4.0) as usize;
-        let ms = self.rate * 0.001;
-        let (kl, kh) = (pole(s.low_cut, self.rate), pole(s.high_cut, self.rate));
-        let norm = 1.0 / (voices as f32).sqrt();
-        for f in buf.as_chunks_mut::<2>().0 {
-            self.phase = (self.phase + self.hz / self.rate).fract();
-            for c in 0..2 {
-                let x = f[c];
-                self.lines[c].push(x + self.last[c] * s.feedback);
-                let mut wet = 0.0;
-                for v in 0..voices {
-                    let ph = self.phase + v as f32 / voices as f32 + c as f32 * s.spread * 0.25;
-                    let base = if v % 2 == 0 { s.delay_ms } else { s.delay2_ms };
-                    let d = (base + s.depth_ms * 0.5 * (1.0 + (ph * TAU).sin())) * ms;
-                    wet += self.lines[c].read(d);
-                }
-                wet *= norm;
-                self.last[c] = wet;
-                let wet = self.high[c].low(wet, kh);
-                let wet = wet - self.low[c].low(wet, kl);
-                f[c] = x + (wet - x) * s.mix;
-            }
-        }
-    }
-}
-
-pub struct FlangerFx {
-    s: Flanger,
-    rate: f32,
-    hz: f32,
-    lines: [Line; 2],
-    phase: f32,
-    last: [f32; 2],
-}
-
-impl FlangerFx {
-    fn new(rate: f32) -> Self {
-        FlangerFx { s: Flanger::default(), rate, hz: 0.0, lines: [Line::new((rate * 0.03) as usize), Line::new((rate * 0.03) as usize)], phase: 0.0, last: [0.0; 2] }
-    }
-
-    fn process(&mut self, buf: &mut [f32]) {
-        let s = self.s;
-        let ms = self.rate * 0.001;
-        for f in buf.as_chunks_mut::<2>().0 {
-            self.phase = (self.phase + self.hz / self.rate).fract();
-            for c in 0..2 {
-                let x = f[c];
-                self.lines[c].push(x + self.last[c] * s.feedback);
-                let ph = self.phase + c as f32 * s.spread * 0.5;
-                let d = (0.05 + s.delay_ms * (1.0 - s.depth * 0.5 * (1.0 + (ph * TAU).sin()))) * ms;
-                let wet = self.lines[c].read(d);
-                self.last[c] = wet;
-                f[c] = x + (wet - x) * s.mix;
-            }
-        }
-    }
-}
-
-const STAGES: usize = 12;
-
-pub struct PhaserFx {
-    s: Phaser,
-    rate: f32,
-    hz: f32,
-    phase: f32,
-    states: [[f32; STAGES]; 2],
-    last: [f32; 2],
-    coef: [[f32; STAGES]; 2],
-    tick: usize,
-}
-
-impl PhaserFx {
-    fn new(rate: f32) -> Self {
-        PhaserFx { s: Phaser::default(), rate, hz: 0.0, phase: 0.0, states: [[0.0; STAGES]; 2], last: [0.0; 2], coef: [[0.0; STAGES]; 2], tick: 0 }
-    }
-
-    fn process(&mut self, buf: &mut [f32]) {
-        let s = self.s;
-        let stages = (s.stages.round() as usize).clamp(2, STAGES);
-        let spacing = s.depth2 / (stages - 1) as f32;
-        for f in buf.as_chunks_mut::<2>().0 {
-            self.phase = (self.phase + self.hz / self.rate).fract();
-            if self.tick == 0 {
-                for c in 0..2 {
-                    let ph = self.phase + c as f32 * s.spread * 0.5;
-                    let centre = s.depth * (ph * TAU).sin();
-                    for (k, a) in self.coef[c].iter_mut().take(stages).enumerate() {
-                        let octave = centre + spacing * (k as f32 - 0.5 * (stages - 1) as f32);
-                        let hz = (s.freq * octave.exp2()).clamp(20.0, self.rate * 0.45);
-                        let w = (PI * hz / self.rate).tan();
-                        *a = (w - 1.0) / (w + 1.0);
-                    }
-                }
-            }
-            self.tick = (self.tick + 1) % 16;
-            for c in 0..2 {
-                let x = f[c];
-                let mut v = x + self.last[c] * s.feedback;
-                for (st, a) in self.states[c].iter_mut().zip(self.coef[c]).take(stages) {
-                    let y = a * v + *st;
-                    *st = v - a * y;
-                    v = y;
-                }
-                self.last[c] = v;
-                f[c] = x + (v - x) * s.mix;
-            }
-        }
-    }
 }
 
 /// One of the allpass sections of a Hilbert pair, in z².
@@ -441,9 +314,9 @@ impl UtilityFx {
 }
 
 pub enum Motion {
-    Chorus(ChorusFx),
-    Flanger(FlangerFx),
-    Phaser(PhaserFx),
+    Chorus(Box<ChorusFx>),
+    Flanger(Box<FlangerFx>),
+    Phaser(Box<PhaserFx>),
     Shifter(Box<ShifterFx>),
     Dimension(DimensionFx),
     Utility(UtilityFx),
@@ -452,9 +325,9 @@ pub enum Motion {
 impl Motion {
     pub fn new(b: &Builtin, rate: f32) -> Option<Motion> {
         Some(match b {
-            Builtin::Chorus(_) => Motion::Chorus(ChorusFx::new(rate)),
-            Builtin::Flanger(_) => Motion::Flanger(FlangerFx::new(rate)),
-            Builtin::Phaser(_) => Motion::Phaser(PhaserFx::new(rate)),
+            Builtin::Chorus(_) => Motion::Chorus(Box::new(ChorusFx::new(rate))),
+            Builtin::Flanger(_) => Motion::Flanger(Box::new(FlangerFx::new(rate))),
+            Builtin::Phaser(_) => Motion::Phaser(Box::new(PhaserFx::new(rate))),
             Builtin::Shifter(_) => Motion::Shifter(Box::new(ShifterFx::new(rate))),
             Builtin::Dimension(_) => Motion::Dimension(DimensionFx::new(rate)),
             Builtin::Utility(s) => Motion::Utility(UtilityFx { s: *s, rate, side: OnePole::default(), low_pass: None, high_pass: None }),
@@ -465,9 +338,9 @@ impl Motion {
     /// Take new settings of the same kind at a tempo; false when they're another kind.
     pub fn configure(&mut self, b: &Builtin, bpm: f32) -> bool {
         match (self, b) {
-            (Motion::Chorus(m), Builtin::Chorus(s)) => (m.s, m.hz) = (*s, lfo_hz(s.sync, s.rate_hz, s.rate_beats, bpm)),
-            (Motion::Flanger(m), Builtin::Flanger(s)) => (m.s, m.hz) = (*s, lfo_hz(s.sync, s.rate_hz, s.rate_beats, bpm)),
-            (Motion::Phaser(m), Builtin::Phaser(s)) => (m.s, m.hz) = (*s, lfo_hz(s.sync, s.rate_hz, s.rate_beats, bpm)),
+            (Motion::Chorus(m), Builtin::Chorus(s)) => m.configure(s, bpm),
+            (Motion::Flanger(m), Builtin::Flanger(s)) => m.configure(s, bpm),
+            (Motion::Phaser(m), Builtin::Phaser(s)) => m.configure(s, bpm),
             (Motion::Shifter(m), Builtin::Shifter(s)) => m.configure(s, bpm),
             (Motion::Dimension(m), Builtin::Dimension(s)) => (m.s, m.hz) = (*s, lfo_hz(s.sync, s.rate_hz, s.rate_beats, bpm)),
             (Motion::Utility(m), Builtin::Utility(s)) => m.configure(s),
@@ -483,6 +356,28 @@ impl Motion {
             Motion::Dimension(m) => m.retrigger(),
             _ => {}
         }
+    }
+
+    /// Frames it delays its output by: a flanger's dry sound through zero.
+    pub fn latency(&self) -> usize {
+        match self {
+            Motion::Flanger(m) => m.latency(),
+            _ => 0,
+        }
+    }
+
+    /// Where a chorus, flanger or phaser's sweep is, for the display: how many readings it
+    /// wrote into `out`.
+    pub fn readings(&self, out: &mut [f32]) -> usize {
+        let out = &mut out[..SWEEP_READINGS];
+        out.fill(0.0);
+        match self {
+            Motion::Chorus(m) => m.readings(out),
+            Motion::Flanger(m) => m.readings(out),
+            Motion::Phaser(m) => m.readings(out),
+            _ => return 0,
+        }
+        SWEEP_READINGS
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -566,16 +461,6 @@ mod tests {
     }
 
     #[test]
-    fn a_synced_rate_follows_the_tempo() {
-        let b = Chorus { sync: true, rate_beats: 1.0, ..Chorus::default() };
-        let mut m = Motion::new(&Builtin::Chorus(b), RATE).unwrap();
-        m.configure(&Builtin::Chorus(b), 120.0);
-        let Motion::Chorus(c) = &m else { panic!() };
-        assert!((c.hz - 2.0).abs() < 1e-5, "a beat at 120 is half a second");
-        assert!((lfo_hz(true, 0.5, 32.0, 120.0) - 2.0 / 32.0).abs() < 1e-6, "eight bars");
-    }
-
-    #[test]
     fn unison_voices_widen_and_retrigger_starts_them_again() {
         let d = Dimension { unison: 5.0, hyper_mix: 1.0, mix: 0.0, detune: 1.0, rate_hz: 3.0, retrig: true, ..Dimension::default() };
         let out = run(Builtin::Dimension(d), sine(440.0), 9600);
@@ -592,26 +477,13 @@ mod tests {
     }
 
     #[test]
-    fn the_phasers_second_depth_spreads_its_stages() {
-        let p = Phaser { depth: 0.0, depth2: 3.0, ..Phaser::default() };
-        let mut m = Motion::new(&Builtin::Phaser(p), RATE).unwrap();
-        m.configure(&Builtin::Phaser(p), 120.0);
-        let mut buf = vec![0.1; 64];
-        m.process(&mut buf);
-        let Motion::Phaser(x) = &m else { panic!() };
-        assert!(x.coef[0][0] < x.coef[0][5] - 0.1, "{:?}", x.coef[0]);
-    }
-
-    #[test]
     fn every_effect_stays_finite_and_a_full_dry_mix_passes_through() {
         for kind in ["Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Utility"] {
             let b = Builtin::new(kind).unwrap();
             let out = run(b, sine(440.0), 9600);
             assert!(out.iter().all(|v| v.is_finite() && v.abs() < 4.0), "{kind}");
         }
-        let dry = run(Builtin::Chorus(Chorus { mix: 0.0, ..Chorus::default() }), sine(440.0), 4800);
         let want: Vec<f32> = (0..4800).flat_map(sine(440.0)).collect();
-        assert!(dry.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-6));
         let mono = run(Builtin::Utility(Utility { mono: true, ..Utility::default() }), |i| [i as f32 * 1e-4, -(i as f32) * 1e-4], 100);
         assert!(mono.iter().all(|v| v.abs() < 1e-6), "opposite sides cancel in mono");
         let cut = run(Builtin::Utility(Utility { low_pass: 500.0, ..Utility::default() }), sine(8000.0), 9600);

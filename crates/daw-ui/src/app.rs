@@ -77,6 +77,8 @@ pub struct State {
     pub fx_grab: Option<(u8, daw_core::Builtin)>,
     /// What to put back when the mouse lets go of listening to part of an effect.
     pub fx_listen: Option<daw_core::Edit>,
+    /// Where the watched chorus, flanger or phaser's sweep is, for its display to move with it.
+    pub sweep_live: [f32; daw_dsp::SWEEP_READINGS],
     /// The modulation source shown in place of the effect's controls.
     pub mod_tab: Option<usize>,
     /// The LFO step selected in the step editor.
@@ -363,6 +365,7 @@ impl State {
             context_at: None,
             fx_grab: None,
             fx_listen: None,
+            sweep_live: [0.0; daw_dsp::SWEEP_READINGS],
             mod_tab: None,
             mod_step: None,
             mod_more: Vec::new(),
@@ -1376,20 +1379,21 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     engine.set_analyser(wanted);
     engine.watch_other(other);
     let (changes, n_changes) = engine.changes();
-    let modulated = watch.is_some_and(|(track, slot)| {
+    let watched = watch.and_then(|(track, slot)| {
         let chain = match track {
             Some(t) => s.project.tracks.get(t).map_or(&[][..], |t| &t.fx),
             None => &s.project.master.fx,
         };
-        chain.get(slot).is_some_and(|f| !f.modulation.is_empty())
+        chain.get(slot)
     });
-    engine.auto_reset_watch_loudness(watch.is_some_and(|(track, slot)| {
-        let chain = match track {
-            Some(t) => s.project.tracks.get(t).map_or(&[][..], |t| &t.fx),
-            None => &s.project.master.fx,
-        };
-        chain.get(slot).and_then(|f| f.builtin.as_ref()).is_some_and(|b| matches!(b, daw_core::fx::Builtin::Limiter(l) if l.meter.auto_reset))
-    }));
+    let modulated = watched.is_some_and(|f| !f.modulation.is_empty());
+    let watched_fx = watched.and_then(|f| f.builtin);
+    engine.auto_reset_watch_loudness(matches!(watched_fx, Some(daw_core::fx::Builtin::Limiter(l)) if l.meter.auto_reset));
+    let sweeping = matches!(watched_fx, Some(daw_core::fx::Builtin::Chorus(_) | daw_core::fx::Builtin::Flanger(_) | daw_core::fx::Builtin::Phaser(_)));
+    if sweeping && n_changes == daw_dsp::SWEEP_READINGS && changes[..n_changes].iter().zip(&s.sweep_live).any(|(a, b)| (a - b).abs() > 0.002) {
+        s.sweep_live.copy_from_slice(&changes[..n_changes]);
+        rebuild = true;
+    }
     let mod_out = if modulated { engine.mod_outputs() } else { [0.0; 2 * daw_core::modulation::SOURCES] };
     if mod_out.iter().zip(&s.mod_out).any(|(a, b)| (a - b).abs() > 0.004) {
         s.mod_out = mod_out;
@@ -1688,6 +1692,14 @@ fn synth_mixer_scene(s: &mut State, solo: bool) {
     for (m, v) in s.lives.syn_meters.iter().zip(levels) {
         m.apply([v, v * 0.85], 1.0 / 60.0);
     }
+}
+
+/// A chorus, flanger or phaser set by `set`, its sweep caught at `live` as the engine reports it.
+fn sweep_scene(s: &mut State, kind: &str, set: fn(&mut daw_core::fx::Builtin), live: [f32; daw_dsp::SWEEP_READINGS]) {
+    builtin_scene(s, kind);
+    let id = Some(s.project.tracks[1].id);
+    s.change_builtin(id, 0, kind, crate::kit::Gesture::Step, set);
+    s.sweep_live = live;
 }
 
 /// The filter shaped by `shape`, which returns the filter to select, with an LFO moving that
@@ -2287,8 +2299,66 @@ pub fn run(options: Options) {
             ("synthesiser-mixer", |s| synth_mixer_scene(s, false)),
             ("synthesiser-mixer-solo", |s| synth_mixer_scene(s, true)),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
-            ("fx-chorus", |s| builtin_scene(s, "Chorus")),
-            ("fx-phaser", |s| builtin_scene(s, "Phaser")),
+            ("fx-chorus", |s| {
+                sweep_scene(
+                    s,
+                    "Chorus",
+                    |b| {
+                        if let daw_core::fx::Builtin::Chorus(c) = b {
+                            (c.voices, c.delay_ms, c.delay2_ms, c.depth_ms, c.detune, c.spread, c.feedback) = (6.0, 8.0, 22.0, 7.0, 0.6, 1.0, 0.3);
+                        }
+                    },
+                    [0.0, 0.0, 0.0, 0.31, 0.05, 0.27, 0.48, 0.71, 0.9, 0.12, 0.0, 0.0],
+                )
+            }),
+            ("fx-chorus-tri", |s| {
+                sweep_scene(
+                    s,
+                    "Chorus",
+                    |b| {
+                        if let daw_core::fx::Builtin::Chorus(c) = b {
+                            (c.mode, c.depth_ms, c.delay_ms, c.rate_hz) = (daw_core::fx::ChorusMode::Tri, 6.0, 9.0, 0.35);
+                        }
+                    },
+                    [0.0, 0.0, 0.0, 0.42, 0.1, 0.44, 0.77, 0.0, 0.0, 0.0, 0.0, 0.0],
+                )
+            }),
+            ("fx-flanger", |s| {
+                sweep_scene(
+                    s,
+                    "Flanger",
+                    |b| {
+                        if let daw_core::fx::Builtin::Flanger(f) = b {
+                            (f.feedback, f.env_amount, f.spread) = (0.65, 0.3, 0.3);
+                        }
+                    },
+                    [0.55, 0.62, 0.41, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                )
+            }),
+            ("fx-flanger-tz", |s| {
+                sweep_scene(
+                    s,
+                    "Flanger",
+                    |b| {
+                        if let daw_core::fx::Builtin::Flanger(f) = b {
+                            (f.through_zero, f.invert, f.feedback, f.delay_ms, f.depth) = (true, true, 0.0, 2.0, 1.0);
+                        }
+                    },
+                    [0.0, 0.53, 0.53, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                )
+            }),
+            ("fx-phaser", |s| {
+                sweep_scene(
+                    s,
+                    "Phaser",
+                    |b| {
+                        if let daw_core::fx::Builtin::Phaser(p) = b {
+                            (p.stages, p.feedback, p.depth, p.env_amount) = (8.0, 0.55, 2.0, 0.25);
+                        }
+                    },
+                    [0.6, 0.7, 1.55, 0.06, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                )
+            }),
             ("fx-shifter", |s| builtin_scene(s, "Frequency shifter")),
             ("fx-dimension", |s| builtin_scene(s, "Dimension")),
             ("fx-filter", |s| filter_scene(s, |f| {

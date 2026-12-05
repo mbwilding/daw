@@ -39,6 +39,7 @@ pub mod render;
 pub mod modflow;
 pub mod modulation;
 pub mod motion;
+pub mod sweep;
 pub mod reverb;
 pub mod synthesiser;
 pub mod saturation;

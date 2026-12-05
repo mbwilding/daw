@@ -391,6 +391,18 @@ mod tests {
         apply(&mut slot, &loud, 0, Locks { mix: false, output: true }).unwrap();
         let Some(Builtin::Limiter(l)) = slot.builtin else { unreachable!() };
         assert_eq!((l.gain_db, l.ceiling_db, l.style), (7.0, -2.0, crate::fx::LimiterStyle::Punchy));
+
+        for (kind, preset) in [("Chorus", "Tri-chorus"), ("Flanger", "Tape through zero"), ("Phaser", "Twenty four stages")] {
+            let mut b = Builtin::new(kind).unwrap();
+            let mix = b.params().iter().position(|p| p.name == "Mix").unwrap();
+            b.set(mix, 0.2);
+            let mut slot = FxSlot::builtin(b);
+            let (_, content) = factory(kind).into_iter().find(|(n, _)| *n == preset).unwrap();
+            apply(&mut slot, &content, 0, Locks { mix: true, output: false }).unwrap();
+            let b = slot.builtin.unwrap();
+            assert_eq!(b.get(mix), Some(0.2), "{preset} keeps the mix");
+            assert_ne!(b, Builtin::new(kind).unwrap(), "{preset} loads the rest");
+        }
     }
 
     #[test]

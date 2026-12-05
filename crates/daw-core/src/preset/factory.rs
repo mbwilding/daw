@@ -206,6 +206,12 @@ fn chorus() -> Bank {
         ("Lush ensemble", Builtin::Chorus(Chorus { rate_hz: 0.8, depth_ms: 6.0, voices: 4.0, spread: 1.0, mix: 0.6, ..c })),
         ("Vibrato", Builtin::Chorus(Chorus { rate_hz: 5.0, depth_ms: 4.0, voices: 1.0, mix: 1.0, ..c })),
         ("Slow shimmer", Builtin::Chorus(Chorus { rate_hz: 0.15, depth_ms: 8.0, feedback: 0.3, mix: 0.4, ..c })),
+        ("Eight voice swarm", Builtin::Chorus(Chorus { voices: 8.0, delay_ms: 8.0, delay2_ms: 26.0, depth_ms: 6.0, spread: 1.0, detune: 1.0, rate_hz: 0.5, mix: 0.6, ..c })),
+        ("String ensemble", Builtin::Chorus(Chorus { mode: ChorusMode::Ensemble, rate_hz: 0.5, depth_ms: 4.0, delay_ms: 7.0, shape: LfoShape::Triangle, mix: 0.5, ..c })),
+        ("Ensemble fast", Builtin::Chorus(Chorus { mode: ChorusMode::Ensemble, rate_hz: 0.85, depth_ms: 3.5, delay_ms: 6.0, shape: LfoShape::Triangle, mix: 0.5, ..c })),
+        ("Tri-chorus", Builtin::Chorus(Chorus { mode: ChorusMode::Tri, rate_hz: 0.35, depth_ms: 5.0, delay_ms: 9.0, detune: 0.3, mix: 0.55, ..c })),
+        ("Dimension wide", Builtin::Chorus(Chorus { mode: ChorusMode::Dimension, rate_hz: 0.25, depth_ms: 1.6, delay_ms: 5.0, shape: LfoShape::Triangle, mix: 0.5, ..c })),
+        ("Dark feedback", Builtin::Chorus(Chorus { feedback: 0.6, high_cut: 2500.0, low_cut: 200.0, depth_ms: 5.0, rate_hz: 0.3, mix: 0.5, ..c })),
     ])
 }
 
@@ -217,6 +223,11 @@ fn flanger() -> Bank {
         ("Metallic", Builtin::Flanger(Flanger { rate_hz: 0.5, delay_ms: 1.0, feedback: -0.85, ..f })),
         ("Synced bar", Builtin::Flanger(Flanger { sync: true, rate_beats: 4.0, feedback: 0.6, ..f })),
         ("Wide swirl", Builtin::Flanger(Flanger { rate_hz: 0.2, spread: 1.0, feedback: 0.5, ..f })),
+        ("Tape through zero", Builtin::Flanger(Flanger { through_zero: true, invert: true, delay_ms: 2.0, depth: 1.0, rate_hz: 0.08, feedback: 0.0, spread: 0.0, shape: LfoShape::Sine, ..f })),
+        ("Through zero jet", Builtin::Flanger(Flanger { through_zero: true, delay_ms: 3.0, depth: 1.0, rate_hz: 0.12, feedback: 0.6, ..f })),
+        ("Negative flange", Builtin::Flanger(Flanger { invert: true, feedback: -0.75, rate_hz: 0.2, ..f })),
+        ("Envelope sweep", Builtin::Flanger(Flanger { depth: 0.0, manual: 0.15, env_amount: 0.75, env_attack_ms: 5.0, env_release_ms: 250.0, feedback: 0.6, ..f })),
+        ("Manual comb", Builtin::Flanger(Flanger { depth: 0.0, manual: 0.7, feedback: 0.8, mix: 0.5, ..f })),
     ])
 }
 
@@ -228,6 +239,11 @@ fn phaser() -> Bank {
         ("Fast warble", Builtin::Phaser(Phaser { rate_hz: 4.0, depth: 1.0, ..p })),
         ("Subtle movement", Builtin::Phaser(Phaser { rate_hz: 0.2, mix: 0.3, ..p })),
         ("Synced bar", Builtin::Phaser(Phaser { sync: true, rate_beats: 4.0, ..p })),
+        ("Twenty four stages", Builtin::Phaser(Phaser { stages: 24.0, depth: 2.0, depth2: 1.0, feedback: 0.5, rate_hz: 0.1, ..p })),
+        ("Negative feedback", Builtin::Phaser(Phaser { feedback: -0.7, stages: 6.0, rate_hz: 0.3, ..p })),
+        ("Envelope phase", Builtin::Phaser(Phaser { depth: 0.3, env_amount: 0.6, freq: 300.0, stages: 8.0, feedback: 0.5, env_release_ms: 200.0, ..p })),
+        ("Triangle four", Builtin::Phaser(Phaser { stages: 4.0, shape: LfoShape::Triangle, rate_hz: 0.5, feedback: 0.2, ..p })),
+        ("Spread stages", Builtin::Phaser(Phaser { stages: 10.0, depth: 1.0, depth2: 3.0, feedback: 0.3, ..p })),
     ])
 }
 

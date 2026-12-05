@@ -2564,6 +2564,27 @@ mod tests {
         assert!(peak(&run(&mut fresh, 0.05)) > 0.005, "and carry on through an edit");
     }
 
+    #[test]
+    fn the_chorus_flanger_and_phaser_each_run_in_a_rack() {
+        use daw_core::fx::Builtin;
+        let render = |kind: Option<&str>| {
+            let mut s = Synthesiser::default();
+            if let Some(kind) = kind {
+                s.effects.racks[0].push(RackFx::new(Builtin::new(kind).unwrap()));
+            }
+            let mut e = SynthEngine::new(&s, RATE);
+            e.message([0x90, 60, 100]);
+            run(&mut e, 0.5)
+        };
+        let dry = render(None);
+        for kind in ["Chorus", "Flanger", "Phaser"] {
+            let out = render(Some(kind));
+            assert!(out.iter().all(|v| v.is_finite()) && peak(&out[4800..]) > 0.05, "{kind} sounds");
+            let moved: f32 = out.iter().zip(&dry).map(|(a, b)| (a - b).abs()).sum::<f32>() / out.len() as f32;
+            assert!(moved > 1e-3, "{kind} changes the sound: {moved}");
+        }
+    }
+
         #[test]
     fn the_arpeggiator_climbs_its_octaves_in_time_and_stops_or_latches() {
         let mut s = Synthesiser { arp: Arp { on: true, ..Arp::default() }, ..Synthesiser::default() };

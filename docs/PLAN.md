@@ -406,18 +406,23 @@ The gap analysis against the REAPER User Guide 7.86, built in full.
 * Per filter drive, pan spread, delay, level and pan; mix, input and output, key tracking, 4x high quality and auto mute; a compact one or two filter mode in place of Simplon and Micro.
 * Status: done. `daw-dsp`'s `filterfx` is a styled nonlinear state variable cascade with Simper bells and shelves and the synth voice for its types, smoothed per sample, with analytic responses the editor draws; tests check the drawn curve against what's heard. Left out: FabFilter's exact voicings, numbering by frequency, a display range picker, typed note names and a variable oversampling factor.
 
+### Phase 24: Chorus, flanger and phaser
+FabFilter makes none, so Serum 2's versions and the classic hardware set the reference.
+* Chorus: up to 8 voices between two delays with spread, detune, depth, rate and width, in voices, ensemble, tri-chorus and dimension modes, with feedback through low and high cuts.
+* Flanger: through-zero flanging, invert, positive or negative feedback, a manual position, a synced LFO, an envelope follower and stereo offset.
+* Phaser: 2 to 24 stages, centre and spacing, feedback polarity, stereo offset and the follower.
+* Status: done. `daw-dsp`'s `sweep` holds one Hermite read modulated delay line for the chorus and flanger and one all-pass chain for the phaser, with a shared LFO and follower. The editors (`views/sweep.rs`) show a voice map, the comb response or the moving notches with an LFO strip under each, all draggable, and the shared header, cards and modulation row. Through zero holds the dry back 10 ms, reported as latency.
+
 ## Todo
 
 Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
 
 ### Next
-- [ ] Bring the chorus, flanger and phaser up to the FabFilter style editors: the shared header (presets, A/B, instances), cards, modulation row and an interactive display, with a deeper feature set each. FabFilter has no counterpart, so Serum 2's versions and the classic hardware set the reference. (In progress.)
-
-### Later
 - [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
 - [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.
 - [ ] Dials that take a note name such as "A4" for any frequency, in every editor.
 - [ ] Synthesiser mixer: RMS readings beside the peak meters.
+- [ ] The phaser's stereo offset is still named Spread beside its stage Spacing; rename it Stereo once a rename is worth the shifted automation names.
 
 ### Left out on purpose
 - Counterparts to FabFilter's Twin 3, One, Simplon and Micro: the first two are synths the Synthesiser already goes past, and the other two are cut-down filters the one Filter effect covers.
