@@ -31,6 +31,8 @@ pub struct Options {
     pub gmem: Option<String>,
     pub maxmem: Option<usize>,
     pub no_meter: bool,
+    /// How many times a second `@gfx` wants to run.
+    pub gfx_hz: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -45,6 +47,8 @@ pub struct Header {
     pub options: Options,
     /// `filename:N,path` lines, by number.
     pub filenames: Vec<(u32, String)>,
+    /// The size `@gfx` asks for, 0 where it names none, when it has a `@gfx` section.
+    pub gfx: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -192,7 +196,12 @@ pub fn split(text: &str) -> Source {
         let at = n as u32 + 1;
         let line = raw.trim();
         if let Some(name) = line.strip_prefix('@') {
-            let word = name.split_whitespace().next().unwrap_or("");
+            let mut words = name.split_whitespace();
+            let word = words.next().unwrap_or("");
+            if word == "gfx" {
+                let mut n = words.filter_map(|w| w.parse::<f64>().ok());
+                src.header.gfx = Some((n.next().unwrap_or(0.0).max(0.0) as u32, n.next().unwrap_or(0.0).max(0.0) as u32));
+            }
             section = Some(match word {
                 "init" | "slider" | "block" | "sample" | "serialize" | "gfx" => word,
                 _ => "",
@@ -238,6 +247,7 @@ fn header_line(h: &mut Header, line: &str) {
             match word.split_once('=') {
                 Some(("gmem", name)) => h.options.gmem = Some(name.to_string()),
                 Some(("maxmem", n)) => h.options.maxmem = n.parse().ok(),
+                Some(("gfx_hz", n)) => h.options.gfx_hz = n.parse().ok().filter(|&n| n > 0),
                 _ if word == "no_meter" => h.options.no_meter = true,
                 _ => {}
             }

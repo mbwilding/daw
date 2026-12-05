@@ -151,6 +151,8 @@ pub enum Ext {
     HostChannels,
     /// `slider_next_chg`: no changes are queued within a block.
     NoChange,
+    /// Drawing, which only does anything on a machine with a [`crate::gfx::Gfx`].
+    Gfx(crate::gfx::Op),
 }
 
 /// A MIDI message at a frame within the block. A SysEx message has status `0xF0`, and the
@@ -299,6 +301,8 @@ pub struct Machine {
     pub work: Box<[f64]>,
     /// What `printf` writes, while the preprocessor runs.
     pub print: Option<String>,
+    /// What `@gfx` draws on, on the machine that draws.
+    pub gfx: Option<Box<crate::gfx::Gfx>>,
 }
 
 impl Machine {
@@ -318,6 +322,7 @@ impl Machine {
             fft: None,
             work: Box::new([]),
             print: None,
+            gfx: None,
         }
     }
 
@@ -638,6 +643,7 @@ impl Machine {
             }
             Ext::HostChannels => 2.0,
             Ext::NoChange => -1.0,
+            Ext::Gfx(op) => crate::gfx::call(self, op, v, p),
         }
     }
 }

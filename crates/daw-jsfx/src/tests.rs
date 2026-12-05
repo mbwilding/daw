@@ -599,9 +599,13 @@ fn headers_list_without_compiling() {
 }
 
 #[test]
-fn gfx_is_parsed_but_not_run() {
-    let p = program("desc:t\n@gfx 400 300\ngfx_r = 1; gfx_rect(0, 0, gfx_w, gfx_h);\n");
-    assert!(p.gfx_error.is_none());
+fn gfx_compiles_and_the_audio_side_never_draws() {
+    let p = program("desc:t\noptions:gfx_hz=60\n@init\ngfx_rect(0, 0, 10, 10); ok = 1;\n@gfx 400 300\ngfx_r = 1; gfx_rect(0, 0, gfx_w, gfx_h);\n");
+    assert!(p.gfx_error.is_none() && p.has_gfx());
+    assert_eq!((p.gfx_size(), p.gfx_hz()), ((400, 300), 60));
+    let mut i = Instance::new(p, 48000.0);
+    i.start(None);
+    assert_eq!(i.var("ok"), Some(1.0));
     let p = program("desc:t\n@gfx\ngfx_rect(0, 0\n");
     assert!(p.gfx_error.is_some());
 }

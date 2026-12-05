@@ -56,12 +56,14 @@ pub struct Program {
     block: Option<Node>,
     sample: Option<Node>,
     serialize: Option<Node>,
+    gfx: Option<Node>,
     vars: HashMap<String, u32>,
     count: usize,
     strings: Vec<String>,
     globals: Vec<String>,
     uses: Uses,
-    /// Why the `@gfx` code didn't parse, when it didn't. It isn't run, so this isn't an error.
+    /// Why the `@gfx` code didn't compile, when it didn't. The effect still runs, with the
+    /// slider panel in place of its drawing.
     pub gfx_error: Option<Error>,
 }
 
@@ -130,7 +132,10 @@ impl Program {
         let block = section(&src.block, 2)?;
         let sample = section(&src.sample, 3)?;
         let serialize = section(&src.serialize, 4)?;
-        let gfx_error = if src.gfx.text.trim().is_empty() { None } else { crate::lex::lex(&src.gfx.text, src.gfx.line).and_then(|t| crate::parse::parse(&t)).err() };
+        let (gfx, gfx_error) = match section(&src.gfx, 5) {
+            Ok(g) => (g, None),
+            Err(e) => (None, Some(e)),
+        };
         let files = vec![Vec::new(); src.header.sliders.len()];
         Ok(Program {
             header: src.header,
@@ -142,6 +147,7 @@ impl Program {
             block,
             sample,
             serialize,
+            gfx,
             vars: c.take_vars(),
             count: c.count as usize,
             strings: c.strings,
@@ -158,6 +164,33 @@ impl Program {
 
     pub fn has_serialize(&self) -> bool {
         self.serialize.is_some()
+    }
+
+    /// Whether it draws: it has `@gfx` code that compiled.
+    pub fn has_gfx(&self) -> bool {
+        self.gfx.is_some()
+    }
+
+    pub(crate) fn gfx_node(&self) -> Option<&Node> {
+        self.gfx.as_ref()
+    }
+
+    /// The size its drawing asks for, 0 where it names none.
+    pub fn gfx_size(&self) -> (u32, u32) {
+        self.header.gfx.unwrap_or((0, 0))
+    }
+
+    /// How many times a second its drawing runs: 30 unless it asks otherwise.
+    pub fn gfx_hz(&self) -> u32 {
+        self.header.options.gfx_hz.unwrap_or(30).clamp(1, 120)
+    }
+
+    pub(crate) fn var_count(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn memory_size(&self) -> usize {
+        self.memory()
     }
 
     /// How many channels the effect works on: as many as its widest pin list, or the stereo
@@ -190,9 +223,9 @@ fn finite(v: f64) -> f32 {
 /// A running effect: its own memory and variables over a shared [`Program`].
 pub struct Instance {
     program: Arc<Program>,
-    m: Machine,
+    pub(crate) m: Machine,
     srate: f64,
-    slider_due: bool,
+    pub(crate) slider_due: bool,
     playing: bool,
     /// Each slider's value as last told to or by the host, to find what the code changed.
     known: Box<[f64]>,
