@@ -79,7 +79,7 @@ fn make() -> Vec<Tool> {
         tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, each region (or each one overlapping a range, `regions_in`) or the selected items as a file, the master mix and stems of chosen tracks (`stem_sound`: through_master soloed through the master, track for each track's output after its fader and pan in one pass, or raw for just the items with no effects, fader, pan, sends or automation; `mono_media` writes a stem of only mono audio as mono; `one_file` puts the stems in one multichannel WAV, FLAC or AIFF), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video. Set the sample rate, mono, tail, fades, normalising (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `path` names the files and may hold the wildcards $project $track $tracknumber $region $regionnumber $item $index $date $time $bpm; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
         tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool. It goes at the end, or on a cable (`on_cable`) or a path of its own (`branch_from`) when the chain is a graph; see fx_graph.", Builtin::KINDS.join(", ")), add_effect),
-        tool("capture", "Capture a block (a built-in or a plugin) as a neural model: play a test signal through it offline, train a NAM WaveNet on what comes back, keep the .nam with this person's captures, and put an Amp playing it straight after the block, which is bypassed so the two can be compared (one undo step). Sweep up to 8 knobs for a model that learns to turn them: a built-in's by parameter name (five settings across its range unless values are given), a plugin's by parameter id with values. All combinations are played up to passes of them (25 unless given); past that, that many in which every knob visits each of its settings evenly. A switch is a knob whose values are its positions. Each setting plays the whole signal, so the capture is that many times seconds long. Distortion and overdrive pedals capture as well as amps: pass gear pedal. Runs in the background: start, then status until it says done, or cancel. Bigger sizes sound closer and train slower.", capture),
+        tool("capture", "Capture a block (a built-in or a plugin) as a neural model: play a test signal through it offline, train a NAM WaveNet on what comes back, keep the .nam with this person's captures, and put an Amp playing it straight after the block, which is bypassed so the two can be compared (one undo step). Sweep up to 8 knobs for a model that learns to turn them: by parameter name (or a built-in's index, a plugin's id from plugin_params): five settings across a knob's range, every position of a switch, unless values are given. All combinations are played up to passes of them (25 unless given); past that, that many in which every knob visits each of its settings evenly. A switch is a knob whose values are its positions. Each setting plays the whole signal, so the capture is that many times seconds long. Distortion and overdrive pedals capture as well as amps: pass gear pedal. Runs in the background: start, then status until it says done, or cancel. Bigger sizes sound closer and train slower.", capture),
         tool("model", "The NAM model the Amp in a slot plays: info shows its name, gear and knobs (name, the range the model hears, where it starts from 0 to 1); edit names it, its gear and its knobs and sets where knobs start. Changes are kept in the model's .nam (in extra metadata NAM's loaders skip, so it still plays anywhere); a model from outside this person's library is copied in first and the Amp pointed at the copy, leaving the original as it was. load plays a .nam, its knobs at their starts.", model),
         tool("rig", "Rigs: whole chains, graph and all, kept by name. List the starter rigs and this person's own, load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
         tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam, through the Amp in `slot`; answers what the file says about itself) or cab_ir (play the impulse response at `path` through the Cab in `slot`, or make the cab itself with no path). Each change is one undo step.", fx_graph),
@@ -1207,10 +1207,10 @@ fn capture(s: &mut State, a: CaptureArgs, _: &mut Ctx) -> Result<Value, String> 
                         crate::views::capturebar::sweep_of(b, i)
                     }
                     (Some(b), None, Some(i)) => crate::views::capturebar::sweep_of(b, i as usize),
-                    (None, _, Some(id)) => (!knob.values.is_empty()).then(|| crate::capture::Sweep { param: id, name: knob.name.clone().unwrap_or_else(|| format!("Param {id}")), values: knob.values.clone(), range: (knob.values.iter().copied().fold(f64::MAX, f64::min), knob.values.iter().copied().fold(f64::MIN, f64::max)), start: 0.5 }),
+                    (None, n, id) if n.is_some() || id.is_some() => Some(plugin_sweep(s, &f, n, id)?),
                     _ => None,
                 };
-                let mut sweep = sweep.ok_or("each knob needs a built-in's parameter name, or a plugin's parameter id and values")?;
+                let mut sweep = sweep.ok_or("each knob needs a parameter's name, or its index for a built-in or id for a plugin")?;
                 if !knob.values.is_empty() {
                     sweep.values = knob.values;
                 }
@@ -1226,6 +1226,27 @@ fn capture(s: &mut State, a: CaptureArgs, _: &mut Ctx) -> Result<Value, String> 
         }
         None => json!({ "running": false, "notice": s.notice }),
     })
+}
+
+/// A plugin's parameter, by name or id, swept across its range: every position of a switch,
+/// five settings of a knob.
+fn plugin_sweep(s: &mut State, f: &daw_core::FxSlot, name: Option<&str>, id: Option<u32>) -> Result<crate::capture::Sweep, String> {
+    let r = f.plugin.as_ref().ok_or("that block has no parameters to sweep")?;
+    let p = s.engine.as_mut().and_then(|e| e.plugin(r.instance)).ok_or("the plugin isn't loaded")?;
+    let index = (0..p.params().len())
+        .find(|&i| match (name, id) {
+            (_, Some(id)) => p.params()[i].id == id,
+            (Some(n), None) => p.names().get(i).unwrap_or(&p.params()[i].name).eq_ignore_ascii_case(n),
+            (None, None) => false,
+        })
+        .ok_or_else(|| format!("{} has no parameter {}", f.name, name.map_or_else(|| format!("{id:?}"), str::to_string)))?;
+    let info = &p.params()[index];
+    let steps = if info.steps > 0 { info.steps as usize } else { 4 };
+    let values = (0..=steps).map(|k| info.min + (info.max - info.min) * k as f64 / steps as f64).collect();
+    let now = p.values().get(index).copied().unwrap_or(info.default);
+    let start = ((now - info.min) / (info.max - info.min).max(1e-12)).clamp(0.0, 1.0) as f32;
+    let name = p.names().get(index).unwrap_or(&info.name).clone();
+    Ok(crate::capture::Sweep { param: info.id, name, values, range: (info.min, info.max), start })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1518,6 +1539,9 @@ pub struct PluginParams {
     /// Open the plugin's own window.
     #[serde(default)]
     open_editor: bool,
+    /// Only list parameters whose name contains this, ignoring case.
+    #[serde(default)]
+    query: Option<String>,
 }
 
 fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, String> {
@@ -1546,10 +1570,15 @@ fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, S
     let params: Vec<Value> = (0..p.params().len())
         .filter_map(|index| {
             let i = p.params().get(index).filter(|i| !i.hidden)?;
+            let name = p.names().get(index).unwrap_or(&i.name);
+            if a.query.as_ref().is_some_and(|q| !name.to_lowercase().contains(&q.to_lowercase())) {
+                return None;
+            }
             let v = p.values().get(index).copied().unwrap_or(i.default);
             let mut row = json!({
                 "index": index,
-                "name": p.names().get(index).unwrap_or(&i.name),
+                "id": i.id,
+                "name": name,
                 "value": if a.normalised { i.normalise(v) } else { v },
                 "min": if a.normalised { 0.0 } else { i.min },
                 "max": if a.normalised { 1.0 } else { i.max },

@@ -158,6 +158,7 @@ impl State {
         if self.capture.is_some() {
             return Err("a capture is already running".into());
         }
+        self.capture_plugins();
         let chain = self.chain(setup.owner).to_vec();
         let slot = chain.iter().find(|f| f.id == setup.fx).ok_or("that block isn't in the chain")?;
         if slot.plays_notes() {
