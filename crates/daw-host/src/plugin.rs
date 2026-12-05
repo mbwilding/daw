@@ -256,10 +256,11 @@ impl Plugin {
         }
         if self.window.as_ref().is_some_and(|w| w.closed()) {
             self.close_editor();
-        } else if let Some((w, h)) = self.driver.editor().and_then(|e| e.requested_size())
-            && let Some(win) = &self.window {
-                win.resize(w, h);
-            }
+        } else if let Some(win) = &self.window
+            && let Some((w, h)) = self.driver.editor().and_then(|e| e.requested_size())
+        {
+            win.resize(w, h);
+        }
         self.dirty |= changed;
         changed
     }

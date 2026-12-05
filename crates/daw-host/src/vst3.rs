@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use vst3::Steinberg::*;
@@ -90,13 +90,13 @@ impl Drop for Module {
     }
 }
 
-static MODULES: Mutex<Vec<(PathBuf, Weak<Module>)>> = Mutex::new(Vec::new());
+/// Libraries stay loaded once opened: many plugins crash when loaded again in the same process.
+static MODULES: Mutex<Vec<(PathBuf, Arc<Module>)>> = Mutex::new(Vec::new());
 
 fn module(path: &Path) -> Result<Arc<Module>> {
     let mut cache = MODULES.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|(_, w)| w.strong_count() > 0);
-    if let Some(m) = cache.iter().find(|(p, _)| p == path).and_then(|(_, w)| w.upgrade()) {
-        return Ok(m);
+    if let Some((_, m)) = cache.iter().find(|(p, _)| p == path) {
+        return Ok(m.clone());
     }
     let lib = library::open(path)?;
     unsafe {
@@ -121,7 +121,7 @@ fn module(path: &Path) -> Result<Arc<Module>> {
         unsafe { f3.setHostContext(host.as_ptr()) };
     }
     let m = Arc::new(Module { factory: Some(factory), lib });
-    cache.push((path.to_path_buf(), Arc::downgrade(&m)));
+    cache.push((path.to_path_buf(), m.clone()));
     Ok(m)
 }
 
@@ -518,12 +518,13 @@ impl IPlugFrameTrait for Frame {
     }
 }
 
+/// Fields drop in order: the controller goes before the component, as plugins expect.
 struct Instance {
-    component: ComPtr<IComponent>,
-    processor: ComPtr<IAudioProcessor>,
-    controller: Option<ComPtr<IEditController>>,
-    separate: bool,
     points: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
+    controller: Option<ComPtr<IEditController>>,
+    processor: ComPtr<IAudioProcessor>,
+    component: ComPtr<IComponent>,
+    separate: bool,
     handler: ComWrapper<Handler>,
     _host: ComPtr<FUnknown>,
     active: AtomicBool,
@@ -554,11 +555,12 @@ impl Drop for Instance {
     }
 }
 
+/// The view drops before the instance: a view released after its controller crashes plugins.
 pub struct Driver {
-    inst: Arc<Instance>,
     view: Option<ComPtr<IPlugView>>,
     frame: ComWrapper<Frame>,
     has_view: Option<bool>,
+    inst: Arc<Instance>,
 }
 
 impl Driver {

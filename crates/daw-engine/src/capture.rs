@@ -18,7 +18,8 @@ pub struct Knob {
 }
 
 /// What came back: the chain's sound, mono, one pass of the signal per knob setting, lined up
-/// with the signal; and each pass's knob settings, as indices into each knob's values.
+/// with the signal; each pass's knob settings, as indices into each knob's values; and how late
+/// the chain answers, found on the pass where its answer to the blip stood out most.
 pub struct Recording {
     pub output: Vec<f32>,
     pub passes: Vec<Vec<usize>>,
@@ -76,9 +77,11 @@ pub fn record(chain: &[FxSlot], signal: &daw_dsp::capture::Signal, rate: u32, ca
     if let Some(k) = knobs.iter().find(|k| !fx.iter().any(|f| f.id == k.fx)) {
         return Err(format!("no slot with id {} to turn", k.fx));
     }
-    let mut output = Vec::with_capacity(len * runs.len());
+    let most_lag = rate as usize / 10;
+    let stride = len + most_lag;
+    let mut output = Vec::with_capacity(stride * runs.len());
     let mut gain = 1.0f32;
-    let mut lag = 0;
+    let (mut lag, mut clearest) = (0, -1.0f32);
     let mono = |s: &[f32]| s.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])).collect::<Vec<f32>>();
     let n = runs.len() as f32;
     for (i, pass) in runs.iter().enumerate() {
@@ -107,12 +110,19 @@ pub fn record(chain: &[FxSlot], signal: &daw_dsp::capture::Signal, rate: u32, ca
             if gain.is_nan() || gain <= 1e-4 {
                 return Err("the track played nothing back".into());
             }
-            lag = daw_dsp::capture::lag(&signal.audio, &wet, signal.blip, rate as usize / 10);
+        }
+        let (l, clear) = daw_dsp::capture::lag(&signal.audio, &wet, signal.blip, most_lag);
+        if clear > clearest {
+            (lag, clearest) = (l, clear);
         }
         let start = output.len();
-        output.extend(wet.iter().skip(lag).take(len).map(|v| v / gain));
-        output.resize(start + len, 0.0);
+        output.extend(wet.iter().take(stride).map(|v| v / gain));
+        output.resize(start + stride, 0.0);
     }
+    for p in 0..runs.len() {
+        output.copy_within(p * stride + lag..p * stride + lag + len, p * len);
+    }
+    output.truncate(len * runs.len());
     if output.iter().all(|v| v.abs() < 1e-6) {
         return Err("the chain made no sound from the signal".into());
     }

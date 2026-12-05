@@ -153,9 +153,21 @@ pub fn signal(rate: f32, secs: f32, low: f32) -> Signal {
     Signal { validation: (held, out.len()), audio: out, blip }
 }
 
-/// How many frames `output` lags `input`, up to `most`, by where the two line up best around
-/// the blip at `blip`.
-pub fn lag(input: &[f32], output: &[f32], blip: usize, most: usize) -> usize {
+/// How many frames `output` lags `input`, up to `most`: where the response to the blip at
+/// `blip` first rises out of the quiet before it, as gear can't answer before it's played.
+/// Correlation finds it when the response doesn't stand out. Also gives how loud the response
+/// was when it stood out, 0 when it didn't, to trust the clearest of several.
+pub fn lag(input: &[f32], output: &[f32], blip: usize, most: usize) -> (usize, f32) {
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let after = output.get(blip..(blip + most).min(output.len())).unwrap_or_default();
+    let floor = peak(output.get(blip / 2..blip).unwrap_or_default());
+    let top = peak(after);
+    if top > floor * 4.0 && top > 1e-6 {
+        let rise = (top * 0.05).max(floor * 2.0);
+        if let Some(i) = after.iter().position(|v| v.abs() > rise) {
+            return (i, top);
+        }
+    }
     let span = (blip + most * 4).min(input.len()).min(output.len().saturating_sub(most));
     let window = &input[..span];
     let energy = |d: usize| {
@@ -164,7 +176,7 @@ pub fn lag(input: &[f32], output: &[f32], blip: usize, most: usize) -> usize {
         let norm: f32 = o.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-9);
         (dot / norm).abs()
     };
-    (0..=most.min(output.len().saturating_sub(span))).max_by(|&a, &b| energy(a).total_cmp(&energy(b))).unwrap_or(0)
+    ((0..=most.min(output.len().saturating_sub(span))).max_by(|&a, &b| energy(a).total_cmp(&energy(b))).unwrap_or(0), 0.0)
 }
 
 #[cfg(test)]
@@ -179,6 +191,6 @@ mod tests {
         assert!(s.audio.len() as f32 / 48_000.0 > 35.0);
         assert!(s.validation.1 == s.audio.len() && s.validation.0 > s.audio.len() / 2);
         let delayed: Vec<f32> = std::iter::repeat_n(0.0, 37).chain(s.audio.iter().map(|v| (2.0 * v).tanh() * 0.7)).collect();
-        assert_eq!(lag(&s.audio, &delayed, s.blip, 2_000), 37);
+        assert_eq!(lag(&s.audio, &delayed, s.blip, 2_000).0, 37);
     }
 }
