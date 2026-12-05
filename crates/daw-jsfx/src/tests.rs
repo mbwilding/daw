@@ -442,7 +442,7 @@ fn ffts_find_a_sine_and_come_back() {
         "desc:FFT\n@init\n\
          n = 64; buf = 0; i = 0;\n\
          loop(n, buf[2 * i] = cos(2 * $pi * 5 * i / n); buf[2 * i + 1] = 0; i += 1);\n\
-         fft(buf, n); fft_permute(buf, n);\n\
+         fft(buf, n); memcpy(5000, buf, 2 * n); fft_permute(buf, n);\n\
          peak = buf[10]; other = buf[14];\n\
          fft_ipermute(buf, n); ifft(buf, n);\n\
          back = buf[2] / n; want = cos(2 * $pi * 5 / n);\n\
@@ -452,7 +452,7 @@ fn ffts_find_a_sine_and_come_back() {
          fft_real(r, n);\n\
          dc = r[0];\n\
          ifft_real(r, n);\n\
-         err = 0; i = 0; loop(n, err = max(err, abs(r[i] / n - 2000[i])); i += 1);\n\
+         err = 0; i = 0; loop(n, err = max(err, abs(r[i] / (2 * n) - 2000[i])); i += 1);\n\
          a = 3000; b = 4000; memset(a, 0, 128); memset(b, 0, 128);\n\
          a[0] = 1; a[2] = 2; b[0] = 1; b[2] = 1;\n\
          fft(a, 32); fft(b, 32); convolve_c(a, b, 32); ifft(a, 32);\n\
@@ -461,8 +461,10 @@ fn ffts_find_a_sine_and_come_back() {
     let v = |n: &str| i.var(n).unwrap();
     assert!((v("peak") - 32.0).abs() < 1e-9, "bin 5's real part holds half the sine: {}", v("peak"));
     assert!(v("other").abs() < 1e-9);
+    let at = 5000 + 2 * crate::fft::tables().permute(64, 5);
+    assert!((i.memory()[at] - 32.0).abs() < 1e-9 && at != 5010, "before fft_permute, bin 5 is where WDL puts it");
     assert!((v("back") - v("want")).abs() < 1e-12);
-    let dc: f64 = (0..64).map(|n| (n as f64 * 0.3).sin() + 0.5).sum();
+    let dc: f64 = 2.0 * (0..64).map(|n| (n as f64 * 0.3).sin() + 0.5).sum::<f64>();
     assert!((v("dc") - dc).abs() < 1e-9, "{} vs {dc}", v("dc"));
     assert!(v("err") < 1e-12, "{}", v("err"));
     assert!((v("c0") - 1.0).abs() < 1e-12 && (v("c1") - 3.0).abs() < 1e-12 && (v("c2") - 2.0).abs() < 1e-12, "{} {} {}", v("c0"), v("c1"), v("c2"));
@@ -470,7 +472,7 @@ fn ffts_find_a_sine_and_come_back() {
 
 #[test]
 fn real_ffts_match_a_plain_dft() {
-    let i = started("desc:t\n@init\nn = 16; i = 0; loop(n, i[0] = ((i * 7) % 5) - 2; i += 1); fft_real(0, n);\n");
+    let i = started("desc:t\n@init\nn = 16; i = 0; loop(n, i[0] = ((i * 7) % 5) - 2; i += 1); fft_real(0, n); fft_permute(0, n / 2);\n");
     let x: Vec<f64> = (0..16).map(|n| ((n * 7 % 5) as f64) - 2.0).collect();
     let m = i.memory();
     for k in 1..8 {
@@ -478,10 +480,10 @@ fn real_ffts_match_a_plain_dft() {
             let a = -2.0 * std::f64::consts::PI * (k * n) as f64 / 16.0;
             (r + v * a.cos(), im + v * a.sin())
         });
-        assert!((m[2 * k] - re).abs() < 1e-9 && (m[2 * k + 1] - im).abs() < 1e-9, "bin {k}: {} {} vs {re} {im}", m[2 * k], m[2 * k + 1]);
+        assert!((m[2 * k] - 2.0 * re).abs() < 1e-9 && (m[2 * k + 1] - 2.0 * im).abs() < 1e-9, "bin {k}: {} {} vs twice {re} {im}", m[2 * k], m[2 * k + 1]);
     }
     let nyquist: f64 = x.iter().enumerate().map(|(n, v)| if n % 2 == 0 { *v } else { -v }).sum();
-    assert!((m[1] - nyquist).abs() < 1e-9);
+    assert!((m[1] - 2.0 * nyquist).abs() < 1e-9);
 }
 
 #[test]

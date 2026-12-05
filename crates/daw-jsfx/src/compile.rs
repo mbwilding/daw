@@ -124,7 +124,8 @@ fn spec(name: &str) -> Option<(Ext, &'static str)> {
         "ifft" => (Ext::Ifft, "vv"),
         "fft_real" => (Ext::FftReal, "vv"),
         "ifft_real" => (Ext::IfftReal, "vv"),
-        "fft_permute" | "fft_ipermute" => (Ext::FftPermute, "vv"),
+        "fft_permute" => (Ext::FftPermute, "vv"),
+        "fft_ipermute" => (Ext::FftIpermute, "vv"),
         "convolve_c" => (Ext::ConvolveC, "vvv"),
         "mdct" => (Ext::Mdct, "vv"),
         "imdct" => (Ext::Imdct, "vv"),
@@ -579,7 +580,7 @@ impl Section<'_> {
         }
         let Some((ext, kinds)) = spec(name) else { return Err(self.err(format!("unknown function {name}()"))) };
         match ext {
-            Ext::Fft | Ext::Ifft | Ext::FftReal | Ext::IfftReal | Ext::ConvolveC => self.c.uses.fft = true,
+            Ext::Fft | Ext::Ifft | Ext::FftReal | Ext::IfftReal | Ext::FftPermute | Ext::FftIpermute | Ext::ConvolveC => self.c.uses.fft = true,
             Ext::Mdct | Ext::Imdct => {
                 self.c.uses.fft = true;
                 self.c.uses.mdct = true;

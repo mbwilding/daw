@@ -112,6 +112,7 @@ pub enum Ext {
     FftReal,
     IfftReal,
     FftPermute,
+    FftIpermute,
     ConvolveC,
     Mdct,
     Imdct,
@@ -481,7 +482,7 @@ impl Machine {
                 len as f64
             }
             Ext::MidiSyx => arg(self, 2),
-            Ext::Fft | Ext::Ifft | Ext::FftReal | Ext::IfftReal | Ext::FftPermute | Ext::ConvolveC | Ext::Mdct | Ext::Imdct => {
+            Ext::Fft | Ext::Ifft | Ext::FftReal | Ext::IfftReal | Ext::FftPermute | Ext::FftIpermute | Ext::ConvolveC | Ext::Mdct | Ext::Imdct => {
                 let (a, b, c) = (arg(self, 0), arg(self, 1), arg(self, 2));
                 fft::call(self, e, a, b, c)
             }
