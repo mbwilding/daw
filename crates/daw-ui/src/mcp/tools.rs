@@ -1011,6 +1011,8 @@ fn comp(s: &mut State, a: CompArgs, _: &mut Ctx) -> Result<Value, String> {
 #[serde(rename_all = "snake_case")]
 pub enum FileAction {
     New,
+    /// Open the project at `path`: a .daw, or a REAPER .rpp read into a new project with no
+    /// file yet, so it's saved as a .daw.
     Open,
     /// Save, to `path` or the project's own file.
     Save,

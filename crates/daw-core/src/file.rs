@@ -36,6 +36,16 @@ pub fn load(path: &Path) -> Result<Project, FileError> {
     Ok(p)
 }
 
+/// A project file of ours, or a REAPER project read into one.
+pub fn open(path: &Path) -> Result<Project, FileError> {
+    if crate::rpp::is_rpp(path) { crate::rpp::load(path) } else { load(path) }
+}
+
+/// Whether `path` is a project this app opens: its own, or REAPER's.
+pub fn is_project(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == EXTENSION) || crate::rpp::is_rpp(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

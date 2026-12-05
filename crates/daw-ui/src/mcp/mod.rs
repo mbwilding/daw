@@ -716,6 +716,29 @@ mod tests {
     }
 
     #[test]
+    fn a_reaper_project_opens_as_a_new_project_with_no_file() {
+        let dir = std::env::temp_dir().join(format!("daw-rpp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rpp = dir.join("Night drive.rpp");
+        let text = "<REAPER_PROJECT 0.1 \"7.0/win64\" 0\n  TEMPO 140 4 4\n  <TRACK\n    NAME Bass\n    <ITEM\n      POSITION 1\n      LENGTH 2\n      <SOURCE WAVE\n        FILE \"bass.wav\"\n      >\n    >\n  >\n>\n";
+        std::fs::write(&rpp, text).unwrap();
+        let mut s = State::new();
+        let (err, out) = call(&mut s, "file", json!({ "action": "open", "path": rpp }));
+        assert!(!err, "{out}");
+        assert_eq!(s.path, None, "saving asks for a .daw");
+        assert_eq!(s.project.name, "Night drive");
+        assert_eq!(s.project.tempo.bpm, 140.0);
+        assert_eq!(s.project.tracks[0].name, "Bass");
+        assert_eq!(s.project.tracks[0].items[0].audio_path(), Some(dir.join("bass.wav").as_path()));
+        assert!(s.settings.recent[0].ends_with("Night drive.rpp"));
+        assert!(call(&mut s, "file", json!({ "action": "save" })).0, "no file to save to yet");
+        assert!(call(&mut s, "file", json!({ "action": "save", "path": rpp })).0, "the .rpp is never written");
+        assert_eq!(std::fs::read_to_string(&rpp).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn opened_and_saved_projects_are_kept_as_recent() {
         let dir = std::env::temp_dir().join(format!("daw-recent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

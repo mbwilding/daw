@@ -1291,11 +1291,14 @@ impl State {
         }
     }
 
+    /// Open a project: one of ours, or a REAPER project read into a new one that has no file
+    /// yet, so saving asks where to keep it.
     pub fn try_open(&mut self, path: &Path) -> Result<(), String> {
-        let mut p = file::load(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+        let mut p = file::open(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
         p.name = project_name(path);
-        self.replace(p, Some(path.to_path_buf()));
-        self.notice = Some(format!("Opened {}", crate::kit::shown(path)));
+        let reaper = daw_core::rpp::is_rpp(path);
+        self.replace(p, (!reaper).then(|| path.to_path_buf()));
+        self.notice = Some(if reaper { format!("Opened {} from REAPER: save to keep it as a daw project", crate::kit::shown(path)) } else { format!("Opened {}", crate::kit::shown(path)) });
         log::info!("opened {}", path.display());
         self.remember_recent(path);
         Ok(())
@@ -1377,6 +1380,9 @@ impl State {
     }
 
     pub fn try_save(&mut self, path: &Path) -> Result<(), String> {
+        if daw_core::rpp::is_rpp(path) {
+            return Err(format!("REAPER projects only open here: save as a .{} file", file::EXTENSION));
+        }
         self.capture_plugins();
         self.project.name = project_name(path);
         file::save(&self.project, path).map_err(|e| format!("Could not save: {e}"))?;
@@ -1420,7 +1426,11 @@ fn dialog(title: &str, near: Option<&Path>) -> FileDialogOptions {
     FileDialogOptions {
         title: title.into(),
         directory: near.and_then(|p| p.parent()).map(Path::to_path_buf).or_else(crate::views::browser::documents),
-        filters: vec![("daw project".into(), vec![file::EXTENSION.into()])],
+        filters: vec![
+            ("Projects".into(), vec![file::EXTENSION.into(), daw_core::rpp::EXTENSION.into()]),
+            ("daw project".into(), vec![file::EXTENSION.into()]),
+            ("REAPER project".into(), vec![daw_core::rpp::EXTENSION.into()]),
+        ],
         ..FileDialogOptions::default()
     }
 }

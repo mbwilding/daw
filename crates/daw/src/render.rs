@@ -36,7 +36,7 @@ pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), 
         Format::I24 => WavFormat::Int24,
         Format::I16 => WavFormat::Int16,
     };
-    let loaded = daw_core::file::load(project).map_err(|e| format!("{}: {e}", project.display()))?;
+    let loaded = daw_core::file::open(project).map_err(|e| format!("{}: {e}", project.display()))?;
     let clips = clips(&loaded, rate, |path, e| {
         log::warn!("{}: {e}", path.display());
         Ok(())

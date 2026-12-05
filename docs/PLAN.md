@@ -437,6 +437,8 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [x] Ctrl and Shift picking as Reaper's for tracks (arrange and mixer), MIDI notes and automation points; Ctrl+D duplicates tracks; the FX button's Ctrl, Alt and drag; files dropped together fill the tracks below.
 - [x] Items: Ctrl and Shift click to pick several, then move, copy, delete and duplicate them together.
 - [ ] Items: glue picked items, and draw the picked items moving to other tracks while dragged (they follow along the timeline only).
+- [x] Open REAPER projects (.rpp) read only: the tempo map with ramps and time signatures, markers, regions and the loop; tracks with names, colours, volume, pan, mute, solo, polarity, channels, folders and sends; items with takes, offsets, rates, pitch, fades, stretch markers and colours; embedded MIDI with notes and controllers, looped items repeated to their end; VST, VST3, CLAP and AU chains with bypass and saved state; volume and pan automation; the master's volume, pan and effects. It opens as a new unsaved project, so Save makes a .daw.
+- [ ] REAPER projects: fader scaled volume envelopes (REAPER's fader curve), plugin parameter and send automation, take envelopes, looped audio items, JS effects, FX containers, REAPER 7 fixed lanes, MIDI files referenced rather than embedded, sub-projects, groups, and checking CLAP and AU state against REAPER's.
 - [x] Arrange wheel as REAPER's: zoom across without Ctrl, Ctrl makes tracks taller or shorter, Alt scrolls across, Ctrl+Alt scrolls up and down.
 - [x] Arrange scroll bars both ways; scrolling across lands exactly and can reach the start.
 - [x] Dragging a time selection past the arrange view's edge scrolls the view after it.

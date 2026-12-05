@@ -22,7 +22,7 @@ pub struct Options {
 pub fn run(o: &Options) -> Result<(), String> {
     let (project, clips, what) = match &o.project {
         Some(path) => {
-            let p = daw_core::file::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let p = daw_core::file::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let clips = crate::render::clips(&p, o.rate, |path, e| Err(format!("{}: {e}", path.display())))?;
             let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
             (p, clips, name)

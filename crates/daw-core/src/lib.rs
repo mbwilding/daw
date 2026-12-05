@@ -52,6 +52,7 @@ pub mod modulation;
 pub mod plugin;
 pub mod preset;
 pub mod project;
+pub mod rpp;
 pub mod scale;
 mod serde_util;
 pub mod settings;

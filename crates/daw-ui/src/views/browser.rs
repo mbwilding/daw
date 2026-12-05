@@ -39,7 +39,7 @@ pub struct Entry {
 
 impl Entry {
     fn project(&self) -> bool {
-        !self.dir && self.path.extension().is_some_and(|x| x == daw_core::file::EXTENSION)
+        !self.dir && daw_core::file::is_project(&self.path)
     }
 }
 
@@ -242,7 +242,7 @@ fn listable(path: &Path, dir: bool) -> bool {
     if dir {
         return true;
     }
-    crate::media::placeable(path) || path.extension().is_some_and(|e| e == daw_core::file::EXTENSION)
+    crate::media::placeable(path) || daw_core::file::is_project(path)
 }
 
 impl Browser {
@@ -468,7 +468,7 @@ fn place_row(name: &str, path: PathBuf, current: bool, glyph: kit::icon::Icon, c
 fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
     let path = e.path.clone();
     let dir = e.dir;
-    let is_project = !dir && path.extension().is_some_and(|x| x == daw_core::file::EXTENSION);
+    let is_project = !dir && daw_core::file::is_project(&path);
     let image = daw_media::is_image(&path);
     let midi = daw_midi::smf::is_midi(&path);
     let (glyph, color) = if dir {
