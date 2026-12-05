@@ -164,7 +164,7 @@ pub struct Cab {
 
 impl Default for Cab {
     fn default() -> Self {
-        Cab { speaker: Speaker::British25, mic: Mic::Dynamic, closed: true, position: 0.3, distance: 2.0, angle: 0.0, room: 0.0, thump_db: 0.0, low_cut: 40.0, high_cut: 12_000.0, output_db: 0.0, mix: 1.0 }
+        Cab { speaker: Speaker::British25, mic: Mic::Dynamic, closed: true, position: 0.3, distance: 2.0, angle: 0.0, room: 0.0, thump_db: 0.0, low_cut: 20.0, high_cut: 20_000.0, output_db: 0.0, mix: 1.0 }
     }
 }
 
@@ -194,8 +194,8 @@ pub const CAB: [Param; 9] = [
     p("Angle", 0.0, 90.0, 0.0, Unit::Plain, false),
     p("Room", 0.0, 1.0, 0.0, Unit::Percent, false),
     p("Thump", -12.0, 12.0, 0.0, Unit::Db, false),
-    p("Low cut", 20.0, 500.0, 40.0, Unit::Hz, true),
-    p("High cut", 2000.0, 20_000.0, 12_000.0, Unit::Hz, true),
+    p("Low cut", 20.0, 500.0, 20.0, Unit::Hz, true),
+    p("High cut", 2000.0, 20_000.0, 20_000.0, Unit::Hz, true),
     p("Output", -24.0, 24.0, 0.0, Unit::Db, false),
     p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false),
 ];
