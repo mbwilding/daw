@@ -461,11 +461,12 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [ ] Amp Sim: show a capture knob in the units it was captured in (a Drive in dB rather than 0 to 100%).
 - [ ] Amp Sim: a library browser for models, by gear type, with search, beside Load capture….
 - [ ] Amp Sim: capture a whole chain (pedal into amp into cab) in one go, not just one block.
-- [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
-- [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.
-- [ ] Dials that take a note name such as "A4" for any frequency, in every editor.
-- [ ] Synthesiser mixer: RMS readings beside the peak meters.
-- [ ] The phaser's stereo offset is still named Spread beside its stage Spacing; rename it Stereo once a rename is worth the shifted automation names.
+- [x] Plugin main buses as wide as their track for CLAP (configurable audio ports, then audio ports configs), VST3 (bus arrangements) and VST2 (speaker arrangements), falling back an even count at a time to stereo and passing the rest through; the sandbox carries up to 16 channels, and a track's channels changing stops each plugin and starts it again at the new width off the audio thread, while its stage passes dry. daw-testplug offers buses to 8 channels and a stereo only sibling.
+- [ ] Audio Unit main buses wider than stereo: AUs still negotiate stereo, as the stream format, channel info and render buffer lists can't be built or tested on Windows, where the rest was done.
+- [x] Filter: a display range picker (±6 to ±48 dB, one fxkit picker shared with the EQ and multiband) and the EQ's zoom strip, and High quality's rate as a saved, automatable Quality setting of 2x, 4x, 8x or 16x that reports its delay. `fx_display` takes `range_db` for the EQ, filter and multiband.
+- [x] Dials take a typed value (Enter or a digit on a focused dial) in every built-in editor and the Synthesiser: one parser, `Param::parse`, reads units and frequencies as note names (A4, C#3, Db3, A4+12), and `plugin_params` takes the same `text`.
+- [x] Synthesiser mixer: peak and RMS readings under each strip's meter, the RMS summed on the audio thread without allocating.
+- [x] The phaser's stereo offset is called Stereo.
 
 ### Left out on purpose
 - Pulling models or settings out of Neural DSP's plugins (or anyone else's) by decompiling them: their licences forbid it and the models are protected. We capture what we own through the capture tool instead (see `docs/CAPTURING.md`). daw is private and for personal use, so captures of owned gear and plugins ship as built-ins.
