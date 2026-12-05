@@ -222,11 +222,14 @@ pub struct CabFx {
     high: Biquad,
     cuts: (bool, bool),
     mix: f32,
+    /// Frames in a row whose two sides matched: past a block, the right side's convolution is
+    /// the left's, so it isn't worked out again.
+    same: usize,
 }
 
 impl CabFx {
     pub fn new(c: &Cab, rate: f32) -> CabFx {
-        let mut fx = CabFx { head: Box::new([0.0; BLOCK]), history: Box::new([[0.0; 2 * BLOCK]; 2]), at: 0, tail: None, low: Biquad::default(), high: Biquad::default(), cuts: (false, false), mix: 1.0 };
+        let mut fx = CabFx { head: Box::new([0.0; BLOCK]), history: Box::new([[0.0; 2 * BLOCK]; 2]), at: 0, tail: None, low: Biquad::default(), high: Biquad::default(), cuts: (false, false), mix: 1.0, same: 0 };
         fx.set_taps(&cab_impulse(c, rate));
         fx.configure(c, rate);
         fx
@@ -261,10 +264,15 @@ impl CabFx {
                 self.history[c][self.at + BLOCK] = x[c];
             }
             self.at = (self.at + 1) % BLOCK;
+            self.same = if x[0] == x[1] { self.same + 1 } else { 0 };
             let mut wet = [0.0f32; 2];
-            for (c, w) in wet.iter_mut().enumerate() {
+            let sides = if self.same >= BLOCK { 1 } else { 2 };
+            for (c, w) in wet.iter_mut().enumerate().take(sides) {
                 let h = &self.history[c][self.at..self.at + BLOCK];
                 *w = h.iter().zip(self.head.iter()).map(|(a, b)| a * b).sum();
+            }
+            if sides == 1 {
+                wet[1] = wet[0];
             }
             if let Some(t) = self.tail.as_deref_mut() {
                 let (conv, kernel, out) = t;
