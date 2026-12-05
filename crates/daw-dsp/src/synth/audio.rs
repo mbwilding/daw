@@ -130,10 +130,106 @@ pub fn table_from(a: &Arc<SourceAudio>) -> Option<Arc<Wavetable>> {
     cached(&CACHE, a, || tables::from_audio(&a.mono((a.rate * 10.0) as usize), a.rate))
 }
 
+/// `a` as a wavetable of cycles `n` samples long, at most 256 of them, made once.
+pub fn table_cycles(a: &Arc<SourceAudio>, n: usize) -> Arc<Wavetable> {
+    static CACHE: Keyed<usize, Wavetable> = Mutex::new(Vec::new());
+    keyed(&CACHE, a, n, || {
+        let n = n.max(2);
+        let mono = a.mono(a.len());
+        let frames = (mono.len() / n).clamp(1, super::wtedit::MAX_FRAMES);
+        let cycles: Vec<Vec<f32>> = (0..frames)
+            .map(|f| {
+                let src = &mono[(f * n).min(mono.len())..((f + 1) * n).min(mono.len())];
+                (0..tables::CYCLE)
+                    .map(|i| {
+                        let x = i as f32 * n as f32 / tables::CYCLE as f32;
+                        let j = x as usize;
+                        let (p, q) = (src.get(j).copied().unwrap_or(0.0), src.get(j + 1).or(src.first()).copied().unwrap_or(0.0));
+                        p + (q - p) * (x - j as f32)
+                    })
+                    .collect()
+            })
+            .collect();
+        Wavetable::from_cycles(&cycles)
+    })
+}
+
+/// The wavetable an oscillator reads from `a`: its exact cycles, or cut at the pitch found.
+pub fn wavetable_of(a: &Arc<SourceAudio>, cycle: Option<u32>) -> Option<Arc<Wavetable>> {
+    match cycle {
+        Some(n) => Some(table_cycles(a, n as usize)),
+        None => table_from(a),
+    }
+}
+
 /// `a`'s spectrum over time, made once while `a` lives.
 pub fn spectra_of(a: &Arc<SourceAudio>) -> Arc<Spectra> {
     static CACHE: Cache<Spectra> = Mutex::new(Vec::new());
     cached(&CACHE, a, || Some(Spectra::analyse(a))).unwrap_or_else(|| Arc::new(Spectra::analyse(a)))
+}
+
+type Keyed<K, T> = Mutex<Vec<(Weak<SourceAudio>, K, Arc<T>)>>;
+
+fn keyed<K: PartialEq + Copy, T>(cache: &Keyed<K, T>, a: &Arc<SourceAudio>, key: K, make: impl FnOnce() -> T) -> Arc<T> {
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    c.retain(|(w, _, _)| w.strong_count() > 0);
+    if let Some((_, _, t)) = c.iter().find(|(w, k, _)| *k == key && std::ptr::eq(w.as_ptr(), Arc::as_ptr(a))) {
+        return t.clone();
+    }
+    let t = Arc::new(make());
+    c.push((Arc::downgrade(a), key, t.clone()));
+    t
+}
+
+/// `a` with fades of `fade_ms` at its ends, normalised and reversed as asked, made once.
+pub fn prepared(a: &Arc<SourceAudio>, fade_ms: f32, normalise: bool, reverse: bool) -> Arc<SourceAudio> {
+    if fade_ms <= 0.0 && !normalise && !reverse {
+        return a.clone();
+    }
+    static CACHE: Keyed<(u32, bool, bool), SourceAudio> = Mutex::new(Vec::new());
+    keyed(&CACHE, a, (fade_ms.to_bits(), normalise, reverse), || {
+        let mut frames = a.frames.clone();
+        if reverse {
+            frames.reverse();
+        }
+        if normalise {
+            let peak = frames.iter().fold(0.0f32, |m, f| m.max(f[0].abs()).max(f[1].abs()));
+            if peak > 1e-9 {
+                frames.iter_mut().for_each(|f| *f = f.map(|x| x / peak));
+            }
+        }
+        let fade = ((fade_ms * 0.001 * a.rate) as usize).min(frames.len() / 2);
+        let n = frames.len();
+        for i in 0..fade {
+            let g = i as f32 / fade as f32;
+            frames[i] = frames[i].map(|x| x * g);
+            frames[n - 1 - i] = frames[n - 1 - i].map(|x| x * g);
+        }
+        SourceAudio { rate: a.rate, frames }
+    })
+}
+
+/// Where `a`'s attacks start, in frames from its start (always including 0): a jump in level
+/// past `threshold` (0 to 1, higher needing a bigger jump), made once.
+pub fn onsets(a: &Arc<SourceAudio>, threshold: f32) -> Arc<Vec<f64>> {
+    static CACHE: Keyed<u32, Vec<f64>> = Mutex::new(Vec::new());
+    keyed(&CACHE, a, threshold.to_bits(), || {
+        const W: usize = 256;
+        let mono = a.mono(usize::MAX);
+        let rms: Vec<f32> = mono.chunks(W).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt()).collect();
+        let top = rms.iter().cloned().fold(0.0f32, f32::max).max(1e-9);
+        let jump = 1.5 + threshold.clamp(0.0, 1.0) * 8.0;
+        let gap = (a.rate * 0.05) as usize / W + 1;
+        let mut out = vec![0.0];
+        let mut last = 0usize;
+        for k in 1..rms.len() {
+            if rms[k] > rms[k - 1].max(top * 0.01) * jump && rms[k] > top * 0.05 && k - last >= gap {
+                out.push((k * W) as f64);
+                last = k;
+            }
+        }
+        out
+    })
 }
 
 #[cfg(test)]

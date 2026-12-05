@@ -55,6 +55,7 @@ pub(crate) struct FirEq {
     one: Vec<C>,
     layout: Layout,
     solo: Option<EqBand>,
+    solo_gain: f32,
     moving: [Option<EqBand>; EQ_BANDS],
     designed: [f32; EQ_BANDS],
     dirty: bool,
@@ -85,6 +86,7 @@ impl FirEq {
             one: curve(),
             layout: Layout::Mono,
             solo: None,
+            solo_gain: 1.0,
             moving: [None; EQ_BANDS],
             designed: [0.0; EQ_BANDS],
             dirty: false,
@@ -116,6 +118,7 @@ impl FirEq {
     /// `moving` marks the bands whose gain follows the level, with `envs` their changes now.
     pub fn configure(&mut self, e: &Eq, moving: &[bool; EQ_BANDS], envs: &[f32; EQ_BANDS]) {
         self.solo = e.soloed().map(|i| e.bands[i]);
+        self.solo_gain = crate::db(e.solo_db);
         let placed = |p: &[Placement]| e.bands.iter().any(|b| b.active() && p.contains(&b.placement));
         self.layout = if placed(&[Placement::Mid, Placement::Side]) {
             Layout::Matrix
@@ -151,7 +154,7 @@ impl FirEq {
         self.since = 0;
         if let Some(b) = self.solo {
             for (o, &f) in self.one.iter_mut().zip(&self.freqs) {
-                let v = analog::solo(&b, f);
+                let v = analog::solo(&b, f) * self.solo_gain;
                 *o = if self.natural { v } else { C::new(v.norm(), 0.0) };
             }
             let Set { kernels, layout } = self.sets.next();

@@ -7,7 +7,7 @@ use crate::app::State;
 use crate::kit::{Axis, Gesture};
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Character, EQ_BANDS, EQ_DYN_PARAMS, SplitInto, Eq, EqBand, EqPhase, FilterShape, Placement, slope_name};
+use daw_core::fx::{BRICKWALL, Builtin, Character, EQ_BANDS, EQ_DYN_PARAMS, SplitInto, Eq, EqBand, EqPhase, FilterShape, PanMode, Param, Placement, Unit, slope_name};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, el, text};
 
 const RANGES: [f32; 5] = [3.0, 6.0, 12.0, 18.0, 30.0];
@@ -26,6 +26,10 @@ pub struct EqGrab {
     listen: Option<Listen>,
     /// Pressed on the curve: the band is added once the mouse moves.
     pending: bool,
+    /// The solo level when listening began, and where the drag has taken it.
+    solo: [f32; 2],
+    /// Picked up by its dot on the piano, so it moves from note to note.
+    note: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,7 +98,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 },
             };
             let at = x_freq(d.x, w);
-            s.eq_grab = Some(EqGrab { band, freq: at, gain: 0.0, q: 0.0, listen: Some(how), pending: false });
+            s.eq_grab = Some(EqGrab { band, freq: at, gain: 0.0, q: 0.0, listen: Some(how), pending: false, solo: [e.solo_db; 2], note: false });
             if how == Listen::Band {
                 s.eq_band = Some(band);
             }
@@ -116,18 +120,44 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 }
             });
         }
-        Phase::Move if s.eq_grab.is_some_and(|g| g.listen.is_some()) => {}
+        Phase::Move if s.eq_grab.is_some_and(|g| g.listen.is_some()) => {
+            let Some(g) = s.eq_grab.as_mut() else { return };
+            let db = (g.solo[0] - d.dy / (h / 2.0) * range).clamp(-30.0, 30.0);
+            g.solo[1] = db;
+            listen(s, owner, slot, |b| {
+                if let Builtin::Eq(e) = b {
+                    e.solo_db = db;
+                }
+            });
+        }
         Phase::Move if s.eq_grab.is_some_and(|g| g.pending) => {
             let Some(g) = s.eq_grab.as_mut() else { return };
             g.pending = false;
             let g = *g;
             s.eq_band = Some(g.band);
-            change::<Eq>(s, owner, slot, "Add band", Gesture::Begin, |e| e.bands[g.band] = EqBand::at(g.freq, 0.0));
+            change::<Eq>(s, owner, slot, "Add band", Gesture::Begin, |e| e.bands[g.band] = EqBand { q: g.q, ..EqBand::at(g.freq, 0.0) });
             drag(s, d, tx, owner, slot);
         }
         Phase::Up if listening(s) => {
-            s.eq_grab = None;
+            let grab = s.eq_grab.take();
             unlisten(s);
+            if let Some(g) = grab.filter(|g| (g.solo[1] - g.solo[0]).abs() > 0.05 && !d.cancelled()) {
+                change::<Eq>(s, owner, slot, "Solo level", Gesture::Step, |e| e.solo_db = g.solo[1]);
+            }
+        }
+        Phase::Down if s.eq_piano && d.y > h - PIANO_H => {
+            s.eq_grab = None;
+            let near = e.bands.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, (freq_x(b.freq, w) - d.x).abs())).filter(|(_, dx)| *dx < HIT).min_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((i, _)) = near else { return };
+            let b = e.bands[i];
+            s.eq_band = Some(i);
+            s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None, pending: false, solo: [0.0; 2], note: true });
+            change::<Eq>(s, owner, slot, "Move band", Gesture::Begin, |e| e.bands[i].freq = note_freq(b.freq));
+        }
+        Phase::Move if s.eq_grab.is_some_and(|g| g.note) => {
+            let Some(g) = s.eq_grab else { return };
+            let f = note_freq(x_freq(d.x.clamp(0.0, w), w));
+            change::<Eq>(s, owner, slot, "Move band", Gesture::Update, |e| e.bands[g.band].freq = f);
         }
         Phase::Down => {
             s.eq_grab = None;
@@ -136,7 +166,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 (Some(i), _) => {
                     let b = e.bands[i];
                     s.eq_band = Some(i);
-                    s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None, pending: false });
+                    s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None, pending: false, solo: [0.0; 2], note: false });
                     change::<Eq>(s, owner, slot, "Move band", Gesture::Begin, |_| {});
                 }
                 (None, true) => {
@@ -144,14 +174,17 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                     let band = EqBand::at(x_freq(d.x, w), gain);
                     let Some(i) = e.bands.iter().position(|b| !b.used) else { return };
                     s.eq_band = Some(i);
-                    s.eq_grab = Some(EqGrab { band: i, freq: band.freq, gain: band.gain_db, q: band.q, listen: None, pending: false });
+                    s.eq_grab = Some(EqGrab { band: i, freq: band.freq, gain: band.gain_db, q: band.q, listen: None, pending: false, solo: [0.0; 2], note: false });
                     change::<Eq>(s, owner, slot, "Add band", Gesture::Begin, |e| e.bands[i] = band);
                 }
                 (None, false) => {
                     s.eq_band = None;
-                    if on_curve(&e, d.x, d.y, w, h, range).is_some() {
+                    if let Some(&[freq, _, q]) = s.grab_peaks.iter().find(|p| (freq_x(p[0], w) - d.x).abs() < HIT && (h * (1.0 - p[1]) - d.y).abs() < 2.0 * HIT) {
+                        let band = e.bands.iter().position(|b| !b.used).unwrap_or_default();
+                        s.eq_grab = Some(EqGrab { band, freq, gain: 0.0, q, listen: None, pending: true, solo: [0.0; 2], note: false });
+                    } else if on_curve(&e, d.x, d.y, w, h, range).is_some() {
                         let (freq, band) = (x_freq(d.x, w), e.bands.iter().position(|b| !b.used).unwrap_or_default());
-                        s.eq_grab = Some(EqGrab { band, freq, gain: 0.0, q: EqBand::at(freq, 0.0).q, listen: None, pending: true });
+                        s.eq_grab = Some(EqGrab { band, freq, gain: 0.0, q: EqBand::at(freq, 0.0).q, listen: None, pending: true, solo: [0.0; 2], note: false });
                     }
                 }
             }
@@ -207,7 +240,11 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
         .submenu_enabled("Split into", splits, e.bands.iter().any(|b| !b.used))
         .submenu_enabled("Slope", slopes, b.shape.has_slope())
         .item(PopupItem::new("dynamic", "Dynamic").checked(b.dynamic))
-        .item(PopupItem::new("spectral", "Spectral").checked(b.spectral).enabled(b.dynamic));
+        .item(PopupItem::new("spectral", "Spectral").checked(b.spectral).enabled(b.dynamic))
+        .item(PopupItem::new("audition", "Audition").checked(b.audition).enabled(b.dynamic))
+        .separator()
+        .item(PopupItem::new("copy", "Copy band"))
+        .item(PopupItem::new("paste", "Paste band").enabled(s.eq_clipboard.is_some()));
     tx.popup_menu(band_menu(menu, b), at, move |s: &mut State, picked, _| {
         let Some(id) = picked else { return };
         act(s, owner, slot, i, id);
@@ -223,13 +260,41 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         "dynamic" => "Dynamic band",
         "spectral" => "Spectral band",
         "key" => "Band key",
+        "audition" => "Audition band",
+        "auto-timing" => "Automatic timing",
+        "paste" => "Paste band",
+        "copy" => {
+            s.eq_clipboard = read::<Eq>(s, owner, slot).map(|e| e.bands[i]);
+            return;
+        }
         _ => band_act_label(id).unwrap_or("Band"),
     };
+    let clip = s.eq_clipboard;
     change::<Eq>(s, owner, slot, label, Gesture::Step, |e| match what {
         "shape" => set_shape(&mut e.bands[i], FilterShape::ALL[n.min(FilterShape::ALL.len() - 1)]),
-        "slope" => e.bands[i].slope = n as u8,
+        "slope" => {
+            e.bands[i].slope = n as u8;
+            e.bands[i].slope_frac = 0.0;
+        }
         "dynamic" => e.bands[i].dynamic = !e.bands[i].dynamic,
-        "spectral" => e.bands[i].spectral = !e.bands[i].spectral,
+        "spectral" => {
+            let b = &mut e.bands[i];
+            b.spectral = !b.spectral;
+            if b.spectral && b.tilt == 0.0 {
+                b.tilt = SPECTRAL_TILT;
+            }
+        }
+        "audition" => {
+            let on = !e.bands[i].audition;
+            e.bands.iter_mut().for_each(|b| b.audition = false);
+            e.bands[i].audition = on;
+        }
+        "auto-timing" => e.bands[i].auto_timing = !e.bands[i].auto_timing,
+        "paste" => {
+            if let Some(c) = clip {
+                e.bands[i] = EqBand { used: true, solo: false, audition: false, ..c };
+            }
+        }
         "key" => e.bands[i].keyed = !e.bands[i].keyed,
         "gain-q" => e.bands[i].gain_q = !e.bands[i].gain_q,
         "split-lr" => drop(e.split(i, SplitInto::LeftRight)),
@@ -249,14 +314,28 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
     }
 }
 
+/// The spectral tilt a band starts with when it turns spectral, in dB per octave, so the
+/// highs don't come down more than the lows just for carrying less energy.
+const SPECTRAL_TILT: f32 = 3.0;
+
 fn set_shape(b: &mut EqBand, shape: FilterShape) {
-    if shape.has_slope() != b.shape.has_slope() {
-        b.q = if shape.has_slope() { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
+    if shape.natural_q() != b.shape.natural_q() {
+        b.q = shape.natural_q();
     }
+    let brickwall = b.slope == BRICKWALL && matches!(shape, FilterShape::LowCut | FilterShape::HighCut);
     b.shape = shape;
-    if b.shape.has_slope() && !b.shape.slopes().contains(&b.slope) {
-        b.slope = 12;
+    if b.shape.has_slope() && !brickwall {
+        b.set_slope(if b.slope == BRICKWALL { b.shape.max_slope() } else { b.slope as f32 + b.slope_frac });
     }
+}
+
+/// A dial for a band's slope in fractions of a dB per octave.
+fn fine_slope(owner: Option<TrackId>, slot: usize, i: usize, b: &EqBand, color: rune_ui::Color) -> El {
+    let p = Param { name: "Slope", min: b.shape.min_slope(), max: b.shape.max_slope(), default: 12.0f32.clamp(b.shape.min_slope(), b.shape.max_slope()), unit: Unit::Plain, log: false };
+    let value = if b.slope == BRICKWALL { p.max } else { b.slope_db() };
+    fxkit::mod_dial(format!("eq-slope-fine-{i}"), p, value, "Slope", color, None, move |s: &mut State, v, g| {
+        change::<Eq>(s, owner, slot, "Band slope", g, |e| e.bands[i].set_slope((v * 2.0).round() / 2.0))
+    })
 }
 
 fn curves(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> Shape {
@@ -335,14 +414,39 @@ fn node_labels(e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
 /// Pick a track to shape this one like: its sound and this track's before the EQ are compared
 /// and bands added to make up the difference.
 fn match_button(id: TrackId, slot: usize, busy: bool) -> El {
-    fxkit::action("eq-match", if busy { "Matching…" } else { "Match…" }, "Match another track's sound", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| {
-        let others: Vec<(String, String)> = s.project.tracks.iter().filter(|t| t.id != id && !t.items.is_empty()).map(|t| (t.id.0.to_string(), t.name.clone())).collect();
-        if busy || others.is_empty() {
+    use crate::eqmatch::{DETAIL, MatchReference};
+    fxkit::action("eq-match", if busy { "Matching…" } else { "Match…" }, "Match another track's sound or an audio file's", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        if busy {
             return;
         }
-        tx.popup_menu(PopupMenu::picker(others, ""), "eq-match", move |s: &mut State, picked, _| {
-            let Some(reference) = picked.and_then(|p| p.parse().ok()).map(TrackId) else { return };
-            if let Err(e) = s.eq_match(id, slot, reference) {
+        let bands = s.eq_match_bands;
+        let detail = DETAIL.iter().fold(PopupMenu::new(), |m, &n| m.item(PopupItem::new(format!("detail:{n}"), format!("{n} bands")).checked(bands == n)));
+        let menu = s.project.tracks.iter().filter(|t| t.id != id && !t.items.is_empty()).fold(PopupMenu::new(), |m, t| m.item(PopupItem::new(format!("track:{}", t.id.0), t.name.clone())));
+        let menu = menu.separator().item(PopupItem::new("file", "Audio file…")).submenu("Detail", detail);
+        tx.popup_menu(menu, "eq-match", move |s: &mut State, picked, tx| {
+            let Some((what, n)) = picked.map(|p| p.split_once(':').unwrap_or((p, ""))) else { return };
+            let reference = match what {
+                "detail" => {
+                    s.eq_match_bands = n.parse().unwrap_or(crate::eqmatch::MOST);
+                    return;
+                }
+                "file" => {
+                    let options = s.audio_file_options("Match an audio file");
+                    tx.open_file(options, move |s: &mut State, r, _| {
+                        if let Some(path) = s.chosen(r)
+                            && let Err(e) = s.eq_match(id, slot, MatchReference::File(path), Some(s.eq_match_bands))
+                        {
+                            s.notice = Some(e);
+                        }
+                    });
+                    return;
+                }
+                _ => match n.parse() {
+                    Ok(t) => MatchReference::Track(TrackId(t)),
+                    Err(_) => return,
+                },
+            };
+            if let Err(e) = s.eq_match(id, slot, reference, Some(s.eq_match_bands)) {
                 s.notice = Some(e);
             }
         });
@@ -385,15 +489,22 @@ fn eq_bar(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         move |s: &mut State, v| change::<Eq>(s, owner, slot, "Resolution", Gesture::Step, |e| e.resolution = v),
     );
     let invert = toggle("eq-invert", "Invert", e.invert, TEAL(), "Turn the output's polarity over", move |s: &mut State| change::<Eq>(s, owner, slot, "Invert", Gesture::Step, |e| e.invert = !e.invert));
+    let pan_mode = picker("eq-pan-mode", &PanMode::ALL, PanMode::name, e.pan_mode, None, move |s: &mut State, v| change::<Eq>(s, owner, slot, "Pan mode", Gesture::Step, |e| e.pan_mode = v));
     let sketch = toggle("eq-sketch", "Sketch", s.eq_sketch.is_some(), AMBER(), "Draw a curve across the display and get bands that follow it", |s: &mut State| {
         s.eq_sketch = if s.eq_sketch.is_some() { None } else { Some(Vec::new()) };
     });
     let matching = s.matching.as_ref().is_some_and(|m| Some(m.track) == owner);
     let key = owner.filter(|_| e.keyed()).map(|id| fxkit::key_inline(s, id, slot));
-    bar(phase.into_iter().chain([character, auto, invert, scale, sketch]).chain(owner.map(|id| match_button(id, slot, matching))), key)
+    let analyser = fxkit::analyser_menu(s, e.keyed());
+    let piano = toggle("eq-piano", "Piano", s.eq_piano, TEAL(), "A piano along the bottom: press a band's dot to tune it to the nearest note, or drag it from note to note", |s: &mut State| s.eq_piano = !s.eq_piano);
+    let instances = toggle("eq-instances", "Instances", s.eq_instances, TEAL(), "Every EQ in the project: open one, or lay its curve over this one's", |s: &mut State| s.eq_instances = !s.eq_instances);
+    bar(phase.into_iter().chain([character, auto, invert, pan_mode, scale, sketch, analyser, piano, instances]).chain(owner.map(|id| match_button(id, slot, matching))), key)
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
+    if s.eq_instances {
+        return super::eqinstances::panel(s, (owner, slot));
+    }
     let b = Builtin::Eq(*e);
     let output = knob_group("Gain", owner, slot, &b, [INPUT, GAIN_SCALE, PAN, OUTPUT]);
     let Some(i) = s.eq_band.filter(|&i| e.bands[i].used) else {
@@ -410,6 +521,11 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let gain: Vec<usize> = [(0, true), (1, band.shape.has_gain()), (2, band.shape.has_q())].into_iter().filter(|(_, on)| *on).map(|(k, _)| 3 * i + k).collect();
     let mut toggles = vec![toggle("eq-dynamic", "Dynamic", band.dynamic, c, "Move the band's gain with the level it hears (D)", move |s: &mut State| act(s, owner, slot, i, "dynamic"))];
     let gain_q = (band.shape == FilterShape::Bell).then(|| switches(vec![toggle("eq-gain-q", "Gain Q", band.gain_q, c, "Narrow the bell as its gain grows and widen it as it shrinks, as an analogue desk does", move |s: &mut State| act(s, owner, slot, i, "gain-q"))]));
+    let fine = band.shape.has_slope().then(|| fine_slope(owner, slot, i, &band, c));
+    let solo_level = band.solo.then(|| {
+        let p = Param { name: "Solo level", min: -30.0, max: 30.0, default: 0.0, unit: Unit::Db, log: false };
+        fxkit::mod_dial("eq-solo-level".into(), p, e.solo_db, "Solo", c, None, move |s: &mut State, v, g| change::<Eq>(s, owner, slot, "Solo level", g, |e| e.solo_db = v))
+    });
     let mut more = Vec::new();
     if band.dynamic {
         toggles.push(toggle("eq-spectral", "Spectral", band.spectral, c, "Move each frequency in the band on its own, so only the loud ones come down", move |s: &mut State| act(s, owner, slot, i, "spectral")));
@@ -417,16 +533,18 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
             toggles.push(toggle("eq-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut State| act(s, owner, slot, i, "key")));
         }
         more.push(toggle("eq-auto-threshold", "Auto", band.auto_threshold, c, "Follow the band's own long term level, the threshold setting how far above it to start", move |s: &mut State| act(s, owner, slot, i, "auto-threshold")));
+        more.push(toggle("eq-auto-timing", "Auto timing", band.auto_timing, c, "Set the attack and release from the band's frequency: slower for lows, faster for highs", move |s: &mut State| act(s, owner, slot, i, "auto-timing")));
         if !band.spectral {
             more.push(toggle("eq-free", "Free", band.free, CYAN(), "Listen through a band pass of its own instead of the band", move |s: &mut State| act(s, owner, slot, i, "free")));
         }
+        more.push(toggle("eq-audition", "Audition", band.audition, AMBER(), "Hear what the band's detector hears", move |s: &mut State| act(s, owner, slot, i, "audition")));
     }
     let mut dynamic = vec![switches(toggles)];
     if !more.is_empty() {
         dynamic.push(switches(more));
     }
     if band.dynamic {
-        let mut dials = vec![0, 1, 2, 3];
+        let mut dials = if band.auto_timing { vec![0, 1] } else { vec![0, 1, 2, 3] };
         if band.free && !band.spectral {
             dials.extend([4, 5]);
         }
@@ -435,7 +553,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         }
         dynamic.extend(fxkit::knobs_in(owner, slot, &b, dials.into_iter().map(|k| DYNAMIC + EQ_DYN_PARAMS * i + k), c));
     }
-    controls([head, group("Shape", gain_q.into_iter().chain(fxkit::knobs_in(owner, slot, &b, gain, c))), group("Dynamics", dynamic), output])
+    controls([head, group("Shape", gain_q.into_iter().chain(fxkit::knobs_in(owner, slot, &b, gain, c)).chain(fine).chain(solo_level)), group("Dynamics", dynamic), output])
 }
 
 const HINT: &str = "Double-click to add a band, or drag the curve · drag to move, Shift for fine · scroll for Q, Ctrl for gain, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click for shape · Tab picks a band, arrows move it, Delete removes it";
@@ -492,6 +610,75 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
     true
 }
 
+/// The height of the piano along the bottom of the display.
+const PIANO_H: f32 = 16.0;
+
+/// The equal tempered note nearest `f`, tuned to A4 at 440 Hz.
+fn note_freq(f: f32) -> f32 {
+    440.0 * 2f32.powf((12.0 * (f.max(1.0) / 440.0).log2()).round() / 12.0)
+}
+
+/// A piano's 88 keys along the bottom of the display, from A0 to C8, with a dot for each band
+/// to quantise it to the nearest note or drag it from note to note.
+fn piano(e: &Eq, w: f32, h: f32) -> El {
+    let top = h - PIANO_H;
+    let mut sh = Shape::new().rect([0.0, top, w, PIANO_H], WELL().alpha(0.85));
+    for m in 21..=108 {
+        let f = 440.0 * 2f32.powf((m as f32 - 69.0) / 12.0);
+        let (x0, x1) = (freq_x(f * 2f32.powf(-1.0 / 24.0), w), freq_x(f * 2f32.powf(1.0 / 24.0), w));
+        let black = matches!(m % 12, 1 | 3 | 6 | 8 | 10);
+        sh = sh.rect([x0 + 0.5, top + 1.0, (x1 - x0 - 1.0).max(0.5), PIANO_H - 2.0], if black { fg(0.03) } else { fg(0.16) });
+    }
+    for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.used) {
+        sh = circle(sh, [freq_x(b.freq, w), top + PIANO_H / 2.0], 4.0, band_color(i));
+    }
+    canvas(sh.view_box(w, h)).absolute(0.0, 0.0).size(w, h)
+}
+
+/// The spectrum's clearest peaks while it is frozen, for grabbing: each one's frequency, height
+/// from 0 to 1 and a Q as wide as it is, loudest first.
+pub(crate) fn peaks(spectrum: &[f32]) -> Vec<[f32; 3]> {
+    use daw_engine::{WATCH_HIGH, WATCH_LOW};
+    let n = spectrum.len();
+    let octaves_per_band = (WATCH_HIGH / WATCH_LOW).log2() / n.max(1) as f32;
+    let freq = |i: usize| WATCH_LOW * (WATCH_HIGH / WATCH_LOW).powf((i as f32 + 0.5) / n as f32);
+    let mut found: Vec<[f32; 3]> = (3..n.saturating_sub(3))
+        .filter(|&i| (20.0..=20_000.0).contains(&freq(i)) && spectrum[i] > 0.15)
+        .filter(|&i| spectrum[i - 3..=i + 3].iter().all(|v| *v <= spectrum[i]))
+        .filter_map(|i| {
+            let v = spectrum[i];
+            let floor = |side: &mut dyn Iterator<Item = usize>| side.map(|j| spectrum[j]).fold(v, f32::min);
+            let prominence = v - floor(&mut (i.saturating_sub(10)..i)).max(floor(&mut (i + 1..(i + 11).min(n))));
+            (prominence > PEAK_PROMINENCE).then(|| {
+                let half = v - PEAK_PROMINENCE / 2.0;
+                let lo = (0..i).rev().find(|&j| spectrum[j] < half).unwrap_or(0);
+                let hi = (i + 1..n).find(|&j| spectrum[j] < half).unwrap_or(n - 1);
+                let width = 2f32.powf(((hi - lo) as f32 * octaves_per_band).max(0.05));
+                [freq(i), v, (width.sqrt() / (width - 1.0)).clamp(0.5, 18.0)]
+            })
+        })
+        .collect();
+    found.sort_by(|a, b| b[1].total_cmp(&a[1]));
+    found.truncate(GRAB_PEAKS);
+    found
+}
+
+/// How far above its surroundings a peak stands, as a share of the analyser's range, to be
+/// grabbed.
+const PEAK_PROMINENCE: f32 = 0.05;
+const GRAB_PEAKS: usize = 8;
+
+fn peak_tags(s: &State, w: f32, h: f32) -> Vec<El> {
+    s.grab_peaks
+        .iter()
+        .flat_map(|&[f, v, _]| {
+            let (x, y) = (freq_x(f, w), h * (1.0 - v));
+            let label = if f >= 1000.0 { format!("{:.2}k", f / 1000.0) } else { format!("{f:.0}") };
+            [el().absolute(x - 4.0, y - 4.0).size(8.0, 8.0).radius(4.0).border(1.5, TEXT().alpha(0.8)), fxkit::tag(label, TEXT_2(), x + 6.0, (y - 18.0).max(0.0))]
+        })
+        .collect()
+}
+
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let [w, _] = s.lives.fx_size.get();
     let h = fxkit::display_h(s);
@@ -501,8 +688,11 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         curves_memo(e, selected, w, h, range),
         el().absolute(0.0, 0.0).size(w, h).children(node_labels(e, w, h, range)),
         el().absolute(0.0, 0.0).size(w, h).children(live_dots(s, e, w, h, range)),
+        el().absolute(0.0, 0.0).size(w, h).children(peak_tags(s, w, h)),
     ]
     .into_iter()
+    .chain(super::eqinstances::overlays(s, (owner, slot), w, h, range))
+    .chain(s.eq_piano.then(|| piano(e, w, h)))
     .chain(s.eq_sketch.as_ref().filter(|p| p.len() > 1).map(|p| {
         let line: Vec<[f32; 2]> = p.iter().map(|[f, g]| [freq_x(*f, w), h / 2.0 - g / range * (h / 2.0)]).collect();
         canvas(Shape::new().stroke(line, 2.0, AMBER()).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
@@ -655,6 +845,54 @@ mod tests {
         press(&mut s, id, Key::Delete, none);
         assert!(!read::<Eq>(&s, id, 0).unwrap().bands[first].used);
         assert_eq!(s.eq_band, None);
+    }
+
+    #[test]
+    fn a_frozen_spectrum_peak_is_grabbed_into_a_band() {
+        let n = daw_engine::WATCH_BANDS;
+        let at = |f: f32| ((f / daw_engine::WATCH_LOW).log2() / (daw_engine::WATCH_HIGH / daw_engine::WATCH_LOW).log2() * n as f32) as usize;
+        let mut spectrum = vec![0.3f32; n];
+        for (k, v) in [(-2, 0.4), (-1, 0.5), (0, 0.6), (1, 0.5), (2, 0.4)] {
+            spectrum[(at(2000.0) as i32 + k) as usize] = v;
+        }
+        let found = peaks(&spectrum);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let [f, v, q] = found[0];
+        assert!((f / 2000.0 - 1.0).abs() < 0.05 && v == 0.6 && q > 1.0, "{found:?}");
+
+        let (mut s, id) = setup();
+        s.selected = id;
+        s.dock = crate::app::Dock::Fx;
+        s.fx_focus = Some(0);
+        s.grab_peaks = found;
+        let mut rt = crate::cursor::window(s);
+        let r = crate::cursor::rect(&rt, "fx-display");
+        let (x, y) = (r[0] + freq_x(f, r[2]), r[1] + r[3] * (1.0 - v));
+        rt.pointer_down(x, y);
+        rt.pointer_move(x, y + 40.0);
+        rt.pointer_up(x, y + 40.0);
+        rt.frame(1.0);
+        let mut added = None;
+        rt.update(|s, _| added = read::<Eq>(s, id, 0).map(|e| e.bands[2]));
+        let b = added.unwrap();
+        assert!(b.used && (b.freq / f - 1.0).abs() < 0.02 && b.gain_db < -1.0 && (b.q - q).abs() < 1e-3, "dragging a peak down cuts it: {b:?}");
+    }
+
+    #[test]
+    fn bands_copy_paste_and_keep_a_slope_their_shape_can_take() {
+        let (mut s, id) = setup();
+        act(&mut s, id, 0, 1, "copy");
+        act(&mut s, id, 0, 0, "paste");
+        let e = read::<Eq>(&s, id, 0).unwrap();
+        assert_eq!(e.bands[0].freq, e.bands[1].freq, "pasted over the first");
+        act(&mut s, id, 0, 0, "shape:0");
+        act(&mut s, id, 0, 0, "slope:6");
+        let k = FilterShape::ALL.iter().position(|x| *x == FilterShape::Bell).unwrap();
+        act(&mut s, id, 0, 0, &format!("shape:{k}"));
+        let b = read::<Eq>(&s, id, 0).unwrap().bands[0];
+        assert_eq!((b.shape, b.slope_db()), (FilterShape::Bell, 12.0), "a bell is never gentler than 12 dB/oct");
+        act(&mut s, id, 0, 0, "slope:48");
+        assert_eq!(read::<Eq>(&s, id, 0).unwrap().bands[0].slope, 48, "and can be steeper");
     }
 
     #[test]

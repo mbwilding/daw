@@ -7,13 +7,16 @@ use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{DECAY_BANDS, DecayShape, FilterShape, POST_BANDS, Placement, REVERB_DECAY_START, REVERB_POST_START, Reverb, ReverbStyle};
+use daw_core::fx::{DECAY_BANDS, DecayShape, FilterShape, NitrousMode, POST_BANDS, Placement, REVERB_DECAY_START, REVERB_POST_START, Reverb, ReverbStyle};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, text};
 
 const SHORTEST: f32 = 0.1;
 const LONGEST: f32 = 20.0;
+/// The post EQ layer's ranges either side of 0 dB, and the decay layer's.
+pub const RANGES: [f32; 3] = [30.0, 18.0, 9.0];
 const DB: f32 = 24.0;
 const MARGIN: f32 = 16.0;
+const PIANO_H: f32 = 14.0;
 const HIT: f32 = 12.0;
 const RATE: f32 = super::eq::RATE;
 
@@ -41,6 +44,35 @@ pub struct ReverbGrab {
     start: Reverb,
 }
 
+/// The display's range either side of 0 dB: the post EQ layer's as picked, the decay layer's fixed.
+fn range(s: &State) -> f32 {
+    if s.reverb_post { RANGES[s.reverb_range.min(RANGES.len() - 1)] } else { DB }
+}
+
+/// `f` moved to the nearest semitone when `on`, as while the piano is shown.
+fn snap(f: f32, on: bool) -> f32 {
+    if !on {
+        return f;
+    }
+    440.0 * ((12.0 * (f / 440.0).log2()).round() / 12.0).exp2()
+}
+
+/// A keyboard along the bottom of the display, a key per semitone from A0 to C8.
+fn piano(mut sh: Shape, [w, h]: [f32; 2]) -> Shape {
+    let top = h - PIANO_H;
+    sh = sh.rect([0.0, top, w, PIANO_H], fg(0.08));
+    for note in 21..=108 {
+        let f = |n: f32| 440.0 * ((n - 69.0) / 12.0).exp2();
+        let (x0, x1) = (fxkit::freq_x(f(note as f32 - 0.5), w), fxkit::freq_x(f(note as f32 + 0.5), w));
+        let black = matches!(note % 12, 1 | 3 | 6 | 8 | 10);
+        sh = if black { sh.rect([x0, top, (x1 - x0).max(1.0), PIANO_H * 0.6], WELL()) } else { sh.rect([x1, top, 1.0, PIANO_H], fg(0.12)) };
+        if note % 12 == 0 {
+            sh = sh.rect([x0, top + PIANO_H - 3.0, (x1 - x0).max(1.0), 3.0], fg(0.3));
+        }
+    }
+    sh
+}
+
 fn secs_y(s: f32, h: f32) -> f32 {
     let t = (s.clamp(SHORTEST, LONGEST) / SHORTEST).ln() / (LONGEST / SHORTEST).ln();
     h - MARGIN - t * (h - 2.0 * MARGIN)
@@ -51,39 +83,42 @@ fn y_secs(y: f32, h: f32) -> f32 {
     SHORTEST * (LONGEST / SHORTEST).powf(t)
 }
 
-fn gain_y(g: f32, h: f32) -> f32 {
-    h / 2.0 - g / DB * (h / 2.0 - MARGIN)
+fn gain_y(g: f32, h: f32, db: f32) -> f32 {
+    h / 2.0 - g / db * (h / 2.0 - MARGIN)
 }
 
-fn y_gain(y: f32, h: f32) -> f32 {
-    ((h / 2.0 - y) / (h / 2.0 - MARGIN) * DB).clamp(-30.0, 30.0)
+fn y_gain(y: f32, h: f32, db: f32) -> f32 {
+    ((h / 2.0 - y) / (h / 2.0 - MARGIN) * db).clamp(-30.0, 30.0)
 }
 
-fn dots(r: &Reverb, post: bool, [w, h]: [f32; 2]) -> Vec<(usize, [f32; 2])> {
+fn dots(r: &Reverb, post: bool, [w, h]: [f32; 2], db: f32) -> Vec<(usize, [f32; 2])> {
     if post {
-        return r.post.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, [fxkit::freq_x(b.freq, w), gain_y(if b.shape.has_gain() { b.gain_db } else { 0.0 }, h)])).collect();
+        return r.post.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, [fxkit::freq_x(b.freq, w), gain_y(if b.shape.has_gain() { b.gain_db } else { 0.0 }, h, db)])).collect();
     }
     r.decay.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, [fxkit::freq_x(b.freq, w), secs_y(r.decay_secs() * b.ratio, h)])).collect()
 }
 
-fn hit(r: &Reverb, post: bool, at: [f32; 2], size: [f32; 2]) -> Option<usize> {
-    dots(r, post, size).into_iter().map(|(i, p)| (i, (p[0] - at[0]).hypot(p[1] - at[1]))).filter(|(_, d)| *d <= HIT * 1.6).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+fn hit(r: &Reverb, post: bool, at: [f32; 2], size: [f32; 2], db: f32) -> Option<usize> {
+    dots(r, post, size, db).into_iter().map(|(i, p)| (i, (p[0] - at[0]).hypot(p[1] - at[1]))).filter(|(_, d)| *d <= HIT * 1.6).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
 }
 
-fn shape(r: &Reverb, post: bool, chosen: Option<usize>, [w, h]: [f32; 2]) -> Shape {
+fn shape(r: &Reverb, post: bool, chosen: Option<usize>, [w, h]: [f32; 2], db: f32, keys: bool) -> Shape {
     let freqs: Vec<f32> = (0..=200).map(|k| fxkit::x_freq(k as f32 / 200.0 * w, w)).collect();
     let mut sh = Shape::new();
     for s in [0.2, 0.5, 1.0, 2.0, 5.0, 10.0] {
         sh = sh.rect([0.0, secs_y(s, h), w, 1.0], fg(if post { 0.015 } else { 0.035 }));
     }
     let decay: Vec<[f32; 2]> = daw_dsp::reverb_decay_curve(r, RATE, &freqs).iter().zip(&freqs).map(|(s, &f)| [fxkit::freq_x(f, w), secs_y(*s, h)]).collect();
-    let eq: Vec<[f32; 2]> = daw_dsp::reverb_post_response(r, RATE, &freqs).iter().zip(&freqs).map(|(g, &f)| [fxkit::freq_x(f, w), gain_y(g.clamp(-DB * 1.4, DB), h)]).collect();
+    let eq: Vec<[f32; 2]> = daw_dsp::reverb_post_response(r, RATE, &freqs).iter().zip(&freqs).map(|(g, &f)| [fxkit::freq_x(f, w), gain_y(g.clamp(-db * 1.4, db), h, db)]).collect();
     let (front, back) = if post { (&eq, &decay) } else { (&decay, &eq) };
     sh = sh.stroke(back.clone(), 1.5, fg(0.25));
     let color = if post { TEAL() } else { VIOLET() };
     sh = under(sh, front, if post { h / 2.0 } else { h - MARGIN }, color.alpha(0.12));
     sh = sh.stroke(front.clone(), 2.0, color);
-    for (i, p) in dots(r, post, [w, h]) {
+    if keys {
+        sh = piano(sh, [w, h]);
+    }
+    for (i, p) in dots(r, post, [w, h], db) {
         let on = if post { r.post[i].on } else { r.decay[i].on };
         sh = circle(sh, p, 6.0, if on { fxkit::band_color(i) } else { fg(0.3) });
         if chosen == Some(i) {
@@ -97,10 +132,11 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
     let Some(r) = read::<Reverb>(s, owner, slot) else { return };
     let post = s.reverb_post;
     let size = [d.w, d.h];
+    let (db, keys) = (range(s), s.reverb_piano);
     match d.phase {
         Phase::Down if crate::kit::double(d.clicks) => {
             s.reverb_grab = None;
-            let freq = fxkit::x_freq(d.x, d.w);
+            let freq = snap(fxkit::x_freq(d.x, d.w), keys);
             let mut next = r;
             let added = if post {
                 let shape = if freq < 120.0 {
@@ -127,7 +163,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             }
         }
         Phase::Down => {
-            let band = hit(&r, post, [d.x, d.y], size);
+            let band = hit(&r, post, [d.x, d.y], size, db);
             s.reverb_band = band;
             if band.is_none() && post {
                 return;
@@ -149,14 +185,14 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                         r.space = to.clamp(0.2, 10.0);
                     }
                     Some(i) => {
-                        let Some(&(_, [x, y])) = dots(&start, post, [w, h]).iter().find(|(j, _)| *j == i) else { return };
+                        let Some(&(_, [x, y])) = dots(&start, post, [w, h], db).iter().find(|(j, _)| *j == i) else { return };
                         let (x, y) = (x + d.dx * k, y + d.dy * k);
-                        let freq = fxkit::x_freq(x, w).clamp(20.0, 20_000.0);
+                        let freq = snap(fxkit::x_freq(x, w), keys).clamp(20.0, 20_000.0);
                         if post {
                             let b = &mut r.post[i];
                             b.freq = freq;
                             if b.shape.has_gain() {
-                                b.gain_db = y_gain(y, h);
+                                b.gain_db = y_gain(y, h, db);
                             }
                         } else {
                             let b = &mut r.decay[i];
@@ -322,7 +358,8 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
     if r.freeze {
         caption.push_str(" · frozen");
     }
-    let mut layers = vec![canvas(shape(r, post, chosen, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
+    let db = range(s);
+    let mut layers = vec![canvas(shape(r, post, chosen, [w, h], db, s.reverb_piano).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
     if !post {
         let mut last = f32::INFINITY;
         for secs in [0.5, 1.0, 2.0, 5.0, 10.0] {
@@ -334,7 +371,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         }
     }
     layers.push(fxkit::tag(caption, TEXT_2(), 6.0, 5.0));
-    let shown = fxkit::display(s, "fx-display", [w, h], DB, if post { 12.0 } else { f32::INFINITY }, layers)
+    let shown = fxkit::display(s, "fx-display", [w, h], db, if post { db / 3.0 } else { f32::INFINITY }, layers)
         .help(if post { POST_HINT } else { HINT })
         .cursor(if s.reverb_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .focusable(true)
@@ -344,7 +381,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Space"))
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let Some(r) = read::<Reverb>(s, owner, slot) else { return };
-            if let Some(i) = hit(&r, s.reverb_post, [p.x, p.y], [p.w, p.h]) {
+            if let Some(i) = hit(&r, s.reverb_post, [p.x, p.y], [p.w, p.h], range(s)) {
                 s.reverb_band = Some(i);
                 menu(s, tx, p.window(), owner, slot, i);
             }
@@ -358,16 +395,40 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
     let sync = toggle(&format!("reverb-presync-{slot}"), "Sync", r.predelay_sync, VIOLET(), "Predelay follows the tempo", move |s: &mut State| change::<Reverb>(s, owner, slot, "Predelay sync", Gesture::Step, |r| r.predelay_sync = !r.predelay_sync));
     let gate = toggle(&format!("reverb-gate-{slot}"), "Gate", r.gate, VIOLET(), "Cut the tail once the input stops", move |s: &mut State| change::<Reverb>(s, owner, slot, "Gate", Gesture::Step, |r| r.gate = !r.gate));
     let gate_sync = toggle(&format!("reverb-gatesync-{slot}"), "Sync", r.gate_sync, VIOLET(), "The gate's hold follows the tempo", move |s: &mut State| change::<Reverb>(s, owner, slot, "Gate sync", Gesture::Step, |r| r.gate_sync = !r.gate_sync));
+    let (space, character, motion) = style_cards(r.style);
+    let mut picks = col().gap(5.0).child(style.clone());
+    if r.style == ReverbStyle::Nitrous {
+        picks = picks.child(picker(&format!("reverb-nitrous-{slot}"), &NitrousMode::ALL, NitrousMode::name, r.nitrous, Some(VIOLET()), move |s: &mut State, v| change::<Reverb>(s, owner, slot, "Nitrous mode", Gesture::Step, |r| r.nitrous = v)));
+    }
+    let motion = (!motion.is_empty()).then(|| group(if r.style == ReverbStyle::Hall { "Spin" } else { "Chorus" }, knobs_in(owner, slot, &b, motion.iter().copied(), VIOLET())));
     let cards = controls([
-        group("Space", std::iter::once(col().gap(5.0).child(style.clone()).child(freeze)).chain(knobs_in(owner, slot, &b, [0, 1, 6], VIOLET()))),
-        group("Character", knobs_in(owner, slot, &b, [4, 5, 7, 8], VIOLET())),
+        group("Space", std::iter::once(picks.child(freeze)).chain(knobs_in(owner, slot, &b, space.iter().copied(), VIOLET()))),
+        group("Character", knobs_in(owner, slot, &b, character.iter().copied(), VIOLET())),
+    ]
+    .into_iter()
+    .chain(motion)
+    .chain([
         group("Predelay", std::iter::once(sync).chain(knobs_in(owner, slot, &b, [if r.predelay_sync { 3 } else { 2 }], VIOLET()))),
+        group("Cut", knobs_in(owner, slot, &b, [15, 16], TEAL())),
         group("Dynamics", [col().gap(5.0).child(gate).child(gate_sync)].into_iter().chain(knobs_in(owner, slot, &b, [9, if r.gate_sync { 11 } else { 10 }], VIOLET()))),
         band_card(s, owner, slot, &b, r),
         group("Output", knobs_in(owner, slot, &b, [12, 13, 14], TEAL())),
-    ]);
+    ]));
     let matching = fxkit::action(&format!("reverb-match-{slot}"), "Match IR…", "Set the reverb to sound like an impulse response file", 104.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_impulse(s, tx, owner, slot));
-    editor(s, owner, slot, shown, bar([layer], [matching]), cards)
+    let keys = fxkit::toggle(&format!("reverb-piano-{slot}"), "Piano", s.reverb_piano, TEAL(), "Show a keyboard along the display, and move bands from note to note", |s: &mut State| s.reverb_piano = !s.reverb_piano);
+    let ranges = post.then(|| fxkit::choices(&format!("reverb-range-{slot}"), &["±30 dB", "±18 dB", "±9 dB"], s.reverb_range.min(RANGES.len() - 1), None, |s: &mut State, k| s.reverb_range = k));
+    editor(s, owner, slot, shown, bar([layer, keys].into_iter().chain(ranges), [matching]), cards)
+}
+
+/// The dials each style shows in its Space, Character and motion cards.
+fn style_cards(style: ReverbStyle) -> (&'static [usize], &'static [usize], &'static [usize]) {
+    match style {
+        ReverbStyle::Modern | ReverbStyle::Plate => (&[0, 1, 6], &[4, 5, 7, 8], &[]),
+        ReverbStyle::Vintage => (&[0, 1, 6, 25], &[24, 26, 27, 5, 7, 8], &[22, 23]),
+        ReverbStyle::Hall => (&[17, 0, 1, 6], &[5, 7, 8], &[18, 19]),
+        ReverbStyle::Nitrous => (&[17, 20, 1, 6], &[21, 7, 8], &[22, 23]),
+        ReverbStyle::Basin => (&[17, 20, 1, 6], &[7, 8], &[22, 23]),
+    }
 }
 
 #[cfg(test)]
@@ -375,13 +436,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_style_shows_each_of_its_dials_once() {
+        for style in ReverbStyle::ALL {
+            let (a, b, c) = style_cards(style);
+            let mut all: Vec<usize> = a.iter().chain(b).chain(c).copied().collect();
+            let n = all.len();
+            all.sort_unstable();
+            all.dedup();
+            assert_eq!(all.len(), n, "{style:?}");
+            assert!(all.iter().all(|&i| i < REVERB_DECAY_START), "{style:?}");
+        }
+    }
+
+    #[test]
     fn a_decay_band_dot_sits_on_its_decay_and_dragging_it_sets_the_ratio() {
         let mut r = Reverb::default();
         let i = r.add_decay(DecayShape::Bell, 500.0).unwrap();
         r.decay[i].ratio = 2.0;
-        let (_, [_, y]) = dots(&r, false, [800.0, 200.0])[0];
+        let (_, [_, y]) = dots(&r, false, [800.0, 200.0], DB)[0];
         assert!((y_secs(y, 200.0) - r.decay_secs() * 2.0).abs() < 1e-2);
-        assert!((y_gain(gain_y(6.0, 200.0), 200.0) - 6.0).abs() < 1e-3);
+        assert!((y_gain(gain_y(6.0, 200.0, 18.0), 200.0, 18.0) - 6.0).abs() < 1e-3);
     }
 
     #[test]

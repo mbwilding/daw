@@ -57,8 +57,16 @@ pub fn hann(n: usize) -> Vec<f32> {
 }
 
 impl Spectral {
-    pub fn new(rate: f32) -> Spectral {
-        let n = 2048 * ((rate / 48_000.0).round() as usize).max(1).next_power_of_two();
+    /// Frames as long as `resolution` asks: low 1024 points, medium 2048, high and above 4096,
+    /// at 48 kHz.
+    pub fn with(rate: f32, resolution: daw_core::fx::Resolution) -> Spectral {
+        use daw_core::fx::Resolution;
+        let base = match resolution {
+            Resolution::Low => 1024,
+            Resolution::Medium => 2048,
+            _ => 4096,
+        };
+        let n = base * ((rate / 48_000.0).round() as usize).max(1).next_power_of_two();
         let bins = n / 2 + 1;
         let mut planner = FftPlanner::new();
         let fft = planner.plan_fft_forward(n);
@@ -120,7 +128,8 @@ impl Spectral {
             self.keyed |= b.keyed;
             let mode = if b.range_db < 0.0 { DynamicsMode::Compress } else { DynamicsMode::Expand };
             band.curve = Curve { threshold: b.threshold_db, ratio: 2.0, knee: 6.0, range: b.range_db, mode };
-            band.timing.set(b.attack_ms, b.release_ms, 0.0, frame_rate);
+            let (attack, release) = if b.auto_timing { crate::biquad::auto_times(b.freq) } else { (b.attack_ms, b.release_ms) };
+            band.timing.set(attack, release, 0.0, frame_rate);
             band.density = b.density.clamp(0.0, 1.0);
             band.tilt = b.tilt;
             band.auto = if b.auto_threshold { Some(band.auto.unwrap_or(crate::biquad::AUTO_FROM - 3.0)) } else { None };
@@ -130,7 +139,7 @@ impl Spectral {
                     *o = ((i as f32 * rate / n as f32).max(1.0) / b.freq).log2();
                 }
             }
-            let shape = |s: &EqBand| (s.shape, s.freq, s.q, s.slope, s.range_db);
+            let shape = |s: &EqBand| (s.shape, s.freq, s.q, s.slope, s.slope_frac, s.range_db);
             if shape(&band.settings) != shape(b) || band.to == 0 {
                 let range = b.range_db;
                 for (i, w) in band.weight.iter_mut().enumerate() {
@@ -245,7 +254,7 @@ mod tests {
     use crate::test::*;
 
     fn run(e: &Eq, input: &[f32]) -> Vec<f32> {
-        let mut s = Spectral::new(RATE);
+        let mut s = Spectral::with(RATE, daw_core::fx::Resolution::Medium);
         s.configure(e, RATE);
         let mut buf = input.to_vec();
         for chunk in buf.chunks_mut(300) {

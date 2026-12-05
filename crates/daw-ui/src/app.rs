@@ -52,6 +52,21 @@ pub struct State {
     pub eq_ghost: Option<[f32; 2]>,
     /// The curve being drawn on the EQ, while sketching.
     pub eq_sketch: Option<Vec<[f32; 2]>>,
+    /// An EQ band copied to paste into another band or another EQ.
+    pub eq_clipboard: Option<daw_core::fx::EqBand>,
+    /// The EQ shows a piano along the bottom of its display.
+    pub eq_piano: bool,
+    /// The EQ editor shows every EQ in the project in place of the band's controls.
+    pub eq_instances: bool,
+    /// Other EQs whose curves are laid over the open one's: each one's track (none for the
+    /// master) and slot.
+    pub eq_compare: Vec<(Option<TrackId>, usize)>,
+    /// The frozen spectrum's peaks to grab on the EQ: frequency, height and Q.
+    pub grab_peaks: Vec<[f32; 3]>,
+    /// How many bands an EQ match from the editor adds at most.
+    pub eq_match_bands: usize,
+    /// What the effect editors' analyser shows and how it measures: this person's own.
+    pub analyser: daw_engine::AnalyserSettings,
     /// The effect editor fills the screen.
     pub fx_full: bool,
     /// A MIDI item being drawn in a track's empty space: its track, and where the drag began
@@ -73,9 +88,33 @@ pub struct State {
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub sat_band: Option<usize>,
     pub sat_grab: Option<crate::views::saturation::SatGrab>,
+    /// Which of the X-shaper's two curves the saturation editor draws.
+    pub sat_curve: usize,
     pub synth_tab: crate::views::synthesiser::SynthTab,
+    /// Which part of each oscillator the Synthesiser shows.
+    pub synth_osc_page: crate::views::synthesiser::OscPage,
     /// The clip shown in the Synthesiser's sequencer.
     pub synth_clip: usize,
+    /// The notes chosen in the shown clip, by index.
+    pub synth_notes: Vec<usize>,
+    /// Notes copied from a clip, and a whole clip copied from its slot.
+    pub synth_board: Vec<daw_core::synthesiser::ClipNote>,
+    pub synth_clip_copy: Option<daw_core::synthesiser::Clip>,
+    /// The clips started from the Synthesiser's own buttons.
+    pub synth_playing: [bool; daw_core::synthesiser::CLIPS],
+    /// The clip being renamed, and its name so far.
+    pub synth_naming: Option<usize>,
+    pub synth_name: TextEdit,
+    /// The modulation source being renamed, and its name so far.
+    /// Only the pitches a clip uses get rows.
+    pub synth_fold: bool,
+    /// How far notes being dragged have moved so far, in ticks and semitones.
+    pub synth_drag: (i32, i32),
+    pub wt_editor: Option<Box<crate::views::wtedit::WtEditor>>,
+    pub clip_record: Option<Box<crate::views::cliprec::ClipRecording>>,
+    pub synth_record_mode: crate::views::cliprec::RecordMode,
+    pub synth_arp_all: bool,
+    pub wt_formula: TextEdit,
     /// The Synthesiser source shown under its sound.
     pub synth_source: daw_core::synthesiser::ModSource,
     pub synth_step: Option<usize>,
@@ -85,11 +124,15 @@ pub struct State {
     /// The reverb editor shows the EQ after it rather than the decay EQ.
     pub reverb_post: bool,
     pub reverb_grab: Option<crate::views::reverb::ReverbGrab>,
+    /// The reverb post EQ layer's range, by its place in `reverb::RANGES`.
+    pub reverb_range: usize,
+    /// The reverb display shows a keyboard and moves bands from note to note.
+    pub reverb_piano: bool,
     pub delay_tap: Option<usize>,
     pub delay_filter: Option<usize>,
     pub delay_grab: Option<crate::views::delay::DelayGrab>,
     /// When the delay's tap button was last pressed, for tap tempo.
-    pub delay_tapped: Vec<std::time::Instant>,
+    pub delay_tapped: std::collections::VecDeque<std::time::Instant>,
     pub selected: Option<TrackId>,
     /// The tracks selected along with `selected`, when it's one of them.
     pub picked: std::collections::HashSet<TrackId>,
@@ -98,6 +141,8 @@ pub struct State {
     pub renaming: Option<TrackId>,
     /// The item whose name is being edited in its title bar, in `rename`.
     pub renaming_item: Option<ItemRef>,
+    /// The modulation source being renamed: the effect's owner, its slot and the source.
+    pub renaming_source: Option<(Option<TrackId>, usize, usize)>,
     pub rename: TextEdit,
     pub save_dialog: Option<views::save::SaveDialog>,
     pub render_dialog: Option<views::render::RenderDialog>,
@@ -280,6 +325,13 @@ impl State {
             eq_grab: None,
             eq_ghost: None,
             eq_sketch: None,
+            eq_clipboard: None,
+            analyser: Default::default(),
+            eq_match_bands: crate::eqmatch::MOST,
+            grab_peaks: Vec::new(),
+            eq_instances: false,
+            eq_piano: false,
+            eq_compare: Vec::new(),
             fx_full: false,
             picked: Default::default(),
             mix_from: Vec::new(),
@@ -293,22 +345,40 @@ impl State {
             mb_band: None,
             mb_grab: None,
             sat_band: None,
+            sat_curve: 0,
             reverb_band: None,
             reverb_post: false,
             synth_tab: Default::default(),
+            synth_osc_page: Default::default(),
             synth_clip: 0,
+            synth_notes: Vec::new(),
+            synth_board: Vec::new(),
+            synth_clip_copy: None,
+            synth_playing: [false; daw_core::synthesiser::CLIPS],
+            synth_naming: None,
+            synth_name: TextEdit::new(""),
+            synth_fold: false,
+            synth_drag: (0, 0),
+            wt_editor: None,
+            clip_record: None,
+            synth_record_mode: crate::views::cliprec::RecordMode::Overdub,
+            synth_arp_all: false,
+            wt_formula: TextEdit::new(""),
             synth_source: daw_core::synthesiser::ModSource::Env(1),
             synth_step: None,
             synth_fx: None,
             reverb_grab: None,
+            reverb_range: 1,
+            reverb_piano: false,
             delay_tap: None,
             delay_filter: None,
             delay_grab: None,
-            delay_tapped: Vec::new(),
+            delay_tapped: std::collections::VecDeque::new(),
             sat_grab: None,
             selected: None,
             renaming: None,
             renaming_item: None,
+            renaming_source: None,
             rename: TextEdit::new(""),
             save_dialog: None,
             render_dialog: None,
@@ -936,6 +1006,7 @@ impl State {
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
         self.renaming_item = None;
+        self.renaming_source = None;
         self.item = None;
         self.item_drag = None;
         self.selection = None;
@@ -1161,6 +1232,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.windows_tick(t, tx);
     let before = (s.notice.is_some(), s.notice_id, s.notice_running);
     s.midi_triggers(tx);
+    s.clip_record_tick();
     let asked = crate::mcp::answer(s, tx);
     let rebuild = tick(s, t) | asked;
     if before != (s.notice.is_some(), s.notice_id, s.notice_running) {
@@ -1245,6 +1317,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     copy_feed(&mut feed, engine.feed());
     let analysis = engine.analysis().clone();
     engine.watch(watch);
+    engine.set_analyser(s.analyser);
     let (changes, n_changes) = engine.changes();
     let modulated = watch.is_some_and(|(track, slot)| {
         let chain = match track {
@@ -1253,6 +1326,13 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         };
         chain.get(slot).is_some_and(|f| !f.modulation.is_empty())
     });
+    engine.auto_reset_watch_loudness(watch.is_some_and(|(track, slot)| {
+        let chain = match track {
+            Some(t) => s.project.tracks.get(t).map_or(&[][..], |t| &t.fx),
+            None => &s.project.master.fx,
+        };
+        chain.get(slot).and_then(|f| f.builtin.as_ref()).is_some_and(|b| matches!(b, daw_core::fx::Builtin::Limiter(l) if l.meter.auto_reset))
+    }));
     let mod_out = if modulated { engine.mod_outputs() } else { [0.0; 2 * daw_core::modulation::SOURCES] };
     if mod_out.iter().zip(&s.mod_out).any(|(a, b)| (a - b).abs() > 0.004) {
         s.mod_out = mod_out;
@@ -1302,6 +1382,18 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.lives.set_pulse(&s.project, secs, feed.playing);
     }
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
+    match watch {
+        Some(_) => s.lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),
+        None => s.lives.apply_watch_more(&[], &[]),
+    }
+    let grabbing = s.analyser.freeze && s.analyser.post && watch.is_some();
+    if grabbing || !s.grab_peaks.is_empty() {
+        let peaks = if grabbing { crate::views::eq::peaks(&analysis.watch) } else { Vec::new() };
+        if peaks != s.grab_peaks {
+            s.grab_peaks = peaks;
+            rebuild = true;
+        }
+    }
     if let Some(e) = s.engine.as_ref() {
         e.keep_awake(((moving || routing) && !feed.playing) || editors);
     }
@@ -1454,7 +1546,7 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     s.dock = Dock::Fx;
     let mut syn = Synthesiser::default();
     syn.oscs[0] = Osc { on: true, table: Table::Basic, position: 0.62, unison: 7, detune: 0.22, warps: [Warp::BendPlus, Warp::Off], warp_amounts: [0.35, 0.0], ..Osc::default() };
-    syn.oscs[1] = Osc { on: true, mode: OscMode::Granular, position: 0.3, density: 6.0, spray: 0.3, level: 0.5, send: Send::B, ..Osc::default() };
+    syn.oscs[1] = Osc { on: true, mode: OscMode::Granular, position: 0.3, density: 6.0, spray: 0.3, level: 0.5, balance: 1.0, bus: [0.4, 0.0], ..Osc::default() };
     syn.audio[1] = s.project.tracks.iter().flat_map(|t| &t.items).find_map(|i| i.audio_path()).map(std::path::Path::to_path_buf);
     syn.oscs[2] = Osc { on: false, table: Table::Fm, position: 0.7, ..Osc::default() };
     syn.oscs[2] = Osc { on: true, mode: OscMode::Multisample, level: 0.4, ..syn.oscs[2] };
@@ -1467,7 +1559,6 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.sub.on = true;
     syn.filters[0] = Filter { on: true, kind: FilterKind::LowPass24, cutoff: 1800.0, resonance: 0.45, drive: 0.2, ..Filter::default() };
     syn.filters[1] = Filter { on: true, kind: FilterKind::Formant, cutoff: 700.0, resonance: 0.3, ..Filter::default() };
-    syn.routing = FilterRouting::Parallel;
     syn.lfos[0].lfo.steps = [0.8, -0.2, 0.5, -0.9, 0.3, -0.5].iter().map(|&v| daw_core::modulation::Step { value: v, curve: daw_core::modulation::StepCurve::Sine, glide: 0.4, random: false }).collect();
     syn.connect(ModSource::Lfo(0), (OSC_START + OSC_POSITION) as u16, 0.3);
     syn.connect(ModSource::Macro(0), (FILTER_START + FILTER_PARAMS + FILTER_CUTOFF) as u16, 0.4);
@@ -1482,15 +1573,18 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.effects.racks[2] = vec![rack("EQ"), rack("Multiband")];
     syn.effects.splits[1] = Split::LowHigh;
     syn.sequencer.on = true;
+    let sixteenth = daw_core::synthesiser::TICKS / 4;
     for (step, pitch) in [(0, 0), (3, 7), (6, 12), (8, -5), (10, 3), (12, 0), (14, 10)] {
-        syn.sequencer.clips[0].toggle(step, pitch, 100);
+        syn.sequencer.clips[0].toggle(step * sixteenth, pitch, 100);
     }
-    syn.sequencer.clips[0].notes[0].length = 2;
+    syn.sequencer.clips[0].notes[0].length = 2 * sixteenth;
+    syn.sequencer.clips[0].name = "Lead".into();
     syn.sequencer.clips[3].toggle(0, 0, 100);
     syn.effects.racks[1][1].lane = 1;
-    syn.effects.outs = [Bus::Main, Bus::Bus1, Bus::Main];
     syn.connect(ModSource::Lfo(0), rack_target(0, 2, 8), 0.3);
-    syn.arp = Arp { on: true, mode: ArpMode::UpDown, octaves: 2, ..Arp::default() };
+    syn.arp.on = true;
+    syn.arp.slots[0] = ArpSlot { mode: ArpMode::UpDown, octaves: 2, ..ArpSlot::default() };
+    syn.arp.slots[1] = ArpSlot { mode: ArpMode::Pattern, ..ArpSlot::default() };
     syn.keyboard = Keyboard { root: 9, scale: Scale::Minor, ..Keyboard::default() };
     syn.oscs[1].keys = [36, 72];
     s.change_chain(Some(id), "Synthesiser", Gesture::Step, |fx| fx.insert(0, daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn)))));

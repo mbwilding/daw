@@ -62,10 +62,13 @@ fn make() -> Vec<Tool> {
         tool("actions", "The action list, as REAPER's: every action with its keys and mouse or MIDI triggers, filtered by `query`. Bind keys (a chord such as \"mod+shift+k\", or none to clear) or a trigger (\"mouse:middle\", \"shift+mouse:back\", \"mod+alt+mouse:forward\", \"midi:note:9:36\" or \"midi:cc:0:64\", channel from 0) to an action id. Make, change or remove custom actions, which run several actions in order under one name (their id is macro:NAME) and with one_undo set undo as one step. Run any action with the command tool.", actions),
         tool("collaborate", "Share the session with others over the network, with no server: host (answers the invite code and password to give them), join by invite code or host name and password (replacing the open project with the host's, so save first), leave, list the people in it with where each is playing, follow the host's playback, or start everyone playing from a place. Volume, pan, mute, effects and the song are shared; solo, the listen mute (command listen-mute), arming and inputs are each person's own. A guest without one of the host's plugins hears the host's render of that track.", collaborate),
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
-        tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), keeping its style and mix. One undo step.", reverb_match),
+        tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), in the Modern style, keeping its mix. One undo step.", reverb_match),
         tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesiser oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
-        tool("eq_sketch", "Add bells to an EQ so its curve follows the points given, each [frequency in Hz, gain in dB], as if drawn across its display; between the lowest and highest frequency only. One undo step. Answers how many bands it added.", eq_sketch),
-        tool("eq_match", "Shape a track like another: render the track's sound up to an EQ in its chain and the reference track's sound, compare their average spectra, and add bells to that EQ that make up the difference in shape (not level). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
+        tool("synth_wavetable", format!("Edit one of a track's Synthesiser oscillator tables as the table editor does, then have the oscillator play it (saved as a WAV beside the project, sent to collaborators by content). Starts from the frames it plays now. Steps run in order. Formulas read w (0 to 1 across the cycle) or x (-1 to 1), y (0 to 1 through the frames) or z (-1 to 1), in (the frame as it was), sel (the selected frame), rand (fixed noise) and q (the harmonic number, which makes the formula write harmonics: a value v is an amplitude of v squared, negative turning its phase), the constants pi and e, the functions sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh log2 log10 log ln exp sqrt sign rint abs and min max sum avg of several, and the operators + - * / % ^ < > <= >= == != && || and a ? b : c. A formula reading y or z writes every frame (a single frame becomes 256). Menu item ids, by menu: {}. Answers the frame count and the saved file.", crate::views::wtedit::menu_ids()), synth_wavetable),
+        tool("synth_clip_record", "Record notes played on MIDI inputs into one of a Synthesiser's clips, as its clip editor's Record does: start plays the clip from its start (arming the track if needed) and records; overdub goes round the clip's loop adding notes each pass, extend runs on past its end and lengthens it; keep puts what's recorded into the clip (one undo step), undo throws away what's recorded since the last keep, stop keeps it all and stops recording while the clip plays on. Answers the notes waiting or kept.", synth_clip_record),
+        tool("eq_sketch", "Add bands to an EQ so its curve follows the points given, each [frequency in Hz, gain in dB], as if drawn across its display: bells between the lowest and highest frequency, and a shelf (or a cut, falling more than 18 dB) where the curve runs off below 40 Hz or above 12 kHz away from 0 dB. One undo step. Answers how many bands it added.", eq_sketch),
+        tool("analyser", "See or change the effect editors' spectrum analyser, this person's own and not part of the project: whether it shows the open effect's input, output and side chain key, its range below 0 dB, resolution, how fast it falls, its tilt and freezing it (building up the most each band reaches). Set only what changes; answers every setting.", analyser),
+        tool("eq_match", "Shape a track like another, or like an audio file: render the track's sound up to an EQ in its chain and the reference track's sound (or decode the file), compare their average spectra, and add bells to that EQ that make up the difference in shape (not level), up to `bands` of them (8 when not given; fewer follow only the main shape, more the smallest differences). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
@@ -81,6 +84,7 @@ fn make() -> Vec<Tool> {
         tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
+        tool("loudness", "The loudness of the effect open in the effects panel (focus one with the view tool), as the limiter's loudness meter reads it: momentary, short-term and integrated LUFS, true peak in dBTP, the loudest momentary and short-term readings, the loudness range (LRA) in LU and the peak to loudness ratio, since the readings were last reset. Reset them, or hold them where they are. Starting them again with each playback is the limiter's meter.auto_reset, set with edit SetFx.", loudness),
         tool("performance", "Where the audio engine's time goes since the last reading, as the Performance panel shows: its load and longest block (shares of each block's time), latency from the buffer and from plugins, dropouts and late reads, then each track and the master with its share of one core, the latency its effects add, how long it's held back to line up with other tracks, and each effect's share and latency. Times are in milliseconds.", performance),
         tool("headless", "Run the daw without its window, with the same project, engine and tools. Only call this when the user asks to work without the window: when no window is open the other tools say so, and the user should usually open daw instead. Optionally open a project.", headless),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
@@ -660,10 +664,98 @@ pub struct EqMatchArgs {
     /// The EQ's index in the track's chain, from 0.
     slot: usize,
     /// The track to sound like.
-    reference: u64,
+    #[serde(default)]
+    reference: Option<u64>,
+    /// An audio file to sound like, in place of a track.
+    #[serde(default)]
+    file: Option<PathBuf>,
+    /// The most bands to add.
+    #[serde(default)]
+    bands: Option<usize>,
     /// Wait for the match to finish before answering.
     #[serde(default)]
     wait: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AnalyserResolution {
+    Low,
+    Medium,
+    High,
+    Maximum,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum AnalyserSpeed {
+    VerySlow,
+    Slow,
+    Medium,
+    Fast,
+    VeryFast,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct AnalyserArgs {
+    /// Show the effect's input.
+    #[serde(default)]
+    pre: Option<bool>,
+    /// Show the effect's output.
+    #[serde(default)]
+    post: Option<bool>,
+    /// Show the effect's side chain key.
+    #[serde(default)]
+    side_chain: Option<bool>,
+    /// How far below 0 dB it shows: 60, 90 or 120.
+    #[serde(default)]
+    range_db: Option<f32>,
+    /// Low, medium, high or maximum: 1024 to 8192 points, finer in the lows but slower.
+    #[serde(default)]
+    resolution: Option<AnalyserResolution>,
+    /// How fast it falls.
+    #[serde(default)]
+    speed: Option<AnalyserSpeed>,
+    /// Tilt in dB per octave about 1 kHz: 0, 1.5, 3, 4.5 or 6.
+    #[serde(default)]
+    tilt: Option<f32>,
+    #[serde(default)]
+    freeze: Option<bool>,
+}
+
+fn analyser(s: &mut State, a: AnalyserArgs, _: &mut Ctx) -> Result<Value, String> {
+    use daw_engine::AnalyserSettings as A;
+    let nearest = |list: &[f32], v: f32| list.iter().enumerate().min_by(|x, y| (x.1 - v).abs().total_cmp(&(y.1 - v).abs())).map_or(0, |(i, _)| i as u8);
+    let st = &mut s.analyser;
+    st.pre = a.pre.unwrap_or(st.pre);
+    st.post = a.post.unwrap_or(st.post);
+    st.key = a.side_chain.unwrap_or(st.key);
+    st.freeze = a.freeze.unwrap_or(st.freeze);
+    if let Some(r) = a.range_db {
+        st.range = nearest(&A::RANGES, r);
+    }
+    if let Some(t) = a.tilt {
+        st.tilt = nearest(&A::TILTS, t);
+    }
+    if let Some(r) = a.resolution {
+        st.resolution = r as u8;
+    }
+    if let Some(v) = a.speed {
+        st.speed = v as u8;
+    }
+    let st = *st;
+    const RESOLUTIONS: [&str; 4] = ["low", "medium", "high", "maximum"];
+    const SPEEDS: [&str; 5] = ["very_slow", "slow", "medium", "fast", "very_fast"];
+    Ok(json!({
+        "pre": st.pre,
+        "post": st.post,
+        "side_chain": st.key,
+        "range_db": A::RANGES[st.range as usize],
+        "resolution": RESOLUTIONS[st.resolution as usize],
+        "speed": SPEEDS[st.speed as usize],
+        "tilt": A::TILTS[st.tilt as usize],
+        "freeze": st.freeze,
+    }))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -688,8 +780,12 @@ fn eq_sketch(s: &mut State, a: EqSketchArgs, _: &mut Ctx) -> Result<Value, Strin
 
 fn eq_match(s: &mut State, a: EqMatchArgs, _: &mut Ctx) -> Result<Value, String> {
     let id = one_track(s, a.track)?;
-    let reference = one_track(s, a.reference)?;
-    s.eq_match(id, a.slot, reference)?;
+    let reference = match (a.reference, a.file) {
+        (Some(r), None) => crate::eqmatch::MatchReference::Track(one_track(s, r)?),
+        (None, Some(f)) => crate::eqmatch::MatchReference::File(f),
+        _ => return Err("give one of reference (a track) or file".into()),
+    };
+    s.eq_match(id, a.slot, reference, a.bands)?;
     if a.wait {
         wait(s, State::eq_match_poll, |s| s.matching.is_some());
         if let Some(n) = s.notice.as_deref().filter(|n| n.starts_with("Couldn't")) {
@@ -717,6 +813,99 @@ fn reverb_match(s: &mut State, a: ReverbMatchArgs, _: &mut Ctx) -> Result<Value,
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct SynthWavetableArgs {
+    /// The track with the Synthesiser.
+    track: u64,
+    /// The Synthesiser's slot in the track's chain; leave out for its first.
+    #[serde(default)]
+    slot: Option<usize>,
+    /// The oscillator, from 0 (A) to 2 (C).
+    osc: usize,
+    steps: Vec<crate::views::wtedit::TableStep>,
+    /// Leave the editor open in the window instead of saving and closing it.
+    #[serde(default)]
+    keep_open: bool,
+}
+
+fn synth_at(s: &State, track: u64, slot: Option<usize>) -> Result<crate::views::instrument::Inst, String> {
+    let id = one_track(s, track)?;
+    match slot {
+        Some(slot) => Ok(crate::views::instrument::Inst { track: id, slot }),
+        None => s.chain(Some(id)).iter().position(|f| matches!(f.instrument, Some(daw_core::Instrument::Synthesiser(_)))).map(|slot| crate::views::instrument::Inst { track: id, slot }).ok_or_else(|| "that track has no Synthesiser".into()),
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipRecordAction {
+    Start,
+    Keep,
+    Undo,
+    Stop,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SynthClipRecordArgs {
+    /// The track with the Synthesiser.
+    track: u64,
+    /// The Synthesiser's slot in the track's chain; leave out for its first.
+    #[serde(default)]
+    slot: Option<usize>,
+    /// The clip, from 0.
+    #[serde(default)]
+    clip: usize,
+    action: ClipRecordAction,
+    /// How it moves through the clip; changes it while recording too.
+    #[serde(default)]
+    mode: Option<crate::views::cliprec::RecordMode>,
+}
+
+fn synth_clip_record(s: &mut State, a: SynthClipRecordArgs, _: &mut Ctx) -> Result<Value, String> {
+    let at = synth_at(s, a.track, a.slot)?;
+    if let Some(m) = a.mode {
+        s.synth_record_mode = m;
+        s.set_clip_record_mode(m);
+    }
+    let kept = match a.action {
+        ClipRecordAction::Start => {
+            s.start_clip_record(at, a.clip, s.synth_record_mode)?;
+            0
+        }
+        ClipRecordAction::Keep => s.commit_clip_record(),
+        ClipRecordAction::Undo => {
+            s.undo_clip_record();
+            0
+        }
+        ClipRecordAction::Stop => s.stop_clip_record(),
+    };
+    let waiting = s.clip_record.as_ref().map_or(0, |r| r.pending.len());
+    Ok(json!({ "recording": s.clip_record.is_some(), "waiting": waiting, "kept": kept }))
+}
+
+fn synth_wavetable(s: &mut State, a: SynthWavetableArgs, _: &mut Ctx) -> Result<Value, String> {
+    let at = synth_at(s, a.track, a.slot)?;
+    if a.osc > 2 {
+        return Err("osc is 0, 1 or 2".into());
+    }
+    if s.synthesiser(at).is_none() {
+        return Err("that slot isn't a Synthesiser".into());
+    }
+    if !s.wt_editor.as_ref().is_some_and(|e| e.at == at && e.osc == a.osc) {
+        s.open_table_editor(at, a.osc);
+    }
+    for (i, step) in a.steps.into_iter().enumerate() {
+        s.table_step(step).map_err(|e| format!("step {i}: {e}"))?;
+    }
+    let frames = s.wt_editor.as_ref().map_or(0, |e| e.frames.len());
+    if a.keep_open {
+        return Ok(json!({ "frames": frames, "open": true }));
+    }
+    let path = s.save_table()?;
+    s.wt_editor = None;
+    Ok(json!({ "frames": frames, "file": path.display().to_string() }))
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct SynthSfzArgs {
     /// The track with the Synthesiser.
     track: u64,
@@ -730,11 +919,7 @@ pub struct SynthSfzArgs {
 }
 
 fn synth_sfz(s: &mut State, a: SynthSfzArgs, _: &mut Ctx) -> Result<Value, String> {
-    let id = one_track(s, a.track)?;
-    let at = match a.slot {
-        Some(slot) => crate::views::instrument::Inst { track: id, slot },
-        None => s.chain(Some(id)).iter().position(|f| matches!(f.instrument, Some(daw_core::Instrument::Synthesiser(_)))).map(|slot| crate::views::instrument::Inst { track: id, slot }).ok_or("that track has no Synthesiser")?,
-    };
+    let at = synth_at(s, a.track, a.slot)?;
     let regions = s.load_sfz(at, a.osc, std::path::Path::new(&a.path))?;
     Ok(json!({ "regions": regions }))
 }
@@ -1525,4 +1710,46 @@ fn settings(s: &mut State, a: SettingsArgs, _: &mut Ctx) -> Result<Value, String
         .map(|h| json!({ "host": h.id, "default": h.default, "outputs": h.devices.iter().map(|d| &d.name).collect::<Vec<_>>(), "inputs": h.inputs.iter().map(|d| &d.name).collect::<Vec<_>>() }))
         .collect();
     Ok(out)
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct LoudnessArgs {
+    /// Start the readings again.
+    #[serde(default)]
+    reset: bool,
+    /// Hold the readings (true) or let them carry on (false).
+    #[serde(default)]
+    hold: Option<bool>,
+}
+
+fn loudness(s: &mut State, a: LoudnessArgs, _: &mut Ctx) -> Result<Value, String> {
+    if s.watch_target().is_none() {
+        return Err("no effect is open in the effects panel: focus one with the view tool".into());
+    }
+    if let Some(on) = a.hold {
+        s.lives.fx_paused.set(on);
+    }
+    let held = s.lives.fx_paused.get();
+    let Some(e) = s.engine.as_mut() else { return Err("the audio engine isn't running".into()) };
+    if a.reset {
+        e.reset_watch_loudness();
+    }
+    e.pause_watch_loudness(held);
+    let an = e.analysis();
+    let [momentary, short_term, integrated, true_peak] = an.watch_loudness;
+    let [most_momentary, most_short_term, range, most_peak] = an.watch_stats;
+    let n = |v: f32| v.is_finite().then(|| (v as f64 * 10.0).round() / 10.0);
+    Ok(json!({
+        "momentary_lufs": n(momentary),
+        "short_term_lufs": n(short_term),
+        "integrated_lufs": n(integrated),
+        "true_peak_db": n(true_peak),
+        "max_momentary_lufs": n(most_momentary),
+        "max_short_term_lufs": n(most_short_term),
+        "loudness_range_lu": n(range),
+        "max_true_peak_db": n(most_peak),
+        "plr_lu": n(most_peak - integrated),
+        "held": held,
+        "reset": a.reset,
+    }))
 }

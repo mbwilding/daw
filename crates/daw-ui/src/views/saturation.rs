@@ -8,8 +8,8 @@ use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, MbSlope, Oversampling, SAT_BAND_PARAMS, SAT_BANDS, SatChannels, SatFamily, SatStyle, Saturation};
-use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, row, text};
+use daw_core::fx::{Builtin, MbSlope, Oversampling, SAT_BAND_PARAMS, SAT_BANDS, SAT_FILTER_START, SAT_MORE_PARAMS, SAT_MORE_START, SAT_PANS_START, SatChannels, SatFamily, SatFilter, SatStyle, Saturation, XCURVE_POINTS};
+use rune_ui::{Color, Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, row, text};
 
 const GLOBALS: usize = 5;
 const PER: usize = SAT_BAND_PARAMS;
@@ -109,6 +109,11 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         let style = SatStyle::ALL[k.min(SatStyle::ALL.len() - 1)];
         return change::<Saturation>(s, owner, slot, "Band style", Gesture::Step, |m| m.bands[i].style = style);
     }
+    match id {
+        "solo" => return change::<Saturation>(s, owner, slot, "Solo band", Gesture::Step, |m| m.bands[i].solo = !m.bands[i].solo),
+        "mute" => return change::<Saturation>(s, owner, slot, "Mute band", Gesture::Step, |m| m.bands[i].mute = !m.bands[i].mute),
+        _ => {}
+    }
     if id == "delete" {
         change::<Saturation>(s, owner, slot, "Delete band", Gesture::Step, |m| m.remove(i));
         s.sat_band = None;
@@ -151,7 +156,7 @@ fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> 
 
 /// Keys while the display has focus: Tab and Shift+Tab pick a band, Escape lets it go, Left and
 /// Right move its crossover (Shift for fine), Up and Down set its drive, Delete removes it, S
-/// solos it and E turns it on or off.
+/// solos it (any number can be), M mutes it and E turns it on or off.
 fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(m) = read::<Saturation>(s, owner, slot) else { return false };
     let (spans, n) = m.spans();
@@ -184,6 +189,7 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
         }
         Key::Text(t) if !k.mods.cmd && !k.mods.ctrl && !k.mods.alt => match t.to_lowercase().as_str() {
             "s" => act(s, owner, slot, i, "solo"),
+            "m" => act(s, owner, slot, i, "mute"),
             "e" => act(s, owner, slot, i, "toggle"),
             _ => return false,
         },
@@ -271,11 +277,61 @@ fn curve_shape(m: &Saturation, i: usize, side: f32) -> Shape {
     let line: Vec<[f32; 2]> = (0..=240)
         .map(|k| -REACH + 2.0 * REACH * k as f32 / 240.0)
         .map(|v| {
-            let y = daw_dsp::transfer(b.style, m.drive_db + b.drive_db, v);
+            let y = daw_dsp::transfer(b.style, m.drive_db + b.drive_db, &m.x_curves, v);
             [x(v), curve_y((v * (1.0 - b.mix) + y * b.mix) * level, side)]
         })
         .collect();
     sh.stroke(line, 2.0, if b.on { band_color(i) } else { GHOST() })
+}
+
+/// The X-shaper's two curves over input from left to right, the one being drawn on top.
+fn drawn_shape(m: &Saturation, drawing: usize, side: f32, color: Color) -> Shape {
+    let mut sh = Shape::new().rect([side / 2.0, 0.0, 1.0, side], fg(0.06)).rect([0.0, side / 2.0, side, 1.0], fg(0.06)).stroke(vec![[0.0, side], [side, 0.0]], 1.0, fg(0.12));
+    let at = |k: usize, v: f32| [side * k as f32 / (XCURVE_POINTS - 1) as f32, side - v.clamp(0.0, 1.0) * side];
+    for c in [1 - drawing, drawing] {
+        let pts: Vec<[f32; 2]> = m.x_curves[c].points.iter().enumerate().map(|(k, &v)| at(k, v)).collect();
+        let col = if c == drawing { color } else { GHOST() };
+        if c == drawing {
+            for p in &pts {
+                sh = circle(sh, *p, 3.0, col);
+            }
+        }
+        sh = sh.stroke(pts, if c == drawing { 2.0 } else { 1.0 }, col);
+    }
+    sh
+}
+
+/// Draws the X-shaper's current curve under the pointer, filling in the points it skipped since the last move.
+fn draw(s: &mut State, d: &Drag, owner: Option<TrackId>, slot: usize, side: f32) {
+    let c = s.sat_curve.min(1);
+    let k = ((d.x / side) * (XCURVE_POINTS - 1) as f32).round().clamp(0.0, (XCURVE_POINTS - 1) as f32) as usize;
+    let v = (1.0 - d.y / side).clamp(0.0, 1.0);
+    let label = "Draw curve";
+    match d.phase {
+        Phase::Down => {
+            s.sat_grab = Some(SatGrab { band: c, edge: false, start: k as f32 });
+            change::<Saturation>(s, owner, slot, label, Gesture::Begin, |m| m.x_curves[c].points[k] = v);
+        }
+        Phase::Move => {
+            let Some(g) = s.sat_grab.as_mut() else { return };
+            let from = g.start as usize;
+            g.start = k as f32;
+            change::<Saturation>(s, owner, slot, label, Gesture::Update, |m| {
+                let p = &mut m.x_curves[c].points;
+                let was = p[from];
+                let (lo, hi) = (from.min(k), from.max(k));
+                for (j, point) in p.iter_mut().enumerate().take(hi + 1).skip(lo) {
+                    let t = if hi == lo { 1.0 } else { (j as f32 - from as f32) / (k as f32 - from as f32) };
+                    *point = was + (v - was) * t;
+                }
+            });
+        }
+        Phase::Up => {
+            if s.sat_grab.take().is_some() {
+                change::<Saturation>(s, owner, slot, label, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
+            }
+        }
+    }
 }
 
 fn sat_bar(owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
@@ -285,14 +341,22 @@ fn sat_bar(owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
     let linear = toggle("sat-linear", "Linear phase", m.linear, TEAL(), "Split the bands without phase shift, at the cost of some delay", move |s: &mut State| {
         change::<Saturation>(s, owner, slot, "Linear phase", Gesture::Step, |m| m.linear = !m.linear)
     });
-    bar([os, slope, channels, linear], [])
+    let filter = picker("sat-filter", &SatFilter::ALL, SatFilter::name, m.filter, Some(AMBER()), move |s: &mut State, v| change::<Saturation>(s, owner, slot, "Filter", Gesture::Step, |m| m.filter = v));
+    let unrestricted = toggle("sat-unrestricted", "Unrestricted", m.unrestricted, AMBER(), "Let feedback ring on through silence and grow past where it holds still", move |s: &mut State| {
+        change::<Saturation>(s, owner, slot, "Unrestricted feedback", Gesture::Step, |m| m.unrestricted = !m.unrestricted)
+    });
+    let compensate = toggle("sat-compensate", "Level comp", m.compensate, TEAL(), "Turn each band down by what its drive adds, so drive changes the colour more than the loudness", move |s: &mut State| {
+        change::<Saturation>(s, owner, slot, "Level compensation", Gesture::Step, |m| m.compensate = !m.compensate)
+    });
+    bar([os, slope, channels, linear, filter, compensate, unrestricted], [])
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
     let b = Builtin::Saturation(*m);
-    let global = knob_group("Global", owner, slot, &b, [4, 0, 1, BALANCE, 2, 3]);
+    let global = knob_group("Global", owner, slot, &b, [4, SAT_PANS_START, 0, 1, BALANCE, 2, 3, SAT_PANS_START + 1]);
+    let filter = (m.filter != SatFilter::Off).then(|| knob_group("Filter", owner, slot, &b, SAT_FILTER_START..SAT_FILTER_START + 4));
     let Some(i) = s.sat_band.filter(|&i| m.bands[i].used) else {
-        return controls([fxkit::no_band(HINT), global]);
+        return controls([fxkit::no_band(HINT), global].into_iter().chain(filter));
     };
     let band = m.bands[i];
     let c = band_color(i);
@@ -305,10 +369,14 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) ->
         pick_style(s, styles[styles.len() / 2]);
     });
     let style = picker("sat-style", band.style.family().styles(), SatStyle::name, band.style, Some(c), pick_style);
-    let head = band_head("sat", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), [family, style], []);
-    let dials = fxkit::knobs_in(owner, slot, &b, (0..5).map(|k| GLOBALS + PER * i + k), c);
+    let mute = toggle("sat-band-mute", "Mute", band.mute, AMBER(), "Silence this band (M)", move |s: &mut State| act(s, owner, slot, i, "mute"));
+    let head = band_head("sat", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), [family, style, mute], []);
+    let more = SAT_MORE_START + SAT_MORE_PARAMS * i;
+    let dials = fxkit::knobs_in(owner, slot, &b, [0, 1, 2, 3, 4].map(|k| GLOBALS + PER * i + k).into_iter().chain([more + 4, more + 5]), c);
+    let tone = fxkit::knobs_in(owner, slot, &b, more..more + 4, c);
     let ring = fxkit::knobs_in(owner, slot, &b, (6..8).map(|k| GLOBALS + PER * i + k), c);
-    controls([head, group("Band", dials), group("Feedback", ring), global])
+    let curves = band.style.drawn().then(|| group("Curve", [crate::kit::segmented(&[(0usize, "A"), (1, "B")], s.sat_curve, |s: &mut State, c| s.sat_curve = c)]));
+    controls([head, group("Band", dials), group("Tone", tone)].into_iter().chain(curves).chain([group("Feedback", ring), global]).chain(filter))
 }
 
 /// Band `i`'s drive, as a modulation target.
@@ -356,6 +424,19 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> E
         Some(_) => Cursor::ResizeNs,
         None => Cursor::Default,
     });
+    let style = m.bands[shown_band].style;
+    if style.drawn() {
+        let drawing = s.sat_curve.min(1);
+        let pad = well("fx-transfer", h)
+            .w(h)
+            .child(canvas(drawn_shape(m, drawing, h, band_color(shown_band)).view_box(h, h)).absolute(0.0, 0.0).size(h, h))
+            .child(text(format!("{} · curve {}", style.name(), ["A", "B"][drawing])).font(SCALE).color(GHOST()).absolute(8.0, 4.0))
+            .cursor(Cursor::Crosshair)
+            .help("Draw the curve: A sounds with no drive, B at full drive and the drive blends them")
+            .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| draw(s, d, owner, slot, h));
+        let top = row().gap(12.0).child(pad).child(shown.grow(1.0).min_w(0.0));
+        return editor(s, owner, slot, top, sat_bar(owner, slot, m), band_panel(s, owner, slot, m));
+    }
     let curve = well("fx-transfer", h)
         .w(h)
         .child(canvas(curve_shape(m, shown_band, h).view_box(h, h)).absolute(0.0, 0.0).size(h, h))

@@ -29,13 +29,101 @@ pub struct Analysis {
     /// The watched effect's output loudness: momentary, short-term and integrated, and its
     /// true peak in dB.
     pub watch_loudness: [f32; 4],
+    /// Since its readings were last reset: the loudest momentary and short-term loudness,
+    /// the loudness range (LRA) in LU and the highest true peak in dB.
+    pub watch_stats: [f32; 4],
+    /// The watched effect's input and side chain key, as `watch` is, while
+    /// [`AnalyserSettings`] asks for them.
+    pub watch_pre: [f32; WATCH_BANDS],
+    pub watch_key: [f32; WATCH_BANDS],
 }
 
 impl Default for Analysis {
     fn default() -> Self {
-        Self { spectrum: [0.0; BANDS], momentary: f32::NEG_INFINITY, short_term: f32::NEG_INFINITY, integrated: f32::NEG_INFINITY, peak_db: f32::NEG_INFINITY, correlation: 0.0, watch: [0.0; WATCH_BANDS], watch_loudness: [f32::NEG_INFINITY; 4] }
+        Self {
+            spectrum: [0.0; BANDS],
+            momentary: f32::NEG_INFINITY,
+            short_term: f32::NEG_INFINITY,
+            integrated: f32::NEG_INFINITY,
+            peak_db: f32::NEG_INFINITY,
+            correlation: 0.0,
+            watch: [0.0; WATCH_BANDS],
+            watch_loudness: [f32::NEG_INFINITY; 4],
+            watch_pre: [0.0; WATCH_BANDS],
+            watch_key: [0.0; WATCH_BANDS],
+            watch_stats: [f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY],
+        }
     }
 }
+
+/// How the watched effect's spectrum is measured and which signals it shows. Each setting
+/// indexes its list of choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnalyserSettings {
+    pub pre: bool,
+    pub post: bool,
+    pub key: bool,
+    pub range: u8,
+    pub resolution: u8,
+    pub speed: u8,
+    pub tilt: u8,
+    /// Stop falling and build up the most each band has reached.
+    pub freeze: bool,
+}
+
+impl AnalyserSettings {
+    /// The levels the spectrum spans below 0 dB.
+    pub const RANGES: [f32; 3] = [60.0, 90.0, 120.0];
+    /// The points each spectrum takes at 48 kHz.
+    pub const RESOLUTIONS: [usize; 4] = [1024, 2048, 4096, 8192];
+    /// How much of each band's level stays each update as it falls, slowest first.
+    pub const SPEEDS: [f32; 5] = [0.96, 0.9, 0.8, 0.65, 0.45];
+    /// The tilt, in dB per octave about 1 kHz.
+    pub const TILTS: [f32; 5] = [0.0, 1.5, 3.0, 4.5, 6.0];
+
+    fn pack(self) -> u32 {
+        (self.pre as u32) | (self.post as u32) << 1 | (self.key as u32) << 2 | (self.freeze as u32) << 3 | (self.range as u32 & 15) << 4 | (self.resolution as u32 & 15) << 8 | (self.speed as u32 & 15) << 12 | (self.tilt as u32 & 15) << 16
+    }
+
+    fn unpack(v: u32) -> Self {
+        let pick = |shift: u32, len: usize| (((v >> shift) & 15) as usize).min(len - 1) as u8;
+        AnalyserSettings {
+            pre: v & 1 != 0,
+            post: v & 2 != 0,
+            key: v & 4 != 0,
+            freeze: v & 8 != 0,
+            range: pick(4, Self::RANGES.len()),
+            resolution: pick(8, Self::RESOLUTIONS.len()),
+            speed: pick(12, Self::SPEEDS.len()),
+            tilt: pick(16, Self::TILTS.len()),
+        }
+    }
+}
+
+impl Default for AnalyserSettings {
+    fn default() -> Self {
+        AnalyserSettings { pre: false, post: true, key: false, range: 1, resolution: 3, speed: 2, tilt: 3, freeze: false }
+    }
+}
+
+/// Packed [`AnalyserSettings`] the audio thread checks to know which signals to send.
+pub(crate) fn packed_default() -> u32 {
+    AnalyserSettings::default().pack()
+}
+
+pub(crate) fn pack(s: AnalyserSettings) -> u32 {
+    s.pack()
+}
+
+/// Whether packed settings ask for the watched effect's input or key.
+pub(crate) fn wants(packed: u32) -> (bool, bool) {
+    (packed & 1 != 0, packed & 4 != 0)
+}
+
+/// Tags on each block sent from the watched effect.
+pub(crate) const POST: f32 = 0.0;
+pub(crate) const PRE: f32 = 1.0;
+pub(crate) const KEY: f32 = 2.0;
 
 #[derive(Clone, Copy, Default)]
 struct Biquad {
@@ -91,6 +179,58 @@ fn mean_above(xs: &[f64], floor: f64) -> Option<f64> {
 const SUBS: usize = 30;
 const PEAKS: usize = 20;
 
+/// Short-term readings in 0.1 LU steps from −70 LUFS up, for the loudness range.
+const RANGE_STEPS: usize = 800;
+
+/// The spread of short-term loudness over time, EBU Tech 3342: the readings above −70 LUFS
+/// and within 20 LU of their mean, from the 10th to the 95th percentile.
+struct Range {
+    counts: Box<[u32]>,
+    energy: f64,
+    n: u64,
+}
+
+impl Range {
+    fn new() -> Range {
+        Range { counts: vec![0; RANGE_STEPS].into_boxed_slice(), energy: 0.0, n: 0 }
+    }
+
+    fn step(lufs: f32) -> usize {
+        (((lufs + 70.0) * 10.0).max(0.0) as usize).min(RANGE_STEPS - 1)
+    }
+
+    fn push(&mut self, short_term: f32) {
+        if short_term > -70.0 {
+            self.counts[Range::step(short_term)] += 1;
+            self.energy += energy(short_term as f64);
+            self.n += 1;
+        }
+    }
+
+    fn lu(&self) -> f32 {
+        if self.n == 0 {
+            return 0.0;
+        }
+        let gate = Range::step(lufs(self.energy / self.n as f64) - 20.0);
+        let kept: u64 = self.counts[gate..].iter().map(|&c| c as u64).sum();
+        if kept == 0 {
+            return 0.0;
+        }
+        let at = |share: f64| {
+            let want = (share * kept as f64).ceil().max(1.0) as u64;
+            let mut seen = 0;
+            for (k, &c) in self.counts.iter().enumerate().skip(gate) {
+                seen += c as u64;
+                if seen >= want {
+                    return k as f32 / 10.0;
+                }
+            }
+            (RANGE_STEPS - 1) as f32 / 10.0
+        };
+        at(0.95) - at(0.10)
+    }
+}
+
 /// EBU R128 loudness and true peak of a stereo signal, in 100 ms steps.
 pub(crate) struct Loudness {
     filters: [[Biquad; 2]; 2],
@@ -104,6 +244,10 @@ pub(crate) struct Loudness {
     true_peak: daw_dsp::TruePeak,
     /// Work out the integrated loudness only when asked, not every 100 ms.
     offline: bool,
+    range: Range,
+    most_momentary: f32,
+    most_short: f32,
+    most_peak: f32,
     pub momentary: f32,
     pub short_term: f32,
     pub integrated: f32,
@@ -124,6 +268,10 @@ impl Loudness {
             blocks: Vec::new(),
             true_peak: daw_dsp::TruePeak::default(),
             offline: false,
+            range: Range::new(),
+            most_momentary: f32::NEG_INFINITY,
+            most_short: f32::NEG_INFINITY,
+            most_peak: f32::NEG_INFINITY,
             momentary: f32::NEG_INFINITY,
             short_term: f32::NEG_INFINITY,
             integrated: f32::NEG_INFINITY,
@@ -171,12 +319,22 @@ impl Loudness {
             self.blocks.push(m);
         }
         self.short_term = if self.subs.len() >= SUBS { lufs(self.subs.iter().sum::<f64>() / SUBS as f64) } else { f32::NEG_INFINITY };
+        self.range.push(self.short_term);
+        self.most_momentary = self.most_momentary.max(self.momentary);
+        self.most_short = self.most_short.max(self.short_term);
         if !self.offline {
             self.integrated = self.gated();
         }
         let peak = self.peaks.iter().copied().fold(0.0f32, f32::max);
         self.peak_db = if peak > 1e-6 { 20.0 * peak.log10() } else { f32::NEG_INFINITY };
+        self.most_peak = self.most_peak.max(self.peak_db);
         true
+    }
+
+    /// The loudest momentary and short-term readings, the loudness range in LU and the highest
+    /// true peak, since it started.
+    pub fn stats(&self) -> [f32; 4] {
+        [self.most_momentary, self.most_short, self.range.lu(), self.most_peak]
     }
 
     pub fn gated(&self) -> f32 {
@@ -269,13 +427,20 @@ pub(crate) struct Spectrum {
     fft: Arc<dyn rustfft::Fft<f32>>,
     scratch: Vec<Complex<f32>>,
     window: Vec<f32>,
-    /// For each band: its FFT bins, the bin at its centre, and its tilt in dB.
+    /// For each band: its FFT bins, the bin at its centre, and its octaves from 1 kHz.
     bins: Vec<(usize, usize, f32, f32)>,
+    /// The tilt in dB per octave, the floor in dB, how much stays as a band falls, and whether
+    /// it holds its peaks.
+    tilt: f32,
+    floor: f32,
+    decay: f32,
+    freeze: bool,
 }
 
 impl Spectrum {
-    pub fn new(sample_rate: f64) -> Self {
-        let n = 2 * FFT;
+    /// A spectrum of `points` at 48 kHz, scaled with the rate.
+    pub fn points(sample_rate: f64, points: usize) -> Self {
+        let n = points * ((sample_rate / 48_000.0).round() as usize).max(1).next_power_of_two();
         let hz = sample_rate as f32 / n as f32;
         let last = n / 2 - 1;
         let bins = (0..WATCH_BANDS)
@@ -284,7 +449,7 @@ impl Spectrum {
                 let (lo, hi) = (edge(b as f32 / WATCH_BANDS as f32), edge((b + 1) as f32 / WATCH_BANDS as f32));
                 let centre = (lo * hi).sqrt();
                 let (a, z) = ((lo / hz) as usize, (hi / hz).ceil() as usize);
-                (a.min(last), z.clamp(a.min(last) + 1, last + 1), (centre / hz).min(last as f32), 4.5 * (centre / 1000.0).log2())
+                (a.min(last), z.clamp(a.min(last) + 1, last + 1), (centre / hz).min(last as f32), (centre / 1000.0).log2())
             })
             .collect();
         Self {
@@ -294,7 +459,28 @@ impl Spectrum {
             scratch: vec![Complex::default(); n],
             window: daw_dsp::hann(n),
             bins,
+            tilt: 4.5,
+            floor: FLOOR_DB,
+            decay: 0.8,
+            freeze: false,
         }
+    }
+
+    /// Take the tilt, range, speed and freeze from `s`.
+    pub fn follow(&mut self, s: AnalyserSettings) {
+        self.tilt = AnalyserSettings::TILTS[s.tilt as usize];
+        self.floor = -AnalyserSettings::RANGES[s.range as usize];
+        self.decay = AnalyserSettings::SPEEDS[s.speed as usize];
+        self.freeze = s.freeze;
+    }
+
+    /// Let `out` fall while nothing new is heard. Returns whether anything is still showing.
+    pub fn fade(&self, out: &mut [f32; WATCH_BANDS]) -> bool {
+        if self.freeze || !out.iter().any(|v| *v > 0.0) {
+            return false;
+        }
+        out.iter_mut().for_each(|v| *v = if *v > 0.004 { *v * self.decay } else { 0.0 });
+        true
     }
 
     pub fn push(&mut self, s: f32) {
@@ -309,19 +495,39 @@ impl Spectrum {
         }
         self.fft.process(&mut self.scratch);
         let full_scale = n as f32 / 4.0;
-        for (b, &(lo, hi, centre, tilt)) in self.bins.iter().enumerate() {
+        for (b, &(lo, hi, centre, octaves)) in self.bins.iter().enumerate() {
             let mag = if hi - lo > 1 {
                 self.scratch[lo..hi].iter().map(|c| c.norm()).fold(0.0f32, f32::max)
             } else {
                 let (i, t) = (centre.floor() as usize, centre.fract());
                 self.scratch[i].norm() * (1.0 - t) + self.scratch[(i + 1).min(n / 2)].norm() * t
             } / full_scale;
-            let db = if mag > 1e-9 { 20.0 * mag.log10() + tilt } else { FLOOR_DB };
-            let level = ((db - FLOOR_DB) / -FLOOR_DB).clamp(0.0, 1.0);
+            let db = if mag > 1e-9 { 20.0 * mag.log10() + self.tilt * octaves } else { self.floor };
+            let level = ((db - self.floor) / -self.floor).clamp(0.0, 1.0);
             let old = out[b];
-            out[b] = if level > old { level } else { old * 0.8 + level * 0.2 };
+            out[b] = if level > old || self.freeze { level.max(old) } else { old * self.decay + level * (1.0 - self.decay) };
         }
     }
+}
+
+/// Take every whole tagged block waiting from the watched effect, handing each frame to `each`
+/// with its tag. Returns which of post, pre and key were heard.
+fn blocks(taps: &mut rtrb::Consumer<f32>, mut each: impl FnMut(f32, f32, f32)) -> [bool; 3] {
+    let mut heard = [false; 3];
+    while taps.slots() >= 2 {
+        let (Ok(tag), Ok(n)) = (taps.pop(), taps.pop()) else { break };
+        let Ok(chunk) = taps.read_chunk((n as usize * 2).min(taps.slots())) else { break };
+        let (a, b) = chunk.as_slices();
+        let mut it = a.iter().chain(b).copied();
+        while let (Some(l), Some(r)) = (it.next(), it.next()) {
+            each(tag, l, r);
+        }
+        chunk.commit_all();
+        if let Some(h) = heard.get_mut(tag as usize) {
+            *h = true;
+        }
+    }
+    heard
 }
 
 /// Take every whole stereo frame waiting in `taps`.
@@ -342,33 +548,61 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_t
         .name("analyser".into())
         .spawn(move || {
             let mut meter = Meter::new(sample_rate);
-            let mut watched = Spectrum::new(sample_rate);
+            let mut settings = AnalyserSettings::unpack(shared.analyser.load(Ordering::Relaxed));
+            let spectrum = |s: AnalyserSettings| {
+                let mut sp = Spectrum::points(sample_rate, AnalyserSettings::RESOLUTIONS[s.resolution as usize]);
+                sp.follow(s);
+                sp
+            };
+            let mut spectra = [spectrum(settings), spectrum(settings), spectrum(settings)];
             let mut watched_loudness = Loudness::new(sample_rate);
             let mut following = shared.watch.load(Ordering::Relaxed);
             let mut last = Analysis::default();
             while !shared.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(16));
+                let mut restart = shared.reset_watch.swap(false, Ordering::Relaxed);
                 if shared.reset_analysis.swap(false, Ordering::Relaxed) {
                     meter.reset();
+                    restart |= shared.auto_reset_watch.load(Ordering::Relaxed);
+                }
+                let asked = AnalyserSettings::unpack(shared.analyser.load(Ordering::Relaxed));
+                if asked != settings {
+                    if asked.resolution != settings.resolution {
+                        spectra = [spectrum(asked), spectrum(asked), spectrum(asked)];
+                    }
+                    spectra.iter_mut().for_each(|s| s.follow(asked));
+                    settings = asked;
                 }
                 let got = frames(&mut taps, |l, r| meter.push(l, r));
                 let now = shared.watch.load(Ordering::Relaxed);
-                if now != following {
+                if now != following || restart {
                     following = now;
                     watched_loudness = Loudness::new(sample_rate);
                     meter.out.watch_loudness = [f32::NEG_INFINITY; 4];
+                    meter.out.watch_stats = Analysis::default().watch_stats;
                 }
-                let mut heard = frames(&mut watch_taps, |l, r| {
-                    watched.push(0.5 * (l + r));
-                    if watched_loudness.push(l, r) {
-                        meter.out.watch_loudness = watched_loudness.readings();
+                let paused = shared.pause_watch.load(Ordering::Relaxed);
+                let (readings, stats) = (&mut meter.out.watch_loudness, &mut meter.out.watch_stats);
+                let tags = blocks(&mut watch_taps, |tag, l, r| {
+                    if tag == POST && !paused && watched_loudness.push(l, r) {
+                        *readings = watched_loudness.readings();
+                        *stats = watched_loudness.stats();
+                    }
+                    if let Some(s) = spectra.get_mut(tag as usize) {
+                        s.push(0.5 * (l + r));
                     }
                 });
-                if heard {
-                    watched.run(&mut meter.out.watch);
-                } else if meter.out.watch.iter().any(|v| *v > 0.0) {
-                    meter.out.watch.iter_mut().for_each(|v| *v = if *v > 0.004 { *v * 0.8 } else { 0.0 });
-                    heard = true;
+                let mut heard = restart;
+                for ((sp, shown), (got, wanted)) in spectra.iter_mut().zip([&mut meter.out.watch, &mut meter.out.watch_pre, &mut meter.out.watch_key]).zip(tags.into_iter().zip([true, settings.pre, settings.key])) {
+                    if got && wanted {
+                        sp.run(shown);
+                        heard = true;
+                    } else if !wanted && shown.iter().any(|v| *v > 0.0) {
+                        shown.fill(0.0);
+                        heard = true;
+                    } else {
+                        heard |= sp.fade(shown);
+                    }
                 }
                 if heard && !got {
                     out.write(meter.out.clone());
@@ -396,6 +630,39 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_t
 mod tests {
     use super::*;
 
+    #[test]
+    fn settings_survive_packing_and_tagged_blocks_come_apart() {
+        let s = AnalyserSettings { pre: true, post: false, key: true, range: 2, resolution: 1, speed: 4, tilt: 0, freeze: true };
+        assert_eq!(AnalyserSettings::unpack(s.pack()), s);
+        let (mut tx, mut rx) = rtrb::RingBuffer::new(64);
+        for (tag, v) in [(POST, 0.5f32), (PRE, 0.25), (KEY, 1.0)] {
+            crate::record::push(&mut tx, 6, [tag, 2.0, v, v, v, v].into_iter());
+        }
+        let mut sums = [0.0f32; 3];
+        let heard = blocks(&mut rx, |tag, l, r| sums[tag as usize] += l + r);
+        assert_eq!(heard, [true; 3]);
+        assert_eq!(sums, [2.0, 1.0, 4.0]);
+    }
+
+    #[test]
+    fn a_frozen_spectrum_holds_its_peaks_and_tilt_and_range_move_it() {
+        let rate = 48_000.0;
+        let mut sp = Spectrum::points(rate, 2048);
+        let mut flat = [0.0f32; WATCH_BANDS];
+        for i in 0..2048 {
+            sp.push((i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / rate as f32).sin());
+        }
+        sp.run(&mut flat);
+        let at = |out: &[f32; WATCH_BANDS]| out.iter().copied().fold(0.0f32, f32::max);
+        let loud = at(&flat);
+        sp.follow(AnalyserSettings { freeze: true, ..AnalyserSettings::default() });
+        assert!(!sp.fade(&mut flat) && at(&flat) == loud, "frozen, nothing falls");
+        sp.follow(AnalyserSettings { range: 2, ..AnalyserSettings::default() });
+        let mut wide = [0.0f32; WATCH_BANDS];
+        sp.run(&mut wide);
+        assert!(at(&wide) > loud, "a deeper range puts the same level higher up");
+    }
+
     fn sine(meter: &mut Meter, fs: f64, freq: f64, amp: f32, secs: f64) {
         for i in 0..(secs * fs) as usize {
             let s = amp * (std::f64::consts::TAU * freq * i as f64 / fs).sin() as f32;
@@ -421,6 +688,28 @@ mod tests {
         let top = (0..BANDS).max_by(|&a, &b| m.out.spectrum[a].total_cmp(&m.out.spectrum[b])).unwrap();
         let centre = 20.0 * 1000f64.powf((top as f64 + 0.5) / BANDS as f64);
         assert!((800.0..1250.0).contains(&centre), "band centre {centre}");
+    }
+
+    #[test]
+    fn loudness_range_spans_the_middle_of_the_short_term_readings() {
+        let fs = 48_000.0;
+        let mut l = Loudness::new(fs);
+        let tone = |l: &mut Loudness, amp: f32, secs: f64| {
+            for i in 0..(secs * fs) as usize {
+                let s = amp * (std::f64::consts::TAU * 1000.0 * i as f64 / fs).sin() as f32;
+                l.push(s, s);
+            }
+        };
+        tone(&mut l, 0.1, 20.0);
+        let [_, most_short, range, peak] = l.stats();
+        assert!(range < 0.5, "a steady tone has almost no range: {range}");
+        assert!((most_short - -20.0).abs() < 0.5, "{most_short}");
+        assert!((peak - -20.0).abs() < 0.2, "{peak}");
+        tone(&mut l, 0.01, 20.0);
+        let range = l.stats()[2];
+        assert!((range - 20.0).abs() < 2.0, "two levels 20 dB apart: {range}");
+        tone(&mut l, 0.0, 30.0);
+        assert!((l.stats()[2] - range).abs() < 0.2, "silence is gated out");
     }
 
     #[test]

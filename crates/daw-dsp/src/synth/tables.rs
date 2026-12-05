@@ -8,7 +8,7 @@ use std::f32::consts::TAU;
 use std::sync::{Arc, OnceLock};
 
 pub const FRAMES: usize = 64;
-const CYCLE: usize = 2048;
+pub const CYCLE: usize = 2048;
 const TOP: usize = 512;
 const LEVELS: usize = 10;
 
@@ -71,6 +71,13 @@ impl Wavetable {
         self.frames
     }
 
+    /// Frame `f`'s full cycle of [`CYCLE`] samples, as it's read.
+    pub fn cycle(&self, f: usize) -> &[f32] {
+        let l = &self.levels[0];
+        let f = f.min(self.frames - 1);
+        &l.data[f * l.len..(f + 1) * l.len]
+    }
+
     /// The copy to read for a note whose cycle steps `dt` (frequency over rate) each sample.
     pub fn level(&self, dt: f32) -> usize {
         let room = 0.5 / dt.max(1e-6);
@@ -94,6 +101,16 @@ impl Wavetable {
         let va = a[i0] + (a[i1] - a[i0]) * xf;
         let vb = b[i0] + (b[i1] - b[i0]) * xf;
         va + (vb - va) * ff
+    }
+
+    /// As [`Wavetable::read`], stepping between frames instead of gliding when not `smooth`.
+    #[inline]
+    pub fn read_at(&self, level: usize, position: f32, t: f32, smooth: bool) -> f32 {
+        if smooth {
+            return self.read(level, position, t);
+        }
+        let step = (position.clamp(0.0, 1.0) * (self.frames - 1) as f32).round() / (self.frames - 1).max(1) as f32;
+        self.read(level, step, t)
     }
 
     /// `points` samples of one cycle at `position`, for drawing.

@@ -111,6 +111,12 @@ fn mb_count(m: &mut Multiband, n: usize) {
 
 const SAT_STYLE_NAMES: [&str; SAT_BANDS] = ["Style", "Style 2", "Style 3", "Style 4", "Style 5", "Style 6"];
 
+/// A side chain's pulse length, as a choice.
+fn side_pulse(w: &mut Walk, side: &mut SideChain) {
+    let at = PULSES.iter().position(|p| (p - side.pulse).abs() < 1e-4).unwrap_or(3);
+    side.pulse = PULSES[w.visit("Pulse", &PULSE_NAMES, at)];
+}
+
 fn walk(b: &mut Builtin, w: &mut Walk) {
     match b {
         Builtin::Eq(e) => {
@@ -148,6 +154,10 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             w.switch("Auto gain", &mut c.auto_gain);
             pick!(w, "Trigger", Trigger, c.side.trigger);
             w.switch("Audition", &mut c.side.audition);
+            w.switch("Listen", &mut c.listen);
+            let at = MAX_LOOKAHEADS.iter().position(|v| *v == c.max_lookahead_ms).unwrap_or(0);
+            c.max_lookahead_ms = MAX_LOOKAHEADS[w.visit("Lookahead latency", &MAX_LOOKAHEAD_NAMES, at)];
+            side_pulse(w, &mut c.side);
         }
         Builtin::Gate(g) => {
             pick!(w, "Style", GateStyle, g.style);
@@ -155,6 +165,8 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             pick!(w, "Oversampling", Oversampling, g.oversampling);
             pick!(w, "Trigger", Trigger, g.side.trigger);
             w.switch("Audition", &mut g.side.audition);
+            w.switch("Mid/side", &mut g.mid_side);
+            side_pulse(w, &mut g.side);
         }
         Builtin::Limiter(l) => {
             pick!(w, "Style", LimiterStyle, l.style);
@@ -166,15 +178,25 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             w.switch("DC filter", &mut l.dc_filter);
             w.switch("Unity gain", &mut l.unity);
             w.switch("Audition", &mut l.audition);
+            pick!(w, "Display", DisplayMode, l.meter.display);
+            pick!(w, "Meter scale", MeterScale, l.meter.scale);
+            pick!(w, "Loudness meter", LoudnessTime, l.meter.time);
+            pick!(w, "Loudness scale", LoudnessScale, l.meter.loudness_scale);
+            w.switch("Relative loudness", &mut l.meter.relative);
+            w.switch("Loudest short-term", &mut l.meter.max_short);
+            w.switch("Auto reset", &mut l.meter.auto_reset);
         }
         Builtin::Saturation(s) => {
             for (k, band) in s.bands.iter_mut().enumerate().filter(|(k, b)| *k == 0 || b.used) {
                 pick!(w, SAT_STYLE_NAMES[k], SatStyle, band.style);
             }
             pick!(w, "Oversampling", Oversampling, s.oversampling);
+            w.switch("Unrestricted feedback", &mut s.unrestricted);
+            w.switch("Level compensation", &mut s.compensate);
             pick!(w, "Slope", MbSlope, s.slope);
             pick!(w, "Channels", SatChannels, s.channels);
             w.switch("Linear phase", &mut s.linear);
+            pick!(w, "Filter", SatFilter, s.filter);
         }
         Builtin::DeEsser(d) => {
             pick!(w, "Mode", DeEssMode, d.mode);
@@ -189,23 +211,58 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             pick!(w, "Reading", Reading, d.reading);
             w.switch("Sync", &mut d.sync);
             w.switch("Ping pong", &mut d.ping_pong);
-            w.switch("Freeze", &mut d.freeze);
+            w.switch("Link", &mut d.link);
+            w.switch("Tap then delay", &mut d.tap_delay);
+            w.switch("High quality", &mut d.high_quality);
+            w.switch("Start right", &mut d.start_right);
+            w.switch("Invert left", &mut d.invert_left);
+            w.switch("Invert right", &mut d.invert_right);
+            w.switch("Mirror pitch", &mut d.mirror);
+            w.switch("Pitch in loop", &mut d.pitch_in_loop);
+            w.switch("Main echo", &mut d.main_on);
+            w.switch("Mid/side", &mut d.mid_side);
+            w.switch("Auto mute", &mut d.auto_mute);
+            w.switch("Drive on", &mut d.drive_on);
+            w.switch("Lo-fi on", &mut d.lofi_on);
+            w.switch("Diffuse on", &mut d.diffuse_on);
+            w.switch("Dynamics on", &mut d.dynamics_on);
+            w.switch("Pitch on", &mut d.pitch_on);
         }
         Builtin::Reverb(r) => {
             pick!(w, "Style", ReverbStyle, r.style);
+            pick!(w, "Nitrous mode", NitrousMode, r.nitrous);
             w.switch("Sync predelay", &mut r.predelay_sync);
             w.switch("Gate", &mut r.gate);
             w.switch("Freeze", &mut r.freeze);
             w.switch("Auto gain", &mut r.auto_gain);
         }
-        Builtin::Filter(f) => pick!(w, "Type", FilterKind, f.kind),
+        Builtin::Filter(f) => {
+            pick!(w, "Type", FilterKind, f.kind);
+            w.switch("Clean", &mut f.clean);
+        }
+        Builtin::Chorus(c) => w.switch("Sync", &mut c.sync),
+        Builtin::Flanger(f) => w.switch("Sync", &mut f.sync),
+        Builtin::Phaser(p) => w.switch("Sync", &mut p.sync),
+        Builtin::Shifter(f) => {
+            w.switch("Sync", &mut f.sync);
+            w.switch("Mono input", &mut f.mono);
+            w.switch("Retrigger", &mut f.retrig);
+        }
+        Builtin::Dimension(d) => {
+            w.switch("Sync", &mut d.sync);
+            w.switch("Retrigger", &mut d.retrig);
+        }
+        Builtin::Convolution(c) => {
+            pick!(w, "Impulse", Impulse, c.impulse);
+            w.switch("Sync predelay", &mut c.predelay_sync);
+            w.switch("Minimum phase", &mut c.min_phase);
+        }
         Builtin::Utility(u) => {
             w.switch("Mono", &mut u.mono);
             w.switch("Swap", &mut u.swap);
             w.switch("Invert left", &mut u.invert_left);
             w.switch("Invert right", &mut u.invert_right);
         }
-        _ => {}
     }
 }
 
@@ -240,7 +297,7 @@ mod tests {
     fn settings_read_and_write_by_their_place() {
         let mut b = Builtin::new("Compressor").unwrap();
         let s = b.settings();
-        assert_eq!(s.iter().map(|x| x.name).collect::<Vec<_>>(), ["Style", "Placement", "Character", "Oversampling", "Character after", "Auto threshold", "Auto release", "Auto gain", "Trigger", "Audition"]);
+        assert_eq!(s.iter().map(|x| x.name).collect::<Vec<_>>(), ["Style", "Placement", "Character", "Oversampling", "Character after", "Auto threshold", "Auto release", "Auto gain", "Trigger", "Audition", "Listen", "Lookahead latency", "Pulse"]);
         assert!(s[4].is_switch() && !s[0].is_switch());
         b.set_setting(0, 2);
         b.set_setting(7, 1);
@@ -249,7 +306,7 @@ mod tests {
         let mut f = Builtin::new("Filter").unwrap();
         f.set_setting(0, 99);
         assert_eq!(f.settings()[0].at, FilterKind::ALL.len() - 1, "out of range clamps");
-        assert!(Builtin::new("Chorus").unwrap().settings().is_empty());
+        assert_eq!(Builtin::new("Chorus").unwrap().settings().iter().map(|x| x.name).collect::<Vec<_>>(), ["Sync"]);
     }
 
     #[test]

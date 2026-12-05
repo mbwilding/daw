@@ -9,7 +9,7 @@ use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, DynBand, DynamicsMode, MB_BANDS, MbPhase, MbSlope, Multiband, Oversampling};
+use daw_core::fx::{Builtin, DynBand, DynamicsMode, MB_BAND_MORE_PARAMS, MB_BANDS, MbPhase, MbSlope, Multiband, Oversampling};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas};
 
 const PARAMS: usize = 12;
@@ -17,6 +17,17 @@ const OUTPUT: usize = PARAMS * MB_BANDS;
 const MIX: usize = OUTPUT + 1;
 const LOOKAHEAD: usize = OUTPUT + 2;
 const INPUT: usize = OUTPUT + 3;
+/// Each band's pan and lookahead, then the output's and input's balance.
+const MORE: usize = OUTPUT + 4;
+const PAN: usize = MORE + MB_BAND_MORE_PARAMS * MB_BANDS;
+const INPUT_PAN: usize = PAN + 1;
+
+/// A band edge's slope: its own, or the multiband's.
+const EDGE_SLOPES: [Option<MbSlope>; 5] = [None, Some(MbSlope::Db6), Some(MbSlope::Db12), Some(MbSlope::Db24), Some(MbSlope::Db48)];
+
+fn edge_slope_name(s: Option<MbSlope>) -> &'static str {
+    s.map_or("Global slope", MbSlope::name)
+}
 
 /// A band being dragged, as it was when the drag began.
 #[derive(Clone, Copy, Debug)]
@@ -111,10 +122,15 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         Phase::Move => {
             let Some(g) = s.mb_grab else { return };
             change::<Multiband>(s, owner, slot, "Move band", Gesture::Update, |m| {
-                let b = &mut m.bands[g.band];
-                (b.low, b.high) = region_drag(g.part, g.low, g.high, d.dx, w);
-                if g.part == Part::Body {
-                    b.range_db = (g.range - d.dy / (h / 2.0) * CHANGE_DB).clamp(-48.0, 24.0);
+                let (lo, hi) = region_drag(g.part, g.low, g.high, d.dx, w);
+                match g.part {
+                    Part::Low => m.move_edge(g.band, false, lo),
+                    Part::High => m.move_edge(g.band, true, hi),
+                    Part::Body => {
+                        let b = &mut m.bands[g.band];
+                        (b.low, b.high) = (lo, hi);
+                        b.range_db = (g.range - d.dy / (h / 2.0) * CHANGE_DB).clamp(-48.0, 24.0);
+                    }
                 }
             });
         }
@@ -131,22 +147,53 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         "compress" => ("Compress", Some(DynamicsMode::Compress)),
         "expand" => ("Expand", Some(DynamicsMode::Expand)),
         "key" => ("Band key", None),
+        "mute" => ("Mute band", None),
+        "audition" => ("Audition band", None),
+        "split" => ("Split band", None),
+        "unsnap" => ("Unsnap band", None),
         _ => (band_act_label(id).unwrap_or("Band"), None),
     };
+    let mut added = None;
     change::<Multiband>(s, owner, slot, label, Gesture::Step, |m| match (id, mode) {
         (_, Some(mode)) => m.bands[i].mode = mode,
         ("key", _) => m.bands[i].keyed = !m.bands[i].keyed,
+        ("mute", _) => m.bands[i].mute = !m.bands[i].mute,
+        ("audition", _) => {
+            let on = !m.bands[i].audition;
+            m.bands.iter_mut().for_each(|b| b.audition = false);
+            m.bands[i].audition = on;
+        }
+        ("split", _) => added = m.split_at(i),
+        ("unsnap", _) => m.unsnap(i),
         _ => band_act(&mut m.bands, i, id),
     });
     if id == "delete" {
         s.mb_band = None;
     }
+    if let Some(k) = added {
+        s.mb_band = Some(k);
+    }
+}
+
+fn set_edge(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, high: bool, v: Option<MbSlope>) {
+    change::<Multiband>(s, owner, slot, "Band slope", Gesture::Step, |m| {
+        let b = &mut m.bands[i];
+        if high { b.slope_high = v } else { b.slope_low = v }
+    });
 }
 
 fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Option<TrackId>, slot: usize, i: usize) {
     let Some(m) = read::<Multiband>(s, owner, slot) else { return };
     let b = m.bands[i];
-    let menu = PopupMenu::new().item(PopupItem::new("compress", "Compress").checked(b.mode == DynamicsMode::Compress)).item(PopupItem::new("expand", "Expand").checked(b.mode == DynamicsMode::Expand));
+    let snapped = m.snapped(i, true).is_some();
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("compress", "Compress").checked(b.mode == DynamicsMode::Compress))
+        .item(PopupItem::new("expand", "Expand").checked(b.mode == DynamicsMode::Expand))
+        .separator()
+        .item(PopupItem::new("mute", "Mute").checked(b.mute))
+        .item(PopupItem::new("audition", "Audition").checked(b.audition))
+        .item(PopupItem::new("split", "Split with the band above").enabled(snapped && m.bands.iter().any(|b| !b.used)))
+        .item(PopupItem::new("unsnap", "Unsnap from the band above").enabled(snapped));
     tx.popup_menu(band_menu(menu, b), at, move |s: &mut State, picked, _| {
         if let Some(id) = picked {
             act(s, owner, slot, i, id);
@@ -156,7 +203,7 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
 
 fn regions(m: &Multiband, selected: Option<usize>, w: f32, h: f32) -> Shape {
     m.bands.iter().enumerate().filter(|(_, b)| b.used).fold(Shape::new(), |sh, (i, b)| {
-        let c = if b.on { band_color(i) } else { GHOST() };
+        let c = if b.on && !b.mute { band_color(i) } else { GHOST() };
         region_shape(sh, b.low, b.high, change_y(b.range_db, h), c, selected == Some(i), [w, h])
     })
 }
@@ -174,12 +221,13 @@ fn mb_bar(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
     let slope = picker("mb-slope", &MbSlope::ALL, MbSlope::name, m.slope, None, move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Slope", Gesture::Step, |m| m.slope = v));
     let oversampling = matches!(m.phase, MbPhase::Crossover | MbPhase::Dynamic)
         .then(|| picker("mb-oversampling", &Oversampling::ALL, Oversampling::name, m.oversampling, None, move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Oversampling", Gesture::Step, |m| m.oversampling = v)));
-    bar(phase.into_iter().chain([slope]).chain(oversampling), owner.filter(|_| m.keyed()).map(|id| fxkit::key_inline(s, id, slot)))
+    let analyser = fxkit::analyser_menu(s, m.keyed());
+    bar(phase.into_iter().chain([slope]).chain(oversampling).chain([analyser]), owner.filter(|_| m.keyed()).map(|id| fxkit::key_inline(s, id, slot)))
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
     let b = Builtin::Multiband(*m);
-    let globals = knob_group("Global", owner, slot, &b, [INPUT, LOOKAHEAD, MIX, OUTPUT]);
+    let globals = knob_group("Global", owner, slot, &b, [INPUT, INPUT_PAN, LOOKAHEAD, MIX, PAN, OUTPUT]);
     let Some(i) = s.mb_band.filter(|&i| m.bands[i].used) else {
         return controls([fxkit::no_band(HINT), globals]);
     };
@@ -192,6 +240,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
     if owner.is_some() {
         modes.push(toggle("mb-key", "Key", band.keyed, CYAN(), "Listen to the sidechain key", move |s: &mut State| act(s, owner, slot, i, "key")));
     }
+    modes.push(toggle("mb-mute", "Mute", band.mute, MUTE(), "Take the band out of the output", move |s: &mut State| act(s, owner, slot, i, "mute")));
     let free = toggle("mb-free", "Free", band.free, CYAN(), "Listen through its own filters instead of the band's", move |s: &mut State| {
         change::<Multiband>(s, owner, slot, "Free trigger", Gesture::Step, |m| {
             let b = &mut m.bands[i];
@@ -201,12 +250,26 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
             }
         })
     });
-    let head = band_head("mb", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), [], [switches(modes)]);
+    let edges = [
+        picker("mb-slope-low", &EDGE_SLOPES, edge_slope_name, band.slope_low, None, move |s: &mut State, v| set_edge(s, owner, slot, i, false, v)),
+        picker("mb-slope-high", &EDGE_SLOPES, edge_slope_name, band.slope_high, None, move |s: &mut State, v| set_edge(s, owner, slot, i, true, v)),
+    ];
+    let head = band_head("mb", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), edges, [switches(modes)]);
     let at = |k: usize| PARAMS * i + k;
-    let dials = |title: &str, ks: &[usize]| group(title, fxkit::knobs_in(owner, slot, &b, ks.iter().map(|&k| at(k)), c));
+    let more = |k: usize| MORE + MB_BAND_MORE_PARAMS * i + k;
+    let band_dials = [0, 1, 8].map(at).into_iter().chain([more(0)]);
     let listen: &[usize] = if band.free { &[9, 10, 11] } else { &[9] };
-    let detector = group("Detector", std::iter::once(rune_ui::col().gap(6.0).child(free)).chain(fxkit::knobs_in(owner, slot, &b, listen.iter().map(|&k| at(k)), c)));
-    controls([head, dials("Band", &[0, 1, 8]), dials("Dynamics", &[2, 3, 4, 7]), dials("Timing", &[5, 6]), detector, globals])
+    let audition = toggle("mb-audition", "Audition", band.audition, AMBER(), "Hear what the band's detector hears", move |s: &mut State| act(s, owner, slot, i, "audition"));
+    let detector = group("Detector", std::iter::once(rune_ui::col().gap(6.0).child(free).child(audition)).chain(fxkit::knobs_in(owner, slot, &b, listen.iter().map(|&k| at(k)), c)));
+    let knobs = |title: &str, ks: &mut dyn Iterator<Item = usize>| group(title, fxkit::knobs_in(owner, slot, &b, ks, c));
+    controls([
+        head,
+        knobs("Band", &mut band_dials.into_iter()),
+        knobs("Dynamics", &mut [2, 3, 4, 7].map(at).into_iter()),
+        knobs("Timing", &mut [at(5), at(6), more(1)].into_iter()),
+        detector,
+        globals,
+    ])
 }
 
 const HINT: &str = "Double-click to add a band · drag it to move and set its range, its edges to resize · scroll to widen, Ctrl for threshold, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click to compress or expand · Tab picks a band, arrows move it";
@@ -298,4 +361,34 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
         .cursor(s.mb_grab.map(|g| g.part.cursor(true)).or(s.hovered("multiband")).unwrap_or(Cursor::Default));
     let shown = crate::cursor::hover(shown, "multiband", move |s, p| read::<Multiband>(s, owner, slot).and_then(|m| hit(&m, s.mb_band, p.x, p.w)).map_or(Cursor::Default, |(_, part)| part.cursor(false)));
     editor(s, owner, slot, shown, mb_bar(s, owner, slot, m), band_panel(s, owner, slot, m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapped_edges_move_together_and_split_and_unsnap() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = Some(s.project.tracks[1].id);
+        s.add_fx(id, "Multiband");
+        change::<Multiband>(&mut s, id, 0, "Bands", Gesture::Step, |m| {
+            m.bands[0] = DynBand { used: true, low: 100.0, high: 1000.0, ..DynBand::default() };
+            m.bands[1] = DynBand { used: true, low: 1000.0, high: 8000.0, ..DynBand::default() };
+        });
+        change::<Multiband>(&mut s, id, 0, "Move band", Gesture::Step, |m| m.move_edge(0, true, 2000.0));
+        let m = read::<Multiband>(&s, id, 0).unwrap();
+        assert_eq!((m.bands[0].high, m.bands[1].low), (2000.0, 2000.0), "the neighbour follows");
+        act(&mut s, id, 0, 0, "split");
+        let m = read::<Multiband>(&s, id, 0).unwrap();
+        assert_eq!(m.bands.iter().filter(|b| b.used).count(), 3);
+        let k = s.mb_band.unwrap();
+        assert!(m.bands[k].low > m.bands[0].low && m.bands[k].high < m.bands[1].high);
+        act(&mut s, id, 0, 0, "unsnap");
+        let m = read::<Multiband>(&s, id, 0).unwrap();
+        assert!(m.snapped(0, true).is_none(), "a gap is left");
+        act(&mut s, id, 0, 1, "mute");
+        assert!(read::<Multiband>(&s, id, 0).unwrap().bands[1].mute);
+    }
 }

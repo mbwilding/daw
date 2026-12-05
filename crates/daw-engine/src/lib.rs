@@ -14,12 +14,12 @@ mod record;
 mod render;
 mod stream;
 
-pub use analyser::{Analysis, BANDS, average_spectrum, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
+pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
 pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
-pub use processor::{Feed, Lead, LiveMidi, Processor};
+pub use processor::{Captured, Feed, Lead, LiveMidi, Processor};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
 pub use render::{TAIL_SECS, render, render_range, render_stems};
 pub use daw_host;
@@ -59,6 +59,7 @@ pub struct Engine {
     /// Presses of MIDI notes and controllers, for actions bound to them.
     controls: Arc<Mutex<Vec<[u8; 3]>>>,
     midi_rec: rtrb::Consumer<(i64, [u8; 3])>,
+    live_rec: rtrb::Consumer<processor::Captured>,
     midi_taken: Vec<(i64, [u8; 3])>,
     midi_ports: Vec<midir::MidiInputConnection<()>>,
     midi_names: Vec<String>,
@@ -140,8 +141,9 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let places = graph::Places::of(&graph);
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
+    let (live_tx, live_rec) = rtrb::RingBuffer::new(2048);
     let (out_tx, out_rx) = rtrb::RingBuffer::new(4096);
-    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, input: mix_rx, midi_in, midi_rec: rec_tx, midi_out: out_tx };
+    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx };
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
     let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx));
     let engine = Engine {
@@ -165,6 +167,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         midi_in: Arc::new(Mutex::new(midi_tx)),
         controls: Arc::new(Mutex::new(Vec::new())),
         midi_rec,
+        live_rec,
         midi_taken: Vec::new(),
         midi_ports: Vec::new(),
         midi_names: Vec::new(),
@@ -357,7 +360,8 @@ impl Engine {
         let mut latency = |stage: &graph::Stage| match stage {
             graph::Stage::Builtin(fx) => fx.latency(),
             graph::Stage::Plugin { key, bypass: false, .. } => hosted.get_mut(key).map_or(0, |p| p.latency() as usize),
-            graph::Stage::Plugin { .. } | graph::Stage::Instrument(_) => 0,
+            graph::Stage::Instrument(v) => v.latency(),
+            graph::Stage::Plugin { .. } => 0,
         };
         graph::compensate(&mut g, &mut latency);
         self.costs = perf::Costs::of(&g, &mut latency);
@@ -556,6 +560,26 @@ impl Engine {
         }
     }
 
+    /// Start the watched effect's loudness readings again.
+    pub fn reset_watch_loudness(&self) {
+        self.shared.reset_watch.store(true, Ordering::Relaxed);
+    }
+
+    /// Hold the watched effect's loudness readings where they are, or carry on.
+    pub fn pause_watch_loudness(&self, paused: bool) {
+        self.shared.pause_watch.store(paused, Ordering::Relaxed);
+    }
+
+    /// Whether the watched effect's loudness readings start again when playback does.
+    pub fn auto_reset_watch_loudness(&self, on: bool) {
+        self.shared.auto_reset_watch.store(on, Ordering::Relaxed);
+    }
+
+    /// Measure and show the watched effect's spectrum as `s` asks.
+    pub fn set_analyser(&self, s: AnalyserSettings) {
+        self.shared.analyser.store(analyser::pack(s), Ordering::Relaxed);
+    }
+
     /// The loudest peak into the watched effect's detector since this was last asked, linear.
     pub fn watched_input(&self) -> f32 {
         f32::from_bits(self.shared.watch_in.swap(0, Ordering::Relaxed))
@@ -746,6 +770,27 @@ impl Engine {
         }
     }
 
+    /// Capture `track`'s note messages, from MIDI inputs and from the app, with the stream's
+    /// clock, until `None`.
+    pub fn capture_notes(&mut self, track: Option<daw_core::TrackId>) {
+        while self.live_rec.pop().is_ok() {}
+        self.shared.capture_track.store(track.map_or(0, |t| t.0), Ordering::Relaxed);
+    }
+
+    /// About where the stream's clock is now, or `None` before it has started.
+    pub fn clock_now(&self) -> Option<i64> {
+        let (clock, nanos) = self.shared.out_anchor.get()?;
+        let now = self.shared.epoch.elapsed().as_nanos() as i64;
+        Some(clock + ((now - nanos as i64) as f64 * self.sample_rate() / 1e9) as i64)
+    }
+
+    /// The note messages captured since the last call, oldest first, added to `into`.
+    pub fn take_captured(&mut self, into: &mut Vec<processor::Captured>) {
+        while let Ok(c) = self.live_rec.pop() {
+            into.push(c);
+        }
+    }
+
     /// The note ons and offs played since `record_midi(true)`, with their timeline frames.
     pub fn take_midi(&mut self) -> Vec<(i64, [u8; 3])> {
         self.drain_midi();
@@ -923,6 +968,22 @@ mod tests {
         engine.sync(&p, |_| None);
         assert_eq!(engine.builds(), 2, "the oversampler isn't built on the audio thread");
         assert!(engine.latency() > 0, "and its delay is made up for");
+    }
+
+    #[test]
+    fn a_synth_running_at_a_higher_quality_has_its_delay_made_up_for() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        p.tracks.push(t);
+        let (mut engine, _proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.latency(), 0, "drafts run at the output rate");
+        if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
+            s.quality = daw_core::synthesiser::Quality::High;
+        }
+        engine.sync(&p, |_| None);
+        assert!(engine.latency() > 0, "going up and back down takes time, and it's made up for");
     }
 
     #[test]

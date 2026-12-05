@@ -138,30 +138,13 @@ pub fn limit(audio: &mut Vec<f32>, rate: u32, ceiling_db: f32) {
     audio.truncate(len);
 }
 
-/// Error feedback for noise shaping, by [`Shaping`].
-const SHAPES: [&[f32]; 3] = [&[], &[1.0], &[1.623, -0.982, 0.109]];
-
 /// Round to `bits` with triangular dither, its noise shaped by `shaping`; with `mono`, both
 /// sides get the left's.
 pub fn dither(audio: &mut [f32], bits: u8, shaping: Shaping, mono: bool) {
-    let lsb = 2f32.powi(1 - bits as i32);
-    let shape = SHAPES[Shaping::ALL.iter().position(|s| *s == shaping).unwrap_or(0)];
-    let mut errors = [[0.0f32; 3]; 2];
-    let mut seed = 0x9E37_79B9u32;
-    let mut noise = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed as f32 / u32::MAX as f32
-    };
+    let mut d = daw_dsp::Ditherer::new(bits as u32, shaping);
     for f in audio.as_chunks_mut::<2>().0 {
         for (c, s) in f.iter_mut().enumerate().take(if mono { 1 } else { 2 }) {
-            let e = &mut errors[c];
-            let v = *s - shape.iter().zip(e.iter()).map(|(h, e)| h * e).sum::<f32>();
-            let q = (((v + (noise() - noise()) * lsb) / lsb).round() * lsb).clamp(-1.0, 1.0 - lsb);
-            e.rotate_right(1);
-            e[0] = q - v;
-            *s = q;
+            *s = d.tick(c, *s);
         }
         if mono {
             f[1] = f[0];

@@ -175,11 +175,17 @@ pub struct Envelope {
     pub release_curve: f32,
     /// Sustain sits at zero, so it rises from below and falls back below.
     pub neutral: bool,
+    /// Hear only one band of an effect with bands, by its index, when triggered by audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<u8>,
+    /// Play what it hears in place of the effect's output, to set it up by ear.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audition: bool,
 }
 
 impl Default for Envelope {
     fn default() -> Self {
-        Envelope { trigger: Trigger::Input, threshold_db: -24.0, delay_ms: 0.0, attack_ms: 10.0, decay_ms: 200.0, sustain: 0.5, hold_ms: 0.0, release_ms: 300.0, attack_curve: 0.0, decay_curve: -0.5, release_curve: -0.5, neutral: false }
+        Envelope { trigger: Trigger::Input, threshold_db: -24.0, delay_ms: 0.0, attack_ms: 10.0, decay_ms: 200.0, sustain: 0.5, hold_ms: 0.0, release_ms: 300.0, attack_curve: 0.0, decay_curve: -0.5, release_curve: -0.5, neutral: false, band: None, audition: false }
     }
 }
 
@@ -211,11 +217,17 @@ pub struct Follower {
     pub attack_ms: f32,
     pub release_ms: f32,
     pub gain_db: f32,
+    /// Hear only one band of an effect with bands, by its index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<u8>,
+    /// Play what it hears in place of the effect's output, to set it up by ear.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audition: bool,
 }
 
 impl Default for Follower {
     fn default() -> Self {
-        Follower { listen: Listen::Input, transient: false, attack_ms: 5.0, release_ms: 150.0, gain_db: 0.0 }
+        Follower { listen: Listen::Input, transient: false, attack_ms: 5.0, release_ms: 150.0, gain_db: 0.0, band: None, audition: false }
     }
 }
 
@@ -338,6 +350,9 @@ pub struct Slot {
     /// −1 to 1 of the target's whole range.
     pub amount: f32,
     pub on: bool,
+    /// Move the target the other way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invert: bool,
 }
 
 const fn p(name: &'static str, min: f32, max: f32, default: f32, unit: Unit, log: bool) -> Param {
@@ -524,8 +539,26 @@ impl Modulation {
         if self.slots.len() >= SLOTS || source as usize >= self.sources.len() || matches!(target, ModTarget::Source { source: t, .. } if t == source) {
             return None;
         }
-        self.slots.push(Slot { source, output, target, amount: AMOUNT.default, on: true });
+        self.slots.push(Slot { source, output, target, amount: AMOUNT.default, on: true, invert: false });
         Some(self.slots.len() - 1)
+    }
+
+    /// Turn every slot a source feeds the other way.
+    pub fn invert_source(&mut self, source: usize) {
+        self.slots.iter_mut().filter(|s| s.source as usize == source).for_each(|s| s.invert = !s.invert);
+    }
+
+    /// Turn every slot a source feeds on, or off when they all are on.
+    pub fn bypass_source(&mut self, source: usize) {
+        let on = self.slots.iter().filter(|s| s.source as usize == source).all(|s| s.on);
+        self.slots.iter_mut().filter(|s| s.source as usize == source).for_each(|s| s.on = !on);
+    }
+
+    /// Remove every slot a source feeds, keeping the source.
+    pub fn disconnect_source(&mut self, source: usize) {
+        while let Some(k) = self.slots.iter().position(|s| s.source as usize == source) {
+            self.drop_slot(k);
+        }
     }
 
     /// The slots that move `target`, by index.
@@ -575,7 +608,7 @@ mod tests {
         assert_eq!(m.slots.len(), 2);
         assert_eq!(m.slots[1].source, 1);
         m.drop_slot(0);
-        assert_eq!(m.slots, vec![Slot { source: 1, output: 0, target: ModTarget::Param(5), amount: AMOUNT.default, on: true }]);
+        assert_eq!(m.slots, vec![Slot { source: 1, output: 0, target: ModTarget::Param(5), amount: AMOUNT.default, on: true, invert: false }]);
     }
 
     #[test]
@@ -586,5 +619,22 @@ mod tests {
         m.connect(1, 1, ModTarget::Param(0));
         let text = crate::yaml::to_string(&m).unwrap();
         assert_eq!(serde_yaml_ng::from_str::<Modulation>(&text).unwrap(), m);
+    }
+
+    #[test]
+    fn a_sources_slots_change_and_go_together() {
+        let mut m = Modulation::default();
+        let a = m.add(SourceKind::new("LFO").unwrap()).unwrap();
+        let b = m.add(SourceKind::new("LFO").unwrap()).unwrap();
+        m.connect(a, 0, ModTarget::Param(0));
+        let kept = m.connect(b, 0, ModTarget::Param(1)).unwrap();
+        m.connect(a, 0, ModTarget::Param(2));
+        m.connect(b, 0, ModTarget::Amount(2));
+        m.bypass_source(a);
+        assert_eq!(m.slots.iter().filter(|s| !s.on).count(), 2);
+        m.disconnect_source(a);
+        assert_eq!(m.slots.len(), 1, "the slot moving a dropped slot's amount goes too");
+        assert_eq!(m.slots[0].target, ModTarget::Param(1));
+        assert_eq!(kept, 1);
     }
 }

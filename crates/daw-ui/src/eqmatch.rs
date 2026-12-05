@@ -1,16 +1,27 @@
-//! EQ match: a track's sound before its EQ and a reference track's sound are rendered on a
-//! thread, and bells are added to the EQ so the first comes out shaped like the second.
+//! EQ match: a track's sound before its EQ and a reference track's sound, or an audio file,
+//! are rendered on a thread, and bells are added to the EQ so the first comes out shaped like
+//! the second.
 
 use crate::app::State;
 use crate::kit::Gesture;
 use daw_core::fx::{Builtin, EQ_BANDS, Eq, EqBand};
 use daw_core::{Project, TrackId};
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
 /// The most of each track listened to, from its first item.
 const LISTEN_SECS: f64 = 90.0;
-/// The most bands one match adds.
-const MOST: usize = 8;
+/// The most bands one match adds unless asked for more or fewer.
+pub const MOST: usize = 8;
+/// The band counts a match can be asked for, from the main shape to the smallest differences.
+pub const DETAIL: [usize; 4] = [4, 8, 12, 16];
+
+/// What an EQ match makes the sound like.
+#[derive(Clone, Debug)]
+pub enum MatchReference {
+    Track(TrackId),
+    File(PathBuf),
+}
 
 pub struct Matching {
     pub track: TrackId,
@@ -20,24 +31,31 @@ pub struct Matching {
 }
 
 impl State {
-    /// Start matching the EQ in `slot` of track `id` to the sound of track `reference`.
-    pub fn eq_match(&mut self, id: TrackId, slot: usize, reference: TrackId) -> Result<(), String> {
+    /// Start matching the EQ in `slot` of track `id` to the sound of `reference`, adding up to
+    /// `bands` bands ([`MOST`] when not given).
+    pub fn eq_match(&mut self, id: TrackId, slot: usize, reference: MatchReference, bands: Option<usize>) -> Result<(), String> {
         if self.matching.is_some() {
             return Err("An EQ is already matching".into());
         }
-        if id == reference {
+        if matches!(reference, MatchReference::Track(r) if r == id) {
             return Err("Pick another track to match".into());
         }
         let Some(Builtin::Eq(eq)) = self.chain(Some(id)).get(slot).and_then(|f| f.builtin) else { return Err("That effect isn't an EQ".into()) };
-        let free = eq.bands.iter().filter(|b| !b.used).count().min(MOST);
+        let free = eq.bands.iter().filter(|b| !b.used).count().min(bands.unwrap_or(MOST).max(1));
         if free == 0 {
             return Err(format!("The EQ has all {EQ_BANDS} bands in use"));
         }
         self.capture_plugins();
         let mine = crate::freeze::alone_upto(&self.project, id, slot)?;
-        let theirs = daw_core::freeze::alone(&self.project, reference)?;
-        let name = self.project.track(reference).map_or(String::new(), |t| t.name.clone());
-        let clips = self.clips_for([&mine.0, &theirs.0]).map_err(|p| format!("{} is still loading; match again once it's ready", p[0].display()))?;
+        let (theirs, name) = match &reference {
+            MatchReference::Track(r) => (Some(daw_core::freeze::alone(&self.project, *r)?), self.project.track(*r).map_or(String::new(), |t| t.name.clone())),
+            MatchReference::File(path) => (None, path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())),
+        };
+        let file = match reference {
+            MatchReference::File(path) => Some(path),
+            MatchReference::Track(_) => None,
+        };
+        let clips = self.clips_for(std::iter::once(&mine.0).chain(theirs.as_ref().map(|t| &t.0))).map_err(|p| format!("{} is still loading; match again once it's ready", p[0].display()))?;
         let (catalog, rate) = (self.catalog.clone(), self.media.rate());
         let done = self.on_thread("eq-match", move || {
             let freqs = daw_dsp::eqmatch::freqs();
@@ -45,7 +63,17 @@ impl State {
                 let out = daw_engine::render_range(p, rate, &catalog, |path| clips.get(path).cloned(), (*start, end.min(start + LISTEN_SECS)), 0.0, |_| {});
                 daw_engine::average_spectrum(&out, rate, &freqs)
             };
-            let (from, to) = (spectrum(&mine), spectrum(&theirs));
+            let from = spectrum(&mine);
+            let to = match (&theirs, &file) {
+                (Some(t), _) => spectrum(t),
+                (None, Some(path)) => {
+                    let clip = daw_media::decode(path, rate).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+                    let mut out = vec![0.0f32; 2 * clip.frames().min((LISTEN_SECS * rate as f64) as usize)];
+                    clip.read(0, &mut out);
+                    daw_engine::average_spectrum(&out, rate, &freqs)
+                }
+                (None, None) => return Err("Nothing to match".to_string()),
+            };
             if from.iter().chain(&to).all(|v| *v < -150.0) {
                 Err("There's no sound to match".to_string())
             } else {
@@ -107,9 +135,9 @@ mod tests {
         crate::demo::items(&mut s);
         let (bass, drums) = (s.project.tracks[1].id, s.project.tracks[0].id);
         s.add_fx(Some(bass), "EQ");
-        assert!(s.eq_match(bass, 0, bass).is_err(), "not with itself");
-        s.eq_match(bass, 0, drums).unwrap();
-        assert!(s.eq_match(bass, 0, drums).is_err(), "one at a time");
+        assert!(s.eq_match(bass, 0, MatchReference::Track(bass), None).is_err(), "not with itself");
+        s.eq_match(bass, 0, MatchReference::Track(drums), Some(4)).unwrap();
+        assert!(s.eq_match(bass, 0, MatchReference::Track(drums), None).is_err(), "one at a time");
         let started = std::time::Instant::now();
         while !s.eq_match_poll() {
             assert!(started.elapsed().as_secs() < 60, "the match finishes");
@@ -117,7 +145,7 @@ mod tests {
         }
         let Some(Builtin::Eq(e)) = s.chain(Some(bass))[0].builtin else { panic!() };
         let used = e.bands.iter().filter(|b| b.used).count();
-        assert!(used > 0 && used <= MOST, "{used} bands, {:?}", s.notice);
+        assert!(used > 0 && used <= 4, "{used} bands, as many as asked at most, {:?}", s.notice);
         s.undo();
         let Some(Builtin::Eq(e)) = s.chain(Some(bass))[0].builtin else { panic!() };
         assert!(e.bands.iter().all(|b| !b.used), "a match undoes in one step");

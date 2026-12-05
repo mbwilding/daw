@@ -32,6 +32,15 @@ pub struct LiveMidi {
     pub message: [u8; 3],
 }
 
+/// A note message captured for a track, at the stream's clock; `live` when it came from a MIDI
+/// input rather than the app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Captured {
+    pub clock: i64,
+    pub live: bool,
+    pub message: [u8; 3],
+}
+
 /// Anything the audio thread lets go of, sent back to be dropped elsewhere.
 pub enum Garbage {
     Graph(#[allow(dead_code)] Box<Graph>),
@@ -91,6 +100,9 @@ pub(crate) struct Shared {
     pub starved: AtomicU64,
     /// Keep live MIDI played while rolling, for recording.
     pub midi_recording: AtomicBool,
+    /// The track whose note messages are captured with the stream's clock, live ones and its
+    /// own, or 0 for none.
+    pub capture_track: AtomicU64,
     pub epoch: Instant,
     /// The output clock against `epoch`: frames processed, and when the first of the latest
     /// buffer plays, in nanoseconds.
@@ -105,6 +117,14 @@ pub(crate) struct Shared {
     pub watch_in: AtomicU32,
     /// The watched effect's modulation sources' outputs as f32 bits, two to a source.
     pub mod_out: [AtomicU32; 2 * daw_core::modulation::SOURCES],
+    /// Start the watched effect's loudness readings again, now, or whenever playback starts;
+    /// or hold them where they are.
+    pub reset_watch: AtomicBool,
+    pub auto_reset_watch: AtomicBool,
+    pub pause_watch: AtomicBool,
+    /// Packed analyser settings: which of the watched effect's signals to send and how the
+    /// analyser measures them.
+    pub analyser: AtomicU32,
 }
 
 /// Packs a watched effect: the track's position (`None` for the master) and the chain slot.
@@ -138,6 +158,7 @@ impl Shared {
             reopen: AtomicBool::new(false),
             starved: AtomicU64::new(0),
             midi_recording: AtomicBool::new(false),
+            capture_track: AtomicU64::new(0),
             epoch: Instant::now(),
             out_anchor: Anchor::default(),
             watch: AtomicU64::new(0),
@@ -145,6 +166,10 @@ impl Shared {
             change_count: AtomicU32::new(0),
             watch_in: AtomicU32::new(0),
             mod_out: Default::default(),
+            reset_watch: AtomicBool::new(false),
+            auto_reset_watch: AtomicBool::new(false),
+            pause_watch: AtomicBool::new(false),
+            analyser: AtomicU32::new(crate::analyser::packed_default()),
         })
     }
 }
@@ -233,6 +258,15 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
         if watch == node | *k as u64 {
             let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
             shared.watch_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
+            let (pre, keyed) = crate::analyser::wants(shared.analyser.load(Ordering::Relaxed));
+            if let Some(taps) = taps.as_mut() {
+                if pre {
+                    tap(taps, crate::analyser::PRE, buf);
+                }
+                if let Some(key) = key.filter(|_| keyed) {
+                    tap(taps, crate::analyser::KEY, key);
+                }
+            }
         }
         let began = Instant::now();
         let fx = match stage {
@@ -245,7 +279,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
                 None
             }
             crate::graph::Stage::Instrument(v) => {
-                v.set_tempo(ctx.bpm);
+                v.set_transport(ctx);
                 let mut at = 0;
                 for e in events {
                     let k = (e.frame as usize * 2).min(buf.len());
@@ -265,7 +299,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
             continue;
         }
         if let Some(taps) = taps.as_mut() {
-            crate::record::push(taps, buf.len(), buf.iter().copied());
+            tap(taps, crate::analyser::POST, buf);
         }
         if let Some(out) = fx.as_ref().and_then(|f| f.mod_outputs()) {
             for (slot, v) in shared.mod_out.iter().zip(out.iter().flatten()) {
@@ -278,6 +312,11 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
         }
         shared.change_count.store(count as u32, Ordering::Relaxed);
     }
+}
+
+/// Send a block of the watched effect's signal to the analyser, tagged with what it is.
+fn tap(taps: &mut rtrb::Producer<f32>, tag: f32, buf: &[f32]) {
+    crate::record::push(taps, buf.len() + 2, [tag, (buf.len() / 2) as f32].into_iter().chain(buf.iter().copied()));
 }
 
 /// A slice handed to the pool's threads, each taking different elements.
@@ -392,6 +431,7 @@ pub(crate) struct Ports {
     pub input: rtrb::Consumer<f32>,
     pub midi_in: rtrb::Consumer<LiveMidi>,
     pub midi_rec: rtrb::Producer<(i64, [u8; 3])>,
+    pub live_rec: rtrb::Producer<Captured>,
     pub midi_out: rtrb::Producer<OutMidi>,
 }
 
@@ -433,6 +473,7 @@ pub struct Processor {
     rendered_from: i64,
     midi_in: rtrb::Consumer<LiveMidi>,
     midi_rec: rtrb::Producer<(i64, [u8; 3])>,
+    live_rec: rtrb::Producer<Captured>,
     midi_out: rtrb::Producer<OutMidi>,
     /// Frames processed since the stream started.
     clock: i64,
@@ -451,7 +492,7 @@ pub struct Processor {
 
 impl Processor {
     pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
-        let Ports { commands, garbage, feed, taps, watch_taps, input, midi_in, midi_rec, midi_out } = ports;
+        let Ports { commands, garbage, feed, taps, watch_taps, input, midi_in, midi_rec, live_rec, midi_out } = ports;
         Self {
             graph,
             spare: None,
@@ -484,6 +525,7 @@ impl Processor {
             rendered_from: 0,
             midi_in,
             midi_rec,
+            live_rec,
             midi_out,
             clock: 0,
             out_delay: 0,
@@ -599,8 +641,12 @@ impl Processor {
 
     fn live_midi(&mut self) {
         let record = self.playing && self.shared.midi_recording.load(Ordering::Relaxed);
+        let capture = self.shared.capture_track.load(Ordering::Relaxed);
         while let Ok(m) = self.midi_in.pop() {
             let kind = m.message[0] & 0xF0;
+            if capture != 0 && (m.track == 0 || m.track == capture) && matches!(kind, 0x80 | 0x90) {
+                let _ = self.live_rec.push(Captured { clock: self.clock, live: m.track == 0, message: m.message });
+            }
             if record && m.track == 0 && matches!(kind, 0x80 | 0x90 | 0xB0 | 0xD0 | 0xE0) {
                 let _ = self.midi_rec.push((self.pos, m.message));
             }

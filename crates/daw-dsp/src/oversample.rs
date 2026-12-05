@@ -151,6 +151,11 @@ impl Oversampler {
         &mut self.buf
     }
 
+    /// The frames at the higher rate to fill directly, for sound made there, before `down`.
+    pub fn high(&mut self) -> &mut [[f32; 2]] {
+        &mut self.buf
+    }
+
     /// The frames `up` gave, worked on, brought back down to one.
     pub fn down(&mut self) -> [f32; 2] {
         if let Some(pad) = self.pad.as_mut() {

@@ -213,6 +213,38 @@ mod tests {
     }
 
     #[test]
+    fn the_wavetable_tool_draws_a_table_the_oscillator_plays() {
+        let mut s = State::new();
+        let dir = std::env::temp_dir().join(format!("daw-wt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.path = Some(dir.join("song.daw"));
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id;
+        s.add_instrument(id, "Synthesiser");
+        let steps = json!([
+            { "do": "formula", "text": "sin(pi*x*(1+z*3))" },
+            { "do": "menu", "menu": "all", "item": "normalise" },
+            { "do": "menu", "menu": "frames", "item": "reduce" },
+            { "do": "export", "path": dir.join("out.wav").display().to_string() },
+        ]);
+        let (err, text) = call(&mut s, "synth_wavetable", json!({ "track": id.0, "osc": 1, "steps": steps }));
+        assert!(!err, "{text}");
+        assert!(text.contains("\"frames\": 32"), "{text}");
+        let syn = s.synthesiser(crate::views::instrument::Inst { track: id, slot: 0 }).unwrap();
+        assert_eq!(syn.oscs[1].cycle, Some(2048));
+        let file = syn.audio[1].clone().unwrap();
+        assert!(file.starts_with(dir.join("Wavetables")) && file.exists());
+        assert_eq!(std::fs::metadata(dir.join("out.wav")).unwrap().len(), std::fs::metadata(&file).unwrap().len());
+        assert!(s.wt_editor.is_none());
+
+        let (err, text) = call(&mut s, "synth_wavetable", json!({ "track": id.0, "osc": 1, "steps": [{ "do": "menu", "menu": "all", "item": "nope" }] }));
+        assert!(err && text.contains("s-peak"), "{text}");
+        let (err, text) = call(&mut s, "synth_wavetable", json!({ "track": id.0, "osc": 0, "steps": [{ "do": "formula", "text": "sin(" }] }));
+        assert!(err && text.starts_with("step 0"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_session_drives_the_project() {
         let mut s = State::new();
         let init = ask(&mut s, 1, "initialize", json!({ "protocolVersion": "2025-03-26" }));

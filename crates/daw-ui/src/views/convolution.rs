@@ -2,10 +2,11 @@
 //! it comes from, and its mix, predelay, cuts and width. Drag across for predelay, up and down
 //! for mix.
 
-use super::fxkit::{self, ModDrops, bar, controls, editor, grab, knob_group, read, well};
+use super::fxkit::{self, ModDrops, bar, change, controls, editor, grab, knob_group, picker, read, toggle, well};
 use crate::app::State;
+use crate::kit::Gesture;
 use crate::theme::*;
-use daw_core::fx::{Builtin, Convolution};
+use daw_core::fx::{Builtin, Convolution, Impulse};
 use daw_core::{Edit, TrackId};
 use rune_ui::{Cursor, Drag, El, Shape, Tx, canvas, col, text};
 use std::path::Path;
@@ -65,6 +66,18 @@ impl State {
         self.notice = Some(format!("Playing through {}", file_name(path)));
         Ok(())
     }
+
+    /// Play the convolution in `slot` through a built-in response, dropping any file. One undo step.
+    pub fn use_builtin_impulse(&mut self, owner: Option<TrackId>, slot: usize, kind: Impulse) {
+        let mut fx = self.chain(owner).to_vec();
+        let Some(f) = fx.get_mut(slot) else { return };
+        let Some(Builtin::Convolution(c)) = f.builtin.as_mut() else { return };
+        c.impulse = kind;
+        f.impulse = None;
+        if let Err(e) = self.try_edit("Built-in impulse", Edit::SetFx { owner, fx }) {
+            self.notice = Some(e.to_string());
+        }
+    }
 }
 
 fn pick(s: &mut State, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
@@ -78,7 +91,7 @@ fn pick(s: &mut State, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     });
 }
 
-const HINT: &str = "Drag across for predelay, up and down for mix · load an impulse response, a recording of a space's echo, to play the sound through it";
+const HINT: &str = "Drag across for predelay, up and down for mix · load an impulse response, a recording of a space's echo, or pick a built-in one to play the sound through it";
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, c: &Convolution) -> El {
     let [w, _] = s.lives.fx_size.get();
@@ -95,8 +108,8 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, c: &Convolution) -> 
             .size(w, h)
             .center()
             .gap(4.0)
-            .child(text("No impulse response").font(NAME).color(TEXT_2()))
-            .child(text("Load a recording of a space's echo to play the sound through it").font(SMALL).color(FAINT()))
+            .child(text(format!("Built-in {}", c.impulse.name().to_lowercase())).font(NAME).color(TEXT_2()))
+            .child(text("Load a recording of a space's echo to play the sound through that instead").font(SMALL).color(FAINT()))
     });
     let shown = well("fx-display", h)
         .grow(1.0)
@@ -109,9 +122,19 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, c: &Convolution) -> 
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drag", hit, apply))
         .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Mix"));
     let load = fxkit::action(&format!("conv-load-{slot}"), "Load IR…", "Choose an impulse response file to play the sound through", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick(s, tx, owner, slot));
+    let builtin = picker(&format!("conv-impulse-{slot}"), &Impulse::ALL, Impulse::name, c.impulse, Some(CYAN()), move |s: &mut State, v| s.use_builtin_impulse(owner, slot, v));
+    let sync = toggle(&format!("conv-sync-{slot}"), "Sync", c.predelay_sync, CYAN(), "Predelay follows the tempo", move |s: &mut State| change::<Convolution>(s, owner, slot, "Predelay sync", Gesture::Step, |c| c.predelay_sync = !c.predelay_sync));
+    let min = toggle(&format!("conv-min-{slot}"), "Minimum phase", c.min_phase, CYAN(), "Move the response's energy to its start, keeping its tone, for a tighter attack", move |s: &mut State| {
+        change::<Convolution>(s, owner, slot, "Minimum phase", Gesture::Step, |c| c.min_phase = !c.min_phase)
+    });
     let b = Builtin::Convolution(*c);
-    let cards = controls([knob_group("Space", owner, slot, &b, [0, 1, 4]), knob_group("Tone", owner, slot, &b, [2, 3]), knob_group("Gain", owner, slot, &b, [6, 5])]);
-    editor(s, owner, slot, shown, bar([load], []), cards)
+    let cards = controls([
+        knob_group("Space", owner, slot, &b, [0, if c.predelay_sync { 7 } else { 1 }, 4]),
+        knob_group("Shape", owner, slot, &b, [8, 10, 11, 12]),
+        knob_group("Tone", owner, slot, &b, [9, 2, 3]),
+        knob_group("Gain", owner, slot, &b, [13, 6, 5]),
+    ]);
+    editor(s, owner, slot, shown, bar([load, builtin, sync, min], []), cards)
 }
 
 #[cfg(test)]

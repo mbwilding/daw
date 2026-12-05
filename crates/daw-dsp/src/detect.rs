@@ -160,6 +160,41 @@ impl KeyFilter {
     }
 }
 
+/// High and low cuts on what a detector hears, each an eighth order Butterworth, 48 dB per
+/// octave. A cut at the edge of the range is off.
+#[derive(Clone, Copy, Default)]
+pub struct SteepKey {
+    low: [Biquad; 4],
+    high: [Biquad; 4],
+}
+
+impl SteepKey {
+    pub fn set(&mut self, low_hz: f32, high_hz: f32, rate: f32) {
+        for (k, (low, high)) in self.low.iter_mut().zip(&mut self.high).enumerate() {
+            let q = 1.0 / (2.0 * (std::f32::consts::PI * (2 * k + 1) as f32 / 16.0).cos());
+            if low_hz > 15.0 {
+                low.set(Shape::HighPass, low_hz, q, 0.0, rate);
+            } else {
+                *low = Biquad::default();
+            }
+            if high_hz < 20_000.0 && high_hz < rate * 0.45 {
+                high.set(Shape::LowPass, high_hz, q, 0.0, rate);
+            } else {
+                *high = Biquad::default();
+            }
+        }
+    }
+
+    #[inline]
+    pub fn run(&mut self, f: [f32; 2]) -> [f32; 2] {
+        let mut out = f;
+        for b in self.low.iter_mut().chain(self.high.iter_mut()).filter(|b| b.active) {
+            out = [b.tick(0, out[0]), b.tick(1, out[1])];
+        }
+        out
+    }
+}
+
 /// The level of each channel in dB from its peaks or, with `rms`, an average over a window,
 /// with `link` sharing the louder channel's level between both.
 #[derive(Clone, Copy, Default)]
@@ -418,6 +453,27 @@ mod tests {
             }
         }
         assert!(most < 0.01, "a low cut at 1 kHz takes 50 Hz out of the key: {most}");
+    }
+
+    #[test]
+    fn the_steep_key_falls_48_db_an_octave() {
+        let through = |hz: f32| {
+            let mut k = SteepKey::default();
+            k.set(1000.0, 30_000.0, RATE);
+            let mut most = 0.0f32;
+            for i in 0..48_000 {
+                let s = (std::f32::consts::TAU * hz * i as f32 / RATE).sin();
+                if i > 24_000 {
+                    most = most.max(k.run([s, s])[0].abs());
+                } else {
+                    k.run([s, s]);
+                }
+            }
+            to_db(most)
+        };
+        let octave_down = through(500.0);
+        assert!((octave_down + 48.0).abs() < 3.0, "an octave under the cut is about 48 dB down: {octave_down}");
+        assert!(through(4000.0).abs() < 0.5, "above it passes");
     }
 
     #[test]

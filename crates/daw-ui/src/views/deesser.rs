@@ -43,7 +43,7 @@ fn deess_bar(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El 
 
 fn controls_for(owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let b = Builtin::DeEsser(*d);
-    controls([knob_group("Detection", owner, slot, &b, [0, 1, 2, 3]), knob_group("Timing", owner, slot, &b, [4, 6, 5])])
+    controls([knob_group("Detection", owner, slot, &b, [0, 1, 2, 3]), knob_group("Timing", owner, slot, &b, [4, 6, 5]), knob_group("Gain", owner, slot, &b, [7, 8])])
 }
 
 const HINT: &str = "Drag the band to move it, down to let it turn down further, its edges to resize · scroll to widen, Ctrl for threshold, Alt for range · hold Alt to hear what it takes out · arrows move it";
@@ -101,14 +101,20 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
     true
 }
 
+/// The gap between the band display and the history beside it.
+const GAP: f32 = 8.0;
+
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
-    let [w, _] = s.lives.fx_size.get();
+    let [full, _] = s.lives.fx_size.get();
     let h = fxkit::display_h(s);
+    let hw = (h * 1.6).floor().min(full * 0.4);
+    let w = (full - hw - GAP).max(120.0);
     let (lo, hi) = (freq_x(d.low_hz, w), freq_x(d.high_hz, w));
     let mut layers: Vec<El> = change_bars(s, 0, lo, hi, h, AMBER()).into();
     let region = region_shape(Shape::new(), d.low_hz, d.high_hz, change_y(-d.range_db, h), AMBER(), true, [w, h]);
     layers.push(canvas(region.view_box(w, h)).absolute(0.0, 0.0).size(w, h));
-    let shown = display(s, "fx-display", [w, h], CHANGE_DB, 6.0, layers)
+    let shown = display(s, "deess-band", [w, h], CHANGE_DB, 6.0, layers)
+        .w(w)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
         .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Threshold"))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
@@ -119,6 +125,8 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let shown = crate::cursor::hover(shown, "deesser", move |s, p| {
         read::<DeEsser>(s, owner, slot).and_then(|d| region_hit(d.low_hz, d.high_hz, p.x, p.w)).map_or(Cursor::Default, |part| part.cursor(false))
     });
+    let history = super::dynamics::history_in(s, &Builtin::DeEsser(*d), owner, slot, "deess-history", hw).w(hw);
+    let shown = rune_ui::row().key("fx-display").w_full().h(h).gap(GAP).child(shown).child(history);
     editor(s, owner, slot, shown, deess_bar(s, owner, slot, d), controls_for(owner, slot, d))
 }
 

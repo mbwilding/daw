@@ -197,13 +197,24 @@ pub struct EchoFilter {
     pub gain_db: f32,
     /// Resonance for the pass shapes, width for the others.
     pub q: f32,
-    /// Which side it works on: −1 the left only, 1 the right only.
+    /// Spreads the frequency between the sides: below zero the left is lower and the right
+    /// higher, by up to two octaves each.
     pub pan: f32,
+    /// dB per octave for the pass shapes: 6, 12 or 24.
+    #[serde(default = "twelve")]
+    pub slope: u8,
 }
+
+fn twelve() -> u8 {
+    12
+}
+
+/// The slopes a pass filter can take, in dB per octave.
+pub const SLOPES: [u8; 3] = [6, 12, 24];
 
 impl Default for EchoFilter {
     fn default() -> Self {
-        EchoFilter { used: false, on: true, shape: EchoShape::LowPass, style: FilterStyle::Smooth, freq: 6000.0, gain_db: 0.0, q: 0.707, pan: 0.0 }
+        EchoFilter { used: false, on: true, shape: EchoShape::LowPass, style: FilterStyle::Smooth, freq: 6000.0, gain_db: 0.0, q: 0.707, pan: 0.0, slope: 12 }
     }
 }
 
@@ -239,8 +250,8 @@ pub struct Delay {
     pub start_right: bool,
     pub invert_left: bool,
     pub invert_right: bool,
-    /// Hold what is in the loop, taking nothing new.
-    pub freeze: bool,
+    /// Hold what is in the loop, taking nothing new, at half or more: a dial so it can be modulated.
+    pub freeze: f32,
     pub width: f32,
     pub mix: f32,
     pub input_db: f32,
@@ -265,6 +276,64 @@ pub struct Delay {
     #[serde(with = "placed", default = "first_filter")]
     #[schemars(with = "Vec<placed::Placed<EchoFilter>>")]
     pub filters: [EchoFilter; FILTERS],
+    /// The right line follows the left's time, by the spread. Off, it has its own.
+    #[serde(default = "crate::serde_util::yes")]
+    pub link: bool,
+    #[serde(default = "three_sixteenths")]
+    pub beats_right: f32,
+    #[serde(default = "time_right")]
+    pub time_ms_right: f32,
+    #[serde(default = "crate::serde_util::one::<f32>")]
+    pub offset_right: f32,
+    /// Mono, in series: the left line plays once with no feedback, then the right repeats it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tap_delay: bool,
+    /// Read the lines between samples by a cubic rather than a straight line.
+    #[serde(default = "crate::serde_util::yes")]
+    pub high_quality: bool,
+    /// The wet signal's level and balance, before the output.
+    #[serde(default)]
+    pub wet_db: f32,
+    #[serde(default)]
+    pub wet_pan: f32,
+    /// The main echo among the taps: its level, pan and whether it plays.
+    #[serde(default)]
+    pub main_db: f32,
+    #[serde(default)]
+    pub main_pan: f32,
+    #[serde(default = "crate::serde_util::yes")]
+    pub main_on: bool,
+    /// Balance into the lines and out of them. The input and output levels act on the wet
+    /// signal only.
+    #[serde(default)]
+    pub input_pan: f32,
+    #[serde(default)]
+    pub output_pan: f32,
+    /// The lines carry mid and side rather than left and right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mid_side: bool,
+    /// Quieten a loop that rings by itself once the input has been silent a while.
+    #[serde(default = "crate::serde_util::yes")]
+    pub auto_mute: bool,
+    /// Each loop effect switched on apart from its amount.
+    #[serde(default = "crate::serde_util::yes")]
+    pub drive_on: bool,
+    #[serde(default = "crate::serde_util::yes")]
+    pub lofi_on: bool,
+    #[serde(default = "crate::serde_util::yes")]
+    pub diffuse_on: bool,
+    #[serde(default = "crate::serde_util::yes")]
+    pub dynamics_on: bool,
+    #[serde(default = "crate::serde_util::yes")]
+    pub pitch_on: bool,
+}
+
+fn three_sixteenths() -> f32 {
+    0.75
+}
+
+fn time_right() -> f32 {
+    375.0
 }
 
 fn no_taps() -> [Tap; TAPS] {
@@ -293,7 +362,7 @@ impl Default for Delay {
             start_right: false,
             invert_left: false,
             invert_right: false,
-            freeze: false,
+            freeze: 0.0,
             width: 1.0,
             mix: 0.25,
             input_db: 0.0,
@@ -308,16 +377,51 @@ impl Default for Delay {
             routing: Routing::Serial,
             taps: [Tap::default(); TAPS],
             filters: first_filter(),
+            link: true,
+            beats_right: three_sixteenths(),
+            time_ms_right: time_right(),
+            offset_right: 1.0,
+            tap_delay: false,
+            high_quality: true,
+            wet_db: 0.0,
+            wet_pan: 0.0,
+            main_db: 0.0,
+            main_pan: 0.0,
+            main_on: true,
+            input_pan: 0.0,
+            output_pan: 0.0,
+            mid_side: false,
+            auto_mute: true,
+            drive_on: true,
+            lofi_on: true,
+            diffuse_on: true,
+            dynamics_on: true,
+            pitch_on: true,
         }
     }
 }
 
 impl Delay {
-    /// The left and right lines' times in seconds at `bpm`.
+    pub fn frozen(&self) -> bool {
+        self.freeze >= 0.5
+    }
+
+    /// Whether the pitch shifter is working.
+    pub fn pitched(&self) -> bool {
+        self.pitch_on && self.pitch.abs() > 1e-3
+    }
+
+    /// The left and right lines' times in seconds at `bpm`, at least 45 ms while pitched.
     pub fn seconds(&self, bpm: f32) -> [f32; 2] {
+        let shortest = if self.pitched() { 0.045 } else { 0.005 };
         let left = if self.sync { self.beats * self.offset * 60.0 / bpm.max(1.0) } else { self.time_ms * 0.001 };
-        let left = left.clamp(0.005, LONGEST);
-        [left, (left * self.spread).clamp(0.005, LONGEST)]
+        let left = left.clamp(shortest, LONGEST);
+        let right = match (self.link, self.sync) {
+            (true, _) => left * self.spread,
+            (false, true) => self.beats_right * self.offset_right * 60.0 / bpm.max(1.0),
+            (false, false) => self.time_ms_right * 0.001,
+        };
+        [left, right.clamp(shortest, LONGEST)]
     }
 
     /// The first unused tap, placed at `time`.
@@ -344,7 +448,7 @@ impl Delay {
     }
 }
 
-const BASE: [Param; 16] = [
+const BASE: [Param; 26] = [
     p("Time", 0.0625, 16.0, 0.75, Unit::Beats, true),
     p("Time ms", 5.0, 4000.0, 375.0, Unit::Ms, true),
     p("Offset", 0.5, 2.0, 1.0, Unit::Percent, false),
@@ -361,6 +465,16 @@ const BASE: [Param; 16] = [
     p("Pitch", -12.0, 12.0, 0.0, Unit::Plain, false),
     p("Input", -36.0, 36.0, 0.0, Unit::Db, false),
     p("Output", -36.0, 36.0, 0.0, Unit::Db, false),
+    p("Right time", 0.0625, 16.0, 0.75, Unit::Beats, true),
+    p("Right time ms", 5.0, 4000.0, 375.0, Unit::Ms, true),
+    p("Right offset", 0.5, 2.0, 1.0, Unit::Percent, false),
+    p("Freeze", 0.0, 1.0, 0.0, Unit::Plain, false),
+    p("Wet", -36.0, 12.0, 0.0, Unit::Db, false),
+    p("Wet pan", -1.0, 1.0, 0.0, Unit::Plain, false),
+    p("Main level", -60.0, 6.0, 0.0, Unit::Db, false),
+    p("Main pan", -1.0, 1.0, 0.0, Unit::Plain, false),
+    p("Input pan", -1.0, 1.0, 0.0, Unit::Plain, false),
+    p("Output pan", -1.0, 1.0, 0.0, Unit::Plain, false),
 ];
 const TAP: [Param; 3] = [p("Time", 0.0, 1.0, 0.5, Unit::Percent, false), p("Level", -60.0, 6.0, -6.0, Unit::Db, false), p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false)];
 const FILTER: [Param; 4] = [p("Freq", 20.0, 20_000.0, 6000.0, Unit::Hz, true), p("Gain", -24.0, 24.0, 0.0, Unit::Db, false), p("Q", 0.1, 18.0, 0.707, Unit::Plain, true), p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false)];
@@ -397,6 +511,16 @@ impl Delay {
                     r!(d.pitch),
                     r!(d.input_db),
                     r!(d.output_db),
+                    r!(d.beats_right),
+                    r!(d.time_ms_right),
+                    r!(d.offset_right),
+                    r!(d.freeze),
+                    r!(d.wet_db),
+                    r!(d.wet_pan),
+                    r!(d.main_db),
+                    r!(d.main_pan),
+                    r!(d.input_pan),
+                    r!(d.output_pan),
                 ]
                 .into_iter()
                 .nth(i);

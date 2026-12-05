@@ -638,14 +638,78 @@ fn hz_label(f: f32) -> String {
 
 thread_local! {
     static SPECTRUM: ShaderSpec = ShaderSpec::new(include_str!("spectrum.wgsl"));
+    static SPECTRUM_PRE: ShaderSpec = ShaderSpec::new(tinted([0.55, 0.58, 0.66], [0.66, 0.68, 0.74]));
+    static SPECTRUM_KEY: ShaderSpec = ShaderSpec::new(tinted([1.0, 0.42, 0.40], [1.0, 0.55, 0.50]));
+}
+
+/// The spectrum shader in other colours, low to high.
+fn tinted(low: [f32; 3], high: [f32; 3]) -> String {
+    let rgb = |c: [f32; 3]| format!("vec3<f32>({:.2}, {:.2}, {:.2})", c[0], c[1], c[2]);
+    include_str!("spectrum.wgsl").replace("vec3<f32>(0.42, 0.50, 1.00)", &rgb(low)).replace("vec3<f32>(0.36, 0.92, 1.00)", &rgb(high))
+}
+
+const ANALYSER_RANGES: [&str; 3] = ["60 dB", "90 dB", "120 dB"];
+const ANALYSER_RESOLUTIONS: [&str; 4] = ["Low", "Medium", "High", "Maximum"];
+const ANALYSER_SPEEDS: [&str; 5] = ["Very slow", "Slow", "Medium", "Fast", "Very fast"];
+const ANALYSER_TILTS: [&str; 5] = ["0 dB/oct", "1.5 dB/oct", "3 dB/oct", "4.5 dB/oct", "6 dB/oct"];
+
+/// The analyser's settings, as a menu in an effect's bar: which signals it shows, its range,
+/// resolution, speed and tilt, and freezing it.
+pub fn analyser_menu(s: &State, keyed: bool) -> El {
+    let a = s.analyser;
+    let pick = |names: &'static [&'static str], what: &str, at: u8| PopupMenu::picker(names.iter().enumerate().map(|(i, v)| (format!("{what}:{i}"), *v)), &format!("{what}:{at}"));
+    let label = if a.freeze { "Analyser (frozen)" } else { "Analyser" };
+    let face = action("fx-analyser", label, "What the analyser shows and how", 96.0);
+    crate::kit::on_menu(
+        face,
+        "fx-analyser",
+        move |s: &State| {
+            let a = s.analyser;
+            PopupMenu::new()
+                .item(PopupItem::new("pre", "Input").checked(a.pre))
+                .item(PopupItem::new("post", "Output").checked(a.post))
+                .item(PopupItem::new("key", "Side chain").checked(a.key).enabled(keyed))
+                .separator()
+                .submenu("Range", pick(&ANALYSER_RANGES, "range", a.range))
+                .submenu("Resolution", pick(&ANALYSER_RESOLUTIONS, "resolution", a.resolution))
+                .submenu("Speed", pick(&ANALYSER_SPEEDS, "speed", a.speed))
+                .submenu("Tilt", pick(&ANALYSER_TILTS, "tilt", a.tilt))
+                .separator()
+                .item(PopupItem::new("freeze", "Freeze").checked(a.freeze))
+        },
+        |s: &mut State, id: &str| set_analyser(&mut s.analyser, id),
+    )
+}
+
+/// Change one analyser setting by its menu id, such as `pre` or `speed:3`.
+pub fn set_analyser(a: &mut daw_engine::AnalyserSettings, id: &str) {
+    let (what, n) = id.split_once(':').unwrap_or((id, ""));
+    let n: u8 = n.parse().unwrap_or(0);
+    match what {
+        "pre" => a.pre = !a.pre,
+        "post" => a.post = !a.post,
+        "key" => a.key = !a.key,
+        "freeze" => a.freeze = !a.freeze,
+        "range" => a.range = n.min(ANALYSER_RANGES.len() as u8 - 1),
+        "resolution" => a.resolution = n.min(ANALYSER_RESOLUTIONS.len() as u8 - 1),
+        "speed" => a.speed = n.min(ANALYSER_SPEEDS.len() as u8 - 1),
+        "tilt" => a.tilt = n.min(ANALYSER_TILTS.len() as u8 - 1),
+        _ => {}
+    }
 }
 
 /// The frequency and gain grid, its labels, and the live spectrum of the effect's output.
 pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers: Vec<El>) -> El {
     let [w, h] = size;
     let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits());
-    let uniforms = s.lives.fx_curve.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
-    let spectrum = el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(SPECTRUM.with(|s| s.clone())).uniforms(uniforms));
+    let curve = |lives: &[rune_ui::Live<[f32; 4]>], shader: &'static std::thread::LocalKey<ShaderSpec>| {
+        let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+        el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(shader.with(|s| s.clone())).uniforms(uniforms))
+    };
+    let a = s.analyser;
+    let pre = a.pre.then(|| curve(&s.lives.fx_pre, &SPECTRUM_PRE));
+    let spectrum = a.post.then(|| curve(&s.lives.fx_curve, &SPECTRUM));
+    let side = a.key.then(|| curve(&s.lives.fx_key, &SPECTRUM_KEY));
     el().key(key)
         .w_full()
         .h(h)
@@ -654,7 +718,7 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
         .fill(WELL().alpha(0.9))
         .border(1.0, fg(0.06))
         .child(memo(format!("{key}-grid"), version, || canvas(grid(w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
-        .child(spectrum)
+        .children(pre.into_iter().chain(spectrum).chain(side))
         .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(w, h, db, step))))
         .children(layers)
 }

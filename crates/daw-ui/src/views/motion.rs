@@ -18,7 +18,7 @@ fn axes(b: &Builtin) -> [Option<usize>; 2] {
     match b {
         Builtin::Chorus(_) | Builtin::Flanger(_) => [Some(0), Some(1)],
         Builtin::Phaser(_) => [Some(2), Some(1)],
-        Builtin::Shifter(_) => [Some(0), Some(1)],
+        Builtin::Shifter(_) => [Some(0), Some(4)],
         Builtin::Dimension(_) => [Some(0), Some(3)],
         Builtin::Filter(_) => [Some(0), Some(1)],
         Builtin::Utility(_) => [Some(1), Some(2)],
@@ -26,18 +26,56 @@ fn axes(b: &Builtin) -> [Option<usize>; 2] {
     }
 }
 
-/// The cards under the display, each with the parameters it holds.
+/// The cards under the display, each with the parameters it holds. A rate that can follow the
+/// tempo is listed by its free dial and swapped for its synced one by [`synced`].
 fn cards(b: &Builtin) -> &'static [(&'static str, &'static [usize])] {
     match b {
-        Builtin::Chorus(_) => &[("Motion", &[0, 1, 2, 3, 4]), ("Tone", &[5, 6, 7, 8])],
-        Builtin::Flanger(_) => &[("Motion", &[0, 1, 2, 4]), ("Tone", &[3, 5])],
-        Builtin::Phaser(_) => &[("Motion", &[0, 1, 2, 5]), ("Tone", &[4, 3, 6])],
-        Builtin::Shifter(_) => &[("Shift", &[0, 2]), ("Tone", &[1, 3])],
-        Builtin::Dimension(_) => &[("Space", &[0, 3]), ("Motion", &[1, 2]), ("Out", &[4])],
-        Builtin::Filter(_) => &[("Filter", &[0, 1, 2, 3])],
-        Builtin::Utility(_) => &[("Level", &[0, 1]), ("Stereo", &[2, 3])],
+        Builtin::Chorus(_) => &[("Motion", &[0, 1, 2, 9, 3, 4]), ("Tone", &[5, 6, 7]), ("Out", &[8, 11])],
+        Builtin::Flanger(_) => &[("Motion", &[0, 1, 2, 4]), ("Tone", &[3, 5, 7])],
+        Builtin::Phaser(_) => &[("Motion", &[0, 1, 7, 2, 5]), ("Tone", &[4, 3]), ("Out", &[6, 9])],
+        Builtin::Shifter(_) => &[("Shift", &[0, 1, 2, 3]), ("Delay", &[7, 4, 5, 6]), ("Out", &[9, 10])],
+        Builtin::Dimension(_) => &[("Unison", &[1, 5, 2, 6]), ("Dimension", &[0, 3, 4]), ("Out", &[8])],
+        Builtin::Filter(_) => &[("Filter", &[0, 1, 2, 4, 5]), ("Out", &[7, 3, 6])],
+        Builtin::Utility(_) => &[("Level", &[0, 1]), ("Stereo", &[2, 3]), ("Tone", &[5, 4, 6])],
         _ => &[],
     }
+}
+
+/// Whether the effect's rate or time follows the tempo, and its free and synced dials.
+fn sync(b: &Builtin) -> Option<(bool, usize, usize)> {
+    match b {
+        Builtin::Chorus(c) => Some((c.sync, 0, 10)),
+        Builtin::Flanger(f) => Some((f.sync, 0, 6)),
+        Builtin::Phaser(p) => Some((p.sync, 0, 8)),
+        Builtin::Shifter(s) => Some((s.sync, 7, 8)),
+        Builtin::Dimension(d) => Some((d.sync, 1, 7)),
+        _ => None,
+    }
+}
+
+/// Dial `i`, or the synced one in its place while the effect follows the tempo.
+fn synced(b: &Builtin, i: usize) -> usize {
+    match sync(b) {
+        Some((true, free, beats)) if i == free => beats,
+        _ => i,
+    }
+}
+
+fn flip_sync(b: &mut Builtin) {
+    match b {
+        Builtin::Chorus(c) => c.sync = !c.sync,
+        Builtin::Flanger(f) => f.sync = !f.sync,
+        Builtin::Phaser(p) => p.sync = !p.sync,
+        Builtin::Shifter(s) => s.sync = !s.sync,
+        Builtin::Dimension(d) => d.sync = !d.sync,
+        _ => {}
+    }
+}
+
+/// The rate as it reads, in Hz or as a note value.
+fn rate_text(b: &Builtin) -> String {
+    let i = sync(b).map_or(0, |(_, free, _)| synced(b, free));
+    b.get(i).map(|v| b.params()[i].format(v)).unwrap_or_default()
 }
 
 fn hit(_: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<u8> {
@@ -142,10 +180,16 @@ fn freq_shape(gains: impl Fn(f32) -> f32, faint: &[&dyn Fn(f32) -> f32], band: O
     sh.stroke(line, 2.0, color)
 }
 
+/// How far each side moves, in Hz, its up and down shifts blended as the direction asks.
+fn side_shifts(s: &Shifter) -> [f32; 2] {
+    s.ups().map(|u| s.shift_hz() * (2.0 * u - 1.0))
+}
+
 fn shifter_shape(sh_: &Shifter, [w, h]: [f32; 2]) -> Shape {
     let mut sh = Shape::new().stroke(vec![[0.0, h], [w, 0.0]], 1.0, fg(0.12));
     let y = |f: f32| h - freq_x(f.abs().clamp(10.0, 30_000.0), h);
-    for (shift, c) in [(sh_.shift_hz, CYAN()), (sh_.shift_hz * (1.0 - 2.0 * sh_.spread), VIOLET())] {
+    let [l, r] = side_shifts(sh_);
+    for (shift, c) in [(l, CYAN()), (r, VIOLET())] {
         let line: Vec<[f32; 2]> = (0..=N).map(|i| x_freq(i as f32 / N as f32 * w, w)).map(|f| [freq_x(f, w), y(f + shift)]).collect();
         sh = sh.stroke(line, 2.0, c.alpha(0.85));
     }
@@ -193,11 +237,14 @@ fn utility_shape(u: &Utility, [w, h]: [f32; 2]) -> Shape {
 
 fn caption(b: &Builtin) -> String {
     match b {
-        Builtin::Chorus(c) => format!("{:.2} Hz · {} voices · {:.1} ms ± {:.1}", c.rate_hz, c.voices.round(), c.delay_ms + c.depth_ms / 2.0, c.depth_ms / 2.0),
-        Builtin::Flanger(f) => format!("{:.2} Hz · {:.1} ms · feedback {:.0}%", f.rate_hz, f.delay_ms, f.feedback * 100.0),
-        Builtin::Phaser(p) => format!("{:.0} Hz ± {:.1} octaves · {} stages", p.freq, p.depth, p.stages.round()),
-        Builtin::Shifter(s) => format!("{:+.1} Hz left, {:+.1} Hz right", s.shift_hz, s.shift_hz * (1.0 - 2.0 * s.spread)),
-        Builtin::Dimension(d) => format!("size {:.0}% · width {:.0}%", d.size * 100.0, d.width * 100.0),
+        Builtin::Chorus(c) => format!("{} · {} voices · {:.1} and {:.1} ms ± {:.1}", rate_text(b), c.voices.round(), c.delay_ms + c.depth_ms / 2.0, c.delay2_ms + c.depth_ms / 2.0, c.depth_ms / 2.0),
+        Builtin::Flanger(f) => format!("{} · {:.1} ms · feedback {:.0}%", rate_text(b), f.delay_ms, f.feedback * 100.0),
+        Builtin::Phaser(p) => format!("{:.0} Hz ± {:.1} octaves · {} stages · {}", p.freq, p.depth, p.stages.round(), rate_text(b)),
+        Builtin::Shifter(s) => {
+            let [l, r] = side_shifts(s);
+            format!("{l:+.1} Hz left, {r:+.1} Hz right · delay {}", b.params()[synced(b, 7)].format(b.get(synced(b, 7)).unwrap_or(0.0)))
+        }
+        Builtin::Dimension(d) => format!("{} unison · {} · size {:.0}% · width {:.0}%", d.unison.round(), rate_text(b), d.size * 100.0, d.width * 100.0),
         Builtin::Filter(f) => format!("{} · {:.0} Hz", f.kind.name(), f.cutoff),
         Builtin::Utility(u) => {
             let mut s = format!("{:+.1} dB · width {:.0}%", u.gain_db, u.width * 100.0);
@@ -232,8 +279,43 @@ fn shape(b: &Builtin, size: [f32; 2]) -> Shape {
 }
 
 fn top_bar(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
+    let flip = move |key: &'static str, label: &'static str, on: bool, help: &'static str, f: fn(&mut Builtin)| toggle(key, label, on, TEAL(), help, move |s: &mut State| s.change_builtin(owner, slot, label, Gesture::Step, f));
+    let sync = sync(b).map(|(on, _, _)| flip("motion-sync", "Sync", on, "Follow the tempo", flip_sync));
     match *b {
-        Builtin::Filter(f) => bar([picker("filter-kind", &FilterKind::ALL, FilterKind::name, f.kind, Some(AMBER()), move |s: &mut State, v| change::<FilterFx>(s, owner, slot, "Filter type", Gesture::Step, |f| f.kind = v))], []),
+        Builtin::Filter(f) => bar(
+            [
+                picker("filter-kind", &FilterKind::ALL, FilterKind::name, f.kind, Some(AMBER()), move |s: &mut State, v| change::<FilterFx>(s, owner, slot, "Filter type", Gesture::Step, |f| f.kind = v)),
+                flip("filter-clean", "Clean", f.clean, "Drive the input only, keeping the resonance clean", |b| {
+                    if let Builtin::Filter(f) = b {
+                        f.clean = !f.clean;
+                    }
+                }),
+            ],
+            [],
+        ),
+        Builtin::Shifter(sh) => bar(
+            sync.into_iter().chain([
+                flip("shift-mono", "Mono in", sh.mono, "Shift both sides' sum", |b| {
+                    if let Builtin::Shifter(s) = b {
+                        s.mono = !s.mono;
+                    }
+                }),
+                flip("shift-retrig", "Retrigger", sh.retrig, "Start the shift's turn again on each note", |b| {
+                    if let Builtin::Shifter(s) = b {
+                        s.retrig = !s.retrig;
+                    }
+                }),
+            ]),
+            [],
+        ),
+        Builtin::Dimension(d) => bar(
+            sync.into_iter().chain([flip("dim-retrig", "Retrigger", d.retrig, "Start the unison voices again from no drift on each note", |b| {
+                if let Builtin::Dimension(d) = b {
+                    d.retrig = !d.retrig;
+                }
+            })]),
+            [],
+        ),
         Builtin::Utility(u) => {
             let flip = |key: &'static str, label: &'static str, on: bool, help: &'static str, f: fn(&mut Utility)| toggle(key, label, on, TEAL(), help, move |s: &mut State| change::<Utility>(s, owner, slot, label, Gesture::Step, f));
             bar(
@@ -246,7 +328,7 @@ fn top_bar(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
                 [],
             )
         }
-        _ => bar([], []),
+        _ => bar(sync, []),
     }
 }
 
@@ -275,7 +357,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         })
         .help(HINT)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair });
-    let groups: Vec<El> = cards(b).iter().map(|(title, ids)| knob_group(title, owner, slot, b, ids.iter().copied())).collect();
+    let groups: Vec<El> = cards(b).iter().map(|(title, ids)| knob_group(title, owner, slot, b, ids.iter().map(|&i| synced(b, i)))).collect();
     editor(s, owner, slot, shown, top_bar(owner, slot, b), controls(groups))
 }
 
@@ -294,7 +376,15 @@ mod tests {
             let [x, y] = axes(&b);
             assert_eq!(b.get(x.unwrap()), Some(b.params()[x.unwrap()].max), "{kind}");
             assert_eq!(b.get(y.unwrap()), Some(b.params()[y.unwrap()].max), "{kind}");
+            let mut shown: Vec<usize> = cards(&b).iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+            shown.extend(sync(&b).map(|(_, _, beats)| beats));
+            shown.sort_unstable();
+            shown.dedup();
+            assert_eq!(shown, (0..n).collect::<Vec<_>>(), "{kind} shows every dial");
         }
+        let mut c = Builtin::new("Chorus").unwrap();
+        flip_sync(&mut c);
+        assert_eq!(synced(&c, 0), 10, "a synced chorus shows its rate in beats");
         let p = Phaser { feedback: 0.0, mix: 0.5, ..Phaser::default() };
         let gains: Vec<f32> = (0..200).map(|i| phaser_gain(&p, 800.0, 20.0 * 1.035f32.powi(i), 48_000.0)).collect();
         assert!(gains.iter().cloned().fold(1.0, f32::min) < 0.05, "a full notch at half mix");

@@ -1,4 +1,5 @@
 pub mod about;
+pub mod cliprec;
 pub mod actions;
 pub mod arrange;
 pub mod audio;
@@ -13,12 +14,14 @@ pub mod devices;
 pub mod dock;
 pub mod dynamics;
 pub mod eq;
+pub mod eqinstances;
 pub mod fx;
 pub mod fxkit;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;
 pub mod instrument;
+pub mod limiter;
 pub mod mixer;
 pub mod panels;
 pub mod performance;
@@ -31,6 +34,7 @@ pub mod synthesiser;
 pub mod saturation;
 pub mod save;
 pub mod toolbar;
+pub mod wtedit;
 
 use crate::app::{Screen, State};
 use crate::kit::hairline;

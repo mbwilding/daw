@@ -11,6 +11,7 @@ mod dynamics;
 mod echo;
 mod eqphase;
 mod fir;
+mod limiter;
 pub mod loudness;
 mod mbphase;
 pub mod modulate;
@@ -18,6 +19,7 @@ mod motion;
 mod multiband;
 mod oversample;
 mod saturate;
+mod satvoice;
 mod reverb;
 mod spectral;
 pub mod synth;
@@ -28,9 +30,11 @@ pub use biquad::{Biquad, band_response, eq_response};
 pub use multiband::regions;
 pub use saturate::transfer;
 pub use convolve::LONGEST_SECS;
-pub use dynamics::{Limiter, compression_db, compressor_db};
+pub use dynamics::{compression_db, compressor_db};
+pub use limiter::{Ditherer, Limiter, noise_shape};
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
+pub use echo::{echo_side_response, filter_side_response as echo_filter_side_response};
 pub use reverb::{reverb_decay_curve, reverb_fit, reverb_post_response};
 pub use spectral::hann;
 pub use synth::SynthEngine;
@@ -87,7 +91,7 @@ enum Kind {
     Delay(Box<echo::Echo>),
     Reverb(Box<reverb::ReverbFx>),
     Convolution(Box<convolve::ConvolutionFx>),
-    Limiter(Box<dynamics::Limiter>),
+    Limiter(Box<limiter::Limiter>),
     Saturation(Box<saturate::SaturationFx>),
     DeEsser(Box<deesser::DeEsserFx>),
     Motion(Box<motion::Motion>),
@@ -103,7 +107,7 @@ impl Fx {
             Builtin::Delay(_) => Kind::Delay(Box::new(echo::Echo::new(rate))),
             Builtin::Reverb(_) => Kind::Reverb(Box::new(reverb::ReverbFx::new(rate))),
             Builtin::Convolution(_) => Kind::Convolution(Box::new(convolve::ConvolutionFx::new(rate))),
-            Builtin::Limiter(l) => Kind::Limiter(Box::new(dynamics::Limiter::new(rate, l.oversampling))),
+            Builtin::Limiter(l) => Kind::Limiter(Box::new(limiter::Limiter::new(rate, l.oversampling))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
             b => Kind::Motion(Box::new(motion::Motion::new(b, rate).expect("a motion effect"))),
@@ -111,14 +115,19 @@ impl Fx {
         let (input, output) = settings.gains();
         let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input: db(input), output: db(output), impulse: 0 };
         fx.configure(settings);
+        if let Builtin::Convolution(c) = settings {
+            let ir = convolve::synthetic(c.impulse, rate);
+            fx.set_impulse(u64::MAX - c.impulse as u64, [&ir[0], &ir[1]]);
+        }
         fx
     }
 
-    /// Give a convolution the impulse response `ir` to play, known by `id`. Off the audio
-    /// thread: it designs the filters.
+    /// Give a convolution the impulse response `ir` to play, known by `id`, reshaped as its
+    /// settings ask. Off the audio thread: it designs the filters.
     pub fn set_impulse(&mut self, id: u64, ir: [&[f32]; 2]) {
-        if let Kind::Convolution(k) = &mut self.kind {
-            k.set_impulse(ir);
+        if let (Kind::Convolution(k), Builtin::Convolution(c)) = (&mut self.kind, &self.base) {
+            let shaped = convolve::shape(c, ir, self.rate);
+            k.set_impulse([&shaped[0], &shaped[1]], c.ir_gain_db);
             self.impulse = id;
         }
     }
@@ -166,6 +175,10 @@ impl Fx {
     /// Apply new settings of the same kind, keeping the running state.
     pub fn configure(&mut self, settings: &Builtin) {
         self.base = *settings;
+        if let (Some(m), Builtin::Saturation(s)) = (self.mods.as_deref_mut(), settings) {
+            let (spans, n) = s.spans();
+            m.set_bands(&spans[..n]);
+        }
         match self.mods.as_deref() {
             Some(m) => {
                 let applied = m.apply(settings);
@@ -184,12 +197,12 @@ impl Fx {
             (Kind::Gate(k), Builtin::Gate(s)) => k.configure(s, rate),
             (Kind::Delay(k), Builtin::Delay(s)) => k.configure(s, rate, bpm),
             (Kind::Reverb(k), Builtin::Reverb(s)) => k.configure(s, rate, bpm),
-            (Kind::Convolution(k), Builtin::Convolution(s)) => k.configure(s, rate),
+            (Kind::Convolution(k), Builtin::Convolution(s)) => k.configure(s, rate, bpm),
             (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
             (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
             (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
             (Kind::Motion(k), s) => {
-                if !k.configure(s) {
+                if !k.configure(s, bpm) {
                     return;
                 }
             }
@@ -221,6 +234,13 @@ impl Fx {
         match &mut self.kind {
             Kind::Compressor(k) => k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing),
             Kind::Gate(k) => k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing),
+            Kind::Motion(_) | Kind::Saturation(_) => {
+                for (_, [status, key, vel]) in events.clone() {
+                    if status & 0xF0 == 0x90 && vel > 0 {
+                        self.note(key);
+                    }
+                }
+            }
             _ => {}
         }
         let Some(mut mods) = self.mods.take() else {
@@ -253,12 +273,25 @@ impl Fx {
                 Some(key) => self.process_keyed(chunk, key),
                 None => self.process(chunk),
             }
+            if let Some(heard) = mods.audition(n) {
+                chunk.copy_from_slice(heard);
+            }
             at += n;
         }
         for (_, msg) in events {
             mods.message(msg);
         }
         self.mods = Some(mods);
+    }
+
+    /// A note started reaching the effect: the effects that retrigger start again and those
+    /// that key track follow it.
+    pub fn note(&mut self, key: u8) {
+        match &mut self.kind {
+            Kind::Motion(k) => k.note(key),
+            Kind::Saturation(k) => k.note(key),
+            _ => {}
+        }
     }
 
     /// Run the effect with `key` driving its detector, for the effects that take one.
@@ -416,6 +449,35 @@ mod tests {
             }
             assert!(buf.iter().all(|s| s.is_finite()), "{kind}");
         }
+    }
+
+    #[test]
+    fn notes_reaching_an_effect_move_what_key_tracks() {
+        let b = Builtin::Filter(daw_core::fx::FilterFx { cutoff: 300.0, key_track: 1.0, ..Default::default() });
+        let ctx = modulate::Ctx { bpm: 120.0, beats: 0.0, playing: true };
+        let level = |events: &[(u32, [u8; 3])]| {
+            let mut fx = Fx::new(&b, RATE, 120.0);
+            let mut buf = sine(2000.0, 0.5, 9600);
+            fx.run_block(&mut buf, None, events.iter().copied(), ctx);
+            rms(&buf[9600..])
+        };
+        assert!(level(&[(0, [0x90, 96, 100])]) > 5.0 * level(&[]), "three octaves up, 2 kHz passes");
+    }
+
+    #[test]
+    fn a_convolution_with_no_file_plays_its_own_response_and_rebuilds_to_reshape_it() {
+        let mut c = daw_core::fx::Convolution { mix: 1.0, ..Default::default() };
+        let mut fx = Fx::new(&Builtin::Convolution(c), RATE, 120.0);
+        let mut buf = vec![0.0; 2 * 9600];
+        buf[0] = 1.0;
+        buf[1] = 1.0;
+        fx.process(&mut buf);
+        assert!(rms(&buf[2 * 1000..]) > 1e-3, "a room rings with no file");
+        let before = Builtin::Convolution(c).layout();
+        c.size = 2.0;
+        assert_ne!(Builtin::Convolution(c).layout(), before, "reshaping makes the response again");
+        c.mix = 0.5;
+        assert_eq!(Builtin::Convolution(c).layout(), Builtin::Convolution(daw_core::fx::Convolution { mix: 1.0, ..c }).layout(), "the mix doesn't");
     }
 
     #[test]

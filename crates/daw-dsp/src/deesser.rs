@@ -1,14 +1,14 @@
 //! The de-esser: listens to a band of high frequencies and turns it, or everything, down
 //! while it is loud. In voice mode it judges the band against the rest of the voice, so the
 //! same sibilance is caught in loud and quiet words. Split mode turns down everything above
-//! the band's low edge through a Linkwitz–Riley crossover, which sums back flat at rest.
+//! the band's low edge through a linear phase split, which sums back flat at rest.
 
 use crate::biquad::{Biquad, Shape};
 use crate::coeff;
 use crate::detect::{Ballistics, Curve, Lookahead, db_fast, split, to_db};
 use crate::oversample::GainStage;
 use daw_core::fx::{Channels, DeEssBand, DeEssMode, DeEsser};
-use std::f32::consts::FRAC_1_SQRT_2;
+use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 /// The band, as two high passes at its low edge and a low pass at its high edge.
 #[derive(Clone, Copy, Default)]
@@ -67,9 +67,76 @@ impl Crossover {
     }
 }
 
+/// The most taps the linear phase split takes.
+const MOST_TAPS: usize = 1023;
+
+/// A linear phase split: a windowed sinc low pass, and the input delayed to meet it less the
+/// low pass, so the parts add back to the input, only later.
+struct LinearSplit {
+    taps: Box<[f32]>,
+    n: usize,
+    /// The last `n` frames twice over, so they can be read in one run oldest first.
+    hist: Box<[[f32; 2]]>,
+    at: usize,
+    freq: f32,
+}
+
+impl LinearSplit {
+    fn new() -> LinearSplit {
+        LinearSplit { taps: vec![0.0; MOST_TAPS].into_boxed_slice(), n: 1, hist: vec![[0.0; 2]; 2 * MOST_TAPS].into_boxed_slice(), at: 0, freq: 0.0 }
+    }
+
+    /// Split at `freq`, with about a 5 ms filter at any rate.
+    fn set(&mut self, freq: f32, rate: f32) {
+        let n = ((rate / 48_000.0 * 255.0) as usize | 1).clamp(31, MOST_TAPS);
+        if n == self.n && freq == self.freq {
+            return;
+        }
+        if n != self.n {
+            self.hist.fill([0.0; 2]);
+            self.at = 0;
+        }
+        self.n = n;
+        self.freq = freq;
+        let fc = (freq / rate).clamp(1e-4, 0.49);
+        let mid = (n - 1) as f32 / 2.0;
+        let span = (n - 1) as f32;
+        let mut sum = 0.0;
+        for (i, t) in self.taps[..n].iter_mut().enumerate() {
+            let x = i as f32 - mid;
+            let sinc = if x == 0.0 { 2.0 * fc } else { (TAU * fc * x).sin() / (PI * x) };
+            let a = TAU * i as f32 / span;
+            *t = sinc * (0.42 - 0.5 * a.cos() + 0.08 * (2.0 * a).cos());
+            sum += *t;
+        }
+        self.taps[..n].iter_mut().for_each(|t| *t /= sum);
+    }
+
+    fn delay(&self) -> usize {
+        (self.n - 1) / 2
+    }
+
+    /// The parts below and above the split, both [`LinearSplit::delay`] frames late.
+    #[inline]
+    fn run(&mut self, f: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+        let n = self.n;
+        self.hist[self.at] = f;
+        self.hist[self.at + n] = f;
+        let window = &self.hist[self.at + 1..self.at + 1 + n];
+        self.at = if self.at + 1 >= n { 0 } else { self.at + 1 };
+        let mut low = [0.0f32; 2];
+        for (t, s) in self.taps[..n].iter().zip(window) {
+            low[0] += t * s[0];
+            low[1] += t * s[1];
+        }
+        let centre = window[(n - 1) / 2];
+        (low, [centre[0] - low[0], centre[1] - low[1]])
+    }
+}
+
 pub struct DeEsserFx {
     listen: Band,
-    cut: Crossover,
+    split: LinearSplit,
     curve: Curve,
     env: [Ballistics; 2],
     link: f32,
@@ -83,13 +150,17 @@ pub struct DeEsserFx {
     whole: [f32; 2],
     whole_coeff: f32,
     look: Lookahead,
+    /// Holds back the part it leaves alone to meet the split's parts.
+    rest_late: Lookahead,
+    /// Holds back what it hears when the split delays the sound longer than the lookahead.
+    hear_late: Lookahead,
 }
 
 impl DeEsserFx {
     pub fn new(rate: f32) -> Self {
         DeEsserFx {
             listen: Band::default(),
-            cut: Crossover::default(),
+            split: LinearSplit::new(),
             curve: Curve::default(),
             env: [Ballistics::default(); 2],
             link: 1.0,
@@ -102,12 +173,13 @@ impl DeEsserFx {
             whole: [0.0; 2],
             whole_coeff: coeff(30.0, rate),
             look: Lookahead::new(rate),
+            rest_late: Lookahead::new(rate),
+            hear_late: Lookahead::new(rate),
         }
     }
 
     pub fn configure(&mut self, d: &DeEsser, rate: f32) {
         self.listen.set(d.low_hz, d.high_hz, rate);
-        self.cut.set(d.low_hz, rate);
         self.curve = Curve::compressor(d.threshold_db, 8.0, 6.0);
         self.curve.range = -d.range_db.max(0.01);
         for e in &mut self.env {
@@ -120,11 +192,20 @@ impl DeEsserFx {
         self.audition = d.audition;
         self.placement = d.placement;
         GainStage::follow(&mut self.os, d.oversampling);
-        self.look.set(d.lookahead_ms, rate);
+        let ahead = (d.lookahead_ms.clamp(0.0, crate::detect::MAX_LOOKAHEAD_MS) * 0.001 * rate) as usize;
+        let split = if self.wide {
+            0
+        } else {
+            self.split.set(d.low_hz, rate);
+            self.split.delay()
+        };
+        self.look.set_len(ahead.saturating_sub(split));
+        self.rest_late.set_len(split);
+        self.hear_late.set_len(split.saturating_sub(ahead));
     }
 
     pub fn latency(&self) -> usize {
-        self.look.latency() + self.os.as_ref().map_or(0, |o| o.latency())
+        self.look.latency() + self.rest_late.latency() + self.os.as_ref().map_or(0, |o| o.latency())
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
@@ -134,7 +215,7 @@ impl DeEsserFx {
     /// Listen to `key`'s band, or `buf`'s own without one.
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
         for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let x = key.map_or_else(|| split(self.placement.hears(), *f).0, |k| [k[2 * i], k[2 * i + 1]]);
+            let x = self.hear_late.push(key.map_or_else(|| split(self.placement.hears(), *f).0, |k| [k[2 * i], k[2 * i + 1]]));
             let s = self.listen.run(x);
             if self.audition {
                 *f = s;
@@ -155,12 +236,12 @@ impl DeEsserFx {
                 g[c] = db_fast(self.env[c].follow(self.curve.gain(heard)));
             }
             let (delayed, rest) = split(self.placement.works(), self.look.push(*f));
-            let rest = if self.hear { [0.0; 2] } else { rest };
             let (gained, other) = if self.wide {
-                (delayed, rest)
+                (delayed, if self.hear { [0.0; 2] } else { rest })
             } else {
-                let (low, high) = self.cut.run(delayed);
-                (high, if self.hear { rest } else { [rest[0] + low[0], rest[1] + low[1]] })
+                let rest = self.rest_late.push(rest);
+                let (low, high) = self.split.run(delayed);
+                (high, if self.hear { [0.0; 2] } else { [rest[0] + low[0], rest[1] + low[1]] })
             };
             let g = if self.hear { g.map(|g| 1.0 - g) } else { g };
             *f = match self.os.as_deref_mut() {
@@ -222,6 +303,29 @@ mod tests {
         let mut low = sine(300.0, 0.5, 48_000);
         fx.process(&mut low);
         assert!(peak(&low[48_000..]) < 0.05, "listening plays only what it takes out");
+    }
+
+    #[test]
+    fn the_linear_phase_split_sums_flat_and_reports_its_delay() {
+        let d = DeEsser { mode: DeEssMode::Allround, threshold_db: 0.0, lookahead_ms: 0.0, ..DeEsser::default() };
+        let mut fx = DeEsserFx::new(RATE);
+        fx.configure(&d, RATE);
+        let lat = fx.latency();
+        assert!(lat > 50 && lat < 200, "{lat}");
+        let mut buf = vec![0.0f32; 2 * 4800];
+        buf[2 * 10] = 0.1;
+        buf[2 * 10 + 1] = 0.1;
+        fx.process(&mut buf);
+        assert!((buf[2 * (10 + lat)] - 0.1).abs() < 1e-4, "the impulse comes back whole, {lat} late");
+        let elsewhere = buf.iter().enumerate().filter(|(i, _)| i / 2 != 10 + lat).fold(0.0f32, |m, (_, x)| m.max(x.abs()));
+        assert!(elsewhere < 1e-5, "and nothing else: {elsewhere}");
+        let wide = DeEsser { band: DeEssBand::Wide, ..d };
+        fx.configure(&wide, RATE);
+        assert_eq!(fx.latency(), 0);
+        let ahead = DeEsser { lookahead_ms: 5.0, ..d };
+        let mut fx = DeEsserFx::new(RATE);
+        fx.configure(&ahead, RATE);
+        assert_eq!(fx.latency(), 240, "the split's delay sits within a longer lookahead");
     }
 
     #[test]

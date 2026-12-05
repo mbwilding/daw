@@ -111,18 +111,62 @@ pub fn panel(s: &State, owner: Option<TrackId>, slot: usize, i: usize) -> El {
     let m = modulation(s, owner, slot);
     let src = &m.sources[i];
     let c = color(&src.kind);
-    let head = head(owner, slot, i, src, c);
+    let head = head(s, owner, slot, i, src, c);
+    let banded = s.chain(owner).get(slot).and_then(|f| f.builtin).is_some_and(|b| matches!(b, daw_core::fx::Builtin::Saturation(_)));
     let body: Vec<El> = match &src.kind {
         SourceKind::Lfo(l) => lfo(s, owner, slot, i, l, &src.kind, c),
-        SourceKind::Envelope(e) => envelope(owner, slot, i, e, c),
-        SourceKind::Follower(f) => follower(owner, slot, i, f, c),
+        SourceKind::Envelope(e) => envelope(s, owner, slot, i, e, c, banded),
+        SourceKind::Follower(f) => follower(owner, slot, i, f, c, banded),
         SourceKind::Midi(mi) => midi(owner, slot, i, mi, c),
         SourceKind::Xy(x) => xy(s, owner, slot, i, x, c),
     };
     controls(std::iter::once(head).chain(body).chain([targets(s, owner, slot, m, i)]))
 }
 
-fn head(owner: Option<TrackId>, slot: usize, i: usize, src: &Source, c: Color) -> El {
+/// Which band a source listens to, for effects with bands.
+const BANDS: [Option<u8>; 7] = [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)];
+
+fn band_name(b: Option<u8>) -> &'static str {
+    match b {
+        None => "Every band",
+        Some(0) => "Band 1",
+        Some(1) => "Band 2",
+        Some(2) => "Band 3",
+        Some(3) => "Band 4",
+        Some(4) => "Band 5",
+        _ => "Band 6",
+    }
+}
+
+fn finish_source_rename(s: &mut State) {
+    let Some((owner, slot, i)) = s.renaming_source.take() else { return };
+    let name = s.rename.text.trim().to_string();
+    if !name.is_empty() && modulation(s, owner, slot).sources.get(i).is_some_and(|src| src.name != name) {
+        change(s, owner, slot, "Rename modulation source", Gesture::Step, |m| {
+            if let Some(src) = m.sources.get_mut(i) {
+                src.name = name;
+            }
+        });
+    }
+}
+
+/// The source's name, as a field while it's being renamed.
+fn name_field(s: &State, owner: Option<TrackId>, slot: usize, i: usize, name: &str) -> El {
+    if s.renaming_source == Some((owner, slot, i)) {
+        return crate::kit::field::inline("mod-rename", &s.rename, |s: &mut State| &mut s.rename)
+            .w(120.0)
+            .on_submit(|s: &mut State, _| finish_source_rename(s))
+            .on_escape(|s: &mut State, _| s.renaming_source = None);
+    }
+    let name = name.to_string();
+    text_button(&format!("mod-rename-{i}"), "Rename", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        s.rename = rune_ui::TextEdit::new(name.clone());
+        s.renaming_source = Some((owner, slot, i));
+        tx.focus("mod-rename", true);
+    })
+}
+
+fn head(s: &State, owner: Option<TrackId>, slot: usize, i: usize, src: &Source, c: Color) -> El {
     let handle = |output: usize, label: &str| {
         row()
             .key(format!("mod-handle-{i}-{output}"))
@@ -144,7 +188,7 @@ fn head(owner: Option<TrackId>, slot: usize, i: usize, src: &Source, c: Color) -
         change(s, owner, slot, "Remove modulation", Gesture::Step, |m| m.remove(i));
         s.mod_tab = None;
     });
-    group(&src.name, [col().gap(6.0).children(handles).child(remove)])
+    group(&src.name, [col().gap(6.0).children(handles).child(row().gap(4.0).child(name_field(s, owner, slot, i, &src.name)).child(remove))])
 }
 
 /// A dial for one of a source's own parameters, which other sources can move.
@@ -322,7 +366,23 @@ fn envelope_shape(e: &Envelope, w: f32, h: f32, c: Color) -> Shape {
     fill.stroke(pts, 2.0, c)
 }
 
-fn envelope(owner: Option<TrackId>, slot: usize, i: usize, e: &Envelope, c: Color) -> Vec<El> {
+/// A bar of the level a source hears, `heard` 0 to 1 over 60 dB, with its threshold marked.
+fn heard_meter(heard: f32, threshold_db: Option<f32>, c: Color) -> El {
+    let h = CARD_H - 24.0;
+    let mut bar = el().w(6.0).h(h).radius(3.0).clip_rounded(3.0).fill(fg(0.06)).child(el().absolute(0.0, h * (1.0 - heard.clamp(0.0, 1.0))).size(6.0, h).fill(c.alpha(0.8)));
+    if let Some(t) = threshold_db {
+        bar = bar.child(el().absolute(0.0, h * (1.0 - ((t + 60.0) / 60.0).clamp(0.0, 1.0))).size(6.0, 1.5).fill(AMBER()));
+    }
+    bar.help("The level it hears")
+}
+
+/// Picks the band a source hears and whether it plays what it hears, for the trigger card.
+fn hearing(i: usize, band: Option<u8>, audition: bool, banded: bool, pick: impl Fn(&mut State, Option<u8>) + 'static, toggle_audition: impl Fn(&mut State) + 'static) -> Vec<El> {
+    let pick = banded.then(|| picker(&format!("mod-band-{i}"), &BANDS, band_name, band, None, pick));
+    pick.into_iter().chain([toggle(&format!("mod-audition-{i}"), "Audition", audition, AMBER(), "Play what it hears in place of the effect", toggle_audition)]).collect()
+}
+
+fn envelope(s: &State, owner: Option<TrackId>, slot: usize, i: usize, e: &Envelope, c: Color, banded: bool) -> Vec<El> {
     let kind = SourceKind::Envelope(*e);
     let graph = group("Envelope", [canvas(envelope_shape(e, GRAPH_W, CARD_H, c).view_box(GRAPH_W, CARD_H)).size(GRAPH_W, CARD_H).radius(8.0).fill(WELL().alpha(0.9))]);
     let set = move |s: &mut State, label: &str, f: Box<dyn FnOnce(&mut Envelope)>| {
@@ -336,7 +396,10 @@ fn envelope(owner: Option<TrackId>, slot: usize, i: usize, e: &Envelope, c: Colo
     let neutral = toggle(&format!("mod-neutral-{i}"), "Neutral", e.neutral, c, "Sustain sits at zero: rise above it and fall below", move |s: &mut State| set(s, "Envelope sustain", Box::new(|e| e.neutral = !e.neutral)));
     let mut trig: Vec<El> = vec![col().gap(5.0).child(trigger).child(neutral)];
     if e.trigger != Trigger::Notes {
+        let listen = hearing(i, e.band, e.audition, banded, move |s: &mut State, v| set(s, "Envelope band", Box::new(move |e| e.band = v)), move |s: &mut State| set(s, "Envelope audition", Box::new(|e| e.audition = !e.audition)));
+        trig.push(col().gap(5.0).children(listen));
         trig.push(source_dial(owner, slot, i, &kind, 0, c));
+        trig.push(heard_meter(s.mod_out.get(2 * i + 1).copied().unwrap_or(0.0), Some(e.threshold_db), c));
     }
     let stages = group("Stages", (1..7).map(|k| source_dial(owner, slot, i, &kind, k, c)));
     let curve = |key: &'static str, name: &'static str, v: f32, f: fn(&mut Envelope, f32)| {
@@ -352,7 +415,7 @@ fn envelope(owner: Option<TrackId>, slot: usize, i: usize, e: &Envelope, c: Colo
     vec![graph, group("Trigger", trig), stages, curves]
 }
 
-fn follower(owner: Option<TrackId>, slot: usize, i: usize, f: &Follower, c: Color) -> Vec<El> {
+fn follower(owner: Option<TrackId>, slot: usize, i: usize, f: &Follower, c: Color, banded: bool) -> Vec<El> {
     let kind = SourceKind::Follower(*f);
     let set = move |s: &mut State, label: &str, g: Box<dyn FnOnce(&mut Follower)>| {
         change_source(s, owner, slot, i, label, Gesture::Step, |k| {
@@ -363,7 +426,8 @@ fn follower(owner: Option<TrackId>, slot: usize, i: usize, f: &Follower, c: Colo
     };
     let listen = picker(&format!("mod-listen-{i}"), &Listen::ALL, Listen::name, f.listen, None, move |s: &mut State, v| set(s, "Follower input", Box::new(move |f| f.listen = v)));
     let transient = toggle(&format!("mod-transient-{i}"), "Transient", f.transient, c, "Follow only short bursts, such as drum hits", move |s: &mut State| set(s, "Follower mode", Box::new(|f| f.transient = !f.transient)));
-    vec![group("Follow", [col().gap(5.0).child(listen).child(transient)]), group("Response", (0..3).map(|k| source_dial(owner, slot, i, &kind, k, c)))]
+    let hear = hearing(i, f.band, f.audition, banded, move |s: &mut State, v| set(s, "Follower band", Box::new(move |f| f.band = v)), move |s: &mut State| set(s, "Follower audition", Box::new(|f| f.audition = !f.audition)));
+    vec![group("Follow", [col().gap(5.0).child(listen).child(transient), col().gap(5.0).children(hear)]), group("Response", (0..3).map(|k| source_dial(owner, slot, i, &kind, k, c)))]
 }
 
 fn midi(owner: Option<TrackId>, slot: usize, i: usize, mi: &daw_core::modulation::MidiSource, c: Color) -> Vec<El> {
@@ -465,14 +529,26 @@ fn targets(s: &State, owner: Option<TrackId>, slot: usize, m: &Modulation, i: us
                     }
                 })
             });
+            let invert = toggle(&format!("mod-invert-{k}"), "−", sl.invert, c, "Move the target the other way", move |s: &mut State| {
+                change(s, owner, slot, "Invert modulation", Gesture::Step, |m| {
+                    if let Some(sl) = m.slots.get_mut(k) {
+                        sl.invert = !sl.invert;
+                    }
+                })
+            });
             let remove = text_button(&format!("mod-drop-{k}"), "✕", None).on_press(move |s: &mut State| change(s, owner, slot, "Remove modulation", Gesture::Step, |m| m.drop_slot(k)));
-            col().w(120.0).gap(4.0).center().child(text(name).font(TINY).color(TEXT_2())).child(amount).child(row().gap(4.0).child(on).child(remove))
+            col().w(150.0).gap(4.0).center().child(text(name).font(TINY).color(TEXT_2())).child(amount).child(row().gap(4.0).child(on).child(invert).child(remove))
         })
         .collect();
     if rows.is_empty() {
         return group("Targets", [fxkit::hint("Drag the handle onto any dial to modulate it").max_w(220.0)]);
     }
-    group("Targets", rows)
+    let all = col()
+        .gap(4.0)
+        .child(text_button(&format!("mod-invert-all-{i}"), "Invert all", None).on_press(move |s: &mut State| change(s, owner, slot, "Invert modulation", Gesture::Step, |m| m.invert_source(i))))
+        .child(text_button(&format!("mod-bypass-all-{i}"), "Bypass all", None).on_press(move |s: &mut State| change(s, owner, slot, "Bypass modulation", Gesture::Step, |m| m.bypass_source(i))))
+        .child(text_button(&format!("mod-clear-all-{i}"), "Remove all", None).on_press(move |s: &mut State| change(s, owner, slot, "Remove modulation", Gesture::Step, |m| m.disconnect_source(i))));
+    group("Targets", std::iter::once(all).chain(rows))
 }
 
 #[cfg(test)]
@@ -497,5 +573,25 @@ mod tests {
         s.redo();
         change(&mut s, id, 0, "Remove", Gesture::Step, |m| m.remove(0));
         assert!(modulation(&s, id, 0).is_empty());
+    }
+
+    #[test]
+    fn a_sources_targets_flip_and_clear_together_in_one_step() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = Some(s.project.tracks[1].id);
+        s.add_fx(id, "Delay");
+        change(&mut s, id, 0, "Add", Gesture::Step, |m| {
+            m.add(SourceKind::new("LFO").unwrap());
+        });
+        let freeze = daw_core::fx::Builtin::new("Delay").unwrap().params().iter().position(|p| p.name == "Freeze").unwrap();
+        connect(&mut s, id, 0, ModDrag { source: 0, output: 0 }, ModTarget::Param(freeze as u16));
+        connect(&mut s, id, 0, ModDrag { source: 0, output: 0 }, ModTarget::Param(4));
+        change(&mut s, id, 0, "Invert all", Gesture::Step, |m| m.invert_source(0));
+        assert!(modulation(&s, id, 0).slots.iter().all(|sl| sl.invert), "freeze is a target like any dial");
+        change(&mut s, id, 0, "Remove all", Gesture::Step, |m| m.disconnect_source(0));
+        assert!(modulation(&s, id, 0).slots.is_empty());
+        s.undo();
+        assert_eq!(modulation(&s, id, 0).slots.len(), 2, "removing them all is one undo step");
     }
 }

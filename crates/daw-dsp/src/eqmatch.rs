@@ -30,8 +30,15 @@ pub fn fit(eq: &Eq, from: &[f32], to: &[f32], rate: f32, most: usize) -> Vec<EqB
     bells(eq, target, rate, most, REACH_DB * 1.5)
 }
 
-/// Bells to add to `eq` so its response follows `points`, (frequency, dB) pairs drawn across
-/// the display, between the lowest and highest of them. At most `most` bands.
+/// A sketch reaching this close to either end of the display carries on past it, as a shelf or,
+/// falling further than [`SKETCH_CUT_DB`], a cut.
+const SKETCH_LOW: f32 = 40.0;
+const SKETCH_HIGH: f32 = 12_000.0;
+const SKETCH_CUT_DB: f32 = 18.0;
+
+/// Bands to add to `eq` so its response follows `points`, (frequency, dB) pairs drawn across
+/// the display, between the lowest and highest of them: bells, and a shelf or cut where the
+/// curve runs off either end away from 0 dB. At most `most` bands.
 pub fn fit_curve(eq: &Eq, points: &[[f32; 2]], rate: f32, most: usize) -> Vec<EqBand> {
     let mut pts: Vec<[f32; 2]> = points.iter().filter(|p| p[0] > 0.0 && p[1].is_finite()).copied().collect();
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -48,8 +55,36 @@ pub fn fit_curve(eq: &Eq, points: &[[f32; 2]], rate: f32, most: usize) -> Vec<Eq
         let t = ((f / a[0]).ln() / (b[0] / a[0]).ln()).clamp(0.0, 1.0);
         a[1] + (b[1] - a[1]) * t
     };
-    let target: Vec<f32> = fs.iter().zip(&existing).map(|(&f, e)| if (lo..=hi).contains(&f) { at(f).clamp(-30.0, 30.0) - e } else { 0.0 }).collect();
-    bells(eq, target, rate, most, 30.0)
+    let mut ends = Vec::new();
+    for (high, [f, g]) in [(false, pts[0]), (true, pts[pts.len() - 1])] {
+        let reaches = if high { f >= SKETCH_HIGH } else { f <= SKETCH_LOW };
+        if !reaches || g.abs() < CLOSE_DB * 2.0 || ends.len() >= most {
+            continue;
+        }
+        let cut = g < -SKETCH_CUT_DB;
+        let corner_db = if cut { -3.0 } else { g / 2.0 };
+        let past = |v: f32| if g < 0.0 { v >= corner_db } else { v <= corner_db };
+        let inside = fs.iter().copied().filter(|x| (lo..=hi).contains(x));
+        let corner = if high { inside.rev().find(|&x| past(at(x))) } else { inside.into_iter().find(|&x| past(at(x))) }.unwrap_or(f);
+        let shape = match (cut, high) {
+            (true, false) => FilterShape::LowCut,
+            (true, true) => FilterShape::HighCut,
+            (false, false) => FilterShape::LowShelf,
+            (false, true) => FilterShape::HighShelf,
+        };
+        ends.push(EqBand { used: true, shape, freq: corner, gain_db: if cut { 0.0 } else { g.clamp(-30.0, 30.0) }, q: shape.natural_q(), ..EqBand::default() });
+    }
+    let carried: Vec<f32> = fs.iter().map(|_| 0.0).collect();
+    let carried = ends.iter().fold(carried, |mut acc, b| {
+        for (a, g) in acc.iter_mut().zip(band_response(b, eq.phase, rate, &fs)) {
+            *a += g;
+        }
+        acc
+    });
+    let target: Vec<f32> = fs.iter().zip(&existing).zip(&carried).map(|((&f, e), c)| if (lo..=hi).contains(&f) { at(f).clamp(-30.0, 30.0) - e - c } else { 0.0 }).collect();
+    let more = most - ends.len();
+    ends.extend(bells(eq, target, rate, more, 30.0));
+    ends
 }
 
 /// Bells that make up `target`, the change wanted in dB at [`freqs`], each up to `reach`.
@@ -107,6 +142,14 @@ mod tests {
         let got = eq_response(&e, RATE, &[200.0, 1000.0, 5000.0], |_| true);
         assert!(got[0].abs() < 1.5 && (got[1] - 9.0).abs() < 1.5 && got[2].abs() < 1.5, "{got:?}");
         assert!(fit_curve(&Eq::default(), &[[1000.0, 0.0], [2000.0, 0.2]], RATE, 8).is_empty(), "nothing to do for a flat line");
+    }
+
+    #[test]
+    fn a_sketch_running_off_an_end_becomes_a_shelf_or_a_cut() {
+        let shelf = fit_curve(&Eq::default(), &[[800.0, 0.0], [3000.0, 3.0], [8000.0, 6.0], [16_000.0, 6.0]], RATE, 8);
+        assert!(shelf.iter().any(|b| b.shape == FilterShape::HighShelf && (b.gain_db - 6.0).abs() < 0.1), "{shelf:?}");
+        let cut = fit_curve(&Eq::default(), &[[20.0, -30.0], [60.0, -10.0], [120.0, 0.0], [400.0, 0.0]], RATE, 8);
+        assert!(cut.iter().any(|b| b.shape == FilterShape::LowCut && (40.0..130.0).contains(&b.freq)), "{cut:?}");
     }
 
     #[test]

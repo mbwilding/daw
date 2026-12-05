@@ -199,6 +199,7 @@ impl Voices {
                 for (o, regions) in s.regions.iter().enumerate() {
                     e.set_zones(o, regions.iter().filter_map(|r| clips(&r.path).map(|c| (r.clone(), source_audio(&c)))).collect());
                 }
+                e.set_noise(s.noise_audio.as_deref().and_then(clips).map(|c| source_audio(&c)));
                 (Kind::Synthesiser(Box::new(e)), 0.0)
             }
             Instrument::Sampler(s) => (
@@ -357,6 +358,14 @@ impl Voices {
     }
 
     /// Add `out.len() / 2` frames of the voices into interleaved stereo `out`.
+    /// The delay it adds to what it plays, in frames.
+    pub fn latency(&self) -> usize {
+        match &self.kind {
+            Kind::Synthesiser(e) => e.latency(),
+            Kind::Sampler { .. } => 0,
+        }
+    }
+
     pub fn render(&mut self, out: &mut [f32]) {
         let rate = self.rate;
         let c = self.controls;
@@ -399,9 +408,10 @@ impl Voices {
         }
     }
 
-    pub fn set_tempo(&mut self, bpm: f32) {
+    pub fn set_transport(&mut self, ctx: daw_dsp::modulate::Ctx) {
         if let Kind::Synthesiser(e) = &mut self.kind {
-            e.set_tempo(bpm);
+            e.set_tempo(ctx.bpm);
+            e.set_position(ctx.beats, ctx.playing);
         }
     }
 
@@ -455,7 +465,7 @@ mod tests {
     fn an_mpe_bend_moves_only_the_note_on_its_channel() {
         let mut s = daw_core::Synthesiser::default();
         s.oscs[0].position = 0.0;
-        s.oscs[0].random_phase = false;
+        s.oscs[0].random_phase = 0.0;
         s.filters[0].on = false;
         let mut v = Voices::new(&Instrument::Synthesiser(Box::new(s)), 48_000.0, &|_| None);
         let pitch = |v: &mut Voices| {

@@ -6,7 +6,7 @@
 use crate::biquad::{Biquad, Shape};
 use crate::detect::{Lookahead, split};
 use crate::fir;
-use crate::multiband::{Band, Part, Stages, set_stage, stages, sum};
+use crate::multiband::{Band, Globals, Part, Stages, mid_side, orders, set_stage, stages, sum};
 use daw_core::fx::{MB_BANDS, MbPhase, Multiband};
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -28,9 +28,10 @@ fn high_edge(f: f32, rate: f32) -> bool {
 }
 
 impl Split {
-    pub(crate) fn set(&mut self, lo: f32, hi: f32, order: usize, rate: f32) {
+    /// A high pass at `lo` and a low pass at `hi`, of the orders `(low, high)`.
+    pub(crate) fn set(&mut self, lo: f32, hi: f32, (low_order, high_order): (usize, usize), rate: f32) {
         let mut n = 0;
-        for (on, low, f) in [(low_edge(lo), false, lo), (high_edge(hi, rate), true, hi)] {
+        for (on, low, f, order) in [(low_edge(lo), false, lo, low_order), (high_edge(hi, rate), true, hi, high_order)] {
             for &q in stages(order).iter().filter(|_| on) {
                 set_stage(&mut self.stages[n], low, q, f, rate);
                 n += 1;
@@ -54,9 +55,9 @@ impl Split {
 
 /// How much of the sound at `f` belongs to a band from `lo` to `hi`: a Linkwitz–Riley
 /// magnitude of `order` at each edge, so neighbours and the gaps add up to one.
-fn share(f: f32, lo: f32, hi: f32, order: i32, rate: f32) -> f32 {
-    let high = if low_edge(lo) { 1.0 - 1.0 / (1.0 + (f / lo).powi(order)) } else { 1.0 };
-    let low = if high_edge(hi, rate) { 1.0 / (1.0 + (f / hi).powi(order)) } else { 1.0 };
+fn share(f: f32, lo: f32, hi: f32, (low_order, high_order): (usize, usize), rate: f32) -> f32 {
+    let high = if low_edge(lo) { 1.0 - 1.0 / (1.0 + (f / lo).powi(low_order as i32)) } else { 1.0 };
+    let low = if high_edge(hi, rate) { 1.0 / (1.0 + (f / hi).powi(high_order as i32)) } else { 1.0 };
     high * low
 }
 
@@ -116,7 +117,10 @@ pub(crate) struct Parallel {
     /// The regions in play, low to high: the band each belongs to and its edges.
     spans: [(usize, f32, f32); MB_BANDS],
     count: usize,
-    order: f32,
+    /// Each region's edge orders.
+    orders: [(usize, usize); MB_BANDS],
+    /// What each band's detector hears held back, so it looks ahead only as far as it asks.
+    hold: Vec<Lookahead>,
 }
 
 impl Parallel {
@@ -136,7 +140,8 @@ impl Parallel {
             look: (0..=MB_BANDS).map(|_| Lookahead::new(rate)).collect(),
             spans: [(0, 0.0, 0.0); MB_BANDS],
             count: 0,
-            order: 0.0,
+            orders: [(0, 0); MB_BANDS],
+            hold: (0..MB_BANDS).map(|_| Lookahead::new(rate)).collect(),
         }
     }
 
@@ -146,15 +151,19 @@ impl Parallel {
 
     /// Set up for the regions in play, `spans` low to high.
     pub fn configure(&mut self, spans: &[(usize, f32, f32)], m: &Multiband, rate: f32) {
-        let order = m.slope.order();
-        let changed = spans != &self.spans[..self.count] || order as f32 != self.order;
-        self.order = order as f32;
+        let mut wanted = [(0, 0); MB_BANDS];
+        for (w, &(i, _, _)) in wanted.iter_mut().zip(spans) {
+            *w = orders(m, i);
+        }
+        let wanted = &wanted[..spans.len()];
+        let changed = spans != &self.spans[..self.count] || wanted != &self.orders[..self.count];
         self.rate = rate;
         self.count = spans.len();
         self.spans[..spans.len()].copy_from_slice(spans);
+        self.orders[..spans.len()].copy_from_slice(wanted);
         for (j, &(_, lo, hi)) in spans.iter().enumerate() {
-            self.filters[j].set(lo, hi, order, rate);
-            self.keys[j].set(lo, hi, order, rate);
+            self.filters[j].set(lo, hi, wanted[j], rate);
+            self.keys[j].set(lo, hi, wanted[j], rate);
             if let Some(shapers) = self.minimum.as_mut() {
                 shapers[j].set(lo, hi, rate);
             }
@@ -162,18 +171,22 @@ impl Parallel {
         for look in &mut self.look {
             look.set(m.lookahead_ms, rate);
         }
+        for (i, hold) in self.hold.iter_mut().enumerate() {
+            hold.set(m.lookahead_ms - m.ahead_ms(i), rate);
+        }
         if let Some(lin) = self.linear.as_mut().filter(|_| changed) {
-            lin.bands.design(spans.len(), |j, f| share(f, spans[j].1, spans[j].2, order as i32, rate));
+            lin.bands.design(spans.len(), |j, f| share(f, spans[j].1, spans[j].2, wanted[j], rate));
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn process(&mut self, buf: &mut [f32], key: Option<&[f32]>, bands: &mut [Band; MB_BANDS], mut stages: Option<&mut Stages>, solo: Option<usize>, keyed: bool, mix: f32, output: f32) {
+    pub fn process(&mut self, buf: &mut [f32], key: Option<&[f32]>, bands: &mut [Band; MB_BANDS], mut stages: Option<&mut Stages>, g: Globals) {
+        let Globals { solo, mix, .. } = g;
         let n = self.count;
-        let keyed = keyed && key.is_some();
+        let keyed = g.keyed && key.is_some();
         let mut now = [[0.0f32; 2]; MB_BANDS];
         for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let x = *f;
+            let x = [f[0] * g.input[0], f[1] * g.input[1]];
+            let mut auditioned = None;
             let mut k = key.filter(|_| keyed).map(|k| [k[2 * i], k[2 * i + 1]]);
             let dry = match self.linear.as_mut() {
                 Some(lin) => {
@@ -198,21 +211,35 @@ impl Parallel {
                     Some(k) if band.keyed => (self.keys[j].run(k), k),
                     _ => (now[j], dry),
                 };
-                let heard = band.listen(heard, raw);
+                let heard = band.listen(self.hold[owner].push(heard), raw);
+                if g.audition == Some(owner) {
+                    auditioned = Some(heard);
+                }
                 let gain_db = band.gain_db(heard);
                 let seg = self.look[j + 1].push(now[j]);
                 if let Some(shapers) = self.minimum.as_mut().filter(|_| shaping) {
+                    let gain_db = if band.mute { [MUTED_DB; 2] } else { gain_db };
+                    if band.ms != [1.0; 2] && band.placement == daw_core::fx::Placement::Stereo {
+                        let ms = [0.5 * (shaped[0] + shaped[1]), 0.5 * (shaped[0] - shaped[1])];
+                        let mean = 0.5 * (gain_db[0] + gain_db[1]);
+                        let at = band.ms.map(|v| mean + 20.0 * v.max(1e-5).log10());
+                        let s = shapers[j].run(ms, at, self.rate);
+                        shaped = [s[0] + s[1], s[0] - s[1]];
+                        continue;
+                    }
                     let (work, rest) = split(band.placement, shaped);
                     let s = shapers[j].run(work, gain_db, self.rate);
                     shaped = [rest[0] + s[0], rest[1] + s[1]];
                     continue;
                 }
-                let g = gain_db.map(crate::db);
-                let (work, rest) = split(band.placement, seg);
+                let gain = gain_db.map(crate::db);
+                let panned = mid_side(seg, band.ms);
+                let (work, rest) = split(band.placement, panned);
                 parts[j] = match solo {
-                    Some(s) if s == owner => (work, rest, g.map(|g| 1.0 + (g - 1.0) * mix)),
+                    Some(s) if s == owner => (work, rest, gain.map(|v| 1.0 + (v - 1.0) * mix)),
                     Some(_) => ([0.0; 2], [0.0; 2], [1.0; 2]),
-                    None => (work, [0.0; 2], g.map(|g| (g - 1.0) * mix)),
+                    None if band.mute => ([0.0; 2], [-seg[0], -seg[1]], [1.0; 2]),
+                    None => (work, [(panned[0] - seg[0]) * mix, (panned[1] - seg[1]) * mix], gain.map(|v| (v - 1.0) * mix)),
                 };
             }
             let y = if shaping {
@@ -220,7 +247,10 @@ impl Parallel {
             } else {
                 sum(stages.as_deref_mut(), if solo.is_some() { [0.0; 2] } else { late }, &parts)
             };
-            *f = [y[0] * output, y[1] * output];
+            *f = auditioned.unwrap_or([y[0] * g.output[0], y[1] * g.output[1]]);
         }
     }
 }
+
+/// How far down a muted band goes in minimum phase, where it is a shelf or bell.
+const MUTED_DB: f32 = -90.0;

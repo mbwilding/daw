@@ -63,6 +63,12 @@ pub struct Modulator {
     pressure: f32,
     cc: [f32; 128],
     seed: u32,
+    /// The band pass each source listening to one band hears through.
+    bands: [Option<[crate::biquad::Biquad; 2]>; SOURCES],
+    /// What the source being filtered hears, and what an auditioned source heard last tick.
+    heard: Box<[f32]>,
+    audition: Box<[f32]>,
+    auditioning: usize,
 }
 
 /// Progress `t` along a curve from −1 (fast then slow) through 0 (straight) to 1 (slow then fast).
@@ -109,7 +115,66 @@ impl Modulator {
     pub fn new(m: &Modulation, rate: f32) -> Self {
         let mut cc = [0.0; 128];
         cc[7] = 100.0 / 127.0;
-        Modulator { m: m.clone(), rate, runs: [Run::default(); SOURCES], out: [[0.0; 2]; SOURCES], amounts: vec![0.0; m.slots.len()], held: 0, started: 0, velocity: 0.0, note: 0.5, bend: 0.0, pressure: 0.0, cc, seed: 0x9E37_79B9 }
+        Modulator { m: m.clone(), rate, runs: [Run::default(); SOURCES], out: [[0.0; 2]; SOURCES], amounts: vec![0.0; m.slots.len()], held: 0, started: 0, velocity: 0.0, note: 0.5, bend: 0.0, pressure: 0.0, cc,
+            seed: 0x9E37_79B9,
+            bands: [None; SOURCES],
+            heard: vec![0.0; 2 * CHUNK].into_boxed_slice(),
+            audition: vec![0.0; 2 * CHUNK].into_boxed_slice(),
+            auditioning: 0,
+        }
+    }
+
+    /// Where the bands of the effect it moves lie, as (band, low edge, high edge), so the
+    /// sources listening to one band hear only that.
+    pub fn set_bands(&mut self, spans: &[(usize, f32, f32)]) {
+        use crate::biquad::{Biquad, Shape};
+        for (k, s) in self.m.sources.iter().enumerate().take(SOURCES) {
+            let band = match &s.kind {
+                SourceKind::Envelope(e) if e.trigger != Trigger::Notes => e.band,
+                SourceKind::Follower(f) => f.band,
+                _ => None,
+            };
+            self.bands[k] = band.and_then(|b| spans.iter().find(|s| s.0 == b as usize)).map(|&(_, low, high)| {
+                let mut f = self.bands[k].unwrap_or([Biquad::default(); 2]);
+                if low > 0.0 {
+                    f[0].set(Shape::HighPass, low.min(self.rate * 0.45), std::f32::consts::FRAC_1_SQRT_2, 0.0, self.rate);
+                } else {
+                    f[0] = Biquad::default();
+                }
+                if high.is_finite() {
+                    f[1].set(Shape::LowPass, high.min(self.rate * 0.45), std::f32::consts::FRAC_1_SQRT_2, 0.0, self.rate);
+                } else {
+                    f[1] = Biquad::default();
+                }
+                f
+            });
+        }
+    }
+
+    /// What an auditioned source heard in the last tick, to play in place of the effect.
+    pub fn audition(&self, frames: usize) -> Option<&[f32]> {
+        (self.auditioning >= 2 * frames && frames > 0).then(|| &self.audition[..2 * frames])
+    }
+
+    /// What source `k` hears of `buf`: through its band pass when it listens to one band, into
+    /// the buffer kept for that. The level it hears goes to its second output.
+    fn hear(&mut self, k: usize, buf: &[f32], audition: bool) -> Box<[f32]> {
+        let mut heard = std::mem::take(&mut self.heard);
+        let n = buf.len().min(heard.len());
+        heard[..n].copy_from_slice(&buf[..n]);
+        if let Some(f) = self.bands[k].as_mut() {
+            for fr in heard[..n].as_chunks_mut::<2>().0 {
+                for (c, v) in fr.iter_mut().enumerate() {
+                    *v = f.iter_mut().filter(|b| b.active).fold(*v, |x, b| b.tick(c, x));
+                }
+            }
+        }
+        if audition {
+            self.audition[..n].copy_from_slice(&heard[..n]);
+            self.auditioning = n;
+        }
+        self.out[k][1] = ((peak_db(&heard[..n]) + 60.0) / 60.0).clamp(0.0, 1.0);
+        heard
     }
 
     /// Carry running state over from the modulator this one replaces.
@@ -165,16 +230,29 @@ impl Modulator {
     /// Move every source on by `frames`, `input` and `key` being the audio it hears.
     pub fn tick(&mut self, input: &[f32], key: Option<&[f32]>, ctx: &Ctx, frames: usize) {
         let dt = frames as f32 / self.rate;
+        self.auditioning = 0;
         for k in 0..self.m.sources.len().min(SOURCES) {
             let out = match &self.m.sources[k].kind {
                 SourceKind::Lfo(_) => self.lfo(k, ctx, dt),
                 SourceKind::Envelope(e) => {
                     let e = *e;
-                    self.envelope(k, &e, input, key, dt)
+                    let buf = if e.trigger == Trigger::Key { key.unwrap_or(input) } else { input };
+                    let n = buf.len().min(2 * CHUNK);
+                    let heard = self.hear(k, buf, e.audition && e.trigger != Trigger::Notes);
+                    let mut out = self.envelope(k, &e, &heard[..n], None, dt);
+                    out[1] = self.out[k][1];
+                    self.heard = heard;
+                    out
                 }
                 SourceKind::Follower(f) => {
                     let f = *f;
-                    self.follow(k, &f, if f.listen == Listen::Key { key.unwrap_or(input) } else { input })
+                    let buf = if f.listen == Listen::Key { key.unwrap_or(input) } else { input };
+                    let n = buf.len().min(2 * CHUNK);
+                    let heard = self.hear(k, buf, f.audition);
+                    let mut out = self.follow(k, &f, &heard[..n]);
+                    out[1] = self.out[k][1];
+                    self.heard = heard;
+                    out
                 }
                 SourceKind::Midi(m) => {
                     let raw = match m.input {
@@ -201,7 +279,7 @@ impl Modulator {
                     a += s.amount * self.out[s.source as usize][s.output as usize & 1];
                 }
             }
-            self.amounts[k] = if slot.on { a.clamp(-1.0, 1.0) } else { 0.0 };
+            self.amounts[k] = if slot.on { a.clamp(-1.0, 1.0) * if slot.invert { -1.0 } else { 1.0 } } else { 0.0 };
         }
     }
 
@@ -461,5 +539,64 @@ mod tests {
         }
         assert!(hi - lo > 0.4, "the output swings: {lo}..{hi}");
         assert_eq!(fx.settings().get(out), base.get(out), "its own settings stay put");
+    }
+
+    fn follower_on(m: &mut Modulation, f: impl FnOnce(&mut Follower)) {
+        if let SourceKind::Follower(fo) = &mut m.sources[0].kind {
+            f(fo);
+        }
+    }
+
+    fn tone(freq: f32, frames: usize, from: usize) -> Vec<f32> {
+        (from..from + frames).flat_map(|i| [(std::f32::consts::TAU * freq * i as f32 / 48_000.0).sin() * 0.5; 2]).collect()
+    }
+
+    #[test]
+    fn a_follower_on_a_band_hears_only_that_band_and_reports_its_level() {
+        let mut m = modulation("Follower", ModTarget::Param(0));
+        follower_on(&mut m, |f| f.band = Some(1));
+        let level = |freq: f32| {
+            let mut md = Modulator::new(&m, 48_000.0);
+            md.set_bands(&[(0, 0.0, 1000.0), (1, 1000.0, f32::INFINITY)]);
+            for c in 0..300 {
+                md.tick(&tone(freq, CHUNK, c * CHUNK), None, &Ctx::default(), CHUNK);
+            }
+            md.outputs()[0]
+        };
+        let (low, high) = (level(100.0), level(8000.0));
+        assert!(high[0] > low[0] + 0.3, "{low:?} {high:?}");
+        assert!(high[1] > low[1] + 0.3, "the level it hears is its second output: {low:?} {high:?}");
+    }
+
+    #[test]
+    fn an_auditioned_source_plays_what_it_hears() {
+        let base = Builtin::new("Saturation").unwrap();
+        let mut fx = crate::Fx::new(&base, 48_000.0, 120.0);
+        let mut m = modulation("Follower", ModTarget::Param(0));
+        follower_on(&mut m, |f| f.audition = true);
+        fx.modulate(&m);
+        let mut buf = tone(440.0, 256, 0);
+        let want = buf.clone();
+        fx.run_block(&mut buf, None, [], Ctx::default());
+        assert_eq!(buf, want, "it hears the effect's input, unbent");
+    }
+
+    #[test]
+    fn an_inverted_slot_moves_its_target_the_other_way() {
+        let mut m = modulation("Slider", ModTarget::Param(0));
+        if let SourceKind::Xy(x) = &mut m.sources[0].kind {
+            x.x = 1.0;
+        }
+        let mut md = Modulator::new(&m, 48_000.0);
+        md.tick(&[0.0; 2 * CHUNK], None, &Ctx::default(), CHUNK);
+        let up = md.amounts[0];
+        m.invert_source(0);
+        let mut md = Modulator::new(&m, 48_000.0);
+        md.tick(&[0.0; 2 * CHUNK], None, &Ctx::default(), CHUNK);
+        assert_eq!(md.amounts[0], -up);
+        m.bypass_source(0);
+        assert!(!m.slots[0].on);
+        m.disconnect_source(0);
+        assert!(m.slots.is_empty() && m.sources.len() == 1);
     }
 }

@@ -2,7 +2,7 @@
 
 use crate::eqphase::FirEq;
 use crate::spectral::Spectral;
-use daw_core::fx::{Character, DynamicsMode, EQ_BANDS, Eq, EqBand, EqPhase, FilterShape, Placement};
+use daw_core::fx::{Character, DynamicsMode, EQ_BANDS, Eq, EqBand, EqPhase, FilterShape, PanMode, Placement};
 use std::f32::consts::{FRAC_1_SQRT_2, PI};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,7 +113,10 @@ impl Biquad {
     }
 }
 
-const SECTIONS: usize = 8;
+const SECTIONS: usize = crate::analog::MOST;
+
+/// The order of a brickwall cut at zero latency.
+const BRICK_ORDER: usize = 16;
 
 /// One EQ band as a cascade of up to eight sections.
 #[derive(Clone, Copy, Default)]
@@ -133,8 +136,11 @@ impl BandFilter {
         let b = &EqBand { gain_db, ..*b };
         let old = self.count;
         let s = &mut self.sections;
-        let steep = b.slope != 12;
+        let steep = b.slope_db() != 12.0;
+        let brick = b.slope_db() >= daw_core::fx::BRICKWALL as f32;
         self.count = match b.shape {
+            FilterShape::Bell | FilterShape::Notch | FilterShape::AllPass | FilterShape::BandPass if !b.plain_slope() => from_analog(s, b, rate),
+            FilterShape::LowCut | FilterShape::HighCut if !b.plain_slope() && !brick => from_analog(s, b, rate),
             FilterShape::Bell => {
                 s[0].set(Shape::Bell, b.freq, b.q_at(gain_db), b.gain_db, rate);
                 1
@@ -214,7 +220,7 @@ fn from_analog(s: &mut [Biquad; SECTIONS], b: &EqBand, rate: f32) -> usize {
 
 /// A Butterworth cut of `slope / 6` orders. Q above 0.71 adds resonance at the corner.
 fn cut(s: &mut [Biquad; SECTIONS], two: Shape, one: Shape, b: &EqBand, rate: f32) -> usize {
-    let order = if b.slope == daw_core::fx::BRICKWALL { 2 * SECTIONS } else { (b.slope as usize / 6).clamp(1, 2 * SECTIONS) };
+    let order = if b.slope == daw_core::fx::BRICKWALL { BRICK_ORDER } else { (b.slope as usize / 6).clamp(1, BRICK_ORDER) };
     let pairs = order / 2;
     let mut n = 0;
     if order % 2 == 1 {
@@ -270,6 +276,26 @@ struct Dynamic {
     auto: Option<f32>,
 }
 
+/// Attack and release in ms that follow a band's frequency: a few of its cycles to catch it,
+/// many more to let go.
+pub(crate) fn auto_times(freq: f32) -> (f32, f32) {
+    let cycle = 1000.0 / freq.max(10.0);
+    ((3.0 * cycle).clamp(0.5, 40.0), (60.0 * cycle).clamp(40.0, 600.0))
+}
+
+/// The filter a dynamic band listens through.
+fn listen_filter(b: &EqBand, rate: f32) -> Biquad {
+    let (shape, freq, q) = match b.shape {
+        _ if b.free => (Shape::BandPass, b.trigger_freq, b.trigger_q.max(0.1)),
+        FilterShape::LowShelf => (Shape::LowPass, b.freq, FRAC_1_SQRT_2),
+        FilterShape::HighShelf => (Shape::HighPass, b.freq, FRAC_1_SQRT_2),
+        _ => (Shape::BandPass, b.freq, b.q.max(0.3)),
+    };
+    let mut f = Biquad::default();
+    f.set(shape, freq, q, 0.0, rate);
+    f
+}
+
 /// Where an automatic threshold sits on its own: the default threshold, which a band's set
 /// threshold is counted from.
 pub(crate) const AUTO_FROM: f32 = -30.0;
@@ -316,6 +342,11 @@ pub struct EqFx {
     fir: Option<Box<FirEq>>,
     spectral: Option<Box<Spectral>>,
     character: Character,
+    /// The dynamic band being auditioned: what its detector hears, played instead.
+    audition: Option<(bool, Biquad)>,
+    solo_gain: f32,
+    /// The output balance works on the mid and side.
+    mid_side: bool,
 }
 
 impl Default for EqFx {
@@ -331,6 +362,9 @@ impl Default for EqFx {
             fir: None,
             spectral: None,
             character: Character::Clean,
+            audition: None,
+            solo_gain: 1.0,
+            mid_side: false,
         }
     }
 }
@@ -373,7 +407,7 @@ fn auto_gain(bands: &[BandFilter; EQ_BANDS], active: &[bool; EQ_BANDS], rate: f3
 impl EqFx {
     /// An EQ built for `e`'s phase mode, which it keeps: another mode needs another EQ.
     pub fn new(e: &Eq, rate: f32) -> EqFx {
-        let mut fx = EqFx { fir: (e.phase != EqPhase::ZeroLatency).then(|| Box::new(FirEq::new(&e.scaled(), rate))), spectral: e.spectral().then(|| Box::new(Spectral::new(rate))), ..EqFx::default() };
+        let mut fx = EqFx { fir: (e.phase != EqPhase::ZeroLatency).then(|| Box::new(FirEq::new(&e.scaled(), rate))), spectral: e.spectral().then(|| Box::new(Spectral::with(rate, e.resolution))), ..EqFx::default() };
         fx.configure(e, rate);
         fx
     }
@@ -401,17 +435,14 @@ impl EqFx {
             if d.on {
                 self.any_dynamic = true;
                 d.keyed = b.keyed;
-                let (shape, freq, q) = match b.shape {
-                    _ if b.free => (Shape::BandPass, b.trigger_freq, b.trigger_q.max(0.1)),
-                    FilterShape::LowShelf => (Shape::LowPass, b.freq, FRAC_1_SQRT_2),
-                    FilterShape::HighShelf => (Shape::HighPass, b.freq, FRAC_1_SQRT_2),
-                    _ => (Shape::BandPass, b.freq, b.q.max(0.3)),
-                };
-                d.listen.set(shape, freq, q, 0.0, rate);
+                let z = d.listen.z;
+                d.listen = listen_filter(b, rate);
+                d.listen.z = z;
                 d.auto = if b.auto_threshold { Some(d.auto.unwrap_or(AUTO_FROM - 3.0)) } else { None };
                 let mode = if b.range_db < 0.0 { DynamicsMode::Compress } else { DynamicsMode::Expand };
                 d.curve = crate::detect::Curve { threshold: b.threshold_db, ratio: 2.0, knee: 6.0, range: b.range_db, mode };
-                d.env.set(b.attack_ms, b.release_ms, 0.0, rate);
+                let (attack, release) = if b.auto_timing { auto_times(b.freq) } else { (b.attack_ms, b.release_ms) };
+                d.env.set(attack, release, 0.0, rate);
                 d.settings = *b;
                 d.set = 0.0;
                 if d.env.env != 0.0 {
@@ -429,10 +460,19 @@ impl EqFx {
             }
             f
         });
+        self.audition = e.auditioned().map(|i| {
+            let mut f = listen_filter(&e.bands[i], rate);
+            if let Some((_, old)) = self.audition {
+                f.z = old.z;
+            }
+            (e.bands[i].keyed, f)
+        });
+        self.solo_gain = crate::db(e.solo_db);
         let auto = if e.auto_gain { auto_gain(&self.bands, &self.active, rate) } else { 0.0 };
         let out = crate::db(e.output_db + auto) * if e.invert { -1.0 } else { 1.0 };
         let pan = e.pan.clamp(-1.0, 1.0);
         self.output = [out * (1.0 - pan).min(1.0), out * (1.0 + pan).min(1.0)];
+        self.mid_side = e.pan_mode == PanMode::MidSide && pan != 0.0;
         self.character = e.character;
         let moving = std::array::from_fn(|k| self.dynamic[k].on);
         let envs = self.envs();
@@ -454,9 +494,18 @@ impl EqFx {
 
     /// Run the EQ, with dynamic bands that ask for it listening to `key`.
     pub fn process_keyed(&mut self, buf: &mut [f32], key: Option<&[f32]>) {
+        if let Some((keyed, filter)) = self.audition.as_mut() {
+            let heard = key.filter(|_| *keyed);
+            for (i, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let x = heard.map_or(*f, |k| [k[2 * i], k[2 * i + 1]]);
+                *f = [filter.tick(0, x[0]), filter.tick(1, x[1])];
+            }
+            return;
+        }
         if let Some(solo) = self.solo.as_mut().filter(|_| self.fir.is_none()) {
+            let g = self.solo_gain;
             for f in buf.as_chunks_mut::<2>().0 {
-                *f = [solo.tick(0, f[0]), solo.tick(1, f[1])];
+                *f = [g * solo.tick(0, f[0]), g * solo.tick(1, f[1])];
             }
             return;
         }
@@ -519,7 +568,12 @@ impl EqFx {
         if let Some(s) = self.spectral.as_mut() {
             s.process(buf, key);
         }
-        if self.output != [1.0; 2] {
+        if self.mid_side {
+            for f in buf.as_chunks_mut::<2>().0 {
+                let (m, s) = (0.5 * (f[0] + f[1]) * self.output[0], 0.5 * (f[0] - f[1]) * self.output[1]);
+                *f = [m + s, m - s];
+            }
+        } else if self.output != [1.0; 2] {
             for f in buf.as_chunks_mut::<2>().0 {
                 f[0] *= self.output[0];
                 f[1] *= self.output[1];
@@ -552,7 +606,7 @@ mod tests {
     }
 
     fn band(shape: FilterShape, freq: f32, gain_db: f32) -> EqBand {
-        EqBand { used: true, shape, freq, gain_db, q: if shape.has_slope() { FRAC_1_SQRT_2 } else { 1.0 }, ..EqBand::default() }
+        EqBand { used: true, shape, freq, gain_db, q: shape.natural_q(), ..EqBand::default() }
     }
 
     fn settle(e: &Eq, tones: &[(f32, f32)], seconds: usize) -> f32 {
@@ -763,6 +817,73 @@ mod tests {
         };
         let (clean, subtle, warm) = (harmonic(Character::Clean), harmonic(Character::Subtle), harmonic(Character::Warm));
         assert!(clean < -90.0 && subtle > -50.0 && warm > -50.0, "{clean} {subtle} {warm}");
+    }
+
+    #[test]
+    fn fractional_and_zero_slopes_tilt_a_cut_by_just_that_much() {
+        let cut = |db: f32| {
+            let mut b = band(FilterShape::LowCut, 2000.0, 0.0);
+            b.set_slope(db);
+            b
+        };
+        let at = |b: &EqBand, f: f32| band_response(b, EqPhase::ZeroLatency, RATE, &[f])[0];
+        let analog = |b: &EqBand, f: f32| 20.0 * crate::analog::response(b, 0.0, f).norm().log10();
+        let flat = cut(0.0);
+        assert!(at(&flat, 100.0).abs() < 0.01 && at(&flat, 2000.0).abs() < 0.01, "0 dB per octave leaves it flat");
+        let half = cut(3.5);
+        assert_eq!((half.slope, half.slope_frac), (3, 0.5));
+        let fall = at(&half, 2000.0 / 4.0) - at(&half, 2000.0 / 16.0);
+        assert!((fall - 7.0).abs() < 1.5, "3.5 dB per octave over two octaves: {fall}");
+        let steeper = cut(9.5);
+        let fall = at(&steeper, 2000.0 / 4.0) - at(&steeper, 2000.0 / 16.0);
+        assert!((fall - 19.0).abs() < 2.0, "9.5 dB per octave: {fall}");
+        for f in [60.0, 300.0, 1500.0] {
+            assert!((at(&steeper, f) - analog(&steeper, f)).abs() < 0.3, "the digital cut follows the analogue one at {f} Hz");
+        }
+    }
+
+    #[test]
+    fn steeper_bells_notches_band_passes_and_all_passes_keep_their_middle() {
+        let shaped = |shape: FilterShape, slope: u8, gain: f32| EqBand { slope, q: 2.0, ..band(shape, 1000.0, gain) };
+        let at = |b: &EqBand, f: f32| band_response(b, EqPhase::ZeroLatency, RATE, &[f])[0];
+        let (gentle, steep) = (shaped(FilterShape::Bell, 12, 12.0), shaped(FilterShape::Bell, 48, 12.0));
+        assert!((at(&steep, 1000.0) - 12.0).abs() < 0.2, "the same peak: {}", at(&steep, 1000.0));
+        assert!(at(&steep, 2000.0) < at(&gentle, 2000.0) * 0.6, "falling away faster: {} {}", at(&steep, 2000.0), at(&gentle, 2000.0));
+        assert!(at(&steep, 1100.0) > at(&gentle, 1100.0), "with a flatter top");
+        let notch = shaped(FilterShape::Notch, 36, 0.0);
+        assert!(at(&notch, 1000.0) < -40.0 && at(&notch, 4000.0).abs() < 0.5, "{} {}", at(&notch, 1000.0), at(&notch, 4000.0));
+        let (pass, steep_pass) = (shaped(FilterShape::BandPass, 12, 0.0), shaped(FilterShape::BandPass, 48, 0.0));
+        assert!(at(&steep_pass, 1000.0).abs() < 0.5, "the middle passes: {}", at(&steep_pass, 1000.0));
+        assert!(at(&steep_pass, 8000.0) < at(&pass, 8000.0) - 12.0);
+        let all = shaped(FilterShape::AllPass, 24, 0.0);
+        for f in [100.0, 1000.0, 9000.0] {
+            assert!(at(&all, f).abs() < 0.05, "an all pass of any order keeps the level at {f} Hz");
+        }
+        let turns = crate::analog::response(&all, 0.0, 1000.0).arg().abs();
+        assert!(turns < 0.05, "two half turns at its frequency come back round: {turns}");
+    }
+
+    #[test]
+    fn audition_solo_level_and_mid_side_balance() {
+        let mut e = Eq::default();
+        e.add(EqBand { dynamic: true, audition: true, threshold_db: 0.0, ..band(FilterShape::Bell, 4000.0, 0.0) });
+        assert!(through(&e, 200.0)[0] < -20.0 && through(&e, 4000.0)[0].abs() < 0.5, "auditioning plays only what the band hears");
+        let mut s = Eq { solo_db: -6.0, ..Eq::default() };
+        s.add(EqBand { solo: true, q: 4.0, ..band(FilterShape::Bell, 1000.0, 6.0) });
+        assert!((through(&s, 1000.0)[0] + 6.0).abs() < 0.5, "the solo plays at its level");
+        let mut fx = EqFx::new(&Eq { pan: 1.0, pan_mode: PanMode::MidSide, ..Eq::default() }, RATE);
+        let mut buf = vec![0.5f32, 0.5, 0.5, -0.5];
+        fx.process(&mut buf);
+        assert_eq!(buf, [0.0, 0.0, 0.5, -0.5], "balanced all to the side, the mid goes");
+    }
+
+    #[test]
+    fn auto_timing_follows_the_band() {
+        let (low, high) = (auto_times(60.0), auto_times(6000.0));
+        assert!(low.0 > high.0 && low.1 > high.1, "lows take longer: {low:?} {high:?}");
+        let mut e = Eq::default();
+        e.add(EqBand { dynamic: true, auto_timing: true, threshold_db: -30.0, range_db: -12.0, attack_ms: 500.0, ..band(FilterShape::Bell, 1000.0, 0.0) });
+        assert!(through(&e, 1000.0)[0] < -8.0, "its own slow attack is set aside");
     }
 
     #[test]
