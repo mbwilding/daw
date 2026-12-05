@@ -323,6 +323,13 @@ pub struct State {
     pub group_renaming: Option<daw_core::group::GroupId>,
     /// The routing cable whose plug the pointer is over, which lights it and its ends.
     pub route_lit: Option<views::chans::Plug>,
+    /// The filter effect's selected filter, every filter picked with it a bit each, a drag on
+    /// its display, the rectangle being dragged out to pick filters, and its keyboard.
+    pub filter_sel: Option<usize>,
+    pub filter_picked: u8,
+    pub filter_grab: Option<crate::views::filter::FilterGrab>,
+    pub filter_rect: Option<[f32; 4]>,
+    pub filter_piano: bool,
 }
 
 impl State {
@@ -515,6 +522,11 @@ impl State {
             group_shown: None,
             group_renaming: None,
             route_lit: None,
+            filter_sel: None,
+            filter_picked: 0,
+            filter_grab: None,
+            filter_rect: None,
+            filter_piano: false,
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
             s.open_path(&path);
@@ -1385,6 +1397,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     let watched_input = engine.watched_input();
     let watched_output = engine.watched_output();
+    let synth_meters = engine.synth_meters();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
         for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {
@@ -1430,6 +1443,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.lives.set_pulse(&s.project, secs, feed.playing);
     }
     s.lives.apply_output(watched_output, dt);
+    for (m, peaks) in s.lives.syn_meters.iter().zip(synth_meters) {
+        m.apply(peaks, dt);
+    }
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
     match watch {
         Some(_) => s.lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),
@@ -1647,6 +1663,50 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     s.synth_source = ModSource::Lfo(0);
     s.synth_step = Some(3);
     s.synth_fx = Some((0, 2));
+}
+
+/// The Synthesiser's mixer with a channel muted, one flipped, the buses feeding each other and
+/// made up meter levels; with `solo`, Bus 1 soloed too.
+fn synth_mixer_scene(s: &mut State, solo: bool) {
+    use daw_core::synthesiser::*;
+    synth_scene(s, crate::views::synthesiser::SynthTab::Mixer);
+    let at = crate::views::instrument::Inst { track: s.project.tracks[1].id, slot: 0 };
+    s.change_synth(at, "Mixer", Gesture::Step, |x| {
+        x.set(strip_switch(2, MUTE), 1.0);
+        x.set(strip_switch(1, POLARITY), 1.0);
+        x.set(MIX_START + MIX_WIDTH + 1, 0.4);
+        x.set(MIX_START + MIX_PAN + 3, -0.3);
+        x.noise.on = true;
+        x.noise.bus = [0.0, 0.6];
+        x.effects.filter_outs[1] = FilterOut::Direct;
+        x.effects.bus_outs = [BusOut::Other; 2];
+        if solo {
+            x.set(strip_switch(BUS_STRIP, SOLO), 1.0);
+        }
+    });
+    let levels = [0.5, 0.3, 0.0, 0.4, 0.2, 0.45, 0.25, 0.3, 0.2, 0.6, 0.15];
+    for (m, v) in s.lives.syn_meters.iter().zip(levels) {
+        m.apply([v, v * 0.85], 1.0 / 60.0);
+    }
+}
+
+/// The filter shaped by `shape`, which returns the filter to select, with an LFO moving that
+/// filter's frequency.
+fn filter_scene(s: &mut State, shape: fn(&mut daw_core::fx::FilterFx) -> usize) {
+    use daw_core::modulation::{ModTarget, SourceKind};
+    builtin_scene(s, "Filter");
+    let id = Some(s.project.tracks[1].id);
+    let mut sel = 0;
+    crate::views::fxkit::change::<daw_core::fx::FilterFx>(s, id, 0, "Filter", crate::kit::Gesture::Step, |f| sel = shape(f));
+    crate::views::modulation::change(s, id, 0, "Modulate", crate::kit::Gesture::Step, |m| {
+        let lfo = m.add(SourceKind::new("LFO").unwrap()).unwrap();
+        if let Some(k) = m.connect(lfo, 0, ModTarget::Param(daw_core::fx::filter_param(sel, daw_core::fx::filter_band::FREQ) as u16)) {
+            m.slots[k].amount = 0.25;
+        }
+    });
+    s.mod_out[0] = 0.6;
+    s.filter_sel = Some(sel);
+    s.filter_picked = 1 << sel;
 }
 
 fn builtin_scene(s: &mut State, kind: &str) {
@@ -2224,12 +2284,41 @@ pub fn run(options: Options) {
                 s.synth_fx = Some((2, 1));
             }),
             ("synthesiser-voicing", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Voicing)),
+            ("synthesiser-mixer", |s| synth_mixer_scene(s, false)),
+            ("synthesiser-mixer-solo", |s| synth_mixer_scene(s, true)),
             ("fx-deesser", |s| builtin_scene(s, "De-esser")),
             ("fx-chorus", |s| builtin_scene(s, "Chorus")),
             ("fx-phaser", |s| builtin_scene(s, "Phaser")),
             ("fx-shifter", |s| builtin_scene(s, "Frequency shifter")),
             ("fx-dimension", |s| builtin_scene(s, "Dimension")),
-            ("fx-filter", |s| builtin_scene(s, "Filter")),
+            ("fx-filter", |s| filter_scene(s, |f| {
+                use daw_core::fx::{FilterFxShape, FilterStyle};
+                f.filters[0] = daw_core::fx::FilterBand { shape: FilterFxShape::HighPass, style: FilterStyle::Clean, freq: 90.0, peak: 0.1, ..f.filters[0] };
+                let bell = f.add(FilterFxShape::Bell, 900.0).unwrap();
+                (f.filters[bell].gain_db, f.filters[bell].peak, f.filters[bell].pan) = (7.0, 0.5, -0.5);
+                let lp = f.add(FilterFxShape::LowPass, 3800.0).unwrap();
+                (f.filters[lp].slope, f.filters[lp].peak, f.filters[lp].drive) = (24, 0.7, 0.35);
+                lp
+            })),
+            ("fx-filter-ms", |s| filter_scene(s, |f| {
+                use daw_core::fx::{FilterFxShape, FilterMode, FilterRouting};
+                f.mode = FilterMode::MidSide;
+                f.routing = FilterRouting::Serial;
+                f.filters[0] = daw_core::fx::FilterBand { shape: FilterFxShape::LowShelf, freq: 140.0, gain_db: 4.0, ..f.filters[0] };
+                f.filters[1] = daw_core::fx::FilterBand { used: true, shape: FilterFxShape::HighPass, freq: 300.0, ..f.filters[1] };
+                f.filters[2] = daw_core::fx::FilterBand { used: true, shape: FilterFxShape::LowPass, freq: 9000.0, peak: 0.5, ..f.filters[2] };
+                f.filters[3] = daw_core::fx::FilterBand { used: true, shape: FilterFxShape::Bell, freq: 5000.0, gain_db: 5.0, ..f.filters[3] };
+                1
+            })),
+            ("fx-filter-compact", |s| filter_scene(s, |f| {
+                use daw_core::fx::{FilterFxShape, FilterRouting};
+                f.filters[0].freq = 1200.0;
+                f.filters[0].peak = 0.6;
+                let hp = f.add(FilterFxShape::HighPass, 160.0).unwrap();
+                f.routing = FilterRouting::Serial;
+                f.set_compact(true);
+                hp
+            })),
             ("fx-utility", |s| builtin_scene(s, "Utility")),
             ("fx-eq-dynamic", |s| {
                 fx_scene(s);

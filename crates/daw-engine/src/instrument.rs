@@ -365,6 +365,14 @@ impl Voices {
         }
     }
 
+    /// A synthesiser's mixer channels' loudest frames since this was last asked.
+    pub fn take_meters(&mut self) -> Option<[[f32; 2]; daw_core::synthesiser::STRIPS]> {
+        match &mut self.kind {
+            Kind::Synthesiser(e) => Some(e.take_meters()),
+            _ => None,
+        }
+    }
+
     /// The delay it adds to what it plays, in frames.
     pub fn latency(&self) -> usize {
         match &self.kind {

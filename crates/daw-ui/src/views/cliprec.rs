@@ -23,8 +23,8 @@ pub struct ClipRecording {
     pub at: Inst,
     pub clip: usize,
     pub mode: RecordMode,
-    /// The clip's position, unwrapped, at stream clock `since`; `None` until the clip's start
-    /// comes through.
+    /// The clip's position, unwrapped, at stream clock `since` when it starts, after any
+    /// quantised wait; `None` until its trigger comes through.
     from: Option<(f64, i64)>,
     trigger: u8,
     held: Vec<(u8, f64, u8)>,
@@ -56,8 +56,8 @@ impl ClipRecording {
             let on = status & 0xF0 == 0x90 && velocity > 0;
             if !m.live {
                 if on && pitch == self.trigger && self.from.is_none() {
-                    let first = if c.restart { c.offset as f64 } else { 0.0 };
-                    self.from = Some((first, m.clock));
+                    let wait = daw_dsp::synth::sequence::quantise_wait(m.beats, c.quantise as f64, m.playing) * 60.0 / bpm * rate;
+                    self.from = Some((daw_dsp::synth::sequence::start_tick(c, m.beats * TICKS as f64), m.clock + wait.round() as i64));
                 }
                 continue;
             }
@@ -65,10 +65,12 @@ impl ClipRecording {
             let u = u0 + (m.clock - since) as f64 * tpf;
             if on {
                 self.held.retain(|h| h.0 != pitch);
-                self.held.push((pitch, u, velocity));
+                self.held.push((pitch, u.max(u0), velocity));
             } else if let Some(i) = self.held.iter().position(|h| h.0 == pitch) {
                 let (p, began, v) = self.held.swap_remove(i);
-                self.note(c, root, p, began, u, v);
+                if u > began {
+                    self.note(c, root, p, began, u, v);
+                }
             }
         }
     }
@@ -230,7 +232,7 @@ mod tests {
     }
 
     fn played(r: &mut ClipRecording, c: &Clip, events: &[(i64, bool, [u8; 3])]) {
-        r.captured.extend(events.iter().map(|&(clock, live, message)| Captured { clock, live, message }));
+        r.captured.extend(events.iter().map(|&(clock, live, message)| Captured { clock, live, message, beats: 0.0, playing: false }));
         r.take(c, 60, 120.0, 48_000.0);
     }
 
@@ -240,6 +242,36 @@ mod tests {
         let mut r = rec(RecordMode::Overdub);
         played(&mut r, &c, &[(1000, true, [0x90, 64, 90]), (2000, false, [0x90, 48, 100]), (2000 + 24_000, true, [0x90, 62, 80]), (2000 + 36_000, true, [0x80, 62, 0])]);
         assert_eq!(r.pending, vec![ClipNote { at: TICKS, length: TICKS / 2, pitch: 2, velocity: 80, muted: false }], "a note before the clip started is dropped; half a second at 120 is a beat");
+    }
+
+    fn trigger_at(r: &mut ClipRecording, c: &Clip, clock: i64, beats: f64, playing: bool) {
+        r.captured.push(Captured { clock, live: false, message: [0x90, 48, 100], beats, playing });
+        r.take(c, 60, 120.0, 48_000.0);
+    }
+
+    #[test]
+    fn a_clip_waiting_for_its_quantised_start_records_from_when_it_starts() {
+        let mut c = clip();
+        c.quantise = 4.0;
+        let mut r = rec(RecordMode::Overdub);
+        trigger_at(&mut r, &c, 0, 3.0, true);
+        played(&mut r, &c, &[(12_000, true, [0x90, 60, 100]), (24_000 + 24_000, true, [0x80, 60, 0]), (24_000 + 24_000, true, [0x90, 62, 100]), (24_000 + 36_000, true, [0x80, 62, 0])]);
+        assert_eq!(r.pending[0], ClipNote { at: 0, length: TICKS, pitch: 0, velocity: 100, muted: false }, "a beat's wait to the bar: a note held into the start begins with the clip");
+        assert_eq!(r.pending[1].at, TICKS, "and the clip's first beat is a beat after the bar");
+        let mut r = rec(RecordMode::Overdub);
+        trigger_at(&mut r, &c, 0, 3.0, false);
+        played(&mut r, &c, &[(24_000, true, [0x90, 60, 100]), (36_000, true, [0x80, 60, 0])]);
+        assert_eq!(r.pending[0].at, TICKS, "stopped, it starts at once");
+    }
+
+    #[test]
+    fn a_clip_carrying_on_from_the_song_records_from_where_the_song_put_it() {
+        let mut c = clip();
+        c.restart = false;
+        let mut r = rec(RecordMode::Overdub);
+        trigger_at(&mut r, &c, 0, 6.0, true);
+        played(&mut r, &c, &[(0, true, [0x90, 60, 100]), (12_000, true, [0x80, 60, 0])]);
+        assert_eq!(r.pending[0].at, 2 * TICKS, "beat 6 of the song is beat 2 round a four beat clip");
     }
 
     #[test]

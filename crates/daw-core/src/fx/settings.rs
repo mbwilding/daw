@@ -109,6 +109,36 @@ fn mb_count(m: &mut Multiband, n: usize) {
     }
 }
 
+const FILTER_COUNTS: &[&str] = COUNTS.split_at(FILTER_FX_FILTERS).0;
+const FILTER_SLOPE_NAMES: [&str; 4] = ["6 dB/oct", "12 dB/oct", "24 dB/oct", "48 dB/oct"];
+const FILTER_SETTING_NAMES: [[&str; 5]; FILTER_FX_FILTERS] = [
+    ["Filter 1 shape", "Filter 1 style", "Filter 1 slope", "Filter 1 type", "Filter 1 on"],
+    ["Filter 2 shape", "Filter 2 style", "Filter 2 slope", "Filter 2 type", "Filter 2 on"],
+    ["Filter 3 shape", "Filter 3 style", "Filter 3 slope", "Filter 3 type", "Filter 3 on"],
+    ["Filter 4 shape", "Filter 4 style", "Filter 4 slope", "Filter 4 type", "Filter 4 on"],
+];
+/// Where a filter added from a rack sits, by how many there are.
+const FILTER_ADDS: [(FilterFxShape, f32); FILTER_FX_FILTERS] = [(FilterFxShape::LowPass, 2000.0), (FilterFxShape::HighPass, 120.0), (FilterFxShape::Bell, 1000.0), (FilterFxShape::Notch, 4000.0)];
+
+/// Use `n` of a filter effect's filters, adding them or dropping the last ones.
+fn filter_count(f: &mut FilterFx, n: usize) {
+    for _ in 0..FILTER_FX_FILTERS {
+        let used = f.count();
+        if used > n {
+            if let Some(last) = f.filters.iter().rposition(|b| b.used) {
+                f.remove(last);
+            }
+        } else if used < n {
+            let (shape, freq) = FILTER_ADDS[used.min(FILTER_FX_FILTERS - 1)];
+            if f.add(shape, freq).is_none() {
+                return;
+            }
+        } else {
+            return;
+        }
+    }
+}
+
 const SAT_STYLE_NAMES: [&str; SAT_BANDS] = ["Style", "Style 2", "Style 3", "Style 4", "Style 5", "Style 6"];
 
 /// A side chain's pulse length, as a choice.
@@ -237,8 +267,31 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
             w.switch("Auto gain", &mut r.auto_gain);
         }
         Builtin::Filter(f) => {
-            pick!(w, "Type", FilterKind, f.kind);
-            w.switch("Clean", &mut f.clean);
+            let used = f.count();
+            let n = w.count("Filters", FILTER_COUNTS, used);
+            if n != used {
+                filter_count(f, n);
+            }
+            pick!(w, "Routing", FilterRouting, f.routing);
+            pick!(w, "Mode", FilterMode, f.mode);
+            for (k, band) in f.filters.iter_mut().filter(|b| b.used).enumerate() {
+                let names = FILTER_SETTING_NAMES[k];
+                pick!(w, names[0], FilterFxShape, band.shape);
+                pick!(w, names[1], FilterStyle, band.style);
+                let at = FILTER_SLOPES.iter().position(|s| *s == band.slope).unwrap_or(1);
+                band.slope = band.shape.slope(FILTER_SLOPES[w.visit(names[2], &FILTER_SLOPE_NAMES, at)]);
+                if band.shape == FilterFxShape::Synth {
+                    pick!(w, names[3], FilterKind, band.kind);
+                }
+                w.switch(names[4], &mut band.on);
+            }
+            w.switch("High quality", &mut f.high_quality);
+            w.switch("Auto mute", &mut f.auto_mute);
+            let mut compact = f.compact;
+            w.switch("Compact", &mut compact);
+            if compact != f.compact {
+                f.set_compact(compact);
+            }
         }
         Builtin::Chorus(c) => w.switch("Sync", &mut c.sync),
         Builtin::Flanger(f) => w.switch("Sync", &mut f.sync),
@@ -304,8 +357,17 @@ mod tests {
         let Builtin::Compressor(c) = b else { panic!() };
         assert_eq!((c.style, c.auto_gain), (CompressorStyle::ALL[2], true));
         let mut f = Builtin::new("Filter").unwrap();
-        f.set_setting(0, 99);
-        assert_eq!(f.settings()[0].at, FilterKind::ALL.len() - 1, "out of range clamps");
+        f.set_setting(1, 99);
+        assert_eq!(f.settings()[1].at, FilterRouting::ALL.len() - 1, "out of range clamps");
+        f.set_setting(0, 2);
+        let Builtin::Filter(x) = &f else { panic!() };
+        assert_eq!(x.count(), 3);
+        let names: Vec<_> = f.settings().iter().map(|x| x.name).collect();
+        assert_eq!(&names[..8], ["Filters", "Routing", "Mode", "Filter 1 shape", "Filter 1 style", "Filter 1 slope", "Filter 1 on", "Filter 2 shape"]);
+        let compact = names.iter().position(|n| *n == "Compact").unwrap();
+        f.set_setting(compact, 1);
+        let Builtin::Filter(x) = &f else { panic!() };
+        assert_eq!((x.count(), x.compact), (2, true));
         assert_eq!(Builtin::new("Chorus").unwrap().settings().iter().map(|x| x.name).collect::<Vec<_>>(), ["Sync"]);
     }
 

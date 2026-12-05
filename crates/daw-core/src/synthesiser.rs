@@ -689,6 +689,7 @@ pub struct Osc {
     pub fold: bool,
     /// Outside its keys it's silent but still feeds other oscillators' warps.
     pub feeds_warps: bool,
+    pub switches: Switches,
 }
 
 /// A multisample's own envelope: a delay, then attack, hold, decay, sustain and release.
@@ -834,6 +835,7 @@ impl Default for Osc {
             velocities: [1, 127],
             fold: false,
             feeds_warps: true,
+            switches: Switches::default(),
         }
     }
 }
@@ -866,11 +868,12 @@ pub struct Sub {
     pub balance: f32,
     pub bus: [f32; 2],
     pub env: bool,
+    pub switches: Switches,
 }
 
 impl Default for Sub {
     fn default() -> Self {
-        Sub { on: false, shape: SubShape::Sine, octave: -1, coarse: 0.0, phase: 0.0, contiguous: false, level: 0.6, pan: 0.0, out: Out::Main, balance: 0.0, bus: [0.0; 2], env: true }
+        Sub { on: false, shape: SubShape::Sine, octave: -1, coarse: 0.0, phase: 0.0, contiguous: false, level: 0.6, pan: 0.0, out: Out::Main, balance: 0.0, bus: [0.0; 2], env: true, switches: Switches::default() }
     }
 }
 
@@ -910,11 +913,50 @@ pub struct Noise {
     pub balance: f32,
     pub bus: [f32; 2],
     pub env: bool,
+    pub switches: Switches,
 }
 
 impl Default for Noise {
     fn default() -> Self {
-        Noise { on: false, colour: NoiseColour::White, level: 0.3, pan: 0.0, pitch: 0.5, fine: 0.0, start: 0.0, random: 1.0, stereo: 1.0, filter: 0.0, one_shot: false, keytrack: false, out: Out::Filter, balance: 0.0, bus: [0.0; 2], env: true }
+        Noise { on: false, colour: NoiseColour::White, level: 0.3, pan: 0.0, pitch: 0.5, fine: 0.0, start: 0.0, random: 1.0, stereo: 1.0, filter: 0.0, one_shot: false, keytrack: false, out: Out::Filter, balance: 0.0, bus: [0.0; 2], env: true, switches: Switches::default() }
+    }
+}
+
+/// A mixer channel's mute, solo and polarity, each 0 (off) or 1 (on) so they automate, learn
+/// controllers and take the matrix like the other parameters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Switches {
+    pub mute: f32,
+    pub solo: f32,
+    pub polarity: f32,
+}
+
+/// The mixer's buses: Bus 1, Bus 2, Main and Direct.
+pub const BUSES: usize = 4;
+/// The mixer's channels in order: the oscillators, the sub, the noise, the filters, then the buses.
+pub const STRIPS: usize = OSCS + 2 + FILTERS + BUSES;
+pub const SUB_STRIP: usize = OSCS;
+pub const NOISE_STRIP: usize = OSCS + 1;
+pub const FILTER_STRIP: usize = OSCS + 2;
+pub const BUS_STRIP: usize = FILTER_STRIP + FILTERS;
+pub const STRIP_NAMES: [&str; STRIPS] = ["Osc A", "Osc B", "Osc C", "Sub", "Noise", "Filter A", "Filter B", "Bus 1", "Bus 2", "Main", "Direct"];
+/// A channel's switches, by their offset from its mute in [`strip_switch`].
+pub const MUTE: usize = 0;
+pub const SOLO: usize = 1;
+pub const POLARITY: usize = 2;
+
+/// The parameter for switch `which` ([`MUTE`], [`SOLO`] or [`POLARITY`]) of mixer channel `strip`.
+pub const fn strip_switch(strip: usize, which: usize) -> usize {
+    if strip < OSCS {
+        OSC_START + strip * OSC_PARAMS + OSC_MUTE + which
+    } else if strip == SUB_STRIP {
+        SUB_START + SUB_MUTE + which
+    } else if strip == NOISE_STRIP {
+        NOISE_START + NOISE_MUTE + which
+    } else if strip < BUS_STRIP {
+        FILTER_START + (strip - FILTER_STRIP) * FILTER_PARAMS + FILTER_MUTE + which
+    } else {
+        MIX_START + MIX_MUTE + which * BUSES + (strip - BUS_STRIP)
     }
 }
 
@@ -1079,6 +1121,7 @@ pub struct Filter {
     /// How much goes to each bus as well, 0 to 1.
     #[serde(default)]
     pub bus: [f32; 2],
+    pub switches: Switches,
 }
 
 fn half() -> f32 {
@@ -1087,7 +1130,7 @@ fn half() -> f32 {
 
 impl Default for Filter {
     fn default() -> Self {
-        Filter { on: false, kind: FilterKind::LowPass24, cutoff: 3000.0, resonance: 0.2, drive: 0.0, clean: false, mix: 1.0, pan: 0.0, key_track: 0.0, var: 0.5, level: 0.0, bus: [0.0; 2] }
+        Filter { on: false, kind: FilterKind::LowPass24, cutoff: 3000.0, resonance: 0.2, drive: 0.0, clean: false, mix: 1.0, pan: 0.0, key_track: 0.0, var: 0.5, level: 0.0, bus: [0.0; 2], switches: Switches::default() }
     }
 }
 
@@ -2233,6 +2276,10 @@ pub struct Effects {
     pub crossovers: [[f32; 2]; 3],
     /// Each split part's effects are skipped when off.
     pub lanes_on: [[bool; 3]; 3],
+    /// Bus 1, Bus 2, Main and Direct's pan, width (−1 swaps the sides) and switches.
+    pub pans: [f32; BUSES],
+    pub widths: [f32; BUSES],
+    pub switches: [Switches; BUSES],
 }
 
 impl Default for Effects {
@@ -2249,6 +2296,9 @@ impl Default for Effects {
             splits: [Split::Off; 3],
             crossovers: [[250.0, 2500.0]; 3],
             lanes_on: [[true; 3]; 3],
+            pans: [0.0; BUSES],
+            widths: [1.0; BUSES],
+            switches: [Switches::default(); BUSES],
         }
     }
 }
@@ -2312,6 +2362,8 @@ pub struct Synthesiser {
     pub voice_control: VoiceControl,
     pub quality: Quality,
     pub tuning: Tuning,
+    /// How every pan in it shares a sound between the sides.
+    pub pan_law: crate::strip::PanLaw,
 }
 
 impl Default for Synthesiser {
@@ -2353,6 +2405,7 @@ impl Default for Synthesiser {
             voice_control: VoiceControl::default(),
             quality: Quality::Draft,
             tuning: Tuning::default(),
+            pan_law: crate::strip::PanLaw::default(),
         }
     }
 }
@@ -2431,6 +2484,9 @@ param_table! { $ OscP, OSC, Osc {
     OSC_TIMBRE = Timbre: (timbre) => p("Timbre", -24.0, 24.0, 0.0, Unit::Plain, false),
     OSC_SLICE = Slice: (slice) => p("Slice", 0.0, 1.0, 0.0, Unit::Percent, false),
     OSC_RANDOM_START = RandomStart: (random_start) => p("Random start", 0.0, 1.0, 0.0, Unit::Percent, false),
+    OSC_MUTE = Mute: (switches.mute) => SWITCHES[0],
+    OSC_SOLO = Solo: (switches.solo) => SWITCHES[1],
+    OSC_POLARITY = Polarity: (switches.polarity) => SWITCHES[2],
 }}
 
 param_table! { $ SubP, SUB, Sub {
@@ -2441,6 +2497,9 @@ param_table! { $ SubP, SUB, Sub {
     SUB_BALANCE = Balance: (balance) => p("Filter balance", 0.0, 1.0, 0.0, Unit::Percent, false),
     SUB_BUS1 = Bus1: (bus[0]) => p("Bus 1", 0.0, 1.0, 0.0, Unit::Percent, false),
     SUB_BUS2 = Bus2: (bus[1]) => p("Bus 2", 0.0, 1.0, 0.0, Unit::Percent, false),
+    SUB_MUTE = Mute: (switches.mute) => SWITCHES[0],
+    SUB_SOLO = Solo: (switches.solo) => SWITCHES[1],
+    SUB_POLARITY = Polarity: (switches.polarity) => SWITCHES[2],
 }}
 
 param_table! { $ NoiseP, NOISE, Noise {
@@ -2455,6 +2514,9 @@ param_table! { $ NoiseP, NOISE, Noise {
     NOISE_BALANCE = Balance: (balance) => p("Filter balance", 0.0, 1.0, 0.0, Unit::Percent, false),
     NOISE_BUS1 = Bus1: (bus[0]) => p("Bus 1", 0.0, 1.0, 0.0, Unit::Percent, false),
     NOISE_BUS2 = Bus2: (bus[1]) => p("Bus 2", 0.0, 1.0, 0.0, Unit::Percent, false),
+    NOISE_MUTE = Mute: (switches.mute) => SWITCHES[0],
+    NOISE_SOLO = Solo: (switches.solo) => SWITCHES[1],
+    NOISE_POLARITY = Polarity: (switches.polarity) => SWITCHES[2],
 }}
 
 param_table! { $ FilterP, FILTER, Filter {
@@ -2468,6 +2530,9 @@ param_table! { $ FilterP, FILTER, Filter {
     FILTER_LEVEL = Level: (level) => p("Level", -24.0, 24.0, 0.0, Unit::Db, false),
     FILTER_BUS1 = Bus1: (bus[0]) => p("Bus 1", 0.0, 1.0, 0.0, Unit::Percent, false),
     FILTER_BUS2 = Bus2: (bus[1]) => p("Bus 2", 0.0, 1.0, 0.0, Unit::Percent, false),
+    FILTER_MUTE = Mute: (switches.mute) => SWITCHES[0],
+    FILTER_SOLO = Solo: (switches.solo) => SWITCHES[1],
+    FILTER_POLARITY = Polarity: (switches.polarity) => SWITCHES[2],
 }}
 
 param_table! { $ MixP, MIX, Effects {
@@ -2475,7 +2540,29 @@ param_table! { $ MixP, MIX, Effects {
     MIX_BUS2 = Bus2: (bus_levels[1]) => p("Bus 2 level", -48.0, 12.0, 0.0, Unit::Db, false),
     MIX_MAIN = Main: (main_level) => p("Main level", -48.0, 12.0, 0.0, Unit::Db, false),
     MIX_DIRECT = Direct: (direct_level) => p("Direct level", -48.0, 12.0, 0.0, Unit::Db, false),
+    MIX_PAN = PanB1: (pans[0]) => p("Bus 1 pan", -1.0, 1.0, 0.0, Unit::Plain, false),
+    MIX_PAN_B2 = PanB2: (pans[1]) => p("Bus 2 pan", -1.0, 1.0, 0.0, Unit::Plain, false),
+    MIX_PAN_MAIN = PanMain: (pans[2]) => p("Main pan", -1.0, 1.0, 0.0, Unit::Plain, false),
+    MIX_PAN_DIRECT = PanDirect: (pans[3]) => p("Direct pan", -1.0, 1.0, 0.0, Unit::Plain, false),
+    MIX_WIDTH = WidthB1: (widths[0]) => p("Bus 1 width", -1.0, 1.0, 1.0, Unit::Percent, false),
+    MIX_WIDTH_B2 = WidthB2: (widths[1]) => p("Bus 2 width", -1.0, 1.0, 1.0, Unit::Percent, false),
+    MIX_WIDTH_MAIN = WidthMain: (widths[2]) => p("Main width", -1.0, 1.0, 1.0, Unit::Percent, false),
+    MIX_WIDTH_DIRECT = WidthDirect: (widths[3]) => p("Direct width", -1.0, 1.0, 1.0, Unit::Percent, false),
+    MIX_MUTE = MuteB1: (switches[0].mute) => Param { name: "Bus 1 mute", ..SWITCHES[0] },
+    MIX_MUTE_B2 = MuteB2: (switches[1].mute) => Param { name: "Bus 2 mute", ..SWITCHES[0] },
+    MIX_MUTE_MAIN = MuteMain: (switches[2].mute) => Param { name: "Main mute", ..SWITCHES[0] },
+    MIX_MUTE_DIRECT = MuteDirect: (switches[3].mute) => Param { name: "Direct mute", ..SWITCHES[0] },
+    MIX_SOLO = SoloB1: (switches[0].solo) => Param { name: "Bus 1 solo", ..SWITCHES[1] },
+    MIX_SOLO_B2 = SoloB2: (switches[1].solo) => Param { name: "Bus 2 solo", ..SWITCHES[1] },
+    MIX_SOLO_MAIN = SoloMain: (switches[2].solo) => Param { name: "Main solo", ..SWITCHES[1] },
+    MIX_SOLO_DIRECT = SoloDirect: (switches[3].solo) => Param { name: "Direct solo", ..SWITCHES[1] },
+    MIX_POLARITY = PolarityB1: (switches[0].polarity) => Param { name: "Bus 1 polarity", ..SWITCHES[2] },
+    MIX_POLARITY_B2 = PolarityB2: (switches[1].polarity) => Param { name: "Bus 2 polarity", ..SWITCHES[2] },
+    MIX_POLARITY_MAIN = PolarityMain: (switches[2].polarity) => Param { name: "Main polarity", ..SWITCHES[2] },
+    MIX_POLARITY_DIRECT = PolarityDirect: (switches[3].polarity) => Param { name: "Direct polarity", ..SWITCHES[2] },
 }}
+
+const SWITCHES: [Param; 3] = [p("Mute", 0.0, 1.0, 0.0, Unit::Switch, false), p("Solo", 0.0, 1.0, 0.0, Unit::Switch, false), p("Polarity", 0.0, 1.0, 0.0, Unit::Switch, false)];
 
 const ENV: [Param; 5] = [
     p("Attack", 0.0, 10.0, 0.005, Unit::Secs, false),
@@ -2735,6 +2822,21 @@ mod tests {
         s.set(GAIN, 100.0);
         assert_eq!(s.get(GAIN), Some(12.0));
         assert_eq!(PARAMS[FILTER_START + FILTER_CUTOFF].name, "Filter A Cutoff");
+    }
+
+    #[test]
+    fn each_mixer_channel_has_its_switches_as_parameters_on_the_value_path() {
+        let s = Synthesiser::default();
+        for (k, name) in STRIP_NAMES.iter().enumerate() {
+            for (w, what) in ["mute", "solo", "polarity"].into_iter().enumerate() {
+                let p = PARAMS[strip_switch(k, w)];
+                assert!(matches!(p.unit, Unit::Switch) && p.name.starts_with(name) && p.name.to_lowercase().ends_with(what), "{k} {w}: {}", p.name);
+                let mut flipped = s.clone();
+                flipped.set(strip_switch(k, w), 1.0);
+                assert!(s.differs_only_in_values(&flipped) && flipped != s);
+            }
+        }
+        assert_eq!(PARAMS[MIX_START + MIX_WIDTH + 2].name, "Main width");
     }
 
     #[test]

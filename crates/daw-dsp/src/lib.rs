@@ -10,6 +10,7 @@ pub mod eqmatch;
 mod dynamics;
 mod echo;
 mod eqphase;
+mod filterfx;
 mod fir;
 mod limiter;
 pub mod loudness;
@@ -35,6 +36,7 @@ pub use limiter::{Ditherer, Limiter, noise_shape};
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
 pub use echo::{echo_side_response, filter_side_response as echo_filter_side_response};
+pub use filterfx::{filter_fx_band_response, filter_fx_response};
 pub use reverb::{reverb_decay_curve, reverb_fit, reverb_post_response};
 pub use spectral::hann;
 pub use synth::SynthEngine;
@@ -108,6 +110,7 @@ enum Kind {
     Saturation(Box<saturate::SaturationFx>),
     DeEsser(Box<deesser::DeEsserFx>),
     Motion(Box<motion::Motion>),
+    Filter(Box<filterfx::FilterDsp>),
 }
 
 impl Fx {
@@ -123,6 +126,7 @@ impl Fx {
             Builtin::Limiter(l) => Kind::Limiter(Box::new(limiter::Limiter::new(rate, l.oversampling))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
+            Builtin::Filter(f) => Kind::Filter(Box::new(filterfx::FilterDsp::new(f, rate))),
             b => Kind::Motion(Box::new(motion::Motion::new(b, rate).expect("a motion effect"))),
         };
         let (input, output) = host_gains(settings);
@@ -216,6 +220,7 @@ impl Fx {
             (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
             (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
             (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
+            (Kind::Filter(k), Builtin::Filter(s)) => k.configure(s),
             (Kind::Motion(k), s) => {
                 if !k.configure(s, bpm) {
                     return;
@@ -249,7 +254,7 @@ impl Fx {
         match &mut self.kind {
             Kind::Compressor(k) => k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing),
             Kind::Gate(k) => k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing),
-            Kind::Motion(_) | Kind::Saturation(_) => {
+            Kind::Motion(_) | Kind::Saturation(_) | Kind::Filter(_) => {
                 for (_, [status, key, vel]) in events.clone() {
                     if status & 0xF0 == 0x90 && vel > 0 {
                         self.note(key);
@@ -305,6 +310,7 @@ impl Fx {
         match &mut self.kind {
             Kind::Motion(k) => k.note(key),
             Kind::Saturation(k) => k.note(key),
+            Kind::Filter(k) => k.note(key),
             _ => {}
         }
     }
@@ -348,6 +354,7 @@ impl Fx {
             Kind::Saturation(k) => k.process(buf),
             Kind::DeEsser(k) => k.process(buf),
             Kind::Motion(k) => k.process(buf),
+            Kind::Filter(k) => k.process(buf),
         }
     }
 
@@ -362,6 +369,7 @@ impl Fx {
             Kind::DeEsser(k) => k.latency(),
             Kind::Saturation(k) => k.latency(),
             Kind::Convolution(k) => k.latency(),
+            Kind::Filter(k) => k.latency(),
             _ => 0,
         }
     }
@@ -468,7 +476,9 @@ mod tests {
 
     #[test]
     fn notes_reaching_an_effect_move_what_key_tracks() {
-        let b = Builtin::Filter(daw_core::fx::FilterFx { cutoff: 300.0, key_track: 1.0, ..Default::default() });
+        let mut f = daw_core::fx::FilterFx { key_track: 1.0, ..Default::default() };
+        (f.filters[0].freq, f.filters[0].peak, f.filters[0].style) = (300.0, 0.0, daw_core::fx::FilterStyle::Clean);
+        let b = Builtin::Filter(f);
         let ctx = modulate::Ctx { bpm: 120.0, beats: 0.0, playing: true };
         let level = |events: &[(u32, [u8; 3])]| {
             let mut fx = Fx::new(&b, RATE, 120.0);

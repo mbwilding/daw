@@ -617,6 +617,12 @@ impl Engine {
         self.shared.watch_out.each_ref().map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
     }
 
+    /// The watched Synthesiser's mixer channels' loudest peaks on each side since this was last
+    /// asked, linear.
+    pub fn synth_meters(&self) -> [[f32; 2]; daw_core::synthesiser::STRIPS] {
+        std::array::from_fn(|k| std::array::from_fn(|c| f32::from_bits(self.shared.synth_meters[2 * k + c].swap(0, Ordering::Relaxed))))
+    }
+
     /// The watched effect's modulation sources' outputs, two to a source.
     pub fn mod_outputs(&self) -> [f32; 2 * daw_core::modulation::SOURCES] {
         std::array::from_fn(|i| f32::from_bits(self.shared.mod_out[i].load(Ordering::Relaxed)))
@@ -1533,6 +1539,37 @@ mod tests {
         assert!((l - 0.25).abs() < 0.02 && (r - 0.25).abs() < 0.02, "{l} {r}");
         assert!((engine.watched_input() - 0.5).abs() < 1e-3);
         assert_eq!(engine.watched_output(), [0.0; 2], "reading takes the peaks");
+    }
+
+    #[test]
+    fn a_watched_synth_reports_its_mixer_meters() {
+        use daw_core::synthesiser::{BUS_STRIP, MUTE, strip_switch};
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0 };
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.items.push(daw_core::Item::midi(0.0, 8.0, vec![note]));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.play();
+        run(&mut proc, 4800);
+        assert_eq!(engine.synth_meters()[0], [0.0; 2], "nothing's watched");
+        engine.watch(Some((Some(0), 0)));
+        run(&mut proc, 4800);
+        let m = engine.synth_meters();
+        assert!(m[0][0] > 0.01 && m[BUS_STRIP + 2][0] > 0.01 && m[1] == [0.0; 2], "{m:?}");
+        assert_eq!(engine.synth_meters()[0], [0.0; 2], "reading takes the peaks");
+        if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
+            s.set(strip_switch(0, MUTE), 1.0);
+        }
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.builds(), 1, "a switch changes the running engine in place");
+        run(&mut proc, 4800);
+        engine.synth_meters();
+        let out = run(&mut proc, 4800);
+        assert!(peak(&out) < 1e-6, "muted");
+        assert_eq!(engine.synth_meters()[BUS_STRIP + 2], [0.0; 2]);
     }
 
     fn clip(frames: usize, value: f32) -> Arc<Clip> {

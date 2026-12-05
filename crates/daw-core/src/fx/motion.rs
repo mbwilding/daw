@@ -1,8 +1,7 @@
 //! Effects that move or place the sound: chorus, flanger, phaser, frequency shifter and
-//! dimension, with a filter and a utility.
+//! dimension, with a utility.
 
 use super::{Param, Unit, p};
-use crate::synthesiser::FilterKind;
 use serde::{Deserialize, Serialize};
 
 /// An LFO's speed in Hz: free, or one cycle every `beats` at `bpm`.
@@ -170,31 +169,6 @@ impl Default for Dimension {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
-pub struct FilterFx {
-    pub kind: FilterKind,
-    pub cutoff: f32,
-    pub resonance: f32,
-    pub drive: f32,
-    pub mix: f32,
-    /// The type's own extra control.
-    pub var: f32,
-    /// Moves the left cutoff one way and the right the other.
-    pub pan: f32,
-    pub level_db: f32,
-    /// How far the cutoff follows the notes reaching it, 0 to 1.
-    pub key_track: f32,
-    /// Drive the input only, keeping the resonance clean.
-    pub clean: bool,
-}
-
-impl Default for FilterFx {
-    fn default() -> Self {
-        FilterFx { kind: FilterKind::LowPass24, cutoff: 2000.0, resonance: 0.2, drive: 0.0, mix: 1.0, var: 0.5, pan: 0.0, level_db: 0.0, key_track: 0.0, clean: false }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(default)]
 pub struct Utility {
     pub gain_db: f32,
     pub pan: f32,
@@ -290,16 +264,6 @@ pub const DIMENSION: [Param; 9] = [
     rate_beats(4.0),
     LEVEL,
 ];
-pub const FILTER: [Param; 8] = [
-    p("Cutoff", 20.0, 20_000.0, 2000.0, Unit::Hz, true),
-    p("Resonance", 0.0, 1.0, 0.2, Unit::Percent, false),
-    p("Drive", 0.0, 1.0, 0.0, Unit::Percent, false),
-    p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false),
-    p("Var", 0.0, 1.0, 0.5, Unit::Percent, false),
-    p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false),
-    LEVEL,
-    p("Key track", 0.0, 1.0, 0.0, Unit::Percent, false),
-];
 pub const UTILITY: [Param; 7] = [
     p("Gain", -48.0, 24.0, 0.0, Unit::Db, false),
     p("Pan", -1.0, 1.0, 0.0, Unit::Plain, false),
@@ -347,20 +311,6 @@ impl Dimension {
         pub(super) fn (this, i) {
             [r!(this.size), r!(this.rate_hz), r!(this.detune), r!(this.width), r!(this.mix), r!(this.unison), r!(this.hyper_mix), r!(this.rate_beats), r!(this.level_db)].into_iter().nth(i)
         }
-    }
-}
-
-impl FilterFx {
-    fields! { $
-        pub(super) fn (this, i) {
-            [r!(this.cutoff), r!(this.resonance), r!(this.drive), r!(this.mix), r!(this.var), r!(this.pan), r!(this.level_db), r!(this.key_track)].into_iter().nth(i)
-        }
-    }
-
-    /// The same filter as the Synthesiser's, for drawing and running it.
-    #[allow(clippy::needless_update)]
-    pub fn as_synth(&self) -> crate::synthesiser::Filter {
-        crate::synthesiser::Filter { on: true, kind: self.kind, cutoff: self.cutoff, resonance: self.resonance, drive: self.drive, clean: self.clean, mix: self.mix, pan: self.pan, key_track: self.key_track, var: self.var, ..Default::default() }
     }
 }
 

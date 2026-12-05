@@ -40,6 +40,9 @@ pub struct Captured {
     pub clock: i64,
     pub live: bool,
     pub message: [u8; 3],
+    /// The song's position then, in quarter notes, and whether it was playing.
+    pub beats: f64,
+    pub playing: bool,
 }
 
 /// Anything the audio thread lets go of, sent back to be dropped elsewhere.
@@ -147,6 +150,9 @@ pub(crate) struct Shared {
     /// A second signal the UI compares the watched effect's with: [`watch_code`] of an effect,
     /// or with [`OUT`] for a track's output after its chain, or 0 for none.
     pub other: AtomicU64,
+    /// The loudest peak of each of the watched Synthesiser's mixer channels on each side since
+    /// the UI last looked.
+    pub synth_meters: [AtomicU32; 2 * daw_core::synthesiser::STRIPS],
 }
 
 /// The slot of a [`watch_code`] meaning the end of the chain rather than one effect.
@@ -197,6 +203,7 @@ impl Shared {
             pause_watch: AtomicBool::new(false),
             analyser: AtomicU32::new(crate::analyser::packed_default()),
             other: AtomicU64::new(0),
+            synth_meters: Default::default(),
         })
     }
 }
@@ -301,6 +308,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
             }
         }
         let began = Instant::now();
+        let mut meters = None;
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
                 fx.run_block(buf, key, events.iter().map(|e| (e.frame, e.data)), ctx);
@@ -322,6 +330,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
                     v.message(e.data);
                 }
                 v.render(&mut buf[at..]);
+                meters = v.take_meters();
                 None
             }
             crate::graph::Stage::Plugin { .. } => continue,
@@ -340,6 +349,9 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
         }
         let peaks = buf.as_chunks::<2>().0.iter().fold([0.0f32; 2], |[l, r], &[a, b]| [l.max(a.abs()), r.max(b.abs())]);
         for (slot, v) in shared.watch_out.iter().zip(peaks) {
+            slot.fetch_max(v.to_bits(), Ordering::Relaxed);
+        }
+        for (slot, v) in shared.synth_meters.iter().zip(meters.iter().flatten().flatten()) {
             slot.fetch_max(v.to_bits(), Ordering::Relaxed);
         }
         if let Some(out) = fx.as_ref().and_then(|f| f.mod_outputs()) {
@@ -700,7 +712,7 @@ impl Processor {
         while let Ok(m) = self.midi_in.pop() {
             let kind = m.message[0] & 0xF0;
             if capture != 0 && (m.track == 0 || m.track == capture) && matches!(kind, 0x80 | 0x90) {
-                let _ = self.live_rec.push(Captured { clock: self.clock, live: m.track == 0, message: m.message });
+                let _ = self.live_rec.push(Captured { clock: self.clock, live: m.track == 0, message: m.message, beats: self.graph.tempo.qn_at(self.pos as f64 / self.graph.sample_rate), playing: self.playing });
             }
             if record && m.track == 0 && matches!(kind, 0x80 | 0x90 | 0xB0 | 0xD0 | 0xE0) {
                 let _ = self.midi_rec.push((self.pos, m.message));

@@ -596,14 +596,9 @@ impl SeqRun {
         }
         self.stop(k, out);
         let grid = c.grid.max(1);
-        let (s0, s1) = span(c);
-        let (step, frac) = if c.restart {
-            (c.offset.min(c.length.saturating_sub(1)) / grid, (c.offset % grid) as f64)
-        } else {
-            let loop_ticks = ((s1 - s0) * grid) as f64;
-            let at = (song_ticks * c.speed as f64).rem_euclid(loop_ticks.max(1.0)) + (s0 * grid) as f64;
-            ((at / grid as f64) as u32, at % grid as f64)
-        };
+        let (_, s1) = span(c);
+        let at = start_tick(c, song_ticks);
+        let (step, frac) = ((at / grid as f64) as u32, at % grid as f64);
         let step = if c.order == StepOrder::Reverse && c.restart { s1 - 1 } else { step };
         self.runs[k] = ClipRun { on: true, wait: start_in, step, frac, dir: 1, end: s1, velocity: velocity as f32 / 127.0, nudge: false };
     }
@@ -814,6 +809,28 @@ impl SeqRun {
 }
 
 /// The steps a clip loops over: from its start to its end, by its grid.
+/// Where in clip `c`, in ticks, it starts when triggered at song position `song_ticks`: its
+/// offset when it restarts, or else where the song has got to round its loop.
+pub fn start_tick(c: &Clip, song_ticks: f64) -> f64 {
+    if c.restart {
+        return c.offset.min(c.length.saturating_sub(1)) as f64;
+    }
+    let grid = c.grid.max(1);
+    let (s0, s1) = span(c);
+    let loop_ticks = ((s1 - s0) * grid) as f64;
+    (song_ticks * c.speed as f64).rem_euclid(loop_ticks.max(1.0)) + (s0 * grid) as f64
+}
+
+/// Quarter notes from song position `beats` to the next multiple of `q`, for a quantised start:
+/// none when the song isn't playing, `q` is off or it's already on one.
+pub fn quantise_wait(beats: f64, q: f64, playing: bool) -> f64 {
+    if q <= 0.0 || !playing {
+        return 0.0;
+    }
+    let left = q - beats.rem_euclid(q);
+    if left < 1e-6 || q - left < 1e-6 { 0.0 } else { left }
+}
+
 fn span(c: &Clip) -> (u32, u32) {
     let grid = c.grid.max(1);
     let end = c.end.clamp(1, c.length.max(1));

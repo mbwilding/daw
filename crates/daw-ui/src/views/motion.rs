@@ -2,14 +2,13 @@
 //! Each draws what it does to the sound, and dragging across its display sets the two settings
 //! it draws most plainly.
 
-use super::fxkit::{bar, change, circle, controls, display_h, editor, freq_x, grab, knob_group, picker, toggle, under, x_freq};
+use super::fxkit::{bar, change, circle, controls, display_h, editor, freq_x, grab, knob_group, toggle, under, x_freq};
 use super::fxkit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::TrackId;
-use daw_core::fx::{Builtin, Dimension, FilterFx, Phaser, Shifter, Utility};
-use daw_core::synthesiser::FilterKind;
+use daw_core::fx::{Builtin, Dimension, Phaser, Shifter, Utility};
 use rune_ui::{Color, Cursor, Drag, El, Shape, Tx, canvas, el, text};
 use std::f32::consts::{PI, TAU};
 
@@ -20,7 +19,6 @@ fn axes(b: &Builtin) -> [Option<usize>; 2] {
         Builtin::Phaser(_) => [Some(2), Some(1)],
         Builtin::Shifter(_) => [Some(0), Some(4)],
         Builtin::Dimension(_) => [Some(0), Some(3)],
-        Builtin::Filter(_) => [Some(0), Some(1)],
         Builtin::Utility(_) => [Some(1), Some(2)],
         _ => [None, None],
     }
@@ -35,7 +33,6 @@ fn cards(b: &Builtin) -> &'static [(&'static str, &'static [usize])] {
         Builtin::Phaser(_) => &[("Motion", &[0, 1, 7, 2, 5]), ("Tone", &[4, 3]), ("Out", &[6, 9])],
         Builtin::Shifter(_) => &[("Shift", &[0, 1, 2, 3]), ("Delay", &[7, 4, 5, 6]), ("Out", &[9, 10])],
         Builtin::Dimension(_) => &[("Unison", &[1, 5, 2, 6]), ("Dimension", &[0, 3, 4]), ("Out", &[8])],
-        Builtin::Filter(_) => &[("Filter", &[0, 1, 2, 4, 5]), ("Out", &[7, 3, 6])],
         Builtin::Utility(_) => &[("Level", &[0, 1]), ("Stereo", &[2, 3]), ("Tone", &[5, 4, 6])],
         _ => &[],
     }
@@ -245,7 +242,6 @@ fn caption(b: &Builtin) -> String {
             format!("{l:+.1} Hz left, {r:+.1} Hz right · delay {}", b.params()[synced(b, 7)].format(b.get(synced(b, 7)).unwrap_or(0.0)))
         }
         Builtin::Dimension(d) => format!("{} unison · {} · size {:.0}% · width {:.0}%", d.unison.round(), rate_text(b), d.size * 100.0, d.width * 100.0),
-        Builtin::Filter(f) => format!("{} · {:.0} Hz", f.kind.name(), f.cutoff),
         Builtin::Utility(u) => {
             let mut s = format!("{:+.1} dB · width {:.0}%", u.gain_db, u.width * 100.0);
             if u.mono_below > 10.5 {
@@ -269,10 +265,6 @@ fn shape(b: &Builtin, size: [f32; 2]) -> Shape {
         }
         Builtin::Shifter(sh) => shifter_shape(sh, size),
         Builtin::Dimension(d) => dimension_shape(d, size),
-        Builtin::Filter(f) => {
-            let sf = f.as_synth();
-            freq_shape(|hz| daw_dsp::synth::filter_response(&sf, &[hz])[0], &[], None, AMBER(), size)
-        }
         Builtin::Utility(u) => utility_shape(u, size),
         _ => Shape::new(),
     }
@@ -282,17 +274,6 @@ fn top_bar(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
     let flip = move |key: &'static str, label: &'static str, on: bool, help: &'static str, f: fn(&mut Builtin)| toggle(key, label, on, TEAL(), help, move |s: &mut State| s.change_builtin(owner, slot, label, Gesture::Step, f));
     let sync = sync(b).map(|(on, _, _)| flip("motion-sync", "Sync", on, "Follow the tempo", flip_sync));
     match *b {
-        Builtin::Filter(f) => bar(
-            [
-                picker("filter-kind", &FilterKind::ALL, FilterKind::name, f.kind, Some(AMBER()), move |s: &mut State, v| change::<FilterFx>(s, owner, slot, "Filter type", Gesture::Step, |f| f.kind = v)),
-                flip("filter-clean", "Clean", f.clean, "Drive the input only, keeping the resonance clean", |b| {
-                    if let Builtin::Filter(f) = b {
-                        f.clean = !f.clean;
-                    }
-                }),
-            ],
-            [],
-        ),
         Builtin::Shifter(sh) => bar(
             sync.into_iter().chain([
                 flip("shift-mono", "Mono in", sh.mono, "Shift both sides' sum", |b| {
@@ -367,7 +348,7 @@ mod tests {
 
     #[test]
     fn every_editor_drags_settings_it_has_and_a_phaser_notches() {
-        for kind in ["Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"] {
+        for kind in ["Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Utility"] {
             let mut b = Builtin::new(kind).unwrap();
             let n = b.params().len();
             assert!(axes(&b).iter().flatten().all(|&i| i < n), "{kind}");

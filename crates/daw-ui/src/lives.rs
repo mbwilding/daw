@@ -95,6 +95,8 @@ pub struct Lives {
     pub pulse: Live<[f32; 4]>,
     tracks: RefCell<HashMap<TrackId, Rc<Meter>>>,
     shown: Shown,
+    /// The watched Synthesiser's mixer channels' levels.
+    pub syn_meters: [Meter; daw_core::synthesiser::STRIPS],
 }
 
 /// The texts as last set, to set them again only when they change.
@@ -354,6 +356,7 @@ impl Lives {
             pulse: Live::new([0.0; 4]),
             tracks: RefCell::new(HashMap::new()),
             shown: Shown::default(),
+            syn_meters: Default::default(),
         }
     }
 

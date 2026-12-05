@@ -22,10 +22,11 @@ pub enum SynthTab {
     Matrix,
     Effects,
     Voicing,
+    Mixer,
 }
 
 impl SynthTab {
-    const ALL: [SynthTab; 4] = [SynthTab::Sound, SynthTab::Matrix, SynthTab::Effects, SynthTab::Voicing];
+    const ALL: [SynthTab; 5] = [SynthTab::Sound, SynthTab::Mixer, SynthTab::Matrix, SynthTab::Effects, SynthTab::Voicing];
 
     fn name(self) -> &'static str {
         match self {
@@ -33,6 +34,7 @@ impl SynthTab {
             SynthTab::Matrix => "Matrix",
             SynthTab::Effects => "Effects",
             SynthTab::Voicing => "Voicing",
+            SynthTab::Mixer => "Mixer",
         }
     }
 }
@@ -95,7 +97,7 @@ fn gesture(d: &Drag) -> Gesture {
 }
 
 /// A dial for parameter `index`, ringed by what moves it. Drop a source on it to link them.
-fn dial(syn: &Synthesiser, id: Inst, index: usize, label: &'static str, color: Color) -> El {
+pub(super) fn dial(syn: &Synthesiser, id: Inst, index: usize, label: &'static str, color: Color) -> El {
     let p = Synthesiser::params()[index];
     link_dial(syn, id, index as u16, p, syn.get(index).unwrap_or(p.default), label, color, move |x, v| x.set(index, v))
 }
@@ -153,13 +155,13 @@ fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32;
     crate::kit::drag_number(&key, value as f64, range, face, label, move |s: &mut State, v, g| set(s, v.round() as i32, g))
 }
 
-fn card(key: String, head: El, body: impl IntoIterator<Item = El>) -> El {
+pub(super) fn card(key: String, head: El, body: impl IntoIterator<Item = El>) -> El {
     col().key(key).w(CARD_W).gap(8.0).padding(10.0).radius(10.0).fill(fg(0.025)).border(1.0, fg(0.06)).child(head).children(body)
 }
 
-type Power = Option<(bool, Color, Box<dyn Fn(&mut State)>)>;
+pub(super) type Power = Option<(bool, Color, Box<dyn Fn(&mut State)>)>;
 
-fn head(title: &str, on: Power, rest: impl IntoIterator<Item = El>) -> El {
+pub(super) fn head(title: &str, on: Power, rest: impl IntoIterator<Item = El>) -> El {
     let power = on.map(|(on, c, press)| {
         let light = el().size(8.0, 8.0).radius(4.0).fill(if on { c } else { fg(0.14) }).box_shadow(glow(c, if on { 6.0 } else { 0.0 }, if on { 0.8 } else { 0.0 }));
         row().size(22.0, 22.0).center().radius(6.0).role("switch").focusable(true).label(format!("{title} on")).hover_fill(fg(0.08)).child(light).on_press(move |s: &mut State| press(s))
@@ -295,7 +297,7 @@ fn flag(id: Inst, key: String, label: &'static str, on: bool, c: Color, help: &'
     toggle(&key, label, on, c, help, move |s: &mut State| s.change_synth(id, label, Gesture::Step, &flip))
 }
 
-fn dials(items: impl IntoIterator<Item = El>) -> El {
+pub(super) fn dials(items: impl IntoIterator<Item = El>) -> El {
     row().gap(0.0).center_y().flex_wrap().children(items)
 }
 
@@ -1988,6 +1990,7 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
         SynthTab::Matrix => col().gap(10.0).child(matrix(syn, id)).child(modulation(s, syn, id)),
         SynthTab::Effects => col().gap(10.0).child(effects(s, syn, id)).child(modulation(s, syn, id)),
         SynthTab::Voicing => voicing(s, syn, id),
+        SynthTab::Mixer => col().gap(10.0).child(super::synthmixer::view(s, syn, id)).child(modulation(s, syn, id)),
     };
     col().gap(10.0).min_w(0.0).child(tabs).child(body)
 }

@@ -1,8 +1,7 @@
-//! Chorus, flanger, phaser, frequency shifter, dimension, filter and utility.
+//! Chorus, flanger, phaser, frequency shifter, dimension and utility.
 
 use crate::biquad::{Biquad, Shape};
-use crate::synth::filter::{Tuned, VoiceFilter};
-use daw_core::fx::{Builtin, Chorus, Dimension, FilterFx, Flanger, Phaser, Shifter, Utility, lfo_hz};
+use daw_core::fx::{Builtin, Chorus, Dimension, Flanger, Phaser, Shifter, Utility, lfo_hz};
 use std::f32::consts::{PI, TAU};
 
 /// A delay line read at a fractional delay.
@@ -49,11 +48,6 @@ impl OnePole {
 
 fn pole(hz: f32, rate: f32) -> f32 {
     1.0 - (-TAU * hz / rate).exp()
-}
-
-/// The pitch a note asks a key tracked frequency to move by, as a ratio from middle C.
-fn track(note: Option<u8>, amount: f32) -> f32 {
-    note.map_or(1.0, |n| ((n as f32 - 60.0) / 12.0 * amount).exp2())
 }
 
 pub struct ChorusFx {
@@ -390,22 +384,6 @@ impl DimensionFx {
     }
 }
 
-pub struct FilterFxDsp {
-    s: FilterFx,
-    rate: f32,
-    f: VoiceFilter,
-    note: Option<u8>,
-}
-
-impl FilterFxDsp {
-    fn process(&mut self, buf: &mut [f32]) {
-        let f = self.s.as_synth();
-        let fc = f.cutoff * track(self.note, self.s.key_track);
-        let t = Tuned::new(&f, fc, f.resonance, f.drive, f.mix, f.pan, self.rate);
-        self.f.process(&t, buf.as_chunks_mut::<2>().0);
-    }
-}
-
 pub struct UtilityFx {
     s: Utility,
     rate: f32,
@@ -468,7 +446,6 @@ pub enum Motion {
     Phaser(PhaserFx),
     Shifter(Box<ShifterFx>),
     Dimension(DimensionFx),
-    Filter(FilterFxDsp),
     Utility(UtilityFx),
 }
 
@@ -480,7 +457,6 @@ impl Motion {
             Builtin::Phaser(_) => Motion::Phaser(PhaserFx::new(rate)),
             Builtin::Shifter(_) => Motion::Shifter(Box::new(ShifterFx::new(rate))),
             Builtin::Dimension(_) => Motion::Dimension(DimensionFx::new(rate)),
-            Builtin::Filter(s) => Motion::Filter(FilterFxDsp { s: *s, rate, f: VoiceFilter::default(), note: None }),
             Builtin::Utility(s) => Motion::Utility(UtilityFx { s: *s, rate, side: OnePole::default(), low_pass: None, high_pass: None }),
             _ => return None,
         })
@@ -494,19 +470,17 @@ impl Motion {
             (Motion::Phaser(m), Builtin::Phaser(s)) => (m.s, m.hz) = (*s, lfo_hz(s.sync, s.rate_hz, s.rate_beats, bpm)),
             (Motion::Shifter(m), Builtin::Shifter(s)) => m.configure(s, bpm),
             (Motion::Dimension(m), Builtin::Dimension(s)) => (m.s, m.hz) = (*s, lfo_hz(s.sync, s.rate_hz, s.rate_beats, bpm)),
-            (Motion::Filter(m), Builtin::Filter(s)) => m.s = *s,
             (Motion::Utility(m), Builtin::Utility(s)) => m.configure(s),
             _ => return false,
         }
         true
     }
 
-    /// A note started on the track: what retriggers starts again and the key tracking follows it.
-    pub fn note(&mut self, key: u8) {
+    /// A note started on the track: what retriggers starts again.
+    pub fn note(&mut self, _key: u8) {
         match self {
             Motion::Shifter(m) => m.retrigger(),
             Motion::Dimension(m) => m.retrigger(),
-            Motion::Filter(m) => m.note = Some(key),
             _ => {}
         }
     }
@@ -518,7 +492,6 @@ impl Motion {
             Motion::Phaser(m) => m.process(buf),
             Motion::Shifter(m) => m.process(buf),
             Motion::Dimension(m) => m.process(buf),
-            Motion::Filter(m) => m.process(buf),
             Motion::Utility(m) => m.process(buf),
         }
     }
@@ -630,19 +603,8 @@ mod tests {
     }
 
     #[test]
-    fn the_filter_follows_the_notes_it_hears() {
-        let f = FilterFx { cutoff: 300.0, key_track: 1.0, ..FilterFx::default() };
-        let mut m = Motion::new(&Builtin::Filter(f), RATE).unwrap();
-        m.configure(&Builtin::Filter(f), 120.0);
-        m.note(96);
-        let mut buf: Vec<f32> = (0..9600).flat_map(sine(2000.0)).collect();
-        m.process(&mut buf);
-        assert!(buf[4800..].iter().fold(0.0f32, |a, v| a.max(v.abs())) > 0.2, "three octaves up, 2 kHz passes");
-    }
-
-    #[test]
     fn every_effect_stays_finite_and_a_full_dry_mix_passes_through() {
-        for kind in ["Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"] {
+        for kind in ["Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Utility"] {
             let b = Builtin::new(kind).unwrap();
             let out = run(b, sine(440.0), 9600);
             assert!(out.iter().all(|v| v.is_finite() && v.abs() < 4.0), "{kind}");
@@ -652,8 +614,6 @@ mod tests {
         assert!(dry.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-6));
         let mono = run(Builtin::Utility(Utility { mono: true, ..Utility::default() }), |i| [i as f32 * 1e-4, -(i as f32) * 1e-4], 100);
         assert!(mono.iter().all(|v| v.abs() < 1e-6), "opposite sides cancel in mono");
-        let low = run(Builtin::Filter(FilterFx { cutoff: 300.0, ..FilterFx::default() }), sine(5000.0), 9600);
-        assert!(low[4800..].iter().all(|v| v.abs() < 0.02));
         let cut = run(Builtin::Utility(Utility { low_pass: 500.0, ..Utility::default() }), sine(8000.0), 9600);
         assert!(cut[4800..].iter().all(|v| v.abs() < 0.02), "the utility's low pass");
         let half = run(Builtin::Utility(Utility { gain_db: -96.0, mix: 0.5, ..Utility::default() }), sine(440.0), 4800);

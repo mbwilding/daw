@@ -1,7 +1,7 @@
 //! The reverb's editor: the tail's decay time across the spectrum, shaped by the decay EQ, and
 //! the EQ after it, over the live spectrum, with cards for the space, character and dynamics.
 
-use super::fxkit::FreqView;
+use super::fxkit::{FreqView, PIANO_H, piano, snap};
 use super::fxkit::{self, bar, change, circle, controls, display_h, editor, group, knobs_in, picker, read, ring, toggle, under};
 use super::fxkit::ModDrops;
 use crate::app::State;
@@ -18,7 +18,6 @@ const LONGEST: f32 = 20.0;
 pub const RANGES: [f32; 3] = [30.0, 18.0, 9.0];
 const DB: f32 = 24.0;
 const MARGIN: f32 = 16.0;
-const PIANO_H: f32 = 14.0;
 const HIT: f32 = 12.0;
 const RATE: f32 = super::eq::RATE;
 
@@ -49,30 +48,6 @@ pub struct ReverbGrab {
 /// The display's range either side of 0 dB: the post EQ layer's as picked, the decay layer's fixed.
 fn range(s: &State) -> f32 {
     if s.reverb_post { RANGES[s.reverb_range.min(RANGES.len() - 1)] } else { DB }
-}
-
-/// `f` moved to the nearest semitone when `on`, as while the piano is shown.
-fn snap(f: f32, on: bool) -> f32 {
-    if !on {
-        return f;
-    }
-    440.0 * ((12.0 * (f / 440.0).log2()).round() / 12.0).exp2()
-}
-
-/// A keyboard along the bottom of the display, a key per semitone from A0 to C8.
-fn piano(mut sh: Shape, v: FreqView, [w, h]: [f32; 2]) -> Shape {
-    let top = h - PIANO_H;
-    sh = sh.rect([0.0, top, w, PIANO_H], fg(0.08));
-    for note in 21..=108 {
-        let f = |n: f32| 440.0 * ((n - 69.0) / 12.0).exp2();
-        let (x0, x1) = (v.x(f(note as f32 - 0.5), w), v.x(f(note as f32 + 0.5), w));
-        let black = matches!(note % 12, 1 | 3 | 6 | 8 | 10);
-        sh = if black { sh.rect([x0, top, (x1 - x0).max(1.0), PIANO_H * 0.6], WELL()) } else { sh.rect([x1, top, 1.0, PIANO_H], fg(0.12)) };
-        if note % 12 == 0 {
-            sh = sh.rect([x0, top + PIANO_H - 3.0, (x1 - x0).max(1.0), 3.0], fg(0.3));
-        }
-    }
-    sh
 }
 
 fn secs_y(s: f32, h: f32) -> f32 {

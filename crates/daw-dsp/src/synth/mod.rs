@@ -3,7 +3,8 @@
 pub mod audio;
 pub(crate) mod filter;
 pub mod formula;
-mod sequence;
+pub mod mixer;
+pub mod sequence;
 pub mod tables;
 mod warp;
 pub mod wtedit;
@@ -15,7 +16,9 @@ pub use tables::{Wavetable, builtin as wavetable};
 use crate::modulate::lfo_at;
 use daw_core::curve::Curve;
 use daw_core::synthesiser::*;
+use daw_core::strip::{Gains, PanMode, Stage as StripStage, apply, scaled};
 use filter::{Tuned, VoiceFilter, soft};
+use mixer::{Gates, OUT};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use sequence::{ArpRun, Ev, SeqRun, Timing};
@@ -564,11 +567,6 @@ fn hz(pitch: f32) -> f32 {
     440.0 * ((pitch - 69.0) / 12.0).exp2()
 }
 
-fn pan_gains(p: f32) -> [f32; 2] {
-    let a = (p.clamp(-1.0, 1.0) + 1.0) * std::f32::consts::FRAC_PI_4;
-    [a.cos() * std::f32::consts::SQRT_2, a.sin() * std::f32::consts::SQRT_2]
-}
-
 fn poly_blep(t: f32, dt: f32) -> f32 {
     if t < dt {
         let x = t / dt;
@@ -603,20 +601,35 @@ fn add(to: &mut Stereo, x: &Stereo, n: usize, g: f32, env: Option<&Ramp>) {
 }
 
 /// Send a source where it goes: to the filters by its balance, untouched by the envelope until
-/// they've run, or straight out and to the buses shaped by `env`.
-fn route(ch: &mut Chans, x: &Stereo, n: usize, out: Out, balance: f32, bus: [f32; 2], env: &Ramp) {
+/// they've run, or straight out and to the buses shaped by `env`. `g` gates each sum, from
+/// [`Gates::chans`].
+#[allow(clippy::too_many_arguments)]
+fn route(ch: &mut Chans, x: &Stereo, n: usize, out: Out, balance: f32, bus: [f32; 2], env: &Ramp, g: &[f32; 6]) {
     match out {
         Out::Filter => {
             let b = balance.clamp(0.0, 1.0);
-            add(&mut ch[TO_A], x, n, 1.0 - b, None);
-            add(&mut ch[TO_B], x, n, b, None);
+            add(&mut ch[TO_A], x, n, (1.0 - b) * g[TO_A], None);
+            add(&mut ch[TO_B], x, n, b * g[TO_B], None);
         }
-        Out::Main => add(&mut ch[MAIN], x, n, 1.0, Some(env)),
-        Out::Direct => add(&mut ch[DIRECT], x, n, 1.0, Some(env)),
+        Out::Main => add(&mut ch[MAIN], x, n, g[MAIN], Some(env)),
+        Out::Direct => add(&mut ch[DIRECT], x, n, g[DIRECT], Some(env)),
         Out::None => {}
     }
-    add(&mut ch[BUS1], x, n, bus[0], Some(env));
-    add(&mut ch[BUS1 + 1], x, n, bus[1], Some(env));
+    add(&mut ch[BUS1], x, n, bus[0] * g[BUS1], Some(env));
+    add(&mut ch[BUS1 + 1], x, n, bus[1] * g[BUS1 + 1], Some(env));
+}
+
+/// Add a channel's output, shaped by `env`, to its meter's sum for the block.
+fn meter_add(acc: &mut Stereo, x: &Stereo, n: usize, env: &Ramp) {
+    for ((a, f), e) in acc.iter_mut().zip(x).zip(env).take(n) {
+        a[0] += f[0] * e;
+        a[1] += f[1] * e;
+    }
+}
+
+/// The louder of `peak` and the loudest frame of `frames`, each side.
+fn peak_of(peak: [f32; 2], frames: &[[f32; 2]]) -> [f32; 2] {
+    frames.iter().fold(peak, |[l, r], f| [l.max(f[0].abs()), r.max(f[1].abs())])
 }
 
 fn sub_wave(shape: SubShape, t: f32, dt: f32) -> f32 {
@@ -792,6 +805,10 @@ pub struct SynthEngine {
     /// The direct bus held back by the main rack's delay, so the two stay in step.
     direct_delay: Vec<[f32; 2]>,
     direct_at: usize,
+    /// The sources' and filters' outputs this block, summed over the voices, for their meters.
+    meter_acc: [Stereo; BUS_STRIP],
+    /// Each mixer channel's loudest frame since [`SynthEngine::take_meters`].
+    peaks: [[f32; 2]; STRIPS],
 }
 
 /// How far a full step of cutoff modulation moves it: the cutoff's whole range.
@@ -978,6 +995,8 @@ impl SynthEngine {
             through: false,
             direct_delay: Vec::new(),
             direct_at: 0,
+            meter_acc: [[[0.0; 2]; CTRL]; BUS_STRIP],
+            peaks: [[0.0; 2]; STRIPS],
         }
         .with_rack_delay()
     }
@@ -1016,6 +1035,26 @@ impl SynthEngine {
         if let Some(z) = self.zones.get_mut(o) {
             *z = zones.into_iter().filter(|(_, a)| !a.is_empty()).map(|(region, audio)| Zone { region, audio }).collect();
         }
+    }
+
+    /// Each mixer channel's loudest frame on each side since this was last asked, linear.
+    pub fn take_meters(&mut self) -> [[f32; 2]; STRIPS] {
+        std::mem::take(&mut self.peaks)
+    }
+
+    /// Fold the sources' and filters' first `n` frames into their peaks and start their sums again.
+    fn fold_meters(&mut self, n: usize) {
+        for (acc, peak) in self.meter_acc.iter_mut().zip(&mut self.peaks) {
+            *peak = peak_of(*peak, &acc[..n]);
+            acc[..n].fill([0.0; 2]);
+        }
+    }
+
+    /// Bus `k`'s level, pan and width, by the pan law, with its polarity and gate `gate`.
+    fn bus_gains(&self, k: usize, gate: f32) -> Gains {
+        let b = &self.base;
+        let stage = StripStage { db: b[MIX_START + MIX_BUS1 + k], pan: b[MIX_START + MIX_PAN + k], width: b[MIX_START + MIX_WIDTH + k], dual: [-1.0, 1.0], mode: PanMode::Stereo, law: self.s.pan_law, polarity: false };
+        scaled(&stage.gains(), gate)
     }
 
     /// The delay oversampling adds, in frames at the output rate.
@@ -1253,12 +1292,7 @@ impl SynthEngine {
 
     /// Frames until the next of `beats` while the song plays, for a quantised start.
     fn start_in(&self, beats: f32) -> f64 {
-        if beats <= 0.0 || !self.playing {
-            return 0.0;
-        }
-        let q = beats as f64;
-        let left = q - self.beats.rem_euclid(q);
-        if left < 1e-6 || q - left < 1e-6 { 0.0 } else { left * 60.0 / self.bpm as f64 * self.out_rate as f64 }
+        sequence::quantise_wait(self.beats, beats as f64, self.playing) * 60.0 / self.bpm as f64 * self.out_rate as f64
     }
 
     fn arp_release(&mut self) {
@@ -1496,6 +1530,7 @@ impl SynthEngine {
             for v in voices.iter_mut().filter(|v| v.active()) {
                 self.voice_block(v, &mut bus, 0, n, h, global);
             }
+            self.fold_meters(n);
         } else {
             let mut high = std::mem::take(&mut self.high);
             let hn = n * f;
@@ -1508,6 +1543,7 @@ impl SynthEngine {
                 for v in voices.iter_mut().filter(|v| v.active()) {
                     self.voice_block(v, &mut high, at, m, m as f32 / self.rate, global);
                 }
+                self.fold_meters(m);
                 at += m;
             }
             for (k, over) in self.over.iter_mut().enumerate() {
@@ -1525,17 +1561,25 @@ impl SynthEngine {
         }
         self.voices = voices;
         self.modulate_racks();
+        let gates = Gates::new(&self.s, &self.base);
         let order = if self.s.effects.bus_out(1) == BusOut::Other { [1, 0] } else { [0, 1] };
         for k in order {
             let mut b = std::mem::take(&mut bus[2 + k]);
             self.run_rack(k + 1, &mut b[..n * 2]);
-            let to = match self.s.effects.bus_out(k) {
-                BusOut::Main => 0,
-                BusOut::Direct => 1,
-                BusOut::Other => 3 - k,
+            let (to, node) = match self.s.effects.bus_out(k) {
+                BusOut::Main => (0, BUS_STRIP + 2),
+                BusOut::Direct => (1, BUS_STRIP + 3),
+                BusOut::Other => (3 - k, BUS_STRIP + 1 - k),
             };
-            let g = daw_core::mix::db_to_gain(self.base[MIX_START + MIX_BUS1 + k]);
-            bus[to][..n * 2].iter_mut().zip(&b[..n * 2]).for_each(|(o, x)| *o += x * g);
+            let g = self.bus_gains(k, gates.send(BUS_STRIP + k, node));
+            let mut peak = self.peaks[BUS_STRIP + k];
+            for (o, x) in bus[to][..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(b[..n * 2].as_chunks::<2>().0) {
+                let y = apply(&g, *x);
+                peak = peak_of(peak, &[y]);
+                o[0] += y[0];
+                o[1] += y[1];
+            }
+            self.peaks[BUS_STRIP + k] = peak;
             bus[2 + k] = b;
         }
         let [main, direct, ..] = &mut bus;
@@ -1548,10 +1592,16 @@ impl SynthEngine {
                 self.direct_at = (self.direct_at + 1) % len;
             }
         }
-        let (gm, gd) = (daw_core::mix::db_to_gain(self.base[MIX_START + MIX_MAIN]), daw_core::mix::db_to_gain(self.base[MIX_START + MIX_DIRECT]));
-        for (i, o) in out.iter_mut().enumerate() {
-            *o += main[i] * gm + direct[i] * gd;
+        let (gm, gd) = (self.bus_gains(MIX_MAIN, gates.send(BUS_STRIP + 2, OUT)), self.bus_gains(MIX_DIRECT, gates.send(BUS_STRIP + 3, OUT)));
+        let [mut pm, mut pd] = [self.peaks[BUS_STRIP + 2], self.peaks[BUS_STRIP + 3]];
+        for ((o, m), d) in out.as_chunks_mut::<2>().0.iter_mut().zip(main.as_chunks::<2>().0).zip(direct.as_chunks::<2>().0) {
+            let (m, d) = (apply(&gm, *m), apply(&gd, *d));
+            pm = peak_of(pm, &[m]);
+            pd = peak_of(pd, &[d]);
+            o[0] += m[0] + d[0];
+            o[1] += m[1] + d[1];
         }
+        [self.peaks[BUS_STRIP + 2], self.peaks[BUS_STRIP + 3]] = [pm, pd];
         self.bus = bus;
     }
 
@@ -1765,13 +1815,14 @@ impl SynthEngine {
             flat[i] = v.flat;
         }
 
+        let gates = Gates::new(&self.s, &vals);
         let mut ch: Chans = [[[0.0; 2]; CTRL]; 6];
-        self.render_sub(v, &mut ch, n, &vals, glided + bend, &env, &flat);
-        self.render_noise(v, &mut ch, n, &vals, glided, &env, &flat);
+        self.render_sub(v, &mut ch, n, &vals, glided + bend, &env, &flat, &gates);
+        self.render_noise(v, &mut ch, n, &vals, glided, &env, &flat, &gates);
         for o in 0..OSCS {
-            self.render_osc(v, o, &mut ch, n, &vals, glided, bend, h, &env, &flat);
+            self.render_osc(v, o, &mut ch, n, &vals, glided, bend, h, &env, &flat, &gates);
         }
-        self.run_filters(v, &mut ch, n, &vals, glided + bend, &env, &flat);
+        self.run_filters(v, &mut ch, n, &vals, glided + bend, &env, &flat, &gates);
         for (k, c) in [MAIN, DIRECT, BUS1, BUS1 + 1].into_iter().enumerate() {
             let out = &mut outs[k];
             for (i, x) in ch[c][..n].iter().enumerate() {
@@ -1782,14 +1833,14 @@ impl SynthEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_sub(&mut self, v: &mut Voice, ch: &mut Chans, n: usize, vals: &[f32; PARAM_COUNT], pitch: f32, env: &Ramp, flat: &Ramp) {
+    fn render_sub(&mut self, v: &mut Voice, ch: &mut Chans, n: usize, vals: &[f32; PARAM_COUNT], pitch: f32, env: &Ramp, flat: &Ramp, gates: &Gates) {
         let sub = self.s.sub;
         if !sub.on {
             v.sub_buf = [0.0; CTRL];
             return;
         }
         let dt = hz(pitch + sub.octave as f32 * 12.0 + vals[SUB_START + SUB_COARSE]) / self.rate;
-        let g = pan_gains(vals[SUB_START + SUB_PAN]);
+        let g = self.s.pan_law.gains(vals[SUB_START + SUB_PAN]);
         let level = vals[SUB_START + SUB_LEVEL];
         let mut x: Stereo = [[0.0; 2]; CTRL];
         for (i, f) in x.iter_mut().enumerate().take(n) {
@@ -1799,11 +1850,14 @@ impl SynthEngine {
             v.sub_phase = (v.sub_phase + dt).fract();
         }
         let e = if sub.env || sub.out == Out::Filter { env } else { flat };
-        route(ch, &x, n, sub.out, vals[SUB_START + SUB_BALANCE], [vals[SUB_START + SUB_BUS1], vals[SUB_START + SUB_BUS2]], e);
+        route(ch, &x, n, sub.out, vals[SUB_START + SUB_BALANCE], [vals[SUB_START + SUB_BUS1], vals[SUB_START + SUB_BUS2]], e, &gates.chans(SUB_STRIP));
+        if gates.heard(SUB_STRIP) {
+            meter_add(&mut self.meter_acc[SUB_STRIP], &x, n, e);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_noise(&mut self, v: &mut Voice, ch: &mut Chans, n: usize, vals: &[f32; PARAM_COUNT], glided: f32, env: &Ramp, flat: &Ramp) {
+    fn render_noise(&mut self, v: &mut Voice, ch: &mut Chans, n: usize, vals: &[f32; PARAM_COUNT], glided: f32, env: &Ramp, flat: &Ramp, gates: &Gates) {
         let nz = self.s.noise;
         if !nz.on {
             v.noise_buf = [0.0; CTRL];
@@ -1852,14 +1906,17 @@ impl SynthEngine {
                 }
             }
         }
-        let g = pan_gains(vals[b + NOISE_PAN]);
+        let g = self.s.pan_law.gains(vals[b + NOISE_PAN]);
         let level = vals[b + NOISE_LEVEL];
         for (i, f) in x.iter_mut().enumerate().take(n) {
             v.noise_buf[i] = 0.5 * (f[0] + f[1]);
             *f = [f[0] * level * g[0], f[1] * level * g[1]];
         }
         let e = if nz.env || nz.out == Out::Filter { env } else { flat };
-        route(ch, &x, n, nz.out, vals[b + NOISE_BALANCE], [vals[b + NOISE_BUS1], vals[b + NOISE_BUS2]], e);
+        route(ch, &x, n, nz.out, vals[b + NOISE_BALANCE], [vals[b + NOISE_BUS1], vals[b + NOISE_BUS2]], e, &gates.chans(NOISE_STRIP));
+        if gates.heard(NOISE_STRIP) {
+            meter_add(&mut self.meter_acc[NOISE_STRIP], &x, n, e);
+        }
     }
 
     /// Oscillator `o`'s note before unison: its key, tuned by its pitch mode.
@@ -1896,7 +1953,7 @@ impl SynthEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_osc(&mut self, v: &mut Voice, o: usize, ch: &mut Chans, n: usize, vals: &[f32; PARAM_COUNT], glided: f32, bend: f32, h: f32, env: &Ramp, flat: &Ramp) {
+    fn render_osc(&mut self, v: &mut Voice, o: usize, ch: &mut Chans, n: usize, vals: &[f32; PARAM_COUNT], glided: f32, bend: f32, h: f32, env: &Ramp, flat: &Ramp, gates: &Gates) {
         let osc = self.s.oscs[o];
         let rate = self.rate;
         let plays = osc.plays(v.pitch, (v.velocity * 127.0).round() as u8);
@@ -1914,7 +1971,7 @@ impl SynthEngine {
         };
         let note = self.osc_note(o, key, vals) + if osc.track_bend { bend } else { 0.0 };
         let bends = self.pitch_offsets(v, b, n);
-        let u = Unison::new(&osc, vals, b, if plays { vals[b + OSC_LEVEL] } else { 0.0 }, &v.unit_rand[o]);
+        let u = Unison::new(&osc, vals, b, if plays { vals[b + OSC_LEVEL] } else { 0.0 }, &v.unit_rand[o], self.s.pan_law);
         let w = Warps { kinds: osc.warps, fm: osc.fm_kinds, srcs: osc.warp_sources.map(|s| warp_buf(v, s)), own: osc.warp_sources.map(|s| s == WarpSource::Own), remap: &self.s.remaps[o] };
         let dt0 = hz(note) / rate;
         let (pitch, velocity, released) = (v.pitch, v.velocity, !v.held && !v.sustained);
@@ -2049,6 +2106,7 @@ impl SynthEngine {
                     step: (hz(note) / hz(osc.root as f32) * a.rate / rate) as f64,
                     glen,
                     gain: 1.0 / overlap.sqrt(),
+                    law: self.s.pan_law,
                 };
                 let cap = (osc.max_grains as usize).clamp(1, GRAINS);
                 let mut live = run.grains.iter().filter(|g| g.on).count();
@@ -2179,11 +2237,14 @@ impl SynthEngine {
             None if osc.env || osc.out == Out::Filter => env,
             None => flat,
         };
-        route(ch, &st, n, osc.out, vals[b + OSC_BALANCE], [vals[b + OSC_BUS1], vals[b + OSC_BUS2]], e);
+        route(ch, &st, n, osc.out, vals[b + OSC_BALANCE], [vals[b + OSC_BUS1], vals[b + OSC_BUS2]], e, &gates.chans(o));
+        if gates.heard(o) {
+            meter_add(&mut self.meter_acc[o], &st, n, e);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_filters(&mut self, v: &mut Voice, ch: &mut Chans, n: usize, vals: &[f32; PARAM_COUNT], pitch: f32, env: &Ramp, flat: &Ramp) {
+    fn run_filters(&mut self, v: &mut Voice, ch: &mut Chans, n: usize, vals: &[f32; PARAM_COUNT], pitch: f32, env: &Ramp, flat: &Ramp, gates: &Gates) {
         let fx = &self.s.effects;
         let order = if fx.b_first() { [1, 0] } else { [0, 1] };
         for k in order {
@@ -2201,14 +2262,18 @@ impl SynthEngine {
             keep(&mut v.filt[k], &ch[TO_A + k][..n]);
             let x = ch[TO_A + k];
             let e = if fx.filter_env[k] { env } else { flat };
+            let g = gates.chans(FILTER_STRIP + k);
             match fx.filter_out(k) {
-                FilterOut::Main => add(&mut ch[MAIN], &x, n, 1.0, Some(e)),
-                FilterOut::Direct => add(&mut ch[DIRECT], &x, n, 1.0, Some(e)),
-                FilterOut::Next => add(&mut ch[TO_B - k], &x, n, 1.0, None),
+                FilterOut::Main => add(&mut ch[MAIN], &x, n, g[MAIN], Some(e)),
+                FilterOut::Direct => add(&mut ch[DIRECT], &x, n, g[DIRECT], Some(e)),
+                FilterOut::Next => add(&mut ch[TO_B - k], &x, n, g[TO_B - k], None),
                 FilterOut::None => {}
             }
-            add(&mut ch[BUS1], &x, n, vals[b + FILTER_BUS1], Some(e));
-            add(&mut ch[BUS1 + 1], &x, n, vals[b + FILTER_BUS2], Some(e));
+            add(&mut ch[BUS1], &x, n, vals[b + FILTER_BUS1] * g[BUS1], Some(e));
+            add(&mut ch[BUS1 + 1], &x, n, vals[b + FILTER_BUS2] * g[BUS1 + 1], Some(e));
+            if gates.heard(FILTER_STRIP + k) {
+                meter_add(&mut self.meter_acc[FILTER_STRIP + k], &x, n, e);
+            }
         }
     }
 }
@@ -2224,7 +2289,7 @@ struct Unison {
 }
 
 impl Unison {
-    fn new(osc: &Osc, vals: &[f32; PARAM_COUNT], b: usize, level: f32, rand: &[f32; UNISON]) -> Unison {
+    fn new(osc: &Osc, vals: &[f32; PARAM_COUNT], b: usize, level: f32, rand: &[f32; UNISON], law: daw_core::strip::PanLaw) -> Unison {
         let n = (osc.unison as usize).clamp(1, UNISON);
         let mut u = Unison { n, lin: [0.0; UNISON], ratio: [1.0; UNISON], gains: [[0.0; 2]; UNISON], weights: [0.0; UNISON], amt: [[0.0; 2]; UNISON] };
         let (pan, detune, blend, width) = (vals[b + OSC_PAN], vals[b + OSC_DETUNE], vals[b + OSC_BLEND], vals[b + OSC_WIDTH]);
@@ -2236,7 +2301,7 @@ impl Unison {
             let w = unison_weight(blend, j, n);
             u.weights[j] = w;
             norm += w * w;
-            let g = pan_gains(pan + u.lin[j] * width);
+            let g = law.gains(pan + u.lin[j] * width);
             u.gains[j] = [g[0] * w * level, g[1] * w * level];
             for k in 0..2 {
                 u.amt[j][k] = (vals[b + OSC_WARP + k] + u.lin[j] * vals[b + OSC_SPREAD_WARP + k] * 0.5).clamp(0.0, 1.0);
@@ -2377,6 +2442,7 @@ struct GrainSpec {
     step: f64,
     glen: f32,
     gain: f32,
+    law: daw_core::strip::PanLaw,
 }
 
 impl GrainSpec {
@@ -2393,7 +2459,7 @@ impl GrainSpec {
         let spread = vals[b + OSC_UNISON_SPAN] as f64 * j as f64 / u.n as f64 + r() as f64 * vals[b + OSC_UNISON_START] as f64;
         let step = self.step * (u.ratio[j] * (pitch / 12.0).exp2()) as f64 * dir;
         let pos = self.pos + ((r() as f64 - 0.5) * vals[b + OSC_SPRAY] as f64 * 0.5 + spread) * self.len + step * age as f64;
-        let g = pan_gains(pan);
+        let g = self.law.gains(pan);
         let window = vals[b + OSC_WINDOW_AMOUNT] * (1.0 - vals[b + OSC_RAND_WINDOW] * r());
         let skew = (vals[b + OSC_WINDOW_SKEW] + bi(r()) * vals[b + OSC_RAND_SKEW]).clamp(-1.0, 1.0);
         let warps = [0, 1].map(|k| (u.amt[j][k] + bi(r()) * vals[b + OSC_RAND_WARP + k]).clamp(0.0, 1.0));

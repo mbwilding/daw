@@ -775,6 +775,33 @@ impl FreqView {
     }
 }
 
+/// How tall the keyboard along a display's bottom is.
+pub const PIANO_H: f32 = 14.0;
+
+/// `f` moved to the nearest semitone when `on`, as while the piano is shown.
+pub fn snap(f: f32, on: bool) -> f32 {
+    if !on {
+        return f;
+    }
+    440.0 * ((12.0 * (f / 440.0).log2()).round() / 12.0).exp2()
+}
+
+/// A keyboard along the bottom of the display, a key per semitone from A0 to C8.
+pub fn piano(mut sh: Shape, v: FreqView, [w, h]: [f32; 2]) -> Shape {
+    let top = h - PIANO_H;
+    sh = sh.rect([0.0, top, w, PIANO_H], fg(0.08));
+    for note in 21..=108 {
+        let f = |n: f32| 440.0 * ((n - 69.0) / 12.0).exp2();
+        let (x0, x1) = (v.x(f(note as f32 - 0.5), w), v.x(f(note as f32 + 0.5), w));
+        let black = matches!(note % 12, 1 | 3 | 6 | 8 | 10);
+        sh = if black { sh.rect([x0, top, (x1 - x0).max(1.0), PIANO_H * 0.6], WELL()) } else { sh.rect([x1, top, 1.0, PIANO_H], fg(0.12)) };
+        if note % 12 == 0 {
+            sh = sh.rect([x0, top + PIANO_H - 3.0, (x1 - x0).max(1.0), 3.0], fg(0.3));
+        }
+    }
+    sh
+}
+
 pub fn band_color(i: usize) -> Color {
     super::dock::hsl(((i * 47) as f32 + 165.0) % 360.0, 0.85, 0.64)
 }
@@ -1046,7 +1073,8 @@ pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, colo
     let p: Param = b.params()[index];
     let value = b.get(index).unwrap_or(p.default);
     let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
-    let words = if p.name.starts_with("Band ") { 2 } else if p.name.starts_with("Side band ") { 3 } else { 0 };
+    let numbered = |prefix: &str| p.name.strip_prefix(prefix).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    let words = if p.name.starts_with("Band ") || numbered("Filter ") || numbered("Tap ") { 2 } else if p.name.starts_with("Side band ") { 3 } else { 0 };
     let name = if words > 0 { p.name.splitn(words + 1, ' ').last().unwrap_or(p.name) } else { p.name };
     let target = daw_core::modulation::ModTarget::Param(index as u16);
     mod_dial(key, p, value, short_label(name), color, Some((owner, slot, target)), move |s: &mut State, v, g| s.change_builtin(owner, slot, name, g, |b| b.set(index, v)))

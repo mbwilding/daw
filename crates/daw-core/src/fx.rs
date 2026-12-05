@@ -3,13 +3,16 @@
 use serde::{Deserialize, Serialize};
 
 mod delay;
+mod filter;
 mod limiter;
 mod motion;
 mod reverb;
 mod settings;
 pub use settings::Setting;
 pub use limiter::{DisplayMode, LimiterMeter, LoudnessScale, LoudnessTime, MeterScale};
-pub use motion::{Chorus, Dimension, FilterFx, Flanger, Phaser, Shifter, Utility, lfo_hz};
+pub use motion::{Chorus, Dimension, Flanger, Phaser, Shifter, Utility, lfo_hz};
+pub use filter::{BAND_PARAMS as FILTER_BAND_PARAMS, COMPACT_FILTERS, FILTER_START as FILTER_FX_START, FILTERS as FILTER_FX_FILTERS, FilterBand, FilterFx, FilterFxShape, FilterMode, FilterRouting, LONGEST_DELAY as FILTER_LONGEST_DELAY, SLOPES as FILTER_SLOPES};
+pub use filter::{band as filter_band, param as filter_param};
 pub use reverb::{DECAY_BANDS, DECAY_START as REVERB_DECAY_START, DecayBand, DecayShape, LARGEST_ROOM, NitrousMode, POST_BANDS, POST_START as REVERB_POST_START, PostBand, Reverb, ReverbStyle};
 pub use delay::{Delay, EchoFilter, EchoShape, FILTERS as DELAY_FILTERS, FilterStyle, Reading, Routing, TAPS, Tap};
 pub use delay::{FILTER_START as DELAY_FILTER_START, LONGEST as DELAY_LONGEST, TAP_START as DELAY_TAP_START};
@@ -28,6 +31,8 @@ pub enum Unit {
     Plain,
     /// Decibels against true peaks, between samples too.
     DbTp,
+    /// A switch: off below a half, on from it.
+    Switch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,6 +92,7 @@ impl Param {
             Unit::Secs => format!("{value:.2} s"),
             Unit::Plain => format!("{value:.2}"),
             Unit::DbTp => format!("{value:+.1} dBTP"),
+            Unit::Switch => (if value >= 0.5 { "On" } else { "Off" }).to_string(),
         }
     }
 }
@@ -3021,7 +3027,6 @@ impl Builtin {
             Builtin::Phaser(p) => (0.0, p.level_db),
             Builtin::Shifter(f) => (0.0, f.level_db),
             Builtin::Dimension(d) => (0.0, d.level_db),
-            Builtin::Filter(f) => (0.0, f.level_db),
             _ => (0.0, 0.0),
         }
     }
@@ -3086,6 +3091,7 @@ impl Builtin {
             Builtin::DeEsser(d) => d.oversampling as u32 | ((d.band == DeEssBand::Split) as u32) << 3,
             Builtin::Compressor(c) => c.oversampling as u32 | ((c.character != CompCharacter::Off) as u32) << 3 | (c.character_after as u32) << 4 | ((c.style == CompressorStyle::ToTheMax) as u32) << 5,
             Builtin::Convolution(c) => c.shaping(),
+            Builtin::Filter(f) => f.layout(),
             _ => 0,
         }
     }
@@ -3142,7 +3148,7 @@ impl Builtin {
             Builtin::Phaser(_) => &motion::PHASER,
             Builtin::Shifter(_) => &motion::SHIFTER,
             Builtin::Dimension(_) => &motion::DIMENSION,
-            Builtin::Filter(_) => &motion::FILTER,
+            Builtin::Filter(_) => &filter::PARAMS,
             Builtin::Utility(_) => &motion::UTILITY,
         }
     }

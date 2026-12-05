@@ -3,7 +3,6 @@
 use super::{Content, Taps, Whole};
 use crate::fx::*;
 use crate::modulation::{Envelope, Follower, Lfo, MidiInput, MidiSource, Modulation, Retrigger, SourceKind, Step, StepCurve};
-use crate::synthesiser::FilterKind;
 
 type Bank = Vec<(&'static str, Content)>;
 
@@ -254,15 +253,78 @@ fn dimension() -> Bank {
     ])
 }
 
+fn filters(bands: &[FilterBand]) -> FilterFx {
+    let mut f = FilterFx { filters: [FilterBand::default(); FILTER_FX_FILTERS], ..FilterFx::default() };
+    f.filters[..bands.len()].copy_from_slice(bands);
+    f
+}
+
+fn fband(shape: FilterFxShape, style: FilterStyle, slope: u8, freq: f32, peak: f32) -> FilterBand {
+    FilterBand { style, slope, peak, ..FilterBand::at(shape, freq) }
+}
+
+/// A filter effect with one source sending to filter parameters, each by its amount.
+fn moved(fx: FilterFx, source: SourceKind, targets: &[(usize, f32)]) -> Content {
+    let mut modulation = Modulation::default();
+    modulation.add(source);
+    for &(param, amount) in targets {
+        if let Some(k) = modulation.connect(0, 0, crate::modulation::ModTarget::Param(param as u16)) {
+            modulation.slots[k].amount = amount;
+        }
+    }
+    Content::Whole(Whole { fx: Builtin::Filter(fx), modulation })
+}
+
 fn filter() -> Bank {
-    let f = FilterFx::default();
-    wholes(vec![
-        ("Warm low pass", Builtin::Filter(FilterFx { kind: FilterKind::LowPass24, cutoff: 3000.0, resonance: 0.1, ..f })),
-        ("Resonant sweep", Builtin::Filter(FilterFx { kind: FilterKind::LowPass24, cutoff: 800.0, resonance: 0.7, ..f })),
-        ("Thin high pass", Builtin::Filter(FilterFx { kind: FilterKind::HighPass12, cutoff: 400.0, resonance: 0.1, ..f })),
-        ("Telephone band", Builtin::Filter(FilterFx { kind: FilterKind::BandPass, cutoff: 1500.0, resonance: 0.3, ..f })),
-        ("Ladder drive", Builtin::Filter(FilterFx { kind: FilterKind::Ladder24, cutoff: 1200.0, resonance: 0.5, drive: 0.5, ..f })),
-    ])
+    use FilterFxShape::*;
+    use FilterStyle as S;
+    let freq = |i: usize| filter_param(i, filter_band::FREQ);
+    let lp = fband(LowPass, S::Smooth, 24, 2000.0, 0.2);
+    let mut list = wholes(vec![
+        ("Warm low pass", Builtin::Filter(filters(&[fband(LowPass, S::Warm, 24, 3000.0, 0.15)]))),
+        ("Resonant low pass", Builtin::Filter(filters(&[fband(LowPass, S::Acid, 24, 800.0, 0.75)]))),
+        ("Thin high pass", Builtin::Filter(filters(&[fband(HighPass, S::Clean, 12, 400.0, 0.1)]))),
+        ("Telephone", Builtin::Filter(FilterFx { compact: true, ..filters(&[fband(HighPass, S::Bright, 24, 400.0, 0.3), fband(LowPass, S::Bright, 24, 3200.0, 0.3)]) })),
+        ("Gritty drive", Builtin::Filter(filters(&[FilterBand { drive: 0.7, ..fband(LowPass, S::Gritty, 12, 2500.0, 0.4) }]))),
+        ("Simple low pass", Builtin::Filter(FilterFx { compact: true, ..filters(&[fband(LowPass, S::Clean, 12, 5000.0, 0.0)]) })),
+        ("Stereo spread", Builtin::Filter(filters(&[FilterBand { pan: -0.5, ..fband(LowPass, S::Round, 24, 1500.0, 0.4) }]))),
+        (
+            "Dual peaks",
+            Builtin::Filter(FilterFx { routing: FilterRouting::Parallel, ..filters(&[fband(BandPass, S::Hollow, 24, 600.0, 0.6), fband(BandPass, S::Hollow, 24, 2400.0, 0.6)]) }),
+        ),
+        (
+            "Mid and side clean up",
+            Builtin::Filter(FilterFx { mode: FilterMode::MidSide, ..filters(&[fband(HighPass, S::Clean, 24, 40.0, 0.0), fband(HighPass, S::Clean, 24, 250.0, 0.0)]) }),
+        ),
+        (
+            "Haas widener",
+            Builtin::Filter(FilterFx {
+                mode: FilterMode::LeftRight,
+                ..filters(&[fband(LowPass, S::Clean, 6, 18_000.0, 0.0), FilterBand { delay_ms: 14.0, ..fband(LowPass, S::Clean, 6, 18_000.0, 0.0) }])
+            }),
+        ),
+        ("Vintage bell", Builtin::Filter(filters(&[FilterBand { gain_db: 6.0, drive: 0.3, ..fband(Bell, S::Vintage, 12, 900.0, 0.2) }]))),
+        ("Formant", Builtin::Filter(filters(&[FilterBand { kind: crate::synthesiser::FilterKind::Formant, var: 0.5, ..fband(Synth, S::Clean, 12, 900.0, 0.4) }]))),
+    ]);
+    let l = Lfo::default();
+    list.extend([
+        ("Slow sweep", moved(filters(&[fband(LowPass, S::Ladder, 24, 900.0, 0.55)]), SourceKind::Lfo(Lfo { sync: Some(2.0), ..l.clone() }), &[(freq(0), 0.35)])),
+        ("Auto wah", moved(filters(&[fband(BandPass, S::Acid, 12, 500.0, 0.7)]), SourceKind::Follower(Follower { attack_ms: 8.0, release_ms: 180.0, gain_db: 12.0, ..Follower::default() }), &[(freq(0), 0.4)])),
+        (
+            "Comb flanger",
+            moved(
+                FilterFx { routing: FilterRouting::Parallel, mix: 0.6, ..filters(&[fband(AllPass, S::Clean, 12, 20_000.0, 0.0), FilterBand { delay_ms: 3.0, ..fband(LowPass, S::Clean, 12, 12_000.0, 0.0) }]) },
+                SourceKind::Lfo(Lfo { rate_hz: 0.2, ..l.clone() }),
+                &[(filter_param(1, filter_band::DELAY), 0.05)],
+            ),
+        ),
+        ("Wide wobble", moved(filters(&[FilterBand { pan: 0.3, ..lp }]), SourceKind::Lfo(Lfo { sync: Some(0.25), ..l.clone() }), &[(freq(0), 0.25), (filter_param(0, filter_band::PAN), 0.3)])),
+        (
+            "Note pluck",
+            moved(filters(&[fband(LowPass, S::Diode, 24, 300.0, 0.5)]), SourceKind::Envelope(Envelope { trigger: crate::modulation::Trigger::Notes, attack_ms: 1.0, decay_ms: 220.0, sustain: 0.1, ..Envelope::default() }), &[(freq(0), 0.5)]),
+        ),
+    ]);
+    list
 }
 
 fn utility() -> Bank {

@@ -346,7 +346,7 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 * Thirteen effects (hyper dimension, distortion with overdrive, flanger, phaser, chorus, delay, compressor, multiband, reverb with vintage, nitrous and basin types, EQ, filter, frequency shifter, convolution, utility) and low/high, low/mid/high and mid/side splitters, on a main chain and two buses.
 * An arpeggiator and a clip sequencer of 12 slots each, a keyboard with transpose, key, scale, swing and per-oscillator note and velocity ranges, polyphony, mono, legato, portamento and MPE.
 * The chorus, flanger, phaser, frequency shifter, dimension, filter and utility joined the built-in effects. Convolution joined them too: an impulse response file on the effect's slot, loaded with the project's media and played through partitioned FFT convolution.
-* Status: stage 1 done. The Synthesiser replaces the simple synth: wavetable oscillators with built-in tables, two warps each, unison, sub and noise, two filters with twelve types in series or parallel, four envelopes, ten LFOs with modes, rise and chaos, eight macros, a 64 link matrix with curves and auxiliary sources, polyphony, mono, legato and glide, and an editor with drag to modulate. Stage 2 done: wavetables cut from audio, and sample, granular and spectral oscillators reading an audio file. Stage 3 done: three effect racks (main and two buses) of built-in effects, with the filters' outputs and the direct sound routed to them. Stage 4 done: the arpeggiator, keyboard transpose and scales, and each oscillator's key and velocity range. Stage 5 done: ratio tuning and window sync, crush, fold and drive warps. Stage 6 done: the matrix reaches every rack effect setting. Stage 7 done: multisample oscillators from SFZ files. Stage 8 done: rack effects' choices and switches, the EQ and multiband in the racks, splitters, stage 9: the clip sequencer, and stage 10: oscillators and filters as sources, at audio rate on pitch and cutoff.
+* Status: stage 1 done. The Synthesiser replaces the simple synth: wavetable oscillators with built-in tables, two warps each, unison, sub and noise, two filters with twelve types in series or parallel, four envelopes, ten LFOs with modes, rise and chaos, eight macros, a 64 link matrix with curves and auxiliary sources, polyphony, mono, legato and glide, and an editor with drag to modulate. Stage 2 done: wavetables cut from audio, and sample, granular and spectral oscillators reading an audio file. Stage 3 done: three effect racks (main and two buses) of built-in effects, with the filters' outputs and the direct sound routed to them. Stage 4 done: the arpeggiator, keyboard transpose and scales, and each oscillator's key and velocity range. Stage 5 done: ratio tuning and window sync, crush, fold and drive warps. Stage 6 done: the matrix reaches every rack effect setting. Stage 7 done: multisample oscillators from SFZ files. Stage 8 done: rack effects' choices and switches, the EQ and multiband in the racks, splitters, stage 9: the clip sequencer, and stage 10: oscillators and filters as sources, at audio rate on pitch and cutoff. Serum 2 pass done: LFO kinds (curve, sample and hold), directions, delay, smoothing and loop back, more modulation sources, route shapes and slew, voice stealing, drift and per voice sequences, AnaMark tuning files, quality by oversampling with its delay compensated, a twelve slot arpeggiator with drawn patterns and edit all, tick based clips edited in a piano roll and recorded by overdub or extend (in time with quantised and song following starts), and a wavetable editor with drawing, harmonics, frame and morph menus, imports, export and formulas, saved as a WAV the oscillator plays. Values that change alone reach the running synth without a graph rebuild, its dials take MIDI learn, and the direct bus waits for the main rack's delay.
 
 ### Phase 16: Compressor to Pro-C 3
 * Status: stage 1 done: the fourteen styles, character, auto threshold, the wider ranges, dry gain, mix to 200% and oversampling (of the character). Stage 2 done: the six band side chain EQ, pulse and note triggers, and audition. Stage 3 done: stereo link on the gate and multiband too, and mid triggering side or side triggering mid on the compressor, gate and de-esser (the multiband keeps its per band placement).
@@ -383,75 +383,44 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 * A guest's take goes to the host as it records, its header last, so it's there the moment recording stops.
 * Status: done.
 
+### Phase 21: FabFilter follow ups
+* Presets for every built-in, whole and partial (a band, a modulation source, the delay's taps), with mix and output locks and a per person default; A/B compare; an instance list for every kind; MIDI learn for effect and Synthesiser dials; a modulation flow view with hiding, collapsing and side chain audition.
+* EQ multi-select, a shared frequency zoom, collision and compare spectra, saved references, editable instance thumbnails and Spectrum Grab on hover; the multiband's display range and Alt pan; the key's spectrum behind the compressor's side chain EQ; input and output pan on the compressor, gate and de-esser; the limiter's output line, peak labels, coloured readings, Alt link, dBTP and compact view; the reverb's output meter and hold to freeze.
+* Status: done. Presets live in `daw-ui`'s `presets` store per person and load as one `SetFx`; the A/B side and MIDI mappings are personal and machine state. Every editor was opened and checked by eye.
+
+### Phase 22: Mixer to REAPER
+The gap analysis against the REAPER User Guide 7.86, built in full.
+* Track polarity, pan modes (balance, stereo pan with width, dual pan), pan laws per track and project, width automation, volume and pan in the track headers, meters pre or post fader, peak or RMS, with clip lights.
+* Sends post-fader, pre-fader or pre-FX with polarity, mono, audio or MIDI, ids and their own volume, pan and mute lanes, several to one track; receives; hardware outputs with level, pan, mute and polarity; a Routing window and a routing matrix; the parent send as shared state.
+* Solo through receives, solo without sends, exclusive and defeat solo, and REAPER's option quieting a soloed sender's parent send; MIDI sends bring a listener up to date with controllers.
+* Groups with lead and follow per parameter, reverse, VCA, and Shift to move one member alone.
+* The master's mute, mono modes, polarity, automation and outputs, and the master as an arrange row with its lanes and automation modes.
+* Track channel counts from 2 to 16 with source and destination pairs on every route, and side chain keys from any pair.
+* Every route drawn as a cable in the mixer: keys dashed, plugin outputs doubled, pills where they land, hover and a pairs menu.
+* Mixer layout: show or hide per view, top level only, fold, master left, and drags previewed across views.
+* The Synthesiser's internal mixer checked against the list: mute, solo and polarity per channel as parameters, pan and width on its buses, a pan law, meters, and its sends drawn as cables.
+* Status: done. Plugins' main buses stay stereo, since widening them would mean renegotiating channels in all four formats whenever a count changes.
+
+### Phase 23: Filter to Volcano 3
+* Up to four filters with nine shapes plus the Synthesiser's types, eleven styles and 6 to 48 dB/oct, in serial, parallel, two chains, two pairs, or split before or after one; stereo, left/right or mid/side.
+* Per filter drive, pan spread, delay, level and pan; mix, input and output, key tracking, 4x high quality and auto mute; a compact one or two filter mode in place of Simplon and Micro.
+* Status: done. `daw-dsp`'s `filterfx` is a styled nonlinear state variable cascade with Simper bells and shelves and the synth voice for its types, smoothed per sample, with analytic responses the editor draws; tests check the drawn curve against what's heard. Left out: FabFilter's exact voicings, numbering by frequency, a display range picker, typed note names and a variable oversampling factor.
+
 ## Todo
 
 Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
 
-### In progress (FabFilter follow ups)
-- [x] FX presets for every built-in effect: user presets saved per person on disk, factory presets for each effect, a shared browser in each editor's header, loading as one undoable `SetFx`.
-- [x] Partial presets on the same store: an EQ, multiband or saturation band, a modulation source, the delay's tap pattern.
-- [x] Lock the mix while loading presets (delay, reverb, saturation, compressor and the rest with a mix), and the limiter's output and ceiling.
-- [x] A/B compare on every built-in: two states per slot, switch and copy either way, the other state personal.
-- [x] Instance list for every built-in kind (generalising `views/eqinstances.rs`), with curve overlays on the EQ and multiband.
-- [x] MIDI learn for built-in effect and instrument parameters: learn and forget from a dial's menu, minimum, maximum and invert per mapping, stored as this machine's state, no undo step per message. A `midi_learn` MCP tool.
-- [x] Modulation editor: a source flow view showing what each source moves, hiding and auto collapsing sources, auditioning a follower's side chain (generalising saturation's band audition).
-- [x] EQ: multi-select of bands (Ctrl click and a rectangle) moved, scaled and deleted together.
-- [x] Horizontal zoom and pan on the shared frequency axis, used by the EQ, multiband and reverb.
-- [x] EQ collision display: where this track masks or is masked by another in the same frequencies.
-- [x] EQ: show another track's or another EQ's spectrum behind the curve, and saved reference spectra (personal).
-- [x] EQ: edit another EQ's bands from the instance list, and Spectrum Grab after hovering, not only while frozen.
-- [x] Multiband: display range of ±3, 6, 12 or 30 dB, and Alt drag of a band's output keeping the other of mid or side.
-- [x] Compressor: the side chain key's spectrum behind the side chain EQ.
-- [x] Input and output pan on the compressor, gate and de-esser.
-- [x] Limiter: the output line and peak labels in the scrolling display, readings coloured against the target, Alt drag of gain moving the ceiling the other way, the ceiling in dBTP with true peak on, and a compact view.
-- [x] Reverb: an output meter in the editor, and freeze while the button is held.
-
 ### Next
-- [x] Follow ups from the FabFilter pass:
-  - a controller moving a Synthesiser parameter rebuilds the graph every frame it moves; give instrument settings the light path built-in effects take;
-  - the Synthesiser's dials take MIDI learn from their right-click menu but show no mapped dot;
-  - dropping a modulation source on the multiband's display finds the band on the unzoomed scale;
-  - undoing an A/B switch restores the settings but not which side shows;
-  - a "save as default" preset per effect;
-  - an engine test for the EQ's compare tap (the offline engine drops the tap consumers).
-- [x] Open every new and changed editor in the app and check its layout and behaviour by eye: the Synthesiser (wavetable editor, clips and recording, arpeggiator, matrix) and every FabFilter style effect. Nothing from the last two passes has been looked at in the window yet.
-- [ ] Mixer parity with Reaper, at least. The gap analysis against the REAPER User Guide 7.86 found these, must-have first:
-  - [x] track polarity flip, after volume and pan, before post-fader sends;
-  - [x] per-send polarity and mono, and the same on hardware outputs;
-  - [x] volume and pan in the arrange track header;
-  - [x] all three send modes: post-fader, pre-fader (post-FX) and pre-FX;
-  - [x] pan modes (balance, stereo pan with width, dual pan), per-track pan law, width automation;
-  - [x] send ids, and send volume, pan and mute envelopes;
-  - [x] a full track I/O window: parent send, sends, receives (added from the receiving track), hardware outputs with level, pan, mute and polarity;
-  - [x] solo that keeps a soloed track's feeders audible, and solo modes (plain, solo defeat, exclusive);
-  - [x] track groups with lead and follow per parameter, reverse, and VCA;
-  - [x] master parity: mute, mono modes, polarity, automation in the engine, and outputs with level, pan and polarity;
-  - [x] the master as a row in the arrange view (View > Master track) with its volume, pan, mute, polarity, mono, FX, I/O and automation chips, its volume, pan and mute lanes drawn and edited as track lanes are, and its own read, touch, latch and write modes;
-  - [x] a track receiving MIDI through a send isn't brought up to date with controller values sent before it started listening;
-  - [x] hold a modifier to move one grouped track without its group;
-  - [x] Reaper's option to unsolo the parent send of a soloed track that sends to another soloed track;
-  - [x] a track dragged in arrange no longer previews in the docked mixer, or the other way round, since each view orders only its own drags;
-  - [x] the parent send as shared state, so guests hear the same mix;
-  - [x] track channel counts (2 to 16) with source and destination pairs on sends, the parent send and hardware outputs, and side chain keys from any pair (3/4 through a send). Plugins take their key from any pair; their main bus stays stereo;
-  - [x] meter modes: pre or post fader, peak or RMS, clip indicators;
-  - [x] a routing matrix;
-  - [x] mixer layout options: show or hide tracks per view, top level only, master left or right;
-  - [x] multiple sends to one track, and MIDI sends;
-  - [ ] the Synthesiser's internal mixer, checked against the same list where it applies.
-- [x] Routing cables that show where they land.
-  - [x] side chain keys (dashed) and plugin output taps (double line) drawn as cables, outputs thick and sends thin, all in the track's colour;
-  - [x] a cable landing anywhere but the strip's main input ends at a socket beside it with a pill ("Key · Compressor", "Out 3/4"), and its plug names the route;
-  - [x] the same pill on unusual sends (pre-FX, pre, Ø, mono, MIDI), stacked when several land on one strip;
-  - [x] a pill for channels other than 1/2 ("3/4", "Key 3/4"), with the send tags;
-  - [x] hovering a cable's plug lights the cable and its two ends, and its right click menu changes its pairs.
-- [ ] Clip recording starts in time only when the clip starts at once. Line the recorded notes up with a clip that waits for its quantised start, or carries on from the song position (`restart` off).
-- [x] The Synthesiser's effect rack delay isn't made up against its direct bus. Delay the direct bus by the main rack's latency.
-- [ ] Bring the Filter effect up to Volcano 3.
-- [ ] Consider built-in counterparts to FabFilter's Twin 3, Simplon, Micro and One.
-- [ ] Update `docs/README.md` and the phase statuses here with everything the Serum 2 and FabFilter passes added.
-- [x] `cargo ffmpeg` fails to bootstrap vcpkg when `NoDefaultCurrentDirectoryInExePath` is set in the environment (cmd won't run `bootstrap-vcpkg.bat` from the current folder). Make the alias clear it, or note it in `CLAUDE.md`.
+- [ ] Bring the chorus, flanger and phaser up to the FabFilter style editors: the shared header (presets, A/B, instances), cards, modulation row and an interactive display, with a deeper feature set each. FabFilter has no counterpart, so Serum 2's versions and the classic hardware set the reference. (In progress.)
+
+### Later
+- [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
+- [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.
+- [ ] Dials that take a note name such as "A4" for any frequency, in every editor.
+- [ ] Synthesiser mixer: RMS readings beside the peak meters.
 
 ### Left out on purpose
+- Counterparts to FabFilter's Twin 3, One, Simplon and Micro: the first two are synths the Synthesiser already goes past, and the other two are cut-down filters the one Filter effect covers.
 - Surround and Dolby Atmos layouts: the engine is stereo.
 - Exact amp and tape models in the saturation: its styles are voiced approximations.
 

@@ -21,6 +21,7 @@ pub mod fx;
 pub mod fxchrome;
 pub mod fxkit;
 pub mod fxview;
+pub mod filter;
 pub mod groups;
 pub mod instances;
 pub mod multiband;
@@ -48,6 +49,7 @@ pub mod wtedit;
 pub mod trackio;
 pub mod masterrow;
 pub mod chans;
+pub mod synthmixer;
 
 use crate::app::{Screen, State};
 use crate::kit::hairline;
