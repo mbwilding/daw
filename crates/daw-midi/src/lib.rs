@@ -192,7 +192,7 @@ pub fn passes(events: &[(i64, [u8; 3])], from: i64, end: i64, loop_end: Option<i
         if at <= h.start {
             return;
         }
-        let mut note = Note { start: beats(h.start), length: beats(at) - beats(h.start), pitch: h.pitch, velocity: h.velocity, id: 0, muted: false };
+        let mut note = Note { start: beats(h.start), length: beats(at) - beats(h.start), pitch: h.pitch, velocity: h.velocity, id: 0, muted: false, channel: 0 };
         if !h.points.is_empty() {
             note.id = p.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
             for kind in Expr::ALL {
@@ -280,7 +280,7 @@ mod tests {
     use super::*;
 
     fn n(start: f64, pitch: u8) -> Note {
-        Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false }
+        Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false, channel: 0 }
     }
 
     #[test]
@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(p.len(), 2);
         let round = |v: f64| (v * 1e9).round() / 1e9;
         assert_eq!(p[0].notes.iter().map(|n| (n.start, round(n.length), n.pitch)).collect::<Vec<_>>(), vec![(1.0, 0.5, 60), (3.9, 0.1, 64)]);
-        assert_eq!(p[0].cc, vec![Cc { beat: 1.0, controller: 1, value: 40 }, Cc { beat: 2.0, controller: Cc::PITCH_BEND, value: 96 }]);
+        assert_eq!(p[0].cc, vec![Cc::new(1.0, 1, 40), Cc::new(2.0, Cc::PITCH_BEND, 96)]);
         assert_eq!(p[1].notes.iter().map(|n| (n.start, n.length, n.pitch)).collect::<Vec<_>>(), vec![(0.4, 0.5, 67)]);
         let once = passes(&[ev(200, true, 48)], 100, 500, None, |f| (f - 100) as f64 / 100.0);
         assert_eq!((once[0].notes[0].start, once[0].notes[0].length), (1.0, 3.0));

@@ -25,7 +25,7 @@ pub struct ItemProps {
 
 const FIELD_W: f32 = 104.0;
 
-fn param(name: &'static str, min: f64, max: f64, unit: Unit) -> Param {
+pub(crate) fn param(name: &'static str, min: f64, max: f64, unit: Unit) -> Param {
     Param { name, min: min as f32, max: max as f32, default: 0.0, unit, log: false }
 }
 
@@ -138,7 +138,7 @@ impl State {
 }
 
 /// A number dragged up or down or typed, named `label`, set by `set` in `p`'s units.
-fn number(key: &str, label: &str, value: f64, p: Param, (per_point, reset): (f64, f64), set: impl Fn(&mut State, f64, Gesture) + 'static) -> El {
+pub(crate) fn number(key: &str, label: &str, value: f64, p: Param, (per_point, reset): (f64, f64), set: impl Fn(&mut State, f64, Gesture) + 'static) -> El {
     let set = Rc::new(set);
     let face = kit::value_tile_with(label, typing::value(key, p.format(value as f32)), FIELD_W);
     let range = NumberRange { per_point, min: p.min as f64, max: p.max as f64, reset };
@@ -265,6 +265,29 @@ pub fn view(s: &State, props: &ItemProps) -> El {
                     .child(kit::text_button("props-replace", "Replace…", None).help("Play another file in place of this one").on_press_tx(|s: &mut State, tx: &mut Tx| s.replace_source(tx))),
             )
     });
+    let midi = item.notes().is_some().then(|| {
+        let chan = item.midi_channel;
+        let chan_picker = kit::picker("props-midi-channel", &chan.label(), 220.0, move |_: &State| PopupMenu::picker(daw_core::MidiChannel::choices().map(|c| (format!("{c:?}"), c.label())), &format!("{chan:?}")), |s: &mut State, id| {
+            if let Some(c) = daw_core::MidiChannel::choices().find(|c| format!("{c:?}") == id) {
+                s.change_props("Item MIDI channel", Gesture::Step, |i| i.midi_channel = c);
+            }
+        });
+        let own = item.source_tempo();
+        let here = {
+            let t = &s.project.tempo;
+            let (num, den) = t.signature(t.bar_at_qn(t.qn_at(item.position)).floor());
+            daw_core::SourceTempo { bpm: t.bpm_at(item.position), num, den }
+        };
+        let ignore = tick("props-ignore-tempo", own.is_some(), "Ignore project tempo, playing at its own", move |s| s.change_props("Item tempo", Gesture::Step, |i| i.set_source_tempo(if i.source_tempo().is_some() { None } else { Some(here) })));
+        let fixed = own.map(|t| {
+            fields([
+                number("props-source-bpm", "BPM", t.bpm, param("BPM", daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM, Unit::Plain), (0.1, here.bpm), move |s, v, g| s.change_props("Item tempo", g, |i| i.set_source_tempo(Some(daw_core::SourceTempo { bpm: v, ..t })))),
+                number("props-source-num", "Beats in a bar", t.num as f64, param("Beats in a bar", 1.0, 32.0, Unit::Plain), (0.1, 4.0), move |s, v, g| s.change_props("Item tempo", g, |i| i.set_source_tempo(Some(daw_core::SourceTempo { num: v.round().clamp(1.0, 32.0) as u32, ..t })))),
+                number("props-source-den", "Beat note", t.den as f64, param("Beat note", 1.0, 32.0, Unit::Plain), (0.1, 4.0), move |s, v, g| s.change_props("Item tempo", g, |i| i.set_source_tempo(Some(daw_core::SourceTempo { den: (v.round().clamp(1.0, 32.0) as u32).next_power_of_two(), ..t })))),
+            ])
+        });
+        col().gap(8.0).child(row().gap(8.0).center_y().child(text("Channel").font(BODY).color(TEXT_2()).w(60.0)).child(chan_picker)).child(ignore).children(fixed)
+    });
     let take_rows = col()
         .gap(8.0)
         .child(row().gap(8.0).center_y().child(text("Take").font(BODY).color(TEXT_2()).w(60.0)).child(take_picker).child(name_field))
@@ -276,6 +299,7 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         .child(section("Item", col().gap(8.0).child(place).child(flags)))
         .child(section("Fades", fades))
         .children(audio.then(|| section("Rate and pitch", col().gap(8.0).child(stretch).child(stretch_flags))))
+        .children(midi.map(|m| section("MIDI", m)))
         .child(section("Take", take_rows))
         .child(kit::dialog_actions([kit::text_button("props-close", "Close", Some(CYAN())).on_press(close)]));
     kit::clear_scrim("item-props-scrim", card, close).center()

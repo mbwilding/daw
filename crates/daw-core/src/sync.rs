@@ -255,6 +255,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         notes,
         input_fx,
         spacer,
+        note_names,
     } = b;
     let id = *id;
     if &a.name != name {
@@ -335,6 +336,9 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     }
     if &a.spacer != spacer {
         out.push(Edit::Spacer { id, height: *spacer });
+    }
+    if &a.note_names != note_names {
+        out.push(Edit::NoteNames { id, names: note_names.clone() });
     }
     reorder(&a.items, items, |i| i.id, Item::eq, |index, item, _| out.push(Edit::PutItem { track: id, index, item: Box::new(item.clone()) }));
     slots(Some(id), &a.fx, fx, out);

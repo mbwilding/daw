@@ -34,6 +34,7 @@ pub mod itemprops;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;
+pub mod midiextras;
 pub mod midiimport;
 pub mod instrument;
 pub mod jsgfx;
@@ -218,6 +219,8 @@ impl State {
             || self.custom.is_some()
             || self.collab_dialog.is_some()
             || !self.midi_imports.is_empty()
+            || self.ask.is_some()
+            || self.midi_export.is_some()
     }
 
     /// Options for choosing an audio file, starting in the browser's folder.
@@ -388,6 +391,12 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.render_dialog {
         root = root.child(render::view(s, d));
+    }
+    if let Some(d) = &s.midi_export {
+        root = root.child(midiextras::export_view(s, d));
+    }
+    if let Some(a) = &s.ask {
+        root = root.child(midiextras::ask_view(a));
     }
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));

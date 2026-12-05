@@ -214,7 +214,7 @@ impl State {
 
     fn place(&mut self, p: Pending, length: f64) {
         let item = if is_image(&p.path) { Item::image(&p.path, p.position, length) } else { Item::audio(&p.path, p.position, length) };
-        self.insert_items("Add media", p.track, vec![(stem(&p.path), item)], Vec::new());
+        self.insert_items("Add media", p.track, vec![(stem(&p.path), Vec::new(), item)], Vec::new());
     }
 
     /// Read a MIDI file and bring it in as `options` say, or ask how when there's a choice.
@@ -270,9 +270,13 @@ impl State {
             for part in parts.drain(..) {
                 all.notes.extend(part.notes);
                 all.cc.extend(part.cc);
+                all.text.extend(part.text);
+                all.names.extend(part.names);
             }
             all.notes.sort_by(|a, b| a.start.total_cmp(&b.start));
             all.cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            daw_core::miditext::sort(&mut all.text);
+            daw_core::notenames::tidy(&mut all.names);
             all.name = stem(&p.path);
             parts.push(all);
         }
@@ -282,33 +286,39 @@ impl State {
                 let mut item = Item::midi(p.position, length, part.notes);
                 if let Some(take) = item.takes.first_mut() {
                     take.name.clone_from(&part.name);
-                    if let daw_core::Source::Midi { cc, .. } = &mut take.source {
+                    if let daw_core::Source::Midi { cc, text, .. } = &mut take.source {
                         *cc = part.cc;
+                        *text = part.text;
                     }
                 }
-                (part.name, item)
+                (part.name, part.names, item)
             })
             .collect();
         self.insert_items("Add MIDI file", p.track, items, steps);
     }
 
     /// Put `items` in as one undo step after `steps`: the first on `track` if it's there, each
-    /// other on a new track with its name, after the selected track. Selects the last.
-    fn insert_items(&mut self, label: &str, track: Option<TrackId>, items: Vec<(String, Item)>, mut steps: Vec<Edit>) {
+    /// other on a new track with its name and note names, after the selected track. Selects
+    /// the last.
+    fn insert_items(&mut self, label: &str, track: Option<TrackId>, items: Vec<(String, Vec<daw_core::notenames::NoteName>, Item)>, mut steps: Vec<Edit>) {
         let mut at = self.selected.and_then(|id| self.project.index_of(id)).map_or(self.project.tracks.len(), |i| i + 1);
         let mut on = track.filter(|&id| self.project.track(id).is_some());
         let mut last = None;
         let mut added = 0;
         let mut gaps = Vec::new();
-        for (name, item) in items {
+        for (name, names, item) in items {
             let (track, index) = match on.take() {
                 Some(id) => {
                     gaps.push((id, Some(item.lane), Gap::Shift { at: item.position, by: item.length }));
+                    if !names.is_empty() {
+                        steps.push(Edit::NoteNames { id, names });
+                    }
                     (id, self.project.track(id).map_or(0, |t| t.items.len()))
                 }
                 None => {
                     let mut t = self.project.new_track();
                     t.name = name;
+                    t.note_names = names;
                     t.color = daw_core::PALETTE[(self.project.tracks.len() + added) % daw_core::PALETTE.len()];
                     let id = t.id;
                     steps.push(Edit::InsertTrack { index: at, track: Box::new(t) });
@@ -1165,25 +1175,24 @@ impl Finished {
     }
 }
 
-/// When a render starts, for the `$date` and `$time` wildcards, in local time.
+/// When a render starts, for the date and time wildcards, in local time.
 pub fn stamp() -> daw_core::render::Stamp {
-    let (y, mo, d, h, mi) = local_now();
-    daw_core::render::Stamp { date: format!("{y:04}-{mo:02}-{d:02}"), time: format!("{h:02}-{mi:02}") }
+    local_now()
 }
 
 #[cfg(windows)]
-fn local_now() -> (u16, u16, u16, u16, u16) {
+fn local_now() -> daw_core::render::Stamp {
     let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
-    (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
+    daw_core::render::Stamp { year: t.wYear, month: t.wMonth as u8, day: t.wDay as u8, hour: t.wHour as u8, minute: t.wMinute as u8, second: t.wSecond as u8 }
 }
 
 #[cfg(unix)]
-fn local_now() -> (u16, u16, u16, u16, u16) {
+fn local_now() -> daw_core::render::Stamp {
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&now, &mut tm) };
-    ((tm.tm_year + 1900) as u16, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_hour as u16, tm.tm_min as u16)
+    daw_core::render::Stamp { year: (tm.tm_year + 1900) as u16, month: (tm.tm_mon + 1) as u8, day: tm.tm_mday as u8, hour: tm.tm_hour as u8, minute: tm.tm_min as u8, second: tm.tm_sec as u8 }
 }
 
 /// The markers and regions inside `job`, as cue points `rate` frames from its start.

@@ -1455,7 +1455,7 @@ mod tests {
 
     #[test]
     fn the_compared_track_or_effect_is_tapped_for_the_eq_and_nothing_else() {
-        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false };
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         for playing in [true, false] {
             let mut t = p.new_track();
@@ -1489,7 +1489,7 @@ mod tests {
 
     #[test]
     fn turning_a_synth_dial_changes_the_running_engine_without_building_the_graph() {
-        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false };
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
@@ -1877,7 +1877,7 @@ mod tests {
     #[test]
     fn a_watched_synth_reports_its_mixer_meters() {
         use daw_core::synthesiser::{BUS_STRIP, MUTE, strip_switch};
-        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false };
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
@@ -2161,7 +2161,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
-        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100, id: 0, muted: false };
+        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -2176,7 +2176,7 @@ mod stream_tests {
 
     #[test]
     fn instruments_are_effects_that_add_to_what_reaches_them() {
-        let note = daw_core::Note { start: 0.0, length: 2.0, pitch: 69, velocity: 100, id: 0, muted: false };
+        let note = daw_core::Note { start: 0.0, length: 2.0, pitch: 69, velocity: 100, id: 0, muted: false, channel: 0 };
         let level = |count: usize, bypass_first: bool| {
             let mut p = Project { metronome: false, ..Default::default() };
             let mut t = p.new_track();
@@ -2205,7 +2205,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 2 });
-        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false };
+        let note = daw_core::Note { start: 1.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 };
         t.items.push(daw_core::Item::midi(0.0, 4.0, vec![note]));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -2232,7 +2232,7 @@ mod stream_tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 0 });
-        t.items.push(daw_core::Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.5, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false }]));
+        t.items.push(daw_core::Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.5, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 }]));
         t.fx.push(daw_core::FxSlot::plugin(&info.name, daw_core::PluginFormat::Js, info.reference()));
         p.tracks.push(t);
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);

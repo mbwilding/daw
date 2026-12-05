@@ -234,7 +234,7 @@ impl State {
             return Vec::new();
         }
         let mut item = Item::midi(position, length, Vec::new());
-        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression }, ..Take::midi(Vec::new()) }).collect();
+        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression, text: Vec::new(), tempo: None }, ..Take::midi(Vec::new()) }).collect();
         item.active_take = item.takes.len() - 1;
         let Some(item) = self.punched(item, rec) else { return Vec::new() };
         rec.midi
