@@ -1,6 +1,6 @@
 use super::menus;
-use crate::app::{Screen, State};
-use crate::kit::{self, icon, icon_button, pill, segmented, vrule};
+use crate::app::State;
+use crate::kit::{self, icon, icon_button, pill, vrule};
 use crate::theme::*;
 use daw_core::{Edit, tempo};
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text};
@@ -146,7 +146,6 @@ pub fn view(s: &State, width: f32) -> El {
         .child(row().gap(10.0).center_y().child(logo()).child(text("daw").font(TITLE).color(TEXT())).child(text("/").font(BODY).color(SUBTLE())).child(text(format!("{}{dirty}", s.project.name)).font(BODY).color(TEXT_2()).max_w(200.0).truncate()))
         .child(menu_bar(full))
         .child(el().grow(1.0))
-        .child(segmented(&[(Screen::Arrange, "Arrange"), (Screen::Mixer, "Mixer")], s.screen, |s: &mut State, v| s.screen = v))
         .child(transport(s))
         .child(time(s))
         .child(el().grow(1.0))

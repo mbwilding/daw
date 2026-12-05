@@ -2,7 +2,7 @@
 //! `daw_core::Edit` and `command` runs anything in the menus, so new features show up here as
 //! they are added to those.
 
-use crate::app::{Dock, Screen, State};
+use crate::app::{Dock, State};
 use crate::views::menus::{self, Cmd, Ran, Ui};
 use daw_core::{Builtin, Edit, PluginFormat, TrackId};
 use schemars::JsonSchema;
@@ -87,7 +87,7 @@ fn make() -> Vec<Tool> {
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
         tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx. A built-in's presets, whole or of one band, modulation source or the delay's taps, are loaded and saved with fx_preset; A/B compare is fx_compare.", plugin_params),
         tool("import_audio", "Add audio, video, image or MIDI files to the project, on a track or on new tracks. A video's sound plays and its picture shows; an image shows for 5 seconds. A MIDI file's notes keep their beats; as REAPER asks, `midi` says whether to take its tempo map and markers and whether each of its tracks goes on a track of its own (all yes when left out).", import_audio),
-        tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
+        tool("view", "Change what the window shows: docked panel, selected track, focused effect, edit cursor and time selection.", view),
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
         tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
@@ -238,7 +238,6 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         "metronome": p.metronome,
         "time_selection": s.selection,
         "selected_track": s.selected.map(|t| t.0), "selected_tracks": s.selected_tracks().iter().map(|t| t.0).collect::<Vec<_>>(),
-        "screen": format!("{:?}", s.screen),
         "dock": format!("{:?}", s.dock),
         "visible_bars": { "from": s.view + 1.0, "count": s.bars },
         "snap": { "on": s.snap, "grid": s.grid.label() },
@@ -1629,12 +1628,6 @@ fn import_audio(s: &mut State, a: Import, _: &mut Ctx) -> Result<Value, String> 
 }
 
 #[derive(Deserialize, JsonSchema, Clone, Copy)]
-pub enum ScreenName {
-    Arrange,
-    Mixer,
-}
-
-#[derive(Deserialize, JsonSchema, Clone, Copy)]
 pub enum DockName {
     Mixer,
     Midi,
@@ -1878,7 +1871,7 @@ pub enum LayoutAction {
     Float,
     /// Put `panel` back under the arrange view.
     Dock,
-    /// Set `browser_width` and, for `panel` or the docked one, `dock_height`.
+    /// Set `browser_width` and `dock_height`, the bottom panel's height for every tab.
     Resize,
     /// Save the arrangement as `name`, replacing a layout of that name.
     Save,
@@ -1917,7 +1910,7 @@ fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
                 s.settings.sizes.browser = Some(w.clamp(BROWSER_MIN, BROWSER_MAX));
             }
             if let Some(h) = a.dock_height {
-                s.settings.sizes.dock.insert(a.panel.unwrap_or(s.dock), h.clamp(DOCK_MIN, 900.0));
+                s.settings.sizes.dock = Some(h.clamp(DOCK_MIN, daw_core::layout::DOCK_MAX));
             }
             s.save_settings();
         }
@@ -1932,7 +1925,6 @@ fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
     }
     let now = s.current_layout("");
     Ok(json!({
-        "screen": now.screen,
         "dock": now.dock,
         "hide_dock": now.hide_dock,
         "hide_browser": now.hide_browser,
@@ -1940,7 +1932,7 @@ fn layout(s: &mut State, a: LayoutArgs, cx: &mut Ctx) -> Result<Value, String> {
         "frames": now.frames,
         "main": now.main,
         "browser_width": s.settings.sizes.browser(),
-        "dock_height": s.settings.sizes.dock(s.dock),
+        "dock_height": s.settings.sizes.dock(),
         "layouts": s.settings.layouts.iter().map(|l| l.name.clone()).collect::<Vec<_>>(),
     }))
 }
@@ -2004,8 +1996,6 @@ pub struct FxFocus {
 #[derive(Deserialize, JsonSchema)]
 pub struct View {
     #[serde(default)]
-    screen: Option<ScreenName>,
-    #[serde(default)]
     dock: Option<DockName>,
     /// Select a track.
     #[serde(default)]
@@ -2049,12 +2039,6 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
         }
         s.show_fx(owner, f.slot);
     }
-    if let Some(v) = a.screen {
-        s.screen = match v {
-            ScreenName::Arrange => Screen::Arrange,
-            ScreenName::Mixer => Screen::Mixer,
-        };
-    }
     if let Some(d) = a.dock {
         s.show_dock(match d {
             DockName::Mixer => Dock::Mixer,
@@ -2088,7 +2072,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
     if let Some(q) = a.browser_search {
         s.browser.search = rune_ui::TextEdit::new(&q);
     }
-    Ok(json!({ "browser": { "tab": s.browser.tab, "search": s.browser.search.text, "hidden": s.settings.hide_browser }, "screen": format!("{:?}", s.screen), "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "selected_tracks": s.selected_tracks().iter().map(|t| t.0).collect::<Vec<_>>(), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
+    Ok(json!({ "browser": { "tab": s.browser.tab, "search": s.browser.search.text, "hidden": s.settings.hide_browser }, "dock": format!("{:?}", s.dock), "selected_track": s.selected.map(|t| t.0), "selected_tracks": s.selected_tracks().iter().map(|t| t.0).collect::<Vec<_>>(), "cursor": s.cursor, "time_selection": s.selection, "visible_bars": { "from": s.view + 1.0, "count": s.bars } }))
 }
 
 #[derive(Deserialize, JsonSchema)]

@@ -58,7 +58,7 @@ pub mod masterrow;
 pub mod chans;
 pub mod synthmixer;
 
-use crate::app::{Screen, State};
+use crate::app::State;
 use crate::kit::hairline;
 use crate::theme::*;
 use daw_core::{Project, Routing, TrackId};
@@ -280,8 +280,6 @@ fn any_press(s: &mut State, button: rune_ui::PointerButton, _: rune_ui::PointerE
 pub struct Sizes {
     pub toolbar: f32,
     pub arrange_h: f32,
-    pub mixer: Option<[f32; 2]>,
-    pub fader_h: Option<f32>,
     pub dock: Option<[f32; 2]>,
     pub dock_fader_h: Option<f32>,
 }
@@ -323,16 +321,13 @@ pub fn root(s: &State, z: Sizes) -> El {
         let editor = dock::body(s, crate::app::Dock::Fx, mixer::Geo::fit(None, None, s.project.tracks.len()));
         return el().key("root").w_full().h_full().fill(BG()).on_any_press(any_press).child(editor);
     }
-    let body = match s.screen {
-        Screen::Arrange => row()
-            .key("arrange-screen")
-            .grow(1.0)
-            .min_h(0.0)
-            .child(browser::view(s))
-            .child(browser_edge(s.settings.hide_browser))
-            .child(col().key("work").grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len())))),
-        Screen::Mixer => mixer::view(s, mixer::Geo::fit(z.mixer, z.fader_h, s.project.tracks.len())),
-    };
+    let body = row()
+        .key("arrange-screen")
+        .grow(1.0)
+        .min_h(0.0)
+        .child(browser::view(s))
+        .child(browser_edge(s.settings.hide_browser))
+        .child(col().key("work").grow(1.0).min_w(0.0).child(arrange::view(s, z.arrange_h)).child(dock::view(s, mixer::Geo::docked(z.dock, z.dock_fader_h, s.project.tracks.len()))));
     let mut root = el()
         .key("root")
         .w_full()

@@ -1,16 +1,8 @@
-//! Where the app's panels are: the screen, the docked panel, the panels in windows of their own
+//! Where the app's panels are: the docked panel, the panels in windows of their own
 //! and where those windows sit, saved as named layouts as Reaper's screensets are.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Screen {
-    #[default]
-    Arrange,
-    Mixer,
-}
 
 /// A panel that docks under the arrange view or has a window of its own.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -76,17 +68,6 @@ impl Panel {
     }
 
     /// Its height docked under the arrange view, until it's dragged taller or shorter.
-    pub fn dock_height(self) -> f32 {
-        match self {
-            Panel::Midi => 360.0,
-            Panel::Fx => 410.0,
-            Panel::Mixer => 440.0,
-            Panel::Video => 320.0,
-            Panel::Performance => 340.0,
-            _ => 280.0,
-        }
-    }
-
     /// The size its window opens at the first time, in points.
     pub fn window_size(self) -> (f32, f32) {
         match self {
@@ -136,28 +117,31 @@ pub const BROWSER_W: f32 = 288.0;
 pub const BROWSER_MIN: f32 = 264.0;
 pub const BROWSER_MAX: f32 = 560.0;
 pub const DOCK_MIN: f32 = 160.0;
+pub const DOCK_MAX: f32 = 900.0;
+/// How tall the bottom panel is until it's dragged, whichever tab shows.
+pub const DOCK_H: f32 = 440.0;
 
 /// Panel sizes dragged away from their defaults.
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Sizes {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<f32>,
-    /// Each docked panel's height.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub dock: BTreeMap<Panel, f32>,
+    /// The bottom panel's height, the same for every tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock: Option<f32>,
 }
 
 impl Sizes {
     pub fn is_empty(&self) -> bool {
-        self.browser.is_none() && self.dock.is_empty()
+        self.browser.is_none() && self.dock.is_none()
     }
 
     pub fn browser(&self) -> f32 {
         self.browser.map_or(BROWSER_W, |w| w.clamp(BROWSER_MIN, BROWSER_MAX))
     }
 
-    pub fn dock(&self, p: Panel) -> f32 {
-        self.dock.get(&p).copied().unwrap_or(p.dock_height())
+    pub fn dock(&self) -> f32 {
+        self.dock.map_or(DOCK_H, |h| h.clamp(DOCK_MIN, DOCK_MAX))
     }
 }
 
@@ -165,8 +149,6 @@ impl Sizes {
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Layout {
     pub name: String,
-    #[serde(default)]
-    pub screen: Screen,
     /// The panel under the arrange view.
     #[serde(default)]
     pub dock: Panel,

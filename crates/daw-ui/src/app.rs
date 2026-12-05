@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub use daw_core::layout::{Panel as Dock, Screen};
+pub use daw_core::layout::Panel as Dock;
 
 /// The main window's size when it first opens or its layout is reset.
 pub const WINDOW_SIZE: (f32, f32) = (1440.0, 900.0);
@@ -39,7 +39,6 @@ pub struct State {
     pub path: Option<PathBuf>,
     pub engine: Option<Engine>,
     pub lives: Lives,
-    pub screen: Screen,
     pub dock: Dock,
     /// The FX tab shows the master's chain rather than the selected track's.
     pub fx_master: bool,
@@ -456,7 +455,6 @@ impl State {
             path: None,
             engine: None,
             lives: Lives::new(),
-            screen: Screen::Arrange,
             dock: Dock::Mixer,
             fx_master: false,
             fx_focus: Some(0),
@@ -791,7 +789,7 @@ impl State {
         if self.track_drag.is_none() && self.settling.is_none() && self.slots_settled == Some(self.changes) {
             return false;
         }
-        let view = if self.screen == Screen::Mixer { views::DragFrom::Mixer } else { views::DragFrom::Arrange };
+        let view = self.track_drag.map_or(views::DragFrom::Arrange, |d| d.from);
         let order = views::order_for(self, &self.project.routing(), view);
         let k = 1.0 - (-dt * 18.0).exp();
         let mut moving = false;
@@ -1043,6 +1041,12 @@ impl State {
         if self.settings.hide_dock {
             self.toggle_dock();
         }
+    }
+
+    /// The mixer docked and as tall as the window lets it be, so it lays out in full.
+    pub fn big_mixer(&mut self) {
+        self.show_dock(Dock::Mixer);
+        self.settings.sizes.dock = Some(daw_core::layout::DOCK_MAX);
     }
 
     pub fn toggle_loop(&mut self) {
@@ -1754,8 +1758,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let sizes = views::Sizes {
         toolbar: cx.layout_size("toolbar").map(|[w, _]| w).unwrap_or(1440.0),
         arrange_h: cx.layout_size("arrange").map(|[_, h]| h).unwrap_or(560.0),
-        mixer: cx.layout_size("mixer"),
-        fader_h: cx.layout_size("fader-well").map(|[_, h]| h - 16.0),
         dock: cx.layout_size("dock-mixer"),
         dock_fader_h: cx.layout_size("dock-fader-well").map(|[_, h]| h - 16.0),
     };
@@ -1856,7 +1858,7 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     syn.oscs[1].keys = [36, 72];
     s.change_chain(Some(id), "Synthesiser", Gesture::Step, |fx| fx.insert(0, daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn)))));
     s.fx_focus = Some(0);
-    s.settings.sizes.dock.insert(Dock::Fx, 900.0);
+    s.settings.sizes.dock = Some(900.0);
     s.synth_tab = tab;
     s.synth_source = ModSource::Lfo(0);
     s.synth_step = Some(3);
@@ -2065,11 +2067,11 @@ pub fn run(options: Options) {
             ("tracks", demo_tracks),
             ("mixer", |s| {
                 demo_tracks(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
             }),
             ("mixer-groups", |s| {
                 groups_scene(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
                 s.settings.master_left = true;
             }),
             ("groups", |s| {
@@ -2126,7 +2128,7 @@ pub fn run(options: Options) {
             }),
             ("mixer-routing", |s| {
                 crate::demo::routing(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
                 if let Some(t) = s.project.tracks.last() {
                     let id = t.id;
                     s.edit("Output", daw_core::Edit::Batch(vec![daw_core::Edit::ParentSend { id, on: false }, daw_core::Edit::Output { id, output: daw_core::Output { pairs: vec![daw_core::HwOut::new(1)] } }]));
@@ -2134,7 +2136,7 @@ pub fn run(options: Options) {
             }),
             ("mixer-routes", |s| {
                 crate::demo::routing(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
                 let (drums, bass) = (s.project.tracks[0].id, s.project.tracks[1].id);
                 s.add_fx(Some(bass), "Compressor");
                 s.change_chain(Some(bass), "Key", Gesture::Step, |fx| fx[0].sidechain = Some(drums));
@@ -2144,18 +2146,18 @@ pub fn run(options: Options) {
             }),
             ("mixer-cable", |s| {
                 crate::demo::routing(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
                 let (from, to) = (s.project.tracks[0].id, s.project.tracks.last().map(|t| t.id));
                 s.route_drag = Some(crate::views::mixer::RouteDrag { from, wire: crate::views::mixer::RouteWire::New });
                 s.route_hover = Some(to);
             }),
             ("mixer-sends", |s| {
                 crate::demo::sends(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
             }),
             ("mixer-channels", |s| {
                 crate::demo::channels(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
                 let drums = s.project.tracks[0].id;
                 s.route_lit = s.project.tracks[0].sends.last().map(|x| crate::views::chans::Plug::Send(drums, x.id));
             }),
@@ -2177,7 +2179,7 @@ pub fn run(options: Options) {
             }),
             ("strip-controls", |s| {
                 crate::demo::routing(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
                 strip_controls(s);
             }),
             ("track-controls", |s| {
@@ -2209,9 +2211,9 @@ pub fn run(options: Options) {
             ("items", crate::demo::items),
             ("items-mixer", |s| {
                 crate::demo::items(s);
-                s.screen = Screen::Mixer;
+                s.big_mixer();
             }),
-            ("empty-mixer", |s| s.screen = Screen::Mixer),
+            ("empty-mixer", |s| s.big_mixer()),
             ("audio-settings", |s| {
                 crate::demo::items(s);
                 s.open_audio_settings();
@@ -2246,7 +2248,7 @@ pub fn run(options: Options) {
             ("squashed", |s| {
                 crate::demo::items(s);
                 s.selected = Some(s.project.tracks[1].id);
-                s.settings.sizes.dock.insert(Dock::Mixer, 200.0);
+                s.settings.sizes.dock = Some(200.0);
             }),
             ("recent", |s| {
                 crate::demo::items(s);
@@ -2370,6 +2372,19 @@ pub fn run(options: Options) {
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
+            ("fx-split", |s| {
+                crate::demo::items(s);
+                let id = s.project.tracks[1].id;
+                s.selected = Some(id);
+                s.show_dock(Dock::Fx);
+                s.add_fx(Some(id), "EQ");
+                s.add_fx(Some(id), "Compressor");
+                s.change_chain(Some(id), "Split", Gesture::Step, |fx| {
+                    let r = daw_core::flow::branch(fx, daw_core::flow::From::Input, daw_core::FxSlot::builtin(daw_core::fx::Builtin::new("Reverb").unwrap()));
+                    daw_core::flow::branch(fx, daw_core::flow::From::Slot(r), daw_core::FxSlot::builtin(daw_core::fx::Builtin::new("Delay").unwrap()));
+                });
+                s.fx_focus = Some(0);
+            }),
             ("fx-compressor", |s| builtin_scene(s, "Compressor")),
             ("fx-compressor-character", |s| {
                 builtin_scene(s, "Compressor");

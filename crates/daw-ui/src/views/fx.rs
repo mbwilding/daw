@@ -200,7 +200,6 @@ impl State {
             None => self.fx_master = true,
         }
         self.fx_focus = Some(slot);
-        self.screen = crate::app::Screen::Arrange;
         self.show_dock(crate::app::Dock::Fx);
     }
 
@@ -442,6 +441,8 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
 
 /// The height an editor wants, with the panel's padding and the gap above it.
 const EDITOR_H: f32 = 336.0 + 2.0 * 12.0 + 8.0 + 16.0;
+/// The chain's header row and the gap under it.
+const HEADER_H: f32 = 32.0 + 8.0;
 
 pub fn panel(s: &State) -> El {
     let Some(owner) = s.fx_owner() else {
@@ -452,28 +453,26 @@ pub fn panel(s: &State) -> El {
         return col().key("fx-full").grow(1.0).w_full().h_full().min_h(0.0).padding(14.0).child(editor(s, owner, focus));
     }
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
-    let name = owner.and_then(|id| s.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
-    let header = col()
-        .w(if s.rig_naming.is_some() { 300.0 } else { 132.0 })
-        .gap(4.0)
-        .child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(crate::kit::caption(&format!("FX · {name}")).grow(1.0).min_w(0.0))
-                .child(text_button("fx-rigs", "Rigs", Some(AMBER())).help("Load a whole rig in place of this chain, or keep this one as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx))),
-        )
+    let track = owner.and_then(|id| s.project.track(id));
+    let name = track.map_or("Master".to_string(), |t| t.name.clone());
+    let colour = track.map_or(fg(0.7), |t| rgb(t.color));
+    let header = row()
+        .key("fx-header")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(el().size(10.0, 10.0).radius(5.0).fill(colour))
+        .child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.0).max_w(360.0))
+        .child(crate::kit::caption("FX chain"))
         .children(super::rigs::naming(s))
-        .child(
-            row()
-                .gap(6.0)
-                .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master))
-                .child(text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx))),
-        );
+        .child(el().grow(1.0).min_w(8.0))
+        .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master))
+        .child(text_button("fx-rigs", "Rigs", Some(AMBER())).help("Load a whole rig in place of this chain, or keep this one as a rig").on_press_tx(move |s: &mut State, tx: &mut Tx| super::rigs::menu(s, owner, "fx-rigs", tx)))
+        .child(text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx)));
     let room = s.lives.fx_panel.get()[1];
-    let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) >= EDITOR_H;
-    let board = row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
-    let board = row().gap(10.0).child(header).child(board);
+    let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) - HEADER_H >= EDITOR_H;
+    let board = row().key("fx-blocks").w_full().min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
+    let board = col().gap(8.0).child(header).child(board);
     let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
     col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capturebar::bar(s)).child(editor(s, owner, focus))
 }

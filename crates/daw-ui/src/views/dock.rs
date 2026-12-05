@@ -138,7 +138,7 @@ fn tabs(s: &State) -> El {
 }
 
 /// The dock's top edge: drag it to make the panel taller or shorter.
-fn edge(p: Dock) -> El {
+fn edge() -> El {
     el().key("dock-edge")
         .w_full()
         .h(1.0)
@@ -154,10 +154,10 @@ fn edge(p: Dock) -> El {
                 .on_drag(move |s: &mut State, d: &mut rune_ui::Drag, tx: &mut Tx| {
                     tx.instant();
                     match d.phase {
-                        rune_ui::Phase::Down => s.resize_from = Some(s.settings.sizes.dock(p)),
+                        rune_ui::Phase::Down => s.resize_from = Some(s.settings.sizes.dock()),
                         rune_ui::Phase::Move => {
                             if let Some(from) = s.resize_from {
-                                s.settings.sizes.dock.insert(p, (from - d.dy).clamp(daw_core::layout::DOCK_MIN, 900.0));
+                                s.settings.sizes.dock = Some((from - d.dy).clamp(daw_core::layout::DOCK_MIN, daw_core::layout::DOCK_MAX));
                             }
                         }
                         _ => {
@@ -224,11 +224,11 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
     col()
         .key("docker")
         .w_full()
-        .h(s.settings.sizes.dock(s.dock).min((s.lives.work_h.get() - super::arrange::LEAST_H).max(daw_core::layout::DOCK_MIN)))
+        .h(s.settings.sizes.dock().min((s.lives.work_h.get() - super::arrange::LEAST_H).max(daw_core::layout::DOCK_MIN)))
         .fill(SIDE().alpha(0.84))
         .backdrop_blur(crate::theme::blur(20.0))
         .shadow(-18.0, 40.0, SHADOW())
-        .child(edge(s.dock))
+        .child(edge())
         .child(tabs)
         .child(kit::hairline())
         .child(body(s, s.dock, mixer_geo))

@@ -789,7 +789,7 @@ mod tests {
         assert_ne!(s.dock, daw_core::layout::Panel::Mixer, "the dock shows another panel");
         call(&mut s, "layout", json!({ "action": "resize", "browser_width": 400, "dock_height": 9999 }));
         assert_eq!(s.settings.sizes.browser(), 400.0);
-        assert_eq!(s.settings.sizes.dock(s.dock), 900.0);
+        assert_eq!(s.settings.sizes.dock(), 900.0);
         let (err, text) = call(&mut s, "layout", json!({ "action": "save", "name": "Two screens" }));
         assert!(!err, "{text}");
         call(&mut s, "layout", json!({ "action": "reset" }));

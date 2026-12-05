@@ -614,7 +614,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     row()
         .w(PANEL_W)
         .h_full()
-        .fill(if selected { PANEL().mix(color, 0.2) } else { PANEL().alpha(0.55) })
+        .fill(if selected { PANEL().mix(color, 0.14) } else { PANEL().alpha(0.55) })
         .children(selected.then(|| el().absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
         .child(el().w(4.0).h_full().fill(color).opacity(if audible { 1.0 } else { 0.35 }).box_shadow(glow(color, if selected { 18.0 } else { 10.0 }, 0.8)))
         .child(

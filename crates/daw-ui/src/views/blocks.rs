@@ -12,7 +12,9 @@ use daw_core::fx::Builtin;
 use daw_core::{FxSlot, TrackId};
 use rune_ui::{Color, DragPayload, El, ElementShader, LineCap, Path, PopupItem, PopupMenu, ShaderSpec, Shape, Tx, canvas, col, el, row, text};
 
-const BW: f32 = 136.0;
+/// The narrowest and widest a block gets: each is as wide as its name, up to the widest.
+const BW_MIN: f32 = 58.0;
+const BW_MAX: f32 = 200.0;
 const GX: f32 = 54.0;
 const PAD: f32 = 6.0;
 const IO: f32 = 44.0;
@@ -71,11 +73,17 @@ impl State {
 /// blocks show what they play and their level, short ones only their name.
 pub struct Grid {
     pub at: Vec<(usize, usize)>,
-    pub cols: usize,
     pub rows: usize,
     pub tall: bool,
     bh: f32,
     gy: f32,
+    /// Each column's left edge from the first column's and its width, the widest of its blocks.
+    cols_x: Vec<(f32, f32)>,
+}
+
+/// How wide a block needs to be for `f`'s name beside its power switch, roughly.
+fn block_w(f: &FxSlot) -> f32 {
+    (f.name.chars().count() as f32 * 7.6 + 42.0).clamp(BW_MIN, BW_MAX)
 }
 
 /// How tall the board is with full blocks, so a panel can tell whether they fit.
@@ -118,15 +126,30 @@ pub fn grid(chain: &[FxSlot], tall: bool) -> Grid {
         at.push((col, r));
     }
     let (bh, gy) = if tall { (52.0, 12.0) } else { (30.0, 8.0) };
-    Grid { cols: cols.iter().max().map_or(0, |c| c + 1), rows: at.iter().map(|a| a.1 + 1).max().unwrap_or(1), at, tall, bh, gy }
+    let n = cols.iter().max().map_or(0, |c| c + 1);
+    let mut widths = vec![BW_MIN; n];
+    for (f, &c) in chain.iter().zip(&cols) {
+        widths[c] = widths[c].max(block_w(f));
+    }
+    let cols_x = widths.iter().scan(0.0, |x, &w| {
+        let at = *x;
+        *x += w + GX;
+        Some((at, w))
+    }).collect();
+    Grid { rows: at.iter().map(|a| a.1 + 1).max().unwrap_or(1), at, tall, bh, gy, cols_x }
 }
 
 fn block_xy(g: &Grid, (c, r): (usize, usize)) -> [f32; 2] {
-    [PAD + IO + GX + c as f32 * (BW + GX), PAD + r as f32 * (g.bh + g.gy)]
+    [PAD + IO + GX + g.cols_x[c].0, PAD + r as f32 * (g.bh + g.gy)]
+}
+
+fn block_wide(g: &Grid, k: usize) -> f32 {
+    g.cols_x[g.at[k].0].1
 }
 
 fn size(g: &Grid) -> [f32; 2] {
-    [PAD * 2.0 + IO * 2.0 + GX + g.cols as f32 * (BW + GX), PAD * 2.0 + g.rows as f32 * (g.bh + g.gy) - g.gy]
+    let across = g.cols_x.last().map_or(0.0, |&(x, w)| x + w + GX);
+    [PAD * 2.0 + IO * 2.0 + GX + across, PAD * 2.0 + g.rows as f32 * (g.bh + g.gy) - g.gy]
 }
 
 fn out_of(g: &Grid, f: From) -> [f32; 2] {
@@ -134,18 +157,20 @@ fn out_of(g: &Grid, f: From) -> [f32; 2] {
         From::Input => [PAD + IO, PAD + g.bh / 2.0],
         From::Slot(j) => {
             let [x, y] = block_xy(g, g.at[j]);
-            [x + BW, y + g.bh / 2.0]
+            [x + block_wide(g, j), y + g.bh / 2.0]
         }
     }
 }
 
-fn into(g: &Grid, to: Option<usize>, w: f32) -> [f32; 2] {
+/// Where a cable from `from` ends: at block `to`, or level with `from` at the output, which
+/// spans every row so each path runs straight into it.
+fn into(g: &Grid, from: From, to: Option<usize>, w: f32) -> [f32; 2] {
     match to {
         Some(k) => {
             let [x, y] = block_xy(g, g.at[k]);
             [x, y + g.bh / 2.0]
         }
-        None => [w - PAD - IO, PAD + g.bh / 2.0],
+        None => [w - PAD - IO, out_of(g, from)[1]],
     }
 }
 
@@ -222,10 +247,11 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
                 }
             })
         });
+    let bw = block_wide(g, k);
     let meter = el().h(3.0).w_full().radius(1.5).fill(fg(0.06)).child(el().h_full().w_full().radius(1.5).fill(color.alpha(if on { 0.9 } else { 0.25 })).live_w_frac(level(s, From::Slot(k))));
     let face = col()
         .key(format!("block-{k}"))
-        .size(BW, g.bh)
+        .size(bw, g.bh)
         .padding(if g.tall { 8.0 } else { 7.0 })
         .gap(3.0)
         .radius(12.0)
@@ -235,8 +261,8 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .role("button")
         .label(f.name.clone())
         .help("Click to edit, drag onto a cable to move it there, right click for more")
-        .child(row().gap(6.0).center_y().child(power).child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).grow(1.0).min_w(0.0)))
-        .children(subtitle(s, f).filter(|_| g.tall).map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() })))
+        .child(row().gap(6.0).center_y().child(power).child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0)))
+        .children(subtitle(s, f).filter(|_| g.tall).map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))
         .child(el().grow(1.0))
         .children(g.tall.then_some(meter))
         .on_press(move |s: &mut State| s.fx_focus = Some(k))
@@ -258,7 +284,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
             }
         });
     let port = port(&format!("block-port-{k}"), color, From::Slot(k), owner);
-    el().size(BW + 8.0, g.bh).child(face.absolute(0.0, 0.0)).child(port.absolute(BW - 6.0, g.bh / 2.0 - 7.0))
+    el().size(bw + 8.0, g.bh).child(face.absolute(0.0, 0.0)).child(port.absolute(bw - 6.0, g.bh / 2.0 - 7.0))
 }
 
 /// A block's output: drag it onto another block to send there too, or press it to start a new
@@ -416,7 +442,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
     let all = cables(chain);
     let mut sh = Shape::new().view_box(w, h);
     for &(f, to, gain) in &all {
-        let [a, b, c, d] = handles(out_of(&g, f), into(&g, to, w));
+        let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
         let path = Path::new().move_to(a).cubic_to(b, c, d);
         let tone = match f {
             From::Slot(j) => tint(&chain[j]),
@@ -426,7 +452,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
     }
     let mut board = el().key("blocks").size(w, h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
     for &(f, to, _) in &all {
-        let [a, b, c, d] = handles(out_of(&g, f), into(&g, to, w));
+        let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
         let (lo, hi) = ([a[0].min(d[0]) - 6.0, a[1].min(d[1]) - 6.0], [a[0].max(d[0]) + 6.0, a[1].max(d[1]) + 6.0]);
         let (bw, bh) = (hi[0] - lo[0], hi[1] - lo[1]);
         let local = |p: [f32; 2]| [(p[0] - lo[0]) / bw, (p[1] - lo[1]) / bh];
@@ -438,7 +464,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
         board = board.child(el().absolute(lo[0], lo[1]).size(hi[0] - lo[0], hi[1] - lo[1]).fill(fg(0.0).alpha(0.001)).shader(shader).live_opacity(level(s, f)));
     }
     board = board.child(io_node("blocks-in", "In", PAD, PAD, g.bh)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + IO - 7.0, PAD + g.bh / 2.0 - 7.0)).child(
-        io_node("blocks-out", "Out", w - PAD - IO, PAD, g.bh)
+        io_node("blocks-out", "Out", w - PAD - IO, PAD, h - 2.0 * PAD)
             .help("Drop a block's output here to play it at the output too")
             .accepts_payload(|_: &State, p: &DragPayload| matches!(p.downcast_ref::<WireDrag>(), Some(WireDrag(From::Slot(_)))))
             .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
@@ -455,7 +481,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
         board = board.child(block(s, &g, owner, k, f, focus == Some(k)).absolute(x, y));
     }
     for (n, &(f, to, gain)) in all.iter().enumerate() {
-        let [a, b, c, d] = handles(out_of(&g, f), into(&g, to, w));
+        let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
         let mid = [0.125 * a[0] + 0.375 * b[0] + 0.375 * c[0] + 0.125 * d[0], 0.125 * a[1] + 0.375 * b[1] + 0.375 * c[1] + 0.125 * d[1]];
         board = board.child(plug(owner, n, f, to, gain, mid));
     }
@@ -476,7 +502,7 @@ mod tests {
         flow::branch(&mut chain, From::Slot(0), slot("Delay"));
         let g = grid(&chain, true);
         let delay = chain.iter().position(|s| s.name == "Delay").unwrap();
-        assert_eq!((g.cols, g.rows), (3, 2));
+        assert_eq!((g.cols_x.len(), g.rows), (3, 2));
         assert_eq!(g.at[delay], (1, 1), "beside the amp, under it");
         assert_eq!(cables(&chain).iter().filter(|c| c.1.is_none()).count(), 2, "both paths reach the output");
     }

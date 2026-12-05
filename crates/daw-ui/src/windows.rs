@@ -154,7 +154,6 @@ impl State {
         self.remember_frames();
         Layout {
             name: name.to_string(),
-            screen: self.screen,
             dock: self.dock,
             hide_dock: self.settings.hide_dock,
             hide_browser: self.settings.hide_browser,
@@ -215,7 +214,6 @@ impl State {
                 self.float_panel(*p, tx.as_deref_mut());
             }
         }
-        self.screen = layout.screen;
         self.dock = if self.is_floating(layout.dock) { self.docked_panels().first().copied().unwrap_or(layout.dock) } else { layout.dock };
         self.settings.hide_dock = layout.hide_dock;
         self.settings.hide_browser = layout.hide_browser;

@@ -1,6 +1,6 @@
 //! The menu bar. Each menu lists only what works today.
 
-use crate::app::{Dock, Screen, State};
+use crate::app::{Dock, State};
 use rune_ui::{PopupItem, PopupMenu, Tx};
 
 pub const MENUS: [&str; 10] = ["File", "Edit", "View", "Insert", "Transport", "Track", "Options", "Actions", "Collaborate", "Help"];
@@ -150,9 +150,6 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .submenu("Scripts", scripts_menu(s)),
         "View" => {
             let m = PopupMenu::new()
-                .item(item("arrange", "Arrange").checked(s.screen == Screen::Arrange))
-                .item(item("mixer", "Mixer").checked(s.screen == Screen::Mixer))
-                .separator()
                 .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
                 .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
                 .item(item("dock-video", "Video").checked(s.dock == Dock::Video))
@@ -332,7 +329,6 @@ pub enum Cmd {
     AddMarker,
     AddRegion,
     NewMidi,
-    Screen(Screen),
     ToggleBrowser,
     ToggleDock,
     ToggleTempo,
@@ -490,8 +486,6 @@ impl Cmd {
             "add-region" => Cmd::AddRegion,
             "insert-media" => Cmd::InsertMedia,
             "new-midi" | "track-new-midi" => Cmd::NewMidi,
-            "arrange" => Cmd::Screen(Screen::Arrange),
-            "mixer" => Cmd::Screen(Screen::Mixer),
             "dock-mixer" => Cmd::Dock(Dock::Mixer),
             "dock-analyser" => Cmd::Dock(Dock::Analyser),
             "dock-video" => Cmd::Dock(Dock::Video),
@@ -774,7 +768,6 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AddMarker => s.add_marker(),
         Cmd::AddRegion => s.add_region(),
         Cmd::NewMidi => s.new_midi_item(),
-        Cmd::Screen(v) => s.screen = v,
         Cmd::Dock(d) => s.show_dock(d),
         Cmd::ToggleBrowser => s.toggle_browser(),
         Cmd::ToggleDock => s.toggle_dock(),
