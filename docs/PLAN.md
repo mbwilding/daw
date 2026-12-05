@@ -15,7 +15,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 | Concern | Crate | Version |
 | --- | --- | --- |
 | Toolchain | rustc / cargo | 1.100.0, edition 2024 |
-| GUI | Rune UI (`anomalyco/rune`), git dep pinned to a `dev` rev | `1ad24d4c` |
+| GUI | Rune UI (`anomalyco/rune`), git dep pinned to a `dev` rev | `917f3684` |
 | Audio I/O | `cpal` | 0.18.2 |
 | RT queues | `rtrb` | 0.4.1 |
 | RT shared state | `triple_buffer` | 9.0.1 |
@@ -42,7 +42,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 
 * **Name clash.** Rune UI's lib name is `rune`, and so is the scripting language crate. Rename in `Cargo.toml`:
   ```toml
-  rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }
+  rune-ui = { package = "rune", git = "https://github.com/anomalyco/rune", rev = "917f3684b07cb217b3f57375947f9da57e38e6b0" }
   rune-script = { package = "rune", version = "0.14.2" }
   ```
   Only `daw-ui` depends on `rune-ui` and only `daw-script` depends on `rune-script`, so the clash never meets in one crate.
