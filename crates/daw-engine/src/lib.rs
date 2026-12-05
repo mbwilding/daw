@@ -13,6 +13,7 @@ pub mod models;
 mod perf;
 mod pool;
 mod processor;
+mod reamp;
 mod record;
 mod render;
 mod stream;
@@ -58,6 +59,7 @@ pub struct Engine {
     threads: Vec<std::thread::JoinHandle<()>>,
     input: Option<cpal::Stream>,
     capture: Option<record::Capture>,
+    reamp: reamp::Rings,
     tap: record::Tap,
     session: Option<record::Session>,
     live: record::Live,
@@ -158,7 +160,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (cc_tx, cc_rx) = rtrb::RingBuffer::new(1024);
     let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, other_taps: other_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx };
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
-    let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx));
+    let (reamp, ends) = reamp::rings();
+    let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx, ends));
     let engine = Engine {
         metronome: Default::default(),
         commands,
@@ -174,6 +177,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         threads: Vec::new(),
         input: None,
         capture,
+        reamp,
         tap: Arc::new(Mutex::new(disk_rx)),
         session: None,
         live: Default::default(),

@@ -1099,11 +1099,18 @@ pub fn intern(name: &str) -> &'static str {
 
 /// The dial for parameter `index`, labelled `name`.
 pub fn named_dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color, name: &'static str) -> El {
+    shown_dial(owner, slot, b, index, color, name, None)
+}
+
+/// As [`named_dial`], reading `shown` of its value when given, as a capture's knob reads in the
+/// units it was captured in.
+pub fn shown_dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color, name: &'static str, shown: Option<&dyn Fn(f32) -> String>) -> El {
     let p: Param = b.params()[index];
     let value = b.get(index).unwrap_or(p.default);
     let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
     let target = daw_core::modulation::ModTarget::Param(index as u16);
-    mod_dial(key, p, value, short_label(name), color, Some((owner, slot, target)), move |s: &mut State, v, g| s.change_builtin(owner, slot, name, g, |b| b.set(index, v)))
+    let text = shown.map(|f| f(value));
+    dial_reading(key, p, value, short_label(name), color, Some((owner, slot, target)), text, move |s: &mut State, v, g| s.change_builtin(owner, slot, name, g, |b| b.set(index, v)))
 }
 
 /// A parameter's name, short enough to sit over its dial beside the others.
@@ -1130,6 +1137,11 @@ pub fn short_label(name: &'static str) -> &'static str {
 /// A dial for any value with a [`Param`]'s range, `set` taking the new value. With a target it
 /// shows the modulation moving it and takes modulation sources dropped on it.
 pub fn mod_dial(key: String, p: Param, value: f32, label: &'static str, color: Color, target: Option<(Option<TrackId>, usize, daw_core::modulation::ModTarget)>, set: impl Fn(&mut State, f32, Gesture) + Clone + 'static) -> El {
+    dial_reading(key, p, value, label, color, target, None, set)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dial_reading(key: String, p: Param, value: f32, label: &'static str, color: Color, target: Option<(Option<TrackId>, usize, daw_core::modulation::ModTarget)>, text: Option<String>, set: impl Fn(&mut State, f32, Gesture) + Clone + 'static) -> El {
     let norm = p.normalise(value);
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
     if let Some((o, sl, t)) = target {
@@ -1150,7 +1162,7 @@ pub fn mod_dial(key: String, p: Param, value: f32, label: &'static str, color: C
         _ => None,
     });
     let badge = param.and_then(|(o, sl, i)| midi_badge(o, sl, i));
-    let face = crate::kit::dial_face(name, sh, p.format(value)).w(DIAL_W).children(badge);
+    let face = crate::kit::dial_face(name, sh, text.unwrap_or_else(|| p.format(value))).w(DIAL_W).children(badge);
     let wheel = set_norm.clone();
     let dial = crate::kit::drag_number(&key, norm as f64, range, face, name, set_norm).on_wheel(move |s: &mut State, e: WheelEvent, _| {
         wheel(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);

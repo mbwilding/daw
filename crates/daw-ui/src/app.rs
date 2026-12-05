@@ -51,6 +51,9 @@ pub struct State {
     /// A capture being recorded and trained, and the one being set up.
     pub capture: Option<crate::capture::Job>,
     pub capture_setup: Option<crate::capture::Setup>,
+    /// The last level check of gear on a loop, and the round trip last timed through it.
+    pub capture_level: Option<daw_dsp::capture::Level>,
+    pub capture_trip: Option<usize>,
     /// A model or one of its knobs being named, on the amp in a slot.
     pub model_naming: Option<(Option<TrackId>, usize, crate::views::ampmodel::Naming, rune_ui::TextEdit)>,
     pub eq_band: Option<usize>,
@@ -472,6 +475,8 @@ impl State {
             rig_naming: None,
             capture: None,
             capture_setup: None,
+            capture_level: None,
+            capture_trip: None,
             model_naming: None,
             eq_band: None,
             eq_range: 18.0,

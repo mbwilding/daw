@@ -84,6 +84,7 @@ pub fn record(chain: &[FxSlot], signal: impl Fn(usize) -> daw_dsp::capture::Sign
     if let Some(k) = knobs.iter().find(|k| !fx.iter().any(|f| f.id == k.fx)) {
         return Err(format!("no slot with id {} to turn", k.fx));
     }
+    let irs: std::collections::HashMap<&std::path::Path, Arc<Clip>> = fx.iter().filter_map(|f| f.impulse.as_deref()).filter_map(|p| Some((p, Arc::new(daw_media::load(p, rate, None).ok()?)))).collect();
     let pre = rate as usize / 10;
     let stride = len + 2 * pre;
     let mut output = Vec::with_capacity(stride * runs.len());
@@ -113,7 +114,8 @@ pub fn record(chain: &[FxSlot], signal: impl Fn(usize) -> daw_dsp::capture::Sign
             ids.push(dry.id);
             project.tracks.push(dry);
         }
-        let stems = crate::render::render_stems(&project, rate, catalog, |_| Some(clip.clone()), (0.0, secs + 2.0 * pre as f64 / rate as f64), 0.0, &ids, |p| progress((i as f32 + p) / n));
+        let clips = |p: &std::path::Path| irs.get(p).cloned().or_else(|| (p == std::path::Path::new("capture.wav")).then(|| clip.clone()));
+        let stems = crate::render::render_stems(&project, rate, catalog, clips, (0.0, secs + 2.0 * pre as f64 / rate as f64), 0.0, &ids, |p| progress((i as f32 + p) / n));
         let mut stems = stems.into_iter().map(|s| mono(&s));
         let wet = stems.next().ok_or("the render came back short")?;
         if let Some(dry) = stems.next() {
