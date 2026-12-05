@@ -1145,15 +1145,13 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let to_master = t.parent_send && folder.is_none() && pc.0 < pairs[slot];
             let parent_chans = (pc.0, if folder.is_some() { pc.1 } else { 0 });
             let frames = |secs: f64| (secs * sample_rate).round() as i64;
-            let fades = t.fades_all();
-            let items = t
-                .items
+            let heard = t.heard();
+            let items = heard
                 .iter()
-                .enumerate()
-                .filter(|(_, i)| t.plays(i) && i.length > 0.0)
-                .filter_map(|(k, i)| {
+                .filter_map(|h| {
+                    let i = h.item.as_ref();
                     let clip = clips(&i.clip_key()?).filter(|c| c.rate as f64 == sample_rate)?;
-                    let (fi, fo) = fades[k];
+                    let (fi, fo) = h.fades;
                     Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
@@ -1162,7 +1160,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let instruments = t.fx.iter().any(|s| !s.bypass && s.instrument.is_some());
             let plays = t.fx.iter().any(|s| !s.bypass && s.plays_notes());
             if plays || t.midi_out.is_some() || has_plugins || sends_midi {
-                for i in t.items.iter().filter(|i| t.plays(i) && i.length > 0.0) {
+                for i in heard.iter().map(|h| h.item.as_ref()) {
                     let Some(notes) = i.notes() else { continue };
                     if !i.expression().is_empty() {
                         mpe(i, &tempo, &frames, &mut midi);

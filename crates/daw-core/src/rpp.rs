@@ -113,6 +113,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     }
     let flags = tracks(proj, &cx, &mut p);
     groups(&mut p, &flags, &group_names, disabled);
+    item_groups(&mut p);
     p.assign_item_ids();
     Ok(p)
 }
@@ -139,9 +140,22 @@ fn groups(p: &mut Project, flags: &[GroupFlags], names: &BTreeMap<usize, String>
     }
 }
 
+/// Items come in with REAPER's item group numbers: give each number an id of ours.
+fn item_groups(p: &mut Project) {
+    let mut ids: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut next = p.next_id;
+    for i in p.tracks.iter_mut().flat_map(|t| t.items.iter_mut()).filter(|i| i.group != 0) {
+        i.group = *ids.entry(i.group).or_insert_with(|| {
+            next += 1;
+            next - 1
+        });
+    }
+    p.next_id = next;
+}
+
 /// How a track takes part in group `g`, from REAPER's fields: lead then follow for volume, pan,
 /// mute, solo, record arm, polarity and automation mode, the reversals, "do not lead when
-/// following", width, the VCA's lead, follow and pre-FX follow, and media editing.
+/// following", width, the VCA's lead, follow and pre-FX follow, and media and razor editing.
 fn membership(f: &GroupFlags, g: usize, id: GroupId) -> Membership {
     let bit = |k: usize| f[k] >> g & 1 != 0;
     let role = |lead: usize| match (bit(lead), bit(lead + 1)) {
@@ -165,6 +179,7 @@ fn membership(f: &GroupFlags, g: usize, id: GroupId) -> Membership {
         width: role(18),
         vca: if bit(20) { Some(Vca::Lead) } else if bit(21) || bit(22) { Some(Vca::Follow) } else { None },
         vca_pre_fx: bit(22),
+        media: role(23),
         ..Membership::new(id)
     }
 }
@@ -486,6 +501,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>)
     let mut fx_on = true;
     let mut flags = [0u64; GROUP_FIELDS];
     let (mut fixed, mut lane_count, mut solo, mut lane_names) = (false, 0usize, None::<Vec<u64>>, Vec::new());
+    let (mut lane_flags, mut lane_rec, mut comp) = ((9, 0), (-1, -1), Vec::new());
     let mut open = false;
     for n in &c.nodes {
         match n {
@@ -524,6 +540,13 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>)
         "ITEMLANES" => lane_count = int(v, 1).unwrap_or(0).clamp(0, crate::project::MAX_FIXED_LANES as i64) as usize,
         "LANESOLO" => solo = Some((1..v.len()).map(|i| mask(v, i)).collect()),
         "LANENAME" => lane_names = v[1..].iter().map(|n| n.to_string()).collect(),
+        "FIXEDLANES" => lane_flags = (int(v, 1).unwrap_or(9), int(v, 4).unwrap_or(0)),
+        "LANEREC" => lane_rec = (int(v, 1).unwrap_or(-1), int(v, 2).unwrap_or(-1)),
+        "LINKEDLANE" => {
+            if let (Some(start), Some(end), Some(lane)) = (num(v, 1), num(v, 2), int(v, 3)) {
+                comp.push(crate::project::CompArea { start, end, lane: lane.clamp(0, crate::project::MAX_FIXED_LANES as i64 - 1) as u16 });
+            }
+        }
         "NAME" => {
             if let Some(n) = v.get(1).filter(|n| !n.trim().is_empty()) {
                 t.name = n.to_string();
@@ -585,6 +608,17 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>)
             if let Some(words) = &solo {
                 l.plays = words.get(k / 32).is_some_and(|w| w >> (k % 32) & 1 != 0);
             }
+        }
+        let n = lanes.lanes.len();
+        let lane = |k: i64| u16::try_from(k).ok().filter(|&k| (k as usize) < n);
+        lanes.at_bottom = lane_flags.0 & 16 != 0;
+        lanes.mask = lane_flags.1 != 0;
+        lanes.record_into = lane(lane_rec.0);
+        lanes.comp_lane = lane(lane_rec.1);
+        if lanes.comp_lane.is_some() {
+            comp.retain(|c| c.end > c.start && (c.lane as usize) < n);
+            comp.sort_by(|a, b| a.start.total_cmp(&b.start));
+            lanes.comp = comp;
         }
         t.fixed_lanes = Some(lanes);
     } else {
@@ -1079,6 +1113,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     let (mut position, mut length, mut looped, mut muted, mut gain) = (0.0, 0.0, false, false, 1.0);
     let (mut fade_in, mut fade_out) = ((0.0, FadeShape::default()), (0.0, FadeShape::default()));
     let (mut color, mut timebase_of, mut ypos) = (None, None, None);
+    let mut group = 0;
     let mut buf = Vec::new();
     for n in &c.nodes {
         let Node::Line(line) = n else {
@@ -1107,6 +1142,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             Some("LOOP") => looped = flag(v, 1),
             Some("MUTE") => muted = flag(v, 1),
             Some("YPOS") => ypos = num(v, 1).zip(num(v, 2)),
+            Some("GROUP") => group = int(v, 1).filter(|&g| g > 0).map_or(0, |g| g as u64),
             Some("FADEIN") => fade_in = fade(v),
             Some("FADEOUT") => fade_out = fade(v),
             Some("COLOR") => color = colour(v.get(1).copied(), cx.bgr),
@@ -1150,6 +1186,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     (item.fade_in, item.fade_in_shape) = fade_in;
     (item.fade_out, item.fade_out_shape) = fade_out;
     item.muted = muted;
+    item.group = group;
     item.color = color.or(a.color);
     item.timebase = timebase_of;
     item.channels = a.channels;
@@ -1981,6 +2018,47 @@ mod tests {
         let m = p.tracks[1].membership(two).unwrap();
         assert_eq!((m.mute, m.vca, m.vca_pre_fx), (Some(Role::Follow), Some(Vca::Follow), true));
         assert_eq!(p.tracks[1].membership(high).unwrap().mute, Some(Role::Lead));
+        assert_eq!((m.media, p.tracks[0].membership(drums).unwrap().media), (None, None));
+    }
+
+    #[test]
+    fn media_edit_grouping_and_item_groups_come_in() {
+        let mut lead = vec!["0"; GROUP_FIELDS];
+        lead[23] = "1";
+        let mut follow = vec!["0"; GROUP_FIELDS];
+        follow[24] = "1";
+        let item = |at: u32, group: u32| format!("<ITEM
+POSITION {at}
+LENGTH 1
+GROUP {group}
+<SOURCE WAVE
+FILE a.wav
+>
+>");
+        let p = project(&format!(
+            "<TRACK
+GROUP_FLAGS {}
+{}
+{}
+>
+<TRACK
+GROUP_FLAGS {}
+{}
+{}
+>",
+            lead.join(" "),
+            item(0, 7),
+            item(2, 3),
+            follow.join(" "),
+            item(0, 7),
+            item(2, 0)
+        ));
+        let g = p.groups[0].id;
+        assert_eq!((p.tracks[0].membership(g).unwrap().media, p.tracks[1].membership(g).unwrap().media), (Some(Role::Lead), Some(Role::Follow)));
+        let (a, b) = (&p.tracks[0].items, &p.tracks[1].items);
+        assert!(a[0].group != 0 && a[0].group == b[0].group, "items in REAPER's group 7 share a group");
+        assert!(a[1].group != 0 && a[1].group != a[0].group && b[1].group == 0);
+        assert!(p.next_id > a[0].group.max(a[1].group), "fresh ids stay clear of the groups");
     }
 
     #[test]
@@ -2025,6 +2103,26 @@ mod tests {
         assert_eq!((t.items[0].lane, t.items[1].lane), (2, 0));
         assert!(t.plays(&t.items[0]) && !t.plays(&t.items[1]));
         assert!(p.tracks[1].fixed_lanes.is_none() && p.tracks[1].items[0].lane == 0, "free item positions are left alone");
+        assert!(!f.mask && !f.at_bottom && f.record_into.is_none() && f.comp.is_empty());
+    }
+
+    #[test]
+    fn fixed_lane_options_and_comp_areas_come_in() {
+        let p = project(
+            "<TRACK
+              FREEMODE 2
+              FIXEDLANES 25 0 0 1 0
+              ITEMLANES 3
+              LANEREC 2 0 -1 1
+              LINKEDLANE 0 1.5 1 0 -1 0.01 0.01
+              LINKEDLANE 1.5 3 2 0 -1 0.01 0.01
+              LINKEDLANE 3 4 9 0 -1 0.01 0.01
+            >",
+        );
+        let f = p.tracks[0].fixed_lanes.as_ref().unwrap();
+        assert!(f.mask && f.at_bottom);
+        assert_eq!((f.record_into, f.comp_lane), (Some(2), Some(0)));
+        assert_eq!(f.comp.iter().map(|c| (c.start, c.end, c.lane)).collect::<Vec<_>>(), [(0.0, 1.5, 1), (1.5, 3.0, 2)]);
     }
 
     #[test]
