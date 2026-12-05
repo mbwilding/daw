@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 mod fxchrome;
+mod jsfx;
 
 /// What a tool can reach beyond the state: the window's frame, when there is a window.
 pub struct Ctx<'a> {
@@ -102,6 +103,7 @@ fn make() -> Vec<Tool> {
     ]
     .into_iter()
     .chain(fxchrome::tools())
+    .chain(jsfx::tools())
     .collect()
 }
 
@@ -1834,6 +1836,8 @@ pub enum DockName {
     Groups,
     /// Every track's sends and outputs as a grid.
     Matrix,
+    /// The code editor for JS effects, while a file is open in it; the jsfx tool reads it.
+    Code,
 }
 
 /// `plugin_params` for a built-in effect: its settings live in the project, so a change is an
@@ -2259,6 +2263,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
             DockName::Console => Dock::Console,
             DockName::Groups => Dock::Groups,
             DockName::Matrix => Dock::Matrix,
+            DockName::Code => Dock::Code,
         });
     }
     if let Some(c) = a.cursor {

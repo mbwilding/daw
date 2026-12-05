@@ -26,10 +26,12 @@ pub enum Panel {
     Groups,
     /// Every track's sends and outputs as a grid.
     Matrix,
+    /// The code editor for JS effects. Its tab shows while a file is open in it.
+    Code,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 11] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Console];
+    pub const ALL: [Panel; 12] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Code, Panel::Console];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -44,6 +46,7 @@ impl Panel {
             Panel::Console => "Console",
             Panel::Groups => "Groups",
             Panel::Matrix => "Routing Matrix",
+            Panel::Code => "Code",
         }
     }
 
@@ -60,6 +63,7 @@ impl Panel {
             Panel::Console => "console",
             Panel::Groups => "groups",
             Panel::Matrix => "matrix",
+            Panel::Code => "code",
         }
     }
 
@@ -82,6 +86,7 @@ impl Panel {
             Panel::Console => (1100.0, 460.0),
             Panel::Groups => (900.0, 480.0),
             Panel::Matrix => (980.0, 560.0),
+            Panel::Code => (1000.0, 680.0),
         }
     }
 }

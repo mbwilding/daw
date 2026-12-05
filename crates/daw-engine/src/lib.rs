@@ -608,6 +608,22 @@ impl Engine {
         any
     }
 
+    /// Load the plugins in the slots keyed `keys` again from their files on the next sync,
+    /// keeping their settings: what each one has is written into the project first. The
+    /// running ones play on until their replacements reach the audio thread.
+    pub fn reload_plugins(&mut self, project: &mut Project, keys: &[u64]) {
+        let slots = project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()).chain(project.master.fx.iter_mut());
+        for r in slots.filter_map(|s| s.plugin.as_mut()).filter(|r| keys.contains(&r.instance)) {
+            if let Some(mut p) = self.plugins.remove(&r.instance) {
+                let _ = p.capture(r);
+            }
+            self.stale.remove(&r.instance);
+            self.failed.remove(&r.instance);
+            self.renegotiate.remove(&r.instance);
+        }
+        self.built = None;
+    }
+
     pub fn feed(&mut self) -> &Feed {
         self.feed.read()
     }

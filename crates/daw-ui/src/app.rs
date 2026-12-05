@@ -333,6 +333,8 @@ pub struct State {
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
     pub plugin_scan_quiet: bool,
     pub plugin_panel: Option<views::fx::PluginPanel>,
+    /// The JS effect files open in the code editor.
+    pub code: crate::code::Code,
     /// Requests from MCP clients, while the window listens for them.
     pub mcp: Option<crate::mcp::Inbox>,
     pinch_hooked: bool,
@@ -665,6 +667,7 @@ impl State {
             plugin_scan: None,
             plugin_scan_quiet: false,
             plugin_panel: None,
+            code: Default::default(),
             mcp: None,
             pinch_hooked: false,
             shown_theme: None,
@@ -1643,7 +1646,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {

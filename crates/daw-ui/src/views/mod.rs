@@ -16,6 +16,7 @@ pub mod delay;
 pub mod browser;
 pub mod collab;
 pub mod devices;
+pub mod code;
 pub mod dock;
 pub mod dynamics;
 pub mod eq;
