@@ -11,7 +11,7 @@ pub const SPL0: u32 = 0;
 pub const SLIDER1: u32 = 64;
 pub const SLIDERS: u32 = 256;
 /// Variables the host reads or sets, in this order after the sliders.
-pub const SPECIAL: [&str; 21] = [
+pub const SPECIAL: [&str; 41] = [
     "srate",
     "num_ch",
     "samplesblock",
@@ -33,6 +33,26 @@ pub const SPECIAL: [&str; 21] = [
     "ext_midi_bus",
     "ext_gr_meter",
     "ext_reset_mode",
+    "gfx_r",
+    "gfx_g",
+    "gfx_b",
+    "gfx_a",
+    "gfx_a2",
+    "gfx_w",
+    "gfx_h",
+    "gfx_x",
+    "gfx_y",
+    "gfx_mode",
+    "gfx_clear",
+    "gfx_texth",
+    "gfx_dest",
+    "gfx_ext_retina",
+    "gfx_ext_flags",
+    "mouse_x",
+    "mouse_y",
+    "mouse_cap",
+    "mouse_wheel",
+    "mouse_hwheel",
 ];
 
 /// The slot of one of the [`SPECIAL`] variables.
@@ -124,7 +144,8 @@ fn spec(name: &str) -> Option<(Ext, &'static str)> {
         "ifft" => (Ext::Ifft, "vv"),
         "fft_real" => (Ext::FftReal, "vv"),
         "ifft_real" => (Ext::IfftReal, "vv"),
-        "fft_permute" | "fft_ipermute" => (Ext::FftPermute, "vv"),
+        "fft_permute" => (Ext::FftPermute, "vv"),
+        "fft_ipermute" => (Ext::FftIpermute, "vv"),
         "convolve_c" => (Ext::ConvolveC, "vvv"),
         "mdct" => (Ext::Mdct, "vv"),
         "imdct" => (Ext::Imdct, "vv"),
@@ -161,6 +182,7 @@ fn spec(name: &str) -> Option<(Ext, &'static str)> {
         "slider_next_chg" => (Ext::NoChange, "v*"),
         "set_host_numchan" | "get_pin_mapping" | "set_pin_mapping" | "get_pinmapper_flags" | "set_pinmapper_flags" | "get_host_placement" | "export_buffer_to_project" | "sleep" | "time" | "time_precise"
         | "match" | "matchi" | "str_delsub" | "str_insert" | "strcpy_fromslider" | "midisend_str" | "midirecv_str" | "extension_api" | "file_exists" => (Ext::Zero, "v*"),
+        n if crate::gfx::op(n).is_some() => crate::gfx::op(n).map(|(o, k)| (Ext::Gfx(o), k))?,
         n if n.starts_with("gfx_") || n.starts_with("mouse_") => (Ext::Zero, "v*"),
         _ => return None,
     })
@@ -555,7 +577,10 @@ impl Section<'_> {
             _ => {}
         }
         if let Some((prefix, f)) = self.function(name) {
-            return self.inline(&prefix, &f, args);
+            let builtin = f1(name).is_some() || f2(name).is_some() || spec(name).is_some();
+            if !(builtin && self.scopes.iter().any(|s| s.func == f.name)) {
+                return self.inline(&prefix, &f, args);
+            }
         }
         if let Some(f) = f1(name) {
             self.arity(name, args, 1)?;
@@ -579,7 +604,7 @@ impl Section<'_> {
         }
         let Some((ext, kinds)) = spec(name) else { return Err(self.err(format!("unknown function {name}()"))) };
         match ext {
-            Ext::Fft | Ext::Ifft | Ext::FftReal | Ext::IfftReal | Ext::ConvolveC => self.c.uses.fft = true,
+            Ext::Fft | Ext::Ifft | Ext::FftReal | Ext::IfftReal | Ext::FftPermute | Ext::FftIpermute | Ext::ConvolveC => self.c.uses.fft = true,
             Ext::Mdct | Ext::Imdct => {
                 self.c.uses.fft = true;
                 self.c.uses.mdct = true;
@@ -600,6 +625,7 @@ impl Section<'_> {
             | Ext::Sprintf
             | Ext::Printf
             | Ext::FileString => self.c.uses.strings = true,
+            Ext::Gfx(o) if crate::gfx::takes_strings(o) => self.c.uses.strings = true,
             _ => {}
         }
         let kinds = kinds.as_bytes();

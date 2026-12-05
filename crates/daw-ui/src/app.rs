@@ -341,6 +341,8 @@ pub struct State {
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
     pub plugin_scan_quiet: bool,
     pub plugin_panel: Option<views::fx::PluginPanel>,
+    /// The focused JS effect's own drawing.
+    pub js_gfx: views::jsgfx::JsGfx,
     /// Requests from MCP clients, while the window listens for them.
     pub mcp: Option<crate::mcp::Inbox>,
     pinch_hooked: bool,
@@ -677,6 +679,7 @@ impl State {
             plugin_scan: None,
             plugin_scan_quiet: false,
             plugin_panel: None,
+            js_gfx: Default::default(),
             mcp: None,
             pinch_hooked: false,
             shown_theme: None,
@@ -1631,7 +1634,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.animated();
     }
     let asked = crate::mcp::answer(s, tx);
-    let rebuild = tick(s, t) | asked | midi;
+    let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx));
+    if let Some(due) = s.js_gfx.due() {
+        tx.wake_at(due);
+    }
     if before != (s.notice.is_some(), s.notice_id, s.notice_running) {
         tx.animated();
     }
@@ -2901,8 +2907,34 @@ pub fn run(options: Options) {
                     editor_open: false,
                     keyed: true,
                     extra_pairs: 7,
+                    gfx: None,
                     values: Vec::new(),
                     params: params.iter().enumerate().map(|(index, &(name, text, value))| crate::views::fx::PanelParam { index, name: name.into(), text: text.into(), value, default: 0.5 }).collect(),
+                });
+            }),
+            ("fx-js", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let r = daw_core::PluginRef::new("analysis/gfxanalyzer", "", None);
+                let key = r.instance;
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| fx.push(daw_core::FxSlot::plugin("gfxanalyzer", daw_core::PluginFormat::Js, r)));
+                s.fx_focus = Some(3);
+                let (w, h) = (480u32, 300u32);
+                let rgba = (0..w * h).flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    let peak = 260.0 - 200.0 * (-((x as f32 - 140.0) / 60.0).powi(2)).exp() + x as f32 * 0.1;
+                    if (y as f32 - peak).abs() < 1.5 { [230, 220, 60, 255] } else if y as f32 > peak { [50, 48, 16, 255] } else if x % 48 == 0 || y % 30 == 0 { [60, 60, 60, 255] } else { [0, 0, 0, 255] }
+                });
+                s.js_gfx.show_still(key, (w, h), rgba.collect());
+                s.plugin_panel = Some(crate::views::fx::PluginPanel {
+                    key,
+                    has_editor: false,
+                    editor_open: false,
+                    keyed: false,
+                    extra_pairs: 0,
+                    gfx: Some((w, h)),
+                    values: Vec::new(),
+                    params: [("Floor", "-120.0", 0.0), ("Smoothing", "0", 0.0), ("FFT size", "1024", 0.4)].iter().enumerate().map(|(index, &(name, text, value))| crate::views::fx::PanelParam { index, name: name.into(), text: text.into(), value, default: 0.5 }).collect(),
                 });
             }),
             ("sidechain", |s| {

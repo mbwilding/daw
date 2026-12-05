@@ -20,8 +20,8 @@ const GMEM_NAMED: usize = 8 << 20;
 const DENORMAL_LIFT: f64 = 1e-30;
 /// The most channels an effect has, `spl0` to `spl63`.
 pub const CHANNELS: usize = 64;
-/// Room for `@serialize` to write, in values, when saving from the audio thread.
-pub const SERIAL_ROOM: usize = 1 << 18;
+/// Room for `@serialize` to write, in bytes, when saving from the audio thread.
+pub const SERIAL_ROOM: usize = 1 << 20;
 
 /// The project's place in time, as the effect's variables show it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,12 +56,14 @@ pub struct Program {
     block: Option<Node>,
     sample: Option<Node>,
     serialize: Option<Node>,
+    gfx: Option<Node>,
     vars: HashMap<String, u32>,
     count: usize,
     strings: Vec<String>,
     globals: Vec<String>,
     uses: Uses,
-    /// Why the `@gfx` code didn't parse, when it didn't. It isn't run, so this isn't an error.
+    /// Why the `@gfx` code didn't compile, when it didn't. The effect still runs, with the
+    /// slider panel in place of its drawing.
     pub gfx_error: Option<Error>,
 }
 
@@ -130,7 +132,10 @@ impl Program {
         let block = section(&src.block, 2)?;
         let sample = section(&src.sample, 3)?;
         let serialize = section(&src.serialize, 4)?;
-        let gfx_error = if src.gfx.text.trim().is_empty() { None } else { crate::lex::lex(&src.gfx.text, src.gfx.line).and_then(|t| crate::parse::parse(&t)).err() };
+        let (gfx, gfx_error) = match section(&src.gfx, 5) {
+            Ok(g) => (g, None),
+            Err(e) => (None, Some(e)),
+        };
         let files = vec![Vec::new(); src.header.sliders.len()];
         Ok(Program {
             header: src.header,
@@ -142,6 +147,7 @@ impl Program {
             block,
             sample,
             serialize,
+            gfx,
             vars: c.take_vars(),
             count: c.count as usize,
             strings: c.strings,
@@ -158,6 +164,33 @@ impl Program {
 
     pub fn has_serialize(&self) -> bool {
         self.serialize.is_some()
+    }
+
+    /// Whether it draws: it has `@gfx` code that compiled.
+    pub fn has_gfx(&self) -> bool {
+        self.gfx.is_some()
+    }
+
+    pub(crate) fn gfx_node(&self) -> Option<&Node> {
+        self.gfx.as_ref()
+    }
+
+    /// The size its drawing asks for, 0 where it names none.
+    pub fn gfx_size(&self) -> (u32, u32) {
+        self.header.gfx.unwrap_or((0, 0))
+    }
+
+    /// How many times a second its drawing runs: 30 unless it asks otherwise.
+    pub fn gfx_hz(&self) -> u32 {
+        self.header.options.gfx_hz.unwrap_or(30).clamp(1, 120)
+    }
+
+    pub(crate) fn var_count(&self) -> usize {
+        self.count
+    }
+
+    pub(crate) fn memory_size(&self) -> usize {
+        self.memory()
     }
 
     /// How many channels the effect works on: as many as its widest pin list, or the stereo
@@ -190,9 +223,9 @@ fn finite(v: f64) -> f32 {
 /// A running effect: its own memory and variables over a shared [`Program`].
 pub struct Instance {
     program: Arc<Program>,
-    m: Machine,
+    pub(crate) m: Machine,
     srate: f64,
-    slider_due: bool,
+    pub(crate) slider_due: bool,
     playing: bool,
     /// Each slider's value as last told to or by the host, to find what the code changed.
     known: Box<[f64]>,
@@ -206,6 +239,7 @@ impl Instance {
     pub fn new(program: Arc<Program>, srate: f64) -> Instance {
         let p = &program;
         let mut m = Machine::new(p.count, p.memory());
+        m.midi.with_sysex();
         if p.uses.gmem {
             m.gmem = Some(gmem(p.header.options.gmem.as_deref().unwrap_or("")));
         }
@@ -259,7 +293,7 @@ impl Instance {
 
     /// Run `@init`, then bring back saved state through `@serialize` when there is some, then
     /// run `@slider`. Reading the disk is allowed here, so call it off the audio thread.
-    pub fn start(&mut self, state: Option<&[f32]>) {
+    pub fn start(&mut self, state: Option<&[u8]>) {
         self.reset_vars();
         self.m.files.can_read = true;
         self.run(|p| &p.init);
@@ -274,7 +308,7 @@ impl Instance {
     }
 
     /// Run `@serialize` reading `data`. Not for the audio thread.
-    pub fn load_state(&mut self, data: &[f32]) {
+    pub fn load_state(&mut self, data: &[u8]) {
         if self.program.serialize.is_none() {
             return;
         }
@@ -293,7 +327,7 @@ impl Instance {
 
     /// Run `@serialize` writing into `out`, which keeps its room: what doesn't fit is dropped.
     /// Never allocates, so the audio thread can call it.
-    pub fn save_state(&mut self, out: &mut Vec<f32>) {
+    pub fn save_state(&mut self, out: &mut Vec<u8>) {
         out.clear();
         if self.program.serialize.is_none() {
             return;
@@ -389,6 +423,7 @@ impl Instance {
         self.m.midi.in_len = n;
         self.m.midi.in_pos = 0;
         self.m.midi.out_len = 0;
+        self.m.midi.syx_out_len = 0;
         let v = &mut self.m.vars;
         v[compile::TEMPO as usize] = t.tempo;
         v[compile::PLAY_STATE as usize] = if t.playing { 1.0 } else { 0.0 };
@@ -429,7 +464,7 @@ impl Instance {
         let midi = &mut self.m.midi;
         for k in midi.in_pos..midi.in_len {
             let e = midi.input[k];
-            midi.send(e);
+            midi.pass(e);
         }
         let out = &mut midi.output[..midi.out_len];
         for i in 1..out.len() {
@@ -445,5 +480,18 @@ impl Instance {
     /// The MIDI the last block sent on: what the code sent, and what it didn't take in.
     pub fn midi_out(&self) -> &[MidiEvent] {
         &self.m.midi.output[..self.m.midi.out_len]
+    }
+
+    /// The SysEx bytes the last block's [`Self::midi_out`] points into.
+    pub fn sysex_out(&self) -> &[u8] {
+        &self.m.midi.syx_out[..self.m.midi.syx_out_len]
+    }
+
+    /// The SysEx bytes the next block's MIDI points into, kept as far as there's room.
+    pub fn give_sysex(&mut self, bytes: &[u8]) {
+        let midi = &mut self.m.midi;
+        let n = bytes.len().min(midi.syx_in.len());
+        midi.syx_in[..n].copy_from_slice(&bytes[..n]);
+        midi.syx_in_len = n;
     }
 }

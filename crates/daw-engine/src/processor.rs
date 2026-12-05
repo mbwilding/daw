@@ -347,17 +347,22 @@ const PASSED_MIDI: usize = 512;
 /// past 1/2, which plugins with a main bus wider than stereo work on too.
 type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a mut [crate::graph::Buffer]));
 
+/// Where a chain leaves the MIDI its plugins sent on, with the SysEx bytes it points into, for
+/// the track's MIDI output.
+type Sent<'a> = Option<(&'a mut Vec<daw_host::Event>, &'a mut Vec<u8>)>;
+
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
+/// Returns whether a plugin in it passed MIDI on, which `sent` then holds.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
         f.start(buf, own);
     }
-    let transport = daw_host::Transport { tempo: ctx.bpm as f64, playing: ctx.playing, seconds: ctx.beats * 60.0 / (ctx.bpm as f64).max(1.0), beats: ctx.beats, ..daw_host::Transport::default() };
     let mut passed = [daw_host::Event { frame: 0, data: [0; 3] }; PASSED_MIDI];
     let mut passed_len = None;
+    let mut sysex: &[u8] = &[];
     if flowing {
         let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         shared.flow_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
@@ -406,12 +411,14 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
                 Some(fx)
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
-                p.set_transport(&transport);
-                p.process_wide(buf, own, events, from.unwrap_or(daw_host::Key::None));
+                p.set_transport(transport);
+                p.process_with_sysex(buf, own, events, sysex, from.unwrap_or(daw_host::Key::None));
+                let p: &daw_host::Processor = p;
                 if let Some(out) = p.midi_out() {
                     let n = out.len().min(PASSED_MIDI);
                     passed[..n].copy_from_slice(&out[..n]);
                     passed_len = Some(n);
+                    sysex = p.sysex_out();
                 }
                 None
             }
@@ -489,6 +496,12 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
     {
         crate::record::push(o, buf.len(), buf.iter().copied());
     }
+    let (Some(n), Some((events, bytes))) = (passed_len, sent) else { return passed_len.is_some() };
+    events.clear();
+    events.extend_from_slice(&passed[..n.min(events.capacity())]);
+    bytes.clear();
+    bytes.extend_from_slice(&sysex[..sysex.len().min(bytes.capacity())]);
+    true
 }
 
 /// Send a block of the watched effect's signal to the analyser, tagged with what it is.
@@ -1178,20 +1191,12 @@ impl Processor {
         if g.midi_sends {
             send_midi(&mut g.nodes, t0);
         }
-        if playing {
-            let clock = self.clock + offset as i64;
-            for node in &g.nodes {
-                let Some((port, channel)) = node.out else { continue };
-                for e in crate::graph::window(&node.midi, pos, end) {
-                    let member = e.message[0] & 0x0F;
-                    let status = (e.message[0] & 0xF0) | if member != 0 { member } else { channel & 0x0F };
-                    let _ = self.midi_out.push(OutMidi { port, clock: clock + (e.frame - pos), message: [status, e.message[1], e.message[2]] });
-                }
-            }
-        }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let compared = self.shared.other.load(Ordering::Relaxed);
         let ctx = daw_dsp::modulate::Ctx { bpm: g.tempo.bpm_at(t0) as f32, beats: g.tempo.qn_at(t0), playing };
+        let (num, den) = g.tempo.signature(g.tempo.bar_at_qn(ctx.beats));
+        let transport = daw_host::Transport { tempo: g.tempo.bpm_at(t0), playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
+        let transport = &transport;
         let mut from = 0;
         for &to in &g.levels {
             for node in &mut g.nodes[from..to] {
@@ -1228,7 +1233,8 @@ impl Processor {
                     // SAFETY: as above; only the compared node's chain reaches the other taps.
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
-                    run_chain(&mut node.fx, node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
+                    let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
+                    node.passes_midi = run_chain(&mut node.fx, node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport), watch, code, (out, other), shared, &cells[1..], sent);
                     node.events.clear();
                     cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
@@ -1308,8 +1314,27 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        run_chain(&mut g.master_fx, g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut [])), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
+        run_chain(&mut g.master_fx, g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut [])), (&[], ctx, transport), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        let clock = self.clock + offset as i64;
+        for node in &g.nodes {
+            let Some((port, channel)) = node.out else { continue };
+            let status = |s: u8| if s >= 0xF0 { s } else if s & 0x0F != 0 { s } else { (s & 0xF0) | (channel & 0x0F) };
+            if node.passes_midi {
+                for e in &node.sent {
+                    match e.sysex_start() {
+                        Some(at) => crate::midi_out::push_sysex(&mut self.midi_out, port, clock + e.frame as i64, daw_host::sysex_at(&node.sent_sysex, at)),
+                        None => {
+                            let _ = self.midi_out.push(OutMidi { port, clock: clock + e.frame as i64, message: [status(e.data[0]), e.data[1], e.data[2]] });
+                        }
+                    }
+                }
+            } else if playing {
+                for e in crate::graph::window(&node.midi, pos, end) {
+                    let _ = self.midi_out.push(OutMidi { port, clock: clock + (e.frame - pos), message: [status(e.message[0]), e.message[1], e.message[2]] });
+                }
+            }
+        }
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
         let clock = self.count_in.unwrap_or(self.pos);

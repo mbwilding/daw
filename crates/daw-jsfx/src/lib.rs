@@ -5,17 +5,22 @@ mod compile;
 mod effect;
 mod fft;
 mod file;
+pub mod gfx;
 mod lex;
 mod parse;
 mod run;
 mod source;
 mod text;
+mod view;
 
+#[cfg(test)]
+mod gfx_tests;
 #[cfg(test)]
 mod tests;
 
 pub use effect::{CHANNELS, Instance, MEMORY, Program, SERIAL_ROOM, Transport, root_of};
-pub use run::MidiEvent;
+pub use run::{MidiEvent, SYSEX, sysex_at};
+pub use view::{Change, Snapshot, View, WINDOW as GFX_WINDOW};
 pub use source::{Header, Options, Slider};
 
 /// Why an effect didn't compile, and the line it was on.

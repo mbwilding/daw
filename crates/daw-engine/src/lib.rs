@@ -168,7 +168,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
     let (live_tx, live_rec) = rtrb::RingBuffer::new(2048);
-    let (out_tx, out_rx) = rtrb::RingBuffer::new(4096);
+    let (out_tx, out_rx) = rtrb::RingBuffer::new(16384);
     let (cc_tx, cc_rx) = rtrb::RingBuffer::new(1024);
     let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, other_taps: other_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx };
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
@@ -418,6 +418,10 @@ impl Engine {
         if let Some(sender) = self.midi_out.as_mut() {
             for node in &mut g.nodes {
                 node.out = project.tracks.get(node.slot).and_then(|t| t.midi_out.as_ref()).and_then(|o| Some((sender.port(&o.port)?, o.channel)));
+                if node.out.is_some() && node.fx.iter().any(|(_, s)| matches!(s, graph::Stage::Plugin { .. })) {
+                    node.sent = Vec::with_capacity(graph::EVENTS);
+                    node.sent_sysex = Vec::with_capacity(daw_host::SYSEX);
+                }
             }
         }
         self.shared.monitoring.store(g.monitoring, Ordering::Relaxed);
@@ -1986,6 +1990,33 @@ mod stream_tests {
         let sent: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();
         let at = |clock: i64, message: [u8; 3]| midi_out::OutMidi { port: 1, clock, message };
         assert_eq!(sent, vec![at(1000 + 24_000, [0x92, 60, 100]), at(1000 + 48_000, [0xB2, 123, 0]), at(1000 + 48_000, [0xB2, 64, 0])]);
+    }
+
+    #[test]
+    fn midi_out_plays_what_a_js_effect_sends_sysex_included() {
+        let dir = std::env::temp_dir().join("daw-engine-tests").join(format!("js-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("syx");
+        std::fs::write(&path, "desc:SysEx\n@block\nwhile (midirecv(o, a, b, c)) (midisend(o, a, b, c); (a & 0xF0) == 0x90 ? (100[0] = 0x43; 100[1] = b; midisend_buf(o, 100, 2)));\n").unwrap();
+        let info = daw_host::describe(daw_host::Format::Js, &path).unwrap().remove(0);
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 0 });
+        t.items.push(daw_core::Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.5, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false }]));
+        t.fx.push(daw_core::FxSlot::plugin(&info.name, daw_core::PluginFormat::Js, info.reference()));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.set_catalog(daw_host::Catalog { plugins: vec![info], ..Default::default() });
+        engine.midi_out = Some(midi_out::Sender::fake(vec!["Synth".into()]));
+        let mut ring = engine.midi_out_ring.take().unwrap();
+        engine.sync(&p, |_| None);
+        engine.play();
+        run(&mut proc, 48_000);
+        let sent: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();
+        let on = sent.iter().position(|e| e.message == [0x90, 60, 100]).expect("the note passes through the effect");
+        assert_eq!(sent[on + 1].message, [0xF0, 4, 0], "then a SysEx head with its length");
+        assert_eq!((sent[on + 2].message, sent[on + 3].message[0]), ([0xF0, 0x43, 60], 0xF7), "and its bytes, F0 and F7 added");
+        assert!(sent.iter().all(|e| e.clock == sent[on].clock || e.message[0] != 0x90), "sent once, not again from the notes");
     }
 
     #[test]

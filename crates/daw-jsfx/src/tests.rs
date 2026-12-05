@@ -422,6 +422,36 @@ fn a_midi_transposer_moves_notes_and_passes_the_rest() {
 }
 
 #[test]
+fn sysex_goes_in_and_out_whole() {
+    let mut i = started(
+        "desc:SysEx\n@block\n\
+         while ((n = midirecv_buf(o, 100, 256)) > 0) (\n\
+           100[0] == 0xF0 ? (len = n; last = 100[n - 1]; maker = 100[1]) : midisend_buf(o, 100, n);\n\
+         );\n\
+         200[0] = 0x41; 200[1] = 0x10; 200[2] = 0x42;\n\
+         midisend_buf(3, 200, 3);\n\
+         midisyx(4, 200, 2);\n\
+         300[0] = 0xF0; 300[1] = 0x7E; 300[2] = 0xF7;\n\
+         midisend_buf(5, 300, 3);\n",
+    );
+    i.give_sysex(&[0xF0, 0x43, 0x10, 0x4C, 0xF7]);
+    block(&mut i, &[0.0; 16], &[0.0; 16], &[MidiEvent::sysex(1, 0), MidiEvent { frame: 2, data: [0x90, 60, 100] }]);
+    assert_eq!((i.var("len"), i.var("last"), i.var("maker")), (Some(5.0), Some(247.0), Some(67.0)), "midirecv_buf takes a SysEx message whole, F0 to F7");
+    let out = i.midi_out().to_vec();
+    assert_eq!(out[0], MidiEvent { frame: 2, data: [0x90, 60, 100] });
+    let bytes: Vec<&[u8]> = out[1..].iter().map(|e| crate::sysex_at(i.sysex_out(), e.sysex_start().unwrap())).collect();
+    assert_eq!(bytes, [&[0xF0, 0x41, 0x10, 0x42, 0xF7][..], &[0xF0, 0x41, 0x10, 0xF7], &[0xF0, 0x7E, 0xF7]], "F0 and F7 are added where the payload lacks them");
+    assert_eq!(out[1..].iter().map(|e| e.frame).collect::<Vec<_>>(), [3, 4, 5]);
+
+    let mut pass = started("desc:Notes\n@block\nwhile (midirecv(o, a, b, c)) (midisend(o, a, b + 1, c));\n");
+    pass.give_sysex(&[0xF0, 0x01, 0xF7]);
+    block(&mut pass, &[0.0; 16], &[0.0; 16], &[MidiEvent::sysex(1, 0), MidiEvent { frame: 2, data: [0x90, 60, 100] }]);
+    let out = pass.midi_out();
+    assert_eq!(out[1], MidiEvent { frame: 2, data: [0x90, 61, 100] }, "midirecv skips SysEx");
+    assert_eq!(crate::sysex_at(pass.sysex_out(), out[0].sysex_start().unwrap()), [0xF0, 0x01, 0xF7], "and passes it on");
+}
+
+#[test]
 fn instance_variables_keep_each_filter_apart() {
     let mut i = started(
         "desc:Two smoothers\n@init\n\
@@ -442,7 +472,7 @@ fn ffts_find_a_sine_and_come_back() {
         "desc:FFT\n@init\n\
          n = 64; buf = 0; i = 0;\n\
          loop(n, buf[2 * i] = cos(2 * $pi * 5 * i / n); buf[2 * i + 1] = 0; i += 1);\n\
-         fft(buf, n); fft_permute(buf, n);\n\
+         fft(buf, n); memcpy(5000, buf, 2 * n); fft_permute(buf, n);\n\
          peak = buf[10]; other = buf[14];\n\
          fft_ipermute(buf, n); ifft(buf, n);\n\
          back = buf[2] / n; want = cos(2 * $pi * 5 / n);\n\
@@ -452,7 +482,7 @@ fn ffts_find_a_sine_and_come_back() {
          fft_real(r, n);\n\
          dc = r[0];\n\
          ifft_real(r, n);\n\
-         err = 0; i = 0; loop(n, err = max(err, abs(r[i] / n - 2000[i])); i += 1);\n\
+         err = 0; i = 0; loop(n, err = max(err, abs(r[i] / (2 * n) - 2000[i])); i += 1);\n\
          a = 3000; b = 4000; memset(a, 0, 128); memset(b, 0, 128);\n\
          a[0] = 1; a[2] = 2; b[0] = 1; b[2] = 1;\n\
          fft(a, 32); fft(b, 32); convolve_c(a, b, 32); ifft(a, 32);\n\
@@ -461,8 +491,10 @@ fn ffts_find_a_sine_and_come_back() {
     let v = |n: &str| i.var(n).unwrap();
     assert!((v("peak") - 32.0).abs() < 1e-9, "bin 5's real part holds half the sine: {}", v("peak"));
     assert!(v("other").abs() < 1e-9);
+    let at = 5000 + 2 * crate::fft::tables().permute(64, 5);
+    assert!((i.memory()[at] - 32.0).abs() < 1e-9 && at != 5010, "before fft_permute, bin 5 is where WDL puts it");
     assert!((v("back") - v("want")).abs() < 1e-12);
-    let dc: f64 = (0..64).map(|n| (n as f64 * 0.3).sin() + 0.5).sum();
+    let dc: f64 = 2.0 * (0..64).map(|n| (n as f64 * 0.3).sin() + 0.5).sum::<f64>();
     assert!((v("dc") - dc).abs() < 1e-9, "{} vs {dc}", v("dc"));
     assert!(v("err") < 1e-12, "{}", v("err"));
     assert!((v("c0") - 1.0).abs() < 1e-12 && (v("c1") - 3.0).abs() < 1e-12 && (v("c2") - 2.0).abs() < 1e-12, "{} {} {}", v("c0"), v("c1"), v("c2"));
@@ -470,7 +502,7 @@ fn ffts_find_a_sine_and_come_back() {
 
 #[test]
 fn real_ffts_match_a_plain_dft() {
-    let i = started("desc:t\n@init\nn = 16; i = 0; loop(n, i[0] = ((i * 7) % 5) - 2; i += 1); fft_real(0, n);\n");
+    let i = started("desc:t\n@init\nn = 16; i = 0; loop(n, i[0] = ((i * 7) % 5) - 2; i += 1); fft_real(0, n); fft_permute(0, n / 2);\n");
     let x: Vec<f64> = (0..16).map(|n| ((n * 7 % 5) as f64) - 2.0).collect();
     let m = i.memory();
     for k in 1..8 {
@@ -478,10 +510,10 @@ fn real_ffts_match_a_plain_dft() {
             let a = -2.0 * std::f64::consts::PI * (k * n) as f64 / 16.0;
             (r + v * a.cos(), im + v * a.sin())
         });
-        assert!((m[2 * k] - re).abs() < 1e-9 && (m[2 * k + 1] - im).abs() < 1e-9, "bin {k}: {} {} vs {re} {im}", m[2 * k], m[2 * k + 1]);
+        assert!((m[2 * k] - 2.0 * re).abs() < 1e-9 && (m[2 * k + 1] - 2.0 * im).abs() < 1e-9, "bin {k}: {} {} vs twice {re} {im}", m[2 * k], m[2 * k + 1]);
     }
     let nyquist: f64 = x.iter().enumerate().map(|(n, v)| if n % 2 == 0 { *v } else { -v }).sum();
-    assert!((m[1] - nyquist).abs() < 1e-9);
+    assert!((m[1] - 2.0 * nyquist).abs() < 1e-9);
 }
 
 #[test]
@@ -503,22 +535,35 @@ buf = 100; buf[0] = 1.5; buf[1] = 2.5; buf[2] = 3.5; count = 2;
 @serialize
 file_var(0, count);
 file_mem(0, buf, 3);
-file_avail(0) < 0 ? wrote = 1 : read = 1;
+file_avail(0) < 0 ? wrote = 1 : (read = 1; left = file_avail(0));
+strcpy(#name, \"Lead\");
+file_string(0, #name);
+h = #name;
+file_var(0, after);
 ");
+    let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
     let mut a = Instance::new(p.clone(), 48000.0);
     a.start(None);
+    a.set_var("after", 9.0);
     let mut data = Vec::with_capacity(crate::SERIAL_ROOM);
     a.save_state(&mut data);
-    assert_eq!(data, [2.0, 1.5, 2.5, 3.5]);
+    let mut want = floats(&[2.0, 1.5, 2.5, 3.5]);
+    want.extend_from_slice(b"Lead\0");
+    want.extend(floats(&[9.0]));
+    assert_eq!(data, want, "REAPER's bytes: 32-bit floats, and a string ending in a zero");
     assert_eq!((a.var("wrote"), a.var("read")), (Some(1.0), Some(0.0)));
     let mut b = Instance::new(p, 48000.0);
-    b.start(Some(&[7.0, 1.0, 2.0, 3.0]));
+    let mut saved = floats(&[7.0, 1.0, 2.0, 3.0]);
+    saved.extend_from_slice(b"Pad\0");
+    saved.extend(floats(&[4.0]));
+    b.start(Some(&saved));
     assert_eq!(b.var("count"), Some(7.0));
     assert_eq!(&b.memory()[100..103], &[1.0, 2.0, 3.0]);
-    assert_eq!(b.var("read"), Some(1.0));
-    let mut small = Vec::with_capacity(2);
+    assert_eq!((b.var("read"), b.var("left")), (Some(1.0), Some(2.0)), "file_avail counts the values left");
+    assert_eq!((b.string(b.var("h").unwrap()).as_str(), b.var("after")), ("Pad", Some(4.0)));
+    let mut small = Vec::with_capacity(8);
     a.save_state(&mut small);
-    assert_eq!(small, [2.0, 1.5], "what doesn't fit is dropped rather than grown");
+    assert_eq!(small, floats(&[2.0, 1.5]), "what doesn't fit is dropped rather than grown");
 }
 
 #[test]
@@ -554,9 +599,13 @@ fn headers_list_without_compiling() {
 }
 
 #[test]
-fn gfx_is_parsed_but_not_run() {
-    let p = program("desc:t\n@gfx 400 300\ngfx_r = 1; gfx_rect(0, 0, gfx_w, gfx_h);\n");
-    assert!(p.gfx_error.is_none());
+fn gfx_compiles_and_the_audio_side_never_draws() {
+    let p = program("desc:t\noptions:gfx_hz=60\n@init\ngfx_rect(0, 0, 10, 10); ok = 1;\n@gfx 400 300\ngfx_r = 1; gfx_rect(0, 0, gfx_w, gfx_h);\n");
+    assert!(p.gfx_error.is_none() && p.has_gfx());
+    assert_eq!((p.gfx_size(), p.gfx_hz()), ((400, 300), 60));
+    let mut i = Instance::new(p, 48000.0);
+    i.start(None);
+    assert_eq!(i.var("ok"), Some(1.0));
     let p = program("desc:t\n@gfx\ngfx_rect(0, 0\n");
     assert!(p.gfx_error.is_some());
 }
