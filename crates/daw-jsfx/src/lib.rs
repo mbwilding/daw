@@ -6,6 +6,7 @@ mod effect;
 mod fft;
 mod file;
 pub mod gfx;
+pub mod lang;
 mod lex;
 mod parse;
 mod run;

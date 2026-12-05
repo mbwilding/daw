@@ -377,9 +377,17 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
             .child(text(format!("{} isn't installed here, so you hear {host}'s render of this track. Its settings still change for everyone, and the render follows a moment later.", f.name)).font(SMALL).color(FAINT()).wrap().w_full())
             .child(col().key("plugin-params").w_full().max_h(360.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(knobs));
     }
+    let code = (f.format == PluginFormat::Js).then(|| {
+        text_button("fx-plugin-code", "Edit code", Some(JS())).help("Open its code in the code editor; saving swaps every slot running it to the new code").on_press(move |s: &mut State| {
+            if let Err(e) = s.edit_fx_code(owner, slot) {
+                s.notice = Some(e);
+            }
+        })
+    });
     if let Some(problem) = s.plugin_problem(f) {
         let again = s.plugin_crashed(f).then(|| row().child(text_button("fx-plugin-restart", "Start it again", Some(TEAL())).on_press(move |s: &mut State| s.restart_plugin(owner, slot))));
-        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(again);
+        let code = code.map(|c| row().child(c));
+        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(again).children(code);
     }
     let apart = f.plugin.as_ref().is_some_and(|r| r.sandboxed);
     let apart = text_button("fx-plugin-apart", "Own process", apart.then(VIOLET))
@@ -388,7 +396,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let r = f.plugin.as_ref();
     let vendor = r.map(|r| r.vendor.clone()).filter(|v| !v.is_empty());
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
-    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).child(apart) };
+    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).child(apart) };
     let key = panel.key;
     let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
     let key_picker = owner.filter(|_| panel.keyed).map(|id| sidechain(s, id, slot));
@@ -403,7 +411,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let sliders = panel.gfx.is_none() || s.js_gfx.sliders(key);
     let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
     let drawing = panel.gfx.map(|size| super::jsgfx::surface(s, key, size));
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(toggle).child(apart).children(window)).children(drawing).children(sliders.then_some(params))
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart).children(window)).children(drawing).children(sliders.then_some(params))
 }
 
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {

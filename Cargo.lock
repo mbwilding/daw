@@ -1550,6 +1550,7 @@ dependencies = [
  "daw-core",
  "daw-dsp",
  "daw-engine",
+ "daw-jsfx",
  "daw-media",
  "daw-midi",
  "igd-next",

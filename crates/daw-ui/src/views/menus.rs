@@ -118,6 +118,18 @@ fn keyed(s: &State, i: PopupItem) -> PopupItem {
     }
 }
 
+fn code_menu(s: &State) -> PopupMenu {
+    let doc = s.code.doc();
+    let focused_js = s.fx_owner().and_then(|o| Some(s.chain(o).get(s.focused_fx(o)?)?.format == daw_core::PluginFormat::Js)).unwrap_or(false);
+    PopupMenu::new()
+        .item(item("js-new", "New JS effect"))
+        .item(item("js-edit", "Edit the focused JS effect's code").enabled(focused_js))
+        .separator()
+        .item(item("js-save", "Save the open code").enabled(doc.is_some_and(|d| !d.read_only)))
+        .item(item("js-save-copy", "Save a copy in the app's Effects folder").enabled(doc.is_some()))
+        .item(item("js-close", "Close the open code").enabled(doc.is_some()))
+}
+
 pub fn build(s: &State, name: &str) -> PopupMenu {
     let track = s.selected.and_then(|id| s.project.track(id));
     let has = track.is_some();
@@ -136,6 +148,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("render", "Render…")).enabled(s.project.end() > 0.0))
             .item(item("render-queue", &format!("Render queue ({})", s.render_queue.len())).enabled(!s.render_queue.is_empty() && !s.render_queue_running))
             .item(item("render-queue-clear", "Clear the render queue").enabled(!s.render_queue.is_empty()))
+            .separator()
+            .submenu("JS effect code", code_menu(s))
             .separator()
             .item(item("quit", "Quit")),
         "Edit" => PopupMenu::new()
@@ -604,6 +618,16 @@ pub enum Cmd {
     /// Show the master's automation lanes under its row, or hide them.
     MasterAutomation,
     MasterAutoMode(daw_core::Mode),
+    /// Make a JS effect from a template in the app's Effects folder and open its code.
+    JsNew,
+    /// Open the code of the JS effect focused in the effects panel.
+    JsEdit,
+    /// Save the open code; when it compiles, every slot running it swaps to the new code.
+    JsSave,
+    /// Save the open code, one of REAPER's own effects, as a copy in the app's Effects folder.
+    JsSaveCopy,
+    /// Close the open file in the code editor.
+    JsClose,
 }
 
 impl Cmd {
@@ -626,6 +650,11 @@ impl Cmd {
             "crash-reports" => Cmd::CrashReports,
             "actions" => Cmd::Actions,
             "rescan-plugins" => Cmd::RescanPlugins,
+            "js-new" => Cmd::JsNew,
+            "js-edit" => Cmd::JsEdit,
+            "js-save" => Cmd::JsSave,
+            "js-save-copy" => Cmd::JsSaveCopy,
+            "js-close" => Cmd::JsClose,
             "plugin-pictures" => Cmd::PluginPictures,
             "split" => Cmd::Split,
             "clear-selection" => Cmd::ClearSelection,
@@ -966,6 +995,19 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::CrashReports);
         }
         Cmd::RescanPlugins => s.rescan_plugins(),
+        Cmd::JsNew => {
+            if let Err(e) = s.new_js_effect() {
+                s.notice = Some(e);
+            }
+        }
+        Cmd::JsEdit => {
+            if let Err(e) = s.edit_focused_code() {
+                s.notice = Some(e);
+            }
+        }
+        Cmd::JsSave => s.save_code(),
+        Cmd::JsSaveCopy => s.save_code_copy(),
+        Cmd::JsClose => s.close_code(),
         Cmd::PluginPictures => s.take_plugin_pictures(),
         Cmd::Split if !s.razor.is_empty() => s.razor_split(),
         Cmd::Split => s.split_at_cursor(),
