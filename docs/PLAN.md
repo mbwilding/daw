@@ -447,6 +447,9 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [x] Delete removes the selected tracks when no item is chosen, and the selected track stands out clearly.
 - [x] Inline renames (tracks, items and the rest) keep the old name when the click goes elsewhere, and take the new one on Enter.
 - [x] Drag a track up or down by holding anywhere on its header that isn't a control, the name included; double clicking the name still renames. Dropping can also nest the track under another (as REAPER's folders), as well as move it between tracks.
+- [x] Timebase as REAPER's: Time, Beats (position only), Beats (position, length, rate) and Beats (auto-stretch at tempo changes) for the project, each track and each item, deciding what a tempo change moves or stretches.
+- [ ] Timebase: the edit cursor and time selection follow the tempo too, as REAPER's "playback position follows project timebase".
+- [ ] Timebase: a choice of time or beats for the tempo map itself, and a timebase of their own for marker and region lanes.
 - [ ] Amp Sim: capture hardware through an output and input loop, lined up by the round trip it measures, with a level check before it starts.
 - [ ] Amp Sim: built-in cab presets voiced against measured speakers.
 - [ ] Amp Sim: check the trainer's four model sizes against NAM's own trainer, and add its multi resolution spectral loss term.

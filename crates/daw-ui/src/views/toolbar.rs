@@ -89,7 +89,7 @@ fn time(s: &State) -> El {
         .child(vrule(34.0))
         .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", move |s: &mut State, bpm, g| {
             let t = s.tempo_here(bpm);
-            s.gesture("Tempo", Edit::SetTempo { tempo: Box::new(t) }, g)
+            s.gesture("Tempo", Edit::SetTempo { tempo: Box::new(t), retime: true }, g)
         }))
         .child(tap)
         .child(vrule(34.0))

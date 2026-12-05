@@ -922,7 +922,7 @@ impl State {
         let bpm = ((60.0 / beat.max(1e-3)) * 100.0).round() / 100.0;
         let depth = *depth;
         let tempo = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
-        self.edit("Tap tempo", Edit::SetTempo { tempo: Box::new(tempo) });
+        self.edit("Tap tempo", Edit::SetTempo { tempo: Box::new(tempo), retime: true });
         self.history.squash(depth, "Tap tempo");
     }
 
@@ -2323,7 +2323,7 @@ pub fn run(options: Options) {
                     daw_core::Point::new(64.0, 128.0).shaped(daw_core::Shape::Square),
                 ]);
                 t.signatures.push(daw_core::Signature { bar: 20, num: 7, den: 8 });
-                s.edit("Tempo", daw_core::Edit::SetTempo { tempo: Box::new(t) });
+                s.edit("Tempo", daw_core::Edit::SetTempo { tempo: Box::new(t), retime: true });
             }),
             ("automation", |s| {
                 use daw_core::{Curve, Lane, Point, Shape, Target};

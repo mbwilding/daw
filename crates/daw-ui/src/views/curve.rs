@@ -132,7 +132,7 @@ impl State {
             LaneId::Tempo => {
                 let mut t = self.project.tempo.clone();
                 t.set_points(points);
-                ("Edit tempo", Edit::SetTempo { tempo: Box::new(t) })
+                ("Edit tempo", Edit::SetTempo { tempo: Box::new(t), retime: true })
             }
             LaneId::Auto(id, i) => {
                 let mut lanes = self.project.lanes(id).map(<[_]>::to_vec).unwrap_or_default();
@@ -175,7 +175,7 @@ impl State {
                 }
             }
         }
-        self.edit("Time signature", Edit::SetTempo { tempo: Box::new(t) });
+        self.edit("Time signature", Edit::SetTempo { tempo: Box::new(t), retime: true });
     }
 }
 

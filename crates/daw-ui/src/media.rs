@@ -204,7 +204,7 @@ impl State {
         let tempo = match smf.tempo.as_ref().filter(|_| options.tempo) {
             Some(file) => {
                 let tempo = daw_midi::smf::splice_tempo(&self.project.tempo, at, file);
-                steps.push(Edit::SetTempo { tempo: Box::new(tempo.clone()) });
+                steps.push(Edit::SetTempo { tempo: Box::new(tempo.clone()), retime: true });
                 tempo
             }
             None => self.project.tempo.clone(),

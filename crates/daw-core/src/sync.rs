@@ -104,7 +104,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _ } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
@@ -156,13 +156,16 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     }
     slots(None, &a.master.fx, &master.fx, &mut out);
     if &a.tempo != tempo {
-        out.push(Edit::SetTempo { tempo: Box::new(tempo.clone()) });
+        out.push(Edit::SetTempo { tempo: Box::new(tempo.clone()), retime: false });
     }
     if &a.markers != markers {
         out.push(Edit::SetMarkers { markers: markers.clone() });
     }
     if &a.regions != regions {
         out.push(Edit::SetRegions { regions: regions.clone() });
+    }
+    if a.timebase != *timebase {
+        out.push(Edit::ProjectTimebase { timebase: *timebase });
     }
     if a.loop_range != *loop_range {
         out.push(Edit::SetLoop { range: *loop_range });
@@ -218,6 +221,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         meter: _,
         channels,
         parent_chans,
+        timebase,
     } = b;
     let id = *id;
     if &a.name != name {
@@ -283,6 +287,9 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     }
     if &a.parent_chans != parent_chans {
         out.push(Edit::ParentChannels { id, chans: *parent_chans });
+    }
+    if &a.timebase != timebase {
+        out.push(Edit::TrackTimebase { id, timebase: *timebase });
     }
     reorder(&a.items, items, |i| i.id, Item::eq, |index, item, _| out.push(Edit::PutItem { track: id, index, item: Box::new(item.clone()) }));
     slots(Some(id), &a.fx, fx, out);

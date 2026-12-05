@@ -1444,6 +1444,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("take-envelope", "Take volume envelope").checked(item.take().is_some_and(|k| k.volume.is_some())).enabled(item.audio_path().is_some()))
         .submenu_enabled(format!("Channels ({})", item.channels.label()), PopupMenu::picker(daw_core::ChannelMode::for_source(s.source_channels(r)).map(|m| (format!("channels-{m:?}"), m.label())), &format!("channels-{:?}", item.channels)), item.audio_path().is_some())
         .item(PopupItem::new("explode", "Explode multichannel audio to new one-channel items").enabled(s.source_channels(r) > 1))
+        .submenu("Timebase", super::menus::item_timebase_menu(s))
         .submenu("Colour", colours)
         .separator()
         .item(PopupItem::new("delete", "Delete"));
@@ -1470,6 +1471,11 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         }
         Some("delete-take") => s.delete_take(r),
         Some(id) if id.starts_with("stretch-") => s.stretch_command(r, &id[8..]),
+        Some(id) if id.starts_with("item-timebase-") => {
+            if let Some(cmd) = super::menus::Cmd::parse(id) {
+                super::menus::run(s, cmd);
+            }
+        }
         Some(id) if id.starts_with("channels-") => {
             if let Some(m) = daw_core::ChannelMode::for_source(s.source_channels(r)).find(|m| format!("{m:?}") == id[9..]) {
                 s.change_item("Item channels", r, |i| i.channels = m);

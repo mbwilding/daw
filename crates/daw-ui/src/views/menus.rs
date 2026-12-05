@@ -1,6 +1,7 @@
 //! The menu bar. Each menu lists only what works today.
 
 use crate::app::{Dock, State};
+use daw_core::Timebase;
 use rune_ui::{PopupItem, PopupMenu, Tx};
 
 pub const MENUS: [&str; 10] = ["File", "Edit", "View", "Insert", "Transport", "Track", "Options", "Actions", "Collaborate", "Help"];
@@ -146,6 +147,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("item-rename", "Rename item…")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate", "Duplicate item")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate-pooled", "Duplicate item, pooled")).enabled(s.item.is_some()))
+            .submenu_enabled("Item timebase", item_timebase_menu(s), s.item.is_some())
             .separator()
             .item(keyed(s, item("edit-inline", "Edit MIDI notes in place")).checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
             .separator()
@@ -205,6 +207,14 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 has,
             )
             .submenu_enabled("Output", track.map_or_else(PopupMenu::new, |t| s.output_menu(t)), has)
+            .submenu_enabled(
+                "Track timebase",
+                PopupMenu::picker(
+                    std::iter::once(("track-timebase-project".to_string(), format!("Project default ({})", s.project.timebase.label()))).chain(Timebase::ALL.map(|t| (format!("track-timebase-{}", t.key()), t.label().to_string()))),
+                    &track.and_then(|t| t.timebase).map_or("track-timebase-project".to_string(), |t| format!("track-timebase-{}", t.key())),
+                ),
+                has,
+            )
             .item(item("track-io", "Routing…").enabled(has))
             .item(item("freeze", "Freeze").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
             .item(item("delete", "Delete").enabled(has))
@@ -259,6 +269,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("audio-settings", "Audio device…")))
             .item(item("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())))
             .submenu("Master outputs", s.master_output_menu())
+            .submenu("Timebase for items, automation and markers", PopupMenu::picker(Timebase::ALL.map(|t| (format!("timebase-{}", t.key()), t.label().to_string())), &format!("timebase-{}", s.project.timebase.key())))
             .submenu("Default pan law", PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", s.project.pan_law).to_lowercase())))
             .item(item("master-io", "Master output levels…"))
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
@@ -459,6 +470,12 @@ pub enum Cmd {
     /// The selected track's own pan law, or the project's with `None`.
     PanLaw(Option<daw_core::strip::PanLaw>),
     ProjectPanLaw(daw_core::strip::PanLaw),
+    /// What a tempo change does to items, automation and markers.
+    ProjectTimebase(Timebase),
+    /// The selected tracks' own timebase, or the project's with `None`.
+    TrackTimebase(Option<Timebase>),
+    /// The chosen item's own timebase, or its track's with `None`.
+    ItemTimebase(Option<Timebase>),
     /// Meter the selected tracks before their faders, or after.
     MeterPre,
     /// Meter the selected tracks' RMS, or their peaks.
@@ -625,6 +642,11 @@ impl Cmd {
             "pan-law-project" => Cmd::PanLaw(None),
             m if m.starts_with("pan-mode-") => Cmd::PanMode(daw_core::strip::PanMode::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[9..]))?),
             m if m.starts_with("pan-law-") => Cmd::PanLaw(Some(daw_core::strip::PanLaw::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[8..]))?)),
+            "track-timebase-project" => Cmd::TrackTimebase(None),
+            "item-timebase-track" => Cmd::ItemTimebase(None),
+            m if m.starts_with("track-timebase-") => Cmd::TrackTimebase(Some(Timebase::parse(&m[15..])?)),
+            m if m.starts_with("item-timebase-") => Cmd::ItemTimebase(Some(Timebase::parse(&m[14..])?)),
+            m if m.starts_with("timebase-") => Cmd::ProjectTimebase(Timebase::parse(&m[9..])?),
             m if m.starts_with("default-pan-law-") => Cmd::ProjectPanLaw(daw_core::strip::PanLaw::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[16..]))?),
             "layout-save" => Cmd::LayoutSave,
             "layout-reset" => Cmd::LayoutReset,
@@ -927,6 +949,12 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ScriptFolder => return Ran::Ui(Ui::ScriptFolder),
         Cmd::ResetPeaks => s.reset_meters(),
         Cmd::ProjectPanLaw(law) => s.edit("Default pan law", Edit::ProjectPanLaw { law }),
+        Cmd::ProjectTimebase(timebase) => s.edit("Project timebase", Edit::ProjectTimebase { timebase }),
+        Cmd::ItemTimebase(timebase) => {
+            if let Some(r) = s.item {
+                s.change_item("Item timebase", r, |i| i.timebase = timebase);
+            }
+        }
         Cmd::Ambient => {
             s.settings.ambient = !s.settings.ambient;
             s.save_settings();
@@ -1008,6 +1036,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Polarity => s.toggle_track(t.id, "Polarity"),
                 Cmd::PanMode(mode) => s.edit("Pan mode", Edit::Batch(s.group_of(t.id).into_iter().map(|id| Edit::PanMode { id, mode }).collect())),
                 Cmd::PanLaw(law) => s.edit("Pan law", Edit::Batch(s.group_of(t.id).into_iter().map(|id| Edit::PanLaw { id, law }).collect())),
+                Cmd::TrackTimebase(timebase) => s.edit("Track timebase", Edit::Batch(s.selected_tracks().into_iter().map(|id| Edit::TrackTimebase { id, timebase }).collect())),
                 Cmd::MeterPre => s.set_metering(t.id, daw_core::strip::Metering { pre_fader: !t.meter.pre_fader, ..t.meter }),
                 Cmd::MeterRms => s.set_metering(t.id, daw_core::strip::Metering { rms: !t.meter.rms, ..t.meter }),
                 Cmd::Arm => s.toggle_track(t.id, "Arm"),
@@ -1176,6 +1205,16 @@ pub fn master_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
     });
 }
 
+/// The chosen item's timebase: its track's, or one of its own.
+pub fn item_timebase_menu(s: &State) -> PopupMenu {
+    let item = s.item.and_then(|r| s.item(r));
+    let track = s.item.and_then(|r| s.project.track(r.track)).and_then(|t| t.timebase).unwrap_or(s.project.timebase);
+    PopupMenu::picker(
+        std::iter::once(("item-timebase-track".to_string(), format!("Track or project default ({})", track.label()))).chain(Timebase::ALL.map(|t| (format!("item-timebase-{}", t.key()), t.label().to_string()))),
+        &item.and_then(|i| i.timebase).map_or("item-timebase-track".to_string(), |t| format!("item-timebase-{}", t.key())),
+    )
+}
+
 pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
     s.context_at = None;
     lane_context(s, id, None, at, tx);
@@ -1228,6 +1267,38 @@ mod tests {
         assert!(all(&s).iter().any(|(_, i)| i.id() == "macro:Custom action 1"), "it's in the menus, so the action list and MCP have it");
         run(&mut s, Cmd::parse("macro-remove:Custom action 1").unwrap());
         assert!(s.settings.macros.is_empty());
+    }
+
+    #[test]
+    fn timebases_choose_what_a_tempo_change_moves_and_undo_puts_it_back() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        let at = |s: &State| (s.project.tracks[0].items[0].position, s.project.tracks[0].items[0].rate);
+        let before = at(&s);
+        let other = s.project.tracks[1].items[0].position;
+        let faster = |s: &mut State| {
+            let mut t = s.project.tempo.clone();
+            t.bpm *= 2.0;
+            s.edit("Tempo", daw_core::Edit::SetTempo { tempo: Box::new(t), retime: true });
+        };
+        faster(&mut s);
+        assert!((at(&s).0 - before.0 / 2.0).abs() < 1e-9 && (at(&s).1 - 2.0).abs() < 1e-9, "Reaper's default stretches to keep the beats");
+        s.undo();
+        assert!((at(&s).0 - before.0).abs() < 1e-9 && (at(&s).1 - 1.0).abs() < 1e-9);
+        run(&mut s, Cmd::parse("timebase-time").unwrap());
+        assert_eq!(s.project.timebase, Timebase::Time);
+        s.selected = Some(id);
+        run(&mut s, Cmd::parse("track-timebase-beats").unwrap());
+        assert_eq!(s.project.tracks[0].timebase, Some(Timebase::Beats));
+        faster(&mut s);
+        assert!((at(&s).0 - before.0 / 2.0).abs() < 1e-9 && at(&s).1 == 1.0, "position only");
+        assert_eq!(s.project.tracks[1].items[0].position, other, "the project's Time keeps the others");
+        s.undo();
+        s.item = Some(crate::media::ItemRef { track: id, index: 0 });
+        run(&mut s, Cmd::parse("item-timebase-time").unwrap());
+        faster(&mut s);
+        assert_eq!(at(&s).0, before.0, "the item's own timebase wins");
     }
 
     #[test]

@@ -443,6 +443,9 @@ pub struct Item {
     /// Overrides the track colour.
     #[serde(default)]
     pub color: Option<Rgb>,
+    /// What a tempo change does to it, or its track's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timebase: Option<crate::Timebase>,
     /// How fast the source plays outside stretch markers: 2 is twice as fast.
     #[serde(default = "crate::serde_util::one::<f64>", skip_serializing_if = "crate::serde_util::is_one")]
     pub rate: f64,
@@ -713,7 +716,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new() }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new() }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -984,6 +987,9 @@ pub struct Track {
     /// takes only 1/2.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub parent_chans: crate::chans::Chans,
+    /// What a tempo change does to its items and automation, or the project's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timebase: Option<crate::Timebase>,
 }
 
 fn full_spread() -> [f32; 2] {
@@ -1054,7 +1060,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -1097,6 +1103,7 @@ impl Track {
             meter: *meter,
             channels: *channels,
             parent_chans: *parent_chans,
+            timebase: *timebase,
         }
     }
 
@@ -1148,6 +1155,7 @@ impl Track {
             meter: Default::default(),
             channels: crate::chans::STEREO,
             parent_chans: Default::default(),
+            timebase: None,
         }
     }
 }
@@ -1265,6 +1273,10 @@ pub struct Project {
     /// is heard only through it, with its parent send quiet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub solo_cuts_parent: bool,
+    /// What a tempo change does to items, automation, markers and regions, unless a track or
+    /// item chooses for itself.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub timebase: crate::Timebase,
 }
 
 impl Default for Project {
@@ -1286,6 +1298,7 @@ impl Default for Project {
             groups: Vec::new(),
             pan_law: Default::default(),
             solo_cuts_parent: false,
+            timebase: Default::default(),
         }
     }
 }
@@ -1375,8 +1388,8 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent } = self;
-        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id, midi_maps: Vec::new(), groups: groups.clone(), pan_law: *pan_law, solo_cuts_parent: *solo_cuts_parent }
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase } = self;
+        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id, midi_maps: Vec::new(), groups: groups.clone(), pan_law: *pan_law, solo_cuts_parent: *solo_cuts_parent, timebase: *timebase }
     }
 
     pub fn end(&self) -> f64 {

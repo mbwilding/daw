@@ -46,8 +46,18 @@ pub enum Edit {
     MasterVolume { db: f32 },
     MasterPan { pan: f32 },
     Tempo { bpm: f64 },
-    /// Replace the whole tempo map: tempo changes and time signatures.
-    SetTempo { tempo: Box<crate::Tempo> },
+    /// Replace the whole tempo map: tempo changes and time signatures. With `retime`, items,
+    /// automation, markers and regions that keep their beats move with it, as their timebase
+    /// says.
+    SetTempo {
+        tempo: Box<crate::Tempo>,
+        #[serde(default = "crate::serde_util::yes")]
+        retime: bool,
+    },
+    /// What a tempo change does to items, automation, markers and regions.
+    ProjectTimebase { timebase: crate::Timebase },
+    /// A track's own timebase for its items and automation, or the project's with `None`.
+    TrackTimebase { id: TrackId, timebase: Option<crate::Timebase> },
     /// Replace a track's automation lanes.
     SetAutomation { id: TrackId, lanes: Vec<crate::automation::Lane> },
     /// Show or hide a track's automation lanes.
@@ -191,6 +201,8 @@ impl Edit {
             | Edit::MasterPan { .. }
             | Edit::Tempo { .. }
             | Edit::SetTempo { .. }
+            | Edit::ProjectTimebase { .. }
+            | Edit::TrackTimebase { .. }
             | Edit::SetAutomation { .. }
             | Edit::InsertItem { .. }
             | Edit::RemoveItem { .. }
@@ -771,7 +783,7 @@ impl Edit {
                 let old = std::mem::replace(&mut p.master.pan, clamp_pan(pan));
                 Edit::MasterPan { pan: old }
             }
-            Edit::SetTempo { tempo } => {
+            Edit::SetTempo { tempo, retime } => {
                 let mut new = *tempo;
                 new.bpm = new.bpm.clamp(MIN_BPM, MAX_BPM);
                 for c in &mut new.changes {
@@ -785,7 +797,16 @@ impl Edit {
                 if !(new.num > 0 && new.den.is_power_of_two()) {
                     return Err(EditError::Invalid("a time signature needs beats and a power of two below".into()));
                 }
-                Edit::SetTempo { tempo: Box::new(std::mem::replace(&mut p.tempo, new)) }
+                let old = std::mem::replace(&mut p.tempo, new);
+                if retime {
+                    crate::timebase::retime(p, &old);
+                }
+                Edit::SetTempo { tempo: Box::new(old), retime }
+            }
+            Edit::ProjectTimebase { timebase } => Edit::ProjectTimebase { timebase: std::mem::replace(&mut p.timebase, timebase) },
+            Edit::TrackTimebase { id, timebase } => {
+                let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
+                Edit::TrackTimebase { id, timebase: std::mem::replace(&mut t.timebase, timebase) }
             }
             Edit::SetAutomation { id, mut lanes } => {
                 tidy_lanes(&mut lanes);
@@ -813,7 +834,9 @@ impl Edit {
             Edit::MasterShowAutomation { on } => Edit::MasterShowAutomation { on: std::mem::replace(&mut p.master.show_automation, on) },
             Edit::ShowAutomation { id, on } => swap(p, id, |t| &mut t.show_automation, on, |id, on| Edit::ShowAutomation { id, on })?,
             Edit::Tempo { bpm } => {
+                let was = p.tempo.clone();
                 let old = std::mem::replace(&mut p.tempo.bpm, bpm.clamp(MIN_BPM, MAX_BPM));
+                crate::timebase::retime(p, &was);
                 Edit::Tempo { bpm: old }
             }
             Edit::InsertItem { track, index, mut item } => {

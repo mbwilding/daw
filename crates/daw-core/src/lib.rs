@@ -61,6 +61,7 @@ pub mod sfz;
 pub mod synthesiser;
 pub mod render;
 pub mod tempo;
+pub mod timebase;
 pub mod yaml;
 pub mod chans;
 
@@ -84,3 +85,4 @@ pub use automation::{AutoItem, Lane, Mode, Owner, Target};
 pub use curve::{Curve, Point, Shape};
 pub use stretch::{RateEdit, StretchMarker, Warp};
 pub use tempo::{Signature, Tempo, TempoMap, Timing, clock};
+pub use timebase::Timebase;
