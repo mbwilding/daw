@@ -23,7 +23,7 @@ pub fn run(o: &Options) -> Result<(), String> {
     let (project, clips, what) = match &o.project {
         Some(path) => {
             let p = daw_core::file::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let clips = crate::render::clips(&p, o.rate, |path, e| Err(format!("{}: {e}", path.display())))?;
+            let clips = daw_engine::clips(&p, o.rate, &Default::default(), |path, e| Err(format!("{}: {e}", path.display())))?;
             let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
             (p, clips, name)
         }
@@ -99,7 +99,7 @@ fn session(tracks: usize, synths: usize, secs: f64, rate: u32) -> (Project, Hash
         }
         if k % 3 == 0 {
             let points = (0..=(secs as usize)).map(|s| daw_core::Point::new(s as f64, if s % 2 == 0 { -6.0 } else { 0.0 })).collect();
-            t.automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(points), off: false, items: Vec::new() });
+            t.automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), normalised: false });
         }
         p.tracks.push(t);
     }
@@ -108,7 +108,7 @@ fn session(tracks: usize, synths: usize, secs: f64, rate: u32) -> (Project, Hash
         t.name = format!("Synth {}", k + 1);
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
         let beats = secs * p.tempo.bpm / 60.0;
-        let notes = (0..(beats * 2.0) as usize).flat_map(|n| [0u8, 4, 7, 11].map(|i| Note { start: n as f64 * 0.5, length: 0.45, pitch: 48 + (k as u8 * 5) % 24 + i, velocity: 100, id: 0 })).collect();
+        let notes = (0..(beats * 2.0) as usize).flat_map(|n| [0u8, 4, 7, 11].map(|i| Note { start: n as f64 * 0.5, length: 0.45, pitch: 48 + (k as u8 * 5) % 24 + i, velocity: 100, id: 0, muted: false })).collect();
         t.items.push(Item::midi(0.0, secs, notes));
         t.fx = fx(&["EQ", "Delay"]);
         t.sends.push(TrackSend { level_db: -9.0, ..TrackSend::new(bus_id) });

@@ -104,7 +104,7 @@ fn mpe(item: &daw_core::Item, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -
     }
     let mut free_at = [f64::NEG_INFINITY; 15];
     let clock = item.note_clock(tempo);
-    for n in notes {
+    for n in notes.iter().filter(|n| !n.muted) {
         let start = clock.secs(n.start).max(item.position);
         let end = clock.secs(n.start + n.length).min(item.end());
         if end <= start {
@@ -204,6 +204,8 @@ pub struct VcaLead {
     pub pan: f32,
     /// Its volume, pan and mute lanes.
     pub auto: Vec<Auto>,
+    /// It scales the follower's sound before its effects, by its volume and mute alone.
+    pub pre_fx: bool,
 }
 
 /// How a track's solo state and VCA leads reach the graph, by track index.
@@ -217,8 +219,8 @@ fn hearing(project: &Project, routing: &daw_core::Routing) -> (Vec<bool>, Vec<Op
 }
 
 /// A track's fader and pan with its VCA leads' added.
-fn vca_stage(mut stage: daw_core::strip::Stage, leads: &[usize], tracks: &[daw_core::Track]) -> daw_core::strip::Stage {
-    for l in leads.iter().filter_map(|&j| tracks.get(j)) {
+fn vca_stage(mut stage: daw_core::strip::Stage, leads: &[usize], tracks: &[daw_core::Track], groups: &[daw_core::group::Group], k: usize) -> daw_core::strip::Stage {
+    for l in leads.iter().filter(|&&j| !daw_core::group::vca_pre_fx(tracks, groups, k, j)).filter_map(|&j| tracks.get(j)) {
         stage.db = add_db(stage.db, l.volume_db);
         stage.pan += l.pan;
     }
@@ -364,7 +366,7 @@ impl Mix {
             .enumerate()
             .map(|(i, ((t, b), ((audible, feeding), leads)))| NodeMix {
                 flow: crate::flow::gains(&t.fx, staged.tracks.get(i).map_or(&[][..], Vec::as_slice)),
-                gain: vca_stage(t.stage(project.pan_law), &leads, &project.tracks).gains(),
+                gain: vca_stage(t.stage(project.pan_law), &leads, &project.tracks, &project.groups, i).gains(),
                 audible,
                 feeding,
                 vca: leads.iter().filter(|&&j| j < MAX_TRACKS).map(|&j| (project.tracks[j].volume_db, project.tracks[j].pan)).collect(),
@@ -683,13 +685,26 @@ impl Node {
             return daw_core::strip::SILENT;
         }
         let Some(mut stage) = self.stage.at(self.auto.iter().filter(|a| a.param.is_none()).map(|a| &a.lane), secs) else { return daw_core::strip::SILENT };
-        for l in &self.vca {
+        for l in self.vca.iter().filter(|l| !l.pre_fx) {
             let Some((d, p)) = levels(l.volume_db, l.pan, &l.auto, secs) else { return daw_core::strip::SILENT };
             stage.db = add_db(stage.db, d);
             stage.pan += p;
         }
         stage.pan = mix::clamp_pan(stage.pan);
         stage.gains()
+    }
+
+    /// The gain its pre-FX VCA leads put on its sound before its effects at `secs`, or `None`
+    /// when it has none.
+    pub fn pre_fx_gain(&self, secs: f64) -> Option<f32> {
+        let mut leads = self.vca.iter().filter(|l| l.pre_fx).peekable();
+        leads.peek()?;
+        let mut db = 0.0;
+        for l in leads {
+            let Some((d, _)) = levels(l.volume_db, l.pan, &l.auto, secs) else { return Some(0.0) };
+            db = add_db(db, d);
+        }
+        Some(mix::db_to_gain(db))
     }
 
     /// Whether its gain moves within a block, so [`Node::gain_at`] is needed over `gain`.
@@ -911,7 +926,31 @@ pub struct Region {
     pub clip: Arc<Clip>,
     /// The take's volume envelope in dB, by frames from `start`.
     pub volume: Option<Box<daw_core::Curve>>,
+    /// The take's pan envelope, by frames from `start`.
+    pub pan: Option<Box<daw_core::Curve>>,
+    /// The take's mute envelope, by frames from `start`.
+    pub mute: Option<Box<daw_core::Curve>>,
     pub channels: daw_core::ChannelMode,
+    /// Plays the clip over again to its end.
+    pub looped: bool,
+}
+
+impl Region {
+    /// The left and right gain its take envelopes give at timeline frame `at`.
+    pub fn envelope_gains(&self, at: i64) -> [f32; 2] {
+        let x = (at - self.start) as f64;
+        let level = self.volume.as_ref().and_then(|v| v.value_at(x)).map_or(1.0, |db| daw_core::mix::db_to_gain(db as f32));
+        let level = if self.mute.as_ref().and_then(|m| m.value_at(x)).is_some_and(|m| m >= 0.5) { 0.0 } else { level };
+        match self.pan.as_ref().and_then(|p| p.value_at(x)) {
+            Some(pan) => daw_core::mix::pan_gains(pan as f32).map(|g| g * level),
+            None => [level; 2],
+        }
+    }
+}
+
+/// A take envelope with its points moved to frames from the item's start.
+fn region_curve(item: &daw_core::Item, kind: daw_core::TakeEnv, sample_rate: f64) -> Option<Box<daw_core::Curve>> {
+    item.envelope(kind).map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - item.position) * sample_rate, ..*p }).collect() }))
 }
 
 /// An immutable render plan compiled off the audio thread. Nodes run deepest first, so a
@@ -1090,11 +1129,11 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .items
                 .iter()
                 .enumerate()
-                .filter(|(_, i)| !i.muted && i.length > 0.0)
+                .filter(|(_, i)| t.plays(i) && i.length > 0.0)
                 .filter_map(|(k, i)| {
                     let clip = clips(&i.clip_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = fades[k];
-                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: i.volume_envelope().map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - i.position) * sample_rate, ..*p }).collect() })) })
+                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
             let mut midi = Vec::new();
@@ -1102,13 +1141,13 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let instruments = t.fx.iter().any(|s| !s.bypass && s.instrument.is_some());
             let plays = t.fx.iter().any(|s| !s.bypass && s.plays_notes());
             if plays || t.midi_out.is_some() || has_plugins || sends_midi {
-                for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
+                for i in t.items.iter().filter(|i| t.plays(i) && i.length > 0.0) {
                     let Some(notes) = i.notes() else { continue };
                     if !i.expression().is_empty() {
                         mpe(i, &tempo, &frames, &mut midi);
                     }
                     let clock = i.note_clock(&tempo);
-                    for n in notes.iter().filter(|_| i.expression().is_empty()) {
+                    for n in notes.iter().filter(|n| !n.muted && i.expression().is_empty()) {
                         let start = clock.secs(n.start).max(i.position);
                         let end = clock.secs(n.start + n.length).min(i.end());
                         if end <= start {
@@ -1168,10 +1207,10 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .collect();
             let vca = leads[slot].iter().filter(|&&j| j < count).map(|&j| {
                 let l = &project.tracks[j];
-                VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]) }
+                VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -1315,7 +1354,7 @@ mod tests {
         t.fx = vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap())];
         daw_core::FxSlot::number(&mut t.fx);
         let fx = t.fx[0].id;
-        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new() };
+        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), normalised: false };
         t.automation = vec![
             lane(Target::Volume, vec![Point::new(0.0, 0.0), Point::new(1.0, -6.0)]),
             lane(Target::Mute, vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(2.0, 1.0)]),
@@ -1339,7 +1378,7 @@ mod tests {
         let mut p = Project::default();
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
-        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0 };
+        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false };
         let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
         let (notes, expr) = item.expression_mut().unwrap();
         daw_core::expression::set_curve(notes, expr, 1, Expr::Pitch, vec![ExprPoint { at: 0.0, value: 0.0 }, ExprPoint { at: 1.0, value: 12.0 }]).unwrap();

@@ -297,6 +297,8 @@ pub struct State {
     pub render_queue_running: bool,
     /// A track's render being made to freeze it.
     pub freezing: Option<crate::freeze::Freezing>,
+    /// REAPER sub-projects rendering, by the path of the render they stand for.
+    pub subprojects: std::collections::HashMap<PathBuf, std::sync::mpsc::Receiver<Result<std::sync::Arc<daw_media::Clip>, String>>>,
     pub matching: Option<crate::eqmatch::Matching>,
     pub settings: Settings,
     /// The settings came from the settings file, so saving them won't put defaults over it, as
@@ -627,6 +629,7 @@ impl State {
             render_queue: Default::default(),
             render_queue_running: false,
             freezing: None,
+            subprojects: std::collections::HashMap::new(),
             matching: None,
             settings: Settings::default(),
             settings_loaded: false,
@@ -712,6 +715,52 @@ impl State {
         self.history.apply(&mut self.project, label, edit)?;
         self.sync();
         Ok(())
+    }
+
+    /// Name the parameters of plugin lanes read from REAPER by their place in the plugin's
+    /// list, once each plugin has loaded and listed them, scaling their values to the
+    /// parameter's range. Returns whether any changed.
+    pub fn resolve_param_lanes(&mut self) -> bool {
+        let waiting = |lanes: &[daw_core::Lane]| lanes.iter().any(|l| l.normalised);
+        let owners: Vec<Option<TrackId>> = self.project.tracks.iter().filter(|t| waiting(&t.automation)).map(|t| Some(t.id)).chain(waiting(&self.project.master.automation).then_some(None)).collect();
+        if owners.is_empty() {
+            return false;
+        }
+        let Some(engine) = self.engine.as_mut() else { return false };
+        let mut edits = Vec::new();
+        for owner in owners {
+            let (fx, lanes) = match owner.and_then(|id| self.project.track(id)) {
+                Some(t) => (&t.fx, &t.automation),
+                None => (&self.project.master.fx, &self.project.master.automation),
+            };
+            let mut changed = lanes.clone();
+            let mut any = false;
+            for l in changed.iter_mut().filter(|l| l.normalised) {
+                let daw_core::Target::Param { fx: slot, param } = l.target else { continue };
+                let Some(r) = fx.iter().find(|s| s.id == slot).and_then(|s| s.plugin.as_ref()) else { continue };
+                let Some(info) = engine.plugin(r.instance).and_then(|p| p.params().get(param as usize)) else { continue };
+                l.target = daw_core::Target::Param { fx: slot, param: info.id };
+                for p in &mut l.curve.points {
+                    p.value = info.min + p.value.clamp(0.0, 1.0) * (info.max - info.min);
+                }
+                l.normalised = false;
+                any = true;
+            }
+            if any {
+                edits.push(match owner {
+                    Some(id) => Edit::SetAutomation { id, lanes: changed },
+                    None => Edit::MasterAutomation { lanes: changed },
+                });
+            }
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        for e in edits {
+            let _ = e.apply(&mut self.project);
+        }
+        self.sync();
+        true
     }
 
     /// Write a control's change into its track's automation, if it's playing in a mode that
@@ -1277,6 +1326,7 @@ impl State {
         self.item_drag = None;
         self.selection = None;
         self.marker_drag = None;
+        self.subprojects.clear();
         self.pending.clear();
         self.playing = false;
         self.cursor = 0.0;
@@ -1533,7 +1583,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -2155,8 +2205,8 @@ pub fn run(options: Options) {
                 crate::demo::items(s);
                 let id = s.project.tracks[2].id;
                 s.item = Some(crate::media::ItemRef { track: id, index: 0 });
-                s.toggle_take_envelope();
-                let lane = crate::views::curve::LaneId::Take(id, s.project.tracks[2].items[0].id);
+                s.toggle_take_envelope(daw_core::TakeEnv::Volume);
+                let lane = crate::views::curve::LaneId::Take(id, s.project.tracks[2].items[0].id, daw_core::TakeEnv::Volume);
                 let pts = s.lane_points(lane);
                 let (a, b) = (pts[0].at, pts[1].at);
                 let mid = (a + b) / 2.0;
@@ -2371,7 +2421,7 @@ pub fn run(options: Options) {
                 let id = s.project.tracks[1].id;
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx: vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap())] });
                 let fx = s.project.tracks[1].fx[0].id;
-                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new() };
+                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new(), normalised: false };
                 let lanes = vec![
                     lane(Target::Volume, vec![Point::new(0.0, -12.0).shaped(Shape::Slow), Point::new(4.0, 0.0), Point::new(10.0, 0.0).shaped(Shape::FastEnd), Point::new(16.0, -40.0)]),
                     lane(Target::Pan, Vec::new()),

@@ -122,6 +122,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
     let track = s.selected.and_then(|id| s.project.track(id));
     let has = track.is_some();
     let audio_item = s.item.and_then(|r| s.item(r)).is_some_and(|i| i.audio_path().is_some());
+    let on_lanes = s.item.is_some_and(|r| s.project.track(r.track).is_some_and(|t| t.fixed_lanes.is_some()));
     match name {
         "File" => PopupMenu::new()
             .item(keyed(s, item("new", "New project")))
@@ -157,7 +158,11 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
             .separator()
-            .item(item("take-envelope", "Take volume envelope").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).and_then(|i| i.take()).is_some_and(|k| k.volume.is_some())))
+            .submenu_enabled("Take envelopes", take_envelopes_menu(s.item.and_then(|r| s.item(r))), audio_item)
+            .item(item("item-loop", "Loop item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
+            .item(item("item-lane-up", "Move item to lane above").enabled(on_lanes))
+            .item(item("item-lane-down", "Move item to lane below").enabled(on_lanes))
+            .item(item("comp-lane", "Comp time selection onto the top lane").enabled(on_lanes && s.selection.is_some()))
             .item(item("explode", "Explode multichannel audio to new one-channel items").enabled(s.item.is_some_and(|r| s.source_channels(r) > 1)))
             .submenu("Scripts", scripts_menu(s)),
         "View" => {
@@ -250,6 +255,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("arm", "Arm for recording").enabled(has).checked(track.is_some_and(|t| t.armed)))
             .item(item("monitor", "Monitor input").enabled(has).checked(track.is_some_and(|t| t.monitor)))
             .item(item("lanes", "Show take lanes").enabled(has).checked(track.is_some_and(|t| t.lanes)))
+            .item(item("fixed-lanes", "Fixed item lanes").enabled(has).checked(track.is_some_and(|t| t.fixed_lanes.is_some())))
+            .item(item("lane-add", "Add item lane").enabled(track.is_some_and(|t| t.fixed_lanes.is_some())))
             .submenu_enabled(
                 "Add instrument",
                 PopupMenu::new().item(item("inst-synth", "Synthesiser")).item(item("inst-sampler", "Sampler")),
@@ -388,6 +395,14 @@ pub enum Cmd {
     Arm,
     Monitor,
     Lanes,
+    /// Keep the track's items on fixed lanes, or stop.
+    FixedLanes,
+    /// Give the track another fixed lane.
+    LaneAdd,
+    /// Move the selected item to the fixed lane above (-1) or below (1).
+    ItemLane(i32),
+    /// Copy the time selection of the selected item's lane onto the top lane, and play it.
+    CompLane,
     MidiOut(Option<String>),
     MidiChannel(u8),
     Instrument(&'static str),
@@ -428,6 +443,8 @@ pub enum Cmd {
     /// Quantise the selected MIDI notes, or every note when none are.
     NotesQuantise,
     NotesLegato,
+    /// Mute the selected notes, or every note when none are, or unmute them when all are muted.
+    NotesMute,
     /// Move the selected notes by this many semitones, in key when key snap is on.
     NotesTranspose(i32),
     NotesSelectAll,
@@ -444,7 +461,10 @@ pub enum Cmd {
     ScriptNew,
     ScriptPanelNew,
     ScriptFolder,
-    TakeEnvelope,
+    /// Give the selected item's playing take an envelope of this kind, or take it away.
+    TakeEnvelope(daw_core::TakeEnv),
+    /// Loop the selected item's source to its end, or stop looping it.
+    ItemLoop,
     Explode,
     RenameItem,
     MacroRemove(String),
@@ -601,6 +621,11 @@ impl Cmd {
             "arm" => Cmd::Arm,
             "monitor" => Cmd::Monitor,
             "lanes" => Cmd::Lanes,
+            "fixed-lanes" => Cmd::FixedLanes,
+            "lane-add" => Cmd::LaneAdd,
+            "item-lane-up" => Cmd::ItemLane(-1),
+            "item-lane-down" => Cmd::ItemLane(1),
+            "comp-lane" => Cmd::CompLane,
             "out-none" => Cmd::MidiOut(None),
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
@@ -627,6 +652,7 @@ impl Cmd {
             "notes-delete" => Cmd::NotesDelete,
             "notes-quantise" => Cmd::NotesQuantise,
             "notes-legato" => Cmd::NotesLegato,
+            "notes-mute" => Cmd::NotesMute,
             "notes-up" => Cmd::NotesTranspose(1),
             "notes-down" => Cmd::NotesTranspose(-1),
             "notes-octave-up" => Cmd::NotesTranspose(12),
@@ -641,7 +667,11 @@ impl Cmd {
                 let (place, combo, act) = crate::mouse::parse_id(m)?;
                 Cmd::Mouse(place, combo, act)
             }
-            "take-envelope" => Cmd::TakeEnvelope,
+            "take-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Volume),
+            "take-pan-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Pan),
+            "take-mute-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Mute),
+            "take-pitch-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Pitch),
+            "item-loop" => Cmd::ItemLoop,
             "explode" => Cmd::Explode,
             "item-rename" => Cmd::RenameItem,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
@@ -970,6 +1000,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NotesDelete => s.delete_notes(),
         Cmd::NotesQuantise => s.quantise_notes(),
         Cmd::NotesLegato => s.legato_notes(),
+        Cmd::NotesMute => s.mute_notes(),
         Cmd::NotesTranspose(by) => s.transpose_notes(by),
         Cmd::NotesSelectAll => s.select_all_notes(),
         Cmd::NotesSelectNone => s.piano.selected.clear(),
@@ -1011,7 +1042,22 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             crate::mouse::set(&mut s.settings, place, combo, act);
             s.save_settings();
         }
-        Cmd::TakeEnvelope => s.toggle_take_envelope(),
+        Cmd::TakeEnvelope(kind) => s.toggle_take_envelope(kind),
+        Cmd::ItemLoop => {
+            if let Some(r) = s.item {
+                s.toggle_item_loop(r);
+            }
+        }
+        Cmd::ItemLane(by) => {
+            if let Some(r) = s.item {
+                s.move_item_lane(r, by);
+            }
+        }
+        Cmd::CompLane => {
+            if let Some(r) = s.item {
+                s.comp_from_lane(r);
+            }
+        }
         Cmd::ClearSolos => s.clear_solos(),
         Cmd::SoloCutsParent => s.edit("Solo option", Edit::SoloCutsParent { on: !s.project.solo_cuts_parent }),
         Cmd::NewGroup => {
@@ -1090,6 +1136,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Arm => s.toggle_track(t.id, "Arm"),
                 Cmd::Monitor => s.toggle_track(t.id, "Monitor"),
                 Cmd::Lanes => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
+                Cmd::FixedLanes => s.toggle_fixed_lanes(t.id),
+                Cmd::LaneAdd => s.add_fixed_lane(t.id),
                 Cmd::Freeze => s.toggle_freeze(t.id),
                 Cmd::TrackIo => s.io_window = Some(Some(t.id)),
                 Cmd::AutoMode(mode) => s.set_auto_mode(t.id, mode),
@@ -1263,6 +1311,19 @@ pub fn item_timebase_menu(s: &State) -> PopupMenu {
     )
 }
 
+/// The selected item's take envelopes, those it has ticked.
+pub fn take_envelopes_menu(chosen: Option<&daw_core::Item>) -> PopupMenu {
+    daw_core::TakeEnv::ALL.into_iter().fold(PopupMenu::new(), |m, kind| {
+        let id = match kind {
+            daw_core::TakeEnv::Volume => "take-envelope",
+            daw_core::TakeEnv::Pan => "take-pan-envelope",
+            daw_core::TakeEnv::Mute => "take-mute-envelope",
+            daw_core::TakeEnv::Pitch => "take-pitch-envelope",
+        };
+        m.item(item(id, &format!("Take {} envelope", kind.key())).checked(chosen.is_some_and(|i| i.envelopes().any(|k| k == kind))))
+    })
+}
+
 /// What can be done to the selected notes, or every note when none are.
 pub fn notes_menu(s: &State) -> PopupMenu {
     let any = !s.piano.selected.is_empty();
@@ -1270,6 +1331,7 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-delete", "Delete").enabled(any))
         .item(item("notes-quantise", "Quantise"))
         .item(item("notes-legato", "Legato"))
+        .item(item("notes-mute", "Mute or unmute"))
         .separator()
         .item(item("notes-up", "Up a semitone"))
         .item(item("notes-down", "Down a semitone"))

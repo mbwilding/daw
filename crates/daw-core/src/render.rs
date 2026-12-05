@@ -599,7 +599,7 @@ pub fn mono_media(project: &Project, track: TrackId, children: bool, item: Optio
     let routing = project.routing();
     let mut any = false;
     for t in project.tracks.iter().filter(|t| t.id == track || (children && routing.is_ancestor(track, t.id))) {
-        for i in t.items.iter().filter(|i| !i.muted && item.is_none_or(|id| i.id == id)) {
+        for i in t.items.iter().filter(|i| t.plays(i) && item.is_none_or(|id| i.id == id)) {
             if i.audio_path().is_none() || !(t.mono || i.channels.is_mono() || channels(i) == 1) {
                 return false;
             }

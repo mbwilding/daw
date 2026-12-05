@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn latch_carries_on_after_release_and_overwrites_what_was_there() {
         let (mut p, id) = project(Mode::Latch);
-        p.tracks[0].automation.push(Lane { target: Target::Pan, curve: daw_core::Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, 1.0), Point::new(10.0, -1.0)]), off: false, items: Vec::new() });
+        p.tracks[0].automation.push(Lane { target: Target::Pan, curve: daw_core::Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, 1.0), Point::new(10.0, -1.0)]), off: false, items: Vec::new(), normalised: false });
         let mut r = Recorder::default();
         r.moved(&mut p, &Edit::Pan { id, pan: 0.5 }, false, 1.0);
         for k in 2..=5 {

@@ -1,8 +1,8 @@
 //! Standard MIDI Files: each track's channels as parts of notes and controllers, in beats,
 //! with the file's tempo map and markers.
 
-use daw_core::curve::{Point, Shape};
-use daw_core::{Cc, Note, Tempo};
+use crate::curve::{Point, Shape};
+use crate::{Cc, Note, Tempo};
 use midly::{MetaMessage, MidiMessage, Timing, TrackEventKind};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -68,7 +68,7 @@ pub fn read(bytes: &[u8], stem: &str) -> Result<Smf, String> {
                         MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => held.entry((ch, key.as_int())).or_default().push_back((tick, vel.as_int())),
                         MidiMessage::NoteOn { key, .. } | MidiMessage::NoteOff { key, .. } => {
                             if let Some((on, velocity)) = held.get_mut(&(ch, key.as_int())).and_then(VecDeque::pop_front) {
-                                chans.entry(ch).or_default().0.push(Note { start: beat(on), length: beat(tick - on), pitch: key.as_int(), velocity, id: 0 });
+                                chans.entry(ch).or_default().0.push(Note { start: beat(on), length: beat(tick - on), pitch: key.as_int(), velocity, id: 0, muted: false });
                             }
                         }
                         MidiMessage::Controller { controller, value } => chans.entry(ch).or_default().1.push(Cc { beat: beat(tick), controller: controller.as_int(), value: value.as_int() }),
@@ -81,7 +81,7 @@ pub fn read(bytes: &[u8], stem: &str) -> Result<Smf, String> {
         }
         for ((ch, pitch), ons) in held {
             for (on, velocity) in ons {
-                chans.entry(ch).or_default().0.push(Note { start: beat(on), length: beat(tick - on), pitch, velocity, id: 0 });
+                chans.entry(ch).or_default().0.push(Note { start: beat(on), length: beat(tick - on), pitch, velocity, id: 0, muted: false });
             }
         }
         end = end.max(tick);
@@ -118,11 +118,11 @@ pub fn splice_tempo(project: &Tempo, at: f64, file: &Tempo) -> Tempo {
     out.changes.extend(file.changes.iter().map(|p| Point { at: p.at + at, ..*p }));
     out.signatures.retain(|s| s.bar < bar);
     if bar > 0 {
-        out.signatures.push(daw_core::tempo::Signature { bar, num: file.num, den: file.den });
+        out.signatures.push(crate::tempo::Signature { bar, num: file.num, den: file.den });
     } else {
         (out.num, out.den) = (file.num, file.den);
     }
-    out.signatures.extend(file.signatures.iter().map(|s| daw_core::tempo::Signature { bar: s.bar + bar, ..*s }));
+    out.signatures.extend(file.signatures.iter().map(|s| crate::tempo::Signature { bar: s.bar + bar, ..*s }));
     out
 }
 
@@ -130,7 +130,7 @@ pub fn splice_tempo(project: &Tempo, at: f64, file: &Tempo) -> Tempo {
 fn tempo_map(mut tempos: Vec<(u64, f64)>, mut sigs: Vec<(u64, u32, u32)>, per_qn: f64) -> Tempo {
     tempos.sort_by_key(|t| t.0);
     sigs.sort_by_key(|s| s.0);
-    let clamp = |bpm: f64| bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM);
+    let clamp = |bpm: f64| bpm.clamp(crate::tempo::MIN_BPM, crate::tempo::MAX_BPM);
     let first = |list: &mut Vec<(u64, f64)>| list.iter().rposition(|t| t.0 == 0).map(|k| list.drain(..=k).last().map(|t| t.1)).flatten();
     let mut tempo = Tempo::new(first(&mut tempos).map_or(120.0, clamp), 4, 4);
     for (tick, bpm) in tempos {
@@ -150,7 +150,7 @@ fn tempo_map(mut tempos: Vec<(u64, f64)>, mut sigs: Vec<(u64, u32, u32)>, per_qn
             (tempo.num, tempo.den) = (num, den);
             continue;
         }
-        let sig = daw_core::tempo::Signature { bar: bar as u32, num, den };
+        let sig = crate::tempo::Signature { bar: bar as u32, num, den };
         match tempo.signatures.last_mut() {
             Some(last) if last.bar == sig.bar => *last = sig,
             _ => tempo.signatures.push(sig),
@@ -208,12 +208,12 @@ mod tests {
         assert!((tempo.bpm - 100.0).abs() < 1e-9 && (tempo.num, tempo.den) == (3, 4));
         assert_eq!(tempo.changes.len(), 1);
         assert!((tempo.changes[0].at - 3.0).abs() < 1e-9 && (tempo.changes[0].value - 120.0).abs() < 1e-9);
-        assert_eq!(tempo.signatures, [daw_core::tempo::Signature { bar: 1, num: 4, den: 4 }]);
+        assert_eq!(tempo.signatures, [crate::tempo::Signature { bar: 1, num: 4, den: 4 }]);
         assert_eq!(smf.markers, [(2.0, "Verse".to_string())]);
         let names: Vec<&str> = smf.parts.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Piano", "song ch 3", "song ch 10"]);
         let p = &smf.parts[0];
-        assert_eq!(p.notes, [Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, id: 0 }, Note { start: 1.5, length: 0.5, pitch: 64, velocity: 90, id: 0 }]);
+        assert_eq!(p.notes, [Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false }, Note { start: 1.5, length: 0.5, pitch: 64, velocity: 90, id: 0, muted: false }]);
         assert_eq!(p.cc, [Cc { beat: 0.0, controller: 64, value: 127 }]);
         assert_eq!(smf.parts[1].cc, [Cc { beat: 0.25, controller: Cc::PITCH_BEND, value: 0x60 }]);
         assert_eq!(smf.parts[2].notes[0].length, 0.25);
@@ -224,7 +224,7 @@ mod tests {
     fn a_files_tempo_map_takes_over_from_where_it_lands() {
         let mut file = Tempo::new(90.0, 3, 4);
         file.changes.push(Point::new(6.0, 140.0).shaped(Shape::Square));
-        file.signatures.push(daw_core::tempo::Signature { bar: 2, num: 7, den: 8 });
+        file.signatures.push(crate::tempo::Signature { bar: 2, num: 7, den: 8 });
         assert_eq!(splice_tempo(&Tempo::default(), 0.0, &file), file);
         let mut project = Tempo::default();
         project.changes.push(Point::new(20.0, 150.0));
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!((out.bpm, out.num, out.den), (120.0, 4, 4));
         let at: Vec<(f64, f64)> = out.changes.iter().map(|p| (p.at, p.value)).collect();
         assert_eq!(at, [(8.0, 90.0), (14.0, 140.0)]);
-        assert_eq!(out.signatures, [daw_core::tempo::Signature { bar: 2, num: 3, den: 4 }, daw_core::tempo::Signature { bar: 4, num: 7, den: 8 }]);
+        assert_eq!(out.signatures, [crate::tempo::Signature { bar: 2, num: 3, den: 4 }, crate::tempo::Signature { bar: 4, num: 7, den: 8 }]);
     }
 
     #[test]

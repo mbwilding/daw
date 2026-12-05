@@ -10,6 +10,7 @@ mod collab;
 mod eqmatch;
 mod freeze;
 mod keys;
+mod lanes;
 mod mouse;
 mod palette;
 mod scripts;

@@ -1,7 +1,7 @@
 //! MIDI item operations: scales and chords, quantise and transpose, and turning played or
 //! recorded messages into notes.
 
-pub mod smf;
+pub use daw_core::smf;
 
 use daw_core::expression::PITCH_RANGE;
 use daw_core::{Cc, Expr, ExprPoint, Note, NoteExpression};
@@ -192,7 +192,7 @@ pub fn passes(events: &[(i64, [u8; 3])], from: i64, end: i64, loop_end: Option<i
         if at <= h.start {
             return;
         }
-        let mut note = Note { start: beats(h.start), length: beats(at) - beats(h.start), pitch: h.pitch, velocity: h.velocity, id: 0 };
+        let mut note = Note { start: beats(h.start), length: beats(at) - beats(h.start), pitch: h.pitch, velocity: h.velocity, id: 0, muted: false };
         if !h.points.is_empty() {
             note.id = p.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
             for kind in Expr::ALL {
@@ -280,7 +280,7 @@ mod tests {
     use super::*;
 
     fn n(start: f64, pitch: u8) -> Note {
-        Note { start, length: 1.0, pitch, velocity: 100, id: 0 }
+        Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false }
     }
 
     #[test]

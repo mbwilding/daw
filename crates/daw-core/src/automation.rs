@@ -91,6 +91,11 @@ pub struct Lane {
     /// Automation items, each playing its own pattern in place of the line where it sits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<AutoItem>,
+    /// A plugin parameter lane as REAPER keeps it, waiting for its plugin to load: the target's
+    /// `param` is the parameter's place in the plugin's list and the values run from 0 to 1.
+    /// It doesn't play until the plugin names the parameter's id and range.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub normalised: bool,
 }
 
 /// A stretch of a lane that plays its own pattern in place of the lane's line, repeating it
@@ -143,7 +148,7 @@ impl AutoItem {
 
 impl Lane {
     pub fn new(target: Target) -> Lane {
-        Lane { target, curve: Curve::default(), off: false, items: Vec::new() }
+        Lane { target, curve: Curve::default(), off: false, items: Vec::new(), normalised: false }
     }
 
     /// The value at `secs`, when the lane is on and has points: an automation item's where

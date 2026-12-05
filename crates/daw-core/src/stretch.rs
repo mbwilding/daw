@@ -27,6 +27,8 @@ pub struct Warp {
     pub rate: f64,
     pub semitones: f64,
     pub preserve_pitch: bool,
+    /// A take pitch envelope: semitones more at seconds along the stretched take.
+    pub bend: crate::Curve,
 }
 
 impl Warp {
@@ -41,11 +43,11 @@ impl Warp {
             }
         }
         let rate = if rate.is_finite() { rate.clamp(MIN_RATE, MAX_RATE) } else { 1.0 };
-        Warp { markers: kept, rate, semitones: if semitones.is_finite() { semitones.clamp(-48.0, 48.0) } else { 0.0 }, preserve_pitch }
+        Warp { markers: kept, rate, semitones: if semitones.is_finite() { semitones.clamp(-48.0, 48.0) } else { 0.0 }, preserve_pitch, bend: crate::Curve::default() }
     }
 
     pub fn is_identity(&self) -> bool {
-        self.markers.is_empty() && self.rate == 1.0 && self.semitones == 0.0
+        self.markers.is_empty() && self.rate == 1.0 && self.semitones == 0.0 && self.bend.points.iter().all(|p| p.value == 0.0)
     }
 
     /// The source seconds that play `pos` seconds along the stretched take.
@@ -84,7 +86,8 @@ impl Warp {
 
     /// How much frequencies are multiplied by at `pos`.
     pub fn transpose_at(&self, pos: f64) -> f64 {
-        let shift = (self.semitones / 12.0).exp2();
+        let bend = self.bend.value_at(pos).unwrap_or(0.0);
+        let shift = ((self.semitones + bend) / 12.0).exp2();
         if self.preserve_pitch { shift } else { shift * self.speed_at(pos) }
     }
 
@@ -97,6 +100,11 @@ impl Warp {
         for m in &self.markers {
             h.put(m.pos.to_bits());
             h.put(m.source.to_bits());
+        }
+        for p in &self.bend.points {
+            h.put(p.at.to_bits());
+            h.put(p.value.to_bits());
+            h.put(p.shape as u64 ^ p.tension.to_bits());
         }
         h.0
     }

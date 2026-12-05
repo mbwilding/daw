@@ -58,6 +58,9 @@ pub enum Edit {
     ProjectTimebase { timebase: crate::Timebase },
     /// A track's own timebase for its items and automation, or the project's with `None`.
     TrackTimebase { id: TrackId, timebase: Option<crate::Timebase> },
+    /// Put a track's items in fixed lanes, set which lanes there are and which play, or with
+    /// `None` go back to one lane where every item plays.
+    FixedLanes { id: TrackId, lanes: Option<crate::project::FixedLanes> },
     /// Replace a track's automation lanes.
     SetAutomation { id: TrackId, lanes: Vec<crate::automation::Lane> },
     /// Show or hide a track's automation lanes.
@@ -203,6 +206,7 @@ impl Edit {
             | Edit::SetTempo { .. }
             | Edit::ProjectTimebase { .. }
             | Edit::TrackTimebase { .. }
+            | Edit::FixedLanes { .. }
             | Edit::SetAutomation { .. }
             | Edit::InsertItem { .. }
             | Edit::RemoveItem { .. }
@@ -878,6 +882,16 @@ impl Edit {
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
                 Edit::TrackTimebase { id, timebase: std::mem::replace(&mut t.timebase, timebase) }
             }
+            Edit::FixedLanes { id, mut lanes } => {
+                if let Some(f) = lanes.as_mut() {
+                    f.lanes.truncate(crate::project::MAX_FIXED_LANES);
+                    if f.lanes.is_empty() {
+                        *f = crate::project::FixedLanes::new(1);
+                    }
+                }
+                let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
+                Edit::FixedLanes { id, lanes: std::mem::replace(&mut t.fixed_lanes, lanes) }
+            }
             Edit::SetAutomation { id, mut lanes } => {
                 tidy_lanes(&mut lanes);
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
@@ -1513,7 +1527,7 @@ mod tests {
     fn pooled_copies_share_their_notes() {
         let mut p = with_tracks(2);
         let (a, b) = (p.tracks[0].id, p.tracks[1].id);
-        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100, id: 0 };
+        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100, id: 0, muted: false };
         Edit::InsertItem { track: a, index: 0, item: Box::new(Item::midi(0.0, 2.0, vec![note(60)])) }.apply(&mut p).unwrap();
         Edit::duplicate(&p, a, 0, true).unwrap().apply(&mut p).unwrap();
         Edit::duplicate(&p, a, 0, false).unwrap().apply(&mut p).unwrap();

@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn automation_moves_width_and_mute_silences() {
         use crate::curve::{Curve, Point};
-        let lane = |target, v| Lane { target, curve: Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new() };
+        let lane = |target, v| Lane { target, curve: Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new(), normalised: false };
         let s = Stage { mode: PanMode::Stereo, ..Stage::default() };
         assert!(near(s.gains_at(&[lane(Target::Width, 0.0)], 1.0), [[0.5, 0.5], [0.5, 0.5]]));
         assert_eq!(s.gains_at(&[lane(Target::Mute, 1.0)], 1.0), SILENT);

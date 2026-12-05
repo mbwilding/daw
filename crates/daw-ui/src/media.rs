@@ -24,6 +24,42 @@ pub fn placeable(path: &Path) -> bool {
     is_audio(path) || is_image(path) || is_midi(path)
 }
 
+/// Whether a file dropped on the arrange view does something: media goes on the timeline and
+/// a project opens.
+pub fn droppable(path: &Path) -> bool {
+    placeable(path) || daw_core::file::is_project(path)
+}
+
+/// Where the render of the sub-project `proxy` stands for is cached: named for the project's
+/// path and when it last changed, so an edited sub-project renders again.
+fn subproject_cache(proxy: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let rpp = daw_core::rpp::proxy_of(proxy)?;
+    let changed = std::fs::metadata(&rpp).and_then(|m| m.modified()).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&rpp, changed).hash(&mut h);
+    Some(crate::dirs::cache()?.join("subprojects").join(format!("{:016x}.wav", h.finish())))
+}
+
+/// The sound of the sub-project `proxy` stands for: the render cached at `cached`, or a new
+/// one, kept there.
+fn subproject_clip(proxy: &Path, rate: u32, catalog: &daw_engine::daw_host::Catalog, cached: Option<&Path>) -> Result<std::sync::Arc<daw_media::Clip>, String> {
+    if let Some(c) = cached.filter(|c| c.is_file())
+        && let Ok(mut clip) = daw_media::decode(c, rate)
+    {
+        clip.path = proxy.to_path_buf();
+        return Ok(std::sync::Arc::new(clip));
+    }
+    let audio = daw_engine::subproject(proxy, rate, catalog)?;
+    if let Some(c) = cached {
+        let kept = c.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string()).and_then(|()| daw_media::write_wav(c, rate, &audio, daw_media::WavFormat::Float32).map_err(|e| e.to_string()));
+        if let Err(e) = kept {
+            log::warn!("{}: {e}", c.display());
+        }
+    }
+    Ok(std::sync::Arc::new(daw_engine::interleaved_clip(proxy, rate, &audio)))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ItemRef {
     pub track: TrackId,
@@ -103,6 +139,15 @@ impl State {
     /// Place audio, video, image and MIDI files at `position`: the first on `track` if given and
     /// each next one on the track below, as Reaper does, with new tracks past the last. Images and MIDI go straight on; the others once their length is
     /// known, from the file's header when it has one.
+    /// Files dropped on the arrange view: a project among them opens, otherwise the media goes
+    /// on `track` at `position`.
+    pub fn drop_files(&mut self, paths: &[PathBuf], track: Option<TrackId>, position: f64) {
+        match paths.iter().find(|p| daw_core::file::is_project(p)) {
+            Some(project) => self.open_path(project),
+            None => self.add_media(paths, track, position),
+        }
+    }
+
     pub fn add_media(&mut self, paths: &[PathBuf], track: Option<TrackId>, position: f64) {
         self.import_media(paths, track, position, None);
     }
@@ -301,6 +346,11 @@ impl State {
             item.muted = !item.muted;
             self.edit(if item.muted { "Mute item" } else { "Unmute item" }, Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) });
         }
+    }
+
+    /// Play item `r`'s source over again to its end, or stop where the source ends.
+    pub fn toggle_item_loop(&mut self, r: ItemRef) {
+        self.change_item("Loop item source", r, |i| i.looped = !i.looped);
     }
 
     /// Edit item `r`'s name, its playing take's, in its title bar.
@@ -660,7 +710,48 @@ impl State {
         self.sync();
         self.resolve_pending();
         self.start_preview();
+        self.render_subprojects();
         true
+    }
+
+    /// Start rendering each REAPER sub-project the project plays whose render isn't beside it,
+    /// on a thread, into the media cache, or take the one cached there before.
+    fn render_subprojects(&mut self) {
+        let wanted: Vec<PathBuf> = self
+            .project
+            .media()
+            .filter(|p| p.as_os_str().to_string_lossy().ends_with(daw_core::rpp::PROXY_SUFFIX) && !self.subprojects.contains_key(*p) && matches!(self.media.status(p), Some(Status::Failed(_))))
+            .filter(|p| daw_engine::needs_render(p))
+            .map(Path::to_path_buf)
+            .collect();
+        for path in wanted {
+            let (catalog, rate) = (self.catalog.clone(), self.media.rate());
+            let cached = subproject_cache(&path);
+            let to = path.clone();
+            match self.on_thread("subproject", move || subproject_clip(&to, rate, &catalog, cached.as_deref())) {
+                Ok(rx) => {
+                    self.subprojects.insert(path, rx);
+                }
+                Err(e) => log::warn!("{}: {e}", path.display()),
+            }
+        }
+    }
+
+    /// Put finished sub-project renders in the media pool. Returns whether one finished.
+    pub fn subproject_poll(&mut self) -> bool {
+        let mut done = Vec::new();
+        for (path, rx) in &self.subprojects {
+            if let Ok(r) = rx.try_recv() {
+                done.push((path.clone(), r));
+            }
+        }
+        for (path, r) in &done {
+            match r {
+                Ok(clip) => self.media.insert(clip.clone()),
+                Err(e) => self.notice = Some(format!("Couldn't render the sub-project {}: {e}", crate::kit::shown(path))),
+            }
+        }
+        !done.is_empty()
     }
 
     /// Track the engine's preview so the browser shows when it stops on its own.
