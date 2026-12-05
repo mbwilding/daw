@@ -432,21 +432,21 @@ An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, 
 Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
 
 ### Next
-- [ ] MIDI files: list them in the browser and load them by dragging, double clicking or MCP, as REAPER does: ask whether to take the file's tempo map and markers, and put each MIDI track on its own track.
-- [ ] Browser: Ctrl and Shift click to choose several files, and drag them all in at once.
-- [ ] Arrange wheel as REAPER's: zoom across without Ctrl, Ctrl scrolls up and down, Alt scrolls across, Ctrl+Alt makes tracks taller or shorter.
-- [ ] Arrange scroll bars both ways; scrolling across lands exactly and can reach the start.
-- [ ] Dragging a time selection past the arrange view's edge scrolls the view after it.
-- [ ] Transport keys as REAPER's: W and Home to the start, End to the end, Space plays and stops back at the edit cursor, Enter pauses and plays on.
-- [ ] Dropping a file with no tracks shows its ghost as it does over a track; no "Drop to add a new track" strip, so a drop lands where the ghost was.
-- [ ] The dock keeps one height across its tabs (MIDI editor, FX chain and the rest).
-- [ ] FX chain page layout: the track name runs into the Rigs button.
-- [ ] Drop the Arrange/Mixer switch: the docked mixer lays out as the full mixer when it has room.
-- [ ] Playback rate as REAPER's: a rate in the transport from 0.25x to 4x, 1.0x by default (double click to reset), with preserve pitch.
-- [ ] Tap tempo, as REAPER's: tapping the BPM in the transport, or its action, sets the tempo to the taps.
-- [ ] Delete removes the selected tracks when no item is chosen, and the selected track stands out clearly.
-- [ ] Inline renames (tracks, items and the rest) keep the old name when the click goes elsewhere, and take the new one on Enter.
-- [ ] Drag a track up or down by holding anywhere on its header that isn't a control, the name included; double clicking the name still renames. Dropping can also nest the track under another (as REAPER's folders), as well as move it between tracks.
+- [x] MIDI files: list them in the browser and load them by dragging, double clicking or MCP, as REAPER does: ask whether to take the file's tempo map and markers, and put each MIDI track on its own track.
+- [x] Browser: Ctrl and Shift click to choose several files, and drag them all in at once.
+- [x] Arrange wheel as REAPER's: zoom across without Ctrl, Ctrl scrolls up and down, Alt scrolls across, Ctrl+Alt makes tracks taller or shorter.
+- [x] Arrange scroll bars both ways; scrolling across lands exactly and can reach the start.
+- [x] Dragging a time selection past the arrange view's edge scrolls the view after it.
+- [x] Transport keys as REAPER's: W and Home to the start, End to the end, Space plays and stops back at the edit cursor, Enter pauses and plays on.
+- [x] Dropping a file with no tracks shows its ghost as it does over a track; no "Drop to add a new track" strip, so a drop lands where the ghost was.
+- [x] The dock keeps one height across its tabs (MIDI editor, FX chain and the rest).
+- [x] FX chain page layout: the track name runs into the Rigs button.
+- [x] Drop the Arrange/Mixer switch: the docked mixer lays out as the full mixer when it has room.
+- [x] Playback rate as REAPER's: a rate in the transport from 0.25x to 4x, 1.0x by default (double click to reset), with preserve pitch.
+- [x] Tap tempo, as REAPER's: tapping the BPM in the transport, or its action, sets the tempo to the taps.
+- [x] Delete removes the selected tracks when no item is chosen, and the selected track stands out clearly.
+- [x] Inline renames (tracks, items and the rest) keep the old name when the click goes elsewhere, and take the new one on Enter.
+- [x] Drag a track up or down by holding anywhere on its header that isn't a control, the name included; double clicking the name still renames. Dropping can also nest the track under another (as REAPER's folders), as well as move it between tracks.
 - [ ] Amp Sim: capture hardware through an output and input loop, lined up by the round trip it measures, with a level check before it starts.
 - [ ] Amp Sim: built-in cab presets voiced against measured speakers.
 - [ ] Amp Sim: check the trainer's four model sizes against NAM's own trainer, and add its multi resolution spectral loss term.

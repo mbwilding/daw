@@ -92,6 +92,22 @@ fn time(s: &State) -> El {
             s.gesture("Tempo", Edit::SetTempo { tempo: Box::new(t) }, g)
         }))
         .child(tap)
+        .child(vrule(34.0))
+        .child(rate(s))
+}
+
+/// The play rate, as Reaper's: drag it, double click for 1.0, right click to keep the pitch or not.
+fn rate(s: &State) -> El {
+    let r = s.play_rate;
+    let off = (r - 1.0).abs() > 1e-3;
+    let face = col()
+        .gap(4.0)
+        .w(46.0)
+        .child(text(format!("{r:.2}x")).font(MONO_MID).color(if off { AMBER_TEXT() } else { TEXT() }))
+        .child(text(if s.keep_pitch { "RATE" } else { "TAPE" }).font(TINY).color(FAINT()));
+    kit::drag_number("play-rate", r as f64, kit::NumberRange { per_point: 0.01, min: daw_engine::MIN_RATE as f64, max: daw_engine::MAX_RATE as f64, reset: 1.0 }, face, "Play rate", |s: &mut State, v, _| s.set_play_rate(v as f32))
+        .help(if s.keep_pitch { "Play rate: drag, double click for 1.0, right click to let the pitch follow" } else { "Play rate: drag, double click for 1.0, right click to keep the pitch" })
+        .on_secondary_press(|s: &mut State, _, _| s.keep_pitch = !s.keep_pitch)
 }
 
 /// Roughly how wide text in the toolbar's faces is.

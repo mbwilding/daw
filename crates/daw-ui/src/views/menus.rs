@@ -98,6 +98,15 @@ fn transport_menu(s: &State) -> PopupMenu {
         .submenu("Go to marker", markers)
         .separator()
         .item(keyed(s, item("tap-tempo", "Tap tempo")))
+        .submenu(
+            "Play rate",
+            PopupMenu::new()
+                .item(keyed(s, item("rate-reset", "Reset play rate to 1.0")))
+                .item(keyed(s, item("rate-up", "Faster by a semitone")))
+                .item(keyed(s, item("rate-down", "Slower by a semitone")))
+                .separator()
+                .item(keyed(s, item("keep-pitch", "Preserve pitch when changing play rate")).checked(s.keep_pitch)),
+        )
 }
 
 /// The item with the first key bound to it.
@@ -302,6 +311,9 @@ fn midi_out_menu(track: Option<&daw_core::Track>) -> PopupMenu {
     PopupMenu::picker(options, &selected).separator().submenu_enabled("Channel", channels, current.is_some())
 }
 
+/// A semitone's step in play rate, as Reaper's "about 6%".
+const SEMITONE: f32 = 1.059_463_1;
+
 /// A menu command, parsed from its item id.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -377,6 +389,11 @@ pub enum Cmd {
     PlayPause,
     PlayStop,
     TapTempo,
+    /// Play rate back to 1, a semitone faster or slower, and whether it keeps the pitch.
+    RateReset,
+    RateUp,
+    RateDown,
+    KeepPitch,
     Stop,
     GoStart,
     GoEnd,
@@ -557,6 +574,10 @@ impl Cmd {
             "play-pause" => Cmd::PlayPause,
             "play-stop" => Cmd::PlayStop,
             "tap-tempo" => Cmd::TapTempo,
+            "rate-reset" => Cmd::RateReset,
+            "rate-up" => Cmd::RateUp,
+            "rate-down" => Cmd::RateDown,
+            "keep-pitch" => Cmd::KeepPitch,
             "stop" => Cmd::Stop,
             "go-start" => Cmd::GoStart,
             "go-end" => Cmd::GoEnd,
@@ -811,6 +832,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PlayPause => s.play_pause(),
         Cmd::PlayStop => s.play_stop(),
         Cmd::TapTempo => s.tap_tempo(),
+        Cmd::RateReset => s.set_play_rate(1.0),
+        Cmd::RateUp => s.set_play_rate(s.play_rate * SEMITONE),
+        Cmd::RateDown => s.set_play_rate(s.play_rate / SEMITONE),
+        Cmd::KeepPitch => s.keep_pitch = !s.keep_pitch,
         Cmd::Punch => {
             s.settings.record.punch = !s.settings.record.punch;
             s.save_settings();

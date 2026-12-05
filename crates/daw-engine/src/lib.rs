@@ -22,7 +22,7 @@ mod strip_tests;
 pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
-pub use processor::FLOW_SLOTS;
+pub use processor::{FLOW_SLOTS, MAX_RATE, MIN_RATE};
 pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
 pub use processor::{Captured, Feed, Lead, LiveMidi, Processor};
@@ -877,6 +877,13 @@ impl Engine {
         self.shared.in_channels.load(Ordering::Relaxed) as usize
     }
 
+    /// Play the project `rate` times as fast, keeping its pitch or letting it follow, as
+    /// Reaper's play rate. Recording and rendering play at 1.
+    pub fn set_rate(&self, rate: f32, keep_pitch: bool) {
+        self.shared.rate.store(rate.clamp(MIN_RATE, MAX_RATE).to_bits(), Ordering::Relaxed);
+        self.shared.keep_pitch.store(keep_pitch, Ordering::Relaxed);
+    }
+
     pub fn secs(&mut self) -> f64 {
         let rate = self.sample_rate();
         self.feed.read().pos as f64 / rate
@@ -921,6 +928,29 @@ mod tests {
         let mut out = vec![0.0; frames * 2];
         p.process(&mut out, 2);
         out
+    }
+
+    #[test]
+    fn a_play_rate_moves_the_timeline_that_much_faster_and_still_sounds() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("tone.wav", 0.0, 10.0));
+        p.tracks.push(t);
+        let wave: Vec<f32> = (0..480_000).map(|i| (i as f32 * std::f32::consts::TAU * 220.0 / 48_000.0).sin() * 0.5).collect();
+        let clip = Arc::new(Clip::from_planes("tone.wav", 48_000, [wave.clone(), wave]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(clip.clone()));
+        engine.set_rate(2.0, true);
+        engine.play();
+        let out = run(&mut proc, 48_000);
+        assert!((engine.secs() - 2.0).abs() < 0.01, "{}", engine.secs());
+        assert!(peak(&out[24_000..]) > 0.2, "the stretched sound comes out");
+        engine.set_rate(9.0, false);
+        run(&mut proc, 4_800);
+        assert!((engine.secs() - 2.4).abs() < 0.01, "held to 4x: {}", engine.secs());
+        engine.set_rate(1.0, true);
+        run(&mut proc, 4_800);
+        assert!((engine.secs() - 2.5).abs() < 0.01, "{}", engine.secs());
     }
 
     pub(super) fn peak(buf: &[f32]) -> f32 {

@@ -7,6 +7,32 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
+/// The slowest and fastest the project plays, as Reaper's play rate.
+pub const MIN_RATE: f32 = 0.25;
+pub const MAX_RATE: f32 = 4.0;
+
+/// Stretch or squash the first `from` stereo frames of `buf` to fill `to`, without keeping
+/// the pitch: for device outputs, which play beside the master at another rate.
+fn squeeze(buf: &mut [f32; MAX_BLOCK * 2], from: usize, to: usize) {
+    if from == to || to == 0 {
+        return;
+    }
+    if from == 0 {
+        buf[..to * 2].fill(0.0);
+        return;
+    }
+    let step = from as f64 / to as f64;
+    let src = *buf;
+    for i in 0..to {
+        let x = i as f64 * step;
+        let (k, t) = (x as usize, (x.fract()) as f32);
+        let next = (k + 1).min(from - 1);
+        for c in 0..2 {
+            buf[i * 2 + c] = src[k * 2 + c] * (1.0 - t) + src[next * 2 + c] * t;
+        }
+    }
+}
+
 pub enum Command {
     Graph(Box<Graph>),
     Mix(Box<crate::graph::Mix>),
@@ -109,6 +135,10 @@ pub(crate) struct Shared {
     /// Some track is armed, so input levels are worth waking the UI for.
     pub metering: AtomicBool,
     pub recording: AtomicBool,
+    /// How fast the project plays, as f32 bits, as Reaper's play rate: 1 is as written.
+    pub rate: AtomicU32,
+    /// Playing faster or slower keeps the pitch rather than shifting it as tape would.
+    pub keep_pitch: AtomicBool,
     pub capturing: AtomicBool,
     pub rec_start: AtomicI64,
     pub overruns: AtomicU64,
@@ -188,6 +218,8 @@ impl Shared {
             monitoring: AtomicBool::new(false),
             metering: AtomicBool::new(false),
             recording: AtomicBool::new(false),
+            rate: AtomicU32::new(1.0f32.to_bits()),
+            keep_pitch: AtomicBool::new(true),
             capturing: AtomicBool::new(false),
             rec_start: AtomicI64::new(i64::MIN),
             overruns: AtomicU64::new(0),
@@ -582,6 +614,13 @@ pub struct Processor {
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
     /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
     capture: Option<Box<Capture>>,
+    /// Fits what plays at a rate other than 1 back into each block.
+    stretch: Box<signalsmith_stretch::Stretch>,
+    stretched: [f32; MAX_BLOCK * 2],
+    /// The part of a timeline frame owed to the next block at a rate other than 1.
+    rate_carry: f64,
+    /// The transport move the stretcher last started from, or `None` while playing at 1.
+    varied: Option<u64>,
 }
 
 impl Processor {
@@ -632,6 +671,10 @@ impl Processor {
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
             capture: None,
+            stretch: Box::new(signalsmith_stretch::Stretch::preset_default(2, sample_rate as u32)),
+            stretched: [0.0; MAX_BLOCK * 2],
+            rate_carry: 0.0,
+            varied: None,
         }
     }
 
@@ -811,13 +854,22 @@ impl Processor {
             self.power.iter_mut().flatten().for_each(|p| *p *= 0.5);
             self.power_frames /= 2;
         }
+        let rate = f32::from_bits(self.shared.rate.load(Ordering::Relaxed)).clamp(MIN_RATE, MAX_RATE) as f64;
+        let varied = (rate - 1.0).abs() > 1e-4 && (self.playing || self.count_in.is_some()) && self.capture.is_none() && !self.shared.recording.load(Ordering::Relaxed);
+        if !varied {
+            self.varied = None;
+        }
         let mut done = 0;
         while done < frames {
-            let n = (frames - done).min(MAX_BLOCK);
-            for d in self.direct.iter_mut() {
-                d[..n * 2].fill(0.0);
+            let n = if varied { (frames - done).min(MAX_BLOCK / MAX_RATE as usize) } else { (frames - done).min(MAX_BLOCK) };
+            if varied {
+                self.varied_block(n, rate);
+            } else {
+                for d in self.direct.iter_mut() {
+                    d[..n * 2].fill(0.0);
+                }
+                self.block(n);
             }
-            self.block(n);
             self.clock += n as i64;
             let dst = &mut out[done * channels..(done + n) * channels];
             let pairs = (channels / 2).clamp(1, crate::graph::OUT_PAIRS);
@@ -851,6 +903,30 @@ impl Processor {
         }
         self.publish();
         self.shared.cycles.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// `n` frames of the project played at `rate`: as many frames of it as the rate takes,
+    /// fitted into `n` by the stretcher, keeping the pitch or letting it follow the speed.
+    fn varied_block(&mut self, n: usize, rate: f64) {
+        if self.varied != Some(self.jumps) {
+            self.stretch.reset();
+            self.rate_carry = 0.0;
+            self.varied = Some(self.jumps);
+        }
+        self.rate_carry += n as f64 * rate;
+        let m = (self.rate_carry.floor() as usize).min(MAX_BLOCK);
+        self.rate_carry -= m as f64;
+        for d in self.direct.iter_mut() {
+            d[..m * 2].fill(0.0);
+        }
+        self.block(m);
+        let pitch = if self.shared.keep_pitch.load(Ordering::Relaxed) { 1.0 } else { rate as f32 };
+        self.stretch.set_transpose_factor(pitch, None);
+        self.stretch.process(&self.mix[..m * 2], &mut self.stretched[..n * 2]);
+        self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
+        for d in self.direct.iter_mut() {
+            squeeze(d, m, n);
+        }
     }
 
     fn commands(&mut self) {

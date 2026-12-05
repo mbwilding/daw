@@ -1468,6 +1468,7 @@ dependencies = [
  "rtrb",
  "rustfft",
  "serde",
+ "signalsmith-stretch",
  "triple_buffer",
 ]
 

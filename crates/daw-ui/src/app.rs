@@ -257,6 +257,10 @@ pub struct State {
     pub time_drag: Option<TimeDrag>,
     /// The recent taps of tap tempo, and how deep the undo history was when they began.
     pub taps: (std::collections::VecDeque<std::time::Instant>, usize),
+    /// How fast this machine plays the project, as Reaper's play rate, and whether it keeps
+    /// the pitch. Each listener's own, so it isn't shared.
+    pub play_rate: f32,
+    pub keep_pitch: bool,
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
     /// A routing cable being dragged, and the strip it's over: `Some(None)` for the master.
@@ -581,6 +585,8 @@ impl State {
             across_drag: None,
             time_drag: None,
             taps: (std::collections::VecDeque::new(), 0),
+            play_rate: 1.0,
+            keep_pitch: true,
             device_hover: None,
             route_drag: None,
             route_hover: None,
@@ -883,6 +889,11 @@ impl State {
         }
         t.set_points(points);
         t
+    }
+
+    /// Play at `rate` times the speed, kept to Reaper's range and to hundredths.
+    pub fn set_play_rate(&mut self, rate: f32) {
+        self.play_rate = ((rate.clamp(daw_engine::MIN_RATE, daw_engine::MAX_RATE) * 100.0).round() / 100.0).clamp(daw_engine::MIN_RATE, daw_engine::MAX_RATE);
     }
 
     /// REAPER's tap tempo: the tempo at the edit cursor follows the last few taps, a pause of
@@ -1564,6 +1575,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let analysis = engine.analysis().clone();
     engine.watch(watch);
     engine.set_analyser(wanted);
+    engine.set_rate(s.play_rate, s.keep_pitch);
     engine.watch_other(other);
     let (changes, n_changes) = engine.changes();
     let watched = watch.and_then(|(track, slot)| {
