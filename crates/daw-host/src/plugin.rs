@@ -30,6 +30,8 @@ pub struct Plugin {
     /// The channels it was last started for and how many its main bus took.
     channels: usize,
     width: usize,
+    /// The sample rate it was last started at.
+    rate: f64,
     /// Alive while its processor is, which must be gone before it stops.
     running: std::sync::Weak<()>,
 }
@@ -75,7 +77,7 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, running: std::sync::Weak::new() };
+        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, running: std::sync::Weak::new() };
         p.refresh();
         p
     }
@@ -257,7 +259,7 @@ impl Plugin {
         let p = Processor::new(a, max_frames.max(1) as usize, alive);
         self.keyed = p.keyed();
         self.extra_pairs = p.extra_pairs();
-        (self.channels, self.width) = (channels, p.width());
+        (self.channels, self.width, self.rate) = (channels, p.width(), rate);
         Ok(p)
     }
 
@@ -281,6 +283,11 @@ impl Plugin {
     /// The channels the plugin was last started for.
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// The sample rate it was last started at.
+    pub fn rate(&self) -> f64 {
+        self.rate
     }
 
     /// How many of those channels its main bus took.

@@ -104,6 +104,47 @@ pub fn finish(audio: &mut Vec<f32>, rate: u32, spec: &RenderSpec, together: Opti
     Ok((rate, gain))
 }
 
+/// [`finish`] for `audio` interleaved with `channels` channels, an even count: each pair goes
+/// through it on its own, normalised by one gain from every pair's lefts and rights summed.
+pub fn finish_wide(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &RenderSpec, together: Option<f32>) -> Result<(u32, f32), String> {
+    if channels <= 2 {
+        return finish(audio, rate, spec, together);
+    }
+    let pairs = channels / 2;
+    let mut each: Vec<Vec<f32>> = (0..pairs).map(|p| audio.chunks_exact(channels).flat_map(|f| [f[2 * p], f[2 * p + 1]]).collect()).collect();
+    let gain = match spec.normalise {
+        Some(n) => match together.filter(|_| n.together) {
+            Some(g) => Some(g),
+            None => {
+                let mut folded: Vec<f32> = each.iter().fold(vec![0.0; each[0].len()], |mut acc, p| {
+                    add(&mut acc, p);
+                    acc
+                });
+                fade(&mut folded, rate, spec.fade_in, spec.fade_out);
+                let level = measure(&folded, rate).of(n.measure);
+                let g = if level.is_finite() { n.target - level } else { 0.0 };
+                Some(if n.only_louder { g.min(0.0) } else { g })
+            }
+        },
+        None => None,
+    };
+    let spec = RenderSpec { mono: false, normalise: spec.normalise.map(|n| daw_core::render::Normalise { together: true, ..n }), ..spec.clone() };
+    let mut out = (rate, 0.0);
+    for p in &mut each {
+        out = finish(p, rate, &spec, gain)?;
+    }
+    let frames = each[0].len() / 2;
+    audio.clear();
+    audio.extend((0..frames).flat_map(|i| each.iter().flat_map(move |p| [p[2 * i], p[2 * i + 1]])));
+    Ok(out)
+}
+
+fn add(acc: &mut [f32], x: &[f32]) {
+    for (a, b) in acc.iter_mut().zip(x) {
+        *a += b;
+    }
+}
+
 /// S-curves in from silence and out to it over the first and last seconds given.
 pub fn fade(audio: &mut [f32], rate: u32, fade_in: f64, fade_out: f64) {
     let frames = audio.len() / 2;

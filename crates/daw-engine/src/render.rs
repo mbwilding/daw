@@ -82,7 +82,13 @@ pub fn render(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: 
 
 /// Render from `start` to `end` seconds, and `tail` seconds on for effects to ring out.
 pub fn render_range(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(f32)) -> Vec<f32> {
-    run(project, rate, catalog, clips, span, tail, &[], progress).0
+    run(project, rate, catalog, clips, span, tail, (&[], false), progress).0
+}
+
+/// [`render_range`] with every channel the master carries, interleaved: as many as the
+/// project's master has.
+pub fn render_master(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, progress: impl FnMut(f32)) -> Vec<f32> {
+    run(project, rate, catalog, clips, span, tail, (&[], true), progress).0
 }
 
 /// Render each of `tracks` as it leaves the track, after its effects, fader and pan, in one
@@ -90,13 +96,14 @@ pub fn render_range(project: &Project, rate: u32, catalog: &daw_host::Catalog, c
 /// interleaved stereo lined up with the timeline.
 #[allow(clippy::too_many_arguments)]
 pub fn render_stems(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, span: (f64, f64), tail: f64, tracks: &[TrackId], progress: impl FnMut(f32)) -> Vec<Vec<f32>> {
-    run(project, rate, catalog, clips, span, tail, tracks, progress).1
+    run(project, rate, catalog, clips, span, tail, (tracks, false), progress).1
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, tracks: &[TrackId], mut progress: impl FnMut(f32)) -> (Vec<f32>, Vec<Vec<f32>>) {
+fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, (tracks, wide): (&[TrackId], bool), mut progress: impl FnMut(f32)) -> (Vec<f32>, Vec<Vec<f32>>) {
     let mut project = Project { metronome: false, looping: false, ..daw_core::play::playable(project).into_owned() };
-    project.master.outputs = vec![daw_core::HwOut::new(0)];
+    let channels = if wide { project.master.pairs() as usize * 2 } else { 2 };
+    project.master.outputs = (0..channels as u16 / 2).map(|k| daw_core::HwOut { from: k as u8, ..daw_core::HwOut::new(k) }).collect();
     for t in &mut project.tracks {
         t.output.pairs.clear();
     }
@@ -122,14 +129,14 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     if !tracks.is_empty() {
         processor.capture(tracks.to_vec());
     }
-    let mut out = vec![0.0f32; (frames + skip) * 2];
-    let chunks = out.len().div_ceil(CHUNK * 2).max(1);
+    let mut out = vec![0.0f32; (frames + skip) * channels];
+    let chunks = out.len().div_ceil(CHUNK * channels).max(1);
     let mut at = first;
-    for (k, chunk) in out.chunks_mut(CHUNK * 2).enumerate() {
+    for (k, chunk) in out.chunks_mut(CHUNK * channels).enumerate() {
         if k > 0 {
             at = processor.position();
         }
-        let (a, b) = (at, at + ((chunk.len() / 2) as f64 * fastest).ceil() as i64);
+        let (a, b) = (at, at + ((chunk.len() / channels) as f64 * fastest).ceil() as i64);
         for r in &regions {
             let (x, y) = (a.max(r.start - r.lead()), b.min(r.end));
             if x < y {
@@ -139,7 +146,7 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
         }
         engine.automate_plugins(&project, a as f64 / rate as f64);
         engine.settle_plugins();
-        processor.process(chunk, 2);
+        processor.process(chunk, channels);
         engine.poll();
         progress((k + 1) as f32 / chunks as f32);
     }
@@ -154,7 +161,7 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
             s
         })
         .collect();
-    out.drain(..lead * 2);
-    out.truncate(frames * 2);
+    out.drain(..lead * channels);
+    out.truncate(frames * channels);
     (out, stems)
 }

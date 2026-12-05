@@ -20,6 +20,8 @@ pub struct Lives {
     pub cpu: LiveText,
     pub cpu_bar: Level,
     pub master: Meter,
+    /// The master's pairs past 1/2, when it carries more.
+    pub master_pairs: [Meter; daw_engine::MASTER_CHANNELS / 2 - 1],
     pub spectrum: Vec<Level>,
     pub momentary: LiveText,
     pub short_term: LiveText,
@@ -311,6 +313,7 @@ impl Lives {
             cpu: LiveText::new("0%".to_string()),
             cpu_bar: Level::default(),
             master: Meter::default(),
+            master_pairs: Default::default(),
             spectrum: (0..BANDS).map(|_| Level::default()).collect(),
             momentary: LiveText::new("−∞".to_string()),
             short_term: LiveText::new("−∞".to_string()),
@@ -436,6 +439,14 @@ impl Lives {
         }
         self.master.apply(feed.map(|f| f.master).unwrap_or(silent), dt);
         moving |= self.master.active();
+        for (k, m) in self.master_pairs.iter().enumerate() {
+            let c = 2 * k + 2;
+            let peaks = feed.filter(|f| c < f.master_channels).map_or(silent, |f| [f.master_wide[c], f.master_wide[c + 1]]);
+            if peaks != silent || m.active() {
+                m.apply(peaks, dt);
+                moving |= m.active();
+            }
+        }
         let s = &self.shown;
         if let Some(f) = feed {
             self.show(&self.cpu, &s.cpu, |o| {

@@ -152,6 +152,9 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     if a.master.auto_mode != master.auto_mode {
         out.push(Edit::MasterAutoMode { mode: master.auto_mode });
     }
+    if a.master.channels != master.channels {
+        out.push(Edit::MasterChannels { channels: master.channels });
+    }
     if a.pan_law != *pan_law {
         out.push(Edit::ProjectPanLaw { law: *pan_law });
     }
@@ -622,8 +625,9 @@ mod tests {
         b.tracks[0].channels = 4;
         b.tracks[0].parent_chans = Chans { from: 1, to: 0 };
         b.tracks[0].output.pairs = vec![crate::project::HwOut { from: 1, ..crate::project::HwOut::new(1) }];
-        b.tracks[1].fx.push(FxSlot { key_pair: 2, ..FxSlot::builtin(crate::fx::Builtin::new("Compressor").unwrap()) });
+        b.tracks[1].fx.push(FxSlot { key_pair: 2, oversample: crate::fx::Oversampling::X4, ..FxSlot::builtin(crate::fx::Builtin::new("Compressor").unwrap()) });
         crate::FxSlot::number(&mut b.tracks[1].fx);
+        b.master.channels = 8;
         let edits = diff(&a, &b);
         assert!(edits.iter().all(|e| e.scope() == crate::Scope::Shared), "{edits:?}");
         let mut c = a.clone();

@@ -138,11 +138,15 @@ pub struct FxSlot {
     /// With none, pin 1 takes channel 1 and so on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pins: Option<crate::chans::Pins>,
+    /// How many times the project's rate it runs at, its sound raised before it and brought
+    /// back down after, as REAPER's FX instance oversampling: off, or 2x to 16x.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub oversample: crate::fx::Oversampling,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None, oversample: crate::fx::Oversampling::Off }
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {
@@ -164,6 +168,11 @@ impl FxSlot {
         FxSlot { plugin: Some(plugin), ..Self::empty(name.into(), format) }
     }
 
+    /// How many times the project's rate it runs at: 1, or 2 to 16 when oversampled.
+    pub fn oversample_factor(&self) -> usize {
+        self.oversample.factor().min(MAX_OVERSAMPLE)
+    }
+
     /// Give each slot in a chain without an id, or sharing one, an id of its own.
     pub fn number(chain: &mut [FxSlot]) {
         if chain.iter().enumerate().all(|(k, s)| s.id != 0 && chain[..k].iter().all(|o| o.id != s.id)) {
@@ -180,6 +189,9 @@ impl FxSlot {
         }
     }
 }
+
+/// The most times the project's rate an effect slot runs at.
+pub const MAX_OVERSAMPLE: usize = 16;
 
 /// The bit that marks a [`TrackId`] as naming an item's take effects rather than a track.
 pub const TAKE_CHAIN: u64 = 1 << 62;
@@ -1609,6 +1621,11 @@ pub struct Master {
     /// This person sees the master's automation lanes under its row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_automation: bool,
+    /// How many channels it carries, as REAPER's `MASTER_NCH`: even, from 2 to
+    /// [`crate::chans::MAX_CHANNELS`]. Tracks with no folder land on its pairs by their
+    /// `parent_chans`, and its plugins, meters, outputs and renders take every one.
+    #[serde(default = "crate::chans::stereo", skip_serializing_if = "crate::chans::is_stereo")]
+    pub channels: u8,
 }
 
 impl Master {
@@ -1618,6 +1635,11 @@ impl Master {
         let stage = crate::strip::Stage { db: self.volume_db, pan: self.pan, polarity: self.polarity, ..Default::default() };
         crate::strip::MasterStage { stage, mono: self.mono, mute: self.mute }
     }
+
+    /// How many channel pairs it carries.
+    pub fn pairs(&self) -> u8 {
+        crate::chans::clamp_channels(self.channels) / 2
+    }
 }
 
 fn first_pair() -> Vec<HwOut> {
@@ -1626,7 +1648,7 @@ fn first_pair() -> Vec<HwOut> {
 
 impl Default for Master {
     fn default() -> Self {
-        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false }
+        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, channels: crate::chans::STEREO }
     }
 }
 

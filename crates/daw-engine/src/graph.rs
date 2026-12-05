@@ -164,6 +164,8 @@ pub struct Node {
     pub fx: Vec<(usize, Stage)>,
     /// How much of each effect in `fx` is heard over what it was given, by place.
     pub wet: Box<[f32]>,
+    /// Each effect in `fx` that runs oversampled, by place.
+    pub over: Overs,
     /// How sound runs between them when the chain is drawn as a graph rather than a line.
     pub flow: Option<Box<crate::flow::Flow>>,
     /// The fader, pan and polarity, for automation to move.
@@ -272,9 +274,13 @@ pub struct Mix {
     pub master_mods: Vec<Modulation>,
     /// By track index.
     pub nodes: Vec<NodeMix>,
-    pub master_outs: [Option<[f32; 2]>; OUT_PAIRS],
+    pub master_outs: MasterOuts,
     pub master_flow: Option<Box<[f32]>>,
 }
+
+/// The master's gain to each device output pair and the master's pair it plays there, or none
+/// where it doesn't play.
+pub type MasterOuts = [Option<([f32; 2], usize)>; OUT_PAIRS];
 
 /// Which slots of each chain have a stage, by track index then the master, as last built.
 #[derive(Clone, Default)]
@@ -358,7 +364,7 @@ fn modulations(slots: &[daw_core::FxSlot], before: &[daw_core::FxSlot], rate: f3
         .enumerate()
         .map(|(k, s)| match before.get(k) {
             Some(b) if b.modulation == s.modulation => Modulation::Same,
-            _ => Modulation::New((!s.modulation.is_empty()).then(|| Box::new(daw_dsp::modulate::Modulator::new(&s.modulation, rate)))),
+            _ => Modulation::New((!s.modulation.is_empty()).then(|| Box::new(daw_dsp::modulate::Modulator::new(&s.modulation, rate * s.oversample_factor() as f32)))),
         })
         .collect()
 }
@@ -391,7 +397,7 @@ impl Mix {
         let master_mods = modulations(&project.master.fx, &before.master.fx, rate);
         let master_stage = project.master.strip();
         let master_flow = crate::flow::gains(&project.master.fx, &staged.master);
-        Mix { generation, master: master_stage.gains_at([], 0.0), master_stage, master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), master_mods, nodes, master_outs: master_outs(&project.master.outputs), master_flow }
+        Mix { generation, master: master_stage.gains_at([], 0.0), master_stage, master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), master_mods, nodes, master_outs: master_outs(&project.master.outputs, project.master.pairs() as usize), master_flow }
     }
 
     /// Put these settings into the running graph. Never allocates: replaced modulators stay
@@ -454,7 +460,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.wet == y.wet && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from && a.chans == b.chans) && x.out == y.out && x.out_chans == y.out_chans && x.pins == y.pins && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.wet == y.wet && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from && a.chans == b.chans) && x.out == y.out && x.out_chans == y.out_chans && x.pins == y.pins && x.format == y.format && x.oversample == y.oversample && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -485,6 +491,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
         && chain(&a.master.fx, &b.master.fx)
         && a.master.fx.iter().zip(&b.master.fx).all(|(x, y)| x.instrument == y.instrument)
         && same_pairs(&a.master.outputs, &b.master.outputs)
+        && a.master.channels == b.master.channels
         && a.groups == b.groups
         && a.master.automation == b.master.automation
         && a.tracks.len() == b.tracks.len()
@@ -541,11 +548,12 @@ fn hw_outs(outs: &[daw_core::HwOut]) -> impl Iterator<Item = (usize, [f32; 2], u
     outs.iter().filter(|o| (o.pair as usize) < OUT_PAIRS).map(|o| (o.pair as usize, o.gain(), o.from as usize))
 }
 
-/// The master's gain to each output pair, or none where it doesn't play.
-fn master_outs(outs: &[daw_core::HwOut]) -> [Option<[f32; 2]>; OUT_PAIRS] {
+/// The master's gain to each output pair and the pair of its `pairs` it plays there, or none
+/// where it doesn't play.
+fn master_outs(outs: &[daw_core::HwOut], pairs: usize) -> MasterOuts {
     let mut all = [None; OUT_PAIRS];
-    for (k, g, _) in hw_outs(outs) {
-        all[k] = Some(g);
+    for (k, g, from) in hw_outs(outs).filter(|o| o.2 < pairs) {
+        all[k] = Some((g, from));
     }
     all
 }
@@ -570,7 +578,7 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
     let mut master = 0usize;
     let mut out = vec![0usize; g.nodes.len()];
     for (k, node) in g.nodes.iter_mut().enumerate() {
-        let own = chain_latency(&node.fx, node.flow.as_deref_mut(), latency);
+        let own = chain_latency(&node.fx, &mut node.over, node.flow.as_deref_mut(), latency);
         node.latency = own;
         out[k] = arrive[node.slot] + own;
         match node.parent.filter(|&p| p != node.slot) {
@@ -599,16 +607,45 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
         }
         node.latency = out[k];
     }
-    g.latency = master + chain_latency(&g.master_fx, g.master_flow.as_deref_mut(), latency);
+    g.latency = master + chain_latency(&g.master_fx, &mut g.master_over, g.master_flow.as_deref_mut(), latency);
 }
 
 /// The latency through a chain: the sum of its stages', or the slowest path through its graph,
 /// lining the paths up on the way.
-fn chain_latency(fx: &[(usize, Stage)], flow: Option<&mut crate::flow::Flow>, latency: &mut dyn FnMut(&Stage) -> usize) -> usize {
+/// An oversampled stage's whole delay is made whole frames on the way.
+fn chain_latency(fx: &[(usize, Stage)], over: &mut Overs, flow: Option<&mut crate::flow::Flow>, latency: &mut dyn FnMut(&Stage) -> usize) -> usize {
+    let each = fx.iter().zip(over.iter_mut()).map(|((_, s), o)| {
+        let raw = latency(s);
+        match o {
+            Some(o) => {
+                o.align(raw);
+                o.latency(raw)
+            }
+            None => raw,
+        }
+    });
     match flow {
-        Some(f) => f.align(&fx.iter().map(|(_, s)| latency(s)).collect::<Vec<_>>()),
-        None => fx.iter().map(|(_, s)| latency(s)).sum(),
+        Some(f) => f.align(&each.collect::<Vec<_>>()),
+        None => each.sum(),
     }
+}
+
+/// Make room in each oversampled plugin's stage to bring down its extra output pairs, as many
+/// as `pairs` says its plugin, by instance key, has.
+pub fn extra_outs(g: &mut Graph, pairs: &dyn Fn(u64) -> usize) {
+    let chains = g.nodes.iter_mut().map(|n| (&n.fx, &mut n.over)).chain([(&g.master_fx, &mut g.master_over)]);
+    for (fx, over) in chains {
+        for ((_, s), o) in fx.iter().zip(over.iter_mut()) {
+            if let (Stage::Plugin { key, .. }, Some(o)) = (s, o) {
+                o.set_extra(pairs(*key));
+            }
+        }
+    }
+}
+
+/// A stage's delay in frames at the project's rate, from its own at the rate it runs at.
+pub fn stage_latency(over: Option<&crate::over::Over>, raw: usize) -> usize {
+    over.map_or(raw, |o| o.latency(raw))
 }
 
 /// How many MIDI events a track's plugins can hear in one block.
@@ -775,6 +812,20 @@ fn autos(t: &daw_core::Track, fx: &[(usize, Stage)]) -> Vec<Auto> {
         .collect()
 }
 
+/// Each effect of a chain that runs oversampled, by place.
+pub type Overs = Box<[Option<Box<crate::over::Over>>]>;
+
+/// What runs each stage of a chain on `channels` oversampled, as its slot asks: a plugin over
+/// every pair, the rest over pair 1/2.
+fn overs(slots: &[daw_core::FxSlot], fx: &[(usize, Stage)], channels: usize) -> Overs {
+    fx.iter()
+        .map(|(k, s)| {
+            let pairs = if matches!(s, Stage::Plugin { .. }) { channels / 2 } else { 1 };
+            crate::over::Over::new(slots.get(*k).map_or(1, daw_core::FxSlot::oversample_factor), pairs)
+        })
+        .collect()
+}
+
 /// One effect in a chain.
 #[allow(clippy::large_enum_variant)]
 pub enum Stage {
@@ -802,16 +853,17 @@ pub fn chain(slots: &[daw_core::FxSlot], channels: usize, rate: f64, bpm: f64, c
             Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s, channels)?, from: None })),
             None if s.bypass => None,
             None if s.instrument.is_some() => {
-                let v = Voices::new(s.instrument.as_ref()?, rate as f32, clips);
+                let v = Voices::new(s.instrument.as_ref()?, (rate * s.oversample_factor() as f64) as f32, clips);
                 for c in v.clips().filter(|c| c.is_streamed()) {
                     let _ = c.ensure(0..c.frames());
                 }
                 Some((k, Stage::Instrument(Box::new(v))))
             }
             None => {
-                let mut fx = daw_dsp::Fx::new(s.builtin.as_ref()?, rate as f32, bpm as f32);
+                let high = rate * s.oversample_factor() as f64;
+                let mut fx = daw_dsp::Fx::new(s.builtin.as_ref()?, high as f32, bpm as f32);
                 if let Some(clip) = s.impulse.as_deref().and_then(clips).filter(|c| c.rate as f64 == rate) {
-                    let (id, ir) = impulse(&clip, rate);
+                    let (id, ir) = impulse(&clip, rate, high);
                     fx.set_impulse(id, [&ir[0], &ir[1]]);
                 }
                 if let Some((id, model)) = s.model.as_deref().and_then(crate::models::load) {
@@ -830,22 +882,39 @@ fn wets(slots: &[daw_core::FxSlot], fx: &[(usize, Stage)]) -> Box<[f32]> {
 }
 
 /// An impulse response's channels, up to the longest a convolution plays, and an id for it.
-fn impulse(clip: &Clip, rate: f64) -> (u64, [Vec<f32>; 2]) {
+/// It's resampled to `high` for a convolution that runs oversampled.
+fn impulse(clip: &Clip, rate: f64, high: f64) -> (u64, [Vec<f32>; 2]) {
     let frames = clip.frames().min((daw_dsp::LONGEST_SECS as f64 * rate) as usize);
     let _ = clip.ensure(0..frames);
     let mut both = vec![0.0; frames * 2];
     clip.read(0, &mut both);
+    if high != rate
+        && let Ok(raised) = daw_media::resample_stereo(&both, rate as u32, high as u32)
+    {
+        both = raised;
+    }
     let ir = [0, 1].map(|c| both.iter().skip(c).step_by(2).copied().collect());
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     clip.path.hash(&mut h);
     frames.hash(&mut h);
+    (high as u64).hash(&mut h);
     (h.finish(), ir)
 }
 
-/// Hand running built-in state from `old` to the same slots in `new`.
-pub fn adopt_chain(new: &mut [(usize, Stage)], old: &mut [(usize, Stage)]) {
-    for (k, stage) in new.iter_mut() {
+/// Hand running built-in state from `old` to the same slots in `new`, where they run at the
+/// same rate.
+pub fn adopt_chain((new, new_over): (&mut [(usize, Stage)], &mut Overs), (old, old_over): (&mut [(usize, Stage)], &mut Overs)) {
+    let factor = |o: &Option<Box<crate::over::Over>>| o.as_ref().map_or(1, |o| o.factor());
+    for (i, (k, stage)) in new.iter_mut().enumerate() {
+        let Some(j) = old.iter().position(|(j, _)| j == k) else { continue };
+        let f = new_over.get(i).map_or(1, factor);
+        if old_over.get(j).map_or(1, factor) != f {
+            continue;
+        }
+        if let (Some(Some(n)), Some(Some(o))) = (new_over.get_mut(i), old_over.get_mut(j)) {
+            n.adopt(o);
+        }
         match stage {
             Stage::Builtin(fx) => {
                 if let Some((_, Stage::Builtin(o))) = old.iter_mut().find(|(j, s)| j == k && matches!(s, Stage::Builtin(_))) {
@@ -1038,8 +1107,10 @@ pub struct Graph {
     pub master_fx: Vec<(usize, Stage)>,
     pub master_wet: Box<[f32]>,
     pub master_flow: Option<Box<crate::flow::Flow>>,
-    /// The master's gain to each device output pair, or none where it doesn't play.
-    pub master_outs: [Option<[f32; 2]>; OUT_PAIRS],
+    pub master_over: Overs,
+    pub master_outs: MasterOuts,
+    /// The master's channel pairs past 1/2, which tracks with no folder can land on.
+    pub master_extra: Box<[Buffer]>,
     pub click: ClickSpec,
     /// Frames of plugin latency from the sources to the output, at its longest path.
     pub latency: usize,
@@ -1173,6 +1244,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         rank[i] = k;
     }
     let pairs: Vec<usize> = project.tracks[..count].iter().map(|t| t.pairs() as usize).collect();
+    let master_pairs = project.master.pairs() as usize;
     let hears_midi: std::collections::HashSet<TrackId> = project.tracks.iter().flat_map(|t| t.sends.iter()).filter(|s| !s.mute && s.signal.midi()).map(|s| s.to).collect();
     let mut nodes: Vec<(usize, Node)> = project.tracks[..count]
         .iter()
@@ -1184,8 +1256,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let pc = (t.parent_chans.from as usize, t.parent_chans.to as usize);
             let folder = t.parent.and_then(|p| routing.index(p)).filter(|&p| p < count);
             let parent = folder.filter(|&p| t.parent_send && pc.0 < pairs[slot] && pc.1 < pairs[p]);
-            let to_master = t.parent_send && folder.is_none() && pc.0 < pairs[slot];
-            let parent_chans = (pc.0, if folder.is_some() { pc.1 } else { 0 });
+            let to_master = t.parent_send && folder.is_none() && pc.0 < pairs[slot] && pc.1 < master_pairs;
+            let parent_chans = pc;
             let frames = |secs: f64| (secs * sample_rate).round() as i64;
             let heard = t.heard(project.auto_crossfade);
             let items = heard
@@ -1239,6 +1311,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             });
             let fx = chain(&t.fx, t.pairs() as usize * 2, sample_rate, project.tempo.bpm, clips, plugins);
             let wet = wets(&t.fx, &fx);
+            let over = overs(&t.fx, &fx, t.pairs() as usize * 2);
             let flow = crate::flow::build(&t.fx, &fx, t.pairs() as usize);
             let auto = autos(t, &fx);
             let keys = t
@@ -1277,7 +1350,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -1293,9 +1366,10 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     if midi_sends {
         carry_controllers(&mut nodes);
     }
-    let master_fx = chain(&project.master.fx, 2, sample_rate, project.tempo.bpm, clips, plugins);
+    let master_fx = chain(&project.master.fx, master_pairs * 2, sample_rate, project.tempo.bpm, clips, plugins);
     let master_wet = wets(&project.master.fx, &master_fx);
-    let master_flow = crate::flow::build(&project.master.fx, &master_fx, 1);
+    let master_over = overs(&project.master.fx, &master_fx, master_pairs * 2);
+    let master_flow = crate::flow::build(&project.master.fx, &master_fx, master_pairs);
     let mut cells = 0;
     for n in &mut nodes {
         n.cost = cells;
@@ -1327,7 +1401,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         master_fx,
         master_wet,
         master_flow,
-        master_outs: master_outs(&project.master.outputs),
+        master_over,
+        master_outs: master_outs(&project.master.outputs, master_pairs),
+        master_extra: vec![[0.0; MAX_BLOCK * 2]; master_pairs - 1].into_boxed_slice(),
         click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),
         latency: 0,
         costs: (0..cells).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),

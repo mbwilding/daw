@@ -8,7 +8,7 @@ use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
 use daw_core::flow::{self, From};
-use daw_core::fx::Builtin;
+use daw_core::fx::{Builtin, Oversampling};
 use daw_core::{FxSlot, TrackId};
 use rune_ui::{Color, DragPayload, El, ElementShader, LineCap, Path, PopupItem, PopupMenu, ShaderSpec, Shape, Tx, canvas, col, el, row, text};
 
@@ -261,7 +261,7 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .role("button")
         .label(f.name.clone())
         .help("Click to edit, drag onto a cable to move it there, right click for more")
-        .child(row().gap(6.0).center_y().child(power).child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0)))
+        .child(row().gap(6.0).center_y().child(power).child(text(f.name.clone()).font(BODY).color(if on { TEXT() } else { FAINT() }).truncate().grow(1.0).min_w(0.0)).children(oversample_badge(f)))
         .children(subtitle(s, f).filter(|_| g.tall).map(|t| text(t).font(TINY).color(if on { TEXT_2() } else { GHOST() }).truncate().min_w(0.0)))
         .child(el().grow(1.0))
         .children(g.tall.then_some(meter))
@@ -318,6 +318,8 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
         .item(PopupItem::new("duplicate", "Duplicate beside"))
         .item(PopupItem::new("capture", "Capture as a model…").enabled(!f.plays_notes()))
         .item(PopupItem::new("pins", if f.pins.is_some() { "Pin connector… (routed)" } else { "Pin connector…" }))
+        .submenu(format!("Oversampling ({})", f.oversample.short()), oversample_menu("os", Some(f.oversample)))
+        .submenu("Oversample the whole chain", oversample_menu("os-all", whole(s.chain(owner))))
         .children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable")))
         .separator()
         .item(PopupItem::new("remove", "Remove"));
@@ -333,6 +335,16 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             Some(flow::branch(fx, from, copy))
         }),
         Some("capture") => s.setup_capture(owner, k),
+        Some(v) if v.starts_with("os") => {
+            let Some((all, os)) = picked_oversample(v) else { return };
+            s.change_chain(owner, "Oversampling", Gesture::Step, |fx| {
+                for (i, x) in fx.iter_mut().enumerate() {
+                    if all || i == k {
+                        x.oversample = os;
+                    }
+                }
+            })
+        }
         Some("pins") => s.routing = Some(super::pins::Routing::Pins(k)),
         Some("unmerge") => s.rewire(owner, "Unmerge", |fx| {
             let extra: Vec<From> = flow::sources(fx, k).skip(1).map(|(f, _)| f).collect();
@@ -352,6 +364,28 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
         }
         _ => {}
     });
+}
+
+/// The factor an effect runs at, on its slot, when it's oversampled.
+pub fn oversample_badge(f: &FxSlot) -> Option<El> {
+    (f.oversample != Oversampling::Off).then(|| text(f.oversample.short()).font(TINY).color(AMBER_TEXT()).px(4.0).radius(4.0).border(1.0, AMBER().alpha(0.4)).help(format!("Runs at {} the rate", f.oversample.short())))
+}
+
+/// The factors an effect can run at, each item keyed `{prefix}|{shift}`, with `on` ticked.
+pub fn oversample_menu(prefix: &str, on: Option<Oversampling>) -> PopupMenu {
+    Oversampling::ALL[..=4].iter().enumerate().fold(PopupMenu::new(), |m, (k, o)| m.item(PopupItem::new(format!("{prefix}|{k}"), if *o == Oversampling::Off { "Off" } else { o.short() }).checked(on == Some(*o))))
+}
+
+/// What an [`oversample_menu`] item picked: whether it was for the whole chain, and the factor.
+pub fn picked_oversample(v: &str) -> Option<(bool, Oversampling)> {
+    let (prefix, shift) = v.split_once('|')?;
+    Some((prefix == "os-all", Oversampling::from_shift(shift.parse().ok()?)))
+}
+
+/// The factor every effect in `fx` runs at, when they agree.
+pub fn whole(fx: &[FxSlot]) -> Option<Oversampling> {
+    let first = fx.first()?.oversample;
+    fx.iter().all(|f| f.oversample == first).then_some(first)
 }
 
 trait ChildrenIf {

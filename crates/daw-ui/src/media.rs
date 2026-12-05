@@ -1016,6 +1016,19 @@ impl State {
                         let frames = lanes.iter().map(Vec::len).max().unwrap_or(0);
                         let audio: Vec<f32> = (0..frames).flat_map(|f| lanes.iter().map(move |l| l.get(f).copied().unwrap_or(0.0))).collect();
                         written.push((k, audio, lanes.len() as u16, at, gain));
+                    } else if job.solo.is_none() && job.item.is_none() && spec.mix_channels(&p) > 2 {
+                        let mut out = daw_engine::render_master(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step(x * 0.85));
+                        let (wide, ch) = (p.master.pairs() as usize * 2, spec.mix_channels(&p));
+                        if ch < wide {
+                            out = out.chunks_exact(wide).flat_map(|f| &f[..ch]).copied().collect();
+                        }
+                        match daw_engine::finish::finish_wide(&mut out, ch, rate, &spec, together) {
+                            Ok((at, gain)) => {
+                                together.get_or_insert(gain);
+                                written.push((k, out, ch as u16, at, gain));
+                            }
+                            Err(e) => return tell(fail(e)),
+                        }
                     } else {
                         let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step(x * 0.85));
                         let mono = spec.mono || job.mono_media(&project, &spec, channels_of);

@@ -77,9 +77,9 @@ impl Default for Costs {
 impl Costs {
     /// Lay out the cells of a graph about to be sent, each effect with its latency.
     pub fn of(g: &Graph, latency: &mut dyn FnMut(&Stage) -> usize) -> Costs {
-        let mut fx = |chain: &[(usize, Stage)]| chain.iter().map(|(slot, s)| (*slot, latency(s))).collect::<Vec<_>>();
-        let mut rows: Vec<Row> = g.nodes.iter().map(|n| Row { track: Some(n.track), cell: n.cost, latency: 0, compensation: n.compensation, fx: fx(&n.fx) }).collect();
-        rows.push(Row { track: None, cell: g.master_cost, latency: 0, compensation: 0, fx: fx(&g.master_fx) });
+        let mut fx = |chain: &[(usize, Stage)], over: &crate::graph::Overs| chain.iter().zip(over.iter()).map(|((slot, s), o)| (*slot, crate::graph::stage_latency(o.as_deref(), latency(s)))).collect::<Vec<_>>();
+        let mut rows: Vec<Row> = g.nodes.iter().map(|n| Row { track: Some(n.track), cell: n.cost, latency: 0, compensation: n.compensation, fx: fx(&n.fx, &n.over) }).collect();
+        rows.push(Row { track: None, cell: g.master_cost, latency: 0, compensation: 0, fx: fx(&g.master_fx, &g.master_over) });
         for r in &mut rows {
             r.latency = r.fx.iter().map(|f| f.1).sum();
         }

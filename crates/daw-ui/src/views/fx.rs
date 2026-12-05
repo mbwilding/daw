@@ -441,6 +441,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
                 .center_y()
                 .child(text(f.name.clone()).font(NAME).color(if f.bypass { FAINT() } else { TEXT() }))
                 .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
+                .children(super::blocks::oversample_badge(f))
                 .child(el().grow(1.0))
                 .child(super::fxkit::full_screen_button(s.fx_full));
             col().gap(8.0).child(title).child(plugin_body(s, owner, k, f))

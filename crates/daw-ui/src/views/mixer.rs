@@ -655,7 +655,8 @@ fn insert_list(s: &State, fx: &[FxSlot], owner: &str, id: Option<TrackId>, g: Ge
             .border(1.0, fg(0.07))
             .opacity(if f.bypass { 0.5 } else { 1.0 })
             .child(kit::dot(c, 6.0))
-            .child(text(f.name.clone()).font(SMALL).color(TEXT_2()).truncate())
+            .child(text(f.name.clone()).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
+            .children(super::blocks::oversample_badge(f))
     });
     let add_key = g.key(&format!("insert-add-{}", id.map_or(0, |t| t.0)));
     let add = row()
@@ -794,9 +795,10 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         Some(t) => row().gap(8.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 40.0)).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
         None => row().gap(8.0).center().child(kit::pan_knob(&g.part("pan", &key), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| s.gesture("Pan", pan_edit(id, pan), gst))).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
     };
-    let meter_w = if master { 12.0 } else { 7.0 };
+    let wide = if master { s.project.master.pairs() as usize } else { 1 };
+    let meter_w = if wide > 1 { (24.0 / wide as f32).max(3.0) } else if master { 12.0 } else { 7.0 };
     let meters = el()
-        .child(meter::stereo(m, h, meter_w, 3.0, &palette))
+        .child(row().gap(3.0).child(meter::stereo(m, h, meter_w, if wide > 1 { 1.0 } else { 3.0 }, &palette)).children(s.lives.master_pairs.iter().take(wide - 1).map(|m| meter::stereo(m, h, meter_w, 1.0, &palette))))
         .child(super::strip::clip_light(g.part("clip", &key), m, meter_w * 2.0 + 3.0, id).absolute(0.0, -7.0))
         .on_secondary_press(move |s: &mut State, at, tx| {
             if let Some(id) = id {

@@ -197,7 +197,7 @@ fn exercise(format: Format, apart: bool) {
     let (db, mode, range) = scale(format);
     let path = installed(format, if apart { "-apart" } else { "" });
     let found = daw_host::describe(format, &path).unwrap();
-    assert_eq!(found.len(), if format == Format::Vst2 { 1 } else { 2 }, "{found:?}");
+    assert_eq!(found.len(), match format { Format::Vst2 => 1, Format::Clap => 3, _ => 2 }, "{found:?}");
     let info = &found[0];
     assert_eq!(info.name, "Test Gain");
     assert_eq!(info.format, format);
