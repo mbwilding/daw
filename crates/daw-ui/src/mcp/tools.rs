@@ -86,7 +86,7 @@ fn make() -> Vec<Tool> {
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
         tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx. A built-in's presets, whole or of one band, modulation source or the delay's taps, are loaded and saved with fx_preset; A/B compare is fx_compare.", plugin_params),
-        tool("import_audio", "Add audio, video or image files to the project, on a track or on new tracks. A video's sound plays and its picture shows; an image shows for 5 seconds.", import_audio),
+        tool("import_audio", "Add audio, video, image or MIDI files to the project, on a track or on new tracks. A video's sound plays and its picture shows; an image shows for 5 seconds. A MIDI file's notes keep their beats; as REAPER asks, `midi` says whether to take its tempo map and markers and whether each of its tracks goes on a track of its own (all yes when left out).", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
         tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
@@ -518,6 +518,7 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
             s.try_save(&path)?;
         }
         Ran::Ui(Ui::Open | Ui::SaveAs | Ui::Render) => return Err("this asks for a file: use the file tool with a path".into()),
+        Ran::Ui(Ui::InsertMedia) => return Err("this asks for files: use import_audio with their paths".into()),
         Ran::Ui(Ui::Rename(_)) => return Err("use edit with Rename".into()),
         Ran::Ui(Ui::RenameItem(_)) => return Err("use edit with SetItem, changing the active take's name".into()),
         Ran::Ui(Ui::Float(p)) => s.toggle_float(p, cx.tx.as_deref_mut()),
@@ -1613,6 +1614,9 @@ pub struct Import {
     /// Where the items start, in seconds; the edit cursor if left out.
     #[serde(default)]
     seconds: Option<f64>,
+    /// How MIDI files come in.
+    #[serde(default)]
+    midi: crate::media::MidiOptions,
 }
 
 fn import_audio(s: &mut State, a: Import, _: &mut Ctx) -> Result<Value, String> {
@@ -1620,8 +1624,8 @@ fn import_audio(s: &mut State, a: Import, _: &mut Ctx) -> Result<Value, String> 
     if let Some(p) = a.paths.iter().find(|p| !p.is_file()) {
         return Err(format!("{} isn't a file", p.display()));
     }
-    s.add_media(&a.paths, owner, a.seconds.unwrap_or(s.cursor));
-    Ok(json!({ "loading": s.pending.len(), "notice": s.notice, "note": "images appear at once, other files once their length is known; get_state shows loading_media" }))
+    s.import_media(&a.paths, owner, a.seconds.unwrap_or(s.cursor), Some(a.midi));
+    Ok(json!({ "loading": s.pending.len(), "notice": s.notice, "note": "images and MIDI appear at once, other files once their length is known; get_state shows loading_media" }))
 }
 
 #[derive(Deserialize, JsonSchema, Clone, Copy)]

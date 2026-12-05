@@ -3,14 +3,15 @@
 use crate::app::State;
 use daw_core::{Edit, Item, Rgb, Take, TrackId};
 use daw_media::{Status, is_audio, is_image};
+use daw_midi::smf::is_midi;
 use std::path::{Path, PathBuf};
 
 /// Decoded audio by the path or key the engine asks for it under.
 pub(crate) type Clips = std::collections::HashMap<PathBuf, std::sync::Arc<daw_media::Clip>>;
 
-/// An audio file being dragged from the browser.
+/// Files being dragged from the browser.
 #[derive(Clone, Debug)]
-pub struct MediaDrag(pub PathBuf);
+pub struct MediaDrag(pub Vec<PathBuf>);
 
 /// How readily transients count, from 0 (only the clearest) to 1.
 pub const TRANSIENT_SENSITIVITY: f32 = 0.5;
@@ -20,7 +21,7 @@ pub const IMAGE_SECS: f64 = 5.0;
 
 /// Whether a file can go on the timeline.
 pub fn placeable(path: &Path) -> bool {
-    is_audio(path) || is_image(path)
+    is_audio(path) || is_image(path) || is_midi(path)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,23 +62,66 @@ pub struct Pending {
     pub position: f64,
 }
 
+/// How a MIDI file comes in, as REAPER asks when one is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct MidiOptions {
+    /// Take the file's tempo map and time signatures from where it lands.
+    pub tempo: bool,
+    /// Add the file's markers as project markers.
+    pub markers: bool,
+    /// Put each of the file's tracks (and channels) on a track of its own, rather than all in one item.
+    pub split: bool,
+}
+
+impl Default for MidiOptions {
+    fn default() -> Self {
+        Self { tempo: true, markers: true, split: true }
+    }
+}
+
+/// A MIDI file read and waiting for the import dialog.
+#[derive(Clone, Debug)]
+pub struct MidiImport {
+    pub pending: Pending,
+    pub smf: daw_midi::smf::Smf,
+    pub options: MidiOptions,
+}
+
+impl MidiImport {
+    /// Whether there's anything to ask: a tempo map, markers or more than one track.
+    pub fn asks(&self) -> bool {
+        self.smf.tempo.is_some() || !self.smf.markers.is_empty() || self.smf.parts.len() > 1
+    }
+}
+
 fn stem(path: &Path) -> String {
     path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 impl State {
-    /// Place audio, video and image files at `position`: the first on `track` if given, the
-    /// rest on new tracks. Images go straight on; the others once their length is known, from
-    /// the file's header when it has one.
+    /// Place audio, video, image and MIDI files at `position`: the first on `track` if given,
+    /// the rest on new tracks. Images and MIDI go straight on; the others once their length is
+    /// known, from the file's header when it has one.
     pub fn add_media(&mut self, paths: &[PathBuf], track: Option<TrackId>, position: f64) {
+        self.import_media(paths, track, position, None);
+    }
+
+    /// [`State::add_media`], with MIDI files brought in as `midi` says, or as the MIDI import
+    /// dialog asks when it's `None` and the file has a tempo map, markers or several tracks.
+    pub fn import_media(&mut self, paths: &[PathBuf], track: Option<TrackId>, position: f64, midi: Option<MidiOptions>) {
         let mut first = true;
         for path in paths {
             if !placeable(path) {
-                self.notice = Some(format!("{} isn't an audio, video or image file", path.display()));
+                self.notice = Some(format!("{} isn't an audio, video, image or MIDI file", path.display()));
                 continue;
             }
             let p = Pending { path: path.clone(), track: if first { track } else { None }, position: position.max(0.0) };
             first = false;
+            if is_midi(path) {
+                self.read_midi(p, midi);
+                continue;
+            }
             if is_image(path) {
                 self.place(p, IMAGE_SECS);
                 continue;
@@ -86,6 +130,22 @@ impl State {
             self.pending.push(p);
         }
         self.resolve_pending();
+    }
+
+    /// REAPER's Insert media file: choose files to put at the edit cursor on the selected track.
+    pub fn insert_media(&mut self, tx: &mut rune_ui::Tx) {
+        let all = daw_media::AUDIO_EXTENSIONS.iter().chain(&daw_media::IMAGE_EXTENSIONS).chain(&daw_midi::smf::EXTENSIONS);
+        let options = rune_ui::FileDialogOptions {
+            title: "Insert media files".into(),
+            directory: self.browser.dir.clone(),
+            filters: vec![("Media".into(), all.map(|e| e.to_string()).collect())],
+            ..rune_ui::FileDialogOptions::default()
+        };
+        tx.open_files(options, |s: &mut State, r, _| match r {
+            Ok(Some(paths)) => s.add_media(&paths, s.selected, s.cursor),
+            Ok(None) => {}
+            Err(e) => s.notice = Some(format!("Couldn't show the file dialog: {e}")),
+        });
     }
 
     /// Ask the media pool again for files waiting to be placed, after it was replaced.
@@ -107,23 +167,112 @@ impl State {
 
     fn place(&mut self, p: Pending, length: f64) {
         let item = if is_image(&p.path) { Item::image(&p.path, p.position, length) } else { Item::audio(&p.path, p.position, length) };
-        let mut steps = Vec::new();
-        let track = match p.track.filter(|&id| self.project.track(id).is_some()) {
-            Some(id) => id,
-            None => {
-                let mut t = self.project.new_track();
-                t.name = stem(&p.path);
-                let index = self.selected.and_then(|id| self.project.index_of(id)).map_or(self.project.tracks.len(), |i| i + 1);
-                let id = t.id;
-                steps.push(Edit::InsertTrack { index, track: Box::new(t) });
-                id
+        self.insert_items("Add media", p.track, vec![(stem(&p.path), item)], Vec::new());
+    }
+
+    /// Read a MIDI file and bring it in as `options` say, or ask how when there's a choice.
+    fn read_midi(&mut self, p: Pending, options: Option<MidiOptions>) {
+        let read = std::fs::read(&p.path).map_err(|e| e.to_string()).and_then(|b| daw_midi::smf::read(&b, &stem(&p.path)));
+        let smf = match read {
+            Ok(smf) => smf,
+            Err(e) => {
+                self.notice = Some(format!("Could not load {}: {e}", stem(&p.path)));
+                return;
             }
         };
-        let index = self.project.track(track).map_or(0, |t| t.items.len());
-        steps.push(Edit::InsertItem { track, index, item: Box::new(item) });
-        self.edit("Add media", Edit::Batch(steps));
-        self.selected = Some(track);
-        self.item = Some(ItemRef { track, index });
+        let import = MidiImport { pending: p, smf, options: options.unwrap_or_default() };
+        if options.is_some() || !import.asks() {
+            self.place_midi(import);
+        } else {
+            self.midi_imports.push_back(import);
+        }
+    }
+
+    /// Bring in the MIDI file the import dialog shows, as it's set.
+    pub fn confirm_midi_import(&mut self) {
+        if let Some(import) = self.midi_imports.pop_front() {
+            self.place_midi(import);
+        }
+    }
+
+    /// A MIDI file's tracks as MIDI items, with its tempo map and markers if asked: the first
+    /// item on the pending track if given, each other on a new track named after it.
+    fn place_midi(&mut self, import: MidiImport) {
+        let MidiImport { pending: p, smf, options } = import;
+        let mut steps = Vec::new();
+        let at = self.project.tempo.qn_at(p.position);
+        let tempo = match smf.tempo.as_ref().filter(|_| options.tempo) {
+            Some(file) => {
+                let tempo = daw_midi::smf::splice_tempo(&self.project.tempo, at, file);
+                steps.push(Edit::SetTempo { tempo: Box::new(tempo.clone()) });
+                tempo
+            }
+            None => self.project.tempo.clone(),
+        };
+        let at = tempo.qn_at(p.position);
+        let length = tempo.secs_at(at + smf.length) - p.position;
+        if options.markers && !smf.markers.is_empty() {
+            let mut markers = self.project.markers.clone();
+            markers.extend(smf.markers.iter().map(|(qn, name)| daw_core::Marker { position: tempo.secs_at(at + qn), name: name.clone() }));
+            markers.sort_by(|a, b| a.position.total_cmp(&b.position));
+            steps.push(Edit::SetMarkers { markers });
+        }
+        let mut parts = smf.parts;
+        if !options.split && parts.len() > 1 {
+            let mut all = parts.remove(0);
+            for part in parts.drain(..) {
+                all.notes.extend(part.notes);
+                all.cc.extend(part.cc);
+            }
+            all.notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+            all.cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            all.name = stem(&p.path);
+            parts.push(all);
+        }
+        let items = parts
+            .into_iter()
+            .map(|part| {
+                let mut item = Item::midi(p.position, length, part.notes);
+                if let Some(take) = item.takes.first_mut() {
+                    take.name.clone_from(&part.name);
+                    if let daw_core::Source::Midi { cc, .. } = &mut take.source {
+                        *cc = part.cc;
+                    }
+                }
+                (part.name, item)
+            })
+            .collect();
+        self.insert_items("Add MIDI file", p.track, items, steps);
+    }
+
+    /// Put `items` in as one undo step after `steps`: the first on `track` if it's there, each
+    /// other on a new track with its name, after the selected track. Selects the last.
+    fn insert_items(&mut self, label: &str, track: Option<TrackId>, items: Vec<(String, Item)>, mut steps: Vec<Edit>) {
+        let mut at = self.selected.and_then(|id| self.project.index_of(id)).map_or(self.project.tracks.len(), |i| i + 1);
+        let mut on = track.filter(|&id| self.project.track(id).is_some());
+        let mut last = None;
+        let mut added = 0;
+        for (name, item) in items {
+            let (track, index) = match on.take() {
+                Some(id) => (id, self.project.track(id).map_or(0, |t| t.items.len())),
+                None => {
+                    let mut t = self.project.new_track();
+                    t.name = name;
+                    t.color = daw_core::PALETTE[(self.project.tracks.len() + added) % daw_core::PALETTE.len()];
+                    let id = t.id;
+                    steps.push(Edit::InsertTrack { index: at, track: Box::new(t) });
+                    at += 1;
+                    added += 1;
+                    (id, 0)
+                }
+            };
+            steps.push(Edit::InsertItem { track, index, item: Box::new(item) });
+            last = Some(ItemRef { track, index });
+        }
+        let Some(last) = last else { return };
+        self.edit(label, Edit::Batch(steps));
+        self.selected = Some(last.track);
+        self.item = Some(last);
     }
 
     pub fn item(&self, r: ItemRef) -> Option<&Item> {

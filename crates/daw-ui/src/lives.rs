@@ -95,6 +95,8 @@ pub struct Lives {
     pub fx_dot: Live<[f32; 2]>,
     pub fx_graph: Cell<[f32; 3]>,
     pub view: Cell<f64>,
+    /// How far the track list is scrolled down, in points.
+    pub rows_y: Live<f32>,
     /// For background shaders: the master level, its balance, the position in beats and 1
     /// while playing.
     pub pulse: Live<[f32; 4]>,
@@ -315,6 +317,7 @@ impl Lives {
             peak: LiveText::new("−∞".to_string()),
             correlation: LiveText::new("+0.00".to_string()),
             lane_width: Cell::new(920.0),
+            rows_y: Live::new(0.0),
             work_h: Cell::new(f32::MAX),
             piano_size: Cell::new([900.0, 160.0]),
             spectrum_size: Cell::new([900.0, 150.0]),

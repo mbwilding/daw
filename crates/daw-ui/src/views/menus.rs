@@ -182,7 +182,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("zoom-in", "Zoom in")))
             .item(keyed(s, item("zoom-out", "Zoom out")))
             .item(keyed(s, item("zoom-fit", "Zoom to project"))),
-        "Insert" => PopupMenu::new().item(keyed(s, item("add-track", "New track"))).item(keyed(s, item("add-marker", "Marker at playhead"))).item(keyed(s, item("add-region", "Region from time selection")).enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
+        "Insert" => PopupMenu::new().item(keyed(s, item("insert-media", "Media file…"))).item(keyed(s, item("add-track", "New track"))).item(keyed(s, item("add-marker", "Marker at playhead"))).item(keyed(s, item("add-region", "Region from time selection")).enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
             .item(item("new-midi", "MIDI item")),
         "Track" => PopupMenu::new()
             .item(item("track-new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item" }).enabled(has))
@@ -321,6 +321,7 @@ pub enum Cmd {
     About,
     CrashReports,
     Actions,
+    InsertMedia,
     RescanPlugins,
     PluginPictures,
     Split,
@@ -482,6 +483,7 @@ impl Cmd {
             "clear-selection" => Cmd::ClearSelection,
             "add-marker" => Cmd::AddMarker,
             "add-region" => Cmd::AddRegion,
+            "insert-media" => Cmd::InsertMedia,
             "new-midi" | "track-new-midi" => Cmd::NewMidi,
             "arrange" => Cmd::Screen(Screen::Arrange),
             "mixer" => Cmd::Screen(Screen::Mixer),
@@ -658,6 +660,7 @@ pub enum Ui {
     /// Open the crash reports folder in the system's file manager.
     CrashReports,
     Actions,
+    InsertMedia,
     /// Open the colours file in use in the system's editor.
     PaletteFile,
     /// Open the folder of colours files.
@@ -686,6 +689,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::New => s.new_project(),
         Cmd::Example => s.replace_project(daw_core::example::song(), None),
         Cmd::Open => return Ran::Ui(Ui::Open),
+        Cmd::InsertMedia => return Ran::Ui(Ui::InsertMedia),
         Cmd::Save if s.path.is_none() => return Ran::Ui(Ui::SaveAs),
         Cmd::Save => return Ran::Ui(Ui::Save),
         Cmd::SaveAs => return Ran::Ui(Ui::SaveAs),
@@ -1066,6 +1070,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         }
         Ui::LayoutReset => s.reset_layout(Some(tx)),
         Ui::Actions => s.open_actions(tx),
+        Ui::InsertMedia => s.insert_media(tx),
         Ui::Collaborate(join) => s.open_collab(join, tx),
         Ui::CopyText(text) => tx.copy(text),
         Ui::PaletteFile => {

@@ -31,6 +31,7 @@ pub mod instances;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;
+pub mod midiimport;
 pub mod instrument;
 pub mod limiter;
 pub mod matrix;
@@ -207,6 +208,7 @@ impl State {
             || self.actions.is_some()
             || self.custom.is_some()
             || self.collab_dialog.is_some()
+            || !self.midi_imports.is_empty()
     }
 
     /// Options for choosing an audio file, starting in the browser's folder.
@@ -390,6 +392,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.collab_dialog {
         root = root.child(collab::view(s, d));
+    }
+    if let Some(m) = s.midi_imports.front() {
+        root = root.child(midiimport::view(m));
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));

@@ -15,7 +15,8 @@ use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, MagnifyEvent,
 
 pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 48.0;
-const ROW_H: f32 = 76.0;
+pub const ROW_H: f32 = 76.0;
+const ACROSS_H: f32 = 12.0;
 /// How tall a track header's volume fader is.
 pub(super) const FADER_ROW_H: f32 = 12.0;
 pub(super) const READOUT_W: f32 = 36.0;
@@ -92,7 +93,7 @@ fn exact(e: El) -> El {
 }
 
 fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
-    let handled = s.wheel(e.x, e.dx, e.dy, ruler, e.mods.cmd || e.mods.ctrl, e.mods.shift);
+    let handled = s.wheel(e.x, crate::app::Wheel::of(e.dx, e.dy, e.mods, e.precise, ruler), tx);
     if handled {
         tx.instant();
     }
@@ -100,7 +101,12 @@ fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
 }
 
 fn magnify(s: &mut State, e: MagnifyEvent, tx: &mut Tx) -> bool {
-    s.zoom(1.0 / (1.0 + e.delta).max(0.1), e.x);
+    match crate::app::Wheel::of_ctrl_notch(e.delta, tx.mods().alt).filter(|_| e.wheel) {
+        Some(w) => {
+            s.wheel(e.x, w, tx);
+        }
+        None => s.zoom(1.0 / (1.0 + e.delta).max(0.1), e.x),
+    }
     tx.instant();
     true
 }
@@ -1459,9 +1465,9 @@ fn hover(s: &mut State, track: Option<TrackId>, h: &PayloadHover, x_offset: f32)
         (PayloadHoverPhase::Leave, _) | (_, None) => None,
         (_, Some(pt)) => Some((track, secs_at(s, pt.x - x_offset))),
     };
-    s.drop_file = s.drop_hover.and(h.downcast_ref::<MediaDrag>()).map(|m| m.0.clone());
+    s.drop_file = s.drop_hover.and(h.downcast_ref::<MediaDrag>()).and_then(|m| m.0.first().cloned());
     if let Some(path) = &s.drop_file
-        && !daw_media::is_image(path)
+        && daw_media::is_audio(path)
     {
         s.media.request(path);
     }
@@ -1503,17 +1509,18 @@ fn badge(what: &str, pct: Option<f32>, x: f32) -> El {
 fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f32, y: f32, row_h: f32) -> El {
     let wave_h = row_h - 10.0 - 18.0;
     let image = daw_media::is_image(path);
+    let audio = daw_media::is_audio(path);
     let known = if image { Some(crate::media::IMAGE_SECS) } else { s.media.length(path) };
     let length = known.unwrap_or(2.0);
-    let clip = if image { None } else { s.media.get(path) };
-    let loading = !image && clip.is_none();
+    let clip = if audio { s.media.get(path) } else { None };
+    let loading = audio && clip.is_none();
     let item = if image { Item::image(path, at, length) } else { Item::audio(path, at, length) };
     let (x, w) = (pos_x(s, at), len_w(s, length).max(if known.is_some() { 6.0 } else { 120.0 }));
     let lane = s.lives.lane_width.get();
     let (a, b) = ((-x).clamp(0.0, w), (lane - x).clamp(0.0, w));
     let thumbs = (image || daw_media::is_video(path)).then(|| s.thumbs.get(path)).flatten().map(|strip| thumbnails(&strip, &item, w, (a, b), wave_h, if image { 0.9 } else { 0.5 }));
     let channels = clip.as_ref().map_or(1, |c| c.source_channels);
-    let partial = if image || clip.is_some() { None } else { s.media.partial(path) };
+    let partial = if !audio || clip.is_some() { None } else { s.media.partial(path) };
     let peaks = clip.as_ref().map(|c| (&c.peaks, c.rate)).or(partial.as_ref().map(|(p, rate)| (&**p, *rate))).filter(|_| !image && b - a >= 1.0);
     let wave = peaks.map(|(peaks, rate)| {
         let span = (a as f64 / w as f64, b as f64 / w as f64);
@@ -1692,7 +1699,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     .on_payload_drop_as(move |s: &mut State, m: &MediaDrag, pt: PointerEvent, _| {
         s.drop_hover = None;
         let at = secs_at(s, pt.x);
-        s.add_media(std::slice::from_ref(&m.0), Some(id), at);
+        s.add_media(&m.0, Some(id), at);
     })
     .on_payload_hover(move |s: &mut State, h: &PayloadHover, _| hover(s, Some(id), h, 0.0))
     .on_drop_files(move |s: &mut State, files, tx| {
@@ -1885,7 +1892,7 @@ pub fn view(s: &State, height: f32) -> El {
             s.device_hover = None;
             if let Some(m) = p.downcast_ref::<MediaDrag>() {
                 let at = secs_at(s, pt.x - PANEL_W);
-                s.add_media(std::slice::from_ref(&m.0), None, at);
+                s.add_media(&m.0, None, at);
             } else if let Some(d) = p.downcast_ref::<DeviceDrag>() {
                 s.drop_device(Target::NewTrack, &d.0);
             }
@@ -1902,30 +1909,21 @@ pub fn view(s: &State, height: f32) -> El {
             s.add_media(files, None, at);
         })
         .accepts_files(crate::media::placeable);
-    let new_track_hint = matches!(s.drop_hover, Some((None, _))) || s.device_hover == Some(Target::NewTrack);
+    let new_track = matches!(s.drop_hover, Some((None, _)));
+    let device_new = s.device_hover == Some(Target::NewTrack);
     let tail = if p.tracks.is_empty() {
         tail.child(
             row().w_full().h_full().child(el().w(PANEL_W)).child(
                 kit::empty_state(icon::WAVE, "No tracks yet", "Double click here or press Ctrl+T to add one.").child(kit::text_button("first-track", "Add track", Some(CYAN())).on_press(|s: &mut State| s.add_track())),
             ),
         )
-    } else if new_track_hint {
-        tail.child(
-            row()
-                .absolute(PANEL_W + 12.0, 12.0)
-                .h(28.0)
-                .px(12.0)
-                .center_y()
-                .radius(8.0)
-                .fill(CYAN().alpha(0.12))
-                .border(1.0, CYAN().alpha(0.5))
-                .child(text("Drop to add a new track").font(SMALL).color(CYAN_TEXT())),
-        )
-        .children(s.drop_hover.zip(s.drop_file.as_ref()).map(|((_, at), path)| drop_ghost(s, "drop-ghost", path, at, PANEL_W, 48.0, ROW_H)))
     } else {
         tail
     };
-    let below = if new_track_hint { 48.0 + ROW_H } else { 12.0 };
+    let below = 12.0;
+    let tail = tail
+        .children(new_track.then(|| s.drop_hover.zip(s.drop_file.as_ref()).map(|((_, at), path)| drop_ghost(s, "drop-ghost", path, at, PANEL_W, below, ROW_H))).flatten())
+        .children(device_new.then(|| exact(el().key("device-new-track").absolute(PANEL_W, below).w_full().h(ROW_H - 10.0).radius(7.0).fill(CYAN().alpha(0.08)).border(1.0, CYAN().alpha(0.5)))));
     let tail = tail.children(s.pending.iter().filter(|p| p.track.is_none()).enumerate().map(|(k, p)| drop_ghost(s, &format!("pending-new-{k}"), &p.path, p.position, PANEL_W, below + k as f32 * ROW_H, ROW_H)));
     let ghost = s.float().filter(|f| f.from == super::DragFrom::Arrange).and_then(|f| {
         let t = routing.track(f.id)?;
@@ -1952,7 +1950,20 @@ pub fn view(s: &State, height: f32) -> El {
         move |_: &State, i| format!("row-{}", keys[i].0).into(),
         move |s: &State, i| s.project.tracks.get(infos[i].index).filter(|t| t.id == ids[i]).map_or_else(el, |t| track_row(s, t, &ids, &infos[i], (*dragged).as_ref())),
     ).virtual_rows_version(&version[..]);
-    let rows = col().key("rows").w_full().grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(tracks).child(tail).children(ghost);
+    let rows_y = s.lives.rows_y.clone();
+    let rows = col()
+        .key("rows")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(rune_ui::ScrollSpec::default())
+        .on_scroll_offset(move |at| {
+            rows_y.set(at.offset[1]);
+        })
+        .child(tracks)
+        .child(tail)
+        .children(ghost);
+    let rows = rune_kit::ScrollBar::scroll_bar_styled(rows, rune_kit::ScrollBarStyle::native(fg(0.22), fg(0.4)).always_visible());
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
@@ -2010,7 +2021,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .child(el().absolute(0.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
                 .child(el().absolute(x1 - x0 - 1.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
         }))
-        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(master_row).children(tempo_lane).child(rows))
+        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(master_row).children(tempo_lane).child(rows).child(across_bar(s, width)))
         .children((0..p.markers.len()).filter_map(|i| {
             let x = pos_x(s, marker_at(s, i));
             (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, HEADER_H).size(1.0, grid_h).fill(REC().alpha(0.4))))
@@ -2018,6 +2029,51 @@ pub fn view(s: &State, height: f32) -> El {
         .children((cursor_x >= PANEL_W).then(|| exact(el().key("edit-cursor").absolute(cursor_x, HEADER_H).size(1.0, grid_h).fill(fg(0.22)))))
         .children(others(s, width, grid_h))
         .child(playhead)
+}
+
+/// How long the timeline's scroll range is in bars: the project with room after it, or what's shown.
+fn span_bars(s: &State) -> f64 {
+    let end = s.project.tempo.to_bars(s.project.end()) * 1.1 + 4.0;
+    end.max(s.view + s.bars as f64)
+}
+
+/// The scroll bar along the bottom of the timeline: drag the thumb, or press beside it to jump.
+fn across_bar(s: &State, width: f32) -> El {
+    let span = span_bars(s);
+    let w = ((s.bars as f64 / span) as f32 * width).clamp(24.0, width);
+    let x = ((s.view / span) as f32 * width).clamp(0.0, width - w);
+    let held = s.across_drag.is_some();
+    row().key("across-bar").w_full().h(ACROSS_H).child(el().w(PANEL_W)).child(
+        el().key("across-track")
+            .w(width)
+            .h_full()
+            .role("scrollbar")
+            .label("Scroll the timeline")
+            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                let span = span_bars(s);
+                let per_point = span / width.max(1.0) as f64;
+                match d.phase {
+                    Phase::Down => {
+                        let thumb = (s.view / span) as f32 * width;
+                        let w = (s.bars as f64 / span) as f32 * width;
+                        if !(thumb..=thumb + w.max(24.0)).contains(&d.x) {
+                            s.view = (d.x as f64 * per_point - s.bars as f64 / 2.0).max(0.0);
+                            s.scroll(0.0);
+                        }
+                        s.across_drag = Some(s.view);
+                    }
+                    Phase::Move => {
+                        if let Some(from) = s.across_drag {
+                            s.view = (from + d.dx as f64 * per_point).max(0.0);
+                            s.scroll(0.0);
+                        }
+                    }
+                    Phase::Up => s.across_drag = None,
+                }
+                tx.instant();
+            })
+            .child(exact(el().key("across-thumb").absolute(x, 3.0).size(w, ACROSS_H - 6.0).radius(4.0).fill(fg(if held { 0.4 } else { 0.22 })).hover_fill(fg(0.4)))),
+    )
 }
 
 /// Where everyone else in the session is playing, as a line in their colour with their name.

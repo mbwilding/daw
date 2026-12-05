@@ -1,6 +1,8 @@
 //! MIDI item operations: scales and chords, quantise and transpose, and turning played or
 //! recorded messages into notes.
 
+pub mod smf;
+
 use daw_core::expression::PITCH_RANGE;
 use daw_core::{Cc, Expr, ExprPoint, Note, NoteExpression};
 

@@ -1,11 +1,11 @@
-//! The browser: folders of audio and projects on disk, the effects and instruments, and a
+//! The browser: folders of media and projects on disk, the effects and instruments, and a
 //! search across all of them.
 
 use crate::app::State;
 use crate::kit::{self, card, caption, icon, stat};
 use crate::theme::*;
 use super::devices;
-use rune_ui::{El, TextEdit, Tx, col, row, text};
+use rune_ui::{DragPayload, El, Mods, TextEdit, Tx, col, row, text};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -46,13 +46,20 @@ impl Entry {
 pub struct Browser {
     pub dir: Option<PathBuf>,
     pub entries: Vec<Entry>,
+    /// The file last clicked.
     pub selected: Option<PathBuf>,
+    /// Every file chosen, by clicking or with Ctrl and Shift.
+    pub picked: HashSet<PathBuf>,
+    /// Where a Shift click's run starts.
+    anchor: Option<PathBuf>,
+    /// Bumped whenever `picked` changes.
+    picks: u64,
     pub search: TextEdit,
     pub error: Option<String>,
     pub tab: Tab,
     /// The effect or instrument last clicked.
     pub device: Option<devices::Kind>,
-    /// Every audio file and project under the places, found in the background.
+    /// Every media file and project under the places, found in the background.
     pub index: Option<Arc<Vec<Entry>>>,
     indexing: Option<Receiver<Vec<Entry>>>,
     /// Bumped whenever `entries` changes, so what's drawn from them can be kept.
@@ -89,7 +96,7 @@ impl FoundKey {
     }
 }
 
-/// Audio files and projects under `roots`, skipping hidden folders and ones full of other
+/// Media files and projects under `roots`, skipping hidden folders and ones full of other
 /// things.
 pub fn index(roots: &[PathBuf]) -> Vec<Entry> {
     let mut out = Vec::new();
@@ -235,12 +242,12 @@ fn listable(path: &Path, dir: bool) -> bool {
     if dir {
         return true;
     }
-    daw_media::is_audio(path) || daw_media::is_image(path) || path.extension().is_some_and(|e| e == daw_core::file::EXTENSION)
+    crate::media::placeable(path) || path.extension().is_some_and(|e| e == daw_core::file::EXTENSION)
 }
 
 impl Browser {
     pub fn new() -> Self {
-        let mut b = Self { dir: None, entries: Vec::new(), selected: None, search: TextEdit::new(""), error: None, tab: Tab::Media, device: None, index: None, indexing: None, generation: 0, cache: RefCell::default() };
+        let mut b = Self { dir: None, entries: Vec::new(), selected: None, picked: HashSet::new(), anchor: None, picks: 0, search: TextEdit::new(""), error: None, tab: Tab::Media, device: None, index: None, indexing: None, generation: 0, cache: RefCell::default() };
         if let Some((_, p)) = places().into_iter().next() {
             b.go(p);
         }
@@ -249,6 +256,9 @@ impl Browser {
 
     pub fn go(&mut self, dir: PathBuf) {
         self.generation += 1;
+        self.picked.clear();
+        self.anchor = None;
+        self.picks += 1;
         self.entries.clear();
         self.error = None;
         match std::fs::read_dir(&dir) {
@@ -267,6 +277,61 @@ impl Browser {
             Err(e) => self.error = Some(e.to_string()),
         }
         self.dir = Some(dir);
+    }
+
+    /// What the list shows now: the search's media, or this folder.
+    fn with_shown<R>(&self, f: impl FnOnce(&[Entry]) -> R) -> R {
+        if !self.search.text.trim().is_empty()
+            && let Some((_, found)) = &self.cache.borrow().found
+        {
+            return f(&found.media);
+        }
+        f(&self.entries)
+    }
+
+    /// A click on the file at `path`: alone it chooses just that file, Ctrl or Cmd adds or
+    /// takes it away, and Shift chooses the run from the last click to it.
+    pub fn click(&mut self, path: &Path, mods: Mods) {
+        self.picks += 1;
+        self.selected = Some(path.to_path_buf());
+        let run = self.anchor.as_deref().filter(|_| mods.shift).and_then(|from| {
+            self.with_shown(|es| {
+                let a = es.iter().position(|e| e.path == from)?;
+                let b = es.iter().position(|e| e.path == path)?;
+                Some(es[a.min(b)..=a.max(b)].iter().filter(|e| !e.dir).map(|e| e.path.clone()).collect::<Vec<_>>())
+            })
+        });
+        let toggle = mods.cmd || mods.ctrl;
+        if let Some(run) = run {
+            if !toggle {
+                self.picked.clear();
+            }
+            self.picked.extend(run);
+            return;
+        }
+        self.anchor = Some(path.to_path_buf());
+        if !toggle {
+            self.picked.clear();
+            self.picked.insert(path.to_path_buf());
+        } else if !self.picked.remove(path) {
+            self.picked.insert(path.to_path_buf());
+        }
+    }
+
+    /// The chosen files that can go on the timeline, in the order the list shows them.
+    pub fn chosen_media(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self.with_shown(|es| es.iter().filter(|e| self.picked.contains(&e.path)).map(|e| e.path.clone()).collect());
+        if out.len() < self.picked.len() {
+            let rest: Vec<PathBuf> = self.picked.iter().filter(|p| !out.contains(p)).cloned().collect();
+            out.extend(rest);
+        }
+        out.retain(|p| crate::media::placeable(p));
+        out
+    }
+
+    /// What dragging the file at `path` carries: every chosen file when it's one of them.
+    fn dragged(&self, path: &Path) -> Vec<PathBuf> {
+        if self.picked.contains(path) && self.picked.len() > 1 { self.chosen_media() } else { vec![path.to_path_buf()] }
     }
 
     fn wants_index(&self) -> bool {
@@ -405,17 +470,20 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
     let dir = e.dir;
     let is_project = !dir && path.extension().is_some_and(|x| x == daw_core::file::EXTENSION);
     let image = daw_media::is_image(&path);
+    let midi = daw_midi::smf::is_midi(&path);
     let (glyph, color) = if dir {
         (icon::FOLDER, hex(0x5B8CFF))
     } else if is_project {
         (icon::FILE, CYAN())
     } else if image {
         (icon::IMAGE, TEAL())
+    } else if midi {
+        (icon::PIANO, VIOLET())
     } else {
         (icon::WAVE, ORANGE())
     };
     let open = path.clone();
-    let audio = !dir && !is_project;
+    let media = !dir && !is_project;
     let mut r = row()
         .key(format!("entry-{}", e.path.display()))
         .h(if dir { 32.0 } else { 44.0 })
@@ -428,21 +496,22 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
         .hover_fill(fg(0.04))
         .role("button")
         .label(e.name.clone())
-        .on_press(move |s: &mut State| {
+        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             if dir {
                 s.browser.go(path.clone());
-            } else {
-                s.browser.selected = Some(path.clone());
-                if audio && !image {
-                    let stop = s.previewing(&path);
-                    s.preview((!stop).then(|| path.clone()));
-                }
+                return;
+            }
+            let mods = tx.mods();
+            s.browser.click(&path, mods);
+            if media && !image && !midi && !(mods.shift || mods.cmd || mods.ctrl) {
+                let stop = s.previewing(&path);
+                s.preview((!stop).then(|| path.clone()));
             }
         })
         .on_double_press(move |s: &mut State| {
             if is_project {
                 s.open_path(&open);
-            } else if audio {
+            } else if media {
                 s.preview(None);
                 let (track, at) = (s.selected, s.cursor);
                 s.add_media(std::slice::from_ref(&open), track, at);
@@ -459,8 +528,17 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
                 .children((!dir && show_dir).then(|| text(e.path.parent().map(|p| p.display().to_string()).unwrap_or_default()).font(SUB).color(FAINT()).truncate())),
         )
         .children(playing.then(|| text("▶").font(SMALL).color(CYAN())));
-    if audio {
-        r = r.drag_payload(crate::media::MediaDrag(e.path.clone())).drag_preview_label(e.name.clone());
+    if media {
+        let from = e.path.clone();
+        let shown = e.path.clone();
+        let name = e.name.clone();
+        r = r
+            .draggable(move |s: &State| Some(DragPayload::new(crate::media::MediaDrag(s.browser.dragged(&from)))))
+            .drag_preview(move |s: &State| {
+                let n = s.browser.dragged(&shown).len();
+                let label = if n > 1 { format!("{n} files") } else { name.clone() };
+                row().h(28.0).px(12.0).center_y().radius(8.0).fill(PANEL()).border(1.0, CYAN().alpha(0.5)).child(text(label).font(BODY).color(TEXT()))
+            });
     }
     r
 }
@@ -501,7 +579,7 @@ fn searching(b: &Browser) -> Option<El> {
 fn results(s: &State, q: &str) -> El {
     let b = &s.browser;
     let found = b.found(s, q);
-    let rows = |es: &[Entry]| es.iter().map(|e| entry_row(e, b.selected.as_ref() == Some(&e.path), s.previewing(&e.path), true)).collect::<Vec<_>>();
+    let rows = |es: &[Entry]| es.iter().map(|e| entry_row(e, b.picked.contains(&e.path), s.previewing(&e.path), true)).collect::<Vec<_>>();
     let sounds = section("Sounds", rows(&found.media));
     let plugins = section("Effects and instruments", found.devices.iter().map(|d| devices::row_el(s, d)).collect());
     let projects = section("Projects", rows(&found.projects));
@@ -531,7 +609,7 @@ fn plugins(s: &State) -> El {
 
 fn projects(s: &State) -> El {
     let b = &s.browser;
-    let row_for = |e: &Entry| entry_row(e, b.selected.as_ref() == Some(&e.path), false, true);
+    let row_for = |e: &Entry| entry_row(e, b.picked.contains(&e.path), false, true);
     let recent = b.recent(&s.settings.recent);
     let found: Vec<El> = b.projects().iter().filter(|e| !recent.iter().any(|r| r.path == e.path)).map(row_for).collect();
     let recent: Vec<El> = recent.iter().map(row_for).collect();
@@ -588,12 +666,11 @@ pub fn view(s: &State) -> El {
     let body = if let Some(err) = &b.error {
         kit::empty_state(icon::FOLDER, "Can't read this folder", err)
     } else if b.entries.is_empty() {
-        kit::empty_state(icon::WAVE, "No audio here", "Audio files and projects in this folder show up here.")
+        kit::empty_state(icon::WAVE, "No media here", "Audio, video, image and MIDI files and projects in this folder show up here.")
     } else {
-        let selected = b.selected.as_ref().and_then(|p| b.entries.iter().position(|e| &e.path == p));
         let playing = b.entries.iter().position(|e| s.previewing(&e.path));
-        crate::theme::memo("browser-entries", (b.generation, selected, playing), || {
-            col().gap(2.0).children(b.entries.iter().enumerate().map(|(k, e)| entry_row(e, selected == Some(k), playing == Some(k), false)))
+        crate::theme::memo("browser-entries", (b.generation, b.picks, playing), || {
+            col().gap(2.0).children(b.entries.iter().enumerate().map(|(k, e)| entry_row(e, b.picked.contains(&e.path), playing == Some(k), false)))
         })
     };
     let mut panel = panel
@@ -609,7 +686,7 @@ pub fn view(s: &State) -> El {
                 .padding(12.0)
                 .child(text(sel.name.clone()).font(NAME).color(TEXT()).truncate())
                 .child(row().gap(18.0).child(stat("Format", text(ext).font(MONO).color(TEXT_2()))).child(stat("Size", text(size_text(sel.size)).font(MONO).color(TEXT_2()))))
-                .child(text("Click to preview. Drag onto a track, or double click to add at the edit cursor.").font(SUB).color(FAINT()).wrap()),
+                .child(text("Click to preview, Ctrl or Shift click to choose several. Drag onto a track, or double click to add at the edit cursor.").font(SUB).color(FAINT()).wrap()),
         );
     }
     panel

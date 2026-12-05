@@ -7,3 +7,4 @@ license.workspace = true
 
 [dependencies]
 daw-core.workspace = true
+midly = { version = "0.5", default-features = false, features = ["std"] }

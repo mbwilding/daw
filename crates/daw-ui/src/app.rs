@@ -190,6 +190,8 @@ pub struct State {
     /// The shared session this window is in, hosting or joined.
     pub collab: Option<crate::collab::Collab>,
     pub collab_dialog: Option<crate::views::collab::Dialog>,
+    /// MIDI files waiting for the import dialog, the first showing.
+    pub midi_imports: std::collections::VecDeque<crate::media::MidiImport>,
     /// The custom action being made or changed.
     pub custom: Option<crate::views::actions::Custom>,
     /// How many custom actions are running inside one another.
@@ -251,6 +253,8 @@ pub struct State {
     pub drop_hover: Option<(Option<TrackId>, f64)>,
     /// The file being dragged from the browser, for its ghost on the timeline.
     pub drop_file: Option<std::path::PathBuf>,
+    /// Where the timeline was scrolled to when its scroll bar's drag began, in bars.
+    pub across_drag: Option<f64>,
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
     /// A routing cable being dragged, and the strip it's over: `Some(None)` for the master.
@@ -341,6 +345,76 @@ pub struct State {
     pub filter_grab: Option<crate::views::filter::FilterGrab>,
     pub filter_rect: Option<[f32; 4]>,
     pub filter_piano: bool,
+}
+
+/// What a wheel over the timeline does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wheel {
+    /// Show this many times as many bars.
+    ZoomAcross(f32),
+    /// Scroll the timeline this many points later.
+    Across(f32),
+    /// Scroll the track list this many points down.
+    Down(f32),
+    /// Make the tracks this many times as tall.
+    Taller(f32),
+    /// Leave it to the track list.
+    List,
+}
+
+/// Points a wheel notch scrolls the track list.
+const NOTCH: f32 = 60.0;
+
+impl Wheel {
+    /// REAPER's defaults: the wheel zooms across, Ctrl (Cmd) scrolls up and down, Alt scrolls
+    /// across and Ctrl+Alt makes the tracks taller. Shift and sideways wheels scroll across. A
+    /// trackpad's two finger swipe scrolls the way it moves, and over the ruler zooms.
+    pub fn of(dx: f32, dy: f32, mods: rune_ui::Mods, precise: bool, ruler: bool) -> Wheel {
+        let ctrl = mods.cmd || mods.ctrl;
+        if ctrl && mods.alt {
+            Wheel::Taller((dy * 0.002).exp())
+        } else if ctrl {
+            Wheel::Down(-dy)
+        } else if dx.abs() > dy.abs() {
+            Wheel::Across(-dx)
+        } else if mods.alt || mods.shift {
+            Wheel::Across(-dy)
+        } else if precise && !ruler {
+            Wheel::List
+        } else {
+            Wheel::ZoomAcross((-dy * 0.004).exp())
+        }
+    }
+
+    /// What Ctrl and a mouse wheel do, which arrive as a magnify `delta` of whole notches
+    /// (`1.2^notches - 1`), or `None` for a pinch.
+    pub fn of_ctrl_notch(delta: f32, alt: bool) -> Option<Wheel> {
+        let notches = (1.0 + delta).max(1e-6).ln() / 1.2f32.ln();
+        let whole = notches.round();
+        ((notches - whole).abs() < 0.02 && whole != 0.0).then(|| if alt { Wheel::Taller(1.15f32.powf(whole)) } else { Wheel::Down(-whole * NOTCH) })
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::Wheel;
+    use rune_ui::Mods;
+
+    #[test]
+    fn the_wheel_does_what_reapers_does() {
+        let none = Mods::default();
+        let ctrl = Mods { ctrl: true, cmd: true, ..none };
+        let alt = Mods { alt: true, ..none };
+        assert!(matches!(Wheel::of(0.0, 120.0, none, false, false), Wheel::ZoomAcross(f) if f < 1.0), "forward zooms in");
+        assert_eq!(Wheel::of(0.0, 120.0, ctrl, false, false), Wheel::Down(-120.0));
+        assert_eq!(Wheel::of(0.0, 120.0, alt, false, false), Wheel::Across(-120.0));
+        assert!(matches!(Wheel::of(0.0, 120.0, Mods { alt: true, ..ctrl }, false, false), Wheel::Taller(f) if f > 1.0));
+        assert_eq!(Wheel::of(-50.0, 3.0, none, true, false), Wheel::Across(50.0));
+        assert_eq!(Wheel::of(0.0, 30.0, none, true, false), Wheel::List, "a trackpad swipe scrolls the list");
+        assert_eq!(Wheel::of_ctrl_notch(0.2, false), Some(Wheel::Down(-super::NOTCH)));
+        assert!(matches!(Wheel::of_ctrl_notch(1.0 / 1.2 - 1.0, true), Some(Wheel::Taller(f)) if f < 1.0));
+        assert_eq!(Wheel::of_ctrl_notch(0.05, false), None, "a pinch zooms");
+    }
 }
 
 impl State {
@@ -442,6 +516,7 @@ impl State {
             actions: None,
             collab: None,
             collab_dialog: None,
+            midi_imports: std::collections::VecDeque::new(),
             custom: None,
             macro_depth: 0,
             colours: None,
@@ -474,6 +549,7 @@ impl State {
             swipe: None,
             drop_hover: None,
             drop_file: None,
+            across_drag: None,
             device_hover: None,
             route_drag: None,
             route_hover: None,
@@ -963,21 +1039,30 @@ impl State {
         self.lives.place_playhead(&self.project, secs, self.bars);
     }
 
-    /// A wheel over the timeline: zoom with the command key, scroll sideways with shift or a
-    /// sideways swipe. Plain vertical scrolling is left to the track list unless `ruler`.
-    pub fn wheel(&mut self, x: f32, dx: f32, dy: f32, ruler: bool, zoom: bool, shift: bool) -> bool {
-        if zoom {
-            self.zoom((-dy * 0.004).exp(), x);
-        } else if shift && dx == 0.0 {
-            self.scroll(-dy);
-        } else if dx.abs() > dy.abs() {
-            self.scroll(-dx);
-        } else if ruler {
-            self.zoom((-dy * 0.004).exp(), x);
-        } else {
-            return false;
+    /// Do what a wheel over the timeline asks, `x` points into the lane. Returns false for a
+    /// scroll left to the track list.
+    pub fn wheel(&mut self, x: f32, w: Wheel, tx: &mut Tx) -> bool {
+        match w {
+            Wheel::ZoomAcross(by) => self.zoom(by, x),
+            Wheel::Across(points) => self.scroll(points),
+            Wheel::Down(points) => tx.scroll_to_y("rows", (self.lives.rows_y.get() + points).max(0.0)),
+            Wheel::Taller(by) => self.zoom_tracks(by),
+            Wheel::List => return false,
         }
         true
+    }
+
+    /// Make every track taller by `by`, as REAPER's vertical zoom: a view, so not undone.
+    pub fn zoom_tracks(&mut self, by: f32) {
+        let steps = self
+            .project
+            .tracks
+            .iter()
+            .map(|t| Edit::Height { id: t.id, height: Some(t.height.unwrap_or(views::arrange::ROW_H) * by) })
+            .collect();
+        if Edit::Batch(steps).apply(&mut self.project).is_ok() {
+            self.sync();
+        }
     }
 
     pub fn new_project(&mut self) {

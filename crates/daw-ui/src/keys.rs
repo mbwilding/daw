@@ -22,6 +22,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("zoom-out", &["minus"]),
     ("zoom-fit", &["f"]),
     ("add-track", &["mod+t"]),
+    ("insert-media", &["insert"]),
     ("add-marker", &["m"]),
     ("add-region", &["shift+r"]),
     ("audio-settings", &["mod+comma"]),
