@@ -25,6 +25,12 @@ pub fn stereo_gain(db: f32, pan: f32) -> [f32; 2] {
     [g * l, g * r]
 }
 
+/// [`stereo_gain`], negated when the polarity is flipped.
+pub fn signed_gain(db: f32, pan: f32, flip: bool) -> [f32; 2] {
+    let g = stereo_gain(db, pan);
+    if flip { [-g[0], -g[1]] } else { g }
+}
+
 pub fn clamp_db(db: f32) -> f32 {
     db.clamp(MIN_DB, MAX_DB)
 }
@@ -33,8 +39,8 @@ pub fn clamp_pan(pan: f32) -> f32 {
     pan.clamp(-1.0, 1.0)
 }
 
-/// Reaper semantics: mute is inherited from folders; a soloed track keeps its children and
-/// everything its sound reaches (its folder path and where it sends) audible.
+/// Reaper semantics: mute is inherited from folders and VCA leads; a soloed track keeps its
+/// children, everything its sound reaches and everything that sends to it audible.
 pub fn audible(project: &Project, id: TrackId) -> bool {
     let r = project.routing();
     r.index(id).is_some_and(|k| audible_all(&r)[k])
@@ -42,17 +48,59 @@ pub fn audible(project: &Project, id: TrackId) -> bool {
 
 /// [`audible`] for every track, by index, worked out together.
 pub fn audible_all(r: &Routing) -> Vec<bool> {
+    hearing(r).into_iter().map(|h| h != Hear::Silent).collect()
+}
+
+/// How a track is heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hear {
+    Silent,
+    Full,
+    /// Heard only through a soloed track it sends to: its own way to the master and to device
+    /// outputs is quiet, and into its folder too unless `folder`, when the folder also feeds a
+    /// soloed track.
+    Feeding { folder: bool },
+}
+
+/// How every track, by index, is heard, as Reaper does it:
+/// - a muted track or folder, or VCA lead, silences the track;
+/// - with any track soloed, the rest are silent except: a soloed track's children; for solo in
+///   place (the default), everything its sound reaches and the tracks sending to it, which are
+///   heard only through it; for plain solo, only its folder path to the master;
+/// - a track with solo defeat on acts soloed in place whenever another track is soloed.
+pub fn hearing(r: &Routing) -> Vec<Hear> {
     let tracks = r.tracks();
-    let muted = |t: &Track| t.mute || t.listen_mute;
-    let mut heard: Vec<bool> = tracks.iter().map(|t| !muted(t) && !r.ancestors(t.id).filter_map(|p| r.track(p)).any(muted)).collect();
+    let vca = crate::group::any_vca(tracks, r.groups());
+    let own = |t: &Track| t.mute || t.listen_mute;
+    let muted: Vec<bool> = (0..tracks.len()).map(|k| own(&tracks[k]) || (vca && crate::group::vca_leads(tracks, r.groups(), k).iter().any(|&j| own(&tracks[j])))).collect();
+    let quiet = |id: TrackId| r.index(id).is_some_and(|k| muted[k]);
+    let heard: Vec<bool> = tracks.iter().enumerate().map(|(k, t)| !muted[k] && !r.ancestors(t.id).any(quiet)).collect();
+    let on = |h: bool| if h { Hear::Full } else { Hear::Silent };
     if !tracks.iter().any(|t| t.solo) {
-        return heard;
+        return heard.into_iter().map(on).collect();
     }
-    let fed = r.fed_by(tracks.iter().filter(|t| t.solo).map(|t| t.id));
-    for (k, t) in tracks.iter().enumerate() {
-        heard[k] &= t.solo || fed[k] || r.ancestors(t.id).any(|p| r.track(p).is_some_and(|a| a.solo));
-    }
-    heard
+    let in_place = |t: &Track| (t.solo && !t.solo_plain) || t.solo_defeat;
+    let soloed = |t: &Track| t.solo || t.solo_defeat;
+    let under = |t: &Track, f: &dyn Fn(&Track) -> bool| r.ancestors(t.id).any(|p| r.track(p).is_some_and(f));
+    let starts = tracks.iter().enumerate().filter(|(_, t)| in_place(t) || under(t, &in_place)).map(|(_, t)| t.id);
+    let down = r.fed_by(starts);
+    let plain_path = |t: &Track| tracks.iter().any(|x| x.solo && !in_place(x) && r.is_ancestor(t.id, x.id));
+    let up = r.feeding(tracks.iter().enumerate().filter(|(_, t)| in_place(t)).map(|(k, _)| k));
+    tracks
+        .iter()
+        .enumerate()
+        .map(|(k, t)| {
+            if !heard[k] {
+                Hear::Silent
+            } else if soloed(t) || under(t, &soloed) || down.get(k).copied().unwrap_or(false) || plain_path(t) {
+                Hear::Full
+            } else if up[k] {
+                Hear::Feeding { folder: t.parent.and_then(|p| r.index(p)).is_some_and(|j| up[j]) }
+            } else {
+                Hear::Silent
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -144,5 +192,74 @@ mod tests {
         assert_eq!(all(&p), [true, true, false]);
         p.tracks[1].mute = true;
         assert_eq!(all(&p), [true, false, false]);
+    }
+
+    fn hear(p: &Project) -> Vec<Hear> {
+        hearing(&p.routing())
+    }
+
+    const FEEDING: Hear = Hear::Feeding { folder: false };
+
+    #[test]
+    fn a_soloed_bus_keeps_what_sends_to_it_heard_only_through_it() {
+        let (mut p, [a, bus, other]) = three();
+        p.tracks[0].sends.push(crate::project::TrackSend::new(bus));
+        p.tracks[1].solo = true;
+        assert_eq!(hear(&p), [FEEDING, Hear::Full, Hear::Silent], "the sender plays into the bus but not to the master");
+        assert!(audible(&p, a) && audible(&p, bus) && !audible(&p, other));
+        p.tracks[1].solo_plain = true;
+        assert_eq!(hear(&p), [Hear::Silent, Hear::Full, Hear::Silent], "plain solo ignores what sends to it");
+    }
+
+    #[test]
+    fn a_folder_sending_to_a_soloed_bus_brings_its_tracks_and_keeps_its_own_way_quiet() {
+        let mut p = Project::default();
+        let ids: Vec<TrackId> = (0..4)
+            .map(|_| {
+                let t = p.new_track();
+                let id = t.id;
+                p.tracks.push(t);
+                id
+            })
+            .collect();
+        let (folder, child, bus, sibling) = (ids[0], ids[1], ids[2], ids[3]);
+        p.track_mut(child).unwrap().parent = Some(folder);
+        p.track_mut(sibling).unwrap().parent = Some(folder);
+        p.track_mut(folder).unwrap().sends.push(crate::project::TrackSend::new(bus));
+        p.track_mut(bus).unwrap().solo = true;
+        assert_eq!(hear(&p), [FEEDING, Hear::Feeding { folder: true }, Hear::Full, Hear::Feeding { folder: true }]);
+        p.track_mut(bus).unwrap().solo = false;
+        p.track_mut(child).unwrap().solo = true;
+        p.track_mut(sibling).unwrap().sends.push(crate::project::TrackSend::new(bus));
+        assert_eq!(hear(&p), [Hear::Full, Hear::Full, Hear::Full, Hear::Silent], "an unsoloed sibling stays out of the folder it shares");
+    }
+
+    #[test]
+    fn plain_solo_leaves_sends_out_and_solo_defeat_stays_heard() {
+        let (mut p, [a, bus, other]) = three();
+        p.track_mut(a).unwrap().sends.push(crate::project::TrackSend::new(bus));
+        p.track_mut(a).unwrap().solo = true;
+        p.track_mut(a).unwrap().solo_plain = true;
+        assert_eq!(hear(&p), [Hear::Full, Hear::Silent, Hear::Silent]);
+        p.track_mut(other).unwrap().solo_defeat = true;
+        assert_eq!(hear(&p), [Hear::Full, Hear::Silent, Hear::Full]);
+        p.track_mut(a).unwrap().solo = false;
+        assert_eq!(hear(&p), [Hear::Full; 3], "defeat alone solos nothing");
+        p.track_mut(other).unwrap().mute = true;
+        p.track_mut(a).unwrap().solo = true;
+        assert_eq!(hear(&p)[2], Hear::Silent, "a muted track stays muted");
+    }
+
+    #[test]
+    fn a_muted_vca_lead_silences_its_followers() {
+        use crate::group::{Group, GroupId, Membership, Vca};
+        let (mut p, [lead, follower, other]) = three();
+        let g = GroupId(p.alloc_id().0);
+        p.groups.push(Group { id: g, name: "VCA".into(), color: crate::project::Rgb(0), on: true });
+        p.track_mut(lead).unwrap().groups.push(Membership { vca: Some(Vca::Lead), ..Membership::new(g) });
+        p.track_mut(follower).unwrap().groups.push(Membership { vca: Some(Vca::Follow), ..Membership::new(g) });
+        p.track_mut(lead).unwrap().mute = true;
+        assert_eq!(all(&p), [false, false, true]);
+        let _ = other;
     }
 }

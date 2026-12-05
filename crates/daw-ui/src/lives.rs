@@ -406,10 +406,16 @@ impl Lives {
     pub fn apply(&self, project: &Project, feed: Option<&Feed>, analysis: Option<&Analysis>, current: bool, dt: f32) -> bool {
         let silent = [0.0; 2];
         let mut moving = false;
+        let now = feed.filter(|_| current);
         for (i, t) in project.tracks.iter().enumerate() {
-            let peaks = feed.filter(|_| current).and_then(|f| f.tracks.get(i).copied()).unwrap_or(silent);
+            let pre = t.meter.pre_fader;
+            let peaks = now.and_then(|f| if pre { f.pre.get(i) } else { f.tracks.get(i) }.copied()).unwrap_or(silent);
             let m = self.track(t.id);
-            m.apply(peaks, dt);
+            if t.meter.rms {
+                m.apply_rms(now.map_or(silent, |f| f.mean_square(i, pre)), peaks, dt);
+            } else {
+                m.apply(peaks, dt);
+            }
             moving |= m.active();
         }
         self.master.apply(feed.map(|f| f.master).unwrap_or(silent), dt);

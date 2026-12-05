@@ -30,10 +30,14 @@ pub enum Panel {
     Performance,
     /// The log and engine numbers. Only debug builds show its tab.
     Console,
+    /// Track groups: making, naming, colouring and who's in them.
+    Groups,
+    /// Every track's sends and outputs as a grid.
+    Matrix,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 9] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Console];
+    pub const ALL: [Panel; 11] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Groups, Panel::Matrix, Panel::Console];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -46,6 +50,8 @@ impl Panel {
             Panel::Scripts => "Scripts",
             Panel::Performance => "Performance",
             Panel::Console => "Console",
+            Panel::Groups => "Groups",
+            Panel::Matrix => "Routing Matrix",
         }
     }
 
@@ -60,6 +66,8 @@ impl Panel {
             Panel::Scripts => "scripts",
             Panel::Performance => "performance",
             Panel::Console => "console",
+            Panel::Groups => "groups",
+            Panel::Matrix => "matrix",
         }
     }
 
@@ -91,6 +99,8 @@ impl Panel {
             Panel::Scripts => (520.0, 480.0),
             Panel::Performance => (980.0, 560.0),
             Panel::Console => (1100.0, 460.0),
+            Panel::Groups => (900.0, 480.0),
+            Panel::Matrix => (980.0, 560.0),
         }
     }
 }

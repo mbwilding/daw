@@ -2,7 +2,7 @@ use super::{DragFrom, menus};
 use crate::app::State;
 use crate::kit::{self, Gesture, Meter, Palette, caption, icon, meter, scale};
 use crate::theme::*;
-use daw_core::{Edit, FxSlot, PluginFormat, Track, TrackId};
+use daw_core::{Edit, FxSlot, PluginFormat, SendId, Track, TrackId, TrackSend};
 use rune_ui::{Color, Drag, DragPayload, El, LineCap, Path, PayloadDragOutcome, PayloadHover, Shape, Tx, canvas, col, el, row, text};
 
 const GAP: f32 = 8.0;
@@ -25,6 +25,8 @@ pub struct Geo {
     pub sends: bool,
     /// The height the mixer has, so strips fill it when they fit and scroll when they don't.
     pub height: f32,
+    /// The master strip comes before the tracks.
+    pub master_left: bool,
 }
 
 impl Geo {
@@ -33,7 +35,7 @@ impl Geo {
         let n = tracks as f32;
         let avail = width - 32.0 - GAP * n;
         let w = (avail / (n + 1.3)).clamp(116.0, 210.0);
-        Geo { w, master_w: (w * 1.3).max(150.0), band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height }
+        Geo { w, master_w: (w * 1.3).max(150.0), band_h: (height * 0.16).clamp(124.0, 260.0), fader_h: fader_h.unwrap_or(FADER_H).max(40.0), from: DragFrom::Mixer, inserts: 4, sends: true, height, master_left: false }
     }
 
     pub fn docked(size: Option<[f32; 2]>, fader_h: Option<f32>, tracks: usize) -> Self {
@@ -62,13 +64,24 @@ impl Geo {
     fn centre(&self, i: Option<usize>, n: usize) -> f32 {
         match i {
             Some(i) => self.centre_at(i as f32),
+            None if self.master_left => self.master_w / 2.0,
             None => n as f32 * (self.w + GAP) + self.master_w / 2.0,
         }
     }
 
+    /// Where the first track strip starts.
+    fn lead(&self) -> f32 {
+        if self.master_left { self.master_w + GAP } else { 0.0 }
+    }
+
     /// The middle of a strip at a slot that may be between two while it moves.
     fn centre_at(&self, slot: f32) -> f32 {
-        slot * (self.w + GAP) + self.w / 2.0
+        self.lead() + slot * (self.w + GAP) + self.w / 2.0
+    }
+
+    /// This layout as the settings arrange it.
+    fn arranged(self, s: &State) -> Self {
+        Geo { master_left: s.settings.master_left, ..self }
     }
 }
 
@@ -107,7 +120,7 @@ fn output_line(sub: String, id: Option<TrackId>, name: &str, key: String) -> El 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteWire {
     New,
-    Send(usize),
+    Send(SendId),
     Output,
 }
 
@@ -125,7 +138,6 @@ impl State {
         if to == Some(d.from) {
             return;
         }
-        let mut sends = t.sends.clone();
         let parent = t.parent;
         let result = match (d.wire, to) {
             (RouteWire::Output, None) if parent.is_some() => Ok(("Play into the master", Edit::Parent { id: d.from, parent: None })),
@@ -136,17 +148,10 @@ impl State {
             (RouteWire::Output, Some(f)) => Ok(("Play into folder", Edit::Parent { id: d.from, parent: Some(f) })),
             (_, None) => Err("Sends go to tracks. Every track already reaches the master"),
             (_, Some(x)) if self.project.feeds(x, d.from) => Err("That would feed the track back into itself"),
-            (RouteWire::Send(k), Some(x)) if sends.get(k).is_some_and(|s| s.to == x) => return,
-            (_, Some(x)) if sends.iter().any(|s| s.to == x) => Err("It already sends there"),
-            (RouteWire::New, Some(x)) => {
-                sends.push(daw_core::TrackSend::new(x));
-                Ok(("Add send", Edit::SetSends { id: d.from, sends }))
-            }
-            (RouteWire::Send(k), Some(x)) => match sends.get_mut(k) {
-                Some(s) => {
-                    s.to = x;
-                    Ok(("Move send", Edit::SetSends { id: d.from, sends }))
-                }
+            (RouteWire::Send(k), Some(x)) if t.send(k).is_some_and(|s| s.to == x) => return,
+            (RouteWire::New, Some(x)) => Ok(("Add send", Edit::PutSend { id: d.from, index: None, send: Box::new(TrackSend::new(x)) })),
+            (RouteWire::Send(k), Some(x)) => match self.send_edit(d.from, k, |s| s.to = x) {
+                Some(e) => Ok(("Move send", e)),
                 None => return,
             },
         };
@@ -167,25 +172,22 @@ impl State {
     }
 
     /// Send `k` of track `id` changed by `f`, as an edit.
-    pub fn send_edit(&self, id: TrackId, k: usize, f: impl FnOnce(&mut daw_core::TrackSend)) -> Option<Edit> {
-        let mut sends = self.project.track(id)?.sends.clone();
-        f(sends.get_mut(k)?);
-        Some(Edit::SetSends { id, sends })
+    pub fn send_edit(&self, id: TrackId, k: SendId, f: impl FnOnce(&mut TrackSend)) -> Option<Edit> {
+        let mut send = self.project.track(id)?.send(k)?.clone();
+        f(&mut send);
+        Some(Edit::PutSend { id, index: None, send: Box::new(send) })
     }
 
     /// Take away send `k` of track `id`.
-    pub fn remove_send(&mut self, id: TrackId, k: usize) {
-        let Some(t) = self.project.track(id).filter(|t| k < t.sends.len()) else { return };
-        let sends = t.sends.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, x)| x.clone()).collect();
-        self.edit("Remove send", Edit::SetSends { id, sends });
+    pub fn remove_send(&mut self, id: TrackId, k: SendId) {
+        if self.project.track(id).and_then(|t| t.send(k)).is_some() {
+            self.edit("Remove send", Edit::DropSend { id, send: k });
+        }
     }
 
     /// Send track `id` to `to` as well.
     pub fn add_send(&mut self, id: TrackId, to: TrackId) {
-        let Some(t) = self.project.track(id) else { return };
-        let mut sends = t.sends.clone();
-        sends.push(daw_core::TrackSend::new(to));
-        self.edit("Add send", Edit::SetSends { id, sends });
+        self.edit("Add send", Edit::PutSend { id, index: None, send: Box::new(TrackSend::new(to)) });
     }
 }
 
@@ -243,11 +245,11 @@ fn mono_switch(t: &Track, name: &str, key: String) -> El {
 }
 
 /// The handle a strip's cables are pulled from: drag it onto another strip to send there,
-/// or click it to pick one.
-fn io_handle(id: TrackId, name: &str, key: String) -> El {
-    let anchor = key.clone();
+/// click it for the strip's routing, or right click it to add a send, receive or output. The
+/// master's only opens its outputs.
+fn io_handle(id: Option<TrackId>, name: &str, key: String) -> El {
     let face = row()
-        .key(key)
+        .key(key.clone())
         .h(18.0)
         .px(6.0)
         .center()
@@ -257,37 +259,113 @@ fn io_handle(id: TrackId, name: &str, key: String) -> El {
         .hover_fill(fg(0.12))
         .role("button")
         .label(format!("{name} routing"))
-        .help("Drag onto another strip to send there, or click to choose")
+        .help(if id.is_some() { "Click for routing, right click to add a send, receive or output, or drag onto another strip to send there" } else { "Click for the master's outputs, right click to add one" })
         .child(text("I/O").font(SCALE).color(DIM()))
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| super::dock::add_send_menu(s, id, &anchor, tx));
-    cable(face, RouteDrag { from: id, wire: RouteWire::New }, format!("Send from {name}"))
+        .on_press(move |s: &mut State| s.io_window = Some(id))
+        .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| super::trackio::add_menu(s, id, at, tx));
+    match id {
+        Some(id) => cable(face, RouteDrag { from: id, wire: RouteWire::New }, format!("Send from {name}")),
+        None => face,
+    }
 }
 
-/// A routing link: from a strip to its folder or the master, or a send. A track playing
-/// straight to a device output has no output wire.
+/// What a routing cable carries, which sets how it's drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kind {
+    /// The track playing into its folder or the master: thick and solid.
+    Output,
+    /// A send: thin and solid.
+    Send,
+    /// The track keying effect `fx` of the receiving chain: dashed.
+    Key(usize),
+    /// A plugin's extra output played on another track: a double line.
+    Tap,
+}
+
+/// A routing link: from a strip to its folder or the master, a send, a side chain key or a
+/// plugin output played elsewhere. A track playing straight to a device output has no output
+/// wire. Cables landing anywhere but the strip's main input carry a `land` label there.
 struct Wire {
     from: usize,
     to: Option<usize>,
-    wire: RouteWire,
+    kind: Kind,
+    /// The cable's plug carries this when dragged; keys and taps change in their effect.
+    drag: Option<RouteWire>,
     color: Color,
+    land: Option<String>,
+    route: String,
+    /// How many cables like it between the same strips come before it, so their plugs sit
+    /// apart.
+    nth: usize,
 }
 
-fn wires(shown: &[&Track]) -> Vec<Wire> {
+fn wires(s: &State, shown: &[&Track]) -> Vec<Wire> {
     let slots: std::collections::HashMap<TrackId, usize> = shown.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let slot = |id: TrackId| slots.get(&id).copied();
+    let name = |to: Option<usize>| to.map_or("Master", |i| shown[i].name.as_str());
     let mut out = Vec::new();
     for (i, t) in shown.iter().enumerate() {
-        if t.output.master {
-            out.push(Wire { from: i, to: t.parent.and_then(slot), wire: RouteWire::Output, color: rgb(t.color) });
+        let c = rgb(t.color);
+        if t.parent_send {
+            let to = t.parent.and_then(slot);
+            out.push(Wire { from: i, to, kind: Kind::Output, drag: Some(RouteWire::Output), color: c, land: None, route: format!("{} → {}", t.name, name(to)), nth: 0 });
         }
-        for (k, s) in t.sends.iter().enumerate() {
-            if let Some(to) = slot(s.to) {
-                out.push(Wire { from: i, to: Some(to), wire: RouteWire::Send(k), color: rgb(t.color) });
+        for (k, x) in t.sends.iter().enumerate() {
+            if let Some(to) = slot(x.to) {
+                let tags: Vec<&str> = x.tags().collect();
+                let land = (!tags.is_empty()).then(|| tags.join(" "));
+                let nth = t.sends[..k].iter().filter(|y| y.to == x.to && y.tags().eq(x.tags())).count();
+                out.push(Wire { from: i, to: Some(to), kind: Kind::Send, drag: Some(RouteWire::Send(x.id)), color: c, land, route: format!("{} → {}, {}", t.name, name(Some(to)), send_text(x)), nth });
             }
         }
     }
+    let chains = shown.iter().enumerate().map(|(i, t)| (Some(i), t.fx.as_slice())).chain([(None, s.project.master.fx.as_slice())]);
+    for (to, chain) in chains {
+        for (k, f) in chain.iter().enumerate() {
+            if let Some(from) = f.sidechain.and_then(slot) {
+                let t = shown[from];
+                out.push(Wire { from, to, kind: Kind::Key(k), drag: None, color: rgb(t.color), land: Some(format!("Key · {}", f.name)), route: format!("{} → {}, keying {}", t.name, name(to), f.name), nth: 0 });
+            }
+        }
+    }
+    for (to, t) in shown.iter().enumerate() {
+        let Some(o) = t.plugin_out else { continue };
+        let Some(from) = slot(o.track) else { continue };
+        let src = shown[from];
+        let plugin = src.fx.iter().find(|f| f.id == o.fx).map_or("a plugin", |f| f.name.as_str());
+        let pair = format!("{}/{}", o.pair * 2 + 1, o.pair * 2 + 2);
+        out.push(Wire { from, to: Some(to), kind: Kind::Tap, drag: None, color: rgb(src.color), land: Some(format!("Out {pair}")), route: format!("{} → {}, {plugin} outputs {pair}", src.name, t.name), nth: 0 });
+    }
     out
 }
+
+/// What a send is, in words: "send", then what's unusual about it.
+pub fn send_text(x: &TrackSend) -> String {
+    let audio = x.signal.audio();
+    let mode = match x.mode {
+        daw_core::SendMode::PostFader => None,
+        daw_core::SendMode::PreFader => Some("before the fader"),
+        daw_core::SendMode::PreFx => Some("before the effects"),
+    };
+    let signal = match x.signal {
+        daw_core::SendSignal::Audio => None,
+        daw_core::SendSignal::Midi => Some("MIDI only"),
+        daw_core::SendSignal::Both => Some("with MIDI"),
+    };
+    let parts = [mode.filter(|_| audio), (x.polarity && audio).then_some("polarity flipped"), (x.mono && audio).then_some("in mono"), signal, x.mute.then_some("muted")];
+    parts.into_iter().flatten().fold("send".to_string(), |s, p| format!("{s}, {p}"))
+}
+
+/// Where a cable's pill starts: right of its socket at `x`, or left of it when it would run past
+/// the band's edge.
+fn pill_x(label: &str, x: f32, width: f32) -> f32 {
+    let w = label.chars().count() as f32 * 6.6 + 8.0;
+    if x + 6.0 + w > width - 8.0 { x - 6.0 - w } else { x + 6.0 }
+}
+
+/// How far right of a strip's main input a cable with a label lands, so the usual case stays
+/// clean and only the unusual ones stand apart.
+const LAND: f32 = 18.0;
 
 fn lift(x0: f32, x1: f32, g: Geo) -> f32 {
     (26.0 + (x1 - x0).abs() * 0.09).min(g.band_h - 40.0)
@@ -300,12 +378,61 @@ fn along(x0: f32, x1: f32, f: f32, g: Geo) -> [f32; 2] {
     [x, g.band_h - 12.0 - lift(x0, x1, g) * 3.0 * u * f]
 }
 
-fn wire_shape(send: bool, color: Color, x0: f32, x1: f32, g: Geo, n: usize) -> Shape {
+fn wire_shape(kind: Kind, color: Color, x0: f32, x1: f32, g: Geo, n: usize) -> Shape {
     let h = lift(x0, x1, g);
     let y = g.band_h - 12.0;
     let path = Path::new().move_to([x0, y]).cubic_to([x0, y - h], [x1, y - h], [x1, y]);
-    let wide = if send { 1.5 } else { 2.2 };
-    Shape::new().stroke_path(&path, wide * 4.0, LineCap::Round, color.alpha(0.12)).stroke_path(&path, wide, LineCap::Round, color).view_box(g.width(n), g.band_h)
+    let sh = Shape::new().view_box(g.width(n), g.band_h);
+    match kind {
+        Kind::Output | Kind::Send => {
+            let wide = if kind == Kind::Send { 1.5 } else { 2.2 };
+            sh.stroke_path(&path, wide * 4.0, LineCap::Round, color.alpha(0.12)).stroke_path(&path, wide, LineCap::Round, color)
+        }
+        Kind::Key(_) => {
+            let points: Vec<[f32; 2]> = (0..=96).map(|i| along(x0, x1, i as f32 / 96.0, g)).collect();
+            dashes(&points, 6.0, 4.0).fold(sh.stroke_path(&path, 6.0, LineCap::Round, color.alpha(0.08)), |sh, d| sh.stroke(d, 1.6, color))
+        }
+        Kind::Tap => {
+            let points: Vec<[f32; 2]> = (0..=96).map(|i| along(x0, x1, i as f32 / 96.0, g)).collect();
+            sh.stroke_path(&path, 7.0, LineCap::Round, color.alpha(0.1)).stroke(offset(&points, 2.4), 1.2, color).stroke(offset(&points, -2.4), 1.2, color)
+        }
+    }
+}
+
+/// `points` cut into dashes `on` long with `off` between, along their length.
+fn dashes(points: &[[f32; 2]], on: f32, off: f32) -> impl Iterator<Item = Vec<[f32; 2]>> + '_ {
+    let mut run = 0.0;
+    let mut dash: Vec<[f32; 2]> = Vec::new();
+    let mut done = Vec::new();
+    for w in points.windows(2) {
+        let [a, b] = [w[0], w[1]];
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        if run < on {
+            if dash.is_empty() {
+                dash.push(a);
+            }
+            dash.push(b);
+        } else if dash.len() > 1 {
+            done.push(std::mem::take(&mut dash));
+        }
+        run = (run + len) % (on + off);
+    }
+    if dash.len() > 1 {
+        done.push(dash);
+    }
+    done.into_iter()
+}
+
+/// `points` moved `d` to their left, for one side of a double line.
+fn offset(points: &[[f32; 2]], d: f32) -> Vec<[f32; 2]> {
+    (0..points.len())
+        .map(|i| {
+            let (a, b) = (points[i.saturating_sub(1)], points[(i + 1).min(points.len() - 1)]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+            [points[i][0] - dy / len * d, points[i][1] + dx / len * d]
+        })
+        .collect()
 }
 
 fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
@@ -329,35 +456,65 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
     }
     let slot_of = |id: TrackId| shown.iter().position(|t| t.id == id);
     let moving = s.route_drag.filter(|d| d.wire != RouteWire::New);
-    let all = wires(shown);
+    let all = wires(s, shown);
+    let mut landed: std::collections::HashMap<Option<usize>, usize> = std::collections::HashMap::new();
+    let stack: Vec<usize> = all
+        .iter()
+        .map(|w| match w.land {
+            Some(_) => {
+                let n = landed.entry(w.to).or_default();
+                *n += 1;
+                *n
+            }
+            None => 0,
+        })
+        .collect();
+    let ends = |k: usize, w: &Wire| (centre(Some(w.from)), centre(w.to) + LAND * stack[k] as f32);
     for (k, w) in all.iter().enumerate() {
         let from = shown[w.from].id;
-        if moving == Some(RouteDrag { from, wire: w.wire }) {
+        if w.drag.is_some_and(|wire| moving == Some(RouteDrag { from, wire })) {
             continue;
         }
-        let (x0, x1) = (centre(Some(w.from)), centre(w.to));
-        let send = w.wire != RouteWire::Output;
-        let key = (width as i32, band_h as i32, x0 as i32, x1 as i32, send, shown[w.from].color.0);
+        let (x0, x1) = ends(k, w);
+        let key = (width as i32, band_h as i32, x0 as i32, x1 as i32, w.kind, shown[w.from].color.0);
         let meter = s.lives.track(from);
-        band = band.child(memo(format!("wire-{k}"), key, || canvas(wire_shape(send, w.color, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h)).live_opacity(&meter.activity));
+        band = band.child(memo(format!("wire-{k}"), key, || canvas(wire_shape(w.kind, w.color, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h)).live_opacity(&meter.activity));
     }
     if let Some(d) = s.route_drag
         && let (Some(i), Some(to)) = (slot_of(d.from), s.route_hover)
         && to != Some(d.from)
     {
         let (x0, x1) = (centre(Some(i)), centre(to.and_then(slot_of)));
-        band = band.child(canvas(wire_shape(d.wire != RouteWire::Output, CYAN(), x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h));
+        let kind = if d.wire == RouteWire::Output { Kind::Output } else { Kind::Send };
+        band = band.child(canvas(wire_shape(kind, CYAN(), x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h));
     }
-    for w in &all {
+    for (k, w) in all.iter().enumerate() {
         let t = shown[w.from];
-        let (x0, x1) = (centre(Some(w.from)), centre(w.to));
-        let [x, y] = along(x0, x1, if w.wire == RouteWire::Output { 0.5 } else { 0.62 }, g);
-        let (key, label, what) = match w.wire {
-            RouteWire::Send(k) => (format!("routing-plug-{}-{k}", t.id.0), format!("Send from {}", t.name), "Drag to another strip to move this send, or off the strips to remove it"),
+        let (x0, x1) = ends(k, w);
+        let at = match w.kind {
+            Kind::Output => 0.5,
+            Kind::Send => 0.62,
+            Kind::Key(_) | Kind::Tap => 0.74,
+        } - 0.1 * w.nth.min(3) as f32;
+        let [x, y] = along(x0, x1, at, g);
+        let to = w.to.map(|i| shown[i].id);
+        let (key, label, what) = match (w.kind, w.drag) {
+            (Kind::Send, Some(RouteWire::Send(k))) => (format!("routing-plug-{}-{}", t.id.0, k.0), format!("Send from {}", t.name), "Drag to another strip to move this send, or off the strips to remove it"),
+            (Kind::Key(k), _) => (format!("routing-key-{}-{}-{k}", t.id.0, to.map_or(0, |x| x.0)), w.route.clone(), "Click to open the effect it keys"),
+            (Kind::Tap, _) => (format!("routing-tap-{}-{}", t.id.0, to.map_or(0, |x| x.0)), w.route.clone(), "Click to open the track playing it"),
             _ => (format!("routing-plug-{}", t.id.0), format!("{} output", t.name), "Drag to a folder or the master to play into it"),
         };
-        let plug = el().key(key).absolute(x - 6.0, y - 6.0).size(12.0, 12.0).radius(6.0).fill(BG()).border(2.0, w.color).hover_fill(w.color).role("button").label(label.clone()).help(what);
-        band = band.child(cable(plug, RouteDrag { from: t.id, wire: w.wire }, label));
+        let plug = el().key(key).absolute(x - 6.0, y - 6.0).size(12.0, 12.0).radius(6.0).fill(BG()).border(2.0, w.color).hover_fill(w.color).role("button").label(label.clone()).help(format!("{} · {what}", w.route));
+        band = band.child(match (w.drag, w.kind) {
+            (Some(wire), _) => cable(plug, RouteDrag { from: t.id, wire }, label),
+            (None, Kind::Key(k)) => plug.on_press(move |s: &mut State| s.show_fx(to, k)),
+            (None, _) => plug.on_press(move |s: &mut State| s.selected = to),
+        });
+        if let Some(land) = &w.land {
+            let y = band_h - 12.0;
+            let up = 20.0 * stack[k].saturating_sub(1) as f32;
+            band = band.child(el().absolute(x1 - 4.0, y - 4.0).size(8.0, 8.0).radius(4.0).fill(BG()).border(1.5, w.color)).child(super::fxkit::tag(land.clone(), w.color, pill_x(land, x1, width), y - 26.0 - up));
+        }
     }
     let node_key = shown.iter().enumerate().fold((width.to_bits(), band_h.to_bits(), centre(None).to_bits(), 0u64), |(w, h, m, k), (i, t)| (w, h, m, k.rotate_left(7) ^ (centre(Some(i)).to_bits() as u64) << 24 ^ t.color.0 as u64));
     let nodes = memo("routing-nodes", node_key, || {
@@ -390,6 +547,8 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
                 .gap(14.0)
                 .child(row().gap(6.0).center_y().child(el().size(18.0, 2.0).fill(TEXT_2())).child(text("Output").font(SMALL).color(DIM())))
                 .child(row().gap(6.0).center_y().child(el().size(18.0, 1.0).fill(DIM())).child(text("Send").font(SMALL).color(DIM())))
+                .child(row().gap(6.0).center_y().child(row().gap(3.0).children((0..3).map(|_| el().size(4.0, 1.5).fill(DIM())))).child(text("Key").font(SMALL).color(DIM())))
+                .child(row().gap(6.0).center_y().child(col().gap(2.0).child(el().size(18.0, 1.0).fill(DIM())).child(el().size(18.0, 1.0).fill(DIM()))).child(text("Plugin out").font(SMALL).color(DIM())))
                 .child(el().w(8.0))
                 .children(PluginFormat::ALL.into_iter().filter(|&f| daw_engine::daw_host::supports(f)).map(|f| legend(f.label(), format_color(f)))),
         )
@@ -456,19 +615,20 @@ fn send_list(s: &State, t: Option<&Track>, color: Color, base: &str) -> El {
             .child(text("+").font(SMALL).color(DIM()))
             .on_press_tx(move |s: &mut State, tx: &mut Tx| super::dock::add_send_menu(s, id, &anchor, tx))
     });
-    let list = sends.iter().enumerate().take(SHOWN).map(|(k, snd)| {
+    let list = sends.iter().take(SHOWN).map(|snd| {
         let id = t.map(|t| t.id).unwrap_or(TrackId(0));
         let frac = scale::fill(snd.level_db);
         let name = p.track(snd.to).map(|t| t.name.clone()).unwrap_or_else(|| "?".into());
         let ink = if snd.mute { fg(0.25) } else { color };
-        let tag = format!("{}{}", scale::db_text(snd.level_db), if snd.pre_fader { " pre" } else { "" });
+        let tag = snd.tags().fold(scale::db_text(snd.level_db), |t, x| format!("{t} {x}"));
+        let k = snd.id;
         let face = col()
             .w_full()
             .gap(3.0)
             .child(row().justify_between().gap(4.0).child(text(name.clone()).font(MONO).color(DIM()).truncate().min_w(0.0)).child(text(tag).font(MONO).color(if snd.mute { GHOST() } else { DIM() })))
             .child(el().w_full().h(4.0).radius(2.0).fill(fg(0.06)).child(el().w_frac(frac.max(0.03)).h_full().radius(2.0).fill(ink).box_shadow(glow(ink, 6.0, if snd.mute { 0.0 } else { 0.8 }))));
         let range = kit::NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: scale::fill(0.0) as f64 };
-        kit::drag_number(&format!("{base}-{k}"), frac as f64, range, face, &format!("Send to {name} level"), move |s: &mut State, v, g| {
+        kit::drag_number(&format!("{base}-{}", k.0), frac as f64, range, face, &format!("Send to {name} level"), move |s: &mut State, v, g| {
             let db = scale::top_to_db(1.0 - v as f32);
             if let Some(e) = s.send_edit(id, k, |x| x.level_db = db) {
                 s.gesture("Send level", e, g);
@@ -480,24 +640,27 @@ fn send_list(s: &State, t: Option<&Track>, color: Color, base: &str) -> El {
     col().gap(4.0).h(62.0).child(row().justify_between().center_y().child(caption("Sends")).children(add)).children(list).children(more)
 }
 
-fn send_menu(s: &mut State, id: TrackId, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) {
-    let Some(snd) = s.project.track(id).and_then(|t| t.sends.get(k)) else { return };
-    let menu = rune_ui::PopupMenu::new()
-        .item(rune_ui::PopupItem::new("pre", "Before the fader").checked(snd.pre_fader))
-        .item(rune_ui::PopupItem::new("mute", "Mute").checked(snd.mute))
-        .separator()
-        .item(rune_ui::PopupItem::new("remove", "Remove send"));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
-        let edit = match picked {
-            Some("pre") => s.send_edit(id, k, |x| x.pre_fader = !x.pre_fader).map(|e| ("Send pre-fader", e)),
-            Some("mute") => s.send_edit(id, k, |x| x.mute = !x.mute).map(|e| ("Mute send", e)),
-            Some("remove") => return s.remove_send(id, k),
-            _ => None,
-        };
-        if let Some((label, e)) = edit {
-            s.edit(label, e);
-        }
-    });
+fn send_menu(s: &mut State, id: TrackId, k: SendId, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let Some(menu) = s.project.track(id).and_then(|t| t.send(k)).map(super::trackio::send_menu) else { return };
+    tx.popup_menu(menu, at, move |s: &mut State, picked, _| super::trackio::pick_send(s, id, k, picked));
+}
+
+/// A folder strip's switch to fold its tracks away in the mixer only.
+fn fold_in_mixer(s: &State, t: &Track, key: &str) -> Option<El> {
+    s.project.children(t.id).next()?;
+    let (id, folded) = (t.id, t.mixer_collapsed);
+    Some(
+        row()
+            .key(key)
+            .size(18.0, 18.0)
+            .center()
+            .radius(5.0)
+            .hover_fill(fg(0.08))
+            .role("button")
+            .label(if folded { format!("Show the tracks in {} in the mixer", t.name) } else { format!("Fold the tracks in {} away in the mixer", t.name) })
+            .on_press(move |s: &mut State| s.edit("Fold in mixer", Edit::CollapseInMixer { id, on: !folded }))
+            .child(if folded { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN }.el(13.0, rgb(t.color))),
+    )
 }
 
 /// What the fader scale writes at each of [`scale::MARKS`].
@@ -549,10 +712,20 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         Some(t) => s.mix_gesture(t, false, db, gst),
         None => s.gesture("Volume", volume_edit(id, db), gst),
     });
-    let knob = kit::pan_knob(&g.part("pan", &key), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| match id {
-        Some(t) => s.mix_gesture(t, true, pan, gst),
-        None => s.gesture("Pan", pan_edit(id, pan), gst),
-    });
+    let pan_row = match track {
+        Some(t) if t.pan_mode != daw_core::strip::PanMode::Balance => row().gap(6.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 30.0)),
+        Some(t) => row().gap(8.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 40.0)).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
+        None => row().gap(8.0).center().child(kit::pan_knob(&g.part("pan", &key), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| s.gesture("Pan", pan_edit(id, pan), gst))).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
+    };
+    let meter_w = if master { 12.0 } else { 7.0 };
+    let meters = el()
+        .child(meter::stereo(m, h, meter_w, 3.0, &palette))
+        .child(super::strip::clip_light(g.part("clip", &key), m, meter_w * 2.0 + 3.0, id).absolute(0.0, -7.0))
+        .on_secondary_press(move |s: &mut State, at, tx| {
+            if let Some(id) = id {
+                super::strip::meter_menu(s, id, at, tx);
+            }
+        });
     let fader_area = el()
         .key(if master { g.key("fader-well") } else { g.part("fader-well", &key) })
         .grow(1.0)
@@ -560,14 +733,33 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .radius(10.0)
         .fill(WELL())
         .border(1.0, fg(0.05))
-        .child(row().pin(Some(4.0), Some(8.0), Some(4.0), Some(8.0)).gap(6.0).children((h >= SCALE_MIN_H).then(|| fader_scale(g.part("fader-scale", &key), h))).child(fader).child(meter::stereo(m, h, if master { 12.0 } else { 7.0 }, 3.0, &palette)));
+        .child(row().pin(Some(4.0), Some(8.0), Some(4.0), Some(8.0)).gap(6.0).children((h >= SCALE_MIN_H).then(|| fader_scale(g.part("fader-scale", &key), h))).child(fader).child(meters));
     let readout = row()
         .justify_between()
         .child(text(scale::db_text(db)).font(READOUT).color(TEXT()))
-        .child(text("−∞").key(g.part("peak", &key)).font(MONO).color(FAINT()).w(40.0).live_text(&m.readout));
+        .child(
+            text("−∞")
+                .key(g.part("peak", &key))
+                .font(MONO)
+                .color(FAINT())
+                .w(40.0)
+                .live_text(&m.readout)
+                .role("button")
+                .label(format!("{name} peak: click to reset, right click for the meter's modes"))
+                .on_press(move |s: &mut State| match id {
+                    Some(id) => s.lives.track(id).reset(),
+                    None => s.lives.master.reset(),
+                })
+                .on_secondary_press(move |s: &mut State, at, tx| {
+                    if let Some(id) = id {
+                        super::strip::meter_menu(s, id, at, tx);
+                    }
+                }),
+        );
+    let third = (width - 28.0) / 3.0;
     let buttons: El = match track {
-        Some(t) => row().gap(4.0).child(super::mute_chip(&g.part("strip-mute", &key), t, (width - 24.0) / 2.0)).child(super::solo_chip(&g.part("strip-solo", &key), t, (width - 24.0) / 2.0)),
-        None => row().h(24.0),
+        Some(t) => row().gap(4.0).child(super::mute_chip(&g.part("strip-mute", &key), t, third)).child(super::solo_chip(&g.part("strip-solo", &key), t, third)).child(super::strip::polarity_chip(&g.part("strip-polarity", &key), t, third)),
+        None => super::strip::master_buttons(s, &|k| g.key(k), width - 20.0),
     };
     let mut card = col()
         .key(g.part("strip", &key))
@@ -582,12 +774,13 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
         .child(
             row()
                 .gap(6.0)
-                .child(col().gap(2.0).grow(1.0).min_w(0.0).child(text(name.clone()).font(NAME).color(TEXT()).truncate()).child(output_line(sub, id, &name, g.part("output", &key))))
-                .children(id.map(|tid| io_handle(tid, &name, g.part("io", &key)))),
+                .children(track.and_then(|t| fold_in_mixer(s, t, &g.part("mixer-fold", &key))))
+                .child(col().gap(2.0).grow(1.0).min_w(0.0).child(row().gap(6.0).center_y().child(text(name.clone()).font(NAME).color(TEXT()).truncate().min_w(0.0)).children(track.and_then(|t| super::groups::marks(s, t)))).child(output_line(sub, id, &name, g.part("output", &key))))
+                .child(io_handle(id, &name, g.part("io", &key))),
         )
         .children((g.inserts > 0).then(|| insert_list(s, fx, &name, id, g)))
         .children(g.sends.then(|| send_list(s, track, color, &g.part("sends", &key))))
-        .child(row().gap(8.0).center().child(knob).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)).children(track.map(|t| mono_switch(t, &name, g.part("mono", &key)))))
+        .child(pan_row.h(40.0).children(track.map(|t| mono_switch(t, &name, g.part("mono", &key)))))
         .child(fader_area)
         .child(readout)
         .child(buttons);
@@ -610,8 +803,8 @@ struct Drawn<'a> {
 
 fn drawn(s: &State) -> Drawn<'_> {
     let routing = s.project.routing();
-    let shown: std::collections::HashMap<TrackId, usize> = super::shown_in(&routing).into_iter().enumerate().map(|(k, id)| (id, k)).collect();
-    let order = super::order_in(s, &routing);
+    let shown: std::collections::HashMap<TrackId, usize> = super::listed(s, &routing, DragFrom::Mixer).into_iter().enumerate().map(|(k, id)| (id, k)).collect();
+    let order = super::order_for(s, &routing, DragFrom::Mixer);
     let at: std::rc::Rc<[(TrackId, usize, usize)]> = order.iter().filter_map(|&id| Some((id, routing.index(id)?, shown.get(&id).copied().unwrap_or(0)))).collect();
     Drawn { tracks: at.iter().map(|&(_, k, _)| &s.project.tracks[k]).collect(), at }
 }
@@ -635,8 +828,9 @@ fn master_spec<'a>(s: &'a State, key: &str) -> StripSpec<'a> {
 }
 
 pub fn view(s: &State, g: Geo) -> El {
+    let g = g.arranged(s);
     let Drawn { tracks, at } = drawn(s);
-    let mut strip_row = row().gap(GAP).grow(1.0).min_h(0.0).items_stretch().children(strips(s, g, at.clone())).children(ghost(s, &at, 0.0, 0.0, 0.0, g));
+    let mut strip_row = row().gap(GAP).grow(1.0).min_h(0.0).items_stretch().children(strips(s, g, at.clone())).children(ghost(s, &at, g.lead(), 0.0, 0.0, g));
     if tracks.is_empty() {
         strip_row = strip_row.child(
             kit::empty_state(icon::ROUTE, "Only the master so far", "Tracks you add show up here as channel strips.").grow(0.0).w(360.0).child(kit::text_button("mixer-add", "Add track", Some(CYAN())).on_press(|s: &mut State| s.add_track())),
@@ -712,12 +906,14 @@ fn strips(s: &State, g: Geo, at: std::rc::Rc<[(TrackId, usize, usize)]>) -> Vec<
             }
         },
     ).virtual_rows_version(&version[..]);
-    vec![tracks, strip(s, master_spec(s, "master"), g.master_w, g)]
+    let master = strip(s, master_spec(s, "master"), g.master_w, g);
+    if g.master_left { vec![master, tracks] } else { vec![tracks, master] }
 }
 
 /// The mixer under the arrange view, leaving out the inserts when it's short. When the panel is too short for the strips they keep
 /// their height and the panel scrolls, rather than squashing.
 pub fn compact(s: &State, g: Geo) -> El {
+    let g = g.arranged(s);
     let Drawn { at, .. } = drawn(s);
     col().key("dock-mixer").w_full().grow(1.0).min_h(0.0).scroll_xy().scroll_edge_fade(24.0).label("Mixer: double click empty space to add a track").on_double_press(|s: &mut State| s.add_track()).child(
         row()
@@ -728,13 +924,63 @@ pub fn compact(s: &State, g: Geo) -> El {
             .pt(12.0)
             .items_stretch()
             .children(strips(s, g, at.clone()))
-            .children(ghost(s, &at, 16.0, 12.0, 16.0, g)),
+            .children(ghost(s, &at, 16.0 + g.lead(), 12.0, 16.0, g)),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn side_chain_keys_and_plugin_outputs_get_their_own_cables_labelled_where_they_land() {
+        let mut s = State::new();
+        crate::demo::routing(&mut s);
+        let (drums, bass) = (s.project.tracks[0].id, s.project.tracks[1].id);
+        s.add_fx(Some(bass), "Compressor");
+        s.change_chain(Some(bass), "Key", Gesture::Step, |fx| fx[0].sidechain = Some(drums));
+        let r = daw_core::plugin::PluginRef::new("com.northside.drums", "Northside Audio", None);
+        s.edit("Add", Edit::SetFx { owner: Some(drums), fx: vec![FxSlot::plugin("Kit Box", PluginFormat::Clap, r)] });
+        s.plugin_out_tracks(drums, 0, 1);
+        let shown: Vec<&Track> = s.project.tracks.iter().collect();
+        let all = wires(&s, &shown);
+        let at = |id: TrackId| shown.iter().position(|t| t.id == id);
+        let key = all.iter().find(|w| matches!(w.kind, Kind::Key(0))).expect("a key cable");
+        assert_eq!((Some(key.from), key.to, key.drag, key.land.as_deref()), (at(drums), at(bass), None, Some("Key · Compressor")));
+        let tap = all.iter().find(|w| w.kind == Kind::Tap).expect("a plugin output cable");
+        assert_eq!((Some(tap.from), tap.land.as_deref()), (at(drums), Some("Out 3/4")));
+        assert!(all.iter().filter(|w| matches!(w.kind, Kind::Output | Kind::Send)).all(|w| w.drag.is_some()), "outputs and sends are draggable");
+        let vox = s.project.tracks.iter().find(|t| t.name == "Vocal").expect("the vocal").id;
+        let send = all.iter().find(|w| w.kind == Kind::Send && Some(w.from) == at(vox)).expect("the vocal's send");
+        assert_eq!(send.land.as_deref(), Some("pre"), "a pre-fader send is labelled");
+        assert!(send.route.contains("before the fader"), "{}", send.route);
+        assert!(all.iter().filter(|w| w.kind == Kind::Output || (w.kind == Kind::Send && Some(w.from) != at(vox))).all(|w| w.land.is_none()), "the usual cables stay plain");
+    }
+
+    #[test]
+    fn unusual_sends_say_what_they_are_on_their_pill() {
+        let mut s = State::new();
+        crate::demo::routing(&mut s);
+        let (drums, bus) = (s.project.tracks[0].id, s.project.tracks.last().unwrap().id);
+        let odd = TrackSend { mode: daw_core::SendMode::PreFx, polarity: true, mono: true, signal: daw_core::SendSignal::Both, ..TrackSend::new(bus) };
+        s.edit("Add", Edit::PutSend { id: drums, index: None, send: Box::new(odd) });
+        s.edit("Add", Edit::PutSend { id: drums, index: None, send: Box::new(TrackSend { signal: daw_core::SendSignal::Midi, mode: daw_core::SendMode::PreFx, ..TrackSend::new(bus) }) });
+        s.add_send(drums, bus);
+        let shown: Vec<&Track> = s.project.tracks.iter().collect();
+        let mine: Vec<_> = wires(&s, &shown).into_iter().filter(|w| w.kind == Kind::Send && w.from == 0).map(|w| (w.land, w.route)).collect();
+        assert_eq!(mine[0].0.as_deref(), Some("pre-FX Ø mono +MIDI"));
+        assert!(mine[0].1.ends_with("send, before the effects, polarity flipped, in mono, with MIDI"), "{}", mine[0].1);
+        assert_eq!(mine[1].0.as_deref(), Some("MIDI"), "a MIDI send leaves out what only touches audio");
+        assert_eq!(mine[2].0, None, "an ordinary send stays plain");
+    }
+
+    #[test]
+    fn dashes_cut_a_line_into_runs_with_gaps() {
+        let line: Vec<[f32; 2]> = (0..=40).map(|i| [i as f32, 0.0]).collect();
+        let d: Vec<Vec<[f32; 2]>> = dashes(&line, 6.0, 4.0).collect();
+        assert_eq!(d.len(), 4);
+        assert!(d.iter().all(|x| x.len() >= 6 && x.len() <= 8), "{d:?}");
+    }
 
     #[test]
     fn cables_plug_into_strips_move_and_pull_out() {
@@ -746,14 +992,15 @@ mod tests {
         s.route_to(RouteDrag { from: drums, wire: RouteWire::New }, Some(bus));
         assert_eq!(sends(&s, drums), vec![bus]);
         s.route_to(RouteDrag { from: drums, wire: RouteWire::New }, Some(bus));
-        assert_eq!((sends(&s, drums).len(), s.notice.is_some()), (1, true), "no second send to the same track");
+        assert_eq!(sends(&s, drums), vec![bus, bus], "a second send to the same track");
         s.route_to(RouteDrag { from: bus, wire: RouteWire::New }, Some(drums));
         assert!(sends(&s, bus).is_empty(), "a send that would feed back is refused");
-        s.route_to(RouteDrag { from: pad, wire: RouteWire::Send(0) }, Some(drums));
+        let first = RouteWire::Send(s.project.track(pad).unwrap().sends[0].id);
+        s.route_to(RouteDrag { from: pad, wire: first }, Some(drums));
         assert_eq!(sends(&s, pad), vec![drums]);
-        s.route_dropped(RouteDrag { from: pad, wire: RouteWire::Send(0) }, PayloadDragOutcome::Escaped);
+        s.route_dropped(RouteDrag { from: pad, wire: first }, PayloadDragOutcome::Escaped);
         assert_eq!(sends(&s, pad), vec![drums], "escape keeps it");
-        s.route_dropped(RouteDrag { from: pad, wire: RouteWire::Send(0) }, PayloadDragOutcome::Cancelled);
+        s.route_dropped(RouteDrag { from: pad, wire: first }, PayloadDragOutcome::Cancelled);
         assert!(sends(&s, pad).is_empty(), "let go off the strips, it's pulled out");
         s.notice = None;
         s.route_to(RouteDrag { from: pad, wire: RouteWire::Output }, Some(drums));
@@ -811,11 +1058,13 @@ mod tests {
         rt.update(|s, _| s.screen = crate::app::Screen::Mixer);
         rt.frame(1.0);
         rt.frame(1.02);
-        let plug = centre(crate::cursor::rect(&rt, &format!("routing-plug-{}-0", pad.0)));
+        let mut first = 0;
+        rt.update(|s, _| first = s.project.track(pad).unwrap().sends[0].id.0);
+        let plug = centre(crate::cursor::rect(&rt, &format!("routing-plug-{}-{first}", pad.0)));
         let strip = centre(crate::cursor::rect(&rt, &format!("strip-{}", drums.0)));
         pull(&mut rt, plug, strip);
         assert_eq!(sends(&mut rt, pad), vec![drums], "a send's plug moves it to another strip");
-        let plug = centre(crate::cursor::rect(&rt, &format!("routing-plug-{}-0", pad.0)));
+        let plug = centre(crate::cursor::rect(&rt, &format!("routing-plug-{}-{first}", pad.0)));
         pull(&mut rt, plug, [plug[0], 60.0]);
         assert!(sends(&mut rt, pad).is_empty(), "dropped off the strips it's removed");
     }

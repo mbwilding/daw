@@ -1,11 +1,17 @@
 //! Selecting several tracks, as REAPER does: Ctrl (⌘ on macOS) adds or removes one, Shift
 //! takes the run from the last one clicked. Muting, soloing, arming or monitoring one of them
-//! does all of them, and moving one's fader or pan moves the rest by as much.
+//! does all of them, and moving one's fader or pan moves the rest by as much. Track groups
+//! reach further: what one lead does, its followers do too.
 
 use crate::app::State;
 use crate::kit::Gesture;
+use daw_core::group::Param;
 use daw_core::{Edit, TrackId};
 use rune_ui::Mods;
+
+fn one_or_batch(mut edits: Vec<Edit>) -> Edit {
+    if edits.len() == 1 { edits.pop().expect("one") } else { Edit::Batch(edits) }
+}
 
 impl State {
     /// Every selected track, in project order: the last one clicked and any picked with it.
@@ -25,6 +31,75 @@ impl State {
     pub fn group_of(&self, id: TrackId) -> Vec<TrackId> {
         let sel = self.selected_tracks();
         if sel.len() > 1 && sel.contains(&id) { sel } else { vec![id] }
+    }
+
+    /// The tracks a change to `param` on `id` reaches: the selection it's in, and every track
+    /// their groups link, each with whether it moves the other way.
+    pub fn reach(&self, id: TrackId, param: Option<Param>) -> Vec<(TrackId, bool)> {
+        let mut out: Vec<(TrackId, bool)> = Vec::new();
+        for t in self.group_of(id) {
+            let links = match param {
+                Some(p) => daw_core::group::linked(&self.project, t, p),
+                None => vec![(t, false)],
+            };
+            for (x, flip) in links {
+                if !out.iter().any(|(y, _)| *y == x) {
+                    out.push((x, flip));
+                }
+            }
+        }
+        out
+    }
+
+    /// Set the automation mode of `id` and every track that follows it.
+    pub fn set_auto_mode(&mut self, id: TrackId, mode: daw_core::Mode) {
+        let edits: Vec<Edit> = self.reach(id, Some(Param::AutoMode)).into_iter().map(|(id, _)| Edit::AutoMode { id, mode }).collect();
+        self.edit("Automation mode", one_or_batch(edits));
+    }
+
+    /// A click on the solo button with `mods`: plain toggles solo in place; Alt solos without
+    /// sends, or turns a soloed track between in place and plain; Ctrl solos only it; Ctrl
+    /// Shift keeps it heard while others solo.
+    pub fn solo_click(&mut self, id: TrackId, mods: Mods) {
+        if mods.cmd && mods.shift {
+            self.toggle_solo_defeat(id);
+        } else if mods.cmd {
+            self.solo_exclusive(id);
+        } else if mods.alt {
+            self.toggle_solo_plain(id);
+        } else {
+            self.toggle_track(id, "Solo");
+        }
+    }
+
+    /// Solo `id`, its selection and what follows it, and unsolo every other track.
+    pub fn solo_exclusive(&mut self, id: TrackId) {
+        let on: Vec<TrackId> = self.reach(id, Some(Param::Solo)).into_iter().map(|(t, _)| t).collect();
+        let edits = self.project.tracks.iter().filter(|t| t.solo != on.contains(&t.id)).map(|t| Edit::Solo { id: t.id, on: !t.solo }).collect();
+        self.edit("Solo exclusive", Edit::Batch(edits));
+    }
+
+    /// Solo `id` and what follows it alone, without sends; soloed already, turn it between
+    /// plain and in place.
+    pub fn toggle_solo_plain(&mut self, id: TrackId) {
+        let Some(t) = self.project.track(id) else { return };
+        let plain = !(t.solo && t.solo_plain);
+        let edits = self.reach(id, Some(Param::Solo)).into_iter().flat_map(|(id, _)| [Edit::Solo { id, on: true }, Edit::SoloPlain { id, on: plain }]).collect();
+        self.edit("Solo", Edit::Batch(edits));
+    }
+
+    pub fn toggle_solo_defeat(&mut self, id: TrackId) {
+        let Some(t) = self.project.track(id) else { return };
+        let on = !t.solo_defeat;
+        let edits = self.group_of(id).into_iter().map(|id| Edit::SoloDefeat { id, on }).collect();
+        self.edit("Solo defeat", one_or_batch(edits));
+    }
+
+    pub fn clear_solos(&mut self) {
+        let edits: Vec<Edit> = self.project.tracks.iter().filter(|t| t.solo).map(|t| Edit::Solo { id: t.id, on: false }).collect();
+        if !edits.is_empty() {
+            self.edit("Clear solos", Edit::Batch(edits));
+        }
     }
 
     /// Select tracks exactly, the last of them taking the keys and menus.
@@ -86,42 +161,120 @@ impl State {
             "Listen" => t.listen_mute,
             "Monitor" => t.monitor,
             "Mono" => t.mono,
+            "Polarity" => t.polarity,
+            "Parent" => t.parent_send,
             _ => t.solo,
         };
+        let param = match what {
+            "Arm" => Some(Param::Arm),
+            "Mute" => Some(Param::Mute),
+            "Solo" => Some(Param::Solo),
+            "Polarity" => Some(Param::Polarity),
+            _ => None,
+        };
         let edits: Vec<Edit> = self
-            .group_of(id)
+            .reach(id, param)
             .into_iter()
-            .map(|id| match what {
+            .map(|(id, _)| match what {
                 "Arm" => Edit::Arm { id, on },
                 "Mute" => Edit::Mute { id, on },
                 "Listen" => Edit::ListenMute { id, on },
                 "Monitor" => Edit::Monitor { id, on },
                 "Mono" => Edit::Mono { id, on },
+                "Polarity" => Edit::Polarity { id, on },
+                "Parent" => Edit::ParentSend { id, on },
                 _ => Edit::Solo { id, on },
             })
             .collect();
-        let edit = if edits.len() == 1 { edits.into_iter().next().expect("one") } else { Edit::Batch(edits) };
-        self.edit(what, edit);
+        let mut edits = edits;
+        if what == "Solo" && on {
+            let plain: Vec<Edit> = edits.iter().filter_map(|e| if let Edit::Solo { id, .. } = e { Some(*id) } else { None }).filter(|&id| self.project.track(id).is_some_and(|t| t.solo_plain)).map(|id| Edit::SoloPlain { id, on: false }).collect();
+            edits.extend(plain);
+        }
+        self.edit(what, one_or_batch(edits));
     }
 
-    /// Move `id`'s fader to `db`, or its pan to `value`, and every selected track's by as much.
+    /// Move `id`'s fader to `db`, or its pan to `value`, and every selected or grouped track's
+    /// by as much, the other way for those reversed.
     pub fn mix_gesture(&mut self, id: TrackId, pan: bool, value: f32, g: Gesture) {
-        let label = if pan { "Pan" } else { "Volume" };
-        let one = |id, v| if pan { Edit::Pan { id, pan: v } } else { Edit::Volume { id, db: v } };
-        let group = self.group_of(id);
+        self.control_gesture(id, if pan { Control::Pan } else { Control::Volume }, value, g);
+    }
+
+    /// Move one of `id`'s strip controls to `value`, and every selected track's by as much.
+    pub fn control_gesture(&mut self, id: TrackId, c: Control, value: f32, g: Gesture) {
+        let group = self.reach(id, Some(c.param()));
         if group.len() == 1 {
-            return self.gesture(label, one(id, value), g);
+            let Some(e) = self.project.track(id).map(|t| c.edit(t, value)) else { return };
+            return self.gesture(c.label(), e, g);
         }
-        let now = |s: &State, t: TrackId| s.project.track(t).map(|t| if pan { t.pan } else { t.volume_db });
         if g == Gesture::Begin || self.mix_from.is_empty() {
-            self.mix_from = group.iter().filter_map(|&t| Some((t, now(self, t)?))).collect();
+            self.mix_from = group.iter().filter_map(|&(t, flip)| Some((t, c.get(self.project.track(t)?), flip))).collect();
         }
-        let Some(&(_, start)) = self.mix_from.iter().find(|(t, _)| *t == id) else { return };
-        let by = value - start;
-        let edits = self.mix_from.iter().map(|&(t, from)| one(t, if pan { (from + by).clamp(-1.0, 1.0) } else { (from + by).clamp(daw_core::mix::MIN_DB, daw_core::mix::MAX_DB) })).collect();
-        self.gesture(label, Edit::Batch(edits), g);
+        let Some(&(_, start, _)) = self.mix_from.iter().find(|(t, _, _)| *t == id) else { return };
+        let (by, (lo, hi)) = (value - start, c.range());
+        let edits = self.mix_from.iter().filter_map(|&(t, from, flip)| Some(c.edit(self.project.track(t)?, (if flip { from - by } else { from + by }).clamp(lo, hi)))).collect();
+        self.gesture(c.label(), Edit::Batch(edits), g);
         if matches!(g, Gesture::Commit | Gesture::Cancel | Gesture::Step) {
             self.mix_from.clear();
+        }
+    }
+}
+
+/// A strip control that selected tracks move together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Volume,
+    Pan,
+    Width,
+    /// The left side's pan in the dual pan mode.
+    PanLeft,
+    PanRight,
+}
+
+impl Control {
+    /// The group parameter that links it.
+    fn param(self) -> Param {
+        match self {
+            Control::Volume => Param::Volume,
+            Control::Pan | Control::PanLeft | Control::PanRight => Param::Pan,
+            Control::Width => Param::Width,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Control::Volume => "Volume",
+            Control::Pan | Control::PanLeft | Control::PanRight => "Pan",
+            Control::Width => "Width",
+        }
+    }
+
+    pub fn get(self, t: &daw_core::Track) -> f32 {
+        match self {
+            Control::Volume => t.volume_db,
+            Control::Pan => t.pan,
+            Control::Width => t.width,
+            Control::PanLeft => t.dual_pan[0],
+            Control::PanRight => t.dual_pan[1],
+        }
+    }
+
+    fn range(self) -> (f32, f32) {
+        match self {
+            Control::Volume => (daw_core::mix::MIN_DB, daw_core::mix::MAX_DB),
+            _ => (-1.0, 1.0),
+        }
+    }
+
+    /// The edit that sets `t`'s control to `v`.
+    pub fn edit(self, t: &daw_core::Track, v: f32) -> Edit {
+        let id = t.id;
+        match self {
+            Control::Volume => Edit::Volume { id, db: v },
+            Control::Pan => Edit::Pan { id, pan: v },
+            Control::Width => Edit::Width { id, width: v },
+            Control::PanLeft => Edit::DualPan { id, pan: [v, t.dual_pan[1]] },
+            Control::PanRight => Edit::DualPan { id, pan: [t.dual_pan[0], v] },
         }
     }
 }
@@ -166,8 +319,67 @@ mod tests {
         assert_eq!(db, [-4.0, -4.0, -14.0, 0.0]);
         s.mix_gesture(ids[1], true, 0.5, Gesture::Step);
         assert!(s.project.tracks[..3].iter().all(|t| t.pan == 0.5));
+        s.control_gesture(ids[1], Control::Width, 0.25, Gesture::Step);
+        assert!(s.project.tracks[..3].iter().all(|t| t.width == 0.25) && s.project.tracks[3].width == 1.0, "width moves together too");
+        s.control_gesture(ids[0], Control::PanRight, 0.5, Gesture::Step);
+        assert!(s.project.tracks[..3].iter().all(|t| t.dual_pan == [-1.0, 0.5]));
+        s.toggle_track(ids[2], "Polarity");
+        assert!(s.project.tracks[..3].iter().all(|t| t.polarity) && !s.project.tracks[3].polarity, "polarity flips together");
+        s.toggle_track(ids[2], "Parent");
+        assert!(s.project.tracks[..3].iter().all(|t| !t.parent_send));
         s.click_track(ids[3], Mods::default());
         assert_eq!(s.selected_tracks(), [ids[3]]);
+    }
+
+    #[test]
+    fn modifiers_on_solo_pick_plain_exclusive_and_defeat() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let t = |s: &State, k: usize| s.project.tracks[k].clone();
+        s.solo_click(ids[0], Mods::default());
+        s.solo_click(ids[1], Mods::default());
+        s.solo_click(ids[2], Mods { cmd: true, ..Mods::default() });
+        assert_eq!(s.project.tracks.iter().map(|t| t.solo).collect::<Vec<_>>(), [false, false, true, false], "Ctrl solos only it");
+        s.solo_click(ids[2], Mods { alt: true, ..Mods::default() });
+        assert!(t(&s, 2).solo && t(&s, 2).solo_plain, "Alt on a soloed track makes it plain");
+        s.solo_click(ids[2], Mods { alt: true, ..Mods::default() });
+        assert!(t(&s, 2).solo && !t(&s, 2).solo_plain, "and back in place");
+        s.solo_click(ids[3], Mods { cmd: true, shift: true, ..Mods::default() });
+        assert!(t(&s, 3).solo_defeat && !t(&s, 3).solo);
+        assert!(daw_core::mix::audible(&s.project, ids[3]) && !daw_core::mix::audible(&s.project, ids[1]));
+        s.solo_click(ids[1], Mods { alt: true, ..Mods::default() });
+        s.solo_click(ids[1], Mods::default());
+        s.solo_click(ids[1], Mods::default());
+        assert!(t(&s, 1).solo && !t(&s, 1).solo_plain, "a plain click solos in place again");
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::ClearSolos);
+        assert!(s.project.tracks.iter().all(|t| !t.solo));
+    }
+
+    #[test]
+    fn tracks_hide_in_one_view_and_the_mixer_folds_and_shows_top_level_alone() {
+        use crate::views::{DragFrom, listed, menus};
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        s.edit("Folder", Edit::Parent { id: ids[1], parent: Some(ids[0]) });
+        let list = |s: &State, v| listed(s, &s.project.routing(), v);
+        s.selected = Some(ids[2]);
+        menus::run(&mut s, menus::Cmd::ShowInMixer);
+        assert!(!list(&s, DragFrom::Mixer).contains(&ids[2]) && list(&s, DragFrom::Arrange).contains(&ids[2]));
+        menus::run(&mut s, menus::Cmd::ShowInArrange);
+        assert!(!list(&s, DragFrom::Arrange).contains(&ids[2]));
+        s.selected = Some(ids[0]);
+        menus::run(&mut s, menus::Cmd::MixerCollapse);
+        assert_eq!(list(&s, DragFrom::Mixer), [ids[0], ids[3]], "the folder's tracks fold in the mixer only");
+        assert!(list(&s, DragFrom::Arrange).contains(&ids[1]));
+        menus::run(&mut s, menus::Cmd::ShowAllTracks);
+        assert_eq!(list(&s, DragFrom::Mixer), ids);
+        menus::run(&mut s, menus::Cmd::MixerTopLevel);
+        assert_eq!(list(&s, DragFrom::Mixer), [ids[0], ids[2], ids[3]]);
+        menus::run(&mut s, menus::Cmd::MixerTopLevel);
+        assert!(!s.settings.mixer_top_level);
+        assert_eq!(Edit::ShowInMixer { id: ids[0], on: false }.scope(), daw_core::Scope::Personal);
     }
 }
 

@@ -146,7 +146,7 @@ pub struct State {
     /// The tracks selected along with `selected`, when it's one of them.
     pub picked: std::collections::HashSet<TrackId>,
     /// Where each selected track's fader or pan started, while one of them is being moved.
-    pub mix_from: Vec<(TrackId, f32)>,
+    pub mix_from: Vec<(TrackId, f32, bool)>,
     pub renaming: Option<TrackId>,
     /// The item whose name is being edited in its title bar, in `rename`.
     pub renaming_item: Option<ItemRef>,
@@ -278,6 +278,8 @@ pub struct State {
     pub audio_dialog: Option<views::audio::AudioDialog>,
     /// The metronome's settings show under its toolbar button.
     pub metronome_open: bool,
+    /// The routing window, open for a track or the master with `None`.
+    pub io_window: Option<Option<daw_core::TrackId>>,
     /// Help > About, open at this part.
     pub about: Option<usize>,
     pub recovery: Option<crate::autosave::Recovery>,
@@ -315,6 +317,10 @@ pub struct State {
     feed: Option<daw_engine::Feed>,
     /// The settings' keys for the audio device's output and input channels.
     pub port_keys: (String, Option<String>),
+    /// The group the groups panel shows the members of.
+    pub group_shown: Option<daw_core::group::GroupId>,
+    /// The group whose name is being edited, in `rename`.
+    pub group_renaming: Option<daw_core::group::GroupId>,
 }
 
 impl State {
@@ -478,6 +484,7 @@ impl State {
             settings_loaded: false,
             audio_dialog: None,
             metronome_open: false,
+            io_window: None,
             about: None,
             recovery: None,
             autosave: Default::default(),
@@ -503,6 +510,8 @@ impl State {
             slots_settled: None,
             feed: None,
             port_keys: Default::default(),
+            group_shown: None,
+            group_renaming: None,
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
             s.open_path(&path);
@@ -641,7 +650,8 @@ impl State {
         if self.track_drag.is_none() && self.settling.is_none() && self.slots_settled == Some(self.changes) {
             return false;
         }
-        let order = views::order(self);
+        let view = if self.screen == Screen::Mixer { views::DragFrom::Mixer } else { views::DragFrom::Arrange };
+        let order = views::order_for(self, &self.project.routing(), view);
         let k = 1.0 - (-dt * 18.0).exp();
         let mut moving = false;
         let shown: std::collections::HashSet<TrackId> = order.iter().copied().collect();
@@ -1371,8 +1381,10 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {
             let l = t.input.channel as usize;
             let r = if t.input.stereo { l + 1 } else { l };
-            if let (Some(slot), Some(&a), Some(&b)) = (feed.tracks.get_mut(i), input.get(l), input.get(r)) {
-                *slot = [slot[0].max(a), slot[1].max(b)];
+            if let (Some(&a), Some(&b)) = (input.get(l), input.get(r)) {
+                for slot in [feed.tracks.get_mut(i), feed.pre.get_mut(i)].into_iter().flatten() {
+                    *slot = [slot[0].max(a), slot[1].max(b)];
+                }
             }
         }
     }
@@ -1432,8 +1444,11 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 
 /// Copy the engine's levels into `to`, keeping its room for the tracks.
 fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
-    let daw_engine::Feed { generation, pos, playing, tracks, master, load, previewing, misses } = from;
+    let daw_engine::Feed { generation, pos, playing, tracks, master, load, previewing, misses, pre, power, frames } = from;
     to.tracks.clone_from(tracks);
+    to.pre.clone_from(pre);
+    to.power.clone_from(power);
+    to.frames = *frames;
     (to.generation, to.pos, to.playing, to.master, to.load, to.previewing, to.misses) = (*generation, *pos, *playing, *master, *load, *previewing, *misses);
 }
 
@@ -1703,6 +1718,44 @@ fn demo_tracks(s: &mut State) {
     s.selected = Some(ids[3]);
 }
 
+/// The routing demo with a group of two tracks, a VCA leading them, and a soloed bus.
+fn groups_scene(s: &mut State) {
+    crate::demo::routing(s);
+    let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+    s.select_tracks(&ids[..2]);
+    s.new_group();
+    s.add_track();
+    let vca = s.project.tracks.iter().map(|t| t.id).find(|id| !ids.contains(id)).expect("a track");
+    s.edit("Name", Edit::Rename { id: vca, name: "VCA".into() });
+    s.edit("Group", Edit::PutGroup { index: 1, group: daw_core::group::Group { id: daw_core::group::GroupId(0), name: "VCA".into(), color: daw_core::PALETTE[4], on: true } });
+    let g = s.project.groups[1].id;
+    s.change_membership(vca, g, |m| m.vca = Some(daw_core::group::Vca::Lead));
+    for &id in &ids[..3] {
+        s.change_membership(id, g, |m| m.vca = Some(daw_core::group::Vca::Follow));
+    }
+    s.edit("Volume", Edit::Volume { id: vca, db: -4.0 });
+    if let Some(&bus) = ids.last() {
+        s.edit("Solo", Edit::Solo { id: bus, on: true });
+    }
+    s.edit("Defeat", Edit::SoloDefeat { id: ids[2], on: true });
+    s.group_shown = s.project.groups.first().map(|g| g.id);
+    s.selected = Some(ids[0]);
+}
+
+/// Tracks showing each pan mode, a flipped polarity, meters in their modes and a clip, with
+/// the master folded to mono, for the strip scenes.
+fn strip_controls(s: &mut State) {
+    use daw_core::strip::{Metering, MonoMode, PanMode};
+    let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+    let mut edits = vec![Edit::Polarity { id: ids[0], on: true }, Edit::PanMode { id: ids[1], mode: PanMode::Stereo }, Edit::Width { id: ids[1], width: 0.6 }, Edit::MasterMono { mode: MonoMode::Mono }, Edit::Meter { id: ids[0], meter: Metering { pre_fader: true, rms: true } }];
+    if let Some(&id) = ids.get(2) {
+        edits.extend([Edit::PanMode { id, mode: PanMode::Dual }, Edit::DualPan { id, pan: [-0.6, 0.3] }, Edit::Volume { id, db: -8.0 }]);
+    }
+    s.edit("Strip controls", Edit::Batch(edits));
+    s.lives.track(ids[0]).clip.set(1.0);
+    s.lives.master.clip.set(1.0);
+}
+
 pub fn run(options: Options) {
     let rune = options.rune.clone();
     WINDOWED.store(!rune.iter().any(|a| HEADLESS_FLAGS.contains(&a.as_str())), Ordering::Relaxed);
@@ -1713,6 +1766,19 @@ pub fn run(options: Options) {
             ("mixer", |s| {
                 demo_tracks(s);
                 s.screen = Screen::Mixer;
+            }),
+            ("mixer-groups", |s| {
+                groups_scene(s);
+                s.screen = Screen::Mixer;
+                s.settings.master_left = true;
+            }),
+            ("groups", |s| {
+                groups_scene(s);
+                s.dock = Dock::Groups;
+            }),
+            ("matrix", |s| {
+                crate::demo::routing(s);
+                s.dock = Dock::Matrix;
             }),
             ("stereo", |s| {
                 crate::demo::items(s);
@@ -1762,8 +1828,19 @@ pub fn run(options: Options) {
                 crate::demo::routing(s);
                 s.screen = Screen::Mixer;
                 if let Some(t) = s.project.tracks.last() {
-                    s.edit("Output", daw_core::Edit::Output { id: t.id, output: daw_core::Output { master: false, pairs: vec![1] } });
+                    let id = t.id;
+                    s.edit("Output", daw_core::Edit::Batch(vec![daw_core::Edit::ParentSend { id, on: false }, daw_core::Edit::Output { id, output: daw_core::Output { pairs: vec![daw_core::HwOut::new(1)] } }]));
                 }
+            }),
+            ("mixer-routes", |s| {
+                crate::demo::routing(s);
+                s.screen = Screen::Mixer;
+                let (drums, bass) = (s.project.tracks[0].id, s.project.tracks[1].id);
+                s.add_fx(Some(bass), "Compressor");
+                s.change_chain(Some(bass), "Key", Gesture::Step, |fx| fx[0].sidechain = Some(drums));
+                let r = daw_core::plugin::PluginRef::new("com.northside.drums", "Northside Audio", None);
+                s.edit("Add", daw_core::Edit::SetFx { owner: Some(drums), fx: vec![daw_core::FxSlot::plugin("Kit Box", daw_core::PluginFormat::Clap, r)] });
+                s.plugin_out_tracks(drums, 0, 1);
             }),
             ("mixer-cable", |s| {
                 crate::demo::routing(s);
@@ -1772,9 +1849,31 @@ pub fn run(options: Options) {
                 s.route_drag = Some(crate::views::mixer::RouteDrag { from, wire: crate::views::mixer::RouteWire::New });
                 s.route_hover = Some(to);
             }),
+            ("mixer-sends", |s| {
+                crate::demo::sends(s);
+                s.screen = Screen::Mixer;
+            }),
+            ("track-io", |s| {
+                crate::demo::sends(s);
+                s.io_window = s.selected.map(Some);
+            }),
+            ("master-io", |s| {
+                crate::demo::sends(s);
+                s.io_window = Some(None);
+            }),
             ("dock-mixer", |s| {
                 crate::demo::routing(s);
                 s.dock = Dock::Mixer;
+            }),
+            ("strip-controls", |s| {
+                crate::demo::routing(s);
+                s.screen = Screen::Mixer;
+                strip_controls(s);
+            }),
+            ("track-controls", |s| {
+                crate::demo::routing(s);
+                s.dock = Dock::Mixer;
+                strip_controls(s);
             }),
             ("script-panels", |s| {
                 crate::demo::items(s);

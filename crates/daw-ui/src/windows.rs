@@ -270,10 +270,10 @@ fn place(h: &WindowHandle, f: &Frame) {
 /// functions, so each panel gets its own.
 macro_rules! per_panel {
     ($p:expr, $f:ident) => {
-        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>, $f::<8>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
+        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>, $f::<8>, $f::<9>, $f::<10>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
     };
 }
-const _: () = assert!(Panel::ALL.len() == 9, "per_panel names a function for each panel");
+const _: () = assert!(Panel::ALL.len() == 11, "per_panel names a function for each panel");
 
 fn view_at<const K: usize>(s: &State, cx: &mut Cx<State>) -> El {
     window_view(s, cx, Panel::ALL[K])

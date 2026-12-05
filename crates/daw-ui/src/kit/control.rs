@@ -73,27 +73,77 @@ fn arc(a0: f32, a1: f32, r: f32) -> Vec<[f32; 2]> {
 
 /// A pan knob from -1 (left) to 1 (right). Drag up or down to turn it.
 pub fn pan_knob<S: 'static>(key: &str, pan: f32, color: Color, aria: &str, on: impl Fn(&mut S, f32, Gesture) + 'static) -> El {
+    knob(key, Bipolar { value: pan, reset: 0.0, size: 40.0 }, color, aria, &pan_text(pan), on)
+}
+
+/// Where a [`knob`] is, from -1 to 1, where a double click puts it, and how big it's drawn.
+#[derive(Clone, Copy, Debug)]
+pub struct Bipolar {
+    pub value: f32,
+    pub reset: f32,
+    pub size: f32,
+}
+
+/// A knob from -1 to 1 lit from the top, such as pan or width. Drag up or down to turn it.
+pub fn knob<S: 'static>(key: &str, b: Bipolar, color: Color, aria: &str, shown: &str, on: impl Fn(&mut S, f32, Gesture) + 'static) -> El {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let Bipolar { value: v, reset: rest, size } = b;
     let on: OnChange<S, f32> = Rc::new(on);
     let start = PI * 0.75;
     let top = -FRAC_PI_2;
-    let value = top + pan * PI * 0.75;
+    let value = top + v * PI * 0.75;
     let mut s = Shape::new().stroke(arc(start, start + PI * 1.5, 15.0), 4.0, fg(0.08));
-    if pan.abs() > 0.001 {
+    if v.abs() > 0.001 {
         s = s.stroke(arc(top.min(value), top.max(value), 15.0), 4.0, color);
     }
     s = s.fill(arc(0.0, TAU, 9.0), KNOB()).line([20.0, 20.0], [20.0 + 9.0 * value.cos(), 20.0 + 9.0 * value.sin()], 2.0, LineCap::Round, TEXT());
     let (step, reset) = (on.clone(), on.clone());
     let body = canvas(s.view_box(40.0, 40.0))
         .key(key)
-        .size(40.0, 40.0)
+        .size(size, size)
         .role("slider")
         .focusable(true)
-        .label(format!("{aria} {}", pan_text(pan)))
-        .help(aria)
-        .on_step(move |s: &mut S, delta, _| step(s, (pan + delta as f32 * 0.05).clamp(-1.0, 1.0), Gesture::Step))
+        .label(format!("{aria} {shown}"))
+        .help(format!("{aria}: {shown}"))
+        .on_step(move |s: &mut S, delta, _| step(s, (v + delta as f32 * 0.05).clamp(-1.0, 1.0), Gesture::Step))
+        .on_double_press(move |s: &mut S| reset(s, rest, Gesture::Step));
+    drag(body, v, |start, d| (start - d.dy / 120.0).clamp(-1.0, 1.0), v, on)
+}
+
+/// A width as a percentage.
+pub fn width_text(width: f32) -> String {
+    format!("W {:.0}%", width * 100.0)
+}
+
+/// A slim horizontal volume fader on the shared meter scale, for track headers: `h` tall, as
+/// wide as it's given.
+pub fn hfader<S: 'static>(key: &str, db: f32, h: f32, color: Color, aria: &str, on: impl Fn(&mut S, f32, Gesture) + 'static) -> El {
+    let on: OnChange<S, f32> = Rc::new(on);
+    let at = 1.0 - scale::db_to_top(db);
+    let (step, reset) = (on.clone(), on.clone());
+    let thumb = 8.0;
+    let body = el()
+        .key(key)
+        .grow(1.0)
+        .h(h)
+        .role("slider")
+        .focusable(true)
+        .label(format!("{aria} {}", scale::db_text(db)))
+        .help(format!("{aria}: {}", scale::db_text(db)))
+        .child(el().absolute(0.0, (h - 3.0) / 2.0).w_full().h(3.0).radius(1.5).fill(fg(0.08)))
+        .child(el().absolute(0.0, (h - 3.0) / 2.0).w_frac(at).h(3.0).radius(1.5).fill(color.alpha(0.55)))
+        .child(
+            row()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h(h)
+                .child(el().grow(at).h(h))
+                .child(el().w(thumb).h(h).radius(3.0).gradient(THUMB_TOP(), KNOB()).border(1.0, fg(0.25)).shadow(2.0, 6.0, SHADOW()).child(el().absolute(thumb / 2.0 - 0.5, 2.0).w(1.0).h(h - 4.0).fill(color)))
+                .child(el().grow(1.0 - at).h(h)),
+        )
+        .on_step(move |s: &mut S, delta, _| step(s, (db.max(-60.0) + delta as f32 * 0.5).min(daw_core::mix::MAX_DB), Gesture::Step))
         .on_double_press(move |s: &mut S| reset(s, 0.0, Gesture::Step));
-    drag(body, pan, |start, d| (start - d.dy / 120.0).clamp(-1.0, 1.0), pan, on)
+    drag(body, at, |start, d| scale::top_to_db(1.0 - (start + d.dx / d.w.max(1.0)).clamp(0.0, 1.0)), db, on).cursor(Cursor::ResizeEw)
 }
 
 pub fn pan_text(pan: f32) -> String {

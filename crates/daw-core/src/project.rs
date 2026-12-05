@@ -145,22 +145,154 @@ impl FxSlot {
     }
 }
 
+/// Names a send for edits and automation. Given out like item ids, so no two people's clash.
+/// Zero means not yet given one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SendId(pub u64);
+
+/// Where along the track a send takes its sound.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMode {
+    /// After the fader and pan.
+    #[default]
+    PostFader,
+    /// After the effects, before the fader and pan.
+    PreFader,
+    /// Before the effects.
+    PreFx,
+}
+
+impl SendMode {
+    pub const ALL: [SendMode; 3] = [SendMode::PostFader, SendMode::PreFader, SendMode::PreFx];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SendMode::PostFader => "Post-fader",
+            SendMode::PreFader => "Pre-fader",
+            SendMode::PreFx => "Pre-FX",
+        }
+    }
+
+    /// Its short name on a cable's pill, or none for the usual post-fader send.
+    pub fn tag(self) -> Option<&'static str> {
+        match self {
+            SendMode::PostFader => None,
+            SendMode::PreFader => Some("pre"),
+            SendMode::PreFx => Some("pre-FX"),
+        }
+    }
+}
+
+/// What a send carries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SendSignal {
+    #[default]
+    Audio,
+    /// The track's MIDI, played by the receiving track's instrument.
+    Midi,
+    Both,
+}
+
+impl SendSignal {
+    pub const ALL: [SendSignal; 3] = [SendSignal::Audio, SendSignal::Midi, SendSignal::Both];
+
+    pub fn audio(self) -> bool {
+        self != SendSignal::Midi
+    }
+
+    pub fn midi(self) -> bool {
+        self != SendSignal::Audio
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SendSignal::Audio => "Audio",
+            SendSignal::Midi => "MIDI",
+            SendSignal::Both => "Audio and MIDI",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TrackSend {
     pub to: TrackId,
     pub level_db: f32,
-    /// Taken after the effects but before the track's fader and pan, so it ignores them.
-    pub pre_fader: bool,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub mode: SendMode,
     /// Where the send sits between the receiving track's left and right.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub pan: f32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mute: bool,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub id: SendId,
+    /// Flips the send's polarity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub polarity: bool,
+    /// Mixes the send to one channel before its pan places it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mono: bool,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub signal: SendSignal,
 }
 
 impl TrackSend {
     pub fn new(to: TrackId) -> Self {
-        TrackSend { to, level_db: 0.0, pre_fader: false, pan: 0.0, mute: false }
+        TrackSend { to, level_db: 0.0, mode: SendMode::PostFader, pan: 0.0, mute: false, id: SendId(0), polarity: false, mono: false, signal: SendSignal::Audio }
+    }
+
+    /// The left and right gain of its level and pan, negated when its polarity is flipped.
+    pub fn gain(&self) -> [f32; 2] {
+        crate::mix::signed_gain(self.level_db, self.pan, self.polarity)
+    }
+
+    /// Short names for what's unusual about it, beside the usual post-fader audio send.
+    pub fn tags(&self) -> impl Iterator<Item = &'static str> {
+        let signal = match self.signal {
+            SendSignal::Audio => None,
+            SendSignal::Midi => Some("MIDI"),
+            SendSignal::Both => Some("+MIDI"),
+        };
+        let audio = self.signal.audio();
+        [self.mode.tag().filter(|_| audio), (self.polarity && audio).then_some("Ø"), (self.mono && audio).then_some("mono"), signal].into_iter().flatten()
+    }
+}
+
+/// A track's or the master's sound played straight to a device output pair on this machine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HwOut {
+    /// 0 is outputs 1 and 2.
+    pub pair: u16,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub level_db: f32,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub pan: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub polarity: bool,
+}
+
+impl HwOut {
+    pub fn new(pair: u16) -> Self {
+        HwOut { pair, level_db: 0.0, pan: 0.0, mute: false, polarity: false }
+    }
+
+    /// The left and right gain it plays at: silent when muted.
+    pub fn gain(&self) -> [f32; 2] {
+        if self.mute { [0.0; 2] } else { crate::mix::signed_gain(self.level_db, self.pan, self.polarity) }
+    }
+
+    /// Keep output pairs in order, one entry each, with levels and pans in range.
+    pub fn tidy(outs: &mut Vec<HwOut>) {
+        outs.sort_by_key(|o| o.pair);
+        outs.dedup_by_key(|o| o.pair);
+        for o in outs {
+            o.level_db = crate::mix::clamp_db(o.level_db);
+            o.pan = crate::mix::clamp_pan(o.pan);
+        }
     }
 }
 
@@ -720,22 +852,13 @@ pub struct Input {
     pub stereo: bool,
 }
 
-/// Where a track plays on this machine: through its folder or the master, and straight to
-/// device output pairs, as many as it likes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+/// Where a track plays straight to on this machine: device output pairs, as many as it likes.
+/// Whether it plays through its folder or the master is [`Track::parent_send`], which is shared.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Output {
-    /// Play through the track's folder, or the master when it has none.
-    #[serde(default = "crate::serde_util::yes")]
-    pub master: bool,
-    /// Device output pairs it also plays straight to: 0 is outputs 1 and 2.
+    /// Device output pairs it also plays straight to, after its fader, each with its own level.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pairs: Vec<u16>,
-}
-
-impl Default for Output {
-    fn default() -> Self {
-        Output { master: true, pairs: Vec::new() }
-    }
+    pub pairs: Vec<HwOut>,
 }
 
 impl Input {
@@ -797,6 +920,50 @@ pub struct Track {
     /// The render that plays in place of the items, instrument and effects, while frozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frozen: Option<crate::freeze::Frozen>,
+    /// The groups it's in and how.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<crate::group::Membership>,
+    /// Soloed, it's heard alone, without its sends or what sends to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo_plain: bool,
+    /// Heard as if soloed when another track is soloed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo_defeat: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_in_mixer: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_in_arrange: bool,
+    /// A folder whose tracks the mixer leaves out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mixer_collapsed: bool,
+    /// Flip the polarity after the fader and pan, ahead of the post-fader sends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub polarity: bool,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub pan_mode: crate::strip::PanMode,
+    /// Stereo width in the stereo pan mode, from -1 (sides swapped) through 0 (mono) to 1.
+    #[serde(default = "crate::serde_util::one::<f32>", skip_serializing_if = "crate::serde_util::is_one")]
+    pub width: f32,
+    /// Where each side sits in the dual pan mode: left, then right.
+    #[serde(default = "full_spread", skip_serializing_if = "is_full_spread")]
+    pub dual_pan: [f32; 2],
+    /// The track's own pan law, or the project's with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan_law: Option<crate::strip::PanLaw>,
+    /// Play through its folder, or the master when it has none.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub parent_send: bool,
+    /// How this person's meter of the track reads.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub meter: crate::strip::Metering,
+}
+
+fn full_spread() -> [f32; 2] {
+    [-1.0, 1.0]
+}
+
+fn is_full_spread(p: &[f32; 2]) -> bool {
+    *p == full_spread()
 }
 
 impl Track {
@@ -847,10 +1014,14 @@ impl Track {
         out
     }
 
+    pub fn send(&self, id: SendId) -> Option<&TrackSend> {
+        self.sends.iter().find(|s| s.id == id)
+    }
+
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -878,7 +1049,25 @@ impl Track {
             plugin_out: *plugin_out,
             auto_mode: *auto_mode,
             frozen: frozen.clone(),
+            groups: groups.clone(),
+            solo_plain: *solo_plain,
+            solo_defeat: *solo_defeat,
+            hide_in_mixer: *hide_in_mixer,
+            hide_in_arrange: *hide_in_arrange,
+            mixer_collapsed: *mixer_collapsed,
+            polarity: *polarity,
+            pan_mode: *pan_mode,
+            width: *width,
+            dual_pan: *dual_pan,
+            pan_law: *pan_law,
+            parent_send: *parent_send,
+            meter: *meter,
         }
+    }
+
+    /// The track's gain stage, with `law` when it has none of its own.
+    pub fn stage(&self, law: crate::strip::PanLaw) -> crate::strip::Stage {
+        crate::strip::Stage { db: self.volume_db, pan: self.pan, width: self.width, dual: self.dual_pan, mode: self.pan_mode, law: self.pan_law.unwrap_or(law), polarity: self.polarity }
     }
 
     pub fn new(id: TrackId, name: impl Into<String>, color: Rgb) -> Self {
@@ -909,6 +1098,19 @@ impl Track {
             frozen: None,
             output: Output::default(),
             plugin_out: None,
+            groups: Vec::new(),
+            solo_plain: false,
+            solo_defeat: false,
+            hide_in_mixer: false,
+            hide_in_arrange: false,
+            mixer_collapsed: false,
+            polarity: false,
+            pan_mode: Default::default(),
+            width: 1.0,
+            dual_pan: full_spread(),
+            pan_law: None,
+            parent_send: true,
+            meter: Default::default(),
         }
     }
 }
@@ -929,18 +1131,37 @@ pub struct Master {
     pub volume_db: f32,
     pub pan: f32,
     pub fx: Vec<FxSlot>,
-    /// The device output pairs the master plays to on this machine: 0 is outputs 1 and 2.
+    /// The device output pairs the master plays to on this machine, each with its own level.
     #[serde(default = "first_pair")]
-    pub outputs: Vec<u16>,
+    pub outputs: Vec<HwOut>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mute: bool,
+    /// How this person hears the master: in stereo or folded to mono.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub mono: crate::strip::MonoMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub polarity: bool,
+    /// Lanes moving the master's volume, pan and mute.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<crate::automation::Lane>,
 }
 
-fn first_pair() -> Vec<u16> {
-    vec![0]
+impl Master {
+    /// The master's gain stage, balanced with the centre at unity whatever the tracks' law,
+    /// then its mono mode and mute.
+    pub fn strip(&self) -> crate::strip::MasterStage {
+        let stage = crate::strip::Stage { db: self.volume_db, pan: self.pan, polarity: self.polarity, ..Default::default() };
+        crate::strip::MasterStage { stage, mono: self.mono, mute: self.mute }
+    }
+}
+
+fn first_pair() -> Vec<HwOut> {
+    vec![HwOut::new(0)]
 }
 
 impl Default for Master {
     fn default() -> Self {
-        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair() }
+        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new() }
     }
 }
 
@@ -991,6 +1212,12 @@ pub struct Project {
     /// This machine's MIDI controllers mapped to effect and instrument parameters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub midi_maps: Vec<crate::midimap::MidiMap>,
+    /// Track groups, in the order they're listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<crate::group::Group>,
+    /// The pan law of tracks without one of their own.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub pan_law: crate::strip::PanLaw,
 }
 
 impl Default for Project {
@@ -1009,6 +1236,8 @@ impl Default for Project {
             key_snap: false,
             next_id: 1,
             midi_maps: Vec::new(),
+            groups: Vec::new(),
+            pan_law: Default::default(),
         }
     }
 }
@@ -1098,8 +1327,8 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _ } = self;
-        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id, midi_maps: Vec::new() }
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law } = self;
+        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id, midi_maps: Vec::new(), groups: groups.clone(), pan_law: *pan_law }
     }
 
     pub fn end(&self) -> f64 {
@@ -1130,7 +1359,7 @@ impl Project {
         id
     }
 
-    /// Give every item without an id, or with one already used, a fresh one.
+    /// Give every item and send without an id, or with one already used, a fresh one.
     pub fn assign_item_ids(&mut self) {
         for t in &mut self.tracks {
             FxSlot::number(&mut t.fx);
@@ -1138,17 +1367,41 @@ impl Project {
         FxSlot::number(&mut self.master.fx);
         let mut seen = HashSet::with_capacity(self.tracks.iter().map(|t| t.items.len()).sum());
         let mine = crate::sync::peer_of(self.next_id);
-        let mut next = self.next_id.max(self.tracks.iter().flat_map(|t| &t.items).filter(|i| crate::sync::peer_of(i.id.0) == mine).map(|i| i.id.0 + 1).max().unwrap_or(1));
+        let ids = self.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id.0).chain(t.sends.iter().map(|s| s.id.0)));
+        let mut next = self.next_id.max(ids.filter(|&id| crate::sync::peer_of(id) == mine).map(|id| id + 1).max().unwrap_or(1));
         for t in &mut self.tracks {
             for i in &mut t.items {
-                if i.id.0 == 0 || !seen.insert(i.id) {
+                if i.id.0 == 0 || !seen.insert(i.id.0) {
                     i.id = ItemId(next);
-                    seen.insert(i.id);
+                    seen.insert(next);
+                    next += 1;
+                }
+            }
+            for s in &mut t.sends {
+                if s.id.0 == 0 || !seen.insert(s.id.0) {
+                    s.id = SendId(next);
+                    seen.insert(next);
                     next += 1;
                 }
             }
         }
         self.next_id = next.max(self.next_id);
+    }
+
+    pub fn alloc_send(&mut self) -> SendId {
+        let id = SendId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// The track with the send `id`, and the send.
+    pub fn find_send(&self, id: SendId) -> Option<(&Track, &TrackSend)> {
+        self.tracks.iter().find_map(|t| t.send(id).map(|s| (t, s)))
+    }
+
+    /// Every send into track `id`, with the track it comes from.
+    pub fn receives(&self, id: TrackId) -> impl Iterator<Item = (&Track, &TrackSend)> {
+        self.tracks.iter().flat_map(move |t| t.sends.iter().filter(move |s| s.to == id).map(move |s| (t, s)))
     }
 
     /// The track and index of the item with `id`.
@@ -1204,6 +1457,7 @@ fn ancestors<'a>(id: TrackId, count: usize, track: impl Fn(TrackId) -> Option<&'
 /// every track don't each search the track list.
 pub struct Routing<'a> {
     tracks: &'a [Track],
+    groups: &'a [crate::group::Group],
     index: HashMap<TrackId, usize>,
     /// The tracks, by index in order, with an effect each track drives as a sidechain.
     keyed: HashMap<TrackId, Vec<usize>>,
@@ -1232,11 +1486,40 @@ impl<'a> Routing<'a> {
                 tapped.entry(o.track).or_default().push(k);
             }
         }
-        Routing { tracks, index, keyed, tapped, folders }
+        Routing { tracks, groups: &p.groups, index, keyed, tapped, folders }
     }
 
     pub fn tracks(&self) -> &'a [Track] {
         self.tracks
+    }
+
+    pub fn groups(&self) -> &'a [crate::group::Group] {
+        self.groups
+    }
+
+    /// Every track, by index, whose sound reaches any of the tracks at `to`: the reverse of
+    /// [`Routing::fed_by`], through folders, sends, keys and plugin outputs.
+    pub fn feeding(&self, to: impl IntoIterator<Item = usize>) -> Vec<bool> {
+        let mut into: Vec<Vec<usize>> = vec![Vec::new(); self.tracks.len()];
+        for (k, t) in self.tracks.iter().enumerate() {
+            for j in self.outs(t).filter_map(|id| self.index(id)) {
+                into[j].push(k);
+            }
+        }
+        let mut seen = vec![false; self.tracks.len()];
+        let mut todo: Vec<usize> = to.into_iter().collect();
+        for &k in &todo {
+            seen[k] = true;
+        }
+        while let Some(k) = todo.pop() {
+            for &j in &into[k] {
+                if !seen[j] {
+                    seen[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+        seen
     }
 
     pub fn index(&self, id: TrackId) -> Option<usize> {

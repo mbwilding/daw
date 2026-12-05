@@ -64,6 +64,8 @@ impl Level {
 
 const FALL_PER_SEC: f32 = 1.1;
 const HOLD_SECS: f32 = 1.4;
+/// How long an RMS reading averages over, in seconds.
+const RMS_SECS: f32 = 0.3;
 
 /// A stereo meter with peak hold and a readout, fed with linear peaks.
 pub struct Meter {
@@ -73,20 +75,57 @@ pub struct Meter {
     pub readout: LiveText,
     /// 0.25 at rest up to 1 at full level, for glows and routing wires.
     pub activity: Live<f32>,
+    /// 1 once a peak reached full scale, until [`Meter::reset`].
+    pub clip: Live<f32>,
     held: [Cell<f32>; 2],
+    /// The mean squares an RMS reading has averaged so far.
+    mean: [Cell<f32>; 2],
 }
 
 impl Default for Meter {
     fn default() -> Self {
-        Self { level: Default::default(), hold: Default::default(), mono: Level::default(), readout: LiveText::new("−∞".to_string()), activity: Live::new(0.25), held: Default::default() }
+        Self { level: Default::default(), hold: Default::default(), mono: Level::default(), readout: LiveText::new("−∞".to_string()), activity: Live::new(0.25), clip: Live::new(0.0), held: Default::default(), mean: Default::default() }
     }
 }
 
 impl Meter {
     pub fn apply(&self, peaks: [f32; 2], dt: f32) {
+        self.show(peaks, peaks, dt, true);
+    }
+
+    /// Show RMS levels worked out from mean squares `power`, averaged over a moment, while
+    /// `peaks` still light the clip indicator.
+    pub fn apply_rms(&self, power: [f32; 2], peaks: [f32; 2], dt: f32) {
+        let k = 1.0 - (-dt / RMS_SECS).exp();
+        let rms = std::array::from_fn(|c| {
+            let m = &self.mean[c];
+            m.set(m.get() + (power[c] - m.get()) * k);
+            m.get().max(0.0).sqrt()
+        });
+        self.show(rms, peaks, dt, false);
+    }
+
+    /// Clear the held peaks and the clip indicator.
+    pub fn reset(&self) {
         for k in 0..2 {
-            let target = scale::fill(gain_to_db(peaks[k]));
-            let shown = target.max(self.level[k].get() - dt * FALL_PER_SEC);
+            self.hold[k].set(self.level[k].get());
+            self.held[k].set(0.0);
+        }
+        self.clip.set(0.0);
+        self.readout.set("−∞");
+    }
+
+    pub fn clipped(&self) -> bool {
+        self.clip.get() > 0.5
+    }
+
+    fn show(&self, levels: [f32; 2], peaks: [f32; 2], dt: f32, falls: bool) {
+        if peaks.iter().any(|&p| p >= 1.0) && !self.clipped() {
+            self.clip.set(1.0);
+        }
+        for k in 0..2 {
+            let target = scale::fill(gain_to_db(levels[k]));
+            let shown = if falls { target.max(self.level[k].get() - dt * FALL_PER_SEC) } else { target };
             self.level[k].set(shown);
             let held = self.held[k].get() + dt;
             if target >= self.hold[k].get() {

@@ -32,7 +32,7 @@ pub fn render_stems(project: &Project, rate: u32, catalog: &daw_host::Catalog, c
 #[allow(clippy::too_many_arguments)]
 fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn(&Path) -> Option<Arc<Clip>>, (start, end): (f64, f64), tail: f64, tracks: &[TrackId], mut progress: impl FnMut(f32)) -> (Vec<f32>, Vec<Vec<f32>>) {
     let mut project = Project { metronome: false, looping: false, ..daw_core::freeze::playable(project).into_owned() };
-    project.master.outputs = vec![0];
+    project.master.outputs = vec![daw_core::HwOut::new(0)];
     for t in &mut project.tracks {
         t.output.pairs.clear();
     }

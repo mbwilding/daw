@@ -153,7 +153,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
                 .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
                 .item(item("dock-video", "Video").checked(s.dock == Dock::Video))
-                .item(item("dock-scripts", "Script panels").checked(s.dock == Dock::Scripts));
+                .item(item("dock-scripts", "Script panels").checked(s.dock == Dock::Scripts))
+                .item(item("dock-groups", "Groups").checked(s.dock == Dock::Groups))
+                .item(item("dock-matrix", "Routing matrix").checked(s.dock == Dock::Matrix));
             if cfg!(debug_assertions) { m.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { m }
         }
             .separator()
@@ -161,8 +163,16 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("toggle-dock", "Bottom panel")).checked(!s.settings.hide_dock))
             .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
             .item(item("fx-full", "Full screen effect editor").checked(s.fx_full))
+            .item(item("reset-peaks", "Reset meter peaks"))
             .item(item("limiter-compact", "Compact limiter editor").checked(s.limiter_compact))
             .submenu("Modulation", super::modflow::menu(s, PopupMenu::new()))
+            .submenu(
+                "Mixer layout",
+                PopupMenu::new()
+                    .item(item("mixer-top-level", "Top level tracks only").checked(s.settings.mixer_top_level))
+                    .item(item("master-left", "Master on the left").checked(s.settings.master_left))
+                    .item(item("show-all-tracks", "Show every track").enabled(s.project.tracks.iter().any(|t| t.hide_in_mixer || t.hide_in_arrange || t.mixer_collapsed))),
+            )
             .separator()
             .submenu("Panels in windows", crate::windows::float_menu(s))
             .submenu("Layouts", crate::windows::menu(s))
@@ -184,6 +194,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 has,
             )
             .submenu_enabled("Output", track.map_or_else(PopupMenu::new, |t| s.output_menu(t)), has)
+            .item(item("track-io", "Routing…").enabled(has))
             .item(item("freeze", "Freeze").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
             .item(item("delete", "Delete").enabled(has))
             .separator()
@@ -192,7 +203,23 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(item("mute", "Mute").enabled(has).checked(track.is_some_and(|t| t.mute)))
             .item(item("mono", "Mono").enabled(has).checked(track.is_some_and(|t| t.mono)))
+            .item(item("polarity", "Invert polarity").enabled(has).checked(track.is_some_and(|t| t.polarity)))
+            .submenu_enabled("Pan mode", PopupMenu::picker(daw_core::strip::PanMode::ALL.map(|m| (format!("pan-mode-{}", format!("{m:?}").to_lowercase()), m.label().to_string())), &format!("pan-mode-{}", format!("{:?}", track.map_or(Default::default(), |t| t.pan_mode)).to_lowercase())), has)
+            .submenu_enabled(
+                "Pan law",
+                PopupMenu::picker(
+                    std::iter::once(("pan-law-project".to_string(), format!("Project default ({})", s.project.pan_law.label()))).chain(daw_core::strip::PanLaw::ALL.map(|l| (format!("pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string()))),
+                    &track.and_then(|t| t.pan_law).map_or("pan-law-project".to_string(), |l| format!("pan-law-{}", format!("{l:?}").to_lowercase())),
+                ),
+                has,
+            )
+            .item(item("meter-pre", "Meter before the fader").enabled(has).checked(track.is_some_and(|t| t.meter.pre_fader)))
+            .item(item("meter-rms", "Meter RMS").enabled(has).checked(track.is_some_and(|t| t.meter.rms)))
             .item(item("solo", "Solo").enabled(has).checked(track.is_some_and(|t| t.solo)))
+            .item(item("solo-plain", "Solo without sends").enabled(has).checked(track.is_some_and(|t| t.solo && t.solo_plain)))
+            .item(item("solo-exclusive", "Solo only this").enabled(has))
+            .item(item("solo-defeat", "Solo defeat").enabled(has).checked(track.is_some_and(|t| t.solo_defeat)))
+            .item(item("clear-solos", "Clear all solos").enabled(s.project.tracks.iter().any(|t| t.solo)))
             .item(item("listen-mute", "Mute for me only").enabled(has).checked(track.is_some_and(|t| t.listen_mute)))
             .item(item("arm", "Arm for recording").enabled(has).checked(track.is_some_and(|t| t.armed)))
             .item(item("monitor", "Monitor input").enabled(has).checked(track.is_some_and(|t| t.monitor)))
@@ -202,7 +229,12 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 PopupMenu::new().item(item("inst-synth", "Synthesiser")).item(item("inst-sampler", "Sampler")),
                 has,
             )
-            .submenu_enabled("MIDI output", midi_out_menu(track), has),
+            .submenu_enabled("MIDI output", midi_out_menu(track), has)
+            .separator()
+            .item(item("show-in-mixer", "Show in mixer").enabled(has).checked(track.is_some_and(|t| !t.hide_in_mixer)))
+            .item(item("show-in-arrange", "Show in arrange view").enabled(has).checked(track.is_some_and(|t| !t.hide_in_arrange)))
+            .item(item("mixer-collapse", "Fold in mixer").enabled(track.is_some_and(|t| s.project.is_folder(t.id))).checked(track.is_some_and(|t| t.mixer_collapsed)))
+            .item(item("group-new", "New group from selected tracks").enabled(has)),
         "Options" => PopupMenu::new()
             .item(keyed(s, item("loop", "Loop")).checked(s.project.looping))
             .item(keyed(s, item("metronome", "Metronome")).checked(s.project.metronome))
@@ -215,6 +247,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("audio-settings", "Audio device…")))
             .item(item("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())))
             .submenu("Master outputs", s.master_output_menu())
+            .submenu("Default pan law", PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", s.project.pan_law).to_lowercase())))
+            .item(item("master-io", "Master output levels…"))
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
             .submenu("Recent projects to keep", RECENT_KEEP.iter().fold(PopupMenu::new(), |m, &n| {
                 m.item(item(&format!("recent-max-{n}"), &if n == 0 { "None".to_string() } else { n.to_string() }).checked(s.settings.recent_max() == n))
@@ -384,6 +418,33 @@ pub enum Cmd {
     CollabPlayAll,
     CollabLeave,
     ListenMute,
+    SoloPlain,
+    SoloExclusive,
+    SoloDefeat,
+    ClearSolos,
+    ShowInMixer,
+    ShowInArrange,
+    /// Fold the selected folder's tracks away in the mixer, or show them again.
+    MixerCollapse,
+    MixerTopLevel,
+    MasterLeft,
+    ShowAllTracks,
+    NewGroup,
+    Polarity,
+    PanMode(daw_core::strip::PanMode),
+    /// The selected track's own pan law, or the project's with `None`.
+    PanLaw(Option<daw_core::strip::PanLaw>),
+    ProjectPanLaw(daw_core::strip::PanLaw),
+    /// Meter the selected tracks before their faders, or after.
+    MeterPre,
+    /// Meter the selected tracks' RMS, or their peaks.
+    MeterRms,
+    /// Clear every meter's held peak and clip light.
+    ResetPeaks,
+    /// Open the selected track's routing window.
+    TrackIo,
+    /// Open the master's outputs window.
+    MasterIo,
 }
 
 impl Cmd {
@@ -419,6 +480,19 @@ impl Cmd {
             "dock-video" => Cmd::Dock(Dock::Video),
             "dock-scripts" => Cmd::Dock(Dock::Scripts),
             "dock-console" => Cmd::Dock(Dock::Console),
+            "dock-groups" => Cmd::Dock(Dock::Groups),
+            "dock-matrix" => Cmd::Dock(Dock::Matrix),
+            "solo-plain" => Cmd::SoloPlain,
+            "solo-exclusive" => Cmd::SoloExclusive,
+            "solo-defeat" => Cmd::SoloDefeat,
+            "clear-solos" => Cmd::ClearSolos,
+            "show-in-mixer" => Cmd::ShowInMixer,
+            "show-in-arrange" => Cmd::ShowInArrange,
+            "mixer-collapse" => Cmd::MixerCollapse,
+            "mixer-top-level" => Cmd::MixerTopLevel,
+            "master-left" => Cmd::MasterLeft,
+            "show-all-tracks" => Cmd::ShowAllTracks,
+            "group-new" => Cmd::NewGroup,
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "toggle-tempo" => Cmd::ToggleTempo,
@@ -506,11 +580,21 @@ impl Cmd {
             "collab-play-all" => Cmd::CollabPlayAll,
             "collab-leave" => Cmd::CollabLeave,
             "listen-mute" => Cmd::ListenMute,
+            "polarity" => Cmd::Polarity,
+            "meter-pre" => Cmd::MeterPre,
+            "meter-rms" => Cmd::MeterRms,
+            "reset-peaks" => Cmd::ResetPeaks,
+            "pan-law-project" => Cmd::PanLaw(None),
+            m if m.starts_with("pan-mode-") => Cmd::PanMode(daw_core::strip::PanMode::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[9..]))?),
+            m if m.starts_with("pan-law-") => Cmd::PanLaw(Some(daw_core::strip::PanLaw::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[8..]))?)),
+            m if m.starts_with("default-pan-law-") => Cmd::ProjectPanLaw(daw_core::strip::PanLaw::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(&m[16..]))?),
             "layout-save" => Cmd::LayoutSave,
             "layout-reset" => Cmd::LayoutReset,
             f if f.starts_with("float-") => Cmd::Float(Dock::parse(&f[6..])?),
             l if l.starts_with("layout-apply-") => Cmd::Layout(l[13..].parse().ok()?),
             l if l.starts_with("layout-delete-") => Cmd::LayoutDelete(l[14..].parse().ok()?),
+            "track-io" => Cmd::TrackIo,
+            "master-io" => Cmd::MasterIo,
             _ => {
                 if let Some(port) = id.strip_prefix("out:") {
                     Cmd::MidiOut(Some(port.to_string()))
@@ -694,6 +778,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             None => s.notice = Some("Select an audio item to stretch".into()),
         },
         Cmd::MetronomeSettings => s.metronome_open = true,
+        Cmd::MasterIo => s.io_window = Some(None),
         Cmd::FileType => s.toggle_file_type(),
         Cmd::CountIn => s.metronome_with(|m| m.count_in.record = !m.count_in.record),
         Cmd::PreRoll => s.metronome_with(|m| m.pre_roll.record = !m.pre_roll.record),
@@ -787,6 +872,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::ScriptFile);
         }
         Cmd::ScriptFolder => return Ran::Ui(Ui::ScriptFolder),
+        Cmd::ResetPeaks => s.reset_meters(),
+        Cmd::ProjectPanLaw(law) => s.edit("Default pan law", Edit::ProjectPanLaw { law }),
         Cmd::Ambient => {
             s.settings.ambient = !s.settings.ambient;
             s.save_settings();
@@ -796,6 +883,34 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.save_settings();
         }
         Cmd::TakeEnvelope => s.toggle_take_envelope(),
+        Cmd::ClearSolos => s.clear_solos(),
+        Cmd::NewGroup => {
+            s.new_group();
+            s.show_dock(Dock::Groups);
+        }
+        Cmd::MixerTopLevel => {
+            s.settings.mixer_top_level = !s.settings.mixer_top_level;
+            s.save_settings();
+        }
+        Cmd::MasterLeft => {
+            s.settings.master_left = !s.settings.master_left;
+            s.save_settings();
+        }
+        Cmd::ShowAllTracks => {
+            let edits: Vec<Edit> = s
+                .project
+                .tracks
+                .iter()
+                .flat_map(|t| {
+                    let id = t.id;
+                    [t.hide_in_mixer.then_some(Edit::ShowInMixer { id, on: true }), t.hide_in_arrange.then_some(Edit::ShowInArrange { id, on: true }), t.mixer_collapsed.then_some(Edit::CollapseInMixer { id, on: false })]
+                })
+                .flatten()
+                .collect();
+            if !edits.is_empty() {
+                s.edit("Show every track", Edit::Batch(edits));
+            }
+        }
         Cmd::RenameItem => {
             if let Some(r) = s.item.filter(|&r| s.item(r).is_some()) {
                 return Ran::Ui(Ui::RenameItem(r));
@@ -823,12 +938,30 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Mute => s.toggle_track(t.id, "Mute"),
                 Cmd::Mono => s.toggle_track(t.id, "Mono"),
                 Cmd::Solo => s.toggle_track(t.id, "Solo"),
+                Cmd::SoloPlain => s.toggle_solo_plain(t.id),
+                Cmd::SoloExclusive => s.solo_exclusive(t.id),
+                Cmd::SoloDefeat => s.toggle_solo_defeat(t.id),
+                Cmd::ShowInMixer => {
+                    let edits = s.selected_tracks().into_iter().map(|id| Edit::ShowInMixer { id, on: t.hide_in_mixer }).collect();
+                    s.edit("Show in mixer", Edit::Batch(edits));
+                }
+                Cmd::ShowInArrange => {
+                    let edits = s.selected_tracks().into_iter().map(|id| Edit::ShowInArrange { id, on: t.hide_in_arrange }).collect();
+                    s.edit("Show in arrange view", Edit::Batch(edits));
+                }
+                Cmd::MixerCollapse => s.edit("Fold in mixer", Edit::CollapseInMixer { id: t.id, on: !t.mixer_collapsed }),
                 Cmd::ListenMute => s.toggle_track(t.id, "Listen"),
+                Cmd::Polarity => s.toggle_track(t.id, "Polarity"),
+                Cmd::PanMode(mode) => s.edit("Pan mode", Edit::Batch(s.group_of(t.id).into_iter().map(|id| Edit::PanMode { id, mode }).collect())),
+                Cmd::PanLaw(law) => s.edit("Pan law", Edit::Batch(s.group_of(t.id).into_iter().map(|id| Edit::PanLaw { id, law }).collect())),
+                Cmd::MeterPre => s.set_metering(t.id, daw_core::strip::Metering { pre_fader: !t.meter.pre_fader, ..t.meter }),
+                Cmd::MeterRms => s.set_metering(t.id, daw_core::strip::Metering { rms: !t.meter.rms, ..t.meter }),
                 Cmd::Arm => s.toggle_track(t.id, "Arm"),
                 Cmd::Monitor => s.toggle_track(t.id, "Monitor"),
                 Cmd::Lanes => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
                 Cmd::Freeze => s.toggle_freeze(t.id),
-                Cmd::AutoMode(mode) => s.edit("Automation mode", Edit::AutoMode { id: t.id, mode }),
+                Cmd::TrackIo => s.io_window = Some(Some(t.id)),
+                Cmd::AutoMode(mode) => s.set_auto_mode(t.id, mode),
                 Cmd::Output(pair) => s.toggle_output(t.id, pair),
                 Cmd::MidiOut(None) => s.edit("MIDI output", Edit::SetMidiOut { id: t.id, out: None }),
                 Cmd::MidiOut(Some(port)) => {

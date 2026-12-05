@@ -1228,6 +1228,10 @@ pub enum DockName {
     Performance,
     /// The log and engine numbers. Debug builds only show its tab.
     Console,
+    /// Track groups: make, name, colour and assign them.
+    Groups,
+    /// Every track's sends and outputs as a grid.
+    Matrix,
 }
 
 /// `plugin_params` for a built-in effect: its settings live in the project, so a change is an
@@ -1641,6 +1645,8 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
             DockName::Scripts => Dock::Scripts,
             DockName::Performance => Dock::Performance,
             DockName::Console => Dock::Console,
+            DockName::Groups => Dock::Groups,
+            DockName::Matrix => Dock::Matrix,
         });
     }
     if let Some(c) = a.cursor {

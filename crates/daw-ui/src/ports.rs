@@ -2,7 +2,7 @@
 //! called, and where tracks and the master play.
 
 use crate::app::State;
-use daw_core::{Edit, Input, Ports, Track, TrackId};
+use daw_core::{Edit, HwOut, Input, Ports, Track, TrackId};
 use daw_engine::{DeviceInfo, OUT_PAIRS};
 use rune_ui::{PopupItem, PopupMenu};
 
@@ -62,25 +62,23 @@ impl State {
 
     /// Where a track plays: its folder or the master, and the pairs it goes straight to.
     pub fn output_summary(&self, t: &Track) -> String {
-        let up = t.output.master.then(|| t.parent.and_then(|p| self.project.track(p)).map_or("Master".to_string(), |f| f.name.clone()));
-        let parts: Vec<String> = up.into_iter().chain(t.output.pairs.iter().map(|&k| short(k))).collect();
+        let up = t.parent_send.then(|| t.parent.and_then(|p| self.project.track(p)).map_or("Master".to_string(), |f| f.name.clone()));
+        let parts: Vec<String> = up.into_iter().chain(t.output.pairs.iter().map(|o| short(o.pair))).collect();
         if parts.is_empty() { "No output".into() } else { parts.join(", ") }
     }
 
     /// The pairs the master plays to.
     pub fn master_summary(&self) -> String {
         let outs = &self.project.master.outputs;
-        if outs.is_empty() { "No output".into() } else { outs.iter().map(|&k| short(k)).collect::<Vec<_>>().join(", ") }
+        if outs.is_empty() { "No output".into() } else { outs.iter().map(|o| short(o.pair)).collect::<Vec<_>>().join(", ") }
     }
 
-    /// Turn a track's send to its folder or the master on or off with `None`, or one of its
-    /// output pairs.
+    /// Turn a track's send to its folder or the master on or off with `None`, and every
+    /// selected track's with it, or one of its output pairs.
     pub fn toggle_output(&mut self, id: TrackId, pair: Option<u16>) {
+        let Some(k) = pair else { return self.toggle_track(id, "Parent") };
         let Some(mut output) = self.project.track(id).map(|t| t.output.clone()) else { return };
-        match pair {
-            None => output.master = !output.master,
-            Some(k) => toggle(&mut output.pairs, k),
-        }
+        toggle(&mut output.pairs, k);
         self.edit("Output", Edit::Output { id, output });
     }
 
@@ -93,17 +91,54 @@ impl State {
     /// Where a track can play, each ticked when it does: picking one turns it on or off.
     pub fn output_menu(&self, t: &Track) -> PopupMenu {
         let up = t.parent.and_then(|p| self.project.track(p)).map_or("Master".to_string(), |f| f.name.clone());
-        let top = t.output.pairs.iter().map(|&k| k as usize + 1).max().unwrap_or(0);
-        (0..self.out_pairs().max(top)).fold(PopupMenu::new().item(PopupItem::new("output-master", format!("Send to {up}")).checked(t.output.master)).separator(), |m, k| {
-            m.item(PopupItem::new(format!("output-{k}"), self.pair_name(k as u16)).checked(t.output.pairs.contains(&(k as u16))))
-        })
+        let m = PopupMenu::new().item(PopupItem::new("output-master", format!("Send to {up}")).checked(t.parent_send)).separator();
+        self.pairs_menu(m, &t.output.pairs, "output-")
     }
 
     /// The pairs the master can play to, each ticked when it does.
     pub fn master_output_menu(&self) -> PopupMenu {
-        let outs = &self.project.master.outputs;
-        let top = outs.iter().map(|&k| k as usize + 1).max().unwrap_or(0);
-        (0..self.out_pairs().max(top)).fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(format!("master-out-{k}"), self.pair_name(k as u16)).checked(outs.contains(&(k as u16)))))
+        self.pairs_menu(PopupMenu::new(), &self.project.master.outputs, "master-out-")
+    }
+
+    /// Every output pair offered, and any beyond them in `outs`, each ticked when it's in `outs`
+    /// and picked as `prefix` and its number.
+    fn pairs_menu(&self, m: PopupMenu, outs: &[HwOut], prefix: &str) -> PopupMenu {
+        let top = outs.iter().map(|o| o.pair as usize + 1).max().unwrap_or(0);
+        (0..self.out_pairs().max(top)).fold(m, |m, k| m.item(PopupItem::new(format!("{prefix}{k}"), self.pair_name(k as u16)).checked(outs.iter().any(|o| o.pair as usize == k))))
+    }
+
+    /// The output pairs offered that aren't in `outs`, picked as `prefix` and their number, to
+    /// add one.
+    pub fn free_pairs_menu(&self, outs: &[HwOut], prefix: &str) -> PopupMenu {
+        let free: Vec<u16> = (0..self.out_pairs() as u16).filter(|&k| outs.iter().all(|o| o.pair != k)).collect();
+        if free.is_empty() {
+            return PopupMenu::new().item(PopupItem::new("none", "Every output pair is in use").enabled(false));
+        }
+        free.into_iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(format!("{prefix}{k}"), self.pair_name(k))))
+    }
+
+    /// The edit that changes output pair `pair` of track `owner`, or of the master with `None`.
+    pub fn hw_edit(&self, owner: Option<TrackId>, pair: u16, f: impl FnOnce(&mut HwOut)) -> Option<Edit> {
+        match owner {
+            Some(id) => {
+                let mut output = self.project.track(id)?.output.clone();
+                f(output.pairs.iter_mut().find(|o| o.pair == pair)?);
+                Some(Edit::Output { id, output })
+            }
+            None => {
+                let mut outputs = self.project.master.outputs.clone();
+                f(outputs.iter_mut().find(|o| o.pair == pair)?);
+                Some(Edit::MasterOutputs { outputs })
+            }
+        }
+    }
+
+    /// Turn output pair `k` of track `owner`, or of the master with `None`, on or off.
+    pub fn toggle_pair(&mut self, owner: Option<TrackId>, k: u16) {
+        match owner {
+            Some(id) => self.toggle_output(id, Some(k)),
+            None => self.toggle_master_output(k),
+        }
     }
 
     /// Run a pick from `output_menu` for track `id`.
@@ -126,14 +161,14 @@ impl State {
     }
 }
 
-fn toggle(pairs: &mut Vec<u16>, k: u16) {
-    match pairs.iter().position(|&x| x == k) {
+fn toggle(pairs: &mut Vec<HwOut>, k: u16) {
+    match pairs.iter().position(|o| o.pair == k) {
         Some(i) => {
             pairs.remove(i);
         }
         None => {
-            pairs.push(k);
-            pairs.sort_unstable();
+            pairs.push(HwOut::new(k));
+            pairs.sort_by_key(|o| o.pair);
         }
     }
 }
@@ -162,13 +197,13 @@ mod tests {
         s.toggle_output(id, Some(1));
         s.toggle_output(id, None);
         let t = s.project.track(id).unwrap().clone();
-        assert_eq!((t.output.master, t.output.pairs.clone()), (false, vec![1]));
+        assert_eq!((t.parent_send, t.output.pairs.clone()), (false, vec![HwOut::new(1)]));
         assert_eq!(s.output_summary(&t), "Out 3/4");
         s.toggle_output(id, Some(1));
         assert_eq!(s.output_summary(s.project.track(id).unwrap()), "No output");
         s.toggle_master_output(0);
         s.toggle_master_output(2);
-        assert_eq!(s.project.master.outputs, vec![2]);
+        assert_eq!(s.project.master.outputs, vec![HwOut::new(2)]);
         assert_eq!(named("Out 1/2".into(), [Some("Mon L"), Some("Mon R")]), "Out 1/2 · Mon L / Mon R");
         assert_eq!(named("In 1".into(), [Some("Vocal"), None]), "In 1 · Vocal");
     }

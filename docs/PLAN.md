@@ -414,23 +414,42 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
   - undoing an A/B switch restores the settings but not which side shows;
   - a "save as default" preset per effect;
   - an engine test for the EQ's compare tap (the offline engine drops the tap consumers).
-- [ ] Open every new and changed editor in the app and check its layout and behaviour by eye: the Synthesiser (wavetable editor, clips and recording, arpeggiator, matrix) and every FabFilter style effect. Nothing from the last two passes has been looked at in the window yet.
-- [ ] Mixer parity with Reaper, at least. Read Reaper's user guide on the mixer, track controls, routing and the track I/O window, and check every one of our mixers (the mixer view, the track headers and the synth's mixer) against it. Known gaps so far:
-  - phase (polarity) flip per track, and per send;
-  - sends and receives with source and destination channels, not only 1/2;
-  - the rest of what the guide lists (width and dual pan modes, send and receive volume and pan envelopes, track channel counts, meters in more modes, and so on).
-- [ ] Routing cables that show where they land. Today the mixer draws only outputs and sends, so side chain keys and plugin multi-out taps have no cable, and a send can't target channels 3/4 at all. The plan:
-  - draw side chain keys and plugin output taps as cables too, so every route in the project is visible;
-  - give each kind its own stroke while keeping the track's colour: solid and thick for the main output, solid and thinner for sends, dashed for side chain keys, and a double line for a plugin's extra outputs;
-  - where a cable lands on channels other than 1/2, end it at a small socket offset to the right of the strip's main socket, and give it a pill there reading the pair ("3/4", "Key 3/4"), so the default case stays clean and only the unusual ones carry a label;
-  - a side chain cable ends at the effect slot it keys, with a small key glyph, rather than at the strip's input;
-  - hovering a cable lights it and its two ends and names the route ("Drums → Bass, key on Compressor, 3/4"), and the cable's menu changes its channels.
+- [x] Open every new and changed editor in the app and check its layout and behaviour by eye: the Synthesiser (wavetable editor, clips and recording, arpeggiator, matrix) and every FabFilter style effect. Nothing from the last two passes has been looked at in the window yet.
+- [ ] Mixer parity with Reaper, at least. The gap analysis against the REAPER User Guide 7.86 found these, must-have first:
+  - [x] track polarity flip, after volume and pan, before post-fader sends;
+  - [x] per-send polarity and mono, and the same on hardware outputs;
+  - [x] volume and pan in the arrange track header;
+  - [x] all three send modes: post-fader, pre-fader (post-FX) and pre-FX;
+  - [x] pan modes (balance, stereo pan with width, dual pan), per-track pan law, width automation;
+  - [x] send ids, and send volume, pan and mute envelopes;
+  - [x] a full track I/O window: parent send, sends, receives (added from the receiving track), hardware outputs with level, pan, mute and polarity;
+  - [x] solo that keeps a soloed track's feeders audible, and solo modes (plain, solo defeat, exclusive);
+  - [x] track groups with lead and follow per parameter, reverse, and VCA;
+  - [x] master parity: mute, mono modes, polarity, automation in the engine, and outputs with level, pan and polarity;
+  - [ ] lanes for the master's automation in the arrange view: the edit and the engine work, but lanes only draw under a track row, so the master needs a row of its own;
+  - [ ] a track receiving MIDI through a send isn't brought up to date with controller values sent before it started listening;
+  - [ ] hold a modifier to move one grouped track without its group;
+  - [ ] Reaper's option to unsolo the parent send of a soloed track that sends to another soloed track;
+  - [ ] a track dragged in arrange no longer previews in the docked mixer, or the other way round, since each view orders only its own drags;
+  - [x] the parent send as shared state, so guests hear the same mix;
+  - [ ] track channel counts with source and destination channels on sends and the parent send (side chains on 3/4 through a send, plugin pins). Left for its own pass: it changes every buffer in the engine;
+  - [x] meter modes: pre or post fader, peak or RMS, clip indicators;
+  - [x] a routing matrix;
+  - [x] mixer layout options: show or hide tracks per view, top level only, master left or right;
+  - [x] multiple sends to one track, and MIDI sends;
+  - [ ] the Synthesiser's internal mixer, checked against the same list where it applies.
+- [ ] Routing cables that show where they land.
+  - [x] side chain keys (dashed) and plugin output taps (double line) drawn as cables, outputs thick and sends thin, all in the track's colour;
+  - [x] a cable landing anywhere but the strip's main input ends at a socket beside it with a pill ("Key · Compressor", "Out 3/4"), and its plug names the route;
+  - [x] the same pill on unusual sends (pre-FX, pre, Ø, mono, MIDI), stacked when several land on one strip;
+  - [ ] a pill for channels other than 1/2, once tracks have channel counts;
+  - [ ] hovering a cable lights its two ends, and its menu changes its channels.
 - [ ] Clip recording starts in time only when the clip starts at once. Line the recorded notes up with a clip that waits for its quantised start, or carries on from the song position (`restart` off).
-- [ ] The Synthesiser's effect rack delay isn't made up against its direct bus. Delay the direct bus by the main rack's latency.
+- [x] The Synthesiser's effect rack delay isn't made up against its direct bus. Delay the direct bus by the main rack's latency.
 - [ ] Bring the Filter effect up to Volcano 3.
 - [ ] Consider built-in counterparts to FabFilter's Twin 3, Simplon, Micro and One.
 - [ ] Update `docs/README.md` and the phase statuses here with everything the Serum 2 and FabFilter passes added.
-- [ ] `cargo ffmpeg` fails to bootstrap vcpkg when `NoDefaultCurrentDirectoryInExePath` is set in the environment (cmd won't run `bootstrap-vcpkg.bat` from the current folder). Make the alias clear it, or note it in `CLAUDE.md`.
+- [x] `cargo ffmpeg` fails to bootstrap vcpkg when `NoDefaultCurrentDirectoryInExePath` is set in the environment (cmd won't run `bootstrap-vcpkg.bat` from the current folder). Make the alias clear it, or note it in `CLAUDE.md`.
 
 ### Left out on purpose
 - Surround and Dolby Atmos layouts: the engine is stereo.

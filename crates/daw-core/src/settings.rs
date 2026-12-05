@@ -126,7 +126,12 @@ pub struct Settings {
     pub mouse: std::collections::BTreeMap<String, String>,
     /// What loading a built-in effect's preset leaves as it is.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
-    pub fx_locks: crate::preset::Locks,
+    pub fx_locks: crate::preset::Locks,    /// The mixer shows only tracks outside folders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mixer_top_level: bool,
+    /// The master strip sits left of the tracks in the mixer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub master_left: bool,
 }
 
 /// How much blur and glow the window draws.

@@ -1,4 +1,4 @@
-//! Automation: lines over time that move a track's volume, pan, mute or an effect's
+//! Automation: lines over time that move a track's volume, pan, width, mute or an effect's
 //! parameters while it plays.
 
 use crate::curve::{Curve, Point};
@@ -17,6 +17,14 @@ pub enum Target {
     /// A parameter of the effect with id `fx` in the track's chain: a built-in's parameter by
     /// its index, in its own units, or a plugin's by its parameter id, in the plugin's values.
     Param { fx: u32, param: u32 },
+    /// Stereo width from -1 (sides swapped) through 0 (mono) to 1, in the stereo pan mode.
+    Width,
+    /// The level in dB of the track's send with this id.
+    SendVolume { send: crate::project::SendId },
+    /// The pan of the track's send with this id.
+    SendPan { send: crate::project::SendId },
+    /// The track's send with this id is muted at 0.5 and above.
+    SendMute { send: crate::project::SendId },
 }
 
 /// How a track's automation behaves while it plays.
@@ -54,10 +62,19 @@ impl Target {
     /// The range for targets that don't depend on an effect.
     pub fn range(self) -> Option<(f64, f64)> {
         match self {
-            Target::Volume => Some((VOLUME_MIN, crate::mix::MAX_DB as f64)),
-            Target::Pan => Some((-1.0, 1.0)),
-            Target::Mute => Some((0.0, 1.0)),
+            Target::Volume | Target::SendVolume { .. } => Some((VOLUME_MIN, crate::mix::MAX_DB as f64)),
+            Target::Pan | Target::SendPan { .. } => Some((-1.0, 1.0)),
+            Target::Mute | Target::SendMute { .. } => Some((0.0, 1.0)),
             Target::Param { .. } => None,
+            Target::Width => Some((-1.0, 1.0)),
+        }
+    }
+
+    /// The send it moves, if it moves one.
+    pub fn send(self) -> Option<crate::project::SendId> {
+        match self {
+            Target::SendVolume { send } | Target::SendPan { send } | Target::SendMute { send } => Some(send),
+            _ => None,
         }
     }
 }

@@ -425,7 +425,7 @@ pub fn editor(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: 
     let (name, bypass) = s.chain(owner).get(slot).map_or((String::new(), false), |f| (f.name.clone(), f.bypass));
     let head = row()
         .h(HEAD_H)
-        .gap(16.0)
+        .gap(10.0)
         .center_y()
         .child(text(name).font(NAME).color(if bypass { FAINT() } else { TEXT() }))
         .children(bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))

@@ -449,9 +449,13 @@ impl Job {
                     frozen: None,
                     output: Default::default(),
                     plugin_out: None,
+                    polarity: false,
+                    pan_mode: Default::default(),
+                    pan_law: Some(crate::strip::PanLaw::Flat),
+                    parent_send: true,
                     ..t.shell()
                 });
-                let master = crate::project::Master { fx: Vec::new(), volume_db: 0.0, pan: 0.0, outputs: project.master.outputs.clone() };
+                let master = crate::project::Master { fx: Vec::new(), volume_db: 0.0, pan: 0.0, outputs: project.master.outputs.clone(), ..Default::default() };
                 project.with(tracks.collect(), master)
             }
             _ => soloed(project, self.solo),

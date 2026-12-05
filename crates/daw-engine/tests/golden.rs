@@ -102,11 +102,11 @@ fn sends_reach_their_bus_before_or_after_the_fader() {
     let src = track(&mut p, vec![Item::audio("a", 0.0, 1.0)]);
     let t = p.track_mut(src).unwrap();
     t.volume_db = daw_core::mix::MIN_DB;
-    t.sends.push(daw_core::TrackSend { pre_fader: true, ..daw_core::TrackSend::new(bus) });
+    t.sends.push(daw_core::TrackSend { mode: daw_core::SendMode::PreFader, ..daw_core::TrackSend::new(bus) });
     let pre = render(&p);
     assert_eq!(pre.len(), want.len());
     assert!(pre.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-5), "a pre-fader send ignores the fader");
-    p.track_mut(src).unwrap().sends[0].pre_fader = false;
+    p.track_mut(src).unwrap().sends[0].mode = daw_core::SendMode::PostFader;
     assert!(render(&p).iter().all(|s| s.abs() < 1e-6), "a post-fader send follows it");
     p.track_mut(src).unwrap().volume_db = 0.0;
     p.track_mut(bus).unwrap().mute = true;

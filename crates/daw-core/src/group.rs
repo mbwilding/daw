@@ -1,0 +1,302 @@
+//! Track groups, as Reaper's: each track leads, follows or both in a group for each control, so
+//! moving one moves the others; and VCA groups, where a lead's fader scales its followers' gain
+//! without moving their faders.
+
+use crate::project::{Project, Rgb, Track, TrackId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GroupId(pub u64);
+
+/// A named, coloured group of tracks. Membership is on each track.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Group {
+    /// 0 for a new group: it gets an id when added.
+    #[serde(default)]
+    pub id: GroupId,
+    pub name: String,
+    pub color: Rgb,
+    /// An off group links nothing, and its VCA leads scale nothing.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub on: bool,
+}
+
+/// How a track takes part in a group for one control.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Moves the others and is moved by them.
+    #[default]
+    Both,
+    /// Moves the others; nothing in the group moves it.
+    Lead,
+    /// Is moved; moving it moves nothing else.
+    Follow,
+}
+
+impl Role {
+    pub fn leads(self) -> bool {
+        self != Role::Follow
+    }
+
+    pub fn follows(self) -> bool {
+        self != Role::Lead
+    }
+
+    pub const ALL: [Role; 3] = [Role::Both, Role::Lead, Role::Follow];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Both => "Lead and follow",
+            Role::Lead => "Lead",
+            Role::Follow => "Follow",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Vca {
+    /// Its fader scales the followers' gain; its pan, mute and volume automation reach them too.
+    Lead,
+    Follow,
+}
+
+/// The controls a group links.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Param {
+    Volume,
+    Pan,
+    Mute,
+    Solo,
+    Arm,
+    AutoMode,
+    Width,
+    Polarity,
+}
+
+impl Param {
+    pub const ALL: [Param; 8] = [Param::Volume, Param::Pan, Param::Width, Param::Mute, Param::Solo, Param::Polarity, Param::Arm, Param::AutoMode];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Param::Volume => "Volume",
+            Param::Pan => "Pan",
+            Param::Mute => "Mute",
+            Param::Solo => "Solo",
+            Param::Arm => "Record arm",
+            Param::AutoMode => "Automation mode",
+            Param::Width => "Width",
+            Param::Polarity => "Polarity",
+        }
+    }
+}
+
+/// How a track belongs to one group: its role for each linked control, its VCA role, and
+/// whether its volume or pan moves the other way.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Membership {
+    pub group: GroupId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mute: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arm: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polarity: Option<Role>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vca: Option<Vca>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse_volume: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse_pan: bool,
+}
+
+impl Membership {
+    pub fn new(group: GroupId) -> Self {
+        Membership { group, ..Membership::default() }
+    }
+
+    /// Lead and follow every control.
+    pub fn all(group: GroupId) -> Self {
+        let mut m = Membership::new(group);
+        for p in Param::ALL {
+            *m.role_mut(p) = Some(Role::Both);
+        }
+        m
+    }
+
+    pub fn role(&self, p: Param) -> Option<Role> {
+        match p {
+            Param::Volume => self.volume,
+            Param::Pan => self.pan,
+            Param::Mute => self.mute,
+            Param::Solo => self.solo,
+            Param::Arm => self.arm,
+            Param::AutoMode => self.auto_mode,
+            Param::Width => self.width,
+            Param::Polarity => self.polarity,
+        }
+    }
+
+    pub fn role_mut(&mut self, p: Param) -> &mut Option<Role> {
+        match p {
+            Param::Volume => &mut self.volume,
+            Param::Pan => &mut self.pan,
+            Param::Mute => &mut self.mute,
+            Param::Solo => &mut self.solo,
+            Param::Arm => &mut self.arm,
+            Param::AutoMode => &mut self.auto_mode,
+            Param::Width => &mut self.width,
+            Param::Polarity => &mut self.polarity,
+        }
+    }
+
+    pub fn reversed(&self, p: Param) -> bool {
+        match p {
+            Param::Volume => self.reverse_volume,
+            Param::Pan => self.reverse_pan,
+            _ => false,
+        }
+    }
+
+    /// Takes part in nothing, so it's left off the track.
+    pub fn is_empty(&self) -> bool {
+        Param::ALL.iter().all(|&p| self.role(p).is_none()) && self.vca.is_none()
+    }
+}
+
+impl Track {
+    pub fn membership(&self, group: GroupId) -> Option<&Membership> {
+        self.groups.iter().find(|m| m.group == group)
+    }
+}
+
+/// The groups that are on.
+fn live(groups: &[Group]) -> impl Fn(GroupId) -> bool + '_ {
+    move |id| groups.iter().any(|g| g.id == id && g.on)
+}
+
+/// The tracks a change to `param` on `id` reaches through its groups, each with whether it
+/// moves the other way, `id` first. A track that follows and also leads in another group
+/// passes the change on, as in Reaper.
+pub fn linked(p: &Project, id: TrackId, param: Param) -> Vec<(TrackId, bool)> {
+    let on = live(&p.groups);
+    let mut out = vec![(id, false)];
+    let mut k = 0;
+    while let Some(&(at, flip)) = out.get(k) {
+        k += 1;
+        let Some(t) = p.track(at) else { continue };
+        for m in t.groups.iter().filter(|m| on(m.group) && m.role(param).is_some_and(Role::leads)) {
+            for other in &p.tracks {
+                if out.iter().any(|(x, _)| *x == other.id) {
+                    continue;
+                }
+                if let Some(f) = other.membership(m.group).filter(|f| f.role(param).is_some_and(Role::follows)) {
+                    out.push((other.id, flip ^ (m.reversed(param) != f.reversed(param))));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The tracks, by index, that are VCA leads of track `k`: of every on group it follows in,
+/// and their leads in turn, never `k` itself.
+pub fn vca_leads(tracks: &[Track], groups: &[Group], k: usize) -> Vec<usize> {
+    let on = live(groups);
+    let leads_of = |g: GroupId| tracks.iter().enumerate().filter(move |(_, t)| t.membership(g).is_some_and(|m| m.vca == Some(Vca::Lead))).map(|(j, _)| j);
+    let mut out: Vec<usize> = Vec::new();
+    let mut todo = vec![k];
+    while let Some(at) = todo.pop() {
+        for m in tracks[at].groups.iter().filter(|m| m.vca == Some(Vca::Follow) && on(m.group)) {
+            for j in leads_of(m.group) {
+                if j != k && !out.contains(&j) {
+                    out.push(j);
+                    todo.push(j);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether any on group has a VCA in it, to skip looking for leads when none does.
+pub fn any_vca(tracks: &[Track], groups: &[Group]) -> bool {
+    let on = live(groups);
+    tracks.iter().any(|t| t.groups.iter().any(|m| m.vca.is_some() && on(m.group)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(n: usize) -> (Project, Vec<TrackId>) {
+        let mut p = Project::default();
+        for _ in 0..n {
+            let t = p.new_track();
+            p.tracks.push(t);
+        }
+        let ids = p.tracks.iter().map(|t| t.id).collect();
+        (p, ids)
+    }
+
+    fn group(p: &mut Project) -> GroupId {
+        let id = GroupId(p.alloc_id().0);
+        p.groups.push(Group { id, name: "Drums".into(), color: Rgb(0xFF8A4C), on: true });
+        id
+    }
+
+    #[test]
+    fn leads_move_followers_and_followers_move_nothing() {
+        let (mut p, ids) = project(4);
+        let g = group(&mut p);
+        p.tracks[0].groups.push(Membership { volume: Some(Role::Lead), ..Membership::new(g) });
+        p.tracks[1].groups.push(Membership { volume: Some(Role::Follow), ..Membership::new(g) });
+        p.tracks[2].groups.push(Membership { volume: Some(Role::Both), reverse_volume: true, ..Membership::new(g) });
+        assert_eq!(linked(&p, ids[0], Param::Volume), vec![(ids[0], false), (ids[1], false), (ids[2], true)]);
+        assert_eq!(linked(&p, ids[1], Param::Volume), vec![(ids[1], false)], "a follower leads nothing");
+        assert_eq!(linked(&p, ids[2], Param::Volume), vec![(ids[2], false), (ids[1], true)], "a lead only track isn't moved");
+        assert_eq!(linked(&p, ids[0], Param::Pan), vec![(ids[0], false)], "pan isn't linked");
+        p.groups[0].on = false;
+        assert_eq!(linked(&p, ids[0], Param::Volume).len(), 1, "an off group links nothing");
+    }
+
+    #[test]
+    fn a_follower_that_leads_elsewhere_passes_it_on() {
+        let (mut p, ids) = project(3);
+        let (a, b) = (group(&mut p), group(&mut p));
+        p.tracks[0].groups.push(Membership { mute: Some(Role::Both), ..Membership::new(a) });
+        p.tracks[1].groups.push(Membership { mute: Some(Role::Both), ..Membership::new(a) });
+        p.tracks[1].groups.push(Membership { mute: Some(Role::Lead), ..Membership::new(b) });
+        p.tracks[2].groups.push(Membership { mute: Some(Role::Follow), ..Membership::new(b) });
+        let got: Vec<TrackId> = linked(&p, ids[0], Param::Mute).into_iter().map(|x| x.0).collect();
+        assert_eq!(got, ids);
+    }
+
+    #[test]
+    fn vca_leads_chain_and_skip_off_groups() {
+        let (mut p, _) = project(4);
+        let (a, b) = (group(&mut p), group(&mut p));
+        p.tracks[0].groups.push(Membership { vca: Some(Vca::Lead), ..Membership::new(a) });
+        p.tracks[1].groups.push(Membership { vca: Some(Vca::Follow), ..Membership::new(a) });
+        p.tracks[2].groups.push(Membership { vca: Some(Vca::Lead), ..Membership::new(b) });
+        p.tracks[0].groups.push(Membership { vca: Some(Vca::Follow), ..Membership::new(b) });
+        assert_eq!(vca_leads(&p.tracks, &p.groups, 1), vec![0, 2], "the lead's own lead reaches it");
+        assert_eq!(vca_leads(&p.tracks, &p.groups, 0), vec![2]);
+        assert!(vca_leads(&p.tracks, &p.groups, 3).is_empty());
+        p.groups[1].on = false;
+        assert_eq!(vca_leads(&p.tracks, &p.groups, 1), vec![0]);
+        assert!(any_vca(&p.tracks, &p.groups));
+    }
+}

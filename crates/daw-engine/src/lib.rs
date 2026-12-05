@@ -13,6 +13,8 @@ mod processor;
 mod record;
 mod render;
 mod stream;
+#[cfg(test)]
+mod strip_tests;
 
 pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
@@ -1002,6 +1004,82 @@ mod tests {
     }
 
     #[test]
+    fn a_soloed_bus_hears_what_sends_to_it_and_not_the_senders_themselves() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut a = p.new_track();
+        let bus = p.new_track();
+        a.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
+        a.sends.push(daw_core::TrackSend::new(bus.id));
+        p.tracks.extend([a, bus]);
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(dc.clone()));
+        engine.play();
+        let level = |proc: &mut Processor| run(proc, 4_800)[9_000];
+        assert!((level(&mut proc) - 0.5).abs() < 1e-4, "dry and through the bus");
+        p.tracks[1].solo = true;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert!((level(&mut proc) - 0.25).abs() < 1e-4, "only through the bus");
+        p.tracks[1].solo_plain = true;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert_eq!(level(&mut proc), 0.0, "plain solo leaves out what sends to it");
+        p.tracks[1].solo_plain = false;
+        p.tracks[1].solo = false;
+        p.tracks[0].solo = true;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert!((level(&mut proc) - 0.5).abs() < 1e-4, "soloing the sender keeps where it sends");
+        assert_eq!(engine.builds(), 1, "solo stays on the light path");
+    }
+
+    #[test]
+    fn a_vca_lead_scales_its_followers_without_moving_their_faders() {
+        use daw_core::group::{Group, GroupId, Membership, Vca};
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut lead = p.new_track();
+        let mut follower = p.new_track();
+        let g = GroupId(p.alloc_id().0);
+        p.groups.push(Group { id: g, name: "VCA".into(), color: daw_core::Rgb(0), on: true });
+        lead.groups.push(Membership { vca: Some(Vca::Lead), ..Membership::new(g) });
+        lead.volume_db = -6.0;
+        follower.groups.push(Membership { vca: Some(Vca::Follow), ..Membership::new(g) });
+        follower.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
+        p.tracks.extend([lead, follower]);
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(dc.clone()));
+        engine.play();
+        let level = |proc: &mut Processor| run(proc, 4_800)[9_000];
+        let g6 = daw_core::mix::db_to_gain(-6.0) * 0.25;
+        assert!((level(&mut proc) - g6).abs() < 1e-4);
+        p.tracks[0].volume_db = -12.0;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert!((level(&mut proc) - daw_core::mix::db_to_gain(-12.0) * 0.25).abs() < 1e-4);
+        assert_eq!(engine.builds(), 1, "the lead's fader moves on the light path");
+        assert_eq!(p.tracks[1].volume_db, 0.0);
+        p.tracks[0].mute = true;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert_eq!(level(&mut proc), 0.0, "muting the lead mutes its followers");
+        p.tracks[0].mute = false;
+        p.tracks[0].automation.push(daw_core::Lane { target: daw_core::Target::Volume, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, -20.0)]), off: false, items: Vec::new() });
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert!((level(&mut proc) - daw_core::mix::db_to_gain(-20.0) * 0.25).abs() < 1e-4, "the lead's volume lane reaches its followers");
+        p.groups[0].on = false;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert!((level(&mut proc) - 0.25).abs() < 1e-4, "an off group scales nothing");
+        p.groups[0].on = true;
+        p.tracks[0].automation.clear();
+        p.tracks[0].volume_db = -6.0;
+        p.tracks[1].polarity = true;
+        p.tracks[1].pan_mode = daw_core::strip::PanMode::Stereo;
+        p.tracks[1].width = 0.0;
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert!((level(&mut proc) + g6).abs() < 1e-4, "a lead scales a follower's own pan mode and flipped polarity");
+        p.tracks[1].automation.push(daw_core::Lane { target: daw_core::Target::Width, curve: daw_core::Curve::new(vec![daw_core::Point::new(0.0, 1.0)]), off: false, items: Vec::new() });
+        engine.sync(&p, |_| Some(dc.clone()));
+        assert!((level(&mut proc) + g6).abs() < 1e-4, "and while the follower's lanes move it");
+    }
+
+    #[test]
     fn colouring_a_compressor_builds_the_graph_again_and_compensates_it() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
@@ -1156,7 +1234,8 @@ mod tests {
         let mut t = p.new_track();
         t.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
         t.parent = Some(folder_id);
-        t.output = daw_core::Output { master: false, pairs: vec![1] };
+        t.output = daw_core::Output { pairs: vec![daw_core::HwOut::new(1)] };
+        t.parent_send = false;
         p.tracks.push(t);
         p.master.volume_db = -60.0;
         let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
@@ -1201,9 +1280,9 @@ mod tests {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
-        t.output = daw_core::Output { master: true, pairs: vec![0] };
+        t.output = daw_core::Output { pairs: vec![daw_core::HwOut::new(0)] };
         p.tracks.push(t);
-        p.master.outputs = vec![1];
+        p.master.outputs = vec![daw_core::HwOut::new(1)];
         let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
         let (mut engine, mut proc) = Engine::offline(&p, 48_000);
         engine.sync(&p, |_| Some(dc.clone()));
@@ -1233,7 +1312,7 @@ mod tests {
                 t.parent = Some(bus_id);
             }
             if k == 4 {
-                t.sends.push(daw_core::TrackSend { to: ids[1], level_db: -3.0, pan: 0.0, pre_fader: k % 2 == 0, mute: false });
+                t.sends.push(daw_core::TrackSend { level_db: -3.0, mode: if k % 2 == 0 { daw_core::SendMode::PreFader } else { daw_core::SendMode::PostFader }, ..daw_core::TrackSend::new(ids[1]) });
             }
             if k == 7 {
                 let mut gate = daw_core::FxSlot::builtin(daw_core::Builtin::new("Gate").unwrap());

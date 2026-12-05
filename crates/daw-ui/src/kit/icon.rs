@@ -43,6 +43,7 @@ pub const FILE: Icon = line(&["M6 3h8l4 4v14H6z", "M14 3v4h4", "M9 15v-3", "M12 
 pub const CLOSE: Icon = line(&["M6 6l12 12", "M18 6L6 18"]);
 pub const PLUS: Icon = line(&["M12 5v14", "M5 12h14"]);
 pub const MENU: Icon = line(&["M4 7h16", "M4 12h16", "M4 17h16"]);
+pub const GRID: Icon = line(&["M5 4h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z", "M14 4h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z", "M5 13h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z", "M14 13h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z"]);
 pub const LINES: Icon = line(&["M4 7h16", "M4 12h10", "M4 17h6"]);
 pub const CHEVRON_DOWN: Icon = line(&["M6 9l6 6 6-6"]);
 pub const CHEVRON_RIGHT: Icon = line(&["M9 6l6 6-6 6"]);

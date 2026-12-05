@@ -20,7 +20,7 @@ pub struct At {
     pub index: usize,
 }
 
-const NAME_W: f32 = 150.0;
+const NAME_W: f32 = 132.0;
 
 /// The menu of a part's presets: the factory ones, this person's own, then saving, renaming and
 /// deleting, and for a whole preset what loading keeps.
@@ -172,15 +172,14 @@ fn ab(s: &State, owner: Option<TrackId>, slot: usize) -> El {
         let done = s.ab_switch(owner, slot).map(drop);
         report(s, done)
     });
-    let copy = |key: &str, label: &str, help: &str, to_b: bool| {
-        let face = action(key, label, help, 44.0);
-        let face = if same { face.opacity(0.45) } else { face };
-        face.on_press(move |s: &mut State| {
-            let done = s.ab_copy(owner, slot, to_b);
-            report(s, done)
-        })
-    };
-    row().gap(2.0).center_y().child(switch.w(44.0)).child(copy("fx-ab-to-b", "A→B", "Copy A over B", true)).child(copy("fx-ab-to-a", "B→A", "Copy B over A", false))
+    let (key, label, help) = if b { ("fx-ab-to-a", "→A", "Copy B over A") } else { ("fx-ab-to-b", "→B", "Copy A over B") };
+    let copy = action(key, label, help, 36.0);
+    let copy = if same { copy.opacity(0.45) } else { copy };
+    let copy = copy.on_press(move |s: &mut State| {
+        let done = s.ab_copy(owner, slot, !b);
+        report(s, done)
+    });
+    row().gap(2.0).center_y().child(switch.w(36.0)).child(copy)
 }
 
 /// What sits beside every built-in editor's name: the preset browser, or the name field while
@@ -191,8 +190,11 @@ pub fn head(s: &State, owner: Option<TrackId>, slot: usize) -> El {
         _ => browser(s, owner, slot),
     };
     let kind = s.chain(owner).get(slot).and_then(|f| f.builtin).map_or("", |b| b.kind());
-    let instances = fxkit::toggle("fx-instances", "Instances", s.fx_chrome.instances, TEAL(), &format!("Every {kind} in the project: open one, or lay its curve over this one's"), |s: &mut State| s.fx_chrome.instances = !s.fx_chrome.instances);
-    row().gap(8.0).center_y().child(presets).child(ab(s, owner, slot)).child(instances)
+    let on = s.fx_chrome.instances;
+    let instances = crate::kit::ghost_button("fx-instances", crate::kit::icon::GRID, 30.0, format!("Every {kind} in the project: open one, or lay its curve over this one's"));
+    let instances = if on { instances.fill(TEAL().alpha(0.18)).border(1.0, TEAL().alpha(0.7)) } else { instances };
+    let instances = instances.role("switch").on_press(|s: &mut State| s.fx_chrome.instances = !s.fx_chrome.instances);
+    row().gap(6.0).center_y().child(presets).child(ab(s, owner, slot)).child(instances)
 }
 
 /// A small button opening the presets of one part of an effect: a band, a modulation source or

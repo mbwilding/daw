@@ -6,7 +6,7 @@
 //! Ids made by different people never collide: person `n` hands out ids from `n << PEER_SHIFT`.
 
 use crate::edit::Edit;
-use crate::project::{FxSlot, Item, Project, Track, TrackId};
+use crate::project::{FxSlot, Item, Project, Track, TrackId, TrackSend};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
@@ -21,8 +21,13 @@ pub fn peer_of(id: u64) -> u64 {
 impl Track {
     /// Clear what belongs to one person or machine, for a track arriving from someone else.
     pub fn reset_personal(&mut self) {
-        let Track { solo, listen_mute, armed, lanes, midi_out, monitor, input, collapsed, show_automation, height, output, .. } = self;
+        let Track { solo, listen_mute, armed, lanes, midi_out, monitor, input, collapsed, show_automation, height, output, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, meter, .. } = self;
         *solo = false;
+        *solo_plain = false;
+        *solo_defeat = false;
+        *hide_in_mixer = false;
+        *hide_in_arrange = false;
+        *mixer_collapsed = false;
         *listen_mute = false;
         *armed = false;
         *lanes = false;
@@ -33,6 +38,7 @@ impl Track {
         *show_automation = false;
         *height = None;
         *output = Default::default();
+        *meter = Default::default();
     }
 
     /// Take what belongs to one person or machine from `from`.
@@ -48,6 +54,12 @@ impl Track {
         self.show_automation = from.show_automation;
         self.height = from.height;
         self.output = from.output.clone();
+        self.solo_plain = from.solo_plain;
+        self.solo_defeat = from.solo_defeat;
+        self.hide_in_mixer = from.hide_in_mixer;
+        self.hide_in_arrange = from.hide_in_arrange;
+        self.mixer_collapsed = from.mixer_collapsed;
+        self.meter = from.meter;
     }
 }
 
@@ -68,6 +80,7 @@ impl Project {
         self.metronome = from.metronome;
         self.next_id = from.next_id;
         self.master.outputs = from.master.outputs.clone();
+        self.master.mono = from.master.mono;
         self.midi_maps.clone_from(&from.midi_maps);
     }
 
@@ -80,7 +93,7 @@ impl Project {
 
     /// Where person `peer`'s new ids start: after every id of theirs already in the project.
     pub fn first_id(&self, peer: u64) -> u64 {
-        let ids = self.tracks.iter().map(|t| t.id.0).chain(self.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id.0)));
+        let ids = self.tracks.iter().map(|t| t.id.0).chain(self.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id.0).chain(t.sends.iter().map(|s| s.id.0)))).chain(self.groups.iter().map(|g| g.id.0));
         let start = (peer << PEER_SHIFT).max(1);
         ids.filter(|&id| peer_of(id) == peer).map(|id| id + 1).max().unwrap_or(start).max(start)
     }
@@ -89,7 +102,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _ } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
@@ -97,6 +110,7 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
         let Some(old) = was.get(&t.id) else { continue };
         out.extend(dropped(&old.items, &t.items, |i| i.id).map(|id| Edit::DropItem { track: t.id, id }));
         out.extend(dropped(&old.fx, &t.fx, |s| s.id).map(|id| Edit::DropSlot { owner: Some(t.id), id }));
+        out.extend(dropped(&old.sends, &t.sends, |s| s.id).map(|send| Edit::DropSend { id: t.id, send }));
     }
     out.extend(dropped(&a.master.fx, &master.fx, |s| s.id).map(|id| Edit::DropSlot { owner: None, id }));
     reorder(&a.tracks, tracks, |t| t.id, |x, y| x.id == y.id, |index, t, moved| {
@@ -108,6 +122,8 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
             Edit::InsertTrack { index, track: Box::new(fresh) }
         })
     });
+    out.extend(dropped(&a.groups, groups, |g| g.id).map(|id| Edit::DropGroup { id }));
+    reorder(&a.groups, groups, |g| g.id, crate::group::Group::eq, |index, g, _| out.push(Edit::PutGroup { index, group: g.clone() }));
     for t in tracks {
         if let Some(old) = was.get(&t.id) {
             track(old, t, &mut out);
@@ -118,6 +134,18 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     }
     if a.master.pan != master.pan {
         out.push(Edit::MasterPan { pan: master.pan });
+    }
+    if a.master.mute != master.mute {
+        out.push(Edit::MasterMute { on: master.mute });
+    }
+    if a.master.polarity != master.polarity {
+        out.push(Edit::MasterPolarity { on: master.polarity });
+    }
+    if a.master.automation != master.automation {
+        out.push(Edit::MasterAutomation { lanes: master.automation.clone() });
+    }
+    if a.pan_law != *pan_law {
+        out.push(Edit::ProjectPanLaw { law: *pan_law });
     }
     slots(None, &a.master.fx, &master.fx, &mut out);
     if &a.tempo != tempo {
@@ -166,6 +194,19 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
         plugin_out,
         auto_mode,
         frozen,
+        groups,
+        solo_plain: _,
+        solo_defeat: _,
+        hide_in_mixer: _,
+        hide_in_arrange: _,
+        mixer_collapsed: _,
+        polarity,
+        pan_mode,
+        width,
+        dual_pan,
+        pan_law,
+        parent_send,
+        meter: _,
     } = b;
     let id = *id;
     if &a.name != name {
@@ -189,9 +230,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
     if &a.parent != parent {
         out.push(Edit::Parent { id, parent: *parent });
     }
-    if &a.sends != sends {
-        out.push(Edit::SetSends { id, sends: sends.clone() });
-    }
+    reorder(&a.sends, sends, |s| s.id, TrackSend::eq, |index, send, _| out.push(Edit::PutSend { id, index: Some(index), send: Box::new(send.clone()) }));
     if &a.automation != automation {
         out.push(Edit::SetAutomation { id, lanes: automation.clone() });
     }
@@ -203,6 +242,30 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
     }
     if &a.frozen != frozen {
         out.push(Edit::Freeze { id, frozen: frozen.clone() });
+    }
+    for m in groups.iter().filter(|m| a.membership(m.group) != Some(m)) {
+        out.push(Edit::SetMembership { id, membership: m.clone() });
+    }
+    for m in a.groups.iter().filter(|m| b.membership(m.group).is_none()) {
+        out.push(Edit::SetMembership { id, membership: crate::group::Membership::new(m.group) });
+    }
+    if &a.polarity != polarity {
+        out.push(Edit::Polarity { id, on: *polarity });
+    }
+    if &a.pan_mode != pan_mode {
+        out.push(Edit::PanMode { id, mode: *pan_mode });
+    }
+    if &a.width != width {
+        out.push(Edit::Width { id, width: *width });
+    }
+    if &a.dual_pan != dual_pan {
+        out.push(Edit::DualPan { id, pan: *dual_pan });
+    }
+    if &a.pan_law != pan_law {
+        out.push(Edit::PanLaw { id, law: *pan_law });
+    }
+    if &a.parent_send != parent_send {
+        out.push(Edit::ParentSend { id, on: *parent_send });
     }
     reorder(&a.items, items, |i| i.id, Item::eq, |index, item, _| out.push(Edit::PutItem { track: id, index, item: Box::new(item.clone()) }));
     slots(Some(id), &a.fx, fx, out);
@@ -356,6 +419,67 @@ mod tests {
     }
 
     #[test]
+    fn groups_and_membership_travel_and_solo_modes_and_layout_stay() {
+        use crate::group::{Group, GroupId, Membership, Vca};
+        let a = crate::example::song();
+        let mut b = a.clone();
+        let g = GroupId(b.alloc_id().0);
+        b.groups.push(Group { id: g, name: "Bus".into(), color: crate::project::Rgb(0x00FF00), on: true });
+        b.tracks[0].groups.push(Membership { vca: Some(Vca::Lead), ..Membership::all(g) });
+        b.tracks[1].groups.push(Membership { vca: Some(Vca::Follow), ..Membership::new(g) });
+        b.tracks[2].solo_plain = true;
+        b.tracks[2].solo_defeat = true;
+        b.tracks[2].hide_in_mixer = true;
+        b.tracks[2].hide_in_arrange = true;
+        b.tracks[2].mixer_collapsed = true;
+        let mut c = a.clone();
+        for e in diff(&a, &b) {
+            e.apply(&mut c).unwrap();
+        }
+        assert_eq!(c.groups, b.groups);
+        assert_eq!(c.tracks[1].groups, b.tracks[1].groups);
+        assert!(!c.tracks[2].solo_plain && !c.tracks[2].solo_defeat && !c.tracks[2].hide_in_mixer && !c.tracks[2].hide_in_arrange && !c.tracks[2].mixer_collapsed);
+        assert_eq!(shared(c.clone(), &b), b);
+        let mut d = b.clone();
+        d.groups.clear();
+        d.tracks.iter_mut().for_each(|t| t.groups.clear());
+        for e in diff(&b, &d) {
+            e.apply(&mut c).unwrap();
+        }
+        c.keep_personal(&d);
+        assert_eq!(c, d, "a group dropped goes from every track");
+    }
+
+    #[test]
+    fn sends_travel_one_by_one_by_id() {
+        use crate::project::{SendMode, TrackSend};
+        let mut a = crate::example::song();
+        a.assign_item_ids();
+        let mut b = a.clone();
+        let (t0, t1, t2) = (b.tracks[0].id, b.tracks[1].id, b.tracks[2].id);
+        let first = b.alloc_send();
+        let second = b.alloc_send();
+        b.tracks[0].sends.push(TrackSend { id: first, mode: SendMode::PreFx, polarity: true, ..TrackSend::new(t2) });
+        b.tracks[0].sends.push(TrackSend { id: second, mono: true, ..TrackSend::new(t2) });
+        let edits = diff(&a, &b);
+        assert!(edits.iter().all(|e| matches!(e, Edit::PutSend { id, .. } if *id == t0)), "{edits:?}");
+        let mut c = a.clone();
+        for e in edits {
+            e.apply(&mut c).unwrap();
+        }
+        assert_eq!(shared(c.clone(), &b), b);
+        let mut d = b.clone();
+        d.tracks[0].sends.retain(|s| s.id != first);
+        d.tracks[0].sends[0].to = t1;
+        let edits = diff(&b, &d);
+        assert!(matches!(edits[0], Edit::DropSend { send, .. } if send == first), "{edits:?}");
+        for e in edits {
+            e.apply(&mut c).unwrap();
+        }
+        assert_eq!(shared(c, &d), d);
+    }
+
+    #[test]
     fn personal_changes_make_no_edits_and_ids_keep_to_their_ranges() {
         let a = crate::example::song();
         let mut b = a.clone();
@@ -377,5 +501,29 @@ mod tests {
         assert_eq!(peer_of(t.id.0), 3);
         p.tracks.push(t);
         assert!(p.first_id(3) > guest);
+    }
+
+    #[test]
+    fn polarity_pan_modes_and_the_parent_send_travel_and_meters_and_mono_stay_home() {
+        use crate::strip::{Metering, MonoMode, PanLaw, PanMode};
+        let a = crate::example::song();
+        let mut b = a.clone();
+        let t = &mut b.tracks[0];
+        (t.polarity, t.pan_mode, t.width, t.dual_pan, t.pan_law, t.parent_send) = (true, PanMode::Stereo, 0.25, [-0.5, 0.5], Some(PanLaw::Minus6), false);
+        t.meter = Metering { pre_fader: true, rms: true };
+        b.master.mute = true;
+        b.master.polarity = true;
+        b.master.mono = MonoMode::Left;
+        b.master.automation.push(crate::automation::Lane::new(crate::automation::Target::Volume));
+        b.pan_law = PanLaw::Flat;
+        let edits = diff(&a, &b);
+        assert!(edits.iter().all(|e| e.scope() == crate::Scope::Shared), "{edits:?}");
+        let mut c = a.clone();
+        for e in edits {
+            e.apply(&mut c).unwrap();
+        }
+        assert_eq!(c.tracks[0].meter, Metering::default(), "the meter stays with its listener");
+        assert_eq!(c.master.mono, MonoMode::Stereo);
+        assert_eq!(shared(c, &b), b);
     }
 }

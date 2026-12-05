@@ -52,8 +52,20 @@ impl State {
         match target {
             Target::Volume => "Volume".into(),
             Target::Pan => "Pan".into(),
+            Target::Width => "Width".into(),
             Target::Mute => "Mute".into(),
             Target::Param { fx, param } => self.param_info(t, fx, param).map_or_else(|| format!("Parameter {param}"), |p| format!("{}: {}", p.fx, p.name)),
+            Target::SendVolume { send } => format!("{}: Volume", self.send_name(t, send)),
+            Target::SendPan { send } => format!("{}: Pan", self.send_name(t, send)),
+            Target::SendMute { send } => format!("{}: Mute", self.send_name(t, send)),
+        }
+    }
+
+    /// "Send to" the track a send of `t` goes to, or a gone send.
+    fn send_name(&self, t: &Track, send: daw_core::SendId) -> String {
+        match t.send(send) {
+            Some(s) => format!("Send to {}", self.project.track(s.to).map_or("?", |x| x.name.as_str())),
+            None => "Removed send".into(),
         }
     }
 
@@ -61,16 +73,20 @@ impl State {
         let t = self.project.track(id);
         let target = t.and_then(|t| t.automation.get(i)).map_or(Target::Volume, |l| l.target);
         let color = t.map_or(VIOLET(), |t| rgb(t.color));
-        let spec = |min, max, rest| Spec { min, max, axis: Axis::Secs, fixed_first: false, color, toggle: target == Target::Mute, rest: Some(rest) };
+        let spec = |min, max, rest| Spec { min, max, axis: Axis::Secs, fixed_first: false, color, toggle: matches!(target, Target::Mute | Target::SendMute { .. }), rest: Some(rest) };
         let Some(t) = t else { return spec(0.0, 1.0, 0.0) };
         match target {
             Target::Volume => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, t.volume_db as f64),
             Target::Pan => spec(-1.0, 1.0, t.pan as f64),
+            Target::Width => spec(-1.0, 1.0, t.width as f64),
             Target::Mute => spec(0.0, 1.0, if t.mute { 1.0 } else { 0.0 }),
             Target::Param { fx, param } => match self.param_info(t, fx, param) {
                 Some(p) => spec(p.min, p.max, p.value),
                 None => spec(0.0, 1.0, 0.0),
             },
+            Target::SendVolume { send } => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, t.send(send).map_or(0.0, |s| s.level_db as f64)),
+            Target::SendPan { send } => spec(-1.0, 1.0, t.send(send).map_or(0.0, |s| s.pan as f64)),
+            Target::SendMute { send } => spec(0.0, 1.0, if t.send(send).is_some_and(|s| s.mute) { 1.0 } else { 0.0 }),
         }
     }
 
@@ -107,11 +123,12 @@ impl State {
         let (LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _)) = lane else { return format!("{v:.1}") };
         let Some(t) = self.project.track(id) else { return String::new() };
         match t.automation.get(i).map(|l| l.target) {
-            Some(Target::Volume) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
-            Some(Target::Volume) => crate::kit::scale::db_unit(v as f32),
-            Some(Target::Pan) if v.abs() < 0.005 => "Centre".into(),
-            Some(Target::Pan) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
-            Some(Target::Mute) => if v >= 0.5 { "Muted" } else { "On" }.into(),
+            Some(Target::Volume | Target::SendVolume { .. }) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
+            Some(Target::Volume | Target::SendVolume { .. }) => crate::kit::scale::db_unit(v as f32),
+            Some(Target::Pan | Target::SendPan { .. }) if v.abs() < 0.005 => "Centre".into(),
+            Some(Target::Pan | Target::SendPan { .. }) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
+            Some(Target::Mute | Target::SendMute { .. }) => if v >= 0.5 { "Muted" } else { "On" }.into(),
+            Some(Target::Width) => format!("{:.0}%", v * 100.0),
             Some(Target::Param { fx, param }) => match self.param_info(t, fx, param) {
                 Some(ParamInfo { builtin: Some(p), .. }) => p.format(v as f32),
                 _ => format!("{v:.3}"),
@@ -148,8 +165,18 @@ impl State {
 fn add_menu(s: &State, t: &Track) -> PopupMenu {
     let has = |target| t.automation.iter().any(|l| l.target == target);
     let mut m = PopupMenu::new();
-    for (target, id, name) in [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Mute, "auto-mute", "Mute")] {
+    for (target, id, name) in [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Width, "auto-width", "Width"), (Target::Mute, "auto-mute", "Mute")] {
         m = m.item(PopupItem::new(id, name).checked(has(target)));
+    }
+    if !t.sends.is_empty() {
+        m = m.separator();
+    }
+    for snd in &t.sends {
+        let send = snd.id;
+        let sub = [(Target::SendVolume { send }, "volume", "Volume"), (Target::SendPan { send }, "pan", "Pan"), (Target::SendMute { send }, "mute", "Mute")]
+            .into_iter()
+            .fold(PopupMenu::new(), |sub, (target, what, name)| sub.item(PopupItem::new(format!("auto-send-{}-{what}", send.0), name).checked(has(target))));
+        m = m.submenu(s.send_name(t, send), sub);
     }
     if !t.fx.is_empty() {
         m = m.separator();
@@ -177,7 +204,18 @@ fn parse_pick(picked: &str) -> Option<Target> {
     Some(match picked.strip_prefix("auto-")? {
         "volume" => Target::Volume,
         "pan" => Target::Pan,
+        "width" => Target::Width,
         "mute" => Target::Mute,
+        rest if rest.starts_with("send-") => {
+            let (id, what) = rest[5..].split_once('-')?;
+            let send = daw_core::SendId(id.parse().ok()?);
+            match what {
+                "volume" => Target::SendVolume { send },
+                "pan" => Target::SendPan { send },
+                "mute" => Target::SendMute { send },
+                _ => return None,
+            }
+        }
         rest => {
             let (fx, param) = rest.split_once('-')?;
             Target::Param { fx: fx.parse().ok()?, param: param.parse().ok()? }
@@ -279,6 +317,7 @@ mod tests {
     fn menu_picks_name_their_targets() {
         assert_eq!(parse_pick("auto-volume"), Some(Target::Volume));
         assert_eq!(parse_pick("auto-3-12"), Some(Target::Param { fx: 3, param: 12 }));
+        assert_eq!(parse_pick("auto-send-7-pan"), Some(Target::SendPan { send: daw_core::SendId(7) }));
         assert_eq!(parse_pick("auto-none"), None);
     }
 }

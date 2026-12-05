@@ -3,7 +3,6 @@ use crate::app::{Dock, State};
 use crate::kit::{self, empty_state, icon, meter, stat, well};
 use crate::theme::*;
 use daw_engine::BANDS;
-use daw_core::Edit;
 use rune_ui::{Color, El, PopupItem, PopupMenu, Tx, col, el, row, text};
 
 const MASTER_H: f32 = 170.0;
@@ -92,102 +91,16 @@ fn routing(s: &State) -> El {
     let Some(t) = s.selected.and_then(|id| s.project.track(id)) else {
         return empty_state(icon::ROUTE, "No track selected", "Select a track to see where its signal goes.");
     };
-    let out = s.output_summary(t);
-    let id = t.id;
-    let face = kit::text_button("routing-output", &out, None).label(format!("{} plays to {out}; choose where", t.name));
-    let picker = kit::on_menu(face, "routing-output", move |s: &State| s.project.track(id).map_or_else(PopupMenu::new, |t| s.output_menu(t)), move |s: &mut State, p| s.pick_output(id, p));
-    let line = |from: &str, c: Color| row().gap(10.0).center_y().child(kit::dot(c, 7.0)).child(text(from.to_string()).font(BODY).color(TEXT_2())).child(text("→").font(BODY).color(GHOST())).child(picker);
-    let color = rgb(t.color);
-    col()
-        .grow(1.0)
-        .gap(10.0)
-        .padding(18.0)
-        .child(kit::caption("Output"))
-        .child(line(&t.name, color))
-        .child(kit::caption("Sends"))
-        .children((0..t.sends.len()).map(|k| send_row(s, t, k)))
-        .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT())))
-        .child(row().child(kit::text_button("add-send", "Add send…", None).on_press_tx({
-            let id = t.id;
-            move |s: &mut State, tx: &mut Tx| add_send_menu(s, id, "add-send", tx)
-        })))
-        .children(receives(s, t.id))
-        .children(plugin_out(s, t))
-}
-
-/// The plugin output pair `t` plays, with a way to stop.
-fn plugin_out(s: &State, t: &daw_core::Track) -> Option<El> {
-    let o = t.plugin_out?;
-    let from = s.project.track(o.track);
-    let fx = from.and_then(|f| f.fx.iter().find(|x| x.id == o.fx)).map_or("a missing plugin".to_string(), |x| x.name.clone());
-    let name = format!("{fx} on {}, outputs {} and {}", from.map_or("?", |f| f.name.as_str()), o.pair * 2 + 1, o.pair * 2 + 2);
-    let id = t.id;
-    let stop = kit::text_button("routing-plugin-out-stop", "✕", None).label("Stop playing this plugin output").on_press(move |s: &mut State| s.edit("Plugin output", Edit::PluginOut { id, out: None }));
-    Some(col().gap(8.0).child(kit::caption("Plugin output")).child(row().gap(10.0).center_y().children(from.map(|f| kit::dot(rgb(f.color), 7.0))).child(text(name).font(BODY).color(TEXT_2())).child(stop)))
-}
-
-/// The tracks sending to `id`.
-fn receives(s: &State, id: daw_core::TrackId) -> Option<El> {
-    let from: Vec<&daw_core::Track> = s.project.tracks.iter().filter(|t| t.sends.iter().any(|x| x.to == id)).collect();
-    (!from.is_empty()).then(|| {
-        col().gap(8.0).child(kit::caption("Receives")).children(from.into_iter().map(|t| {
-            let snd = t.sends.iter().find(|x| x.to == id).expect("filtered");
-            row().gap(10.0).center_y().child(kit::dot(rgb(t.color), 7.0)).child(text(t.name.clone()).font(BODY).color(TEXT_2())).child(text(format!("{} {}", kit::scale::db_text(snd.level_db), if snd.pre_fader { "pre" } else { "post" })).font(MONO).color(DIM()))
-        }))
-    })
-}
-
-/// Send `k` of track `t`: where it goes, its level and pan, pre or post fader, mute, remove.
-fn send_row(s: &State, t: &daw_core::Track, k: usize) -> El {
-    let (id, snd) = (t.id, &t.sends[k]);
-    let to = s.project.track(snd.to);
-    let name = to.map_or("?", |x| x.name.as_str());
-    let key = format!("send-{}-{}", id.0, snd.to.0);
-    let level = kit::drag_number(
-        &format!("{key}-level"),
-        snd.level_db as f64,
-        kit::NumberRange { per_point: 0.25, min: daw_core::mix::MIN_DB.max(-80.0) as f64, max: daw_core::mix::MAX_DB as f64, reset: 0.0 },
-        row().w(76.0).h(26.0).px(8.0).center_y().radius(6.0).fill(fg(0.04)).border(1.0, fg(0.08)).child(text(kit::scale::db_text(snd.level_db)).font(MONO).color(TEXT())),
-        &format!("Send to {name} level"),
-        move |s: &mut State, v, g| {
-            if let Some(e) = s.send_edit(id, k, |x| x.level_db = if v <= -80.0 { daw_core::mix::MIN_DB } else { v as f32 }) {
-                s.gesture("Send level", e, g)
-            }
-        },
-    );
-    let pan = kit::pan_knob(&format!("{key}-pan"), snd.pan, rgb(t.color), &format!("Send to {name} pan"), move |s: &mut State, v, g| {
-        if let Some(e) = s.send_edit(id, k, |x| x.pan = v) {
-            s.gesture("Send pan", e, g)
-        }
-    });
-    let pre = kit::chip(&format!("{key}-pre"), "Pre", snd.pre_fader, AMBER(), "Pre-fader send", 40.0).on_press(move |s: &mut State| {
-        if let Some(e) = s.send_edit(id, k, |x| x.pre_fader = !x.pre_fader) {
-            s.edit("Send pre-fader", e)
-        }
-    });
-    let mute = kit::chip(&format!("{key}-mute"), "M", snd.mute, REC(), "Mute send", 28.0).on_press(move |s: &mut State| {
-        if let Some(e) = s.send_edit(id, k, |x| x.mute = !x.mute) {
-            s.edit("Mute send", e)
-        }
-    });
-    let remove = kit::ghost_button(&format!("{key}-remove"), icon::CLOSE, 26.0, format!("Remove send to {name}")).on_press(move |s: &mut State| s.remove_send(id, k));
-    row()
-        .gap(10.0)
-        .center_y()
-        .child(kit::dot(to.map(|x| rgb(x.color)).unwrap_or(FAINT()), 7.0))
-        .child(text(name).font(BODY).color(TEXT()).w(140.0).truncate())
-        .child(level)
-        .child(pan)
-        .child(pre)
-        .child(mute)
-        .child(remove)
+    col().key("routing-scroll").grow(1.0).min_h(0.0).padding(18.0).scroll(rune_ui::ScrollSpec::default()).child(super::trackio::body(s, Some(t.id), "routing"))
 }
 
 /// Pick a track for `id` to send to, leaving out ones that would feed back.
 pub(crate) fn add_send_menu(s: &State, id: daw_core::TrackId, anchor: &str, tx: &mut Tx) {
-    let Some(t) = s.project.track(id) else { return };
+    if s.project.track(id).is_none() {
+        return;
+    }
     let routing = s.project.routing();
-    let open: Vec<&daw_core::Track> = s.project.tracks.iter().filter(|x| x.id != id && !routing.feeds(x.id, id) && !t.sends.iter().any(|snd| snd.to == x.id)).collect();
+    let open: Vec<&daw_core::Track> = s.project.tracks.iter().filter(|x| x.id != id && !routing.feeds(x.id, id)).collect();
     let menu = if open.is_empty() {
         PopupMenu::new().item(PopupItem::new("none", "No other tracks").enabled(false))
     } else {
@@ -271,6 +184,8 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
         Dock::Scripts => super::panels::view(s),
         Dock::Performance => super::performance::view(s),
         Dock::Console => console(s),
+        Dock::Groups => super::groups::view(s),
+        Dock::Matrix => super::matrix::view(s),
     }
 }
 

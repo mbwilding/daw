@@ -1,4 +1,5 @@
 use crate::graph::{Graph, MAX_BLOCK, MAX_TRACKS};
+use daw_core::SendMode;
 use crate::midi_out::OutMidi;
 use crate::record::{Anchor, MAX_INPUTS};
 use daw_media::{Clip, PAGE};
@@ -60,11 +61,27 @@ pub struct Feed {
     pub previewing: bool,
     /// Blocks where a streamed page wasn't loaded in time, since the engine started.
     pub misses: u64,
+    /// Each track's peaks before its fader, pan and polarity.
+    pub pre: Vec<[f32; 2]>,
+    /// Each track's sums of squares since the UI last read, after the fader then before it:
+    /// left, right, pre-fader left, pre-fader right. Divided by `frames` they're mean squares.
+    pub power: Vec<[f32; 4]>,
+    pub frames: u32,
 }
 
 impl Default for Feed {
     fn default() -> Self {
-        Self { generation: 0, pos: 0, playing: false, tracks: vec![[0.0; 2]; MAX_TRACKS], master: [0.0; 2], load: 0.0, previewing: false, misses: 0 }
+        Self { generation: 0, pos: 0, playing: false, tracks: vec![[0.0; 2]; MAX_TRACKS], master: [0.0; 2], load: 0.0, previewing: false, misses: 0, pre: vec![[0.0; 2]; MAX_TRACKS], power: vec![[0.0; 4]; MAX_TRACKS], frames: 0 }
+    }
+}
+
+impl Feed {
+    /// Track `i`'s mean squares since the UI last read, after its fader or before it.
+    pub fn mean_square(&self, i: usize, pre_fader: bool) -> [f32; 2] {
+        let Some(p) = self.power.get(i) else { return [0.0; 2] };
+        let k = if pre_fader { 2 } else { 0 };
+        let n = self.frames.max(1) as f32;
+        [p[k] / n, p[k + 1] / n]
     }
 }
 
@@ -486,6 +503,9 @@ pub struct Processor {
     quiet_beat: Option<i64>,
     mix: [f32; MAX_BLOCK * 2],
     peaks: Vec<[f32; 2]>,
+    pre_peaks: Vec<[f32; 2]>,
+    power: Vec<[f32; 4]>,
+    power_frames: u32,
     master_peak: [f32; 2],
     load: f32,
     was_active: bool,
@@ -539,6 +559,9 @@ impl Processor {
             quiet_beat: None,
             mix: [0.0; MAX_BLOCK * 2],
             peaks: vec![[0.0; 2]; MAX_TRACKS],
+            pre_peaks: vec![[0.0; 2]; MAX_TRACKS],
+            power: vec![[0.0; 4]; MAX_TRACKS],
+            power_frames: 0,
             master_peak: [0.0; 2],
             load: 0.0,
             was_active: true,
@@ -731,8 +754,15 @@ impl Processor {
         self.input_backlog(frames);
         self.live_midi();
         if self.feed.consumed() {
-            self.peaks[..self.graph.buffers.len()].iter_mut().for_each(|p| *p = [0.0; 2]);
+            let count = self.graph.buffers.len();
+            self.peaks[..count].iter_mut().for_each(|p| *p = [0.0; 2]);
+            self.pre_peaks[..count].iter_mut().for_each(|p| *p = [0.0; 2]);
+            self.power[..count].iter_mut().for_each(|p| *p = [0.0; 4]);
+            self.power_frames = 0;
             self.master_peak = [0.0; 2];
+        } else if self.power_frames > POWER_SPAN {
+            self.power.iter_mut().flatten().for_each(|p| *p *= 0.5);
+            self.power_frames /= 2;
         }
         let mut done = 0;
         while done < frames {
@@ -749,7 +779,10 @@ impl Processor {
                 let m = [self.mix[i * 2], self.mix[i * 2 + 1]];
                 let pair = |k: usize| {
                     let d = &self.direct[k];
-                    if outs[k] { [m[0] + d[i * 2], m[1] + d[i * 2 + 1]] } else { [d[i * 2], d[i * 2 + 1]] }
+                    match outs[k] {
+                        Some(g) => [m[0] * g[0] + d[i * 2], m[1] * g[1] + d[i * 2 + 1]],
+                        None => [d[i * 2], d[i * 2 + 1]],
+                    }
                 };
                 if channels == 1 {
                     let [l, r] = pair(0);
@@ -910,6 +943,10 @@ impl Processor {
             });
             self.misses += misses.into_inner();
         }
+        let (t0, t1) = (self.pos as f64 / g.sample_rate, (self.pos + n as i64) as f64 / g.sample_rate);
+        if g.midi_sends {
+            send_midi(&mut g.nodes, t0);
+        }
         if playing {
             let clock = self.clock + offset as i64;
             for node in &g.nodes {
@@ -923,10 +960,12 @@ impl Processor {
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let compared = self.shared.other.load(Ordering::Relaxed);
-        let (t0, t1) = (self.pos as f64 / g.sample_rate, (self.pos + n as i64) as f64 / g.sample_rate);
         let ctx = daw_dsp::modulate::Ctx { bpm: g.tempo.bpm_at(t0) as f32, beats: g.tempo.qn_at(t0), playing };
         let mut from = 0;
         for &to in &g.levels {
+            for node in &mut g.nodes[from..to] {
+                send_audio(&mut g.buffers, node, SendMode::PreFx, n, (t0, t1));
+            }
             {
                 let nodes = Shards::new(&mut g.nodes[from..to]);
                 let buffers = Shards::new(&mut g.buffers);
@@ -954,14 +993,13 @@ impl Processor {
             }
             for k in from..to {
                 let node = &mut g.nodes[k];
-                let (g0, g1) = if node.auto.is_empty() {
-                    let gain = if node.audible { node.gain } else { [0.0; 2] };
+                let (g0, g1) = if !node.automated() {
+                    let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
                     (gain, gain)
                 } else {
                     (node.gain_at(t0), node.gain_at(t1))
                 };
                 let (slot, parent) = (node.slot, node.parent);
-                let mut peak = [0.0f32; 2];
                 if let Some(tap) = g.taps[slot].as_mut() {
                     tap[..n * 2].copy_from_slice(&g.buffers[slot][..n * 2]);
                 }
@@ -970,35 +1008,25 @@ impl Processor {
                     let Some(src) = p.extra(o.pair) else { continue };
                     add_into(&mut g.buffers[o.to][..n * 2], src);
                 }
-                let audible = node.audible;
-                for s in node.sends.iter_mut().filter(|s| s.pre && (audible || s.delay.is_some())) {
-                    mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
-                }
-                {
-                    let buf = &mut g.buffers[slot][..n * 2];
-                    let step = 1.0 / n as f32;
-                    for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                        let u = i as f32 * step;
-                        frame[0] *= g0[0] + (g1[0] - g0[0]) * u;
-                        frame[1] *= g0[1] + (g1[1] - g0[1]) * u;
-                        peak[0] = peak[0].max(frame[0].abs());
-                        peak[1] = peak[1].max(frame[1].abs());
-                    }
-                }
+                send_audio(&mut g.buffers, node, SendMode::PreFader, n, (t0, t1));
+                let m = through(&mut g.buffers[slot][..n * 2], &g0, &g1);
                 let held = &mut self.peaks[slot];
-                held[0] = held[0].max(peak[0]);
-                held[1] = held[1].max(peak[1]);
+                *held = [held[0].max(m.post[0]), held[1].max(m.post[1])];
+                let pre = &mut self.pre_peaks[slot];
+                *pre = [pre[0].max(m.pre[0]), pre[1].max(m.pre[1])];
+                for (sum, add) in self.power[slot].iter_mut().zip(m.power) {
+                    *sum += add;
+                }
                 if let Some(c) = self.capture.as_mut()
                     && let Some(at) = c.0.iter().position(|t| *t == g.nodes[k].track)
                 {
                     c.1[at].extend_from_slice(&g.buffers[slot][..n * 2]);
                 }
                 let node = &mut g.nodes[k];
-                for s in node.sends.iter_mut().filter(|s| !s.pre && (audible || s.delay.is_some())) {
-                    mix_into(&mut g.buffers, slot, s.slot, n, if audible { s.gain } else { [0.0; 2] }, s.delay.as_mut());
-                }
-                let parent = parent.filter(|&p| p != slot);
-                if parent.is_none() && !node.to_master && node.hw.is_empty() {
+                send_audio(&mut g.buffers, node, SendMode::PostFader, n, (t0, t1));
+                let parent = parent.filter(|&p| p != slot && node.feeding.is_none_or(|f| f));
+                let outward = node.feeding.is_none();
+                if parent.is_none() && !(outward && (node.to_master || !node.hw.is_empty())) {
                     continue;
                 }
                 if let Some(d) = node.out_delay.as_mut() {
@@ -1010,11 +1038,17 @@ impl Processor {
                     add_into(&mut dst[..n * 2], &src[..n * 2]);
                 }
                 let src = &g.buffers[slot][..n * 2];
+                if !outward {
+                    continue;
+                }
                 if node.to_master {
                     add_into(mix, src);
                 }
-                for &k in &node.hw {
-                    add_into(&mut self.direct[k][offset * 2..(offset + n) * 2], src);
+                for &(k, gain) in &node.hw {
+                    for (d, s) in self.direct[k][offset * 2..(offset + n) * 2].as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
+                        d[0] += s[0] * gain[0];
+                        d[1] += s[1] * gain[1];
+                    }
                 }
             }
             from = to;
@@ -1045,13 +1079,16 @@ impl Processor {
                 qn = beat + 1e-6;
             }
         }
-        let master = g.master;
+        self.power_frames += n as u32;
+        if g.master_auto.is_empty() {
+            through(mix, &g.master, &g.master);
+        } else {
+            through(mix, &g.master_stage.gains_at(&g.master_auto, t0), &g.master_stage.gains_at(&g.master_auto, t1));
+        }
         let at = self.preview_at;
         let audition = self.preview.as_ref().map_or(0, |c| n.min(c.frames().saturating_sub(at)));
         let mut page = None;
         for (i, frame) in mix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            frame[0] *= master[0];
-            frame[1] *= master[1];
             if i < audition
                 && let Some(c) = &self.preview
             {
@@ -1092,7 +1129,7 @@ impl Processor {
 
     fn publish(&mut self) {
         let count = self.graph.buffers.len();
-        let active = self.playing || self.preview.is_some() || self.master_peak.iter().any(|&p| p > 1e-5) || self.peaks[..count].iter().any(|p| p[0] > 1e-5 || p[1] > 1e-5);
+        let active = self.playing || self.preview.is_some() || self.master_peak.iter().any(|&p| p > 1e-5) || self.peaks[..count].iter().chain(&self.pre_peaks[..count]).any(|p| p[0] > 1e-5 || p[1] > 1e-5);
         let feed = self.feed.input_buffer_mut();
         feed.generation = self.graph.generation;
         feed.pos = match self.count_in {
@@ -1102,6 +1139,9 @@ impl Processor {
         };
         feed.playing = self.playing || self.count_in.is_some();
         feed.tracks[..count].copy_from_slice(&self.peaks[..count]);
+        feed.pre[..count].copy_from_slice(&self.pre_peaks[..count]);
+        feed.power[..count].copy_from_slice(&self.power[..count]);
+        feed.frames = self.power_frames;
         feed.master = self.master_peak;
         feed.load = self.load;
         feed.previewing = self.preview.is_some();
@@ -1116,23 +1156,97 @@ impl Processor {
     }
 }
 
-/// Add `from`'s first `n` frames, scaled by `gain` and through `delay` when there is one, into
-/// `to`.
-fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usize, gain: [f32; 2], delay: Option<&mut crate::graph::Delay>) {
+/// Frames summed into the meters' power before it's halved, when the UI isn't reading it.
+const POWER_SPAN: u32 = 1 << 20;
+
+/// What a block measured on its way through a gain stage.
+struct Measured {
+    pre: [f32; 2],
+    post: [f32; 2],
+    /// Sums of squares: after, then before.
+    power: [f32; 4],
+}
+
+/// Put interleaved stereo `buf` through gains moving from `g0` to `g1` across it, measuring it
+/// before and after.
+fn through(buf: &mut [f32], g0: &daw_core::strip::Gains, g1: &daw_core::strip::Gains) -> Measured {
+    let mut m = Measured { pre: [0.0; 2], post: [0.0; 2], power: [0.0; 4] };
+    let frames = buf.len() / 2;
+    let step = 1.0 / frames.max(1) as f32;
+    let still = g0 == g1;
+    for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        let [l, r] = *frame;
+        let g = if still { *g0 } else { daw_core::strip::lerp(g0, g1, i as f32 * step) };
+        *frame = daw_core::strip::apply(&g, [l, r]);
+        m.pre = [m.pre[0].max(l.abs()), m.pre[1].max(r.abs())];
+        m.post = [m.post[0].max(frame[0].abs()), m.post[1].max(frame[1].abs())];
+        m.power[0] += frame[0] * frame[0];
+        m.power[1] += frame[1] * frame[1];
+        m.power[2] += l * l;
+        m.power[3] += r * r;
+    }
+    m
+}
+
+/// Mix `node`'s sends taken at `mode` into their tracks for the block from `t0` to `t1`.
+fn send_audio(buffers: &mut [crate::graph::Buffer], node: &mut crate::graph::Node, mode: SendMode, n: usize, (t0, t1): (f64, f64)) {
+    let (audible, slot) = (node.audible, node.slot);
+    for s in node.sends.iter_mut().filter(|s| s.audio && s.mode == mode && (audible || s.delay.is_some())) {
+        let gains = if audible { (s.gain_at(t0), s.gain_at(t1)) } else { ([0.0; 2], [0.0; 2]) };
+        mix_into(buffers, slot, s.slot, n, gains, s.mono, s.delay.as_mut());
+    }
+}
+
+/// Copy each audible track's MIDI for the block into the tracks it sends it to, in time order.
+/// Nodes come before the tracks they send to, so MIDI passed on carries on.
+fn send_midi(nodes: &mut [crate::graph::Node], t0: f64) {
+    for k in 0..nodes.len() {
+        if !nodes[k].audible {
+            continue;
+        }
+        for i in 0..nodes[k].sends.len() {
+            let s = &nodes[k].sends[i];
+            let j = s.node;
+            if !s.midi || j <= k || j >= nodes.len() || s.muted_at(t0) {
+                continue;
+            }
+            let (lo, hi) = nodes.split_at_mut(j);
+            let (src, dst) = (&lo[k].events, &mut hi[0].events);
+            for e in src {
+                if dst.len() == dst.capacity() {
+                    break;
+                }
+                let at = dst.partition_point(|x| x.frame <= e.frame);
+                dst.insert(at, *e);
+            }
+        }
+    }
+}
+
+/// Add `from`'s first `n` frames into `to`, mixed to mono first when `mono`, scaled by a gain
+/// moving from `g0` to `g1` across them and through `delay` when there is one.
+fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usize, (g0, g1): ([f32; 2], [f32; 2]), mono: bool, delay: Option<&mut crate::graph::Delay>) {
     let Some((src, dst)) = pair(buffers, from, to) else { return };
-    let pairs = dst[..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0);
+    let step = 1.0 / n.max(1) as f32;
+    let gain = |i: usize, s: &[f32; 2]| {
+        let u = i as f32 * step;
+        let [l, r] = if mono { [(s[0] + s[1]) * 0.5; 2] } else { *s };
+        [l * (g0[0] + (g1[0] - g0[0]) * u), r * (g0[1] + (g1[1] - g0[1]) * u)]
+    };
+    let pairs = dst[..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0).enumerate();
     match delay {
         Some(line) => {
-            for (d, s) in pairs {
-                let o = line.push([s[0] * gain[0], s[1] * gain[1]]);
+            for (i, (d, s)) in pairs {
+                let o = line.push(gain(i, s));
                 d[0] += o[0];
                 d[1] += o[1];
             }
         }
         None => {
-            for (d, s) in pairs {
-                d[0] += s[0] * gain[0];
-                d[1] += s[1] * gain[1];
+            for (i, (d, s)) in pairs {
+                let o = gain(i, s);
+                d[0] += o[0];
+                d[1] += o[1];
             }
         }
     }

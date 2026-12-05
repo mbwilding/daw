@@ -389,7 +389,7 @@ fn osc_card(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
             .child(text(format!("{regions} {}", if regions == 1 { "region" } else { "regions" })).font(SMALL).color(TEXT_2()).grow(1.0).min_w(0.0))
             .child(text_button(&key("load"), "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o)))
             .child(text_button(&key("unload"), "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Multisample", Gesture::Step, |x| x.regions[o].clear()))),
-        (None, OscMode::Wavetable) => row().gap(6.0).center_y().child(picker(&key("table"), &Table::ALL, Table::name, osc.table, None, move |s: &mut State, t| set(s, "Wavetable", Box::new(move |x| x.table = t)))).child(fxkit::action(&key("load"), "From audio…", "Cut a wavetable from an audio file by its pitch", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o)).child(fxkit::action(&key("edit"), "Edit…", "Draw, reshape and import this table's frames", 70.0).on_press(move |s: &mut State| s.open_table_editor(id, o)))),
+        (None, OscMode::Wavetable) => row().gap(6.0).center_y().child(picker(&key("table"), &Table::ALL, Table::name, osc.table, None, move |s: &mut State, t| set(s, "Wavetable", Box::new(move |x| x.table = t)))).child(fxkit::action(&key("load"), "Audio…", "Cut a wavetable from an audio file by its pitch", 76.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(fxkit::action(&key("edit"), "Edit…", "Draw, reshape and import this table's frames", 60.0).on_press(move |s: &mut State| s.open_table_editor(id, o))),
         (None, _) => row().gap(6.0).center_y().child(fxkit::action(&key("load"), "Load audio…", "Choose the audio this oscillator plays", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(text("No file").font(SMALL).color(FAINT())),
         (Some(name), _) => row()
             .gap(6.0)
@@ -1530,6 +1530,7 @@ fn arp_card(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let global = row()
         .gap(6.0)
         .flex_wrap()
+        .center_y()
         .child(toggle("syn-arp-latch", "Latch", a.latch, c, "Keep playing the last notes after they're let go", move |s: &mut State| set(s, "Arp latch", Gesture::Step, Box::new(|a| a.latch = !a.latch))))
         .child(toggle("syn-arp-pedal", "Pedal latches", a.pedal_latch, c, "The sustain pedal latches while it's down", move |s: &mut State| set(s, "Arp pedal", Gesture::Step, Box::new(|a| a.pedal_latch = !a.pedal_latch))))
         .child(toggle("syn-arp-thru", "Thru", a.thru, c, "The keys play as they are too", move |s: &mut State| set(s, "Arp thru", Gesture::Step, Box::new(|a| a.thru = !a.thru))))
@@ -1555,7 +1556,7 @@ fn arp_card(s: &State, syn: &Synthesiser, id: Inst) -> El {
             .child(num("target", "Towards", sl.target as i32, [0, 127, 0], |a, n| a.target = n as u8))
             .child(fixed)
             .children(fixed_v),
-        row().gap(6.0).center_y().child(global).children(trigger),
+        global.children(trigger),
     ];
     let pattern = (sl.mode == ArpMode::Pattern).then(|| pattern_editor(&sl.pattern, id, k, c));
     let edit_all = toggle("syn-arp-all", "Edit all", all, c, "Changes go to every slot, not just this one", |s: &mut State| s.synth_arp_all = !s.synth_arp_all);

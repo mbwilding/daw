@@ -16,6 +16,9 @@ use rune_ui::{Color, Cursor, Drag, Spring, Transition, WheelEvent, MagnifyEvent,
 pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 48.0;
 const ROW_H: f32 = 76.0;
+/// How tall a track header's volume fader is.
+const FADER_ROW_H: f32 = 12.0;
+const READOUT_W: f32 = 36.0;
 /// The least of the arrange view the dock leaves: its header and a track.
 pub const LEAST_H: f32 = HEADER_H + ROW_H;
 /// Each take's lane under a track that shows its takes.
@@ -469,7 +472,7 @@ fn auto_chip(t: &Track) -> El {
         let menu = PopupMenu::picker(Mode::ALL.map(|m| (m.label().to_string(), m.label().to_string())), mode.label());
         tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
             if let Some(m) = picked.and_then(|p| Mode::ALL.into_iter().find(|m| m.label() == p)) {
-                s.edit("Automation mode", Edit::AutoMode { id, mode: m });
+                s.set_auto_mode(id, m);
             }
         });
     })
@@ -511,12 +514,18 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         .child(chip(&format!("mon-{}", id.0), "I", t.monitor, AMBER(), format!("Hear the input through {} while armed", t.name), 24.0).on_press(move |s: &mut State| toggle(s, id, "Monitor")))
         .child(super::mute_chip(&format!("mute-{}", id.0), t, 24.0))
         .child(super::solo_chip(&format!("solo-{}", id.0), t, 24.0))
+        .child(super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0))
         .child(auto_chip(t))
         .child(
             chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain", t.name), 30.0).on_press(move |s: &mut State| {
                 s.selected = Some(id);
                 s.show_dock(Dock::Fx);
             }),
+        )
+        .child(
+            chip(&format!("io-{}", id.0), "I/O", !t.sends.is_empty() || !t.output.pairs.is_empty(), TEAL(), format!("{} routing; right click to add a send, receive or output", t.name), 34.0)
+                .on_press(move |s: &mut State| s.io_window = Some(Some(id)))
+                .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| super::trackio::add_menu(s, Some(id), at, tx)),
         );
 
     let lead: El = if folder {
@@ -562,15 +571,32 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .help(format!("You don't have a plugin on {}, so you hear {host}'s render of it. Its fader, pan, sends and later effects still work, and it's rendered again when it changes.", t.name))
             .child(text("Render").font(SMALL).color(VIOLET()))
     });
-    let title = row().gap(6.0).center_y().child(lead).child(name).children(frozen).children(freezing).children(rendered);
+    let title = row().gap(6.0).center_y().child(lead).child(name).children(super::groups::marks(s, t)).children(frozen).children(freezing).children(rendered);
     let tall = base_h(t) >= 72.0;
     let body = if tall {
-        let readout = text("−∞").key(format!("db-{}", id.0)).font(MONO).color(FAINT()).w(44.0).live_text(&meter.readout);
+        let readout = text("−∞")
+            .key(format!("db-{}", id.0))
+            .font(SCALE)
+            .color(FAINT())
+            .w(READOUT_W)
+            .live_text(&meter.readout)
+            .role("button")
+            .label(format!("{} peak: click to reset, right click for the meter's modes", t.name))
+            .on_press(move |s: &mut State| s.lives.track(id).reset())
+            .on_secondary_press(move |s: &mut State, at, tx| super::strip::meter_menu(s, id, at, tx));
+        let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W - indent;
+        let fader = kit::hfader(&format!("hfader-{}", id.0), t.volume_db, FADER_ROW_H, color, &format!("{} volume", t.name), move |s: &mut State, db, g| s.mix_gesture(id, false, db, g));
+        let level = row()
+            .w(width)
+            .h(FADER_ROW_H)
+            .child(kit::meter::horizontal(&meter.mono, width, 3.0, color).absolute(0.0, FADER_ROW_H - 3.0).on_secondary_press(move |s: &mut State, at, tx| super::strip::meter_menu(s, id, at, tx)))
+            .child(super::strip::clip_light(format!("clip-{}", id.0), &meter, 6.0, Some(id)).absolute(width - 6.0, 0.0))
+            .child(fader);
         col()
-            .gap(6.0)
-            .child(title)
-            .child(row().pl(24.0).gap(8.0).center_y().child(toggles).child(el().grow(1.0)).child(readout))
-            .child(row().pl(24.0).child(kit::meter::horizontal(&meter.mono, PANEL_W - 44.0 - indent, 4.0, color)))
+            .gap(5.0)
+            .child(title.children(super::strip::pan_knobs(t, &format!("hpan-{}", id.0), 18.0)))
+            .child(row().pl(24.0).gap(8.0).center_y().child(toggles))
+            .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
     } else {
         col().child(row().gap(8.0).center_y().child(title.grow(1.0).min_w(0.0)).child(toggles))
     };
@@ -1804,7 +1830,7 @@ pub fn view(s: &State, height: f32) -> El {
     let routing = p.routing();
     let rows: Vec<TrackId> = super::order_in(s, &routing);
     let audible = mix::audible_all(&routing);
-    let shown: HashMap<TrackId, usize> = super::shown_in(&routing).into_iter().enumerate().map(|(k, id)| (id, k)).collect();
+    let shown: HashMap<TrackId, usize> = super::listed(s, &routing, super::DragFrom::Arrange).into_iter().enumerate().map(|(k, id)| (id, k)).collect();
     let info = |id: TrackId| {
         let index = routing.index(id);
         RowInfo {
@@ -1900,7 +1926,7 @@ pub fn view(s: &State, height: f32) -> El {
     let ghost = s.float().filter(|f| f.from == super::DragFrom::Arrange).and_then(|f| {
         let t = routing.track(f.id)?;
         let at = (f.place * ROW_H).clamp(0.0, (rows.len().max(1) - 1) as f32 * ROW_H);
-        let depth = s.track_drag.map_or(routing.depth(f.id), |d| super::drop_depth(&routing, &d));
+        let depth = s.track_drag.map_or(routing.depth(f.id), |d| super::drop_depth(s, &routing, &d));
         let info = info(f.id);
         Some(exact(
             el().key("track-ghost")

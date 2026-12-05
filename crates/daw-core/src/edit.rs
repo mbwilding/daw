@@ -32,10 +32,11 @@ pub enum Edit {
     /// What moving a track's controls while it plays does to its automation.
     AutoMode { id: TrackId, mode: crate::automation::Mode },
     /// Where a track plays on this machine: through its folder or the master, and straight to
-    /// device output pairs (0 is outputs 1 and 2).
+    /// device output pairs (0 is outputs 1 and 2), each with its level, pan, mute and polarity.
     Output { id: TrackId, output: Output },
-    /// The device output pairs the master plays to on this machine.
-    MasterOutputs { outputs: Vec<u16> },
+    /// The device output pairs the master plays to on this machine, each with its level, pan,
+    /// mute and polarity.
+    MasterOutputs { outputs: Vec<crate::project::HwOut> },
     /// Play one of a plugin's extra output pairs on the track, or stop.
     PluginOut { id: TrackId, out: Option<crate::project::PluginOut> },
     /// A track's sends: copies of its sound to other tracks, before or after its fader.
@@ -85,6 +86,51 @@ pub enum Edit {
     UnmapMidi { target: crate::midimap::MidiTarget },
     /// Replace every MIDI mapping on this machine.
     SetMidiMaps { maps: Vec<crate::midimap::MidiMap> },
+    /// Solo a track alone when soloed, without its sends or what sends to it, or in place.
+    SoloPlain { id: TrackId, on: bool },
+    /// Keep a track heard as if soloed whenever another track is soloed.
+    SoloDefeat { id: TrackId, on: bool },
+    /// Put a track group at `index` among the groups by its id, as PutSlot does: id 0 makes a
+    /// new one.
+    PutGroup { index: usize, group: crate::group::Group },
+    /// Take a group away, and every track out of it.
+    DropGroup { id: crate::group::GroupId },
+    /// Set how a track belongs to a group; one that takes part in nothing takes it out.
+    SetMembership { id: TrackId, membership: crate::group::Membership },
+    /// Show or hide a track in the mixer.
+    ShowInMixer { id: TrackId, on: bool },
+    /// Show or hide a track in the arrange view.
+    ShowInArrange { id: TrackId, on: bool },
+    /// Fold a folder's tracks away in the mixer only.
+    CollapseInMixer { id: TrackId, on: bool },
+    /// Flip a track's polarity, after its fader and pan and ahead of its post-fader sends.
+    Polarity { id: TrackId, on: bool },
+    /// How a track's pan spreads its sides: balance, stereo pan with width, or dual pan.
+    PanMode { id: TrackId, mode: crate::strip::PanMode },
+    /// A track's stereo width in the stereo pan mode, from -1 (sides swapped) through 0 (mono) to 1.
+    Width { id: TrackId, width: f32 },
+    /// Where each side of a track sits in the dual pan mode, left then right, each -1 to 1.
+    DualPan { id: TrackId, pan: [f32; 2] },
+    /// A track's own pan law, or the project's with `None`.
+    PanLaw { id: TrackId, law: Option<crate::strip::PanLaw> },
+    /// The pan law of tracks without one of their own.
+    ProjectPanLaw { law: crate::strip::PanLaw },
+    /// Play a track through its folder, or the master when it has none, or not.
+    ParentSend { id: TrackId, on: bool },
+    /// How your meter of a track reads: before or after the fader, peak or RMS.
+    Meter { id: TrackId, meter: crate::strip::Metering },
+    MasterMute { on: bool },
+    /// How you hear the master: stereo, or folded to mono, one side, or the difference.
+    MasterMono { mode: crate::strip::MonoMode },
+    MasterPolarity { on: bool },
+    /// Replace the master's automation lanes: volume, pan and mute.
+    MasterAutomation { lanes: Vec<crate::automation::Lane> },
+    /// Put a send on track `id` by its id: the one with that id becomes this, staying where it
+    /// is or moving to `index`, or it's added there (at the end without one). A send without an
+    /// id is given one.
+    PutSend { id: TrackId, index: Option<usize>, send: Box<crate::project::TrackSend> },
+    /// Take the send with this id off track `id`.
+    DropSend { id: TrackId, send: crate::project::SendId },
     Batch(Vec<Edit>),
 }
 
@@ -110,7 +156,9 @@ impl Edit {
     /// Whether everyone in a session gets this edit. A batch is shared if any of it is.
     pub fn scope(&self) -> Scope {
         match self {
-            Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } => Scope::Personal,
+            Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } | Edit::Meter { .. } | Edit::MasterMono { .. } => Scope::Personal,
+            Edit::SoloPlain { .. } | Edit::SoloDefeat { .. } | Edit::ShowInMixer { .. } | Edit::ShowInArrange { .. } | Edit::CollapseInMixer { .. } => Scope::Personal,
+            Edit::PutGroup { .. } | Edit::DropGroup { .. } | Edit::SetMembership { .. } => Scope::Shared,
             Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } | Edit::MapMidi { .. } | Edit::UnmapMidi { .. } | Edit::SetMidiMaps { .. } => Scope::Machine,
             Edit::InsertTrack { .. }
             | Edit::RemoveTrack { .. }
@@ -146,7 +194,19 @@ impl Edit {
             | Edit::PutSlot { .. }
             | Edit::DropSlot { .. }
             | Edit::SetMarkers { .. }
-            | Edit::SetLoop { .. } => Scope::Shared,
+            | Edit::SetLoop { .. }
+            | Edit::Polarity { .. }
+            | Edit::PanMode { .. }
+            | Edit::Width { .. }
+            | Edit::DualPan { .. }
+            | Edit::PanLaw { .. }
+            | Edit::ProjectPanLaw { .. }
+            | Edit::ParentSend { .. }
+            | Edit::MasterMute { .. }
+            | Edit::MasterPolarity { .. }
+            | Edit::MasterAutomation { .. }
+            | Edit::PutSend { .. }
+            | Edit::DropSend { .. } => Scope::Shared,
             Edit::Batch(steps) => {
                 let rank = |s: &Scope| match s {
                     Scope::Machine => 0,
@@ -525,6 +585,13 @@ impl Edit {
                     p.note_id(i.id.0);
                 }
                 let mut track = *track;
+                for s in &mut track.sends {
+                    if s.id.0 == 0 {
+                        s.id = p.alloc_send();
+                    } else {
+                        p.note_id(s.id.0);
+                    }
+                }
                 crate::FxSlot::number(&mut track.fx);
                 p.tracks.insert(index.min(p.tracks.len()), track);
                 Edit::RemoveTrack { id }
@@ -558,13 +625,11 @@ impl Edit {
             Edit::Freeze { id, frozen } => swap(p, id, |t| &mut t.frozen, frozen, |id, frozen| Edit::Freeze { id, frozen })?,
             Edit::AutoMode { id, mode } => swap(p, id, |t| &mut t.auto_mode, mode, |id, mode| Edit::AutoMode { id, mode })?,
             Edit::Output { id, mut output } => {
-                output.pairs.sort_unstable();
-                output.pairs.dedup();
+                crate::project::HwOut::tidy(&mut output.pairs);
                 swap(p, id, |t| &mut t.output, output, |id, output| Edit::Output { id, output })?
             }
             Edit::MasterOutputs { mut outputs } => {
-                outputs.sort_unstable();
-                outputs.dedup();
+                crate::project::HwOut::tidy(&mut outputs);
                 Edit::MasterOutputs { outputs: std::mem::replace(&mut p.master.outputs, outputs) }
             }
             Edit::PluginOut { id, out } => {
@@ -577,19 +642,34 @@ impl Edit {
                 swap(p, id, |t| &mut t.plugin_out, out, |id, out| Edit::PluginOut { id, out })?
             }
             Edit::SetSends { id, sends } => {
+                p.track(id).ok_or(EditError::NoTrack(id))?;
                 let mut kept: Vec<crate::project::TrackSend> = Vec::with_capacity(sends.len());
-                for mut s in sends {
-                    p.track(s.to).ok_or(EditError::NoTrack(s.to))?;
-                    if s.to == id || p.feeds(s.to, id) {
-                        return Err(EditError::Cycle);
+                for s in sends {
+                    let mut s = checked_send(p, id, s)?;
+                    if kept.iter().any(|k| k.id == s.id) {
+                        s.id = p.alloc_send();
                     }
-                    s.level_db = clamp_db(s.level_db);
-                    s.pan = clamp_pan(s.pan);
-                    if !kept.iter().any(|k| k.to == s.to) {
-                        kept.push(s);
-                    }
+                    kept.push(s);
                 }
                 swap(p, id, |t| &mut t.sends, kept, |id, sends| Edit::SetSends { id, sends })?
+            }
+            Edit::PutSend { id, index, send } => {
+                p.track(id).ok_or(EditError::NoTrack(id))?;
+                let send = checked_send(p, id, *send)?;
+                let sid = send.id;
+                let sends = &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.sends;
+                let old = take_by(sends, sid, |s| s.id);
+                let at = index.or(old.as_ref().map(|o| o.0)).unwrap_or(sends.len()).min(sends.len());
+                sends.insert(at, send);
+                match old {
+                    Some((k, was)) => Edit::PutSend { id, index: Some(k), send: Box::new(was) },
+                    None => Edit::DropSend { id, send: sid },
+                }
+            }
+            Edit::DropSend { id, send } => {
+                let sends = &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.sends;
+                let (index, was) = take_by(sends, send, |s| s.id).ok_or_else(|| EditError::Invalid(format!("no send {} on that track", send.0)))?;
+                Edit::PutSend { id, index: Some(index), send: Box::new(was) }
             }
             Edit::Parent { id, parent } => {
                 if let Some(to) = parent {
@@ -634,26 +714,26 @@ impl Edit {
                 Edit::SetTempo { tempo: Box::new(std::mem::replace(&mut p.tempo, new)) }
             }
             Edit::SetAutomation { id, mut lanes } => {
-                for l in &mut lanes {
-                    l.curve.sort();
-                    if let Some((lo, hi)) = l.target.range() {
-                        l.curve.points.iter_mut().for_each(|q| q.value = q.value.clamp(lo, hi));
-                    }
-                    l.curve.points.iter_mut().for_each(|q| q.at = q.at.max(0.0));
-                    for i in &mut l.items {
-                        i.position = i.position.max(0.0);
-                        i.length = i.length.max(0.001);
-                        i.span = i.span.max(0.001);
-                        i.pattern.sort();
-                        i.pattern.points.iter_mut().for_each(|q| q.at = q.at.clamp(0.0, i.span));
-                        if let Some((lo, hi)) = l.target.range() {
-                            i.pattern.points.iter_mut().for_each(|q| q.value = q.value.clamp(lo, hi));
-                        }
-                    }
-                }
+                tidy_lanes(&mut lanes);
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
                 Edit::SetAutomation { id, lanes: std::mem::replace(&mut t.automation, lanes) }
             }
+            Edit::MasterAutomation { mut lanes } => {
+                lanes.retain(|l| matches!(l.target, crate::automation::Target::Volume | crate::automation::Target::Pan | crate::automation::Target::Mute));
+                tidy_lanes(&mut lanes);
+                Edit::MasterAutomation { lanes: std::mem::replace(&mut p.master.automation, lanes) }
+            }
+            Edit::Polarity { id, on } => swap(p, id, |t| &mut t.polarity, on, |id, on| Edit::Polarity { id, on })?,
+            Edit::PanMode { id, mode } => swap(p, id, |t| &mut t.pan_mode, mode, |id, mode| Edit::PanMode { id, mode })?,
+            Edit::Width { id, width } => swap(p, id, |t| &mut t.width, width.clamp(-1.0, 1.0), |id, width| Edit::Width { id, width })?,
+            Edit::DualPan { id, pan } => swap(p, id, |t| &mut t.dual_pan, pan.map(clamp_pan), |id, pan| Edit::DualPan { id, pan })?,
+            Edit::PanLaw { id, law } => swap(p, id, |t| &mut t.pan_law, law, |id, law| Edit::PanLaw { id, law })?,
+            Edit::ProjectPanLaw { law } => Edit::ProjectPanLaw { law: std::mem::replace(&mut p.pan_law, law) },
+            Edit::ParentSend { id, on } => swap(p, id, |t| &mut t.parent_send, on, |id, on| Edit::ParentSend { id, on })?,
+            Edit::Meter { id, meter } => swap(p, id, |t| &mut t.meter, meter, |id, meter| Edit::Meter { id, meter })?,
+            Edit::MasterMute { on } => Edit::MasterMute { on: std::mem::replace(&mut p.master.mute, on) },
+            Edit::MasterMono { mode } => Edit::MasterMono { mode: std::mem::replace(&mut p.master.mono, mode) },
+            Edit::MasterPolarity { on } => Edit::MasterPolarity { on: std::mem::replace(&mut p.master.polarity, on) },
             Edit::ShowAutomation { id, on } => swap(p, id, |t| &mut t.show_automation, on, |id, on| Edit::ShowAutomation { id, on })?,
             Edit::Tempo { bpm } => {
                 let old = std::mem::replace(&mut p.tempo.bpm, bpm.clamp(MIN_BPM, MAX_BPM));
@@ -777,6 +857,52 @@ impl Edit {
                 Edit::SetMidiMaps { maps: old }
             }
             Edit::SetMidiMaps { maps } => Edit::SetMidiMaps { maps: std::mem::replace(&mut p.midi_maps, maps) },
+            Edit::SoloPlain { id, on } => swap(p, id, |t| &mut t.solo_plain, on, |id, on| Edit::SoloPlain { id, on })?,
+            Edit::SoloDefeat { id, on } => swap(p, id, |t| &mut t.solo_defeat, on, |id, on| Edit::SoloDefeat { id, on })?,
+            Edit::ShowInMixer { id, on } => swap(p, id, |t| &mut t.hide_in_mixer, !on, |id, hide| Edit::ShowInMixer { id, on: !hide })?,
+            Edit::ShowInArrange { id, on } => swap(p, id, |t| &mut t.hide_in_arrange, !on, |id, hide| Edit::ShowInArrange { id, on: !hide })?,
+            Edit::CollapseInMixer { id, on } => swap(p, id, |t| &mut t.mixer_collapsed, on, |id, on| Edit::CollapseInMixer { id, on })?,
+            Edit::PutGroup { index, mut group } => {
+                if group.id.0 == 0 {
+                    group.id = crate::group::GroupId(p.alloc_id().0);
+                }
+                let id = group.id;
+                p.note_id(id.0);
+                let old = take_by(&mut p.groups, id, |g| g.id);
+                p.groups.insert(index.min(p.groups.len()), group);
+                match old {
+                    Some((k, was)) => Edit::PutGroup { index: k, group: was },
+                    None => Edit::DropGroup { id },
+                }
+            }
+            Edit::DropGroup { id } => {
+                let (index, was) = take_by(&mut p.groups, id, |g| g.id).ok_or_else(|| EditError::Invalid(format!("no group {}", id.0)))?;
+                let mut undo = vec![Edit::PutGroup { index, group: was }];
+                for t in &mut p.tracks {
+                    if let Some((_, m)) = take_by(&mut t.groups, id, |m| m.group) {
+                        undo.push(Edit::SetMembership { id: t.id, membership: m });
+                    }
+                }
+                Edit::Batch(undo)
+            }
+            Edit::SetMembership { id, membership } => {
+                let group = membership.group;
+                if !membership.is_empty() && !p.groups.iter().any(|g| g.id == group) {
+                    return Err(EditError::Invalid(format!("no group {}", group.0)));
+                }
+                let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
+                let old = match t.groups.iter().position(|m| m.group == group) {
+                    Some(k) if membership.is_empty() => t.groups.remove(k),
+                    Some(k) => std::mem::replace(&mut t.groups[k], membership),
+                    None => {
+                        if !membership.is_empty() {
+                            t.groups.push(membership);
+                        }
+                        crate::group::Membership::new(group)
+                    }
+                };
+                Edit::SetMembership { id, membership: old }
+            }
             Edit::SetKey { key, snap } => {
                 let old = Edit::SetKey { key: p.key, snap: p.key_snap };
                 p.key = key;
@@ -801,6 +927,44 @@ impl Edit {
             }
         })
     }
+}
+
+/// Lanes sorted and kept in range, as an edit stores them.
+fn tidy_lanes(lanes: &mut [crate::automation::Lane]) {
+    for l in lanes {
+        l.curve.sort();
+        if let Some((lo, hi)) = l.target.range() {
+            l.curve.points.iter_mut().for_each(|q| q.value = q.value.clamp(lo, hi));
+        }
+        l.curve.points.iter_mut().for_each(|q| q.at = q.at.max(0.0));
+        for i in &mut l.items {
+            i.position = i.position.max(0.0);
+            i.length = i.length.max(0.001);
+            i.span = i.span.max(0.001);
+            i.pattern.sort();
+            i.pattern.points.iter_mut().for_each(|q| q.at = q.at.clamp(0.0, i.span));
+            if let Some((lo, hi)) = l.target.range() {
+                i.pattern.points.iter_mut().for_each(|q| q.value = q.value.clamp(lo, hi));
+            }
+        }
+    }
+}
+
+/// A send from track `from` made ready to keep: its target there and not feeding back, its level
+/// and pan in range, and an id of its own.
+fn checked_send(p: &mut Project, from: TrackId, mut s: crate::project::TrackSend) -> Result<crate::project::TrackSend, EditError> {
+    p.track(s.to).ok_or(EditError::NoTrack(s.to))?;
+    if s.to == from || p.feeds(s.to, from) {
+        return Err(EditError::Cycle);
+    }
+    s.level_db = clamp_db(s.level_db);
+    s.pan = clamp_pan(s.pan);
+    if s.id.0 == 0 {
+        s.id = p.alloc_send();
+    } else {
+        p.note_id(s.id.0);
+    }
+    Ok(s)
 }
 
 fn swap<T>(p: &mut Project, id: TrackId, field: impl Fn(&mut Track) -> &mut T, value: T, inverse: impl Fn(TrackId, T) -> Edit) -> Result<Edit, EditError> {
@@ -974,13 +1138,36 @@ mod tests {
         let mut p = with_tracks(3);
         let (a, b, c) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
         Edit::SetSends { id: a, sends: vec![TrackSend::new(b), TrackSend::new(b)] }.apply(&mut p).unwrap();
-        assert_eq!(p.tracks[0].sends.len(), 1, "one send per target");
+        let ids: Vec<_> = p.tracks[0].sends.iter().map(|s| s.id).collect();
+        assert!(ids.len() == 2 && ids[0].0 != 0 && ids[0] != ids[1], "two sends to one track, each with an id: {ids:?}");
         Edit::Parent { id: b, parent: Some(c) }.apply(&mut p).unwrap();
         assert!(matches!(Edit::SetSends { id: c, sends: vec![TrackSend::new(a)] }.apply(&mut p), Err(EditError::Cycle)));
         assert!(matches!(Edit::Parent { id: c, parent: Some(a) }.apply(&mut p), Err(EditError::Cycle)));
         assert_eq!(p.process_order(), vec![0, 1, 2]);
         Edit::remove_track(&p, b).apply(&mut p).unwrap();
         assert!(p.tracks[0].sends.is_empty());
+    }
+
+    #[test]
+    fn sends_are_put_and_dropped_by_id_and_undo() {
+        use crate::project::{SendMode, TrackSend};
+        let mut p = with_tracks(3);
+        let (a, b, c) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
+        Edit::PutSend { id: a, index: None, send: Box::new(TrackSend::new(b)) }.apply(&mut p).unwrap();
+        Edit::PutSend { id: a, index: None, send: Box::new(TrackSend { mode: SendMode::PreFx, ..TrackSend::new(c) }) }.apply(&mut p).unwrap();
+        let before = p.clone();
+        let (first, second) = (p.tracks[0].sends[0].clone(), p.tracks[0].sends[1].id);
+        let undo = Edit::PutSend { id: a, index: None, send: Box::new(TrackSend { level_db: 99.0, polarity: true, ..first.clone() }) }.apply(&mut p).unwrap();
+        let s = &p.tracks[0].sends[0];
+        assert_eq!((s.id, s.level_db, s.polarity), (first.id, crate::mix::MAX_DB, true), "changed in place and clamped");
+        undo.apply(&mut p).unwrap();
+        assert_eq!(p, before);
+        let undo = Edit::DropSend { id: a, send: second }.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[0].sends.len(), 1);
+        undo.apply(&mut p).unwrap();
+        assert_eq!(p, before);
+        assert_eq!(Edit::PutSend { id: b, index: None, send: Box::new(TrackSend::new(a)) }.apply(&mut p), Err(EditError::Cycle));
+        assert!(Edit::DropSend { id: a, send: crate::project::SendId(999) }.apply(&mut p).is_err());
     }
 
     #[test]
@@ -1241,12 +1428,73 @@ mod tests {
     }
 
     #[test]
+    fn groups_come_and_go_with_their_members_and_undo() {
+        use crate::group::{Group, GroupId, Membership, Role};
+        let mut p = with_tracks(2);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        let before = p.clone();
+        let mut h = History::default();
+        h.apply(&mut p, "Group", Edit::PutGroup { index: 0, group: Group { id: GroupId(0), name: "Drums".into(), color: Rgb(0xFF0000), on: true } }).unwrap();
+        let g = p.groups[0].id;
+        assert_ne!(g.0, 0);
+        assert!(Edit::SetMembership { id: a, membership: Membership::all(GroupId(999)) }.apply(&mut p.clone()).is_err(), "no such group");
+        h.apply(&mut p, "Join", Edit::SetMembership { id: a, membership: Membership::all(g) }).unwrap();
+        h.apply(&mut p, "Join", Edit::SetMembership { id: b, membership: Membership { volume: Some(Role::Follow), ..Membership::new(g) } }).unwrap();
+        assert_eq!(p.tracks[1].groups.len(), 1);
+        h.apply(&mut p, "Leave", Edit::SetMembership { id: b, membership: Membership::new(g) }).unwrap();
+        assert!(p.tracks[1].groups.is_empty(), "taking part in nothing leaves");
+        let joined = p.clone();
+        h.apply(&mut p, "Drop", Edit::DropGroup { id: g }).unwrap();
+        assert!(p.groups.is_empty() && p.tracks[0].groups.is_empty());
+        h.undo(&mut p);
+        assert_eq!(p, joined, "dropping undoes with the members");
+        while h.undo(&mut p).is_some() {}
+        p.next_id = before.next_id;
+        assert_eq!(p, before);
+        assert_eq!(Edit::PutGroup { index: 0, group: Group { id: GroupId(0), name: String::new(), color: Rgb(0), on: true } }.scope(), Scope::Shared);
+        assert_eq!(Edit::SoloPlain { id: a, on: true }.scope(), Scope::Personal);
+        assert_eq!(Edit::ShowInMixer { id: a, on: false }.scope(), Scope::Personal);
+    }
+
+    #[test]
     fn failed_batch_rolls_back() {
         let mut p = with_tracks(1);
         let id = p.tracks[0].id;
         let before = p.clone();
         let r = Edit::Batch(vec![Edit::Mute { id, on: true }, Edit::Solo { id: TrackId(999), on: true }]).apply(&mut p);
         assert!(r.is_err());
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn strip_controls_are_shared_meters_and_master_mono_are_personal_and_all_undo() {
+        use crate::strip::{Metering, MonoMode, PanLaw, PanMode};
+        let mut p = with_tracks(1);
+        let id = p.tracks[0].id;
+        let before = p.clone();
+        let edits = vec![
+            Edit::Polarity { id, on: true },
+            Edit::PanMode { id, mode: PanMode::Dual },
+            Edit::Width { id, width: 3.0 },
+            Edit::DualPan { id, pan: [-2.0, 0.5] },
+            Edit::PanLaw { id, law: Some(PanLaw::Minus6) },
+            Edit::ProjectPanLaw { law: PanLaw::Flat },
+            Edit::ParentSend { id, on: false },
+            Edit::MasterMute { on: true },
+            Edit::MasterPolarity { on: true },
+            Edit::MasterAutomation { lanes: vec![crate::automation::Lane::new(crate::automation::Target::Pan), crate::automation::Lane::new(crate::automation::Target::Param { fx: 1, param: 0 })] },
+        ];
+        assert!(edits.iter().all(|e| e.scope() == Scope::Shared));
+        assert_eq!(Edit::Meter { id, meter: Metering { pre_fader: true, rms: false } }.scope(), Scope::Personal);
+        assert_eq!(Edit::MasterMono { mode: MonoMode::Mono }.scope(), Scope::Personal);
+        let mut h = History::default();
+        for e in edits {
+            h.apply(&mut p, "x", e).unwrap();
+        }
+        let t = &p.tracks[0];
+        assert_eq!((t.width, t.dual_pan, t.parent_send), (1.0, [-1.0, 0.5], false), "kept in range");
+        assert_eq!(p.master.automation.len(), 1, "the master automates volume, pan and mute only");
+        while h.undo(&mut p).is_some() {}
         assert_eq!(p, before);
     }
 }

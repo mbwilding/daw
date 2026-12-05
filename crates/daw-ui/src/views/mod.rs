@@ -21,12 +21,14 @@ pub mod fx;
 pub mod fxchrome;
 pub mod fxkit;
 pub mod fxview;
+pub mod groups;
 pub mod instances;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;
 pub mod instrument;
 pub mod limiter;
+pub mod matrix;
 pub mod mblevel;
 pub mod mixer;
 pub mod panels;
@@ -39,9 +41,11 @@ pub mod motion;
 pub mod reverb;
 pub mod synthesiser;
 pub mod saturation;
+pub mod strip;
 pub mod save;
 pub mod toolbar;
 pub mod wtedit;
+pub mod trackio;
 
 use crate::app::{Screen, State};
 use crate::kit::hairline;
@@ -101,33 +105,47 @@ fn carried<'a>(r: &'a Routing, id: TrackId) -> impl Fn(&TrackId) -> bool + 'a {
     move |&t| t == id || r.is_ancestor(id, t)
 }
 
-/// The shown tracks in the order they are drawn: as they would be after the drop while a
-/// track is dragged.
-pub fn order(s: &State) -> Vec<TrackId> {
-    order_in(s, &s.project.routing())
+/// The tracks a view lists: the arrange view leaves out those hidden there; the mixers leave
+/// out those hidden in the mixer, inside a folder folded in the mixer, and inside any folder
+/// when only top level tracks show. Both leave out tracks in folded folders.
+pub fn listed(s: &State, r: &Routing, view: DragFrom) -> Vec<TrackId> {
+    let mixer = view != DragFrom::Arrange;
+    let top = s.settings.mixer_top_level;
+    let shows = |t: &daw_core::Track| {
+        if mixer { !t.hide_in_mixer && !(top && t.parent.is_some()) && !r.ancestors(t.id).any(|p| r.track(p).is_some_and(|f| f.mixer_collapsed)) } else { !t.hide_in_arrange }
+    };
+    r.tracks().iter().filter(|t| !r.hidden(t.id) && shows(t)).map(|t| t.id).collect()
 }
 
+/// The arrange view's tracks in the order they are drawn: as they would be after the drop while
+/// a track is dragged.
 pub fn order_in(s: &State, r: &Routing) -> Vec<TrackId> {
-    let all = shown_in(r);
-    let Some(d) = s.track_drag else { return all };
+    order_for(s, r, DragFrom::Arrange)
+}
+
+/// A view's tracks in the order they are drawn, making room for one dragged in that view.
+pub fn order_for(s: &State, r: &Routing, view: DragFrom) -> Vec<TrackId> {
+    let all = listed(s, r, view);
+    let Some(d) = s.track_drag.filter(|d| (d.from == DragFrom::Arrange) == (view == DragFrom::Arrange)) else { return all };
     let (block, mut rest): (Vec<TrackId>, Vec<TrackId>) = all.into_iter().partition(carried(r, d.id));
     let at = d.slot.min(rest.len());
     rest.splice(at..at, block);
     rest
 }
 
-/// The gap among all shown tracks that a drag's slot drops into.
-fn gap(r: &Routing, d: &TrackDrag) -> usize {
-    let all = shown_in(r);
+/// The gap among all shown tracks, as [`daw_core::Edit::move_track_to`] counts them, that a
+/// drag's slot in its view drops into.
+fn gap(s: &State, r: &Routing, d: &TrackDrag) -> usize {
     let inside = carried(r, d.id);
-    let rest: Vec<TrackId> = all.iter().copied().filter(|t| !inside(t)).collect();
+    let rest: Vec<TrackId> = listed(s, r, d.from).into_iter().filter(|t| !inside(t)).collect();
+    let all = shown_in(r);
     rest.get(d.slot).and_then(|t| all.iter().position(|x| x == t)).unwrap_or(all.len())
 }
 
 /// How deep the dragged track would sit after the drop.
-pub fn drop_depth(r: &Routing, d: &TrackDrag) -> usize {
+pub fn drop_depth(s: &State, r: &Routing, d: &TrackDrag) -> usize {
     let all = shown_in(r);
-    match gap(r, d).checked_sub(1).map(|k| all[k]) {
+    match gap(s, r, d).checked_sub(1).map(|k| all[k]) {
         Some(a) if !carried(r, d.id)(&a) => r.depth(a) + usize::from(r.is_folder(a) && r.track(a).is_some_and(|t| !t.collapsed)),
         Some(_) => r.depth(d.id),
         None => 0,
@@ -142,15 +160,28 @@ pub fn mute_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
         .on_secondary_press(move |s: &mut State, _, _| s.toggle_track(id, "Listen"))
 }
 
+/// A track's solo chip: teal for plain solo, outlined while solo defeat keeps it heard. Alt
+/// click solos it alone, Ctrl click solos only it, Ctrl Shift click turns solo defeat over.
 pub fn solo_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
     let id = t.id;
-    crate::kit::chip(key, "S", t.solo, CYAN(), format!("Solo {}", t.name), w).on_press(move |s: &mut State| s.toggle_track(id, "Solo"))
+    let color = if t.solo && t.solo_plain { TEAL() } else { CYAN() };
+    let how = match (t.solo, t.solo_plain, t.solo_defeat) {
+        (true, true, _) => "soloed alone, without sends",
+        (true, false, _) => "soloed in place",
+        (false, _, true) => "heard while others solo",
+        _ => "not soloed",
+    };
+    let aria = format!("Solo {}, {how}: Alt click solos it without sends, Ctrl click solos only it, Ctrl Shift click keeps it heard while others solo", t.name);
+    let c = crate::kit::chip(key, "S", t.solo, color, aria, w);
+    let c = if t.solo_defeat && !t.solo { c.border(1.0, CYAN()) } else { c };
+    c.on_press_tx(move |s: &mut State, tx: &mut Tx| s.solo_click(id, tx.mods()))
 }
 
 impl State {
     /// Whether one of the dialogs [`root`] lays over the window is open.
     pub fn dialog_open(&self) -> bool {
         self.metronome_open
+            || self.io_window.is_some()
             || self.audio_dialog.is_some()
             || self.about.is_some()
             || self.save_dialog.is_some()
@@ -199,7 +230,7 @@ pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usi
             let origin = s.track_drag.filter(|t| t.id == id).map_or(index as f32 * pitch, |t| t.origin);
             let mut t = TrackDrag { id, from, slot: 0, origin, moved, size, pitch };
             let r = s.project.routing();
-            let room = shown_in(&r).iter().filter(|x| !carried(&r, id)(x)).count();
+            let room = listed(s, &r, from).iter().filter(|x| !carried(&r, id)(x)).count();
             t.slot = t.place().round().clamp(0.0, room as f32) as usize;
             tx.animated();
             s.settling = None;
@@ -210,7 +241,7 @@ pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usi
             let Some(t) = s.track_drag.take() else { return };
             s.settling = Some(Float { id, from, place: 0.0, size: t.size, pitch: t.pitch });
             if !d.cancelled()
-                && let Some(e) = daw_core::Edit::move_track_to(&s.project, id, gap(&s.project.routing(), &t))
+                && let Some(e) = daw_core::Edit::move_track_to(&s.project, id, gap(s, &s.project.routing(), &t))
             {
                 s.edit("Move track", e);
             }
@@ -315,6 +346,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if s.metronome_open {
         root = root.child(metronome::view(s));
+    }
+    if let Some(owner) = s.io_window {
+        root = root.child(trackio::view(s, owner));
     }
     if let Some(d) = &s.audio_dialog {
         root = root.child(audio::view(s, d));

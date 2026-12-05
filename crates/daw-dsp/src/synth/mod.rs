@@ -789,6 +789,9 @@ pub struct SynthEngine {
     events: Vec<Ev>,
     /// Keys play as played, past the clips, while a clip records them.
     through: bool,
+    /// The direct bus held back by the main rack's delay, so the two stay in step.
+    direct_delay: Vec<[f32; 2]>,
+    direct_at: usize,
 }
 
 /// How far a full step of cutoff modulation moves it: the cutoff's whole range.
@@ -973,7 +976,34 @@ impl SynthEngine {
             release_velocity: 0.0,
             events: Vec::with_capacity(1024),
             through: false,
+            direct_delay: Vec::new(),
+            direct_at: 0,
         }
+        .with_rack_delay()
+    }
+
+    /// Size the direct bus's delay to the main rack's.
+    fn with_rack_delay(mut self) -> SynthEngine {
+        self.direct_delay = vec![[0.0; 2]; self.rack_latency()];
+        self
+    }
+
+    /// The delay of the main rack's effects that are on: along its one chain, or its slowest lane
+    /// when split.
+    fn rack_latency(&self) -> usize {
+        let fx = &self.s.effects;
+        if !fx.racks_on[0] {
+            return 0;
+        }
+        let split = fx.splits[0];
+        let mut lanes = [0usize; 3];
+        for (p, r) in self.racks[0].iter().zip(&fx.racks[0]) {
+            let lane = if split == Split::Off { 0 } else { split.lane(r.lane) };
+            if r.on && (split == Split::Off || fx.lanes_on[0][lane]) {
+                lanes[lane.min(2)] += p.latency();
+            }
+        }
+        lanes.into_iter().max().unwrap_or(0)
     }
 
     /// Give the noise source its file.
@@ -990,7 +1020,7 @@ impl SynthEngine {
 
     /// The delay oversampling adds, in frames at the output rate.
     pub fn latency(&self) -> usize {
-        if self.factor > 1 { self.over[0].latency() } else { 0 }
+        (if self.factor > 1 { self.over[0].latency() } else { 0 }) + self.direct_delay.len()
     }
 
     /// Take new parameter values in place, as when only they changed. Never allocates.
@@ -1510,6 +1540,14 @@ impl SynthEngine {
         }
         let [main, direct, ..] = &mut bus;
         self.run_rack(0, &mut main[..n * 2]);
+        if !self.direct_delay.is_empty() {
+            let len = self.direct_delay.len();
+            for f in direct[..n * 2].as_chunks_mut::<2>().0 {
+                let held = std::mem::replace(&mut self.direct_delay[self.direct_at], *f);
+                *f = held;
+                self.direct_at = (self.direct_at + 1) % len;
+            }
+        }
         let (gm, gd) = (daw_core::mix::db_to_gain(self.base[MIX_START + MIX_MAIN]), daw_core::mix::db_to_gain(self.base[MIX_START + MIX_DIRECT]));
         for (i, o) in out.iter_mut().enumerate() {
             *o += main[i] * gm + direct[i] * gd;
@@ -2711,6 +2749,27 @@ mod tests {
         assert!(low_cut(60.0) < 0.05 && low_cut(1000.0) > 0.4 && low_cut(10_000.0) > 0.4, "only the low part is turned down");
         let [l, r] = run_split(Split::MidSide, &[(1, -60.0)], 0.5, 0.1, 1000.0);
         assert!((l - 0.3).abs() < 0.02 && (r - 0.3).abs() < 0.02, "no side leaves only the mid: {l} {r}");
+    }
+
+    #[test]
+    fn the_direct_bus_waits_for_the_main_racks_delay_and_the_synth_reports_it() {
+        use daw_core::fx::Builtin;
+        let onset = |rack: bool| {
+            let mut s = Synthesiser::default();
+            s.oscs[0].out = Out::Direct;
+            if rack {
+                s.effects.racks[0].push(RackFx::new(Builtin::new("Limiter").unwrap()));
+            }
+            let mut e = SynthEngine::new(&s, RATE);
+            e.message([0x90, 60, 100]);
+            let out = run(&mut e, 0.2);
+            (out.iter().position(|x| x.abs() > 1e-4).unwrap() / 2, e.latency())
+        };
+        let (dry, none) = onset(false);
+        let (held, late) = onset(true);
+        assert_eq!(none, 0);
+        assert!(late > 0, "a limiter looks ahead");
+        assert_eq!(held - dry, late);
     }
 
     #[test]

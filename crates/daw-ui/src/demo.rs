@@ -189,11 +189,27 @@ pub fn routing(s: &mut State) {
     let id = bus.id;
     s.edit("Add track", daw_core::Edit::InsertTrack { index: s.project.tracks.len(), track: Box::new(bus) });
     let (pad, vox) = (s.project.tracks[2].id, s.project.tracks[3].id);
-    let send = |level_db, pre_fader, pan| daw_core::TrackSend { level_db, pre_fader, pan, ..daw_core::TrackSend::new(id) };
-    s.edit("Add send", daw_core::Edit::SetSends { id: vox, sends: vec![send(-4.5, true, 0.0)] });
-    s.edit("Add send", daw_core::Edit::SetSends { id: pad, sends: vec![send(-12.0, false, -0.3)] });
+    let send = |level_db, mode, pan| daw_core::TrackSend { level_db, mode, pan, ..daw_core::TrackSend::new(id) };
+    s.edit("Add send", daw_core::Edit::SetSends { id: vox, sends: vec![send(-4.5, daw_core::SendMode::PreFader, 0.0)] });
+    s.edit("Add send", daw_core::Edit::SetSends { id: pad, sends: vec![send(-12.0, daw_core::SendMode::PostFader, -0.3)] });
     s.selected = Some(vox);
     s.dock = crate::app::Dock::Routing;
+}
+
+/// The routing demo with sends of every kind: the drums send twice to the bus, once before the
+/// effects flipped and in mono, the keys send their notes, and the bus plays to a second output
+/// pair at its own level.
+pub fn sends(s: &mut State) {
+    use daw_core::{Edit, HwOut, Output, SendMode, SendSignal, TrackSend};
+    routing(s);
+    let (drums, keys, bus) = (s.project.tracks[0].id, s.project.tracks[1].id, s.project.tracks.last().expect("bus").id);
+    let put = |s: &mut State, id, send| s.edit("Add send", Edit::PutSend { id, index: None, send: Box::new(send) });
+    put(s, drums, TrackSend { level_db: -9.0, ..TrackSend::new(bus) });
+    put(s, drums, TrackSend { level_db: -6.0, mode: SendMode::PreFx, polarity: true, mono: true, ..TrackSend::new(bus) });
+    put(s, keys, TrackSend { signal: SendSignal::Midi, ..TrackSend::new(bus) });
+    let pairs = vec![HwOut { level_db: -3.0, pan: -0.2, ..HwOut::new(1) }];
+    s.edit("Output", Edit::Output { id: bus, output: Output { pairs } });
+    s.selected = Some(bus);
 }
 
 /// A big session for measuring the UI: the items demo copied onto 64 tracks, each with an EQ and
