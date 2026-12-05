@@ -48,14 +48,58 @@ impl Size {
     }
 }
 
-/// A knob swept through a capture: a parameter of the block, the settings it takes, and the
-/// name and range the model's file gives it.
+/// What the captured gear is, in NAM's words for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Gear {
+    #[default]
+    Amp,
+    Pedal,
+    PedalAmp,
+    AmpCab,
+    AmpPedalCab,
+    Preamp,
+    Studio,
+}
+
+impl Gear {
+    pub const ALL: [Gear; 7] = [Gear::Amp, Gear::Pedal, Gear::PedalAmp, Gear::AmpCab, Gear::AmpPedalCab, Gear::Preamp, Gear::Studio];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Gear::Amp => "Amp",
+            Gear::Pedal => "Pedal",
+            Gear::PedalAmp => "Pedal into amp",
+            Gear::AmpCab => "Amp and cab",
+            Gear::AmpPedalCab => "Pedal, amp and cab",
+            Gear::Preamp => "Preamp",
+            Gear::Studio => "Studio gear",
+        }
+    }
+
+    /// The `gear_type` NAM's files use.
+    pub fn nam(self) -> &'static str {
+        match self {
+            Gear::Amp => "amp",
+            Gear::Pedal => "pedal",
+            Gear::PedalAmp => "pedal_amp",
+            Gear::AmpCab => "amp_cab",
+            Gear::AmpPedalCab => "amp_pedal_cab",
+            Gear::Preamp => "preamp",
+            Gear::Studio => "studio",
+        }
+    }
+}
+
+/// A knob swept through a capture: a parameter of the block, the settings it takes, the name
+/// and range the model's file gives it, and where it starts, 0 to 1 across the range.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sweep {
     pub param: u32,
     pub name: String,
     pub values: Vec<f64>,
     pub range: (f64, f64),
+    pub start: f32,
 }
 
 /// What to capture and how.
@@ -65,6 +109,7 @@ pub struct Setup {
     /// The block, by id.
     pub fx: u32,
     pub name: String,
+    pub gear: Gear,
     pub bass: bool,
     pub size: Size,
     /// Seconds of signal per knob setting.
@@ -104,14 +149,6 @@ impl Job {
     }
 }
 
-/// Where this person's captures are kept.
-pub fn folder() -> Option<PathBuf> {
-    crate::dirs::data().map(|d| d.join("captures"))
-}
-
-fn file_name(name: &str) -> String {
-    name.chars().map(|c| if c.is_alphanumeric() || " -_.()".contains(c) { c } else { '_' }).collect::<String>().trim().to_string()
-}
 
 impl State {
     /// Start capturing the block `setup` names. Refused while another capture runs.
@@ -124,11 +161,11 @@ impl State {
         if slot.plays_notes() {
             return Err("an instrument can't be captured; capture the effects after it".into());
         }
-        if setup.knobs.len() > 2 {
-            return Err("sweep at most two knobs".into());
+        if setup.knobs.len() > daw_core::fx::AMP_KNOBS {
+            return Err(format!("sweep at most {} knobs", daw_core::fx::AMP_KNOBS));
         }
         let block = FxSlot { bypass: false, inputs: Vec::new(), out: false, ..slot.clone() };
-        let dir = folder().ok_or("there's nowhere to keep captures")?;
+        let dir = crate::views::ampmodel::library().ok_or("there's nowhere to keep captures")?;
         let rate = self.engine.as_ref().map_or(48_000, |e| e.info().sample_rate).clamp(44_100, 48_000);
         let catalog = self.catalog.clone();
         let (tx, rx) = channel();
@@ -208,12 +245,7 @@ fn capture(setup: &Setup, block: FxSlot, rate: u32, catalog: &daw_engine::daw_ho
     }
     let json = learn(setup, &signal, &recording, rate, tx, stop)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut path = dir.join(format!("{}.nam", file_name(&setup.name)));
-    let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{} {n}.nam", file_name(&setup.name)));
-        n += 1;
-    }
+    let path = crate::views::ampmodel::unused(dir, &setup.name);
     std::fs::write(&path, json.0).map_err(|e| format!("can't write {}: {e}", path.display()))?;
     Ok((path, json.1))
 }
@@ -248,8 +280,8 @@ fn learn(setup: &Setup, signal: &daw_dsp::capture::Signal, rec: &Recording, rate
     let meta = daw_dsp::nam::Metadata {
         name: Some(setup.name.clone()),
         modeled_by: Some("daw".into()),
-        gear_type: Some(if setup.bass { "bass" } else { "amp" }.into()),
-        knobs: setup.knobs.iter().map(|k| daw_dsp::nam::Knob { name: k.name.clone(), min: 0.0, max: 1.0 }).collect(),
+        gear_type: Some(setup.gear.nam().into()),
+        knobs: setup.knobs.iter().map(|k| daw_dsp::nam::Knob { default: Some(k.start), ..daw_dsp::nam::Knob::new(k.name.clone(), 0.0, 1.0) }).collect(),
         ..Default::default()
     };
     let cfg = train::TrainConfig { size: setup.size.train(), epochs: setup.epochs, sample_rate: rate as f64, ..Default::default() };
@@ -277,7 +309,7 @@ mod tests {
         let block = FxSlot::builtin(Builtin::new("Saturation").unwrap());
         let b = block.builtin.unwrap();
         let drive = crate::views::capturebar::sweep_of(&b, 0).map(|w| Sweep { values: vec![w.values[0], w.values[4]], ..w }).unwrap();
-        let setup = Setup { owner: None, fx: 1, name: "Sat/test".into(), bass: false, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive] };
+        let setup = Setup { owner: None, fx: 1, name: "Sat/test".into(), gear: Gear::Pedal, bass: false, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive] };
         let (tx, rx) = channel();
         let block = FxSlot { id: 1, ..block };
         let (path, esr) = capture(&setup, block, 48_000, &Default::default(), &dir, &tx, &AtomicBool::new(false)).unwrap();
@@ -288,6 +320,7 @@ mod tests {
         let model = daw_dsp::nam::Model::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(model.inputs(), 2, "the drive knob is an input");
         assert_eq!(model.metadata().knobs[0].name, "Drive");
+        assert_eq!(model.metadata().gear_type.as_deref(), Some("pedal"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -296,7 +329,7 @@ mod tests {
     fn a_default_capture_of_a_saturator_sounds_close() {
         let dir = std::env::temp_dir().join(format!("daw-capture-q-{}", std::process::id()));
         let block = FxSlot { id: 1, ..FxSlot::builtin(Builtin::new("Saturation").unwrap()) };
-        let setup = Setup { owner: None, fx: 1, name: "Sat".into(), bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new() };
+        let setup = Setup { owner: None, fx: 1, name: "Sat".into(), gear: Gear::Pedal, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new() };
         let started = std::time::Instant::now();
         let (_, esr) = capture(&setup, block, 48_000, &Default::default(), &dir, &channel().0, &AtomicBool::new(false)).unwrap();
         eprintln!("ESR {esr:.5} in {:.1} s", started.elapsed().as_secs_f32());

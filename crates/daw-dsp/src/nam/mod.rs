@@ -52,12 +52,28 @@ pub struct Metadata {
     pub knobs: Vec<Knob>,
 }
 
-/// A conditioned model's extra input: the knob it was trained on and the values it saw.
+/// A conditioned model's extra input: the knob it was trained on, the values it saw, and
+/// where it starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Knob {
     pub name: String,
     pub min: f32,
     pub max: f32,
+    pub default: Option<f32>,
+}
+
+impl Knob {
+    pub fn new(name: impl Into<String>, min: f32, max: f32) -> Knob {
+        Knob { name: name.into(), min, max, default: None }
+    }
+
+    /// Where it starts, from 0 to 1 across its range.
+    pub fn start(&self) -> f32 {
+        match self.default {
+            Some(d) if (self.max - self.min).abs() > 1e-9 => ((d - self.min) / (self.max - self.min)).clamp(0.0, 1.0),
+            _ => 0.5,
+        }
+    }
 }
 
 impl Metadata {
@@ -79,12 +95,57 @@ impl Metadata {
                 k.iter()
                     .map(|k| {
                         let num = |key: &str, default: f32| k.get(key).and_then(Value::as_f64).map_or(default, |v| v as f32);
-                        Knob { name: k.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(), min: num("min", 0.0), max: num("max", 1.0) }
+                        Knob { name: k.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(), min: num("min", 0.0), max: num("max", 1.0), default: k.get("default").and_then(Value::as_f64).map(|v| v as f32) }
                     })
                     .collect()
             }),
         }
     }
+
+    /// Put these fields into a file's `metadata`, keeping the keys this doesn't know.
+    pub fn write(&self, m: &mut serde_json::Map<String, Value>) {
+        let texts = [("name", &self.name), ("modeled_by", &self.modeled_by), ("gear_type", &self.gear_type), ("gear_make", &self.gear_make), ("gear_model", &self.gear_model), ("tone_type", &self.tone_type)];
+        for (k, v) in texts {
+            match v {
+                Some(v) => m.insert(k.into(), v.as_str().into()),
+                None => m.remove(k),
+            };
+        }
+        for (k, v) in [("loudness", self.loudness), ("gain", self.gain), ("input_level_dbu", self.input_level_dbu), ("output_level_dbu", self.output_level_dbu)] {
+            match v {
+                Some(v) => m.insert(k.into(), v.into()),
+                None => m.remove(k),
+            };
+        }
+        if self.knobs.is_empty() {
+            m.remove("knobs");
+        } else {
+            let knob = |k: &Knob| {
+                let mut v = serde_json::json!({"name": k.name, "min": k.min, "max": k.max});
+                if let Some(d) = k.default {
+                    v["default"] = d.into();
+                }
+                v
+            };
+            m.insert("knobs".into(), self.knobs.iter().map(knob).collect());
+        }
+    }
+}
+
+/// A model file's text with its metadata changed by `f`, everything else as it was.
+pub fn rewrite_metadata(json: &str, f: impl FnOnce(&mut Metadata)) -> Result<String, NamError> {
+    let mut v: Value = serde_json::from_str(json).map_err(|e| NamError(e.to_string()))?;
+    let root = v.as_object_mut().ok_or_else(|| NamError("not a model file".into()))?;
+    let mut meta = Metadata::parse(root.get("metadata"));
+    f(&mut meta);
+    let m = root.entry("metadata").or_insert_with(|| Value::Object(Default::default()));
+    if !m.is_object() {
+        *m = Value::Object(Default::default());
+    }
+    if let Some(m) = m.as_object_mut() {
+        meta.write(m);
+    }
+    serde_json::to_string(&v).map_err(|e| NamError(e.to_string()))
 }
 
 /// A loaded model. Parse it and `prepare` it off the audio thread; `process`, `reset` and

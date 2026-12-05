@@ -3,7 +3,7 @@
 
 use super::fxkit::{self, picker, toggle};
 use crate::app::State;
-use crate::capture::{Setup, Size, Sweep};
+use crate::capture::{Gear, Setup, Size, Sweep};
 use crate::theme::*;
 use daw_core::TrackId;
 use rune_ui::{El, PopupItem, PopupMenu, Tx, el, row, text};
@@ -15,7 +15,7 @@ impl State {
     /// Start setting up a capture of the block in `slot`.
     pub fn setup_capture(&mut self, owner: Option<TrackId>, slot: usize) {
         let Some(f) = self.chain(owner).get(slot) else { return };
-        self.capture_setup = Some(Setup { owner, fx: f.id, name: format!("{} capture", f.name), bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new() });
+        self.capture_setup = Some(Setup { owner, fx: f.id, name: format!("{} capture", f.name), gear: Gear::Amp, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new() });
     }
 }
 
@@ -23,7 +23,8 @@ impl State {
 pub fn sweep_of(b: &daw_core::Builtin, param: usize) -> Option<Sweep> {
     let p = b.params().get(param)?;
     let values = (0..STEPS).map(|i| p.denormalise(i as f32 / (STEPS - 1) as f32) as f64).collect();
-    Some(Sweep { param: param as u32, name: p.name.to_string(), values, range: (p.min as f64, p.max as f64) })
+    let start = (b.get(param).unwrap_or(p.default) - p.min) / (p.max - p.min).max(1e-9);
+    Some(Sweep { param: param as u32, name: p.name.to_string(), values, range: (p.min as f64, p.max as f64), start: start.clamp(0.0, 1.0) })
 }
 
 fn knob_menu(s: &mut State, i: usize, anchor: String, tx: &mut Tx) {
@@ -71,11 +72,12 @@ pub fn bar(s: &State) -> Option<El> {
     let size = picker("capture-size", &Size::ALL, Size::name, setup.size, Some(AMBER()), |s: &mut State, v| edit(s, |c| c.size = v));
     let length = LENGTHS.iter().position(|&l| l == setup.secs).unwrap_or(1);
     let length = fxkit::choices("capture-length", &["1 minute", "2 minutes", "3 minutes"], length, None, |s: &mut State, i| edit(s, |c| c.secs = LENGTHS[i]));
-    let knobs = (0..(setup.knobs.len() + 1).min(2)).map(|i| {
+    let gear = picker("capture-gear", &Gear::ALL, Gear::name, setup.gear, None, |s: &mut State, v| edit(s, |c| c.gear = v));
+    let knobs = (0..(setup.knobs.len() + 1).min(daw_core::fx::AMP_KNOBS)).map(|i| {
         let key = format!("capture-knob-{i}");
         let label = setup.knobs.get(i).map_or("+ Knob to sweep".to_string(), |k| format!("Sweep {}", k.name));
         let anchor = key.clone();
-        fxkit::action(&key, &label, "A knob the model learns to turn: it's captured at five settings", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| knob_menu(s, i, anchor.clone(), tx))
+        fxkit::action(&key, &label, "A knob the model learns to turn, captured at five settings", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| knob_menu(s, i, anchor.clone(), tx))
     });
     let start = fxkit::action("capture-start", "Capture", "Play the signal through the block and train a model of it", 80.0).fill(AMBER().alpha(0.18)).on_press(|s: &mut State| {
         let Some(setup) = s.capture_setup.take() else { return };
@@ -84,5 +86,7 @@ pub fn bar(s: &State) -> Option<El> {
         }
     });
     let close = fxkit::action("capture-close", "✕", "Don't capture", 30.0).on_press(|s: &mut State| s.capture_setup = None);
-    Some(row().gap(8.0).center_y().child(text(format!("Capture {} as", setup.name.trim_end_matches(" capture"))).font(SMALL).color(TEXT_2())).child(bass).child(size).child(length).children(knobs).child(el().grow(1.0)).child(start).child(close))
+    let runs = setup.knobs.iter().map(|k| k.values.len().max(1)).product::<usize>().min(daw_engine::capture::MOST_PASSES);
+    let total = (runs > 1).then(|| text(format!("{runs} settings · {:.0} min", runs as f32 * setup.secs / 60.0)).font(SMALL).color(FAINT()));
+    Some(row().gap(8.0).center_y().scroll_x().scroll_edge_fade(24.0).child(text(format!("Capture {} as", setup.name.trim_end_matches(" capture"))).font(SMALL).color(TEXT_2())).child(gear).child(bass).child(size).child(length).children(knobs).children(total).child(el().grow(1.0)).child(start).child(close))
 }

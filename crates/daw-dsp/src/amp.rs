@@ -35,6 +35,8 @@ pub struct AmpFx {
     scratch: Box<[f32]>,
     /// Each knob's values across a chunk, `scratch.len()` apiece.
     knobs: Box<[f32]>,
+    /// What each knob's 0 to 1 means to the model, from its file.
+    ranges: [(f32, f32); AMP_KNOBS],
     want: [f32; AMP_KNOBS],
     now: [f32; AMP_KNOBS],
     tone: [Biquad; 5],
@@ -54,6 +56,7 @@ impl AmpFx {
             mono: Box::new([0.0; CHUNK]),
             scratch: vec![0.0; CHUNK].into(),
             knobs: vec![0.0; CHUNK * AMP_KNOBS].into(),
+            ranges: [(0.0, 1.0); AMP_KNOBS],
             want: a.knobs,
             now: a.knobs,
             tone: Default::default(),
@@ -76,6 +79,10 @@ impl AmpFx {
         self.bridge = bridge;
         self.scratch = vec![0.0; most].into();
         self.knobs = vec![0.0; most * AMP_KNOBS].into();
+        self.ranges = [(0.0, 1.0); AMP_KNOBS];
+        for (r, k) in self.ranges.iter_mut().zip(&model.metadata().knobs) {
+            *r = (k.min, k.max);
+        }
         self.model = Some(Box::new(model));
         self.level = self.loudness_gain(true);
     }
@@ -130,14 +137,15 @@ impl AmpFx {
             };
             let extra = model.inputs().saturating_sub(1).min(AMP_KNOBS);
             let cap = self.scratch.len();
-            let (knobs, now, want, scratch) = (&mut self.knobs, &mut self.now, &self.want, &mut self.scratch);
+            let (knobs, now, want, scratch, ranges) = (&mut self.knobs, &mut self.now, &self.want, &mut self.scratch, &self.ranges);
             let mut play = |x: &mut [f32]| {
                 let k = x.len();
                 for (j, lane) in knobs.chunks_mut(cap).take(extra).enumerate() {
                     let (from, to) = (now[j], want[j]);
                     let step = (to - from) / k.max(1) as f32;
+                    let (lo, hi) = ranges[j];
                     for (i, v) in lane[..k].iter_mut().enumerate() {
-                        *v = from + step * (i + 1) as f32;
+                        *v = lo + (hi - lo) * (from + step * (i + 1) as f32);
                     }
                     now[j] = to;
                 }

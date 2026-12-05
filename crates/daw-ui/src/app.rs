@@ -52,6 +52,8 @@ pub struct State {
     /// A capture being recorded and trained, and the one being set up.
     pub capture: Option<crate::capture::Job>,
     pub capture_setup: Option<crate::capture::Setup>,
+    /// A model or one of its knobs being named, on the amp in a slot.
+    pub model_naming: Option<(Option<TrackId>, usize, crate::views::ampmodel::Naming, rune_ui::TextEdit)>,
     pub eq_band: Option<usize>,
     pub eq_range: f32,
     pub eq_grab: Option<crate::views::eq::EqGrab>,
@@ -357,6 +359,7 @@ impl State {
             rig_naming: None,
             capture: None,
             capture_setup: None,
+            model_naming: None,
             eq_band: None,
             eq_range: 18.0,
             eq_grab: None,

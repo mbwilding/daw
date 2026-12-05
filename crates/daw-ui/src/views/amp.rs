@@ -27,6 +27,17 @@ pub fn about(path: &FsPath) -> Result<About, String> {
     ABOUT.with(|a| a.borrow_mut().entry(path.to_path_buf()).or_insert_with(|| daw_engine::models::about(path)).clone())
 }
 
+/// Read `path` again next time, after it's been written.
+pub fn forget(path: &FsPath) {
+    daw_engine::models::forget(path);
+    ABOUT.with(|a| a.borrow_mut().remove(path));
+}
+
+/// What the model the amp in `slot` plays says about itself.
+pub fn about_slot(s: &State, owner: Option<TrackId>, slot: usize) -> Option<About> {
+    s.chain(owner).get(slot)?.model.as_deref().and_then(|p| about(p).ok())
+}
+
 fn freq_at(t: f32) -> f32 {
     LOW * (HIGH / LOW).powf(t)
 }
@@ -53,8 +64,16 @@ fn curve(db: impl Fn(f32) -> f32, [w, h]: [f32; 2], range: f32, color: rune_ui::
 }
 
 impl State {
-    /// Play the capture in `path` through the amp in `slot`. One undo step.
+    /// Play the capture in `path` through the amp in `slot`, its knobs where the file says
+    /// they start. One undo step.
     pub fn set_amp_model(&mut self, owner: Option<TrackId>, slot: usize, path: &FsPath) -> Result<(), String> {
+        self.put_amp_model(owner, slot, path, true)?;
+        self.notice = Some(format!("Playing {}", file_name(path)));
+        Ok(())
+    }
+
+    /// Point the amp in `slot` at `path`, and with `fresh` take its name and knob starts.
+    pub fn put_amp_model(&mut self, owner: Option<TrackId>, slot: usize, path: &FsPath, fresh: bool) -> Result<(), String> {
         if read::<Amp>(self, owner, slot).is_none() {
             return Err("that slot isn't an amp".into());
         }
@@ -62,12 +81,17 @@ impl State {
         ABOUT.with(|a| a.borrow_mut().insert(path.to_path_buf(), Ok(info.clone())));
         let mut fx = self.chain(owner).to_vec();
         fx[slot].model = Some(path.to_path_buf());
-        if let Some(name) = info.name.clone().filter(|n| !n.trim().is_empty()) {
-            fx[slot].name = name;
+        if fresh {
+            if let Some(name) = info.name.clone().filter(|n| !n.trim().is_empty()) {
+                fx[slot].name = name;
+            }
+            if let Some(Builtin::Amp(a)) = &mut fx[slot].builtin {
+                for (k, knob) in a.knobs.iter_mut().zip(&info.knobs) {
+                    *k = knob.start;
+                }
+            }
         }
-        self.try_edit("Load capture", Edit::SetFx { owner, fx }).map_err(|e| e.to_string())?;
-        self.notice = Some(format!("Playing {}", file_name(path)));
-        Ok(())
+        self.try_edit("Load capture", Edit::SetFx { owner, fx }).map_err(|e| e.to_string())
     }
 
     /// Play the cab in `slot` through the impulse response in `path`, or make its own with `None`.
@@ -140,8 +164,8 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
             if let Some(r) = i.rate {
                 facts.push(format!("{:.1} kHz", r / 1000.0));
             }
-            if i.knobs > 0 {
-                facts.push(format!("{} knobs", i.knobs));
+            if !i.knobs.is_empty() {
+                facts.push(format!("{} knobs", i.knobs.len()));
             }
             if i.slimmable {
                 facts.push("slimmable".into());
@@ -166,17 +190,24 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     let load = fxkit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_model(s, tx, owner, slot));
     let norm = toggle(&format!("amp-norm-{slot}"), "Normalise", a.normalise, AMBER(), "Bring the capture to a common loudness, from what its file says it plays at", move |s: &mut State| change::<Amp>(s, owner, slot, "Normalise", Gesture::Step, |a| a.normalise = !a.normalise));
     let b = Builtin::Amp(*a);
-    let knobs = info.as_ref().and_then(|i| i.as_ref().ok()).map_or(0, |i| i.knobs.min(daw_core::fx::AMP_KNOBS));
-    let slim = info.as_ref().and_then(|i| i.as_ref().ok()).is_some_and(|i| i.slimmable);
+    let ok = info.as_ref().and_then(|i| i.as_ref().ok());
+    let slim = ok.is_some_and(|i| i.slimmable);
     let mut cards = vec![knob_group("Drive", owner, slot, &b, [0, 7]), knob_group("Tone", owner, slot, &b, [6, 2, 3, 4, 5])];
-    if knobs > 0 {
-        cards.push(knob_group("Capture", owner, slot, &b, 9..9 + knobs));
+    if let Some(i) = ok.filter(|i| !i.knobs.is_empty()) {
+        let dials = i.knobs.iter().take(daw_core::fx::AMP_KNOBS).enumerate().map(|(k, knob)| fxkit::named_dial(owner, slot, &b, 9 + k, TEAL(), fxkit::intern(&knob.name)));
+        cards.push(fxkit::group("Capture", dials.collect::<Vec<_>>()));
     }
     if slim {
         cards.push(knob_group("Model", owner, slot, &b, [8]));
     }
     cards.push(knob_group("Output", owner, slot, &b, [1]));
-    editor(s, owner, slot, shown, bar([load, norm], []), controls(cards))
+    let name = path.is_some().then(|| {
+        let key = format!("amp-name-{slot}");
+        let anchor = key.clone();
+        fxkit::action(&key, "Name…", "Name the model or its knobs, kept in its file (a copy in your library if it came from elsewhere)", 70.0).on_press_tx(move |s: &mut State, tx: &mut Tx| super::ampmodel::naming_menu(s, owner, slot, &anchor, tx))
+    });
+    let left = [load, norm].into_iter().chain(name).chain(super::ampmodel::naming(s, owner, slot));
+    editor(s, owner, slot, shown, bar(left, []), controls(cards))
 }
 
 /// The speaker's front as the mic sees it: the mic moves from the dust cap (0) to the cone's

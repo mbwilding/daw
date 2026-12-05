@@ -25,9 +25,36 @@ pub struct Recording {
     pub lag: usize,
 }
 
-/// Every combination of knob settings, the first knob changing slowest.
+/// The most passes a capture plays; past this, knob settings are drawn rather than all tried.
+pub const MOST_PASSES: usize = 25;
+
+/// Every combination of knob settings, the first knob changing slowest, while there are no
+/// more than `MOST_PASSES`. Past that, `MOST_PASSES` combinations in which each knob still
+/// visits all its settings evenly, shuffled independently so the knobs are heard together in
+/// many ways.
 pub fn passes(knobs: &[Knob]) -> Vec<Vec<usize>> {
-    knobs.iter().fold(vec![Vec::new()], |acc, k| acc.into_iter().flat_map(|p| (0..k.values.len().max(1)).map(move |i| [p.clone(), vec![i]].concat())).collect())
+    let all = knobs.iter().map(|k| k.values.len().max(1)).product::<usize>();
+    if all <= MOST_PASSES {
+        return knobs.iter().fold(vec![Vec::new()], |acc, k| acc.into_iter().flat_map(|p| (0..k.values.len().max(1)).map(move |i| [p.clone(), vec![i]].concat())).collect());
+    }
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    let columns: Vec<Vec<usize>> = knobs
+        .iter()
+        .map(|k| {
+            let mut c: Vec<usize> = (0..MOST_PASSES).map(|i| i % k.values.len().max(1)).collect();
+            for i in (1..c.len()).rev() {
+                c.swap(i, next(i + 1));
+            }
+            c
+        })
+        .collect();
+    (0..MOST_PASSES).map(|i| columns.iter().map(|c| c[i]).collect()).collect()
 }
 
 /// Play `signal` at `rate` through `chain` once per knob setting and bring back what it made.
@@ -96,5 +123,19 @@ mod tests {
         let n = signal.audio.len();
         assert!((r.output[at] - signal.audio[at]).abs() < 1e-3, "the first pass at 0 dB");
         assert!((r.output[n + at] - signal.audio[at] * 0.2512).abs() < 1e-3, "the second at -12 dB: {}", r.output[n + at]);
+    }
+
+    #[test]
+    fn many_knobs_play_a_bounded_number_of_passes_that_still_visit_every_setting() {
+        let knob = |param| Knob { fx: 1, param, values: vec![0.0, 0.25, 0.5, 0.75, 1.0] };
+        assert_eq!(passes(&[knob(0), knob(1)]).len(), 25);
+        let p = passes(&[knob(0), knob(1), knob(2)]);
+        assert_eq!(p.len(), MOST_PASSES);
+        for k in 0..3 {
+            for v in 0..5 {
+                assert_eq!(p.iter().filter(|p| p[k] == v).count(), 5);
+            }
+        }
+        assert!(p.iter().any(|p| p[0] != p[1]), "the knobs move apart");
     }
 }

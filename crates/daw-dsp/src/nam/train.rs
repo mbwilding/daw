@@ -158,20 +158,7 @@ impl Trained {
 
 fn metadata_json(meta: &Metadata, training: Value) -> Value {
     let mut m = Map::new();
-    let texts = [("name", &meta.name), ("modeled_by", &meta.modeled_by), ("gear_type", &meta.gear_type), ("gear_make", &meta.gear_make), ("gear_model", &meta.gear_model), ("tone_type", &meta.tone_type)];
-    for (k, v) in texts {
-        if let Some(v) = v {
-            m.insert(k.into(), v.as_str().into());
-        }
-    }
-    for (k, v) in [("loudness", meta.loudness), ("gain", meta.gain), ("input_level_dbu", meta.input_level_dbu), ("output_level_dbu", meta.output_level_dbu)] {
-        if let Some(v) = v {
-            m.insert(k.into(), v.into());
-        }
-    }
-    if !meta.knobs.is_empty() {
-        m.insert("knobs".into(), meta.knobs.iter().map(|k| json!({"name": k.name, "min": k.min, "max": k.max})).collect());
-    }
+    meta.write(&mut m);
     m.insert("training".into(), training);
     Value::Object(m)
 }
@@ -239,7 +226,7 @@ fn fit(net: Net, cfg: &TrainConfig, data: &Dataset, meta: &Metadata, mut progres
         meta.loudness = Some((20.0 * rms.max(1e-10).log10()) as f32);
     }
     if meta.knobs.is_empty() {
-        meta.knobs = data.knobs.iter().enumerate().map(|(i, k)| Knob { name: format!("Knob {}", i + 1), min: k.iter().copied().fold(f32::INFINITY, f32::min), max: k.iter().copied().fold(f32::NEG_INFINITY, f32::max) }).collect();
+        meta.knobs = data.knobs.iter().enumerate().map(|(i, k)| Knob::new(format!("Knob {}", i + 1), k.iter().copied().fold(f32::INFINITY, f32::min), k.iter().copied().fold(f32::NEG_INFINITY, f32::max))).collect();
     }
     let esr = esr(&y[check.clone()], &data.target[check]);
     let training = json!({

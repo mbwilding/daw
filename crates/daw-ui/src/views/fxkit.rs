@@ -1071,11 +1071,37 @@ pub(crate) fn arc_in(norm: f32, bipolar: bool, color: Color, r: f32) -> Shape {
 /// to modulate it.
 pub fn dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color) -> El {
     let p: Param = b.params()[index];
-    let value = b.get(index).unwrap_or(p.default);
-    let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
     let numbered = |prefix: &str| p.name.strip_prefix(prefix).is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
     let words = if p.name.starts_with("Band ") || numbered("Filter ") || numbered("Tap ") { 2 } else if p.name.starts_with("Side band ") { 3 } else { 0 };
     let name = if words > 0 { p.name.splitn(words + 1, ' ').last().unwrap_or(p.name) } else { p.name };
+    named_dial(owner, slot, b, index, color, name)
+}
+
+thread_local! {
+    static NAMES: std::cell::RefCell<std::collections::HashSet<&'static str>> = Default::default();
+}
+
+/// `name` kept for the life of the program, once per distinct name, for labels that come from
+/// files rather than code.
+pub fn intern(name: &str) -> &'static str {
+    NAMES.with(|n| {
+        let mut n = n.borrow_mut();
+        match n.get(name) {
+            Some(&s) => s,
+            None => {
+                let s: &'static str = Box::leak(name.into());
+                n.insert(s);
+                s
+            }
+        }
+    })
+}
+
+/// The dial for parameter `index`, labelled `name`.
+pub fn named_dial(owner: Option<TrackId>, slot: usize, b: &Builtin, index: usize, color: Color, name: &'static str) -> El {
+    let p: Param = b.params()[index];
+    let value = b.get(index).unwrap_or(p.default);
+    let key = format!("fx-{}-{slot}-{index}", owner.map_or(0, |t| t.0));
     let target = daw_core::modulation::ModTarget::Param(index as u16);
     mod_dial(key, p, value, short_label(name), color, Some((owner, slot, target)), move |s: &mut State, v, g| s.change_builtin(owner, slot, name, g, |b| b.set(index, v)))
 }

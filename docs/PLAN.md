@@ -423,6 +423,8 @@ An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, 
 * A model made at another rate runs at its own rate through a windowed sinc bridge, its delay reported for latency compensation. Parsed models are kept by file and cloned for each build, and a cable's level reaches the running graph without building it again.
 * A slot can play at the output as well as into the slots hearing it, so a split keeps its dry path. Rigs keep a whole chain, graph and all, by name, with five starter rigs for guitar and bass (`rig` over MCP).
 * Capture turns any block, built-in or plugin, into a model. A signal of sweeps, noise, sine bursts and plucked strings (guitar or bass) plays through it offline, with up to two knobs held at five settings in turn. `daw_dsp::nam::train` trains a NAM WaveNet (nano, feather, lite or standard) on what comes back, on its own threads, and writes a standard `.nam` with the knobs' names in its metadata. The model lands in this person's captures folder, and an Amp playing it goes straight after the block, which is bypassed so the two can be compared. It runs from a block's menu or the `capture` tool over MCP.
+* Distortion and overdrive pedals capture as well as amps: a capture says what its gear is in NAM's words. Up to 8 knobs can be swept: every combination up to 25, past that 25 in which each knob visits each setting evenly. Each knob starts where the block's knob was.
+* Models stay standard `.nam` files. What NAM's files don't name (knob names, the range each knob covers and where it starts) goes in extra metadata NAM's loaders skip, so a model named here still plays anywhere. Name a model or its knobs from the Amp's Name… button or the `model` tool; a model from elsewhere is copied into this person's library the first time it's changed. The Amp's knobs show those names and turn across each knob's range.
 * Status: in progress. The graph, the Amp, the Cab, the block view, the MCP tools, rigs and capture are done.
 
 ## Todo
@@ -430,9 +432,12 @@ An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, 
 Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
 
 ### Next
-- [ ] Amp Sim: capture hardware through an output and input loop, lined up by the round trip it measures.
-- [ ] Amp Sim: the Amp shows a conditioned model's knob names from its metadata.
+- [ ] Amp Sim: capture hardware through an output and input loop, lined up by the round trip it measures, with a level check before it starts.
 - [ ] Amp Sim: built-in cab presets voiced against measured speakers.
+- [ ] Amp Sim: check the trainer's four model sizes against NAM's own trainer, and add its multi resolution spectral loss term.
+- [ ] Amp Sim: show a capture knob in the units it was captured in (a Drive in dB rather than 0 to 100%).
+- [ ] Amp Sim: a library browser for models, by gear type, with search, beside Load capture….
+- [ ] Amp Sim: capture a whole chain (pedal into amp into cab) in one go, not just one block.
 - [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
 - [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.
 - [ ] Dials that take a note name such as "A4" for any frequency, in every editor.

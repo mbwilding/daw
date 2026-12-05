@@ -30,14 +30,20 @@ fn with<T>(path: &Path, f: impl FnOnce(&Result<(u64, Model), String>) -> T) -> T
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         path.hash(&mut h);
-        s.len().hash(&mut h);
-        when.hash(&mut h);
+        s.hash(&mut h);
         Ok((h.finish(), m))
     });
     if let Err(e) = &parsed {
         log::warn!("{}: {e}", path.display());
     }
     f(&cache.entry(path.to_path_buf()).insert_entry((when, parsed)).get().1)
+}
+
+/// Read `path` again next time, after it's been written.
+pub fn forget(path: &Path) {
+    if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.remove(path);
+    }
 }
 
 /// The model in the file at `path`, with an id that changes when the file does.
@@ -50,8 +56,28 @@ pub fn about(path: &Path) -> Result<About, String> {
     with(path, |m| {
         let (_, m) = m.as_ref().map_err(Clone::clone)?;
         let meta = m.metadata();
-        Ok(About { name: meta.name.clone(), gear: [meta.gear_make.clone(), meta.gear_model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "), kind: meta.gear_type.clone(), by: meta.modeled_by.clone(), rate: m.sample_rate(), knobs: m.inputs().saturating_sub(1), slimmable: m.slimmable(), loudness: m.loudness() })
+        Ok(About { name: meta.name.clone(), gear: [meta.gear_make.clone(), meta.gear_model.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "), kind: meta.gear_type.clone(), by: meta.modeled_by.clone(), rate: m.sample_rate(), knobs: knobs(meta, m.inputs().saturating_sub(1)), slimmable: m.slimmable(), loudness: m.loudness() })
     })
+}
+
+/// A conditioned model's knobs: the ones its file names, then "Knob N" for any it doesn't.
+fn knobs(meta: &daw_dsp::nam::Metadata, n: usize) -> Vec<KnobAbout> {
+    (0..n)
+        .map(|i| match meta.knobs.get(i) {
+            Some(k) => KnobAbout { name: if k.name.trim().is_empty() { format!("Knob {}", i + 1) } else { k.name.clone() }, min: k.min, max: k.max, start: k.start() },
+            None => KnobAbout { name: format!("Knob {}", i + 1), min: 0.0, max: 1.0, start: 0.5 },
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct KnobAbout {
+    pub name: String,
+    /// The values the model hears across the knob's turn.
+    pub min: f32,
+    pub max: f32,
+    /// Where it starts, 0 to 1.
+    pub start: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
@@ -63,8 +89,8 @@ pub struct About {
     pub kind: Option<String>,
     pub by: Option<String>,
     pub rate: Option<f64>,
-    /// How many knobs a conditioned model takes.
-    pub knobs: usize,
+    /// The knobs a conditioned model takes.
+    pub knobs: Vec<KnobAbout>,
     pub slimmable: bool,
     pub loudness: Option<f32>,
 }

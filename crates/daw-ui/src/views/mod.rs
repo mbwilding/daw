@@ -4,6 +4,7 @@ pub mod actions;
 pub mod arrange;
 pub mod amp;
 pub mod audio;
+pub mod ampmodel;
 pub mod blocks;
 pub mod capturebar;
 pub mod automation;
