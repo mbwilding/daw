@@ -36,6 +36,10 @@ pub struct Analysis {
     /// [`AnalyserSettings`] asks for them.
     pub watch_pre: [f32; WATCH_BANDS],
     pub watch_key: [f32; WATCH_BANDS],
+    /// The signal the watched effect's is compared with ([`crate::Engine::watch_other`]), and
+    /// where the two crowd the same frequencies, as `watch` is.
+    pub watch_other: [f32; WATCH_BANDS],
+    pub watch_collide: [f32; WATCH_BANDS],
 }
 
 impl Default for Analysis {
@@ -51,6 +55,8 @@ impl Default for Analysis {
             watch_loudness: [f32::NEG_INFINITY; 4],
             watch_pre: [0.0; WATCH_BANDS],
             watch_key: [0.0; WATCH_BANDS],
+            watch_other: [0.0; WATCH_BANDS],
+            watch_collide: [0.0; WATCH_BANDS],
             watch_stats: [f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0, f32::NEG_INFINITY],
         }
     }
@@ -510,6 +516,22 @@ impl Spectrum {
     }
 }
 
+/// Where two spectra, each 0 to 1 per band, crowd the same frequencies: in each band, how high
+/// the quieter of the two reaches where both are near their own loudest and close to each
+/// other in level, so either could mask the other. 0 where they don't collide.
+pub fn collisions(a: &[f32; WATCH_BANDS], b: &[f32; WATCH_BANDS], out: &mut [f32; WATCH_BANDS]) {
+    const NEAR: f32 = 0.22;
+    const BELOW_TOP: f32 = 0.35;
+    let top = |s: &[f32; WATCH_BANDS]| s.iter().copied().fold(0.0f32, f32::max);
+    let (ta, tb) = (top(a), top(b));
+    for ((o, &x), &y) in out.iter_mut().zip(a).zip(b) {
+        let low = x.min(y);
+        let near = (1.0 - (x - y).abs() / NEAR).clamp(0.0, 1.0);
+        let strong = ((x - (ta - BELOW_TOP)).min(y - (tb - BELOW_TOP)) / 0.1).clamp(0.0, 1.0);
+        *o = if low > 0.05 { low * near * strong } else { 0.0 };
+    }
+}
+
 /// Take every whole tagged block waiting from the watched effect, handing each frame to `each`
 /// with its tag. Returns which of post, pre and key were heard.
 fn blocks(taps: &mut rtrb::Consumer<f32>, mut each: impl FnMut(f32, f32, f32)) -> [bool; 3] {
@@ -543,7 +565,7 @@ fn frames(taps: &mut rtrb::Consumer<f32>, mut each: impl FnMut(f32, f32)) -> boo
     n > 0
 }
 
-pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_taps: rtrb::Consumer<f32>, mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
+pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, (mut watch_taps, mut other_taps): (rtrb::Consumer<f32>, rtrb::Consumer<f32>), mut out: triple_buffer::Input<Analysis>, shared: Arc<Shared>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("analyser".into())
         .spawn(move || {
@@ -555,6 +577,8 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_t
                 sp
             };
             let mut spectra = [spectrum(settings), spectrum(settings), spectrum(settings)];
+            let mut other = spectrum(settings);
+            let mut comparing = shared.other.load(Ordering::Relaxed);
             let mut watched_loudness = Loudness::new(sample_rate);
             let mut following = shared.watch.load(Ordering::Relaxed);
             let mut last = Analysis::default();
@@ -569,8 +593,10 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_t
                 if asked != settings {
                     if asked.resolution != settings.resolution {
                         spectra = [spectrum(asked), spectrum(asked), spectrum(asked)];
+                        other = spectrum(asked);
                     }
                     spectra.iter_mut().for_each(|s| s.follow(asked));
+                    other.follow(asked);
                     settings = asked;
                 }
                 let got = frames(&mut taps, |l, r| meter.push(l, r));
@@ -593,6 +619,21 @@ pub(crate) fn spawn(sample_rate: f64, mut taps: rtrb::Consumer<f32>, mut watch_t
                     }
                 });
                 let mut heard = restart;
+                let target = shared.other.load(Ordering::Relaxed);
+                if target != comparing {
+                    comparing = target;
+                    meter.out.watch_other.fill(0.0);
+                    meter.out.watch_collide.fill(0.0);
+                    heard = true;
+                }
+                if frames(&mut other_taps, |l, r| other.push(0.5 * (l + r))) && target != 0 {
+                    other.run(&mut meter.out.watch_other);
+                    collisions(&meter.out.watch, &meter.out.watch_other, &mut meter.out.watch_collide);
+                    heard = true;
+                } else if other.fade(&mut meter.out.watch_other) {
+                    collisions(&meter.out.watch, &meter.out.watch_other, &mut meter.out.watch_collide);
+                    heard = true;
+                }
                 for ((sp, shown), (got, wanted)) in spectra.iter_mut().zip([&mut meter.out.watch, &mut meter.out.watch_pre, &mut meter.out.watch_key]).zip(tags.into_iter().zip([true, settings.pre, settings.key])) {
                     if got && wanted {
                         sp.run(shown);
@@ -642,6 +683,21 @@ mod tests {
         let heard = blocks(&mut rx, |tag, l, r| sums[tag as usize] += l + r);
         assert_eq!(heard, [true; 3]);
         assert_eq!(sums, [2.0, 1.0, 4.0]);
+    }
+
+    #[test]
+    fn collisions_show_where_both_spectra_are_loud_together() {
+        let tone = |at: usize| -> [f32; WATCH_BANDS] { std::array::from_fn(|i| if i.abs_diff(at) < 3 { 0.8 } else { 0.1 }) };
+        let mut out = [0.0; WATCH_BANDS];
+        collisions(&tone(80), &tone(80), &mut out);
+        assert!(out[80] > 0.7, "the same tone collides: {}", out[80]);
+        assert_eq!(out[20], 0.0, "quiet bands don't");
+        collisions(&tone(40), &tone(120), &mut out);
+        assert!(out.iter().all(|v| *v == 0.0), "tones far apart don't collide");
+        let mut quiet = tone(80);
+        quiet[80] = 0.3;
+        collisions(&tone(80), &quiet, &mut out);
+        assert!(out[80] < 0.05, "one far quieter than the other can't mask it");
     }
 
     #[test]

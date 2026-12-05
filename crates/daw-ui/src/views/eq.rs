@@ -2,7 +2,8 @@
 //! the curve to pull one out of it, drag a band to move it (Shift for fine), scroll to change its Q, right-click for its shape, slope and
 //! stereo placement.
 
-use super::fxkit::{self, CHANGE_DB, band_act, band_act_label, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, picker, read, ring, second, switches, toggle, unlisten, x_freq};
+use super::eqpick::{self, bit};
+use super::fxkit::{self, CHANGE_DB, FreqView, band_act, band_act_label, band_color, band_head, band_menu, bar, change, circle, controls, editor, group, knob_group, listen, listening, phase_pickers, picker, read, ring, second, switches, toggle, unlisten};
 use crate::app::State;
 use crate::kit::{Axis, Gesture};
 use crate::theme::*;
@@ -50,21 +51,21 @@ fn node_y(b: &EqBand, h: f32, range: f32) -> f32 {
     h / 2.0 - g.clamp(-range, range) / range * (h / 2.0)
 }
 
-fn hit(e: &Eq, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<usize> {
+fn hit(e: &Eq, v: FreqView, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<usize> {
     e.bands
         .iter()
         .enumerate()
         .filter(|(_, b)| b.used)
-        .map(|(i, b)| (i, (freq_x(b.freq, w) - x).hypot(node_y(b, h, range) - y)))
+        .map(|(i, b)| (i, (v.x(b.freq, w) - x).hypot(node_y(b, h, range) - y)))
         .filter(|(_, d)| *d <= HIT)
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(i, _)| i)
 }
 
 /// Where the summed curve is at `x`, if it's within reach of `y` and there's a band free to add.
-fn on_curve(e: &Eq, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<[f32; 2]> {
+fn on_curve(e: &Eq, v: FreqView, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<[f32; 2]> {
     e.bands.iter().any(|b| !b.used).then_some(())?;
-    let db = daw_dsp::eq_response(e, RATE, &[x_freq(x, w)], |_| true)[0];
+    let db = daw_dsp::eq_response(e, RATE, &[v.f(x, w)], |_| true)[0];
     let at = h / 2.0 - db.clamp(-range * 1.2, range * 1.2) / range * (h / 2.0);
     ((at - y).abs() <= HIT).then_some([x, at])
 }
@@ -72,8 +73,9 @@ fn on_curve(e: &Eq, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<[f32; 
 fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     let Some(e) = read::<Eq>(s, owner, slot) else { return };
     let (w, h, range) = (d.w, d.h, s.eq_range);
+    let v = super::fxview::view_at(s, owner, slot);
     if let Some(points) = s.eq_sketch.as_mut() {
-        let at = [x_freq(d.x.clamp(0.0, w), w), ((h / 2.0 - d.y) / (h / 2.0) * range).clamp(-30.0, 30.0)];
+        let at = [v.f(d.x.clamp(0.0, w), w), ((h / 2.0 - d.y) / (h / 2.0) * range).clamp(-30.0, 30.0)];
         match d.phase {
             Phase::Down => *points = vec![at],
             Phase::Move => points.push(at),
@@ -89,7 +91,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
     }
     match d.phase {
         Phase::Down if tx.mods().alt => {
-            let over = hit(&e, d.x, d.y, w, h, range);
+            let over = hit(&e, v, d.x, d.y, w, h, range);
             let (band, how) = match over {
                 Some(i) => (i, Listen::Band),
                 None => match e.bands.iter().position(|b| !b.used) {
@@ -97,7 +99,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                     None => return,
                 },
             };
-            let at = x_freq(d.x, w);
+            let at = v.f(d.x, w);
             s.eq_grab = Some(EqGrab { band, freq: at, gain: 0.0, q: 0.0, listen: Some(how), pending: false, solo: [e.solo_db; 2], note: false });
             if how == Listen::Band {
                 s.eq_band = Some(band);
@@ -113,7 +115,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         }
         Phase::Move if s.eq_grab.is_some_and(|g| g.listen == Some(Listen::Sweep)) => {
             let Some(g) = s.eq_grab else { return };
-            let at = x_freq(d.x, w);
+            let at = v.f(d.x, w);
             listen(s, owner, slot, |b| {
                 if let Builtin::Eq(e) = b {
                     e.bands[g.band].freq = at;
@@ -145,46 +147,73 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 change::<Eq>(s, owner, slot, "Solo level", Gesture::Step, |e| e.solo_db = g.solo[1]);
             }
         }
+        Phase::Move if s.fx_view.eq_rect.is_some() => {
+            if let Some(r) = s.fx_view.eq_rect.as_mut() {
+                (r[2], r[3]) = (d.x.clamp(0.0, w), d.y.clamp(0.0, h));
+            }
+        }
+        Phase::Up if s.fx_view.eq_rect.is_some() => {
+            let Some(r) = s.fx_view.eq_rect.take() else { return };
+            let mask = if d.cancelled() { 0 } else { eqpick::in_rect(&e, v, [w, h], range, r) };
+            s.eq_band = eqpick::bands(mask).next();
+            s.fx_view.eq_picked = mask & !s.eq_band.map_or(0, bit);
+        }
         Phase::Down if s.eq_piano && d.y > h - PIANO_H => {
             s.eq_grab = None;
-            let near = e.bands.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, (freq_x(b.freq, w) - d.x).abs())).filter(|(_, dx)| *dx < HIT).min_by(|a, b| a.1.total_cmp(&b.1));
+            let near = e.bands.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, (v.x(b.freq, w) - d.x).abs())).filter(|(_, dx)| *dx < HIT).min_by(|a, b| a.1.total_cmp(&b.1));
             let Some((i, _)) = near else { return };
             let b = e.bands[i];
             s.eq_band = Some(i);
+            s.fx_view.eq_picked = 0;
             s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None, pending: false, solo: [0.0; 2], note: true });
             change::<Eq>(s, owner, slot, "Move band", Gesture::Begin, |e| e.bands[i].freq = note_freq(b.freq));
         }
         Phase::Move if s.eq_grab.is_some_and(|g| g.note) => {
             let Some(g) = s.eq_grab else { return };
-            let f = note_freq(x_freq(d.x.clamp(0.0, w), w));
+            let f = note_freq(v.f(d.x.clamp(0.0, w), w));
             change::<Eq>(s, owner, slot, "Move band", Gesture::Update, |e| e.bands[g.band].freq = f);
+        }
+        Phase::Down if second(tx.mods()) => {
+            s.eq_grab = None;
+            if let Some(i) = hit(&e, v, d.x, d.y, w, h, range) {
+                toggle_pick(s, &e, i);
+            }
         }
         Phase::Down => {
             s.eq_grab = None;
-            match (hit(&e, d.x, d.y, w, h, range), crate::kit::double(d.clicks)) {
+            s.fx_view.eq_from = None;
+            match (hit(&e, v, d.x, d.y, w, h, range), crate::kit::double(d.clicks)) {
                 (Some(i), true) => act(s, owner, slot, i, "toggle"),
                 (Some(i), _) => {
                     let b = e.bands[i];
+                    let all = eqpick::picked(&e, s.eq_band, s.fx_view.eq_picked);
+                    let together = all & bit(i) != 0 && all.count_ones() > 1;
+                    s.fx_view.eq_picked = if together { all & !bit(i) } else { 0 };
+                    s.fx_view.eq_from = together.then_some(e);
                     s.eq_band = Some(i);
                     s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None, pending: false, solo: [0.0; 2], note: false });
-                    change::<Eq>(s, owner, slot, "Move band", Gesture::Begin, |_| {});
+                    change::<Eq>(s, owner, slot, if together { "Move bands" } else { "Move band" }, Gesture::Begin, |_| {});
                 }
                 (None, true) => {
                     let gain = (h / 2.0 - d.y) / (h / 2.0) * range;
-                    let band = EqBand::at(x_freq(d.x, w), gain);
+                    let band = EqBand::at(v.f(d.x, w), gain);
                     let Some(i) = e.bands.iter().position(|b| !b.used) else { return };
                     s.eq_band = Some(i);
+                    s.fx_view.eq_picked = 0;
                     s.eq_grab = Some(EqGrab { band: i, freq: band.freq, gain: band.gain_db, q: band.q, listen: None, pending: false, solo: [0.0; 2], note: false });
                     change::<Eq>(s, owner, slot, "Add band", Gesture::Begin, |e| e.bands[i] = band);
                 }
                 (None, false) => {
                     s.eq_band = None;
-                    if let Some(&[freq, _, q]) = s.grab_peaks.iter().find(|p| (freq_x(p[0], w) - d.x).abs() < HIT && (h * (1.0 - p[1]) - d.y).abs() < 2.0 * HIT) {
+                    s.fx_view.eq_picked = 0;
+                    if let Some(&[freq, _, q]) = s.grab_peaks.iter().find(|p| (v.x(p[0], w) - d.x).abs() < HIT && (h * (1.0 - p[1]) - d.y).abs() < 2.0 * HIT) {
                         let band = e.bands.iter().position(|b| !b.used).unwrap_or_default();
                         s.eq_grab = Some(EqGrab { band, freq, gain: 0.0, q, listen: None, pending: true, solo: [0.0; 2], note: false });
-                    } else if on_curve(&e, d.x, d.y, w, h, range).is_some() {
-                        let (freq, band) = (x_freq(d.x, w), e.bands.iter().position(|b| !b.used).unwrap_or_default());
+                    } else if on_curve(&e, v, d.x, d.y, w, h, range).is_some() {
+                        let (freq, band) = (v.f(d.x, w), e.bands.iter().position(|b| !b.used).unwrap_or_default());
                         s.eq_grab = Some(EqGrab { band, freq, gain: 0.0, q: EqBand::at(freq, 0.0).q, listen: None, pending: true, solo: [0.0; 2], note: false });
+                    } else {
+                        s.fx_view.eq_rect = Some([d.x, d.y, d.x, d.y]);
                     }
                 }
             }
@@ -194,29 +223,57 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             let fine = if tx.mods().shift { 0.15 } else { 1.0 };
             let (dx, dy) = (d.dx * fine, d.dy * fine);
             let gain_shape = e.bands[g.band].shape.has_gain();
-            change::<Eq>(s, owner, slot, "Move band", Gesture::Update, |e| {
+            let group = s.fx_view.eq_from.map(|from| (from, s.fx_view.eq_picked | bit(g.band)));
+            let label = if group.is_some() { "Move bands" } else { "Move band" };
+            change::<Eq>(s, owner, slot, label, Gesture::Update, |e| {
+                let gain = (g.gain - dy / (h / 2.0) * range).clamp(-30.0, 30.0);
+                let q = (-dy * 0.02).exp();
+                if let Some((from, mask)) = group {
+                    return eqpick::move_group(e, &from, mask, g.band, dx, gain, q, v, w);
+                }
                 let b = &mut e.bands[g.band];
-                b.freq = x_freq(freq_x(g.freq, w) + dx, w);
+                b.freq = v.shift(g.freq, dx, w);
                 if gain_shape {
-                    b.gain_db = (g.gain - dy / (h / 2.0) * range).clamp(-30.0, 30.0);
+                    b.gain_db = gain;
                 } else {
-                    b.q = (g.q * (-dy * 0.02).exp()).clamp(0.025, 40.0);
+                    b.q = (g.q * q).clamp(0.025, 40.0);
                 }
             });
         }
         Phase::Up => {
+            let label = if s.fx_view.eq_from.take().is_some() { "Move bands" } else { "Move band" };
+            if s.fx_view.hover_grab {
+                s.fx_view.grabbed();
+            }
             if s.eq_grab.take().is_some_and(|g| !g.pending) {
-                change::<Eq>(s, owner, slot, "Move band", if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
+                change::<Eq>(s, owner, slot, label, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
             }
         }
     }
 }
 
+/// Add band `i` to the bands picked together, or take it out.
+fn toggle_pick(s: &mut State, e: &Eq, i: usize) {
+    let all = eqpick::picked(e, s.eq_band, s.fx_view.eq_picked) ^ bit(i);
+    s.eq_band = if all & bit(i) != 0 { Some(i) } else { eqpick::bands(all).next() };
+    s.fx_view.eq_picked = all & !s.eq_band.map_or(0, bit);
+}
+
+/// The bands an action on band `i` works on: every band picked when it's one of them, else
+/// it alone.
+fn group_of(s: &State, e: &Eq, i: usize) -> u32 {
+    let all = eqpick::picked(e, s.eq_band, s.fx_view.eq_picked);
+    if all & bit(i) != 0 { all } else { bit(i) }
+}
+
 fn wheel(s: &mut State, e: WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(eq) = read::<Eq>(s, owner, slot) else { return false };
     let [w, h] = s.lives.fx_size.get();
-    let Some(i) = hit(&eq, e.x, e.y, w, h, s.eq_range).or(s.eq_band.filter(|&i| eq.bands[i].used)) else { return false };
+    let v = super::fxview::view_at(s, owner, slot);
+    let Some(i) = hit(&eq, v, e.x, e.y, w, h, s.eq_range).or(s.eq_band.filter(|&i| eq.bands[i].used)) else { return false };
+    let group = group_of(s, &eq, i);
     s.eq_band = Some(i);
+    s.fx_view.eq_picked = group & !bit(i);
     let fine = if e.mods.shift { 0.2 } else { 1.0 };
     if second(e.mods) && eq.bands[i].shape.has_gain() {
         change::<Eq>(s, owner, slot, "Band gain", Gesture::Step, |eq| eq.bands[i].gain_db = (eq.bands[i].gain_db + e.dy * 0.05 * fine).clamp(-30.0, 30.0));
@@ -224,7 +281,11 @@ fn wheel(s: &mut State, e: WheelEvent, owner: Option<TrackId>, slot: usize) -> b
         change::<Eq>(s, owner, slot, "Band range", Gesture::Step, |eq| eq.bands[i].range_db = (eq.bands[i].range_db + e.dy * 0.05 * fine).clamp(-24.0, 24.0));
     } else {
         let factor = (e.dy * 0.01 * fine).exp();
-        change::<Eq>(s, owner, slot, "Band Q", Gesture::Step, |eq| eq.bands[i].q = (eq.bands[i].q * factor).clamp(0.025, 40.0));
+        change::<Eq>(s, owner, slot, "Band Q", Gesture::Step, |eq| {
+            for k in eqpick::bands(group) {
+                eq.bands[k].q = (eq.bands[k].q * factor).clamp(0.025, 40.0);
+            }
+        });
     }
     true
 }
@@ -252,6 +313,16 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
 }
 
 fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
+    if id == "delete"
+        && let Some(e) = read::<Eq>(s, owner, slot)
+        && group_of(s, &e, i).count_ones() > 1
+    {
+        let group = group_of(s, &e, i);
+        change::<Eq>(s, owner, slot, "Delete bands", Gesture::Step, |e| eqpick::delete(e, group));
+        s.eq_band = None;
+        s.fx_view.eq_picked = 0;
+        return;
+    }
     let (what, n) = id.split_once(':').unwrap_or((id, ""));
     let n: usize = n.parse().unwrap_or(0);
     let label = match what {
@@ -338,8 +409,8 @@ fn fine_slope(owner: Option<TrackId>, slot: usize, i: usize, b: &EqBand, color: 
     })
 }
 
-fn curves(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> Shape {
-    let freqs: Vec<f32> = (0..=POINTS).map(|i| x_freq(i as f32 / POINTS as f32 * w, w)).collect();
+fn curves(e: &Eq, picked: u32, v: FreqView, w: f32, h: f32, range: f32) -> Shape {
+    let freqs: Vec<f32> = (0..=POINTS).map(|i| v.f(i as f32 / POINTS as f32 * w, w)).collect();
     let xs: Vec<f32> = (0..=POINTS).map(|i| i as f32 / POINTS as f32 * w).collect();
     let y = |db: f32| h / 2.0 - db.clamp(-range * 1.2, range * 1.2) / range * (h / 2.0);
     let area = |gains: &[f32]| -> Vec<[f32; 2]> {
@@ -352,30 +423,31 @@ fn curves(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> Shape 
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.active()) {
         let gains = daw_dsp::band_response(b, e.phase, RATE, &freqs);
         let c = band_color(i);
-        sh = sh.fill(area(&gains), c.alpha(if selected == Some(i) { 0.22 } else { 0.09 }));
+        sh = sh.fill(area(&gains), c.alpha(if picked & bit(i) != 0 { 0.22 } else { 0.09 }));
     }
     let total = daw_dsp::eq_response(e, RATE, &freqs, |_| true);
     let line: Vec<[f32; 2]> = xs.iter().zip(&total).map(|(&x, &g)| [x, y(g)]).collect();
     sh = sh.stroke(line, 2.0, TEXT().alpha(0.92));
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.used && b.is_dynamic()) {
-        let x = freq_x(b.freq, w);
+        let x = v.x(b.freq, w);
         let (from, to) = (node_y(b, h, range), node_y(&EqBand { gain_db: b.gain_db + b.range_db, ..*b }, h, range));
         sh = sh.rect([x - 1.0, from.min(to), 2.0, (to - from).abs()], band_color(i).alpha(0.5));
         sh = ring(sh, [x, to], 5.0, 1.5, band_color(i).alpha(0.8));
     }
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.used) {
         let c = if b.on { band_color(i) } else { GHOST() };
-        let at = [freq_x(b.freq, w), node_y(b, h, range)];
+        let at = [v.x(b.freq, w), node_y(b, h, range)];
         sh = circle(sh, at, 8.0, c.alpha(if b.on { 0.95 } else { 0.6 }));
-        if selected == Some(i) {
+        if picked & bit(i) != 0 {
             sh = ring(sh, at, 11.5, 2.0, TEXT());
         }
     }
     sh
 }
 
-/// What the curves were last drawn from: the EQ, the band selected and the display's size.
-type CurvesFrom = (Eq, Option<usize>, [u32; 3]);
+/// What the curves were last drawn from: the EQ, the bands picked, the display's size and range
+/// and the frequencies it shows.
+type CurvesFrom = (Eq, u32, [u32; 5]);
 
 thread_local! {
     static CURVES_SEEN: std::cell::RefCell<(Option<CurvesFrom>, u64)> = const { std::cell::RefCell::new((None, 0)) };
@@ -383,8 +455,8 @@ thread_local! {
 
 /// The curves, drawn again only when what they show changes. An EQ compares but doesn't hash,
 /// so its version counts the changes seen.
-fn curves_memo(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> El {
-    let inputs = (*e, selected, [w.to_bits(), h.to_bits(), range.to_bits()]);
+fn curves_memo(e: &Eq, picked: u32, v: FreqView, w: f32, h: f32, range: f32) -> El {
+    let inputs = (*e, picked, [w.to_bits(), h.to_bits(), range.to_bits(), v.lo.to_bits(), v.hi.to_bits()]);
     let version = CURVES_SEEN.with_borrow_mut(|(seen, version)| {
         if seen.as_ref() != Some(&inputs) {
             *seen = Some(inputs);
@@ -392,10 +464,10 @@ fn curves_memo(e: &Eq, selected: Option<usize>, w: f32, h: f32, range: f32) -> E
         }
         *version
     });
-    memo("eq-curves", version, || canvas(curves(e, selected, w, h, range).view_box(w, h)).absolute(0.0, 0.0).size(w, h))
+    memo("eq-curves", version, || canvas(curves(e, picked, v, w, h, range).view_box(w, h)).absolute(0.0, 0.0).size(w, h))
 }
 
-fn node_labels(e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
+fn node_labels(e: &Eq, v: FreqView, w: f32, h: f32, range: f32) -> Vec<El> {
     e.bands
         .iter()
         .enumerate()
@@ -405,7 +477,7 @@ fn node_labels(e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
                 Placement::Stereo => format!("{}", i + 1),
                 p => format!("{}{}", i + 1, &p.name()[..1]),
             };
-            let x = freq_x(b.freq, w) - if label.len() > 1 { 6.0 } else { 3.0 };
+            let x = v.x(b.freq, w) - if label.len() > 1 { 6.0 } else { 3.0 };
             text(label).font(SCALE).color(INK()).absolute(x, node_y(b, h, range) - 5.5)
         })
         .collect()
@@ -454,7 +526,7 @@ fn match_button(id: TrackId, slot: usize, busy: bool) -> El {
 }
 
 /// A dot on each dynamic band that moves with its gain change as it happens.
-fn live_dots(s: &State, e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
+fn live_dots(s: &State, e: &Eq, v: FreqView, w: f32, h: f32, range: f32) -> Vec<El> {
     let size = CHANGE_DB / range * (h / 2.0);
     e.bands
         .iter()
@@ -462,7 +534,7 @@ fn live_dots(s: &State, e: &Eq, w: f32, h: f32, range: f32) -> Vec<El> {
         .filter(|(_, b)| b.used && b.on && b.is_dynamic())
         .map(|(i, b)| {
             let (axis, level, base) = if b.range_db < 0.0 { (Axis::Down, &s.lives.fx_down[i], node_y(b, h, range) + size) } else { (Axis::Vertical, &s.lives.fx_up[i], node_y(b, h, range) - size) };
-            el().absolute(freq_x(b.freq, w) - 4.0, base - 4.0).size(8.0, 8.0).radius(4.0).fill(TEXT()).border(1.5, band_color(i)).live_offset(&level.bind(axis, size))
+            el().absolute(v.x(b.freq, w) - 4.0, base - 4.0).size(8.0, 8.0).radius(4.0).fill(TEXT()).border(1.5, band_color(i)).live_offset(&level.bind(axis, size))
         })
         .collect()
 }
@@ -496,15 +568,12 @@ fn eq_bar(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let matching = s.matching.as_ref().is_some_and(|m| Some(m.track) == owner);
     let key = owner.filter(|_| e.keyed()).map(|id| fxkit::key_inline(s, id, slot));
     let analyser = fxkit::analyser_menu(s, e.keyed());
+    let compare = super::eqcompare::naming(s).unwrap_or_else(|| super::eqcompare::menu_button(s));
     let piano = toggle("eq-piano", "Piano", s.eq_piano, TEAL(), "A piano along the bottom: press a band's dot to tune it to the nearest note, or drag it from note to note", |s: &mut State| s.eq_piano = !s.eq_piano);
-    let instances = toggle("eq-instances", "Instances", s.eq_instances, TEAL(), "Every EQ in the project: open one, or lay its curve over this one's", |s: &mut State| s.eq_instances = !s.eq_instances);
-    bar(phase.into_iter().chain([character, auto, invert, pan_mode, scale, sketch, analyser, piano, instances]).chain(owner.map(|id| match_button(id, slot, matching))), key)
+    bar(phase.into_iter().chain([character, auto, invert, pan_mode, scale, sketch, analyser, compare, piano]).chain(owner.map(|id| match_button(id, slot, matching))), key)
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
-    if s.eq_instances {
-        return super::eqinstances::panel(s, (owner, slot));
-    }
     let b = Builtin::Eq(*e);
     let output = knob_group("Gain", owner, slot, &b, [INPUT, GAIN_SCALE, PAN, OUTPUT]);
     let Some(i) = s.eq_band.filter(|&i| e.bands[i].used) else {
@@ -556,7 +625,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     controls([head, group("Shape", gain_q.into_iter().chain(fxkit::knobs_in(owner, slot, &b, gain, c)).chain(fine).chain(solo_level)), group("Dynamics", dynamic), output])
 }
 
-const HINT: &str = "Double-click to add a band, or drag the curve · drag to move, Shift for fine · scroll for Q, Ctrl for gain, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click for shape · Tab picks a band, arrows move it, Delete removes it";
+const HINT: &str = "Double-click to add a band, or drag the curve · drag to move, Shift for fine · Ctrl-click or drag a box to pick several and move them together · scroll for Q, Ctrl for gain, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click for shape · drag the frequency scale to zoom · Tab picks a band, arrows move it, Delete removes it";
 
 /// Keys while the display has focus: Tab and Shift+Tab pick a band, Escape lets it go, the
 /// arrows move it (Shift for fine), Delete removes it, S solos it, E turns it on or off and D
@@ -571,10 +640,12 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
             let at = selected.and_then(|i| used.iter().position(|&u| u == i));
             let n = used.len();
             s.eq_band = Some(used[at.map_or(0, |a| if m.shift { (a + n - 1) % n } else { (a + 1) % n })]);
+            s.fx_view.eq_picked = 0;
             return true;
         }
         Key::Escape if selected.is_some() => {
             s.eq_band = None;
+            s.fx_view.eq_picked = 0;
             return true;
         }
         _ => {}
@@ -620,17 +691,17 @@ fn note_freq(f: f32) -> f32 {
 
 /// A piano's 88 keys along the bottom of the display, from A0 to C8, with a dot for each band
 /// to quantise it to the nearest note or drag it from note to note.
-fn piano(e: &Eq, w: f32, h: f32) -> El {
+fn piano(e: &Eq, v: FreqView, w: f32, h: f32) -> El {
     let top = h - PIANO_H;
     let mut sh = Shape::new().rect([0.0, top, w, PIANO_H], WELL().alpha(0.85));
     for m in 21..=108 {
         let f = 440.0 * 2f32.powf((m as f32 - 69.0) / 12.0);
-        let (x0, x1) = (freq_x(f * 2f32.powf(-1.0 / 24.0), w), freq_x(f * 2f32.powf(1.0 / 24.0), w));
+        let (x0, x1) = (v.x(f * 2f32.powf(-1.0 / 24.0), w), v.x(f * 2f32.powf(1.0 / 24.0), w));
         let black = matches!(m % 12, 1 | 3 | 6 | 8 | 10);
         sh = sh.rect([x0 + 0.5, top + 1.0, (x1 - x0 - 1.0).max(0.5), PIANO_H - 2.0], if black { fg(0.03) } else { fg(0.16) });
     }
     for (i, b) in e.bands.iter().enumerate().filter(|(_, b)| b.used) {
-        sh = circle(sh, [freq_x(b.freq, w), top + PIANO_H / 2.0], 4.0, band_color(i));
+        sh = circle(sh, [v.x(b.freq, w), top + PIANO_H / 2.0], 4.0, band_color(i));
     }
     canvas(sh.view_box(w, h)).absolute(0.0, 0.0).size(w, h)
 }
@@ -668,11 +739,11 @@ pub(crate) fn peaks(spectrum: &[f32]) -> Vec<[f32; 3]> {
 const PEAK_PROMINENCE: f32 = 0.05;
 const GRAB_PEAKS: usize = 8;
 
-fn peak_tags(s: &State, w: f32, h: f32) -> Vec<El> {
+fn peak_tags(s: &State, v: FreqView, w: f32, h: f32) -> Vec<El> {
     s.grab_peaks
         .iter()
-        .flat_map(|&[f, v, _]| {
-            let (x, y) = (freq_x(f, w), h * (1.0 - v));
+        .flat_map(|&[f, level, _]| {
+            let (x, y) = (v.x(f, w), h * (1.0 - level));
             let label = if f >= 1000.0 { format!("{:.2}k", f / 1000.0) } else { format!("{f:.0}") };
             [el().absolute(x - 4.0, y - 4.0).size(8.0, 8.0).radius(4.0).border(1.5, TEXT().alpha(0.8)), fxkit::tag(label, TEXT_2(), x + 6.0, (y - 18.0).max(0.0))]
         })
@@ -683,27 +754,38 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     let [w, _] = s.lives.fx_size.get();
     let h = fxkit::display_h(s);
     let range = s.eq_range;
+    let v = super::fxview::view_at(s, owner, slot);
     let selected = s.eq_band.filter(|&i| e.bands[i].used);
-    let layers = vec![
-        curves_memo(e, selected, w, h, range),
-        el().absolute(0.0, 0.0).size(w, h).children(node_labels(e, w, h, range)),
-        el().absolute(0.0, 0.0).size(w, h).children(live_dots(s, e, w, h, range)),
-        el().absolute(0.0, 0.0).size(w, h).children(peak_tags(s, w, h)),
-    ]
-    .into_iter()
-    .chain(super::eqinstances::overlays(s, (owner, slot), w, h, range))
-    .chain(s.eq_piano.then(|| piano(e, w, h)))
-    .chain(s.eq_sketch.as_ref().filter(|p| p.len() > 1).map(|p| {
-        let line: Vec<[f32; 2]> = p.iter().map(|[f, g]| [freq_x(*f, w), h / 2.0 - g / range * (h / 2.0)]).collect();
-        canvas(Shape::new().stroke(line, 2.0, AMBER()).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
-    }))
-    .chain(s.eq_ghost.filter(|_| s.eq_grab.is_none() && s.eq_sketch.is_none() && s.hovered("eq").is_some()).map(|at| {
-        canvas(ring(Shape::new(), at, 7.0, 1.5, TEXT().alpha(0.7)).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
-    }))
-    .collect::<Vec<_>>();
-    let shown = display(s, "fx-display", [w, h], range, if range > 12.0 { 6.0 } else { 3.0 }, layers)
+    let picked = eqpick::picked(e, selected, s.fx_view.eq_picked);
+    let rect = s.fx_view.eq_rect.map(|[x0, y0, x1, y1]| {
+        let (l, t) = (x0.min(x1), y0.min(y1));
+        el().absolute(l, t).size((x1 - x0).abs(), (y1 - y0).abs()).radius(3.0).fill(TEXT().alpha(0.06)).border(1.0, TEXT().alpha(0.4))
+    });
+    let zoom_top = h - fxkit::ZOOM_H - if s.eq_piano { PIANO_H } else { 0.0 };
+    let layers = super::eqcompare::layers(s, v, [w, h])
+        .into_iter()
+        .chain([
+            curves_memo(e, picked, v, w, h, range),
+            el().absolute(0.0, 0.0).size(w, h).children(node_labels(e, v, w, h, range)),
+            el().absolute(0.0, 0.0).size(w, h).children(live_dots(s, e, v, w, h, range)),
+            el().absolute(0.0, 0.0).size(w, h).children(peak_tags(s, v, w, h)),
+        ])
+        .chain(super::instances::overlays(s, (owner, slot), v, w, h, range))
+        .chain(s.eq_piano.then(|| piano(e, v, w, h)))
+        .chain(s.eq_sketch.as_ref().filter(|p| p.len() > 1).map(|p| {
+            let line: Vec<[f32; 2]> = p.iter().map(|[f, g]| [v.x(*f, w), h / 2.0 - g / range * (h / 2.0)]).collect();
+            canvas(Shape::new().stroke(line, 2.0, AMBER()).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
+        }))
+        .chain(s.eq_ghost.filter(|_| s.eq_grab.is_none() && s.eq_sketch.is_none() && s.hovered("eq").is_some()).map(|at| {
+            canvas(ring(Shape::new(), at, 7.0, 1.5, TEXT().alpha(0.7)).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
+        }))
+        .chain(rect)
+        .chain(s.eq_sketch.is_none().then(|| fxkit::zoom_strip(owner, slot, [w, zoom_top])))
+        .collect::<Vec<_>>();
+    let shown = fxkit::display_in(s, "fx-display", [w, h], v, range, if range > 12.0 { 6.0 } else { 3.0 }, layers)
         .on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: PointerEvent, _: &mut Tx| {
-            let Some(i) = read::<Eq>(s, owner, slot).and_then(|e| hit(&e, p.x, p.y, p.w, p.h, s.eq_range)) else { return };
+            let v = super::fxview::view_at(s, owner, slot);
+            let Some(i) = read::<Eq>(s, owner, slot).and_then(|e| hit(&e, v, p.x, p.y, p.w, p.h, s.eq_range)) else { return };
             s.eq_band = Some(i);
             super::modulation::connect(s, owner, slot, *d, daw_core::modulation::ModTarget::Param((3 * i + 1) as u16));
         })
@@ -711,8 +793,12 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         .on_wheel(move |s: &mut State, ev: WheelEvent, _| wheel(s, ev, owner, slot))
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let Some(eq) = read::<Eq>(s, owner, slot) else { return };
-            if let Some(i) = hit(&eq, p.x, p.y, p.w, p.h, s.eq_range) {
-                s.eq_band = Some(i);
+            let v = super::fxview::view_at(s, owner, slot);
+            if let Some(i) = hit(&eq, v, p.x, p.y, p.w, p.h, s.eq_range) {
+                if group_of(s, &eq, i).count_ones() < 2 {
+                    s.eq_band = Some(i);
+                    s.fx_view.eq_picked = 0;
+                }
                 band_menu_at(s, tx, p.window(), owner, slot, i);
             }
         })
@@ -721,9 +807,11 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         .help(HINT)
         .cursor(if s.eq_grab.is_some() { Cursor::Grabbing } else { s.hovered("eq").unwrap_or(Cursor::Default) });
     let shown = crate::cursor::hover_mut(shown, "eq", move |s, p| {
+        s.fx_view.pointer = Some([p.x, p.y]);
         let Some(e) = read::<Eq>(s, owner, slot) else { return Cursor::Default };
-        let over = hit(&e, p.x, p.y, p.w, p.h, s.eq_range);
-        let ghost = (over.is_none() && s.eq_sketch.is_none()).then(|| on_curve(&e, p.x, p.y, p.w, p.h, s.eq_range)).flatten();
+        let v = super::fxview::view_at(s, owner, slot);
+        let over = hit(&e, v, p.x, p.y, p.w, p.h, s.eq_range);
+        let ghost = (over.is_none() && s.eq_sketch.is_none()).then(|| on_curve(&e, v, p.x, p.y, p.w, p.h, s.eq_range)).flatten();
         if s.eq_ghost != ghost {
             s.eq_ghost = ghost;
         }
@@ -735,6 +823,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::views::fxkit::freq_x;
     use rune_ui::Mods;
 
     fn press(s: &mut State, owner: Option<TrackId>, key: Key, mods: Mods) -> bool {

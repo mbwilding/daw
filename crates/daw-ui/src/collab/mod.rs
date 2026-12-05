@@ -565,7 +565,8 @@ impl State {
         c.seen.name.clone_from(&self.project.name);
         let name = hello.name.clone();
         c.people.push(Person { peer, name: name.clone(), colour: colour(peer) });
-        conn.send(Msg::Welcome { peer, next_id: self.project.first_id(peer as u64), project: Box::new(c.seen.clone()), people: c.people.clone() });
+        let project = Box::new(Project { midi_maps: Vec::new(), ..c.seen.clone() });
+        conn.send(Msg::Welcome { peer, next_id: self.project.first_id(peer as u64), project, people: c.people.clone() });
         if let Role::Host { guests, .. } = &mut c.role {
             guests.push(Guest { peer, conn, hello, uploads: HashMap::new() });
         }

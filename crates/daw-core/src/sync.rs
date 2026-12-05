@@ -53,7 +53,7 @@ impl Track {
 
 impl Project {
     /// Take each track's personal state from `from`, and the project's own: its name, looping,
-    /// the metronome and where new ids come from.
+    /// the metronome, where new ids come from and this machine's MIDI mappings.
     pub fn keep_personal(&mut self, from: &Project) {
         let by_id = by_id(&from.tracks);
         for t in &mut self.tracks {
@@ -68,6 +68,7 @@ impl Project {
         self.metronome = from.metronome;
         self.next_id = from.next_id;
         self.master.outputs = from.master.outputs.clone();
+        self.midi_maps.clone_from(&from.midi_maps);
     }
 
     /// Note an id in use, so ids handed out later from the same person's range come after it.
@@ -88,7 +89,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _ } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _ } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));

@@ -26,6 +26,8 @@ pub enum Unit {
     Beats,
     Secs,
     Plain,
+    /// Decibels against true peaks, between samples too.
+    DbTp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -84,6 +86,7 @@ impl Param {
             Unit::Beats => note_value(value),
             Unit::Secs => format!("{value:.2} s"),
             Unit::Plain => format!("{value:.2}"),
+            Unit::DbTp => format!("{value:+.1} dBTP"),
         }
     }
 }
@@ -1632,11 +1635,16 @@ pub struct DeEsser {
     pub input_db: f32,
     #[serde(default)]
     pub output_db: f32,
+    /// The input's and the output's balance, from -1 (left) to 1 (right).
+    #[serde(default)]
+    pub input_pan: f32,
+    #[serde(default)]
+    pub pan: f32,
 }
 
 impl Default for DeEsser {
     fn default() -> Self {
-        DeEsser { threshold_db: -24.0, range_db: 12.0, low_hz: 5500.0, high_hz: 16_000.0, lookahead_ms: 5.0, link: 1.0, placement: Channels::Stereo, release_ms: 60.0, mode: DeEssMode::Voice, band: DeEssBand::Split, listen: false, audition: false, oversampling: Oversampling::Off, input_db: 0.0, output_db: 0.0 }
+        DeEsser { threshold_db: -24.0, range_db: 12.0, low_hz: 5500.0, high_hz: 16_000.0, lookahead_ms: 5.0, link: 1.0, placement: Channels::Stereo, release_ms: 60.0, mode: DeEssMode::Voice, band: DeEssBand::Split, listen: false, audition: false, oversampling: Oversampling::Off, input_db: 0.0, output_db: 0.0, input_pan: 0.0, pan: 0.0 }
     }
 }
 
@@ -1750,6 +1758,11 @@ pub struct Compressor {
     pub wet_balance: f32,
     #[serde(default)]
     pub output_db: f32,
+    /// The input's and the output's balance, from -1 (left) to 1 (right).
+    #[serde(default)]
+    pub input_pan: f32,
+    #[serde(default)]
+    pub pan: f32,
 }
 
 /// The ratio at the top of its range, where the compressor limits.
@@ -1845,6 +1858,8 @@ impl Default for Compressor {
             max_lookahead_ms: 0.0,
             wet_balance: 0.0,
             output_db: 0.0,
+            input_pan: 0.0,
+            pan: 0.0,
         }
     }
 }
@@ -1904,6 +1919,11 @@ pub struct Gate {
     /// Work on the mid and the side, each as its own channel, instead of left and right.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mid_side: bool,
+    /// The input's and the output's balance, from -1 (left) to 1 (right).
+    #[serde(default)]
+    pub input_pan: f32,
+    #[serde(default)]
+    pub pan: f32,
 }
 
 fn up_threshold() -> f32 {
@@ -1946,6 +1966,8 @@ impl Default for Gate {
             source_right: 1.0,
             dry_db: DRY_OFF,
             mid_side: false,
+            input_pan: 0.0,
+            pan: 0.0,
         }
     }
 }
@@ -2790,6 +2812,7 @@ static COMPRESSOR: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(||
     v.extend_from_slice(&COMPRESSOR_TAIL);
     v.extend_from_slice(&SIDE_EXTRA);
     v.extend_from_slice(&[OUTPUT, p("Wet balance", -1.0, 1.0, 0.0, Unit::Percent, false)]);
+    v.extend_from_slice(&PANS);
     v
 });
 const COMPRESSOR_TAIL: [Param; 6] = [
@@ -2813,12 +2836,16 @@ static GATE: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     v.extend_from_slice(&GATE_TAIL);
     v
 });
-const GATE_TAIL: [Param; 5] = [
+/// The input and output balance the compressor, gate and de-esser end with.
+const PANS: [Param; 2] = [p("Input pan", -1.0, 1.0, 0.0, Unit::Plain, false), p("Output pan", -1.0, 1.0, 0.0, Unit::Plain, false)];
+const GATE_TAIL: [Param; 7] = [
     p("Up threshold", -60.0, 0.0, -20.0, Unit::Db, false),
     p("Up ratio", 1.0, 4.0, 1.5, Unit::Ratio, true),
     p("Left source", -1.0, 1.0, -1.0, Unit::Plain, false),
     p("Right source", -1.0, 1.0, 1.0, Unit::Plain, false),
     p("Dry", DRY_OFF, 12.0, DRY_OFF, Unit::Db, false),
+    PANS[0],
+    PANS[1],
 ];
 static EQ: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     let mut v = banded(EQ_BANDS, &EQ_BAND, &[p("Output", -36.0, 36.0, 0.0, Unit::Db, false)]);
@@ -2889,7 +2916,13 @@ const LIMITER: [Param; 8] = [
     p("Release link", 0.0, 1.0, 1.0, Unit::Percent, false),
     p("Custom target", -36.0, -5.0, -16.0, Unit::Db, false),
 ];
-const DE_ESSER: [Param; 9] = [
+/// The limiter's parameters while it limits true peaks, its ceiling read in dBTP.
+const LIMITER_TP: [Param; 8] = {
+    let mut ps = LIMITER;
+    ps[1].unit = Unit::DbTp;
+    ps
+};
+const DE_ESSER: [Param; 11] = [
     p("Threshold", -60.0, 0.0, -24.0, Unit::Db, false),
     p("Range", 0.0, 24.0, 12.0, Unit::Db, false),
     p("Low", 1000.0, 20_000.0, 5500.0, Unit::Hz, true),
@@ -2899,6 +2932,8 @@ const DE_ESSER: [Param; 9] = [
     p("Release", 5.0, 500.0, 60.0, Unit::Ms, true),
     INPUT,
     OUTPUT,
+    PANS[0],
+    PANS[1],
 ];
 pub const SAT_BAND_PARAMS: usize = 8;
 const SAT_BAND: [Param; SAT_BAND_PARAMS] = [
@@ -2987,6 +3022,17 @@ impl Builtin {
             Builtin::Shifter(f) => (0.0, f.level_db),
             Builtin::Dimension(d) => (0.0, d.level_db),
             Builtin::Filter(f) => (0.0, f.level_db),
+            _ => (0.0, 0.0),
+        }
+    }
+
+    /// The input's and output's balance the host applies with [`Builtin::gains`], from -1
+    /// (left) to 1 (right), for the effects whose own processing doesn't.
+    pub fn pans(&self) -> (f32, f32) {
+        match self {
+            Builtin::Compressor(c) => (c.input_pan, c.pan),
+            Builtin::DeEsser(d) => (d.input_pan, d.pan),
+            Builtin::Gate(g) => (g.input_pan, g.pan),
             _ => (0.0, 0.0),
         }
     }
@@ -3087,6 +3133,7 @@ impl Builtin {
             Builtin::Delay(_) => &delay::PARAMS,
             Builtin::Reverb(_) => &reverb::PARAMS,
             Builtin::Convolution(_) => &CONVOLUTION,
+            Builtin::Limiter(l) if l.true_peak => &LIMITER_TP,
             Builtin::Limiter(_) => &LIMITER,
             Builtin::Saturation(_) => &SATURATION,
             Builtin::DeEsser(_) => &DE_ESSER,
@@ -3138,7 +3185,7 @@ impl Builtin {
                 }
                 Builtin::Compressor(c) => {
                     if i >= COMPRESSOR_MORE {
-                        return [r!(c.output_db), r!(c.wet_balance)].into_iter().nth(i - COMPRESSOR_MORE);
+                        return [r!(c.output_db), r!(c.wet_balance), r!(c.input_pan), r!(c.pan)].into_iter().nth(i - COMPRESSOR_MORE);
                     }
                     if i >= COMPRESSOR_EXTRA {
                         return sub!(c.side, SIDE_DIALS + i - COMPRESSOR_EXTRA);
@@ -3172,7 +3219,7 @@ impl Builtin {
                 }
                 Builtin::Gate(g) => {
                     if i >= GATE_MORE {
-                        return [r!(g.up_threshold_db), r!(g.up_ratio), r!(g.source_left), r!(g.source_right), r!(g.dry_db)].into_iter().nth(i - GATE_MORE);
+                        return [r!(g.up_threshold_db), r!(g.up_ratio), r!(g.source_left), r!(g.source_right), r!(g.dry_db), r!(g.input_pan), r!(g.pan)].into_iter().nth(i - GATE_MORE);
                     }
                     if i >= GATE_SIDE {
                         return sub!(g.side, i - GATE_SIDE);
@@ -3215,7 +3262,7 @@ impl Builtin {
                         [r!(b.drive_db), r!(b.dynamics), r!(b.tone), r!(b.mix), r!(b.level_db), r!(b.low), r!(b.feedback), r!(b.feedback_freq)].into_iter().nth(j % SAT_BAND_PARAMS)
                     }
                 },
-                Builtin::DeEsser(d) => [r!(d.threshold_db), r!(d.range_db), r!(d.low_hz), r!(d.high_hz), r!(d.lookahead_ms), r!(d.link), r!(d.release_ms), r!(d.input_db), r!(d.output_db)].into_iter().nth(i),
+                Builtin::DeEsser(d) => [r!(d.threshold_db), r!(d.range_db), r!(d.low_hz), r!(d.high_hz), r!(d.lookahead_ms), r!(d.link), r!(d.release_ms), r!(d.input_db), r!(d.output_db), r!(d.input_pan), r!(d.pan)].into_iter().nth(i),
                 Builtin::Chorus(c) => sub!(c, i),
                 Builtin::Flanger(f) => sub!(f, i),
                 Builtin::Phaser(f) => sub!(f, i),
@@ -3247,6 +3294,16 @@ mod tests {
     #[test]
     fn delay_times_read_as_note_values() {
         assert_eq!([0.0625, 0.75, 1.0, 1.5, 4.0, 0.7].map(note_value), ["1/64", "3/16", "1/4", "3/8", "1/1", "0.700 beats"]);
+    }
+
+    #[test]
+    fn the_ceiling_reads_in_dbtp_while_true_peaks_are_limited() {
+        let mut l = Limiter::default();
+        let ceiling = |l: Limiter| Builtin::Limiter(l).params()[1].format(-1.0);
+        assert_eq!(ceiling(l), "-1.0 dB");
+        l.true_peak = true;
+        assert_eq!(ceiling(l), "-1.0 dBTP");
+        assert!(Builtin::Limiter(l).params().iter().zip(&LIMITER).all(|(a, b)| a.name == b.name && a.min == b.min && a.max == b.max));
     }
 
     #[test]
@@ -3285,7 +3342,7 @@ mod tests {
         assert_eq!([COMPRESSOR_EXTRA, COMPRESSOR_MORE, COMPRESSOR_MORE + 1].map(|i| c.params()[i].name), ["Side level", "Output", "Wet balance"]);
         let g = Builtin::new("Gate").unwrap();
         assert_eq!([GATE_EXTRA + 1, GATE_MORE, GATE_MORE + 4].map(|i| g.params()[i].name), ["Sync offset", "Up threshold", "Dry"]);
-        assert_eq!(Builtin::new("De-esser").unwrap().params().last().unwrap().name, "Output");
+        assert_eq!(Builtin::new("De-esser").unwrap().params()[8..].iter().map(|p| p.name).collect::<Vec<_>>(), ["Output", "Input pan", "Output pan"]);
         let band = |used: bool| format!("- used: {used}\n  shape: low_cut\n  freq: 120.0\n  gain_db: 0.0\n  q: 0.71\n");
         let old = format!("trigger: sound\neq:\n{}{}", band(true), band(false).repeat(5));
         let side: SideChain = serde_yaml_ng::from_str(&old).unwrap();

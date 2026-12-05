@@ -14,7 +14,7 @@ mod record;
 mod render;
 mod stream;
 
-pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
+pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
 pub use instrument::source_audio;
@@ -58,6 +58,9 @@ pub struct Engine {
     midi_in: Arc<Mutex<rtrb::Producer<LiveMidi>>>,
     /// Presses of MIDI notes and controllers, for actions bound to them.
     controls: Arc<Mutex<Vec<[u8; 3]>>>,
+    /// Every controller, pitch bend and channel pressure message, for parameters mapped to them.
+    controllers: Arc<Mutex<rtrb::Producer<[u8; 3]>>>,
+    controllers_out: rtrb::Consumer<[u8; 3]>,
     midi_rec: rtrb::Consumer<(i64, [u8; 3])>,
     live_rec: rtrb::Consumer<processor::Captured>,
     midi_taken: Vec<(i64, [u8; 3])>,
@@ -123,6 +126,7 @@ struct Parts {
     processor: Processor,
     taps: rtrb::Consumer<f32>,
     watch_taps: rtrb::Consumer<f32>,
+    other_taps: rtrb::Consumer<f32>,
     analysis_in: triple_buffer::Input<Analysis>,
 }
 
@@ -133,6 +137,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (feed_in, feed) = triple_buffer::triple_buffer(&Feed::default());
     let (taps_tx, taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
     let (watch_tx, watch_taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
+    let (other_tx, other_taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
     let (analysis_in, analysis) = triple_buffer::triple_buffer(&Analysis::default());
     let ring = info.sample_rate as usize * record::MAX_INPUTS;
     let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
@@ -143,7 +148,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
     let (live_tx, live_rec) = rtrb::RingBuffer::new(2048);
     let (out_tx, out_rx) = rtrb::RingBuffer::new(4096);
-    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx };
+    let (cc_tx, cc_rx) = rtrb::RingBuffer::new(1024);
+    let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, other_taps: other_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx };
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
     let capture = Some(record::Capture::new(shared.clone(), disk_tx, mix_tx));
     let engine = Engine {
@@ -166,6 +172,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         live: Default::default(),
         midi_in: Arc::new(Mutex::new(midi_tx)),
         controls: Arc::new(Mutex::new(Vec::new())),
+        controllers: Arc::new(Mutex::new(cc_tx)),
+        controllers_out: cc_rx,
         midi_rec,
         live_rec,
         midi_taken: Vec::new(),
@@ -185,7 +193,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         stale: HashSet::new(),
         plugins_changed: false,
     };
-    Parts { engine, processor, taps, watch_taps, analysis_in }
+    Parts { engine, processor, taps, watch_taps, other_taps, analysis_in }
 }
 
 impl Engine {
@@ -208,7 +216,7 @@ impl Engine {
             input: None,
             input_error: None,
         });
-        let Parts { mut engine, processor, taps, watch_taps, analysis_in } = parts(project, info);
+        let Parts { mut engine, processor, taps, watch_taps, other_taps, analysis_in } = parts(project, info);
         let slot: driver::Slot = Arc::new(Mutex::new(Some(processor)));
         let opened = probe.as_ref().map(|p| driver::open(p, &slot, engine.shared.clone(), audio.ahead_ms.unwrap_or(0)));
         engine.driver = match opened {
@@ -240,7 +248,7 @@ impl Engine {
             engine.threads.push(handle);
         }
         engine.streamer = Some(stream::Streamer::spawn(engine.shared.clone(), rate));
-        engine.threads.push(analyser::spawn(rate, taps, watch_taps, analysis_in, engine.shared.clone()));
+        engine.threads.push(analyser::spawn(rate, taps, (watch_taps, other_taps), analysis_in, engine.shared.clone()));
         let shared = engine.shared.clone();
         engine.threads.push(
             std::thread::Builder::new()
@@ -560,6 +568,14 @@ impl Engine {
         }
     }
 
+    /// Measure a second signal beside the watched effect's, for [`Analysis::watch_other`] and
+    /// [`Analysis::watch_collide`]: a track's position (`None` for the master) and an effect's
+    /// slot in its chain, or `None` for the track's output after its chain.
+    pub fn watch_other(&self, target: Option<(Option<usize>, Option<usize>)>) {
+        let code = target.map_or(0, |(track, slot)| processor::watch_code(track, slot.unwrap_or(processor::OUT)));
+        self.shared.other.store(code, Ordering::Relaxed);
+    }
+
     /// Start the watched effect's loudness readings again.
     pub fn reset_watch_loudness(&self) {
         self.shared.reset_watch.store(true, Ordering::Relaxed);
@@ -583,6 +599,12 @@ impl Engine {
     /// The loudest peak into the watched effect's detector since this was last asked, linear.
     pub fn watched_input(&self) -> f32 {
         f32::from_bits(self.shared.watch_in.swap(0, Ordering::Relaxed))
+    }
+
+    /// The loudest peak out of the watched effect on each channel since this was last asked,
+    /// linear.
+    pub fn watched_output(&self) -> [f32; 2] {
+        self.shared.watch_out.each_ref().map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
     }
 
     /// The watched effect's modulation sources' outputs, two to a source.
@@ -706,6 +728,7 @@ impl Engine {
             let Ok(input) = midir::MidiInput::new("daw") else { continue };
             let ring = self.midi_in.clone();
             let controls = self.controls.clone();
+            let controllers = self.controllers.clone();
             let shared = self.shared.clone();
             let connected = input.connect(
                 &port,
@@ -717,6 +740,16 @@ impl Engine {
                         && c.len() < 64
                     {
                         c.push([status, a, b]);
+                    }
+                    let message = match *bytes {
+                        [status, a, b, ..] => Some([status, a, b]),
+                        [status, a] => Some([status, a, 0]),
+                        _ => None,
+                    };
+                    if let Some(m) = message.filter(|m| matches!(m[0] & 0xF0, 0xB0 | 0xD0 | 0xE0))
+                        && let Ok(mut c) = controllers.lock()
+                    {
+                        let _ = c.push(m);
                     }
                     if let [status, a, b, ..] = *bytes
                         && let Ok(mut r) = ring.lock()
@@ -747,6 +780,14 @@ impl Engine {
     /// The MIDI notes and controllers pressed since the last call, for actions bound to them.
     pub fn take_controls(&self) -> Vec<[u8; 3]> {
         self.controls.lock().map(|mut c| std::mem::take(&mut *c)).unwrap_or_default()
+    }
+
+    /// Every controller, pitch bend and channel pressure message since the last call, oldest
+    /// first, for parameters mapped to them.
+    pub fn take_controllers(&mut self, mut f: impl FnMut([u8; 3])) {
+        while let Ok(m) = self.controllers_out.pop() {
+            f(m);
+        }
     }
 
     /// The MIDI input ports being listened to.
@@ -1014,6 +1055,30 @@ mod tests {
         let mut q = p.clone();
         daw_core::Edit::remove_track(&p, kick_id).apply(&mut q).unwrap();
         assert_eq!(q.tracks[0].fx[0].sidechain, None, "removing the key's track lets go of it");
+    }
+
+    #[test]
+    fn a_follower_in_any_effect_hears_and_auditions_the_side_chain() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut bass = p.new_track();
+        bass.items.push(daw_core::Item::audio("bass.wav", 0.0, 10.0));
+        p.tracks.push(bass);
+        let mut kick = p.new_track();
+        kick.items.push(daw_core::Item::audio("kick.wav", 0.0, 10.0));
+        kick.mute = true;
+        let kick_id = kick.id;
+        p.tracks.push(kick);
+        let mut delay = daw_core::FxSlot::builtin(daw_core::Builtin::new("Delay").unwrap());
+        delay.sidechain = Some(kick_id);
+        delay.modulation.add(daw_core::modulation::SourceKind::Follower(daw_core::modulation::Follower { listen: daw_core::modulation::Listen::Key, audition: true, ..Default::default() }));
+        p.tracks[0].fx.push(delay);
+        let bass = Arc::new(Clip::from_planes("bass.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+        let kick = Arc::new(Clip::from_planes("kick.wav", 48_000, [vec![0.5; 480_000], vec![0.5; 480_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |path| Some(if path.ends_with("kick.wav") { kick.clone() } else { bass.clone() }));
+        engine.play();
+        let out = run(&mut proc, 9_600)[19_000];
+        assert!((out - 0.5).abs() < 0.05, "a delay plays the muted kick its follower listens to: {out}");
     }
 
     #[test]
@@ -1303,6 +1368,26 @@ mod tests {
         assert!(changes[0] < -3.0, "{changes:?}");
         engine.watch(None);
         assert_eq!(engine.changes().1, 0);
+    }
+
+    #[test]
+    fn a_watched_effect_reports_its_output_level() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 1.0));
+        let utility = daw_core::fx::Utility { gain_db: -6.0, ..Default::default() };
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::Utility(utility)));
+        p.tracks.push(t);
+        let source = clip(48_000, 0.5);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(source.clone()));
+        engine.watch(Some((Some(0), 0)));
+        engine.play();
+        run(&mut proc, 4800);
+        let [l, r] = engine.watched_output();
+        assert!((l - 0.25).abs() < 0.02 && (r - 0.25).abs() < 0.02, "{l} {r}");
+        assert!((engine.watched_input() - 0.5).abs() < 1e-3);
+        assert_eq!(engine.watched_output(), [0.0; 2], "reading takes the peaks");
     }
 
     fn clip(frames: usize, value: f32) -> Arc<Clip> {

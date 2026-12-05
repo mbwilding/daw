@@ -43,7 +43,7 @@ fn deess_bar(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El 
 
 fn controls_for(owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let b = Builtin::DeEsser(*d);
-    controls([knob_group("Detection", owner, slot, &b, [0, 1, 2, 3]), knob_group("Timing", owner, slot, &b, [4, 6, 5]), knob_group("Gain", owner, slot, &b, [7, 8])])
+    controls([knob_group("Detection", owner, slot, &b, [0, 1, 2, 3]), knob_group("Timing", owner, slot, &b, [4, 6, 5]), knob_group("Gain", owner, slot, &b, [7, 9, 8, 10])])
 }
 
 const HINT: &str = "Drag the band to move it, down to let it turn down further, its edges to resize · scroll to widen, Ctrl for threshold, Alt for range · hold Alt to hear what it takes out · arrows move it";

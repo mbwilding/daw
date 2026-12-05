@@ -988,6 +988,9 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub key_snap: bool,
     pub next_id: u64,
+    /// This machine's MIDI controllers mapped to effect and instrument parameters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midi_maps: Vec<crate::midimap::MidiMap>,
 }
 
 impl Default for Project {
@@ -1005,6 +1008,7 @@ impl Default for Project {
             key: None,
             key_snap: false,
             next_id: 1,
+            midi_maps: Vec::new(),
         }
     }
 }
@@ -1091,10 +1095,11 @@ impl Project {
         self.ancestors(id).map_while(|p| self.track(p)).any(|t| t.collapsed)
     }
 
-    /// A copy with `tracks` and `master` in place of its own, which are never cloned.
+    /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
+    /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id } = self;
-        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id }
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _ } = self;
+        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id, midi_maps: Vec::new() }
     }
 
     pub fn end(&self) -> f64 {

@@ -22,7 +22,7 @@ const MIN_H: f32 = 110.0;
 const HEAD_H: f32 = 34.0;
 /// The row of cards under the display.
 const CARDS_H: f32 = 140.0;
-const GAP: f32 = 8.0;
+pub const GAP: f32 = 8.0;
 
 /// Widths every editor shares, so controls line up from card to card and editor to editor.
 const DIAL_W: f32 = 60.0;
@@ -199,7 +199,12 @@ const EDGE: f32 = 5.0;
 
 /// The part of the region from `low` to `high` Hz under `x` on a display `w` wide.
 pub fn region_hit(low: f32, high: f32, x: f32, w: f32) -> Option<Part> {
-    let (lo, hi) = (freq_x(low, w), freq_x(high, w));
+    region_hit_in(FreqView::FULL, low, high, x, w)
+}
+
+/// [`region_hit`] on a display showing `v`.
+pub fn region_hit_in(v: FreqView, low: f32, high: f32, x: f32, w: f32) -> Option<Part> {
+    let (lo, hi) = (v.x(low, w), v.x(high, w));
     if (x - lo).abs() <= EDGE {
         Some(Part::Low)
     } else if (x - hi).abs() <= EDGE {
@@ -214,7 +219,12 @@ pub fn region_hit(low: f32, high: f32, x: f32, w: f32) -> Option<Part> {
 /// A band's region moved by a drag of `dx` from where it started: the body slides both edges,
 /// an edge moves alone and stays clear of the other.
 pub fn region_drag(part: Part, low: f32, high: f32, dx: f32, w: f32) -> (f32, f32) {
-    let shift = |f: f32| x_freq(freq_x(f, w) + dx, w);
+    region_drag_in(FreqView::FULL, part, low, high, dx, w)
+}
+
+/// [`region_drag`] on a display showing `v`.
+pub fn region_drag_in(v: FreqView, part: Part, low: f32, high: f32, dx: f32, w: f32) -> (f32, f32) {
+    let shift = |f: f32| v.shift(f, dx, w);
     match part {
         Part::Body => {
             let k = (shift(low) / low).clamp(10.0 / low, 30_000.0 / high);
@@ -226,8 +236,14 @@ pub fn region_drag(part: Part, low: f32, high: f32, dx: f32, w: f32) -> (f32, f3
 }
 
 /// A band's region over a frequency display: a wash, its edges and a dashed line at `level`.
-pub fn region_shape(sh: Shape, low: f32, high: f32, level: f32, color: Color, selected: bool, [w, h]: [f32; 2]) -> Shape {
-    let (lo, hi) = (freq_x(low, w), freq_x(high, w));
+pub fn region_shape(sh: Shape, low: f32, high: f32, level: f32, color: Color, selected: bool, size: [f32; 2]) -> Shape {
+    region_shape_in(FreqView::FULL, sh, low, high, level, color, selected, size)
+}
+
+/// [`region_shape`] on a display showing `v`.
+#[allow(clippy::too_many_arguments)]
+pub fn region_shape_in(v: FreqView, sh: Shape, low: f32, high: f32, level: f32, color: Color, selected: bool, [w, h]: [f32; 2]) -> Shape {
+    let (lo, hi) = (v.x(low, w), v.x(high, w));
     let mut sh = sh
         .rect([lo, 0.0, hi - lo, h], color.alpha(if selected { 0.13 } else { 0.06 }))
         .rect([lo - 1.0, 0.0, 2.0, h], color.alpha(if selected { 0.9 } else { 0.5 }))
@@ -242,16 +258,27 @@ pub fn region_shape(sh: Shape, low: f32, high: f32, level: f32, color: Color, se
 
 /// Bars from a display's 0 dB line showing a gain change live, down or up, across a region.
 pub fn change_bars(s: &State, meter: usize, lo: f32, hi: f32, h: f32, color: Color) -> [El; 2] {
+    change_bars_in(s, meter, lo, hi, h, color, CHANGE_DB)
+}
+
+/// [`change_bars`] on a display showing ±`range` dB.
+pub fn change_bars_in(s: &State, meter: usize, lo: f32, hi: f32, h: f32, color: Color, range: f32) -> [El; 2] {
     use crate::kit::Axis;
     let half = h / 2.0;
+    let size = half * CHANGE_DB / range.max(0.1);
     let w = (hi - lo - 2.0).max(0.0);
-    let bar = |axis: Axis, live: &crate::kit::Level, top: f32| el().absolute(lo + 1.0, top).size(w, half).clip_rounded(0.0).child(el().absolute(0.0, 0.0).size(w, half).fill(color.alpha(0.45)).live_offset(&live.bind(axis, half)));
-    [bar(Axis::Down, &s.lives.fx_down[meter], half), bar(Axis::Vertical, &s.lives.fx_up[meter], 0.0)]
+    let bar = |axis: Axis, live: &crate::kit::Level, top: f32, inner: f32| el().absolute(lo + 1.0, top).size(w, half).clip_rounded(0.0).child(el().absolute(0.0, inner).size(w, size).fill(color.alpha(0.45)).live_offset(&live.bind(axis, size)));
+    [bar(Axis::Down, &s.lives.fx_down[meter], half, 0.0), bar(Axis::Vertical, &s.lives.fx_up[meter], 0.0, half - size)]
 }
 
 /// The y of a gain change on a display `h` tall showing ±[`CHANGE_DB`].
 pub fn change_y(db: f32, h: f32) -> f32 {
-    h / 2.0 - db.clamp(-CHANGE_DB, CHANGE_DB) / CHANGE_DB * (h / 2.0)
+    change_y_in(db, h, CHANGE_DB)
+}
+
+/// The y of a gain change on a display `h` tall showing ±`range` dB.
+pub fn change_y_in(db: f32, h: f32, range: f32) -> f32 {
+    h / 2.0 - db.clamp(-range, range) / range * (h / 2.0)
 }
 
 /// A switch, lit in `color` while on. Switches share a width so a column of them lines up.
@@ -390,14 +417,17 @@ pub fn editor(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: 
         .center_y()
         .child(text(name).font(NAME).color(if bypass { FAINT() } else { TEXT() }))
         .children(bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
+        .child(super::fxchrome::head(s, owner, slot))
         .child(bar)
         .child(full_screen_button(s.fx_full));
     let m = super::modulation::modulation(s, owner, slot);
     let cards = match super::modulation::selected(s, m) {
-        Some(i) => super::modulation::panel(s, owner, slot, i),
+        _ if s.fx_chrome.instances => super::instances::panel(s, (owner, slot)),
+        Some(i) => super::modflow::panels(s, owner, slot, i),
         None => cards,
     };
-    col().grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(super::modulation::tabs(s, owner, slot)).child(cards)
+    let flow = super::modflow::overlay(s, owner, slot);
+    col().key(super::modflow::HOST).grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(super::modulation::tabs(s, owner, slot)).child(cards).children(flow)
 }
 
 /// The modulation of the effect being drawn, so its dials can show what moves them.
@@ -406,6 +436,11 @@ pub struct ModView {
     pub slot: usize,
     pub m: daw_core::modulation::Modulation,
     pub live: [f32; 2 * daw_core::modulation::SOURCES],
+    /// The parameters MIDI controllers move, and the one waiting for a controller.
+    pub midi: Vec<(u16, daw_core::midimap::Control)>,
+    pub learning: Option<u16>,
+    /// Each modulation target drawn so far as a dial, and its dial's key.
+    pub drawn: Vec<(daw_core::modulation::ModTarget, String)>,
 }
 
 thread_local! {
@@ -418,6 +453,11 @@ pub fn with_modulation<T>(view: ModView, f: impl FnOnce() -> T) -> T {
     let out = f();
     MODS.with(|m| *m.borrow_mut() = None);
     out
+}
+
+/// The effect being drawn, while [`with_modulation`] draws it.
+fn drawn() -> Option<(Option<TrackId>, usize)> {
+    MODS.with(|v| v.borrow().as_ref().map(|v| (v.owner, v.slot)))
 }
 
 /// Where each slot moving `target` takes it, as (colour, amount, live offset) in normalised units.
@@ -434,6 +474,33 @@ pub(crate) fn rings(owner: Option<TrackId>, slot: usize, target: daw_core::modul
                 Some((super::modulation::color(&src.kind), sl.amount, sl.amount * live, src.kind.bipolar()))
             })
             .collect()
+    })
+}
+
+fn note_drawn(owner: Option<TrackId>, slot: usize, t: daw_core::modulation::ModTarget, key: &str) {
+    MODS.with(|v| {
+        if let Some(v) = v.borrow_mut().as_mut().filter(|v| v.owner == owner && v.slot == slot) {
+            v.drawn.push((t, key.to_string()));
+        }
+    })
+}
+
+/// The key of the dial drawn for modulation target `t` of the effect being drawn.
+pub fn drawn_key(t: daw_core::modulation::ModTarget) -> Option<String> {
+    MODS.with(|v| v.borrow().as_ref()?.drawn.iter().find(|(d, _)| *d == t).map(|(_, k)| k.clone()))
+}
+
+/// A dot on a dial whose parameter a MIDI controller moves, or is waiting for one.
+fn midi_badge(owner: Option<TrackId>, slot: usize, param: u16) -> Option<El> {
+    MODS.with(|v| {
+        let v = v.borrow();
+        let v = v.as_ref().filter(|v| v.owner == owner && v.slot == slot)?;
+        let mapped = v.midi.iter().find(|(p, _)| *p == param).map(|(_, c)| c.label());
+        let learning = v.learning == Some(param);
+        (learning || mapped.is_some()).then(|| {
+            let help = if learning { "Waiting for a MIDI controller".to_string() } else { format!("MIDI: {}", mapped.unwrap_or_default()) };
+            el().absolute(DIAL_W - 12.0, 4.0).size(6.0, 6.0).radius(3.0).fill(if learning { AMBER() } else { VIOLET() }).help(help)
+        })
     })
 }
 
@@ -483,12 +550,16 @@ pub fn well(key: &str, h: f32) -> El {
 
 /// A band of an EQ or a multiband: the switches every band has.
 pub trait Banded: Copy + Default {
+    /// The part a preset of one band holds.
+    const PART: daw_core::preset::Part;
     fn on(&mut self) -> &mut bool;
     fn solo(&mut self) -> &mut bool;
     fn placement(&mut self) -> &mut Placement;
 }
 
 impl Banded for EqBand {
+    const PART: daw_core::preset::Part = daw_core::preset::Part::EqBand;
+
     fn on(&mut self) -> &mut bool {
         &mut self.on
     }
@@ -503,6 +574,8 @@ impl Banded for EqBand {
 }
 
 impl Banded for fx::SatBand {
+    const PART: daw_core::preset::Part = daw_core::preset::Part::SaturationBand;
+
     fn on(&mut self) -> &mut bool {
         &mut self.on
     }
@@ -517,6 +590,8 @@ impl Banded for fx::SatBand {
 }
 
 impl Banded for DynBand {
+    const PART: daw_core::preset::Part = daw_core::preset::Part::MultibandBand;
+
     fn on(&mut self) -> &mut bool {
         &mut self.on
     }
@@ -579,6 +654,7 @@ pub fn band_head<B: Banded>(prefix: &str, i: usize, band: B, act: impl Fn(&mut S
         .child(crate::kit::dot(if on { c } else { GHOST() }, 7.0))
         .child(text(format!("BAND {}", i + 1)).font(TINY).color(if on { c } else { FAINT() }).px(2.0))
         .child(el().grow(1.0))
+        .children(drawn().map(|(owner, slot)| super::fxchrome::part_button(owner, slot, B::PART, i)))
         .child(small(switch(&format!("{prefix}-band-on"), if on { "On" } else { "Off" }, on, c, "Enable band (E)", 50.0)).on_press(move |s: &mut State| a(s, "toggle")))
         .child(small(switch(&format!("{prefix}-band-solo"), "S", solo, AMBER(), "Solo: hear only this band (S)", 38.0)).on_press(move |s: &mut State| b(s, "solo")))
         .child(small(action(&format!("{prefix}-band-del"), "✕", "Delete band (Delete)", 24.0)).on_press(move |s: &mut State| d(s, "delete")));
@@ -602,11 +678,84 @@ pub fn band_menu<B: Banded>(menu: PopupMenu, band: B) -> PopupMenu {
 }
 
 pub fn freq_x(f: f32, w: f32) -> f32 {
-    (f / WATCH_LOW).ln() / (WATCH_HIGH / WATCH_LOW).ln() * w
+    FreqView::FULL.x(f, w)
 }
 
 pub fn x_freq(x: f32, w: f32) -> f32 {
-    WATCH_LOW * (WATCH_HIGH / WATCH_LOW).powf((x / w.max(1.0)).clamp(0.0, 1.0))
+    FreqView::FULL.f(x, w)
+}
+
+/// The stretch of the frequency axis a display shows: the whole range, or zoomed in on part
+/// of it and panned along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FreqView {
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl Default for FreqView {
+    fn default() -> Self {
+        FreqView::FULL
+    }
+}
+
+impl FreqView {
+    pub const FULL: FreqView = FreqView { lo: WATCH_LOW, hi: WATCH_HIGH };
+    /// The narrowest it zooms to, in octaves.
+    pub const MIN_OCTAVES: f32 = 1.0;
+
+    /// Where `f` falls across a display `w` wide.
+    pub fn x(self, f: f32, w: f32) -> f32 {
+        (f / self.lo).ln() / (self.hi / self.lo).ln() * w
+    }
+
+    /// The frequency at `x` across a display `w` wide.
+    pub fn f(self, x: f32, w: f32) -> f32 {
+        self.lo * (self.hi / self.lo).powf((x / w.max(1.0)).clamp(0.0, 1.0))
+    }
+
+    /// `f` moved by `dx` across a display `w` wide.
+    pub fn shift(self, f: f32, dx: f32, w: f32) -> f32 {
+        self.f(self.x(f, w) + dx, w)
+    }
+
+    pub fn octaves(self) -> f32 {
+        (self.hi / self.lo).log2()
+    }
+
+    pub fn is_full(self) -> bool {
+        self == FreqView::FULL
+    }
+
+    /// The part of the whole range it shows, from 0 to 1 at each end.
+    pub fn span(self) -> [f32; 2] {
+        let full = FreqView::FULL;
+        [full.x(self.lo, 1.0), full.x(self.hi, 1.0)]
+    }
+
+    /// `octaves` wide with `f` at `at` (0 to 1) across, kept within the whole range.
+    pub fn around(f: f32, at: f32, octaves: f32) -> FreqView {
+        let full = FreqView::FULL.octaves();
+        let span = octaves.clamp(Self::MIN_OCTAVES, full);
+        if span >= full - 1e-3 {
+            return FreqView::FULL;
+        }
+        let lo = (f.clamp(WATCH_LOW, WATCH_HIGH).log2() - at.clamp(0.0, 1.0) * span).clamp(WATCH_LOW.log2(), WATCH_HIGH.log2() - span);
+        FreqView { lo: lo.exp2().max(WATCH_LOW), hi: (lo + span).exp2().min(WATCH_HIGH) }
+    }
+
+    /// Zoomed in by `factor` (above 1) or out (below 1) about `x` across a display `w` wide,
+    /// which keeps its frequency.
+    pub fn zoomed(self, x: f32, w: f32, factor: f32) -> FreqView {
+        let at = (x / w.max(1.0)).clamp(0.0, 1.0);
+        FreqView::around(self.f(x, w), at, self.octaves() / factor.max(1e-3))
+    }
+
+    /// Slid by `dx` across a display `w` wide, kept within the whole range.
+    pub fn panned(self, dx: f32, w: f32) -> FreqView {
+        let octaves = self.octaves();
+        FreqView::around(self.lo * (-dx / w.max(1.0) * octaves).exp2(), 0.0, octaves)
+    }
 }
 
 pub fn band_color(i: usize) -> Color {
@@ -700,8 +849,14 @@ pub fn set_analyser(a: &mut daw_engine::AnalyserSettings, id: &str) {
 
 /// The frequency and gain grid, its labels, and the live spectrum of the effect's output.
 pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers: Vec<El>) -> El {
+    display_in(s, key, size, FreqView::FULL, db, step, layers)
+}
+
+/// [`display`] showing the part `v` of the frequency axis.
+pub fn display_in(s: &State, key: &str, size: [f32; 2], v: FreqView, db: f32, step: f32, layers: Vec<El>) -> El {
     let [w, h] = size;
-    let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits());
+    s.lives.fx_span.set(v.span());
+    let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits(), v.lo.to_bits(), v.hi.to_bits());
     let curve = |lives: &[rune_ui::Live<[f32; 4]>], shader: &'static std::thread::LocalKey<ShaderSpec>| {
         let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
         el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(shader.with(|s| s.clone())).uniforms(uniforms))
@@ -717,30 +872,108 @@ pub fn display(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, layers:
         .clip_rounded(10.0)
         .fill(WELL().alpha(0.9))
         .border(1.0, fg(0.06))
-        .child(memo(format!("{key}-grid"), version, || canvas(grid(w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
+        .child(memo(format!("{key}-grid"), version, || canvas(grid(v, w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
         .children(pre.into_iter().chain(spectrum).chain(side))
-        .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(w, h, db, step))))
+        .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(v, w, h, db, step))))
         .children(layers)
 }
 
+/// A display's grid and labels with only the spectrum of what drives the effect's detector
+/// behind them: its side chain key when `keyed`, else its own input.
+pub fn display_key(s: &State, key: &str, size: [f32; 2], db: f32, step: f32, keyed: bool, layers: Vec<El>) -> El {
+    let [w, h] = size;
+    let v = FreqView::FULL;
+    s.lives.fx_span.set(v.span());
+    let version = (w.to_bits(), h.to_bits(), db.to_bits(), step.to_bits(), v.lo.to_bits(), v.hi.to_bits());
+    el().key(key)
+        .w_full()
+        .h(h)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .fill(WELL().alpha(0.9))
+        .border(1.0, fg(0.06))
+        .child(memo(format!("{key}-grid"), version, || canvas(grid(v, w, h, db, step).view_box(w, h)).absolute(0.0, 0.0).size(w, h)))
+        .child(spectrum_layer(if keyed { &s.lives.fx_key } else { &s.lives.fx_pre }, Tint::Key, size))
+        .child(memo(format!("{key}-scale"), version, || el().absolute(0.0, 0.0).size(w, h).children(scale(v, w, h, db, step))))
+        .children(layers)
+}
+
+/// The colours a spectrum is drawn in besides the effect's output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tint {
+    Key,
+    /// Another track's or effect's sound, compared with this one's.
+    Other,
+    /// Where this one's and the other's crowd the same frequencies.
+    Collide,
+}
+
+thread_local! {
+    static SPECTRUM_OTHER: ShaderSpec = ShaderSpec::new(tinted([1.0, 0.62, 0.62], [1.0, 0.72, 0.70]));
+    static SPECTRUM_COLLIDE: ShaderSpec = ShaderSpec::new(tinted([0.78, 0.08, 0.10], [0.92, 0.12, 0.14]));
+}
+
+/// A live spectrum filling a display `size`, in `tint`.
+pub fn spectrum_layer(lives: &[rune_ui::Live<[f32; 4]>], tint: Tint, [w, h]: [f32; 2]) -> El {
+    let spec = match tint {
+        Tint::Key => SPECTRUM_KEY.with(|s| s.clone()),
+        Tint::Other => SPECTRUM_OTHER.with(|s| s.clone()),
+        Tint::Collide => SPECTRUM_COLLIDE.with(|s| s.clone()),
+    };
+    let uniforms = lives.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
+    el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(spec).uniforms(uniforms))
+}
+
+/// How tall the strip along a display's bottom that zooms its frequency axis is.
+pub const ZOOM_H: f32 = 14.0;
+
+/// The strip along the bottom of a display, over its frequency labels, that zooms the axis:
+/// drag up to zoom in on where it was pressed and down to zoom out, left and right to slide
+/// along, and double click to see the whole range again. `top` is where the strip starts.
+pub fn zoom_strip(owner: Option<TrackId>, slot: usize, [w, top]: [f32; 2]) -> El {
+    el().key("fx-zoom")
+        .absolute(0.0, top)
+        .size(w, ZOOM_H)
+        .cursor(Cursor::ResizeEw)
+        .help("Drag up or down to zoom the frequencies, left or right to slide along · double click for all of them")
+        .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| zoom_drag(s, d, owner, slot))
+}
+
+fn zoom_drag(s: &mut State, d: &Drag, owner: Option<TrackId>, slot: usize) {
+    let Some(id) = s.chain(owner).get(slot).map(|f| f.id) else { return };
+    match d.phase {
+        Phase::Down if crate::kit::double(d.clicks) => {
+            s.fx_view.set_view((owner, id), FreqView::FULL);
+            s.fx_view.zoom_from = None;
+        }
+        Phase::Down => s.fx_view.zoom_from = Some(s.fx_view.view(owner, id)),
+        Phase::Move => {
+            let Some(from) = s.fx_view.zoom_from else { return };
+            let v = from.zoomed(d.start_x, d.w, (-d.dy * 0.012).exp()).panned(d.dx, d.w);
+            s.fx_view.set_view((owner, id), v);
+        }
+        Phase::Up => s.fx_view.zoom_from = None,
+    }
+}
+
 /// The lines of a display's grid: each frequency, and every `step` dB up to `db` either side.
-fn grid(w: f32, h: f32, db: f32, step: f32) -> Shape {
-    let y = |v: f32| h / 2.0 - v / db * (h / 2.0);
+fn grid(v: FreqView, w: f32, h: f32, db: f32, step: f32) -> Shape {
+    let y = |g: f32| h / 2.0 - g / db * (h / 2.0);
     let mut grid = Shape::new();
     for decade in [10.0f32, 100.0, 1000.0, 10_000.0] {
         for m in 1..10 {
             let f = decade * m as f32;
-            if (WATCH_LOW..=WATCH_HIGH).contains(&f) {
-                grid = grid.rect([freq_x(f, w), 0.0, 1.0, h], fg(if m == 1 { 0.07 } else { 0.03 }));
+            if (v.lo..=v.hi).contains(&f) {
+                grid = grid.rect([v.x(f, w), 0.0, 1.0, h], fg(if m == 1 { 0.07 } else { 0.03 }));
             }
         }
     }
-    let mut v = step;
-    while v < db {
-        for g in [v, -v] {
+    let mut g = step;
+    while g < db {
+        for g in [g, -g] {
             grid = grid.rect([0.0, y(g), w, 1.0], fg(0.035));
         }
-        v += step;
+        g += step;
     }
     if step.is_finite() {
         grid = grid.rect([0.0, h / 2.0, w, 1.0], fg(0.09));
@@ -749,14 +982,15 @@ fn grid(w: f32, h: f32, db: f32, step: f32) -> Shape {
 }
 
 /// The labels of a display's grid lines.
-fn scale(w: f32, h: f32, db: f32, step: f32) -> Vec<El> {
+fn scale(view: FreqView, w: f32, h: f32, db: f32, step: f32) -> Vec<El> {
     let y = |v: f32| h / 2.0 - v / db * (h / 2.0);
     let mut labels = Vec::new();
+    let each: &[u32] = if view.octaves() < 4.0 { &[1, 2, 3, 4, 5, 6, 7, 8, 9] } else { &[1, 2, 5] };
     for decade in [10.0f32, 100.0, 1000.0, 10_000.0] {
-        for m in [1, 2, 5] {
+        for &m in each {
             let f = decade * m as f32;
-            if f > WATCH_LOW && f <= WATCH_HIGH {
-                labels.push(text(hz_label(f)).font(SCALE).color(GHOST()).absolute(freq_x(f, w) + 3.0, h - 12.0));
+            if f > view.lo && f <= view.hi {
+                labels.push(text(hz_label(f)).font(SCALE).color(GHOST()).absolute(view.x(f, w) + 3.0, h - 12.0));
             }
         }
     }
@@ -823,6 +1057,9 @@ pub fn short_label(name: &'static str) -> &'static str {
 pub fn mod_dial(key: String, p: Param, value: f32, label: &'static str, color: Color, target: Option<(Option<TrackId>, usize, daw_core::modulation::ModTarget)>, set: impl Fn(&mut State, f32, Gesture) + Clone + 'static) -> El {
     let norm = p.normalise(value);
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
+    if let Some((o, sl, t)) = target {
+        note_drawn(o, sl, t, &key);
+    }
     let rings = target.map(|(o, sl, t)| rings(o, sl, t)).unwrap_or_default();
     let mut sh = arc_in(norm, p.min < 0.0 && p.max > 0.0, color, if rings.is_empty() { 13.0 } else { 10.5 });
     for &(c, amount, live, bipolar) in &rings {
@@ -833,12 +1070,21 @@ pub fn mod_dial(key: String, p: Param, value: f32, label: &'static str, color: C
         let set = set.clone();
         move |s: &mut State, v: f64, g: Gesture| set(s, p.denormalise(v as f32), g)
     };
-    let face = crate::kit::dial_face(name, sh, p.format(value)).w(DIAL_W);
+    let param = target.and_then(|(o, sl, t)| match t {
+        daw_core::modulation::ModTarget::Param(i) => Some((o, sl, i)),
+        _ => None,
+    });
+    let badge = param.and_then(|(o, sl, i)| midi_badge(o, sl, i));
+    let face = crate::kit::dial_face(name, sh, p.format(value)).w(DIAL_W).children(badge);
     let wheel = set_norm.clone();
     let dial = crate::kit::drag_number(&key, norm as f64, range, face, name, set_norm).on_wheel(move |s: &mut State, e: WheelEvent, _| {
         wheel(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);
         true
     });
+    let dial = match param {
+        Some((o, sl, i)) => crate::midilearn::on_dial(dial, o, sl, i as usize),
+        None => dial,
+    };
     match target {
         Some((owner, slot, t)) => dial.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, _, _| super::modulation::connect(s, owner, slot, *d, t)),
         None => dial,
@@ -972,6 +1218,28 @@ fn key_button(s: &State, id: TrackId, slot: usize) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zoomed_view_keeps_the_frequency_under_the_pointer_and_stays_in_range() {
+        let w = 1000.0;
+        let full = FreqView::FULL;
+        assert!((full.f(full.x(1234.0, w), w) - 1234.0).abs() < 0.5);
+        let at = full.x(1000.0, w);
+        let v = full.zoomed(at, w, 4.0);
+        assert!((v.octaves() - full.octaves() / 4.0).abs() < 1e-3);
+        assert!((v.x(1000.0, w) - at).abs() < 0.5, "1 kHz stays under the pointer");
+        assert!((v.x(v.f(321.0, w), w) - 321.0).abs() < 0.5, "x and f undo each other");
+        let edge = full.zoomed(0.0, w, 4.0);
+        assert!((edge.lo - full.lo).abs() < 1e-3, "zooming at the left edge keeps the bottom");
+        let slid = v.panned(-w, w);
+        assert!(slid.hi > v.hi && (slid.octaves() - v.octaves()).abs() < 1e-3, "dragging left slides up the range");
+        assert!(slid.panned(-100.0 * w, w).hi <= WATCH_HIGH + 1e-2, "and stops at the top");
+        assert_eq!(v.zoomed(at, w, 1e-6), FreqView::FULL, "zooming far out shows it all");
+        assert!(full.zoomed(at, w, 1000.0).octaves() >= FreqView::MIN_OCTAVES - 1e-4);
+        let [a, b] = v.span();
+        assert!(a > 0.0 && b < 1.0 && b > a);
+        assert!((region_drag_in(v, Part::Body, 500.0, 2000.0, 0.0, w).0 - 500.0).abs() < 0.5);
+    }
 
     #[test]
     fn regions_widen_about_their_middle_and_slide_whole() {

@@ -114,13 +114,17 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
     let face = crate::kit::dial_face(label, sh, p.format(value)).w(58.0);
     let wheel_put = put.clone();
     let set = move |s: &mut State, v: f64, g: Gesture| s.change_synth(id, label, g, |x| put(x, p.denormalise(v as f32)));
-    crate::kit::drag_number(&format!("syn-{}-{target}", id.key()), norm as f64, range, face, label, set)
+    let dial = crate::kit::drag_number(&format!("syn-{}-{target}", id.key()), norm as f64, range, face, label, set)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| {
             let to = (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0);
             s.change_synth(id, label, Gesture::Step, |x| wheel_put(x, p.denormalise(to)));
             true
         })
-        .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, target))
+        .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, target));
+    match syn.target(target) {
+        Some(daw_core::synthesiser::Target::Param(i)) => crate::midilearn::on_dial(dial, Some(id.track), id.slot, i),
+        _ => dial,
+    }
 }
 
 fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32; 3], color: Color, set: impl Fn(&mut State, i32, Gesture) + 'static) -> El {

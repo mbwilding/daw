@@ -388,25 +388,32 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
 
 ### In progress (FabFilter follow ups)
-- [ ] FX presets for every built-in effect: user presets saved per person on disk, factory presets for each effect, a shared browser in each editor's header, loading as one undoable `SetFx`.
-- [ ] Partial presets on the same store: an EQ, multiband or saturation band, a modulation source, the delay's tap pattern.
-- [ ] Lock the mix while loading presets (delay, reverb, saturation, compressor and the rest with a mix), and the limiter's output and ceiling.
-- [ ] A/B compare on every built-in: two states per slot, switch and copy either way, the other state personal.
-- [ ] Instance list for every built-in kind (generalising `views/eqinstances.rs`), with curve overlays on the EQ and multiband.
-- [ ] MIDI learn for built-in effect and instrument parameters: learn and forget from a dial's menu, minimum, maximum and invert per mapping, stored as this machine's state, no undo step per message. A `midi_learn` MCP tool.
-- [ ] Modulation editor: a source flow view showing what each source moves, hiding and auto collapsing sources, auditioning a follower's side chain (generalising saturation's band audition).
-- [ ] EQ: multi-select of bands (Ctrl click and a rectangle) moved, scaled and deleted together.
-- [ ] Horizontal zoom and pan on the shared frequency axis, used by the EQ, multiband and reverb.
-- [ ] EQ collision display: where this track masks or is masked by another in the same frequencies.
-- [ ] EQ: show another track's or another EQ's spectrum behind the curve, and saved reference spectra (personal).
-- [ ] EQ: edit another EQ's bands from the instance list, and Spectrum Grab after hovering, not only while frozen.
-- [ ] Multiband: display range of ±3, 6, 12 or 30 dB, and Alt drag of a band's output keeping the other of mid or side.
-- [ ] Compressor: the side chain key's spectrum behind the side chain EQ.
-- [ ] Input and output pan on the compressor, gate and de-esser.
-- [ ] Limiter: the output line and peak labels in the scrolling display, readings coloured against the target, Alt drag of gain moving the ceiling the other way, the ceiling in dBTP with true peak on, and a compact view.
-- [ ] Reverb: an output meter in the editor, and freeze while the button is held.
+- [x] FX presets for every built-in effect: user presets saved per person on disk, factory presets for each effect, a shared browser in each editor's header, loading as one undoable `SetFx`.
+- [x] Partial presets on the same store: an EQ, multiband or saturation band, a modulation source, the delay's tap pattern.
+- [x] Lock the mix while loading presets (delay, reverb, saturation, compressor and the rest with a mix), and the limiter's output and ceiling.
+- [x] A/B compare on every built-in: two states per slot, switch and copy either way, the other state personal.
+- [x] Instance list for every built-in kind (generalising `views/eqinstances.rs`), with curve overlays on the EQ and multiband.
+- [x] MIDI learn for built-in effect and instrument parameters: learn and forget from a dial's menu, minimum, maximum and invert per mapping, stored as this machine's state, no undo step per message. A `midi_learn` MCP tool.
+- [x] Modulation editor: a source flow view showing what each source moves, hiding and auto collapsing sources, auditioning a follower's side chain (generalising saturation's band audition).
+- [x] EQ: multi-select of bands (Ctrl click and a rectangle) moved, scaled and deleted together.
+- [x] Horizontal zoom and pan on the shared frequency axis, used by the EQ, multiband and reverb.
+- [x] EQ collision display: where this track masks or is masked by another in the same frequencies.
+- [x] EQ: show another track's or another EQ's spectrum behind the curve, and saved reference spectra (personal).
+- [x] EQ: edit another EQ's bands from the instance list, and Spectrum Grab after hovering, not only while frozen.
+- [x] Multiband: display range of ±3, 6, 12 or 30 dB, and Alt drag of a band's output keeping the other of mid or side.
+- [x] Compressor: the side chain key's spectrum behind the side chain EQ.
+- [x] Input and output pan on the compressor, gate and de-esser.
+- [x] Limiter: the output line and peak labels in the scrolling display, readings coloured against the target, Alt drag of gain moving the ceiling the other way, the ceiling in dBTP with true peak on, and a compact view.
+- [x] Reverb: an output meter in the editor, and freeze while the button is held.
 
 ### Next
+- [ ] Follow ups from the FabFilter pass:
+  - a controller moving a Synthesiser parameter rebuilds the graph every frame it moves; give instrument settings the light path built-in effects take;
+  - the Synthesiser's dials take MIDI learn from their right-click menu but show no mapped dot;
+  - dropping a modulation source on the multiband's display finds the band on the unzoomed scale;
+  - undoing an A/B switch restores the settings but not which side shows;
+  - a "save as default" preset per effect;
+  - an engine test for the EQ's compare tap (the offline engine drops the tap consumers).
 - [ ] Open every new and changed editor in the app and check its layout and behaviour by eye: the Synthesiser (wavetable editor, clips and recording, arpeggiator, matrix) and every FabFilter style effect. Nothing from the last two passes has been looked at in the window yet.
 - [ ] Mixer parity with Reaper, at least. Read Reaper's user guide on the mixer, track controls, routing and the track I/O window, and check every one of our mixers (the mixer view, the track headers and the synth's mixer) against it. Known gaps so far:
   - phase (polarity) flip per track, and per send;

@@ -15,6 +15,7 @@ use rune_ui::{Cursor, Drag, El, ElementShader, Shape, ShaderSpec, ShaderUniforms
 thread_local! {
     static INPUT: ShaderSpec = ShaderSpec::new(include_str!("spectrum.wgsl"));
     static REDUCTION: ShaderSpec = ShaderSpec::new(include_str!("reduction.wgsl"));
+    static OUTPUT: ShaderSpec = ShaderSpec::new(include_str!("output.wgsl"));
 }
 
 /// The quietest level the transfer curve shows.
@@ -159,6 +160,15 @@ fn history_apply(b: &mut Builtin, _: u8, _: [f32; 2], [_, dy]: [f32; 2], [_, h]:
     }
 }
 
+/// As [`history_apply`], the limiter's ceiling moving the other way, as Alt does.
+fn history_apply_linked(b: &mut Builtin, h: u8, from: [f32; 2], by: [f32; 2], size: [f32; 2], fine: bool) {
+    let start = *b;
+    history_apply(b, h, from, by, size, fine);
+    if let (Builtin::Limiter(l), Builtin::Limiter(was)) = (b, start) {
+        super::limiter::link_ceiling(l, &was);
+    }
+}
+
 fn history(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
     history_in(s, b, owner, slot, "fx-display", s.lives.fx_size.get()[0].max(120.0))
 }
@@ -170,6 +180,7 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
         Builtin::Limiter(l) => Some(l.meter.display),
         _ => None,
     });
+    s.lives.set_history_size([w, h]);
     let input = s.lives.fx_history.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
     let reduction = s.lives.fx_reduction.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l));
     let mut grid = Shape::new();
@@ -184,15 +195,29 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
     let at = if line < 20.0 { line + 5.0 } else { line - 19.0 };
     labels.push(super::fxkit::tag(format!("{name} {:.1} dB", corner(b)).replace('-', "−"), AMBER_TEXT(), 6.0, at));
     labels.push(super::fxkit::tag(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB"), GHOST(), 6.0, h - 19.0));
+    let layer = |spec: &'static std::thread::LocalKey<ShaderSpec>, u: ShaderUniforms| el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(spec.with(|s| s.clone())).uniforms(u));
+    let output = match b {
+        Builtin::Limiter(l) => {
+            s.lives.fx_lift.set(if l.unity { l.gain_db } else { 0.0 });
+            Some(layer(&OUTPUT, s.lives.fx_output.iter().fold(ShaderUniforms::new(), |u, l| u.live_vec4(l))))
+        }
+        _ => None,
+    };
+    let peaks = output.is_some().then(|| s.lives.fx_labels.iter().map(|(at, live)| super::limiter::peak_label(at, live)));
     well(key, h)
         .grow(1.0)
         .min_w(0.0)
-        .child(el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(INPUT.with(|s| s.clone())).uniforms(input)))
-        .child(el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(REDUCTION.with(|s| s.clone())).uniforms(reduction)))
+        .child(layer(&INPUT, input))
+        .children(output)
+        .child(layer(&REDUCTION, reduction))
         .child(canvas(grid.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
         .children(labels)
+        .children(peaks.into_iter().flatten())
         .cursor(Cursor::ResizeNs)
-        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Threshold", history_hit, history_apply))
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            let apply = if tx.mods().alt { history_apply_linked } else { history_apply };
+            grab(s, d, tx, owner, slot, "Threshold", history_hit, apply)
+        })
         .mod_drops(owner, slot, level_target)
 }
 
@@ -202,8 +227,7 @@ fn level_target(b: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<usize> {
     super::fxkit::param_named(b, threshold).or_else(|| super::fxkit::param_named(b, "Gain"))
 }
 
-fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
-    let h = super::fxkit::display_h(s);
+fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, h: f32) -> El {
     s.lives.fx_graph.set([h, lowest(b), pre_gain(b)]);
     let dot = el().absolute(-4.5, -4.5).size(9.0, 9.0).radius(4.5).fill(TEXT()).border(1.5, CYAN()).live_offset(&s.lives.fx_dot);
     well("fx-transfer", h)
@@ -258,7 +282,7 @@ fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<Tra
             .chain(max.into_iter().flatten())
             .chain([timing, side_card(b, c.side, owner, slot, COMPRESSOR_EXTRA), knob_group("Detector", owner, slot, b, [9, 10, 11])])
             .chain(side_bands(b, owner, slot))
-            .chain([knob_group("Gain", owner, slot, b, [13, 5, COMPRESSOR_MORE + 1, 12, 15, COMPRESSOR_MORE]), colour]),
+            .chain([knob_group("Gain", owner, slot, b, [13, 5, COMPRESSOR_MORE + 1, 12, 15, COMPRESSOR_MORE, COMPRESSOR_MORE + 2, COMPRESSOR_MORE + 3]), colour]),
     );
     (top, cards)
 }
@@ -417,7 +441,7 @@ fn side_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> Opt
     let w = (h * 1.8).floor();
     let layers = vec![canvas(side_shape(side, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
     Some(
-        super::fxkit::display(s, "side-eq", [w, h], SIDE_DB, 12.0, layers)
+        super::fxkit::display_key(s, "side-eq", [w, h], SIDE_DB, 12.0, s.chain(owner).get(slot).is_some_and(|f| f.sidechain.is_some()), layers)
             .w(w)
             .help(SIDE_HINT)
             .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
@@ -443,7 +467,7 @@ fn gate_controls(s: &State, b: &Builtin, g: &Gate, owner: Option<TrackId>, slot:
         ]
         .into_iter()
         .chain(side_bands(b, owner, slot))
-        .chain([knob_group("Gain", owner, slot, b, [12, 11, GATE_MORE + 4, 13])]),
+        .chain([knob_group("Gain", owner, slot, b, [12, 11, GATE_MORE + 4, 13, GATE_MORE + 5, GATE_MORE + 6])]),
     );
     (top, cards)
 }
@@ -457,11 +481,13 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         Builtin::Gate(_) => "Drag the curve across for the threshold, up and down for the range · scroll for the threshold, Ctrl for the range",
         _ => "Drag the curve across for gain, up and down for the ceiling · scroll for gain, Ctrl for the ceiling",
     };
-    let curve = transfer_view(s, b, owner, slot).help(tip).on_wheel(move |s: &mut State, e: WheelEvent, _| {
+    let compact = matches!(b, Builtin::Limiter(_)) && s.limiter_compact;
+    let h = if compact { super::fxkit::display_h(s).min(super::limiter::COMPACT_H) } else { super::fxkit::display_h(s) };
+    let curve = transfer_view(s, b, owner, slot, h).help(tip).on_wheel(move |s: &mut State, e: WheelEvent, _| {
         super::fxkit::wheel_param(s, owner, slot, if super::fxkit::second(e.mods) { second_param } else { 0 }, &e);
         true
     });
-    let top = row().gap(12.0).child(curve).child(history(s, b, owner, slot)).children(side_view(s, b, owner, slot));
+    let top = row().gap(12.0).child(curve).children((!compact).then(|| history(s, b, owner, slot))).children(side_view(s, b, owner, slot));
     let (strip, cards) = match b {
         Builtin::Compressor(c) => compressor_controls(s, b, c, owner, slot),
         Builtin::Gate(g) => gate_controls(s, b, g, owner, slot),
@@ -525,5 +551,15 @@ mod tests {
         transfer_apply(&mut l, 0, [0.0; 2], [-H / 8.0, 0.0], [H, H], false);
         let Builtin::Limiter(l) = l else { panic!() };
         assert!((l.gain_db - 6.0).abs() < 1e-3, "moving the corner left lifts the gain: {}", l.gain_db);
+    }
+
+    #[test]
+    fn alt_dragging_the_limiter_history_links_the_ceiling() {
+        let start = Builtin::new("Limiter").unwrap();
+        let mut b = start;
+        history_apply_linked(&mut b, 1, [0.0; 2], [0.0, H / 10.0], [H, H], false);
+        let (Builtin::Limiter(l), Builtin::Limiter(was)) = (b, start) else { panic!() };
+        assert!((l.gain_db - was.gain_db - HISTORY_DB / 10.0).abs() < 1e-3, "{}", l.gain_db);
+        assert!((l.ceiling_db - (was.ceiling_db - HISTORY_DB / 10.0)).abs() < 1e-3, "{}", l.ceiling_db);
     }
 }

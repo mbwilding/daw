@@ -475,7 +475,8 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         return col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(super::instrument::view(s, at, f, i));
     }
     s.lives.fx_graph.set([0.0, -60.0, 0.0]);
-    let view = super::fxkit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out };
+    let learning = s.midi.learning.filter(|t| t.owner == owner && t.fx == f.id).map(|t| t.param);
+    let view = super::fxkit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out, midi: s.midi_maps_of(owner, f.id), learning, drawn: Vec::new() };
     let body = super::fxkit::with_modulation(view, || match &f.builtin {
         None => {
             let title = row()

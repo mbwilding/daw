@@ -3,7 +3,7 @@
 //! range, drag its edges to resize, right-click to compress or expand, scroll to widen it, and
 //! hold Alt to listen to it.
 
-use super::fxkit::{self, CHANGE_DB, Part, band_act, band_act_label, band_color, band_head, band_menu, bar, change, change_bars, change_y, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, picker, read, region_drag, region_hit, region_shape, second, switches, toggle, unlisten, x_freq};
+use super::fxkit::{self, FreqView, Part, band_act, band_act_label, band_color, band_head, band_menu, bar, change, change_bars_in, change_y_in, controls, editor, group, knob_group, listen, listening, phase_pickers, picker, read, region_drag_in, region_hit_in, region_shape_in, second, switches, toggle, unlisten};
 use super::fxkit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
@@ -41,15 +41,15 @@ pub struct MbGrab {
     listen: Option<bool>,
 }
 
-fn hit(m: &Multiband, selected: Option<usize>, x: f32, w: f32) -> Option<(usize, Part)> {
-    let under = |i: usize, b: &DynBand| region_hit(b.low, b.high, x, w).map(|p| (i, p));
+fn hit(m: &Multiband, v: FreqView, selected: Option<usize>, x: f32, w: f32) -> Option<(usize, Part)> {
+    let under = |i: usize, b: &DynBand| region_hit_in(v, b.low, b.high, x, w).map(|p| (i, p));
     selected.and_then(|i| m.bands.get(i).filter(|b| b.used).and_then(|b| under(i, b))).or_else(|| m.bands.iter().enumerate().filter(|(_, b)| b.used).find_map(|(i, b)| under(i, b)))
 }
 
 /// The threshold of the band a modulation source is dropped on.
 pub(super) fn threshold_target(b: &Builtin, [x, _]: [f32; 2], [w, _]: [f32; 2]) -> Option<usize> {
     let Builtin::Multiband(m) = b else { return None };
-    let (i, _) = hit(m, None, x, w)?;
+    let (i, _) = hit(m, FreqView::FULL, None, x, w)?;
     fxkit::param_named(b, &format!("Band {} Threshold", i + 1))
 }
 
@@ -61,9 +61,10 @@ fn sweep(f: f32) -> (f32, f32) {
 fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     let Some(m) = read::<Multiband>(s, owner, slot) else { return };
     let (w, h) = (d.w, d.h);
+    let (v, range) = (super::fxview::view_at(s, owner, slot), s.fx_view.mb_range);
     match d.phase {
         Phase::Down if tx.mods().alt => {
-            let (band, sweeping) = match hit(&m, s.mb_band, d.x, w) {
+            let (band, sweeping) = match hit(&m, v, s.mb_band, d.x, w) {
                 Some((i, _)) => (i, false),
                 None => match m.bands.iter().position(|b| !b.used) {
                     Some(k) => (k, true),
@@ -74,7 +75,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             if !sweeping {
                 s.mb_band = Some(band);
             }
-            let (lo, hi) = sweep(x_freq(d.x, w));
+            let (lo, hi) = sweep(v.f(d.x, w));
             listen(s, owner, slot, |b| {
                 let Builtin::Multiband(m) = b else { return };
                 m.bands.iter_mut().for_each(|b| b.solo = false);
@@ -86,7 +87,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         }
         Phase::Move if s.mb_grab.is_some_and(|g| g.listen == Some(true)) => {
             let Some(g) = s.mb_grab else { return };
-            let (lo, hi) = sweep(x_freq(d.x, w));
+            let (lo, hi) = sweep(v.f(d.x, w));
             listen(s, owner, slot, |b| {
                 if let Builtin::Multiband(m) = b {
                     (m.bands[g.band].low, m.bands[g.band].high) = (lo, hi);
@@ -100,7 +101,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         }
         Phase::Down => {
             s.mb_grab = None;
-            match (hit(&m, s.mb_band, d.x, w), crate::kit::double(d.clicks)) {
+            match (hit(&m, v, s.mb_band, d.x, w), crate::kit::double(d.clicks)) {
                 (Some((i, _)), true) => act(s, owner, slot, i, "toggle"),
                 (Some((i, part)), _) => {
                     let b = m.bands[i];
@@ -110,7 +111,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 }
                 (None, true) => {
                     let mut next = m;
-                    let Some(i) = next.add(x_freq(d.x, w)) else { return };
+                    let Some(i) = next.add(v.f(d.x, w)) else { return };
                     let b = next.bands[i];
                     s.mb_band = Some(i);
                     s.mb_grab = Some(MbGrab { band: i, part: Part::Body, low: b.low, high: b.high, range: b.range_db, listen: None });
@@ -122,14 +123,14 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         Phase::Move => {
             let Some(g) = s.mb_grab else { return };
             change::<Multiband>(s, owner, slot, "Move band", Gesture::Update, |m| {
-                let (lo, hi) = region_drag(g.part, g.low, g.high, d.dx, w);
+                let (lo, hi) = region_drag_in(v, g.part, g.low, g.high, d.dx, w);
                 match g.part {
                     Part::Low => m.move_edge(g.band, false, lo),
                     Part::High => m.move_edge(g.band, true, hi),
                     Part::Body => {
                         let b = &mut m.bands[g.band];
                         (b.low, b.high) = (lo, hi);
-                        b.range_db = (g.range - d.dy / (h / 2.0) * CHANGE_DB).clamp(-48.0, 24.0);
+                        b.range_db = (g.range - d.dy / (h / 2.0) * range).clamp(-48.0, 24.0);
                     }
                 }
             });
@@ -201,10 +202,10 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
     });
 }
 
-fn regions(m: &Multiband, selected: Option<usize>, w: f32, h: f32) -> Shape {
+fn regions(m: &Multiband, v: FreqView, range: f32, selected: Option<usize>, w: f32, h: f32) -> Shape {
     m.bands.iter().enumerate().filter(|(_, b)| b.used).fold(Shape::new(), |sh, (i, b)| {
         let c = if b.on && !b.mute { band_color(i) } else { GHOST() };
-        region_shape(sh, b.low, b.high, change_y(b.range_db, h), c, selected == Some(i), [w, h])
+        region_shape_in(v, sh, b.low, b.high, change_y_in(b.range_db, h, range), c, selected == Some(i), [w, h])
     })
 }
 
@@ -222,7 +223,7 @@ fn mb_bar(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
     let oversampling = matches!(m.phase, MbPhase::Crossover | MbPhase::Dynamic)
         .then(|| picker("mb-oversampling", &Oversampling::ALL, Oversampling::name, m.oversampling, None, move |s: &mut State, v| change::<Multiband>(s, owner, slot, "Oversampling", Gesture::Step, |m| m.oversampling = v)));
     let analyser = fxkit::analyser_menu(s, m.keyed());
-    bar(phase.into_iter().chain([slope]).chain(oversampling).chain([analyser]), owner.filter(|_| m.keyed()).map(|id| fxkit::key_inline(s, id, slot)))
+    bar(phase.into_iter().chain([slope]).chain(oversampling).chain([analyser, super::mblevel::range_picker(s)]), owner.filter(|_| m.keyed()).map(|id| fxkit::key_inline(s, id, slot)))
 }
 
 fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El {
@@ -257,14 +258,14 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
     let head = band_head("mb", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), edges, [switches(modes)]);
     let at = |k: usize| PARAMS * i + k;
     let more = |k: usize| MORE + MB_BAND_MORE_PARAMS * i + k;
-    let band_dials = [0, 1, 8].map(at).into_iter().chain([more(0)]);
+    let level = super::mblevel::level_dial(owner, slot, &b, i, [at(8), more(0)], c);
     let listen: &[usize] = if band.free { &[9, 10, 11] } else { &[9] };
     let audition = toggle("mb-audition", "Audition", band.audition, AMBER(), "Hear what the band's detector hears", move |s: &mut State| act(s, owner, slot, i, "audition"));
     let detector = group("Detector", std::iter::once(rune_ui::col().gap(6.0).child(free).child(audition)).chain(fxkit::knobs_in(owner, slot, &b, listen.iter().map(|&k| at(k)), c)));
     let knobs = |title: &str, ks: &mut dyn Iterator<Item = usize>| group(title, fxkit::knobs_in(owner, slot, &b, ks, c));
     controls([
         head,
-        knobs("Band", &mut band_dials.into_iter()),
+        group("Band", fxkit::knobs_in(owner, slot, &b, [at(0), at(1)], c).into_iter().chain([level]).chain(fxkit::knobs_in(owner, slot, &b, [more(0)], c))),
         knobs("Dynamics", &mut [2, 3, 4, 7].map(at).into_iter()),
         knobs("Timing", &mut [at(5), at(6), more(1)].into_iter()),
         detector,
@@ -272,11 +273,12 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> 
     ])
 }
 
-const HINT: &str = "Double-click to add a band · drag it to move and set its range, its edges to resize · scroll to widen, Ctrl for threshold, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click to compress or expand · Tab picks a band, arrows move it";
+const HINT: &str = "Double-click to add a band · drag it to move and set its range, its edges to resize · drag the frequency scale to zoom · scroll to widen, Ctrl for threshold, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click to compress or expand · Tab picks a band, arrows move it";
 
 fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(m) = read::<Multiband>(s, owner, slot) else { return false };
-    let Some((i, _)) = hit(&m, s.mb_band, e.x, s.lives.fx_size.get()[0]) else { return false };
+    let v = super::fxview::view_at(s, owner, slot);
+    let Some((i, _)) = hit(&m, v, s.mb_band, e.x, s.lives.fx_size.get()[0]) else { return false };
     s.mb_band = Some(i);
     let fine = e.mods.shift;
     let k = if fine { 0.01 } else { 0.05 };
@@ -342,9 +344,18 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
     let [w, _] = s.lives.fx_size.get();
     let h = fxkit::display_h(s);
     let selected = s.mb_band.filter(|&i| m.bands[i].used);
-    let mut layers: Vec<El> = m.bands.iter().enumerate().filter(|(_, b)| b.used && b.on).flat_map(|(i, b)| change_bars(s, i, freq_x(b.low, w), freq_x(b.high, w), h, band_color(i))).collect();
-    layers.push(canvas(regions(m, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h));
-    let shown = display(s, "fx-display", [w, h], CHANGE_DB, 6.0, layers)
+    let (v, range) = (super::fxview::view_at(s, owner, slot), s.fx_view.mb_range);
+    let mut layers: Vec<El> = m.bands.iter().enumerate().filter(|(_, b)| b.used && b.on).flat_map(|(i, b)| change_bars_in(s, i, v.x(b.low, w), v.x(b.high, w), h, band_color(i), range)).collect();
+    layers.push(canvas(regions(m, v, range, selected, w, h).view_box(w, h)).absolute(0.0, 0.0).size(w, h));
+    layers.extend(super::instances::overlays(s, (owner, slot), v, w, h, range));
+    layers.push(fxkit::zoom_strip(owner, slot, [w, h - fxkit::ZOOM_H]));
+    let step = match range as u32 {
+        3 => 1.0,
+        6 => 2.0,
+        12 => 3.0,
+        _ => 6.0,
+    };
+    let shown = fxkit::display_in(s, "fx-display", [w, h], v, range, step, layers)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
         .mod_drops(owner, slot, threshold_target)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
@@ -353,13 +364,13 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
         .help(HINT)
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let Some(m) = read::<Multiband>(s, owner, slot) else { return };
-            if let Some((i, _)) = hit(&m, s.mb_band, p.x, p.w) {
+            if let Some((i, _)) = hit(&m, super::fxview::view_at(s, owner, slot), s.mb_band, p.x, p.w) {
                 s.mb_band = Some(i);
                 band_menu_at(s, tx, p.window(), owner, slot, i);
             }
         })
         .cursor(s.mb_grab.map(|g| g.part.cursor(true)).or(s.hovered("multiband")).unwrap_or(Cursor::Default));
-    let shown = crate::cursor::hover(shown, "multiband", move |s, p| read::<Multiband>(s, owner, slot).and_then(|m| hit(&m, s.mb_band, p.x, p.w)).map_or(Cursor::Default, |(_, part)| part.cursor(false)));
+    let shown = crate::cursor::hover(shown, "multiband", move |s, p| read::<Multiband>(s, owner, slot).and_then(|m| hit(&m, super::fxview::view_at(s, owner, slot), s.mb_band, p.x, p.w)).map_or(Cursor::Default, |(_, part)| part.cursor(false)));
     editor(s, owner, slot, shown, mb_bar(s, owner, slot, m), band_panel(s, owner, slot, m))
 }
 

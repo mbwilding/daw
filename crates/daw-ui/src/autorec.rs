@@ -59,24 +59,36 @@ impl Recorder {
     pub fn moved(&mut self, p: &mut Project, edit: &Edit, held: bool, secs: f64) -> bool {
         let mut wrote = false;
         for (id, target, value) in targets(p, edit) {
-            let Some(mode) = p.track(id).map(|t| t.auto_mode) else { continue };
-            if mode == Mode::Read {
-                continue;
-            }
-            let pass = match self.passes.iter().position(|q| q.track == id && q.target == target) {
-                Some(i) => &mut self.passes[i],
-                None => {
-                    self.start(p, id, target);
-                    self.passes.push(Pass { track: id, target, value, held, latched: mode != Mode::Touch, last: None });
-                    self.passes.last_mut().expect("just pushed")
-                }
-            };
-            pass.value = value;
-            pass.held = held;
-            write(p, pass, secs);
-            wrote = true;
+            wrote |= self.moved_to(p, id, target, value, held, secs);
         }
         wrote
+    }
+
+    /// One control of track `id` moved to `value`: start or carry on its pass, if the track writes.
+    pub fn moved_to(&mut self, p: &mut Project, id: TrackId, target: Target, value: f64, held: bool, secs: f64) -> bool {
+        let Some(mode) = p.track(id).map(|t| t.auto_mode) else { return false };
+        if mode == Mode::Read {
+            return false;
+        }
+        let pass = match self.passes.iter().position(|q| q.track == id && q.target == target) {
+            Some(i) => &mut self.passes[i],
+            None => {
+                self.start(p, id, target);
+                self.passes.push(Pass { track: id, target, value, held, latched: mode != Mode::Touch, last: None });
+                self.passes.last_mut().expect("just pushed")
+            }
+        };
+        pass.value = value;
+        pass.held = held;
+        write(p, pass, secs);
+        true
+    }
+
+    /// A control of track `id` was let go of: touch stops writing it.
+    pub fn release(&mut self, id: TrackId, target: Target) {
+        for q in self.passes.iter_mut().filter(|q| q.track == id && q.target == target) {
+            q.held = false;
+        }
     }
 
     /// Keep the passes that write on their own going, and start write mode's volume and pan.

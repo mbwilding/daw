@@ -74,6 +74,15 @@ pub struct Settings {
     /// The tempo track shows under the ruler.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_tempo: bool,
+    /// Effect editors draw no lines from a modulation source to what it moves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_mod_flow: bool,
+    /// Opening a modulation source leaves the others open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_mod_open: bool,
+    /// Effect editors list only the modulation sources played by hand: XY pads and sliders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_mod_sources: bool,
     /// How Save As was last set.
     #[serde(default)]
     pub save_as: SaveAsSettings,
@@ -115,6 +124,9 @@ pub struct Settings {
     /// What dragging does with keys held, as "place:keys" to an action, in place of the defaults.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mouse: std::collections::BTreeMap<String, String>,
+    /// What loading a built-in effect's preset leaves as it is.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_locks: crate::preset::Locks,
 }
 
 /// How much blur and glow the window draws.

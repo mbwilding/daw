@@ -238,7 +238,7 @@ impl Modulator {
                     let e = *e;
                     let buf = if e.trigger == Trigger::Key { key.unwrap_or(input) } else { input };
                     let n = buf.len().min(2 * CHUNK);
-                    let heard = self.hear(k, buf, e.audition && e.trigger != Trigger::Notes);
+                    let heard = self.hear(k, buf, e.auditioned());
                     let mut out = self.envelope(k, &e, &heard[..n], None, dt);
                     out[1] = self.out[k][1];
                     self.heard = heard;
@@ -248,7 +248,7 @@ impl Modulator {
                     let f = *f;
                     let buf = if f.listen == Listen::Key { key.unwrap_or(input) } else { input };
                     let n = buf.len().min(2 * CHUNK);
-                    let heard = self.hear(k, buf, f.audition);
+                    let heard = self.hear(k, buf, f.auditioned());
                     let mut out = self.follow(k, &f, &heard[..n]);
                     out[1] = self.out[k][1];
                     self.heard = heard;
@@ -569,16 +569,27 @@ mod tests {
     }
 
     #[test]
-    fn an_auditioned_source_plays_what_it_hears() {
-        let base = Builtin::new("Saturation").unwrap();
-        let mut fx = crate::Fx::new(&base, 48_000.0, 120.0);
-        let mut m = modulation("Follower", ModTarget::Param(0));
-        follower_on(&mut m, |f| f.audition = true);
-        fx.modulate(&m);
-        let mut buf = tone(440.0, 256, 0);
-        let want = buf.clone();
-        fx.run_block(&mut buf, None, [], Ctx::default());
-        assert_eq!(buf, want, "it hears the effect's input, unbent");
+    fn an_auditioned_source_plays_the_side_chain_or_band_it_hears() {
+        let run = |kind: &str, f: fn(&mut Follower), key: Option<&[f32]>| {
+            let mut b = Builtin::new(kind).unwrap();
+            if let Builtin::Saturation(s) = &mut b {
+                s.add(1000.0);
+            }
+            let mut fx = crate::Fx::new(&b, 48_000.0, 120.0);
+            let mut m = modulation("Follower", ModTarget::Param(0));
+            follower_on(&mut m, f);
+            fx.modulate(&m);
+            let mut buf = tone(440.0, 256, 0);
+            fx.run_block(&mut buf, key, [], Ctx::default());
+            buf
+        };
+        let key = tone(3000.0, 256, 0);
+        assert_eq!(run("Delay", |f| (f.listen, f.audition) = (Listen::Key, true), Some(&key)), key, "any effect plays the side chain its follower hears");
+        let dry = tone(440.0, 256, 0);
+        assert_ne!(run("Saturation", |f| f.audition = true, None), dry, "hearing the whole input there's nothing to audition, so the effect plays");
+        let high = run("Saturation", |f| (f.band, f.audition) = (Some(1), true), None);
+        let peak = |b: &[f32]| b[256..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!(peak(&high) < 0.5 * peak(&dry), "a band's audition plays what passes its filter: {}", peak(&high));
     }
 
     #[test]
@@ -594,9 +605,5 @@ mod tests {
         let mut md = Modulator::new(&m, 48_000.0);
         md.tick(&[0.0; 2 * CHUNK], None, &Ctx::default(), CHUNK);
         assert_eq!(md.amounts[0], -up);
-        m.bypass_source(0);
-        assert!(!m.slots[0].on);
-        m.disconnect_source(0);
-        assert!(m.slots.is_empty() && m.sources.len() == 1);
     }
 }

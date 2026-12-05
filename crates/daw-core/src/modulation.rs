@@ -183,6 +183,13 @@ pub struct Envelope {
     pub audition: bool,
 }
 
+impl Envelope {
+    /// Whether it plays what it hears: only when that's other than the effect's whole input.
+    pub fn auditioned(&self) -> bool {
+        self.audition && (self.trigger == Trigger::Key || (self.trigger == Trigger::Input && self.band.is_some()))
+    }
+}
+
 impl Default for Envelope {
     fn default() -> Self {
         Envelope { trigger: Trigger::Input, threshold_db: -24.0, delay_ms: 0.0, attack_ms: 10.0, decay_ms: 200.0, sustain: 0.5, hold_ms: 0.0, release_ms: 300.0, attack_curve: 0.0, decay_curve: -0.5, release_curve: -0.5, neutral: false, band: None, audition: false }
@@ -223,6 +230,13 @@ pub struct Follower {
     /// Play what it hears in place of the effect's output, to set it up by ear.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audition: bool,
+}
+
+impl Follower {
+    /// Whether it plays what it hears: only when that's other than the effect's whole input.
+    pub fn auditioned(&self) -> bool {
+        self.audition && (self.listen == Listen::Key || self.band.is_some())
+    }
 }
 
 impl Default for Follower {
@@ -463,6 +477,39 @@ impl SourceKind {
     }
 }
 
+/// The most bands an effect splits the sound into for sources to hear one of.
+pub const BANDS: usize = crate::fx::SAT_BANDS;
+const _: () = assert!(crate::fx::MB_BANDS <= BANDS);
+
+/// The bands of an effect a source can listen to one of, low to high: each one's index and the
+/// edges of its part of the sound. None for an effect that doesn't split the sound.
+pub fn bands(b: &crate::fx::Builtin) -> ([(usize, f32, f32); BANDS], usize) {
+    use crate::fx::Builtin;
+    let mut out = [(0, 0.0, f32::INFINITY); BANDS];
+    match b {
+        Builtin::Saturation(s) => s.spans(),
+        Builtin::Multiband(m) => {
+            let mut on = [(0, 0.0, 0.0); BANDS];
+            let mut n = 0;
+            for (i, b) in m.bands.iter().enumerate().filter(|(_, b)| b.used && b.on) {
+                on[n] = (i, b.low.min(b.high), b.high.max(b.low));
+                n += 1;
+            }
+            on[..n].sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+            let mut k = 0;
+            for &(i, lo, hi) in &on[..n] {
+                let lo = if k > 0 { lo.max(out[k - 1].2) } else { lo };
+                if hi > lo * 1.01 {
+                    out[k] = (i, lo, hi);
+                    k += 1;
+                }
+            }
+            (out, k)
+        }
+        _ => (out, 0),
+    }
+}
+
 /// An envelope curve, as a parameter.
 pub fn curve_param() -> Param {
     CURVE_PARAM
@@ -619,6 +666,22 @@ mod tests {
         m.connect(1, 1, ModTarget::Param(0));
         let text = crate::yaml::to_string(&m).unwrap();
         assert_eq!(serde_yaml_ng::from_str::<Modulation>(&text).unwrap(), m);
+    }
+
+    #[test]
+    fn sources_hear_the_bands_of_any_effect_that_splits_the_sound() {
+        let mut mb = crate::fx::Multiband::default();
+        for (low, high) in [(800.0, 3000.0), (100.0, 1000.0)] {
+            let i = mb.add(1000.0).unwrap();
+            (mb.bands[i].low, mb.bands[i].high) = (low, high);
+        }
+        let (spans, n) = bands(&crate::fx::Builtin::Multiband(mb));
+        assert_eq!(n, 2);
+        assert_eq!((spans[0].1, spans[0].2, spans[1].1, spans[1].2), (100.0, 1000.0, 1000.0, 3000.0), "low to high with the overlap trimmed");
+        assert_eq!(bands(&crate::fx::Builtin::new("Delay").unwrap()).1, 0);
+        let f = Follower { audition: true, ..Follower::default() };
+        assert!(!f.auditioned(), "the whole input is nothing to audition");
+        assert!(Follower { listen: Listen::Key, ..f }.auditioned() && Follower { band: Some(1), ..f }.auditioned());
     }
 
     #[test]

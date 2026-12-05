@@ -56,17 +56,16 @@ pub struct State {
     pub eq_clipboard: Option<daw_core::fx::EqBand>,
     /// The EQ shows a piano along the bottom of its display.
     pub eq_piano: bool,
-    /// The EQ editor shows every EQ in the project in place of the band's controls.
-    pub eq_instances: bool,
-    /// Other EQs whose curves are laid over the open one's: each one's track (none for the
-    /// master) and slot.
-    pub eq_compare: Vec<(Option<TrackId>, usize)>,
+    /// The effect editors' presets, A/B states and instance list: this person's own.
+    pub fx_chrome: crate::presets::Chrome,
     /// The frozen spectrum's peaks to grab on the EQ: frequency, height and Q.
     pub grab_peaks: Vec<[f32; 3]>,
     /// How many bands an EQ match from the editor adds at most.
     pub eq_match_bands: usize,
     /// What the effect editors' analyser shows and how it measures: this person's own.
     pub analyser: daw_engine::AnalyserSettings,
+    /// What this person sees of the effect displays: zoom, picked EQ bands, comparisons.
+    pub fx_view: crate::views::fxview::FxView,
     /// The effect editor fills the screen.
     pub fx_full: bool,
     /// A MIDI item being drawn in a track's empty space: its track, and where the drag began
@@ -84,6 +83,12 @@ pub struct State {
     pub mod_step: Option<usize>,
     /// The focused effect's modulation sources' outputs, two to a source.
     pub mod_out: [f32; 2 * daw_core::modulation::SOURCES],
+    /// More modulation sources shown open beside `mod_tab`, while sources don't collapse on their own.
+    pub mod_more: Vec<usize>,
+    /// The modulation source under the pointer, whose flow to its targets shows.
+    pub mod_hover: Option<usize>,
+    /// MIDI controllers being learned and moving parameters.
+    pub midi: crate::midilearn::MidiLearn,
     pub mb_band: Option<usize>,
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub sat_band: Option<usize>,
@@ -128,6 +133,10 @@ pub struct State {
     pub reverb_range: usize,
     /// The reverb display shows a keyboard and moves bands from note to note.
     pub reverb_piano: bool,
+    /// When the reverb's freeze button was let go of, and whether it had been held down.
+    pub reverb_freeze_held: Option<(std::time::Instant, bool)>,
+    /// The limiter editor leaves out its scrolling display.
+    pub limiter_compact: bool,
     pub delay_tap: Option<usize>,
     pub delay_filter: Option<usize>,
     pub delay_grab: Option<crate::views::delay::DelayGrab>,
@@ -327,11 +336,11 @@ impl State {
             eq_sketch: None,
             eq_clipboard: None,
             analyser: Default::default(),
+            fx_view: Default::default(),
             eq_match_bands: crate::eqmatch::MOST,
             grab_peaks: Vec::new(),
-            eq_instances: false,
+            fx_chrome: Default::default(),
             eq_piano: false,
-            eq_compare: Vec::new(),
             fx_full: false,
             picked: Default::default(),
             mix_from: Vec::new(),
@@ -341,6 +350,9 @@ impl State {
             fx_listen: None,
             mod_tab: None,
             mod_step: None,
+            mod_more: Vec::new(),
+            mod_hover: None,
+            midi: Default::default(),
             mod_out: [0.0; 2 * daw_core::modulation::SOURCES],
             mb_band: None,
             mb_grab: None,
@@ -370,6 +382,8 @@ impl State {
             reverb_grab: None,
             reverb_range: 1,
             reverb_piano: false,
+            reverb_freeze_held: None,
+            limiter_compact: false,
             delay_tap: None,
             delay_filter: None,
             delay_grab: None,
@@ -837,6 +851,7 @@ impl State {
     }
 
     pub fn undo(&mut self) {
+        self.settle_midi(f64::INFINITY);
         if let Some(label) = self.history.undo(&mut self.project) {
             self.notice = Some(format!("Undid {label}"));
             self.after_history();
@@ -1182,6 +1197,7 @@ pub(crate) fn boot(s: &mut State, wake: Waker) {
         s.settings = Settings::load(&path);
         s.settings_loaded = true;
     }
+    s.fx_chrome.store = crate::presets::Chrome::find_store();
     let mut engine = Engine::start(&s.project, &s.settings.audio, wake.clone());
     s.live = engine.live();
     if let Some(path) = crate::plugins::catalog_path() {
@@ -1233,8 +1249,12 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let before = (s.notice.is_some(), s.notice_id, s.notice_running);
     s.midi_triggers(tx);
     s.clip_record_tick();
+    let midi = s.midi_poll(t);
+    if s.midi.moving() {
+        tx.animated();
+    }
     let asked = crate::mcp::answer(s, tx);
-    let rebuild = tick(s, t) | asked;
+    let rebuild = tick(s, t) | asked | midi;
     if before != (s.notice.is_some(), s.notice_id, s.notice_running) {
         tx.animated();
     }
@@ -1268,6 +1288,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         rebuild = true;
     }
     let watch = s.watch_target();
+    let (wanted, other) = (views::fxview::analyser_wanted(s), views::fxview::other_target(s));
     let Some(engine) = s.engine.as_mut() else {
         s.lane_seen = lane;
         s.lives.place_playhead(&s.project, s.cursor, s.bars);
@@ -1317,7 +1338,8 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     copy_feed(&mut feed, engine.feed());
     let analysis = engine.analysis().clone();
     engine.watch(watch);
-    engine.set_analyser(s.analyser);
+    engine.set_analyser(wanted);
+    engine.watch_other(other);
     let (changes, n_changes) = engine.changes();
     let modulated = watch.is_some_and(|(track, slot)| {
         let chain = match track {
@@ -1339,6 +1361,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         rebuild = true;
     }
     let watched_input = engine.watched_input();
+    let watched_output = engine.watched_output();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
         for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {
@@ -1381,12 +1404,14 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if s.settings.ambient {
         s.lives.set_pulse(&s.project, secs, feed.playing);
     }
+    s.lives.apply_output(watched_output, dt);
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
     match watch {
         Some(_) => s.lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),
         None => s.lives.apply_watch_more(&[], &[]),
     }
-    let grabbing = s.analyser.freeze && s.analyser.post && watch.is_some();
+    rebuild |= views::fxview::tick(s, &analysis, other.is_some(), dt);
+    let grabbing = (s.analyser.freeze || s.fx_view.hover_grab) && s.analyser.post && watch.is_some();
     if grabbing || !s.grab_peaks.is_empty() {
         let peaks = if grabbing { crate::views::eq::peaks(&analysis.watch) } else { Vec::new() };
         if peaks != s.grab_peaks {
@@ -1603,11 +1628,16 @@ fn builtin_scene(s: &mut State, kind: &str) {
     s.add_fx(Some(id), kind);
     s.dock = Dock::Fx;
     s.fx_focus = Some(0);
+    if let Some(daw_core::fx::Builtin::Limiter(l)) = s.chain(Some(id)).first().and_then(|f| f.builtin) {
+        s.lives.fx_scroll.set(Some(l.meter.display));
+    }
     for k in 0..200 {
         let t = k as f32 / 20.0;
         let hit = (-(t.fract() * 6.0)).exp();
         let level = 0.03 + 0.9 * hit * (0.7 + 0.3 * (t * 0.7).sin());
         let change = -14.0 * hit.powf(0.6);
+        let out = level * daw_core::mix::db_to_gain(change);
+        s.lives.apply_output([out, out], 1.0 / 60.0);
         s.lives.apply_watch(Some((&[], &[change], level)));
     }
     if kind == "Limiter" {
@@ -1940,6 +1970,10 @@ pub fn run(options: Options) {
             }),
             ("fx-modulation-envelope", |s| mod_scene(s, 1)),
             ("fx-limiter", |s| builtin_scene(s, "Limiter")),
+            ("fx-limiter-compact", |s| {
+                builtin_scene(s, "Limiter");
+                s.limiter_compact = true;
+            }),
             ("fx-gate-side", |s| {
                 builtin_scene(s, "Gate");
                 let id = s.project.tracks[1].id;

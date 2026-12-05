@@ -11,6 +11,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+mod fxchrome;
+
 /// What a tool can reach beyond the state: the window's frame, when there is a window.
 pub struct Ctx<'a> {
     pub tx: Option<&'a mut rune_ui::Tx>,
@@ -54,7 +56,7 @@ pub fn all() -> &'static [Tool] {
 fn make() -> Vec<Tool> {
     vec![
         tool("get_state", "The project and app as they are now: tracks with their ids, items and effects, the master, transport, selection, view, undo and redo, and any notice. Pass project: true for the whole project as saved.", get_state),
-        tool("edit", "Change the project with one undoable edit. Batch several edits to undo them as one step. Track ids come from get_state; a new track's id must be unused (get_state gives next_id).", edit),
+        tool("edit", "Change the project with one undoable edit. Batch several edits to undo them as one step. Track ids come from get_state; a new track's id must be unused (get_state gives next_id). A built-in effect's settings change with SetFx, giving its whole chain; to load one of its presets use fx_preset, and to compare two states use fx_compare.", edit),
         tool("undo", "Undo the last change.", undo),
         tool("redo", "Redo the last undone change.", redo),
         tool("transport", "Play, pause, stop, record or seek, and set the loop range.", transport),
@@ -68,6 +70,8 @@ fn make() -> Vec<Tool> {
         tool("synth_clip_record", "Record notes played on MIDI inputs into one of a Synthesiser's clips, as its clip editor's Record does: start plays the clip from its start (arming the track if needed) and records; overdub goes round the clip's loop adding notes each pass, extend runs on past its end and lengthens it; keep puts what's recorded into the clip (one undo step), undo throws away what's recorded since the last keep, stop keeps it all and stops recording while the clip plays on. Answers the notes waiting or kept.", synth_clip_record),
         tool("eq_sketch", "Add bands to an EQ so its curve follows the points given, each [frequency in Hz, gain in dB], as if drawn across its display: bells between the lowest and highest frequency, and a shelf (or a cut, falling more than 18 dB) where the curve runs off below 40 Hz or above 12 kHz away from 0 dB. One undo step. Answers how many bands it added.", eq_sketch),
         tool("analyser", "See or change the effect editors' spectrum analyser, this person's own and not part of the project: whether it shows the open effect's input, output and side chain key, its range below 0 dB, resolution, how fast it falls, its tilt and freezing it (building up the most each band reaches). Set only what changes; answers every setting.", analyser),
+        tool("fx_display", "See or change how an effect's frequency display is zoomed (personal, not part of the project): show only a range of frequencies or all of them again, and the multiband display's range either side of 0 dB. Answers the zoom and range.", fxdisplay::fx_display),
+        tool("spectra", "See or change what the open EQ compares its sound with (personal, not part of the project): another track's or effect's spectrum behind the curve, where the two collide, Spectrum Grab after hovering, and saved reference spectra (save the spectrum now under a name, show, hide or delete one). Answers each setting, the saved spectra and what can be compared.", fxdisplay::spectra),
         tool("eq_match", "Shape a track like another, or like an audio file: render the track's sound up to an EQ in its chain and the reference track's sound (or decode the file), compare their average spectra, and add bells to that EQ that make up the difference in shape (not level), up to `bands` of them (8 when not given; fewer follow only the main shape, more the smallest differences). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
@@ -77,7 +81,7 @@ fn make() -> Vec<Tool> {
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool.", Builtin::KINDS.join(", ")), add_effect),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
-        tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx.", plugin_params),
+        tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx. A built-in's presets, whole or of one band, modulation source or the delay's taps, are loaded and saved with fx_preset; A/B compare is fx_compare.", plugin_params),
         tool("import_audio", "Add audio, video or image files to the project, on a track or on new tracks. A video's sound plays and its picture shows; an image shows for 5 seconds.", import_audio),
         tool("view", "Change what the window shows: screen, docked panel, selected track, focused effect, edit cursor and time selection.", view),
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
@@ -88,7 +92,11 @@ fn make() -> Vec<Tool> {
         tool("performance", "Where the audio engine's time goes since the last reading, as the Performance panel shows: its load and longest block (shares of each block's time), latency from the buffer and from plugins, dropouts and late reads, then each track and the master with its share of one core, the latency its effects add, how long it's held back to line up with other tracks, and each effect's share and latency. Times are in milliseconds.", performance),
         tool("headless", "Run the daw without its window, with the same project, engine and tools. Only call this when the user asks to work without the window: when no window is open the other tools say so, and the user should usually open daw instead. Optionally open a project.", headless),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
+        tool("midi_learn", "This machine's MIDI controllers mapped to built-in effect and instrument parameters, as right-clicking a dial and choosing Learn MIDI does: list them, set one (a controller to a parameter, each kept to one mapping, with the part of the parameter's range it covers and whether it's inverted), remove one, or learn (the next controller moved maps to the parameter). Mapped controllers move their parameters as dragging the dial does: shared with collaborators and written by automation, one undo step per movement. The mappings stay on this machine.", midi_learn),
     ]
+    .into_iter()
+    .chain(fxchrome::tools())
+    .collect()
 }
 
 pub fn call(s: &mut State, name: &str, args: Value, cx: &mut Ctx) -> Option<Result<Value, String>> {
@@ -98,6 +106,8 @@ pub fn call(s: &mut State, name: &str, args: Value, cx: &mut Ctx) -> Option<Resu
 
 #[derive(Deserialize, JsonSchema, Default)]
 pub struct Nothing {}
+
+mod fxdisplay;
 
 fn track(s: &State, id: Option<u64>) -> Result<Option<TrackId>, String> {
     id.map(|id| one_track(s, id)).transpose()
@@ -1752,4 +1762,104 @@ fn loudness(s: &mut State, a: LoudnessArgs, _: &mut Ctx) -> Result<Value, String
         "held": held,
         "reset": a.reset,
     }))
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiLearnAction {
+    #[default]
+    List,
+    /// Map `control` to the parameter, or change its mapping's range and inversion.
+    Set,
+    Remove,
+    /// Map the next controller moved to the parameter.
+    Learn,
+    /// Stop waiting for a controller.
+    Cancel,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct MidiLearnArgs {
+    #[serde(default)]
+    action: MidiLearnAction,
+    /// The track; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    /// The built-in effect's or instrument's slot in the chain, as get_state lists it.
+    #[serde(default)]
+    slot: Option<usize>,
+    /// The parameter's index or name, as plugin_params lists them.
+    #[serde(default)]
+    param: Option<ParamRef>,
+    /// The controller, channels from 0. Leave out to keep a mapping's controller.
+    #[serde(default)]
+    control: Option<daw_core::midimap::Control>,
+    /// Where the controller at its lowest puts the parameter, 0 to 1 of its range.
+    #[serde(default)]
+    min: Option<f32>,
+    /// Where the controller at its highest puts it, 0 to 1 of its range.
+    #[serde(default)]
+    max: Option<f32>,
+    /// The controller's lowest gives the maximum.
+    #[serde(default)]
+    invert: Option<bool>,
+}
+
+fn midi_target(s: &State, a: &MidiLearnArgs) -> Result<daw_core::midimap::MidiTarget, String> {
+    let owner = track(s, a.track)?;
+    let slot = a.slot.ok_or("give the effect's slot")?;
+    let f = s.chain(owner).get(slot).ok_or(format!("no effect in slot {slot}"))?;
+    let params = f.params();
+    if params.is_empty() {
+        return Err(format!("{} has no parameters a controller can move", f.name));
+    }
+    let param = match a.param.as_ref().ok_or("give the parameter")? {
+        ParamRef::Index(i) => (*i < params.len()).then_some(*i).ok_or(format!("{} has no parameter {i}", f.name))?,
+        ParamRef::Name(n) => params.iter().position(|p| p.name.eq_ignore_ascii_case(n)).ok_or(format!("{} has no parameter called {n}", f.name))?,
+    };
+    Ok(daw_core::midimap::MidiTarget { owner, fx: f.id, param: param as u16 })
+}
+
+fn midi_learn(s: &mut State, a: MidiLearnArgs, _: &mut Ctx) -> Result<Value, String> {
+    use daw_core::midimap::MidiMap;
+    match a.action {
+        MidiLearnAction::List => {}
+        MidiLearnAction::Cancel => s.start_learning(None),
+        MidiLearnAction::Learn => s.start_learning(Some(midi_target(s, &a)?)),
+        MidiLearnAction::Remove => s.try_edit("Forget MIDI", Edit::UnmapMidi { target: midi_target(s, &a)? }).map_err(|e| e.to_string())?,
+        MidiLearnAction::Set => {
+            let t = midi_target(s, &a)?;
+            let was = s.project.midi_map(t).copied();
+            let control = a.control.or(was.map(|m| m.control)).ok_or("give the controller to map")?;
+            let base = was.filter(|m| m.control == control).unwrap_or(MidiMap::new(t, control));
+            let map = MidiMap { min: a.min.unwrap_or(base.min), max: a.max.unwrap_or(base.max), invert: a.invert.unwrap_or(base.invert), ..base };
+            s.try_edit("Learn MIDI", Edit::MapMidi { map }).map_err(|e| e.to_string())?;
+        }
+    }
+    let p = &s.project;
+    let maps: Vec<Value> = p
+        .midi_maps
+        .iter()
+        .map(|m| {
+            let chain = p.chain_of(m.target.owner).unwrap_or_default();
+            let slot = chain.iter().position(|f| f.id == m.target.fx);
+            let found = p.target_param(m.target);
+            json!({
+                "track": m.target.owner.map(|t| t.0),
+                "track_name": m.target.owner.and_then(|t| p.track(t)).map(|t| t.name.as_str()),
+                "slot": slot,
+                "effect": slot.map(|k| chain[k].name.as_str()),
+                "param": m.target.param,
+                "param_name": found.map(|(_, q)| q.name),
+                "value": found.and_then(|(f, q)| Some(q.format(f.get_param(m.target.param as usize)?))),
+                "control": m.control,
+                "controller": m.control.label(),
+                "min": m.min,
+                "max": m.max,
+                "invert": m.invert,
+            })
+        })
+        .collect();
+    let learning = s.midi.learning.map(|t| json!({ "track": t.owner.map(|o| o.0), "fx": t.fx, "param": t.param }));
+    Ok(json!({ "mappings": maps, "learning": learning }))
 }

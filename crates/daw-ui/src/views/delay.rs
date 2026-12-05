@@ -563,7 +563,8 @@ fn taps_card(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin, d: &De
     let actions = col()
         .gap(5.0)
         .child(row().gap(5.0).child(act("even", "Even", "Space the taps evenly")).child(act("ramp", "Ramp up", "Even taps rising to the echo")).child(act("fall", "Ramp down", "Even taps falling to the echo")))
-        .child(row().gap(5.0).child(act("random", "Random", "Scatter the taps")).child(act("centre", "Centre", "Put every tap in the middle")).child(act("clear", "Clear", "Remove every tap")));
+        .child(row().gap(5.0).child(act("random", "Random", "Scatter the taps")).child(act("centre", "Centre", "Put every tap in the middle")).child(act("clear", "Clear", "Remove every tap")))
+        .child(row().gap(5.0).center_y().child(fxkit::hint("Tap patterns")).child(super::fxchrome::part_button(owner, slot, daw_core::preset::Part::DelayTaps, 0)));
     let chosen = s.delay_tap.filter(|&i| i < TAPS && d.taps[i].used);
     let Some(i) = chosen else {
         let main = toggle(&format!("delay-main-on-{slot}"), "Main echo", d.main_on, CYAN(), "Play the main echo at the delay time, beside the taps", move |s: &mut State| change::<Delay>(s, owner, slot, "Main echo", Gesture::Step, |d| d.main_on = !d.main_on));

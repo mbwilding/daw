@@ -161,6 +161,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("toggle-dock", "Bottom panel")).checked(!s.settings.hide_dock))
             .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
             .item(item("fx-full", "Full screen effect editor").checked(s.fx_full))
+            .item(item("limiter-compact", "Compact limiter editor").checked(s.limiter_compact))
+            .submenu("Modulation", super::modflow::menu(s, PopupMenu::new()))
             .separator()
             .submenu("Panels in windows", crate::windows::float_menu(s))
             .submenu("Layouts", crate::windows::menu(s))
@@ -348,6 +350,10 @@ pub enum Cmd {
     Ambient,
     /// Let the effect editor fill the screen, or bring it back.
     FxFull,
+    /// Show the limiter's editor without its scrolling display, or with it again.
+    LimiterCompact,
+    /// Turn a way of showing effects' modulation on or off.
+    ModView(super::modflow::Pref),
     Mouse(&'static str, &'static str, crate::mouse::Act),
     ScriptNew,
     ScriptPanelNew,
@@ -435,6 +441,8 @@ impl Cmd {
             "snap" => Cmd::Snap,
             "ambient" => Cmd::Ambient,
             "fx-full" => Cmd::FxFull,
+            "limiter-compact" => Cmd::LimiterCompact,
+            m if super::modflow::Pref::parse(m).is_some() => Cmd::ModView(super::modflow::Pref::parse(m)?),
             "effects-auto" => Cmd::Effects(daw_core::settings::Effects::Auto),
             "effects-full" => Cmd::Effects(daw_core::settings::Effects::Full),
             "effects-low" => Cmd::Effects(daw_core::settings::Effects::Low),
@@ -599,6 +607,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.fx_full = !s.fx_full;
             return Ran::Ui(Ui::FullScreen(s.fx_full));
         }
+        Cmd::LimiterCompact => s.limiter_compact = !s.limiter_compact,
+        Cmd::ModView(p) => super::modflow::toggle(s, p),
         Cmd::Layout(i) => return Ran::Ui(Ui::Layout(i)),
         Cmd::LayoutSave => return Ran::Ui(Ui::LayoutSave),
         Cmd::LayoutReset => return Ran::Ui(Ui::LayoutReset),
@@ -986,6 +996,10 @@ mod tests {
         assert!(s.fx_full);
         assert_eq!(run(&mut s, Cmd::FxFull), Ran::Ui(Ui::FullScreen(false)));
         assert!(!s.fx_full);
+        run(&mut s, Cmd::parse("limiter-compact").unwrap());
+        assert!(s.limiter_compact);
+        run(&mut s, Cmd::LimiterCompact);
+        assert!(!s.limiter_compact);
     }
 
     #[test]

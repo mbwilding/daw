@@ -213,6 +213,31 @@ mod tests {
     }
 
     #[test]
+    fn the_midi_learn_tool_maps_effect_and_instrument_parameters() {
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id;
+        s.add_instrument(id, "Synthesiser");
+        s.add_fx(Some(id), "Compressor");
+        let (err, text) = call(&mut s, "midi_learn", json!({ "action": "set", "track": id.0, "slot": 1, "param": "threshold", "control": { "cc": { "channel": 0, "number": 74 } }, "min": 0.2 }));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "midi_learn", json!({ "action": "set", "track": id.0, "slot": 0, "param": 0, "control": { "pitch_bend": { "channel": 1 } }, "invert": true }));
+        assert!(!err, "{text}");
+        let listed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(listed["mappings"].as_array().unwrap().len(), 2, "{text}");
+        assert_eq!(listed["mappings"][0]["param_name"], "Threshold");
+        assert_eq!(listed["mappings"][0]["min"], 0.2f32 as f64);
+        assert!(s.midi_messages([[0xE1, 0, 0]], 0.0), "pitch bend moves the synthesiser");
+        assert!(s.midi_messages([[0xB0, 74, 127]], 0.0), "the controller moves the compressor");
+        let (err, _) = call(&mut s, "midi_learn", json!({ "action": "remove", "track": id.0, "slot": 1, "param": "Threshold" }));
+        assert!(!err);
+        assert_eq!(s.project.midi_maps.len(), 1);
+        assert!(call(&mut s, "midi_learn", json!({ "action": "set", "track": id.0, "slot": 1, "param": "Nope", "control": { "pressure": { "channel": 0 } } })).0);
+        assert!(!call(&mut s, "midi_learn", json!({ "action": "learn", "track": id.0, "slot": 1, "param": 1 })).0);
+        assert!(s.midi.learning.is_some());
+    }
+
+    #[test]
     fn the_wavetable_tool_draws_a_table_the_oscillator_plays() {
         let mut s = State::new();
         let dir = std::env::temp_dir().join(format!("daw-wt-{}", std::process::id()));

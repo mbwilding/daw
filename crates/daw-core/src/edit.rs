@@ -78,6 +78,13 @@ pub enum Edit {
     SetMarkers { markers: Vec<Marker> },
     /// The stretch of time that loops, in seconds.
     SetLoop { range: (f64, f64) },
+    /// Map a MIDI controller on this machine to a parameter, replacing the parameter's mapping
+    /// and the controller's.
+    MapMidi { map: crate::midimap::MidiMap },
+    /// Forget the MIDI mapping of a parameter.
+    UnmapMidi { target: crate::midimap::MidiTarget },
+    /// Replace every MIDI mapping on this machine.
+    SetMidiMaps { maps: Vec<crate::midimap::MidiMap> },
     Batch(Vec<Edit>),
 }
 
@@ -104,7 +111,7 @@ impl Edit {
     pub fn scope(&self) -> Scope {
         match self {
             Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } => Scope::Personal,
-            Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } => Scope::Machine,
+            Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } | Edit::MapMidi { .. } | Edit::UnmapMidi { .. } | Edit::SetMidiMaps { .. } => Scope::Machine,
             Edit::InsertTrack { .. }
             | Edit::RemoveTrack { .. }
             | Edit::MoveTrack { .. }
@@ -756,6 +763,20 @@ impl Edit {
                 let range = (range.0.max(0.0), range.1.max(range.0.max(0.0)));
                 Edit::SetLoop { range: std::mem::replace(&mut p.loop_range, range) }
             }
+            Edit::MapMidi { map } => {
+                if p.target_param(map.target).is_none() {
+                    return Err(EditError::Invalid("no built-in effect or instrument parameter there to map".into()));
+                }
+                let maps = crate::midimap::mapped(&p.midi_maps, map);
+                Edit::SetMidiMaps { maps: std::mem::replace(&mut p.midi_maps, maps) }
+            }
+            Edit::UnmapMidi { target } => {
+                let at = p.midi_maps.iter().position(|m| m.target == target).ok_or_else(|| EditError::Invalid("that parameter has no MIDI mapping".into()))?;
+                let old = p.midi_maps.clone();
+                p.midi_maps.remove(at);
+                Edit::SetMidiMaps { maps: old }
+            }
+            Edit::SetMidiMaps { maps } => Edit::SetMidiMaps { maps: std::mem::replace(&mut p.midi_maps, maps) },
             Edit::SetKey { key, snap } => {
                 let old = Edit::SetKey { key: p.key, snap: p.key_snap };
                 p.key = key;

@@ -52,27 +52,40 @@ pub struct Fx {
     rate: f32,
     bpm: f32,
     kind: Kind,
-    /// The gains before and after, as they reached the end of the last block.
-    input: f32,
-    output: f32,
+    /// The gains before and after for each channel, as they reached the end of the last block.
+    input: [f32; 2],
+    output: [f32; 2],
     /// Which impulse response a convolution plays, so a new one isn't swapped for the old.
     impulse: u64,
 }
 
 /// Scale `buf` by a gain moving from `from` to `to` across it, so a change doesn't click.
-fn ramp(buf: &mut [f32], from: &mut f32, to: f32) {
-    if *from == 1.0 && to == 1.0 {
+fn ramp(buf: &mut [f32], from: &mut [f32; 2], to: [f32; 2]) {
+    if *from == [1.0; 2] && to == [1.0; 2] {
         return;
     }
-    let frames = buf.len() / 2;
-    let step = (to - *from) / frames.max(1) as f32;
+    let frames = buf.len().max(2) as f32 / 2.0;
+    let step = [(to[0] - from[0]) / frames, (to[1] - from[1]) / frames];
     let mut g = *from;
     for f in buf.as_chunks_mut::<2>().0 {
-        g += step;
-        f[0] *= g;
-        f[1] *= g;
+        g[0] += step[0];
+        g[1] += step[1];
+        f[0] *= g[0];
+        f[1] *= g[1];
     }
     *from = to;
+}
+
+/// The gains for each channel the host applies around an effect: `db` balanced by `pan`.
+fn channel_gains(db_: f32, pan: f32) -> [f32; 2] {
+    let g = db(db_);
+    multiband::balance(pan).map(|b| b * g)
+}
+
+/// The gains before and after `b` as the host applies them.
+fn host_gains(b: &Builtin) -> ([f32; 2], [f32; 2]) {
+    let ((input, output), (input_pan, pan)) = (b.gains(), b.pans());
+    (channel_gains(input, input_pan), channel_gains(output, pan))
 }
 
 /// Fold interleaved stereo to mono in place, both channels the same.
@@ -112,8 +125,8 @@ impl Fx {
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
             b => Kind::Motion(Box::new(motion::Motion::new(b, rate).expect("a motion effect"))),
         };
-        let (input, output) = settings.gains();
-        let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input: db(input), output: db(output), impulse: 0 };
+        let (input, output) = host_gains(settings);
+        let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input, output, impulse: 0 };
         fx.configure(settings);
         if let Builtin::Convolution(c) = settings {
             let ir = convolve::synthetic(c.impulse, rate);
@@ -144,6 +157,8 @@ impl Fx {
     /// Give the effect modulation, or take it away when `m` has no sources.
     pub fn modulate(&mut self, m: &daw_core::modulation::Modulation) {
         self.mods = (!m.is_empty()).then(|| Box::new(modulate::Modulator::new(m, self.rate)));
+        let base = self.base;
+        self.configure(&base);
     }
 
     /// Take the modulator in `new`, carrying the running one's state over, and leave the old one
@@ -175,8 +190,8 @@ impl Fx {
     /// Apply new settings of the same kind, keeping the running state.
     pub fn configure(&mut self, settings: &Builtin) {
         self.base = *settings;
-        if let (Some(m), Builtin::Saturation(s)) = (self.mods.as_deref_mut(), settings) {
-            let (spans, n) = s.spans();
+        if let Some(m) = self.mods.as_deref_mut() {
+            let (spans, n) = daw_core::modulation::bands(settings);
             m.set_bands(&spans[..n]);
         }
         match self.mods.as_deref() {
@@ -299,8 +314,8 @@ impl Fx {
         if !matches!(self.kind, Kind::Compressor(_) | Kind::Gate(_) | Kind::Eq(_) | Kind::Multiband(_) | Kind::Limiter(_) | Kind::DeEsser(_)) {
             return self.process(buf);
         }
-        let (input, output) = self.running.gains();
-        ramp(buf, &mut self.input, db(input));
+        let (input, output) = host_gains(&self.running);
+        ramp(buf, &mut self.input, input);
         match &mut self.kind {
             Kind::Compressor(k) => k.process_keyed(buf, Some(key)),
             Kind::Gate(k) => k.process_keyed(buf, Some(key)),
@@ -310,14 +325,14 @@ impl Fx {
             Kind::DeEsser(k) => k.process_keyed(buf, Some(key)),
             _ => {}
         }
-        ramp(buf, &mut self.output, db(output));
+        ramp(buf, &mut self.output, output);
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        let (input, output) = self.running.gains();
-        ramp(buf, &mut self.input, db(input));
+        let (input, output) = host_gains(&self.running);
+        ramp(buf, &mut self.input, input);
         self.run(buf);
-        ramp(buf, &mut self.output, db(output));
+        ramp(buf, &mut self.output, output);
     }
 
     fn run(&mut self, buf: &mut [f32]) {
@@ -503,5 +518,30 @@ mod tests {
         fx.process(&mut more);
         let last = more[more.len() - 1] / warm[warm.len() - 1];
         assert!((last - want).abs() < 0.01, "ends at the new gains, {last} not {want}");
+    }
+
+    #[test]
+    fn input_and_output_pans_balance_the_dynamics() {
+        for kind in ["Compressor", "Gate", "De-esser"] {
+            let mut b = Builtin::new(kind).unwrap();
+            let pans = |b: &mut Builtin, input: f32, output: f32| match b {
+                Builtin::Compressor(c) => (c.input_pan, c.pan) = (input, output),
+                Builtin::Gate(g) => (g.input_pan, g.pan) = (input, output),
+                Builtin::DeEsser(d) => (d.input_pan, d.pan) = (input, output),
+                _ => unreachable!(),
+            };
+            pans(&mut b, 0.0, 1.0);
+            let mut fx = Fx::new(&b, RATE, 120.0);
+            let mut buf = vec![0.3; 2 * 4800];
+            fx.process(&mut buf);
+            let [l, r] = buf[buf.len() - 2..] else { unreachable!() };
+            assert!(l.abs() < 1e-6 && r.abs() > 1e-3, "{kind}: output panned right leaves only the right, {l} {r}");
+            pans(&mut b, -1.0, 0.0);
+            let mut fx = Fx::new(&b, RATE, 120.0);
+            let mut buf = vec![0.3; 2 * 4800];
+            fx.process(&mut buf);
+            let [l, r] = buf[buf.len() - 2..] else { unreachable!() };
+            assert!(r.abs() < 1e-6 && l.abs() > 1e-3, "{kind}: input panned left leaves only the left, {l} {r}");
+        }
     }
 }

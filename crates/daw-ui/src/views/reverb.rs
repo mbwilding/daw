@@ -1,6 +1,7 @@
 //! The reverb's editor: the tail's decay time across the spectrum, shaped by the decay EQ, and
 //! the EQ after it, over the live spectrum, with cards for the space, character and dynamics.
 
+use super::fxkit::FreqView;
 use super::fxkit::{self, bar, change, circle, controls, display_h, editor, group, knobs_in, picker, read, ring, toggle, under};
 use super::fxkit::ModDrops;
 use crate::app::State;
@@ -9,6 +10,7 @@ use crate::theme::*;
 use daw_core::TrackId;
 use daw_core::fx::{DECAY_BANDS, DecayShape, FilterShape, NitrousMode, POST_BANDS, Placement, REVERB_DECAY_START, REVERB_POST_START, Reverb, ReverbStyle};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, text};
+use std::time::Instant;
 
 const SHORTEST: f32 = 0.1;
 const LONGEST: f32 = 20.0;
@@ -58,12 +60,12 @@ fn snap(f: f32, on: bool) -> f32 {
 }
 
 /// A keyboard along the bottom of the display, a key per semitone from A0 to C8.
-fn piano(mut sh: Shape, [w, h]: [f32; 2]) -> Shape {
+fn piano(mut sh: Shape, v: FreqView, [w, h]: [f32; 2]) -> Shape {
     let top = h - PIANO_H;
     sh = sh.rect([0.0, top, w, PIANO_H], fg(0.08));
     for note in 21..=108 {
         let f = |n: f32| 440.0 * ((n - 69.0) / 12.0).exp2();
-        let (x0, x1) = (fxkit::freq_x(f(note as f32 - 0.5), w), fxkit::freq_x(f(note as f32 + 0.5), w));
+        let (x0, x1) = (v.x(f(note as f32 - 0.5), w), v.x(f(note as f32 + 0.5), w));
         let black = matches!(note % 12, 1 | 3 | 6 | 8 | 10);
         sh = if black { sh.rect([x0, top, (x1 - x0).max(1.0), PIANO_H * 0.6], WELL()) } else { sh.rect([x1, top, 1.0, PIANO_H], fg(0.12)) };
         if note % 12 == 0 {
@@ -91,34 +93,34 @@ fn y_gain(y: f32, h: f32, db: f32) -> f32 {
     ((h / 2.0 - y) / (h / 2.0 - MARGIN) * db).clamp(-30.0, 30.0)
 }
 
-fn dots(r: &Reverb, post: bool, [w, h]: [f32; 2], db: f32) -> Vec<(usize, [f32; 2])> {
+fn dots(r: &Reverb, v: FreqView, post: bool, [w, h]: [f32; 2], db: f32) -> Vec<(usize, [f32; 2])> {
     if post {
-        return r.post.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, [fxkit::freq_x(b.freq, w), gain_y(if b.shape.has_gain() { b.gain_db } else { 0.0 }, h, db)])).collect();
+        return r.post.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, [v.x(b.freq, w), gain_y(if b.shape.has_gain() { b.gain_db } else { 0.0 }, h, db)])).collect();
     }
-    r.decay.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, [fxkit::freq_x(b.freq, w), secs_y(r.decay_secs() * b.ratio, h)])).collect()
+    r.decay.iter().enumerate().filter(|(_, b)| b.used).map(|(i, b)| (i, [v.x(b.freq, w), secs_y(r.decay_secs() * b.ratio, h)])).collect()
 }
 
-fn hit(r: &Reverb, post: bool, at: [f32; 2], size: [f32; 2], db: f32) -> Option<usize> {
-    dots(r, post, size, db).into_iter().map(|(i, p)| (i, (p[0] - at[0]).hypot(p[1] - at[1]))).filter(|(_, d)| *d <= HIT * 1.6).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+fn hit(r: &Reverb, v: FreqView, post: bool, at: [f32; 2], size: [f32; 2], db: f32) -> Option<usize> {
+    dots(r, v, post, size, db).into_iter().map(|(i, p)| (i, (p[0] - at[0]).hypot(p[1] - at[1]))).filter(|(_, d)| *d <= HIT * 1.6).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
 }
 
-fn shape(r: &Reverb, post: bool, chosen: Option<usize>, [w, h]: [f32; 2], db: f32, keys: bool) -> Shape {
-    let freqs: Vec<f32> = (0..=200).map(|k| fxkit::x_freq(k as f32 / 200.0 * w, w)).collect();
+fn shape(r: &Reverb, v: FreqView, post: bool, chosen: Option<usize>, [w, h]: [f32; 2], db: f32, keys: bool) -> Shape {
+    let freqs: Vec<f32> = (0..=200).map(|k| v.f(k as f32 / 200.0 * w, w)).collect();
     let mut sh = Shape::new();
     for s in [0.2, 0.5, 1.0, 2.0, 5.0, 10.0] {
         sh = sh.rect([0.0, secs_y(s, h), w, 1.0], fg(if post { 0.015 } else { 0.035 }));
     }
-    let decay: Vec<[f32; 2]> = daw_dsp::reverb_decay_curve(r, RATE, &freqs).iter().zip(&freqs).map(|(s, &f)| [fxkit::freq_x(f, w), secs_y(*s, h)]).collect();
-    let eq: Vec<[f32; 2]> = daw_dsp::reverb_post_response(r, RATE, &freqs).iter().zip(&freqs).map(|(g, &f)| [fxkit::freq_x(f, w), gain_y(g.clamp(-db * 1.4, db), h, db)]).collect();
+    let decay: Vec<[f32; 2]> = daw_dsp::reverb_decay_curve(r, RATE, &freqs).iter().zip(&freqs).map(|(s, &f)| [v.x(f, w), secs_y(*s, h)]).collect();
+    let eq: Vec<[f32; 2]> = daw_dsp::reverb_post_response(r, RATE, &freqs).iter().zip(&freqs).map(|(g, &f)| [v.x(f, w), gain_y(g.clamp(-db * 1.4, db), h, db)]).collect();
     let (front, back) = if post { (&eq, &decay) } else { (&decay, &eq) };
     sh = sh.stroke(back.clone(), 1.5, fg(0.25));
     let color = if post { TEAL() } else { VIOLET() };
     sh = under(sh, front, if post { h / 2.0 } else { h - MARGIN }, color.alpha(0.12));
     sh = sh.stroke(front.clone(), 2.0, color);
     if keys {
-        sh = piano(sh, [w, h]);
+        sh = piano(sh, v, [w, h]);
     }
-    for (i, p) in dots(r, post, [w, h], db) {
+    for (i, p) in dots(r, v, post, [w, h], db) {
         let on = if post { r.post[i].on } else { r.decay[i].on };
         sh = circle(sh, p, 6.0, if on { fxkit::band_color(i) } else { fg(0.3) });
         if chosen == Some(i) {
@@ -133,10 +135,11 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
     let post = s.reverb_post;
     let size = [d.w, d.h];
     let (db, keys) = (range(s), s.reverb_piano);
+    let v = super::fxview::view_at(s, owner, slot);
     match d.phase {
         Phase::Down if crate::kit::double(d.clicks) => {
             s.reverb_grab = None;
-            let freq = snap(fxkit::x_freq(d.x, d.w), keys);
+            let freq = snap(v.f(d.x, d.w), keys);
             let mut next = r;
             let added = if post {
                 let shape = if freq < 120.0 {
@@ -163,7 +166,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             }
         }
         Phase::Down => {
-            let band = hit(&r, post, [d.x, d.y], size, db);
+            let band = hit(&r, v, post, [d.x, d.y], size, db);
             s.reverb_band = band;
             if band.is_none() && post {
                 return;
@@ -185,9 +188,9 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                         r.space = to.clamp(0.2, 10.0);
                     }
                     Some(i) => {
-                        let Some(&(_, [x, y])) = dots(&start, post, [w, h], db).iter().find(|(j, _)| *j == i) else { return };
+                        let Some(&(_, [x, y])) = dots(&start, v, post, [w, h], db).iter().find(|(j, _)| *j == i) else { return };
                         let (x, y) = (x + d.dx * k, y + d.dy * k);
-                        let freq = snap(fxkit::x_freq(x, w), keys).clamp(20.0, 20_000.0);
+                        let freq = snap(v.f(x, w), keys).clamp(20.0, 20_000.0);
                         if post {
                             let b = &mut r.post[i];
                             b.freq = freq;
@@ -343,6 +346,53 @@ fn pick_impulse(s: &mut State, tx: &mut Tx, owner: Option<TrackId>, slot: usize)
     });
 }
 
+/// How long freeze is held down before letting go of it unfreezes, rather than latching it.
+const HOLD_SECS: f32 = 0.35;
+
+/// Whether a press on freeze latches it: not when it follows straight on from the button being
+/// held down, so that letting go of a hold doesn't freeze it again.
+fn freeze_latches(held: Option<(Instant, bool)>, now: Instant) -> bool {
+    !held.is_some_and(|(up, long)| long && now.duration_since(up).as_secs_f32() < 0.25)
+}
+
+/// Freeze while the button is held down, without an undo step or automation.
+fn freeze_drag(s: &mut State, phase: Phase, cancelled: bool, owner: Option<TrackId>, slot: usize) {
+    match phase {
+        Phase::Down => {
+            s.reverb_freeze_held = Some((Instant::now(), false));
+            if read::<Reverb>(s, owner, slot).is_some_and(|r| !r.freeze) {
+                fxkit::listen(s, owner, slot, |b| {
+                    if let daw_core::Builtin::Reverb(r) = b {
+                        r.freeze = true;
+                    }
+                });
+            }
+        }
+        Phase::Move => {}
+        Phase::Up => {
+            fxkit::unlisten(s);
+            let long = s.reverb_freeze_held.is_some_and(|(at, _)| at.elapsed().as_secs_f32() >= HOLD_SECS);
+            s.reverb_freeze_held = (!cancelled).then(|| (Instant::now(), long));
+        }
+    }
+}
+
+/// The freeze switch: a click latches it, holding it down freezes only while held.
+fn freeze_switch(r: &Reverb, owner: Option<TrackId>, slot: usize) -> El {
+    toggle(&format!("reverb-freeze-{slot}"), "Freeze", r.freeze, CYAN(), "Hold the tail forever, taking nothing new: click to latch, or hold it down to freeze while held", move |s: &mut State| {
+        if freeze_latches(s.reverb_freeze_held.take(), Instant::now()) {
+            change::<Reverb>(s, owner, slot, "Freeze", Gesture::Step, |r| r.freeze = !r.freeze);
+        }
+    })
+    .on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| freeze_drag(s, d.phase, d.cancelled(), owner, slot))
+}
+
+/// The reverb's output level, each channel, with its peak, along the display's right edge.
+fn output_meter(s: &State, [w, h]: [f32; 2]) -> El {
+    let meter = crate::kit::meter::stereo(&s.lives.fx_out, (h - 44.0).max(24.0), 5.0, 2.0, &crate::kit::Palette::of(VIOLET()));
+    col().absolute(w - 44.0, 8.0).w(36.0).gap(4.0).items_center().child(text("−∞").w(36.0).font(SCALE).color(TEXT_2()).live_text(&s.lives.fx_out.readout)).child(meter)
+}
+
 const HINT: &str = "Drag up and down for the space · double-click to add a band · drag a band for frequency and decay, scroll for Q · right-click for its shape · Delete removes it";
 const POST_HINT: &str = "Double-click to add an EQ band · drag a band for frequency and gain, scroll for Q · right-click for its shape · Delete removes it";
 
@@ -359,7 +409,8 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         caption.push_str(" · frozen");
     }
     let db = range(s);
-    let mut layers = vec![canvas(shape(r, post, chosen, [w, h], db, s.reverb_piano).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
+    let v = super::fxview::view_at(s, owner, slot);
+    let mut layers = vec![canvas(shape(r, v, post, chosen, [w, h], db, s.reverb_piano).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
     if !post {
         let mut last = f32::INFINITY;
         for secs in [0.5, 1.0, 2.0, 5.0, 10.0] {
@@ -371,7 +422,9 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         }
     }
     layers.push(fxkit::tag(caption, TEXT_2(), 6.0, 5.0));
-    let shown = fxkit::display(s, "fx-display", [w, h], db, if post { db / 3.0 } else { f32::INFINITY }, layers)
+    layers.push(output_meter(s, [w, h]));
+    layers.push(fxkit::zoom_strip(owner, slot, [w, h - fxkit::ZOOM_H - if s.reverb_piano { PIANO_H } else { 0.0 }]));
+    let shown = fxkit::display_in(s, "fx-display", [w, h], v, db, if post { db / 3.0 } else { f32::INFINITY }, layers)
         .help(if post { POST_HINT } else { HINT })
         .cursor(if s.reverb_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .focusable(true)
@@ -381,7 +434,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Space"))
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let Some(r) = read::<Reverb>(s, owner, slot) else { return };
-            if let Some(i) = hit(&r, s.reverb_post, [p.x, p.y], [p.w, p.h], range(s)) {
+            if let Some(i) = hit(&r, super::fxview::view_at(s, owner, slot), s.reverb_post, [p.x, p.y], [p.w, p.h], range(s)) {
                 s.reverb_band = Some(i);
                 menu(s, tx, p.window(), owner, slot, i);
             }
@@ -391,7 +444,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         s.reverb_band = None;
     });
     let style = picker(&format!("reverb-style-{slot}"), &ReverbStyle::ALL, ReverbStyle::name, r.style, Some(VIOLET()), move |s: &mut State, v| change::<Reverb>(s, owner, slot, "Reverb style", Gesture::Step, |r| r.style = v));
-    let freeze = toggle(&format!("reverb-freeze-{slot}"), "Freeze", r.freeze, CYAN(), "Hold the tail forever, taking nothing new", move |s: &mut State| change::<Reverb>(s, owner, slot, "Freeze", Gesture::Step, |r| r.freeze = !r.freeze));
+    let freeze = freeze_switch(r, owner, slot);
     let sync = toggle(&format!("reverb-presync-{slot}"), "Sync", r.predelay_sync, VIOLET(), "Predelay follows the tempo", move |s: &mut State| change::<Reverb>(s, owner, slot, "Predelay sync", Gesture::Step, |r| r.predelay_sync = !r.predelay_sync));
     let gate = toggle(&format!("reverb-gate-{slot}"), "Gate", r.gate, VIOLET(), "Cut the tail once the input stops", move |s: &mut State| change::<Reverb>(s, owner, slot, "Gate", Gesture::Step, |r| r.gate = !r.gate));
     let gate_sync = toggle(&format!("reverb-gatesync-{slot}"), "Sync", r.gate_sync, VIOLET(), "The gate's hold follows the tempo", move |s: &mut State| change::<Reverb>(s, owner, slot, "Gate sync", Gesture::Step, |r| r.gate_sync = !r.gate_sync));
@@ -453,9 +506,32 @@ mod tests {
         let mut r = Reverb::default();
         let i = r.add_decay(DecayShape::Bell, 500.0).unwrap();
         r.decay[i].ratio = 2.0;
-        let (_, [_, y]) = dots(&r, false, [800.0, 200.0], DB)[0];
+        let (_, [_, y]) = dots(&r, FreqView::FULL, false, [800.0, 200.0], DB)[0];
         assert!((y_secs(y, 200.0) - r.decay_secs() * 2.0).abs() < 1e-2);
         assert!((y_gain(gain_y(6.0, 200.0, 18.0), 200.0, 18.0) - 6.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn holding_freeze_freezes_only_while_held_and_a_click_latches_it() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = Some(s.project.tracks[1].id);
+        s.add_fx(id, "Reverb");
+        let undo = s.history.undo_label().map(str::to_string);
+        let frozen = |s: &State| read::<Reverb>(s, id, 0).unwrap().freeze;
+        freeze_drag(&mut s, Phase::Down, false, id, 0);
+        assert!(frozen(&s), "frozen as soon as it's pressed");
+        s.reverb_freeze_held = Some((Instant::now() - std::time::Duration::from_secs(1), false));
+        freeze_drag(&mut s, Phase::Up, false, id, 0);
+        assert!(!frozen(&s), "letting go of a hold lets go of the tail");
+        assert!(!freeze_latches(s.reverb_freeze_held.take(), Instant::now()), "the press after a hold doesn't latch");
+        assert_eq!(s.history.undo_label().map(str::to_string), undo, "holding leaves no undo step");
+        freeze_drag(&mut s, Phase::Down, false, id, 0);
+        freeze_drag(&mut s, Phase::Up, false, id, 0);
+        assert!(freeze_latches(s.reverb_freeze_held.take(), Instant::now()), "a click latches");
+        assert!(freeze_latches(None, Instant::now()), "so does a key");
+        let long_ago = Instant::now() - std::time::Duration::from_secs(5);
+        assert!(freeze_latches(Some((long_ago, true)), Instant::now()), "a hold long gone doesn't swallow the next press");
     }
 
     #[test]

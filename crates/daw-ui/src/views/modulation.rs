@@ -58,9 +58,9 @@ pub fn connect(s: &mut State, owner: Option<TrackId>, slot: usize, d: ModDrag, t
     });
 }
 
-/// The selected source, if it still exists.
+/// The selected source, if it still exists and isn't hidden.
 pub fn selected(s: &State, m: &Modulation) -> Option<usize> {
-    s.mod_tab.filter(|&i| i < m.sources.len())
+    s.mod_tab.filter(|&i| m.sources.get(i).is_some_and(|src| !super::modflow::hidden(s, src)))
 }
 
 /// The row of tabs under the display: the effect's controls, then each source.
@@ -80,30 +80,43 @@ pub fn tabs(s: &State, owner: Option<TrackId>, slot: usize) -> El {
             .hover_fill(c.alpha(0.12))
             .child(label)
     };
-    let controls = tab("mod-controls".into(), text("Controls").font(SMALL).color(if chosen.is_none() { TEXT() } else { TEXT_2() }), chosen.is_none(), TEAL()).on_press(|s: &mut State| s.mod_tab = None);
-    let sources = m.sources.iter().enumerate().map(|(i, src)| {
+    let controls = tab("mod-controls".into(), text("Controls").font(SMALL).color(if chosen.is_none() { TEXT() } else { TEXT_2() }), chosen.is_none(), TEAL()).on_press(super::modflow::close_all);
+    let shown = |src: &&Source| !super::modflow::hidden(s, src);
+    let sources = m.sources.iter().enumerate().filter(|(_, src)| shown(src)).map(|(i, src)| {
         let c = color(&src.kind);
         let live = s.mod_out[i * 2];
+        let open = super::modflow::is_open(s, m, i);
         let dot = el().size(8.0, 8.0).radius(4.0).fill(c.alpha(0.35 + 0.65 * live.abs().min(1.0)));
-        let label = row().gap(6.0).center_y().child(dot).child(text(src.name.clone()).font(SMALL).color(if chosen == Some(i) { TEXT() } else { TEXT_2() }));
-        tab(format!("mod-tab-{i}"), label, chosen == Some(i), c)
+        let label = row().gap(6.0).center_y().child(dot).child(text(src.name.clone()).font(SMALL).color(if open { TEXT() } else { TEXT_2() }));
+        tab(format!("mod-tab-{i}"), label, open, c)
             .help("Drag onto a dial to modulate it")
-            .on_press(move |s: &mut State| s.mod_tab = Some(i))
+            .on_press(move |s: &mut State| super::modflow::press(s, i))
+            .on_hover_change(move |s: &mut State, inside, _| {
+                if inside {
+                    s.mod_hover = Some(i);
+                } else if s.mod_hover == Some(i) {
+                    s.mod_hover = None;
+                }
+            })
             .drag_payload(ModDrag { source: i, output: 0 })
             .drag_preview_label(src.name.clone())
     });
-    let add = (m.sources.len() < SOURCES).then(|| {
-        text_button("mod-add", "+ Modulation", None).on_press_tx(move |_: &mut State, tx: &mut Tx| {
-            let menu = SourceKind::KINDS.iter().fold(PopupMenu::new(), |menu, k| menu.item(PopupItem::new(*k, *k)));
-            tx.popup_menu(menu, "mod-add", move |s: &mut State, picked, _| {
-                let Some(kind) = picked.and_then(SourceKind::new) else { return };
-                let mut at = None;
-                change(s, owner, slot, "Add modulation", Gesture::Step, |m| at = m.add(kind));
-                s.mod_tab = at;
-            });
-        })
+    let hid = m.sources.iter().filter(|src| !shown(src)).count();
+    let more = (hid > 0).then(|| text_button("mod-hidden", &format!("{hid} hidden"), None).help("Show every modulation source").on_press(|s: &mut State| super::modflow::toggle(s, super::modflow::Pref::Hide)));
+    let add = text_button("mod-add", "+ Modulation", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        let full = modulation(s, owner, slot).sources.len() >= SOURCES;
+        let menu = SourceKind::KINDS.iter().fold(PopupMenu::new(), |menu, k| menu.item(PopupItem::new(*k, *k).enabled(!full)));
+        tx.popup_menu(super::modflow::menu(s, menu.separator()), "mod-add", move |s: &mut State, picked, _| {
+            if let Some(p) = picked.and_then(super::modflow::Pref::parse) {
+                return super::modflow::toggle(s, p);
+            }
+            let Some(kind) = picked.and_then(SourceKind::new) else { return };
+            let mut at = None;
+            change(s, owner, slot, "Add modulation", Gesture::Step, |m| at = m.add(kind));
+            super::modflow::show(s, at);
+        });
     });
-    row().key("mod-tabs").w_full().h(TABS_H).gap(6.0).center_y().child(controls).children(sources).children(add)
+    row().key("mod-tabs").w_full().h(TABS_H).gap(6.0).center_y().child(controls).children(sources).children(more).child(add)
 }
 
 /// The selected source's settings and targets, in place of the effect's cards.
@@ -112,11 +125,11 @@ pub fn panel(s: &State, owner: Option<TrackId>, slot: usize, i: usize) -> El {
     let src = &m.sources[i];
     let c = color(&src.kind);
     let head = head(s, owner, slot, i, src, c);
-    let banded = s.chain(owner).get(slot).and_then(|f| f.builtin).is_some_and(|b| matches!(b, daw_core::fx::Builtin::Saturation(_)));
+    let banded = s.chain(owner).get(slot).and_then(|f| f.builtin.as_ref()).is_some_and(|b| daw_core::modulation::bands(b).1 > 1);
     let body: Vec<El> = match &src.kind {
         SourceKind::Lfo(l) => lfo(s, owner, slot, i, l, &src.kind, c),
         SourceKind::Envelope(e) => envelope(s, owner, slot, i, e, c, banded),
-        SourceKind::Follower(f) => follower(owner, slot, i, f, c, banded),
+        SourceKind::Follower(f) => follower(s, owner, slot, i, f, c, banded),
         SourceKind::Midi(mi) => midi(owner, slot, i, mi, c),
         SourceKind::Xy(x) => xy(s, owner, slot, i, x, c),
     };
@@ -186,9 +199,9 @@ fn head(s: &State, owner: Option<TrackId>, slot: usize, i: usize, src: &Source, 
     let handles: Vec<El> = if src.kind.outputs() == 2 { vec![handle(0, "X"), handle(1, "Y")] } else { vec![handle(0, "Drag")] };
     let remove = text_button(&format!("mod-remove-{i}"), "Remove", None).on_press(move |s: &mut State| {
         change(s, owner, slot, "Remove modulation", Gesture::Step, |m| m.remove(i));
-        s.mod_tab = None;
+        super::modflow::close_all(s);
     });
-    group(&src.name, [col().gap(6.0).children(handles).child(row().gap(4.0).child(name_field(s, owner, slot, i, &src.name)).child(remove))])
+    group(&src.name, [col().gap(6.0).children(handles).child(row().gap(4.0).child(name_field(s, owner, slot, i, &src.name)).child(remove).child(super::fxchrome::part_button(owner, slot, daw_core::preset::Part::ModSource, i)))])
 }
 
 /// A dial for one of a source's own parameters, which other sources can move.
@@ -376,10 +389,18 @@ fn heard_meter(heard: f32, threshold_db: Option<f32>, c: Color) -> El {
     bar.help("The level it hears")
 }
 
-/// Picks the band a source hears and whether it plays what it hears, for the trigger card.
-fn hearing(i: usize, band: Option<u8>, audition: bool, banded: bool, pick: impl Fn(&mut State, Option<u8>) + 'static, toggle_audition: impl Fn(&mut State) + 'static) -> Vec<El> {
-    let pick = banded.then(|| picker(&format!("mod-band-{i}"), &BANDS, band_name, band, None, pick));
-    pick.into_iter().chain([toggle(&format!("mod-audition-{i}"), "Audition", audition, AMBER(), "Play what it hears in place of the effect", toggle_audition)]).collect()
+/// The side chain a source listening to the key hears, which only a track's effect has.
+fn side_chain(s: &State, owner: Option<TrackId>, slot: usize, key: bool) -> Option<El> {
+    owner.filter(|_| key).map(|id| fxkit::key_inline(s, id, slot))
+}
+
+/// Picks the band a source hears, the side chain when it listens to the key, and whether it
+/// plays what it hears: only offered when that's other than the effect's whole input.
+fn hearing(side: Option<El>, i: usize, band: Option<u8>, audition: bool, banded: bool, pick: impl Fn(&mut State, Option<u8>) + 'static, toggle_audition: impl Fn(&mut State) + 'static) -> Vec<El> {
+    let key = side.is_some();
+    let pick = (banded && !key).then(|| picker(&format!("mod-band-{i}"), &BANDS, band_name, band, None, pick));
+    let audition = (key || (banded && band.is_some())).then(|| toggle(&format!("mod-audition-{i}"), "Audition", audition, AMBER(), "Play what it hears in place of the effect", toggle_audition));
+    side.into_iter().chain(pick).chain(audition).collect()
 }
 
 fn envelope(s: &State, owner: Option<TrackId>, slot: usize, i: usize, e: &Envelope, c: Color, banded: bool) -> Vec<El> {
@@ -396,7 +417,7 @@ fn envelope(s: &State, owner: Option<TrackId>, slot: usize, i: usize, e: &Envelo
     let neutral = toggle(&format!("mod-neutral-{i}"), "Neutral", e.neutral, c, "Sustain sits at zero: rise above it and fall below", move |s: &mut State| set(s, "Envelope sustain", Box::new(|e| e.neutral = !e.neutral)));
     let mut trig: Vec<El> = vec![col().gap(5.0).child(trigger).child(neutral)];
     if e.trigger != Trigger::Notes {
-        let listen = hearing(i, e.band, e.audition, banded, move |s: &mut State, v| set(s, "Envelope band", Box::new(move |e| e.band = v)), move |s: &mut State| set(s, "Envelope audition", Box::new(|e| e.audition = !e.audition)));
+        let listen = hearing(side_chain(s, owner, slot, e.trigger == Trigger::Key), i, e.band, e.audition, banded, move |s: &mut State, v| set(s, "Envelope band", Box::new(move |e| e.band = v)), move |s: &mut State| set(s, "Envelope audition", Box::new(|e| e.audition = !e.audition)));
         trig.push(col().gap(5.0).children(listen));
         trig.push(source_dial(owner, slot, i, &kind, 0, c));
         trig.push(heard_meter(s.mod_out.get(2 * i + 1).copied().unwrap_or(0.0), Some(e.threshold_db), c));
@@ -415,7 +436,7 @@ fn envelope(s: &State, owner: Option<TrackId>, slot: usize, i: usize, e: &Envelo
     vec![graph, group("Trigger", trig), stages, curves]
 }
 
-fn follower(owner: Option<TrackId>, slot: usize, i: usize, f: &Follower, c: Color, banded: bool) -> Vec<El> {
+fn follower(s: &State, owner: Option<TrackId>, slot: usize, i: usize, f: &Follower, c: Color, banded: bool) -> Vec<El> {
     let kind = SourceKind::Follower(*f);
     let set = move |s: &mut State, label: &str, g: Box<dyn FnOnce(&mut Follower)>| {
         change_source(s, owner, slot, i, label, Gesture::Step, |k| {
@@ -426,7 +447,7 @@ fn follower(owner: Option<TrackId>, slot: usize, i: usize, f: &Follower, c: Colo
     };
     let listen = picker(&format!("mod-listen-{i}"), &Listen::ALL, Listen::name, f.listen, None, move |s: &mut State, v| set(s, "Follower input", Box::new(move |f| f.listen = v)));
     let transient = toggle(&format!("mod-transient-{i}"), "Transient", f.transient, c, "Follow only short bursts, such as drum hits", move |s: &mut State| set(s, "Follower mode", Box::new(|f| f.transient = !f.transient)));
-    let hear = hearing(i, f.band, f.audition, banded, move |s: &mut State, v| set(s, "Follower band", Box::new(move |f| f.band = v)), move |s: &mut State| set(s, "Follower audition", Box::new(|f| f.audition = !f.audition)));
+    let hear = hearing(side_chain(s, owner, slot, f.listen == Listen::Key), i, f.band, f.audition, banded, move |s: &mut State, v| set(s, "Follower band", Box::new(move |f| f.band = v)), move |s: &mut State| set(s, "Follower audition", Box::new(|f| f.audition = !f.audition)));
     vec![group("Follow", [col().gap(5.0).child(listen).child(transient), col().gap(5.0).children(hear)]), group("Response", (0..3).map(|k| source_dial(owner, slot, i, &kind, k, c)))]
 }
 
