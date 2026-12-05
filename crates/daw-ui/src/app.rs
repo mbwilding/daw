@@ -1896,6 +1896,7 @@ pub(crate) fn theme_for(s: &State, cx: &mut Cx<State>) {
         daw_engine::daw_host::set_dark(dark);
     }
     cx.foreground(crate::theme::TEXT());
+    cx.zoom(s.settings.ui_zoom());
 }
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {

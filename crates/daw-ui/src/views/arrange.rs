@@ -2318,9 +2318,8 @@ pub fn view(s: &State, height: f32) -> El {
         .on_scroll_offset(move |at| {
             rows_y.set(at.offset[1]);
         })
-        .child(tracks)
-        .child(tail)
-        .children(ghost);
+        .children(ghost)
+        .child(col().key("rows-body").w_full().grow(1.0).child(tracks).child(tail));
     let rows = rune_kit::ScrollBar::scroll_bar_styled(rows, rune_kit::ScrollBarStyle::native(fg(0.22), fg(0.4)).always_visible());
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));

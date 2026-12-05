@@ -435,6 +435,8 @@ An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, 
 Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
 
 ### Next
+- [x] Options > Interface size scales the whole interface and every window, 75% to 250%, through rune's page zoom (`Cx::zoom`), with Larger and Smaller as actions.
+- [ ] Rune's layout diagnostics in debug builds: unkeyed siblings that shift in the track rows' headers, the toolbar, the dock and the FX modulation cards, and the arrange rows' scroll viewport laid out 0 pt tall in one test's window.
 - [x] MIDI files: list them in the browser and load them by dragging, double clicking or MCP, as REAPER does: ask whether to take the file's tempo map and markers, and put each MIDI track on its own track.
 - [x] Browser: Ctrl and Shift click to choose several files, and drag them all in at once.
 - [x] Ctrl and Shift picking as Reaper's for tracks (arrange and mixer), MIDI notes and automation points; Ctrl+D duplicates tracks; the FX button's Ctrl, Alt and drag; files dropped together fill the tracks below.

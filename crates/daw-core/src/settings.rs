@@ -39,6 +39,9 @@ impl Ports {
     }
 }
 
+/// The interface sizes on offer, in percent.
+pub const UI_SCALES: [u16; 9] = [75, 90, 100, 110, 125, 150, 175, 200, 250];
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Settings {
     #[serde(default)]
@@ -56,6 +59,9 @@ pub struct Settings {
     pub record: RecordSettings,
     #[serde(default)]
     pub theme: Theme,
+    /// The whole interface's size in percent, or 100 when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_scale: Option<u16>,
     /// How much blur and glow the window draws.
     #[serde(default, skip_serializing_if = "Effects::is_auto")]
     pub effects: Effects,
@@ -334,6 +340,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 impl Settings {
+    /// The interface's size as a zoom, 1 at 100%.
+    pub fn ui_zoom(&self) -> f32 {
+        self.ui_scale.map_or(1.0, |p| p.clamp(UI_SCALES[0], UI_SCALES[UI_SCALES.len() - 1]) as f32 / 100.0)
+    }
+
     pub fn recent_max(&self) -> usize {
         self.recent_max.unwrap_or(RECENT_MAX).min(RECENT_LIMIT)
     }

@@ -11,6 +11,14 @@ fn item(id: &str, title: &str) -> PopupItem {
 }
 
 /// The built-in colours or a colours file over them, and ways to make and find those files.
+fn ui_scale_menu(s: &State) -> PopupMenu {
+    let now = format!("ui-scale-{}", s.settings.ui_scale.unwrap_or(100));
+    PopupMenu::picker(daw_core::settings::UI_SCALES.map(|p| (format!("ui-scale-{p}"), format!("{p}%"))), &now)
+        .separator()
+        .item(keyed(s, item("ui-scale-larger", "Larger")))
+        .item(keyed(s, item("ui-scale-smaller", "Smaller")))
+}
+
 fn colours_menu(s: &State) -> PopupMenu {
     let current = s.settings.palette.as_deref();
     crate::palette::names()
@@ -336,6 +344,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     daw_core::Theme::Light => "theme-light",
                 }),
             )
+            .submenu("Interface size", ui_scale_menu(s))
             .submenu("Colours", colours_menu(s))
             .item(item("ambient", "Ambient background").checked(s.settings.ambient))
             .submenu("Mouse modifiers", mouse_menu(s))
@@ -433,6 +442,10 @@ pub enum Cmd {
     Grid(crate::grid::Grid),
     Snap,
     Theme(daw_core::Theme),
+    /// The interface's size in percent.
+    UiScale(u16),
+    /// One size larger, or smaller when false.
+    UiScaleStep(bool),
     Rename,
     Delete,
     Indent,
@@ -711,6 +724,9 @@ impl Cmd {
             "effects-auto" => Cmd::Effects(daw_core::settings::Effects::Auto),
             "effects-full" => Cmd::Effects(daw_core::settings::Effects::Full),
             "effects-low" => Cmd::Effects(daw_core::settings::Effects::Low),
+            "ui-scale-larger" => Cmd::UiScaleStep(true),
+            "ui-scale-smaller" => Cmd::UiScaleStep(false),
+            u if u.starts_with("ui-scale-") => Cmd::UiScale(u[9..].parse().ok().filter(|p| daw_core::settings::UI_SCALES.contains(p))?),
             "theme-system" => Cmd::Theme(daw_core::Theme::System),
             "theme-dark" => Cmd::Theme(daw_core::Theme::Dark),
             "theme-light" => Cmd::Theme(daw_core::Theme::Light),
@@ -1072,6 +1088,19 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::Theme(t) => {
             s.settings.theme = t;
             s.save_settings();
+        }
+        Cmd::UiScale(p) => {
+            s.settings.ui_scale = (p != 100).then_some(p);
+            s.save_settings();
+        }
+        Cmd::UiScaleStep(up) => {
+            let sizes = daw_core::settings::UI_SCALES;
+            let now = s.settings.ui_scale.unwrap_or(100);
+            let next = if up { sizes.into_iter().find(|&p| p > now) } else { sizes.into_iter().rev().find(|&p| p < now) };
+            if let Some(p) = next {
+                s.settings.ui_scale = (p != 100).then_some(p);
+                s.save_settings();
+            }
         }
         Cmd::Effects(e) => {
             s.settings.effects = e;
@@ -1612,6 +1641,26 @@ mod tests {
         assert!(all(&s).iter().any(|(_, i)| i.id() == "macro:Custom action 1"), "it's in the menus, so the action list and MCP have it");
         run(&mut s, Cmd::parse("macro-remove:Custom action 1").unwrap());
         assert!(s.settings.macros.is_empty());
+    }
+
+    #[test]
+    fn the_interface_size_zooms_every_window_and_steps_through_the_sizes() {
+        let mut rt = crate::cursor::window(State::new());
+        rt.frame(0.0);
+        assert_eq!(rt.zoom(), 1.0);
+        run(&mut rt.state, Cmd::parse("ui-scale-150").unwrap());
+        rt.invalidate();
+        rt.frame(0.1);
+        assert_eq!(rt.zoom(), 1.5);
+        run(&mut rt.state, Cmd::UiScaleStep(true));
+        assert_eq!(rt.state.settings.ui_scale, Some(175));
+        run(&mut rt.state, Cmd::UiScale(100));
+        assert_eq!(rt.state.settings.ui_scale, None, "100% isn't kept");
+        run(&mut rt.state, Cmd::UiScaleStep(false));
+        rt.invalidate();
+        rt.frame(0.2);
+        assert_eq!(rt.zoom(), 0.9);
+        assert!(Cmd::parse("ui-scale-333").is_none());
     }
 
     #[test]
