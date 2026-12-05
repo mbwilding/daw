@@ -116,6 +116,8 @@ pub struct Setup {
     pub secs: f32,
     pub epochs: usize,
     pub knobs: Vec<Sweep>,
+    /// The most knob settings to play, each a whole pass of the signal.
+    pub passes: usize,
 }
 
 pub enum Status {
@@ -239,7 +241,7 @@ fn capture(setup: &Setup, block: FxSlot, rate: u32, catalog: &daw_engine::daw_ho
     let low = if setup.bass { 41.2 } else { 82.4 };
     let signal = daw_dsp::capture::signal(rate as f32, setup.secs, low);
     let knobs: Vec<Knob> = setup.knobs.iter().map(|k| Knob { fx: setup.fx, param: k.param, values: k.values.clone() }).collect();
-    let recording = daw_engine::capture::record(std::slice::from_ref(&block), &signal, rate, catalog, &knobs, |p| send(tx, Status::Recording(p)))?;
+    let recording = daw_engine::capture::record(std::slice::from_ref(&block), &signal, rate, catalog, &knobs, setup.passes, |p| send(tx, Status::Recording(p)))?;
     if stop.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
@@ -309,7 +311,7 @@ mod tests {
         let block = FxSlot::builtin(Builtin::new("Saturation").unwrap());
         let b = block.builtin.unwrap();
         let drive = crate::views::capturebar::sweep_of(&b, 0).map(|w| Sweep { values: vec![w.values[0], w.values[4]], ..w }).unwrap();
-        let setup = Setup { owner: None, fx: 1, name: "Sat/test".into(), gear: Gear::Pedal, bass: false, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive] };
+        let setup = Setup { owner: None, fx: 1, name: "Sat/test".into(), gear: Gear::Pedal, bass: false, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive], passes: 25 };
         let (tx, rx) = channel();
         let block = FxSlot { id: 1, ..block };
         let (path, esr) = capture(&setup, block, 48_000, &Default::default(), &dir, &tx, &AtomicBool::new(false)).unwrap();
@@ -329,7 +331,7 @@ mod tests {
     fn a_default_capture_of_a_saturator_sounds_close() {
         let dir = std::env::temp_dir().join(format!("daw-capture-q-{}", std::process::id()));
         let block = FxSlot { id: 1, ..FxSlot::builtin(Builtin::new("Saturation").unwrap()) };
-        let setup = Setup { owner: None, fx: 1, name: "Sat".into(), gear: Gear::Pedal, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new() };
+        let setup = Setup { owner: None, fx: 1, name: "Sat".into(), gear: Gear::Pedal, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new(), passes: 25 };
         let started = std::time::Instant::now();
         let (_, esr) = capture(&setup, block, 48_000, &Default::default(), &dir, &channel().0, &AtomicBool::new(false)).unwrap();
         eprintln!("ESR {esr:.5} in {:.1} s", started.elapsed().as_secs_f32());
