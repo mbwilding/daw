@@ -803,6 +803,26 @@ mod tests {
     }
 
     #[test]
+    fn the_model_library_lists_by_gear_and_loads_over_mcp_and_gear_capture_needs_a_device() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id.0;
+        call(&mut s, "add_effect", json!({ "track": id, "kind": "Amp" }));
+        let (err, text) = call(&mut s, "models", json!({ "action": "list", "query": "plumes" }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["groups"]["pedal"][0]["name"], "Plumes", "{text}");
+        assert!(v["groups"].get("amp").is_none(), "the search leaves the rest out");
+        let (err, text) = call(&mut s, "models", json!({ "action": "load", "model": "Granophyre", "track": id, "slot": 0 }));
+        assert!(!err, "{text}");
+        assert_eq!(s.chain(Some(daw_core::TrackId(id)))[0].name, "Granophyre");
+        let (err, text) = call(&mut s, "capture_hardware", json!({ "action": "check", "output": 2, "input": 0, "track": id, "slot": 0 }));
+        assert!(err && text.contains("engine"), "no device in a test to play through: {text}");
+        let (err, text) = call(&mut s, "capture_hardware", json!({ "action": "status" }));
+        assert!(!err && serde_json::from_str::<Value>(&text).unwrap()["running"] == false, "{text}");
+    }
+
+    #[test]
     fn panels_float_resize_and_layouts_bring_them_back() {
         let mut s = State::new();
         let (err, text) = call(&mut s, "layout", json!({ "action": "float", "panel": "mixer" }));

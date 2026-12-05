@@ -54,6 +54,8 @@ pub struct State {
     /// The last level check of gear on a loop, and the round trip last timed through it.
     pub capture_level: Option<daw_dsp::capture::Level>,
     pub capture_trip: Option<usize>,
+    /// The model library beside an Amp.
+    pub models: crate::views::modellib::Library,
     /// A model or one of its knobs being named, on the amp in a slot.
     pub model_naming: Option<(Option<TrackId>, usize, crate::views::ampmodel::Naming, rune_ui::TextEdit)>,
     pub eq_band: Option<usize>,
@@ -477,6 +479,7 @@ impl State {
             capture_setup: None,
             capture_level: None,
             capture_trip: None,
+            models: Default::default(),
             model_naming: None,
             eq_band: None,
             eq_range: 18.0,
@@ -1538,7 +1541,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {

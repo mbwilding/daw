@@ -564,11 +564,11 @@ fn tabs(current: Tab) -> El {
     kit::segmented(&[(Tab::Media, "Media"), (Tab::Plugins, "Plugins"), (Tab::Projects, "Projects")], current, |s: &mut State, t| s.browser.tab = t)
 }
 
-fn section(name: &str, rows: Vec<El>) -> Option<El> {
+pub(crate) fn section(name: &str, rows: Vec<El>) -> Option<El> {
     (!rows.is_empty()).then(|| col().gap(2.0).child(caption(name).pb(4.0)).children(rows))
 }
 
-fn list(key: &str, body: El) -> El {
+pub(crate) fn list(key: &str, body: El) -> El {
     col().key(key).grow(1.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)
 }
 

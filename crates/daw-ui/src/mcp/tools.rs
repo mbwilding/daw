@@ -80,6 +80,7 @@ fn make() -> Vec<Tool> {
         tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool. It goes at the end, or on a cable (`on_cable`) or a path of its own (`branch_from`) when the chain is a graph; see fx_graph.", Builtin::KINDS.join(", ")), add_effect),
         tool("capture", "Capture a block (a built-in or a plugin) as a neural model: play a test signal through it offline, train a NAM WaveNet on what comes back, keep the .nam with this person's captures, and put an Amp playing it straight after the block, which is bypassed so the two can be compared (one undo step). Sweep up to 8 knobs for a model that learns to turn them: by parameter name (or a built-in's index, a plugin's id from plugin_params): five settings across a knob's range, every position of a switch, unless values are given. All combinations are played up to passes of them (25 unless given); past that, that many in which every knob visits each of its settings evenly. A switch is a knob whose values are its positions. Each setting plays the whole signal, so the capture is that many times seconds long. Distortion and overdrive pedals capture as well as amps: pass gear pedal. Give di files of real playing for the model to learn and be judged on real playing rather than strings made here. Runs in the background: start, then status until it says done, or cancel. Bigger sizes sound closer and train slower. With whole_chain, the chain from its start through the block is captured as one model (a full rig: pedals, amp and cab), every block of it bypassed beside the Amp afterwards; a chain with a Cab is called an amp and cab (or pedal, amp and cab) capture, so its Amp knows the cab is baked in.", capture),
+        tool("models", "The model library the Amp's Library button shows: the NAM captures built into the app, this person's own and those in the folders they've added, grouped by gear (amp, pedal, rig for an amp with its cab, studio, other: from each file's gear_type, or the folder it sits in). list (matching `query` by name, gear or file), load one by `path` or name into the Amp in `slot` (one undo step; its knobs start where the file says, and a rig's capture bypasses the cab after it), rescan the folders, or set `folders` (this machine's own) and rescan.", models),
         tool("capture_hardware", "Capture real gear patched between an output and an input of the audio device (a reamp loop): check (play a 1 kHz test tone at level_db and report the level that comes back: its peak and RMS in dBFS and whether it's silent, low, good or clipping), start (the level check, refusing a silent or clipping return and warning on a low one, then time the round trip with a sweep, play the capture signal through the gear, line what comes back up by the round trip and train a NAM WaveNet on it, played afterwards in the Amp in `slot`, or a new Amp at the end of the chain), status or cancel. Channels count from 0. The signal peaks at level_db (0 dBFS when left out), so set the reamp box or the gear's input for that. Runs on the open device in the background: start, then status until it says done. Set the knobs on the gear before starting; each capture is one setting of them.", capture_hardware),
         tool("model", "The NAM model the Amp in a slot plays: info shows its name, gear and knobs (name, the range the model hears, where it starts from 0 to 1); edit names it, its gear and its knobs and sets where knobs start. Changes are kept in the model's .nam (in extra metadata NAM's loaders skip, so it still plays anywhere); a model from outside this person's library is copied in first and the Amp pointed at the copy, leaving the original as it was. load plays a .nam, its knobs at their starts.", model),
         tool("rig", "Rigs: whole chains, graph and all, kept by name. List the starter rigs and this person's own, load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
@@ -1206,6 +1207,65 @@ pub struct CaptureArgs {
     /// Capture the chain from its start through the block as one model, as a full rig.
     #[serde(default)]
     whole_chain: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelsAction {
+    List,
+    Load,
+    Rescan,
+    Folders,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ModelsArgs {
+    action: ModelsAction,
+    /// Words every model listed has in its name, gear or file name.
+    #[serde(default)]
+    query: Option<String>,
+    /// The model to load: a path as list gives it, or a name.
+    #[serde(default)]
+    model: Option<String>,
+    /// The track whose Amp loads it; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    /// The Amp to load it into, from 0.
+    #[serde(default)]
+    slot: Option<usize>,
+    /// The folders to read, for folders.
+    #[serde(default)]
+    folders: Vec<String>,
+}
+
+fn models(s: &mut State, a: ModelsArgs, _: &mut Ctx) -> Result<Value, String> {
+    match a.action {
+        ModelsAction::List => {}
+        ModelsAction::Rescan => s.models.models.clear(),
+        ModelsAction::Folders => {
+            s.settings.model_folders = a.folders.iter().map(PathBuf::from).collect();
+            s.save_settings();
+            s.models.models.clear();
+        }
+        ModelsAction::Load => {
+            let owner = track(s, a.track)?;
+            let slot = a.slot.ok_or("pass the Amp's slot")?;
+            let want = a.model.ok_or("pass the model, by path or name")?;
+            let all = s.library_models("");
+            let path = all.iter().find(|m| m.path.as_os_str() == want.as_str()).or_else(|| all.iter().find(|m| m.name.eq_ignore_ascii_case(&want))).map(|m| m.path.clone()).unwrap_or_else(|| PathBuf::from(&want));
+            s.set_amp_model(owner, slot, &path)?;
+            return Ok(json!({ "loaded": path, "chain": chain_json(s, owner) }));
+        }
+    }
+    let found = s.library_models(a.query.as_deref().unwrap_or(""));
+    let groups: serde_json::Map<String, Value> = crate::views::modellib::Group::ALL
+        .into_iter()
+        .filter_map(|g| {
+            let list: Vec<Value> = found.iter().filter(|m| m.group == g).map(|m| json!({ "name": m.name, "path": m.path, "gear": m.gear, "built_in": m.built_in })).collect();
+            (!list.is_empty()).then(|| (g.key().to_string(), Value::Array(list)))
+        })
+        .collect();
+    Ok(json!({ "groups": groups, "folders": s.model_folders() }))
 }
 
 #[derive(Deserialize, JsonSchema)]

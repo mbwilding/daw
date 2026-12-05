@@ -207,6 +207,7 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     };
     let face = col().absolute(16.0, 14.0).gap(3.0).children(lines.into_iter().enumerate().map(|(k, (t, c))| text(t).font(if k == 0 { NAME } else { SMALL }).color(c)));
     let drive_tag = fxkit::tag(format!("Drive {:+.0} dB", a.input_db), AMBER_TEXT(), w - 120.0, 8.0);
+    let library = super::modellib::view(s, owner, slot, h);
     let shown = well("fx-display", h)
         .grow(1.0)
         .min_w(0.0)
@@ -217,6 +218,9 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::ResizeNs })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drive", hit_amp, drive))
         .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Input"));
+    let shown = library.unwrap_or(shown);
+    let open = s.models.open == Some((owner, slot));
+    let browse = toggle(&format!("amp-library-{slot}"), "Library", open, AMBER(), "Browse the captures built in, your own and the NAM files in your folders, by gear, with search", move |s: &mut State| s.toggle_library(owner, slot));
     let load = fxkit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_model(s, tx, owner, slot));
     let norm = toggle(&format!("amp-norm-{slot}"), "Normalise", a.normalise, AMBER(), "Bring the capture to a common loudness, from what its file says it plays at", move |s: &mut State| change::<Amp>(s, owner, slot, "Normalise", Gesture::Step, |a| a.normalise = !a.normalise));
     let b = Builtin::Amp(*a);
@@ -240,7 +244,7 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     let label = chosen.unwrap_or(if path.is_some() { "Your capture" } else { "Built-in captures" });
     let models = built_ins(&format!("amp-model-{slot}"), label, chosen, AMBER(), || daw_media::models::names().collect(), move |s, name| s.set_amp_model(owner, slot, &daw_media::models::key(name))).help("Play one of the captures built into the app");
     let capture = fxkit::action(&format!("amp-gear-{slot}"), "Capture gear…", "Capture real gear patched between an output and an input of the audio device, to play here", 120.0).on_press(move |s: &mut State| s.setup_gear_capture(owner, slot));
-    let left = [models, load, norm].into_iter().chain(name).chain(super::ampmodel::naming(s, owner, slot)).chain([capture]);
+    let left = [models, browse, load, norm].into_iter().chain(name).chain(super::ampmodel::naming(s, owner, slot)).chain([capture]);
     editor(s, owner, slot, shown, bar(left, []), controls(cards))
 }
 

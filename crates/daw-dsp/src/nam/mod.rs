@@ -98,7 +98,8 @@ impl Knob {
 }
 
 impl Metadata {
-    fn parse(v: Option<&Value>) -> Metadata {
+    /// The fields of a file's `metadata` object.
+    pub fn parse(v: Option<&Value>) -> Metadata {
         let num = |k: &str| v.and_then(|v| v.get(k)).and_then(Value::as_f64).map(|v| v as f32);
         let text = |k: &str| v.and_then(|v| v.get(k)).and_then(Value::as_str).map(str::to_owned);
         Metadata {
