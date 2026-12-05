@@ -360,7 +360,7 @@ impl PhaserFx {
             self.level = self.env.tick(f[0].abs().max(f[1].abs()));
             if self.tick == 0 {
                 for c in 0..2 {
-                    let to = s.sweep_octaves(s.shape.at(self.lfo + c as f32 * s.spread * 0.5), self.level);
+                    let to = s.sweep_octaves(s.shape.at(self.lfo + c as f32 * s.stereo * 0.5), self.level);
                     self.octaves[c] = if self.fresh { to } else { self.octaves[c] + (to - self.octaves[c]) * self.glide };
                     for (k, a) in self.coef[c].iter_mut().take(n).enumerate() {
                         *a = allpass_coef(s.stage_hz(self.octaves[c], k, n), self.rate);
