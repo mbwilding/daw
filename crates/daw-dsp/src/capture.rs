@@ -1,6 +1,7 @@
 //! What a capture plays through the gear and how what comes back is lined up with it: sweeps,
-//! noise and plucked strings across the levels a guitar or bass reaches, with a blip at the
-//! start to find the delay by, and a stretch at the end held out to judge the model on.
+//! noise and playing across the levels a guitar or bass reaches, with a blip at the start to
+//! find the delay by, and a stretch at the end held out to judge the model on. The playing is
+//! recordings of a real instrument when given, else plucked strings made here.
 
 /// The signal played into the gear, mono, and where its parts sit.
 pub struct Signal {
@@ -124,9 +125,12 @@ fn bursts(out: &mut Vec<f32>, rate: f32, rng: &mut Rng) {
     }
 }
 
-/// The capture signal at `rate`, about `secs` long. `low` is the lowest string's pitch: 82 Hz
-/// for guitar, 41 Hz for bass.
-pub fn signal(rate: f32, secs: f32, low: f32) -> Signal {
+/// The capture signal at `rate`, about `secs` long, for pass `pass` of a capture. `low` is the
+/// lowest string's pitch: 82 Hz for guitar, 41 Hz for bass. `di` is real playing at `rate`,
+/// dry from the instrument: each pass plays its own stretch of it, wrapping round, and its end
+/// is held out on every pass. Without it the playing is plucked strings, the same each pass.
+/// Every pass is as long as the others, with its parts in the same places.
+pub fn signal(rate: f32, secs: f32, low: f32, di: &[f32], pass: usize) -> Signal {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut out = Vec::with_capacity((secs * rate * 1.1) as usize);
     silence(&mut out, rate, 0.5);
@@ -144,11 +148,21 @@ pub fn signal(rate: f32, secs: f32, low: f32) -> Signal {
     bursts(&mut out, rate, &mut rng);
     let used = out.len() as f32 / rate;
     let left = (secs - used).max(20.0);
-    strings(&mut out, rate, left * 0.85, low, &mut rng);
+    let hold = ((di.len() as f32 * 0.2) as usize).clamp((5.0 * rate) as usize, (20.0 * rate) as usize).min(di.len() / 3);
+    let (train, kept) = di.split_at(di.len() - hold);
+    if train.is_empty() {
+        strings(&mut out, rate, left * 0.85, low, &mut rng);
+    } else {
+        let n = (left * rate) as usize;
+        out.extend(train.iter().cycle().skip(pass * n % train.len()).take(n));
+    }
     silence(&mut out, rate, 0.2);
     let held = out.len();
-    let mut other = Rng(0xD1B5_4A32_D192_ED03);
-    strings(&mut out, rate, left * 0.15, low, &mut other);
+    if train.is_empty() {
+        strings(&mut out, rate, left * 0.15, low, &mut Rng(0xD1B5_4A32_D192_ED03));
+    } else {
+        out.extend_from_slice(kept);
+    }
     silence(&mut out, rate, 0.5);
     Signal { validation: (held, out.len()), audio: out, blip }
 }
@@ -185,12 +199,25 @@ mod tests {
 
     #[test]
     fn the_signal_reaches_full_level_holds_out_its_end_and_finds_a_delay() {
-        let s = signal(48_000.0, 40.0, 82.0);
+        let s = signal(48_000.0, 40.0, 82.0, &[], 0);
         let peak = s.audio.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!((0.8..=1.0).contains(&peak), "{peak}");
         assert!(s.audio.len() as f32 / 48_000.0 > 35.0);
         assert!(s.validation.1 == s.audio.len() && s.validation.0 > s.audio.len() / 2);
         let delayed: Vec<f32> = std::iter::repeat_n(0.0, 37).chain(s.audio.iter().map(|v| (2.0 * v).tanh() * 0.7)).collect();
         assert_eq!(lag(&s.audio, &delayed, s.blip, 2_000).0, 37);
+    }
+
+    #[test]
+    fn playing_given_takes_a_new_stretch_each_pass_and_holds_out_the_same_end() {
+        let di: Vec<f32> = (0..48_000 * 60).map(|i| (i as f32 * 0.01).sin() * 0.3 * (1.0 + (i / 48_000) as f32 * 0.01)).collect();
+        let (a, b) = (signal(48_000.0, 60.0, 82.0, &di, 0), signal(48_000.0, 60.0, 82.0, &di, 1));
+        assert_eq!(a.audio.len(), b.audio.len());
+        assert_eq!((a.validation, a.blip), (b.validation, b.blip));
+        let (held, end) = a.validation;
+        assert_eq!(a.audio[held..end], b.audio[held..end], "the same playing is held out on every pass");
+        assert_eq!(a.audio[held..held + 1000], di[di.len() - 12 * 48_000..][..1000], "the end of the playing is held out");
+        let play = held - (0.2 * 48_000.0) as usize - 1000..held - (0.2 * 48_000.0) as usize;
+        assert_ne!(a.audio[play.clone()], b.audio[play], "each pass plays its own stretch");
     }
 }

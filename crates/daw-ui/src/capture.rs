@@ -118,6 +118,9 @@ pub struct Setup {
     pub knobs: Vec<Sweep>,
     /// The most knob settings to play, each a whole pass of the signal.
     pub passes: usize,
+    /// Recordings of real playing, dry from the instrument, played in place of the strings made
+    /// here: a stretch of them each pass, and their end held out to judge the model by.
+    pub di: Vec<PathBuf>,
 }
 
 pub enum Status {
@@ -240,31 +243,47 @@ fn send(tx: &Sender<Msg>, st: Status) {
 
 fn capture(setup: &Setup, block: FxSlot, rate: u32, catalog: &daw_engine::daw_host::Catalog, dir: &std::path::Path, tx: &Sender<Msg>, stop: &AtomicBool) -> Result<(PathBuf, f32), String> {
     let low = if setup.bass { 41.2 } else { 82.4 };
-    let signal = daw_dsp::capture::signal(rate as f32, setup.secs, low);
+    let di = playing(&setup.di, rate)?;
+    let signal = |pass| daw_dsp::capture::signal(rate as f32, setup.secs, low, &di, pass);
     let knobs: Vec<Knob> = setup.knobs.iter().map(|k| Knob { fx: setup.fx, param: k.param, values: k.values.clone() }).collect();
-    let recording = daw_engine::capture::record(std::slice::from_ref(&block), &signal, rate, catalog, &knobs, setup.passes, |p| send(tx, Status::Recording(p)))?;
+    let recording = daw_engine::capture::record(std::slice::from_ref(&block), signal, rate, catalog, &knobs, setup.passes, |p| send(tx, Status::Recording(p)))?;
     if stop.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
-    let json = learn(setup, &signal, &recording, rate, tx, stop)?;
+    let json = learn(setup, signal, &recording, rate, tx, stop)?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let path = crate::views::ampmodel::unused(dir, &setup.name);
     std::fs::write(&path, json.0).map_err(|e| format!("can't write {}: {e}", path.display()))?;
     Ok((path, json.1))
 }
 
+/// The DI recordings at `rate`, mono, one after another with a breath between.
+fn playing(paths: &[PathBuf], rate: u32) -> Result<Vec<f32>, String> {
+    let mut out = Vec::new();
+    for path in paths {
+        let clip = daw_media::decode(path, rate).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+        let mut frames = vec![0.0f32; clip.frames() * 2];
+        clip.read(0, &mut frames);
+        out.extend(frames.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])));
+        out.resize(out.len() + rate as usize / 4, 0.0);
+    }
+    Ok(out)
+}
+
 /// The recording laid out for training: every pass's trained part, then every pass's held out
 /// part, so one range holds out all of them. Each knob plays 0 to 1 across its range, as the
 /// Amp's knobs do.
-fn dataset(setup: &Setup, signal: &daw_dsp::capture::Signal, rec: &Recording) -> (Vec<f32>, Vec<f32>, Vec<Vec<f32>>, std::ops::Range<usize>) {
-    let len = signal.audio.len();
-    let (held, _) = signal.validation;
-    let parts = || rec.passes.iter().enumerate().map(move |(i, p)| (i * len, p, 0..held)).chain(rec.passes.iter().enumerate().map(move |(i, p)| (i * len, p, held..len)));
+fn dataset(setup: &Setup, signal: impl Fn(usize) -> daw_dsp::capture::Signal, rec: &Recording) -> (Vec<f32>, Vec<f32>, Vec<Vec<f32>>, std::ops::Range<usize>) {
+    let first = signal(0);
+    let len = first.audio.len();
+    let (held, _) = first.validation;
+    let parts = || rec.passes.iter().enumerate().map(move |(i, p)| (i, p, 0..held)).chain(rec.passes.iter().enumerate().map(move |(i, p)| (i, p, held..len)));
     let mut input = Vec::with_capacity(rec.output.len());
     let mut target = Vec::with_capacity(rec.output.len());
     let mut knobs = vec![Vec::with_capacity(rec.output.len()); setup.knobs.len()];
-    for (at, pass, span) in parts() {
-        input.extend_from_slice(&signal.audio[span.clone()]);
+    for (i, pass, span) in parts() {
+        let at = i * len;
+        input.extend_from_slice(&signal(i).audio[span.clone()]);
         target.extend_from_slice(&rec.output[at + span.start..at + span.end]);
         for ((row, k), &v) in knobs.iter_mut().zip(&setup.knobs).zip(pass) {
             let (lo, hi) = k.range;
@@ -277,7 +296,7 @@ fn dataset(setup: &Setup, signal: &daw_dsp::capture::Signal, rec: &Recording) ->
 }
 
 /// Train a model on the recording, answering its file's text and its error on the held out part.
-fn learn(setup: &Setup, signal: &daw_dsp::capture::Signal, rec: &Recording, rate: u32, tx: &Sender<Msg>, stop: &AtomicBool) -> Result<(String, f32), String> {
+fn learn(setup: &Setup, signal: impl Fn(usize) -> daw_dsp::capture::Signal, rec: &Recording, rate: u32, tx: &Sender<Msg>, stop: &AtomicBool) -> Result<(String, f32), String> {
     let (input, target, knobs, validation) = dataset(setup, signal, rec);
     let data = train::Dataset { input: &input, target: &target, knobs: knobs.iter().map(Vec::as_slice).collect(), validation };
     let meta = daw_dsp::nam::Metadata {
@@ -312,7 +331,7 @@ mod tests {
         let block = FxSlot::builtin(Builtin::new("Saturation").unwrap());
         let b = block.builtin.unwrap();
         let drive = crate::views::capturebar::sweep_of(&b, 0).map(|w| Sweep { values: vec![w.values[0], w.values[4]], ..w }).unwrap();
-        let setup = Setup { owner: None, fx: 1, name: "Sat/test".into(), gear: Gear::Pedal, bass: false, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive], passes: 25 };
+        let setup = Setup { owner: None, fx: 1, name: "Sat/test".into(), gear: Gear::Pedal, bass: false, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive], passes: 25, di: Vec::new() };
         let (tx, rx) = channel();
         let block = FxSlot { id: 1, ..block };
         let (path, esr) = capture(&setup, block, 48_000, &Default::default(), &dir, &tx, &AtomicBool::new(false)).unwrap();
@@ -332,7 +351,7 @@ mod tests {
     fn a_default_capture_of_a_saturator_sounds_close() {
         let dir = std::env::temp_dir().join(format!("daw-capture-q-{}", std::process::id()));
         let block = FxSlot { id: 1, ..FxSlot::builtin(Builtin::new("Saturation").unwrap()) };
-        let setup = Setup { owner: None, fx: 1, name: "Sat".into(), gear: Gear::Pedal, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new(), passes: 25 };
+        let setup = Setup { owner: None, fx: 1, name: "Sat".into(), gear: Gear::Pedal, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new(), passes: 25, di: Vec::new() };
         let started = std::time::Instant::now();
         let (_, esr) = capture(&setup, block, 48_000, &Default::default(), &dir, &channel().0, &AtomicBool::new(false)).unwrap();
         eprintln!("ESR {esr:.5} in {:.1} s", started.elapsed().as_secs_f32());

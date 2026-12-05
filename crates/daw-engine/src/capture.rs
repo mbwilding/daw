@@ -19,11 +19,18 @@ pub struct Knob {
 
 /// What came back: the chain's sound, mono, one pass of the signal per knob setting, lined up
 /// with the signal; each pass's knob settings, as indices into each knob's values; and how late
-/// the chain answers, found on the pass where its answer to the blip stood out most.
+/// the chain answers after what it reports, in frames, found on the pass where its answer to the
+/// blip stood out most. Below zero when a plugin reports more latency than it has.
 pub struct Recording {
     pub output: Vec<f32>,
     pub passes: Vec<Vec<usize>>,
-    pub lag: usize,
+    pub lag: isize,
+}
+
+/// Frames the output is kept late by beyond where its answer was found to start, as a model can
+/// learn a short delay but not answer before it's played: a third of a millisecond.
+pub fn margin(rate: u32) -> usize {
+    rate as usize / 3000
 }
 
 /// The most passes a capture plays unless it asks for more; past this, knob settings are drawn
@@ -64,30 +71,35 @@ pub fn passes(knobs: &[Knob], most: usize) -> Vec<Vec<usize>> {
     (0..most).map(|i| columns.iter().map(|c| c[i]).collect()).collect()
 }
 
-/// Play `signal` at `rate` through `chain` once per knob setting, up to `most` settings, and
-/// bring back what it made. Each pass is its own render, so memory holds one pass at a time
-/// besides what's come back.
-pub fn record(chain: &[FxSlot], signal: &daw_dsp::capture::Signal, rate: u32, catalog: &daw_host::Catalog, knobs: &[Knob], most: usize, mut progress: impl FnMut(f32)) -> Result<Recording, String> {
+/// Play `signal(pass)` at `rate` through `chain` once per knob setting, up to `most` settings,
+/// and bring back what it made. Every pass's signal is as long as the first, with its blip in
+/// the same place. Each pass is its own render, so memory holds one pass at a time besides
+/// what's come back.
+pub fn record(chain: &[FxSlot], signal: impl Fn(usize) -> daw_dsp::capture::Signal, rate: u32, catalog: &daw_host::Catalog, knobs: &[Knob], most: usize, mut progress: impl FnMut(f32)) -> Result<Recording, String> {
     let runs = passes(knobs, most);
-    let len = signal.audio.len();
+    let len = signal(0).audio.len();
     let secs = len as f64 / rate as f64;
-    let clip = Arc::new(Clip::from_planes("capture.wav", rate, [signal.audio.clone(), signal.audio.clone()]));
     let mut fx = chain.to_vec();
     FxSlot::number(&mut fx);
     if let Some(k) = knobs.iter().find(|k| !fx.iter().any(|f| f.id == k.fx)) {
         return Err(format!("no slot with id {} to turn", k.fx));
     }
-    let most_lag = rate as usize / 10;
-    let stride = len + most_lag;
+    let pre = rate as usize / 10;
+    let stride = len + 2 * pre;
     let mut output = Vec::with_capacity(stride * runs.len());
     let mut gain = 1.0f32;
     let (mut lag, mut clearest) = (0, -1.0f32);
     let mono = |s: &[f32]| s.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])).collect::<Vec<f32>>();
     let n = runs.len() as f32;
     for (i, pass) in runs.iter().enumerate() {
+        let signal = signal(i);
+        if signal.audio.len() != len {
+            return Err("the passes' signals differ in length".into());
+        }
+        let clip = Arc::new(Clip::from_planes("capture.wav", rate, [signal.audio.clone(), signal.audio.clone()]));
         let mut project = Project { metronome: false, ..Default::default() };
         let mut wet = project.new_track();
-        wet.items.push(Item::audio("capture.wav", 0.0, secs));
+        wet.items.push(Item::audio("capture.wav", pre as f64 / rate as f64, secs));
         wet.fx.clone_from(&fx);
         for (knob, &v) in knobs.iter().zip(pass) {
             let at = Point::new(0.0, knob.values.get(v).copied().unwrap_or_default()).shaped(Shape::Square);
@@ -97,11 +109,11 @@ pub fn record(chain: &[FxSlot], signal: &daw_dsp::capture::Signal, rate: u32, ca
         project.tracks.push(wet);
         if i == 0 {
             let mut dry = project.new_track();
-            dry.items.push(Item::audio("capture.wav", 0.0, secs));
+            dry.items.push(Item::audio("capture.wav", pre as f64 / rate as f64, secs));
             ids.push(dry.id);
             project.tracks.push(dry);
         }
-        let stems = crate::render::render_stems(&project, rate, catalog, |_| Some(clip.clone()), (0.0, secs), 0.0, &ids, |p| progress((i as f32 + p) / n));
+        let stems = crate::render::render_stems(&project, rate, catalog, |_| Some(clip.clone()), (0.0, secs + 2.0 * pre as f64 / rate as f64), 0.0, &ids, |p| progress((i as f32 + p) / n));
         let mut stems = stems.into_iter().map(|s| mono(&s));
         let wet = stems.next().ok_or("the render came back short")?;
         if let Some(dry) = stems.next() {
@@ -111,7 +123,7 @@ pub fn record(chain: &[FxSlot], signal: &daw_dsp::capture::Signal, rate: u32, ca
                 return Err("the track played nothing back".into());
             }
         }
-        let (l, clear) = daw_dsp::capture::lag(&signal.audio, &wet, signal.blip, most_lag);
+        let (l, clear) = daw_dsp::capture::lag(&signal.audio, &wet, signal.blip, 2 * pre);
         if clear > clearest {
             (lag, clearest) = (l, clear);
         }
@@ -119,14 +131,15 @@ pub fn record(chain: &[FxSlot], signal: &daw_dsp::capture::Signal, rate: u32, ca
         output.extend(wet.iter().take(stride).map(|v| v / gain));
         output.resize(start + stride, 0.0);
     }
+    let from = lag.saturating_sub(margin(rate));
     for p in 0..runs.len() {
-        output.copy_within(p * stride + lag..p * stride + lag + len, p * len);
+        output.copy_within(p * stride + from..p * stride + from + len, p * len);
     }
     output.truncate(len * runs.len());
     if output.iter().all(|v| v.abs() < 1e-6) {
         return Err("the chain made no sound from the signal".into());
     }
-    Ok(Recording { output, passes: runs, lag })
+    Ok(Recording { output, passes: runs, lag: lag as isize - pre as isize })
 }
 
 #[cfg(test)]
@@ -135,20 +148,21 @@ mod tests {
 
     #[test]
     fn a_recording_comes_back_lined_up_at_the_chains_level_once_per_knob_setting() {
-        let signal = daw_dsp::capture::signal(48_000.0, 20.0, 82.0);
+        let signal = daw_dsp::capture::signal(48_000.0, 20.0, 82.0, &[], 0);
         let mut amp = daw_core::fx::Builtin::new("Utility").unwrap();
         amp.set(0, -6.0206);
         let chain = vec![FxSlot::builtin(amp)];
-        let r = record(&chain, &signal, 48_000, &daw_host::Catalog::default(), &[], MOST_PASSES, |_| {}).unwrap();
+        let r = record(&chain, |_| daw_dsp::capture::signal(48_000.0, 20.0, 82.0, &[], 0), 48_000, &daw_host::Catalog::default(), &[], MOST_PASSES, |_| {}).unwrap();
         assert_eq!(r.lag, 0);
         let at = signal.audio.len() / 2;
-        assert!((r.output[at] - signal.audio[at] * 0.5).abs() < 1e-4, "{} against {}", r.output[at], signal.audio[at] * 0.5);
+        let was = at - margin(48_000);
+        assert!((r.output[at] - signal.audio[was] * 0.5).abs() < 1e-4, "kept late by the margin: {} against {}", r.output[at], signal.audio[was] * 0.5);
         let knob = Knob { fx: 1, param: 0, values: vec![0.0, -12.0] };
-        let r = record(&chain, &signal, 48_000, &daw_host::Catalog::default(), &[knob], MOST_PASSES, |_| {}).unwrap();
+        let r = record(&chain, |_| daw_dsp::capture::signal(48_000.0, 20.0, 82.0, &[], 0), 48_000, &daw_host::Catalog::default(), &[knob], MOST_PASSES, |_| {}).unwrap();
         assert_eq!(r.passes, [vec![0], vec![1]]);
         let n = signal.audio.len();
-        assert!((r.output[at] - signal.audio[at]).abs() < 1e-3, "the first pass at 0 dB");
-        assert!((r.output[n + at] - signal.audio[at] * 0.2512).abs() < 1e-3, "the second at -12 dB: {}", r.output[n + at]);
+        assert!((r.output[at] - signal.audio[was]).abs() < 1e-3, "the first pass at 0 dB");
+        assert!((r.output[n + at] - signal.audio[was] * 0.2512).abs() < 1e-3, "the second at -12 dB: {}", r.output[n + at]);
     }
 
     #[test]
@@ -165,4 +179,5 @@ mod tests {
         }
         assert!(p.iter().any(|p| p[0] != p[1]), "the knobs move apart");
     }
+
 }

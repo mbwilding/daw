@@ -15,7 +15,7 @@ impl State {
     /// Start setting up a capture of the block in `slot`.
     pub fn setup_capture(&mut self, owner: Option<TrackId>, slot: usize) {
         let Some(f) = self.chain(owner).get(slot) else { return };
-        self.capture_setup = Some(Setup { owner, fx: f.id, name: format!("{} capture", f.name), gear: Gear::Amp, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new(), passes: daw_engine::capture::MOST_PASSES });
+        self.capture_setup = Some(Setup { owner, fx: f.id, name: format!("{} capture", f.name), gear: Gear::Amp, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new(), passes: daw_engine::capture::MOST_PASSES, di: Vec::new() });
     }
 }
 
@@ -49,6 +49,14 @@ fn knob_menu(s: &mut State, i: usize, anchor: String, tx: &mut Tx) {
     });
 }
 
+fn pick_di(s: &mut State, tx: &mut Tx) {
+    tx.open_file(s.audio_file_options("Playing to capture with"), |s: &mut State, r, _| {
+        if let Some(path) = s.chosen(r) {
+            edit(s, |c| c.di.push(path));
+        }
+    });
+}
+
 fn edit(s: &mut State, f: impl FnOnce(&mut Setup)) {
     if let Some(setup) = s.capture_setup.as_mut() {
         f(setup);
@@ -72,6 +80,13 @@ pub fn bar(s: &State) -> Option<El> {
     let size = picker("capture-size", &Size::ALL, Size::name, setup.size, Some(AMBER()), |s: &mut State, v| edit(s, |c| c.size = v));
     let length = LENGTHS.iter().position(|&l| l == setup.secs).unwrap_or(1);
     let length = fxkit::choices("capture-length", &["1 minute", "2 minutes", "3 minutes"], length, None, |s: &mut State, i| edit(s, |c| c.secs = LENGTHS[i]));
+    let di_label = match setup.di.len() {
+        0 => "+ DI".to_string(),
+        1 => "1 DI".to_string(),
+        n => format!("{n} DIs"),
+    };
+    let di = fxkit::action("capture-di", &di_label, "Add a recording of real playing, dry from the instrument, to play in place of the strings made here", 60.0).on_press_tx(|s: &mut State, tx: &mut Tx| pick_di(s, tx));
+    let di_clear = (!setup.di.is_empty()).then(|| fxkit::action("capture-di-clear", "✕", "Play strings made here instead", 30.0).on_press(|s: &mut State| edit(s, |c| c.di.clear())));
     let gear = picker("capture-gear", &Gear::ALL, Gear::name, setup.gear, None, |s: &mut State, v| edit(s, |c| c.gear = v));
     let knobs = (0..(setup.knobs.len() + 1).min(daw_core::fx::AMP_KNOBS)).map(|i| {
         let key = format!("capture-knob-{i}");
@@ -88,5 +103,5 @@ pub fn bar(s: &State) -> Option<El> {
     let close = fxkit::action("capture-close", "✕", "Don't capture", 30.0).on_press(|s: &mut State| s.capture_setup = None);
     let runs = setup.knobs.iter().map(|k| k.values.len().max(1)).product::<usize>().min(setup.passes.max(1));
     let total = (runs > 1).then(|| text(format!("{runs} settings · {:.0} min", runs as f32 * setup.secs / 60.0)).font(SMALL).color(FAINT()));
-    Some(row().gap(8.0).center_y().scroll_x().scroll_edge_fade(24.0).child(text(format!("Capture {} as", setup.name.trim_end_matches(" capture"))).font(SMALL).color(TEXT_2())).child(gear).child(bass).child(size).child(length).children(knobs).children(total).child(el().grow(1.0)).child(start).child(close))
+    Some(row().gap(8.0).center_y().scroll_x().scroll_edge_fade(24.0).child(text(format!("Capture {} as", setup.name.trim_end_matches(" capture"))).font(SMALL).color(TEXT_2())).child(gear).child(bass).child(size).child(length).child(di).children(di_clear).children(knobs).children(total).child(el().grow(1.0)).child(start).child(close))
 }
