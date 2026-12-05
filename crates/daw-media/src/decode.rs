@@ -95,7 +95,7 @@ pub fn load(path: &Path, rate: u32, cache: Option<&Path>) -> Result<Clip, MediaE
 
 /// `load`, telling `progress` how far decoding has got as it goes.
 pub fn load_with(path: &Path, rate: u32, cache: Option<&Path>, progress: &dyn Fn(Progress)) -> Result<Clip, MediaError> {
-    let Some(dir) = cache else {
+    let Some(dir) = cache.filter(|_| crate::impulses::bytes(path).is_none()) else {
         return Ok(decode_planes(path, rate, progress)?.into_clip(path, rate));
     };
     let (pcm, meta) = cache_files(dir, path, rate)?;
@@ -252,10 +252,16 @@ impl symphonia::core::io::MediaSource for Counted {
 }
 
 fn symphonia_planes(path: &Path, rate: u32, picks: [usize; 2], progress: &dyn Fn(Progress)) -> Result<Decoded, MediaError> {
-    let file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len().max(1);
     let at = std::sync::Arc::new(AtomicU64::new(0));
-    let mss = MediaSourceStream::new(Box::new(Counted { file, len, at: at.clone() }), MediaSourceStreamOptions::default());
+    let (source, len): (Box<dyn symphonia::core::io::MediaSource>, u64) = match crate::impulses::bytes(path) {
+        Some(b) => (Box::new(std::io::Cursor::new(b)), b.len() as u64),
+        None => {
+            let file = std::fs::File::open(path)?;
+            let len = file.metadata()?.len().max(1);
+            (Box::new(Counted { file, len, at: at.clone() }), len)
+        }
+    };
+    let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);

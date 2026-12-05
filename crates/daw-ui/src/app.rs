@@ -2384,6 +2384,14 @@ pub fn run(options: Options) {
             }),
             ("midi", crate::demo::midi),
             ("fx", fx_scene),
+            ("fx-cab", |s| {
+                crate::demo::items(s);
+                let id = s.project.tracks[0].id;
+                s.selected = Some(id);
+                s.show_dock(Dock::Fx);
+                s.add_fx(Some(id), "Cab");
+                s.fx_focus = Some(0);
+            }),
             ("fx-split", |s| {
                 crate::demo::items(s);
                 let id = s.project.tracks[1].id;

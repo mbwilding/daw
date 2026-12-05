@@ -99,7 +99,7 @@ impl State {
         if read::<Cab>(self, owner, slot).is_none() {
             return Err("that slot isn't a cab".into());
         }
-        if let Some(p) = path.filter(|p| !p.is_file()) {
+        if let Some(p) = path.filter(|p| !p.is_file() && daw_media::impulses::name(p).is_none()) {
             return Err(format!("{} isn't a file", p.display()));
         }
         let mut fx = self.chain(owner).to_vec();
@@ -274,7 +274,7 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
             })
     });
     let caption = match &file {
-        Some(p) => file_name(p),
+        Some(p) => daw_media::impulses::name(p).map_or_else(|| file_name(p), str::to_string),
         None => format!("{} · {} · {} back", c.speaker.name(), c.mic.name(), if c.closed { "closed" } else { "open" }),
     };
     let shown = well("fx-display", h)
@@ -288,6 +288,19 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
     let mic_pick = picker(&format!("cab-mic-{slot}"), &Mic::ALL, Mic::name, c.mic, None, move |s: &mut State, v| change::<Cab>(s, owner, slot, "Mic", Gesture::Step, |c| c.mic = v));
     let closed = toggle(&format!("cab-closed-{slot}"), "Closed back", c.closed, TEAL(), "A closed back: tighter lows with a thump; open, looser and airier", move |s: &mut State| change::<Cab>(s, owner, slot, "Closed back", Gesture::Step, |c| c.closed = !c.closed));
     let load = fxkit::action(&format!("cab-load-{slot}"), "Load IR…", "Play an impulse response file in place of the cab made here", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_ir(s, tx, owner, slot));
+    let ir = file.as_deref().and_then(daw_media::impulses::name);
+    let irs = fxkit::dropdown(
+        &format!("cab-ir-{slot}"),
+        ir.unwrap_or(if file.is_some() { "Your IR" } else { "Built-in IRs" }),
+        Some(TEAL()),
+        move |_| rune_ui::PopupMenu::picker(daw_media::impulses::names().map(|n| (n.to_string(), n.to_string())), ir.unwrap_or("")),
+        move |s: &mut State, name| {
+            if let Err(e) = s.set_cab_impulse(owner, slot, Some(&daw_media::impulses::key(name))) {
+                s.notice = Some(e);
+            }
+        },
+    )
+    .help("Play one of the impulse responses built into the app");
     let built_in = (!made).then(|| {
         fxkit::action(&format!("cab-made-{slot}"), "Make it here", "Drop the file and make the cab from its speaker, back and mic", 110.0).on_press(move |s: &mut State| {
             if let Err(e) = s.set_cab_impulse(owner, slot, None) {
@@ -301,7 +314,7 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
     } else {
         controls([knob_group("Cuts", owner, slot, &b, [5, 6]), knob_group("Output", owner, slot, &b, [7, 8])])
     };
-    let left: Vec<El> = if made { vec![speaker, mic_pick, closed, load] } else { std::iter::once(load).chain(built_in).collect() };
+    let left: Vec<El> = if made { vec![speaker, mic_pick, closed, irs, load] } else { [irs, load].into_iter().chain(built_in).collect() };
     editor(s, owner, slot, shown, bar(left, []), cards)
 }
 

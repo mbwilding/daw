@@ -118,7 +118,7 @@ pub fn choices(key: &str, options: &'static [&'static str], at: usize, color: Op
 }
 
 /// The face every effect picker shares, naming `current`, opening `menu` when pressed.
-fn dropdown(key: &str, current: &'static str, color: Option<Color>, menu: impl Fn(&State) -> PopupMenu + 'static, pick: impl Fn(&mut State, &str) + 'static) -> El {
+pub fn dropdown(key: &str, current: &'static str, color: Option<Color>, menu: impl Fn(&State) -> PopupMenu + 'static, pick: impl Fn(&mut State, &str) + 'static) -> El {
     let ink = color.map(|c| c.mix(TEXT(), 0.5)).unwrap_or(TEXT_2());
     let face = row()
         .key(key)

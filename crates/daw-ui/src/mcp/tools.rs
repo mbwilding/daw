@@ -1421,7 +1421,8 @@ pub struct FxGraph {
     slot: Option<usize>,
     #[serde(default)]
     gain_db: Option<f32>,
-    /// A .nam model for amp_model, an audio file for cab_ir.
+    /// A .nam model for amp_model; for cab_ir an audio file or a built-in impulse's path, as
+    /// `built_in_impulses` lists them. Leave out for cab_ir to make the cab from its speaker and mic.
     #[serde(default)]
     path: Option<std::path::PathBuf>,
 }
@@ -1504,6 +1505,7 @@ fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
         GraphAction::CabIr => s.set_cab_impulse(owner, slot()?, a.path.as_deref())?,
     }
     let mut out = graph_json(s, owner);
+    out["built_in_impulses"] = json!(daw_media::impulses::names().map(daw_media::impulses::key).collect::<Vec<_>>());
     if let Some(about) = model {
         out["model"] = about;
     }

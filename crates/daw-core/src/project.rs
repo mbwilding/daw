@@ -125,7 +125,8 @@ impl FxSlot {
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {
-        FxSlot { builtin: Some(b), ..Self::empty(b.kind().into(), PluginFormat::Builtin) }
+        let impulse = matches!(b, crate::fx::Builtin::Cab(_)).then(|| crate::builtin::DEFAULT_CAB_IR.into());
+        FxSlot { builtin: Some(b), impulse, ..Self::empty(b.kind().into(), PluginFormat::Builtin) }
     }
 
     pub fn instrument(i: crate::instrument::Instrument) -> Self {

@@ -33,6 +33,7 @@ macro_rules! fields {
 
 pub mod automation;
 pub mod blob;
+pub mod builtin;
 pub mod curve;
 pub mod edit;
 pub mod example;
