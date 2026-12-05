@@ -79,6 +79,7 @@ fn make() -> Vec<Tool> {
         tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, each region (or each one overlapping a range, `regions_in`) or the selected items as a file, the master mix and stems of chosen tracks (`stem_sound`: through_master soloed through the master, track for each track's output after its fader and pan in one pass, or raw for just the items with no effects, fader, pan, sends or automation; `mono_media` writes a stem of only mono audio as mono; `one_file` puts the stems in one multichannel WAV, FLAC or AIFF), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video. Set the sample rate, mono, tail, fades, normalising (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `path` names the files and may hold the wildcards $project $track $tracknumber $region $regionnumber $item $index $date $time $bpm; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
         tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool. It goes at the end, or on a cable (`on_cable`) or a path of its own (`branch_from`) when the chain is a graph; see fx_graph.", Builtin::KINDS.join(", ")), add_effect),
+        tool("capture", "Capture a block (a built-in or a plugin) as a neural model: play a test signal through it offline, train a NAM WaveNet on what comes back, keep the .nam with this person's captures, and put an Amp playing it straight after the block, which is bypassed so the two can be compared (one undo step). Sweep up to two knobs for a model that learns to turn them: a built-in's by parameter name (five settings across its range unless values are given), a plugin's by parameter id with values. Runs in the background: start, then status until it says done, or cancel. Bigger sizes sound closer and train slower.", capture),
         tool("rig", "Rigs: whole chains, graph and all, kept by name. List the starter rigs and this person's own, load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
         tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam, through the Amp in `slot`; answers what the file says about itself) or cab_ir (play the impulse response at `path` through the Cab in `slot`, or make the cab itself with no path). Each change is one undo step.", fx_graph),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
@@ -1123,6 +1124,99 @@ fn add_effect(s: &mut State, a: AddEffect, _: &mut Ctx) -> Result<Value, String>
         return Err(s.notice.clone().unwrap_or_else(|| "couldn't add it".into()));
     }
     Ok(json!({ "slot": s.focused_fx(owner), "chain": chain_json(s, owner) }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureAction {
+    Start,
+    Status,
+    Cancel,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CaptureKnob {
+    /// A built-in's parameter by name.
+    #[serde(default)]
+    name: Option<String>,
+    /// A plugin's parameter id, or a built-in's index.
+    #[serde(default)]
+    param: Option<u32>,
+    /// The settings it takes, in the parameter's own units. Five across a built-in's range when left out.
+    #[serde(default)]
+    values: Vec<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CaptureArgs {
+    action: CaptureAction,
+    /// The track; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    /// The block to capture, from 0.
+    #[serde(default)]
+    slot: Option<usize>,
+    /// What to call the model; the block's name and "capture" when left out.
+    #[serde(default)]
+    name: Option<String>,
+    /// Play bass strings through it rather than guitar.
+    #[serde(default)]
+    bass: bool,
+    #[serde(default)]
+    size: crate::capture::Size,
+    /// Seconds of signal per knob setting; 120 when left out.
+    #[serde(default)]
+    seconds: Option<f32>,
+    /// Passes over the recording while training; 40 when left out.
+    #[serde(default)]
+    epochs: Option<usize>,
+    #[serde(default)]
+    knobs: Vec<CaptureKnob>,
+}
+
+fn capture(s: &mut State, a: CaptureArgs, _: &mut Ctx) -> Result<Value, String> {
+    match a.action {
+        CaptureAction::Status => {}
+        CaptureAction::Cancel => s.capture.as_ref().ok_or("no capture is running")?.cancel(),
+        CaptureAction::Start => {
+            let owner = track(s, a.track)?;
+            let k = a.slot.filter(|&k| k < s.chain(owner).len()).ok_or("pass slot")?;
+            s.setup_capture(owner, k);
+            let f = s.chain(owner)[k].clone();
+            let mut setup = s.capture_setup.take().ok_or("can't capture that")?;
+            if let Some(n) = a.name.filter(|n| !n.trim().is_empty()) {
+                setup.name = n;
+            }
+            setup.bass = a.bass;
+            setup.size = a.size;
+            setup.secs = a.seconds.unwrap_or(120.0).clamp(20.0, 600.0);
+            setup.epochs = a.epochs.unwrap_or(40).clamp(1, 1000);
+            for knob in a.knobs {
+                let sweep = match (&f.builtin, knob.name.as_deref(), knob.param) {
+                    (Some(b), Some(n), _) => {
+                        let i = b.params().iter().position(|p| p.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("{} has no {n:?}", f.name))?;
+                        crate::views::capturebar::sweep_of(b, i)
+                    }
+                    (Some(b), None, Some(i)) => crate::views::capturebar::sweep_of(b, i as usize),
+                    (None, _, Some(id)) => (!knob.values.is_empty()).then(|| crate::capture::Sweep { param: id, name: knob.name.clone().unwrap_or_else(|| format!("Param {id}")), values: knob.values.clone(), range: (knob.values.iter().copied().fold(f64::MAX, f64::min), knob.values.iter().copied().fold(f64::MIN, f64::max)) }),
+                    _ => None,
+                };
+                let mut sweep = sweep.ok_or("each knob needs a built-in's parameter name, or a plugin's parameter id and values")?;
+                if !knob.values.is_empty() {
+                    sweep.values = knob.values;
+                }
+                setup.knobs.push(sweep);
+            }
+            s.start_capture(setup)?;
+        }
+    }
+    Ok(match &s.capture {
+        Some(j) => {
+            let (done, what) = j.progress();
+            json!({ "running": true, "progress": done, "status": what })
+        }
+        None => json!({ "running": false, "notice": s.notice }),
+    })
 }
 
 #[derive(Deserialize, JsonSchema)]

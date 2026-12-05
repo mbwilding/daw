@@ -49,6 +49,9 @@ pub struct State {
     pub fx_place: Option<crate::views::blocks::Place>,
     /// The chain being kept as a rig, and the name typed for it.
     pub rig_naming: Option<(Option<TrackId>, rune_ui::TextEdit)>,
+    /// A capture being recorded and trained, and the one being set up.
+    pub capture: Option<crate::capture::Job>,
+    pub capture_setup: Option<crate::capture::Setup>,
     pub eq_band: Option<usize>,
     pub eq_range: f32,
     pub eq_grab: Option<crate::views::eq::EqGrab>,
@@ -352,6 +355,8 @@ impl State {
             fx_focus: Some(0),
             fx_place: None,
             rig_naming: None,
+            capture: None,
+            capture_setup: None,
             eq_band: None,
             eq_range: 18.0,
             eq_grab: None,
@@ -1313,7 +1318,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -2213,6 +2218,15 @@ pub fn run(options: Options) {
             ("fx-cab", |s| {
                 rig_scene(s);
                 s.fx_focus = Some(2);
+            }),
+            ("fx-capture", |s| {
+                rig_scene(s);
+                s.fx_focus = Some(1);
+                s.setup_capture(s.selected, 1);
+                let sweep = s.chain(s.selected).get(1).and_then(|f| f.builtin).and_then(|b| crate::views::capturebar::sweep_of(&b, 0));
+                if let Some(c) = s.capture_setup.as_mut() {
+                    c.knobs.extend(sweep);
+                }
             }),
             ("fx-modulation", |s| mod_scene(s, 0)),
             ("fx-modulation-controls", |s| {

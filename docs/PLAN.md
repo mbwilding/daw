@@ -422,14 +422,16 @@ An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, 
 * Over MCP, `fx_graph` shows and rewires a chain and loads captures and IRs, and `add_effect` places a block on a cable or a path of its own.
 * A model made at another rate runs at its own rate through a windowed sinc bridge, its delay reported for latency compensation. Parsed models are kept by file and cloned for each build, and a cable's level reaches the running graph without building it again.
 * A slot can play at the output as well as into the slots hearing it, so a split keeps its dry path. Rigs keep a whole chain, graph and all, by name, with five starter rigs for guitar and bass (`rig` over MCP).
-* Status: in progress. The graph, the Amp, the Cab, the block view the MCP tools and rigs are done.
+* Capture turns any block, built-in or plugin, into a model. A signal of sweeps, noise, sine bursts and plucked strings (guitar or bass) plays through it offline, with up to two knobs held at five settings in turn. `daw_dsp::nam::train` trains a NAM WaveNet (nano, feather, lite or standard) on what comes back, on its own threads, and writes a standard `.nam` with the knobs' names in its metadata. The model lands in this person's captures folder, and an Amp playing it goes straight after the block, which is bypassed so the two can be compared. It runs from a block's menu or the `capture` tool over MCP.
+* Status: in progress. The graph, the Amp, the Cab, the block view, the MCP tools, rigs and capture are done.
 
 ## Todo
 
 Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
 
 ### Next
-- [ ] Amp Sim: a capture tool that plays a reamp signal through a hosted plugin or a hardware loop, then trains a NAM WaveNet on it in Rust and writes a standard `.nam`. Sweeping knobs gives a conditioned model, with its knob names stored in the file's metadata.
+- [ ] Amp Sim: capture hardware through an output and input loop, lined up by the round trip it measures.
+- [ ] Amp Sim: the Amp shows a conditioned model's knob names from its metadata.
 - [ ] Amp Sim: built-in cab presets voiced against measured speakers.
 - [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
 - [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.

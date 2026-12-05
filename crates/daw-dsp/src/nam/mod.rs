@@ -9,6 +9,7 @@ mod convnet;
 mod kernel;
 mod linear;
 mod lstm;
+pub mod train;
 mod wavenet;
 
 use serde_json::Value;
@@ -47,6 +48,16 @@ pub struct Metadata {
     pub gear_make: Option<String>,
     pub gear_model: Option<String>,
     pub tone_type: Option<String>,
+    /// What each input after the audio stands for, in order.
+    pub knobs: Vec<Knob>,
+}
+
+/// A conditioned model's extra input: the knob it was trained on and the values it saw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Knob {
+    pub name: String,
+    pub min: f32,
+    pub max: f32,
 }
 
 impl Metadata {
@@ -64,6 +75,14 @@ impl Metadata {
             gear_make: text("gear_make"),
             gear_model: text("gear_model"),
             tone_type: text("tone_type"),
+            knobs: v.and_then(|v| v.get("knobs")).and_then(Value::as_array).map_or_else(Vec::new, |k| {
+                k.iter()
+                    .map(|k| {
+                        let num = |key: &str, default: f32| k.get(key).and_then(Value::as_f64).map_or(default, |v| v as f32);
+                        Knob { name: k.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(), min: num("min", 0.0), max: num("max", 1.0) }
+                    })
+                    .collect()
+            }),
         }
     }
 }

@@ -290,6 +290,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
     let menu = PopupMenu::new()
         .item(PopupItem::new("bypass", if f.bypass { "Turn on" } else { "Bypass" }))
         .item(PopupItem::new("duplicate", "Duplicate beside"))
+        .item(PopupItem::new("capture", "Capture as a model…").enabled(!f.plays_notes()))
         .children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable")))
         .separator()
         .item(PopupItem::new("remove", "Remove"));
@@ -304,6 +305,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             let from = flow::sources(fx, k).next().map_or(From::Input, |(f, _)| f);
             Some(flow::branch(fx, from, copy))
         }),
+        Some("capture") => s.setup_capture(owner, k),
         Some("unmerge") => s.rewire(owner, "Unmerge", |fx| {
             let extra: Vec<From> = flow::sources(fx, k).skip(1).map(|(f, _)| f).collect();
             for f in extra {

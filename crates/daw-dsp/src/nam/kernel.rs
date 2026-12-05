@@ -92,6 +92,107 @@ fn tile<const F: bool, const L: usize, const R: usize>(y: &mut [f32], ys: usize,
     }
 }
 
+/// `out[r * cb.len() + j] += sum_{f < n} a[ra[r] + f] * b[cb[j] + f]`: dot products of rows of
+/// `a` with rows of `b`, which is how `gemm`'s weight gradients come out.
+pub fn gram(out: &mut [f32], a: &[f32], ra: &[usize], b: &[f32], cb: &[usize], n: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if wide() {
+        // SAFETY: the CPU has AVX2 and FMA.
+        return unsafe { gram_wide(out, a, ra, b, cb, n) };
+    }
+    gram_body::<false>(out, a, ra, b, cb, n);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn gram_wide(out: &mut [f32], a: &[f32], ra: &[usize], b: &[f32], cb: &[usize], n: usize) {
+    gram_body::<true>(out, a, ra, b, cb, n);
+}
+
+/// Runs in blocks of frames so a block of every `a` row stays in L1 while the `b` rows stream
+/// past it, up to eight `a` rows at a time against one `b` row. `W` is set only when the CPU
+/// has AVX2 and FMA.
+#[inline(always)]
+fn gram_body<const W: bool>(out: &mut [f32], a: &[f32], ra: &[usize], b: &[f32], cb: &[usize], n: usize) {
+    const BLOCK: usize = 512;
+    let mut f = 0;
+    while f < n {
+        let m = (n - f).min(BLOCK);
+        for j in 0..cb.len() {
+            let mut r = 0;
+            while r + 8 <= ra.len() {
+                gram_tile::<W, 8>(out, a, ra, r, b, cb, j, f, m);
+                r += 8;
+            }
+            while r + 4 <= ra.len() {
+                gram_tile::<W, 4>(out, a, ra, r, b, cb, j, f, m);
+                r += 4;
+            }
+            while r < ra.len() {
+                gram_tile::<W, 1>(out, a, ra, r, b, cb, j, f, m);
+                r += 1;
+            }
+        }
+        f += m;
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn gram_tile<const W: bool, const R: usize>(out: &mut [f32], a: &[f32], ra: &[usize], r: usize, b: &[f32], cb: &[usize], j: usize, f0: usize, n: usize) {
+    const L: usize = 8;
+    let br = &b[cb[j] + f0..][..n];
+    let ar: [&[f32]; R] = std::array::from_fn(|i| &a[ra[r + i] + f0..][..n]);
+    let full = n - n % L;
+    let mut sums = [0.0f32; R];
+    #[cfg(target_arch = "x86_64")]
+    if W {
+        // SAFETY: `W` means the CPU has AVX2 and FMA, and every load reads `L` frames below `full`.
+        unsafe { sums = dots_wide(&ar, br, full) };
+    }
+    if !W {
+        let mut acc = [[0.0f32; L]; R];
+        for f in (0..full).step_by(L) {
+            let bv: &[f32; L] = br[f..f + L].try_into().unwrap();
+            for (acc, a) in acc.iter_mut().zip(&ar) {
+                let av: &[f32; L] = a[f..f + L].try_into().unwrap();
+                for l in 0..L {
+                    acc[l] = fma::<NATIVE_FMA>(av[l], bv[l], acc[l]);
+                }
+            }
+        }
+        for (s, acc) in sums.iter_mut().zip(&acc) {
+            *s = acc.iter().sum();
+        }
+    }
+    let cols = cb.len();
+    for (i, (mut s, a)) in sums.into_iter().zip(&ar).enumerate() {
+        for f in full..n {
+            s = fma::<NATIVE_FMA>(a[f], br[f], s);
+        }
+        out[(r + i) * cols + j] += s;
+    }
+}
+
+/// The first `full` frames of each row of `ar` dotted with `b`, eight lanes at a time.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn dots_wide<const R: usize>(ar: &[&[f32]; R], b: &[f32], full: usize) -> [f32; R] {
+    use std::arch::x86_64::*;
+    let mut acc = [_mm256_setzero_ps(); R];
+    for f in (0..full).step_by(8) {
+        let bv = unsafe { _mm256_loadu_ps(b.as_ptr().add(f)) };
+        for (acc, a) in acc.iter_mut().zip(ar) {
+            *acc = _mm256_fmadd_ps(unsafe { _mm256_loadu_ps(a.as_ptr().add(f)) }, bv, *acc);
+        }
+    }
+    acc.map(|v| {
+        let mut lanes = [0.0f32; 8];
+        unsafe { _mm256_storeu_ps(lanes.as_mut_ptr(), v) };
+        lanes.iter().sum()
+    })
+}
+
 macro_rules! slice_op {
     ($name:ident, $wide:ident, $body:ident) => {
         pub fn $name(x: &mut [f32]) {
@@ -202,6 +303,25 @@ mod tests {
             for f in 0..n {
                 let want: f32 = b[o] + (0..jg).map(|j| w[o * jg + j] * x[offs[g * jg + j] + f]).sum::<f32>();
                 assert!((y[o * n + f] - want).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn gram_matches_naive() {
+        let (n, xs) = (1100, 1200);
+        let a: Vec<f32> = (0..7 * xs).map(|i| ((i * 7919) % 101) as f32 / 50.0 - 1.0).collect();
+        let b: Vec<f32> = (0..3 * xs).map(|i| ((i * 31) % 17) as f32 / 8.0 - 1.0).collect();
+        let ra: Vec<usize> = (0..7).map(|r| r * xs + 3).collect();
+        let cb: Vec<usize> = (0..5).map(|j| (j % 3) * xs + j).collect();
+        for f in [gram, gram_body::<false>] {
+            let mut out = vec![1.0; 7 * 5];
+            f(&mut out, &a, &ra, &b, &cb, n);
+            for r in 0..7 {
+                for j in 0..5 {
+                    let want = 1.0 + (0..n).map(|f| a[ra[r] + f] * b[cb[j] + f]).sum::<f32>();
+                    assert!((out[r * 5 + j] - want).abs() < 1e-4);
+                }
             }
         }
     }

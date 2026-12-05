@@ -42,7 +42,7 @@ impl Rng {
         self.unit() * 2.0 - 1.0
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
 }

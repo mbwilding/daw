@@ -5,6 +5,7 @@ mod amp;
 mod analog;
 mod biquad;
 mod cab;
+pub mod capture;
 mod convolve;
 mod deesser;
 pub mod detect;

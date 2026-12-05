@@ -4,6 +4,7 @@
 mod analyser;
 mod driver;
 pub mod finish;
+pub mod capture;
 mod flow;
 mod graph;
 mod instrument;

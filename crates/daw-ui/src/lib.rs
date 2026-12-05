@@ -5,6 +5,7 @@ pub mod about;
 mod app;
 mod autorec;
 mod autosave;
+mod capture;
 mod collab;
 mod eqmatch;
 mod freeze;

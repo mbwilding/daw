@@ -5,6 +5,7 @@ pub mod arrange;
 pub mod amp;
 pub mod audio;
 pub mod blocks;
+pub mod capturebar;
 pub mod automation;
 pub mod convolution;
 pub mod curve;
