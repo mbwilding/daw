@@ -15,7 +15,7 @@ mod text;
 mod tests;
 
 pub use effect::{CHANNELS, Instance, MEMORY, Program, SERIAL_ROOM, Transport, root_of};
-pub use run::MidiEvent;
+pub use run::{MidiEvent, SYSEX, sysex_at};
 pub use source::{Header, Options, Slider};
 
 /// Why an effect didn't compile, and the line it was on.

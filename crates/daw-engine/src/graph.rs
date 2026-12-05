@@ -171,6 +171,12 @@ pub struct Node {
     /// MIDI for the track's plugins in the block being worked out, with room set aside so the
     /// audio thread never grows it. Empty with no room when the track has no plugins.
     pub events: Vec<daw_host::Event>,
+    /// What its chain's plugins passed on in the block, with the SysEx bytes it points into,
+    /// for its MIDI output: room is made when it has one. `passes_midi` says the chain has a
+    /// plugin that passes MIDI on, so the output plays this rather than the track's notes.
+    pub sent: Vec<daw_host::Event>,
+    pub sent_sysex: Vec<u8>,
+    pub passes_midi: bool,
     /// Holds back the track's own items and input to line up with folder children
     /// or sends that reach it later through plugins with latency.
     pub source_delay: Option<Delay>,
@@ -1231,7 +1237,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);

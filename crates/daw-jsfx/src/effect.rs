@@ -206,6 +206,7 @@ impl Instance {
     pub fn new(program: Arc<Program>, srate: f64) -> Instance {
         let p = &program;
         let mut m = Machine::new(p.count, p.memory());
+        m.midi.with_sysex();
         if p.uses.gmem {
             m.gmem = Some(gmem(p.header.options.gmem.as_deref().unwrap_or("")));
         }
@@ -389,6 +390,7 @@ impl Instance {
         self.m.midi.in_len = n;
         self.m.midi.in_pos = 0;
         self.m.midi.out_len = 0;
+        self.m.midi.syx_out_len = 0;
         let v = &mut self.m.vars;
         v[compile::TEMPO as usize] = t.tempo;
         v[compile::PLAY_STATE as usize] = if t.playing { 1.0 } else { 0.0 };
@@ -429,7 +431,7 @@ impl Instance {
         let midi = &mut self.m.midi;
         for k in midi.in_pos..midi.in_len {
             let e = midi.input[k];
-            midi.send(e);
+            midi.pass(e);
         }
         let out = &mut midi.output[..midi.out_len];
         for i in 1..out.len() {
@@ -445,5 +447,18 @@ impl Instance {
     /// The MIDI the last block sent on: what the code sent, and what it didn't take in.
     pub fn midi_out(&self) -> &[MidiEvent] {
         &self.m.midi.output[..self.m.midi.out_len]
+    }
+
+    /// The SysEx bytes the last block's [`Self::midi_out`] points into.
+    pub fn sysex_out(&self) -> &[u8] {
+        &self.m.midi.syx_out[..self.m.midi.syx_out_len]
+    }
+
+    /// The SysEx bytes the next block's MIDI points into, kept as far as there's room.
+    pub fn give_sysex(&mut self, bytes: &[u8]) {
+        let midi = &mut self.m.midi;
+        let n = bytes.len().min(midi.syx_in.len());
+        midi.syx_in[..n].copy_from_slice(&bytes[..n]);
+        midi.syx_in_len = n;
     }
 }

@@ -18,7 +18,7 @@ const BUSY: &str = "desc:Busy\n\
     slider1:1000<20,20000,1>Cutoff\n\
     @init\nfunction lp(x c) instance(y) (y += (x - y) * c);\nbuf = 0; size = 4800;\n\
     @slider\nc = 1 - exp(-2 * $pi * slider1 / srate);\n\
-    @block\nwhile (midirecv(o, a, b, d)) (midisend(o, a, b + 1, d));\nsprintf(#s, \"%d\", samplesblock);\n\
+    @block\nwhile (midirecv(o, a, b, d)) (midisend(o, a, b + 1, d));\n100[0] = 0x43; 100[1] = 0x10; midisend_buf(0, 100, 2);\nsprintf(#s, \"%d\", samplesblock);\n\
     @sample\nbuf[pos] = spl0; pos = (pos + 1) % size;\nspl0 = l.lp(spl0 + buf[pos] * 0.3, c);\nspl1 = r.lp(spl1, c);\n\
     @serialize\nfile_var(0, pos);\n";
 
@@ -39,12 +39,14 @@ fn processing_never_allocates() {
     assert_no_alloc::assert_no_alloc(|| {
         for n in 0..8 {
             i.set_slider(1, 500.0 + n as f64);
-            i.process([&input, &input], [&mut l, &mut r], &midi, &Transport { playing: n > 2, ..Transport::default() });
+            i.give_sysex(&[0xF0, 0x7E, 0xF7]);
+            i.process([&input, &input], [&mut l, &mut r], &[midi[0], MidiEvent::sysex(2, 0)], &Transport { playing: n > 2, ..Transport::default() });
             i.save_state(&mut state);
             let _ = i.take_changes().count();
         }
     });
-    assert_eq!(i.midi_out(), [MidiEvent { frame: 1, data: [0x90, 61, 100] }]);
+    assert_eq!(i.midi_out(), [MidiEvent::sysex(0, 3), MidiEvent { frame: 1, data: [0x90, 61, 100] }, MidiEvent::sysex(2, 0)]);
+    assert_eq!(i.sysex_out(), [0xF0, 0x7E, 0xF7, 0xF0, 0x43, 0x10, 0xF7], "what midirecv passed over goes first");
     assert_eq!(state.len(), 1);
 }
 

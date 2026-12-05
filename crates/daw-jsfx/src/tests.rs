@@ -422,6 +422,36 @@ fn a_midi_transposer_moves_notes_and_passes_the_rest() {
 }
 
 #[test]
+fn sysex_goes_in_and_out_whole() {
+    let mut i = started(
+        "desc:SysEx\n@block\n\
+         while ((n = midirecv_buf(o, 100, 256)) > 0) (\n\
+           100[0] == 0xF0 ? (len = n; last = 100[n - 1]; maker = 100[1]) : midisend_buf(o, 100, n);\n\
+         );\n\
+         200[0] = 0x41; 200[1] = 0x10; 200[2] = 0x42;\n\
+         midisend_buf(3, 200, 3);\n\
+         midisyx(4, 200, 2);\n\
+         300[0] = 0xF0; 300[1] = 0x7E; 300[2] = 0xF7;\n\
+         midisend_buf(5, 300, 3);\n",
+    );
+    i.give_sysex(&[0xF0, 0x43, 0x10, 0x4C, 0xF7]);
+    block(&mut i, &[0.0; 16], &[0.0; 16], &[MidiEvent::sysex(1, 0), MidiEvent { frame: 2, data: [0x90, 60, 100] }]);
+    assert_eq!((i.var("len"), i.var("last"), i.var("maker")), (Some(5.0), Some(247.0), Some(67.0)), "midirecv_buf takes a SysEx message whole, F0 to F7");
+    let out = i.midi_out().to_vec();
+    assert_eq!(out[0], MidiEvent { frame: 2, data: [0x90, 60, 100] });
+    let bytes: Vec<&[u8]> = out[1..].iter().map(|e| crate::sysex_at(i.sysex_out(), e.sysex_start().unwrap())).collect();
+    assert_eq!(bytes, [&[0xF0, 0x41, 0x10, 0x42, 0xF7][..], &[0xF0, 0x41, 0x10, 0xF7], &[0xF0, 0x7E, 0xF7]], "F0 and F7 are added where the payload lacks them");
+    assert_eq!(out[1..].iter().map(|e| e.frame).collect::<Vec<_>>(), [3, 4, 5]);
+
+    let mut pass = started("desc:Notes\n@block\nwhile (midirecv(o, a, b, c)) (midisend(o, a, b + 1, c));\n");
+    pass.give_sysex(&[0xF0, 0x01, 0xF7]);
+    block(&mut pass, &[0.0; 16], &[0.0; 16], &[MidiEvent::sysex(1, 0), MidiEvent { frame: 2, data: [0x90, 60, 100] }]);
+    let out = pass.midi_out();
+    assert_eq!(out[1], MidiEvent { frame: 2, data: [0x90, 61, 100] }, "midirecv skips SysEx");
+    assert_eq!(crate::sysex_at(pass.sysex_out(), out[0].sysex_start().unwrap()), [0xF0, 0x01, 0xF7], "and passes it on");
+}
+
+#[test]
 fn instance_variables_keep_each_filter_apart() {
     let mut i = started(
         "desc:Two smoothers\n@init\n\

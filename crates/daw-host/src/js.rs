@@ -343,4 +343,13 @@ impl Audio for JsAudio {
     fn midi_out(&self) -> Option<&[Event]> {
         Some(&self.midi_out[..self.out_len])
     }
+
+    fn sysex_in(&mut self, bytes: &[u8]) -> bool {
+        self.inst.give_sysex(bytes);
+        true
+    }
+
+    fn sysex_out(&self) -> &[u8] {
+        self.inst.sysex_out()
+    }
 }

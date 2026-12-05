@@ -23,7 +23,7 @@ mod vst3;
 #[cfg(all(feature = "au", target_os = "macos"))]
 mod au;
 
-pub use audio::{Event, Key, MAX_WIDTH, Processor, Transport};
+pub use audio::{Event, Key, MAX_WIDTH, Processor, SYSEX, Transport, sysex_at};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, set_dark};
