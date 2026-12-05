@@ -166,6 +166,10 @@ pub enum Edit {
     /// The pair a track plays into its folder from, and the folder's pair it lands on. Either
     /// past what its track carries raises that track's channels.
     ParentChannels { id: TrackId, chans: crate::chans::Chans },
+    /// Put items, by id, in item group `group`, as REAPER's Group items, so they pick, move and
+    /// trim together; 0 takes them out of their groups. A new group's number is any unused one
+    /// (get_state's next_id).
+    GroupItems { ids: Vec<ItemId>, group: u64 },
     Batch(Vec<Edit>),
 }
 
@@ -251,7 +255,8 @@ impl Edit {
             | Edit::DropSend { .. }
             | Edit::MasterAutoMode { .. }
             | Edit::Channels { .. }
-            | Edit::ParentChannels { .. } => Scope::Shared,
+            | Edit::ParentChannels { .. }
+            | Edit::GroupItems { .. } => Scope::Shared,
             Edit::MasterShowAutomation { .. } => Scope::Personal,
             Edit::Batch(steps) => {
                 let rank = |s: &Scope| match s {
@@ -518,15 +523,27 @@ impl Edit {
     }
 
     /// Move or copy several items in one step, each by id to its track and start. Copies take
-    /// fresh ids and leave any MIDI pool.
+    /// fresh ids, leave any MIDI pool, and items copied from one item group share a new one.
     pub fn move_items(p: &Project, moves: &[(ItemId, TrackId, f64)], copy: bool) -> Option<Edit> {
+        let moves: Vec<(ItemId, TrackId, f64, i32)> = moves.iter().map(|&(id, to, at)| (id, to, at, 0)).collect();
+        Self::move_items_lanes(p, &moves, copy)
+    }
+
+    /// [`Edit::move_items`], each item also stepping down (or up, negative) that many fixed
+    /// lanes, kept to the lanes of the track it lands on. An item landing on a track without
+    /// fixed lanes goes to lane 0.
+    pub fn move_items_lanes(p: &Project, moves: &[(ItemId, TrackId, f64, i32)], copy: bool) -> Option<Edit> {
         let mut edits = if copy { Vec::new() } else { Self::removals(p, moves.iter().map(|m| m.0)) };
         let mut lens: std::collections::HashMap<TrackId, usize> = std::collections::HashMap::new();
         let gone: Vec<(TrackId, usize)> = if copy { Vec::new() } else { moves.iter().filter_map(|m| p.find_item(m.0)).collect() };
-        for &(id, to, position) in moves {
+        let mut groups: Vec<(u64, u64)> = Vec::new();
+        let mut fresh = p.next_id;
+        for &(id, to, position, step) in moves {
             let (from, index) = p.find_item(id)?;
             let mut item = p.track(from)?.items.get(index)?.clone();
             item.position = position.max(0.0);
+            let lanes = p.track(to)?.fixed_lanes.as_ref().map_or(1, |f| f.lanes.len().max(1));
+            item.lane = (item.lane as i32 + step).clamp(0, lanes as i32 - 1) as u16;
             if copy {
                 item.id = ItemId(0);
                 for take in &mut item.takes {
@@ -534,12 +551,27 @@ impl Edit {
                         *pool = None;
                     }
                 }
+                if item.group != 0 {
+                    item.group = match groups.iter().find(|g| g.0 == item.group) {
+                        Some(g) => g.1,
+                        None => {
+                            groups.push((item.group, fresh));
+                            fresh += 1;
+                            fresh - 1
+                        }
+                    };
+                }
             }
             let len = lens.entry(to).or_insert_with(|| p.track(to).map_or(0, |t| t.items.len()) - gone.iter().filter(|g| g.0 == to).count());
             edits.push(Edit::InsertItem { track: to, index: *len, item: Box::new(item) });
             *len += 1;
         }
         (!edits.is_empty()).then_some(Edit::Batch(edits))
+    }
+
+    /// Put items `ids` in a new item group of their own.
+    pub fn group_items(p: &Project, ids: &[ItemId]) -> Option<Edit> {
+        (ids.len() > 1 && ids.iter().all(|&id| p.find_item(id).is_some())).then(|| Edit::GroupItems { ids: ids.to_vec(), group: p.next_id })
     }
 
     /// Remove several items in one step, by id.
@@ -949,6 +981,7 @@ impl Edit {
                 if item.id.0 == 0 {
                     item.id = p.alloc_item();
                 }
+                p.note_id(item.group);
                 let items = &mut p.track_mut(track).ok_or(EditError::NoTrack(track))?.items;
                 let index = index.min(items.len());
                 items.insert(index, *item);
@@ -965,6 +998,7 @@ impl Edit {
                 if item.id.0 == 0 {
                     item.id = p.alloc_item();
                 }
+                p.note_id(item.group);
                 let items = &mut p.track_mut(track).ok_or(EditError::NoTrack(track))?.items;
                 let slot = items.get_mut(index).ok_or(EditError::NoItem(track, index))?;
                 Edit::SetItem { track, index, item: Box::new(std::mem::replace(slot, *item)) }
@@ -974,8 +1008,26 @@ impl Edit {
                 for i in items.iter_mut().filter(|i| i.id.0 == 0) {
                     i.id = p.alloc_item();
                 }
+                for i in &items {
+                    p.note_id(i.group);
+                }
                 let t = p.track_mut(track).ok_or(EditError::NoTrack(track))?;
                 Edit::SetItems { track, items: std::mem::replace(&mut t.items, items) }
+            }
+            Edit::GroupItems { ids, group } => {
+                let mut was: Vec<(u64, Vec<ItemId>)> = Vec::new();
+                for &id in &ids {
+                    let (track, index) = p.find_item(id).ok_or_else(|| EditError::Invalid(format!("no item with id {}", id.0)))?;
+                    let item = p.track_mut(track).and_then(|t| t.items.get_mut(index)).ok_or(EditError::NoItem(track, index))?;
+                    let old = std::mem::replace(&mut item.group, group);
+                    match was.iter_mut().find(|w| w.0 == old) {
+                        Some(w) => w.1.push(id),
+                        None => was.push((old, vec![id])),
+                    }
+                }
+                p.note_id(group);
+                let mut back: Vec<Edit> = was.into_iter().map(|(group, ids)| Edit::GroupItems { ids, group }).collect();
+                if back.len() == 1 { back.pop().expect("one") } else { Edit::Batch(back) }
             }
             Edit::InsertMarker { index, marker } => {
                 let index = index.min(p.markers.len());
@@ -1005,6 +1057,7 @@ impl Edit {
                 }
                 let id = item.id;
                 p.note_id(id.0);
+                p.note_id(item.group);
                 let items = &mut p.track_mut(track).ok_or(EditError::NoTrack(track))?.items;
                 let old = take_by(items, id, |i| i.id);
                 items.insert(index.min(items.len()), *item);
@@ -1461,6 +1514,47 @@ mod tests {
         h.undo(&mut p);
         assert_eq!(p, before);
         assert_eq!(Edit::RemoveItem { track: a, index: 3 }.apply(&mut p), Err(EditError::NoItem(a, 3)));
+    }
+
+    #[test]
+    fn item_groups_form_undo_and_copy_to_new_groups() {
+        let mut p = with_tracks(2);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        p.track_mut(a).unwrap().items.push(Item::audio("kick.wav", 1.0, 2.0));
+        p.track_mut(b).unwrap().items.push(Item::audio("snare.wav", 1.0, 2.0));
+        p.assign_item_ids();
+        let ids = [p.tracks[0].items[0].id, p.tracks[1].items[0].id];
+        let before = p.clone();
+        let mut h = History::default();
+        let e = Edit::group_items(&p, &ids).unwrap();
+        assert_eq!(e.scope(), Scope::Shared);
+        h.apply(&mut p, "Group items", e).unwrap();
+        let g = p.tracks[0].items[0].group;
+        assert!(g != 0 && p.tracks[1].items[0].group == g && p.next_id > g);
+        let moves: Vec<(ItemId, TrackId, f64)> = vec![(ids[0], a, 5.0), (ids[1], b, 5.0)];
+        let e = Edit::move_items(&p, &moves, true).unwrap();
+        h.apply(&mut p, "Copy", e).unwrap();
+        let copies = [p.tracks[0].items[1].group, p.tracks[1].items[1].group];
+        assert!(copies[0] != g && copies[0] != 0 && copies[0] == copies[1], "the copies share a group of their own");
+        h.undo(&mut p);
+        h.undo(&mut p);
+        assert_eq!(p.tracks, before.tracks);
+        assert!(Edit::group_items(&p, &ids[..1]).is_none(), "a group needs two items");
+    }
+
+    #[test]
+    fn items_step_through_fixed_lanes_kept_to_the_lanes_there() {
+        let mut p = with_tracks(2);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        p.track_mut(a).unwrap().fixed_lanes = Some(crate::project::FixedLanes::new(3));
+        p.track_mut(a).unwrap().items = vec![Item::audio("x.wav", 0.0, 1.0), Item { lane: 1, ..Item::audio("y.wav", 2.0, 1.0) }];
+        p.assign_item_ids();
+        let (x, y) = (p.tracks[0].items[0].id, p.tracks[0].items[1].id);
+        Edit::move_items_lanes(&p, &[(x, a, 0.0, 2), (y, a, 2.0, 2)], false).unwrap().apply(&mut p).unwrap();
+        let lanes: Vec<(ItemId, u16)> = p.tracks[0].items.iter().map(|i| (i.id, i.lane)).collect();
+        assert_eq!(lanes, [(x, 2), (y, 2)]);
+        Edit::move_items_lanes(&p, &[(x, b, 0.0, 0)], false).unwrap().apply(&mut p).unwrap();
+        assert_eq!(p.tracks[1].items[0].lane, 0, "a track without lanes has only lane 0");
     }
 
     #[test]

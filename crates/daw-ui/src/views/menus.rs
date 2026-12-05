@@ -142,12 +142,23 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into()))).enabled(s.history.undo_label().is_some()))
             .item(keyed(s, item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into()))).enabled(s.history.redo_label().is_some()))
             .separator()
-            .item(keyed(s, item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" })))
+            .item(keyed(s, item("split", if !s.razor.is_empty() { "Split at razor edit areas" } else if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" })))
             .item(keyed(s, item("clear-selection", "Clear time selection")).enabled(s.selection.is_some()))
             .item(keyed(s, item("delete-selected", "Delete selected item or track")).enabled(s.item.is_some() || has))
             .item(keyed(s, item("item-rename", "Rename item…")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate", "Duplicate item")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate-pooled", "Duplicate item, pooled")).enabled(s.item.is_some()))
+            .item(keyed(s, item("item-group", "Group items")).enabled(s.selected_items().len() > 1))
+            .item(keyed(s, item("item-ungroup", "Remove items from group")).enabled(s.selected_items().iter().any(|&r| s.item(r).is_some_and(|i| i.group != 0))))
+            .item(item("item-group-select", "Select all items in groups").enabled(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.group != 0)))
+            .submenu_enabled(
+                "Razor edits",
+                PopupMenu::new()
+                    .item(item("razor-delete", "Delete contents of razor edit areas"))
+                    .item(item("razor-split", "Split items at razor edit areas"))
+                    .item(item("razor-clear", "Clear razor edit areas")),
+                !s.razor.is_empty(),
+            )
             .item(keyed(s, item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" })).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
             .submenu_enabled("Item timebase", item_timebase_menu(s), s.item.is_some())
             .separator()
@@ -163,7 +174,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("item-loop", "Loop item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
             .item(item("item-lane-up", "Move item to lane above").enabled(on_lanes))
             .item(item("item-lane-down", "Move item to lane below").enabled(on_lanes))
-            .item(item("comp-lane", "Comp time selection onto the top lane").enabled(on_lanes && s.selection.is_some()))
+            .item(item("comp-lane", "Comp time selection onto the comp lane").enabled(on_lanes && s.selection.is_some()))
             .item(item("explode", "Explode multichannel audio to new one-channel items").enabled(s.item.is_some_and(|r| s.source_channels(r) > 1)))
             .submenu("Scripts", scripts_menu(s)),
         "View" => {
@@ -258,6 +269,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("lanes", "Show take lanes").enabled(has).checked(track.is_some_and(|t| t.lanes)))
             .item(item("fixed-lanes", "Fixed item lanes").enabled(has).checked(track.is_some_and(|t| t.fixed_lanes.is_some())))
             .item(item("lane-add", "Add item lane").enabled(track.is_some_and(|t| t.fixed_lanes.is_some())))
+            .submenu_enabled("Item lanes", lanes_menu(track.and_then(|t| t.fixed_lanes.as_ref())), track.is_some_and(|t| t.fixed_lanes.is_some()))
             .submenu_enabled(
                 "Add instrument",
                 PopupMenu::new().item(item("inst-synth", "Synthesiser")).item(item("inst-sampler", "Sampler")),
@@ -277,6 +289,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("count-in", "Count in before recording").checked(s.settings.metronome.count_in.record))
             .item(item("pre-roll", "Pre-roll before recording").checked(s.settings.metronome.pre_roll.record))
             .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
+            .separator()
+            .item(item("item-grouping", "Item grouping and track media and razor edit grouping").checked(!s.settings.no_item_grouping))
+            .submenu("Track media and razor edit grouping affects", PopupMenu::picker(daw_core::group::MediaMatch::ALL.map(|m| (format!("media-match-{}", m.key()), m.label().to_string())), &format!("media-match-{}", s.settings.media_match.key())))
             .separator()
             .item(keyed(s, item("audio-settings", "Audio device…")))
             .item(item("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())))
@@ -322,6 +337,18 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
         "Help" => PopupMenu::new().item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
+}
+
+/// A fixed lane track's options: masking, where recording goes and what it does.
+fn lanes_menu(f: Option<&daw_core::project::FixedLanes>) -> PopupMenu {
+    use daw_core::project::LaneRecord;
+    let Some(f) = f else { return PopupMenu::new() };
+    let into = std::iter::once(("lane-record-into-any".to_string(), "Any lane, as recording says".to_string())).chain((0..f.lanes.len()).map(|k| (format!("lane-record-into-{k}"), format!("Lane {}", f.name(k)))));
+    PopupMenu::new()
+        .item(item("lanes-mask", "Media in later lanes masks earlier lanes").checked(f.mask))
+        .item(item("lanes-at-bottom", "Add new recording lanes at the bottom").checked(f.at_bottom))
+        .submenu("Recording over items that play", PopupMenu::picker(LaneRecord::ALL.map(|r| (format!("lane-record-{}", format!("{r:?}").to_lowercase()), r.label().to_string())), &format!("lane-record-{}", format!("{:?}", f.record).to_lowercase())))
+        .submenu("Record into lane", PopupMenu::picker(into, &f.record_into.map_or("lane-record-into-any".to_string(), |k| format!("lane-record-into-{k}"))))
 }
 
 /// Ports the track's MIDI can go to, and its channel.
@@ -406,8 +433,32 @@ pub enum Cmd {
     LaneAdd,
     /// Move the selected item to the fixed lane above (-1) or below (1).
     ItemLane(i32),
-    /// Copy the time selection of the selected item's lane onto the top lane, and play it.
+    /// Copy the time selection of the selected item's lane onto the comp lane, and play it.
     CompLane,
+    /// Later lanes of the selected track silence earlier ones under them, or stop.
+    LaneMask,
+    /// New recording lanes go at the bottom of the selected track, or in the first with room.
+    LanesAtBottom,
+    /// What recording over items that play does on the selected track.
+    LaneRecord(daw_core::project::LaneRecord),
+    /// Record into this lane of the selected track, or as its recording mode says.
+    LaneRecordInto(Option<u16>),
+    /// Put the picked items in an item group.
+    GroupItems,
+    /// Take the picked items out of their item groups.
+    UngroupItems,
+    /// Pick every item in the picked items' groups.
+    SelectItemGroups,
+    /// Turn item grouping and track media and razor edit grouping off, or on.
+    ItemGrouping,
+    /// Which followers' items a group's media lead reaches.
+    MediaMatch(daw_core::group::MediaMatch),
+    /// Delete what the razor edit areas hold.
+    RazorDelete,
+    /// Split items at the razor edit areas' edges.
+    RazorSplit,
+    /// Clear the razor edit areas.
+    RazorClear,
     MidiOut(Option<String>),
     MidiChannel(u8),
     Instrument(&'static str),
@@ -642,6 +693,19 @@ impl Cmd {
             "item-lane-up" => Cmd::ItemLane(-1),
             "item-lane-down" => Cmd::ItemLane(1),
             "comp-lane" => Cmd::CompLane,
+            "lanes-mask" => Cmd::LaneMask,
+            "lanes-at-bottom" => Cmd::LanesAtBottom,
+            "lane-record-into-any" => Cmd::LaneRecordInto(None),
+            m if m.starts_with("lane-record-into-") => Cmd::LaneRecordInto(Some(m[17..].parse().ok()?)),
+            m if m.starts_with("lane-record-") => Cmd::LaneRecord(daw_core::project::LaneRecord::ALL.into_iter().find(|r| format!("{r:?}").eq_ignore_ascii_case(&m[12..]))?),
+            "item-group" => Cmd::GroupItems,
+            "item-ungroup" => Cmd::UngroupItems,
+            "item-group-select" => Cmd::SelectItemGroups,
+            "item-grouping" => Cmd::ItemGrouping,
+            m if m.starts_with("media-match-") => Cmd::MediaMatch(daw_core::group::MediaMatch::parse(&m[12..])?),
+            "razor-delete" => Cmd::RazorDelete,
+            "razor-split" => Cmd::RazorSplit,
+            "razor-clear" => Cmd::RazorClear,
             "out-none" => Cmd::MidiOut(None),
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
@@ -890,6 +954,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::RescanPlugins => s.rescan_plugins(),
         Cmd::PluginPictures => s.take_plugin_pictures(),
+        Cmd::Split if !s.razor.is_empty() => s.razor_split(),
         Cmd::Split => s.split_at_cursor(),
         Cmd::ClearSelection => s.selection = None,
         Cmd::AddMarker => s.add_marker(),
@@ -996,7 +1061,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::GotoMarker(k) => s.goto_marker(k),
         Cmd::DeleteSelected => {
-            if s.item.is_some() {
+            if !s.razor.is_empty() {
+                s.razor_delete();
+            } else if s.item.is_some() {
                 s.delete_items();
             } else {
                 for id in s.selected_tracks() {
@@ -1081,6 +1148,40 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 s.comp_from_lane(r);
             }
         }
+        Cmd::LaneMask => {
+            if let Some(id) = s.selected {
+                s.toggle_lane_mask(id);
+            }
+        }
+        Cmd::LanesAtBottom => {
+            if let Some(id) = s.selected {
+                s.toggle_lanes_at_bottom(id);
+            }
+        }
+        Cmd::LaneRecord(mode) => {
+            if let Some(id) = s.selected {
+                s.set_lane_record(id, mode);
+            }
+        }
+        Cmd::LaneRecordInto(k) => {
+            if let Some(id) = s.selected {
+                s.record_into_lane(id, k);
+            }
+        }
+        Cmd::GroupItems => s.group_items(),
+        Cmd::UngroupItems => s.ungroup_items(),
+        Cmd::SelectItemGroups => s.select_item_groups(),
+        Cmd::ItemGrouping => {
+            s.settings.no_item_grouping = !s.settings.no_item_grouping;
+            s.save_settings();
+        }
+        Cmd::MediaMatch(m) => {
+            s.settings.media_match = m;
+            s.save_settings();
+        }
+        Cmd::RazorDelete => s.razor_delete(),
+        Cmd::RazorSplit => s.razor_split(),
+        Cmd::RazorClear => s.razor.clear(),
         Cmd::ClearSolos => s.clear_solos(),
         Cmd::SoloCutsParent => s.edit("Solo option", Edit::SoloCutsParent { on: !s.project.solo_cuts_parent }),
         Cmd::GlueItems => s.glue_items(),

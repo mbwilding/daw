@@ -39,6 +39,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("item-duplicate", &["mod+d"]),
     ("item-rename", &["f2"]),
     ("item-duplicate-pooled", &["mod+shift+d"]),
+    ("item-group", &["mod+g"]),
+    ("item-ungroup", &["u"]),
     ("goto-marker-1", &["1"]),
     ("goto-marker-2", &["2"]),
     ("goto-marker-3", &["3"]),

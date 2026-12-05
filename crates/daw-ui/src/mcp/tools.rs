@@ -74,6 +74,7 @@ fn make() -> Vec<Tool> {
         tool("spectra", "See or change what the open EQ compares its sound with (personal, not part of the project): another track's or effect's spectrum behind the curve, where the two collide, Spectrum Grab after hovering, and saved reference spectra (save the spectrum now under a name, show, hide or delete one). Answers each setting, the saved spectra and what can be compared.", fxdisplay::spectra),
         tool("eq_match", "Shape a track like another, or like an audio file: render the track's sound up to an EQ in its chain and the reference track's sound (or decode the file), compare their average spectra, and add bells to that EQ that make up the difference in shape (not level), up to `bands` of them (8 when not given; fewer follow only the main shape, more the smallest differences). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
+        tool("razor", "Razor edits, as REAPER's: areas of time on tracks (or, on a track with fixed lanes, on some of its lanes) whose items and automation change together. set the areas (each person's own, never shared), add to them, or clear them; then delete what they hold, split the items they cross at their edges, or move or copy what they hold by `secs` and `rows` down the shown tracks (automation lines come along; the areas follow). With item grouping on, an area on a track that leads a group's media edits reaches the same time on its followers. Each change is one undo step. Answers the areas.", razor),
         tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
         tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, each region (or each one overlapping a range, `regions_in`) or the selected items as a file, the master mix and stems of chosen tracks (`stem_sound`: through_master soloed through the master, track for each track's output after its fader and pan in one pass, or raw for just the items with no effects, fader, pan, sends or automation; `mono_media` writes a stem of only mono audio as mono; `one_file` puts the stems in one multichannel WAV, FLAC or AIFF), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video. Set the sample rate, mono, tail, fades, normalising (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `path` names the files and may hold the wildcards $project $track $tracknumber $region $regionnumber $item $index $date $time $bpm; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
@@ -239,6 +240,9 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         "loop": { "on": p.looping, "start": p.loop_range.0, "end": p.loop_range.1 },
         "metronome": p.metronome,
         "time_selection": s.selection,
+        "razor": s.razor,
+        "selected_items": s.selected_items().iter().filter_map(|&r| s.item(r).map(|i| i.id.0)).collect::<Vec<_>>(),
+        "item_grouping": { "on": !s.settings.no_item_grouping, "media_match": s.settings.media_match },
         "selected_track": s.selected.map(|t| t.0), "selected_tracks": s.selected_tracks().iter().map(|t| t.0).collect::<Vec<_>>(),
         "dock": format!("{:?}", s.dock),
         "visible_bars": { "from": s.view + 1.0, "count": s.bars },
@@ -982,6 +986,55 @@ fn transients(s: &mut State, a: TransientsArgs, _: &mut Ctx) -> Result<Value, St
     let times = s.stretch_at_transients(r, a.sensitivity.unwrap_or(crate::media::TRANSIENT_SENSITIVITY))?;
     let markers = s.item(r).map(|i| serde_json::to_value(&i.stretch).unwrap_or_default()).unwrap_or_default();
     Ok(json!({ "transients": times, "stretch": markers }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RazorAction {
+    Set,
+    Add,
+    Clear,
+    Delete,
+    Split,
+    Move,
+    Copy,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RazorArgs {
+    action: RazorAction,
+    /// The areas for set and add.
+    #[serde(default)]
+    areas: Vec<daw_core::razor::Area>,
+    /// How far move and copy take what the areas hold, in seconds.
+    #[serde(default)]
+    secs: f64,
+    /// How many shown tracks down (negative up) move and copy take it.
+    #[serde(default)]
+    rows: isize,
+}
+
+fn razor(s: &mut State, a: RazorArgs, _: &mut Ctx) -> Result<Value, String> {
+    if a.areas.iter().any(|x| s.project.track(x.track).is_none()) {
+        return Err("an area names a track there isn't".into());
+    }
+    let before = s.history.depth();
+    match a.action {
+        RazorAction::Set => s.set_razor(&[], a.areas),
+        RazorAction::Add => {
+            let base = std::mem::take(&mut s.razor);
+            s.set_razor(&base, a.areas);
+        }
+        RazorAction::Clear => s.razor.clear(),
+        RazorAction::Delete => s.razor_delete(),
+        RazorAction::Split => s.razor_split(),
+        RazorAction::Move | RazorAction::Copy => s.razor_move(a.secs, a.rows, matches!(a.action, RazorAction::Copy)),
+    }
+    let changed = matches!(a.action, RazorAction::Delete | RazorAction::Split | RazorAction::Move | RazorAction::Copy);
+    if changed && s.history.depth() == before {
+        return Err(s.notice.take().unwrap_or_else(|| "nothing under the razor edit areas".into()));
+    }
+    Ok(json!({ "areas": s.razor, "reaches": s.razor_areas() }))
 }
 
 #[derive(Deserialize, JsonSchema)]
