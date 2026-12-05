@@ -85,7 +85,13 @@ pub struct TrackDrag {
     pub moved: f32,
     pub size: f32,
     pub pitch: f32,
+    /// How many levels deeper than it would go by itself, from dragging sideways in the
+    /// arrange view, as REAPER's folders.
+    pub levels: i32,
 }
+
+/// Points of sideways drag that take a dragged track one folder level deeper.
+const NEST_W: f32 = 24.0;
 
 impl TrackDrag {
     /// Where it is now, in slots.
@@ -162,12 +168,8 @@ fn gap(s: &State, r: &Routing, d: &TrackDrag) -> usize {
 
 /// How deep the dragged track would sit after the drop.
 pub fn drop_depth(s: &State, r: &Routing, d: &TrackDrag) -> usize {
-    let all = shown_in(r);
-    match gap(s, r, d).checked_sub(1).map(|k| all[k]) {
-        Some(a) if !carried(r, d.id)(&a) => r.depth(a) + usize::from(r.is_folder(a) && r.track(a).is_some_and(|t| !t.collapsed)),
-        Some(_) => r.depth(d.id),
-        None => 0,
-    }
+    let (least, alone, most) = daw_core::Edit::nest_range(&s.project, d.id, gap(s, r, d));
+    (alone as i32 + d.levels).clamp(least as i32, most as i32) as usize
 }
 
 /// A track's mute chip: a right click mutes it for you only.
@@ -244,10 +246,11 @@ pub fn hide(s: &State, item: El, id: TrackId, view: DragFrom) -> El {
 pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usize, pitch: f32, from: DragFrom) {
     let (moved, size) = if from == DragFrom::Arrange { (d.dy, d.h) } else { (d.dx, d.w) };
     match d.phase {
-        Phase::Down => s.selected = Some(id),
-        Phase::Move if moved.abs() > 4.0 || s.track_drag.is_some() => {
+        Phase::Down => s.click_track(id, tx.mods()),
+        Phase::Move if moved.abs() > 4.0 || (from == DragFrom::Arrange && d.dx.abs() > NEST_W / 2.0) || s.track_drag.is_some() => {
             let origin = s.track_drag.filter(|t| t.id == id).map_or(index as f32 * pitch, |t| t.origin);
-            let mut t = TrackDrag { id, from, slot: 0, origin, moved, size, pitch };
+            let levels = if from == DragFrom::Arrange { (d.dx / NEST_W).round() as i32 } else { 0 };
+            let mut t = TrackDrag { id, from, slot: 0, origin, moved, size, pitch, levels };
             let r = s.project.routing();
             let room = listed(s, &r, from).iter().filter(|x| !carried(&r, id)(x)).count();
             t.slot = t.place().round().clamp(0.0, room as f32) as usize;
@@ -260,7 +263,7 @@ pub fn reorder(s: &mut State, d: &mut Drag, tx: &mut Tx, id: TrackId, index: usi
             let Some(t) = s.track_drag.take() else { return };
             s.settling = Some(Float { id, from, place: 0.0, size: t.size, pitch: t.pitch });
             if !d.cancelled()
-                && let Some(e) = daw_core::Edit::move_track_to(&s.project, id, gap(s, &s.project.routing(), &t))
+                && let Some(e) = daw_core::Edit::move_track_nested(&s.project, id, gap(s, &s.project.routing(), &t), t.levels)
             {
                 s.edit("Move track", e);
             }
@@ -435,7 +438,7 @@ mod tests {
         crate::demo::items(&mut s);
         let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
         s.edit("Hide", daw_core::Edit::ShowInMixer { id: ids[1], on: false });
-        let drag = |from, id, slot| TrackDrag { id, from, slot, origin: 0.0, moved: 0.0, size: 1.0, pitch: 1.0 };
+        let drag = |from, id, slot| TrackDrag { id, from, slot, origin: 0.0, moved: 0.0, size: 1.0, pitch: 1.0, levels: 0 };
         s.track_drag = Some(drag(DragFrom::Arrange, ids[0], 2));
         let r = s.project.routing();
         assert_eq!(order_for(&s, &r, DragFrom::Arrange)[..3], [ids[1], ids[2], ids[0]]);

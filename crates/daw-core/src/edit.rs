@@ -410,16 +410,50 @@ impl Edit {
     /// tracks. It joins the folder of the track above, or goes first inside it when that track
     /// is an open folder.
     pub fn move_track_to(project: &Project, id: TrackId, gap: usize) -> Option<Edit> {
-        let shown: Vec<TrackId> = project.tracks.iter().filter(|t| !project.hidden(t.id)).map(|t| t.id).collect();
+        Self::move_track_nested(project, id, gap, 0)
+    }
+
+    /// The shown tracks either side of `gap` among the shown (not folded away) tracks, passing
+    /// over track `id` and those inside it.
+    fn neighbours(project: &Project, id: TrackId, gap: usize) -> (Option<TrackId>, Option<TrackId>) {
         let inside = |t: TrackId| t == id || project.is_ancestor(id, t);
-        let above = gap.checked_sub(1).and_then(|k| shown.get(k).copied());
-        let below = shown.get(gap).copied();
-        if above.is_some_and(inside) || below.is_some_and(inside) {
-            return None;
-        }
+        let shown: Vec<TrackId> = project.tracks.iter().filter(|t| !project.hidden(t.id)).map(|t| t.id).collect();
+        let above = shown[..gap.min(shown.len())].iter().rev().copied().find(|&t| !inside(t));
+        let below = shown.get(gap..).into_iter().flatten().copied().find(|&t| !inside(t));
+        (above, below)
+    }
+
+    /// How deep track `id` dropped at `gap` among the shown tracks can sit: the least, where it
+    /// goes by itself, and the most, as REAPER lets a drag sideways choose. Going one deeper
+    /// than the track above puts it in that track, making it a folder.
+    pub fn nest_range(project: &Project, id: TrackId, gap: usize) -> (usize, usize, usize) {
+        let (above, below) = Self::neighbours(project, id, gap);
+        let Some(above) = above else { return (0, 0, 0) };
+        let deep = project.depth(above);
+        let open = project.track(above).is_some_and(|t| !t.collapsed);
+        let most = deep + usize::from(open);
+        let least = below.map_or(0, |b| project.depth(b)).min(most);
+        let alone = if open && project.is_folder(above) { deep + 1 } else { deep };
+        (least, alone.clamp(least, most), most)
+    }
+
+    /// [`Edit::move_track_to`], `levels` deeper (or shallower when negative) than where it goes
+    /// by itself, kept to [`Edit::nest_range`].
+    pub fn move_track_nested(project: &Project, id: TrackId, gap: usize, levels: i32) -> Option<Edit> {
+        let inside = |t: TrackId| t == id || project.is_ancestor(id, t);
+        let (above, below) = Self::neighbours(project, id, gap);
+        let (least, alone, most) = Self::nest_range(project, id, gap);
+        let depth = (alone as i64 + levels as i64).clamp(least as i64, most as i64) as usize;
         let parent = above.and_then(|a| {
-            let t = project.track(a)?;
-            if project.is_folder(a) && !t.collapsed { Some(a) } else { t.parent }
+            let deep = project.depth(a);
+            if depth > deep {
+                return Some(a);
+            }
+            let mut p = project.track(a)?.parent;
+            for _ in depth..deep {
+                p = p.and_then(|x| project.track(x)?.parent);
+            }
+            p
         });
         let order: Vec<TrackId> = project.tracks.iter().map(|t| t.id).collect();
         let (block, mut rest): (Vec<TrackId>, Vec<TrackId>) = order.iter().partition(|&&t| inside(t));
@@ -1510,6 +1544,24 @@ mod tests {
         Edit::move_track_to(&p, d, 0).unwrap().apply(&mut p).unwrap();
         assert_eq!(shape(&p), ["D", "E", "A", "A/B", "A/C"]);
         assert!(Edit::move_track_to(&p, a, 4).is_none());
+    }
+
+    #[test]
+    fn a_drag_sideways_nests_a_track_or_takes_it_out() {
+        let mut p = named(4);
+        let id = |p: &Project, n: &str| p.tracks.iter().find(|t| t.name == n).unwrap().id;
+        let (b, c, d) = (id(&p, "B"), id(&p, "C"), id(&p, "D"));
+        Edit::move_track_nested(&p, c, 2, 1).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["A", "B", "B/C", "D"], "in place, one deeper goes inside the track above");
+        assert_eq!(Edit::nest_range(&p, d, 3), (0, 1, 2), "after a folder's last track it stays in the folder by itself");
+        Edit::move_track_nested(&p, d, 0, 5).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["D", "A", "B", "B/C"], "nothing above to go into");
+        Edit::move_track_nested(&p, d, 4, 1).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["A", "B", "B/C", "C/D"], "under C, two deep");
+        Edit::move_track_nested(&p, d, 4, -5).unwrap().apply(&mut p).unwrap();
+        assert_eq!(shape(&p), ["A", "B", "B/C", "D"], "back out to the top at the end");
+        assert_eq!(Edit::nest_range(&p, b, 1), (0, 0, 1));
+        assert_eq!(Edit::nest_range(&p, d, 2), (1, 1, 1), "between a folder and its first track it can only go inside");
     }
 
     #[test]

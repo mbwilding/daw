@@ -1346,13 +1346,16 @@ fn clips_card(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let playing = s.synth_playing[k];
     let play = chip("syn-seq-play", if playing { "■ Stop" } else { "▶ Play" }, playing, c, "Start or stop this clip as its key would", 64.0).on_press(move |s: &mut State| play_clip(s, id, k));
     let name: El = if s.synth_naming == Some(k) {
-        crate::kit::field::inline("syn-seq-name", &s.synth_name, |s: &mut State| &mut s.synth_name)
-            .on_submit(move |s: &mut State, _| {
+        let field = crate::kit::field::inline("syn-seq-name", &s.synth_name, |s: &mut State| &mut s.synth_name);
+        crate::kit::field::rename(
+            field,
+            move |s: &mut State| {
                 let name = s.synth_name.text.trim().to_string();
                 s.synth_naming = None;
                 s.change_synth(id, "Rename clip", Gesture::Step, |x| x.sequencer.clips[k].name = name);
-            })
-            .on_escape(|s: &mut State, _| s.synth_naming = None)
+            },
+            |s: &mut State| s.synth_naming = None,
+        )
     } else {
         text_button("syn-seq-rename", "Rename", None).on_press(move |s: &mut State| {
             let name = s.synthesiser(id).map_or_else(String::new, |x| x.sequencer.clips[k].name.clone());

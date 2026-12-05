@@ -135,7 +135,7 @@ fn naming(s: &State, n: &Naming) -> El {
         .gap(6.0)
         .center_y()
         .child(text(what).font(SMALL).color(FAINT()))
-        .child(crate::kit::field::inline("fx-preset-name", &s.fx_chrome.name, |s: &mut State| &mut s.fx_chrome.name).w(NAME_W).on_submit(|s: &mut State, _| s.finish_naming()).on_escape(|s: &mut State, _| s.fx_chrome.naming = None))
+        .child(crate::kit::field::rename(crate::kit::field::inline("fx-preset-name", &s.fx_chrome.name, |s: &mut State| &mut s.fx_chrome.name).w(NAME_W), |s: &mut State| s.finish_naming(), |s: &mut State| s.fx_chrome.naming = None))
         .child(action("fx-preset-name-ok", "Save", "Save it under this name (Enter)", 52.0).on_press(|s: &mut State| s.finish_naming()))
 }
 

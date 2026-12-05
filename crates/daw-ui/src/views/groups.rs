@@ -129,7 +129,7 @@ fn group_row(s: &State, g: &Group, shown: bool) -> El {
         },
     );
     let name: El = if s.group_renaming == Some(id) {
-        kit::field::inline("group-rename", &s.rename, |s: &mut State| &mut s.rename).on_submit(|s: &mut State, _| s.finish_group_rename()).on_escape(|s: &mut State, _| s.group_renaming = None)
+        kit::field::rename(kit::field::inline("group-rename", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_group_rename(), |s: &mut State| s.group_renaming = None)
     } else {
         text(g.name.clone()).font(NAME).color(if g.on { TEXT() } else { DIM() }).truncate().grow(1.0).min_w(0.0).role("button").label(format!("{}: double click to rename", g.name)).on_double_press_tx(move |s: &mut State, tx: &mut Tx| s.start_group_rename(id, tx))
     };

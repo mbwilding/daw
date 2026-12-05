@@ -26,6 +26,21 @@ pub fn inline<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&'a mut
     text_input(edit, NAME).key(key).single_line().grow(1.0).min_w(0.0).color(TEXT()).px(6.0).py(3.0).radius(6.0).fill(WELL()).border(1.0, CYAN().alpha(0.6)).on_edit(access)
 }
 
+/// An inline rename `field`: Enter runs `keep`, and Escape or a click anywhere else runs `drop`,
+/// leaving the old name.
+pub fn rename<S: 'static>(field: El, keep: impl Fn(&mut S) + 'static, drop: impl Fn(&mut S) + 'static) -> El {
+    let drop = std::rc::Rc::new(drop);
+    let blur = drop.clone();
+    field
+        .on_submit(move |s: &mut S, _| keep(s))
+        .on_escape(move |s: &mut S, _| drop(s))
+        .on_focus_change(move |s: &mut S, focused, _| {
+            if !focused {
+                blur(s);
+            }
+        })
+}
+
 /// `inline` small enough for an item's title bar.
 pub fn inline_small<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&'a mut S) -> &'a mut TextEdit) -> El {
     text_input(edit, TINY).key(key).single_line().grow(1.0).min_w(0.0).h(16.0).color(TEXT()).px(4.0).radius(4.0).fill(WELL()).border(1.0, CYAN().alpha(0.6)).on_edit(access)

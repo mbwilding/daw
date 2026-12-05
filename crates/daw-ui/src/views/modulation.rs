@@ -166,10 +166,7 @@ fn finish_source_rename(s: &mut State) {
 /// The source's name, as a field while it's being renamed.
 fn name_field(s: &State, owner: Option<TrackId>, slot: usize, i: usize, name: &str) -> El {
     if s.renaming_source == Some((owner, slot, i)) {
-        return crate::kit::field::inline("mod-rename", &s.rename, |s: &mut State| &mut s.rename)
-            .w(120.0)
-            .on_submit(|s: &mut State, _| finish_source_rename(s))
-            .on_escape(|s: &mut State, _| s.renaming_source = None);
+        return crate::kit::field::rename(crate::kit::field::inline("mod-rename", &s.rename, |s: &mut State| &mut s.rename).w(120.0), finish_source_rename, |s: &mut State| s.renaming_source = None);
     }
     let name = name.to_string();
     text_button(&format!("mod-rename-{i}"), "Rename", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {

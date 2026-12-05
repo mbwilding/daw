@@ -509,9 +509,9 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     let meter = s.lives.track(id);
 
     let name: El = if s.renaming == Some(id) {
-        kit::field::inline("rename", &s.rename, |s: &mut State| &mut s.rename).on_submit(|s: &mut State, _| s.finish_rename()).on_escape(|s: &mut State, _| s.renaming = None)
+        kit::field::rename(kit::field::inline("rename", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_rename(), |s: &mut State| s.renaming = None)
     } else {
-        text(t.name.clone()).font(NAME).color(if audible { TEXT() } else { DIM() }).truncate().grow(1.0).min_w(0.0).role("button").label(format!("{}: double click to rename", t.name)).on_double_press_tx(move |s: &mut State, tx: &mut Tx| s.start_rename(id, tx))
+        text(t.name.clone()).font(NAME).color(if audible { TEXT() } else { DIM() }).truncate().grow(1.0).min_w(0.0).label(format!("{}: drag to move, double click to rename", t.name))
     };
 
     let toggles = row()
@@ -614,7 +614,8 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
     row()
         .w(PANEL_W)
         .h_full()
-        .fill(if selected { fg(0.035) } else { PANEL().alpha(0.55) })
+        .fill(if selected { PANEL().mix(color, 0.2) } else { PANEL().alpha(0.55) })
+        .children(selected.then(|| el().absolute(0.0, 0.0).w(PANEL_W).h_full().border(1.0, color.alpha(0.55))))
         .child(el().w(4.0).h_full().fill(color).opacity(if audible { 1.0 } else { 0.35 }).box_shadow(glow(color, if selected { 18.0 } else { 10.0 }, 0.8)))
         .child(
             col()
@@ -985,7 +986,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 .center_y()
                 .fill(color.alpha(if live { 0.85 } else { 0.35 }))
                 .child(if s.renaming_item == Some(r) {
-                    kit::field::inline_small("rename-item", &s.rename, |s: &mut State| &mut s.rename).on_submit(|s: &mut State, _| s.finish_item_rename()).on_escape(|s: &mut State, _| s.renaming_item = None)
+                    kit::field::rename(kit::field::inline_small("rename-item", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_item_rename(), |s: &mut State| s.renaming_item = None)
                 } else {
                     text(name).font(TINY).color(INK()).truncate()
                 })
@@ -1575,7 +1576,8 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     let color = rgb(t.color);
     let landing = dragged.filter(|d| d.drag.item.track != id && d.to == id);
     let target = landing.is_some();
-    let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(if target { color.alpha(0.08) } else { fg(0.0) });
+    let tint = if target { color.alpha(0.08) } else if s.track_selected(id) { color.alpha(0.05) } else { fg(0.0) };
+    let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(tint);
     if info.folder {
         l = l.child(el().absolute(0.0, base_h(t) / 2.0 - 2.0).w_full().h(4.0).radius(2.0).fill(color.alpha(0.12)));
     }
@@ -1748,7 +1750,13 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
         .h(row_h)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| s.click_track(id, tx.mods()))
         .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, id, at, tx))
-        .child(header(s, t, *info).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)))
+        .child(header(s, t, *info).on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            if d.phase == Phase::Down && crate::kit::double(d.clicks) {
+                s.start_rename(id, tx);
+                return;
+            }
+            super::reorder(s, d, tx, id, index, ROW_H, super::DragFrom::Arrange)
+        }))
         .child(if t.frozen.is_some() { lane(s, t, info, rows, dragged).opacity(0.55) } else { lane(s, t, info, rows, dragged) })
         .child(el().absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .child(resize_handle(s, t, row_h))
