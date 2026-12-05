@@ -383,6 +383,52 @@ An instrument with the depth of Serum 2, under the name Synthesiser, replacing t
 * A guest's take goes to the host as it records, its header last, so it's there the moment recording stops.
 * Status: done.
 
+## Todo
+
+Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
+
+### In progress (FabFilter follow ups)
+- [ ] FX presets for every built-in effect: user presets saved per person on disk, factory presets for each effect, a shared browser in each editor's header, loading as one undoable `SetFx`.
+- [ ] Partial presets on the same store: an EQ, multiband or saturation band, a modulation source, the delay's tap pattern.
+- [ ] Lock the mix while loading presets (delay, reverb, saturation, compressor and the rest with a mix), and the limiter's output and ceiling.
+- [ ] A/B compare on every built-in: two states per slot, switch and copy either way, the other state personal.
+- [ ] Instance list for every built-in kind (generalising `views/eqinstances.rs`), with curve overlays on the EQ and multiband.
+- [ ] MIDI learn for built-in effect and instrument parameters: learn and forget from a dial's menu, minimum, maximum and invert per mapping, stored as this machine's state, no undo step per message. A `midi_learn` MCP tool.
+- [ ] Modulation editor: a source flow view showing what each source moves, hiding and auto collapsing sources, auditioning a follower's side chain (generalising saturation's band audition).
+- [ ] EQ: multi-select of bands (Ctrl click and a rectangle) moved, scaled and deleted together.
+- [ ] Horizontal zoom and pan on the shared frequency axis, used by the EQ, multiband and reverb.
+- [ ] EQ collision display: where this track masks or is masked by another in the same frequencies.
+- [ ] EQ: show another track's or another EQ's spectrum behind the curve, and saved reference spectra (personal).
+- [ ] EQ: edit another EQ's bands from the instance list, and Spectrum Grab after hovering, not only while frozen.
+- [ ] Multiband: display range of ±3, 6, 12 or 30 dB, and Alt drag of a band's output keeping the other of mid or side.
+- [ ] Compressor: the side chain key's spectrum behind the side chain EQ.
+- [ ] Input and output pan on the compressor, gate and de-esser.
+- [ ] Limiter: the output line and peak labels in the scrolling display, readings coloured against the target, Alt drag of gain moving the ceiling the other way, the ceiling in dBTP with true peak on, and a compact view.
+- [ ] Reverb: an output meter in the editor, and freeze while the button is held.
+
+### Next
+- [ ] Open every new and changed editor in the app and check its layout and behaviour by eye: the Synthesiser (wavetable editor, clips and recording, arpeggiator, matrix) and every FabFilter style effect. Nothing from the last two passes has been looked at in the window yet.
+- [ ] Mixer parity with Reaper, at least. Read Reaper's user guide on the mixer, track controls, routing and the track I/O window, and check every one of our mixers (the mixer view, the track headers and the synth's mixer) against it. Known gaps so far:
+  - phase (polarity) flip per track, and per send;
+  - sends and receives with source and destination channels, not only 1/2;
+  - the rest of what the guide lists (width and dual pan modes, send and receive volume and pan envelopes, track channel counts, meters in more modes, and so on).
+- [ ] Routing cables that show where they land. Today the mixer draws only outputs and sends, so side chain keys and plugin multi-out taps have no cable, and a send can't target channels 3/4 at all. The plan:
+  - draw side chain keys and plugin output taps as cables too, so every route in the project is visible;
+  - give each kind its own stroke while keeping the track's colour: solid and thick for the main output, solid and thinner for sends, dashed for side chain keys, and a double line for a plugin's extra outputs;
+  - where a cable lands on channels other than 1/2, end it at a small socket offset to the right of the strip's main socket, and give it a pill there reading the pair ("3/4", "Key 3/4"), so the default case stays clean and only the unusual ones carry a label;
+  - a side chain cable ends at the effect slot it keys, with a small key glyph, rather than at the strip's input;
+  - hovering a cable lights it and its two ends and names the route ("Drums → Bass, key on Compressor, 3/4"), and the cable's menu changes its channels.
+- [ ] Clip recording starts in time only when the clip starts at once. Line the recorded notes up with a clip that waits for its quantised start, or carries on from the song position (`restart` off).
+- [ ] The Synthesiser's effect rack delay isn't made up against its direct bus. Delay the direct bus by the main rack's latency.
+- [ ] Bring the Filter effect up to Volcano 3.
+- [ ] Consider built-in counterparts to FabFilter's Twin 3, Simplon, Micro and One.
+- [ ] Update `docs/README.md` and the phase statuses here with everything the Serum 2 and FabFilter passes added.
+- [ ] `cargo ffmpeg` fails to bootstrap vcpkg when `NoDefaultCurrentDirectoryInExePath` is set in the environment (cmd won't run `bootstrap-vcpkg.bat` from the current folder). Make the alias clear it, or note it in `CLAUDE.md`.
+
+### Left out on purpose
+- Surround and Dolby Atmos layouts: the engine is stereo.
+- Exact amp and tape models in the saturation: its styles are voiced approximations.
+
 ## Risks
 
 | Risk | Mitigation |
