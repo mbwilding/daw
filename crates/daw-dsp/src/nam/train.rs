@@ -3,7 +3,7 @@
 //! and Adam steps on gradients summed over a batch split across threads. Weights are kept flat
 //! in the order `wavenet.rs` loads them, so the file is the vector plus the config.
 
-use super::{Knob, Metadata, kernel};
+use super::{Knob, Metadata, kernel, stft};
 use crate::synth::wtedit::Rng;
 use serde_json::{Map, Value, json};
 use std::iter;
@@ -71,6 +71,10 @@ pub struct TrainConfig {
     pub pre_emphasis: f32,
     /// Weight of the pre-emphasised term; zero leaves it out.
     pub pre_weight: f32,
+    /// Weight of NAM's multi resolution spectral term on the pre-emphasised signals, taken
+    /// over the target's energy too when `esr` is on, so it weighs against the ESR as NAM's
+    /// weighs against its MSE. Zero leaves it out.
+    pub spectral_weight: f32,
     /// Threads to use, zero for half the logical cores: past the physical cores, memory
     /// bandwidth runs out and more threads only slow it down.
     pub threads: usize,
@@ -78,7 +82,7 @@ pub struct TrainConfig {
 
 impl Default for TrainConfig {
     fn default() -> TrainConfig {
-        TrainConfig { size: Size::Standard, epochs: 100, batch: 16, segment: 8192, lr: 0.004, lr_decay: 0.007, seed: 0, sample_rate: 48000.0, esr: false, pre_emphasis: 0.85, pre_weight: 0.0, threads: 0 }
+        TrainConfig { size: Size::Standard, epochs: 100, batch: 16, segment: 8192, lr: 0.004, lr_decay: 0.007, seed: 0, sample_rate: 48000.0, esr: false, pre_emphasis: 0.85, pre_weight: 0.0, spectral_weight: stft::WEIGHT, threads: 0 }
     }
 }
 
@@ -189,6 +193,7 @@ fn fit(net: Net, cfg: &TrainConfig, data: &Dataset, meta: &Metadata, mut progres
     let (mut pt, mut grad) = (vec![0.0; p.len()], vec![0.0; p.len()]);
     let mut adam = Adam::new(p.len());
     let steps = ((n - held.len()) / (s * batch)).max(1);
+    let spectral = (cfg.spectral_weight > 0.0).then(|| stft::Spectral::new(&stft::RESOLUTIONS));
     let mut best: Option<(f32, Vec<f32>)> = None;
     let mut picks = vec![0; batch];
     let mut epochs = 0;
@@ -198,7 +203,7 @@ fn fit(net: Net, cfg: &TrainConfig, data: &Dataset, meta: &Metadata, mut progres
         for step in 0..steps {
             picks.iter_mut().for_each(|st| *st = starts.pick(&mut rng));
             net.transpose(&p, &mut pt);
-            let b = Batch { rows: &rows, target: data.target, starts: &picks, s, obj: Objective::new(cfg, data.target, &picks, s) };
+            let b = Batch { rows: &rows, target: data.target, starts: &picks, s, obj: Objective::new(cfg, data.target, &picks, s), spectral: spectral.as_ref() };
             let loss = net.gradient(&p, &pt, &mut works, &b, &mut grad);
             if !loss.is_finite() {
                 return Err("training diverged; try a lower learning rate".into());
@@ -231,7 +236,7 @@ fn fit(net: Net, cfg: &TrainConfig, data: &Dataset, meta: &Metadata, mut progres
     let esr = esr(&y[check.clone()], &data.target[check]);
     let training = json!({
         "validation_esr": esr,
-        "settings": {"architecture": cfg.size.name(), "epochs": epochs, "batch_size": batch, "segment": s, "lr": cfg.lr, "lr_decay": cfg.lr_decay, "esr_loss": cfg.esr, "pre_emphasis": cfg.pre_emphasis, "pre_emphasis_weight": cfg.pre_weight},
+        "settings": {"architecture": cfg.size.name(), "epochs": epochs, "batch_size": batch, "segment": s, "lr": cfg.lr, "lr_decay": cfg.lr_decay, "esr_loss": cfg.esr, "pre_emphasis": cfg.pre_emphasis, "pre_emphasis_weight": cfg.pre_weight, "pre_emphasis_mrstft_weight": cfg.spectral_weight, "pre_emphasis_mrstft_coef": stft::PRE_EMPHASIS},
     });
     Ok(Trained { net, weights: p, meta, sample_rate: cfg.sample_rate, esr, training })
 }
@@ -286,12 +291,14 @@ impl Adam {
 }
 
 /// The loss of one segment, scaled for the whole batch: mean squared error plus a weighted
-/// mean squared error of the pre-emphasised error, each over the target's energy for ESR.
+/// mean squared error of the pre-emphasised error, each over the target's energy for ESR, plus
+/// NAM's weighted spectral term.
 #[derive(Clone, Copy)]
 struct Objective {
     coef: f32,
     k: f64,
     kp: f64,
+    ks: f64,
 }
 
 impl Objective {
@@ -309,11 +316,11 @@ impl Objective {
             ep = (ep / (b * (s.max(2) - 1) as f64)).max(1e-12);
         }
         let kp = if cfg.pre_weight > 0.0 { cfg.pre_weight as f64 / (b * (s.max(2) - 1) as f64 * ep) } else { 0.0 };
-        Objective { coef: a, k: 1.0 / (b * s as f64 * e), kp }
+        Objective { coef: a, k: 1.0 / (b * s as f64 * e), kp, ks: cfg.spectral_weight as f64 / (b * e) }
     }
 
     /// The loss, leaving its gradient with respect to `y` in `dy`.
-    fn loss(&self, y: &[f32], t: &[f32], dy: &mut Vec<f32>) -> f64 {
+    fn loss(&self, y: &[f32], t: &[f32], dy: &mut Vec<f32>, spectral: Option<(&stft::Spectral, &mut stft::Scratch)>) -> f64 {
         dy.clear();
         let mut sum = 0.0;
         let k2 = (2.0 * self.k) as f32;
@@ -333,6 +340,9 @@ impl Objective {
                 dy[i - 1] -= kp2 * a * pe;
             }
             sum += pre * self.kp;
+        }
+        if let Some((sp, scratch)) = spectral {
+            sum += sp.loss(y, t, stft::PRE_EMPHASIS, self.ks, dy, scratch);
         }
         sum
     }
@@ -414,6 +424,7 @@ struct Batch<'a> {
     starts: &'a [usize],
     s: usize,
     obj: Objective,
+    spectral: Option<&'a stft::Spectral>,
 }
 
 /// A thread's activations, gradient buffers and summed gradient, kept between steps.
@@ -424,6 +435,7 @@ struct Work {
     y: Vec<f32>,
     dy: Vec<f32>,
     back: Back,
+    spec: stft::Scratch,
     offs: Vec<usize>,
     grad: Vec<f32>,
     loss: f64,
@@ -603,7 +615,7 @@ impl Net {
                     for &st in part {
                         w.load(b.rows, self.inputs, (st - self.lead) as isize, n);
                         self.forward(p, w, n);
-                        w.loss += b.obj.loss(&w.y, &b.target[st..st + b.s], &mut w.dy);
+                        w.loss += b.obj.loss(&w.y, &b.target[st..st + b.s], &mut w.dy, b.spectral.map(|sp| (sp, &mut w.spec)));
                         self.backward(pt, w, n);
                     }
                 });
@@ -812,7 +824,7 @@ mod tests {
         let n = s + net.lead;
         let rows: Vec<Vec<f32>> = (0..net.inputs).map(|_| (0..n).map(|_| rng.bipolar()).collect()).collect();
         let target: Vec<f32> = (0..n).map(|_| 0.05 * rng.bipolar()).collect();
-        let cfg = TrainConfig { esr: true, pre_weight: 0.5, ..TrainConfig::default() };
+        let cfg = TrainConfig { esr: true, pre_weight: 0.5, spectral_weight: 0.0, ..TrainConfig::default() };
         let starts = [net.lead];
         let obj = Objective::new(&cfg, &target, &starts, s);
         let views: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
@@ -820,7 +832,7 @@ mod tests {
         net.transpose(&p, &mut pt);
         let mut grad = vec![0.0; p.len()];
         let mut works = vec![Work::default()];
-        let b = Batch { rows: &views, target: &target, starts: &starts, s, obj };
+        let b = Batch { rows: &views, target: &target, starts: &starts, s, obj, spectral: None };
         let loss = net.gradient(&p, &pt, &mut works, &b, &mut grad);
 
         let x: Vec<Vec<f64>> = rows.iter().map(|r| r.iter().map(|&v| v as f64).collect()).collect();
@@ -848,4 +860,57 @@ mod tests {
         println!("{} parameters, worst gradient error {worst:.3e} of {biggest:.3e} ({rel:.2e} relative)", q.len());
         assert!(rel < 1e-5);
     }
+
+    #[test]
+    fn the_sizes_are_nams_a1_wavenets() {
+        let nam = |c: usize, h: usize, first: &[usize], second: &[usize]| {
+            json!([
+                {"input_size": 1, "condition_size": 1, "channels": c, "head_size": h, "kernel_size": 3, "dilations": first, "activation": "Tanh", "gated": false, "head_bias": false},
+                {"input_size": c, "condition_size": 1, "channels": h, "head_size": 1, "kernel_size": 3, "dilations": second, "activation": "Tanh", "gated": false, "head_bias": true},
+            ])
+        };
+        let full: Vec<usize> = (0..10).map(|i| 1 << i).collect();
+        let short: Vec<usize> = (0..7).map(|i| 1 << i).collect();
+        let long: Vec<usize> = [128, 256, 512].into_iter().chain(full.iter().copied()).collect();
+        for (size, want) in [(Size::Standard, nam(16, 8, &full, &full)), (Size::Lite, nam(12, 6, &short, &long)), (Size::Feather, nam(8, 4, &short, &long)), (Size::Nano, nam(4, 2, &short, &long))] {
+            let c = size.arch(1).config();
+            assert_eq!(c["layers"], want, "{}", size.name());
+            assert!((c["head_scale"].as_f64().unwrap() - 0.02).abs() < 1e-8);
+            assert!(c.get("in_channels").is_none());
+        }
+        assert_eq!(Size::Nano.arch(3).config()["in_channels"], json!(3), "a knob is another input and condition channel");
+    }
+
+    #[test]
+    fn the_spectral_term_reaches_the_weights() {
+        let net = tiny();
+        let mut rng = Rng::new(3);
+        let p = net.init(&mut rng);
+        let s = 300;
+        let n = s + net.lead;
+        let rows: Vec<Vec<f32>> = (0..net.inputs).map(|_| (0..n).map(|_| rng.bipolar()).collect()).collect();
+        let target: Vec<f32> = (0..n).map(|i| 0.05 * (i as f32 * 0.3).sin()).collect();
+        let views: Vec<&[f32]> = rows.iter().map(Vec::as_slice).collect();
+        let sp = stft::Spectral::new(&[(64, 8, 40), (128, 16, 96)]);
+        let starts = [net.lead];
+        let obj = Objective { coef: 0.85, k: 0.0, kp: 0.0, ks: 1.0 };
+        let mut works = vec![Work::default()];
+        let loss = |q: &[f32], grad: &mut [f32], works: &mut Vec<Work>| {
+            let mut qt = vec![0.0; q.len()];
+            net.transpose(q, &mut qt);
+            let b = Batch { rows: &views, target: &target, starts: &starts, s, obj, spectral: Some(&sp) };
+            net.gradient(q, &qt, works, &b, grad)
+        };
+        let mut grad = vec![0.0; p.len()];
+        let at = loss(&p, &mut grad, &mut works);
+        assert!(at > 0.0);
+        let dir: Vec<f32> = grad.iter().map(|g| g / grad.iter().map(|g| g * g).sum::<f32>().sqrt()).collect();
+        let h = 1e-3;
+        let moved = |sign: f32, works: &mut Vec<Work>| loss(&p.iter().zip(&dir).map(|(p, d)| p + sign * h * d).collect::<Vec<_>>(), &mut vec![0.0; p.len()], works);
+        let numeric = (moved(1.0, &mut works) - moved(-1.0, &mut works)) / (2.0 * h as f64);
+        let analytic: f64 = grad.iter().zip(&dir).map(|(g, d)| (g * d) as f64).sum();
+        assert!((numeric / analytic - 1.0).abs() < 0.05, "{numeric} against {analytic}");
+        assert!(moved(-1.0, &mut works) < at, "a step down the gradient lowers it");
+    }
+
 }

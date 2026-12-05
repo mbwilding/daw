@@ -9,6 +9,7 @@ mod convnet;
 mod kernel;
 mod linear;
 mod lstm;
+mod stft;
 pub mod train;
 mod wavenet;
 
