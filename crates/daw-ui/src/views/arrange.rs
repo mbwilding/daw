@@ -1379,8 +1379,13 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                 }
                 s.item = Some(r);
                 s.selected = Some(r.track);
+                if act != Act::Copy && s.item(r).is_some_and(|i| i.locked) {
+                    s.notice = Some("The item is locked".into());
+                    return;
+                }
                 s.item_drag = Some(ItemDrag { item: r, mode, act, dx: 0.0, dy: 0.0 });
             }
+            Phase::Move if s.item_drag.is_none() => {}
             Phase::Move => {
                 let rate = matches!(mode, DragMode::Rate(_));
                 let dx = if act == Act::TrackOnly || rate { 0.0 } else { d.dx };
@@ -1559,6 +1564,9 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("split", "Split at edit cursor"))
         .item(PopupItem::new("mute", "Mute").checked(item.muted))
         .item(PopupItem::new("loop-source", "Loop source").checked(item.looped).enabled(item.audio_path().is_some()))
+        .item(PopupItem::new("item-reverse", "Reverse").checked(item.reversed.is_some()).enabled(item.audio_path().is_some()))
+        .item(PopupItem::new("item-lock", "Lock").checked(item.locked))
+        .item(PopupItem::new("item-take-fx", format!("Take FX… ({})", item.take().map_or(0, |t| t.fx.len()))))
         .item(PopupItem::new("duplicate", "Duplicate"))
         .item(PopupItem::new("duplicate-pooled", if item.pool().is_some() { "Duplicate pooled (linked)" } else { "Duplicate pooled" }).enabled(item.notes().is_some()))
         .item(PopupItem::new("item-glue", "Glue items").enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
@@ -1721,7 +1729,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
                 .border(1.5, VIOLET().alpha(0.8)),
         );
     }
-    let fades = t.fades_all();
+    let fades = t.fades_with(s.project.auto_crossfade);
     if let Some(f) = &t.fixed_lanes {
         for k in 1..f.lanes.len() {
             l = l.child(el().absolute(0.0, 5.0 + k as f32 * info.layout.fixed_h - 2.0).w_full().h(1.0).fill(fg(0.06)));
@@ -2033,7 +2041,7 @@ fn lane_marks(s: &State, t: &Track, f: &daw_core::project::FixedLanes, info: &Ro
     let fh = info.layout.fixed_h;
     let lane_y = |k: u16| 5.0 + k.min(info.layout.fixed as u16 - 1) as f32 * fh;
     if f.mask {
-        let heard = t.heard();
+        let heard = t.heard(s.project.auto_crossfade);
         for (k, item) in t.items.iter().enumerate().filter(|(_, i)| t.plays(i) && i.end() >= first && i.position <= last) {
             let gap = |a: f64, b: f64, n: usize, l: El| {
                 if b - a <= 1e-6 {

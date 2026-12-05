@@ -104,7 +104,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, opened: _ } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
@@ -185,6 +185,15 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     if (a.key, a.key_snap) != (*key, *key_snap) {
         out.push(Edit::SetKey { key: *key, snap: *key_snap });
     }
+    if &a.notes != notes {
+        out.push(Edit::ProjectNotes { notes: notes.clone() });
+    }
+    if a.sample_rate != *sample_rate {
+        out.push(Edit::ProjectRate { rate: *sample_rate });
+    }
+    if a.auto_crossfade != *auto_crossfade {
+        out.push(Edit::AutoCrossfade { on: *auto_crossfade });
+    }
     out
 }
 
@@ -235,6 +244,9 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         parent_chans,
         timebase,
         fixed_lanes,
+        play_offset,
+        notes,
+        input_fx,
     } = b;
     let id = *id;
     if &a.name != name {
@@ -307,8 +319,17 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     if &a.fixed_lanes != fixed_lanes {
         out.push(Edit::FixedLanes { id, lanes: fixed_lanes.clone() });
     }
+    if &a.play_offset != play_offset {
+        out.push(Edit::PlayOffset { id, secs: *play_offset });
+    }
+    if &a.notes != notes {
+        out.push(Edit::TrackNotes { id, notes: notes.clone() });
+    }
     reorder(&a.items, items, |i| i.id, Item::eq, |index, item, _| out.push(Edit::PutItem { track: id, index, item: Box::new(item.clone()) }));
     slots(Some(id), &a.fx, fx, out);
+    if &a.input_fx != input_fx {
+        out.push(Edit::SetFx { owner: Some(id.input_chain()), fx: input_fx.clone() });
+    }
 }
 
 fn slots(owner: Option<TrackId>, a: &[FxSlot], b: &[FxSlot], out: &mut Vec<Edit>) {

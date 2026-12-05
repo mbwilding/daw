@@ -113,6 +113,31 @@ fn a_plugin_that_isnt_installed_passes_audio_through_and_says_why() {
 }
 
 #[test]
+fn parameter_modulation_moves_a_plugins_parameter_from_its_base() {
+    use daw_core::parammod::{Direction, LfoShape, ModLfo, ParamMod};
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let mut project = Project { metronome: false, ..Default::default() };
+    let r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+    let key = r.instance;
+    let mut slot = FxSlot::plugin(&info.name, PluginFormat::Clap, r);
+    let mut m = ParamMod::new(0, 0.5);
+    m.lfo = Some(ModLfo { shape: LfoShape::Square, speed: 1.0, sync: false, phase: 0.0, strength: 0.5, direction: Direction::Up });
+    slot.mods.push(m);
+    project.master.fx.push(slot);
+    let (mut engine, _proc) = Engine::offline(&project, 48_000);
+    engine.set_catalog(Catalog { plugins: vec![info], ..Default::default() });
+    engine.sync(&project, |_| None);
+    engine.automate_plugins(&project, 0.25);
+    assert!((engine.plugin(key).unwrap().values()[0] + 24.0).abs() < 0.01, "the base is halfway across -60 to 12 dB");
+    engine.automate_plugins(&project, 0.75);
+    assert!((engine.plugin(key).unwrap().values()[0] - 12.0).abs() < 0.01, "the square's top adds half the range");
+    project.master.fx[0].mods[0].on = false;
+    engine.automate_plugins(&project, 0.25);
+    assert!((engine.plugin(key).unwrap().values()[0] - 12.0).abs() < 0.01, "modulation that's off leaves it");
+}
+
+#[test]
 fn an_instrument_plugin_plays_the_tracks_notes() {
     let path = installed();
     let mut info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);

@@ -59,9 +59,16 @@ impl PluginPanel {
 }
 
 impl State {
-    /// The chain being edited: the master's, or the selected track's.
+    /// The chain being edited: the master's, the selected track's, or a take's or input chain
+    /// of the selected track.
     pub fn fx_owner(&self) -> Option<Option<TrackId>> {
-        if self.fx_master { Some(None) } else { self.selected.filter(|id| self.project.track(*id).is_some()).map(Some) }
+        if self.fx_master {
+            return Some(None);
+        }
+        if let Some(id) = self.fx_extra.filter(|id| self.selected.is_some() && self.project.chain_track(*id) == self.selected && self.project.chain(Some(*id)).is_some()) {
+            return Some(Some(id));
+        }
+        self.selected.filter(|id| self.project.track(*id).is_some()).map(Some)
     }
 
     /// Give each of the first `pairs` extra output pairs of track `id`'s effect in `slot` that no
@@ -103,10 +110,7 @@ impl State {
     }
 
     pub fn chain(&self, owner: Option<TrackId>) -> &[FxSlot] {
-        match owner {
-            Some(id) => self.project.track(id).map_or(&[], |t| &t.fx),
-            None => &self.project.master.fx,
-        }
+        self.project.chain_of(owner).unwrap_or(&[])
     }
 
     pub fn change_chain(&mut self, owner: Option<TrackId>, label: &str, g: Gesture, f: impl FnOnce(&mut Vec<FxSlot>)) {
@@ -196,7 +200,8 @@ impl State {
     pub fn show_fx(&mut self, owner: Option<TrackId>, slot: usize) {
         match owner {
             Some(id) => {
-                self.selected = Some(id);
+                self.selected = self.project.chain_track(id).or(Some(id));
+                self.fx_extra = (self.selected != Some(id)).then_some(id);
                 self.fx_master = false;
             }
             None => self.fx_master = true,
@@ -471,8 +476,12 @@ pub fn panel(s: &State) -> El {
         return col().key("fx-full").grow(1.0).w_full().h_full().min_h(0.0).padding(14.0).child(editor(s, owner, focus));
     }
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
-    let track = owner.and_then(|id| s.project.track(id));
-    let name = track.map_or("Master".to_string(), |t| t.name.clone());
+    let track = owner.and_then(|id| s.project.track(s.project.chain_track(id)?));
+    let (name, what) = match owner {
+        Some(id) if id.take_item().is_some() => (s.project.chain_item(id).and_then(|(_, i)| i.take()).map_or_else(String::new, |t| t.name.clone()), "Take FX"),
+        Some(id) if id.input_track().is_some() => (track.map_or_else(String::new, |t| t.name.clone()), "Input FX"),
+        _ => (track.map_or("Master".to_string(), |t| t.name.clone()), "FX chain"),
+    };
     let colour = track.map_or(fg(0.7), |t| rgb(t.color));
     let header = row()
         .key("fx-header")
@@ -481,7 +490,7 @@ pub fn panel(s: &State) -> El {
         .center_y()
         .child(el().size(10.0, 10.0).radius(5.0).fill(colour))
         .child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.0).max_w(360.0))
-        .child(crate::kit::caption("FX chain"))
+        .child(crate::kit::caption(what))
         .children(super::rigs::naming(s))
         .child(el().grow(1.0).min_w(8.0))
         .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master))
@@ -515,6 +524,64 @@ mod tests {
         assert!(s.project.plays_midi(id) && !s.project.tracks[0].items.is_empty(), "audio stays beside them");
         s.undo();
         assert_eq!(s.chain(Some(id)).len(), 2, "each is one step");
+    }
+
+    #[test]
+    fn take_and_input_effects_open_in_the_fx_tab_and_edit_their_own_chains() {
+        use crate::views::menus::{Cmd, run};
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.item = Some(crate::media::ItemRef { track: id, index: 0 });
+        run(&mut s, Cmd::parse("item-take-fx").unwrap());
+        let take = s.project.tracks[0].items[0].id.chain();
+        assert_eq!((s.fx_owner(), s.selected), (Some(Some(take)), Some(id)));
+        s.add_fx(Some(take), "Reverb");
+        assert_eq!(s.project.tracks[0].items[0].take().unwrap().fx.len(), 1);
+        assert!(s.project.tracks[0].fx.is_empty(), "the track's own chain is left");
+        run(&mut s, Cmd::parse("track-input-fx").unwrap());
+        assert_eq!(s.fx_owner(), Some(Some(id.input_chain())));
+        s.add_fx(Some(id.input_chain()), "Reverb");
+        assert_eq!(s.project.tracks[0].input_fx.len(), 1);
+        s.selected = s.project.tracks.get(1).map(|t| t.id);
+        assert_eq!(s.fx_owner(), Some(s.selected), "another track shows its own chain");
+    }
+
+    #[test]
+    fn items_reverse_and_lock_and_the_project_keeps_its_crossfade_and_rate() {
+        use crate::views::menus::{Cmd, run};
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.item = Some(crate::media::ItemRef { track: id, index: 0 });
+        let before = s.project.tracks[0].items[0].clone();
+        run(&mut s, Cmd::parse("item-reverse").unwrap());
+        let i = &s.project.tracks[0].items[0];
+        assert!(i.reversed.is_some() && i.source_key() != before.source_key());
+        run(&mut s, Cmd::parse("item-reverse").unwrap());
+        assert_eq!((s.project.tracks[0].items[0].reversed, s.project.tracks[0].items[0].offset), (None, before.offset), "reversing twice gives it back");
+        run(&mut s, Cmd::parse("item-lock").unwrap());
+        assert!(s.project.tracks[0].items[0].locked);
+        run(&mut s, Cmd::parse("auto-crossfade").unwrap());
+        run(&mut s, Cmd::parse("project-rate-96000").unwrap());
+        assert_eq!((s.project.auto_crossfade, s.project.sample_rate), (false, Some(96_000)));
+        assert!(Cmd::parse("project-rate-12345").is_none());
+    }
+
+    #[test]
+    fn a_reaper_projects_view_grid_and_render_settings_are_taken_on() {
+        let mut p = daw_core::Project::default();
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: format!("{}999", daw_core::rpp::PORT_BY_INDEX), channel: 0 });
+        p.tracks.push(t);
+        let spec = daw_core::render::RenderSpec { mono: true, ..Default::default() };
+        p.opened = Some(Box::new(daw_core::project::Opened { zoom: Some(100.0), scroll: Some(4.0), cursor: Some(3.0), grid: Some((8, Some(true))), render: Some(spec.clone()) }));
+        let mut s = State::new();
+        s.replace_project(p, None);
+        assert!(s.project.opened.is_none());
+        assert_eq!((s.cursor, s.grid.div, s.grid.feel, &s.render_spec), (3.0, 8, crate::grid::Feel::Triplet, &spec));
+        assert!((s.view - s.project.tempo.to_bars(4.0)).abs() < 1e-9);
+        assert_eq!(s.project.tracks[0].midi_out, None, "a port this machine doesn't have sends nowhere");
     }
 
     #[test]

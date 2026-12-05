@@ -157,6 +157,19 @@ mod tests {
     }
 
     #[test]
+    fn a_reversed_key_reads_the_file_back_from_its_end_point() {
+        let path = temp("ramp.wav");
+        wav(&path, 48_000, 2, 4800, |i, _| i as f32 / 4800.0);
+        let whole = decode(&daw_core::project::reverse_key(&path, 10.0), 48_000).unwrap();
+        assert_eq!(whole.frames(), 4800);
+        assert!((whole.frame(0).unwrap()[0] - 4799.0 / 4800.0).abs() < 1e-3 && whole.frame(4799).unwrap()[0].abs() < 1e-3);
+        let part = decode(&daw_core::project::reverse_key(&path, 0.05), 48_000).unwrap();
+        assert_eq!(part.frames(), 2400);
+        assert!((part.frame(0).unwrap()[1] - 2399.0 / 4800.0).abs() < 1e-3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn mono_is_resampled_to_both_sides() {
         let path = temp("mono.wav");
         let tone = |i: usize, _| (i as f32 * std::f32::consts::TAU * 440.0 / 44_100.0).sin() * 0.8;

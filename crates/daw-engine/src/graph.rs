@@ -162,6 +162,8 @@ pub struct Node {
     pub out: Option<(u8, u8)>,
     /// The track's effects, each with its slot in the chain.
     pub fx: Vec<(usize, Stage)>,
+    /// How much of each effect in `fx` is heard over what it was given, by place.
+    pub wet: Box<[f32]>,
     /// How sound runs between them when the chain is drawn as a graph rather than a line.
     pub flow: Option<Box<crate::flow::Flow>>,
     /// The fader, pan and polarity, for automation to move.
@@ -452,7 +454,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from && a.chans == b.chans) && x.out == y.out && x.out_chans == y.out_chans && x.pins == y.pins && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.wet == y.wet && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from && a.chans == b.chans) && x.out == y.out && x.out_chans == y.out_chans && x.pins == y.pins && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -476,6 +478,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && x.groups == y.groups
     };
     a.tempo == b.tempo
+        && a.auto_crossfade == b.auto_crossfade
         && a.loop_range == b.loop_range
         && a.looping == b.looping
         && a.metronome == b.metronome
@@ -821,6 +824,11 @@ pub fn chain(slots: &[daw_core::FxSlot], channels: usize, rate: f64, bpm: f64, c
         .collect()
 }
 
+/// Each compiled stage's wet share, from its slot.
+fn wets(slots: &[daw_core::FxSlot], fx: &[(usize, Stage)]) -> Box<[f32]> {
+    fx.iter().map(|(k, _)| slots.get(*k).map_or(1.0, |s| if s.wet.is_finite() { s.wet.clamp(0.0, 1.0) } else { 1.0 })).collect()
+}
+
 /// An impulse response's channels, up to the longest a convolution plays, and an id for it.
 fn impulse(clip: &Clip, rate: f64) -> (u64, [Vec<f32>; 2]) {
     let frames = clip.frames().min((daw_dsp::LONGEST_SECS as f64 * rate) as usize);
@@ -1026,6 +1034,7 @@ pub struct Graph {
     pub monitoring: bool,
     pub armed: bool,
     pub master_fx: Vec<(usize, Stage)>,
+    pub master_wet: Box<[f32]>,
     pub master_flow: Option<Box<crate::flow::Flow>>,
     /// The master's gain to each device output pair, or none where it doesn't play.
     pub master_outs: [Option<[f32; 2]>; OUT_PAIRS],
@@ -1176,7 +1185,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let to_master = t.parent_send && folder.is_none() && pc.0 < pairs[slot];
             let parent_chans = (pc.0, if folder.is_some() { pc.1 } else { 0 });
             let frames = |secs: f64| (secs * sample_rate).round() as i64;
-            let heard = t.heard();
+            let heard = t.heard(project.auto_crossfade);
             let items = heard
                 .iter()
                 .filter_map(|h| {
@@ -1227,6 +1236,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 (c, t.input.stereo.then_some(c + 1))
             });
             let fx = chain(&t.fx, t.pairs() as usize * 2, sample_rate, project.tempo.bpm, clips, plugins);
+            let wet = wets(&t.fx, &fx);
             let flow = crate::flow::build(&t.fx, &fx, t.pairs() as usize);
             let auto = autos(t, &fx);
             let keys = t
@@ -1265,7 +1275,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -1282,6 +1292,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         carry_controllers(&mut nodes);
     }
     let master_fx = chain(&project.master.fx, 2, sample_rate, project.tempo.bpm, clips, plugins);
+    let master_wet = wets(&project.master.fx, &master_fx);
     let master_flow = crate::flow::build(&project.master.fx, &master_fx, 1);
     let mut cells = 0;
     for n in &mut nodes {
@@ -1311,6 +1322,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
         loop_whole: whole,
         master_fx,
+        master_wet,
         master_flow,
         master_outs: master_outs(&project.master.outputs),
         click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),

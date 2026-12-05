@@ -149,6 +149,20 @@ impl Plugin {
         true
     }
 
+    /// Set a parameter by its place in the list to `t` of its range, from 0 to 1, as
+    /// modulation moves it, without marking the plugin changed.
+    pub fn modulate(&mut self, index: usize, t: f64) {
+        let Some(v) = self.params.get(index).map(|p| p.denormalise(t)) else { return };
+        if (self.values[index] - v).abs() > 1e-9 {
+            self.automate(index, v);
+        }
+    }
+
+    /// A parameter's value from 0 to 1 across its range, by its place in the list.
+    pub fn normalised(&self, index: usize) -> Option<f64> {
+        Some(self.params.get(index)?.normalise(*self.values.get(index)?))
+    }
+
     fn automate(&mut self, index: usize, value: f64) {
         let Some(p) = self.params.get(index) else { return };
         let v = value.clamp(p.min.min(p.max), p.max.max(p.min));

@@ -42,6 +42,9 @@ pub struct State {
     pub dock: Dock,
     /// The FX tab shows the master's chain rather than the selected track's.
     pub fx_master: bool,
+    /// A take's or the track's input chain the FX tab shows in place of the track's own, while
+    /// the track holding it stays selected.
+    pub fx_extra: Option<TrackId>,
     /// The effect the FX tab shows, `None` for the track's instrument.
     pub fx_focus: Option<usize>,
     /// Where the next block added to the chain goes, set by pressing a cable or a block's output.
@@ -494,6 +497,7 @@ impl State {
             lives: Lives::new(),
             dock: Dock::Mixer,
             fx_master: false,
+            fx_extra: None,
             fx_focus: Some(0),
             fx_place: None,
             routing: None,
@@ -1398,9 +1402,56 @@ impl State {
         self.playing = false;
         self.cursor = 0.0;
         self.tempo_seen.clone_from(&self.project.tempo);
+        self.ports_by_index();
         self.sync();
         self.zoom_to_fit();
         self.lives.place_playhead(&self.project, 0.0, self.bars);
+        self.take_opened();
+    }
+
+    /// Put names to MIDI outputs a REAPER project named by their place in its machine's list,
+    /// from this machine's list, or send nowhere when it's shorter.
+    fn ports_by_index(&mut self) {
+        let mut ports = None;
+        for t in &mut self.project.tracks {
+            let Some(n) = t.midi_out.as_ref().and_then(|o| o.port.strip_prefix(daw_core::rpp::PORT_BY_INDEX)?.parse::<usize>().ok()) else { continue };
+            let name = ports.get_or_insert_with(Engine::midi_outputs).get(n).cloned();
+            match name {
+                Some(port) => t.midi_out.as_mut().unwrap().port = port,
+                None => t.midi_out = None,
+            }
+        }
+    }
+
+    /// Take on the view and settings a project brought from another program: its zoom and
+    /// scroll, edit cursor, grid and render settings.
+    fn take_opened(&mut self) {
+        let Some(o) = self.project.opened.take() else { return };
+        if let Some(z) = o.zoom {
+            let lane = Some(self.lives.lane_width.get() as f64).filter(|w| *w > 1.0).unwrap_or(1200.0);
+            let start = o.scroll.unwrap_or(0.0);
+            let from = self.project.tempo.to_bars(start);
+            self.show_bars(from, self.project.tempo.to_bars(start + lane / z) - from);
+        }
+        if let Some(c) = o.cursor {
+            self.cursor = c;
+            if let Some(e) = self.engine.as_mut() {
+                e.seek(c);
+            }
+            self.lives.place_playhead(&self.project, c, self.bars);
+        }
+        if let Some((div, feel)) = o.grid {
+            let div = crate::grid::DIVS.iter().copied().min_by_key(|d| d.abs_diff(div)).unwrap_or(div);
+            let feel = match feel {
+                Some(true) => crate::grid::Feel::Triplet,
+                Some(false) => crate::grid::Feel::Dotted,
+                None => crate::grid::Feel::Straight,
+            };
+            self.grid = crate::grid::Grid { div, feel };
+        }
+        if let Some(r) = o.render {
+            self.render_spec = r;
+        }
     }
 
     pub fn open_path(&mut self, path: &Path) {
@@ -1684,7 +1735,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         return rebuild;
     };
     engine.poll();
-    if s.project.tracks.iter().any(|t| !t.automation.is_empty()) {
+    if s.project.tracks.iter().any(|t| !t.automation.is_empty() || t.fx.iter().any(|f| !f.mods.is_empty())) || s.project.master.fx.iter().any(|f| !f.mods.is_empty()) {
         let secs = engine.secs();
         engine.automate_plugins(&s.project, secs);
     }
@@ -2528,10 +2579,10 @@ pub fn run(options: Options) {
                 let mut vol = Lane::new(Target::Volume);
                 vol.curve = Curve::new(vec![Point::new(0.0, -6.0).shaped(Shape::Slow), Point::new(3.0, 0.0), Point::new(14.0, -3.0)]);
                 let pump = Curve::new(vec![Point::new(0.0, -30.0).shaped(Shape::FastStart), Point::new(0.5, 0.0)]);
-                vol.items.push(AutoItem { position: 4.0, length: 4.0, span: 0.5, pattern: pump.clone(), pool: Some(1) });
-                vol.items.push(AutoItem { position: 10.0, length: 2.0, span: 0.5, pattern: pump, pool: Some(1) });
+                vol.items.push(AutoItem { pool: Some(1), ..AutoItem::new(4.0, 4.0, 0.5, pump.clone()) });
+                vol.items.push(AutoItem { pool: Some(1), ..AutoItem::new(10.0, 2.0, 0.5, pump) });
                 let mut pan = Lane::new(Target::Pan);
-                pan.items.push(AutoItem { position: 2.0, length: 6.0, span: 2.0, pattern: Curve::new(vec![Point::new(0.0, -0.8).shaped(Shape::Slow), Point::new(1.0, 0.8).shaped(Shape::Slow), Point::new(2.0, -0.8)]), pool: None });
+                pan.items.push(AutoItem::new(2.0, 6.0, 2.0, Curve::new(vec![Point::new(0.0, -0.8).shaped(Shape::Slow), Point::new(1.0, 0.8).shaped(Shape::Slow), Point::new(2.0, -0.8)])));
                 s.set_automation(id, vec![vol, pan]);
                 s.toggle_automation(id);
             }),

@@ -113,9 +113,40 @@ pub struct AutoItem {
     /// Items in the same pool share their pattern: editing one changes them all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<u32>,
+    /// Seconds into the pattern where the item starts.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub offset: f64,
+    /// How fast the pattern plays: 2 is twice as fast.
+    #[serde(default = "crate::serde_util::one::<f64>", skip_serializing_if = "crate::serde_util::is_one")]
+    pub rate: f64,
+    /// Plays the pattern once and holds where it ends, rather than repeating it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
+    /// Moves the pattern within the lane's range: 0.5 leaves it, 0 and 1 put its middle at the
+    /// bottom and the top, as REAPER's baseline.
+    #[serde(default = "half", skip_serializing_if = "is_half")]
+    pub baseline: f64,
+    /// Scales the pattern about the middle of the lane's range: 1 leaves it, below 0 turns it
+    /// over, as REAPER's amplitude.
+    #[serde(default = "crate::serde_util::one::<f64>", skip_serializing_if = "crate::serde_util::is_one")]
+    pub amplitude: f64,
+}
+
+fn half() -> f64 {
+    0.5
+}
+
+fn is_half(v: &f64) -> bool {
+    *v == 0.5
 }
 
 impl AutoItem {
+    /// An item from `position` for `length` seconds playing `pattern`, which repeats every
+    /// `span` seconds.
+    pub fn new(position: f64, length: f64, span: f64, pattern: Curve) -> AutoItem {
+        AutoItem { position, length, span, pattern, pool: None, offset: 0.0, rate: 1.0, once: false, baseline: 0.5, amplitude: 1.0 }
+    }
+
     /// An item over `position` to `end` whose pattern copies `curve` there.
     pub fn from_curve(curve: &Curve, position: f64, end: f64, rest: f64) -> AutoItem {
         let length = (end - position).max(0.001);
@@ -123,26 +154,50 @@ impl AutoItem {
         let mut points = vec![Point::new(0.0, at(position))];
         points.extend(curve.points.iter().filter(|p| p.at > position && p.at < end).map(|p| Point { at: p.at - position, ..*p }));
         points.push(Point::new(length, at(end)));
-        AutoItem { position, length, span: length, pattern: Curve::new(points), pool: None }
+        AutoItem::new(position, length, length, Curve::new(points))
     }
 
     pub fn end(&self) -> f64 {
         self.position + self.length
     }
 
+    fn rate(&self) -> f64 {
+        if self.rate.is_finite() && self.rate > 1e-6 { self.rate } else { 1.0 }
+    }
+
+    /// Where in the pattern `secs` on the timeline plays.
+    fn place(&self, secs: f64) -> f64 {
+        let x = self.offset + (secs - self.position) * self.rate();
+        if self.once { x.clamp(0.0, self.span) } else { x.rem_euclid(self.span) }
+    }
+
+    /// Its pattern's value at `secs`, before its baseline and amplitude.
     pub fn value_at(&self, secs: f64) -> Option<f64> {
         if secs < self.position || secs >= self.end() || self.span <= 0.0 {
             return None;
         }
-        self.pattern.value_at((secs - self.position) % self.span)
+        self.pattern.value_at(self.place(secs))
     }
 
-    /// The pattern's points on the timeline, every repeat of them that starts inside the item.
+    /// A pattern value moved by its baseline and scaled by its amplitude, in a lane whose
+    /// values run over `range`.
+    pub fn shape(&self, v: f64, (lo, hi): (f64, f64)) -> f64 {
+        if self.baseline == 0.5 && self.amplitude == 1.0 || hi <= lo {
+            return v;
+        }
+        let x = (v - lo) / (hi - lo);
+        let y = self.baseline + self.amplitude * (x - 0.5);
+        lo + y.clamp(0.0, 1.0) * (hi - lo)
+    }
+
+    /// The pattern's points on the timeline, every repeat of them that falls inside the item.
     pub fn points(&self) -> impl Iterator<Item = Point> + '_ {
-        let repeats = if self.span > 0.0 { (self.length / self.span).ceil().max(1.0) as usize } else { 1 };
-        (0..repeats)
-            .flat_map(move |k| self.pattern.points.iter().map(move |p| Point { at: self.position + k as f64 * self.span + p.at, ..*p }))
-            .filter(|p| p.at <= self.end() + 1e-9)
+        let rate = self.rate();
+        let first = if self.once || self.span <= 0.0 { 0 } else { (self.offset / self.span).floor() as i64 };
+        let repeats = if self.once || self.span <= 0.0 { 1 } else { ((self.offset + self.length * rate) / self.span).ceil().max(1.0) as i64 - first };
+        (first..first + repeats.max(1))
+            .flat_map(move |k| self.pattern.points.iter().map(move |p| Point { at: self.position + (k as f64 * self.span + p.at - self.offset) / rate, ..*p }))
+            .filter(|p| p.at >= self.position - 1e-9 && p.at <= self.end() + 1e-9)
     }
 }
 
@@ -157,7 +212,13 @@ impl Lane {
         if self.off {
             return None;
         }
-        self.items.iter().rev().find_map(|i| i.value_at(secs)).or_else(|| self.curve.value_at(secs))
+        self.items.iter().rev().find_map(|i| Some(i.shape(i.value_at(secs)?, self.range()))).or_else(|| self.curve.value_at(secs))
+    }
+
+    /// The values it runs over, as far as it knows them: a built-in or plugin parameter's
+    /// range is the effect's, taken as 0 to 1 here.
+    pub fn range(&self) -> (f64, f64) {
+        self.target.range().unwrap_or((0.0, 1.0))
     }
 
     /// Whether the lane has nothing to play.
@@ -171,6 +232,7 @@ impl Lane {
             return;
         }
         let item = self.items.remove(k);
+        let range = self.range();
         let (a, b) = (item.position, item.end());
         let edge = 1e-4;
         let base = std::mem::take(&mut self.curve);
@@ -178,9 +240,9 @@ impl Lane {
         if let Some(v) = base.value_at(a).filter(|_| a > edge) {
             pts.push(Point::new(a - edge, v));
         }
-        pts.extend(item.points().filter(|p| p.at < b - edge));
+        pts.extend(item.points().filter(|p| p.at < b - edge).map(|p| Point { value: item.shape(p.value, range), ..p }));
         if let Some(v) = item.value_at(b - edge) {
-            pts.push(Point::new(b - edge, v));
+            pts.push(Point::new(b - edge, item.shape(v, range)));
         }
         if let Some(v) = base.value_at(b) {
             pts.push(Point::new(b, v));
@@ -268,7 +330,7 @@ mod tests {
     fn lane() -> Lane {
         let mut l = Lane::new(Target::Volume);
         l.curve = Curve::new(vec![Point::new(0.0, -6.0), Point::new(20.0, -6.0)]);
-        l.items.push(AutoItem { position: 4.0, length: 5.0, span: 2.0, pattern: Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, -20.0)]), pool: None });
+        l.items.push(AutoItem::new(4.0, 5.0, 2.0, Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, -20.0)])));
         l
     }
 
@@ -281,6 +343,24 @@ mod tests {
         assert_eq!(l.value_at(7.0), Some(-10.0), "the second repeat");
         assert_eq!(l.value_at(9.0), Some(-6.0), "the line again after it");
         assert_eq!(l.items[0].points().count(), 5, "three starts and two ends fit in five seconds");
+    }
+
+    #[test]
+    fn an_items_offset_rate_baseline_and_amplitude_shape_its_pattern() {
+        let mut l = lane();
+        let i = &mut l.items[0];
+        (i.offset, i.rate) = (1.0, 2.0);
+        assert_eq!(l.value_at(4.0), Some(-10.0), "a second into the pattern at its start");
+        assert_eq!(l.value_at(4.25), Some(-15.0), "twice as fast");
+        assert!(l.items[0].points().all(|p| p.at >= 4.0 && p.at <= 9.0));
+        assert!((l.items[0].points().nth(1).unwrap().at - 4.5).abs() < 1e-9, "the pattern's end comes half a second in");
+        let i = &mut l.items[0];
+        (i.offset, i.rate, i.once) = (0.0, 1.0, true);
+        assert_eq!(l.value_at(8.0), Some(-20.0), "played once, it holds its end");
+        let i = &mut l.items[0];
+        (i.once, i.baseline, i.amplitude) = (false, 0.5, -1.0);
+        let (lo, hi) = Target::Volume.range().unwrap();
+        assert!((l.value_at(4.0).unwrap() - (lo + hi)).abs() < 1e-9, "turned over about the middle");
     }
 
     #[test]

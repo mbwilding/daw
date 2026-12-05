@@ -19,11 +19,11 @@ impl Track {
         self.fixed_lanes.as_ref().is_some_and(|f| f.mask)
     }
 
-    /// Every item that plays, as it's heard: whole, with [`Track::fades_all`]'s fades, or with
-    /// masking on, in the pieces later lanes leave it, fading out as a masking item fades in
-    /// and back in as it fades out.
-    pub fn heard(&self) -> Vec<Heard<'_>> {
-        let fades = self.fades_all();
+    /// Every item that plays, as it's heard: whole, with its fades (crossfaded with its neighbours
+    /// when `crossfade`), or with masking on, in the pieces later lanes leave it, fading out as a
+    /// masking item fades in and back in as it fades out.
+    pub fn heard(&self, crossfade: bool) -> Vec<Heard<'_>> {
+        let fades = self.fades_with(crossfade);
         let mut out = Vec::with_capacity(self.items.len());
         let masking = self.masks();
         for (k, i) in self.items.iter().enumerate() {
@@ -199,7 +199,7 @@ mod tests {
     }
 
     fn spans(t: &Track) -> Vec<(usize, f64, f64, f64, f64)> {
-        t.heard().iter().map(|h| (h.index, h.item.position, h.item.end(), h.fades.0, h.fades.1)).collect()
+        t.heard(true).iter().map(|h| (h.index, h.item.position, h.item.end(), h.fades.0, h.fades.1)).collect()
     }
 
     #[test]

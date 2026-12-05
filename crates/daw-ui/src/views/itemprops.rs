@@ -183,6 +183,7 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         }),
         number("props-offset", "Start in source", item.offset, secs("Start in source"), (0.01, 0.0), |s, v, g| s.change_props("Item start offset", g, |i| i.offset = v.max(0.0))),
         number("props-volume", "Volume", item.gain_db as f64, param("Volume", -60.0, daw_core::mix::MAX_DB as f64, Unit::Db), (0.1, 0.0), |s, v, g| s.change_props("Item volume", g, |i| i.gain_db = v as f32)),
+        number("props-snap", "Snap offset", item.snap_offset, secs("Snap offset"), (0.005, 0.0), |s, v, g| s.change_props("Snap offset", g, |i| i.snap_offset = v.clamp(0.0, i.length))),
     ]);
     let fades = fields([
         number("props-fade-in", "Fade in", item.fade_in, secs("Fade in"), (0.005, 0.0), |s, v, g| s.change_props("Fade item", g, |i| i.fade_in = v.clamp(0.0, i.length - i.fade_out))),
@@ -193,7 +194,9 @@ pub fn view(s: &State, props: &ItemProps) -> El {
     let flags = row()
         .gap(16.0)
         .child(tick("props-mute", item.muted, "Mute", |s| s.change_props("Mute item", Gesture::Step, |i| i.muted = !i.muted)))
-        .children(audio.then(|| tick("props-loop", item.looped, "Loop source", |s| s.change_props("Loop item source", Gesture::Step, |i| i.looped = !i.looped))));
+        .child(tick("props-lock", item.locked, "Lock", |s| s.change_props("Lock item", Gesture::Step, |i| i.locked = !i.locked)))
+        .children(audio.then(|| tick("props-loop", item.looped, "Loop source", |s| s.change_props("Loop item source", Gesture::Step, |i| i.looped = !i.looped))))
+        .children(audio.then(|| tick("props-reverse", item.reversed.is_some(), "Reverse", move |s| s.reverse_item(r))));
     let (semis, cents) = split_pitch(item.pitch);
     let keeps = props.rate_sets_length;
     let stretch = fields([
@@ -349,6 +352,9 @@ mod tests {
         rt.update(|s, _| s.item_props.as_mut().unwrap().rate_sets_length = false);
         type_into(&mut rt, "props-rate", "2", &mut t);
         assert!((read(&mut rt, |s| s.item(r).unwrap().length) - length).abs() < 1e-9, "unticked, the length stays");
+
+        type_into(&mut rt, "props-snap", "0.25", &mut t);
+        assert_eq!(read(&mut rt, |s| s.item(r).unwrap().snap_offset), 0.25, "the snap offset is a field");
     }
 
     #[test]

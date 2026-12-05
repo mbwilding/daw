@@ -5,12 +5,40 @@ use serde::{Deserialize, Serialize};
 
 /// Pins a moment of the source to a place in the stretched take; audio between markers is
 /// stretched to fit.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct StretchMarker {
     /// Seconds along the stretched take, the timeline the item's offset counts in.
     pub pos: f64,
     /// Seconds into the source that play there.
     pub source: f64,
+    /// How the rate changes on the way to the next marker, as REAPER's slope: from the
+    /// stretch's average times `1 - slope` at this marker to times `1 + slope` at the next.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub slope: f64,
+}
+
+impl StretchMarker {
+    pub fn new(pos: f64, source: f64) -> Self {
+        StretchMarker { pos, source, slope: 0.0 }
+    }
+}
+
+/// The furthest a slope goes, short of stopping the source at one end.
+pub const MAX_SLOPE: f64 = 0.99;
+
+/// Of the way from marker `a` to `b` along the source, how far along the take it plays, when
+/// `u` of the way along the take: the rate rises from `1 - s` to `1 + s` times the average.
+fn sloped(u: f64, s: f64) -> f64 {
+    u + s * (u * u - u)
+}
+
+/// The inverse of [`sloped`]: how far along the take `x` of the way along the source plays.
+fn unsloped(x: f64, s: f64) -> f64 {
+    if s.abs() < 1e-12 {
+        return x;
+    }
+    let b = 1.0 - s;
+    (-b + (b * b + 4.0 * s * x).max(0.0).sqrt()) / (2.0 * s)
 }
 
 pub const MIN_RATE: f64 = 0.05;
@@ -37,10 +65,14 @@ impl Warp {
         let mut sorted: Vec<StretchMarker> = markers.iter().copied().filter(|m| m.pos.is_finite() && m.source.is_finite()).collect();
         sorted.sort_by(|a, b| a.pos.total_cmp(&b.pos));
         let mut kept: Vec<StretchMarker> = Vec::with_capacity(sorted.len());
-        for m in sorted {
+        for mut m in sorted {
+            m.slope = if m.slope.is_finite() { m.slope.clamp(-MAX_SLOPE, MAX_SLOPE) } else { 0.0 };
             if kept.last().is_none_or(|l| m.pos - l.pos >= MIN_GAP && m.source - l.source >= MIN_GAP * MIN_RATE) {
                 kept.push(m);
             }
+        }
+        if let Some(l) = kept.last_mut() {
+            l.slope = 0.0;
         }
         let rate = if rate.is_finite() { rate.clamp(MIN_RATE, MAX_RATE) } else { 1.0 };
         Warp { markers: kept, rate, semitones: if semitones.is_finite() { semitones.clamp(-48.0, 48.0) } else { 0.0 }, preserve_pitch, bend: crate::Curve::default() }
@@ -55,7 +87,7 @@ impl Warp {
         let m = &self.markers;
         let i = m.partition_point(|k| k.pos <= pos);
         match (i.checked_sub(1).map(|j| m[j]), m.get(i)) {
-            (Some(a), Some(b)) => a.source + (pos - a.pos) * (b.source - a.source) / (b.pos - a.pos),
+            (Some(a), Some(b)) => a.source + sloped((pos - a.pos) / (b.pos - a.pos), a.slope) * (b.source - a.source),
             (Some(a), None) => a.source + (pos - a.pos) * self.rate,
             (None, Some(b)) => b.source + (pos - b.pos) * self.rate,
             (None, None) => pos * self.rate,
@@ -67,7 +99,7 @@ impl Warp {
         let m = &self.markers;
         let i = m.partition_point(|k| k.source <= source);
         match (i.checked_sub(1).map(|j| m[j]), m.get(i)) {
-            (Some(a), Some(b)) => a.pos + (source - a.source) * (b.pos - a.pos) / (b.source - a.source),
+            (Some(a), Some(b)) => a.pos + unsloped((source - a.source) / (b.source - a.source), a.slope) * (b.pos - a.pos),
             (Some(a), None) => a.pos + (source - a.source) / self.rate,
             (None, Some(b)) => b.pos + (source - b.source) / self.rate,
             (None, None) => source / self.rate,
@@ -79,7 +111,7 @@ impl Warp {
         let m = &self.markers;
         let i = m.partition_point(|k| k.pos <= pos);
         match (i.checked_sub(1).map(|j| m[j]), m.get(i)) {
-            (Some(a), Some(b)) => (b.source - a.source) / (b.pos - a.pos),
+            (Some(a), Some(b)) => (b.source - a.source) / (b.pos - a.pos) * (1.0 + a.slope * (2.0 * (pos - a.pos) / (b.pos - a.pos) - 1.0)),
             _ => self.rate,
         }
     }
@@ -100,6 +132,7 @@ impl Warp {
         for m in &self.markers {
             h.put(m.pos.to_bits());
             h.put(m.source.to_bits());
+            h.put(m.slope.to_bits());
         }
         for p in &self.bend.points {
             h.put(p.at.to_bits());
@@ -124,6 +157,12 @@ impl Fnv {
             self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
         }
     }
+
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
+        }
+    }
 }
 
 /// `markers` moved onto the nearest of `grid` (stretched-take seconds, rising), keeping them in
@@ -133,7 +172,7 @@ pub fn quantise(markers: &[StretchMarker], snap: impl Fn(f64) -> f64) -> Vec<Str
     for m in markers {
         let pos = snap(m.pos);
         if out.last().is_none_or(|l| pos - l.pos >= MIN_GAP) {
-            out.push(StretchMarker { pos, source: m.source });
+            out.push(StretchMarker { pos, ..*m });
         }
     }
     out
@@ -237,7 +276,7 @@ mod tests {
     use super::*;
 
     fn m(pos: f64, source: f64) -> StretchMarker {
-        StretchMarker { pos, source }
+        StretchMarker::new(pos, source)
     }
 
     #[test]
@@ -283,6 +322,19 @@ mod tests {
         }
         assert_eq!(w.speed_at(3.0), 0.5);
         assert_eq!(w.speed_at(9.0), 1.0);
+    }
+
+    #[test]
+    fn a_slope_speeds_the_stretch_up_across_it_and_keeps_its_ends() {
+        let a = StretchMarker { slope: 0.5, ..m(0.0, 0.0) };
+        let w = Warp::new(&[a, m(2.0, 2.0)], 1.0, 0.0, true);
+        assert_eq!(w.source_at(2.0), 2.0);
+        assert!((w.speed_at(0.0) - 0.5).abs() < 1e-12 && (w.speed_at(2.0 - 1e-9) - 1.5).abs() < 1e-6);
+        assert!((w.source_at(1.0) - 0.75).abs() < 1e-12, "slow at the start, so less of the source by the middle");
+        for s in [0.1, 0.75, 1.3, 1.99] {
+            assert!((w.source_at(w.pos_at(s)) - s).abs() < 1e-9, "{s}");
+        }
+        assert_ne!(w.key(), Warp::new(&[m(0.0, 0.0), m(2.0, 2.0)], 1.0, 0.0, true).key());
     }
 
     #[test]

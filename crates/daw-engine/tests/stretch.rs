@@ -213,7 +213,7 @@ fn stretched_items_start_on_time_and_line_up_with_plain_ones() {
         assert!((t - base).abs() < 0.01, "{name} hit at {t}, plain at {base}");
     }
     let mut marked = item(0.5, 1.5);
-    marked.stretch = vec![StretchMarker { pos: 0.0, source: 0.0 }, StretchMarker { pos: 0.6, source: 0.3 }, StretchMarker { pos: 1.5, source: 1.0 }];
+    marked.stretch = vec![StretchMarker::new(0.0, 0.0), StretchMarker::new(0.6, 0.3), StretchMarker::new(1.5, 1.0)];
     let src = hit(0.3, 1.0);
     let t = onset(&play(&project(vec![marked]), &src, (2.2 * R) as usize, 256));
     assert!((t - 1.1).abs() < 0.01, "a marked hit plays where it's pinned: {t}");
@@ -223,6 +223,49 @@ fn stretched_items_start_on_time_and_line_up_with_plain_ones() {
     q.tracks[0].items[0].set_rate(0.5);
     engine.sync(&q, |_| Some(src.clone()));
     assert_eq!(engine.latency(), 0, "stretched items need no delay to line up");
+}
+
+#[test]
+fn a_sloped_stretch_plays_live_where_its_warp_puts_the_sound() {
+    let src = hit(1.0, 2.5);
+    let mut i = item(0.5, 2.0);
+    i.stretch = vec![StretchMarker { slope: 0.5, ..StretchMarker::new(0.0, 0.0) }, StretchMarker::new(2.0, 2.0)];
+    let warp = i.warp().unwrap();
+    let want = 0.5 + warp.pos_at(1.0);
+    assert!(want > 1.6, "the slope moves the hit later: {want}");
+    let t = onset(&play(&project(vec![i]), &src, (2.8 * R) as usize, 256));
+    assert!((t - want).abs() < 0.01, "heard at {t}, the warp puts it at {want}");
+}
+
+#[test]
+fn a_reversed_item_plays_its_source_backwards_live_with_a_rate_and_pitch() {
+    let forward = hit(0.25, 1.0);
+    let mut both = vec![0.0f32; forward.frames() * 2];
+    forward.read(0, &mut both);
+    let side = |c: usize| both.chunks(2).rev().map(|f| f[c]).collect::<Vec<f32>>();
+    let backward = Arc::new(Clip::from_planes("back.wav", RATE, [side(0), side(1)]));
+    let mut i = item(0.0, 2.0);
+    (i.reversed, i.pitch) = (Some(1.0), 3.0);
+    i.set_rate(0.5);
+    let mut plain = i.clone();
+    plain.reversed = None;
+    let asked = std::cell::Cell::new(false);
+    let p = project(vec![i]);
+    let (mut engine, mut proc) = Engine::offline(&p, RATE);
+    engine.sync(&p, |k| {
+        let reversed = daw_core::project::split_reverse_key(k).1.is_some();
+        asked.set(asked.get() || reversed);
+        reversed.then(|| backward.clone())
+    });
+    engine.play();
+    let mut out = vec![0.0f32; (2.2 * R) as usize * 2];
+    for chunk in out.chunks_mut(512) {
+        proc.process(chunk, 2);
+    }
+    assert!(asked.get(), "it plays the reversed source");
+    let want = onset(&play(&project(vec![plain]), &backward, (2.2 * R) as usize, 256));
+    let t = onset(&out);
+    assert!((t - want).abs() < 0.01 && (t - 1.4).abs() < 0.1, "the end of the source first, slowed: {t} against {want}");
 }
 
 #[test]

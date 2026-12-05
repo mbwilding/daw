@@ -98,6 +98,9 @@ pub struct Engine {
     /// their old processor has been dropped.
     renegotiate: HashMap<u64, usize>,
     plugins_changed: bool,
+    /// Each modulated plugin parameter's audio follower, by instance and parameter: its value
+    /// and when it was last moved.
+    followers: HashMap<(u64, u32), (f64, f64)>,
     /// Stretchers back from retired graphs, for the next graph's stretched items.
     spares: stretch::Spares,
 }
@@ -216,6 +219,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         stale: HashSet::new(),
         renegotiate: HashMap::new(),
         plugins_changed: false,
+        followers: HashMap::new(),
         spares: stretch::Spares::default(),
     };
     Parts { engine, processor, taps, watch_taps, other_taps, analysis_in }
@@ -354,7 +358,7 @@ impl Engine {
     /// Recompile the render graph from the project and hand it to the audio thread. `clips`
     /// gives the decoded audio for a path; items whose audio isn't ready stay silent.
     pub fn sync(&mut self, project: &Project, clips: impl Fn(&Path) -> Option<Arc<Clip>>) {
-        let playable = daw_core::freeze::playable(project);
+        let playable = daw_core::play::playable(project);
         let project: &Project = &playable;
         self.generation += 1;
         let found = found(project, &self.metronome, &clips);
@@ -568,6 +572,39 @@ impl Engine {
                 p.automate_id(param, v);
             }
         }
+        self.modulate_plugins(project, secs);
+    }
+
+    /// Move plugin parameters that have modulation to where it puts them at `secs`. The audio
+    /// control signal follows the level of the track's sound after its effects, as last fed.
+    fn modulate_plugins(&mut self, project: &daw_core::Project, secs: f64) {
+        let chains = project.tracks.iter().enumerate().map(|(k, t)| (Some(k), &t.fx)).chain(std::iter::once((None, &project.master.fx)));
+        if !project.tracks.iter().flat_map(|t| &t.fx).chain(&project.master.fx).any(|s| !s.mods.is_empty()) {
+            return;
+        }
+        let qn = daw_core::tempo::Timing::qn_at(&project.tempo, secs);
+        let feed = self.feed.read();
+        let levels: Vec<f32> = feed.pre.iter().map(|p| p[0].max(p[1])).collect();
+        let master = feed.master[0].max(feed.master[1]);
+        for (track, chain) in chains {
+            let level = track.map_or(Some(master), |k| levels.get(k).copied()).unwrap_or(0.0);
+            let db = daw_core::mix::gain_to_db(level) as f64;
+            for slot in chain.iter().filter(|s| !s.mods.is_empty()) {
+                let Some(key) = slot.plugin.as_ref().map(|r| r.instance) else { continue };
+                for m in slot.mods.iter().filter(|m| m.on) {
+                    let linked = m.link.and_then(|l| chain.iter().find(|s| s.id == l.fx)?.plugin.as_ref()).and_then(|r| self.plugins.get(&r.instance)?.normalised(m.link?.param as usize));
+                    let signal = m.audio.map_or(0.0, |a| {
+                        let f = self.followers.entry((key, m.param)).or_insert((0.0, secs));
+                        let dt = (secs - f.1).clamp(0.0, 1.0);
+                        *f = (a.follow(f.0, a.signal(db), dt), secs);
+                        f.0
+                    });
+                    if let Some(p) = self.plugins.get_mut(&key) {
+                        p.modulate(m.param as usize, m.value(secs, qn, signal, linked));
+                    }
+                }
+            }
+        }
     }
 
     /// Wait until every plugin change made so far reaches the next block.
@@ -611,7 +648,14 @@ impl Engine {
     /// Returns whether any did.
     pub fn capture(&mut self, project: &mut Project) -> bool {
         let mut any = false;
-        let slots = project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()).chain(project.master.fx.iter_mut());
+        let slots = project
+            .tracks
+            .iter_mut()
+            .flat_map(|t| {
+                let daw_core::Track { fx, input_fx, items, .. } = t;
+                fx.iter_mut().chain(input_fx.iter_mut()).chain(items.iter_mut().flat_map(|i| i.takes.iter_mut()).flat_map(|k| k.fx.iter_mut()))
+            })
+            .chain(project.master.fx.iter_mut());
         for r in slots.filter_map(|s| s.plugin.as_mut()) {
             let Some(p) = self.plugins.get_mut(&r.instance) else { continue };
             if (self.stale.remove(&r.instance) | p.take_dirty()) && p.capture(r).is_ok() {
@@ -1061,6 +1105,60 @@ mod tests {
         p.tracks[0].pan = 1.0;
         let right = frame(&p);
         assert!(right[0].abs() < 1e-4 && (right[1] - 0.25 * std::f32::consts::SQRT_2).abs() < 1e-3, "and pan places it: {right:?}");
+    }
+
+    #[test]
+    fn take_effects_wet_shares_playback_offsets_and_crossfades_shape_what_plays() {
+        let utility = |db: f32, wet: f32| {
+            let mut b = daw_core::Builtin::new("Utility").unwrap();
+            b.set(0, db);
+            daw_core::FxSlot { wet, ..daw_core::FxSlot::builtin(b) }
+        };
+        let flat = Arc::new(Clip::from_planes("a.wav", 48_000, [vec![0.5; 480_000], vec![0.5; 480_000]]));
+        let at = |p: &Project, frame: usize| {
+            let (mut engine, mut proc) = Engine::offline(p, 48_000);
+            engine.sync(p, |_| Some(flat.clone()));
+            engine.play();
+            run(&mut proc, 48_000)[frame * 2]
+        };
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("a.wav", 0.0, 10.0));
+        p.tracks.push(t);
+        p.tracks[0].items[0].takes[0].fx.push(utility(-6.0206, 1.0));
+        assert!((at(&p, 9_000) - 0.25).abs() < 1e-3, "the take's effect halves it");
+        p.tracks[0].fx.push(utility(-6.0206, 1.0));
+        assert!((at(&p, 9_000) - 0.125).abs() < 1e-3, "then the track's halves it again");
+        p.tracks[0].fx[0].wet = 0.5;
+        assert!((at(&p, 9_000) - 0.25 * 0.75).abs() < 1e-3, "half wet is half each");
+        p.tracks[0].fx.clear();
+        p.tracks[0].items[0].takes[0].fx.clear();
+        p.tracks[0].items[0].position = 0.25;
+        p.tracks[0].play_offset = -0.125;
+        assert!(at(&p, 200 * 48).abs() > 0.4 && at(&p, 100 * 48).abs() < 1e-4, "it starts an eighth of a second early");
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("a.wav", 0.0, 0.5));
+        t.items.push(daw_core::Item::audio("a.wav", 0.25, 0.5));
+        p.tracks.push(t);
+        assert!((at(&p, 18_000) - 0.5 * std::f32::consts::SQRT_2).abs() < 0.02, "crossfaded, equal power across the overlap");
+        p.auto_crossfade = false;
+        assert!((at(&p, 18_000) - 1.0).abs() < 0.02, "without, the two play over each other");
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        let mut a = daw_core::Item::audio("a.wav", 0.0, 1.0);
+        a.takes[0].fx.push(utility(-6.0206, 1.0));
+        let mut b = daw_core::Item::audio("a.wav", 0.4, 0.2);
+        b.lane = 1;
+        t.items = vec![a, b];
+        t.fixed_lanes = Some(daw_core::project::FixedLanes { mask: true, ..daw_core::project::FixedLanes::new(2) });
+        p.tracks.push(t);
+        p.assign_item_ids();
+        assert!((at(&p, 9_600) - 0.25).abs() < 1e-3 && (at(&p, 24_000) - 0.5).abs() < 1e-3, "a masked item's take effects play only where it's heard");
+        let i = &mut p.tracks[0].items[0];
+        i.preserve_pitch = false;
+        i.set_rate(0.5);
+        assert!((at(&p, 9_600) - 0.25).abs() < 0.01, "and through the live stretcher");
     }
 
     #[test]

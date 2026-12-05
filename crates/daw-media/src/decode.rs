@@ -211,10 +211,23 @@ pub fn prune_cache(dir: &Path, days: u64) {
 fn decode_planes(key: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<Decoded, MediaError> {
     let (path, picks) = daw_core::project::split_channel_key(key);
     let picks = picks.unwrap_or([0, 1]);
-    match symphonia_planes(&path, rate, picks, progress) {
+    let mut d = match symphonia_planes(&path, rate, picks, progress) {
         Err(MediaError::Io(e)) => Err(MediaError::Io(e)),
         Err(first) => crate::video::decode_audio(&path, rate, picks, progress).map_err(|_| first),
         ok => ok,
+    }?;
+    if let (_, Some(end)) = daw_core::project::split_reverse_key(key) {
+        reverse(&mut d.planes, (end.max(0.0) * rate as f64).round() as usize);
+        d.peaks = PeaksBuilder::default();
+    }
+    Ok(d)
+}
+
+/// The first `end` frames of `planes` (all of them if they're fewer), back to front.
+fn reverse(planes: &mut [Vec<f32>; 2], end: usize) {
+    for p in planes {
+        p.truncate(end);
+        p.reverse();
     }
 }
 
