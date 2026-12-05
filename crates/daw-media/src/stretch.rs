@@ -110,7 +110,7 @@ mod tests {
             *s = (i as f32 * 0.3).sin() * (1.0 - (i - RATE as usize) as f32 / 2400.0);
         }
         let src = Arc::new(Clip::from_planes("hit", RATE, [wave.clone(), wave]));
-        let m = |pos, source| StretchMarker { pos, source };
+        let m = StretchMarker::new;
         let warp = Warp::new(&[m(0.0, 0.0), m(1.5, 1.0), m(2.5, 2.0)], 1.0, 0.0, true);
         let out = stretch(&src, &warp, "hit", &|_| {});
         assert!((out.secs() - 2.5).abs() < 0.01);

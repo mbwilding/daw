@@ -41,7 +41,10 @@ pub enum Edit {
     PluginOut { id: TrackId, out: Option<crate::project::PluginOut> },
     /// A track's sends: copies of its sound to other tracks, before or after its fader.
     SetSends { id: TrackId, sends: Vec<crate::project::TrackSend> },
-    /// Replace the FX chain of a track, or of the master with `None`.
+    /// Replace the FX chain of a track, or of the master with `None`. The owner can also name
+    /// an item's playing take's effects (`ItemId::chain`, the item's id with bit 62 set) or a
+    /// track's input effects (`TrackId::input_chain`, the track's id with bit 61 set), here and
+    /// wherever an edit takes a chain's owner.
     SetFx { owner: Option<TrackId>, fx: Vec<crate::project::FxSlot> },
     MasterVolume { db: f32 },
     MasterPan { pan: f32 },
@@ -166,6 +169,16 @@ pub enum Edit {
     /// The pair a track plays into its folder from, and the folder's pair it lands on. Either
     /// past what its track carries raises that track's channels.
     ParentChannels { id: TrackId, chans: crate::chans::Chans },
+    /// Seconds a track's items and MIDI play early (below 0) or late.
+    PlayOffset { id: TrackId, secs: f64 },
+    /// The notes kept with a track.
+    TrackNotes { id: TrackId, notes: String },
+    /// The notes kept with the project.
+    ProjectNotes { notes: String },
+    /// The sample rate the project asks for, or the device's with `None`.
+    ProjectRate { rate: Option<u32> },
+    /// Whether overlapping items crossfade over their overlap.
+    AutoCrossfade { on: bool },
     Batch(Vec<Edit>),
 }
 
@@ -251,7 +264,12 @@ impl Edit {
             | Edit::DropSend { .. }
             | Edit::MasterAutoMode { .. }
             | Edit::Channels { .. }
-            | Edit::ParentChannels { .. } => Scope::Shared,
+            | Edit::ParentChannels { .. }
+            | Edit::PlayOffset { .. }
+            | Edit::TrackNotes { .. }
+            | Edit::ProjectNotes { .. }
+            | Edit::ProjectRate { .. }
+            | Edit::AutoCrossfade { .. } => Scope::Shared,
             Edit::MasterShowAutomation { .. } => Scope::Personal,
             Edit::Batch(steps) => {
                 let rank = |s: &Scope| match s {
@@ -408,12 +426,13 @@ fn take_by<T, K: PartialEq>(list: &mut Vec<T>, id: K, key: impl Fn(&T) -> K) -> 
     Some((k, list.remove(k)))
 }
 
-/// The effect chain of a track, or of the master with `None`.
+/// The most a track's playback offset moves it, in seconds.
+pub const MAX_PLAY_OFFSET: f64 = 10.0;
+
+/// The effect chain of a track, the master with `None`, an item's playing take or a track's
+/// input, as [`Edit::SetFx`] names them.
 fn chain_mut(p: &mut Project, owner: Option<TrackId>) -> Result<&mut Vec<FxSlot>, EditError> {
-    Ok(match owner {
-        Some(id) => &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.fx,
-        None => &mut p.master.fx,
-    })
+    p.chain_mut(owner).ok_or(EditError::NoTrack(owner.unwrap_or(TrackId(0))))
 }
 
 impl Edit {
@@ -900,6 +919,21 @@ impl Edit {
             Edit::MarkerTimebase { timebase } => Edit::MarkerTimebase { timebase: std::mem::replace(&mut p.marker_timebase, timebase) },
             Edit::RegionTimebase { timebase } => Edit::RegionTimebase { timebase: std::mem::replace(&mut p.region_timebase, timebase) },
             Edit::FollowTempo { on } => Edit::FollowTempo { on: std::mem::replace(&mut p.follow_tempo, on) },
+            Edit::PlayOffset { id, secs } => {
+                if !secs.is_finite() {
+                    return Err(EditError::Invalid("the offset must be a number of seconds".into()));
+                }
+                swap(p, id, |t| &mut t.play_offset, secs.clamp(-MAX_PLAY_OFFSET, MAX_PLAY_OFFSET), |id, secs| Edit::PlayOffset { id, secs })?
+            }
+            Edit::TrackNotes { id, notes } => swap(p, id, |t| &mut t.notes, notes, |id, notes| Edit::TrackNotes { id, notes })?,
+            Edit::ProjectNotes { notes } => Edit::ProjectNotes { notes: std::mem::replace(&mut p.notes, notes) },
+            Edit::ProjectRate { rate } => {
+                if rate.is_some_and(|r| !(8_000..=384_000).contains(&r)) {
+                    return Err(EditError::Invalid("the rate must be from 8000 to 384000".into()));
+                }
+                Edit::ProjectRate { rate: std::mem::replace(&mut p.sample_rate, rate) }
+            }
+            Edit::AutoCrossfade { on } => Edit::AutoCrossfade { on: std::mem::replace(&mut p.auto_crossfade, on) },
             Edit::FixedLanes { id, mut lanes } => {
                 if let Some(f) = lanes.as_mut() {
                     f.lanes.truncate(crate::project::MAX_FIXED_LANES);

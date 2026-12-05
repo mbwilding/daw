@@ -161,6 +161,9 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .submenu_enabled("Take envelopes", take_envelopes_menu(s.item.and_then(|r| s.item(r))), audio_item)
             .item(item("item-loop", "Loop item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
+            .item(item("item-reverse", "Reverse item").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.reversed.is_some())))
+            .item(item("item-lock", "Lock item").enabled(s.item.is_some()).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.locked)))
+            .item(item("item-take-fx", "Take FX…").enabled(s.item.is_some()))
             .item(item("item-lane-up", "Move item to lane above").enabled(on_lanes))
             .item(item("item-lane-down", "Move item to lane below").enabled(on_lanes))
             .item(item("comp-lane", "Comp time selection onto the top lane").enabled(on_lanes && s.selection.is_some()))
@@ -226,6 +229,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("track-io", "Routing…").enabled(has))
             .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass))))
             .item(item("fx-clear", "Remove all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())))
+            .item(item("track-input-fx", "Input FX…").enabled(has).checked(track.is_some_and(|t| !t.input_fx.is_empty())))
             .item(item("freeze", "Freeze").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
             .item(item("delete", "Delete").enabled(has))
             .separator()
@@ -286,6 +290,14 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .submenu("Timebase for markers", anchor_menu(s, "marker", s.project.marker_timebase))
             .submenu("Timebase for regions", anchor_menu(s, "region", s.project.region_timebase))
             .item(item("follow-tempo", "Edit cursor follows the tempo").checked(s.project.follows_tempo()))
+            .item(item("auto-crossfade", "Crossfade overlapping items").checked(s.project.auto_crossfade))
+            .submenu(
+                "Project sample rate",
+                PopupMenu::picker(
+                    std::iter::once(("project-rate-device".to_string(), "The audio device's".to_string())).chain(PROJECT_RATES.iter().map(|r| (format!("project-rate-{r}"), format!("{} kHz", *r as f32 / 1000.0)))),
+                    &s.project.sample_rate.map_or("project-rate-device".to_string(), |r| format!("project-rate-{r}")),
+                ),
+            )
             .submenu("Default pan law", PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", s.project.pan_law).to_lowercase())))
             .item(item("master-io", "Master output levels…"))
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
@@ -337,6 +349,9 @@ fn midi_out_menu(track: Option<&daw_core::Track>) -> PopupMenu {
     let channels = PopupMenu::picker((0..16u8).map(|c| (format!("ch:{c}"), format!("Channel {}", c + 1))), &format!("ch:{channel}"));
     PopupMenu::picker(options, &selected).separator().submenu_enabled("Channel", channels, current.is_some())
 }
+
+/// Sample rates a project can ask for.
+const PROJECT_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
 
 /// A semitone's step in play rate, as Reaper's "about 6%".
 const SEMITONE: f32 = 1.059_463_1;
@@ -473,6 +488,17 @@ pub enum Cmd {
     TakeEnvelope(daw_core::TakeEnv),
     /// Loop the selected item's source to its end, or stop looping it.
     ItemLoop,
+    /// Play the selected item backwards, or forwards again.
+    ItemReverse,
+    /// Lock the selected item against moves and trims, or unlock it.
+    ItemLock,
+    /// Show the selected item's take effects in the FX tab.
+    ItemTakeFx,
+    /// Show the selected track's input effects in the FX tab.
+    InputFx,
+    AutoCrossfade,
+    /// The rate the project renders at, or the audio device's.
+    ProjectRate(Option<u32>),
     Explode,
     RenameItem,
     MacroRemove(String),
@@ -695,6 +721,13 @@ impl Cmd {
             "take-mute-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Mute),
             "take-pitch-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Pitch),
             "item-loop" => Cmd::ItemLoop,
+            "item-reverse" => Cmd::ItemReverse,
+            "item-lock" => Cmd::ItemLock,
+            "item-take-fx" => Cmd::ItemTakeFx,
+            "track-input-fx" => Cmd::InputFx,
+            "auto-crossfade" => Cmd::AutoCrossfade,
+            "project-rate-device" => Cmd::ProjectRate(None),
+            r if r.starts_with("project-rate-") => Cmd::ProjectRate(Some(r[13..].parse().ok().filter(|r| PROJECT_RATES.contains(r))?)),
             "explode" => Cmd::Explode,
             "item-rename" => Cmd::RenameItem,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
@@ -1071,6 +1104,23 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 s.toggle_item_loop(r);
             }
         }
+        Cmd::ItemReverse => {
+            if let Some(r) = s.item {
+                s.reverse_item(r);
+            }
+        }
+        Cmd::ItemLock => {
+            if let Some(r) = s.item {
+                s.change_item("Lock item", r, |i| i.locked = !i.locked);
+            }
+        }
+        Cmd::ItemTakeFx => {
+            if let Some(id) = s.item.and_then(|r| s.item(r)).map(|i| i.id.chain()) {
+                s.show_fx(Some(id), 0);
+            }
+        }
+        Cmd::AutoCrossfade => s.edit("Crossfade overlapping items", Edit::AutoCrossfade { on: !s.project.auto_crossfade }),
+        Cmd::ProjectRate(rate) => s.edit("Project sample rate", Edit::ProjectRate { rate }),
         Cmd::ItemLane(by) => {
             if let Some(r) = s.item {
                 s.move_item_lane(r, by);
@@ -1167,6 +1217,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::FixedLanes => s.toggle_fixed_lanes(t.id),
                 Cmd::LaneAdd => s.add_fixed_lane(t.id),
                 Cmd::Freeze => s.toggle_freeze(t.id),
+                Cmd::InputFx => s.show_fx(Some(t.id.input_chain()), 0),
                 Cmd::TrackIo => s.io_window = Some(Some(t.id)),
                 Cmd::AutoMode(mode) => s.set_auto_mode(t.id, mode),
                 Cmd::Output(pair) => s.toggle_output(t.id, pair),

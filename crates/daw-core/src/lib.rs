@@ -50,6 +50,8 @@ pub mod layout;
 pub mod midimap;
 pub mod mix;
 pub mod modulation;
+pub mod parammod;
+pub mod play;
 pub mod plugin;
 pub mod preset;
 pub mod project;

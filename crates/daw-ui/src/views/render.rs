@@ -262,7 +262,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         n => format!("{n} selected tracks as stems"),
     };
     let format = spec.format;
-    let project_rate = s.media.rate();
+    let project_rate = s.project.sample_rate.unwrap_or(s.media.rate());
     let written = format.rate_for(spec.rate.unwrap_or(project_rate));
     let rate_shown = match spec.rate {
         None => format!("Project, {}", khz(project_rate)),
@@ -347,7 +347,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
             field("Tail", picker("render-tail", &secs(spec.tail), spec.tail.to_string(), |_, _| TAILS.iter().map(|&t| (t.to_string(), secs(t))).collect(), |d, id| d.spec.tail = id.parse().unwrap_or(1.0))),
         ],
         vec![
-            field("Sample rate", picker("render-rate", &rate_shown, spec.rate.map_or("project".into(), |r| r.to_string()), |s, _| std::iter::once(("project".to_string(), format!("Project, {}", khz(s.media.rate())))).chain(RATES.iter().map(|&r| (r.to_string(), khz(r)))).collect(), |d, id| d.spec.rate = id.parse().ok())),
+            field("Sample rate", picker("render-rate", &rate_shown, spec.rate.map_or("project".into(), |r| r.to_string()), |s, _| std::iter::once(("project".to_string(), format!("Project, {}", khz(s.project.sample_rate.unwrap_or(s.media.rate()))))).chain(RATES.iter().map(|&r| (r.to_string(), khz(r)))).collect(), |d, id| d.spec.rate = id.parse().ok())),
             field("Channels", picker("render-channels", if spec.mono { "Mono" } else { "Stereo" }, if spec.mono { "mono".into() } else { "stereo".into() }, |_, _| vec![("stereo".into(), "Stereo".into()), ("mono".into(), "Mono".into())], |d, id| d.spec.mono = id == "mono")),
             field("Fade in", picker("render-fade-in", &secs(spec.fade_in), spec.fade_in.to_string(), fades, |d, id| d.spec.fade_in = id.parse().unwrap_or(0.0))),
             field("Fade out", picker("render-fade-out", &secs(spec.fade_out), spec.fade_out.to_string(), fades, |d, id| d.spec.fade_out = id.parse().unwrap_or(0.0))),

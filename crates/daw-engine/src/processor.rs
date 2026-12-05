@@ -349,7 +349,7 @@ type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]
 
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
+fn run_chain((chain, wet): (&mut [(usize, crate::graph::Stage)], &[f32]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -390,6 +390,12 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
         let began = Instant::now();
         let mut meters = None;
         let mut power = None;
+        let share = wet.get(i).copied().unwrap_or(1.0);
+        let mut dry = [0.0f32; crate::graph::MAX_BLOCK * 2];
+        let n = buf.len().min(dry.len());
+        if share < 1.0 {
+            dry[..n].copy_from_slice(&buf[..n]);
+        }
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
                 fx.run_block(buf, key, events.iter().map(|e| (e.frame, e.data)), ctx);
@@ -423,6 +429,11 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
             }
             crate::graph::Stage::Plugin { .. } => break 'stage,
         };
+        if share < 1.0 {
+            for (s, d) in buf[..n].iter_mut().zip(&dry[..n]) {
+                *s = d + (*s - d) * share;
+            }
+        }
         spent.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if compared == node | *k as u64
             && let Some(o) = other.as_mut()
@@ -1193,7 +1204,7 @@ impl Processor {
                     // SAFETY: as above; only the compared node's chain reaches the other taps.
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
-                    run_chain(&mut node.fx, node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
+                    run_chain((&mut node.fx, &node.wet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
                     node.events.clear();
                     cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
@@ -1273,7 +1284,7 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        run_chain(&mut g.master_fx, g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut [])), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
+        run_chain((&mut g.master_fx, &g.master_wet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut [])), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };

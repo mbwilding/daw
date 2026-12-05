@@ -1,6 +1,6 @@
-//! Hardware MIDI controllers mapped to built-in effect and instrument parameters. A controller
-//! belongs to one machine, so the mappings are this machine's: kept in the project but never
-//! sent to others in a shared session.
+//! Hardware MIDI controllers mapped to effect and instrument parameters, built-in or plugin. A
+//! controller belongs to one machine, so the mappings are this machine's: kept in the project but
+//! never sent to others in a shared session.
 
 use crate::fx::Param;
 use crate::instrument::Instrument;
@@ -39,7 +39,7 @@ impl Control {
     }
 }
 
-/// A parameter of a built-in effect or instrument, by its slot's id in a chain.
+/// A parameter of an effect or instrument, by its slot's id in a chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MidiTarget {
     /// The track whose chain holds it, or none for the master's.
@@ -114,10 +114,7 @@ impl FxSlot {
 impl Project {
     /// The chain a target's slot sits in.
     pub fn chain_of(&self, owner: Option<TrackId>) -> Option<&[FxSlot]> {
-        match owner {
-            Some(id) => self.track(id).map(|t| t.fx.as_slice()),
-            None => Some(&self.master.fx),
-        }
+        self.chain(owner).map(Vec::as_slice)
     }
 
     /// The slot a target names, and its parameter.

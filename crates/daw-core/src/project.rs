@@ -120,11 +120,21 @@ pub struct FxSlot {
     /// Plays at the output as well as into the slots that hear it, as a split's dry path does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub out: bool,
+    /// How much of its output is the effect, the rest its input passed by: 1 is all effect.
+    #[serde(default = "crate::serde_util::one::<f32>", skip_serializing_if = "crate::serde_util::is_one")]
+    pub wet: f32,
+    /// The name of the preset it was last set from, shown beside its name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub preset: String,
+    /// Its parameters moved by LFOs, the track's level and other parameters, as REAPER's
+    /// parameter modulation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<crate::parammod::ParamMod>,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new() }
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {
@@ -160,6 +170,36 @@ impl FxSlot {
                 next += 1;
             }
         }
+    }
+}
+
+/// The bit that marks a [`TrackId`] as naming an item's take effects rather than a track.
+pub const TAKE_CHAIN: u64 = 1 << 62;
+/// The bit that marks a [`TrackId`] as naming a track's input effects.
+pub const INPUT_CHAIN: u64 = 1 << 61;
+
+impl ItemId {
+    /// The owner that names this item's playing take's effects where an effect chain's owner
+    /// is asked for, as `Edit::SetFx` takes it. The engine plays them as a track by this id.
+    pub fn chain(self) -> TrackId {
+        TrackId(self.0 | TAKE_CHAIN)
+    }
+}
+
+impl TrackId {
+    /// The owner that names this track's input effects where a chain's owner is asked for.
+    pub fn input_chain(self) -> TrackId {
+        TrackId(self.0 | INPUT_CHAIN)
+    }
+
+    /// The item whose take effects this names, if it names one.
+    pub fn take_item(self) -> Option<ItemId> {
+        (self.0 & TAKE_CHAIN != 0).then_some(ItemId(self.0 & !TAKE_CHAIN))
+    }
+
+    /// The track whose input effects this names, if it names one.
+    pub fn input_track(self) -> Option<TrackId> {
+        (self.0 & INPUT_CHAIN != 0 && self.0 & TAKE_CHAIN == 0).then_some(TrackId(self.0 & !INPUT_CHAIN))
     }
 }
 
@@ -418,6 +458,24 @@ pub struct Take {
     /// Its pitch envelope in semitones, on top of the item's pitch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pitch: Option<crate::Curve>,
+    /// Effects on the take's own sound, ahead of its track's: an instrument here plays a MIDI
+    /// take's notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx: Vec<FxSlot>,
+    /// Marks inside the take, at seconds of its source, so they stay with its sound.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<TakeMarker>,
+}
+
+/// A mark inside a take, as REAPER's take markers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TakeMarker {
+    /// Seconds into the take's source.
+    pub at: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
 }
 
 /// One of a take's envelopes.
@@ -482,7 +540,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new() }, volume: None, pan: None, mute: None, pitch: None }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new() }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), markers: Vec::new() }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -496,7 +554,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None }
+        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), markers: Vec::new() }
     }
 }
 
@@ -550,6 +608,19 @@ pub struct Item {
     /// Which of its track's fixed lanes it sits in, when the track has them.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub lane: u16,
+    /// Plays its audio backwards: the source read back from this many seconds into it (the
+    /// file's end when it's shorter), so `offset` counts from there towards the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversed: Option<f64>,
+    /// Can't be moved, trimmed or changed by editing until it's unlocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    /// Seconds from its start to the point that lands on the grid when it's moved.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub snap_offset: f64,
+    /// Notes kept with the item.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 /// The media pool's name for channels `a` and `b` of `path`.
@@ -557,8 +628,25 @@ pub fn channel_key(path: &std::path::Path, [a, b]: [usize; 2]) -> PathBuf {
     PathBuf::from(format!("{}#ch-{a}-{b}", path.display()))
 }
 
+/// The media pool's name for `path` read backwards from `end` seconds into it.
+pub fn reverse_key(path: &std::path::Path, end: f64) -> PathBuf {
+    PathBuf::from(format!("{}#rev-{end}", path.display()))
+}
+
+/// The name a media pool name reverses, and from how many seconds in, if it's reversed.
+pub fn split_reverse_key(key: &std::path::Path) -> (Cow<'_, Path>, Option<f64>) {
+    let s = key.to_string_lossy();
+    if let Some((path, end)) = s.rsplit_once("#rev-")
+        && let Ok(end) = end.parse::<f64>()
+    {
+        return (Cow::Owned(PathBuf::from(path)), Some(end));
+    }
+    (Cow::Borrowed(key), None)
+}
+
 /// The file a media pool name reads, and the channels it picks, if it picks them.
 pub fn split_channel_key(key: &std::path::Path) -> (PathBuf, Option<[usize; 2]>) {
+    let key = split_reverse_key(key).0;
     let s = key.to_string_lossy();
     if let Some((path, rest)) = s.rsplit_once("#ch-")
         && let Some((a, b)) = rest.split_once('-')
@@ -718,14 +806,34 @@ impl Item {
         Some(Cow::Owned(PathBuf::from(format!("{}#stretch-{:016x}-{:016x}", path.display(), self.stretch_family(), w.key()))))
     }
 
-    /// What the media pool decodes for this item before any stretch: the audio file, or the
-    /// channels of it that its channel mode picks.
+    /// What the media pool decodes for this item before any stretch: the audio file, the
+    /// channels of it that its channel mode picks, and reversed when it plays backwards.
     pub fn source_key(&self) -> Option<Cow<'_, Path>> {
         let path = self.audio_path()?;
-        Some(match self.channels.picks() {
+        let picked = match self.channels.picks() {
             Some(p) => Cow::Owned(channel_key(path, p)),
             None => Cow::Borrowed(path),
+        };
+        Some(match self.reversed {
+            Some(end) => Cow::Owned(reverse_key(&picked, end)),
+            None => picked,
         })
+    }
+
+    /// Play it backwards, or forwards again, keeping the same stretch of the source in it:
+    /// `source_secs` is how long its source is.
+    pub fn reverse(&mut self, source_secs: f64) {
+        let span = self.length * self.rate;
+        let end = match self.reversed.take() {
+            Some(end) => end.min(source_secs),
+            None => {
+                self.reversed = Some(source_secs);
+                source_secs
+            }
+        };
+        self.offset = ((end - self.offset * self.rate - span) / self.rate).max(0.0);
+        (self.fade_in, self.fade_out) = (self.fade_out, self.fade_in);
+        (self.fade_in_shape, self.fade_out_shape) = (self.fade_out_shape, self.fade_in_shape);
     }
 
     /// Renders of this item's stretched sound share this, so the last one can play while the
@@ -785,7 +893,7 @@ impl Item {
         let before = self.stretch.len();
         for p in points {
             if self.stretch.iter().all(|m| (m.pos - p).abs() >= crate::stretch::MIN_GAP) {
-                self.stretch.push(crate::StretchMarker { pos: p, source: w.source_at(p) });
+                self.stretch.push(crate::StretchMarker::new(p, w.source_at(p)));
             }
         }
         self.stretch.sort_by(|a, b| a.pos.total_cmp(&b.pos));
@@ -809,7 +917,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0 }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new() }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -1132,6 +1240,16 @@ pub struct Track {
     /// Its items sit in fixed lanes, as REAPER 7's, and only the lanes that play are heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_lanes: Option<FixedLanes>,
+    /// Seconds its items and MIDI play early (below 0) or late, as REAPER's track playback
+    /// offset. Automation stays where it is.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub play_offset: f64,
+    /// Notes kept with the track.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// Effects on what it records and monitors, ahead of everything else, as REAPER's input FX.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_fx: Vec<FxSlot>,
 }
 
 /// A track's fixed lanes, top first. Each item sits in one by its `lane`; lanes hold takes or
@@ -1245,6 +1363,12 @@ impl Track {
         fit_fades(i.length, (fi, fo))
     }
 
+    /// The fades every item plays with, by index: [`Track::fades_all`] when overlaps
+    /// crossfade, otherwise each item's own.
+    pub fn fades_with(&self, crossfade: bool) -> Vec<(f64, f64)> {
+        if crossfade { self.fades_all() } else { self.items.iter().map(|i| fit_fades(i.length, (i.fade_in, i.fade_out))).collect() }
+    }
+
     /// [`Track::fades`] for every item, by index, in one sweep along the track.
     pub fn fades_all(&self) -> Vec<(f64, f64)> {
         let items = &self.items;
@@ -1285,7 +1409,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -1330,6 +1454,9 @@ impl Track {
             parent_chans: *parent_chans,
             timebase: *timebase,
             fixed_lanes: fixed_lanes.clone(),
+            play_offset: *play_offset,
+            notes: notes.clone(),
+            input_fx: input_fx.clone(),
         }
     }
 
@@ -1383,6 +1510,9 @@ impl Track {
             parent_chans: Default::default(),
             timebase: None,
             fixed_lanes: None,
+            play_offset: 0.0,
+            notes: String::new(),
+            input_fx: Vec::new(),
         }
     }
 }
@@ -1517,6 +1647,35 @@ pub struct Project {
     /// as the project's timebase does with `None`. See [`Project::follows_tempo`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_tempo: Option<bool>,
+    /// Notes kept with the project.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// The sample rate the project asks for: the device runs at it when it can, and renders
+    /// default to it. `None` takes the device's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<u32>,
+    /// Overlapping items on a track crossfade over their overlap; off, they play over each
+    /// other with only their own fades, as REAPER without auto crossfade.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub auto_crossfade: bool,
+    /// How another program last had the project in view and set up, for this person to start
+    /// from when it opens. Never saved or sent.
+    #[serde(skip)]
+    pub opened: Option<Box<Opened>>,
+}
+
+/// A view and settings brought in with a project from another program, which the window takes
+/// on as it opens the project. Each is `None` where the project didn't say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Opened {
+    /// Points per second across the arrange view.
+    pub zoom: Option<f64>,
+    /// Seconds at the arrange view's left edge.
+    pub scroll: Option<f64>,
+    pub cursor: Option<f64>,
+    /// The grid's note, 4 for quarters, and whether it's triplet (`Some(true)`) or dotted.
+    pub grid: Option<(u32, Option<bool>)>,
+    pub render: Option<crate::render::RenderSpec>,
 }
 
 impl Default for Project {
@@ -1543,11 +1702,56 @@ impl Default for Project {
             marker_timebase: None,
             region_timebase: None,
             follow_tempo: None,
+            notes: String::new(),
+            sample_rate: None,
+            auto_crossfade: true,
+            opened: None,
         }
     }
 }
 
 impl Project {
+    /// An effect chain by its owner: a track's, the master's with `None`, an item's playing
+    /// take's ([`ItemId::chain`]) or a track's input effects ([`TrackId::input_chain`]).
+    pub fn chain(&self, owner: Option<TrackId>) -> Option<&Vec<FxSlot>> {
+        let Some(id) = owner else { return Some(&self.master.fx) };
+        if let Some(t) = self.track(id) {
+            return Some(&t.fx);
+        }
+        if let Some(item) = id.take_item() {
+            return self.tracks.iter().flat_map(|t| &t.items).find(|i| i.id == item).and_then(|i| i.take()).map(|t| &t.fx);
+        }
+        Some(&self.track(id.input_track()?)?.input_fx)
+    }
+
+    pub fn chain_mut(&mut self, owner: Option<TrackId>) -> Option<&mut Vec<FxSlot>> {
+        let Some(id) = owner else { return Some(&mut self.master.fx) };
+        if let Some(k) = self.index_of(id) {
+            return Some(&mut self.tracks[k].fx);
+        }
+        if let Some(item) = id.take_item() {
+            let i = self.tracks.iter_mut().flat_map(|t| t.items.iter_mut()).find(|i| i.id == item)?;
+            let k = i.active_take;
+            return i.takes.get_mut(k).map(|t| &mut t.fx);
+        }
+        Some(&mut self.track_mut(id.input_track()?)?.input_fx)
+    }
+
+    /// The track and item a take chain owner names.
+    /// The track a chain's owner belongs to: the track itself, or the one holding the item or
+    /// input a take or input chain names.
+    pub fn chain_track(&self, owner: TrackId) -> Option<TrackId> {
+        if self.track(owner).is_some() {
+            return Some(owner);
+        }
+        self.chain_item(owner).map(|(t, _)| t.id).or_else(|| owner.input_track().filter(|id| self.track(*id).is_some()))
+    }
+
+    pub fn chain_item(&self, owner: TrackId) -> Option<(&Track, &Item)> {
+        let item = owner.take_item()?;
+        self.tracks.iter().find_map(|t| t.items.iter().find(|i| i.id == item).map(|i| (t, i)))
+    }
+
     pub fn alloc_id(&mut self) -> TrackId {
         let id = TrackId(self.next_id);
         self.next_id += 1;
@@ -1632,7 +1836,7 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo } = self;
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, opened: _ } = self;
         Project {
             name: name.clone(),
             tempo: tempo.clone(),
@@ -1655,6 +1859,10 @@ impl Project {
             marker_timebase: *marker_timebase,
             region_timebase: *region_timebase,
             follow_tempo: *follow_tempo,
+            notes: String::new(),
+            sample_rate: *sample_rate,
+            auto_crossfade: *auto_crossfade,
+            opened: None,
         }
     }
 

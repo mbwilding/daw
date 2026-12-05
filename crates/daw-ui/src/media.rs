@@ -353,6 +353,16 @@ impl State {
         self.change_item("Loop item source", r, |i| i.looped = !i.looped);
     }
 
+    /// Play item `r` backwards, or forwards again, over the same stretch of its source.
+    pub fn reverse_item(&mut self, r: ItemRef) {
+        let Some(item) = self.item(r) else { return };
+        let Some(secs) = item.audio_path().and_then(|p| self.media.get(p)).map(|c| c.frames() as f64 / c.rate.max(1) as f64).or(item.reversed) else {
+            self.notice = Some("The item's audio isn't loaded yet".into());
+            return;
+        };
+        self.change_item("Reverse item", r, |i| i.reverse(secs));
+    }
+
     /// Edit item `r`'s name, its playing take's, in its title bar.
     pub fn start_item_rename(&mut self, r: ItemRef, tx: &mut rune_ui::Tx) {
         if let Some(name) = self.item(r).and_then(|i| i.take()).map(|t| t.name.clone()) {
@@ -793,6 +803,7 @@ impl State {
     /// Start rendering the files `spec` makes, named from `base`, on a thread of their own, or
     /// queue it to follow the render already running. Returns where they will go.
     pub fn start_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
+        let spec = daw_core::render::RenderSpec { rate: spec.rate.or(self.project.sample_rate), ..spec };
         if self.rendering.is_some() {
             let paths = self.queue_render(spec, base)?;
             self.render_queue_running = true;

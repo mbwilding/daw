@@ -50,10 +50,7 @@ fn note(latest: &mut Vec<(Control, f32)>, message: [u8; 3]) {
 }
 
 fn chain_mut(p: &mut daw_core::Project, owner: Option<TrackId>) -> Option<&mut Vec<FxSlot>> {
-    match owner {
-        Some(id) => p.track_mut(id).map(|t| &mut t.fx),
-        None => Some(&mut p.master.fx),
-    }
+    p.chain_mut(owner)
 }
 
 impl State {
@@ -108,6 +105,15 @@ impl State {
     /// Move a mapped parameter to `norm` of its range, in place.
     fn midi_set(&mut self, m: MidiMap, norm: f32, t: f64) -> bool {
         let MidiTarget { owner, fx, param } = m.target;
+        if let Some(key) = self.project.chain_of(owner).and_then(|c| c.iter().find(|s| s.id == fx)?.plugin.as_ref()).map(|r| r.instance) {
+            let Some(p) = self.engine.as_mut().and_then(|e| e.plugin(key)) else { return false };
+            let Some(value) = p.params().get(param as usize).map(|i| i.denormalise(norm as f64)) else { return false };
+            if p.values().get(param as usize) == Some(&value) {
+                return false;
+            }
+            p.set(param as usize, value);
+            return true;
+        }
         let Some((slot, p)) = self.project.target_param(m.target) else { return false };
         let value = p.denormalise(norm);
         if slot.get_param(param as usize) == Some(value) {
