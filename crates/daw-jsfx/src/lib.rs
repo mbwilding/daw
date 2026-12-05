@@ -5,6 +5,7 @@ mod compile;
 mod effect;
 mod fft;
 mod file;
+pub mod lang;
 mod lex;
 mod parse;
 mod run;
