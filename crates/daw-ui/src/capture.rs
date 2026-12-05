@@ -77,6 +77,11 @@ impl Gear {
         }
     }
 
+    /// Whether the gear takes in a cab, so the model needs none after it.
+    pub fn has_cab(self) -> bool {
+        matches!(self, Gear::AmpCab | Gear::AmpPedalCab)
+    }
+
     /// The `gear_type` NAM's files use.
     pub fn nam(self) -> &'static str {
         match self {
@@ -92,7 +97,9 @@ impl Gear {
 }
 
 /// A knob swept through a capture: a parameter of the block, the settings it takes, the name
-/// and range the model's file gives it, and where it starts, 0 to 1 across the range.
+/// and range the model's file gives it, and where it starts, 0 to 1 across the range. `unit`
+/// and `display` are what the knob read on the block, kept in the model so its knob reads the
+/// same: (0 to 1 across the range, reading) at points along it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sweep {
     pub param: u32,
@@ -100,6 +107,39 @@ pub struct Sweep {
     pub values: Vec<f64>,
     pub range: (f64, f64),
     pub start: f32,
+    pub unit: Option<String>,
+    pub display: Vec<(f32, f32)>,
+}
+
+/// A reading as a plugin shows it, such as "-6.0 dB" or "1.2 kHz": the number and its unit,
+/// kilohertz brought to hertz so readings across a knob agree.
+pub fn reading(text: &str) -> Option<(f32, String)> {
+    let t = text.trim().replace('\u{2212}', "-");
+    let end = t.char_indices().find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0))).map_or(t.len(), |(i, _)| i);
+    let v: f32 = t[..end].parse().ok()?;
+    let unit = t[end..].trim();
+    Some(match unit {
+        "kHz" | "khz" | "KHz" => (v * 1000.0, "Hz".into()),
+        "s" | "sec" => (v * 1000.0, "ms".into()),
+        u => (v, u.to_string()),
+    })
+}
+
+/// The readings at `points`, each 0 to 1 along a knob with the text shown there, and their unit, when
+/// every one reads as a number in the same unit.
+pub fn readings(points: impl Iterator<Item = (f32, Option<String>)>) -> Option<(Option<String>, Vec<(f32, f32)>)> {
+    let mut unit: Option<String> = None;
+    let mut out = Vec::new();
+    for (t, text) in points {
+        let (v, u) = reading(text.as_deref()?)?;
+        if unit.as_ref().is_some_and(|w| *w != u) {
+            return None;
+        }
+        unit = Some(u);
+        out.push((t, v));
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (out.len() >= 2).then(|| (unit.filter(|u| !u.is_empty()), out))
 }
 
 /// What to capture and how.
@@ -121,23 +161,48 @@ pub struct Setup {
     /// Recordings of real playing, dry from the instrument, played in place of the strings made
     /// here: a stretch of them each pass, and their end held out to judge the model by.
     pub di: Vec<PathBuf>,
+    /// Capture the chain from its start through the block as one, as a full rig is: pedals,
+    /// amp and cab in one model.
+    pub chain: bool,
+    /// Capture gear patched between the audio device's output and input instead of a block;
+    /// the model plays in the Amp `fx` names, or a new one at the end of the chain.
+    pub hardware: Option<crate::reamp::Loop>,
+}
+
+impl Setup {
+    /// Capturing the block `fx` in the chain of `owner` as `name`, the rest as a first capture
+    /// usually goes.
+    pub fn new(owner: Option<TrackId>, fx: u32, name: String) -> Setup {
+        Setup { owner, fx, name, gear: Gear::Amp, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new(), passes: daw_engine::capture::MOST_PASSES, di: Vec::new(), chain: false, hardware: None }
+    }
 }
 
 pub enum Status {
     Recording(f32),
+    /// Playing a test tone through gear on a loop, to check its level.
+    Checking,
+    /// Timing the loop's round trip.
+    Timing,
+    /// Playing the signal through the loop, this far through.
+    Playing(f32),
     Training { epoch: usize, of: usize, esr: f32 },
 }
 
-enum Msg {
+pub(crate) enum Msg {
     Status(Status),
+    Signal(daw_dsp::capture::Signal),
     Done(Result<(PathBuf, f32), String>),
 }
 
 pub struct Job {
     pub setup: Setup,
     pub status: Status,
-    rx: Receiver<Msg>,
-    cancel: Arc<AtomicBool>,
+    pub(crate) rx: Receiver<Msg>,
+    pub(crate) cancel: Arc<AtomicBool>,
+    /// How far a capture through the loop has got before it trains.
+    pub(crate) legs: Option<crate::reamp::Legs>,
+    /// Kept for the training thread a capture through the loop starts later.
+    pub(crate) tx: Option<Sender<Msg>>,
 }
 
 impl Job {
@@ -149,6 +214,9 @@ impl Job {
     pub fn progress(&self) -> (f32, String) {
         match self.status {
             Status::Recording(p) => (0.1 * p, format!("Recording {}", self.setup.name)),
+            Status::Checking => (0.0, format!("Checking the level for {}", self.setup.name)),
+            Status::Timing => (0.01, format!("Timing the loop for {}", self.setup.name)),
+            Status::Playing(p) => (0.02 + 0.08 * p, format!("Playing the signal through {}", self.setup.name)),
             Status::Training { epoch, of, esr } => (0.1 + 0.9 * epoch as f32 / of.max(1) as f32, format!("Training {} · epoch {epoch} of {of} · error {:.4}", self.setup.name, esr)),
         }
     }
@@ -161,16 +229,29 @@ impl State {
         if self.capture.is_some() {
             return Err("a capture is already running".into());
         }
+        if setup.hardware.is_some() {
+            return self.start_loop_capture(setup);
+        }
         self.capture_plugins();
         let chain = self.chain(setup.owner).to_vec();
-        let slot = chain.iter().find(|f| f.id == setup.fx).ok_or("that block isn't in the chain")?;
-        if slot.plays_notes() {
+        let k = chain.iter().position(|f| f.id == setup.fx).ok_or("that block isn't in the chain")?;
+        let blocks: Vec<FxSlot> = if setup.chain {
+            let mut c = chain[..=k].to_vec();
+            c[k].bypass = false;
+            c
+        } else {
+            vec![FxSlot { bypass: false, inputs: Vec::new(), out: false, ..chain[k].clone() }]
+        };
+        if blocks.iter().any(|f| f.plays_notes() && !f.bypass) {
             return Err("an instrument can't be captured; capture the effects after it".into());
         }
         if setup.knobs.len() > daw_core::fx::AMP_KNOBS {
             return Err(format!("sweep at most {} knobs", daw_core::fx::AMP_KNOBS));
         }
-        let block = FxSlot { bypass: false, inputs: Vec::new(), out: false, ..slot.clone() };
+        let mut setup = setup;
+        if setup.chain && !setup.gear.has_cab() && blocks.iter().any(|f| !f.bypass && matches!(f.builtin, Some(Builtin::Cab(_)))) {
+            setup.gear = if blocks.iter().filter(|f| !f.bypass).count() > 2 { Gear::AmpPedalCab } else { Gear::AmpCab };
+        }
         let dir = crate::views::ampmodel::library().ok_or("there's nowhere to keep captures")?;
         let rate = self.engine.as_ref().map_or(48_000, |e| e.info().sample_rate).clamp(44_100, 48_000);
         let catalog = self.catalog.clone();
@@ -181,23 +262,33 @@ impl State {
         std::thread::Builder::new()
             .name("capture".into())
             .spawn(move || {
-                let done = capture(&run, block, rate, &catalog, &dir, &tx, &stop);
+                let done = capture(&run, &blocks, rate, &catalog, &dir, &tx, &stop);
                 let _ = tx.send(Msg::Done(done));
             })
             .map_err(|e| e.to_string())?;
-        self.capture = Some(Job { setup, status: Status::Recording(0.0), rx, cancel });
+        self.capture = Some(Job { setup, status: Status::Recording(0.0), rx, cancel, legs: None, tx: None });
         Ok(())
     }
 
     /// Take news from a running capture, and on finishing put its model beside the block.
     /// Returns whether anything changed.
     pub fn capture_poll(&mut self) -> bool {
-        let Some(job) = self.capture.as_mut() else { return false };
+        let Some(job) = self.capture.as_mut() else {
+            if let Some(e) = self.engine.as_mut().filter(|e| e.reamping()) {
+                e.reamped();
+            }
+            return false;
+        };
         let mut changed = false;
         while let Ok(msg) = job.rx.try_recv() {
             changed = true;
             match msg {
                 Msg::Status(st) => job.status = st,
+                Msg::Signal(signal) => {
+                    if let Some(l) = job.legs.as_mut() {
+                        l.signal = Some(signal);
+                    }
+                }
                 Msg::Done(result) => {
                     let setup = self.capture.take().map(|j| j.setup);
                     if let Some(setup) = setup {
@@ -210,12 +301,26 @@ impl State {
                 }
             }
         }
-        changed
+        changed | self.loop_poll()
     }
 
     /// Put an Amp playing `path` straight after the captured block, and bypass the block, so
     /// switching between them compares the two. One undo step.
     fn place_capture(&mut self, setup: &Setup, path: &std::path::Path, esr: f32) {
+        if setup.hardware.is_some() {
+            let amp = self.chain(setup.owner).iter().position(|f| f.id == setup.fx && matches!(f.builtin, Some(Builtin::Amp(_))));
+            let k = amp.unwrap_or_else(|| {
+                self.add_fx(setup.owner, "Amp");
+                self.chain(setup.owner).len().saturating_sub(1)
+            });
+            if let Err(e) = self.set_amp_model(setup.owner, k, path) {
+                self.notice = Some(format!("Kept the capture at {}, but couldn't play it: {e}", path.display()));
+                return;
+            }
+            self.fx_focus = Some(k);
+            self.notice = Some(format!("Captured {} (error {esr:.4})", setup.name));
+            return;
+        }
         let Some(k) = self.chain(setup.owner).iter().position(|f| f.id == setup.fx) else {
             self.notice = Some(format!("Kept the capture at {}, but its block has gone", path.display()));
             return;
@@ -227,13 +332,15 @@ impl State {
         self.change_chain(setup.owner, &format!("Capture {}", setup.name), Gesture::Step, |fx| {
             let to = (k + 1..fx.len()).find(|&j| flow::sources(fx, j).any(|(f, _)| f == From::Slot(k)));
             let i = flow::insert(fx, From::Slot(k), to, amp);
-            if let Some(b) = fx.iter_mut().find(|f| f.id == setup.fx) {
+            let captured = if setup.chain { 0..k + 1 } else { k..k + 1 };
+            for b in &mut fx[captured] {
                 b.bypass = true;
             }
             at.set(Some(i));
         });
         self.fx_focus = at.get();
-        self.notice = Some(format!("Captured {} (error {esr:.4}); the original is bypassed beside it", setup.name));
+        let what = if setup.chain { "the chain it stands for is" } else { "the original is" };
+        self.notice = Some(format!("Captured {} (error {esr:.4}); {what} bypassed beside it", setup.name));
     }
 }
 
@@ -241,24 +348,29 @@ fn send(tx: &Sender<Msg>, st: Status) {
     let _ = tx.send(Msg::Status(st));
 }
 
-fn capture(setup: &Setup, block: FxSlot, rate: u32, catalog: &daw_engine::daw_host::Catalog, dir: &std::path::Path, tx: &Sender<Msg>, stop: &AtomicBool) -> Result<(PathBuf, f32), String> {
+fn capture(setup: &Setup, blocks: &[FxSlot], rate: u32, catalog: &daw_engine::daw_host::Catalog, dir: &std::path::Path, tx: &Sender<Msg>, stop: &AtomicBool) -> Result<(PathBuf, f32), String> {
     let low = if setup.bass { 41.2 } else { 82.4 };
     let di = playing(&setup.di, rate)?;
     let signal = |pass| daw_dsp::capture::signal(rate as f32, setup.secs, low, &di, pass);
     let knobs: Vec<Knob> = setup.knobs.iter().map(|k| Knob { fx: setup.fx, param: k.param, values: k.values.clone() }).collect();
-    let recording = daw_engine::capture::record(std::slice::from_ref(&block), signal, rate, catalog, &knobs, setup.passes, |p| send(tx, Status::Recording(p)))?;
+    let recording = daw_engine::capture::record(blocks, signal, rate, catalog, &knobs, setup.passes, |p| send(tx, Status::Recording(p)))?;
     if stop.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
     let json = learn(setup, signal, &recording, rate, tx, stop)?;
+    keep(dir, &setup.name, json)
+}
+
+/// Write a trained model's text into `dir` under `name`, answering where it went and its error.
+pub(crate) fn keep(dir: &std::path::Path, name: &str, (text, esr): (String, f32)) -> Result<(PathBuf, f32), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let path = crate::views::ampmodel::unused(dir, &setup.name);
-    std::fs::write(&path, json.0).map_err(|e| format!("can't write {}: {e}", path.display()))?;
-    Ok((path, json.1))
+    let path = crate::views::ampmodel::unused(dir, name);
+    std::fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok((path, esr))
 }
 
 /// The DI recordings at `rate`, mono, one after another with a breath between.
-fn playing(paths: &[PathBuf], rate: u32) -> Result<Vec<f32>, String> {
+pub(crate) fn playing(paths: &[PathBuf], rate: u32) -> Result<Vec<f32>, String> {
     let mut out = Vec::new();
     for path in paths {
         let clip = daw_media::decode(path, rate).map_err(|e| format!("can't read {}: {e}", path.display()))?;
@@ -296,14 +408,14 @@ fn dataset(setup: &Setup, signal: impl Fn(usize) -> daw_dsp::capture::Signal, re
 }
 
 /// Train a model on the recording, answering its file's text and its error on the held out part.
-fn learn(setup: &Setup, signal: impl Fn(usize) -> daw_dsp::capture::Signal, rec: &Recording, rate: u32, tx: &Sender<Msg>, stop: &AtomicBool) -> Result<(String, f32), String> {
+pub(crate) fn learn(setup: &Setup, signal: impl Fn(usize) -> daw_dsp::capture::Signal, rec: &Recording, rate: u32, tx: &Sender<Msg>, stop: &AtomicBool) -> Result<(String, f32), String> {
     let (input, target, knobs, validation) = dataset(setup, signal, rec);
     let data = train::Dataset { input: &input, target: &target, knobs: knobs.iter().map(Vec::as_slice).collect(), validation };
     let meta = daw_dsp::nam::Metadata {
         name: Some(setup.name.clone()),
         modeled_by: Some("daw".into()),
         gear_type: Some(setup.gear.nam().into()),
-        knobs: setup.knobs.iter().map(|k| daw_dsp::nam::Knob { default: Some(k.start), ..daw_dsp::nam::Knob::new(k.name.clone(), 0.0, 1.0) }).collect(),
+        knobs: setup.knobs.iter().map(|k| daw_dsp::nam::Knob { default: Some(k.start), unit: k.unit.clone(), display: k.display.clone(), ..daw_dsp::nam::Knob::new(k.name.clone(), 0.0, 1.0) }).collect(),
         ..Default::default()
     };
     let cfg = train::TrainConfig { size: setup.size.train(), epochs: setup.epochs, sample_rate: rate as f64, esr: true, pre_weight: 1.0, ..Default::default() };
@@ -325,16 +437,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_plugins_readings_give_a_knob_its_unit() {
+        assert_eq!(reading("-6.0 dB"), Some((-6.0, "dB".into())));
+        assert_eq!(reading("\u{2212}12 dB"), Some((-12.0, "dB".into())));
+        assert_eq!(reading("1.5 kHz"), Some((1500.0, "Hz".into())));
+        assert_eq!(reading("7.5"), Some((7.5, String::new())));
+        assert_eq!(reading("Off"), None);
+        let points = |texts: &[&str]| texts.iter().enumerate().map(|(i, t)| (i as f32 / (texts.len() - 1) as f32, Some(t.to_string()))).collect::<Vec<_>>().into_iter();
+        assert_eq!(readings(points(&["200 Hz", "800 Hz", "3.2 kHz"])), Some((Some("Hz".into()), vec![(0.0, 200.0), (0.5, 800.0), (1.0, 3200.0)])));
+        assert_eq!(readings(points(&["0", "5", "10"])), Some((None, vec![(0.0, 0.0), (0.5, 5.0), (1.0, 10.0)])), "numbers with no unit still read as the gear did");
+        assert_eq!(readings(points(&["0 dB", "Off"])), None);
+        assert_eq!(readings(points(&["0 dB", "5 ms"])), None, "readings that disagree say nothing");
+        let drive = crate::views::capturebar::sweep_of(&Builtin::new("Saturation").unwrap(), 0).unwrap();
+        assert_eq!(drive.unit.as_deref(), Some("dB"), "a built-in's knob keeps its unit");
+    }
+
+    #[test]
+    fn a_whole_chain_captures_as_one_model_and_its_blocks_are_bypassed_beside_it() {
+        let dir = std::env::temp_dir().join(format!("daw-chain-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = Some(s.project.tracks[0].id);
+        s.add_fx(id, "Saturation");
+        s.add_fx(id, "Cab");
+        let cab = s.chain(id)[1].id;
+        s.start_capture(Setup { chain: true, ..Setup::new(id, cab, "Rig".into()) }).unwrap();
+        let job = s.capture.take().unwrap();
+        job.cancel();
+        assert_eq!(job.setup.gear, Gear::AmpCab, "a chain with its cab is a full rig");
+        let setup = Setup { size: Size::Nano, secs: 20.0, epochs: 1, ..job.setup.clone() };
+        let blocks = s.chain(id).to_vec();
+        let (path, esr) = capture(&setup, &blocks, 48_000, &Default::default(), &dir, &channel().0, &AtomicBool::new(false)).unwrap();
+        assert!(esr.is_finite());
+        assert!(daw_engine::models::about(&path).unwrap().cab, "the model says its cab is in it");
+        s.place_capture(&setup, &path, esr);
+        let chain = s.chain(id);
+        assert_eq!(chain.len(), 3);
+        assert!(chain[0].bypass && chain[1].bypass, "every block it stands for is bypassed");
+        assert_eq!(chain[2].model.as_deref(), Some(path.as_path()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_capture_records_a_block_trains_on_it_and_writes_a_model_that_loads() {
         let dir = std::env::temp_dir().join(format!("daw-capture-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let block = FxSlot::builtin(Builtin::new("Saturation").unwrap());
         let b = block.builtin.unwrap();
         let drive = crate::views::capturebar::sweep_of(&b, 0).map(|w| Sweep { values: vec![w.values[0], w.values[4]], ..w }).unwrap();
-        let setup = Setup { owner: None, fx: 1, name: "Sat/test".into(), gear: Gear::Pedal, bass: false, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive], passes: 25, di: Vec::new() };
+        let setup = Setup { gear: Gear::Pedal, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive], ..Setup::new(None, 1, "Sat/test".into()) };
         let (tx, rx) = channel();
         let block = FxSlot { id: 1, ..block };
-        let (path, esr) = capture(&setup, block, 48_000, &Default::default(), &dir, &tx, &AtomicBool::new(false)).unwrap();
+        let (path, esr) = capture(&setup, &[block], 48_000, &Default::default(), &dir, &tx, &AtomicBool::new(false)).unwrap();
         assert!(esr.is_finite() && esr < 1.5, "{esr}");
         assert_eq!(path.file_name().unwrap(), "Sat_test.nam");
         let statuses: Vec<_> = rx.try_iter().collect();
@@ -351,9 +506,9 @@ mod tests {
     fn a_default_capture_of_a_saturator_sounds_close() {
         let dir = std::env::temp_dir().join(format!("daw-capture-q-{}", std::process::id()));
         let block = FxSlot { id: 1, ..FxSlot::builtin(Builtin::new("Saturation").unwrap()) };
-        let setup = Setup { owner: None, fx: 1, name: "Sat".into(), gear: Gear::Pedal, bass: false, size: Size::Feather, secs: 120.0, epochs: 40, knobs: Vec::new(), passes: 25, di: Vec::new() };
+        let setup = Setup { gear: Gear::Pedal, ..Setup::new(None, 1, "Sat".into()) };
         let started = std::time::Instant::now();
-        let (_, esr) = capture(&setup, block, 48_000, &Default::default(), &dir, &channel().0, &AtomicBool::new(false)).unwrap();
+        let (_, esr) = capture(&setup, &[block], 48_000, &Default::default(), &dir, &channel().0, &AtomicBool::new(false)).unwrap();
         eprintln!("ESR {esr:.5} in {:.1} s", started.elapsed().as_secs_f32());
         let _ = std::fs::remove_dir_all(dir);
         assert!(esr < 0.02, "{esr}");

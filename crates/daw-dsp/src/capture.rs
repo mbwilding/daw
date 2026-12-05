@@ -1,9 +1,11 @@
 //! What a capture plays through the gear and how what comes back is lined up with it: sweeps,
 //! noise and playing across the levels a guitar or bass reaches, with a blip at the start to
 //! find the delay by, and a stretch at the end held out to judge the model on. The playing is
-//! recordings of a real instrument when given, else plucked strings made here.
+//! recordings of a real instrument when given, else plucked strings made here. Gear patched
+//! between an output and an input is checked for level and timed for its round trip first.
 
 /// The signal played into the gear, mono, and where its parts sit.
+#[derive(Clone)]
 pub struct Signal {
     pub audio: Vec<f32>,
     /// The frames held out of training to judge the model by.
@@ -193,6 +195,149 @@ pub fn lag(input: &[f32], output: &[f32], blip: usize, most: usize) -> (usize, f
     ((0..=most.min(output.len().saturating_sub(span))).max_by(|&a, &b| energy(a).total_cmp(&energy(b))).unwrap_or(0), 0.0)
 }
 
+/// A peak at or past this, in dBFS, is taken to have clipped on the way back.
+pub const CLIP_DB: f32 = -0.5;
+/// A return quieter than this, in dBFS at its peak, is too low to capture well.
+pub const LOW_DB: f32 = -30.0;
+/// A return quieter than this is nothing at all: a channel or cable that isn't patched.
+pub const SILENT_DB: f32 = -66.0;
+
+/// What a level check made of the test tone that came back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Silent,
+    Low,
+    Good,
+    Clipping,
+}
+
+impl Verdict {
+    /// What to do about it, for the person patching the gear.
+    pub fn advice(self) -> &'static str {
+        match self {
+            Verdict::Silent => "nothing came back: check the output and input channels and the cables, and that the gear is on",
+            Verdict::Low => "the return is low: turn up the gear's output or the interface's input gain, or the level sent",
+            Verdict::Good => "the level is good",
+            Verdict::Clipping => "the return clips: turn down the interface's input gain, the gear's output or the level sent",
+        }
+    }
+}
+
+/// The level of a test tone that came back through gear: its peak and RMS in dBFS, and what
+/// that means.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Level {
+    pub peak_db: f32,
+    pub rms_db: f32,
+    pub verdict: Verdict,
+}
+
+fn to_db(x: f32) -> f32 {
+    20.0 * x.max(1e-10).log10()
+}
+
+/// A second of 1 kHz sine at `level_db` peak, faded in and out, between short silences: what
+/// a level check plays. As loud as the capture signal gets, so it shows what the capture will.
+pub fn test_tone(rate: f32, level_db: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity((1.4 * rate) as usize);
+    silence(&mut out, rate, 0.2);
+    let n = rate as usize;
+    let fade = (0.02 * rate) as usize;
+    for i in 0..n {
+        let edge = (i.min(n - i) as f32 / fade as f32).min(1.0);
+        out.push(db(level_db) * edge * (std::f32::consts::TAU * 1000.0 * i as f32 / rate).sin());
+    }
+    silence(&mut out, rate, 0.2);
+    out
+}
+
+/// How the tone `test_tone` played came back in `back`.
+pub fn level(back: &[f32]) -> Level {
+    let peak = back.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let loudest = back.chunks(256).map(|c| c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).fold(0.0f32, f32::max);
+    let (peak_db, rms_db) = (to_db(peak), to_db(loudest.sqrt()));
+    let verdict = match peak_db {
+        p if p >= CLIP_DB => Verdict::Clipping,
+        p if p < SILENT_DB => Verdict::Silent,
+        p if p < LOW_DB => Verdict::Low,
+        _ => Verdict::Good,
+    };
+    Level { peak_db, rms_db, verdict }
+}
+
+/// What measures the round trip: a quarter second of silence, then half a second of sweep
+/// from 50 Hz to 10 kHz, then silence for it to come back in. Its sharp autocorrelation pins
+/// the delay to a frame even through gear that colours it.
+pub fn ping(rate: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(rate as usize);
+    silence(&mut out, rate, 0.25);
+    let n = (0.5 * rate) as usize;
+    let (f0, f1, secs) = (50.0f32, 10_000.0f32.min(rate * 0.45), 0.5f32);
+    let k = (f1 / f0).ln();
+    for i in 0..n {
+        let t = i as f32 / rate;
+        let phase = std::f32::consts::TAU * f0 * secs / k * ((t / secs * k).exp() - 1.0);
+        let edge = (i.min(n - i) as f32 / (0.005 * rate)).min(1.0);
+        out.push(0.25 * edge * phase.sin());
+    }
+    silence(&mut out, rate, 0.25);
+    out
+}
+
+/// The lag in `lags` at which `back` best matches `sent`, by cross correlation, and how well:
+/// the correlation there over the two signals' energies, near 1 when `back` is `sent` delayed
+/// and only scaled. Polarity is ignored, as some gear turns it over.
+pub fn correlate(sent: &[f32], back: &[f32], lags: std::ops::Range<usize>) -> (usize, f32) {
+    use rustfft::FftPlanner;
+    use rustfft::num_complex::Complex32 as C;
+    let n = (sent.len() + back.len()).next_power_of_two();
+    let mut planner = FftPlanner::new();
+    let (fwd, inv) = (planner.plan_fft_forward(n), planner.plan_fft_inverse(n));
+    let spread = |s: &[f32]| {
+        let mut v = vec![C::default(); n];
+        v.iter_mut().zip(s).for_each(|(c, &x)| c.re = x);
+        fwd.process(&mut v);
+        v
+    };
+    let (a, mut b) = (spread(sent), spread(back));
+    b.iter_mut().zip(&a).for_each(|(b, a)| *b *= a.conj());
+    inv.process(&mut b);
+    let top = lags.end.min(back.len());
+    let best = (lags.start..top.max(lags.start + 1)).max_by(|&x, &y| b[x % n].re.abs().total_cmp(&b[y % n].re.abs())).unwrap_or(0);
+    let energy = |s: &[f32]| s.iter().map(|v| (v * v) as f64).sum::<f64>();
+    let held = back.get(best..(best + sent.len()).min(back.len())).unwrap_or_default();
+    let norm = (energy(sent) * energy(held)).sqrt().max(1e-30);
+    (best, (b[best % n].re.abs() as f64 / n as f64 / norm) as f32)
+}
+
+/// The round trip through gear patched between an output and an input: how many frames
+/// `back` lags `sent` (from `ping`), up to `most`, with how sure the match is.
+pub fn round_trip(sent: &[f32], back: &[f32], most: usize) -> (usize, f32) {
+    correlate(sent, back, 0..most + 1)
+}
+
+/// `back` lined up with what was sent, `len` frames of it from `lag` frames in, kept late by
+/// `margin` frames as a model can learn a short delay but not answer before it's played.
+pub fn line_up(back: &[f32], lag: usize, margin: usize, len: usize) -> Vec<f32> {
+    let from = lag.saturating_sub(margin);
+    let lead = margin.saturating_sub(lag);
+    let mut out = vec![0.0; lead];
+    out.extend(back.iter().skip(from).take(len - lead.min(len)));
+    out.resize(len, 0.0);
+    out
+}
+
+/// The lag of a capture's recording, near the round trip `expected` measured just before:
+/// the opening of `signal` (its blip and sweeps) matched within `window` frames either side,
+/// as the devices' clocks can slip a little between takes. Keeps `expected` when the match
+/// isn't clear.
+pub fn refine(signal: &Signal, back: &[f32], expected: usize, window: usize, rate: f32) -> usize {
+    let head = &signal.audio[..(signal.blip + (8.0 * rate) as usize).min(signal.audio.len())];
+    let back = &back[..(expected + window + head.len()).min(back.len())];
+    let (lag, sure) = correlate(head, back, expected.saturating_sub(window)..expected + window + 1);
+    if sure > 0.3 { lag } else { expected }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,4 +365,57 @@ mod tests {
         let play = held - (0.2 * 48_000.0) as usize - 1000..held - (0.2 * 48_000.0) as usize;
         assert_ne!(a.audio[play.clone()], b.audio[play], "each pass plays its own stretch");
     }
+
+    /// Gear on a loop: a drive and a gentle low pass, a delay, a little noise, and the
+    /// interface's input clipping at full scale.
+    fn gear(x: &[f32], gain: f32, delay: usize) -> Vec<f32> {
+        let mut seed = 7u32;
+        let mut low = 0.0f32;
+        std::iter::repeat_n(0.0, delay)
+            .chain(x.iter().map(|&v| {
+                low += 0.7 * ((4.0 * v).tanh() * 0.6 * gain - low);
+                low
+            }))
+            .map(|v| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (v + 1e-4 * ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5)).clamp(-1.0, 1.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_level_check_tells_clipping_and_quiet_returns_from_good_ones() {
+        let tone = test_tone(48_000.0, -1.0);
+        let verdict = |gain: f32| level(&gear(&tone, gain, 300)).verdict;
+        assert_eq!(verdict(0.0), Verdict::Silent);
+        assert_eq!(verdict(0.01), Verdict::Low);
+        assert_eq!(verdict(0.8), Verdict::Good);
+        assert_eq!(verdict(2.0), Verdict::Clipping);
+        let l = level(&gear(&tone, 0.8, 300));
+        assert!(l.rms_db < l.peak_db && l.peak_db > -10.0, "{l:?}");
+    }
+
+    #[test]
+    fn the_round_trip_is_found_to_the_frame_and_the_capture_lined_up_by_it() {
+        let rate = 48_000.0;
+        let sent = ping(rate);
+        for delay in [0, 1, 517, 4_093] {
+            let (lag, sure) = round_trip(&sent, &gear(&sent, 0.8, delay), 9_600);
+            assert!(lag.abs_diff(delay) <= 1 && sure > 0.5, "{delay}: {lag} ({sure})");
+        }
+        let signal = signal(rate, 30.0, 82.0, &[], 0);
+        let rt = round_trip(&sent, &gear(&sent, 0.8, 1_234), 9_600).0;
+        let back = gear(&signal.audio, 0.8, 1_234 + 40);
+        let lag = refine(&signal, &back, rt, 256, rate);
+        assert!(lag.abs_diff(1_274) <= 1, "a slip between takes is followed: {lag}");
+        let margin = 16;
+        let lined = line_up(&back, lag, margin, signal.audio.len());
+        let clean = gear(&signal.audio, 0.8, margin);
+        let n = signal.audio.len();
+        let err: f32 = lined.iter().zip(&clean).map(|(a, b)| (a - b).powi(2)).sum::<f32>() / clean.iter().map(|v| v * v).sum::<f32>();
+        assert!(err < 1e-3, "lined up with the gear's own answer, kept late by the margin: {err}");
+        assert_eq!(lined.len(), n);
+        assert_eq!(refine(&signal, &vec![0.0; back.len()], rt, 256, rate), rt, "no clear match keeps the measured round trip");
+    }
+
 }

@@ -9,6 +9,7 @@ mod convnet;
 mod kernel;
 mod linear;
 mod lstm;
+mod stft;
 pub mod train;
 mod wavenet;
 
@@ -53,18 +54,38 @@ pub struct Metadata {
 }
 
 /// A conditioned model's extra input: the knob it was trained on, the values it saw, and
-/// where it starts.
+/// where it starts. `unit` and `display` say what the gear's knob read, which NAM's files
+/// don't name: the unit, and the reading at points along the knob's turn as (0 to 1 across
+/// `min` to `max`, reading), between which it reads in a straight line. With no points it
+/// reads its own value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Knob {
     pub name: String,
     pub min: f32,
     pub max: f32,
     pub default: Option<f32>,
+    pub unit: Option<String>,
+    pub display: Vec<(f32, f32)>,
 }
 
 impl Knob {
     pub fn new(name: impl Into<String>, min: f32, max: f32) -> Knob {
-        Knob { name: name.into(), min, max, default: None }
+        Knob { name: name.into(), min, max, default: None, unit: None, display: Vec::new() }
+    }
+
+    /// What the gear's knob read at `t`, 0 to 1 across the knob's turn.
+    pub fn reading(&self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        let d = &self.display;
+        match d.len() {
+            0 => self.min + (self.max - self.min) * t,
+            1 => d[0].1,
+            _ => {
+                let i = d.partition_point(|p| p.0 <= t).clamp(1, d.len() - 1);
+                let ((x0, y0), (x1, y1)) = (d[i - 1], d[i]);
+                if (x1 - x0).abs() < 1e-9 { y1 } else { y0 + (y1 - y0) * (t - x0) / (x1 - x0) }
+            }
+        }
     }
 
     /// Where it starts, from 0 to 1 across its range.
@@ -77,7 +98,8 @@ impl Knob {
 }
 
 impl Metadata {
-    fn parse(v: Option<&Value>) -> Metadata {
+    /// The fields of a file's `metadata` object.
+    pub fn parse(v: Option<&Value>) -> Metadata {
         let num = |k: &str| v.and_then(|v| v.get(k)).and_then(Value::as_f64).map(|v| v as f32);
         let text = |k: &str| v.and_then(|v| v.get(k)).and_then(Value::as_str).map(str::to_owned);
         Metadata {
@@ -95,7 +117,10 @@ impl Metadata {
                 k.iter()
                     .map(|k| {
                         let num = |key: &str, default: f32| k.get(key).and_then(Value::as_f64).map_or(default, |v| v as f32);
-                        Knob { name: k.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(), min: num("min", 0.0), max: num("max", 1.0), default: k.get("default").and_then(Value::as_f64).map(|v| v as f32) }
+                        let display = k.get("display").and_then(Value::as_array).map_or_else(Vec::new, |d| {
+                            d.iter().filter_map(|p| Some((p.get(0)?.as_f64()? as f32, p.get(1)?.as_f64()? as f32))).collect()
+                        });
+                        Knob { name: k.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(), min: num("min", 0.0), max: num("max", 1.0), default: k.get("default").and_then(Value::as_f64).map(|v| v as f32), unit: k.get("unit").and_then(Value::as_str).map(str::to_owned), display }
                     })
                     .collect()
             }),
@@ -124,6 +149,12 @@ impl Metadata {
                 let mut v = serde_json::json!({"name": k.name, "min": k.min, "max": k.max});
                 if let Some(d) = k.default {
                     v["default"] = d.into();
+                }
+                if let Some(u) = &k.unit {
+                    v["unit"] = u.as_str().into();
+                }
+                if !k.display.is_empty() {
+                    v["display"] = k.display.iter().map(|&(t, r)| serde_json::json!([t, r])).collect();
                 }
                 v
             };
@@ -556,5 +587,22 @@ impl Dsp {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_knob_keeps_its_unit_and_readings_and_reads_between_them() {
+        let knob = Knob { unit: Some("Hz".into()), display: vec![(0.0, 100.0), (0.5, 1000.0), (1.0, 10_000.0)], ..Knob::new("Tone", 0.0, 1.0) };
+        assert_eq!(knob.reading(0.25), 550.0);
+        assert_eq!(knob.reading(1.0), 10_000.0);
+        assert_eq!(Knob::new("Gain", 0.0, 10.0).reading(0.3), 3.0, "with no readings it reads its own value");
+        let meta = Metadata { knobs: vec![knob.clone()], ..Default::default() };
+        let mut m = serde_json::Map::new();
+        meta.write(&mut m);
+        assert_eq!(Metadata::parse(Some(&Value::Object(m))).knobs, [knob]);
     }
 }

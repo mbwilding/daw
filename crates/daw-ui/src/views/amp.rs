@@ -33,7 +33,19 @@ pub fn forget(path: &FsPath) {
     ABOUT.with(|a| a.borrow_mut().remove(path));
 }
 
-/// What the model the amp in `slot` plays says about itself.
+/// The first of the Amp's parameters that are its capture's knobs.
+pub const KNOB_PARAM: usize = 9;
+
+/// The capture's knob behind parameter `param` of the Amp in `slot`.
+pub fn capture_knob(slot: &daw_core::FxSlot, param: usize) -> Option<daw_engine::models::KnobAbout> {
+    if !matches!(slot.builtin, Some(Builtin::Amp(_))) {
+        return None;
+    }
+    let k = param.checked_sub(KNOB_PARAM)?;
+    about(slot.model.as_deref()?).ok()?.knobs.into_iter().nth(k)
+}
+
+/// What model the amp in `slot` plays says about itself.
 pub fn about_slot(s: &State, owner: Option<TrackId>, slot: usize) -> Option<About> {
     s.chain(owner).get(slot)?.model.as_deref().and_then(|p| about(p).ok())
 }
@@ -72,7 +84,8 @@ impl State {
         Ok(())
     }
 
-    /// Point the amp in `slot` at `path`, and with `fresh` take its name and knob starts.
+    /// Point the amp in `slot` at `path`, and with `fresh` take its name and knob starts, and
+    /// bypass the cabs after it when the capture has its cab in it.
     pub fn put_amp_model(&mut self, owner: Option<TrackId>, slot: usize, path: &FsPath, fresh: bool) -> Result<(), String> {
         if read::<Amp>(self, owner, slot).is_none() {
             return Err("that slot isn't an amp".into());
@@ -88,6 +101,11 @@ impl State {
             if let Some(Builtin::Amp(a)) = &mut fx[slot].builtin {
                 for (k, knob) in a.knobs.iter_mut().zip(&info.knobs) {
                     *k = knob.start;
+                }
+            }
+            if info.cab {
+                for f in fx[slot + 1..].iter_mut().filter(|f| matches!(f.builtin, Some(Builtin::Cab(_)))) {
+                    f.bypass = true;
                 }
             }
         }
@@ -179,6 +197,9 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
             if i.slimmable {
                 facts.push("slimmable".into());
             }
+            if i.cab {
+                facts.push("cab included".into());
+            }
             v.push((facts.join(" · "), FAINT()));
             v
         }
@@ -186,6 +207,7 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     };
     let face = col().absolute(16.0, 14.0).gap(3.0).children(lines.into_iter().enumerate().map(|(k, (t, c))| text(t).font(if k == 0 { NAME } else { SMALL }).color(c)));
     let drive_tag = fxkit::tag(format!("Drive {:+.0} dB", a.input_db), AMBER_TEXT(), w - 120.0, 8.0);
+    let library = super::modellib::view(s, owner, slot, h);
     let shown = well("fx-display", h)
         .grow(1.0)
         .min_w(0.0)
@@ -196,6 +218,9 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::ResizeNs })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drive", hit_amp, drive))
         .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Input"));
+    let shown = library.unwrap_or(shown);
+    let open = s.models.open == Some((owner, slot));
+    let browse = toggle(&format!("amp-library-{slot}"), "Library", open, AMBER(), "Browse the captures built in, your own and the NAM files in your folders, by gear, with search", move |s: &mut State| s.toggle_library(owner, slot));
     let load = fxkit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_model(s, tx, owner, slot));
     let norm = toggle(&format!("amp-norm-{slot}"), "Normalise", a.normalise, AMBER(), "Bring the capture to a common loudness, from what its file says it plays at", move |s: &mut State| change::<Amp>(s, owner, slot, "Normalise", Gesture::Step, |a| a.normalise = !a.normalise));
     let b = Builtin::Amp(*a);
@@ -203,7 +228,7 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     let slim = ok.is_some_and(|i| i.slimmable);
     let mut cards = vec![knob_group("Drive", owner, slot, &b, [0, 7]), knob_group("Tone", owner, slot, &b, [6, 2, 3, 4, 5])];
     if let Some(i) = ok.filter(|i| !i.knobs.is_empty()) {
-        let dials = i.knobs.iter().take(daw_core::fx::AMP_KNOBS).enumerate().map(|(k, knob)| fxkit::named_dial(owner, slot, &b, 9 + k, TEAL(), fxkit::intern(&knob.name)));
+        let dials = i.knobs.iter().take(daw_core::fx::AMP_KNOBS).enumerate().map(|(k, knob)| fxkit::shown_dial(owner, slot, &b, KNOB_PARAM + k, TEAL(), fxkit::intern(&knob.name), Some(&|v| knob.text(v))));
         cards.push(fxkit::group("Capture", dials.collect::<Vec<_>>()));
     }
     if slim {
@@ -218,7 +243,8 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     let chosen = path.as_deref().and_then(daw_media::models::name);
     let label = chosen.unwrap_or(if path.is_some() { "Your capture" } else { "Built-in captures" });
     let models = built_ins(&format!("amp-model-{slot}"), label, chosen, AMBER(), || daw_media::models::names().collect(), move |s, name| s.set_amp_model(owner, slot, &daw_media::models::key(name))).help("Play one of the captures built into the app");
-    let left = [models, load, norm].into_iter().chain(name).chain(super::ampmodel::naming(s, owner, slot));
+    let capture = fxkit::action(&format!("amp-gear-{slot}"), "Capture gear…", "Capture real gear patched between an output and an input of the audio device, to play here", 120.0).on_press(move |s: &mut State| s.setup_gear_capture(owner, slot));
+    let left = [models, browse, load, norm].into_iter().chain(name).chain(super::ampmodel::naming(s, owner, slot)).chain([capture]);
     editor(s, owner, slot, shown, bar(left, []), controls(cards))
 }
 
@@ -341,6 +367,56 @@ mod tests {
         s.undo();
         assert!(s.chain(id)[1].impulse.is_some());
         let _ = std::fs::remove_file(ir);
+    }
+
+    #[test]
+    fn a_full_rig_capture_bypasses_the_cab_after_its_amp() {
+        let dir = std::env::temp_dir().join(format!("daw-rig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = daw_engine::models::read(&daw_media::models::key("Plumes"), None).unwrap();
+        let rig = dir.join("Rig.nam");
+        std::fs::write(&rig, daw_dsp::nam::rewrite_metadata(&text, |m| m.gear_type = Some("amp_cab".into())).unwrap()).unwrap();
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = Some(s.project.tracks[0].id);
+        s.add_fx(id, "Amp");
+        s.add_fx(id, "Cab");
+        s.set_amp_model(id, 0, &daw_media::models::key("Plumes")).unwrap();
+        assert!(!s.chain(id)[1].bypass, "a pedal's capture leaves the cab playing");
+        s.set_amp_model(id, 0, &rig).unwrap();
+        assert!(about_slot(&s, id, 0).unwrap().cab);
+        assert!(s.chain(id)[1].bypass, "the cab is baked in, so the one after it is bypassed");
+        s.undo();
+        assert!(!s.chain(id)[1].bypass, "in the same undo step");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_capture_knob_reads_in_its_units_in_the_amp_and_its_automation() {
+        let dir = std::env::temp_dir().join(format!("daw-units-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = daw_engine::models::read(&daw_media::models::key("Plumes"), None).unwrap();
+        let path = dir.join("Units.nam");
+        std::fs::write(&path, daw_dsp::nam::rewrite_metadata(&text, |m| {
+            m.knobs[0].unit = Some("dB".into());
+            m.knobs[0].display = vec![(0.0, -12.0), (1.0, 24.0)];
+        }).unwrap()).unwrap();
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.add_fx(Some(id), "Amp");
+        s.set_amp_model(Some(id), 0, &path).unwrap();
+        let slot = s.chain(Some(id))[0].clone();
+        let knob = capture_knob(&slot, KNOB_PARAM).unwrap();
+        assert_eq!(knob.text(0.5), "+6.0 dB");
+        assert!(capture_knob(&slot, 2).is_none(), "the tone stack keeps its own readings");
+        let lane = daw_core::automation::Lane { target: daw_core::automation::Target::Param { fx: slot.id, param: KNOB_PARAM as u32 }, curve: daw_core::curve::Curve::new(Vec::new()), off: false, items: Vec::new() };
+        let mut lanes = s.project.track(id).unwrap().automation.clone();
+        lanes.push(lane);
+        let i = lanes.len() - 1;
+        s.set_automation(id, lanes);
+        assert_eq!(s.auto_text(crate::views::curve::LaneId::Auto(Some(id), i), 0.25), "-3.0 dB");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

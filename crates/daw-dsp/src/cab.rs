@@ -55,25 +55,25 @@ fn mic_voice(m: Mic) -> MicVoice {
 }
 
 /// A bell's gain in dB at `f`, peaking at `gain` at `f0`, `q` wide on a log scale.
-fn bell(f: f32, f0: f32, gain: f32, q: f32) -> f32 {
+pub(crate) fn bell(f: f32, f0: f32, gain: f32, q: f32) -> f32 {
     let x = (f / f0).log2() * q * 1.4;
     gain / (1.0 + x * x)
 }
 
 /// A shelf's gain in dB at `f`: `gain` above `f0` (below with a negative slope).
-fn shelf(f: f32, f0: f32, gain: f32, up: bool) -> f32 {
+pub(crate) fn shelf(f: f32, f0: f32, gain: f32, up: bool) -> f32 {
     let x = (f / f0).log2() * 2.0;
     let s = 1.0 / (1.0 + (-x).exp());
     gain * if up { s } else { 1.0 - s }
 }
 
-fn high_pass(f: f32, f0: f32, q: f32) -> f32 {
+pub(crate) fn high_pass(f: f32, f0: f32, q: f32) -> f32 {
     let r = f / f0;
     let m = r * r / ((1.0 - r * r).powi(2) + (r / q).powi(2)).sqrt();
     20.0 * m.max(1e-6).log10()
 }
 
-fn low_pass(f: f32, f0: f32, order: i32) -> f32 {
+pub(crate) fn low_pass(f: f32, f0: f32, order: i32) -> f32 {
     -10.0 * (1.0 + (f / f0).powi(2 * order)).log10()
 }
 
@@ -136,7 +136,7 @@ pub fn cab_response(c: &Cab, f: f32) -> f32 {
 
 /// `mag` (linear, over FFT bins up to half the size) as a minimum phase impulse response of
 /// `len` taps, its level brought to unity across the guitar's range.
-fn min_phase(mag: &mut [f32], n: usize, rate: f32, len: usize) -> Vec<f32> {
+pub(crate) fn min_phase(mag: &mut [f32], n: usize, rate: f32, len: usize) -> Vec<f32> {
     let (lo, hi) = ((100.0 * n as f32 / rate) as usize, (5000.0 * n as f32 / rate) as usize);
     let mean = mag[lo.max(1)..hi.min(mag.len())].iter().map(|m| m * m).sum::<f32>() / (hi.min(mag.len()) - lo.max(1)).max(1) as f32;
     let norm = mean.sqrt().max(1e-9).recip();

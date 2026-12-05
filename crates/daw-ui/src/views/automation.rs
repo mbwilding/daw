@@ -65,7 +65,8 @@ impl State {
         let slot = t.fx.iter().find(|s| s.id == fx)?;
         if let Some(b) = &slot.builtin {
             let p = *b.params().get(param as usize)?;
-            return Some(ParamInfo { fx: slot.name.clone(), name: p.name.into(), min: p.min as f64, max: p.max as f64, value: b.get(param as usize)? as f64, builtin: Some(p) });
+            let name = super::amp::capture_knob(slot, param as usize).map_or_else(|| p.name.into(), |k| k.name);
+            return Some(ParamInfo { fx: slot.name.clone(), name, min: p.min as f64, max: p.max as f64, value: b.get(param as usize)? as f64, builtin: Some(p) });
         }
         let key = slot.plugin.as_ref()?.instance;
         let p = self.engine.as_ref()?.plugin_ref(key)?;
@@ -172,10 +173,16 @@ impl State {
             Some(Target::Pan | Target::SendPan { .. }) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
             Some(Target::Mute | Target::SendMute { .. }) => if v >= 0.5 { "Muted" } else { "On" }.into(),
             Some(Target::Width) => format!("{:.0}%", v * 100.0),
-            Some(Target::Param { fx, param }) => match id.and_then(|id| self.project.track(id)).and_then(|t| self.param_info(t, fx, param)) {
-                Some(ParamInfo { builtin: Some(p), .. }) => p.format(v as f32),
-                _ => format!("{v:.3}"),
-            },
+            Some(Target::Param { fx, param }) => {
+                let track = id.and_then(|id| self.project.track(id));
+                if let Some(k) = track.and_then(|t| t.fx.iter().find(|s| s.id == fx)).and_then(|s| super::amp::capture_knob(s, param as usize)) {
+                    return k.text(v as f32);
+                }
+                match track.and_then(|t| self.param_info(t, fx, param)) {
+                    Some(ParamInfo { builtin: Some(p), .. }) => p.format(v as f32),
+                    _ => format!("{v:.3}"),
+                }
+            }
             None => String::new(),
         }
     }

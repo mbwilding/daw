@@ -425,6 +425,9 @@ An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, 
 * Capture turns any block, built-in or plugin, into a model. A signal of sweeps, noise, sine bursts and plucked strings (guitar or bass) plays through it offline, with up to two knobs held at five settings in turn. `daw_dsp::nam::train` trains a NAM WaveNet (nano, feather, lite or standard) on what comes back, on its own threads, and writes a standard `.nam` with the knobs' names in its metadata. The model lands in this person's captures folder, and an Amp playing it goes straight after the block, which is bypassed so the two can be compared. It runs from a block's menu or the `capture` tool over MCP.
 * Distortion and overdrive pedals capture as well as amps: a capture says what its gear is in NAM's words. Up to 8 knobs can be swept: every combination up to 25, past that 25 in which each knob visits each setting evenly. Each knob starts where the block's knob was.
 * Models stay standard `.nam` files. What NAM's files don't name (knob names, the range each knob covers and where it starts) goes in extra metadata NAM's loaders skip, so a model named here still plays anywhere. Name a model or its knobs from the Amp's Name… button or the `model` tool; a model from elsewhere is copied into this person's library the first time it's changed. The Amp's knobs show those names and turn across each knob's range.
+* Real gear captures on a loop through the audio device: a level check, the round trip timed from a sweep, the signal played and recorded on the engine's callbacks and lined up by it. A chain of blocks captures as one full rig model, which bypasses the cab after its Amp.
+* Capture knobs keep their units and readings, shown in the Amp, automation and `plugin_params`. The Amp's Library lists built-in captures, a person's own and their folders' by gear, with search (`models` over MCP).
+* The trainer's sizes are NAM's A1 WaveNets and its loss adds NAM's pre-emphasised multi resolution STFT term. 18 built-in cab impulses are voiced to six speakers' published curves in three cabinets.
 * Status: in progress. The graph, the Amp, the Cab, the block view, the MCP tools, rigs and capture are done.
 
 ## Todo
@@ -456,12 +459,14 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [x] Timebase: the edit cursor, the stopped play position and the time selection keep their beats when the tempo changes, as REAPER's "playback position follows project timebase" (Options, on by default in a beats project, the `FollowTempo` edit).
 - [x] Timebase: the tempo map keeps later changes on their beats or at their seconds (`TempoTimebase`), and markers and regions follow the project or keep their time or beats (`MarkerTimebase`, `RegionTimebase`), from Options and the marker and region menus.
 - [ ] Timebase: in a tempo map timed in seconds, time signature changes still stay on their bars, as signatures are kept by whole bar; keeping their time needs signatures that can start part way through a bar, as REAPER's partial measures.
-- [ ] Amp Sim: capture hardware through an output and input loop, lined up by the round trip it measures, with a level check before it starts.
-- [ ] Amp Sim: built-in cab presets voiced against measured speakers.
-- [ ] Amp Sim: check the trainer's four model sizes against NAM's own trainer, and add its multi resolution spectral loss term.
-- [ ] Amp Sim: show a capture knob in the units it was captured in (a Drive in dB rather than 0 to 100%).
-- [ ] Amp Sim: a library browser for models, by gear type, with search, beside Load capture….
-- [ ] Amp Sim: capture a whole chain (pedal into amp into cab) in one go, not just one block.
+- [x] Amp Sim: real gear captures on an output and input loop: a level check with a test tone, the round trip timed by cross correlating a sweep, the signal played on the engine's own callbacks and lined up by it (`capture_hardware`, the Amp's Capture gear…). Tested on a synthetic loop of a delay and a drive.
+- [ ] Amp Sim: try the loop capture on a real interface and amp, and capture real gear's knobs (it takes one setting now, as nothing turns the knobs for it; a MIDI controlled amp or pedal could).
+- [x] Amp Sim: 18 built-in cab impulses (V30, T75, Greenback, G12H, C12N and V128 in a closed 4x12, open 2x12 and open 1x12), voiced to the speakers' published curves with a cabinet low end and a close dynamic mic, minimum phase, each tested against its target.
+- [ ] Amp Sim: cab impulses measured from real cabs, as the built-in ones are made from data sheet curves (third octave smoothed, and below 160 Hz from a model of the cabinet), not measurements.
+- [x] Amp Sim: the trainer's four sizes match NAM's A1 WaveNets (v0.12), and it adds NAM's pre-emphasised multi resolution STFT loss at its weight of 2e-4.
+- [x] Amp Sim: capture knobs read in their units (dB, Hz, %, ms) in the Amp, automation and `plugin_params`, kept from the plugin's own readings when captured.
+- [x] Amp Sim: a model library beside Load capture…: built-in captures, your own and your folders', by gear type, with search, and the `models` tool to list and load.
+- [x] Amp Sim: capture a whole chain as one full rig model; a rig with its cab bypasses the Cab after its Amp.
 - [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
 - [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.
 - [ ] Dials that take a note name such as "A4" for any frequency, in every editor.

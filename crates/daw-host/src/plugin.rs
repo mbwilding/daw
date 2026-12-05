@@ -105,6 +105,12 @@ impl Plugin {
         self.values = self.params.iter().map(|p| self.driver.value(p.id).unwrap_or(p.default)).collect();
     }
 
+    /// What the plugin shows for a parameter at `value`, when it says.
+    pub fn text_at(&mut self, index: usize, value: f64) -> Option<String> {
+        let id = self.params.get(index)?.id;
+        self.driver.text(id, value).filter(|t| !t.trim().is_empty())
+    }
+
     /// A parameter's value as the plugin shows it.
     pub fn text(&mut self, index: usize) -> String {
         let (Some(p), Some(&v)) = (self.params.get(index), self.values.get(index)) else { return String::new() };

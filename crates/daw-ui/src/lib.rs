@@ -6,6 +6,7 @@ mod app;
 mod autorec;
 mod autosave;
 mod capture;
+mod reamp;
 mod collab;
 mod eqmatch;
 mod freeze;

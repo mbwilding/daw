@@ -41,6 +41,7 @@ pub enum Command {
     Stop,
     Seek(i64),
     Preview(Option<Arc<Clip>>),
+    Reamp(Box<crate::reamp::Out>),
 }
 
 /// What plays before the transport rolls from where it is, in frames: the project from
@@ -76,6 +77,7 @@ pub enum Garbage {
     Graph(#[allow(dead_code)] Box<Graph>),
     Mix(#[allow(dead_code)] Box<crate::graph::Mix>),
     Clip(#[allow(dead_code)] Arc<Clip>),
+    Reamp(#[allow(dead_code)] Box<crate::reamp::Out>),
 }
 
 /// What the audio thread reports to the UI. Peaks are the maximum since the UI last read.
@@ -157,6 +159,8 @@ pub(crate) struct Shared {
     /// The output clock against `epoch`: frames processed, and when the first of the latest
     /// buffer plays, in nanoseconds.
     pub out_anchor: Anchor,
+    /// The output frame a loop through gear started playing at, or `i64::MIN` before it has.
+    pub reamp_clock: AtomicI64,
     /// The effect whose output the UI follows: [`watch_code`], or 0 for none.
     pub watch: AtomicU64,
     /// The watched effect's gain changes in dB as f32 bits, and how many it has.
@@ -230,6 +234,7 @@ impl Shared {
             capture_track: AtomicU64::new(0),
             epoch: Instant::now(),
             out_anchor: Anchor::default(),
+            reamp_clock: AtomicI64::new(i64::MIN),
             watch: AtomicU64::new(0),
             changes: Default::default(),
             change_count: AtomicU32::new(0),
@@ -614,6 +619,8 @@ pub struct Processor {
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
     /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
     capture: Option<Box<Capture>>,
+    /// A signal playing out of one channel into gear on a loop.
+    reamp: Option<Box<crate::reamp::Out>>,
     /// Fits what plays at a rate other than 1 back into each block.
     stretch: Box<signalsmith_stretch::Stretch>,
     stretched: [f32; MAX_BLOCK * 2],
@@ -671,6 +678,7 @@ impl Processor {
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
             capture: None,
+            reamp: None,
             stretch: Box::new(signalsmith_stretch::Stretch::preset_default(2, sample_rate as u32)),
             stretched: [0.0; MAX_BLOCK * 2],
             rate_carry: 0.0,
@@ -700,9 +708,10 @@ impl Processor {
         let _ = self.midi_out.push(OutMidi { port, clock: self.clock + at as i64, message: [status, message[1], message[2]] });
     }
 
-    /// Whether the sound can be worked out ahead of time: nothing is armed or listening to input.
+    /// Whether the sound can be worked out ahead of time: nothing is armed or listening to input,
+    /// and no loop through gear is playing, which waits to be worked out as it's heard.
     pub fn can_anticipate(&self) -> bool {
-        !self.graph.armed && !self.graph.monitoring
+        !self.graph.armed && !self.graph.monitoring && self.reamp.is_none()
     }
 
     /// Counts the transport moves `process` has applied.
@@ -893,6 +902,13 @@ impl Processor {
                     }
                 }
             }
+            if self.lead == 0
+                && let Some(r) = self.reamp.as_deref_mut()
+                && r.play(dst, channels, self.clock - n as i64, &self.shared)
+                && let Some(r) = self.reamp.take()
+            {
+                self.discard(Garbage::Reamp(r));
+            }
             done += n;
         }
         let budget = frames as f32 / self.sample_rate;
@@ -936,7 +952,7 @@ impl Processor {
             self.spare = Some(old);
         }
         while let Ok(command) = self.commands.peek() {
-            if matches!(command, Command::Graph(_) | Command::Mix(_) | Command::Preview(_)) && self.spare.is_some() {
+            if matches!(command, Command::Graph(_) | Command::Mix(_) | Command::Preview(_) | Command::Reamp(_)) && self.spare.is_some() {
                 break;
             }
             match self.commands.pop() {
@@ -959,6 +975,11 @@ impl Processor {
                     self.preview_at = 0;
                     if let Some(old) = std::mem::replace(&mut self.preview, clip) {
                         self.discard(Garbage::Clip(old));
+                    }
+                }
+                Ok(Command::Reamp(out)) => {
+                    if let Some(old) = self.reamp.replace(out) {
+                        self.discard(Garbage::Reamp(old));
                     }
                 }
                 Ok(Command::Play(lead)) => {
