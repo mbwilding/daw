@@ -463,7 +463,7 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [ ] The phaser's stereo offset is still named Spread beside its stage Spacing; rename it Stereo once a rename is worth the shifted automation names.
 
 ### Left out on purpose
-- Pulling models or settings out of Neural DSP's plugins (or anyone else's) by decompiling them: their licences forbid it and the models are protected. We capture what we own through the capture tool instead, and keep those captures private. Only our own captures, and models whose authors share them, ship as built-ins, under generic names.
+- Pulling models or settings out of Neural DSP's plugins (or anyone else's) by decompiling them: their licences forbid it and the models are protected. We capture what we own through the capture tool instead (see `docs/CAPTURING.md`). daw is private and for personal use, so captures of owned gear and plugins ship as built-ins.
 - Counterparts to FabFilter's Twin 3, One, Simplon and Micro: the first two are synths the Synthesiser already goes past, and the other two are cut-down filters the one Filter effect covers.
 - Surround and Dolby Atmos layouts: the engine is stereo.
 - Exact amp and tape models in the saturation: its styles are voiced approximations.
