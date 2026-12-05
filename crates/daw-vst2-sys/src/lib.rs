@@ -74,6 +74,8 @@ pub mod effect {
     pub const PROCESS_EVENTS: i32 = 25;
     pub const CAN_BE_AUTOMATED: i32 = 26;
     pub const STRING_TO_PARAMETER: i32 = 27;
+    /// `value` points at the input [`super::SpeakerArrangement`] and `ptr` at the output's.
+    pub const SET_SPEAKER_ARRANGEMENT: i32 = 42;
     pub const GET_PLUG_CATEGORY: i32 = 35;
     pub const SET_BYPASS: i32 = 44;
     pub const GET_EFFECT_NAME: i32 = 45;
@@ -123,6 +125,60 @@ pub mod category {
 }
 
 pub const MIDI_TYPE: i32 = 1;
+
+/// Speaker layouts by their arrangement type.
+pub mod speakers {
+    pub const USER_DEFINED: i32 = -2;
+    pub const EMPTY: i32 = -1;
+    pub const MONO: i32 = 0;
+    pub const STEREO: i32 = 1;
+    pub const QUAD: i32 = 11;
+    pub const SURROUND_51: i32 = 15;
+    pub const SURROUND_71: i32 = 22;
+    /// A speaker that isn't one of the named ones.
+    pub const UNDEFINED: i32 = 0x7fff_ffff;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SpeakerProperties {
+    pub azimuth: f32,
+    pub elevation: f32,
+    pub radius: f32,
+    pub reserved: f32,
+    pub name: [std::ffi::c_char; 64],
+    pub kind: i32,
+    pub future: [u8; 28],
+}
+
+/// A bus's speakers. Plugins read as many as `channels` says, so this holds more than the
+/// eight the layout is usually declared with.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SpeakerArrangement {
+    pub kind: i32,
+    pub channels: i32,
+    pub speakers: [SpeakerProperties; 16],
+}
+
+impl SpeakerArrangement {
+    /// The usual layout for `n` channels: stereo, quad, 5.1 and 7.1 by name, others user
+    /// defined, with the speakers numbered from left in order.
+    pub fn of(n: usize) -> SpeakerArrangement {
+        let n = n.min(16);
+        let kind = match n {
+            0 => speakers::EMPTY,
+            1 => speakers::MONO,
+            2 => speakers::STEREO,
+            4 => speakers::QUAD,
+            6 => speakers::SURROUND_51,
+            8 => speakers::SURROUND_71,
+            _ => speakers::USER_DEFINED,
+        };
+        let speaker = |i: usize| SpeakerProperties { azimuth: 0.0, elevation: 0.0, radius: 0.0, reserved: 0.0, name: [0; 64], kind: if i < 11 { i as i32 + 1 } else { speakers::UNDEFINED }, future: [0; 28] };
+        SpeakerArrangement { kind, channels: n as i32, speakers: std::array::from_fn(speaker) }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

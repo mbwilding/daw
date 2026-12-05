@@ -704,7 +704,7 @@ impl crate::Driver for Driver {
         Ok(())
     }
 
-    fn activate(&mut self, rate: f64, max_frames: u32, queue: AudioEnd) -> Result<Box<dyn Audio>> {
+    fn activate(&mut self, rate: f64, max_frames: u32, channels: usize, queue: AudioEnd) -> Result<Box<dyn Audio>> {
         let comp = &self.inst.component;
         let audio = MediaTypes_::kAudio as MediaType;
         let (input, output) = (BusDirections_::kInput as BusDirection, BusDirections_::kOutput as BusDirection);
@@ -725,23 +725,16 @@ impl crate::Driver for Driver {
                 })
                 .collect()
         };
-        let mut ins = buses(input);
-        let mut outs = buses(output);
-        let stereo = SpeakerArr::kStereo;
-        let mut want_in: Vec<SpeakerArrangement> = ins.iter().map(|&(m, a)| if m { stereo } else { a }).collect();
-        let mut want_out: Vec<SpeakerArrangement> = outs.iter().map(|&(m, a)| if m { stereo } else { a }).collect();
-        let accepted = ok(unsafe { self.inst.processor.setBusArrangements(want_in.as_mut_ptr(), want_in.len() as i32, want_out.as_mut_ptr(), want_out.len() as i32) });
-        if accepted {
-            for (b, a) in ins.iter_mut().zip(&want_in) {
-                b.1 = *a;
+        for w in crate::audio::widths(channels) {
+            let main = speakers(w);
+            let mut want_in: Vec<SpeakerArrangement> = buses(input).iter().map(|&(m, a)| if m { main } else { a }).collect();
+            let mut want_out: Vec<SpeakerArrangement> = buses(output).iter().map(|&(m, a)| if m { main } else { a }).collect();
+            if ok(unsafe { self.inst.processor.setBusArrangements(want_in.as_mut_ptr(), want_in.len() as i32, want_out.as_mut_ptr(), want_out.len() as i32) }) {
+                break;
             }
-            for (b, a) in outs.iter_mut().zip(&want_out) {
-                b.1 = *a;
-            }
-        } else {
-            ins = buses(input);
-            outs = buses(output);
         }
+        let ins = buses(input);
+        let outs = buses(output);
         for (dir, list) in [(input, &ins), (output, &outs)] {
             for (i, &(main, _)) in list.iter().enumerate() {
                 let on = main || dir == output || aux == Some(i as i32);
@@ -759,13 +752,19 @@ impl crate::Driver for Driver {
             return err("the plugin couldn't start processing");
         }
         self.inst.active.store(true, Ordering::Release);
-        let channels = |list: &[(bool, SpeakerArrangement)]| list.iter().map(|&(m, a)| (a.count_ones(), m)).collect::<Vec<_>>();
-        let mut a = Vst3Audio::new(self.inst.clone(), queue, &channels(&ins), &channels(&outs), max_frames as usize, rate);
+        let counts = |list: &[(bool, SpeakerArrangement)]| list.iter().map(|&(m, a)| (a.count_ones(), m)).collect::<Vec<_>>();
+        let mut a = Vst3Audio::new(self.inst.clone(), queue, (&counts(&ins), &counts(&outs)), max_frames as usize, rate, channels);
         if let Some(mapping) = self.controller().and_then(|c| c.cast::<IMidiMapping>()) {
             a.map_midi(&mapping);
         }
         a.key_bus = aux.map(|i| i as usize).filter(|&i| ins.get(i).is_some_and(|b| b.1.count_ones() > 0));
         Ok(Box::new(a))
+    }
+
+    fn deactivate(&mut self) {
+        if self.inst.active.swap(false, Ordering::AcqRel) {
+            unsafe { self.inst.component.setActive(0) };
+        }
     }
 
     fn latency(&mut self) -> u32 {
@@ -976,6 +975,19 @@ impl IEventListTrait for Events {
     }
 }
 
+/// The speakers of a main bus `n` channels wide: the usual layout for 2, 4, 6 and 8, and the
+/// first `n` speakers past that.
+fn speakers(n: usize) -> SpeakerArrangement {
+    match n {
+        1 => SpeakerArr::kMono,
+        2 => SpeakerArr::kStereo,
+        4 => SpeakerArr::k40Music,
+        6 => SpeakerArr::k51,
+        8 => SpeakerArr::k71Cine,
+        n => (1u64 << n.min(63)) - 1,
+    }
+}
+
 struct Bus {
     bufs: Vec<Box<[f32]>>,
     ptrs: Vec<*mut f32>,
@@ -989,6 +1001,8 @@ struct Vst3Audio {
     outs: Vec<Bus>,
     main_in: Option<usize>,
     main_out: Option<usize>,
+    /// How many of the track's channels the main buses take.
+    width: usize,
     /// The aux input bus that takes a sidechain key.
     key_bus: Option<usize>,
     /// The output channels past the main bus's, by bus and channel, two to a pair.
@@ -1018,7 +1032,7 @@ const MPE_BEND: f64 = 48.0;
 const TUNING_RANGE: f64 = 120.0;
 
 impl Vst3Audio {
-    fn new(inst: Arc<Instance>, queue: AudioEnd, ins: &[(u32, bool)], outs: &[(u32, bool)], frames: usize, rate: f64) -> Self {
+    fn new(inst: Arc<Instance>, queue: AudioEnd, (ins, outs): (&[(u32, bool)], &[(u32, bool)]), frames: usize, rate: f64, channels: usize) -> Self {
         let bus = |&(c, _): &(u32, bool)| {
             let mut bufs: Vec<Box<[f32]>> = (0..c).map(|_| vec![0.0; frames].into_boxed_slice()).collect();
             let ptrs = bufs.iter_mut().map(|b| b.as_mut_ptr()).collect();
@@ -1032,9 +1046,11 @@ impl Vst3Audio {
         let main = |l: &[(u32, bool)]| l.iter().position(|b| b.1).or((!l.is_empty()).then_some(0));
         let mut context: Box<ProcessContext> = Box::new(unsafe { std::mem::zeroed() });
         context.sampleRate = rate;
+        let bus = main(outs).map(|o| outs[o].0).or(main(ins).map(|i| ins[i].0)).unwrap_or(2);
         Vst3Audio {
             main_in: main(ins),
             main_out: main(outs),
+            width: crate::audio::width_of(bus as usize, channels),
             key_bus: None,
             extra: outs.iter().enumerate().filter(|(i, _)| Some(*i) != main(outs)).flat_map(|(i, b)| (0..b.0 as usize).map(move |c| (i, c))).collect(),
             inst,
@@ -1137,6 +1153,10 @@ impl Audio for Vst3Audio {
         self.key_bus.is_some()
     }
 
+    fn width(&self) -> usize {
+        self.width
+    }
+
     fn extra_pairs(&self) -> usize {
         self.extra.len().div_ceil(2)
     }
@@ -1148,13 +1168,12 @@ impl Audio for Vst3Audio {
 
     fn process(&mut self, io: Io, events: &[Event]) {
         let Io { input, output, key, frames } = io;
-        let [out_l, out_r] = output;
         if !self.started {
             crate::audio::foreign(|| unsafe { self.inst.processor.setProcessing(1) });
             self.started = true;
         }
         if let Some(bus) = self.key_bus.and_then(|i| self.ins.get_mut(i)) {
-            crate::audio::fill(&mut bus.bufs, key, frames);
+            crate::audio::fill(&mut bus.bufs, key.as_ref().map(|k| &k[..]), frames);
         }
         self.changes.used.set(0);
         self.out_changes.used.set(0);
@@ -1196,7 +1215,7 @@ impl Audio for Vst3Audio {
                 self.queue.report(q.id.get(), v);
             }
         }
-        crate::audio::drain(self.main_out.and_then(|i| self.outs.get(i)).filter(|_| done).map(|b| &b.bufs[..]), input, [out_l, out_r], frames);
+        crate::audio::drain(self.main_out.and_then(|i| self.outs.get(i)).filter(|_| done).map(|b| &b.bufs[..]), input, output, frames);
     }
 
     fn stop(&mut self) {

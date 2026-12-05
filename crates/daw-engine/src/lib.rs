@@ -93,6 +93,9 @@ pub struct Engine {
     places: graph::Places,
     /// Plugins changed since their settings were last written to the project.
     stale: HashSet<u64>,
+    /// Plugins whose track's channels changed, by the channels to start them again for once
+    /// their old processor has been dropped.
+    renegotiate: HashMap<u64, usize>,
     plugins_changed: bool,
 }
 
@@ -114,8 +117,8 @@ fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &d
 
 const CRASHED: &str = "It stopped in its own process; its sound is passed by until it starts again.";
 
-/// Load a slot's plugin, bring back its saved settings and start it.
-fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, rate: f64, offline: bool) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
+/// Load a slot's plugin, bring back its saved settings and start it for a track of `channels`.
+fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, channels): (f64, usize), offline: bool) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
     let r = slot.plugin.as_ref().ok_or("not a plugin")?;
     if !daw_host::supports(slot.format) {
         return Err(format!("{} plugins can't be hosted here", slot.format.label()));
@@ -123,11 +126,17 @@ fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, rate: f64,
     let info = catalog.resolve(slot.format, r).ok_or_else(|| format!("{} isn't installed", slot.name))?;
     let mut p = if r.sandboxed { daw_host::load_sandboxed(&info) } else { daw_host::load(&info) }.map_err(|e| e.0)?;
     p.restore(r).map_err(|e| e.0)?;
-    let mut run = p.activate(rate, graph::MAX_BLOCK as u32).map_err(|e| e.0)?;
+    let run = restart(&mut p, (rate, channels), offline)?;
+    Ok((p, run))
+}
+
+/// Start a loaded plugin for a track of `channels`.
+fn restart(p: &mut daw_host::Plugin, (rate, channels): (f64, usize), offline: bool) -> Result<daw_host::Processor, String> {
+    let mut run = p.activate(rate, graph::MAX_BLOCK as u32, channels).map_err(|e| e.0)?;
     if offline {
         run.set_patience(std::time::Duration::from_secs(30));
     }
-    Ok((p, run))
+    Ok(run)
 }
 
 struct Parts {
@@ -151,7 +160,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let ring = info.sample_rate as usize * record::MAX_INPUTS;
     let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
     let (mix_tx, mix_rx) = rtrb::RingBuffer::new(ring / 4);
-    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None, &mut |_| None));
+    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None, &mut |_, _| None));
     let places = graph::Places::of(&graph);
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
@@ -202,6 +211,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         builds: 0,
         places,
         stale: HashSet::new(),
+        renegotiate: HashMap::new(),
         plugins_changed: false,
     };
     Parts { engine, processor, taps, watch_taps, other_taps, analysis_in }
@@ -357,9 +367,9 @@ impl Engine {
         }
         self.builds += 1;
         let offline = self.info.host == "Offline";
-        let (hosted, failed, catalog, stale) = (&mut self.plugins, &mut self.failed, &self.catalog, &self.stale);
+        let (hosted, failed, catalog, stale, renegotiate) = (&mut self.plugins, &mut self.failed, &self.catalog, &self.stale, &mut self.renegotiate);
         let mut seen = HashSet::new();
-        let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot| {
+        let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot, channels| {
             let key = slot.plugin.as_ref()?.instance;
             if !seen.insert(key) || failed.contains_key(&key) {
                 return None;
@@ -370,9 +380,12 @@ impl Engine {
                 {
                     p.follow(r);
                 }
+                if renegotiate.get(&key).copied().unwrap_or(p.channels()) != channels {
+                    renegotiate.insert(key, channels);
+                }
                 return Some(None);
             }
-            match start_plugin(catalog, slot, rate, offline) {
+            match start_plugin(catalog, slot, (rate, channels), offline) {
                 Ok((plugin, run)) => {
                     hosted.insert(key, plugin);
                     Some(Some(run))
@@ -397,6 +410,7 @@ impl Engine {
         hosted.retain(|k, _| seen.contains(k));
         failed.retain(|k, _| seen.contains(k));
         self.stale.retain(|k| seen.contains(k));
+        self.renegotiate.retain(|k, _| seen.contains(k));
         if let Some(sender) = self.midi_out.as_mut() {
             for node in &mut g.nodes {
                 node.out = project.tracks.get(node.slot).and_then(|t| t.midi_out.as_ref()).and_then(|o| Some((sender.port(&o.port)?, o.channel)));
@@ -408,6 +422,7 @@ impl Engine {
             s.graph(&g);
         }
         self.places.link(&mut g);
+        g.leave_behind(|key| self.renegotiate.contains_key(&key));
         self.places = graph::Places::of(&g);
         let staged = graph::Staged::of(&g, playable.tracks.len());
         self.built = Some(Built { project: playable.into_owned(), staged, found, metronome: self.metronome.clone() });
@@ -472,6 +487,7 @@ impl Engine {
     pub fn poll(&mut self) -> bool {
         self.flush();
         self.drain_midi();
+        self.renegotiated();
         for (&key, p) in self.plugins.iter_mut() {
             p.idle();
             if p.crashed() && !self.failed.contains_key(&key) {
@@ -484,6 +500,24 @@ impl Engine {
             }
         }
         self.feed.updated() || self.analysis.updated()
+    }
+
+    /// Start again, as wide as their track now is, the plugins whose old processor has been
+    /// let go, and send each to the audio thread for its stage.
+    fn renegotiated(&mut self) {
+        let (rate, offline) = (self.sample_rate(), self.info.host == "Offline");
+        let ready: Vec<(u64, usize)> = self.renegotiate.iter().filter(|(k, _)| self.plugins.get(k).is_none_or(|p| !p.running())).map(|(&k, &c)| (k, c)).collect();
+        for (key, channels) in ready {
+            self.renegotiate.remove(&key);
+            let Some(p) = self.plugins.get_mut(&key) else { continue };
+            match p.deactivate().map_err(|e| e.0).and_then(|_| restart(p, (rate, channels), offline)) {
+                Ok(run) => self.send(Command::Install(key, Box::new(Some(run)))),
+                Err(e) => {
+                    log::warn!("{} couldn't start again for {channels} channels: {e}", p.info().name);
+                    self.failed.insert(key, e);
+                }
+            }
+        }
     }
 
     /// The plugins that can be hosted, as last scanned.
@@ -637,6 +671,13 @@ impl Engine {
     /// asked, linear.
     pub fn synth_meters(&self) -> [[f32; 2]; daw_core::synthesiser::STRIPS] {
         std::array::from_fn(|k| std::array::from_fn(|c| f32::from_bits(self.shared.synth_meters[2 * k + c].swap(0, Ordering::Relaxed))))
+    }
+
+    /// The watched synthesiser's mixer channels' mean squares on each side since this was last
+    /// asked, for RMS readings.
+    pub fn synth_power(&self) -> [[f32; 2]; daw_core::synthesiser::STRIPS] {
+        let frames = self.shared.synth_frames.swap(0, Ordering::Relaxed).max(1) as f32;
+        std::array::from_fn(|k| std::array::from_fn(|c| f32::from_bits(self.shared.synth_power[2 * k + c].swap(0, Ordering::Relaxed)) / frames))
     }
 
     /// The watched effect's modulation sources' outputs, two to a source.
@@ -1606,6 +1647,9 @@ mod tests {
         let m = engine.synth_meters();
         assert!(m[0][0] > 0.01 && m[BUS_STRIP + 2][0] > 0.01 && m[1] == [0.0; 2], "{m:?}");
         assert_eq!(engine.synth_meters()[0], [0.0; 2], "reading takes the peaks");
+        let rms = engine.synth_power().map(|s| s.map(f32::sqrt));
+        assert!(rms[0][0] > 0.005 && rms[0][0] < m[0][0] && rms[BUS_STRIP + 2][0] < m[BUS_STRIP + 2][0] && rms[1] == [0.0; 2], "RMS readings sit under the peaks: {rms:?}");
+        assert_eq!(engine.synth_power()[0], [0.0; 2], "and reading takes them too");
         if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
             s.set(strip_switch(0, MUTE), 1.0);
         }

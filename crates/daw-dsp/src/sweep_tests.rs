@@ -234,7 +234,7 @@ fn the_phasers_sweep_and_follower_move_its_notches() {
     };
     let (loud, quiet) = (octaves(0.9), octaves(0.01));
     assert!(loud.0 > quiet.0 + 1.0, "louder input lifts the notches: {loud:?} {quiet:?}");
-    let swept = Phaser { depth: 2.0, rate_hz: 1.0, spread: 0.5, ..Phaser::default() };
+    let swept = Phaser { depth: 2.0, rate_hz: 1.0, stereo: 0.5, ..Phaser::default() };
     let mut fx = Fx::new(&Builtin::Phaser(swept), RATE, 120.0);
     let mut apart = 0.0f32;
     let mut range = (0.0f32, 0.0f32);

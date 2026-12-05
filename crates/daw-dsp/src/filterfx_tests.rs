@@ -165,14 +165,24 @@ fn delay_level_and_mix_shape_the_filtered_sound() {
 }
 
 #[test]
-fn high_quality_runs_at_four_times_the_rate_and_lines_the_dry_up() {
-    let f = FilterFx { high_quality: true, mix: 0.5, ..fx(&[band(FilterFxShape::LowPass, 20_000.0)]) };
-    let d = FilterDsp::new(&f, RATE);
-    assert!(d.latency() > 0);
-    let input = sine(500.0, 0.5, 9600);
-    let out = run(&f, &input);
-    assert!(out.iter().all(|v| v.is_finite()));
-    assert!((rms(&out[4800..]) - rms(&input[4800..])).abs() < 0.02, "dry and wet meet in phase");
+fn high_quality_runs_at_the_rate_chosen_and_lines_the_dry_up() {
+    use daw_core::fx::{FILTER_QUALITIES, Oversampling};
+    let off = FilterFx { mix: 0.5, ..fx(&[band(FilterFxShape::LowPass, 20_000.0)]) };
+    assert_eq!(FilterDsp::new(&off, RATE).latency(), 0);
+    let mut last = 0;
+    for q in FILTER_QUALITIES {
+        let f = FilterFx { high_quality: true, quality: q, ..off };
+        assert_eq!(f.factor(), q.factor());
+        let d = FilterDsp::new(&f, RATE);
+        assert_eq!(d.latency(), Oversampler::new(q.factor()).latency(), "{q:?} reports its oversampler's delay");
+        assert!(d.latency() > 0 && d.latency() >= last);
+        last = d.latency();
+        let input = sine(500.0, 0.5, 9600);
+        let out = run(&f, &input);
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert!((rms(&out[4800..]) - rms(&input[4800..])).abs() < 0.02, "{q:?}: dry and wet meet in phase");
+    }
+    assert_ne!(FilterFx { high_quality: true, quality: Oversampling::X8, ..off }.layout(), FilterFx { high_quality: true, ..off }.layout(), "a new rate rebuilds the filter");
 }
 
 #[test]

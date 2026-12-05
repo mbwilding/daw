@@ -123,16 +123,19 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
             fxkit::midi_dot(*learning == Some(i as u16), maps.iter().find(|(p, _)| *p == i as u16).map(|(_, c)| c.label()), 58.0)
         })
     });
-    let face = crate::kit::dial_face(label, sh, p.format(value)).w(58.0).children(dot);
-    let wheel_put = put.clone();
+    let key = format!("syn-{}-{target}", id.key());
+    let face = crate::kit::dial_face_with(label, sh, super::typing::value(&key, p.format(value))).w(58.0).children(dot);
+    let (wheel_put, typed_put) = (put.clone(), put.clone());
     let set = move |s: &mut State, v: f64, g: Gesture| s.change_synth(id, label, g, |x| put(x, p.denormalise(v as f32)));
-    let dial = crate::kit::drag_number(&format!("syn-{}-{target}", id.key()), norm as f64, range, face, label, set)
+    let typed = move |s: &mut State, v: f32, g: Gesture| s.change_synth(id, label, g, |x| typed_put(x, v));
+    let dial = crate::kit::drag_number(&key, norm as f64, range, face, label, set)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| {
             let to = (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0);
             s.change_synth(id, label, Gesture::Step, |x| wheel_put(x, p.denormalise(to)));
             true
         })
         .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, target));
+    let dial = super::typing::typable(dial, &key, p, value, typed);
     match param {
         Some(i) => crate::midilearn::on_dial(dial, Some(id.track), id.slot, i),
         None => dial,

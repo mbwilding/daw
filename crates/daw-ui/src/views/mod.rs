@@ -58,6 +58,7 @@ pub mod trackio;
 pub mod masterrow;
 pub mod chans;
 pub mod synthmixer;
+pub mod typing;
 
 use crate::app::State;
 use crate::kit::hairline;

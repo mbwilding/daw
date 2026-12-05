@@ -208,6 +208,11 @@ pub fn value_tile(label: impl Into<String>, value: impl Into<String>, w: f32) ->
 
 /// The face of a dial: its name, `arc` drawn in a 32 point square, and its value.
 pub fn dial_face(label: impl Into<String>, arc: Shape, value: impl Into<String>) -> El {
+    dial_face_with(label, arc, rune_ui::text(value).font(MONO).color(TEXT()))
+}
+
+/// [`dial_face`] with its value line given whole, such as a field while it's typed into.
+pub fn dial_face_with(label: impl Into<String>, arc: Shape, value: El) -> El {
     rune_ui::col()
         .gap(3.0)
         .py(6.0)
@@ -216,5 +221,5 @@ pub fn dial_face(label: impl Into<String>, arc: Shape, value: impl Into<String>)
         .hover_fill(fg(0.04))
         .child(rune_ui::text(label).font(TINY).color(FAINT()))
         .child(canvas(arc.view_box(32.0, 32.0)).size(32.0, 32.0))
-        .child(rune_ui::text(value).font(MONO).color(TEXT()))
+        .child(value)
 }

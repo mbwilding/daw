@@ -9,6 +9,8 @@ use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::audio_ports_config::*;
+use clap_sys::ext::configurable_audio_ports::*;
 use clap_sys::ext::gui::*;
 use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
@@ -464,6 +466,47 @@ impl Driver {
             })
             .collect()
     }
+
+    /// Ask for main ports `channels` wide, or the widest below that the plugin takes, through
+    /// whichever of configurable audio ports or audio ports configs it offers. Plugins with
+    /// neither keep the ports they have.
+    fn configure(&self, channels: usize) {
+        let plugin = self.inst.plugin;
+        let (ins, outs) = (self.ports(true), self.ports(false));
+        let (main_in, main_out) = (ins.iter().position(|p| p.1), outs.iter().position(|p| p.1));
+        let kind = |n: usize| match n {
+            1 => CLAP_PORT_MONO.as_ptr(),
+            2 => CLAP_PORT_STEREO.as_ptr(),
+            _ => std::ptr::null(),
+        };
+        let configurable: *const clap_plugin_configurable_audio_ports = unsafe { Instance::ext(plugin, CLAP_EXT_CONFIGURABLE_AUDIO_PORTS) };
+        let configurable = if configurable.is_null() { unsafe { Instance::ext(plugin, CLAP_EXT_CONFIGURABLE_AUDIO_PORTS_COMPAT) } } else { configurable };
+        if let Some(c) = unsafe { configurable.as_ref() }
+            && let (Some(can), Some(apply)) = (c.can_apply_configuration, c.apply_configuration)
+        {
+            for w in crate::audio::widths(channels) {
+                let ask = |is_input, port_index: usize| clap_audio_port_configuration_request { is_input, port_index: port_index as u32, channel_count: w as u32, port_type: kind(w), port_details: std::ptr::null() };
+                let requests: Vec<_> = main_in.map(|i| ask(true, i)).into_iter().chain(main_out.map(|o| ask(false, o))).collect();
+                if unsafe { can(plugin, requests.as_ptr(), requests.len() as u32) && apply(plugin, requests.as_ptr(), requests.len() as u32) } {
+                    return;
+                }
+            }
+            return;
+        }
+        let configs: *const clap_plugin_audio_ports_config = unsafe { Instance::ext(plugin, CLAP_EXT_AUDIO_PORTS_CONFIG) };
+        let Some(c) = (unsafe { configs.as_ref() }) else { return };
+        let (Some(count), Some(get), Some(select)) = (c.count, c.get, c.select) else { return };
+        let all: Vec<clap_audio_ports_config> = (0..unsafe { count(plugin) })
+            .filter_map(|i| {
+                let mut cfg: clap_audio_ports_config = unsafe { std::mem::zeroed() };
+                unsafe { get(plugin, i, &mut cfg) }.then_some(cfg)
+            })
+            .collect();
+        let fits = |cfg: &clap_audio_ports_config, w: usize| cfg.has_main_output && cfg.main_output_channel_count as usize == w && (!cfg.has_main_input || cfg.main_input_channel_count as usize == w);
+        if let Some(cfg) = crate::audio::widths(channels).find_map(|w| all.iter().find(|cfg| fits(cfg, w))) {
+            unsafe { select(plugin, cfg.id) };
+        }
+    }
 }
 
 impl crate::Driver for Driver {
@@ -524,7 +567,8 @@ impl crate::Driver for Driver {
         if unsafe { load(self.inst.plugin, &s) } { Ok(()) } else { err("the plugin couldn't load its saved state") }
     }
 
-    fn activate(&mut self, rate: f64, max_frames: u32, queue: AudioEnd) -> Result<Box<dyn Audio>> {
+    fn activate(&mut self, rate: f64, max_frames: u32, channels: usize, queue: AudioEnd) -> Result<Box<dyn Audio>> {
+        self.configure(channels);
         let ins = self.ports(true);
         let outs = self.ports(false);
         let ok = unsafe { self.inst.p().activate.is_some_and(|a| a(self.inst.plugin, rate, 1, max_frames)) };
@@ -532,7 +576,15 @@ impl crate::Driver for Driver {
             return err("the plugin couldn't start processing");
         }
         self.inst.active.store(true, Ordering::Release);
-        Ok(Box::new(ClapAudio::new(self.inst.clone(), queue, &ins, &outs, max_frames as usize)))
+        Ok(Box::new(ClapAudio::new(self.inst.clone(), queue, &ins, &outs, max_frames as usize, channels)))
+    }
+
+    fn deactivate(&mut self) {
+        if self.inst.active.swap(false, Ordering::AcqRel)
+            && let Some(deactivate) = self.inst.p().deactivate
+        {
+            unsafe { deactivate(self.inst.plugin) };
+        }
     }
 
     fn latency(&mut self) -> u32 {
@@ -644,6 +696,8 @@ struct ClapAudio {
     outs: Vec<Port>,
     main_in: Option<usize>,
     main_out: Option<usize>,
+    /// How many of the track's channels the main ports take.
+    width: usize,
     /// The first input port past the main one, which takes a sidechain key.
     key_port: Option<usize>,
     /// The output channels past the main port's, by port and channel, two to a pair.
@@ -708,8 +762,10 @@ fn main_port(ports: &[(u32, bool)]) -> Option<usize> {
 }
 
 impl ClapAudio {
-    fn new(inst: Arc<Instance>, queue: AudioEnd, ins: &[(u32, bool)], outs: &[(u32, bool)], frames: usize) -> Self {
+    fn new(inst: Arc<Instance>, queue: AudioEnd, ins: &[(u32, bool)], outs: &[(u32, bool)], frames: usize, channels: usize) -> Self {
         let (main_in, main_out) = (main_port(ins), main_port(outs));
+        let bus = main_out.map(|o| outs[o].0).or(main_in.map(|i| ins[i].0)).unwrap_or(2);
+        let width = crate::audio::width_of(bus as usize, channels);
         let native = wants_clap_notes(inst.plugin);
         let key_port = ins.iter().enumerate().position(|(i, p)| Some(i) != main_in && p.0 > 0);
         let extra = outs.iter().enumerate().filter(|(i, _)| Some(*i) != main_out).flat_map(|(i, p)| (0..p.0 as usize).map(move |c| (i, c))).collect();
@@ -726,6 +782,7 @@ impl ClapAudio {
             outs,
             main_in,
             main_out,
+            width,
             key_port,
             extra,
             in_bufs,
@@ -746,6 +803,10 @@ impl Audio for ClapAudio {
         self.key_port.is_some()
     }
 
+    fn width(&self) -> usize {
+        self.width
+    }
+
     fn extra_pairs(&self) -> usize {
         self.extra.len().div_ceil(2)
     }
@@ -757,12 +818,11 @@ impl Audio for ClapAudio {
 
     fn process(&mut self, io: Io, events: &[Event]) {
         let Io { input, output, key, frames } = io;
-        let [out_l, out_r] = output;
         if !self.started {
             self.started = crate::audio::foreign(|| unsafe { self.inst.p().start_processing.is_none_or(|s| s(self.inst.plugin)) });
         }
         if let Some(port) = self.key_port.and_then(|i| self.ins.get_mut(i)) {
-            crate::audio::fill(&mut port.bufs, key, frames);
+            crate::audio::fill(&mut port.bufs, key.as_ref().map(|k| &k[..]), frames);
         }
         if let Some(port) = self.main_in.and_then(|i| self.ins.get_mut(i)) {
             crate::audio::fill(&mut port.bufs, Some(input), frames);
@@ -815,7 +875,7 @@ impl Audio for ClapAudio {
             status != CLAP_PROCESS_ERROR
         };
         self.steady += frames as i64;
-        crate::audio::drain(self.main_out.and_then(|i| self.outs.get(i)).filter(|_| ok).map(|p| &p.bufs[..]), input, [out_l, out_r], frames);
+        crate::audio::drain(self.main_out.and_then(|i| self.outs.get(i)).filter(|_| ok).map(|p| &p.bufs[..]), input, output, frames);
     }
 
     fn stop(&mut self) {

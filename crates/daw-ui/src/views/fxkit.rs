@@ -108,6 +108,25 @@ pub fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name:
     })
 }
 
+/// A display range in words, as "±12 dB".
+pub fn range_name(r: f32) -> &'static str {
+    match r as u32 {
+        3 => "±3 dB",
+        6 => "±6 dB",
+        12 => "±12 dB",
+        18 => "±18 dB",
+        24 => "±24 dB",
+        30 => "±30 dB",
+        36 => "±36 dB",
+        _ => "±48 dB",
+    }
+}
+
+/// Picks how far either side of 0 dB a display shows, from `ranges`.
+pub fn range_picker(key: &str, ranges: &'static [f32], current: f32, pick: impl Fn(&mut State, f32) + 'static) -> El {
+    picker(key, ranges, range_name, current, None, pick).help("How far the display shows either side of 0 dB")
+}
+
 /// A dropdown over `options` by name, `at` being chosen; `pick` gets the index chosen.
 pub fn choices(key: &str, options: &'static [&'static str], at: usize, color: Option<Color>, pick: impl Fn(&mut State, usize) + 'static) -> El {
     dropdown(key, options.get(at).copied().unwrap_or(""), color, move |_| PopupMenu::picker(options.iter().enumerate().map(|(i, v)| (i.to_string(), *v)), &at.to_string()), move |s, p| {
@@ -1162,12 +1181,13 @@ fn dial_reading(key: String, p: Param, value: f32, label: &'static str, color: C
         _ => None,
     });
     let badge = param.and_then(|(o, sl, i)| midi_badge(o, sl, i));
-    let face = crate::kit::dial_face(name, sh, text.unwrap_or_else(|| p.format(value))).w(DIAL_W).children(badge);
+    let face = crate::kit::dial_face_with(name, sh, super::typing::value(&key, text.unwrap_or_else(|| p.format(value)))).w(DIAL_W).children(badge);
     let wheel = set_norm.clone();
     let dial = crate::kit::drag_number(&key, norm as f64, range, face, name, set_norm).on_wheel(move |s: &mut State, e: WheelEvent, _| {
         wheel(s, (norm + e.dy * if e.mods.shift { 0.0005 } else { 0.004 }).clamp(0.0, 1.0) as f64, Gesture::Step);
         true
     });
+    let dial = super::typing::typable(dial, &key, p, value, set);
     let dial = match param {
         Some((o, sl, i)) => crate::midilearn::on_dial(dial, o, sl, i as usize),
         None => dial,

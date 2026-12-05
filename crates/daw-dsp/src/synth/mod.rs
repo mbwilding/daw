@@ -809,6 +809,10 @@ pub struct SynthEngine {
     meter_acc: [Stereo; BUS_STRIP],
     /// Each mixer channel's loudest frame since [`SynthEngine::take_meters`].
     peaks: [[f32; 2]; STRIPS],
+    /// Each mixer channel's summed squares on each side since [`SynthEngine::take_power`], and
+    /// the frames summed.
+    squares: [[f32; 2]; STRIPS],
+    squared: [u32; STRIPS],
 }
 
 /// How far a full step of cutoff modulation moves it: the cutoff's whole range.
@@ -997,6 +1001,8 @@ impl SynthEngine {
             direct_at: 0,
             meter_acc: [[[0.0; 2]; CTRL]; BUS_STRIP],
             peaks: [[0.0; 2]; STRIPS],
+            squares: [[0.0; 2]; STRIPS],
+            squared: [0; STRIPS],
         }
         .with_rack_delay()
     }
@@ -1042,11 +1048,31 @@ impl SynthEngine {
         std::mem::take(&mut self.peaks)
     }
 
-    /// Fold the sources' and filters' first `n` frames into their peaks and start their sums again.
+    /// Each mixer channel's mean square on each side since this was last asked, for an RMS
+    /// reading.
+    pub fn take_power(&mut self) -> [[f32; 2]; STRIPS] {
+        let counts = std::mem::take(&mut self.squared);
+        let sums = std::mem::take(&mut self.squares);
+        std::array::from_fn(|k| if counts[k] == 0 { [0.0; 2] } else { sums[k].map(|s| s / counts[k] as f32) })
+    }
+
+    /// Add squares `sq` summed over `n` frames to channel `k`'s.
+    fn add_squares(&mut self, k: usize, sq: [f32; 2], n: usize) {
+        let s = &mut self.squares[k];
+        *s = [s[0] + sq[0], s[1] + sq[1]];
+        self.squared[k] += n as u32;
+    }
+
+    /// Fold the sources' and filters' first `n` frames into their peaks and squares and start
+    /// their sums again.
     fn fold_meters(&mut self, n: usize) {
-        for (acc, peak) in self.meter_acc.iter_mut().zip(&mut self.peaks) {
-            *peak = peak_of(*peak, &acc[..n]);
-            acc[..n].fill([0.0; 2]);
+        for k in 0..BUS_STRIP {
+            let acc = &mut self.meter_acc[k][..n];
+            let peak = peak_of(self.peaks[k], acc);
+            let sq = acc.iter().fold([0.0f32; 2], |s, f| [s[0] + f[0] * f[0], s[1] + f[1] * f[1]]);
+            acc.fill([0.0; 2]);
+            self.peaks[k] = peak;
+            self.add_squares(k, sq, n);
         }
     }
 
@@ -1573,13 +1599,16 @@ impl SynthEngine {
             };
             let g = self.bus_gains(k, gates.send(BUS_STRIP + k, node));
             let mut peak = self.peaks[BUS_STRIP + k];
+            let mut sq = [0.0f32; 2];
             for (o, x) in bus[to][..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(b[..n * 2].as_chunks::<2>().0) {
                 let y = apply(&g, *x);
                 peak = peak_of(peak, &[y]);
+                sq = [sq[0] + y[0] * y[0], sq[1] + y[1] * y[1]];
                 o[0] += y[0];
                 o[1] += y[1];
             }
             self.peaks[BUS_STRIP + k] = peak;
+            self.add_squares(BUS_STRIP + k, sq, n);
             bus[2 + k] = b;
         }
         let [main, direct, ..] = &mut bus;
@@ -1594,14 +1623,19 @@ impl SynthEngine {
         }
         let (gm, gd) = (self.bus_gains(MIX_MAIN, gates.send(BUS_STRIP + 2, OUT)), self.bus_gains(MIX_DIRECT, gates.send(BUS_STRIP + 3, OUT)));
         let [mut pm, mut pd] = [self.peaks[BUS_STRIP + 2], self.peaks[BUS_STRIP + 3]];
+        let [mut sm, mut sd] = [[0.0f32; 2]; 2];
         for ((o, m), d) in out.as_chunks_mut::<2>().0.iter_mut().zip(main.as_chunks::<2>().0).zip(direct.as_chunks::<2>().0) {
             let (m, d) = (apply(&gm, *m), apply(&gd, *d));
             pm = peak_of(pm, &[m]);
             pd = peak_of(pd, &[d]);
+            sm = [sm[0] + m[0] * m[0], sm[1] + m[1] * m[1]];
+            sd = [sd[0] + d[0] * d[0], sd[1] + d[1] * d[1]];
             o[0] += m[0] + d[0];
             o[1] += m[1] + d[1];
         }
         [self.peaks[BUS_STRIP + 2], self.peaks[BUS_STRIP + 3]] = [pm, pd];
+        self.add_squares(BUS_STRIP + 2, sm, n);
+        self.add_squares(BUS_STRIP + 3, sd, n);
         self.bus = bus;
     }
 

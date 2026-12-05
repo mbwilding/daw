@@ -21,7 +21,7 @@ mod vst3;
 #[cfg(all(feature = "au", target_os = "macos"))]
 mod au;
 
-pub use audio::{Event, Processor};
+pub use audio::{Event, Key, MAX_WIDTH, Processor};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, set_dark};
@@ -138,7 +138,10 @@ pub(crate) trait Driver {
     fn text(&mut self, id: u32, value: f64) -> Option<String>;
     fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>>;
     fn load(&mut self, parts: &[(String, Vec<u8>)]) -> Result<()>;
-    fn activate(&mut self, rate: f64, max_frames: u32, queue: queue::AudioEnd) -> Result<Box<dyn audio::Audio>>;
+    /// Start processing with a main bus as near `channels` wide as the plugin takes.
+    fn activate(&mut self, rate: f64, max_frames: u32, channels: usize, queue: queue::AudioEnd) -> Result<Box<dyn audio::Audio>>;
+    /// Stop processing so it can start again differently, once its audio half has gone.
+    fn deactivate(&mut self);
     fn latency(&mut self) -> u32 {
         0
     }

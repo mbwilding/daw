@@ -1,7 +1,7 @@
 //! The multiband's display range, and its bands' output level dial, which with Alt held keeps
 //! the side where it is while the level moves the mid.
 
-use super::fxkit::{self, picker};
+use super::fxkit;
 use super::fxview::MB_RANGES;
 use crate::app::State;
 use crate::kit::Gesture;
@@ -9,18 +9,9 @@ use daw_core::TrackId;
 use daw_core::fx::{Builtin, Placement};
 use rune_ui::{Color, Drag, El, Phase, Tx, WheelEvent};
 
-fn range_name(r: f32) -> &'static str {
-    match r as u32 {
-        3 => "±3 dB",
-        6 => "±6 dB",
-        12 => "±12 dB",
-        _ => "±30 dB",
-    }
-}
-
 /// Picks how far either side of 0 dB the display shows.
 pub fn range_picker(s: &State) -> El {
-    picker("mb-range", &MB_RANGES, range_name, s.fx_view.mb_range, None, |s: &mut State, r| s.fx_view.mb_range = r).help("How far the display shows the bands' gain change either side of 0 dB")
+    fxkit::range_picker("mb-range", &MB_RANGES, s.fx_view.mb_range, |s: &mut State, r| s.fx_view.mb_range = r)
 }
 
 fn db(v: f32) -> f32 {

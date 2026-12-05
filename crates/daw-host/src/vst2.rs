@@ -284,14 +284,28 @@ impl crate::Driver for Driver {
         Ok(())
     }
 
-    fn activate(&mut self, rate: f64, max_frames: u32, queue: AudioEnd) -> Result<Box<dyn Audio>> {
+    fn activate(&mut self, rate: f64, max_frames: u32, channels: usize, queue: AudioEnd) -> Result<Box<dyn Audio>> {
         self.inst.shared.rate.store(rate.to_bits(), Ordering::Relaxed);
         self.inst.shared.block.store(max_frames, Ordering::Relaxed);
         self.inst.call(op::SET_SAMPLE_RATE, 0, 0, std::ptr::null_mut(), rate as f32);
         self.inst.call(op::SET_BLOCK_SIZE, 0, max_frames as isize, std::ptr::null_mut(), 0.0);
+        let takes_input = self.inst.e().num_inputs > 0;
+        for w in crate::audio::widths(channels) {
+            let mut input = v::SpeakerArrangement::of(if takes_input { w } else { 0 });
+            let mut output = v::SpeakerArrangement::of(w);
+            if self.inst.call(op::SET_SPEAKER_ARRANGEMENT, 0, &mut input as *mut _ as isize, &mut output as *mut _ as *mut c_void, 0.0) != 0 {
+                break;
+            }
+        }
         self.inst.call(op::MAINS_CHANGED, 0, 1, std::ptr::null_mut(), 0.0);
         self.inst.active.store(true, Ordering::Release);
-        Ok(Box::new(Vst2Audio::new(self.inst.clone(), queue, max_frames as usize)))
+        Ok(Box::new(Vst2Audio::new(self.inst.clone(), queue, max_frames as usize, channels)))
+    }
+
+    fn deactivate(&mut self) {
+        if self.inst.active.swap(false, Ordering::AcqRel) {
+            self.inst.call(op::MAINS_CHANGED, 0, 0, std::ptr::null_mut(), 0.0);
+        }
     }
 
     fn latency(&mut self) -> u32 {
@@ -359,12 +373,15 @@ struct Vst2Audio {
     out_ptrs: Vec<*mut f32>,
     midi: Box<[v::MidiEvent]>,
     list: Box<EventList>,
+    /// How many of the track's channels the plugin's first outputs take.
+    width: usize,
 }
 
 unsafe impl Send for Vst2Audio {}
 
 impl Vst2Audio {
-    fn new(inst: Arc<Instance>, queue: AudioEnd, frames: usize) -> Self {
+    fn new(inst: Arc<Instance>, queue: AudioEnd, frames: usize, channels: usize) -> Self {
+        let width = crate::audio::width_of(inst.e().num_outputs.max(0) as usize, channels);
         let buf = || vec![0.0f32; frames].into_boxed_slice();
         let mut ins: Vec<Box<[f32]>> = (0..inst.e().num_inputs.max(0)).map(|_| buf()).collect();
         let mut outs: Vec<Box<[f32]>> = (0..inst.e().num_outputs.max(0)).map(|_| buf()).collect();
@@ -375,30 +392,33 @@ impl Vst2Audio {
         for (slot, e) in list.events.iter_mut().zip(midi.iter_mut()) {
             *slot = e;
         }
-        Vst2Audio { inst, queue, started: false, ins, outs, in_ptrs, out_ptrs, midi, list }
+        Vst2Audio { inst, queue, started: false, ins, outs, in_ptrs, out_ptrs, midi, list, width }
     }
 }
 
 impl Audio for Vst2Audio {
-    /// Plugins with four inputs or more take a sidechain on the third and fourth.
+    /// Stereo plugins with four inputs or more take a sidechain on the third and fourth.
     fn keyed(&self) -> bool {
-        self.ins.len() >= 4
+        self.width == 2 && self.ins.len() >= 4
+    }
+
+    fn width(&self) -> usize {
+        self.width
     }
 
     fn extra_pairs(&self) -> usize {
-        self.outs.len().saturating_sub(2).div_ceil(2)
+        self.outs.len().saturating_sub(self.width).div_ceil(2)
     }
 
     fn extra_out(&self, pair: usize, ch: usize) -> Option<&[f32]> {
-        self.outs.get(2 + pair * 2 + ch).map(|b| &b[..])
+        self.outs.get(self.width + pair * 2 + ch).map(|b| &b[..])
     }
 
     fn process(&mut self, io: Io, events: &[Event]) {
         let Io { input, output, key, frames } = io;
-        let [out_l, out_r] = output;
         let e = self.inst.e();
-        if self.ins.len() >= 4 {
-            crate::audio::fill(&mut self.ins[2..4], key, frames);
+        if self.keyed() {
+            crate::audio::fill(&mut self.ins[2..4], key.as_ref().map(|k| &k[..]), frames);
         }
         if !self.started {
             self.inst.call(op::START_PROCESS, 0, 0, std::ptr::null_mut(), 0.0);
@@ -416,7 +436,8 @@ impl Audio for Vst2Audio {
             self.list.count = n as i32;
             self.inst.call(op::PROCESS_EVENTS, 0, 0, &mut *self.list as *mut EventList as *mut c_void, 0.0);
         }
-        crate::audio::fill(&mut self.ins, Some(input), frames);
+        let main = self.width.min(self.ins.len());
+        crate::audio::fill(&mut self.ins[..main], Some(input), frames);
         for o in &mut self.outs {
             o[..frames].fill(0.0);
         }
@@ -424,7 +445,7 @@ impl Audio for Vst2Audio {
         if let Some(f) = f {
             crate::audio::foreign(|| unsafe { f(self.inst.effect, self.in_ptrs.as_ptr(), self.out_ptrs.as_mut_ptr(), frames as i32) });
         }
-        crate::audio::drain(Some(&self.outs[..]), input, [out_l, out_r], frames);
+        crate::audio::drain(Some(&self.outs[..]), input, output, frames);
     }
 
     fn stop(&mut self) {

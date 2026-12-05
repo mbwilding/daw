@@ -185,6 +185,51 @@ fn a_plugin_hears_its_key_from_its_own_channels_3_4() {
 }
 
 #[test]
+fn a_plugin_works_on_every_channel_of_a_wide_track_and_starts_again_when_they_change() {
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let mut project = Project { metronome: false, ..Default::default() };
+    for _ in 0..2 {
+        let t = project.new_track();
+        project.tracks.push(t);
+    }
+    let dst = project.tracks[1].id;
+    project.tracks[0].items.push(Item::audio("dc.wav", 0.0, 1.0));
+    project.tracks[0].parent_send = false;
+    let id = project.alloc_send();
+    project.tracks[0].sends.push(daw_core::TrackSend { id, chans: daw_core::Chans { from: 0, to: 2 }, ..daw_core::TrackSend::new(dst) });
+    let mut r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+    r.params.0.push(("Gain".into(), -6.0));
+    let key = r.instance;
+    project.tracks[1].channels = 6;
+    project.tracks[1].parent_chans = daw_core::Chans { from: 2, to: 0 };
+    project.tracks[1].fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, r));
+    let source = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.5; 48_000], vec![0.5; 48_000]]));
+    let (mut engine, mut proc) = Engine::offline(&project, 48_000);
+    engine.set_catalog(catalog);
+    let mut play = |project: &Project, engine: &mut Engine, bypass: bool| {
+        let mut p = project.clone();
+        p.tracks[1].fx[0].bypass = bypass;
+        engine.sync(&p, |_| Some(source.clone()));
+        engine.play();
+        level(&mut proc);
+        engine.poll();
+        level(&mut proc)
+    };
+    let (dry, wet) = (play(&project, &mut engine, true), play(&project, &mut engine, false));
+    assert!(dry > 0.1 && (wet / dry - 0.501).abs() < 0.01, "the plugin works on channels 5 and 6: {wet} over {dry}");
+    assert_eq!(engine.plugin(key).unwrap().width(), 6);
+
+    project.tracks[1].channels = 4;
+    project.tracks[1].parent_chans.from = 1;
+    project.tracks[0].sends[0].chans.to = 1;
+    let (dry, wet) = (play(&project, &mut engine, true), play(&project, &mut engine, false));
+    assert_eq!(engine.plugin(key).unwrap().width(), 4, "it starts again as wide as the track");
+    assert!(dry > 0.1 && (wet / dry - 0.501).abs() < 0.01, "and works on channels 3 and 4: {wet} over {dry}");
+}
+
+#[test]
 fn a_track_plays_a_plugins_second_output_pair() {
     let path = installed();
     let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
