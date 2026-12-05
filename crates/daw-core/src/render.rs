@@ -38,6 +38,11 @@ pub struct RenderSpec {
     /// Fold the stereo down to one channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mono: bool,
+    /// Write every channel the master carries in the mix's file (WAV, FLAC to 8 channels, or
+    /// AIFF), as REAPER's render channel count past two. Off, the mix is the master's first
+    /// pair.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_channels: bool,
     /// Seconds rendered past the end, for reverb and release tails.
     #[serde(default = "tail")]
     pub tail: f64,
@@ -94,6 +99,7 @@ impl Default for RenderSpec {
             bitrate: None,
             rate: None,
             mono: false,
+            all_channels: false,
             tail: tail(),
             normalise: None,
             limit: None,
@@ -115,6 +121,14 @@ impl RenderSpec {
     /// The bit rate lossy formats encode at.
     pub fn kbps(&self) -> u32 {
         self.bitrate.unwrap_or(self.format.default_kbps())
+    }
+
+    /// How many channels the mix of `project` is written with: every one its master carries
+    /// when asked and the format holds them, or the first pair.
+    pub fn mix_channels(&self, project: &Project) -> usize {
+        let wide = project.master.pairs() as usize * 2;
+        let most = if matches!(self.format, RenderFormat::Flac16 | RenderFormat::Flac24) { 8 } else { wide };
+        if self.all_channels && !self.mono && self.format.holds_many_channels() && wide > 2 { wide.min(most) } else { 2 }
     }
 }
 

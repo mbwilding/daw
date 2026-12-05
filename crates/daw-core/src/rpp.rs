@@ -11,6 +11,7 @@ use crate::project::{ChannelMode, FadeShape, FixedLanes, FxSlot, Item, Marker, P
 use crate::stretch::{MAX_RATE, MIN_RATE};
 use crate::tempo::{MAX_BPM, MIN_BPM};
 use crate::chans::{ChanMap, Pins};
+use crate::fx::Oversampling;
 use crate::{Cc, Chans, Note, Signature, StretchMarker, Tempo, TempoMap, Timebase};
 use base64::Engine as _;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -112,6 +113,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         }
         "MASTERMUTESOLO" => p.master.mute = int(v, 1).unwrap_or(0) & 1 != 0,
         "MASTER_FX" => master_fx = flag(v, 1),
+        "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, 64) as u8),
         "MARKER" => marker(v, &cx, &mut p, &mut open),
         "MASTERHWOUT" => master_outs.extend(hw_out(v)),
         "AUTOXFADE" => p.auto_crossfade = int(v, 1).unwrap_or(1) & 1 != 0,
@@ -147,7 +149,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     }
     p.master.automation = lanes(proj, &cx.auto_pools, &[("MASTERVOLENV2", Target::Volume, Scale::Gain), ("MASTERVOLENV", Target::Volume, Scale::Gain), ("MASTERPANENV2", Target::Pan, Scale::Flip), ("MASTERPANENV", Target::Pan, Scale::Flip), ("MASTERMUTEENV", Target::Mute, Scale::Unmute)]);
     if let Some(c) = proj.chunk("MASTERFXLIST") {
-        let chain = fx_chain(c, master_fx, 2, &cx.auto_pools);
+        let chain = fx_chain(c, master_fx, p.master.channels as usize, &cx.auto_pools);
         p.master.fx = chain.slots;
         p.master.automation.extend(chain.lanes);
         learned(&mut p, None, chain.learned);
@@ -907,6 +909,7 @@ fn render_spec(range: Option<(i64, f64, f64)>, fmt: Option<(i64, i64)>, stems: i
     let mut spec = crate::render::RenderSpec { bounds, ..Default::default() };
     if let Some((channels, rate)) = fmt {
         spec.mono = channels == 1;
+        spec.all_channels = channels > 2;
         spec.rate = u32::try_from(rate).ok().filter(|r| (8000..=384000).contains(r));
     }
     spec.mix = stems & 1 == 0 || stems & 2 != 0;
@@ -1034,7 +1037,7 @@ struct Chain {
 fn fx_chain(c: &Chunk, on: bool, channels: usize, pools: &AutoPools) -> Chain {
     let width = container_width(c, 0).max(channels).min(crate::chans::MAX_CHANNELS as usize);
     let mut chain = Chain { width, ..Chain::default() };
-    let ends = chain_into(c, on, vec![Link::new(INPUT)], &mut chain, Reach { width, depth: 0, pools });
+    let ends = chain_into(c, on, vec![Link::new(INPUT)], &mut chain, Reach { width, depth: 0, pools, oversample: Oversampling::Off });
     let slots = &mut chain.slots;
     for end in ends.iter().filter(|l| l.from != INPUT && l.chans.is_some()) {
         let heard = slots.iter().any(|s| s.inputs.iter().any(|l| l.from == end.from));
@@ -1131,13 +1134,15 @@ fn container_width(c: &Chunk, depth: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// How a chain is read: how many channels it runs on, how deep in containers, and the pooled
-/// automation its envelopes place.
+/// How a chain is read: how many channels it runs on, how deep in containers, the pooled
+/// automation its envelopes place, and the oversampling of what it's in (the containers around
+/// it and their chains), which every effect in it runs at least at.
 #[derive(Clone, Copy)]
 struct Reach<'p> {
     width: usize,
     depth: usize,
     pools: &'p AutoPools<'p>,
+    oversample: Oversampling,
 }
 
 /// Two channel maps of one link together, `None` being each of `width` channels to its own.
@@ -1165,8 +1170,13 @@ fn through(links: &[Link], map: Option<ChanMap>) -> Vec<Link> {
 /// the links summed there. Each effect hears what the one before it plays, unless REAPER's
 /// `PARALLEL` line before it puts it beside that one, hearing what it hears and adding to what
 /// it plays.
-fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, at: Reach) -> Vec<Link> {
+///
+/// REAPER 7 saves an effect's instance oversampling as `NEXT_FX_OVERSAMPLE` before it, a
+/// doubling count, and the oversampling of a whole chain as `FX_OVERSAMPLE` ahead of its
+/// effects; with both, the higher is used. A container's runs every effect in it.
+fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, mut at: Reach) -> Vec<Link> {
     let (mut bypass, mut parallel) = (false, false);
+    let mut next = Oversampling::Off;
     let (mut heard, mut sum) = (input, Vec::<Link>::new());
     let mut first = true;
     let mut last: Option<usize> = None;
@@ -1177,6 +1187,8 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, at: Reac
                 match v.first() {
                     Some(&"BYPASS") => bypass = flag(&v, 1) || flag(&v, 2),
                     Some(&"PARALLEL") => parallel = flag(&v, 1),
+                    Some(&"FX_OVERSAMPLE") => at.oversample = at.oversample.max(Oversampling::from_shift(int(&v, 1).unwrap_or(0))),
+                    Some(&"NEXT_FX_OVERSAMPLE") => next = Oversampling::from_shift(int(&v, 1).unwrap_or(0)),
                     Some(&"WET") => {
                         if let Some(s) = last.and_then(|k| chain.slots.get_mut(k)) {
                             s.wet = num(&v, 1).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
@@ -1219,12 +1231,13 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, at: Reac
                 last = None;
                 let plays = if x.name() == "CONTAINER" {
                     if at.depth < MAX_DEPTH {
-                        container(x, on && !bypass, &heard, chain, at)
+                        container(x, on && !bypass, &heard, chain, Reach { oversample: at.oversample.max(next), ..at })
                     } else {
                         heard.clone()
                     }
                 } else if let Some(mut slot) = plugin(x) {
                     slot.bypass = bypass || !on;
+                    slot.oversample = at.oversample.max(next).min(Oversampling::X16);
                     slot.id = chain.slots.len() as u32 + 1;
                     slot.inputs = heard.clone();
                     last = Some(chain.slots.len());
@@ -1241,6 +1254,7 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, at: Reac
                 }
                 bypass = false;
                 parallel = false;
+                next = Oversampling::Off;
             }
         }
     }
@@ -2561,6 +2575,74 @@ mod tests {
         let plain = &p.tracks[1].fx;
         assert_eq!(plain.len(), 2);
         assert!(plain.iter().all(|s| s.inputs.is_empty()), "a container in series is a plain chain");
+    }
+
+    #[test]
+    fn reaper_7s_oversampling_comes_in_on_each_effect() {
+        let chunk = b64(&wrapped(1, 0xFEED_5EEE, true, b"x"));
+        let vst = |name: &str| format!("<VST \"VST: {name} (Co)\" {name}.dll 0 \"\" 1<00> \"\"
+{chunk}
+>");
+        let p = project(&format!(
+            "<TRACK
+              <FXCHAIN
+                NEXT_FX_OVERSAMPLE 1
+                BYPASS 0 0 0
+                {a}
+                BYPASS 0 0 0
+                {b}
+                NEXT_FX_OVERSAMPLE 9
+                BYPASS 0 0 0
+                {c}
+              >
+            >
+            <TRACK
+              <FXCHAIN
+                FX_OVERSAMPLE 2
+                NEXT_FX_OVERSAMPLE 3
+                BYPASS 0 0 0
+                <CONTAINER Container \"\"
+                  CONTAINER_CFG 2 2 2 0
+                  BYPASS 0 0 0
+                  {a}
+                  NEXT_FX_OVERSAMPLE 4
+                  BYPASS 0 0 0
+                  {b}
+                >
+                NEXT_FX_OVERSAMPLE 1
+                BYPASS 0 0 0
+                {c}
+              >
+            >",
+            a = vst("A"),
+            b = vst("B"),
+            c = vst("C")
+        ));
+        let os = |t: usize| p.tracks[t].fx.iter().map(|s| s.oversample).collect::<Vec<_>>();
+        assert_eq!(os(0), [Oversampling::X2, Oversampling::Off, Oversampling::X16], "each effect's own, read before it, not carried on and 16 times at most");
+        assert_eq!(os(1), [Oversampling::X8, Oversampling::X16, Oversampling::X4], "the chain's and its container's, the higher kept");
+    }
+
+    #[test]
+    fn a_wide_master_comes_in_with_its_channels_and_the_pairs_tracks_land_on() {
+        let p = project(
+            "RENDER_FMT 0 6 0
+            MASTER_NCH 6 2
+            MASTERHWOUT 2 0 1 0 0 0 2 -1
+            <TRACK
+              MAINSEND 1 4
+            >
+            <TRACK
+              MAINSEND 1 0
+            >",
+        );
+        assert_eq!(p.master.channels, 6);
+        assert_eq!((p.master.outputs[0].pair, p.master.outputs[0].from), (1, 1), "outputs 3/4 play the master's 3/4");
+        assert_eq!(p.tracks[0].parent_chans.to, 2, "the first lands on the master's 5/6");
+        assert_eq!(p.tracks[1].parent_chans.to, 0);
+        let r = p.opened.as_deref().unwrap().render.as_ref().unwrap();
+        assert!(r.all_channels && !r.mono, "six channels to render renders every one");
+        assert_eq!(project("MASTER_NCH 64 2").master.channels, crate::chans::MAX_CHANNELS, "past what tracks have, the widest they have");
     }
 
     fn bits(m: &ChanMap) -> Vec<u16> {

@@ -157,3 +157,97 @@ fn routing_between_pairs_never_allocates_on_the_audio_thread() {
         assert!(out.iter().any(|s| s.abs() > 1e-3));
     }
 }
+
+/// Three top level tracks landing on a six channel master's pairs, each a tone of its own
+/// level.
+fn surround() -> Project {
+    let mut p = Project { metronome: false, ..Default::default() };
+    p.master.channels = 6;
+    for (k, db) in [0.0, -6.0, -12.0].into_iter().enumerate() {
+        let t = track(&mut p, Some("tone.wav"));
+        let t = p.track_mut(t).unwrap();
+        (t.volume_db, t.parent_chans) = (db, Chans { from: 0, to: k as u8 });
+    }
+    p
+}
+
+fn levels(audio: &[f32], channels: usize) -> Vec<f32> {
+    let frames = audio.len() / channels;
+    let (a, b) = (frames / 3, frames * 2 / 3);
+    (0..channels).map(|c| (audio[a * channels..b * channels].iter().skip(c).step_by(channels).map(|s| s * s).sum::<f32>() / (b - a) as f32).sqrt()).collect()
+}
+
+#[test]
+fn tracks_land_on_the_master_pair_they_ask_for_and_a_wide_render_keeps_each() {
+    let p = surround();
+    let tone = sine("tone.wav", 220.0, 0.3);
+    let wide = daw_engine::render_master(&p, RATE, &Default::default(), |_| Some(tone.clone()), (0.0, 1.0), 0.0, |_| {});
+    assert_eq!(wide.len(), 6 * RATE as usize, "six channels for a second");
+    let got = levels(&wide, 6);
+    let alone = 0.3 / std::f32::consts::SQRT_2;
+    for (pair, db) in [0.0f32, -6.0, -12.0].into_iter().enumerate() {
+        let want = alone * 10f32.powf(db / 20.0);
+        assert!((got[2 * pair] - want).abs() < 0.01 && (got[2 * pair + 1] - want).abs() < 0.01, "pair {pair}: {got:?}");
+    }
+    let stereo = daw_engine::render_range(&p, RATE, &Default::default(), |_| Some(tone.clone()), (0.0, 1.0), 0.0, |_| {});
+    let front = levels(&stereo, 2);
+    assert!((front[0] - alone).abs() < 0.01, "a stereo render is the master's 1/2: {front:?}");
+    let mut narrow = p.clone();
+    narrow.master.channels = 2;
+    let only = levels(&daw_engine::render_range(&narrow, RATE, &Default::default(), |_| Some(tone.clone()), (0.0, 1.0), 0.0, |_| {}), 2);
+    assert!((only[0] - alone).abs() < 0.01, "with a stereo master, routes to its 3/4 and 5/6 go quiet: {only:?}");
+}
+
+#[test]
+fn the_master_fader_takes_every_channel_and_its_outputs_pick_pairs() {
+    let mut p = surround();
+    p.master.volume_db = -6.0;
+    let mut gain = Builtin::new("Utility").unwrap();
+    if let Builtin::Utility(u) = &mut gain {
+        u.gain_db = -6.0;
+    }
+    p.master.fx.push(FxSlot::builtin(gain));
+    p.master.outputs = vec![HwOut::new(0), HwOut { from: 2, ..HwOut::new(1) }, HwOut { from: 1, ..HwOut::new(2) }];
+    let tone = sine("tone.wav", 220.0, 0.3);
+    let (mut engine, mut proc) = daw_engine::Engine::offline(&p, RATE);
+    engine.sync(&p, |_| Some(tone.clone()));
+    engine.play();
+    let mut out = vec![0.0f32; 6 * 512];
+    let mut all = Vec::new();
+    for _ in 0..60 {
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 6));
+        all.extend_from_slice(&out);
+    }
+    let got = levels(&all, 6);
+    let alone = 0.3 / std::f32::consts::SQRT_2;
+    let db = |d: f32| alone * 10f32.powf(d / 20.0);
+    assert!((got[0] - db(-12.0)).abs() < 0.01, "1/2 through the fader and the stereo Utility, which takes the first pair: {got:?}");
+    assert!((got[2] - db(-18.0)).abs() < 0.01, "outputs 3/4 play the master's 5/6: {got:?}");
+    assert!((got[4] - db(-12.0)).abs() < 0.01, "outputs 5/6 play the master's 3/4: {got:?}");
+    let feed = engine.feed();
+    assert_eq!(feed.master_channels, 6);
+    assert!(feed.master_wide[..6].iter().all(|&m| m > 0.01), "a meter for every channel: {:?}", &feed.master_wide[..6]);
+}
+
+#[test]
+fn a_six_channel_master_renders_to_a_six_channel_file() {
+    let p = surround();
+    let tone = sine("tone.wav", 220.0, 0.3);
+    let mut audio = daw_engine::render_master(&p, RATE, &Default::default(), |_| Some(tone.clone()), (0.0, 1.0), 0.0, |_| {});
+    let spec = daw_core::render::RenderSpec { rate: Some(44_100), all_channels: true, format: daw_core::render::RenderFormat::Wav24, ..Default::default() };
+    assert_eq!(spec.mix_channels(&p), 6);
+    let (rate, _) = daw_engine::finish::finish_wide(&mut audio, 6, RATE, &spec, None).unwrap();
+    assert_eq!(rate, 44_100);
+    assert_eq!(audio.len() % 6, 0);
+    assert!((audio.len() / 6).abs_diff(44_100) < 64, "a second at the new rate: {}", audio.len() / 6);
+    let got = levels(&audio, 6);
+    let alone = 0.3 / std::f32::consts::SQRT_2;
+    assert!((got[0] - alone).abs() < 0.01 && (got[4] - alone * 10f32.powf(-12.0 / 20.0)).abs() < 0.01, "each pair keeps its level through the rate change: {got:?}");
+    let path = std::env::temp_dir().join(format!("daw-six-{}.wav", std::process::id()));
+    daw_media::write_wav_with(&path, rate, &audio, 6, daw_media::WavFormat::Int24, &[], &[]).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 6, "six channels");
+    assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 44_100);
+    assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 0x3F, "named as 5.1");
+}

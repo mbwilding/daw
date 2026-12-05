@@ -5,7 +5,9 @@
 //! gain. Each
 //! format has a stereo sidechain input whose sound it adds to its output, and a second output
 //! pair that plays its input untouched. Its main bus can be as wide as [`WIDEST`]; as CLAP and
-//! VST3 a second plugin, Test Gain Stereo, offers only stereo.
+//! VST3 a second plugin, Test Gain Stereo, offers only stereo, and as CLAP a third, Test Gain
+//! Late, holds its stereo output back a millisecond at the rate it runs at and reports that as
+//! its latency.
 
 mod clap;
 mod vst2;

@@ -1877,11 +1877,12 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
 
 /// Copy the engine's levels into `to`, keeping its room for the tracks.
 fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
-    let daw_engine::Feed { generation, pos, playing, tracks, master, load, previewing, misses, pre, power, frames } = from;
+    let daw_engine::Feed { generation, pos, playing, tracks, master, master_wide, master_channels, load, previewing, misses, pre, power, frames } = from;
     to.tracks.clone_from(tracks);
     to.pre.clone_from(pre);
     to.power.clone_from(power);
     to.frames = *frames;
+    (to.master_wide, to.master_channels) = (*master_wide, *master_channels);
     (to.generation, to.pos, to.playing, to.master, to.load, to.previewing, to.misses) = (*generation, *pos, *playing, *master, *load, *previewing, *misses);
 }
 

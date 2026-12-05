@@ -21,9 +21,27 @@ pub struct Cue {
     pub name: String,
 }
 
+/// The speakers a file of `channels` channels feeds, as WAVEFORMATEXTENSIBLE's channel mask
+/// gives them: the layouts FLAC and Windows assume for 1 to 8 channels (quad, 5.0, 5.1, 6.1
+/// and 7.1 among them), and none for other counts, whose channels are played as they come.
+pub fn speaker_mask(channels: u16) -> u32 {
+    match channels {
+        1 => 0x4,
+        2 => 0x3,
+        3 => 0x7,
+        4 => 0x33,
+        5 => 0x37,
+        6 => 0x3F,
+        7 => 0x70F,
+        8 => 0x63F,
+        _ => 0,
+    }
+}
+
 /// Write `interleaved` with `channels` channels to a WAV file, with `tags` by their common
 /// names as an INFO list and `cues` as cue points with labels. Integer formats are clipped
-/// to full scale.
+/// to full scale. A file of more than two channels is WAVEFORMATEXTENSIBLE with the speakers
+/// [`speaker_mask`] gives.
 pub fn write_wav_with(path: &Path, rate: u32, interleaved: &[f32], channels: u16, format: WavFormat, tags: &[(&str, String)], cues: &[Cue]) -> Result<(), MediaError> {
     let (bits, sample_format) = match format {
         WavFormat::Float32 => (32, hound::SampleFormat::Float),
@@ -44,6 +62,7 @@ pub fn write_wav_with(path: &Path, rate: u32, interleaved: &[f32], channels: u16
         }
     }
     w.finalize().map_err(err)?;
+    set_mask(path, speaker_mask(channels.max(1)))?;
     let extra = chunks(tags, cues);
     if extra.is_empty() {
         return Ok(());
@@ -54,6 +73,20 @@ pub fn write_wav_with(path: &Path, rate: u32, interleaved: &[f32], channels: u16
     f.write_all(&extra)?;
     f.seek(SeekFrom::Start(4))?;
     f.write_all(&((end + extra.len() as u64 - 8) as u32).to_le_bytes())?;
+    Ok(())
+}
+
+/// Put `mask` in a WAVEFORMATEXTENSIBLE file's format chunk, which hound fills with the first
+/// speakers in order whatever the layout. Other files are left alone.
+fn set_mask(path: &Path, mask: u32) -> Result<(), MediaError> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let mut head = [0u8; 44];
+    if f.read_exact(&mut head).is_err() || &head[12..16] != b"fmt " || head[20..22] != [0xFE, 0xFF] {
+        return Ok(());
+    }
+    f.seek(SeekFrom::Start(40))?;
+    f.write_all(&mask.to_le_bytes())?;
     Ok(())
 }
 
@@ -134,5 +167,27 @@ mod tests {
         let back = crate::decode(&path, 48_000).unwrap();
         assert_eq!(back.frames(), 4800);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_wide_file_names_its_speakers() {
+        for (channels, format, mask) in [(6, WavFormat::Int24, 0x3F), (4, WavFormat::Float32, 0x33), (8, WavFormat::Int16, 0x63F), (10, WavFormat::Int24, 0)] {
+            let path = std::env::temp_dir().join(format!("daw-wav-mask-{channels}-{}.wav", std::process::id()));
+            let data: Vec<f32> = (0..480 * channels).map(|i| ((i % channels) as f32 + 1.0) * 0.05).collect();
+            write_wav_with(&path, 48_000, &data, channels as u16, format, &[("title", "Wide".into())], &[]).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(bytes[20..22], [0xFE, 0xFF], "{channels} channels are WAVEFORMATEXTENSIBLE");
+            assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]) as usize, channels);
+            assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), mask, "{channels} channels");
+            let mut r = hound::WavReader::open(&path).unwrap();
+            assert_eq!(r.spec().channels as usize, channels);
+            let full = (1i64 << (r.spec().bits_per_sample - 1)) as f32;
+            let firsts: Vec<f32> = match format {
+                WavFormat::Float32 => r.samples::<f32>().take(channels).map(Result::unwrap).collect(),
+                _ => r.samples::<i32>().take(channels).map(|s| s.unwrap() as f32 / full).collect(),
+            };
+            assert!(firsts.iter().enumerate().all(|(c, v)| (v - (c as f32 + 1.0) * 0.05).abs() < 1e-3), "{channels} channels keep their order: {firsts:?}");
+            let _ = std::fs::remove_file(&path);
+        }
     }
 }

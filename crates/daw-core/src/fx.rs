@@ -768,7 +768,7 @@ impl MbSlope {
 
 /// How many times faster than the sample rate an effect works, to catch what lies between and
 /// keep what it adds above the top from folding back down.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Oversampling {
     #[default]
@@ -796,6 +796,23 @@ impl Oversampling {
             Oversampling::X16 => "16x oversampling",
             Oversampling::X32 => "32x oversampling",
         }
+    }
+
+    /// The factor alone, as a slot shows it: "2x", or "Off".
+    pub const fn short(self) -> &'static str {
+        match self {
+            Oversampling::Off => "Off",
+            Oversampling::X2 => "2x",
+            Oversampling::X4 => "4x",
+            Oversampling::X8 => "8x",
+            Oversampling::X16 => "16x",
+            Oversampling::X32 => "32x",
+        }
+    }
+
+    /// The setting for `shift` doublings, as REAPER saves its FX oversampling: 0 is off.
+    pub fn from_shift(shift: i64) -> Oversampling {
+        Oversampling::ALL[shift.clamp(0, 5) as usize]
     }
 }
 

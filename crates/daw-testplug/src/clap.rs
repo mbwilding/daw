@@ -3,6 +3,7 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::configurable_audio_ports::*;
+use clap_sys::ext::latency::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::state::*;
@@ -35,6 +36,10 @@ static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
 
 static STEREO: clap_plugin_descriptor = clap_plugin_descriptor { id: c"rs.daw.test-gain-stereo".as_ptr(), name: c"Test Gain Stereo".as_ptr(), ..DESCRIPTOR };
 
+/// A stereo sibling that holds its output back a millisecond at the rate it's started at, and
+/// says so as its latency, for tests of the rate a plugin runs at and delay compensation.
+static LATE: clap_plugin_descriptor = clap_plugin_descriptor { id: c"rs.daw.test-gain-late".as_ptr(), name: c"Test Gain Late".as_ptr(), ..DESCRIPTOR };
+
 #[repr(C)]
 struct Plugin {
     raw: clap_plugin,
@@ -42,7 +47,14 @@ struct Plugin {
     /// Whether its main ports can be made wider than stereo, and how wide they are.
     wide: bool,
     width: AtomicU32,
+    /// Holds its output back by `lag` frames, a millisecond at its rate, when it's the late one.
+    late: bool,
+    lag: AtomicU32,
+    line: std::cell::UnsafeCell<(Vec<f32>, usize)>,
 }
+
+// SAFETY: the delay line is only touched on the audio thread, or while the plugin is inactive.
+unsafe impl Sync for Plugin {}
 
 fn this<'a>(p: *const clap_plugin) -> &'a Plugin {
     unsafe { &*((*p).plugin_data as *const Plugin) }
@@ -54,7 +66,13 @@ unsafe extern "C" fn init(_: *const clap_plugin) -> bool {
 unsafe extern "C" fn destroy(p: *const clap_plugin) {
     drop(unsafe { Box::from_raw((*p).plugin_data as *mut Plugin) });
 }
-unsafe extern "C" fn activate(_: *const clap_plugin, _: f64, _: u32, _: u32) -> bool {
+unsafe extern "C" fn activate(p: *const clap_plugin, rate: f64, _: u32, _: u32) -> bool {
+    let p = this(p);
+    if p.late {
+        let lag = (rate / 1000.0).round().max(1.0) as u32;
+        p.lag.store(lag, Ordering::Relaxed);
+        unsafe { *p.line.get() = (vec![0.0; lag as usize * crate::WIDEST], 0) };
+    }
     true
 }
 unsafe extern "C" fn deactivate(_: *const clap_plugin) {}
@@ -122,6 +140,9 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let g = s.factor();
     let lift = s.tuning() as f32 * 0.01;
     let n = pr.frames_count as usize;
+    let me = this(p);
+    let lag = if me.late { me.lag.load(Ordering::Relaxed) as usize } else { 0 };
+    let line = unsafe { &mut *me.line.get() };
     let mut held = [0i32; 2];
     unsafe {
         let (i, o) = (&*pr.audio_inputs, &*pr.audio_outputs);
@@ -155,7 +176,16 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
                 next += 1;
             }
             held[c.min(1)] = h;
+            if lag > 0 && c < crate::WIDEST {
+                for (f, d) in dst.iter_mut().enumerate() {
+                    let k = ((line.1 + f) % lag) * crate::WIDEST + c;
+                    *d = std::mem::replace(&mut line.0[k], *d);
+                }
+            }
         }
+    }
+    if lag > 0 {
+        line.1 = (line.1 + n) % lag;
     }
     s.held.store(held[0], std::sync::atomic::Ordering::Relaxed);
     CLAP_PROCESS_CONTINUE
@@ -285,6 +315,11 @@ unsafe extern "C" fn note_port_get(_: *const clap_plugin, index: u32, is_input: 
 }
 static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports { count: Some(note_ports_count), get: Some(note_port_get) };
 
+unsafe extern "C" fn latency_get(p: *const clap_plugin) -> u32 {
+    this(p).lag.load(Ordering::Relaxed)
+}
+static LATENCY: clap_plugin_latency = clap_plugin_latency { get: Some(latency_get) };
+
 unsafe extern "C" fn extension(p: *const clap_plugin, id: *const c_char) -> *const c_void {
     let id = unsafe { CStr::from_ptr(id) };
     if id == CLAP_EXT_CONFIGURABLE_AUDIO_PORTS && this(p).wide {
@@ -297,6 +332,8 @@ unsafe extern "C" fn extension(p: *const clap_plugin, id: *const c_char) -> *con
         &PORTS as *const _ as _
     } else if id == CLAP_EXT_NOTE_PORTS {
         &NOTE_PORTS as *const _ as _
+    } else if id == CLAP_EXT_LATENCY && this(p).late {
+        &LATENCY as *const _ as _
     } else {
         std::ptr::null()
     }
@@ -304,21 +341,25 @@ unsafe extern "C" fn extension(p: *const clap_plugin, id: *const c_char) -> *con
 unsafe extern "C" fn on_main_thread(_: *const clap_plugin) {}
 
 unsafe extern "C" fn count(_: *const clap_plugin_factory) -> u32 {
-    2
+    3
 }
 unsafe extern "C" fn descriptor(_: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
     match i {
         0 => &DESCRIPTOR,
         1 => &STEREO,
+        2 => &LATE,
         _ => std::ptr::null(),
     }
 }
 unsafe extern "C" fn create(_: *const clap_plugin_factory, _: *const clap_host, id: *const c_char) -> *const clap_plugin {
     let id = unsafe { CStr::from_ptr(id) };
-    let Some(desc) = [&DESCRIPTOR, &STEREO].into_iter().find(|d| unsafe { CStr::from_ptr(d.id) } == id) else { return std::ptr::null() };
+    let Some(desc) = [&DESCRIPTOR, &STEREO, &LATE].into_iter().find(|d| unsafe { CStr::from_ptr(d.id) } == id) else { return std::ptr::null() };
     let p = Box::into_raw(Box::new(Plugin {
         wide: std::ptr::eq(desc, &DESCRIPTOR),
         width: AtomicU32::new(2),
+        late: std::ptr::eq(desc, &LATE),
+        lag: AtomicU32::new(0),
+        line: std::cell::UnsafeCell::new((Vec::new(), 0)),
         raw: clap_plugin {
             desc,
             plugin_data: std::ptr::null_mut(),

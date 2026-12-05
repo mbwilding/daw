@@ -84,6 +84,9 @@ pub enum Garbage {
     Reamp(#[allow(dead_code)] Box<crate::reamp::Out>),
 }
 
+/// The most channels the master carries.
+pub const MASTER_CHANNELS: usize = daw_core::chans::MAX_CHANNELS as usize;
+
 /// What the audio thread reports to the UI. Peaks are the maximum since the UI last read.
 #[derive(Clone, Debug)]
 pub struct Feed {
@@ -92,6 +95,9 @@ pub struct Feed {
     pub playing: bool,
     pub tracks: Vec<[f32; 2]>,
     pub master: [f32; 2],
+    /// The master's peak on each of its channels, as many as `master_channels`.
+    pub master_wide: [f32; MASTER_CHANNELS],
+    pub master_channels: usize,
     pub load: f32,
     pub previewing: bool,
     /// Blocks where a streamed page wasn't loaded in time, since the engine started.
@@ -106,7 +112,7 @@ pub struct Feed {
 
 impl Default for Feed {
     fn default() -> Self {
-        Self { generation: 0, pos: 0, playing: false, tracks: vec![[0.0; 2]; MAX_TRACKS], master: [0.0; 2], load: 0.0, previewing: false, misses: 0, pre: vec![[0.0; 2]; MAX_TRACKS], power: vec![[0.0; 4]; MAX_TRACKS], frames: 0 }
+        Self { generation: 0, pos: 0, playing: false, tracks: vec![[0.0; 2]; MAX_TRACKS], master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, previewing: false, misses: 0, pre: vec![[0.0; 2]; MAX_TRACKS], power: vec![[0.0; 4]; MAX_TRACKS], frames: 0 }
     }
 }
 
@@ -354,7 +360,7 @@ type Sent<'a> = Option<(&'a mut Vec<daw_host::Event>, &'a mut Vec<u8>)>;
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 /// Returns whether a plugin in it passed MIDI on, which `sent` then holds.
 #[allow(clippy::too_many_arguments)]
-fn run_chain((chain, wet): (&mut [(usize, crate::graph::Stage)], &[f32]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
+fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], &mut [Option<Box<crate::over::Over>>]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -367,7 +373,7 @@ fn run_chain((chain, wet): (&mut [(usize, crate::graph::Stage)], &[f32]), mut fl
         let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         shared.flow_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
     }
-    for (i, ((k, stage), spent)) in chain.iter_mut().zip(spent).enumerate() {
+    for (i, (((k, stage), spent), over)) in chain.iter_mut().zip(spent).zip(overs.iter_mut()).enumerate() {
         if let Some(f) = flow.as_deref_mut() {
             f.gather(Some(i), buf, own);
         }
@@ -403,48 +409,51 @@ fn run_chain((chain, wet): (&mut [(usize, crate::graph::Stage)], &[f32]), mut fl
             }
         }
         let began = Instant::now();
-        let mut meters = None;
-        let mut power = None;
+        let meters;
+        let power;
         let share = wet.get(i).copied().unwrap_or(1.0);
         let mut dry = [0.0f32; crate::graph::MAX_BLOCK * 2];
         let n = buf.len().min(dry.len());
         if share < 1.0 {
             dry[..n].copy_from_slice(&buf[..n]);
         }
-        let fx = match stage {
-            crate::graph::Stage::Builtin(fx) => {
-                fx.run_block(buf, key, events.iter().map(|e| (e.frame, e.data)), ctx);
-                Some(fx)
+        if !runs {
+            break 'stage;
+        }
+        let over = over.as_deref_mut();
+        let factor = over.as_ref().map_or(1, |o| o.factor());
+        match over {
+            Some(o) => {
+                let h = o.up(buf, own, key, events);
+                let from = h.key.map_or(daw_host::Key::None, daw_host::Key::Stereo);
+                (meters, power) = play(stage, (h.buf, h.pairs), (h.key, from), (h.events, sysex), (ctx, transport));
+                o.down(buf, own);
+                if let crate::graph::Stage::Plugin { run: Some(p), .. } = stage {
+                    for e in 0..p.extra_pairs() {
+                        if let Some(src) = p.extra(e) {
+                            o.lower_extra(e, src, buf.len() / 2);
+                        }
+                    }
+                }
             }
-            crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
-                p.set_transport(transport);
-                p.process_with_sysex(buf, own, events, sysex, from.unwrap_or(daw_host::Key::None));
+            None if matches!(stage, crate::graph::Stage::Plugin { .. }) => (meters, power) = play(stage, (buf, own), (None, from.unwrap_or(daw_host::Key::None)), (events, sysex), (ctx, transport)),
+            None => (meters, power) = play(stage, (buf, &mut [] as &mut [crate::graph::Buffer]), (key, daw_host::Key::None), (events, sysex), (ctx, transport)),
+        }
+        let fx = match stage {
+            crate::graph::Stage::Builtin(fx) => Some(fx),
+            crate::graph::Stage::Plugin { run: Some(p), .. } => {
                 let p: &daw_host::Processor = p;
                 if let Some(out) = p.midi_out() {
-                    let n = out.len().min(PASSED_MIDI);
-                    passed[..n].copy_from_slice(&out[..n]);
-                    passed_len = Some(n);
+                    let m = out.len().min(PASSED_MIDI);
+                    for (d, e) in passed[..m].iter_mut().zip(out) {
+                        *d = daw_host::Event { frame: e.frame / factor as u32, data: e.data };
+                    }
+                    passed_len = Some(m);
                     sysex = p.sysex_out();
                 }
                 None
             }
-            crate::graph::Stage::Instrument(v) => {
-                v.set_transport(ctx);
-                let mut at = 0;
-                for e in events {
-                    let k = (e.frame as usize * 2).min(buf.len());
-                    if k > at {
-                        v.render(&mut buf[at..k]);
-                        at = k;
-                    }
-                    v.message(e.data);
-                }
-                v.render(&mut buf[at..]);
-                meters = v.take_meters();
-                power = v.take_power();
-                None
-            }
-            crate::graph::Stage::Plugin { .. } => break 'stage,
+            _ => None,
         };
         if share < 1.0 {
             for (s, d) in buf[..n].iter_mut().zip(&dry[..n]) {
@@ -513,6 +522,40 @@ fn run_chain((chain, wet): (&mut [(usize, crate::graph::Stage)], &[f32]), mut fl
     bytes.clear();
     bytes.extend_from_slice(&sysex[..sysex.len().min(bytes.capacity())]);
     true
+}
+
+/// What an instrument measured over a block: its mixer's meters and power.
+type Measures = (Option<[[f32; 2]; daw_core::synthesiser::STRIPS]>, Option<[[f32; 2]; daw_core::synthesiser::STRIPS]>);
+
+/// Run one stage over a block in place: pair 1/2 in `buf` and the pairs past it in `pairs`,
+/// the key as a slice for a built-in and as a plugin takes it, and the block's MIDI.
+fn play<P: AsMut<[f32]> + AsRef<[f32]>>(stage: &mut crate::graph::Stage, (buf, pairs): (&mut [f32], &mut [P]), (key, from): (Option<&[f32]>, daw_host::Key), (events, sysex): (&[daw_host::Event], &[u8]), (ctx, transport): (daw_dsp::modulate::Ctx, &daw_host::Transport)) -> Measures {
+    match stage {
+        crate::graph::Stage::Builtin(fx) => {
+            fx.run_block(buf, key, events.iter().map(|e| (e.frame, e.data)), ctx);
+            (None, None)
+        }
+        crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
+            p.set_transport(transport);
+            p.process_with_sysex(buf, pairs, events, sysex, from);
+            (None, None)
+        }
+        crate::graph::Stage::Instrument(v) => {
+            v.set_transport(ctx);
+            let mut at = 0;
+            for e in events {
+                let k = (e.frame as usize * 2).min(buf.len());
+                if k > at {
+                    v.render(&mut buf[at..k]);
+                    at = k;
+                }
+                v.message(e.data);
+            }
+            v.render(&mut buf[at..]);
+            (v.take_meters(), v.take_power())
+        }
+        crate::graph::Stage::Plugin { .. } => (None, None),
+    }
 }
 
 /// Send a block of the watched effect's signal to the analyser, tagged with what it is.
@@ -697,6 +740,10 @@ pub struct Processor {
     power: Vec<[f32; 4]>,
     power_frames: u32,
     master_peak: [f32; 2],
+    /// The master's peak on every channel it carries.
+    master_wide: [f32; MASTER_CHANNELS],
+    /// The master's pairs past 1/2 through the block, after its fader.
+    wide: Box<[[f32; MAX_BLOCK * 2]; MASTER_CHANNELS / 2 - 1]>,
     load: f32,
     was_active: bool,
     fade: f32,
@@ -762,6 +809,8 @@ impl Processor {
             power: vec![[0.0; 4]; MAX_TRACKS],
             power_frames: 0,
             master_peak: [0.0; 2],
+            master_wide: [0.0; MASTER_CHANNELS],
+            wide: Box::new([[0.0; MAX_BLOCK * 2]; MASTER_CHANNELS / 2 - 1]),
             load: 0.0,
             was_active: true,
             fade: (0.003 * sample_rate).max(1.0),
@@ -965,6 +1014,7 @@ impl Processor {
             self.power[..count].iter_mut().for_each(|p| *p = [0.0; 4]);
             self.power_frames = 0;
             self.master_peak = [0.0; 2];
+            self.master_wide = [0.0; MASTER_CHANNELS];
         } else if self.power_frames > POWER_SPAN {
             self.power.iter_mut().flatten().for_each(|p| *p *= 0.5);
             self.power_frames /= 2;
@@ -990,11 +1040,14 @@ impl Processor {
             let pairs = (channels / 2).clamp(1, crate::graph::OUT_PAIRS);
             let outs = self.graph.master_outs;
             for (i, frame) in dst.chunks_exact_mut(channels).enumerate() {
-                let m = [self.mix[i * 2], self.mix[i * 2 + 1]];
                 let pair = |k: usize| {
                     let d = &self.direct[k];
+                    let src = |p: usize| if p == 0 { &self.mix } else { &self.wide[p - 1] };
                     match outs[k] {
-                        Some(g) => [m[0] * g[0] + d[i * 2], m[1] * g[1] + d[i * 2 + 1]],
+                        Some((g, from)) => {
+                            let m = src(from);
+                            [m[i * 2] * g[0] + d[i * 2], m[i * 2 + 1] * g[1] + d[i * 2 + 1]]
+                        }
                         None => [d[i * 2], d[i * 2 + 1]],
                     }
                 };
@@ -1046,7 +1099,7 @@ impl Processor {
         self.stretch.set_transpose_factor(pitch, None);
         self.stretch.process(&self.mix[..m * 2], &mut self.stretched[..n * 2]);
         self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
-        for d in self.direct.iter_mut() {
+        for d in self.direct.iter_mut().chain(self.wide.iter_mut()) {
             squeeze(d, m, n);
         }
     }
@@ -1065,10 +1118,10 @@ impl Processor {
                 Ok(Command::Graph(mut graph)) => {
                     for node in graph.nodes.iter_mut() {
                         let Some(old) = node.prev.and_then(|k| self.graph.nodes.get_mut(k)).filter(|o| o.track == node.track) else { continue };
-                        crate::graph::adopt_chain(&mut node.fx, &mut old.fx);
+                        crate::graph::adopt_chain((&mut node.fx, &mut node.over), (&mut old.fx, &mut old.over));
                         crate::stretch::adopt(&mut node.items, &mut old.items);
                     }
-                    crate::graph::adopt_chain(&mut graph.master_fx, &mut self.graph.master_fx);
+                    crate::graph::adopt_chain((&mut graph.master_fx, &mut graph.master_over), (&mut self.graph.master_fx, &mut self.graph.master_over));
                     graph.adopt_plugins(&mut self.graph);
                     let old = std::mem::replace(&mut self.graph, graph);
                     self.discard(Garbage::Graph(old));
@@ -1172,7 +1225,7 @@ impl Processor {
             return;
         }
         let g = &mut *self.graph;
-        for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())) {
+        for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())).chain(g.master_extra.iter_mut()) {
             buf[..n * 2].fill(0.0);
         }
         if g.monitoring && self.in_ch > 0 {
@@ -1245,7 +1298,7 @@ impl Processor {
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
                     let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-                    node.passes_midi = run_chain((&mut node.fx, &node.wet), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport), watch, code, (out, other), shared, &cells[1..], sent);
+                    node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over), node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx, transport), watch, code, (out, other), shared, &cells[1..], sent);
                     node.events.clear();
                     cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
@@ -1265,8 +1318,15 @@ impl Processor {
                     }
                 }
                 for o in &node.outs {
-                    let Some((_, crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. })) = node.fx.iter().find(|(k, _)| *k == o.stage) else { continue };
-                    let Some(src) = p.extra(o.pair) else { continue };
+                    let Some(at) = node.fx.iter().position(|(k, _)| *k == o.stage) else { continue };
+                    let (_, crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. }) = &node.fx[at] else { continue };
+                    let lowered = node.over.get(at).and_then(|v| v.as_deref());
+                    let Some(src) = (match lowered {
+                        Some(v) => v.extra(o.pair),
+                        None => p.extra(o.pair),
+                    }) else {
+                        continue;
+                    };
                     add_into(&mut g.buffers[o.to][..n * 2], src);
                 }
                 send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFader, n, (t0, t1));
@@ -1310,7 +1370,14 @@ impl Processor {
                 if node.to_master
                     && let Some(src) = chan((&g.buffers, &g.extra), slot, up)
                 {
-                    add_into(mix, &src[..n * 2]);
+                    match into {
+                        0 => add_into(mix, &src[..n * 2]),
+                        p => {
+                            if let Some(dst) = g.master_extra.get_mut(p - 1) {
+                                add_into(&mut dst[..n * 2], &src[..n * 2]);
+                            }
+                        }
+                    }
                 }
                 for &(k, gain, from) in &node.hw {
                     let Some(src) = chan((&g.buffers, &g.extra), slot, from) else { continue };
@@ -1325,7 +1392,7 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        run_chain((&mut g.master_fx, &g.master_wet), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut [])), (&[], ctx, transport), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
+        run_chain((&mut g.master_fx, &g.master_wet, &mut g.master_over), g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut g.master_extra)), (&[], ctx, transport), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..], None);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let clock = self.clock + offset as i64;
         for node in &g.nodes {
@@ -1368,10 +1435,16 @@ impl Processor {
             }
         }
         self.power_frames += n as u32;
-        if g.master_auto.is_empty() {
-            through(mix, &g.master, &g.master);
-        } else {
-            through(mix, &g.master_stage.gains_at(&g.master_auto, t0), &g.master_stage.gains_at(&g.master_auto, t1));
+        let (m0, m1) = if g.master_auto.is_empty() { (g.master, g.master) } else { (g.master_stage.gains_at(&g.master_auto, t0), g.master_stage.gains_at(&g.master_auto, t1)) };
+        through(mix, &m0, &m1);
+        for (p, e) in g.master_extra.iter_mut().enumerate() {
+            let m = through(&mut e[..n * 2], &m0, &m1);
+            let peaks = &mut self.master_wide[2 * p + 2..2 * p + 4];
+            peaks[0] = peaks[0].max(m.post[0]);
+            peaks[1] = peaks[1].max(m.post[1]);
+            if let Some(w) = self.wide.get_mut(p) {
+                w[offset * 2..(offset + n) * 2].copy_from_slice(&e[..n * 2]);
+            }
         }
         let at = self.preview_at;
         let audition = self.preview.as_ref().map_or(0, |c| n.min(c.frames().saturating_sub(at)));
@@ -1396,6 +1469,7 @@ impl Processor {
             self.master_peak[0] = self.master_peak[0].max(frame[0].abs());
             self.master_peak[1] = self.master_peak[1].max(frame[1].abs());
         }
+        self.master_wide[..2].copy_from_slice(&self.master_peak);
         crate::record::push(&mut self.taps, mix.len() & !1, mix.iter().copied());
         self.click.add(&g.click, &triggers, mix);
         if self.playing {
@@ -1431,6 +1505,8 @@ impl Processor {
         feed.power[..count].copy_from_slice(&self.power[..count]);
         feed.frames = self.power_frames;
         feed.master = self.master_peak;
+        feed.master_wide = self.master_wide;
+        feed.master_channels = 2 + 2 * self.graph.master_extra.len();
         feed.load = self.load;
         feed.previewing = self.preview.is_some();
         feed.misses = self.misses + self.shared.starved.load(Ordering::Relaxed);

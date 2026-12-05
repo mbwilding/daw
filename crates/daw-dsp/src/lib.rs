@@ -22,7 +22,7 @@ pub mod modulate;
 mod motion;
 mod multiband;
 pub mod nam;
-mod oversample;
+pub mod oversample;
 mod saturate;
 mod satvoice;
 pub mod resample;

@@ -166,9 +166,12 @@ pub enum Edit {
     MasterShowAutomation { on: bool },
     /// How many channels a track carries: even, from 2 to 16. Routes to pairs past it go quiet.
     Channels { id: TrackId, channels: u8 },
-    /// The pair a track plays into its folder from, and the folder's pair it lands on. Either
-    /// past what its track carries raises that track's channels.
+    /// The pair a track plays into its folder from, and the folder's pair it lands on (the
+    /// master's, for a track with no folder). Either past what its track carries raises that
+    /// track's channels, or the master's.
     ParentChannels { id: TrackId, chans: crate::chans::Chans },
+    /// How many channels the master carries: even, from 2 to 16, as REAPER's `MASTER_NCH`.
+    MasterChannels { channels: u8 },
     /// Seconds a track's items and MIDI play early (below 0) or late.
     PlayOffset { id: TrackId, secs: f64 },
     /// The notes kept with a track.
@@ -269,6 +272,7 @@ impl Edit {
             | Edit::MasterAutoMode { .. }
             | Edit::Channels { .. }
             | Edit::ParentChannels { .. }
+            | Edit::MasterChannels { .. }
             | Edit::PlayOffset { .. }
             | Edit::TrackNotes { .. }
             | Edit::ProjectNotes { .. }
@@ -886,8 +890,9 @@ impl Edit {
                 let parent = p.track(id).ok_or(EditError::NoTrack(id))?.parent;
                 let mut raised = Vec::new();
                 raise(p, id, chans.from, &mut raised);
-                if let Some(f) = parent {
-                    raise(p, f, chans.to, &mut raised);
+                match parent {
+                    Some(f) => raise(p, f, chans.to, &mut raised),
+                    None => raise_master(p, chans.to, &mut raised),
                 }
                 with_raised(swap(p, id, |t| &mut t.parent_chans, chans, |id, chans| Edit::ParentChannels { id, chans })?, raised)
             }
@@ -999,6 +1004,7 @@ impl Edit {
             Edit::MasterMono { mode } => Edit::MasterMono { mode: std::mem::replace(&mut p.master.mono, mode) },
             Edit::MasterPolarity { on } => Edit::MasterPolarity { on: std::mem::replace(&mut p.master.polarity, on) },
             Edit::MasterAutoMode { mode } => Edit::MasterAutoMode { mode: std::mem::replace(&mut p.master.auto_mode, mode) },
+            Edit::MasterChannels { channels } => Edit::MasterChannels { channels: std::mem::replace(&mut p.master.channels, crate::chans::clamp_channels(channels)) },
             Edit::MasterShowAutomation { on } => Edit::MasterShowAutomation { on: std::mem::replace(&mut p.master.show_automation, on) },
             Edit::ShowAutomation { id, on } => swap(p, id, |t| &mut t.show_automation, on, |id, on| Edit::ShowAutomation { id, on })?,
             Edit::Tempo { bpm } => {
@@ -1270,6 +1276,15 @@ fn raise(p: &mut Project, id: TrackId, pair: u8, undo: &mut Vec<Edit>) {
     }
 }
 
+/// Give the master channels enough for `pair`, noting how to take it back.
+fn raise_master(p: &mut Project, pair: u8, undo: &mut Vec<Edit>) {
+    let need = crate::chans::channels_for(pair);
+    if p.master.channels < need {
+        undo.push(Edit::MasterChannels { channels: p.master.channels });
+        p.master.channels = need;
+    }
+}
+
 /// `inverse`, followed by taking back any channels a route raised.
 fn with_raised(inverse: Edit, mut raised: Vec<Edit>) -> Edit {
     if raised.is_empty() {
@@ -1503,6 +1518,14 @@ mod tests {
         assert_eq!(p.tracks[1].channels, 8, "counts are even");
         Edit::Channels { id: b, channels: 99 }.apply(&mut p).unwrap();
         assert_eq!(p.tracks[1].channels, 16);
+        let undo = Edit::ParentChannels { id: b, chans: Chans { from: 0, to: 2 } }.apply(&mut p).unwrap();
+        assert_eq!(p.master.channels, 6, "a top level track landing on 5/6 raises the master");
+        undo.apply(&mut p).unwrap();
+        assert_eq!(p.master.channels, 2);
+        let undo = Edit::MasterChannels { channels: 9 }.apply(&mut p).unwrap();
+        assert_eq!(p.master.channels, 10, "counts are even");
+        undo.apply(&mut p).unwrap();
+        assert_eq!(p.master.channels, 2);
     }
 
     #[test]

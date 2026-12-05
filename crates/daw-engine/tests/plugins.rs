@@ -278,6 +278,9 @@ fn a_track_plays_a_plugins_second_output_pair() {
     let out = daw_engine::render(&project, 48_000, &catalog, |_| Some(source.clone()), |_| {});
     let expected = 0.5 * daw_core::mix::pan_gains(0.0)[0];
     assert!((out[24_000 * 2] - quiet - expected).abs() < 0.01, "outputs 3 and 4 play on the other track: {} over {quiet}", out[24_000 * 2]);
+    project.tracks[0].fx[0].oversample = daw_core::fx::Oversampling::X4;
+    let out = daw_engine::render(&project, 48_000, &catalog, |_| Some(source.clone()), |_| {});
+    assert!((out[24_000 * 2] - quiet - expected).abs() < 0.01, "oversampled, they come back down at the project's rate: {} over {quiet}", out[24_000 * 2]);
     assert!(daw_core::Edit::PluginOut { id: from, out: Some(daw_core::PluginOut { track: to, fx: 7, pair: 1 }) }.apply(&mut project).is_err(), "no loops");
 }
 
@@ -402,4 +405,73 @@ fn a_js_effect_hears_sysex_from_the_one_before_and_the_timeline_across_a_tempo_c
     let [secs, beats] = at(&daw_engine::render(&project, 48_000, &catalog, |_| None, |_| {}), 3.0);
     assert!((secs - 0.3).abs() < 0.002, "play_position is the transport's seconds: {secs}");
     assert!((beats - 0.5).abs() < 0.002, "beat_position follows the tempo map, two beats a second and then one: {beats}");
+}
+
+/// The late test plugin: it holds its output back a millisecond at the rate it runs at.
+fn late() -> (daw_host::PluginInfo, Catalog) {
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().into_iter().find(|p| p.name == "Test Gain Late").unwrap();
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    (info, catalog)
+}
+
+#[test]
+fn an_oversampled_plugin_runs_at_the_higher_rate_and_its_delay_is_made_up_for() {
+    use daw_core::fx::Oversampling;
+    let (info, catalog) = late();
+    let rate = 48_000usize;
+    let mut wave = vec![0.0f32; rate];
+    for (i, s) in wave[..rate / 2].iter_mut().enumerate() {
+        *s = 0.5 * (i as f32 * 1000.0 * std::f32::consts::TAU / rate as f32).sin();
+    }
+    wave[rate * 3 / 4] = 1.0;
+    let clip = Arc::new(Clip::from_planes("tone.wav", rate as u32, [wave.clone(), wave.clone()]));
+    for os in [Oversampling::Off, Oversampling::X2, Oversampling::X4, Oversampling::X8, Oversampling::X16] {
+        let mut project = Project { metronome: false, ..Default::default() };
+        let mut t = project.new_track();
+        t.items.push(Item::audio("tone.wav", 0.0, 1.0));
+        let r = PluginRef::new(&info.id, &info.vendor, Some(installed()));
+        let key = r.instance;
+        t.fx.push(FxSlot { oversample: os, ..FxSlot::plugin(&info.name, PluginFormat::Clap, r) });
+        project.tracks.push(t);
+        let factor = os.factor();
+        let (mut engine, mut proc) = Engine::offline(&project, rate as u32);
+        engine.set_catalog(catalog.clone());
+        engine.sync(&project, |_| Some(clip.clone()));
+        let filters = if factor > 1 { daw_dsp::oversample::Oversampler::new(factor).latency() } else { 0 };
+        assert_eq!(engine.plugin(key).unwrap().latency() as usize, 48 * factor, "{factor}x: started at {factor} times the rate, its millisecond is {factor} times the frames");
+        assert_eq!(engine.latency(), filters + 48, "{factor}x: the filters' delay and the plugin's, at the project's rate");
+        engine.play();
+        let mut out = vec![0.0f32; 256 * 2];
+        for _ in 0..8 {
+            assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+        }
+        let rendered = daw_engine::render_range(&project, rate as u32, &catalog, |_| Some(clip.clone()), (0.0, 1.0), 0.0, |_| {});
+        let left: Vec<f32> = rendered.iter().step_by(2).copied().collect();
+        let peak = (rate * 5 / 8..rate * 7 / 8).max_by(|&a, &b| left[a].abs().total_cmp(&left[b].abs())).unwrap();
+        assert_eq!(peak, rate * 3 / 4, "{factor}x: the click lands where it is on the timeline");
+        let level = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        let (got, want) = (level(&left[rate / 8..rate * 3 / 8]), level(&wave[rate / 8..rate * 3 / 8]));
+        assert!((20.0 * (got / want).log10()).abs() < 0.05, "{factor}x: the tone keeps its level: {got} against {want}");
+    }
+}
+
+#[test]
+fn notes_reach_an_oversampled_plugin_when_they_play() {
+    use daw_core::fx::Oversampling;
+    let (info, catalog) = late();
+    let rate = 48_000usize;
+    for os in [Oversampling::Off, Oversampling::X4] {
+        let mut project = Project { metronome: false, ..Default::default() };
+        let mut t = project.new_track();
+        t.items.push(Item::midi(0.0, 2.0, vec![daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 2.0, id: 0, muted: false }]));
+        let r = PluginRef::new(&info.id, &info.vendor, Some(installed()));
+        t.fx.push(FxSlot { oversample: os, ..FxSlot::plugin(&info.name, PluginFormat::Clap, r) });
+        project.tracks.push(t);
+        let rendered = daw_engine::render_range(&project, rate as u32, &catalog, |_| None, (0.0, 1.5), 0.0, |_| {});
+        let left: Vec<f32> = rendered.iter().step_by(2).copied().collect();
+        let on = rate / 2;
+        assert!(left[on - 64].abs() < 0.02, "{os:?}: quiet before the note: {}", left[on - 64]);
+        assert!((left[on + 64] - 0.25).abs() < 0.02, "{os:?}: the note is held from where it starts: {}", left[on + 64]);
+    }
 }

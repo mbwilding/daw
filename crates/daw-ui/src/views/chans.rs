@@ -55,7 +55,7 @@ pub fn route_menu(s: &State, plug: Plug) -> PopupMenu {
             let Some(t) = p.track(id) else { return none() };
             let to = match t.parent.and_then(|f| p.track(f)) {
                 Some(f) => pairs("to-", t.parent_chans.to, f.pairs(), true),
-                None => PopupMenu::new().item(PopupItem::new("to-0", "1/2, the master's").checked(true)),
+                None => pairs("to-", t.parent_chans.to, p.master.pairs(), true),
             };
             PopupMenu::new().submenu("From", pairs("from-", t.parent_chans.from, t.pairs(), true)).submenu("To", to)
         }
@@ -109,25 +109,27 @@ pub fn route_chip(key: &str, plug: Plug, chans: Chans) -> El {
     kit::on_menu(face, key, move |s: &State| route_menu(s, plug), move |s: &mut State, p| pick_route(s, plug, p))
 }
 
-/// A chip naming the track pair a device output plays, which picks it.
-pub fn hw_from_chip(key: &str, t: &Track, pair: u16, from: u8) -> El {
-    let (id, has) = (t.id, t.pairs());
-    let face = kit::chip(key, &pair_label(from), from != 0, TEAL(), "The track's channels it plays", 44.0).role("button");
+/// A chip naming the pair of track `owner`, or the master with `None`, that a device output
+/// plays, out of the `has` it carries, which picks it.
+pub fn hw_from_chip(key: &str, owner: Option<TrackId>, has: u8, pair: u16, from: u8) -> El {
+    let face = kit::chip(key, &pair_label(from), from != 0, TEAL(), "The channels it plays", 44.0).role("button");
     kit::on_menu(face, key, move |_: &State| pairs("from-", from, has, false), move |s: &mut State, p| {
-        if let Some(e) = parse("from-", p).and_then(|v| s.hw_edit(Some(id), pair, |o| o.from = v)) {
+        if let Some(e) = parse("from-", p).and_then(|v| s.hw_edit(owner, pair, |o| o.from = v)) {
             s.edit("Output channels", e);
         }
     })
 }
 
-/// A picker of how many channels track `t` carries.
-pub fn channels_picker(key: &str, t: &Track) -> El {
-    let (id, n) = (t.id, t.channels);
-    let face = kit::chip(key, &format!("{n} ch"), n > 2, TEAL(), format!("{} carries {n} channels; choose how many", t.name), 52.0).role("button");
+/// A picker of how many channels track `owner`, or the master with `None`, carries: `n` now.
+pub fn channels_picker(key: &str, owner: Option<TrackId>, name: &str, n: u8) -> El {
+    let face = kit::chip(key, &format!("{n} ch"), n > 2, TEAL(), format!("{name} carries {n} channels; choose how many"), 52.0).role("button");
     let menu = move |_: &State| counts().fold(PopupMenu::new(), |m, c| m.item(PopupItem::new(c.to_string(), format!("{c} channels")).checked(c == n)));
     kit::on_menu(face, key, menu, move |s: &mut State, p| {
         if let Ok(channels) = p.parse() {
-            s.edit("Track channels", Edit::Channels { id, channels });
+            match owner {
+                Some(id) => s.edit("Track channels", Edit::Channels { id, channels }),
+                None => s.edit("Master channels", Edit::MasterChannels { channels }),
+            }
         }
     })
 }

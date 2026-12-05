@@ -348,7 +348,21 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         ],
         vec![
             field("Sample rate", picker("render-rate", &rate_shown, spec.rate.map_or("project".into(), |r| r.to_string()), |s, _| std::iter::once(("project".to_string(), format!("Project, {}", khz(s.project.sample_rate.unwrap_or(s.media.rate()))))).chain(RATES.iter().map(|&r| (r.to_string(), khz(r)))).collect(), |d, id| d.spec.rate = id.parse().ok())),
-            field("Channels", picker("render-channels", if spec.mono { "Mono" } else { "Stereo" }, if spec.mono { "mono".into() } else { "stereo".into() }, |_, _| vec![("stereo".into(), "Stereo".into()), ("mono".into(), "Mono".into())], |d, id| d.spec.mono = id == "mono")),
+            field("Channels", {
+                let (label, current) = match (spec.mono, spec.all_channels && s.project.master.channels > 2) {
+                    (true, _) => ("Mono".to_string(), "mono"),
+                    (false, true) => (format!("Every master channel, {}", s.project.master.channels), "all"),
+                    _ => ("Stereo".to_string(), "stereo"),
+                };
+                picker("render-channels", &label, current.into(), |s, _| {
+                    let n = s.project.master.channels;
+                    let mut options = vec![("stereo".to_string(), "Stereo".to_string()), ("mono".into(), "Mono".into())];
+                    if n > 2 {
+                        options.push(("all".into(), format!("Every master channel, {n}")));
+                    }
+                    options
+                }, |d, id| (d.spec.mono, d.spec.all_channels) = (id == "mono", id == "all"))
+            }),
             field("Fade in", picker("render-fade-in", &secs(spec.fade_in), spec.fade_in.to_string(), fades, |d, id| d.spec.fade_in = id.parse().unwrap_or(0.0))),
             field("Fade out", picker("render-fade-out", &secs(spec.fade_out), spec.fade_out.to_string(), fades, |d, id| d.spec.fade_out = id.parse().unwrap_or(0.0))),
         ],

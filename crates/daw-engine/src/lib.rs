@@ -9,6 +9,7 @@ mod flow;
 mod graph;
 mod instrument;
 mod midi_out;
+mod over;
 pub mod models;
 mod perf;
 mod pool;
@@ -24,12 +25,12 @@ mod strip_tests;
 pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
-pub use processor::{FLOW_SLOTS, MAX_RATE, MIN_RATE};
+pub use processor::{FLOW_SLOTS, MASTER_CHANNELS, MAX_RATE, MIN_RATE};
 pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
 pub use processor::{Captured, Feed, Lead, LiveMidi, Processor};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
-pub use render::{TAIL_SECS, clips, interleaved_clip, needs_render, render, render_range, render_stems, subproject};
+pub use render::{TAIL_SECS, clips, interleaved_clip, needs_render, render, render_master, render_range, render_stems, subproject};
 pub use daw_host;
 
 use daw_core::{Project, TrackId};
@@ -94,9 +95,9 @@ pub struct Engine {
     places: graph::Places,
     /// Plugins changed since their settings were last written to the project.
     stale: HashSet<u64>,
-    /// Plugins whose track's channels changed, by the channels to start them again for once
-    /// their old processor has been dropped.
-    renegotiate: HashMap<u64, usize>,
+    /// Plugins whose track's channels or oversampling changed, by the channels and the
+    /// multiple of the rate to start them again at once their old processor has been dropped.
+    renegotiate: HashMap<u64, (usize, usize)>,
     plugins_changed: bool,
     /// Each modulated plugin parameter's audio follower, by instance and parameter: its value
     /// and when it was last moved.
@@ -123,7 +124,8 @@ fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &d
 
 const CRASHED: &str = "It stopped in its own process; its sound is passed by until it starts again.";
 
-/// Load a slot's plugin, bring back its saved settings and start it for a track of `channels`.
+/// Load a slot's plugin, bring back its saved settings and start it for a track of `channels`,
+/// at the multiple of `rate` the slot oversamples by.
 fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, channels): (f64, usize), offline: bool) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
     let r = slot.plugin.as_ref().ok_or("not a plugin")?;
     if !daw_host::supports(slot.format) {
@@ -132,13 +134,14 @@ fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, cha
     let info = catalog.resolve(slot.format, r).ok_or_else(|| format!("{} isn't installed", slot.name))?;
     let mut p = if r.sandboxed { daw_host::load_sandboxed(&info) } else { daw_host::load(&info) }.map_err(|e| e.0)?;
     p.restore(r).map_err(|e| e.0)?;
-    let run = restart(&mut p, (rate, channels), offline)?;
+    let run = restart(&mut p, (rate, channels, slot.oversample_factor()), offline)?;
     Ok((p, run))
 }
 
-/// Start a loaded plugin for a track of `channels`.
-fn restart(p: &mut daw_host::Plugin, (rate, channels): (f64, usize), offline: bool) -> Result<daw_host::Processor, String> {
-    let mut run = p.activate(rate, graph::MAX_BLOCK as u32, channels).map_err(|e| e.0)?;
+/// Start a loaded plugin for a track of `channels`, at `factor` times `rate` with blocks as
+/// many times longer.
+fn restart(p: &mut daw_host::Plugin, (rate, channels, factor): (f64, usize, usize), offline: bool) -> Result<daw_host::Processor, String> {
+    let mut run = p.activate(rate * factor as f64, (graph::MAX_BLOCK * factor) as u32, channels).map_err(|e| e.0)?;
     if offline {
         run.set_patience(std::time::Duration::from_secs(30));
     }
@@ -388,8 +391,10 @@ impl Engine {
                 {
                     p.follow(r);
                 }
-                if renegotiate.get(&key).copied().unwrap_or(p.channels()) != channels {
-                    renegotiate.insert(key, channels);
+                let want = (channels, slot.oversample_factor());
+                let running = (p.channels(), (p.rate() / rate).round() as usize);
+                if renegotiate.get(&key).copied().unwrap_or(running) != want {
+                    renegotiate.insert(key, want);
                 }
                 return Some(None);
             }
@@ -405,6 +410,7 @@ impl Engine {
             }
         });
         g.click = graph::ClickSpec::new(&self.metronome, rate, &clips);
+        graph::extra_outs(&mut g, &|key| hosted.get(&key).map_or(0, |p| p.extra_pairs()));
         let mut latency = |stage: &graph::Stage| match stage {
             graph::Stage::Builtin(fx) => fx.latency(),
             graph::Stage::Plugin { key, bypass: false, .. } => hosted.get_mut(key).map_or(0, |p| p.latency() as usize),
@@ -523,11 +529,11 @@ impl Engine {
     /// let go, and send each to the audio thread for its stage.
     fn renegotiated(&mut self) {
         let (rate, offline) = (self.sample_rate(), self.info.host == "Offline");
-        let ready: Vec<(u64, usize)> = self.renegotiate.iter().filter(|(k, _)| self.plugins.get(k).is_none_or(|p| !p.running())).map(|(&k, &c)| (k, c)).collect();
-        for (key, channels) in ready {
+        let ready: Vec<(u64, (usize, usize))> = self.renegotiate.iter().filter(|(k, _)| self.plugins.get(k).is_none_or(|p| !p.running())).map(|(&k, &c)| (k, c)).collect();
+        for (key, (channels, factor)) in ready {
             self.renegotiate.remove(&key);
             let Some(p) = self.plugins.get_mut(&key) else { continue };
-            match p.deactivate().map_err(|e| e.0).and_then(|_| restart(p, (rate, channels), offline)) {
+            match p.deactivate().map_err(|e| e.0).and_then(|_| restart(p, (rate, channels, factor), offline)) {
                 Ok(run) => self.send(Command::Install(key, Box::new(Some(run)))),
                 Err(e) => {
                     log::warn!("{} couldn't start again for {channels} channels: {e}", p.info().name);
@@ -1335,6 +1341,40 @@ mod tests {
         engine.sync(&p, |_| None);
         assert!(engine.latency() > 0, "going up and back down takes time, and it's made up for");
         assert_eq!(engine.builds(), 2, "a new quality builds the graph again");
+    }
+
+    #[test]
+    fn an_oversampled_built_in_keeps_the_level_and_lines_up_with_the_timeline() {
+        let rate = 48_000usize;
+        let mut wave: Vec<f32> = (0..rate).map(|i| if i < rate / 2 { 0.25 * (i as f32 * 3000.0 * std::f32::consts::TAU / rate as f32).sin() } else { 0.0 }).collect();
+        wave[rate * 3 / 4] = 0.8;
+        let clip = Arc::new(Clip::from_planes("tone.wav", rate as u32, [wave.clone(), wave.clone()]));
+        let mut gain = daw_core::Builtin::new("Utility").unwrap();
+        if let daw_core::Builtin::Utility(u) = &mut gain {
+            u.gain_db = -6.0;
+        }
+        for os in [daw_core::fx::Oversampling::Off, daw_core::fx::Oversampling::X2, daw_core::fx::Oversampling::X16] {
+            let mut p = Project { metronome: false, ..Default::default() };
+            let mut t = p.new_track();
+            t.items.push(daw_core::Item::audio("tone.wav", 0.0, 1.0));
+            t.fx.push(daw_core::FxSlot { oversample: os, ..daw_core::FxSlot::builtin(gain) });
+            p.tracks.push(t);
+            let (mut engine, mut proc) = Engine::offline(&p, rate as u32);
+            engine.sync(&p, |_| Some(clip.clone()));
+            let filters = if os.factor() > 1 { daw_dsp::oversample::Oversampler::new(os.factor()).latency() } else { 0 };
+            assert_eq!(engine.latency(), filters, "{os:?}");
+            engine.play();
+            let mut out = vec![0.0f32; 512];
+            for _ in 0..4 {
+                assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+            }
+            let left: Vec<f32> = render_range(&p, rate as u32, &Default::default(), |_| Some(clip.clone()), (0.0, 1.0), 0.0, |_| {}).into_iter().step_by(2).collect();
+            let peak = (rate * 5 / 8..rate * 7 / 8).max_by(|&a, &b| left[a].abs().total_cmp(&left[b].abs())).unwrap();
+            assert_eq!(peak, rate * 3 / 4, "{os:?}");
+            let level = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+            let db = 20.0 * (level(&left[rate / 8..rate * 3 / 8]) / level(&wave[rate / 8..rate * 3 / 8])).log10();
+            assert!((db + 6.0).abs() < 0.05, "{os:?}: {db}");
+        }
     }
 
     #[test]

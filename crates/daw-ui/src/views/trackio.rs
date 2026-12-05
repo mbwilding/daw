@@ -15,7 +15,7 @@ const NAME_W: f32 = 160.0;
 pub fn view(s: &State, owner: Option<TrackId>) -> El {
     let title = match owner.and_then(|id| s.project.track(id)) {
         Some(t) => format!("{} routing", t.name),
-        None if owner.is_none() => "Master outputs".to_string(),
+        None if owner.is_none() => "Master channels and outputs".to_string(),
         None => "Routing".to_string(),
     };
     let close = kit::ghost_button("io-close", icon::CLOSE, 28.0, "Close").on_press(|s: &mut State| s.io_window = None);
@@ -29,7 +29,9 @@ pub fn view(s: &State, owner: Option<TrackId>) -> El {
 /// The routing of track `owner`, or the master's outputs with `None`, its keys starting `base`.
 pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
     let Some(id) = owner else {
-        return col().gap(10.0).child(outputs(s, None, &s.project.master.outputs, base));
+        let n = s.project.master.channels;
+        let channels = row().gap(10.0).center_y().child(text("The master carries").font(BODY).color(TEXT_2())).child(super::chans::channels_picker(&format!("{base}-master-channels"), None, "The master", n));
+        return col().gap(10.0).child(kit::caption("Channels")).child(channels).child(outputs(s, None, &s.project.master.outputs, base));
     };
     let Some(t) = s.project.track(id) else { return col() };
     let up = t.parent.and_then(|p| s.project.track(p)).map_or("Master", |f| f.name.as_str());
@@ -54,7 +56,7 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
                 .child(output_picker(s, t, base))
                 .child(parent)
                 .child(super::chans::route_chip(&format!("{base}-parent-chans"), super::chans::Plug::Output(id), t.parent_chans))
-                .child(super::chans::channels_picker(&format!("{base}-channels"), t)),
+                .child(super::chans::channels_picker(&format!("{base}-channels"), Some(id), &t.name, t.channels)),
         )
         .child(kit::caption("Sends"))
         .children(sends)
@@ -304,7 +306,11 @@ fn hw_row(s: &State, owner: Option<TrackId>, o: &HwOut, key: &str) -> El {
         .center_y()
         .child(kit::dot(TEAL(), 7.0))
         .child(text(name).font(BODY).color(TEXT()).w(NAME_W).truncate())
-        .children(owner.and_then(|id| s.project.track(id)).map(|t| super::chans::hw_from_chip(&format!("{key}-from"), t, pair, o.from)))
+        .children(match owner {
+            Some(id) => s.project.track(id).map(|t| t.pairs()),
+            None => Some(s.project.master.pairs()),
+        }
+        .map(|has| super::chans::hw_from_chip(&format!("{key}-from"), owner, has, pair, o.from)))
         .child(level)
         .child(pan)
         .child(polarity)

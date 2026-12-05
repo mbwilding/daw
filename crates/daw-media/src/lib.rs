@@ -18,7 +18,7 @@ pub use decode::{Progress, STREAM_ABOVE_SECS, decode, load, load_with, prune_cac
 pub use peaks::{Column, Peaks, PeaksBuilder};
 pub use pool::{Pool, Status, Wake};
 pub use transients::transients;
-pub use write::{Cue, WavFormat, write_wav, write_wav_with};
+pub use write::{Cue, WavFormat, speaker_mask, write_wav, write_wav_with};
 pub use encode::{Codec, write_audio};
 pub use video::{Frames, Image, Info as VideoInfo, RENDER_EXTENSIONS, VideoOut, fit, probe_secs, write_video};
 
