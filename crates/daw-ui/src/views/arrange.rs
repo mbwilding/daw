@@ -17,8 +17,8 @@ pub const PANEL_W: f32 = 272.0;
 const HEADER_H: f32 = 48.0;
 const ROW_H: f32 = 76.0;
 /// How tall a track header's volume fader is.
-const FADER_ROW_H: f32 = 12.0;
-const READOUT_W: f32 = 36.0;
+pub(super) const FADER_ROW_H: f32 = 12.0;
+pub(super) const READOUT_W: f32 = 36.0;
 /// The least of the arrange view the dock leaves: its header and a track.
 pub const LEAST_H: f32 = HEADER_H + ROW_H;
 /// Each take's lane under a track that shows its takes.
@@ -455,24 +455,28 @@ fn grid(p: &Project, lane: f32, height: f32, view: f64, bars: f32, step: Step) -
 /// Shows the track's automation, and says how it writes: A reads, T, L and W touch, latch and
 /// write. A right click picks the mode.
 fn auto_chip(t: &Track) -> El {
+    auto_chip_for(Some(t.id), &t.name, t.auto_mode, t.show_automation)
+}
+
+/// The automation chip of a track, or of the master with `None`.
+pub(super) fn auto_chip_for(owner: daw_core::Owner, name: &str, mode: daw_core::Mode, shown: bool) -> El {
     use daw_core::Mode;
-    let id = t.id;
-    let (label, color) = match t.auto_mode {
+    let (label, color) = match mode {
         Mode::Read => ("A", VIOLET()),
         Mode::Touch => ("T", AMBER()),
         Mode::Latch => ("L", ORANGE()),
         Mode::Write => ("W", REC()),
     };
-    let writes = t.auto_mode != Mode::Read;
-    let aria = format!("Show {} automation, {} mode: right click to change", t.name, t.auto_mode.label().to_lowercase());
-    let c = chip(&format!("auto-{}", id.0), label, t.show_automation, color, aria, 24.0);
-    let c = if writes && !t.show_automation { c.border(1.0, color).color(color) } else { c };
-    c.on_press(move |s: &mut State| s.toggle_automation(id)).on_secondary_press(move |s: &mut State, at, tx| {
-        let Some(mode) = s.project.track(id).map(|t| t.auto_mode) else { return };
+    let writes = mode != Mode::Read;
+    let aria = format!("Show {name} automation, {} mode: right click to change", mode.label().to_lowercase());
+    let c = chip(&format!("auto-{}", super::automation::owner_key(owner)), label, shown, color, aria, 24.0);
+    let c = if writes && !shown { c.border(1.0, color).color(color) } else { c };
+    c.on_press(move |s: &mut State| s.toggle_automation(owner)).on_secondary_press(move |s: &mut State, at, tx| {
+        let Some(mode) = s.project.auto_mode(owner) else { return };
         let menu = PopupMenu::picker(Mode::ALL.map(|m| (m.label().to_string(), m.label().to_string())), mode.label());
         tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
             if let Some(m) = picked.and_then(|p| Mode::ALL.into_iter().find(|m| m.label() == p)) {
-                s.set_auto_mode(id, m);
+                s.set_owner_auto_mode(owner, m);
             }
         });
     })
@@ -1952,7 +1956,9 @@ pub fn view(s: &State, height: f32) -> El {
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
-    let grid_h = (height - HEADER_H - 1.0).max(rows_h + tempo_h);
+    let master_row = s.settings.show_master.then(|| super::masterrow::view(s, ROW_H, width));
+    let master_h = if master_row.is_some() { super::masterrow::height(s, ROW_H) } else { 0.0 };
+    let grid_h = (height - HEADER_H - 1.0).max(rows_h + tempo_h + master_h);
     let bars = s.bars;
     let step = step_of(p, s.grid, width, bars, s.view);
     let grid_key = (width as i32, grid_h as i32, s.view.to_bits(), bars.to_bits(), step_key(step), tempo_key(&p.tempo));
@@ -2004,7 +2010,7 @@ pub fn view(s: &State, height: f32) -> El {
                 .child(el().absolute(0.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
                 .child(el().absolute(x1 - x0 - 1.0, 0.0).size(1.0, grid_h).fill(CYAN().alpha(0.5)))
         }))
-        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(tempo_lane).child(rows))
+        .child(col().w_full().h_full().child(header_row).child(el().w_full().h(1.0).fill(fg(0.07))).children(master_row).children(tempo_lane).child(rows))
         .children((0..p.markers.len()).filter_map(|i| {
             let x = pos_x(s, marker_at(s, i));
             (0.0..=width).contains(&x).then(|| exact(el().key(format!("marker-line-{i}")).absolute(PANEL_W + x, HEADER_H).size(1.0, grid_h).fill(REC().alpha(0.4))))

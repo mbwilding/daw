@@ -127,6 +127,12 @@ fn the_master_mutes_folds_to_mono_flips_and_follows_its_automation() {
     p.master.automation.push(lane(Target::Volume, -6.0));
     let g = daw_core::mix::db_to_gain(-6.0);
     assert!(near(sync(&p, &mut proc), [0.5 * g, 0.1 * g]));
+    p.master.automation.push(lane(Target::Pan, 1.0));
+    assert!(near(sync(&p, &mut proc), [0.0, 0.1 * g * std::f32::consts::SQRT_2]), "panned hard right by its lane, the centre at unity");
+    p.master.automation[1].off = true;
+    assert!(near(sync(&p, &mut proc), [0.5 * g, 0.1 * g]), "a lane turned off is ignored");
+    p.master.automation.push(lane(Target::Mute, 1.0));
+    assert_eq!(sync(&p, &mut proc), [0.0, 0.0]);
 }
 
 #[test]

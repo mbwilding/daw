@@ -277,12 +277,16 @@ fn instrument(s: &mut crate::graph::Stage) -> Option<&mut crate::instrument::Voi
     }
 }
 
+/// A chain's keys, every keyed track's taps by slot, and the chain's own slot with its pairs
+/// past 1/2.
+type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a [crate::graph::Buffer]));
+
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: Keys, (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     for ((k, stage), spent) in chain.iter_mut().zip(spent) {
-        let key = keys.0.iter().find(|key| key.stage == *k).and_then(|key| keys.1.get(key.from)?.as_deref()).map(|key| &key[..buf.len()]);
+        let key = keys.0.iter().find(|key| key.stage == *k).and_then(|key| if key.from == keys.2.0 { keys.2.1.get(key.pair.wrapping_sub(1)) } else { keys.1.get(key.from)?.as_deref()?.get(key.pair) }).map(|key| &key[..buf.len()]);
         if watch == node | *k as u64 {
             let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
             shared.watch_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
@@ -917,7 +921,7 @@ impl Processor {
             return;
         }
         let g = &mut *self.graph;
-        for buf in g.buffers.iter_mut() {
+        for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())) {
             buf[..n * 2].fill(0.0);
         }
         if g.monitoring && self.in_ch > 0 {
@@ -964,14 +968,14 @@ impl Processor {
         let mut from = 0;
         for &to in &g.levels {
             for node in &mut g.nodes[from..to] {
-                send_audio(&mut g.buffers, node, SendMode::PreFx, n, (t0, t1));
+                send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFx, n, (t0, t1));
             }
             {
                 let nodes = Shards::new(&mut g.nodes[from..to]);
                 let buffers = Shards::new(&mut g.buffers);
                 let watched = Shard(&mut self.watch_taps as *mut rtrb::Producer<f32>);
                 let compare = Shard(&mut self.other_taps as *mut rtrb::Producer<f32>);
-                let (taps, shared, costs) = (&g.taps, &*self.shared, &*g.costs);
+                let (taps, extra, shared, costs) = (&g.taps, &g.extra, &*self.shared, &*g.costs);
                 self.pool.run(nodes.len, &|i| {
                     let began = Instant::now();
                     // SAFETY: as above; only the watched node's chain reaches the watch taps.
@@ -986,7 +990,7 @@ impl Processor {
                     // SAFETY: as above; only the compared node's chain reaches the other taps.
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
-                    run_chain(&mut node.fx, buf, (&node.keys, taps), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
+                    run_chain(&mut node.fx, buf, (&node.keys, taps, (slot, &extra[slot])), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
                     node.events.clear();
                     cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
@@ -1001,15 +1005,20 @@ impl Processor {
                 };
                 let (slot, parent) = (node.slot, node.parent);
                 if let Some(tap) = g.taps[slot].as_mut() {
-                    tap[..n * 2].copy_from_slice(&g.buffers[slot][..n * 2]);
+                    for (t, b) in tap.iter_mut().zip(std::iter::once(&g.buffers[slot]).chain(g.extra[slot].iter())) {
+                        t[..n * 2].copy_from_slice(&b[..n * 2]);
+                    }
                 }
                 for o in &node.outs {
                     let Some((_, crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. })) = node.fx.iter().find(|(k, _)| *k == o.stage) else { continue };
                     let Some(src) = p.extra(o.pair) else { continue };
                     add_into(&mut g.buffers[o.to][..n * 2], src);
                 }
-                send_audio(&mut g.buffers, node, SendMode::PreFader, n, (t0, t1));
+                send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PreFader, n, (t0, t1));
                 let m = through(&mut g.buffers[slot][..n * 2], &g0, &g1);
+                for e in g.extra[slot].iter_mut() {
+                    through(&mut e[..n * 2], &g0, &g1);
+                }
                 let held = &mut self.peaks[slot];
                 *held = [held[0].max(m.post[0]), held[1].max(m.post[1])];
                 let pre = &mut self.pre_peaks[slot];
@@ -1023,29 +1032,34 @@ impl Processor {
                     c.1[at].extend_from_slice(&g.buffers[slot][..n * 2]);
                 }
                 let node = &mut g.nodes[k];
-                send_audio(&mut g.buffers, node, SendMode::PostFader, n, (t0, t1));
+                send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PostFader, n, (t0, t1));
                 let parent = parent.filter(|&p| p != slot && node.feeding.is_none_or(|f| f));
                 let outward = node.feeding.is_none();
                 if parent.is_none() && !(outward && (node.to_master || !node.hw.is_empty())) {
                     continue;
                 }
-                if let Some(d) = node.out_delay.as_mut() {
-                    d.run(&mut g.buffers[slot][..n * 2]);
+                let (up, into) = node.parent_chans;
+                if let Some(d) = node.out_delay.as_mut()
+                    && let Some(b) = chan_mut((&mut g.buffers, &mut g.extra), slot, up)
+                {
+                    d.run(&mut b[..n * 2]);
                 }
                 if let Some(p) = parent
-                    && let Some((src, dst)) = pair(&mut g.buffers, slot, p)
+                    && let Some((src, dst)) = route((&mut g.buffers, &mut g.extra), (slot, up), (p, into))
                 {
                     add_into(&mut dst[..n * 2], &src[..n * 2]);
                 }
-                let src = &g.buffers[slot][..n * 2];
                 if !outward {
                     continue;
                 }
-                if node.to_master {
-                    add_into(mix, src);
+                if node.to_master
+                    && let Some(src) = chan((&g.buffers, &g.extra), slot, up)
+                {
+                    add_into(mix, &src[..n * 2]);
                 }
-                for &(k, gain) in &node.hw {
-                    for (d, s) in self.direct[k][offset * 2..(offset + n) * 2].as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
+                for &(k, gain, from) in &node.hw {
+                    let Some(src) = chan((&g.buffers, &g.extra), slot, from) else { continue };
+                    for (d, s) in self.direct[k][offset * 2..(offset + n) * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0) {
                         d[0] += s[0] * gain[0];
                         d[1] += s[1] * gain[1];
                     }
@@ -1056,7 +1070,7 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        run_chain(&mut g.master_fx, &mut mix[..n * 2], (&[], &[]), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
+        run_chain(&mut g.master_fx, &mut mix[..n * 2], (&[], &[], (usize::MAX, &[])), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
@@ -1188,12 +1202,39 @@ fn through(buf: &mut [f32], g0: &daw_core::strip::Gains, g1: &daw_core::strip::G
     m
 }
 
+/// Every track's channels: each one's pair 1/2, and its pairs past that by slot.
+type Chans<'a> = (&'a mut [crate::graph::Buffer], &'a mut [Box<[crate::graph::Buffer]>]);
+
+/// Pair `p` of track `slot`, 0 being its main buffer.
+fn chan<'a>((buffers, extra): (&'a [crate::graph::Buffer], &'a [Box<[crate::graph::Buffer]>]), slot: usize, p: usize) -> Option<&'a crate::graph::Buffer> {
+    if p == 0 { buffers.get(slot) } else { extra.get(slot)?.get(p - 1) }
+}
+
+fn chan_mut<'a>((buffers, extra): Chans<'a>, slot: usize, p: usize) -> Option<&'a mut crate::graph::Buffer> {
+    if p == 0 { buffers.get_mut(slot) } else { extra.get_mut(slot)?.get_mut(p - 1) }
+}
+
+/// Pair `pa` of track `a` to read and pair `pb` of track `b` to write, unless they're one.
+fn route<'a>((buffers, extra): Chans<'a>, (a, pa): (usize, usize), (b, pb): (usize, usize)) -> Option<(&'a crate::graph::Buffer, &'a mut crate::graph::Buffer)> {
+    match (pa, pb) {
+        (0, 0) => pair(buffers, a, b),
+        (0, _) => Some((buffers.get(a)?, extra.get_mut(b)?.get_mut(pb - 1)?)),
+        (_, 0) => Some((extra.get(a)?.get(pa - 1)?, buffers.get_mut(b)?)),
+        _ => {
+            let (src, dst) = pair(extra, a, b)?;
+            Some((src.get(pa - 1)?, dst.get_mut(pb - 1)?))
+        }
+    }
+}
+
 /// Mix `node`'s sends taken at `mode` into their tracks for the block from `t0` to `t1`.
-fn send_audio(buffers: &mut [crate::graph::Buffer], node: &mut crate::graph::Node, mode: SendMode, n: usize, (t0, t1): (f64, f64)) {
+fn send_audio((buffers, extra): Chans, node: &mut crate::graph::Node, mode: SendMode, n: usize, (t0, t1): (f64, f64)) {
     let (audible, slot) = (node.audible, node.slot);
     for s in node.sends.iter_mut().filter(|s| s.audio && s.mode == mode && (audible || s.delay.is_some())) {
         let gains = if audible { (s.gain_at(t0), s.gain_at(t1)) } else { ([0.0; 2], [0.0; 2]) };
-        mix_into(buffers, slot, s.slot, n, gains, s.mono, s.delay.as_mut());
+        if let Some((src, dst)) = route((buffers, extra), (slot, s.chans.0), (s.slot, s.chans.1)) {
+            mix_into(src, dst, n, gains, s.mono, s.delay.as_mut());
+        }
     }
 }
 
@@ -1223,10 +1264,9 @@ fn send_midi(nodes: &mut [crate::graph::Node], t0: f64) {
     }
 }
 
-/// Add `from`'s first `n` frames into `to`, mixed to mono first when `mono`, scaled by a gain
+/// Add `src`'s first `n` frames into `dst`, mixed to mono first when `mono`, scaled by a gain
 /// moving from `g0` to `g1` across them and through `delay` when there is one.
-fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usize, (g0, g1): ([f32; 2], [f32; 2]), mono: bool, delay: Option<&mut crate::graph::Delay>) {
-    let Some((src, dst)) = pair(buffers, from, to) else { return };
+fn mix_into(src: &crate::graph::Buffer, dst: &mut crate::graph::Buffer, n: usize, (g0, g1): ([f32; 2], [f32; 2]), mono: bool, delay: Option<&mut crate::graph::Delay>) {
     let step = 1.0 / n.max(1) as f32;
     let gain = |i: usize, s: &[f32; 2]| {
         let u = i as f32 * step;
@@ -1253,7 +1293,7 @@ fn mix_into(buffers: &mut [crate::graph::Buffer], from: usize, to: usize, n: usi
 }
 
 /// `from`'s buffer to read and `to`'s to write, unless they're the same.
-fn pair(buffers: &mut [crate::graph::Buffer], from: usize, to: usize) -> Option<(&crate::graph::Buffer, &mut crate::graph::Buffer)> {
+fn pair<T>(buffers: &mut [T], from: usize, to: usize) -> Option<(&T, &mut T)> {
     if from < to {
         let (lo, hi) = buffers.split_at_mut(to);
         Some((&lo[from], &mut hi[0]))

@@ -1195,9 +1195,8 @@ pub fn key_inline(s: &State, id: TrackId, slot: usize) -> El {
 }
 
 fn key_button(s: &State, id: TrackId, slot: usize) -> El {
-    let p = &s.project;
-    let current = s.chain(Some(id)).get(slot).and_then(|x| x.sidechain);
-    let name = current.and_then(|k| p.track(k)).map_or("Its own sound", |t| t.name.as_str());
+    let current = s.chain(Some(id)).get(slot).is_some_and(|x| x.sidechain.is_some() || x.key_pair > 0);
+    let name = super::chans::key_name(s, id, slot);
     let anchor = format!("fx-key-{}-{slot}", id.0);
     let face = row()
         .key(anchor.as_str())
@@ -1208,27 +1207,17 @@ fn key_button(s: &State, id: TrackId, slot: usize) -> El {
         .justify_between()
         .radius(7.0)
         .fill(fg(0.04))
-        .border(1.0, if current.is_some() { CYAN().alpha(0.5) } else { fg(0.1) })
+        .border(1.0, if current { CYAN().alpha(0.5) } else { fg(0.1) })
         .hover_fill(fg(0.08))
         .role("button")
         .label(format!("Sidechain key: {name}"))
         .child(text(name).font(SMALL).color(TEXT()).truncate())
         .child(crate::kit::icon::CHEVRON_DOWN.el(11.0, DIM()));
     let menu = move |s: &State| {
-        let p = &s.project;
-        let routing = p.routing();
-        let options = std::iter::once(("own".to_string(), "Its own sound".to_string())).chain(p.tracks.iter().filter(|t| t.id != id && !routing.feeds(id, t.id)).map(|t| (t.id.0.to_string(), t.name.clone())));
-        let chosen = s.chain(Some(id)).get(slot).and_then(|x| x.sidechain).map_or("own".to_string(), |k| k.0.to_string());
-        PopupMenu::picker(options, &chosen)
+        let chosen = s.chain(Some(id)).get(slot).map_or("own".to_string(), super::chans::key_code);
+        PopupMenu::picker(super::chans::key_options(s, id), &chosen)
     };
-    crate::kit::on_menu(face, anchor, menu, move |s: &mut State, picked| {
-        let key = picked.parse().ok().map(TrackId);
-        s.change_chain(Some(id), "Sidechain", Gesture::Step, |fx| {
-            if let Some(x) = fx.get_mut(slot) {
-                x.sidechain = key;
-            }
-        });
-    })
+    crate::kit::on_menu(face, anchor, menu, move |s: &mut State, picked| super::chans::pick_key(s, id, slot, picked))
 }
 
 

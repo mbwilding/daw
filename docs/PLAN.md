@@ -426,24 +426,24 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
   - [x] solo that keeps a soloed track's feeders audible, and solo modes (plain, solo defeat, exclusive);
   - [x] track groups with lead and follow per parameter, reverse, and VCA;
   - [x] master parity: mute, mono modes, polarity, automation in the engine, and outputs with level, pan and polarity;
-  - [ ] lanes for the master's automation in the arrange view: the edit and the engine work, but lanes only draw under a track row, so the master needs a row of its own;
-  - [ ] a track receiving MIDI through a send isn't brought up to date with controller values sent before it started listening;
-  - [ ] hold a modifier to move one grouped track without its group;
-  - [ ] Reaper's option to unsolo the parent send of a soloed track that sends to another soloed track;
-  - [ ] a track dragged in arrange no longer previews in the docked mixer, or the other way round, since each view orders only its own drags;
+  - [x] the master as a row in the arrange view (View > Master track) with its volume, pan, mute, polarity, mono, FX, I/O and automation chips, its volume, pan and mute lanes drawn and edited as track lanes are, and its own read, touch, latch and write modes;
+  - [x] a track receiving MIDI through a send isn't brought up to date with controller values sent before it started listening;
+  - [x] hold a modifier to move one grouped track without its group;
+  - [x] Reaper's option to unsolo the parent send of a soloed track that sends to another soloed track;
+  - [x] a track dragged in arrange no longer previews in the docked mixer, or the other way round, since each view orders only its own drags;
   - [x] the parent send as shared state, so guests hear the same mix;
-  - [ ] track channel counts with source and destination channels on sends and the parent send (side chains on 3/4 through a send, plugin pins). Left for its own pass: it changes every buffer in the engine;
+  - [x] track channel counts (2 to 16) with source and destination pairs on sends, the parent send and hardware outputs, and side chain keys from any pair (3/4 through a send). Plugins take their key from any pair; their main bus stays stereo;
   - [x] meter modes: pre or post fader, peak or RMS, clip indicators;
   - [x] a routing matrix;
   - [x] mixer layout options: show or hide tracks per view, top level only, master left or right;
   - [x] multiple sends to one track, and MIDI sends;
   - [ ] the Synthesiser's internal mixer, checked against the same list where it applies.
-- [ ] Routing cables that show where they land.
+- [x] Routing cables that show where they land.
   - [x] side chain keys (dashed) and plugin output taps (double line) drawn as cables, outputs thick and sends thin, all in the track's colour;
   - [x] a cable landing anywhere but the strip's main input ends at a socket beside it with a pill ("Key · Compressor", "Out 3/4"), and its plug names the route;
   - [x] the same pill on unusual sends (pre-FX, pre, Ø, mono, MIDI), stacked when several land on one strip;
-  - [ ] a pill for channels other than 1/2, once tracks have channel counts;
-  - [ ] hovering a cable lights its two ends, and its menu changes its channels.
+  - [x] a pill for channels other than 1/2 ("3/4", "Key 3/4"), with the send tags;
+  - [x] hovering a cable's plug lights the cable and its two ends, and its right click menu changes its pairs.
 - [ ] Clip recording starts in time only when the clip starts at once. Line the recorded notes up with a clip that waits for its quantised start, or carries on from the song position (`restart` off).
 - [x] The Synthesiser's effect rack delay isn't made up against its direct bus. Delay the direct bus by the main rack's latency.
 - [ ] Bring the Filter effect up to Volcano 3.

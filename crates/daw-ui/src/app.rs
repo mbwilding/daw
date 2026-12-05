@@ -321,6 +321,8 @@ pub struct State {
     pub group_shown: Option<daw_core::group::GroupId>,
     /// The group whose name is being edited, in `rename`.
     pub group_renaming: Option<daw_core::group::GroupId>,
+    /// The routing cable whose plug the pointer is over, which lights it and its ends.
+    pub route_lit: Option<views::chans::Plug>,
 }
 
 impl State {
@@ -512,6 +514,7 @@ impl State {
             port_keys: Default::default(),
             group_shown: None,
             group_renaming: None,
+            route_lit: None,
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
             s.open_path(&path);
@@ -834,6 +837,12 @@ impl State {
 
     pub fn toggle_tempo(&mut self) {
         self.settings.show_tempo = !self.settings.show_tempo;
+        self.save_settings();
+    }
+
+    /// Show the master as a row at the top of the arrange view, or hide it.
+    pub fn toggle_master_row(&mut self) {
+        self.settings.show_master = !self.settings.show_master;
         self.save_settings();
     }
 
@@ -1853,6 +1862,16 @@ pub fn run(options: Options) {
                 crate::demo::sends(s);
                 s.screen = Screen::Mixer;
             }),
+            ("mixer-channels", |s| {
+                crate::demo::channels(s);
+                s.screen = Screen::Mixer;
+                let drums = s.project.tracks[0].id;
+                s.route_lit = s.project.tracks[0].sends.last().map(|x| crate::views::chans::Plug::Send(drums, x.id));
+            }),
+            ("track-io-channels", |s| {
+                crate::demo::channels(s);
+                s.io_window = s.selected.map(Some);
+            }),
             ("track-io", |s| {
                 crate::demo::sends(s);
                 s.io_window = s.selected.map(Some);
@@ -2039,6 +2058,18 @@ pub fn run(options: Options) {
                 pan.items.push(AutoItem { position: 2.0, length: 6.0, span: 2.0, pattern: Curve::new(vec![Point::new(0.0, -0.8).shaped(Shape::Slow), Point::new(1.0, 0.8).shaped(Shape::Slow), Point::new(2.0, -0.8)]), pool: None });
                 s.set_automation(id, vec![vol, pan]);
                 s.toggle_automation(id);
+            }),
+            ("master-row", |s| {
+                use daw_core::{Curve, Lane, Point, Shape, Target};
+                crate::demo::items(s);
+                s.settings.show_master = true;
+                let mut vol = Lane::new(Target::Volume);
+                vol.curve = Curve::new(vec![Point::new(0.0, -18.0).shaped(Shape::Slow), Point::new(4.0, 0.0), Point::new(12.0, 0.0).shaped(Shape::FastEnd), Point::new(16.0, -30.0)]);
+                let mut pan = Lane::new(Target::Pan);
+                pan.curve = Curve::new(vec![Point::new(2.0, -0.6).shaped(Shape::Bezier), Point::new(8.0, 0.6), Point::new(14.0, 0.0).shaped(Shape::Square)]);
+                s.set_automation(None, vec![vol, pan]);
+                s.toggle_automation(None);
+                s.edit("Mode", daw_core::Edit::MasterAutoMode { mode: daw_core::Mode::Latch });
             }),
             ("save-as", |s| {
                 crate::demo::items(s);

@@ -61,6 +61,7 @@ pub mod synthesiser;
 pub mod render;
 pub mod tempo;
 pub mod yaml;
+pub mod chans;
 
 pub use edit::{Edit, EditError, History, Scope};
 pub use expression::{Expr, ExprPoint, NoteExpression};
@@ -76,8 +77,9 @@ pub use instrument::{Envelope, Instrument, Sampler, Wave, Zone, note_name, parse
 pub use synthesiser::Synthesiser;
 pub use project::{Cc, ChannelMode, FadeShape, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Output, PluginOut, Source, Take, Master, PluginFormat, Project, Rgb, Routing, Track, TrackId, TrackSend, PALETTE};
 pub use project::{HwOut, SendId, SendMode, SendSignal};
+pub use chans::Chans;
 pub use settings::{RecordSettings, AudioSettings, Ports, Settings, Theme};
-pub use automation::{AutoItem, Lane, Mode, Target};
+pub use automation::{AutoItem, Lane, Mode, Owner, Target};
 pub use curve::{Curve, Point, Shape};
 pub use stretch::{RateEdit, StretchMarker, Warp};
 pub use tempo::{Signature, Tempo, TempoMap, Timing, clock};

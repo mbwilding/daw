@@ -67,7 +67,9 @@ pub enum Hear {
 /// - with any track soloed, the rest are silent except: a soloed track's children; for solo in
 ///   place (the default), everything its sound reaches and the tracks sending to it, which are
 ///   heard only through it; for plain solo, only its folder path to the master;
-/// - a track with solo defeat on acts soloed in place whenever another track is soloed.
+/// - a track with solo defeat on acts soloed in place whenever another track is soloed;
+/// - with [`Routing::solo_cuts_parent`], a track soloed in place that sends audio to another
+///   soloed track is heard only through it.
 pub fn hearing(r: &Routing) -> Vec<Hear> {
     let tracks = r.tracks();
     let vca = crate::group::any_vca(tracks, r.groups());
@@ -86,12 +88,15 @@ pub fn hearing(r: &Routing) -> Vec<Hear> {
     let down = r.fed_by(starts);
     let plain_path = |t: &Track| tracks.iter().any(|x| x.solo && !in_place(x) && r.is_ancestor(t.id, x.id));
     let up = r.feeding(tracks.iter().enumerate().filter(|(_, t)| in_place(t)).map(|(k, _)| k));
+    let sends_to_soloed = |t: &Track| r.solo_cuts_parent() && t.solo && in_place(t) && t.sends.iter().any(|s| !s.mute && s.signal.audio() && s.to != t.id && r.track(s.to).is_some_and(soloed));
     tracks
         .iter()
         .enumerate()
         .map(|(k, t)| {
             if !heard[k] {
                 Hear::Silent
+            } else if sends_to_soloed(t) {
+                Hear::Feeding { folder: false }
             } else if soloed(t) || under(t, &soloed) || down.get(k).copied().unwrap_or(false) || plain_path(t) {
                 Hear::Full
             } else if up[k] {
@@ -209,6 +214,19 @@ mod tests {
         assert!(audible(&p, a) && audible(&p, bus) && !audible(&p, other));
         p.tracks[1].solo_plain = true;
         assert_eq!(hear(&p), [Hear::Silent, Hear::Full, Hear::Silent], "plain solo ignores what sends to it");
+    }
+
+    #[test]
+    fn the_option_quiets_a_soloed_senders_parent_send_into_another_soloed_track() {
+        let (mut p, [_, bus, _]) = three();
+        p.tracks[0].sends.push(crate::project::TrackSend::new(bus));
+        p.tracks[0].solo = true;
+        p.tracks[1].solo = true;
+        assert_eq!(hear(&p), [Hear::Full, Hear::Full, Hear::Silent], "both heard in full");
+        p.solo_cuts_parent = true;
+        assert_eq!(hear(&p), [Hear::Feeding { folder: false }, Hear::Full, Hear::Silent], "the sender only through the bus");
+        p.tracks[1].solo = false;
+        assert_eq!(hear(&p)[0], Hear::Full, "only into another soloed track");
     }
 
     #[test]

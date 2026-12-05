@@ -185,6 +185,77 @@ impl Lane {
     }
 }
 
+/// Whose lanes: a track's, or the master's with `None`, as `Edit::SetFx` names its owner.
+pub type Owner = Option<crate::project::TrackId>;
+
+impl crate::project::Project {
+    /// The lanes of a track, or the master's.
+    pub fn lanes(&self, owner: Owner) -> Option<&[Lane]> {
+        match owner {
+            Some(id) => self.track(id).map(|t| &t.automation[..]),
+            None => Some(&self.master.automation),
+        }
+    }
+
+    pub fn lanes_mut(&mut self, owner: Owner) -> Option<&mut Vec<Lane>> {
+        match owner {
+            Some(id) => self.track_mut(id).map(|t| &mut t.automation),
+            None => Some(&mut self.master.automation),
+        }
+    }
+
+    /// Every owner's lanes, the tracks' then the master's.
+    pub fn all_lanes(&self) -> impl Iterator<Item = (Owner, &[Lane])> {
+        self.tracks.iter().map(|t| (Some(t.id), &t.automation[..])).chain(std::iter::once((None, &self.master.automation[..])))
+    }
+
+    pub fn auto_mode(&self, owner: Owner) -> Option<Mode> {
+        match owner {
+            Some(id) => self.track(id).map(|t| t.auto_mode),
+            None => Some(self.master.auto_mode),
+        }
+    }
+
+    /// Whether this person sees the owner's lanes.
+    pub fn shows_automation(&self, owner: Owner) -> bool {
+        match owner {
+            Some(id) => self.track(id).is_some_and(|t| t.show_automation),
+            None => self.master.show_automation,
+        }
+    }
+
+    /// Whether the owner can have a lane for `target`: the master moves only its volume, pan
+    /// and mute.
+    pub fn automates(&self, owner: Owner, target: Target) -> bool {
+        owner.is_some() || matches!(target, Target::Volume | Target::Pan | Target::Mute)
+    }
+}
+
+impl crate::edit::Edit {
+    /// Replace the owner's lanes.
+    pub fn lanes(owner: Owner, lanes: Vec<Lane>) -> Self {
+        match owner {
+            Some(id) => Self::SetAutomation { id, lanes },
+            None => Self::MasterAutomation { lanes },
+        }
+    }
+
+    /// Show or hide the owner's lanes.
+    pub fn show_lanes(owner: Owner, on: bool) -> Self {
+        match owner {
+            Some(id) => Self::ShowAutomation { id, on },
+            None => Self::MasterShowAutomation { on },
+        }
+    }
+
+    pub fn auto_mode(owner: Owner, mode: Mode) -> Self {
+        match owner {
+            Some(id) => Self::AutoMode { id, mode },
+            None => Self::MasterAutoMode { mode },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

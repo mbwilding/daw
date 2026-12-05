@@ -1,11 +1,11 @@
-//! Automation lanes under a track: one per automated target, each a curve editor, then a row
-//! to add another.
+//! Automation lanes under a track or the master: one per automated target, each a curve
+//! editor, then a row to add another.
 
 use super::curve::{Axis, LaneId, Spec};
 use crate::app::State;
 use crate::kit::{chip, ghost_button, icon};
 use crate::theme::*;
-use daw_core::{Edit, Lane, Target, Track, TrackId};
+use daw_core::{Edit, Lane, Owner, Target, Track, TrackId};
 use rune_ui::{El, PopupItem, PopupMenu, Tx, el, row, text};
 
 pub const LANE_H: f32 = 56.0;
@@ -16,6 +16,32 @@ const MAX_PARAMS: usize = 256;
 /// How much taller a track is for its automation lanes.
 pub fn height(t: &Track) -> f32 {
     if t.show_automation { (t.automation.len() + enveloped(t).count()) as f32 * LANE_H + ADD_H } else { 0.0 }
+}
+
+/// How much taller the master's row is for its automation lanes.
+pub fn master_height(m: &daw_core::Master) -> f32 {
+    if m.show_automation { m.automation.len() as f32 * LANE_H + ADD_H } else { 0.0 }
+}
+
+/// The master's colour in the arrange view, as its mixer strip draws it.
+pub fn master_color() -> rune_ui::Color {
+    TEXT()
+}
+
+/// An owner as element keys name it: the track's id, or "master".
+pub fn owner_key(owner: Owner) -> String {
+    owner.map_or_else(|| "master".into(), |id| id.0.to_string())
+}
+
+/// What a target that needs no track to name it is called.
+fn plain_name(target: Target) -> Option<&'static str> {
+    Some(match target {
+        Target::Volume => "Volume",
+        Target::Pan => "Pan",
+        Target::Width => "Width",
+        Target::Mute => "Mute",
+        _ => return None,
+    })
 }
 
 /// The track's items whose playing take has a volume envelope.
@@ -50,10 +76,7 @@ impl State {
 
     pub fn auto_name(&self, t: &Track, target: Target) -> String {
         match target {
-            Target::Volume => "Volume".into(),
-            Target::Pan => "Pan".into(),
-            Target::Width => "Width".into(),
-            Target::Mute => "Mute".into(),
+            Target::Volume | Target::Pan | Target::Width | Target::Mute => plain_name(target).unwrap_or_default().into(),
             Target::Param { fx, param } => self.param_info(t, fx, param).map_or_else(|| format!("Parameter {param}"), |p| format!("{}: {}", p.fx, p.name)),
             Target::SendVolume { send } => format!("{}: Volume", self.send_name(t, send)),
             Target::SendPan { send } => format!("{}: Pan", self.send_name(t, send)),
@@ -69,11 +92,31 @@ impl State {
         }
     }
 
-    pub fn auto_spec(&self, id: TrackId, i: usize) -> Spec {
-        let t = self.project.track(id);
-        let target = t.and_then(|t| t.automation.get(i)).map_or(Target::Volume, |l| l.target);
-        let color = t.map_or(VIOLET(), |t| rgb(t.color));
+    /// A lane's name, the track's or the master's.
+    pub fn lane_name(&self, owner: Owner, target: Target) -> String {
+        match owner.and_then(|id| self.project.track(id)) {
+            Some(t) => self.auto_name(t, target),
+            None => plain_name(target).unwrap_or("Parameter").into(),
+        }
+    }
+
+    pub fn auto_spec(&self, id: impl Into<Owner>, i: usize) -> Spec {
+        let owner = id.into();
+        let target = self.project.lanes(owner).and_then(|l| l.get(i)).map_or(Target::Volume, |l| l.target);
+        let t = owner.and_then(|id| self.project.track(id));
+        let color = match owner {
+            None => master_color(),
+            Some(_) => t.map_or(VIOLET(), |t| rgb(t.color)),
+        };
         let spec = |min, max, rest| Spec { min, max, axis: Axis::Secs, fixed_first: false, color, toggle: matches!(target, Target::Mute | Target::SendMute { .. }), rest: Some(rest) };
+        if owner.is_none() {
+            let m = &self.project.master;
+            return match target {
+                Target::Volume => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, m.volume_db as f64),
+                Target::Pan => spec(-1.0, 1.0, m.pan as f64),
+                _ => spec(0.0, 1.0, if m.mute { 1.0 } else { 0.0 }),
+            };
+        }
         let Some(t) = t else { return spec(0.0, 1.0, 0.0) };
         match target {
             Target::Volume => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, t.volume_db as f64),
@@ -121,15 +164,15 @@ impl State {
             return if v <= daw_core::automation::VOLUME_MIN { "−∞ dB".into() } else { crate::kit::scale::db_unit(v as f32) };
         }
         let (LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _)) = lane else { return format!("{v:.1}") };
-        let Some(t) = self.project.track(id) else { return String::new() };
-        match t.automation.get(i).map(|l| l.target) {
+        let Some(lanes) = self.project.lanes(id) else { return String::new() };
+        match lanes.get(i).map(|l| l.target) {
             Some(Target::Volume | Target::SendVolume { .. }) if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
             Some(Target::Volume | Target::SendVolume { .. }) => crate::kit::scale::db_unit(v as f32),
             Some(Target::Pan | Target::SendPan { .. }) if v.abs() < 0.005 => "Centre".into(),
             Some(Target::Pan | Target::SendPan { .. }) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
             Some(Target::Mute | Target::SendMute { .. }) => if v >= 0.5 { "Muted" } else { "On" }.into(),
             Some(Target::Width) => format!("{:.0}%", v * 100.0),
-            Some(Target::Param { fx, param }) => match self.param_info(t, fx, param) {
+            Some(Target::Param { fx, param }) => match id.and_then(|id| self.project.track(id)).and_then(|t| self.param_info(t, fx, param)) {
                 Some(ParamInfo { builtin: Some(p), .. }) => p.format(v as f32),
                 _ => format!("{v:.3}"),
             },
@@ -137,37 +180,56 @@ impl State {
         }
     }
 
-    pub fn set_automation(&mut self, id: TrackId, lanes: Vec<Lane>) {
-        self.edit("Automation", Edit::SetAutomation { id, lanes });
+    /// Replace the lanes of a track, or the master's with `None`.
+    pub fn set_automation(&mut self, id: impl Into<Owner>, lanes: Vec<Lane>) {
+        self.edit("Automation", Edit::lanes(id.into(), lanes));
     }
 
-    /// Add a lane for `target` to a track and show its lanes.
-    pub fn add_lane(&mut self, id: TrackId, target: Target) {
-        let Some(t) = self.project.track(id) else { return };
-        let (shown, mut lanes) = (t.show_automation, t.automation.clone());
+    /// Add a lane for `target` to a track or the master and show its lanes.
+    pub fn add_lane(&mut self, id: impl Into<Owner>, target: Target) {
+        let id = id.into();
+        let Some(mut lanes) = self.project.lanes(id).filter(|_| self.project.automates(id, target)).map(<[_]>::to_vec) else { return };
         if !lanes.iter().any(|l| l.target == target) {
             lanes.push(Lane::new(target));
             self.set_automation(id, lanes);
         }
-        if !shown {
-            self.edit("Show automation", Edit::ShowAutomation { id, on: true });
+        if !self.project.shows_automation(id) {
+            self.edit("Show automation", Edit::show_lanes(id, true));
         }
     }
 
-    pub fn toggle_automation(&mut self, id: TrackId) {
-        if let Some(on) = self.project.track(id).map(|t| !t.show_automation) {
-            self.edit(if on { "Show automation" } else { "Hide automation" }, Edit::ShowAutomation { id, on });
+    pub fn toggle_automation(&mut self, id: impl Into<Owner>) {
+        let id = id.into();
+        if id.is_some_and(|id| self.project.track(id).is_none()) {
+            return;
+        }
+        let on = !self.project.shows_automation(id);
+        self.edit(if on { "Show automation" } else { "Hide automation" }, Edit::show_lanes(id, on));
+    }
+
+    /// Set the automation mode of the master, or of a track and the tracks it moves with.
+    pub fn set_owner_auto_mode(&mut self, id: Owner, mode: daw_core::Mode) {
+        match id {
+            Some(id) => self.set_auto_mode(id, mode),
+            None => self.edit("Automation mode", Edit::MasterAutoMode { mode }),
         }
     }
+}
+
+/// The targets every owner's add menu starts with, those `lanes` has ticked: the master's
+/// leave out width.
+fn plain_menu(lanes: &[Lane], master: bool) -> PopupMenu {
+    let has = |target| lanes.iter().any(|l| l.target == target);
+    [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Width, "auto-width", "Width"), (Target::Mute, "auto-mute", "Mute")]
+        .into_iter()
+        .filter(|(target, ..)| !(master && *target == Target::Width))
+        .fold(PopupMenu::new(), |m, (target, id, name)| m.item(PopupItem::new(id, name).checked(has(target))))
 }
 
 /// Everything a track can automate, with the ones it already does ticked.
 fn add_menu(s: &State, t: &Track) -> PopupMenu {
     let has = |target| t.automation.iter().any(|l| l.target == target);
-    let mut m = PopupMenu::new();
-    for (target, id, name) in [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Width, "auto-width", "Width"), (Target::Mute, "auto-mute", "Mute")] {
-        m = m.item(PopupItem::new(id, name).checked(has(target)));
-    }
+    let mut m = plain_menu(&t.automation, false);
     if !t.sends.is_empty() {
         m = m.separator();
     }
@@ -229,33 +291,62 @@ pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
         return Vec::new();
     }
     let id = t.id;
-    let color = rgb(t.color);
-    let mut out: Vec<El> = t
-        .automation
+    let mut out = lanes(s, Some(id), &t.automation, rgb(t.color), panel, width);
+    for item in enveloped(t) {
+        let (iid, name) = (item.id, item.take().map_or(String::new(), |k| k.name.clone()));
+        let head = lane_head(panel, rgb(item.color.unwrap_or(t.color)).alpha(0.9), format!("Take volume · {name}"), TEXT())
+            .child(ghost_button(&format!("take-env-remove-{}-{}", id.0, iid.0), icon::CLOSE, 24.0, "Remove this take envelope").on_press(move |s: &mut State| s.remove_take_envelope(id, iid)));
+        out.push(lane_row(s, format!("take-env-{}-{}", id.0, iid.0), head, LaneId::Take(id, iid), &format!("take-lane-{}-{}", id.0, iid.0), width));
+    }
+    out.push(add_row(Some(id), panel));
+    out
+}
+
+/// The lanes under the master's row, as [`rows`] draws a track's.
+pub fn master_rows(s: &State, panel: f32, width: f32) -> Vec<El> {
+    let m = &s.project.master;
+    if !m.show_automation {
+        return Vec::new();
+    }
+    let mut out = lanes(s, None, &m.automation, master_color(), panel, width);
+    out.push(add_row(None, panel));
+    out
+}
+
+/// A row for each of an owner's lanes: its head with its off and remove buttons, then its curve.
+fn lanes(s: &State, owner: Owner, lanes: &[Lane], color: rune_ui::Color, panel: f32, width: f32) -> Vec<El> {
+    let key = owner_key(owner);
+    lanes
         .iter()
         .enumerate()
         .map(|(i, l)| {
             let off = l.off;
-            let head = lane_head(panel, color.alpha(if off { 0.3 } else { 0.9 }), s.auto_name(t, l.target), if off { FAINT() } else { TEXT() })
-                .child(chip(&format!("auto-off-{}-{i}", id.0), "Off", off, MUTE(), "Ignore this lane while playing", 30.0).on_press(move |s: &mut State| {
-                    let Some(mut lanes) = s.project.track(id).map(|t| t.automation.clone()) else { return };
+            let head = lane_head(panel, color.alpha(if off { 0.3 } else { 0.9 }), s.lane_name(owner, l.target), if off { FAINT() } else { TEXT() })
+                .child(chip(&format!("auto-off-{key}-{i}"), "Off", off, MUTE(), "Ignore this lane while playing", 30.0).on_press(move |s: &mut State| {
+                    let Some(mut lanes) = s.project.lanes(owner).map(<[_]>::to_vec) else { return };
                     if let Some(l) = lanes.get_mut(i) {
                         l.off = !l.off;
                     }
-                    s.set_automation(id, lanes);
+                    s.set_automation(owner, lanes);
                 }))
-                .child(ghost_button(&format!("auto-remove-{}-{i}", id.0), icon::CLOSE, 24.0, "Remove this lane").on_press(move |s: &mut State| {
-                    let Some(mut lanes) = s.project.track(id).map(|t| t.automation.clone()) else { return };
+                .child(ghost_button(&format!("auto-remove-{key}-{i}"), icon::CLOSE, 24.0, "Remove this lane").on_press(move |s: &mut State| {
+                    let Some(mut lanes) = s.project.lanes(owner).map(<[_]>::to_vec) else { return };
                     if i < lanes.len() {
                         lanes.remove(i);
-                        s.set_automation(id, lanes);
+                        s.set_automation(owner, lanes);
                     }
                 }));
-            lane_row(s, format!("auto-{}-{i}", id.0), head, LaneId::Auto(id, i), &format!("auto-lane-{}-{i}", id.0), width)
+            lane_row(s, format!("auto-{key}-{i}"), head, LaneId::Auto(owner, i), &format!("auto-lane-{key}-{i}"), width)
         })
-        .collect();
+        .collect()
+}
+
+/// The row under an owner's lanes that adds another.
+fn add_row(owner: Owner, panel: f32) -> El {
+    let key = format!("auto-add-{}", owner_key(owner));
+    let anchor = key.clone();
     let add = row()
-        .key(format!("auto-add-{}", id.0))
+        .key(key)
         .h(24.0)
         .px(8.0)
         .gap(5.0)
@@ -265,23 +356,22 @@ pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
         .role("button")
         .label("Add an automation lane")
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            let Some(t) = s.project.track(id) else { return };
-            tx.popup_menu(add_menu(s, t), format!("auto-add-{}", id.0), move |s: &mut State, picked, _| {
+            let menu = match owner {
+                Some(id) => match s.project.track(id) {
+                    Some(t) => add_menu(s, t),
+                    None => return,
+                },
+                None => plain_menu(&s.project.master.automation, true),
+            };
+            tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| {
                 if let Some(target) = picked.and_then(parse_pick) {
-                    s.add_lane(id, target);
+                    s.add_lane(owner, target);
                 }
             });
         })
         .child(icon::PLUS.el(12.0, FAINT()))
         .child(text("Automation").font(SMALL).color(FAINT()));
-    for item in enveloped(t) {
-        let (iid, name) = (item.id, item.take().map_or(String::new(), |k| k.name.clone()));
-        let head = lane_head(panel, rgb(item.color.unwrap_or(t.color)).alpha(0.9), format!("Take volume · {name}"), TEXT())
-            .child(ghost_button(&format!("take-env-remove-{}-{}", id.0, iid.0), icon::CLOSE, 24.0, "Remove this take envelope").on_press(move |s: &mut State| s.remove_take_envelope(id, iid)));
-        out.push(lane_row(s, format!("take-env-{}-{}", id.0, iid.0), head, LaneId::Take(id, iid), &format!("take-lane-{}-{}", id.0, iid.0), width));
-    }
-    out.push(row().w_full().h(ADD_H).child(row().w(panel).h_full().pl(30.0).center_y().fill(SIDE().alpha(0.35)).child(add)).child(el().absolute(0.0, ADD_H - 1.0).w_full().h(1.0).fill(fg(0.05))));
-    out
+    row().w_full().h(ADD_H).child(row().w(panel).h_full().pl(30.0).center_y().fill(SIDE().alpha(0.35)).child(add)).child(el().absolute(0.0, ADD_H - 1.0).w_full().h(1.0).fill(fg(0.05)))
 }
 
 /// A lane's head: its colour, then its name; callers add its buttons.

@@ -158,6 +158,33 @@ fn a_plugin_hears_its_sidechain_key_from_another_track() {
 }
 
 #[test]
+fn a_plugin_hears_its_key_from_its_own_channels_3_4() {
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let mut project = Project { metronome: false, ..Default::default() };
+    for _ in 0..2 {
+        let t = project.new_track();
+        project.tracks.push(t);
+    }
+    let dst = project.tracks[1].id;
+    project.tracks[0].items.push(Item::audio("dc.wav", 0.0, 1.0));
+    project.tracks[0].parent_send = false;
+    let id = project.alloc_send();
+    project.tracks[0].sends.push(daw_core::TrackSend { id, chans: daw_core::Chans { from: 0, to: 1 }, ..daw_core::TrackSend::new(dst) });
+    let mut r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+    r.params.0.push(("Gain".into(), -200.0));
+    project.tracks[1].channels = 4;
+    project.tracks[1].fx.push(FxSlot { key_pair: 1, ..FxSlot::plugin(&info.name, PluginFormat::Clap, r) });
+    let source = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.5; 48_000], vec![0.5; 48_000]]));
+    let out = daw_engine::render(&project, 48_000, &catalog, |_| Some(source.clone()), |_| {});
+    assert!((out[24_000 * 2] - 0.5).abs() < 0.01, "the send on 3/4 reaches the plugin's sidechain: {}", out[24_000 * 2]);
+    project.track_mut(dst).unwrap().fx[0].key_pair = 0;
+    let out = daw_engine::render(&project, 48_000, &catalog, |_| Some(source.clone()), |_| {});
+    assert!(out[24_000 * 2].abs() < 1e-3, "without a key the plugin hears nothing on its sidechain");
+}
+
+#[test]
 fn a_track_plays_a_plugins_second_output_pair() {
     let path = installed();
     let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);

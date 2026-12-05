@@ -46,6 +46,8 @@ pub mod save;
 pub mod toolbar;
 pub mod wtedit;
 pub mod trackio;
+pub mod masterrow;
+pub mod chans;
 
 use crate::app::{Screen, State};
 use crate::kit::hairline;
@@ -123,12 +125,19 @@ pub fn order_in(s: &State, r: &Routing) -> Vec<TrackId> {
     order_for(s, r, DragFrom::Arrange)
 }
 
-/// A view's tracks in the order they are drawn, making room for one dragged in that view.
+/// A view's tracks in the order they are drawn, making room for one being dragged here or in
+/// another view, where it lands among this view's own.
 pub fn order_for(s: &State, r: &Routing, view: DragFrom) -> Vec<TrackId> {
     let all = listed(s, r, view);
-    let Some(d) = s.track_drag.filter(|d| (d.from == DragFrom::Arrange) == (view == DragFrom::Arrange)) else { return all };
+    let Some(d) = s.track_drag else { return all };
     let (block, mut rest): (Vec<TrackId>, Vec<TrackId>) = all.into_iter().partition(carried(r, d.id));
-    let at = d.slot.min(rest.len());
+    let at = if (d.from == DragFrom::Arrange) == (view == DragFrom::Arrange) {
+        d.slot.min(rest.len())
+    } else {
+        let place: std::collections::HashMap<TrackId, usize> = shown_in(r).into_iter().enumerate().map(|(k, t)| (t, k)).collect();
+        let g = gap(s, r, &d);
+        rest.partition_point(|t| place.get(t).is_some_and(|&k| k < g))
+    };
     rest.splice(at..at, block);
     rest
 }
@@ -401,4 +410,24 @@ pub fn root(s: &State, z: Sizes) -> El {
         );
     }
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_track_dragged_in_one_view_makes_room_in_the_other() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        s.edit("Hide", daw_core::Edit::ShowInMixer { id: ids[1], on: false });
+        let drag = |from, id, slot| TrackDrag { id, from, slot, origin: 0.0, moved: 0.0, size: 1.0, pitch: 1.0 };
+        s.track_drag = Some(drag(DragFrom::Arrange, ids[0], 2));
+        let r = s.project.routing();
+        assert_eq!(order_for(&s, &r, DragFrom::Arrange)[..3], [ids[1], ids[2], ids[0]]);
+        assert_eq!(order_for(&s, &r, DragFrom::Dock)[..3], [ids[2], ids[0], ids[3]], "the docked mixer, which hides one, shows it landing in the same place");
+        s.track_drag = Some(drag(DragFrom::Mixer, ids[3], 0));
+        assert_eq!(order_for(&s, &r, DragFrom::Arrange)[0], ids[3], "and the other way round");
+    }
 }

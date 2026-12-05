@@ -131,6 +131,18 @@ pub enum Edit {
     PutSend { id: TrackId, index: Option<usize>, send: Box<crate::project::TrackSend> },
     /// Take the send with this id off track `id`.
     DropSend { id: TrackId, send: crate::project::SendId },
+    /// Your solo option: a track soloed in place that sends to another soloed track is heard
+    /// only through it, with its parent send quiet.
+    SoloCutsParent { on: bool },
+    /// What moving the master's controls while it plays does to its automation.
+    MasterAutoMode { mode: crate::automation::Mode },
+    /// Show or hide the master's automation lanes under its row in the arrange view.
+    MasterShowAutomation { on: bool },
+    /// How many channels a track carries: even, from 2 to 16. Routes to pairs past it go quiet.
+    Channels { id: TrackId, channels: u8 },
+    /// The pair a track plays into its folder from, and the folder's pair it lands on. Either
+    /// past what its track carries raises that track's channels.
+    ParentChannels { id: TrackId, chans: crate::chans::Chans },
     Batch(Vec<Edit>),
 }
 
@@ -156,7 +168,7 @@ impl Edit {
     /// Whether everyone in a session gets this edit. A batch is shared if any of it is.
     pub fn scope(&self) -> Scope {
         match self {
-            Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } | Edit::Meter { .. } | Edit::MasterMono { .. } => Scope::Personal,
+            Edit::Solo { .. } | Edit::ListenMute { .. } | Edit::Lanes { .. } | Edit::Collapse { .. } | Edit::Height { .. } | Edit::ShowAutomation { .. } | Edit::Meter { .. } | Edit::MasterMono { .. } | Edit::SoloCutsParent { .. } => Scope::Personal,
             Edit::SoloPlain { .. } | Edit::SoloDefeat { .. } | Edit::ShowInMixer { .. } | Edit::ShowInArrange { .. } | Edit::CollapseInMixer { .. } => Scope::Personal,
             Edit::PutGroup { .. } | Edit::DropGroup { .. } | Edit::SetMembership { .. } => Scope::Shared,
             Edit::Arm { .. } | Edit::Monitor { .. } | Edit::SetMidiOut { .. } | Edit::SetInput { .. } | Edit::Output { .. } | Edit::MasterOutputs { .. } | Edit::MapMidi { .. } | Edit::UnmapMidi { .. } | Edit::SetMidiMaps { .. } => Scope::Machine,
@@ -206,7 +218,11 @@ impl Edit {
             | Edit::MasterPolarity { .. }
             | Edit::MasterAutomation { .. }
             | Edit::PutSend { .. }
-            | Edit::DropSend { .. } => Scope::Shared,
+            | Edit::DropSend { .. }
+            | Edit::MasterAutoMode { .. }
+            | Edit::Channels { .. }
+            | Edit::ParentChannels { .. } => Scope::Shared,
+            Edit::MasterShowAutomation { .. } => Scope::Personal,
             Edit::Batch(steps) => {
                 let rank = |s: &Scope| match s {
                     Scope::Machine => 0,
@@ -379,7 +395,9 @@ impl Edit {
         steps.extend(project.keyed_by(id).filter_map(|k| project.track(k)).map(|t| Edit::SetFx {
             owner: Some(t.id),
             fx: t.fx.iter().cloned().map(|mut s| {
-                s.sidechain = s.sidechain.filter(|&k| k != id);
+                if s.sidechain == Some(id) {
+                    (s.sidechain, s.key_pair) = (None, 0);
+                }
                 s
             }).collect(),
         }));
@@ -651,20 +669,42 @@ impl Edit {
                     }
                     kept.push(s);
                 }
-                swap(p, id, |t| &mut t.sends, kept, |id, sends| Edit::SetSends { id, sends })?
+                let mut raised = Vec::new();
+                for s in &kept {
+                    raise(p, id, s.chans.from, &mut raised);
+                    raise(p, s.to, s.chans.to, &mut raised);
+                }
+                with_raised(swap(p, id, |t| &mut t.sends, kept, |id, sends| Edit::SetSends { id, sends })?, raised)
             }
             Edit::PutSend { id, index, send } => {
                 p.track(id).ok_or(EditError::NoTrack(id))?;
                 let send = checked_send(p, id, *send)?;
                 let sid = send.id;
+                let mut raised = Vec::new();
+                raise(p, id, send.chans.from, &mut raised);
+                raise(p, send.to, send.chans.to, &mut raised);
                 let sends = &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.sends;
                 let old = take_by(sends, sid, |s| s.id);
                 let at = index.or(old.as_ref().map(|o| o.0)).unwrap_or(sends.len()).min(sends.len());
                 sends.insert(at, send);
-                match old {
-                    Some((k, was)) => Edit::PutSend { id, index: Some(k), send: Box::new(was) },
-                    None => Edit::DropSend { id, send: sid },
+                with_raised(
+                    match old {
+                        Some((k, was)) => Edit::PutSend { id, index: Some(k), send: Box::new(was) },
+                        None => Edit::DropSend { id, send: sid },
+                    },
+                    raised,
+                )
+            }
+            Edit::Channels { id, channels } => swap(p, id, |t| &mut t.channels, crate::chans::clamp_channels(channels), |id, channels| Edit::Channels { id, channels })?,
+            Edit::ParentChannels { id, chans } => {
+                let chans = chans.clamped();
+                let parent = p.track(id).ok_or(EditError::NoTrack(id))?.parent;
+                let mut raised = Vec::new();
+                raise(p, id, chans.from, &mut raised);
+                if let Some(f) = parent {
+                    raise(p, f, chans.to, &mut raised);
                 }
+                with_raised(swap(p, id, |t| &mut t.parent_chans, chans, |id, chans| Edit::ParentChannels { id, chans })?, raised)
             }
             Edit::DropSend { id, send } => {
                 let sends = &mut p.track_mut(id).ok_or(EditError::NoTrack(id))?.sends;
@@ -729,11 +769,14 @@ impl Edit {
             Edit::DualPan { id, pan } => swap(p, id, |t| &mut t.dual_pan, pan.map(clamp_pan), |id, pan| Edit::DualPan { id, pan })?,
             Edit::PanLaw { id, law } => swap(p, id, |t| &mut t.pan_law, law, |id, law| Edit::PanLaw { id, law })?,
             Edit::ProjectPanLaw { law } => Edit::ProjectPanLaw { law: std::mem::replace(&mut p.pan_law, law) },
+            Edit::SoloCutsParent { on } => Edit::SoloCutsParent { on: std::mem::replace(&mut p.solo_cuts_parent, on) },
             Edit::ParentSend { id, on } => swap(p, id, |t| &mut t.parent_send, on, |id, on| Edit::ParentSend { id, on })?,
             Edit::Meter { id, meter } => swap(p, id, |t| &mut t.meter, meter, |id, meter| Edit::Meter { id, meter })?,
             Edit::MasterMute { on } => Edit::MasterMute { on: std::mem::replace(&mut p.master.mute, on) },
             Edit::MasterMono { mode } => Edit::MasterMono { mode: std::mem::replace(&mut p.master.mono, mode) },
             Edit::MasterPolarity { on } => Edit::MasterPolarity { on: std::mem::replace(&mut p.master.polarity, on) },
+            Edit::MasterAutoMode { mode } => Edit::MasterAutoMode { mode: std::mem::replace(&mut p.master.auto_mode, mode) },
+            Edit::MasterShowAutomation { on } => Edit::MasterShowAutomation { on: std::mem::replace(&mut p.master.show_automation, on) },
             Edit::ShowAutomation { id, on } => swap(p, id, |t| &mut t.show_automation, on, |id, on| Edit::ShowAutomation { id, on })?,
             Edit::Tempo { bpm } => {
                 let old = std::mem::replace(&mut p.tempo.bpm, bpm.clamp(MIN_BPM, MAX_BPM));
@@ -959,12 +1002,31 @@ fn checked_send(p: &mut Project, from: TrackId, mut s: crate::project::TrackSend
     }
     s.level_db = clamp_db(s.level_db);
     s.pan = clamp_pan(s.pan);
+    s.chans = s.chans.clamped();
     if s.id.0 == 0 {
         s.id = p.alloc_send();
     } else {
         p.note_id(s.id.0);
     }
     Ok(s)
+}
+
+/// Give track `id` channels enough to carry `pair`, noting the edit that takes them back.
+fn raise(p: &mut Project, id: TrackId, pair: u8, undo: &mut Vec<Edit>) {
+    let need = crate::chans::channels_for(pair);
+    if let Some(t) = p.track_mut(id).filter(|t| t.channels < need) {
+        undo.push(Edit::Channels { id, channels: t.channels });
+        t.channels = need;
+    }
+}
+
+/// `inverse`, followed by taking back any channels a route raised.
+fn with_raised(inverse: Edit, mut raised: Vec<Edit>) -> Edit {
+    if raised.is_empty() {
+        return inverse;
+    }
+    raised.insert(0, inverse);
+    Edit::Batch(raised)
 }
 
 fn swap<T>(p: &mut Project, id: TrackId, field: impl Fn(&mut Track) -> &mut T, value: T, inverse: impl Fn(TrackId, T) -> Edit) -> Result<Edit, EditError> {
@@ -1168,6 +1230,29 @@ mod tests {
         assert_eq!(p, before);
         assert_eq!(Edit::PutSend { id: b, index: None, send: Box::new(TrackSend::new(a)) }.apply(&mut p), Err(EditError::Cycle));
         assert!(Edit::DropSend { id: a, send: crate::project::SendId(999) }.apply(&mut p).is_err());
+    }
+
+    #[test]
+    fn routes_to_pairs_past_a_track_raise_its_channels_and_undo_lowers_them() {
+        use crate::chans::Chans;
+        use crate::project::TrackSend;
+        let mut p = with_tracks(3);
+        let (a, b, c) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
+        let before = p.clone();
+        let undo = Edit::PutSend { id: a, index: None, send: Box::new(TrackSend { chans: Chans { from: 0, to: 1 }, ..TrackSend::new(b) }) }.apply(&mut p).unwrap();
+        assert_eq!((p.tracks[0].channels, p.tracks[1].channels), (2, 4), "the target is raised to carry 3/4");
+        undo.apply(&mut p).unwrap();
+        assert_eq!(p.tracks, before.tracks);
+        Edit::Parent { id: a, parent: Some(c) }.apply(&mut p).unwrap();
+        let undo = Edit::ParentChannels { id: a, chans: Chans { from: 2, to: 30 } }.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[0].parent_chans, Chans { from: 2, to: 7 }, "kept within 16 channels");
+        assert_eq!((p.tracks[0].channels, p.tracks[2].channels), (6, 16));
+        undo.apply(&mut p).unwrap();
+        assert_eq!((p.tracks[0].channels, p.tracks[2].channels, p.tracks[0].parent_chans), (2, 2, Chans::default()));
+        Edit::Channels { id: b, channels: 7 }.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[1].channels, 8, "counts are even");
+        Edit::Channels { id: b, channels: 99 }.apply(&mut p).unwrap();
+        assert_eq!(p.tracks[1].channels, 16);
     }
 
     #[test]
@@ -1483,10 +1568,12 @@ mod tests {
             Edit::MasterMute { on: true },
             Edit::MasterPolarity { on: true },
             Edit::MasterAutomation { lanes: vec![crate::automation::Lane::new(crate::automation::Target::Pan), crate::automation::Lane::new(crate::automation::Target::Param { fx: 1, param: 0 })] },
+            Edit::MasterAutoMode { mode: crate::automation::Mode::Latch },
         ];
         assert!(edits.iter().all(|e| e.scope() == Scope::Shared));
         assert_eq!(Edit::Meter { id, meter: Metering { pre_fader: true, rms: false } }.scope(), Scope::Personal);
         assert_eq!(Edit::MasterMono { mode: MonoMode::Mono }.scope(), Scope::Personal);
+        assert_eq!(Edit::MasterShowAutomation { on: true }.scope(), Scope::Personal);
         let mut h = History::default();
         for e in edits {
             h.apply(&mut p, "x", e).unwrap();
@@ -1494,6 +1581,7 @@ mod tests {
         let t = &p.tracks[0];
         assert_eq!((t.width, t.dual_pan, t.parent_send), (1.0, [-1.0, 0.5], false), "kept in range");
         assert_eq!(p.master.automation.len(), 1, "the master automates volume, pan and mute only");
+        assert_eq!(p.master.auto_mode, crate::automation::Mode::Latch);
         while h.undo(&mut p).is_some() {}
         assert_eq!(p, before);
     }

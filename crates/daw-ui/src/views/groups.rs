@@ -223,7 +223,7 @@ pub fn view(s: &State) -> El {
                 .gap(6.0)
                 .child(head)
                 .child(col().key("groups-rows").grow(1.0).min_h(0.0).scroll_xy().child(rows))
-                .child(text("L/F leads and follows, L only leads, F only follows. A VCA lead's fader scales its followers without moving theirs.").font(SMALL).color(FAINT()))
+                .child(text("L/F leads and follows, L only leads, F only follows. A VCA lead's fader scales its followers without moving theirs. Hold Shift as you take a control to move it alone.").font(SMALL).color(FAINT()))
         }
     };
     row().key("groups-panel").grow(1.0).min_h(0.0).gap(18.0).padding(16.0).items_stretch().child(list).child(grid)
@@ -269,6 +269,11 @@ mod tests {
         s.control_gesture(ids[1], crate::tracksel::Control::Width, 0.4, Gesture::Step);
         let w: Vec<f32> = s.project.tracks.iter().map(|t| t.width).collect();
         assert!((w[0] - 0.4).abs() < 1e-5 && (w[1] - 0.4).abs() < 1e-5 && w[2] == 1.0, "{w:?}");
+        crate::kit::control::hold_alone(true);
+        s.mix_gesture(ids[0], false, -1.0, Gesture::Begin);
+        s.mix_gesture(ids[0], false, -9.0, Gesture::Commit);
+        crate::kit::control::hold_alone(false);
+        assert_eq!((s.project.tracks[0].volume_db, s.project.tracks[1].volume_db), (-9.0, 0.0), "Shift moves one alone");
         s.change_group(g, "Off", |g| g.on = false);
         s.toggle_track(ids[0], "Solo");
         assert!(s.project.tracks[0].solo && !s.project.tracks[1].solo, "an off group links nothing");

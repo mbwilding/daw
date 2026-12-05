@@ -163,6 +163,7 @@ impl State {
             frames: self.settings.frames.iter().filter(|(p, _)| self.settings.floating.contains(p)).map(|(p, f)| (*p, *f)).collect(),
             main: main_handle().as_ref().and_then(frame_of),
             sizes: self.settings.sizes.clone(),
+            show_master: self.settings.show_master,
         }
     }
 
@@ -219,6 +220,7 @@ impl State {
         self.settings.hide_dock = layout.hide_dock;
         self.settings.hide_browser = layout.hide_browser;
         self.settings.show_tempo = layout.show_tempo;
+        self.settings.show_master = layout.show_master;
         self.settings.sizes = layout.sizes.clone();
         if let (Some(f), Some(h), Some(tx)) = (layout.main.filter(on_screen), main_handle(), tx) {
             if tx.window_maximized() != f.maximized {

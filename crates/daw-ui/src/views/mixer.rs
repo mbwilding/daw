@@ -2,7 +2,7 @@ use super::{DragFrom, menus};
 use crate::app::State;
 use crate::kit::{self, Gesture, Meter, Palette, caption, icon, meter, scale};
 use crate::theme::*;
-use daw_core::{Edit, FxSlot, PluginFormat, SendId, Track, TrackId, TrackSend};
+use daw_core::{Chans, Edit, FxSlot, PluginFormat, SendId, Track, TrackId, TrackSend};
 use rune_ui::{Color, Drag, DragPayload, El, LineCap, Path, PayloadDragOutcome, PayloadHover, Shape, Tx, canvas, col, el, row, text};
 
 const GAP: f32 = 8.0;
@@ -297,6 +297,7 @@ struct Wire {
     /// How many cables like it between the same strips come before it, so their plugs sit
     /// apart.
     nth: usize,
+    plug: super::chans::Plug,
 }
 
 fn wires(s: &State, shown: &[&Track]) -> Vec<Wire> {
@@ -308,14 +309,24 @@ fn wires(s: &State, shown: &[&Track]) -> Vec<Wire> {
         let c = rgb(t.color);
         if t.parent_send {
             let to = t.parent.and_then(slot);
-            out.push(Wire { from: i, to, kind: Kind::Output, drag: Some(RouteWire::Output), color: c, land: None, route: format!("{} → {}", t.name, name(to)), nth: 0 });
+            let land = super::chans::landing(to.map(|j| shown[j]), Chans { to: if to.is_some() { t.parent_chans.to } else { 0 }, ..t.parent_chans });
+            let route = match &land {
+                Some(l) => format!("{} → {}, {l}", t.name, name(to)),
+                None => format!("{} → {}", t.name, name(to)),
+            };
+            out.push(Wire { from: i, to, kind: Kind::Output, drag: Some(RouteWire::Output), color: c, land, route, nth: 0, plug: super::chans::Plug::Output(t.id) });
         }
         for (k, x) in t.sends.iter().enumerate() {
             if let Some(to) = slot(x.to) {
-                let tags: Vec<&str> = x.tags().collect();
+                let pairs = super::chans::landing(Some(shown[to]), x.chans);
+                let tags: Vec<String> = x.tags().map(str::to_string).chain(pairs.clone()).collect();
                 let land = (!tags.is_empty()).then(|| tags.join(" "));
-                let nth = t.sends[..k].iter().filter(|y| y.to == x.to && y.tags().eq(x.tags())).count();
-                out.push(Wire { from: i, to: Some(to), kind: Kind::Send, drag: Some(RouteWire::Send(x.id)), color: c, land, route: format!("{} → {}, {}", t.name, name(Some(to)), send_text(x)), nth });
+                let nth = t.sends[..k].iter().filter(|y| y.to == x.to && y.tags().eq(x.tags()) && y.chans == x.chans).count();
+                let route = match &pairs {
+                    Some(p) => format!("{} → {}, {}, {p}", t.name, name(Some(to)), send_text(x)),
+                    None => format!("{} → {}, {}", t.name, name(Some(to)), send_text(x)),
+                };
+                out.push(Wire { from: i, to: Some(to), kind: Kind::Send, drag: Some(RouteWire::Send(x.id)), color: c, land, route, nth, plug: super::chans::Plug::Send(t.id, x.id) });
             }
         }
     }
@@ -324,7 +335,9 @@ fn wires(s: &State, shown: &[&Track]) -> Vec<Wire> {
         for (k, f) in chain.iter().enumerate() {
             if let Some(from) = f.sidechain.and_then(slot) {
                 let t = shown[from];
-                out.push(Wire { from, to, kind: Kind::Key(k), drag: None, color: rgb(t.color), land: Some(format!("Key · {}", f.name)), route: format!("{} → {}, keying {}", t.name, name(to), f.name), nth: 0 });
+                let key = if f.key_pair > 0 { format!("Key {}", daw_core::chans::pair_label(f.key_pair)) } else { "Key".to_string() };
+                let plug = super::chans::Plug::Key(to.map(|j| shown[j].id), k);
+                out.push(Wire { from, to, kind: Kind::Key(k), drag: None, color: rgb(t.color), land: Some(format!("{key} · {}", f.name)), route: format!("{} → {}, {}keying {}", t.name, name(to), if f.key_pair > 0 { format!("channels {} ", daw_core::chans::pair_label(f.key_pair)) } else { String::new() }, f.name), nth: 0, plug });
             }
         }
     }
@@ -334,7 +347,7 @@ fn wires(s: &State, shown: &[&Track]) -> Vec<Wire> {
         let src = shown[from];
         let plugin = src.fx.iter().find(|f| f.id == o.fx).map_or("a plugin", |f| f.name.as_str());
         let pair = format!("{}/{}", o.pair * 2 + 1, o.pair * 2 + 2);
-        out.push(Wire { from, to: Some(to), kind: Kind::Tap, drag: None, color: rgb(src.color), land: Some(format!("Out {pair}")), route: format!("{} → {}, {plugin} outputs {pair}", src.name, t.name), nth: 0 });
+        out.push(Wire { from, to: Some(to), kind: Kind::Tap, drag: None, color: rgb(src.color), land: Some(format!("Out {pair}")), route: format!("{} → {}, {plugin} outputs {pair}", src.name, t.name), nth: 0, plug: super::chans::Plug::Tap(t.id) });
     }
     out
 }
@@ -397,6 +410,25 @@ fn wire_shape(kind: Kind, color: Color, x0: f32, x1: f32, g: Geo, n: usize) -> S
             sh.stroke_path(&path, 7.0, LineCap::Round, color.alpha(0.1)).stroke(offset(&points, 2.4), 1.2, color).stroke(offset(&points, -2.4), 1.2, color)
         }
     }
+}
+
+/// A ring of radius `r` around `[x, y]`, closed.
+fn circle(x: f32, y: f32, r: f32) -> Vec<[f32; 2]> {
+    (0..=24)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::TAU / 24.0;
+            [x + a.cos() * r, y + a.sin() * r]
+        })
+        .collect()
+}
+
+/// The glow under a lit cable from `x0` to `x1`, and rings around both its ends.
+fn lit_shape(color: Color, x0: f32, x1: f32, g: Geo, n: usize) -> Shape {
+    let (h, y) = (lift(x0, x1, g), g.band_h - 12.0);
+    let path = Path::new().move_to([x0, y]).cubic_to([x0, y - h], [x1, y - h], [x1, y]);
+    let ring = |sh: Shape, x: f32| sh.fill(circle(x, y, 10.0), color.alpha(0.22)).stroke(circle(x, y, 10.0), 2.0, color);
+    let sh = Shape::new().view_box(g.width(n), g.band_h).stroke_path(&path, 12.0, LineCap::Round, color.alpha(0.2));
+    ring(ring(sh, x0), x1)
 }
 
 /// `points` cut into dashes `on` long with `off` between, along their length.
@@ -480,6 +512,11 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
         let meter = s.lives.track(from);
         band = band.child(memo(format!("wire-{k}"), key, || canvas(wire_shape(w.kind, w.color, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h)).live_opacity(&meter.activity));
     }
+    if let Some(k) = s.route_lit.and_then(|p| all.iter().position(|w| w.plug == p)) {
+        let w = &all[k];
+        let (x0, x1) = ends(k, w);
+        band = band.child(canvas(lit_shape(w.color, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h)).child(canvas(wire_shape(w.kind, w.color, x0, x1, g, n)).absolute(0.0, 0.0).size(width, band_h));
+    }
     if let Some(d) = s.route_drag
         && let (Some(i), Some(to)) = (slot_of(d.from), s.route_hover)
         && to != Some(d.from)
@@ -504,7 +541,39 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
             (Kind::Tap, _) => (format!("routing-tap-{}-{}", t.id.0, to.map_or(0, |x| x.0)), w.route.clone(), "Click to open the track playing it"),
             _ => (format!("routing-plug-{}", t.id.0), format!("{} output", t.name), "Drag to a folder or the master to play into it"),
         };
-        let plug = el().key(key).absolute(x - 6.0, y - 6.0).size(12.0, 12.0).radius(6.0).fill(BG()).border(2.0, w.color).hover_fill(w.color).role("button").label(label.clone()).help(format!("{} · {what}", w.route));
+        let id = w.plug;
+        let lit = s.route_lit == Some(id);
+        let tap = w.kind == Kind::Tap;
+        let help = if tap { format!("{} · {what}", w.route) } else { format!("{} · {what}, or right click to change its channels", w.route) };
+        let plug = el()
+            .key(key)
+            .absolute(x - 6.0, y - 6.0)
+            .size(12.0, 12.0)
+            .radius(6.0)
+            .fill(if lit { w.color } else { BG() })
+            .border(2.0, w.color)
+            .hover_fill(w.color)
+            .role("button")
+            .label(label.clone())
+            .help(help)
+            .on_hover_change(move |s: &mut State, inside, _| {
+                if inside {
+                    s.route_lit = Some(id);
+                } else if s.route_lit == Some(id) {
+                    s.route_lit = None;
+                }
+            });
+        let plug = if tap {
+            plug
+        } else {
+            plug.on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
+                tx.popup_menu(super::chans::route_menu(s, id), at, move |s: &mut State, picked, _| {
+                    if let Some(p) = picked {
+                        super::chans::pick_route(s, id, p);
+                    }
+                });
+            })
+        };
         band = band.child(match (w.drag, w.kind) {
             (Some(wire), _) => cable(plug, RouteDrag { from: t.id, wire }, label),
             (None, Kind::Key(k)) => plug.on_press(move |s: &mut State| s.show_fx(to, k)),
@@ -955,6 +1024,39 @@ mod tests {
         assert_eq!(send.land.as_deref(), Some("pre"), "a pre-fader send is labelled");
         assert!(send.route.contains("before the fader"), "{}", send.route);
         assert!(all.iter().filter(|w| w.kind == Kind::Output || (w.kind == Kind::Send && Some(w.from) != at(vox))).all(|w| w.land.is_none()), "the usual cables stay plain");
+    }
+
+    #[test]
+    fn cables_landing_past_1_2_name_the_pair_and_their_menu_changes_it() {
+        use super::super::chans::{Plug, pick_route};
+        let mut s = State::new();
+        crate::demo::channels(&mut s);
+        let (drums, bass, pad, bus) = (s.project.tracks[0].id, s.project.tracks[1].id, s.project.tracks[2].id, s.project.tracks.last().unwrap().id);
+        let land = |s: &State, plug: Plug| {
+            let shown: Vec<&Track> = s.project.tracks.iter().collect();
+            wires(s, &shown).into_iter().find(|w| w.plug == plug).and_then(|w| w.land)
+        };
+        let kick = s.project.track(drums).unwrap().sends.last().unwrap().id;
+        assert_eq!(land(&s, Plug::Send(drums, kick)).as_deref(), Some("Key 3/4"), "a send onto the pair the compressor keys from");
+        let k = s.project.track(pad).unwrap().sends[0].id;
+        assert_eq!(land(&s, Plug::Send(pad, k)).as_deref(), Some("3/4"));
+        assert_eq!(land(&s, Plug::Output(pad)), None, "1/2 into 1/2 stays plain");
+        pick_route(&mut s, Plug::Send(pad, k), "from-1");
+        pick_route(&mut s, Plug::Send(pad, k), "to-2");
+        assert_eq!(s.project.track(pad).unwrap().sends[0].chans, Chans { from: 1, to: 2 });
+        assert_eq!(s.project.track(pad).unwrap().channels, 4, "taking 3/4 gives the pad channels to take it from");
+        assert_eq!(land(&s, Plug::Send(pad, k)).as_deref(), Some("3/4→5/6"));
+        pick_route(&mut s, Plug::Output(bass), "from-1");
+        assert_eq!(s.project.track(bass).unwrap().parent_chans, Chans { from: 1, to: 0 });
+        assert_eq!(land(&s, Plug::Output(bass)).as_deref(), Some("3/4→1/2"));
+        s.undo();
+        s.change_chain(Some(bus), "Key", Gesture::Step, |fx| fx[0].sidechain = Some(drums));
+        pick_route(&mut s, Plug::Key(Some(bus), 0), "from-1");
+        assert_eq!(s.project.track(bus).unwrap().fx[0].key_pair, 0, "a key's pairs are the ones its track carries");
+        s.route_lit = Some(Plug::Send(drums, kick));
+        s.screen = crate::app::Screen::Mixer;
+        let rt = crate::cursor::window(s);
+        assert!(crate::cursor::rect(&rt, &format!("routing-plug-{}-{}", drums.0, kick.0))[2] > 0.0, "the lit cable draws with its plug");
     }
 
     #[test]

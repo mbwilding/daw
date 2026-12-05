@@ -204,6 +204,16 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         })
         .collect();
     let engine = s.engine.as_ref().map(|e| json!({ "sample_rate": e.info().sample_rate, "error": e.info().error }));
+    let lanes: Vec<Value> = p.master.automation.iter().enumerate().map(|(index, l)| json!({ "index": index, "name": s.lane_name(None, l.target), "target": l.target, "off": l.off, "points": l.curve.points })).collect();
+    let master = json!({
+        "volume_db": p.master.volume_db,
+        "pan": p.master.pan,
+        "fx": chain_json(s, None),
+        "row_shown": s.settings.show_master,
+        "auto_mode": p.master.auto_mode,
+        "show_automation": p.master.show_automation,
+        "automation": lanes,
+    });
     let mut out = json!({
         "mode": if crate::app::windowed() { "window" } else { "headless" },
         "file": s.path,
@@ -240,7 +250,7 @@ fn get_state(s: &mut State, a: GetState, _: &mut Ctx) -> Result<Value, String> {
         "audio": engine,
         "next_id": p.next_id,
         "tracks": tracks,
-        "master": { "volume_db": p.master.volume_db, "pan": p.master.pan, "fx": chain_json(s, None) },
+        "master": master,
         "markers": p.markers,
     });
     if a.project {

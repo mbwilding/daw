@@ -1,0 +1,181 @@
+//! The master as a row at the top of the arrange view, as REAPER shows it in its track panel:
+//! a header with what applies to the master, then its automation lanes.
+
+use super::arrange::{FADER_ROW_H, PANEL_W, READOUT_W};
+use super::automation::{master_color, master_height, master_rows};
+use super::devices::Target;
+use crate::app::{Dock, State};
+use crate::kit::{self, Bipolar, chip};
+use crate::theme::*;
+use daw_core::Edit;
+use rune_ui::{El, col, el, row, text};
+
+/// The line under the master's lanes, setting it apart from the tracks.
+const SEP_H: f32 = 3.0;
+
+/// How tall the master's row and its lanes are, the row `row_h` tall.
+pub fn height(s: &State, row_h: f32) -> f32 {
+    row_h + master_height(&s.project.master) + SEP_H
+}
+
+/// The master's row `row_h` tall with its lanes under it, `width` across the timeline.
+pub fn view(s: &State, row_h: f32, width: f32) -> El {
+    let hovered = s.device_hover == Some(Target::Master);
+    let head = row()
+        .key("master-row")
+        .w_full()
+        .h(row_h)
+        .on_secondary_press(|s: &mut State, at, tx| super::menus::master_context(s, at, tx))
+        .child(header(s))
+        .child(el().grow(1.0).h_full().fill(fg(0.015)))
+        .child(el().absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
+        .children(hovered.then(|| el().absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)).motion(rune_ui::Spring::NONE)));
+    col()
+        .key("master-box")
+        .w_full()
+        .child(super::devices::target(head, Target::Master))
+        .children(master_rows(s, PANEL_W, width))
+        .child(el().w_full().h(SEP_H).fill(fg(0.08)))
+}
+
+fn header(s: &State) -> El {
+    let m = &s.project.master;
+    let color = master_color();
+    let meter = &s.lives.master;
+    let pan = m.pan;
+    let title = row()
+        .gap(6.0)
+        .center_y()
+        .child(el().w(18.0))
+        .child(text("Master").font(NAME).color(if m.mute { DIM() } else { TEXT() }).truncate().grow(1.0).min_w(0.0))
+        .child(text(format!("→ {}", s.master_summary())).font(SMALL).color(FAINT()).truncate().max_w(90.0))
+        .child(kit::knob("hpan-master", Bipolar { value: pan, reset: 0.0, size: 18.0 }, color, "Master pan", &kit::pan_text(pan), |s: &mut State, pan, g| s.gesture("Pan", Edit::MasterPan { pan }, g)));
+    let toggles = row()
+        .gap(4.0)
+        .child(super::strip::master_buttons(s, &|k| format!("arrange-{k}"), 3.0 * 24.0 + 8.0))
+        .child(super::arrange::auto_chip_for(None, "master", m.auto_mode, m.show_automation))
+        .child(chip("fx-master-row", "FX", !m.fx.is_empty(), CYAN(), "Master FX chain", 30.0).on_press(|s: &mut State| {
+            s.fx_master = true;
+            s.show_dock(Dock::Fx);
+        }))
+        .child(
+            chip("io-master-row", "I/O", !m.outputs.is_empty(), TEAL(), "Master outputs; right click to add one", 34.0)
+                .on_press(|s: &mut State| s.io_window = Some(None))
+                .on_secondary_press(|s: &mut State, at, tx| super::trackio::add_menu(s, None, at, tx)),
+        );
+    let readout = text("−∞")
+        .key("db-master")
+        .font(SCALE)
+        .color(FAINT())
+        .w(READOUT_W)
+        .live_text(&meter.readout)
+        .role("button")
+        .label("Master peak: click to reset")
+        .on_press(|s: &mut State| s.lives.master.reset());
+    let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W;
+    let fader = kit::hfader("hfader-master", m.volume_db, FADER_ROW_H, color, "Master volume", |s: &mut State, db, g| s.gesture("Volume", Edit::MasterVolume { db }, g));
+    let level = row()
+        .w(width)
+        .h(FADER_ROW_H)
+        .child(kit::meter::horizontal(&meter.mono, width, 3.0, color).absolute(0.0, FADER_ROW_H - 3.0))
+        .child(super::strip::clip_light("clip-master-row".into(), meter, 6.0, None).absolute(width - 6.0, 0.0))
+        .child(fader);
+    let body = col()
+        .gap(5.0)
+        .child(title)
+        .child(row().pl(24.0).gap(8.0).center_y().child(toggles))
+        .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout));
+    row()
+        .w(PANEL_W)
+        .h_full()
+        .fill(STRIP_MASTER().alpha(0.55))
+        .child(el().w(4.0).h_full().fill(color).opacity(if m.mute { 0.35 } else { 1.0 }).box_shadow(glow(color, 10.0, 0.8)))
+        .child(col().grow(1.0).min_w(0.0).pl(6.0).pr(10.0).py(6.0).justify_center().child(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kit::Gesture;
+    use crate::views::curve::LaneId;
+    use crate::views::menus::{Cmd, run};
+    use daw_core::{Mode, Point, Target};
+
+    fn master_points(s: &State, i: usize) -> Vec<(f64, f64)> {
+        s.project.master.automation[i].curve.points.iter().map(|p| (p.at, p.value)).collect()
+    }
+
+    fn click(rt: &mut rune_ui::Runtime<State>, [x, y]: [f32; 2], t: f64) {
+        rt.pointer_move(x, y);
+        rt.frame(t);
+        rt.pointer_down(x, y);
+        rt.frame(t + 0.02);
+        rt.pointer_up(x, y);
+        rt.frame(t + 0.2);
+    }
+
+    #[test]
+    fn the_lane_code_edits_the_masters_lanes_and_one_undo_takes_each_back() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        run(&mut s, Cmd::parse("toggle-master-track").unwrap());
+        assert!(s.settings.show_master);
+        s.add_lane(None, Target::Volume);
+        s.add_lane(None, Target::Width);
+        s.add_lane(None, Target::Pan);
+        let m = &s.project.master;
+        assert!(m.show_automation, "adding a lane shows them");
+        assert_eq!(m.automation.iter().map(|l| l.target).collect::<Vec<_>>(), vec![Target::Volume, Target::Pan], "the master has no width");
+        assert!(s.project.tracks.iter().all(|t| t.automation.is_empty()));
+        s.lane_set(LaneId::Auto(None, 0), vec![Point::new(0.0, -12.0), Point::new(4.0, 0.0)], Gesture::Step);
+        assert_eq!(master_points(&s, 0), vec![(0.0, -12.0), (4.0, 0.0)]);
+        assert_eq!(s.auto_text(LaneId::Auto(None, 1), 0.0), "Centre");
+        s.selection = Some((1.0, 2.0));
+        s.insert_auto_item(None, 0, 0.0);
+        assert_eq!(s.auto_item(None, 0, 0).map(|it| (it.position, it.length)), Some((1.0, 1.0)));
+        s.lane_set(LaneId::AutoItem(None, 0, 0), vec![Point::new(1.0, -30.0)], Gesture::Step);
+        assert_eq!(s.project.master.automation[0].value_at(1.5), Some(-30.0), "the item plays in place of the line");
+        s.undo();
+        s.undo();
+        assert!(s.project.master.automation[0].items.is_empty());
+        run(&mut s, Cmd::parse("master-auto-mode-touch").unwrap());
+        assert_eq!(s.project.master.auto_mode, Mode::Touch);
+        run(&mut s, Cmd::parse("master-automation").unwrap());
+        assert!(!s.project.master.show_automation);
+        assert_eq!(s.history.undo_label(), Some("Hide automation"));
+    }
+
+    #[test]
+    fn the_masters_row_draws_its_lanes_takes_points_and_moves_its_fader() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.settings.show_master = true;
+        s.add_lane(None, Target::Volume);
+        let mut rt = crate::cursor::window(s);
+        for key in ["hpan-master", "arrange-master-mute", "arrange-master-mono", "auto-master", "fx-master-row", "io-master-row", "auto-add-master"] {
+            crate::cursor::rect(&rt, key);
+        }
+        let r = crate::cursor::rect(&rt, "auto-lane-master-0");
+        click(&mut rt, [r[0] + r[2] * 0.3, r[1] + r[3] / 2.0], 0.1);
+        let r = crate::cursor::rect(&rt, "hfader-master");
+        let at = [r[0] + r[2] * (1.0 - crate::kit::scale::db_to_top(0.0)), r[1] + r[3] / 2.0];
+        rt.pointer_move(at[0], at[1]);
+        rt.frame(0.5);
+        rt.pointer_down(at[0], at[1]);
+        rt.frame(0.52);
+        for k in 1..=8 {
+            rt.pointer_move(at[0] - 6.0 * k as f32, at[1]);
+            rt.frame(0.52 + k as f64 / 60.0);
+        }
+        rt.pointer_up(at[0] - 48.0, at[1]);
+        rt.frame(1.0);
+        let r = crate::cursor::rect(&rt, "auto-master");
+        click(&mut rt, [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], 1.1);
+        rt.update(|s, _| {
+            let m = &s.project.master;
+            assert_eq!(m.automation[0].curve.points.len(), 1, "a click on the lane adds a point");
+            assert!(m.volume_db < -1.0, "{}", m.volume_db);
+            assert!(!m.show_automation, "the chip hides the lanes");
+        });
+    }
+}

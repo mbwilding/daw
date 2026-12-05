@@ -182,8 +182,9 @@ pub struct Node {
     pub latency: usize,
     /// Effects driven by another track's sound.
     pub keys: Vec<Key>,
-    /// The device output pairs it also plays straight to, each with its gain.
-    pub hw: Vec<(usize, [f32; 2])>,
+    /// The device output pairs it also plays straight to, each with its gain and the track's
+    /// pair it plays.
+    pub hw: Vec<(usize, [f32; 2], usize)>,
     /// Plugins' extra outputs that other tracks play.
     pub outs: Vec<PluginOut>,
     /// Heard only through a soloed track it feeds: its way to the master and devices is quiet,
@@ -191,6 +192,8 @@ pub struct Node {
     pub feeding: Option<bool>,
     /// The VCA leads whose fader, pan, mute and their automation scale this track's gain.
     pub vca: Vec<VcaLead>,
+    /// The pair it plays into its folder or the master from, and the folder's pair it lands on.
+    pub parent_chans: (usize, usize),
 }
 
 /// A VCA lead as its followers hear it.
@@ -237,10 +240,12 @@ pub struct PluginOut {
 /// Device output pairs a track can play straight to.
 pub const OUT_PAIRS: usize = 8;
 
-/// An effect in a chain keyed from another track: its slot, and the track's slot.
+/// An effect in a chain keyed from a track's channels: its slot, the track's slot (its own
+/// for a key from its own pairs past 1/2), and the pair.
 pub struct Key {
     pub stage: usize,
     pub from: usize,
+    pub pair: usize,
 }
 
 /// New mix settings for the running graph when nothing else changed: fader, pan, mute and solo,
@@ -339,7 +344,7 @@ impl Mix {
                 vca: leads.iter().filter(|&&j| j < MAX_TRACKS).map(|&j| (project.tracks[j].volume_db, project.tracks[j].pan)).collect(),
                 stage: t.stage(project.pan_law),
                 sends: t.sends.iter().map(|s| SendMix { id: s.id, gain: s.gain(), level_db: s.level_db, pan: s.pan, polarity: s.polarity }).collect(),
-                hw: hw_outs(&t.output.pairs).map(|(_, g)| g).collect(),
+                hw: hw_outs(&t.output.pairs).map(|(_, g, _)| g).collect(),
                 fx: t.fx.iter().map(|s| s.builtin).collect(),
                 mods: modulations(&t.fx, &b.fx, rate),
                 synths: synth_values(&t.fx, &b.fx),
@@ -373,7 +378,7 @@ impl Mix {
                     (s.gain, s.level_db, s.pan, s.polarity) = (m.gain, m.level_db, m.pan, m.polarity);
                 }
             }
-            for ((_, gain), new) in node.hw.iter_mut().zip(&n.hw) {
+            for ((_, gain, _), new) in node.hw.iter_mut().zip(&n.hw) {
                 *gain = *new;
             }
             configure(&mut node.fx, &n.fx, &mut n.mods);
@@ -404,7 +409,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.bypass == y.bypass && x.impulse == y.impulse && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -418,11 +423,13 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
             && same_pairs(&x.output.pairs, &y.output.pairs)
             && x.plugin_out == y.plugin_out
             && x.parent_send == y.parent_send
+            && x.channels == y.channels
+            && x.parent_chans == y.parent_chans
             && x.items == y.items
             && x.automation == y.automation
             && chain(&x.fx, &y.fx)
             && x.sends.len() == y.sends.len()
-            && x.sends.iter().zip(&y.sends).all(|(s, t)| s.id == t.id && s.to == t.to && s.mode == t.mode && s.mute == t.mute && s.mono == t.mono && s.signal == t.signal)
+            && x.sends.iter().zip(&y.sends).all(|(s, t)| s.id == t.id && s.to == t.to && s.mode == t.mode && s.mute == t.mute && s.mono == t.mono && s.signal == t.signal && s.chans == t.chans)
             && x.groups == y.groups
     };
     a.tempo == b.tempo
@@ -477,18 +484,18 @@ pub fn copy_mix(to: &mut Project, from: &Project) {
 
 /// Whether two lists of output pairs name the same pairs, whatever their levels.
 fn same_pairs(a: &[daw_core::HwOut], b: &[daw_core::HwOut]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.pair == y.pair)
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.pair == y.pair && x.from == y.from)
 }
 
-/// The output pairs the engine can play to, each with its gain.
-fn hw_outs(outs: &[daw_core::HwOut]) -> impl Iterator<Item = (usize, [f32; 2])> + '_ {
-    outs.iter().filter(|o| (o.pair as usize) < OUT_PAIRS).map(|o| (o.pair as usize, o.gain()))
+/// The output pairs the engine can play to, each with its gain and the pair it plays.
+fn hw_outs(outs: &[daw_core::HwOut]) -> impl Iterator<Item = (usize, [f32; 2], usize)> + '_ {
+    outs.iter().filter(|o| (o.pair as usize) < OUT_PAIRS).map(|o| (o.pair as usize, o.gain(), o.from as usize))
 }
 
 /// The master's gain to each output pair, or none where it doesn't play.
 fn master_outs(outs: &[daw_core::HwOut]) -> [Option<[f32; 2]>; OUT_PAIRS] {
     let mut all = [None; OUT_PAIRS];
-    for (k, g) in hw_outs(outs) {
+    for (k, g, _) in hw_outs(outs) {
         all[k] = Some(g);
     }
     all
@@ -549,6 +556,26 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
 /// How many MIDI events a track's plugins can hear in one block.
 pub const EVENTS: usize = 1024;
 
+/// Give each track the controllers of every track sending it MIDI, through chains of sends, so
+/// its instrument catches up on them after a jump as it does on its own.
+fn carry_controllers(nodes: &mut [Node]) {
+    let mut got: Vec<Vec<MidiEvent>> = vec![Vec::new(); nodes.len()];
+    for k in 0..nodes.len() {
+        let to: Vec<usize> = nodes[k].sends.iter().filter(|s| s.midi && s.node > k).map(|s| s.node).collect();
+        if to.is_empty() {
+            continue;
+        }
+        let pass: Vec<MidiEvent> = nodes[k].midi.iter().filter(|e| e.is_controller()).copied().chain(got[k].iter().copied()).collect();
+        for j in to {
+            got[j].extend_from_slice(&pass);
+        }
+    }
+    for (n, g) in nodes.iter_mut().zip(got).filter(|(_, g)| !g.is_empty()) {
+        n.controllers.extend(g);
+        n.controllers.sort_by_key(MidiEvent::order);
+    }
+}
+
 /// A copy of a track's sound or MIDI into a track worked out after it.
 pub struct Send {
     pub id: daw_core::SendId,
@@ -567,6 +594,8 @@ pub struct Send {
     pub polarity: bool,
     /// Its volume, pan and mute lanes.
     pub auto: Vec<daw_core::Lane>,
+    /// The pair it takes from its track and the pair it lands on in the receiving one.
+    pub chans: (usize, usize),
 }
 
 impl Send {
@@ -867,14 +896,16 @@ pub struct Graph {
     /// [`Node::cost`] and `master_cost`, for the engine to read while it plays.
     pub costs: Arc<[std::sync::atomic::AtomicU64]>,
     pub master_cost: usize,
-    /// Each track's sound after its effects and before its fader, kept for the tracks it
-    /// drives as a sidechain.
-    pub taps: Vec<Option<Box<Buffer>>>,
+    /// Each track's sound after its effects and before its fader, every pair of it, kept for
+    /// the tracks it drives as a sidechain.
+    pub taps: Vec<Option<Box<[Buffer]>>>,
     /// Where each level of `nodes` ends. A level's tracks hear only tracks in levels before it,
     /// so they can be worked out at once.
     pub levels: Vec<usize>,
     /// Some track sends its MIDI to another.
     pub midi_sends: bool,
+    /// Each track's channel pairs past 1/2, by slot: none for a stereo track.
+    pub extra: Vec<Box<[Buffer]>>,
 }
 
 /// Sort nodes, given in an order where each comes after what it hears, into levels.
@@ -990,16 +1021,20 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     for (k, i) in routing.process_order().into_iter().enumerate() {
         rank[i] = k;
     }
+    let pairs: Vec<usize> = project.tracks[..count].iter().map(|t| t.pairs() as usize).collect();
     let hears_midi: std::collections::HashSet<TrackId> = project.tracks.iter().flat_map(|t| t.sends.iter()).filter(|s| !s.mute && s.signal.midi()).map(|s| s.to).collect();
     let mut nodes: Vec<(usize, Node)> = project.tracks[..count]
         .iter()
         .enumerate()
         .map(|(slot, t)| {
-            let hw: Vec<(usize, [f32; 2])> = hw_outs(&t.output.pairs).collect();
+            let hw: Vec<(usize, [f32; 2], usize)> = hw_outs(&t.output.pairs).filter(|o| o.2 < pairs[slot]).collect();
             let sends_midi = t.sends.iter().any(|s| !s.mute && s.signal.midi());
             let hears = hears_midi.contains(&t.id);
-            let parent = t.parent.and_then(|p| routing.index(p)).filter(|&p| p < count && t.parent_send);
-            let to_master = t.parent_send && parent.is_none();
+            let pc = (t.parent_chans.from as usize, t.parent_chans.to as usize);
+            let folder = t.parent.and_then(|p| routing.index(p)).filter(|&p| p < count);
+            let parent = folder.filter(|&p| t.parent_send && pc.0 < pairs[slot] && pc.1 < pairs[p]);
+            let to_master = t.parent_send && folder.is_none() && pc.0 < pairs[slot];
+            let parent_chans = (pc.0, if folder.is_some() { pc.1 } else { 0 });
             let frames = |secs: f64| (secs * sample_rate).round() as i64;
             let fades = t.fades_all();
             let items = t
@@ -1056,8 +1091,10 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .enumerate()
                 .filter(|(_, s)| s.plugin.is_some() || s.builtin.as_ref().is_some_and(|b| b.keyable() || s.modulation.hears_key()))
                 .filter_map(|(k, s)| {
-                    let from = routing.index(s.sidechain?).filter(|&j| j < count && j != slot && rank[j] < rank[slot])?;
-                    Some(Key { stage: k, from })
+                    let pair = s.key_pair as usize;
+                    let Some(key) = s.sidechain else { return (pair > 0 && pair < pairs[slot]).then_some(Key { stage: k, from: slot, pair }) };
+                    let from = routing.index(key).filter(|&j| j < count && j != slot && rank[j] < rank[slot] && pair < pairs[j])?;
+                    Some(Key { stage: k, from, pair })
                 })
                 .collect();
             let outs = routing
@@ -1074,9 +1111,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .iter()
                 .filter(|s| !s.mute)
                 .filter_map(|s| {
-                    let to = routing.index(s.to).filter(|&j| j < count && rank[j] > rank[slot])?;
+                    let to = routing.index(s.to).filter(|&j| j < count && rank[j] > rank[slot] && (s.chans.to as usize) < pairs[j] && (s.chans.from as usize) < pairs[slot])?;
                     let auto = t.automation.iter().filter(|l| l.target.send() == Some(s.id) && !l.off && !l.is_empty()).cloned().collect();
-                    Some(Send { id: s.id, slot: to, node: 0, gain: s.gain(), mode: s.mode, mono: s.mono, audio: s.signal.audio(), midi: s.signal.midi(), delay: None, level_db: s.level_db, pan: s.pan, polarity: s.polarity, auto })
+                    Some(Send { id: s.id, slot: to, node: 0, gain: s.gain(), mode: s.mode, mono: s.mono, audio: s.signal.audio(), midi: s.signal.midi(), delay: None, level_db: s.level_db, pan: s.pan, polarity: s.polarity, auto, chans: (s.chans.from as usize, s.chans.to as usize) })
                 })
                 .collect();
             let vca = leads[slot].iter().filter(|&&j| j < count).map(|&j| {
@@ -1084,7 +1121,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -1097,6 +1134,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         s.node = place[s.slot];
     }
     let midi_sends = nodes.iter().any(|n| n.sends.iter().any(|s| s.midi));
+    if midi_sends {
+        carry_controllers(&mut nodes);
+    }
     let master_fx = chain(&project.master.fx, sample_rate, project.tempo.bpm, clips, plugins);
     let mut cells = 0;
     for n in &mut nodes {
@@ -1115,7 +1155,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         nodes,
         levels,
         buffers: vec![[0.0; MAX_BLOCK * 2]; count],
-        taps: project.tracks[..count].iter().map(|t| (!routing.keyed_by(t.id).is_empty()).then(|| Box::new([0.0; MAX_BLOCK * 2]))).collect(),
+        taps: project.tracks[..count].iter().zip(&pairs).map(|(t, &n)| (!routing.keyed_by(t.id).is_empty()).then(|| vec![[0.0; MAX_BLOCK * 2]; n].into_boxed_slice())).collect(),
         master: project.master.strip().gains_at([], 0.0),
         master_stage: project.master.strip(),
         master_auto: project.master.automation.iter().filter(|l| !l.off && !l.is_empty()).cloned().collect(),
@@ -1132,6 +1172,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         costs: (0..cells).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
         master_cost,
         midi_sends,
+        extra: pairs.iter().map(|&n| vec![[0.0; MAX_BLOCK * 2]; n - 1].into_boxed_slice()).collect(),
     }
 }
 
@@ -1189,6 +1230,29 @@ mod tests {
         assert_eq!(order, vec![2, 1, 0]);
         assert_eq!(g.nodes[0].parent, Some(1));
         assert_eq!(g.nodes[2].parent, None);
+    }
+
+    #[test]
+    fn a_track_hearing_midi_through_sends_catches_up_on_their_controllers() {
+        use daw_core::{Cc, Item, SendSignal, TrackSend};
+        let mut p = Project::default();
+        for _ in 0..3 {
+            let t = p.new_track();
+            p.tracks.push(t);
+        }
+        let ids: Vec<TrackId> = p.tracks.iter().map(|t| t.id).collect();
+        let mut keys = Item::midi(0.0, 4.0, Vec::new());
+        keys.midi_mut().unwrap().1.push(Cc { beat: 1.0, controller: Cc::MOD, value: 90 });
+        p.tracks[0].items.push(keys);
+        p.tracks[0].sends.push(TrackSend { signal: SendSignal::Midi, ..TrackSend::new(ids[1]) });
+        p.tracks[1].sends.push(TrackSend { signal: SendSignal::Midi, ..TrackSend::new(ids[2]) });
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        let at = |id: TrackId| g.nodes.iter().find(|n| n.track == id).unwrap();
+        let modwheel = |n: &Node| n.controllers.iter().any(|e| e.message == [0xB0, Cc::MOD, 90]);
+        assert!(modwheel(at(ids[1])) && modwheel(at(ids[2])), "passed along both sends");
+        p.tracks[1].sends[0].signal = SendSignal::Audio;
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        assert!(!g.nodes.iter().find(|n| n.track == ids[2]).unwrap().controllers.iter().any(|e| e.message[1] == Cc::MOD), "not through an audio send");
     }
 
     #[test]

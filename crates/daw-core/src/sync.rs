@@ -78,9 +78,11 @@ impl Project {
         self.name = from.name.clone();
         self.looping = from.looping;
         self.metronome = from.metronome;
+        self.solo_cuts_parent = from.solo_cuts_parent;
         self.next_id = from.next_id;
         self.master.outputs = from.master.outputs.clone();
         self.master.mono = from.master.mono;
+        self.master.show_automation = from.master.show_automation;
         self.midi_maps.clone_from(&from.midi_maps);
     }
 
@@ -102,7 +104,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _ } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
@@ -124,11 +126,13 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     });
     out.extend(dropped(&a.groups, groups, |g| g.id).map(|id| Edit::DropGroup { id }));
     reorder(&a.groups, groups, |g| g.id, crate::group::Group::eq, |index, g, _| out.push(Edit::PutGroup { index, group: g.clone() }));
+    let mut counts = Vec::new();
     for t in tracks {
         if let Some(old) = was.get(&t.id) {
-            track(old, t, &mut out);
+            track(old, t, &mut out, &mut counts);
         }
     }
+    out.extend(counts);
     if a.master.volume_db != master.volume_db {
         out.push(Edit::MasterVolume { db: master.volume_db });
     }
@@ -143,6 +147,9 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     }
     if a.master.automation != master.automation {
         out.push(Edit::MasterAutomation { lanes: master.automation.clone() });
+    }
+    if a.master.auto_mode != master.auto_mode {
+        out.push(Edit::MasterAutoMode { mode: master.auto_mode });
     }
     if a.pan_law != *pan_law {
         out.push(Edit::ProjectPanLaw { law: *pan_law });
@@ -166,7 +173,9 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     out
 }
 
-fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
+/// The edits that bring track `a` to `b`. Channel counts go to `counts`, to follow every route
+/// that would raise them.
+fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     let Track {
         id,
         name,
@@ -207,6 +216,8 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
         pan_law,
         parent_send,
         meter: _,
+        channels,
+        parent_chans,
     } = b;
     let id = *id;
     if &a.name != name {
@@ -266,6 +277,12 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>) {
     }
     if &a.parent_send != parent_send {
         out.push(Edit::ParentSend { id, on: *parent_send });
+    }
+    if &a.channels != channels {
+        counts.push(Edit::Channels { id, channels: *channels });
+    }
+    if &a.parent_chans != parent_chans {
+        out.push(Edit::ParentChannels { id, chans: *parent_chans });
     }
     reorder(&a.items, items, |i| i.id, Item::eq, |index, item, _| out.push(Edit::PutItem { track: id, index, item: Box::new(item.clone()) }));
     slots(Some(id), &a.fx, fx, out);
@@ -515,6 +532,8 @@ mod tests {
         b.master.polarity = true;
         b.master.mono = MonoMode::Left;
         b.master.automation.push(crate::automation::Lane::new(crate::automation::Target::Volume));
+        b.master.auto_mode = crate::automation::Mode::Touch;
+        b.master.show_automation = true;
         b.pan_law = PanLaw::Flat;
         let edits = diff(&a, &b);
         assert!(edits.iter().all(|e| e.scope() == crate::Scope::Shared), "{edits:?}");
@@ -524,6 +543,33 @@ mod tests {
         }
         assert_eq!(c.tracks[0].meter, Metering::default(), "the meter stays with its listener");
         assert_eq!(c.master.mono, MonoMode::Stereo);
+        assert!(!c.master.show_automation, "showing the master's lanes stays with its viewer");
+        assert_eq!(c.master.auto_mode, crate::automation::Mode::Touch);
+        assert_eq!(shared(c, &b), b);
+    }
+
+    #[test]
+    fn channel_counts_and_route_pairs_travel_and_output_pairs_stay_home() {
+        use crate::chans::Chans;
+        let a = crate::example::song();
+        let mut b = a.clone();
+        let (src, dst) = (b.tracks[0].id, b.tracks[1].id);
+        b.tracks[1].channels = 6;
+        let sid = crate::project::SendId(b.alloc_id().0);
+        b.tracks[0].sends.push(crate::project::TrackSend { id: sid, chans: Chans { from: 0, to: 2 }, ..crate::project::TrackSend::new(dst) });
+        b.tracks[0].channels = 4;
+        b.tracks[0].parent_chans = Chans { from: 1, to: 0 };
+        b.tracks[0].output.pairs = vec![crate::project::HwOut { from: 1, ..crate::project::HwOut::new(1) }];
+        b.tracks[1].fx.push(FxSlot { key_pair: 2, ..FxSlot::builtin(crate::fx::Builtin::new("Compressor").unwrap()) });
+        crate::FxSlot::number(&mut b.tracks[1].fx);
+        let edits = diff(&a, &b);
+        assert!(edits.iter().all(|e| e.scope() == crate::Scope::Shared), "{edits:?}");
+        let mut c = a.clone();
+        for e in edits {
+            e.apply(&mut c).unwrap();
+        }
+        assert!(c.track(src).unwrap().output.pairs.is_empty(), "outputs stay with their machine");
+        assert_eq!(c.track(dst).unwrap().channels, 6);
         assert_eq!(shared(c, &b), b);
     }
 }

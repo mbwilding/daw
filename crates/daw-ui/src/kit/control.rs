@@ -18,10 +18,26 @@ pub enum Gesture {
 
 type OnChange<S, T> = Rc<dyn Fn(&mut S, T, Gesture)>;
 
+thread_local! {
+    static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether Shift was held as the control being dragged was taken, so it moves alone, without
+/// its group or the other selected tracks.
+pub fn alone() -> bool {
+    ALONE.get()
+}
+
+#[cfg(test)]
+pub fn hold_alone(on: bool) {
+    ALONE.set(on);
+}
+
 fn drag<S: 'static, T: Copy + 'static>(e: El, start: f32, from: impl Fn(f32, &Drag) -> T + 'static, initial: T, on: OnChange<S, T>) -> El {
-    e.cursor(Cursor::ResizeNs).on_drag(move |s: &mut S, d: &mut Drag, _| match d.phase {
+    e.cursor(Cursor::ResizeNs).on_drag(move |s: &mut S, d: &mut Drag, tx| match d.phase {
         Phase::Down => {
             d.data = start;
+            ALONE.set(tx.mods().shift);
             on(s, initial, Gesture::Begin);
         }
         Phase::Move => on(s, from(d.data, d), Gesture::Update),

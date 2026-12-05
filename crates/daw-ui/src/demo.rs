@@ -212,6 +212,23 @@ pub fn sends(s: &mut State) {
     s.selected = Some(bus);
 }
 
+/// The routing demo with a side chain on channels 3/4: the drums send to the bass's 3/4, where
+/// its compressor keys from, and the pad plays into the bus's 3/4 from its own.
+pub fn channels(s: &mut State) {
+    use daw_core::{Chans, Edit, TrackSend};
+    routing(s);
+    let (drums, bass, pad, bus) = (s.project.tracks[0].id, s.project.tracks[1].id, s.project.tracks[2].id, s.project.tracks.last().expect("bus").id);
+    s.add_fx(Some(bass), "Compressor");
+    s.change_chain(Some(bass), "Key", crate::kit::Gesture::Step, |fx| fx[0].key_pair = 1);
+    s.edit("Add send", Edit::PutSend { id: drums, index: None, send: Box::new(TrackSend { level_db: -3.0, chans: Chans { from: 0, to: 1 }, ..TrackSend::new(bass) }) });
+    let k = s.project.track(pad).and_then(|t| t.sends.first()).map(|x| x.id);
+    if let Some(e) = k.and_then(|k| s.send_edit(pad, k, |x| x.chans = Chans { from: 0, to: 1 })) {
+        s.edit("Send channels", e);
+    }
+    s.edit("Channels", Edit::Channels { id: bus, channels: 6 });
+    s.selected = Some(bass);
+}
+
 /// A big session for measuring the UI: the items demo copied onto 64 tracks, each with an EQ and
 /// a compressor, with the mixer open.
 pub fn big(s: &mut State) {

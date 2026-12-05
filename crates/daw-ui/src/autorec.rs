@@ -1,12 +1,13 @@
-//! Writing automation from the controls while the transport plays, by each track's mode.
+//! Writing automation from the controls while the transport plays, by each track's mode and
+//! the master's.
 
 use daw_core::automation::Mode;
-use daw_core::{Edit, Lane, Point, Project, Target, TrackId};
+use daw_core::{Edit, Lane, Owner, Point, Project, Target};
 
 /// One control writing into its lane.
 #[derive(Clone, Debug)]
 struct Pass {
-    track: TrackId,
+    track: Owner,
     target: Target,
     value: f64,
     held: bool,
@@ -20,16 +21,22 @@ struct Pass {
 #[derive(Default)]
 pub struct Recorder {
     passes: Vec<Pass>,
-    before: Vec<(TrackId, Vec<Lane>)>,
+    before: Vec<(Owner, Vec<Lane>)>,
 }
 
-/// What an edit moves that automation can follow: the track, the target and its new value.
-pub fn targets(p: &Project, edit: &Edit) -> Vec<(TrackId, Target, f64)> {
+/// What an edit moves that automation can follow: the track or the master, the target and its
+/// new value.
+pub fn targets(p: &Project, edit: &Edit) -> Vec<(Owner, Target, f64)> {
+    let db = |db: f32| (db as f64).max(daw_core::automation::VOLUME_MIN);
+    let on = |on: bool| if on { 1.0 } else { 0.0 };
     match edit {
-        Edit::Volume { id, db } => vec![(*id, Target::Volume, (*db as f64).max(daw_core::automation::VOLUME_MIN))],
-        Edit::Pan { id, pan } => vec![(*id, Target::Pan, *pan as f64)],
-        Edit::Width { id, width } => vec![(*id, Target::Width, *width as f64)],
-        Edit::Mute { id, on } => vec![(*id, Target::Mute, if *on { 1.0 } else { 0.0 })],
+        Edit::Volume { id, db: v } => vec![(Some(*id), Target::Volume, db(*v))],
+        Edit::Pan { id, pan } => vec![(Some(*id), Target::Pan, *pan as f64)],
+        Edit::Width { id, width } => vec![(Some(*id), Target::Width, *width as f64)],
+        Edit::Mute { id, on: v } => vec![(Some(*id), Target::Mute, on(*v))],
+        Edit::MasterVolume { db: v } => vec![(None, Target::Volume, db(*v))],
+        Edit::MasterPan { pan } => vec![(None, Target::Pan, *pan as f64)],
+        Edit::MasterMute { on: v } => vec![(None, Target::Mute, on(*v))],
         Edit::Batch(edits) => edits.iter().flat_map(|e| targets(p, e)).collect(),
         Edit::SetFx { owner: Some(id), fx } => {
             let Some(old) = p.track(*id) else { return Vec::new() };
@@ -40,7 +47,7 @@ pub fn targets(p: &Project, edit: &Edit) -> Vec<(TrackId, Target, f64)> {
                     if let (Some(v), Some(w)) = (new.get(i), was.get(i))
                         && v != w
                     {
-                        out.push((*id, Target::Param { fx: slot.id, param: i as u32 }, v as f64));
+                        out.push((Some(*id), Target::Param { fx: slot.id, param: i as u32 }, v as f64));
                     }
                 }
             }
@@ -65,9 +72,11 @@ impl Recorder {
         wrote
     }
 
-    /// One control of track `id` moved to `value`: start or carry on its pass, if the track writes.
-    pub fn moved_to(&mut self, p: &mut Project, id: TrackId, target: Target, value: f64, held: bool, secs: f64) -> bool {
-        let Some(mode) = p.track(id).map(|t| t.auto_mode) else { return false };
+    /// One control of track `id`, or the master's, moved to `value`: start or carry on its
+    /// pass, if it writes.
+    pub fn moved_to(&mut self, p: &mut Project, id: impl Into<Owner>, target: Target, value: f64, held: bool, secs: f64) -> bool {
+        let id = id.into();
+        let Some(mode) = p.auto_mode(id) else { return false };
         if mode == Mode::Read {
             return false;
         }
@@ -85,8 +94,9 @@ impl Recorder {
         true
     }
 
-    /// A control of track `id` was let go of: touch stops writing it.
-    pub fn release(&mut self, id: TrackId, target: Target) {
+    /// A control of track `id`, or the master's, was let go of: touch stops writing it.
+    pub fn release(&mut self, id: impl Into<Owner>, target: Target) {
+        let id = id.into();
         for q in self.passes.iter_mut().filter(|q| q.track == id && q.target == target) {
             q.held = false;
         }
@@ -94,15 +104,18 @@ impl Recorder {
 
     /// Keep the passes that write on their own going, and start write mode's volume and pan.
     pub fn tick(&mut self, p: &mut Project, secs: f64) -> bool {
-        for t in p.tracks.iter().filter(|t| t.auto_mode == Mode::Write) {
-            for (target, base) in [(Target::Volume, t.volume_db as f64), (Target::Pan, t.pan as f64)] {
-                if !self.passes.iter().any(|q| q.track == t.id && q.target == target) {
-                    let value = t.automation.iter().find(|l| l.target == target).and_then(|l| l.value_at(secs)).unwrap_or(base);
-                    self.passes.push(Pass { track: t.id, target, value, held: false, latched: true, last: None });
+        let tracks = p.tracks.iter().filter(|t| t.auto_mode == Mode::Write).map(|t| (Some(t.id), &t.automation, t.volume_db, t.pan));
+        let m = &p.master;
+        let master = (m.auto_mode == Mode::Write).then_some((None, &m.automation, m.volume_db, m.pan));
+        for (id, lanes, db, pan) in tracks.chain(master) {
+            for (target, base) in [(Target::Volume, db as f64), (Target::Pan, pan as f64)] {
+                if !self.passes.iter().any(|q| q.track == id && q.target == target) {
+                    let value = lanes.iter().find(|l| l.target == target).and_then(|l| l.value_at(secs)).unwrap_or(base);
+                    self.passes.push(Pass { track: id, target, value, held: false, latched: true, last: None });
                 }
             }
         }
-        let ids: Vec<(TrackId, Target)> = self.passes.iter().map(|q| (q.track, q.target)).collect();
+        let ids: Vec<(Owner, Target)> = self.passes.iter().map(|q| (q.track, q.target)).collect();
         for (id, target) in ids {
             self.start(p, id, target);
         }
@@ -114,29 +127,35 @@ impl Recorder {
         wrote
     }
 
-    /// Note the track's lanes before its first write, and give it a lane for `target`.
-    fn start(&mut self, p: &mut Project, id: TrackId, target: Target) {
-        let Some(t) = p.tracks.iter_mut().find(|t| t.id == id) else { return };
-        if !self.before.iter().any(|(b, _)| *b == id) {
-            self.before.push((id, t.automation.clone()));
+    /// Note the owner's lanes before its first write, and give it a lane for `target`.
+    fn start(&mut self, p: &mut Project, id: Owner, target: Target) {
+        if !p.automates(id, target) {
+            return;
         }
-        if !t.automation.iter().any(|l| l.target == target) {
-            t.automation.push(Lane::new(target));
-            t.show_automation = true;
+        let Some(lanes) = p.lanes_mut(id) else { return };
+        if !self.before.iter().any(|(b, _)| *b == id) {
+            self.before.push((id, lanes.clone()));
+        }
+        if !lanes.iter().any(|l| l.target == target) {
+            lanes.push(Lane::new(target));
+            match id {
+                Some(id) => p.track_mut(id).into_iter().for_each(|t| t.show_automation = true),
+                None => p.master.show_automation = true,
+            }
         }
     }
 
     /// Playback stopped: end every pass and hand back the undo for what they wrote.
     pub fn finish(&mut self) -> Option<Edit> {
         self.passes.clear();
-        let steps: Vec<Edit> = self.before.drain(..).map(|(id, lanes)| Edit::SetAutomation { id, lanes }).collect();
+        let steps: Vec<Edit> = self.before.drain(..).map(|(id, lanes)| Edit::lanes(id, lanes)).collect();
         (!steps.is_empty()).then_some(Edit::Batch(steps))
     }
 }
 
 /// Write the pass's value at `secs`, replacing what the lane had since its last write.
 fn write(p: &mut Project, pass: &mut Pass, secs: f64) {
-    let Some(lane) = p.tracks.iter_mut().find(|t| t.id == pass.track).and_then(|t| t.automation.iter_mut().find(|l| l.target == pass.target)) else { return };
+    let Some(lane) = p.lanes_mut(pass.track).and_then(|l| l.iter_mut().find(|l| l.target == pass.target)) else { return };
     let from = match pass.last {
         Some(last) if last <= secs => last,
         _ => {
@@ -163,6 +182,7 @@ fn write(p: &mut Project, pass: &mut Pass, secs: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use daw_core::TrackId;
 
     fn project(mode: Mode) -> (Project, TrackId) {
         let mut p = Project::default();
@@ -225,6 +245,40 @@ mod tests {
         r.tick(&mut p, 1.0);
         assert_eq!(p.track(id).unwrap().automation.len(), 2);
         assert_eq!(p.track(id).unwrap().automation[0].value_at(0.5), Some(-3.0));
+    }
+
+    #[test]
+    fn the_master_writes_its_volume_pan_and_mute_by_its_own_mode() {
+        let (mut p, _) = project(Mode::Read);
+        let mut r = Recorder::default();
+        assert!(!r.moved(&mut p, &Edit::MasterVolume { db: -6.0 }, true, 1.0), "the master reads by default");
+        p.master.auto_mode = Mode::Touch;
+        r.moved(&mut p, &Edit::MasterVolume { db: -6.0 }, true, 1.0);
+        r.moved(&mut p, &Edit::MasterMute { on: true }, false, 1.5);
+        r.tick(&mut p, 2.0);
+        r.moved(&mut p, &Edit::MasterVolume { db: -12.0 }, false, 3.0);
+        r.tick(&mut p, 4.0);
+        let m = &p.master;
+        assert!(m.show_automation, "writing shows the lanes it writes");
+        assert_eq!(m.automation.iter().map(|l| l.target).collect::<Vec<_>>(), vec![Target::Volume, Target::Mute]);
+        let vol: Vec<(f64, f64)> = m.automation[0].curve.points.iter().map(|q| (q.at, q.value)).collect();
+        assert_eq!(vol, vec![(1.0, -6.0), (2.0, -6.0), (3.0, -12.0)], "touch stops at release");
+        assert!(p.tracks[0].automation.is_empty());
+        r.finish().unwrap().apply(&mut p).unwrap();
+        assert!(p.master.automation.is_empty(), "one undo takes it all back");
+    }
+
+    #[test]
+    fn the_master_in_write_mode_records_volume_and_pan_untouched() {
+        let (mut p, _) = project(Mode::Read);
+        p.master.auto_mode = Mode::Write;
+        p.master.pan = 0.25;
+        let mut r = Recorder::default();
+        r.tick(&mut p, 0.0);
+        r.tick(&mut p, 1.0);
+        assert_eq!(p.master.automation.len(), 2);
+        assert_eq!(p.master.automation[1].value_at(0.5), Some(0.25));
+        assert!(p.tracks[0].automation.is_empty(), "the track reads");
     }
 
     #[test]

@@ -162,6 +162,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("toggle-browser", "Browser")).checked(!s.settings.hide_browser))
             .item(keyed(s, item("toggle-dock", "Bottom panel")).checked(!s.settings.hide_dock))
             .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
+            .item(item("toggle-master-track", "Master track").checked(s.settings.show_master))
+            .submenu("Master automation", master_automation(s))
             .item(item("fx-full", "Full screen effect editor").checked(s.fx_full))
             .item(item("reset-peaks", "Reset meter peaks"))
             .item(item("limiter-compact", "Compact limiter editor").checked(s.limiter_compact))
@@ -220,6 +222,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("solo-exclusive", "Solo only this").enabled(has))
             .item(item("solo-defeat", "Solo defeat").enabled(has).checked(track.is_some_and(|t| t.solo_defeat)))
             .item(item("clear-solos", "Clear all solos").enabled(s.project.tracks.iter().any(|t| t.solo)))
+            .item(item("solo-cuts-parent", "Soloed senders play only through soloed tracks").checked(s.project.solo_cuts_parent))
             .item(item("listen-mute", "Mute for me only").enabled(has).checked(track.is_some_and(|t| t.listen_mute)))
             .item(item("arm", "Arm for recording").enabled(has).checked(track.is_some_and(|t| t.armed)))
             .item(item("monitor", "Monitor input").enabled(has).checked(track.is_some_and(|t| t.monitor)))
@@ -422,6 +425,8 @@ pub enum Cmd {
     SoloExclusive,
     SoloDefeat,
     ClearSolos,
+    /// A track soloed in place that sends to another soloed track is heard only through it.
+    SoloCutsParent,
     ShowInMixer,
     ShowInArrange,
     /// Fold the selected folder's tracks away in the mixer, or show them again.
@@ -445,6 +450,11 @@ pub enum Cmd {
     TrackIo,
     /// Open the master's outputs window.
     MasterIo,
+    /// Show the master as a row at the top of the arrange view, or hide it.
+    MasterTrack,
+    /// Show the master's automation lanes under its row, or hide them.
+    MasterAutomation,
+    MasterAutoMode(daw_core::Mode),
 }
 
 impl Cmd {
@@ -486,6 +496,7 @@ impl Cmd {
             "solo-exclusive" => Cmd::SoloExclusive,
             "solo-defeat" => Cmd::SoloDefeat,
             "clear-solos" => Cmd::ClearSolos,
+            "solo-cuts-parent" => Cmd::SoloCutsParent,
             "show-in-mixer" => Cmd::ShowInMixer,
             "show-in-arrange" => Cmd::ShowInArrange,
             "mixer-collapse" => Cmd::MixerCollapse,
@@ -496,6 +507,9 @@ impl Cmd {
             "toggle-browser" => Cmd::ToggleBrowser,
             "toggle-dock" => Cmd::ToggleDock,
             "toggle-tempo" => Cmd::ToggleTempo,
+            "toggle-master-track" => Cmd::MasterTrack,
+            "master-automation" => Cmd::MasterAutomation,
+            m if m.starts_with("master-auto-mode-") => Cmd::MasterAutoMode(daw_core::Mode::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(&m[17..]))?),
             "automation" => Cmd::Automation,
             "zoom-in" => Cmd::Zoom(0.5),
             "zoom-out" => Cmd::Zoom(2.0),
@@ -754,6 +768,14 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ToggleBrowser => s.toggle_browser(),
         Cmd::ToggleDock => s.toggle_dock(),
         Cmd::ToggleTempo => s.toggle_tempo(),
+        Cmd::MasterTrack => s.toggle_master_row(),
+        Cmd::MasterAutomation => {
+            if !s.project.master.show_automation {
+                s.settings.show_master = true;
+            }
+            s.toggle_automation(None);
+        }
+        Cmd::MasterAutoMode(mode) => s.set_owner_auto_mode(None, mode),
         Cmd::Automation => {
             if let Some(id) = s.selected {
                 s.toggle_automation(id);
@@ -884,6 +906,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::TakeEnvelope => s.toggle_take_envelope(),
         Cmd::ClearSolos => s.clear_solos(),
+        Cmd::SoloCutsParent => s.edit("Solo option", Edit::SoloCutsParent { on: !s.project.solo_cuts_parent }),
         Cmd::NewGroup => {
             s.new_group();
             s.show_dock(Dock::Groups);
@@ -1102,6 +1125,25 @@ pub fn open(s: &State, name: &'static str, anchor: String, tx: &mut Tx) {
 }
 
 /// A track's right click menu.
+/// The master's automation: showing its lanes and its mode.
+fn master_automation(s: &State) -> PopupMenu {
+    let m = &s.project.master;
+    let modes = daw_core::Mode::ALL.map(|x| (format!("master-auto-mode-{}", x.label().to_lowercase()), x.label().to_string()));
+    PopupMenu::new()
+        .item(PopupItem::new("master-automation", "Show master automation").checked(m.show_automation && s.settings.show_master))
+        .submenu("Master automation mode", PopupMenu::picker(modes, &format!("master-auto-mode-{}", m.auto_mode.label().to_lowercase())))
+}
+
+/// The master row's right click menu in the arrange view.
+pub fn master_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let menu = master_automation(s).separator().item(PopupItem::new("master-io", "Master output levels…")).item(PopupItem::new("toggle-master-track", "Hide master track"));
+    tx.popup_menu(menu, at, |s: &mut State, picked, tx| {
+        if let Some(id) = picked {
+            pick(s, id, tx);
+        }
+    });
+}
+
 pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
     s.context_at = None;
     lane_context(s, id, None, at, tx);

@@ -202,7 +202,7 @@ impl State {
 
     /// Move one of `id`'s strip controls to `value`, and every selected track's by as much.
     pub fn control_gesture(&mut self, id: TrackId, c: Control, value: f32, g: Gesture) {
-        let group = self.reach(id, Some(c.param()));
+        let group = if crate::kit::control::alone() && g != Gesture::Step { vec![(id, false)] } else { self.reach(id, Some(c.param())) };
         if group.len() == 1 {
             let Some(e) = self.project.track(id).map(|t| c.edit(t, value)) else { return };
             return self.gesture(c.label(), e, g);
