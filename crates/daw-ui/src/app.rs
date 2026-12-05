@@ -48,6 +48,8 @@ pub struct State {
     pub eq_band: Option<usize>,
     pub eq_range: f32,
     pub eq_grab: Option<crate::views::eq::EqGrab>,
+    /// Where the EQ curve would take a new band, while the pointer is over it.
+    pub eq_ghost: Option<[f32; 2]>,
     /// The curve being drawn on the EQ, while sketching.
     pub eq_sketch: Option<Vec<[f32; 2]>>,
     /// The effect editor fills the screen.
@@ -169,6 +171,7 @@ pub struct State {
     pub notice_running: bool,
     pub console: crate::console::Stats,
     pub console_seen: u64,
+    pub perf: crate::views::performance::Perf,
     pub console_filter: TextEdit,
     /// Which lines the Console shows: all, warnings and worse, or errors.
     pub console_level: usize,
@@ -275,6 +278,7 @@ impl State {
             eq_band: None,
             eq_range: 18.0,
             eq_grab: None,
+            eq_ghost: None,
             eq_sketch: None,
             fx_full: false,
             picked: Default::default(),
@@ -378,6 +382,7 @@ impl State {
             notice_running: false,
             console: Default::default(),
             console_seen: 0,
+            perf: Default::default(),
             console_filter: TextEdit::new(""),
             console_level: 0,
             rendering: None,
@@ -632,6 +637,32 @@ impl State {
         if !on {
             self.finish_automation();
         }
+    }
+
+    /// What the play button does: pause, or play after any pre-roll and count-in.
+    pub fn play_pause(&mut self) {
+        if self.playing {
+            return self.set_playing(false);
+        }
+        let Some(e) = self.engine.as_mut() else { return self.set_playing(true) };
+        let from = e.feed().pos as f64 / e.sample_rate();
+        let lead = self.lead(from, false);
+        if let Some(e) = self.engine.as_mut() {
+            e.play_lead(lead);
+        }
+        self.playing = true;
+    }
+
+    /// The pre-roll and count-in the metronome settings ask for before playing or recording
+    /// from `from` seconds, each a whole number of bars.
+    pub fn lead(&self, from: f64, recording: bool) -> daw_engine::Lead {
+        let m = &self.settings.metronome;
+        let t = &self.project.tempo;
+        let rate = self.engine.as_ref().map_or(48_000.0, |e| e.sample_rate());
+        let back = |secs: f64, bars: u32| if bars == 0 { 0.0 } else { secs - t.bar_start(t.to_bars(secs) - bars as f64) };
+        let pre = back(from, m.pre_roll.bars(recording)).min(from);
+        let count = back(from - pre, m.count_in.bars(recording));
+        daw_engine::Lead { pre_roll: (pre * rate).round() as i64, count_in: (count * rate).round() as i64 }
     }
 
     pub fn stop(&mut self) {
@@ -1186,8 +1217,13 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     if editors {
         rebuild |= s.keep_editor_pictures();
     }
+    let perf = s.perf_shown() && s.perf.due(t);
     let Some(engine) = s.engine.as_mut() else { return rebuild };
     let generation = engine.generation();
+    if perf {
+        s.perf.take(engine.performance(), t);
+        rebuild = true;
+    }
     if s.dock == Dock::Console && !s.settings.hide_dock {
         let feed = engine.feed();
         let stats = crate::console::Stats {
@@ -1705,6 +1741,10 @@ pub fn run(options: Options) {
             ("layout-save", |s| {
                 crate::demo::items(s);
                 s.layout_name = Some(rune_ui::TextEdit::new("Two screens"));
+            }),
+            ("performance", |s| {
+                crate::demo::items(s);
+                crate::views::performance::demo(s);
             }),
             ("console", |s| {
                 crate::demo::items(s);

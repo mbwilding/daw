@@ -174,6 +174,10 @@ pub struct Node {
     /// Holds back the track's output to its folder or the master, to line up with slower paths.
     pub out_delay: Option<Delay>,
     /// Frames of plugin latency from the track's sources to its output.
+    /// Where the track's cells start in [`Graph::costs`]: the track, then each effect.
+    pub cost: usize,
+    /// Frames its sound is held back so it lines up with later plugins elsewhere.
+    pub compensation: usize,
     pub latency: usize,
     /// Effects driven by another track's sound.
     pub keys: Vec<Key>,
@@ -397,6 +401,7 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
         let sources = !node.items.is_empty() || node.input.is_some();
         node.source_delay = if sources { delay(arrive[node.slot]) } else { None };
         let to = node.parent.filter(|&p| p != node.slot).map_or(master, |p| arrive[p]);
+        node.compensation = to - out[k] + if sources { arrive[node.slot] } else { 0 };
         node.out_delay = delay(to - out[k]);
         for s in node.sends.iter_mut() {
             s.delay = delay(arrive[s.slot] - out[k]);
@@ -665,6 +670,10 @@ pub struct Graph {
     pub click: ClickSpec,
     /// Frames of plugin latency from the sources to the output, at its longest path.
     pub latency: usize,
+    /// Nanoseconds the audio thread has spent on each track and effect, laid out by
+    /// [`Node::cost`] and `master_cost`, for the engine to read while it plays.
+    pub costs: Arc<[std::sync::atomic::AtomicU64]>,
+    pub master_cost: usize,
     /// Each track's sound after its effects and before its fader, kept for the tracks it
     /// drives as a sidechain.
     pub taps: Vec<Option<Box<Buffer>>>,
@@ -871,11 +880,19 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Send { slot: to, gain: mix::stereo_gain(s.level_db, s.pan), pre: s.pre_fader, delay: None })
                 })
                 .collect();
-            (rank[slot], Node { track: t.id, slot, gain: mix::stereo_gain(t.volume_db, t.pan), parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, latency: 0, keys, hw, outs })
+            (rank[slot], Node { track: t.id, slot, gain: mix::stereo_gain(t.volume_db, t.pan), parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, volume_db: t.volume_db, pan: t.pan, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
-    let (nodes, levels) = leveled(nodes.into_iter().map(|(_, n)| n).collect(), count);
+    let (mut nodes, levels) = leveled(nodes.into_iter().map(|(_, n)| n).collect(), count);
+    let master_fx = chain(&project.master.fx, sample_rate, project.tempo.bpm, clips, plugins);
+    let mut cells = 0;
+    for n in &mut nodes {
+        n.cost = cells;
+        cells += 1 + n.fx.len();
+    }
+    let master_cost = cells;
+    cells += 1 + master_fx.len();
     let repeat = project.repeat_range();
     let ((a, b), whole) = repeat.unwrap_or(((0.0, 0.0), false));
     let monitoring = nodes.iter().any(|n| n.input.is_some());
@@ -894,10 +911,12 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         looping: repeat.is_some(),
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
         loop_whole: whole,
-        master_fx: chain(&project.master.fx, sample_rate, project.tempo.bpm, clips, plugins),
+        master_fx,
         master_outs: std::array::from_fn(|k| project.master.outputs.contains(&(k as u16))),
         click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),
         latency: 0,
+        costs: (0..cells).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
+        master_cost,
     }
 }
 

@@ -1,0 +1,269 @@
+//! Where the audio thread's time goes: its load, its longest block, latency and dropouts, then
+//! each track with its effects and the latency they add.
+
+use crate::app::State;
+use crate::kit::{self, caption, icon, label, well};
+use crate::theme::*;
+use daw_core::TrackId;
+use daw_core::layout::Panel;
+use daw_engine::{Performance, TrackCost};
+use rune_ui::{Color, El, Shape, canvas, col, el, row, text};
+use std::collections::{HashSet, VecDeque};
+
+/// Readings kept for the load's history.
+const HISTORY: usize = 120;
+/// Seconds between readings.
+const EVERY: f64 = 0.5;
+
+/// The Performance panel's readings and what it's set to show.
+#[derive(Default)]
+pub struct Perf {
+    pub reading: Option<Performance>,
+    /// Load and longest block of each reading, oldest first.
+    history: VecDeque<[f32; 2]>,
+    at: f64,
+    /// Tracks showing their effects, the master as `None`.
+    pub open: HashSet<Option<TrackId>>,
+    /// List tracks in their order rather than busiest first.
+    pub in_order: bool,
+}
+
+impl Perf {
+    pub fn due(&self, t: f64) -> bool {
+        self.reading.is_none() || t - self.at >= EVERY
+    }
+
+    pub fn take(&mut self, p: Performance, t: f64) {
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back([p.load, p.worst]);
+        self.reading = Some(p);
+        self.at = t;
+    }
+}
+
+impl State {
+    pub fn perf_shown(&self) -> bool {
+        self.panel_shown(Panel::Performance)
+    }
+}
+
+/// Green to amber to orange as a share of the time runs out.
+fn heat(share: f32) -> Color {
+    if share < 0.6 {
+        TEAL()
+    } else if share < 0.85 {
+        AMBER()
+    } else {
+        ORANGE()
+    }
+}
+
+fn percent(share: f32) -> String {
+    let p = share * 100.0;
+    if p > 0.0 && p < 0.1 { "<0.1%".into() } else { format!("{p:.1}%") }
+}
+
+fn ms(frames: usize, rate: f64) -> String {
+    if frames == 0 { "–".into() } else { format!("{:.1} ms", frames as f64 * 1000.0 / rate.max(1.0)) }
+}
+
+fn bar(share: f32, w: f32, color: Color) -> El {
+    el().w(w).h(6.0).radius(3.0).fill(fg(0.05)).child(el().w(w * share.clamp(0.0, 1.0)).h(6.0).radius(3.0).fill(color).box_shadow(glow(color, 6.0, 0.35)))
+}
+
+/// A line of the last readings, scaled so 100% is the top.
+fn spark(history: &VecDeque<[f32; 2]>, which: usize, [w, h]: [f32; 2], color: Color) -> El {
+    let n = HISTORY.max(2) - 1;
+    let skip = HISTORY - history.len();
+    let pts: Vec<[f32; 2]> = history.iter().enumerate().map(|(i, r)| [(skip + i) as f32 / n as f32 * w, h - r[which].clamp(0.0, 1.0) * (h - 2.0) - 1.0]).collect();
+    let mut sh = Shape::new();
+    if pts.len() > 1 {
+        let mut area = pts.clone();
+        area.push([w, h]);
+        area.push([pts[0][0], h]);
+        sh = sh.fill(area, color.alpha(0.14)).stroke(pts, 1.5, color);
+    }
+    canvas(sh.view_box(w, h)).size(w, h)
+}
+
+fn tile(name: &str, value: String, color: Color, foot: El) -> El {
+    well().grow(1.0).min_w(150.0).gap(4.0).px(14.0).py(10.0).child(row().w_full().center_y().justify_between().child(label(name)).child(text(value).font(MONO_MID).color(color))).child(foot)
+}
+
+fn note(s: String) -> El {
+    text(s).font(SMALL).color(FAINT()).truncate()
+}
+
+fn tiles(s: &State, p: &Performance) -> El {
+    let h = &s.perf.history;
+    let buffer = p.buffer.unwrap_or(0) as usize;
+    let block = ms(buffer, p.sample_rate);
+    let load = tile("DSP load", percent(p.load), heat(p.load), spark(h, 0, [180.0, 22.0], heat(p.load)));
+    let worst = tile(
+        "Longest block",
+        percent(p.worst),
+        heat(p.worst),
+        col().gap(5.0).child(bar(p.worst, 180.0, heat(p.worst))).child(note(format!("of the {block} each block has"))),
+    );
+    let latency = tile(
+        "Latency",
+        ms(buffer + p.latency, p.sample_rate),
+        TEXT(),
+        note(format!("Buffer {block} · plugins {}", ms(p.latency, p.sample_rate))),
+    );
+    let dropouts = tile("Dropouts", p.dropouts.to_string(), if p.dropouts > 0 { AMBER() } else { TEXT() }, note(format!("Late reads {} · {} threads", p.late, p.threads)));
+    row().w_full().gap(10.0).child(load).child(worst).child(latency).child(dropouts)
+}
+
+const NAME_W: f32 = 200.0;
+const BAR_W: f32 = 280.0;
+
+/// A share drawn against the busiest track's.
+fn against(share: f32, top: f32) -> El {
+    bar(if top > 0.0 { share / top } else { 0.0 }, BAR_W, heat(share * 4.0))
+}
+
+fn cells(name: El, meter: El, cpu: String, latency: String, held: String) -> El {
+    row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(name.w(NAME_W))
+        .child(meter)
+        .child(text(cpu).font(READOUT).color(TEXT_2()).w(64.0).align(rune_ui::Align::End))
+        .child(text(latency).font(MONO).color(DIM()).w(72.0).align(rune_ui::Align::End))
+        .child(text(held).font(MONO).color(DIM()).w(72.0).align(rune_ui::Align::End))
+}
+
+fn track_row(s: &State, t: &TrackCost, top: f32, rate: f64) -> El {
+    let (name, color) = match t.track.and_then(|id| s.project.track(id)) {
+        Some(track) => (track.name.as_str(), rgb(track.color)),
+        None => ("Master", TEXT_2()),
+    };
+    let chain = s.chain(t.track);
+    let open = s.perf.open.contains(&t.track);
+    let id = t.track;
+    let chevron = if t.fx.is_empty() { el().w(12.0) } else { (if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }).el(12.0, DIM()) };
+    let head = row()
+        .gap(8.0)
+        .center_y()
+        .child(chevron)
+        .child(el().size(4.0, 16.0).radius(2.0).fill(color))
+        .child(text(name).font(NAME).color(TEXT()).truncate().min_w(0.0))
+        .children((!t.fx.is_empty()).then(|| caption(&t.fx.len().to_string())));
+    let key = match id {
+        Some(id) => format!("perf-track-{}", id.0),
+        None => "perf-master".into(),
+    };
+    let line = cells(head, against(t.cpu, top), percent(t.cpu), ms(t.latency, rate), ms(t.compensation, rate))
+        .key(key)
+        .px(10.0)
+        .py(7.0)
+        .radius(9.0)
+        .fill(if open { fg(0.04) } else { fg(0.0) })
+        .hover_fill(fg(0.05))
+        .role("button")
+        .label(format!("{name}: {}", if open { "hide its effects" } else { "show its effects" }))
+        .on_press(move |s: &mut State| {
+            if !s.perf.open.remove(&id) {
+                s.perf.open.insert(id);
+            }
+        });
+    let effects = open.then(|| {
+        col().gap(1.0).children(t.fx.iter().map(|f| {
+            let fx = chain.get(f.slot).map_or("Effect", |c| c.name.as_str());
+            let name = row().gap(8.0).pl(32.0).center_y().child(text(fx).font(SMALL).color(TEXT_2()).truncate().min_w(0.0));
+            cells(name, against(f.cpu, top), percent(f.cpu), ms(f.latency, rate), String::new()).px(10.0).py(4.0)
+        }))
+    });
+    col().w_full().child(line).children(effects)
+}
+
+fn table(s: &State, p: &Performance) -> El {
+    let mut tracks: Vec<&TrackCost> = p.tracks.iter().filter(|t| t.track.is_some()).collect();
+    if !s.perf.in_order {
+        tracks.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+    }
+    let master = p.tracks.iter().find(|t| t.track.is_none());
+    let top = p.tracks.iter().map(|t| t.cpu).fold(0.0f32, f32::max);
+    let head = cells(caption("Track"), el().w(BAR_W), "CPU".into(), "Latency".into(), "Held back".into()).px(10.0).opacity(0.7);
+    let order = kit::segmented(&[(false, "Busiest first"), (true, "Track order")], s.perf.in_order, |s: &mut State, v| s.perf.in_order = v);
+    let rows = col().key("perf-rows").grow(1.0).min_h(0.0).gap(2.0).scroll(rune_ui::ScrollSpec::default()).children(tracks.into_iter().chain(master).map(|t| track_row(s, t, top, p.sample_rate)));
+    well()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .px(10.0)
+        .py(10.0)
+        .child(row().w_full().center_y().justify_between().px(4.0).child(label("Tracks")).child(order))
+        .child(head)
+        .child(rows)
+}
+
+pub fn view(s: &State) -> El {
+    let Some(p) = &s.perf.reading else {
+        return kit::empty_state(icon::WAVE, "Nothing measured yet", "Start the audio device to see where its time goes, track by track.");
+    };
+    col().key("performance").grow(1.0).min_h(0.0).gap(10.0).px(16.0).pb(12.0).child(tiles(s, p)).child(table(s, p))
+}
+
+/// Readings for the demo scene: the demo's tracks, each costing something.
+pub fn demo(s: &mut State) {
+    if let Some(bass) = s.project.tracks.get(1).map(|t| t.id) {
+        for fx in ["EQ", "Compressor", "Saturation"] {
+            s.add_fx(Some(bass), fx);
+        }
+    }
+    let ids: Vec<(TrackId, usize)> = s.project.tracks.iter().map(|t| (t.id, t.fx.len())).collect();
+    let mut tracks: Vec<TrackCost> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, n))| TrackCost {
+            track: Some(id),
+            cpu: [0.031, 0.012, 0.064, 0.008, 0.019][i % 5],
+            latency: if n > 0 { 256 } else { 0 },
+            compensation: if n > 0 { 0 } else { 256 },
+            fx: (0..n).map(|k| daw_engine::FxCost { slot: k, cpu: 0.01 + k as f32 * 0.006, latency: if k == 0 { 256 } else { 0 } }).collect(),
+        })
+        .collect();
+    tracks.push(TrackCost { track: None, cpu: 0.006, latency: 64, compensation: 0, fx: Vec::new() });
+    s.perf.open.insert(ids.iter().find(|(_, n)| *n > 0).map(|(id, _)| *id));
+    for i in 0..HISTORY {
+        let x = i as f32 / 9.0;
+        s.perf.history.push_back([0.18 + 0.05 * x.sin() + 0.02 * (x * 2.7).cos(), 0.3 + 0.08 * (x * 1.3).sin()]);
+    }
+    s.perf.reading = Some(Performance { load: 0.21, worst: 0.38, threads: 8, sample_rate: 48_000.0, buffer: Some(256), latency: 320, dropouts: 0, late: 2, tracks });
+    s.dock = Panel::Performance;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_track_opens_to_show_its_effects_and_the_cpu_meter_opens_the_panel() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        demo(&mut s);
+        s.perf.open.clear();
+        s.dock = Panel::Mixer;
+        let bass = s.project.tracks[1].id;
+        let mut rt = crate::cursor::window(s);
+        let meter = crate::cursor::rect(&rt, "cpu-meter");
+        rt.pointer_down(meter[0] + 4.0, meter[1] + 4.0);
+        rt.pointer_up(meter[0] + 4.0, meter[1] + 4.0);
+        rt.frame(1.0);
+        let mut dock = None;
+        rt.update(|s, _| dock = Some(s.dock));
+        assert_eq!(dock, Some(Panel::Performance));
+        let row = crate::cursor::rect(&rt, &format!("perf-track-{}", bass.0));
+        rt.pointer_down(row[0] + 20.0, row[1] + 8.0);
+        rt.pointer_up(row[0] + 20.0, row[1] + 8.0);
+        rt.frame(2.0);
+        let mut open = false;
+        rt.update(|s, _| open = s.perf.open.contains(&Some(bass)));
+        assert!(open, "pressing a track shows its effects");
+    }
+}

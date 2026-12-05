@@ -1,5 +1,6 @@
-//! Loudness of steady sounds as people hear it: ISO 532-1 (Zwicker), stationary method, free
-//! field. Tables as the standard gives them, by way of MoSQITo's port of its reference code.
+//! Loudness of steady sounds as people hear it: ISO 532-1:2017 (Zwicker), stationary method,
+//! free field. Ported from the standard's reference code (Annex A.4), whose tables are single
+//! precision, and checked against its Annex B.2 test.
 
 /// Third-octave bands the method reads, 25 Hz to 12.5 kHz.
 pub const BANDS: usize = 28;
@@ -15,9 +16,9 @@ pub fn band_of(freq: f64) -> Option<usize> {
     (0.0..BANDS as f64).contains(&k).then_some(k as usize)
 }
 
-const RAP: [f64; 8] = [45.0, 55.0, 65.0, 71.0, 80.0, 90.0, 100.0, 120.0];
+const RAP: [f32; 8] = [45.0, 55.0, 65.0, 71.0, 80.0, 90.0, 100.0, 120.0];
 
-const DLL: [[f64; 11]; 8] = [
+const DLL: [[f32; 11]; 8] = [
     [-32.0, -24.0, -16.0, -10.0, -5.0, 0.0, -7.0, -3.0, 0.0, -2.0, 0.0],
     [-29.0, -22.0, -15.0, -10.0, -4.0, 0.0, -7.0, -2.0, 0.0, -2.0, 0.0],
     [-27.0, -19.0, -14.0, -9.0, -4.0, 0.0, -6.0, -2.0, 0.0, -2.0, 0.0],
@@ -28,17 +29,17 @@ const DLL: [[f64; 11]; 8] = [
     [-15.0, -10.0, -8.0, -4.0, -2.0, 0.0, -3.0, -1.0, 0.0, -1.0, 0.0],
 ];
 
-const LTQ: [f64; 20] = [30.0, 18.0, 12.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0];
+const LTQ: [f32; 20] = [30.0, 18.0, 12.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0];
 
-const A0: [f64; 20] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5, -1.6, -3.2, -5.4, -5.6, -4.0, -1.5, 2.0, 5.0, 12.0];
+const A0: [f32; 20] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.5, -1.6, -3.2, -5.4, -5.6, -4.0, -1.5, 2.0, 5.0, 12.0];
 
-const DCB: [f64; 20] = [-0.25, -0.6, -0.8, -0.8, -0.5, 0.0, 0.5, 1.1, 1.5, 1.7, 1.8, 1.8, 1.7, 1.6, 1.4, 1.2, 0.8, 0.5, 0.0, -0.5];
+const DCB: [f32; 20] = [-0.25, -0.6, -0.8, -0.8, -0.5, 0.0, 0.5, 1.1, 1.5, 1.7, 1.8, 1.8, 1.7, 1.6, 1.4, 1.2, 0.8, 0.5, 0.0, -0.5];
 
-const ZUP: [f64; 21] = [0.9, 1.8, 2.8, 3.5, 4.4, 5.4, 6.6, 7.9, 9.2, 10.6, 12.3, 13.8, 15.2, 16.7, 18.1, 19.3, 20.6, 21.8, 22.7, 23.6, 24.0];
+const ZUP: [f32; 21] = [0.9, 1.8, 2.8, 3.5, 4.4, 5.4, 6.6, 7.9, 9.2, 10.6, 12.3, 13.8, 15.2, 16.7, 18.1, 19.3, 20.6, 21.8, 22.7, 23.6, 24.0];
 
-const RNS: [f64; 18] = [21.5, 18.0, 15.1, 11.5, 9.0, 6.1, 4.4, 3.1, 2.13, 1.36, 0.82, 0.42, 0.30, 0.22, 0.15, 0.10, 0.035, 0.0];
+const RNS: [f32; 18] = [21.5, 18.0, 15.1, 11.5, 9.0, 6.1, 4.4, 3.1, 2.13, 1.36, 0.82, 0.42, 0.30, 0.22, 0.15, 0.10, 0.035, 0.0];
 
-const USL: [[f64; 8]; 18] = [
+const USL: [[f32; 8]; 18] = [
     [13.0, 8.2, 6.3, 5.5, 5.5, 5.5, 5.5, 5.5],
     [9.0, 7.5, 6.0, 5.1, 4.5, 4.5, 4.5, 4.5],
     [7.8, 6.7, 5.6, 4.9, 4.4, 3.9, 3.9, 3.9],
@@ -51,7 +52,7 @@ const USL: [[f64; 8]; 18] = [
     [1.5, 1.2, 0.94, 0.86, 0.82, 0.82, 0.82, 0.82],
     [0.72, 0.67, 0.64, 0.63, 0.62, 0.62, 0.62, 0.62],
     [0.59, 0.53, 0.51, 0.50, 0.42, 0.42, 0.42, 0.42],
-    [0.40, 0.33, 0.26, 0.24, 0.24, 0.22, 0.22, 0.22],
+    [0.40, 0.33, 0.26, 0.24, 0.22, 0.22, 0.22, 0.22],
     [0.27, 0.21, 0.20, 0.18, 0.17, 0.17, 0.17, 0.17],
     [0.16, 0.15, 0.14, 0.12, 0.11, 0.11, 0.11, 0.11],
     [0.12, 0.11, 0.10, 0.08, 0.08, 0.08, 0.08, 0.08],
@@ -59,70 +60,82 @@ const USL: [[f64; 8]; 18] = [
     [0.06, 0.05, 0.03, 0.02, 0.02, 0.02, 0.02, 0.02],
 ];
 
-/// Specific loudness in each of the 20 approximated critical bands, and a 0 after them.
-fn core(levels: &[f64; BANDS]) -> [f64; 21] {
-    let mut groups = [0.0; 3];
-    for (i, &level) in levels[..11].iter().enumerate() {
-        let j = (0..7).find(|&j| level <= RAP[j] - DLL[j][i]).unwrap_or(7);
-        groups[[0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2][i]] += 10f64.powf((level + DLL[j][i]) / 10.0);
-    }
-    let mut nm = [0.0; 21];
-    for (i, n) in nm.iter_mut().take(20).enumerate() {
-        let le = if i < 3 { if groups[i] > 0.0 { 10.0 * groups[i].log10() } else { f64::NEG_INFINITY } } else { levels[i + 8] } - A0[i];
-        if le <= LTQ[i] {
-            continue;
-        }
-        let le = le - DCB[i];
-        let s = 0.25;
-        *n = (0.0635 * 10f64.powf(0.025 * LTQ[i]) * ((1.0 - s + s * 10f64.powf(0.1 * (le - LTQ[i]))).powf(0.25) - 1.0)).max(0.0);
-    }
-    let korry = 0.4 + 0.32 * nm[0].powf(0.2);
-    if korry <= 1.0 {
-        nm[0] *= korry;
-    }
-    nm
+/// A table entry or constant as the reference code's `float` literals give it.
+fn f(x: f32) -> f64 {
+    f64::from(x)
 }
 
-/// The range of specific loudness `n` falls in, for the steepness of a falling slope.
-fn range(n: f64, equal_too: bool) -> usize {
-    RNS.iter().filter(|&&r| if equal_too { n <= r } else { n < r }).count().min(17)
+/// Core loudness of the 20 approximated critical bands, and a 0 after them
+/// (`f_corr_third_octave_intensities`, `f_calc_lcbs`, `f_calc_core_loudness`, `f_corr_loudness`).
+fn core(levels: &[f64; BANDS]) -> [f64; 21] {
+    let mut lcb = [0.0; 3];
+    for (i, &level) in levels[..11].iter().enumerate() {
+        let mut range = 0;
+        while level > f(RAP[range]) - f(DLL[range][i]) && range < RAP.len() - 1 {
+            range += 1;
+        }
+        lcb[[0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2][i]] += 10f64.powf((level + f(DLL[range][i])) / 10.0);
+    }
+    for l in &mut lcb {
+        if *l > 0.0 {
+            *l = 10.0 * l.log10();
+        }
+    }
+    let mut core = [0.0; 21];
+    for (i, n) in core.iter_mut().take(20).enumerate() {
+        let ltq = f(LTQ[i]);
+        let le = if i < 3 { lcb[i] } else { levels[i + 8] } - f(A0[i]);
+        if le > ltq {
+            let le = le - f(DCB[i]);
+            let s = 0.25;
+            let mp1 = f(0.0635) * 10f64.powf(0.025 * ltq);
+            let mp2 = (1.0 - s + s * 10f64.powf(0.1 * (le - ltq))).powf(0.25) - 1.0;
+            *n = (mp1 * mp2).max(0.0);
+        }
+    }
+    let corr = f(0.4) + f(0.32) * core[0].powf(0.2);
+    if corr < 1.0 {
+        core[0] *= corr;
+    }
+    core
 }
 
 /// Total loudness in sone of a steady sound with these third-octave levels in dB SPL, heard
-/// face on in a free field.
+/// face on in a free field (`f_calc_slopes`).
 pub fn sone(levels: &[f64; BANDS]) -> f64 {
-    let nm = core(levels);
-    let (mut total, mut z1, mut n1) = (0.0, 0.0, 0.0f64);
-    let mut j = 0;
-    for (i, &n) in nm.iter().enumerate() {
-        let zup = ZUP[i] + 0.0001;
-        let slope = |j: usize| USL[j][if i == 0 { 7 } else { (i - 1).min(7) }];
-        loop {
-            let (z2, n2) = if n1 > n {
-                let mut n2 = RNS[j].max(n);
-                let mut dz = (n1 - n2) / slope(j);
-                let mut z2 = z1 + dz;
-                if z2 > zup {
-                    z2 = zup;
-                    dz = z2 - z1;
-                    n2 = n1 - dz * slope(j);
+    let (mut total, mut n1, mut z1) = (0.0, 0.0, 0.0);
+    let mut range = 0;
+    for (i, &core) in core(levels).iter().enumerate() {
+        let zup = f(ZUP[i]) + f(0.0001);
+        let band = i.saturating_sub(1).min(USL[0].len() - 1);
+        let mut next = false;
+        while !next {
+            let (n2, z2);
+            if n1 > core {
+                let usl = f(USL[range][band]);
+                let mut n = f(RNS[range]).max(core);
+                let mut dz = (n1 - n) / usl;
+                let mut z = z1 + dz;
+                if z > zup {
+                    next = true;
+                    z = zup;
+                    dz = z - z1;
+                    n = n1 - dz * usl;
                 }
-                total += dz * (n1 + n2) / 2.0;
-                (z2, n2)
+                total += dz * (n1 + n) / 2.0;
+                (n2, z2) = (n, z);
             } else {
-                if n1 < n {
-                    j = range(n, false);
+                if n1 < core {
+                    range = RNS.iter().take_while(|&&r| f(r) >= core).count();
                 }
-                total += n * (zup - z1);
-                (zup, n)
-            };
-            if n2 <= RNS[j] && j < 17 {
-                j = range(n2, true);
+                next = true;
+                (n2, z2) = (core, zup);
+                total += n2 * (z2 - z1);
+            }
+            while n2 <= f(RNS[range]) && range < RNS.len() - 1 {
+                range += 1;
             }
             (z1, n1) = (z2, n2);
-            if z1 >= zup - 1e-9 {
-                break;
-            }
         }
     }
     total.max(0.0)
@@ -179,6 +192,16 @@ mod tests {
             assert!((1.8..2.2).contains(&ratio), "{db} dB: {ratio}");
         }
         assert_eq!(sone(&[-100.0; BANDS]), 0.0);
+    }
+
+    #[test]
+    fn annex_b2_third_octave_levels_give_the_standards_loudness() {
+        let levels = [
+            -60.0, -60.0, 78.0, 79.0, 89.0, 72.0, 80.0, 89.0, 75.0, 87.0, 85.0, 79.0, 86.0, 80.0, 71.0, 70.0, 72.0, 71.0, 72.0, 74.0, 69.0, 65.0, 67.0, 77.0, 68.0, 58.0,
+            45.0, 30.0,
+        ];
+        let n = sone(&levels);
+        assert!((n - 83.2957).abs() < 1e-3, "{n}");
     }
 
     #[test]

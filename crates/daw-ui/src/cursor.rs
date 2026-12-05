@@ -6,6 +6,11 @@ use rune_ui::{Cursor, El, PointerEvent, Tx};
 
 /// Follow the pointer over `surface`, keeping the shape `pick` chooses for where it is.
 pub fn hover(e: El, surface: &'static str, pick: impl Fn(&State, &PointerEvent) -> Cursor + 'static) -> El {
+    hover_mut(e, surface, move |s, p| pick(s, p))
+}
+
+/// [`hover`], for a surface that also keeps something of its own about where the pointer is.
+pub fn hover_mut(e: El, surface: &'static str, pick: impl Fn(&mut State, &PointerEvent) -> Cursor + 'static) -> El {
     e.on_pointer_move_local(move |s: &mut State, p: PointerEvent, _: &mut Tx| {
         let c = Some((surface, pick(s, &p)));
         if s.hover_cursor != c {

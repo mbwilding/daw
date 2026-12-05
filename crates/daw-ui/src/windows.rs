@@ -47,10 +47,15 @@ impl State {
 
     /// Whether the Video panel is showing, docked or in its window.
     pub fn video_shown(&self) -> bool {
-        if self.is_floating(Panel::Video) {
-            self.windows.iter().any(|(p, _)| *p == Panel::Video)
+        self.panel_shown(Panel::Video)
+    }
+
+    /// Whether panel `p` is showing, docked or in its window.
+    pub fn panel_shown(&self, p: Panel) -> bool {
+        if self.is_floating(p) {
+            self.windows.iter().any(|(q, _)| *q == p)
         } else {
-            self.dock == Panel::Video && !self.settings.hide_dock
+            self.dock == p && !self.settings.hide_dock
         }
     }
 
@@ -265,10 +270,10 @@ fn place(h: &WindowHandle, f: &Frame) {
 /// functions, so each panel gets its own.
 macro_rules! per_panel {
     ($p:expr, $f:ident) => {
-        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
+        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>, $f::<8>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
     };
 }
-const _: () = assert!(Panel::ALL.len() == 8, "per_panel names a function for each panel");
+const _: () = assert!(Panel::ALL.len() == 9, "per_panel names a function for each panel");
 
 fn view_at<const K: usize>(s: &State, cx: &mut Cx<State>) -> El {
     window_view(s, cx, Panel::ALL[K])

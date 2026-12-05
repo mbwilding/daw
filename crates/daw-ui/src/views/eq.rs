@@ -1,5 +1,5 @@
-//! The EQ editor: bands as nodes over the live spectrum. Double-click to add a band, drag
-//! to move it (Shift for fine), scroll to change its Q, right-click for its shape, slope and
+//! The EQ editor: bands as nodes over the live spectrum. Double-click to add a band, or drag
+//! the curve to pull one out of it, drag a band to move it (Shift for fine), scroll to change its Q, right-click for its shape, slope and
 //! stereo placement.
 
 use super::fxkit::{self, CHANGE_DB, band_act, band_act_label, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, freq_x, group, knob_group, listen, listening, phase_pickers, picker, read, ring, second, switches, toggle, unlisten, x_freq};
@@ -24,6 +24,8 @@ pub struct EqGrab {
     q: f32,
     /// Held with Alt to listen: to the band, or to a narrow sweep that follows the mouse.
     listen: Option<Listen>,
+    /// Pressed on the curve: the band is added once the mouse moves.
+    pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +57,14 @@ fn hit(e: &Eq, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Where the summed curve is at `x`, if it's within reach of `y` and there's a band free to add.
+fn on_curve(e: &Eq, x: f32, y: f32, w: f32, h: f32, range: f32) -> Option<[f32; 2]> {
+    e.bands.iter().any(|b| !b.used).then_some(())?;
+    let db = daw_dsp::eq_response(e, RATE, &[x_freq(x, w)], |_| true)[0];
+    let at = h / 2.0 - db.clamp(-range * 1.2, range * 1.2) / range * (h / 2.0);
+    ((at - y).abs() <= HIT).then_some([x, at])
+}
+
 fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     let Some(e) = read::<Eq>(s, owner, slot) else { return };
     let (w, h, range) = (d.w, d.h, s.eq_range);
@@ -84,7 +94,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 },
             };
             let at = x_freq(d.x, w);
-            s.eq_grab = Some(EqGrab { band, freq: at, gain: 0.0, q: 0.0, listen: Some(how) });
+            s.eq_grab = Some(EqGrab { band, freq: at, gain: 0.0, q: 0.0, listen: Some(how), pending: false });
             if how == Listen::Band {
                 s.eq_band = Some(band);
             }
@@ -107,6 +117,14 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             });
         }
         Phase::Move if s.eq_grab.is_some_and(|g| g.listen.is_some()) => {}
+        Phase::Move if s.eq_grab.is_some_and(|g| g.pending) => {
+            let Some(g) = s.eq_grab.as_mut() else { return };
+            g.pending = false;
+            let g = *g;
+            s.eq_band = Some(g.band);
+            change::<Eq>(s, owner, slot, "Add band", Gesture::Begin, |e| e.bands[g.band] = EqBand::at(g.freq, 0.0));
+            drag(s, d, tx, owner, slot);
+        }
         Phase::Up if listening(s) => {
             s.eq_grab = None;
             unlisten(s);
@@ -118,7 +136,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                 (Some(i), _) => {
                     let b = e.bands[i];
                     s.eq_band = Some(i);
-                    s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None });
+                    s.eq_grab = Some(EqGrab { band: i, freq: b.freq, gain: b.gain_db, q: b.q, listen: None, pending: false });
                     change::<Eq>(s, owner, slot, "Move band", Gesture::Begin, |_| {});
                 }
                 (None, true) => {
@@ -126,10 +144,16 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                     let band = EqBand::at(x_freq(d.x, w), gain);
                     let Some(i) = e.bands.iter().position(|b| !b.used) else { return };
                     s.eq_band = Some(i);
-                    s.eq_grab = Some(EqGrab { band: i, freq: band.freq, gain: band.gain_db, q: band.q, listen: None });
+                    s.eq_grab = Some(EqGrab { band: i, freq: band.freq, gain: band.gain_db, q: band.q, listen: None, pending: false });
                     change::<Eq>(s, owner, slot, "Add band", Gesture::Begin, |e| e.bands[i] = band);
                 }
-                (None, _) => s.eq_band = None,
+                (None, false) => {
+                    s.eq_band = None;
+                    if on_curve(&e, d.x, d.y, w, h, range).is_some() {
+                        let (freq, band) = (x_freq(d.x, w), e.bands.iter().position(|b| !b.used).unwrap_or_default());
+                        s.eq_grab = Some(EqGrab { band, freq, gain: 0.0, q: EqBand::at(freq, 0.0).q, listen: None, pending: true });
+                    }
+                }
             }
         }
         Phase::Move => {
@@ -148,7 +172,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             });
         }
         Phase::Up => {
-            if s.eq_grab.take().is_some() {
+            if s.eq_grab.take().is_some_and(|g| !g.pending) {
                 change::<Eq>(s, owner, slot, "Move band", if d.cancelled() { Gesture::Cancel } else { Gesture::Commit }, |_| {});
             }
         }
@@ -414,7 +438,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
     controls([head, group("Shape", gain_q.into_iter().chain(fxkit::knobs_in(owner, slot, &b, gain, c))), group("Dynamics", dynamic), output])
 }
 
-const HINT: &str = "Double-click to add a band · drag to move, Shift for fine · scroll for Q, Ctrl for gain, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click for shape · Tab picks a band, arrows move it, Delete removes it";
+const HINT: &str = "Double-click to add a band, or drag the curve · drag to move, Shift for fine · scroll for Q, Ctrl for gain, Alt for range · hold Alt to listen to a band, or anywhere to sweep · right-click for shape · Tab picks a band, arrows move it, Delete removes it";
 
 /// Keys while the display has focus: Tab and Shift+Tab pick a band, Escape lets it go, the
 /// arrows move it (Shift for fine), Delete removes it, S solos it, E turns it on or off and D
@@ -483,6 +507,9 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         let line: Vec<[f32; 2]> = p.iter().map(|[f, g]| [freq_x(*f, w), h / 2.0 - g / range * (h / 2.0)]).collect();
         canvas(Shape::new().stroke(line, 2.0, AMBER()).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
     }))
+    .chain(s.eq_ghost.filter(|_| s.eq_grab.is_none() && s.eq_sketch.is_none() && s.hovered("eq").is_some()).map(|at| {
+        canvas(ring(Shape::new(), at, 7.0, 1.5, TEXT().alpha(0.7)).view_box(w, h)).absolute(0.0, 0.0).size(w, h)
+    }))
     .collect::<Vec<_>>();
     let shown = display(s, "fx-display", [w, h], range, if range > 12.0 { 6.0 } else { 3.0 }, layers)
         .on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: PointerEvent, _: &mut Tx| {
@@ -503,9 +530,14 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .help(HINT)
         .cursor(if s.eq_grab.is_some() { Cursor::Grabbing } else { s.hovered("eq").unwrap_or(Cursor::Default) });
-    let shown = crate::cursor::hover(shown, "eq", move |s, p| {
-        let over = read::<Eq>(s, owner, slot).and_then(|e| hit(&e, p.x, p.y, p.w, p.h, s.eq_range));
-        if over.is_some() { Cursor::Grab } else { Cursor::Default }
+    let shown = crate::cursor::hover_mut(shown, "eq", move |s, p| {
+        let Some(e) = read::<Eq>(s, owner, slot) else { return Cursor::Default };
+        let over = hit(&e, p.x, p.y, p.w, p.h, s.eq_range);
+        let ghost = (over.is_none() && s.eq_sketch.is_none()).then(|| on_curve(&e, p.x, p.y, p.w, p.h, s.eq_range)).flatten();
+        if s.eq_ghost != ghost {
+            s.eq_ghost = ghost;
+        }
+        if over.is_some() || ghost.is_some() { Cursor::Grab } else { Cursor::Default }
     });
     editor(s, owner, slot, shown, eq_bar(s, owner, slot, e), band_panel(s, owner, slot, e))
 }
@@ -559,6 +591,46 @@ mod tests {
         assert!(toggles(&mut rt, 2), "a double-click toggles the band");
         assert!(!toggles(&mut rt, 4), "a second double-click straight after toggles it back");
         assert!(toggles(&mut rt, 2), "and later ones keep toggling");
+    }
+
+    #[test]
+    fn dragging_the_curve_pulls_a_band_out_of_it() {
+        let (mut s, id) = setup();
+        s.selected = id;
+        s.dock = crate::app::Dock::Fx;
+        s.fx_focus = Some(0);
+        let range = s.eq_range;
+        let mut rt = crate::cursor::window(s);
+        let r = crate::cursor::rect(&rt, "fx-display");
+        let used = |rt: &mut rune_ui::Runtime<State>| {
+            let mut n = 0;
+            rt.update(|s, _| n = read::<Eq>(s, id, 0).map_or(0, |e| e.bands.iter().filter(|b| b.used).count()));
+            n
+        };
+        let x = freq_x(5000.0, r[2]);
+        let mut curve = 0.0;
+        rt.update(|s, _| curve = read::<Eq>(s, id, 0).map_or(0.0, |e| daw_dsp::eq_response(&e, RATE, &[5000.0], |_| true)[0]));
+        let y = r[3] / 2.0 - curve / range * (r[3] / 2.0);
+        let (x, y) = (r[0] + x, r[1] + y + 4.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0);
+        assert_eq!(used(&mut rt), 2, "a click on the curve adds nothing");
+        rt.frame(2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x, y - 40.0);
+        rt.pointer_up(x, y - 40.0);
+        rt.frame(3.0);
+        assert_eq!(used(&mut rt), 3, "a drag from it adds a band");
+        let mut added = None;
+        rt.update(|s, _| added = read::<Eq>(s, id, 0).map(|e| e.bands[2]));
+        let b = added.unwrap();
+        assert!((b.freq - 5000.0).abs() < 100.0 && b.gain_db > 1.0, "{b:?}");
+        rt.pointer_down(r[0] + freq_x(300.0, r[2]), r[1] + r[3] * 0.9);
+        rt.pointer_move(r[0] + freq_x(300.0, r[2]), r[1] + r[3] * 0.8);
+        rt.pointer_up(r[0] + freq_x(300.0, r[2]), r[1] + r[3] * 0.8);
+        rt.frame(4.0);
+        assert_eq!(used(&mut rt), 3, "a drag away from the curve adds nothing");
     }
 
     #[test]

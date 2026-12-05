@@ -205,6 +205,34 @@ pub struct Metronome {
     pub wave: crate::instrument::Wave,
     pub during_playback: bool,
     pub during_record: bool,
+    /// Bars of click alone before the transport rolls.
+    pub count_in: LeadIn,
+    /// Bars of the project played from before where the transport starts.
+    pub pre_roll: LeadIn,
+}
+
+/// Bars played before the transport starts, before playing, recording or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct LeadIn {
+    pub playback: bool,
+    pub record: bool,
+    pub bars: u32,
+}
+
+impl Default for LeadIn {
+    fn default() -> Self {
+        LeadIn { playback: false, record: false, bars: 1 }
+    }
+}
+
+impl LeadIn {
+    pub const BARS: (u32, u32) = (1, 16);
+
+    /// Bars to play before starting to play or record, if any.
+    pub fn bars(&self, recording: bool) -> u32 {
+        if if recording { self.record } else { self.playback } { self.bars } else { 0 }
+    }
 }
 
 impl Default for Metronome {
@@ -218,6 +246,8 @@ impl Default for Metronome {
             wave: crate::instrument::Wave::Sine,
             during_playback: true,
             during_record: true,
+            count_in: LeadIn::default(),
+            pre_roll: LeadIn::default(),
         }
     }
 }
@@ -231,6 +261,9 @@ impl Metronome {
     pub fn clamped(mut self) -> Self {
         self.volume_db = self.volume_db.clamp(Self::VOLUME.0, Self::VOLUME.1);
         self.length_ms = self.length_ms.clamp(Self::LENGTH.0, Self::LENGTH.1);
+        for l in [&mut self.count_in, &mut self.pre_roll] {
+            l.bars = l.bars.clamp(LeadIn::BARS.0, LeadIn::BARS.1);
+        }
         for s in [&mut self.accent, &mut self.beat] {
             s.pitch_hz = s.pitch_hz.clamp(Self::PITCH.0, Self::PITCH.1);
         }
@@ -254,8 +287,6 @@ pub enum Theme {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RecordSettings {
-    /// Play a bar before the cursor first.
-    pub count_in: bool,
     /// Keep only what falls inside the time selection.
     pub punch: bool,
 }
@@ -324,7 +355,7 @@ mod tests {
     fn settings_round_trip_and_default_when_missing() {
         let path = std::env::temp_dir().join(format!("daw-settings-{}.yaml", std::process::id()));
         assert_eq!(Settings::load(&path), Settings::default());
-        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()), ahead_ms: Some(100) }, record: RecordSettings { count_in: true, punch: false }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
+        let s = Settings { audio: AudioSettings { host: Some("WASAPI".into()), device: Some("x".into()), sample_rate: Some(96_000), buffer: Some(128), input: Some("in".into()), ahead_ms: Some(100) }, record: RecordSettings { punch: true }, theme: Theme::Light, hide_browser: true, hide_dock: false, show_tempo: true, save_as: SaveAsSettings { subfolder: false, media: crate::gather::MediaMode::Move }, ..Settings::default() };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         let _ = std::fs::remove_file(path);

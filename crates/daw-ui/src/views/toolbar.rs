@@ -53,7 +53,7 @@ fn transport(s: &State) -> El {
         .gap(6.0)
         .child(icon_button("to-start", icon::TO_START, [40.0, 40.0], None, "Go to start").on_press(|s: &mut State| s.seek(0.0)))
         .child(icon_button("stop", icon::STOP, [40.0, 40.0], None, "Stop").on_press(|s: &mut State| s.stop()))
-        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, [52.0, 40.0], playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.set_playing(!s.playing)))
+        .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, [52.0, 40.0], playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.play_pause()))
         .child(icon_button("record", icon::RECORD, [40.0, 40.0], s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (R)" } else { "Record (R)" }).on_press(|s: &mut State| s.toggle_record()))
         .child(icon_button("loop", icon::LOOP, [40.0, 40.0], s.project.looping.then_some(AMBER()), "Loop").on_press(|s: &mut State| s.toggle_loop()))
         .child(icon_button("metronome", icon::METRONOME, [40.0, 40.0], s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
@@ -107,8 +107,13 @@ fn fits(s: &State, width: f32) -> (bool, bool) {
 fn status(s: &State, summarise: bool) -> El {
     let (summary, ok) = s.device_summary();
     let cpu = row()
+        .key("cpu-meter")
         .gap(6.0)
         .center_y()
+        .role("button")
+        .label("Performance")
+        .help("Where the audio engine's time goes, track by track")
+        .on_press(|s: &mut State| s.show_dock(crate::app::Dock::Performance))
         .child(text("CPU").font(MONO).color(DIM()))
         .child(kit::meter::horizontal(&s.lives.cpu_bar, 44.0, 5.0, TEAL()))
         .child(text("0%").key("cpu").font(MONO).color(DIM()).w(32.0).live_text(&s.lives.cpu));

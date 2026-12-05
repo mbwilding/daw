@@ -145,10 +145,7 @@ impl State {
         let (a, b) = self.project.loop_range;
         let looping = (self.project.looping && self.project.has_loop() && cursor < b).then_some((a, b));
         let from = looping.map_or(cursor, |(a, _)| cursor.max(a));
-        let start = if self.settings.record.count_in { {
-            let t = &self.project.tempo;
-            t.bar_start(t.to_bars(cursor) - 1.0).max(0.0)
-        } } else { cursor };
+        let lead = self.lead(cursor, true);
         let mut tracks: Vec<TrackId> = targets.iter().map(|t| t.track).collect();
         tracks.extend(&midi);
         let audio = !targets.is_empty();
@@ -158,10 +155,7 @@ impl State {
             return;
         }
         engine.record_midi(!midi.is_empty());
-        if start != cursor {
-            engine.seek(start);
-        }
-        engine.play();
+        engine.play_lead(lead);
         self.playing = true;
         self.recording = Some(Rec { from, looping, tracks, midi, audio, cursor, ..Default::default() });
     }

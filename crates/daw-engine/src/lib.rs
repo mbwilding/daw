@@ -7,6 +7,7 @@ pub mod finish;
 mod graph;
 mod instrument;
 mod midi_out;
+mod perf;
 mod pool;
 mod processor;
 mod record;
@@ -17,7 +18,8 @@ pub use analyser::{Analysis, BANDS, average_spectrum, FLOOR_DB as SPECTRUM_FLOOR
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
 pub use instrument::source_audio;
-pub use processor::{Feed, LiveMidi, Processor};
+pub use perf::{FxCost, Performance, TrackCost};
+pub use processor::{Feed, Lead, LiveMidi, Processor};
 pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
 pub use render::{TAIL_SECS, render, render_range, render_stems};
 pub use daw_host;
@@ -70,6 +72,7 @@ pub struct Engine {
     latency: usize,
     /// Frames of plugin latency from each track's sources to its output.
     track_latency: HashMap<TrackId, usize>,
+    costs: perf::Costs,
     /// What the running graph was built from, so a change to the mix alone can skip building
     /// it again: the project, the clips it found and the metronome.
     built: Option<Built>,
@@ -172,6 +175,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         failed: HashMap::new(),
         latency: 0,
         track_latency: HashMap::new(),
+        costs: perf::Costs::default(),
         built: None,
         builds: 0,
         places,
@@ -350,11 +354,13 @@ impl Engine {
             }
         });
         g.click = graph::ClickSpec::new(&self.metronome, rate, &clips);
-        graph::compensate(&mut g, &mut |stage| match stage {
+        let mut latency = |stage: &graph::Stage| match stage {
             graph::Stage::Builtin(fx) => fx.latency(),
             graph::Stage::Plugin { key, bypass: false, .. } => hosted.get_mut(key).map_or(0, |p| p.latency() as usize),
             graph::Stage::Plugin { .. } | graph::Stage::Instrument(_) => 0,
-        });
+        };
+        graph::compensate(&mut g, &mut latency);
+        self.costs = perf::Costs::of(&g, &mut latency);
         self.latency = g.latency;
         self.track_latency = g.nodes.iter().map(|n| (n.track, n.latency)).collect();
         hosted.retain(|k, _| seen.contains(k));
@@ -390,7 +396,12 @@ impl Engine {
     }
 
     pub fn play(&mut self) {
-        self.send(Command::Play);
+        self.send(Command::Play(Lead::default()));
+    }
+
+    /// Play after a pre-roll, a count-in or both. Stopping comes back to where it starts.
+    pub fn play_lead(&mut self, lead: Lead) {
+        self.send(Command::Play(lead));
     }
 
     pub fn pause(&mut self) {
@@ -628,6 +639,27 @@ impl Engine {
 
     /// Blocks of input dropped because the disk fell behind, during this recording.
     /// Times the input device dropped samples during the last recording.
+    /// Where the audio thread's time has gone since the last call, and the latency each
+    /// track and effect adds.
+    pub fn performance(&mut self) -> Performance {
+        let worst = f32::from_bits(self.shared.worst.swap(0, Ordering::Relaxed));
+        let (load, late) = {
+            let f = self.feed.read();
+            (f.load, f.misses)
+        };
+        Performance {
+            load,
+            worst,
+            threads: crate::pool::workers() + 1,
+            sample_rate: self.sample_rate(),
+            buffer: self.buffer_frames(),
+            latency: self.latency,
+            dropouts: self.dropouts(),
+            late,
+            tracks: self.costs.read(),
+        }
+    }
+
     pub fn dropouts(&self) -> u64 {
         self.shared.dropouts.load(Ordering::Relaxed)
     }
@@ -1099,6 +1131,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pre_roll_starts_earlier_and_a_count_in_clicks_alone_before_rolling() {
+        let project = Project { metronome: false, ..Default::default() };
+        let (mut engine, mut p) = Engine::offline(&project, 48_000);
+        let bar = 96_000;
+        engine.seek(4.0);
+        engine.play_lead(Lead { pre_roll: bar, count_in: bar });
+        assert!(peak(&run(&mut p, 1000)) > 0.05, "the count-in clicks with the metronome off");
+        assert_eq!((engine.feed().pos, engine.feed().playing), (1000, true), "its clock runs from a bar before the pre-roll");
+        run(&mut p, bar as usize - 1000 + 500);
+        assert_eq!(engine.feed().pos, bar + 500, "then the project plays from the pre-roll");
+        assert_eq!(peak(&run(&mut p, 20_000)), 0.0, "without the click");
+        engine.stop();
+        run(&mut p, 10);
+        assert_eq!(engine.feed().pos, 2 * bar, "stopping comes back to where it started");
+    }
+
+    #[test]
     fn the_click_skips_the_master_and_follows_its_settings() {
         let mut project = Project::default();
         Edit::MasterVolume { db: -150.0 }.apply(&mut project).unwrap();
@@ -1117,6 +1166,30 @@ mod tests {
         engine.sync(&project, |_| None);
         engine.seek(0.49);
         assert_eq!(peak(&run(&mut p, 2048)), 0.0, "off during playback");
+    }
+
+    #[test]
+    fn performance_shows_each_track_and_effect_with_its_latency() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 1.0));
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Reverb").unwrap()));
+        let id = t.id;
+        p.tracks.push(t);
+        p.master.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+        let source = clip(48_000, 0.5);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(source.clone()));
+        engine.play();
+        run(&mut proc, 12_000);
+        let perf = engine.performance();
+        assert_eq!(perf.tracks.iter().map(|t| t.track).collect::<Vec<_>>(), [Some(id), None], "the tracks, then the master");
+        let (track, master) = (&perf.tracks[0], &perf.tracks[1]);
+        assert!(track.fx[0].cpu > 0.0 && track.cpu >= track.fx[0].cpu, "{track:?}");
+        assert!(master.fx[0].cpu > 0.0, "{master:?}");
+        assert_eq!(master.latency, master.fx[0].latency);
+        assert_eq!(perf.latency, master.latency + track.latency);
+        assert!(perf.worst > 0.0 && engine.performance().worst == 0.0, "the longest block is since the last reading");
     }
 
     #[test]

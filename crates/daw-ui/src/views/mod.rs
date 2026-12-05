@@ -21,6 +21,7 @@ pub mod metronome;
 pub mod instrument;
 pub mod mixer;
 pub mod panels;
+pub mod performance;
 pub mod piano;
 pub mod render;
 pub mod modulation;

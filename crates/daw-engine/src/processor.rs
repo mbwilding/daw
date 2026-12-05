@@ -9,11 +9,20 @@ use std::time::Instant;
 pub enum Command {
     Graph(Box<Graph>),
     Mix(Box<crate::graph::Mix>),
-    Play,
+    Play(Lead),
     Pause,
     Stop,
     Seek(i64),
     Preview(Option<Arc<Clip>>),
+}
+
+/// What plays before the transport rolls from where it is, in frames: the project from
+/// earlier, then the click alone, as Reaper's pre-roll and count-in do. Stopping comes back
+/// to where it was.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lead {
+    pub pre_roll: i64,
+    pub count_in: i64,
 }
 
 /// A MIDI message for live tracks, or for one track when `track` isn't zero.
@@ -58,6 +67,8 @@ pub(crate) struct Shared {
     /// Frames the device asks for per callback.
     pub frames: AtomicU32,
     pub pos: AtomicI64,
+    /// The longest block since the engine last asked, as a share of its time, in `f32` bits.
+    pub worst: AtomicU32,
     pub preview_at: AtomicUsize,
     /// Counts finished process calls, so the disk thread knows when evicted pages are unused.
     pub cycles: AtomicU64,
@@ -111,6 +122,7 @@ impl Shared {
             reset_analysis: AtomicBool::new(false),
             frames: AtomicU32::new(0),
             pos: AtomicI64::new(0),
+            worst: AtomicU32::new(0),
             preview_at: AtomicUsize::new(0),
             cycles: AtomicU64::new(0),
             anchor: Anchor::default(),
@@ -215,13 +227,14 @@ fn instrument(s: &mut crate::graph::Stage) -> Option<&mut crate::instrument::Voi
 
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, mut taps: Option<&mut rtrb::Producer<f32>>, shared: &Shared) {
-    for (k, stage) in chain.iter_mut() {
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: (&[crate::graph::Key], &[Option<Box<crate::graph::Buffer>>]), (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, mut taps: Option<&mut rtrb::Producer<f32>>, shared: &Shared, spent: &[AtomicU64]) {
+    for ((k, stage), spent) in chain.iter_mut().zip(spent) {
         let key = keys.0.iter().find(|key| key.stage == *k).and_then(|key| keys.1.get(key.from)?.as_deref()).map(|key| &key[..buf.len()]);
         if watch == node | *k as u64 {
             let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
             shared.watch_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
         }
+        let began = Instant::now();
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
                 fx.run_block(buf, key, events.iter().map(|e| (e.frame, e.data)), ctx);
@@ -247,6 +260,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], buf: &mut [f32], keys: 
             }
             crate::graph::Stage::Plugin { .. } => continue,
         };
+        spent.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if watch != node | *k as u64 {
             continue;
         }
@@ -398,6 +412,8 @@ pub struct Processor {
     playing: bool,
     pos: i64,
     start_pos: i64,
+    /// Where the click is while it counts in, the transport waiting at `pos`.
+    count_in: Option<i64>,
     click: Click,
     /// A beat landed on by a seek while playing, which stays silent so scrubbing doesn't click.
     quiet_beat: Option<i64>,
@@ -449,6 +465,7 @@ impl Processor {
             playing: false,
             pos: 0,
             start_pos: 0,
+            count_in: None,
             click: Click { at: usize::MAX, voice: 1, sample_rate },
             quiet_beat: None,
             mix: [0.0; MAX_BLOCK * 2],
@@ -518,7 +535,13 @@ impl Processor {
     /// Whether the transport is rolling, and where the last `process` call started rendering,
     /// after any seek it applied.
     pub fn transport(&self) -> (bool, i64) {
-        (self.playing, self.rendered_from)
+        (self.playing || self.count_in.is_some(), self.rendered_from)
+    }
+
+    fn roll(&mut self) {
+        self.playing = true;
+        self.chase();
+        self.shared.reset_analysis.store(true, Ordering::Relaxed);
     }
 
     /// Keep the monitoring ring a callback or two deep, so input and output clocks drifting
@@ -629,7 +652,7 @@ impl Processor {
         let channels = channels.max(1);
         let frames = out.len() / channels;
         self.commands();
-        self.rendered_from = self.pos;
+        self.rendered_from = self.count_in.unwrap_or(self.pos);
         self.shared.out_anchor.set(self.clock, self.shared.epoch.elapsed().as_nanos() as u64 + self.out_delay);
         self.input_backlog(frames);
         self.live_midi();
@@ -668,7 +691,9 @@ impl Processor {
         }
         let budget = frames as f32 / self.sample_rate;
         if budget > 0.0 {
-            self.load = self.load * 0.9 + 0.1 * (started.elapsed().as_secs_f32() / budget);
+            let used = started.elapsed().as_secs_f32() / budget;
+            self.load = self.load * 0.9 + 0.1 * used;
+            self.shared.worst.fetch_max(used.to_bits(), Ordering::Relaxed);
         }
         self.publish();
         self.shared.cycles.fetch_add(1, Ordering::SeqCst);
@@ -706,24 +731,30 @@ impl Processor {
                         self.discard(Garbage::Clip(old));
                     }
                 }
-                Ok(Command::Play) => {
-                    if !self.playing {
+                Ok(Command::Play(lead)) => {
+                    if !self.playing && self.count_in.is_none() {
                         self.jumps += 1;
-                        self.playing = true;
                         self.quiet_beat = None;
                         self.start_pos = self.pos;
-                        self.chase();
-                        self.shared.reset_analysis.store(true, Ordering::Relaxed);
+                        self.pos = (self.pos - lead.pre_roll.max(0)).max(0);
+                        if lead.count_in > 0 {
+                            self.count_in = Some(self.pos - lead.count_in);
+                            self.click.at = usize::MAX;
+                        } else {
+                            self.roll();
+                        }
                     }
                 }
                 Ok(Command::Pause) => {
                     self.jumps += 1;
                     self.playing = false;
+                    self.count_in = None;
                     self.release_all(0);
                 }
                 Ok(Command::Stop) => {
                     self.jumps += 1;
                     self.playing = false;
+                    self.count_in = None;
                     self.pos = self.start_pos;
                     self.release_all(0);
                 }
@@ -732,6 +763,7 @@ impl Processor {
                     self.release_all(0);
                     self.pos = pos.max(0);
                     self.start_pos = self.pos;
+                    self.count_in = None;
                     self.chase();
                     self.click.at = usize::MAX;
                     self.quiet_beat = self.playing.then_some(self.pos);
@@ -749,6 +781,16 @@ impl Processor {
     }
 
     fn block(&mut self, n: usize) {
+        if let Some(clock) = self.count_in {
+            let left = (self.pos - clock).clamp(0, n as i64) as usize;
+            self.segment(0, left);
+            if left == n {
+                return;
+            }
+            self.count_in = None;
+            self.roll();
+            return self.segment(left, n - left);
+        }
         let (looping, (a, b)) = (self.graph.looping, self.graph.loop_range);
         let looping = looping && !(self.graph.loop_whole && self.shared.recording.load(Ordering::Relaxed));
         if self.playing && looping && self.pos < b && self.pos + n as i64 >= b {
@@ -783,11 +825,14 @@ impl Processor {
             let misses = AtomicU64::new(0);
             let nodes = Shards::new(&mut g.nodes);
             let buffers = Shards::new(&mut g.buffers);
+            let costs = &*g.costs;
             self.pool.run(nodes.len, &|i| {
+                let began = Instant::now();
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
                 misses.fetch_add(sources(node, buf, playing, (pos, end), fade, input), Ordering::Relaxed);
+                costs[node.cost].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
             });
             self.misses += misses.into_inner();
         }
@@ -811,8 +856,9 @@ impl Processor {
                 let nodes = Shards::new(&mut g.nodes[from..to]);
                 let buffers = Shards::new(&mut g.buffers);
                 let watched = Shard(&mut self.watch_taps as *mut rtrb::Producer<f32>);
-                let (taps, shared) = (&g.taps, &*self.shared);
+                let (taps, shared, costs) = (&g.taps, &*self.shared, &*g.costs);
                 self.pool.run(nodes.len, &|i| {
+                    let began = Instant::now();
                     // SAFETY: as above; only the watched node's chain reaches the watch taps.
                     let node = unsafe { nodes.get(i) };
                     let slot = node.slot;
@@ -822,8 +868,10 @@ impl Processor {
                     }
                     let code = watch_code(Some(slot), 0);
                     let out = (watch >> 32 == code >> 32).then(|| unsafe { watched.get() });
-                    run_chain(&mut node.fx, buf, (&node.keys, taps), (&node.events, ctx), watch, code, out, shared);
+                    let cells = &costs[node.cost..=node.cost + node.fx.len()];
+                    run_chain(&mut node.fx, buf, (&node.keys, taps), (&node.events, ctx), watch, code, out, shared, &cells[1..]);
                     node.events.clear();
+                    cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
             }
             for k in from..to {
@@ -894,17 +942,21 @@ impl Processor {
             from = to;
         }
 
-        run_chain(&mut g.master_fx, &mut mix[..n * 2], (&[], &[]), (&[], ctx), watch, watch_code(None, 0), Some(&mut self.watch_taps), &self.shared);
+        let began = Instant::now();
+        let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
+        run_chain(&mut g.master_fx, &mut mix[..n * 2], (&[], &[]), (&[], ctx), watch, watch_code(None, 0), Some(&mut self.watch_taps), &self.shared, &cells[1..]);
+        cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
-        if self.playing && g.metronome && rolling && g.sample_rate > 0.0 {
+        let clock = self.count_in.unwrap_or(self.pos);
+        if ((self.playing && g.metronome && rolling) || self.count_in.is_some()) && g.sample_rate > 0.0 {
             let rate = g.sample_rate;
-            let mut qn = g.tempo.qn_at(self.pos as f64 / rate);
+            let mut qn = g.tempo.qn_at(clock as f64 / rate);
             let mut k = 0;
             while k < triggers.len() {
                 let (beat, down) = g.tempo.next_beat(qn);
                 let beat_pos = (g.tempo.secs_at(beat) * rate).round() as i64;
-                let at = beat_pos - self.pos;
+                let at = beat_pos - clock;
                 if at >= n as i64 {
                     break;
                 }
@@ -946,6 +998,9 @@ impl Processor {
         if self.playing {
             self.pos += n as i64;
         }
+        if let Some(c) = self.count_in.as_mut() {
+            *c += n as i64;
+        }
         if let Some(c) = &self.preview {
             self.preview_at += audition;
             if self.preview_at >= c.frames() && self.spare.is_none() {
@@ -962,8 +1017,12 @@ impl Processor {
         let active = self.playing || self.preview.is_some() || self.master_peak.iter().any(|&p| p > 1e-5) || self.peaks[..count].iter().any(|p| p[0] > 1e-5 || p[1] > 1e-5);
         let feed = self.feed.input_buffer_mut();
         feed.generation = self.graph.generation;
-        feed.pos = if self.playing { (self.pos - self.lead).max(self.start_pos.min(self.pos)) } else { self.pos };
-        feed.playing = self.playing;
+        feed.pos = match self.count_in {
+            Some(clock) => clock - self.lead,
+            None if self.playing => (self.pos - self.lead).max(self.start_pos.min(self.pos)),
+            None => self.pos,
+        };
+        feed.playing = self.playing || self.count_in.is_some();
         feed.tracks[..count].copy_from_slice(&self.peaks[..count]);
         feed.master = self.master_peak;
         feed.load = self.load;

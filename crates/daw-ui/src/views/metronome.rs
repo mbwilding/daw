@@ -5,7 +5,7 @@ use crate::kit::{self, Gesture, NumberRange, label};
 use crate::theme::*;
 use crate::views::instrument::knob;
 use daw_core::Wave;
-use daw_core::settings::{ClickSound, Metronome};
+use daw_core::settings::{ClickSound, LeadIn, Metronome};
 use rune_ui::{Align, El, Side, Tx, col, row, text};
 use std::path::Path;
 
@@ -21,7 +21,7 @@ impl State {
         self.sync();
     }
 
-    fn metronome_with(&mut self, change: impl FnOnce(&mut Metronome)) {
+    pub fn metronome_with(&mut self, change: impl FnOnce(&mut Metronome)) {
         let mut m = self.settings.metronome.clone();
         change(&mut m);
         self.set_metronome(m);
@@ -114,6 +114,30 @@ fn tick(key: &str, on: bool, name: &str, press: impl Fn(&mut Metronome) + 'stati
     kit::field::tick(key, on, false, name, true, move |s: &mut State| s.metronome_with(|m| press(m)))
 }
 
+/// A count-in or pre-roll: how many bars, and whether it comes before playing and recording.
+fn lead(id: &'static str, name: &str, l: LeadIn, pick: fn(&mut Metronome) -> &mut LeadIn) -> El {
+    let (lo, hi) = LeadIn::BARS;
+    let bars = kit::drag_number(
+        &format!("click-{id}-bars"),
+        l.bars as f64,
+        NumberRange { per_point: 0.05, min: lo as f64, max: hi as f64, reset: 1.0 },
+        kit::value_tile("Bars", l.bars.to_string(), 56.0),
+        &format!("{name} bars"),
+        move |s: &mut State, v, g| s.metronome_gesture(g, |m| pick(m).bars = v.round() as u32),
+    );
+    let when = |key: &str, label: &str, on: bool, flip: fn(&mut LeadIn)| {
+        kit::text_button(&format!("click-{id}-{key}"), label, on.then_some(VIOLET())).on_press(move |s: &mut State| s.metronome_with(|m| flip(pick(m))))
+    };
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text(name).font(BODY).color(TEXT()).w(78.0))
+        .child(bars)
+        .child(when("playback", "Playing", l.playback, |l| l.playback = !l.playback))
+        .child(when("record", "Recording", l.record, |l| l.record = !l.record))
+}
+
 const WAVES: [(Wave, &str); 4] = [(Wave::Sine, "Sine"), (Wave::Triangle, "Triangle"), (Wave::Square, "Square"), (Wave::Saw, "Saw")];
 
 pub fn view(s: &State) -> El {
@@ -148,7 +172,30 @@ pub fn view(s: &State) -> El {
                 .child(tick("click-playback", m.during_playback, "Play during playback", |m| m.during_playback = !m.during_playback))
                 .child(tick("click-record", m.during_record, "Play while recording", |m| m.during_record = !m.during_record)),
         )
+        .child(
+            col()
+                .gap(8.0)
+                .child(label("Before it starts"))
+                .child(lead("count-in", "Count-in", m.count_in, |m| &mut m.count_in).help("Click alone for these bars, then start"))
+                .child(lead("pre-roll", "Pre-roll", m.pre_roll, |m| &mut m.pre_roll).help("Start playing these bars early; recording still begins at the cursor")),
+        )
         .child(text("For every project. It plays straight to the output, so the master bus, its meter and the analyser never hear it.").font(SMALL).color(GHOST()).wrap().max_w(384.0))
         .child(row().w_full().justify_end().child(kit::text_button("metronome-reset", "Reset", None).on_press(|s: &mut State| s.set_metronome(Metronome::default()))));
     kit::clear_scrim("metronome-scrim", card, |s: &mut State| s.metronome_open = false)
+}
+
+#[cfg(test)]
+mod lead_tests {
+    use super::*;
+
+    #[test]
+    fn count_in_and_pre_roll_are_whole_bars_and_pre_roll_stops_at_the_start() {
+        let mut s = State::new();
+        s.settings.metronome.count_in = LeadIn { playback: true, record: false, bars: 2 };
+        s.settings.metronome.pre_roll = LeadIn { playback: false, record: true, bars: 1 };
+        let bar = 2.0 * 48_000.0;
+        assert_eq!(s.lead(4.0, false), daw_engine::Lead { pre_roll: 0, count_in: 2 * bar as i64 });
+        assert_eq!(s.lead(5.0, true), daw_engine::Lead { pre_roll: bar as i64, count_in: 0 });
+        assert_eq!(s.lead(0.5, true), daw_engine::Lead { pre_roll: 24_000, count_in: 0 }, "a pre-roll can't start before the project");
+    }
 }

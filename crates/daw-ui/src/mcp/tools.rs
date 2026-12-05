@@ -81,6 +81,7 @@ fn make() -> Vec<Tool> {
         tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
+        tool("performance", "Where the audio engine's time goes since the last reading, as the Performance panel shows: its load and longest block (shares of each block's time), latency from the buffer and from plugins, dropouts and late reads, then each track and the master with its share of one core, the latency its effects add, how long it's held back to line up with other tracks, and each effect's share and latency. Times are in milliseconds.", performance),
         tool("headless", "Run the daw without its window, with the same project, engine and tools. Only call this when the user asks to work without the window: when no window is open the other tools say so, and the user should usually open daw instead. Optionally open a project.", headless),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
     ]
@@ -295,7 +296,8 @@ fn transport(s: &mut State, a: Transport, _: &mut Ctx) -> Result<Value, String> 
         s.touch();
     }
     match a.action {
-        Some(Action::Play) => s.set_playing(true),
+        Some(Action::Play) if !s.playing => s.play_pause(),
+        Some(Action::Play) => {}
         Some(Action::Pause) => s.set_playing(false),
         Some(Action::Stop) => s.stop(),
         Some(Action::Record) => s.toggle_record(),
@@ -1027,6 +1029,8 @@ pub enum DockName {
     Video,
     /// Controls that scripts lay out; the panel tool lists and uses them.
     Scripts,
+    /// Where the audio thread's time goes, track by track; the performance tool reads it.
+    Performance,
     /// The log and engine numbers. Debug builds only show its tab.
     Console,
 }
@@ -1113,6 +1117,12 @@ pub struct MetronomeArgs {
     during_playback: Option<bool>,
     #[serde(default)]
     during_record: Option<bool>,
+    /// Bars of click alone before playing or recording.
+    #[serde(default)]
+    count_in: Option<daw_core::settings::LeadIn>,
+    /// Bars of the project played from before where playing or recording starts.
+    #[serde(default)]
+    pre_roll: Option<daw_core::settings::LeadIn>,
     /// Go back to the default sound first.
     #[serde(default)]
     reset: bool,
@@ -1143,6 +1153,8 @@ fn metronome(s: &mut State, a: MetronomeArgs, _: &mut Ctx) -> Result<Value, Stri
     m.wave = a.wave.unwrap_or(m.wave);
     m.during_playback = a.during_playback.unwrap_or(m.during_playback);
     m.during_record = a.during_record.unwrap_or(m.during_record);
+    m.count_in = a.count_in.unwrap_or(m.count_in);
+    m.pre_roll = a.pre_roll.unwrap_or(m.pre_roll);
     s.set_metronome(m);
     let mut out = serde_json::to_value(&s.settings.metronome).map_err(|e| e.to_string())?;
     out["on"] = json!(s.project.metronome);
@@ -1177,6 +1189,35 @@ pub struct RecentArgs {
 
 fn recent_list() -> RecentAction {
     RecentAction::List
+}
+
+fn performance(s: &mut State, _: Nothing, _: &mut Ctx) -> Result<Value, String> {
+    let Some(e) = s.engine.as_mut() else { return Err("the audio engine isn't running".into()) };
+    let p = e.performance();
+    let ms = |frames: usize| (frames as f64 * 1e5 / p.sample_rate.max(1.0)).round() / 100.0;
+    let pct = |share: f32| (share as f64 * 1e4).round() / 100.0;
+    let tracks: Vec<Value> = p
+        .tracks
+        .iter()
+        .map(|t| {
+            let chain = s.chain(t.track);
+            let name = t.track.and_then(|id| s.project.track(id)).map_or("Master", |t| t.name.as_str());
+            let fx: Vec<Value> = t.fx.iter().map(|f| json!({ "slot": f.slot, "name": chain.get(f.slot).map(|c| c.name.as_str()), "cpu_percent": pct(f.cpu), "latency_ms": ms(f.latency) })).collect();
+            json!({ "track": t.track.map(|id| id.0), "name": name, "cpu_percent": pct(t.cpu), "latency_ms": ms(t.latency), "held_back_ms": ms(t.compensation), "fx": fx })
+        })
+        .collect();
+    let buffer = p.buffer.unwrap_or(0) as usize;
+    Ok(json!({
+        "load_percent": pct(p.load),
+        "longest_block_percent": pct(p.worst),
+        "buffer_ms": ms(buffer),
+        "plugin_latency_ms": ms(p.latency),
+        "dropouts": p.dropouts,
+        "late_reads": p.late,
+        "threads": p.threads,
+        "sample_rate": p.sample_rate,
+        "tracks": tracks,
+    }))
 }
 
 fn recent(s: &mut State, a: RecentArgs, _: &mut Ctx) -> Result<Value, String> {
@@ -1403,6 +1444,7 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
             DockName::Analyser => Dock::Analyser,
             DockName::Video => Dock::Video,
             DockName::Scripts => Dock::Scripts,
+            DockName::Performance => Dock::Performance,
             DockName::Console => Dock::Console,
         });
     }

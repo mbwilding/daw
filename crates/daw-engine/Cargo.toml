@@ -16,6 +16,7 @@ daw-core.workspace = true
 daw-dsp.workspace = true
 daw-host.workspace = true
 daw-media.workspace = true
+serde.workspace = true
 hound.workspace = true
 log.workspace = true
 midir = "0.11"

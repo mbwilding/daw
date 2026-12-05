@@ -206,7 +206,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("metronome", "Metronome")).checked(s.project.metronome))
             .item(item("metronome-settings", "Metronome sound…"))
             .separator()
-            .item(item("count-in", "Count in before recording").checked(s.settings.record.count_in))
+            .item(item("count-in", "Count in before recording").checked(s.settings.metronome.count_in.record))
+            .item(item("pre-roll", "Pre-roll before recording").checked(s.settings.metronome.pre_roll.record))
             .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
             .separator()
             .item(keyed(s, item("audio-settings", "Audio device…")))
@@ -304,6 +305,7 @@ pub enum Cmd {
     Stretch(String),
     MetronomeSettings,
     CountIn,
+    PreRoll,
     FileType,
     Punch,
     Record,
@@ -425,6 +427,7 @@ impl Cmd {
             w if w.starts_with("stretch-") => Cmd::Stretch(w[8..].to_string()),
             "metronome-settings" => Cmd::MetronomeSettings,
             "count-in" => Cmd::CountIn,
+            "pre-roll" => Cmd::PreRoll,
             "file-type" => Cmd::FileType,
             "punch" => Cmd::Punch,
             "record" => Cmd::Record,
@@ -682,10 +685,9 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         },
         Cmd::MetronomeSettings => s.metronome_open = true,
         Cmd::FileType => s.toggle_file_type(),
-        Cmd::CountIn => {
-            s.settings.record.count_in = !s.settings.record.count_in;
-            s.save_settings();
-        }
+        Cmd::CountIn => s.metronome_with(|m| m.count_in.record = !m.count_in.record),
+        Cmd::PreRoll => s.metronome_with(|m| m.pre_roll.record = !m.pre_roll.record),
+        Cmd::PlayPause => s.play_pause(),
         Cmd::Punch => {
             s.settings.record.punch = !s.settings.record.punch;
             s.save_settings();
@@ -732,7 +734,6 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::MacroRecord => s.toggle_macro_recording(),
         Cmd::CustomEdit(name) => s.edit_custom(name.as_deref()),
-        Cmd::PlayPause => s.set_playing(!s.playing),
         Cmd::Stop => s.stop(),
         Cmd::GoStart => s.seek(0.0),
         Cmd::GoEnd => {

@@ -26,12 +26,14 @@ pub enum Panel {
     Video,
     /// Controls that scripts lay out.
     Scripts,
+    /// Where the audio thread's time goes, and the latency each track and plugin adds.
+    Performance,
     /// The log and engine numbers. Only debug builds show its tab.
     Console,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 8] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Console];
+    pub const ALL: [Panel; 9] = [Panel::Mixer, Panel::Midi, Panel::Fx, Panel::Routing, Panel::Analyser, Panel::Video, Panel::Scripts, Panel::Performance, Panel::Console];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -42,6 +44,7 @@ impl Panel {
             Panel::Analyser => "Analyser",
             Panel::Video => "Video",
             Panel::Scripts => "Scripts",
+            Panel::Performance => "Performance",
             Panel::Console => "Console",
         }
     }
@@ -55,6 +58,7 @@ impl Panel {
             Panel::Analyser => "analyser",
             Panel::Video => "video",
             Panel::Scripts => "scripts",
+            Panel::Performance => "performance",
             Panel::Console => "console",
         }
     }
@@ -70,6 +74,7 @@ impl Panel {
             Panel::Fx => 410.0,
             Panel::Mixer => 440.0,
             Panel::Video => 320.0,
+            Panel::Performance => 340.0,
             _ => 280.0,
         }
     }
@@ -84,6 +89,7 @@ impl Panel {
             Panel::Analyser => (980.0, 420.0),
             Panel::Video => (960.0, 580.0),
             Panel::Scripts => (520.0, 480.0),
+            Panel::Performance => (980.0, 560.0),
             Panel::Console => (1100.0, 460.0),
         }
     }
