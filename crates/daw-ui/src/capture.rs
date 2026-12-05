@@ -306,7 +306,7 @@ fn learn(setup: &Setup, signal: impl Fn(usize) -> daw_dsp::capture::Signal, rec:
         knobs: setup.knobs.iter().map(|k| daw_dsp::nam::Knob { default: Some(k.start), ..daw_dsp::nam::Knob::new(k.name.clone(), 0.0, 1.0) }).collect(),
         ..Default::default()
     };
-    let cfg = train::TrainConfig { size: setup.size.train(), epochs: setup.epochs, sample_rate: rate as f64, ..Default::default() };
+    let cfg = train::TrainConfig { size: setup.size.train(), epochs: setup.epochs, sample_rate: rate as f64, esr: true, pre_weight: 1.0, ..Default::default() };
     let of = setup.epochs;
     let trained = train::train(&cfg, &data, &meta, |p| {
         if let Some(esr) = p.esr {
