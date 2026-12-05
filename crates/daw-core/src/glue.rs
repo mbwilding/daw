@@ -193,7 +193,7 @@ mod tests {
     fn midi_merges_where_it_plays() {
         let mut p = Project::default();
         let mut t = p.new_track();
-        let note = |start, pitch, id| Note { start, length: 1.0, pitch, velocity: 100, id };
+        let note = |start, pitch, id| Note { start, length: 1.0, pitch, velocity: 100, id, muted: false };
         let mut left = Item::midi(0.0, 1.0, vec![note(0.0, 60, 1), note(2.5, 61, 0)]);
         left.midi_mut().unwrap().1.push(crate::Cc { beat: 0.5, controller: 1, value: 64 });
         if let Some((_, e)) = left.expression_mut() {

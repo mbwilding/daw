@@ -410,7 +410,7 @@ mod tests {
         let knob = capture_knob(&slot, KNOB_PARAM).unwrap();
         assert_eq!(knob.text(0.5), "+6.0 dB");
         assert!(capture_knob(&slot, 2).is_none(), "the tone stack keeps its own readings");
-        let lane = daw_core::automation::Lane { target: daw_core::automation::Target::Param { fx: slot.id, param: KNOB_PARAM as u32 }, curve: daw_core::curve::Curve::new(Vec::new()), off: false, items: Vec::new() };
+        let lane = daw_core::automation::Lane { target: daw_core::automation::Target::Param { fx: slot.id, param: KNOB_PARAM as u32 }, curve: daw_core::curve::Curve::new(Vec::new()), off: false, items: Vec::new(), normalised: false };
         let mut lanes = s.project.track(id).unwrap().automation.clone();
         lanes.push(lane);
         let i = lanes.len() - 1;
