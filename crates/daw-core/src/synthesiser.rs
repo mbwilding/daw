@@ -2587,6 +2587,15 @@ impl Synthesiser {
         std::array::from_fn(|i| self.get(i).unwrap_or(0.0))
     }
 
+    /// Whether `other` differs from it only in parameter values.
+    pub fn differs_only_in_values(&self, other: &Synthesiser) -> bool {
+        let mut c = other.clone();
+        for (i, v) in self.values().into_iter().enumerate() {
+            c.set(i, v);
+        }
+        c == *self
+    }
+
     /// Every audio file it plays.
     pub fn files(&self) -> impl Iterator<Item = &std::path::Path> {
         self.audio.iter().flatten().chain(&self.noise_audio).chain(self.regions.iter().flatten().map(|r| &r.path)).map(PathBuf::as_path)

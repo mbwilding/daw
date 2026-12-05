@@ -358,6 +358,13 @@ impl Voices {
     }
 
     /// Add `out.len() / 2` frames of the voices into interleaved stereo `out`.
+    /// Take a synthesiser's new parameter values in place.
+    pub fn set_values(&mut self, values: &[f32; daw_core::synthesiser::PARAM_COUNT]) {
+        if let Kind::Synthesiser(e) = &mut self.kind {
+            e.set_values(values);
+        }
+    }
+
     /// The delay it adds to what it plays, in frames.
     pub fn latency(&self) -> usize {
         match &self.kind {

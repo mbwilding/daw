@@ -407,7 +407,7 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [x] Reverb: an output meter in the editor, and freeze while the button is held.
 
 ### Next
-- [ ] Follow ups from the FabFilter pass:
+- [x] Follow ups from the FabFilter pass:
   - a controller moving a Synthesiser parameter rebuilds the graph every frame it moves; give instrument settings the light path built-in effects take;
   - the Synthesiser's dials take MIDI learn from their right-click menu but show no mapped dot;
   - dropping a modulation source on the multiband's display finds the band on the unzoomed scale;

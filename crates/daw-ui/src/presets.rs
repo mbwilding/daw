@@ -130,6 +130,22 @@ impl State {
         Ok(())
     }
 
+    /// Make what slot `slot` shows the way new effects of its kind start, or with `clear`, go
+    /// back to them starting as made. Answers the kind.
+    pub fn set_default_preset(&mut self, owner: Option<TrackId>, slot: usize, clear: bool) -> Result<&'static str, String> {
+        let f = self.fx_slot(owner, slot)?;
+        let w = Content::whole(f).ok_or("only a built-in effect has a default")?;
+        let kind = w.fx.kind();
+        let store = self.fx_chrome.store.as_ref().ok_or("there's nowhere to keep presets")?;
+        if clear { store.clear_default(kind)? } else { store.save_default(&w)? }
+        Ok(kind)
+    }
+
+    /// Whether new effects of `kind` start from this person's own default.
+    pub fn has_default_preset(&self, kind: &str) -> bool {
+        self.fx_chrome.store.as_ref().is_some_and(|st| st.default_for(kind).is_some())
+    }
+
     pub fn rename_preset(&mut self, bank: &str, from: &str, to: &str) -> Result<(), String> {
         let store = self.fx_chrome.store.as_ref().ok_or("there's nowhere to keep presets")?;
         store.rename(bank, from, to)?;
@@ -205,6 +221,28 @@ impl State {
         Ok(b)
     }
 
+    /// What each slot with an A/B state shows now, to compare after an undo or redo.
+    pub(crate) fn ab_shown(&self) -> Vec<(SlotKey, Whole)> {
+        self.fx_chrome.ab.keys().filter_map(|&(owner, id)| Some(((owner, id), Content::whole(self.chain(owner).iter().find(|f| f.id == id)?)?))).collect()
+    }
+
+    /// After undoing or redoing step `label`, flip the side shown where it brought the other
+    /// state back, keeping what was shown before (`shown`) as the other.
+    pub(crate) fn ab_follow(&mut self, label: &str, shown: Vec<(SlotKey, Whole)>) {
+        if !matches!(label, "Switch to A" | "Switch to B") {
+            return;
+        }
+        for (key, was) in shown {
+            let Some(now) = self.chain(key.0).iter().find(|f| f.id == key.1).and_then(Content::whole) else { continue };
+            if let Some(ab) = self.fx_chrome.ab.get_mut(&key)
+                && now == ab.other
+                && now != was
+            {
+                *ab = Ab { b: !ab.b, other: was };
+            }
+        }
+    }
+
     /// Copy A over B, or B over A: the state shown is copied over the other, or the other is
     /// brought in over the one shown as one edit.
     pub fn ab_copy(&mut self, owner: Option<TrackId>, slot: usize, to_b: bool) -> Result<(), String> {
@@ -252,6 +290,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         s.fx_chrome.store = Some(Store::new(&dir));
         dir
+    }
+
+    #[test]
+    fn new_effects_start_from_this_persons_default_until_it_goes() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let dir = temp(&mut s, "default");
+        let id = Some(s.project.tracks[0].id);
+        s.add_fx(id, "Reverb");
+        let made = reverb(&s, id);
+        crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.15);
+        assert_eq!(s.set_default_preset(id, 0, false), Ok("Reverb"));
+        assert!(s.has_default_preset("Reverb") && !s.has_default_preset("EQ"));
+        assert!(!s.preset_entries("Reverb").iter().any(|e| !e.factory), "a default isn't one of the presets");
+        let other = Some(s.project.tracks[1].id);
+        s.add_fx(other, "Reverb");
+        assert_eq!(reverb(&s, other).mix, 0.15, "a new reverb starts from the default");
+        s.set_default_preset(id, 0, true).unwrap();
+        s.add_fx(other, "Reverb");
+        assert_eq!(s.chain(other)[1].builtin, Some(Builtin::Reverb(made)), "and as made once it's gone");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn reverb(s: &State, id: Option<TrackId>) -> daw_core::fx::Reverb {
@@ -340,6 +399,15 @@ mod tests {
         s.ab_copy(id, 0, true).unwrap();
         assert_eq!(s.ab_state(id, 0), (false, true), "A copied over B");
         assert!(s.project == shared && s.history.undo_label() == Some("Switch to A"), "the hidden state is this person's own");
+        crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.3);
+        assert!(s.ab_switch(id, 0).unwrap());
+        let on_b = reverb(&s, id);
+        s.undo();
+        assert!(!s.ab_state(id, 0).0, "undoing a switch shows A again");
+        assert_ne!(reverb(&s, id), on_b);
+        s.redo();
+        assert_eq!((s.ab_state(id, 0).0, reverb(&s, id)), (true, on_b), "and redoing it shows B");
+        assert!(!s.ab_switch(id, 0).unwrap(), "the hidden state followed, so switching back works");
         crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.1);
         s.ab_switch(id, 0).unwrap();
         assert_eq!(reverb(&s, id), a);

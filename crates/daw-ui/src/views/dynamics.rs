@@ -511,10 +511,12 @@ mod tests {
         assert_eq!(name("Gate"), Some("Threshold"));
         assert_eq!(name("Limiter"), Some("Gain"));
         let mut m = daw_core::fx::Multiband::default();
-        m.bands[0] = daw_core::fx::DynBand { used: true, low: 10.0, high: 30_000.0, ..m.bands[0] };
+        m.bands[0] = daw_core::fx::DynBand { used: true, low: 10.0, high: 1000.0, ..m.bands[0] };
+        m.bands[1] = daw_core::fx::DynBand { used: true, low: 1000.0, high: 30_000.0, ..m.bands[1] };
         let b = Builtin::Multiband(m);
-        let i = super::super::multiband::threshold_target(&b, [10.0, 0.0], [1000.0, 300.0]).unwrap();
-        assert_eq!(b.params()[i].name, "Band 1 Threshold");
+        let at = |v| super::super::multiband::threshold_target(&b, v, [10.0, 0.0], [1000.0, 300.0]).map(|i| b.params()[i].name);
+        assert_eq!(at(crate::views::fxkit::FreqView::FULL), Some("Band 1 Threshold"));
+        assert_eq!(at(crate::views::fxkit::FreqView { lo: 2000.0, hi: 20_000.0 }), Some("Band 2 Threshold"), "a zoomed display finds the band under the drop");
     }
     use crate::views::fxkit::H;
 

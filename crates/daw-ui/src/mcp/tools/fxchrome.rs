@@ -30,6 +30,10 @@ pub enum PresetAction {
     Rename,
     Delete,
     Locks,
+    /// Make the slot's settings what new effects of its kind start as.
+    SaveDefault,
+    /// New effects of the slot's kind start as made again.
+    ClearDefault,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -128,6 +132,12 @@ fn fx_preset(s: &mut State, a: FxPreset, _: &mut Ctx) -> Result<Value, String> {
             let name = named(a.name.as_deref())?;
             s.save_preset(owner, slot, a.part, a.index, name)?;
             Ok(json!({ "saved": name, "bank": s.preset_bank(owner, slot, a.part)? }))
+        }
+        PresetAction::SaveDefault | PresetAction::ClearDefault => {
+            let slot = slot_of(&a)?;
+            let clear = matches!(a.action, PresetAction::ClearDefault);
+            let kind = s.set_default_preset(owner, slot, clear)?;
+            Ok(json!({ "kind": kind, "default": !clear }))
         }
         PresetAction::Rename => {
             let bank = bank(s, owner, &a)?;

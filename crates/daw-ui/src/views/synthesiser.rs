@@ -111,7 +111,17 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
         sh = mod_ring(sh, norm, r.amount, 0.0, r.source.bipolar() || r.bipolar, 14.6, source_color(r.source));
     }
     let range = NumberRange { per_point: 0.004, min: 0.0, max: 1.0, reset: p.normalise(p.default) as f64 };
-    let face = crate::kit::dial_face(label, sh, p.format(value)).w(58.0);
+    let param = match syn.target(target) {
+        Some(daw_core::synthesiser::Target::Param(i)) => Some(i),
+        _ => None,
+    };
+    let dot = param.and_then(|i| {
+        MIDI.with(|m| {
+            let (maps, learning) = &*m.borrow();
+            fxkit::midi_dot(*learning == Some(i as u16), maps.iter().find(|(p, _)| *p == i as u16).map(|(_, c)| c.label()), 58.0)
+        })
+    });
+    let face = crate::kit::dial_face(label, sh, p.format(value)).w(58.0).children(dot);
     let wheel_put = put.clone();
     let set = move |s: &mut State, v: f64, g: Gesture| s.change_synth(id, label, g, |x| put(x, p.denormalise(v as f32)));
     let dial = crate::kit::drag_number(&format!("syn-{}-{target}", id.key()), norm as f64, range, face, label, set)
@@ -121,10 +131,18 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
             true
         })
         .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, target));
-    match syn.target(target) {
-        Some(daw_core::synthesiser::Target::Param(i)) => crate::midilearn::on_dial(dial, Some(id.track), id.slot, i),
-        _ => dial,
+    match param {
+        Some(i) => crate::midilearn::on_dial(dial, Some(id.track), id.slot, i),
+        None => dial,
     }
+}
+
+/// The open synthesiser's parameters that controllers move, and the one learning.
+type Mapped = (Vec<(u16, daw_core::midimap::Control)>, Option<u16>);
+
+thread_local! {
+    /// What the synthesiser's editor being drawn has mapped.
+    static MIDI: std::cell::RefCell<Mapped> = const { std::cell::RefCell::new((Vec::new(), None)) };
 }
 
 fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32; 3], color: Color, set: impl Fn(&mut State, i32, Gesture) + 'static) -> El {
@@ -1951,6 +1969,13 @@ fn effects(s: &State, syn: &Synthesiser, id: Inst) -> El {
 }
 
 pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
+    let fx = s.project.track(id.track).and_then(|t| t.fx.get(id.slot)).map(|f| f.id);
+    MIDI.with(|m| {
+        *m.borrow_mut() = match fx {
+            Some(fx) => (s.midi_maps_of(Some(id.track), fx), s.midi.learning.filter(|t| t.owner == Some(id.track) && t.fx == fx).map(|t| t.param)),
+            None => (Vec::new(), None),
+        }
+    });
     let tabs = row().gap(4.0).children(SynthTab::ALL.map(|t| chip(&format!("syn-tab-{}", t.name()), t.name(), s.synth_tab == t, CYAN(), t.name(), 76.0).on_press(move |s: &mut State| s.synth_tab = t)));
     let body = match s.synth_tab {
         SynthTab::Sound => col()

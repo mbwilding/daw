@@ -988,12 +988,22 @@ impl SynthEngine {
         }
     }
 
-    /// Take over what's sounding in the engine this one replaces.
     /// The delay oversampling adds, in frames at the output rate.
     pub fn latency(&self) -> usize {
         if self.factor > 1 { self.over[0].latency() } else { 0 }
     }
 
+    /// Take new parameter values in place, as when only they changed. Never allocates.
+    pub fn set_values(&mut self, values: &[f32; PARAM_COUNT]) {
+        let params = Synthesiser::params();
+        for (i, &v) in values.iter().enumerate() {
+            self.s.set(i, v);
+            self.base[i] = v;
+            self.base_n[i] = params[i].normalise(v);
+        }
+    }
+
+    /// Take over what's sounding in the engine this one replaces.
     pub fn adopt(&mut self, old: &mut SynthEngine) {
         std::mem::swap(&mut self.voices, &mut old.voices);
         std::mem::swap(&mut self.held, &mut old.held);

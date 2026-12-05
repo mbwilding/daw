@@ -852,14 +852,18 @@ impl State {
 
     pub fn undo(&mut self) {
         self.settle_midi(f64::INFINITY);
-        if let Some(label) = self.history.undo(&mut self.project) {
+        let shown = self.ab_shown();
+        if let Some(label) = self.history.undo(&mut self.project).map(|l| l.to_string()) {
+            self.ab_follow(&label, shown);
             self.notice = Some(format!("Undid {label}"));
             self.after_history();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(label) = self.history.redo(&mut self.project) {
+        let shown = self.ab_shown();
+        if let Some(label) = self.history.redo(&mut self.project).map(|l| l.to_string()) {
+            self.ab_follow(&label, shown);
             self.notice = Some(format!("Redid {label}"));
             self.after_history();
         }

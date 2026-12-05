@@ -43,6 +43,14 @@ fn menu(s: &State, at: At) -> PopupMenu {
         m = m.item(PopupItem::new("rename", format!("Rename “{}”…", l.name))).item(PopupItem::new("delete", format!("Delete “{}”", l.name)));
     }
     let b = s.chain(at.owner).get(at.slot).and_then(|f| f.builtin);
+    if at.part == Part::Whole
+        && let Some(b) = b
+    {
+        m = m.item(PopupItem::new("default", format!("Start new {}s like this", b.kind())).enabled(s.fx_chrome.store.is_some()));
+        if s.has_default_preset(b.kind()) {
+            m = m.item(PopupItem::new("default-clear", format!("Start new {}s as made", b.kind())));
+        }
+    }
     if at.part == Part::Whole && b.is_some_and(|b| preset::has_mix(&b) || preset::has_output(&b)) {
         let locks = s.settings.fx_locks;
         m = m.separator();
@@ -74,6 +82,10 @@ fn pick(s: &mut State, at: At, id: &str, tx: &mut Tx) {
                         let done = s.delete_preset(bank, &name);
                         return report(s, done);
                     }
+                }
+                "default" | "default-clear" => {
+                    let done = s.set_default_preset(owner, slot, id == "default-clear").map(|_| ());
+                    return report(s, done);
                 }
                 "lock-mix" => s.set_lock(false, !s.settings.fx_locks.mix),
                 "lock-output" => s.set_lock(true, !s.settings.fx_locks.output),

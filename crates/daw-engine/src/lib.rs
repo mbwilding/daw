@@ -273,6 +273,14 @@ impl Engine {
         (engine, processor)
     }
 
+    /// As [`Engine::offline`], keeping what the compared sound is tapped into.
+    #[cfg(test)]
+    fn offline_compared(project: &Project, sample_rate: u32) -> (Engine, Processor, rtrb::Consumer<f32>) {
+        let info = DeviceInfo { host: "Offline".into(), name: "Offline".into(), sample_rate, channels: 2, error: None, note: None, input: None, input_error: None };
+        let Parts { engine, processor, other_taps, .. } = parts(project, info);
+        (engine, processor, other_taps)
+    }
+
     /// Start the disk thread for an offline engine, so streamed clips load as the caller's
     /// processor plays them, as a live engine's would.
     pub fn stream_from_disk(&mut self) {
@@ -1025,6 +1033,64 @@ mod tests {
         }
         engine.sync(&p, |_| None);
         assert!(engine.latency() > 0, "going up and back down takes time, and it's made up for");
+        assert_eq!(engine.builds(), 2, "a new quality builds the graph again");
+    }
+
+    #[test]
+    fn the_compared_track_or_effect_is_tapped_for_the_eq_and_nothing_else() {
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0 };
+        let mut p = Project { metronome: false, ..Default::default() };
+        for playing in [true, false] {
+            let mut t = p.new_track();
+            t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+            t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("EQ").unwrap()));
+            if playing {
+                t.items.push(daw_core::Item::midi(0.0, 8.0, vec![note]));
+            }
+            p.tracks.push(t);
+        }
+        let (mut engine, mut proc, mut other) = Engine::offline_compared(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.play();
+        let mut tapped = |engine: &Engine, target| {
+            engine.watch_other(target);
+            while other.pop().is_ok() {}
+            let out = run(&mut proc, 4_800);
+            let got: Vec<f32> = std::iter::from_fn(|| other.pop().ok()).collect();
+            (got, out)
+        };
+        let (got, _) = tapped(&engine, None);
+        assert!(got.is_empty(), "nothing is compared");
+        let (got, out) = tapped(&engine, Some((Some(0), None)));
+        assert_eq!(got.len(), out.len(), "a block of the track's output");
+        assert!((peak(&got) - peak(&out)).abs() < 1e-4 && peak(&got) > 0.05, "and it's that track's sound: {} against {}", peak(&got), peak(&out));
+        let (got, _) = tapped(&engine, Some((Some(0), Some(1))));
+        assert!(!got.is_empty() && peak(&got) > 0.05, "an effect's output");
+        let (got, _) = tapped(&engine, Some((Some(1), None)));
+        assert!(!got.is_empty() && peak(&got) == 0.0, "a silent track taps silence");
+    }
+
+    #[test]
+    fn turning_a_synth_dial_changes_the_running_engine_without_building_the_graph() {
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 69, velocity: 100, id: 0 };
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.items.push(daw_core::Item::midi(0.0, 8.0, vec![note]));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.play();
+        run(&mut proc, 4_800);
+        let loud = peak(&run(&mut proc, 4_800));
+        if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
+            s.gain_db -= 20.0;
+        }
+        engine.sync(&p, |_| None);
+        assert_eq!(engine.builds(), 1, "only a value changed");
+        run(&mut proc, 4_800);
+        let quiet = peak(&run(&mut proc, 4_800));
+        assert!(loud > 0.05 && (quiet / loud - 0.1).abs() < 0.03, "the running synth took the new gain: {loud} then {quiet}");
     }
 
     #[test]

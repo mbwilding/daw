@@ -218,7 +218,12 @@ impl State {
 
     pub fn add_fx(&mut self, owner: Option<TrackId>, kind: &str) {
         let Some(b) = Builtin::new(kind) else { return };
-        self.change_chain(owner, &format!("Add {kind}"), Gesture::Step, |fx| fx.push(FxSlot::builtin(b)));
+        let mut slot = FxSlot::builtin(b);
+        if let Some(w) = self.fx_chrome.store.as_ref().and_then(|st| st.default_for(kind)) {
+            slot.builtin = Some(w.fx);
+            slot.modulation = w.modulation;
+        }
+        self.change_chain(owner, &format!("Add {kind}"), Gesture::Step, |fx| fx.push(slot));
         self.fx_focus = Some(self.chain(owner).len().saturating_sub(1));
     }
 

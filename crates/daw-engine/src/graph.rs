@@ -226,6 +226,30 @@ pub struct NodeMix {
     pub fx: Vec<Option<daw_core::Builtin>>,
     /// Each chain slot's modulation, where it changed.
     pub mods: Vec<Modulation>,
+    /// Each chain slot's synthesiser parameter values, where they changed.
+    pub synths: Vec<Option<Box<SynthValues>>>,
+}
+
+pub type SynthValues = [f32; daw_core::synthesiser::PARAM_COUNT];
+
+/// The parameter values of each synthesiser in `slots` that differs from `before`'s.
+fn synth_values(slots: &[daw_core::FxSlot], before: &[daw_core::FxSlot]) -> Vec<Option<Box<SynthValues>>> {
+    slots
+        .iter()
+        .zip(before)
+        .map(|(s, b)| match (&s.instrument, &b.instrument) {
+            (Some(daw_core::Instrument::Synthesiser(x)), Some(daw_core::Instrument::Synthesiser(y))) if x != y => Some(Box::new(x.values())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether two slots' instruments are the same, or synthesisers differing only in values.
+fn instrument_light(a: &Option<daw_core::Instrument>, b: &Option<daw_core::Instrument>) -> bool {
+    match (a, b) {
+        (Some(daw_core::Instrument::Synthesiser(x)), Some(daw_core::Instrument::Synthesiser(y))) => x == y || x.differs_only_in_values(y),
+        _ => a == b,
+    }
 }
 
 /// A slot's modulation as a [`Mix`] carries it: a new modulator, or none to take it away.
@@ -263,6 +287,7 @@ impl Mix {
                 sends: t.sends.iter().filter(|s| !s.mute).filter_map(|s| Some((routing.index(s.to)?, mix::stereo_gain(s.level_db, s.pan)))).collect(),
                 fx: t.fx.iter().map(|s| s.builtin).collect(),
                 mods: modulations(&t.fx, &b.fx, rate),
+                synths: synth_values(&t.fx, &b.fx),
             })
             .collect();
         let master_mods = modulations(&project.master.fx, &before.master.fx, rate);
@@ -287,6 +312,11 @@ impl Mix {
                 }
             }
             configure(&mut node.fx, &n.fx, &mut n.mods);
+            for (k, stage) in node.fx.iter_mut() {
+                if let (Stage::Instrument(v), Some(Some(values))) = (stage, n.synths.get(*k)) {
+                    v.set_values(values);
+                }
+            }
         }
     }
 }
@@ -309,7 +339,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.bypass == y.bypass && x.impulse == y.impulse && x.instrument == y.instrument && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.bypass == y.bypass && x.impulse == y.impulse && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -333,6 +363,7 @@ pub fn mix_only(a: &Project, b: &Project) -> bool {
         && a.looping == b.looping
         && a.metronome == b.metronome
         && chain(&a.master.fx, &b.master.fx)
+        && a.master.fx.iter().zip(&b.master.fx).all(|(x, y)| x.instrument == y.instrument)
         && a.master.outputs == b.master.outputs
         && a.tracks.len() == b.tracks.len()
         && a.tracks.iter().zip(&b.tracks).all(|(x, y)| track(x, y))
@@ -343,6 +374,9 @@ pub fn copy_mix(to: &mut Project, from: &Project) {
     let chain = |to: &mut [daw_core::FxSlot], from: &[daw_core::FxSlot]| {
         for (x, y) in to.iter_mut().zip(from) {
             x.builtin = y.builtin;
+            if x.instrument != y.instrument {
+                x.instrument.clone_from(&y.instrument);
+            }
             if x.modulation != y.modulation {
                 x.modulation.clone_from(&y.modulation);
             }

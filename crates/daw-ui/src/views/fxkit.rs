@@ -375,11 +375,23 @@ pub fn controls(groups: impl IntoIterator<Item = El>) -> El {
 /// effect, from where they landed and the display's size.
 pub trait ModDrops {
     fn mod_drops(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> Self;
+    /// As [`ModDrops::mod_drops`], for a display that zooms: `target` also gets the part of the
+    /// frequencies it shows.
+    fn mod_drops_in(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, FreqView, [f32; 2], [f32; 2]) -> Option<usize>) -> Self;
 }
 
 impl ModDrops for El {
     fn mod_drops(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
         mod_drops(self, owner, slot, target)
+    }
+
+    fn mod_drops_in(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, FreqView, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
+        self.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: rune_ui::PointerEvent, _: &mut Tx| {
+            let Some(b) = s.chain(owner).get(slot).and_then(|f| f.builtin) else { return };
+            if let Some(i) = target(&b, super::fxview::view_at(s, owner, slot), [p.x, p.y], [p.w, p.h]) {
+                super::modulation::connect(s, owner, slot, *d, daw_core::modulation::ModTarget::Param(i as u16));
+            }
+        })
     }
 }
 
@@ -497,10 +509,15 @@ fn midi_badge(owner: Option<TrackId>, slot: usize, param: u16) -> Option<El> {
         let v = v.as_ref().filter(|v| v.owner == owner && v.slot == slot)?;
         let mapped = v.midi.iter().find(|(p, _)| *p == param).map(|(_, c)| c.label());
         let learning = v.learning == Some(param);
-        (learning || mapped.is_some()).then(|| {
-            let help = if learning { "Waiting for a MIDI controller".to_string() } else { format!("MIDI: {}", mapped.unwrap_or_default()) };
-            el().absolute(DIAL_W - 12.0, 4.0).size(6.0, 6.0).radius(3.0).fill(if learning { AMBER() } else { VIOLET() }).help(help)
-        })
+        midi_dot(learning, mapped, DIAL_W)
+    })
+}
+
+/// The dot in a dial `w` wide's corner saying a controller moves it, or that it's learning one.
+pub fn midi_dot(learning: bool, mapped: Option<String>, w: f32) -> Option<El> {
+    (learning || mapped.is_some()).then(|| {
+        let help = if learning { "Waiting for a MIDI controller".to_string() } else { format!("MIDI: {}", mapped.unwrap_or_default()) };
+        el().absolute(w - 12.0, 4.0).size(6.0, 6.0).radius(3.0).fill(if learning { AMBER() } else { VIOLET() }).help(help)
     })
 }
 

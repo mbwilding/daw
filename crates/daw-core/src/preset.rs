@@ -287,7 +287,29 @@ impl Store {
     pub fn root(&self) -> &Path {
         &self.root
     }
+
+    /// Make `w` what a new effect of its kind starts as.
+    pub fn save_default(&self, w: &Whole) -> Result<(), String> {
+        self.save(DEFAULTS, w.fx.kind(), &Content::Whole(w.clone()))
+    }
+
+    /// What a new effect of `kind` starts as, if this person chose.
+    pub fn default_for(&self, kind: &str) -> Option<Whole> {
+        match self.load(DEFAULTS, kind).ok()? {
+            Content::Whole(w) if w.fx.kind() == kind => Some(w),
+            _ => None,
+        }
+    }
+
+    /// Go back to new effects of `kind` starting as they're made.
+    pub fn clear_default(&self, kind: &str) -> Result<(), String> {
+        let path = self.path(DEFAULTS, kind)?;
+        if path.is_file() { std::fs::remove_file(&path).map_err(|e| e.to_string()) } else { Ok(()) }
+    }
 }
+
+/// The folder holding what each kind starts as, apart from the banks.
+const DEFAULTS: &str = "Defaults";
 
 /// A name made safe to be a file's, the way it shows in the menu.
 fn file_name(name: &str) -> String {

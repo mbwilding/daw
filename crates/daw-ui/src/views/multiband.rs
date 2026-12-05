@@ -47,9 +47,9 @@ fn hit(m: &Multiband, v: FreqView, selected: Option<usize>, x: f32, w: f32) -> O
 }
 
 /// The threshold of the band a modulation source is dropped on.
-pub(super) fn threshold_target(b: &Builtin, [x, _]: [f32; 2], [w, _]: [f32; 2]) -> Option<usize> {
+pub(super) fn threshold_target(b: &Builtin, v: FreqView, [x, _]: [f32; 2], [w, _]: [f32; 2]) -> Option<usize> {
     let Builtin::Multiband(m) = b else { return None };
-    let (i, _) = hit(m, FreqView::FULL, None, x, w)?;
+    let (i, _) = hit(m, v, None, x, w)?;
     fxkit::param_named(b, &format!("Band {} Threshold", i + 1))
 }
 
@@ -357,7 +357,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Multiband) -> El
     };
     let shown = fxkit::display_in(s, "fx-display", [w, h], v, range, step, layers)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
-        .mod_drops(owner, slot, threshold_target)
+        .mod_drops_in(owner, slot, threshold_target)
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
