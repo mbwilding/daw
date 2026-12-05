@@ -77,7 +77,7 @@ pub struct Captured {
 
 /// Anything the audio thread lets go of, sent back to be dropped elsewhere.
 pub enum Garbage {
-    Graph(#[allow(dead_code)] Box<Graph>),
+    Graph(Box<Graph>),
     Plugin(#[allow(dead_code)] Box<Option<daw_host::Processor>>),
     Mix(#[allow(dead_code)] Box<crate::graph::Mix>),
     Clip(#[allow(dead_code)] Arc<Clip>),
@@ -537,19 +537,54 @@ impl<T> Shard<T> {
 /// don't click.
 const ENVELOPE_STEP: i64 = 32;
 
+/// Frames `t` to `t + run` of item `r` added into the block from `pos`, read from `src` from
+/// frame `j`, with its gain, fades and take envelopes. `fade` is the shortest edge fade.
+#[allow(clippy::too_many_arguments)]
+fn add_item(r: &crate::graph::Region, buf: &mut [f32], pos: i64, fade: f32, (t, run): (i64, i64), src: &[f32], j: usize) {
+    let floor = if r.declick { fade } else { 0.0 };
+    let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
+    let enveloped = r.volume.is_some() || r.pan.is_some() || r.mute.is_some();
+    let step = if enveloped { ENVELOPE_STEP } else { run };
+    let mut done = 0;
+    while done < run {
+        let n = step.min(run - done);
+        let t = t + done;
+        let (ga, gb) = if enveloped { (r.envelope_gains(t), r.envelope_gains(t + n)) } else { ([1.0; 2], [1.0; 2]) };
+        let dg = [(gb[0] - ga[0]) / n as f32, (gb[1] - ga[1]) / n as f32];
+        for k in 0..n {
+            let tk = t + k;
+            let gain = r.gain * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
+            let (i, s) = ((tk - pos) as usize * 2, (j + (done + k) as usize) * 2);
+            let [l, rr] = r.channels.apply([src[s], src[s + 1]]);
+            buf[i] += l * gain * (ga[0] + dg[0] * k as f32);
+            buf[i + 1] += rr * gain * (ga[1] + dg[1] * k as f32);
+        }
+        done += n;
+    }
+}
+
 /// A track's own sound for the block: its items and input, held back by its source delay, and
 /// its MIDI for the chain. Returns how many pages weren't ready.
 fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>) -> u64 {
     let mut misses = 0;
     if playing {
-        for r in &node.items {
-            if r.end <= pos || r.start >= end {
+        let crate::graph::Node { items, voices, .. } = node;
+        for r in items.iter_mut() {
+            if r.end <= pos || r.start - r.lead() >= end {
+                if let Some(l) = r.live.as_deref_mut() {
+                    l.idle(voices);
+                }
                 continue;
             }
-            let floor = if r.declick { fade } else { 0.0 };
-            let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
+            if let Some(l) = r.live.as_deref_mut() {
+                let mut got = [0.0f32; MAX_BLOCK * 2];
+                let (a, b) = l.play(&r.clip, (r.start, r.end, r.offset), (pos, end), voices, &mut got);
+                if a < b {
+                    add_item(r, buf, pos, fade, (a, b - a), &got, (a - pos) as usize);
+                }
+                continue;
+            }
             let frames = r.clip.frames();
-            let enveloped = r.volume.is_some() || r.pan.is_some() || r.mute.is_some();
             let (mut t, stop) = (r.start.max(pos), r.end.min(end));
             while t < stop {
                 let mut src = (r.offset + t - r.start).max(0) as usize;
@@ -560,23 +595,9 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
                     src %= frames;
                 }
                 let at = src % PAGE;
-                let mut run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
-                if enveloped {
-                    run = run.min(ENVELOPE_STEP);
-                }
+                let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
                 match r.clip.page(src / PAGE) {
-                    Some(page) => {
-                        let (ga, gb) = if enveloped { (r.envelope_gains(t), r.envelope_gains(t + run)) } else { ([1.0; 2], [1.0; 2]) };
-                        let dg = [(gb[0] - ga[0]) / run as f32, (gb[1] - ga[1]) / run as f32];
-                        for k in 0..run {
-                            let tk = t + k;
-                            let gain = r.gain * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
-                            let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
-                            let [l, rr] = r.channels.apply([page.0[j], page.0[j + 1]]);
-                            buf[i] += l * gain * (ga[0] + dg[0] * k as f32);
-                            buf[i + 1] += rr * gain * (ga[1] + dg[1] * k as f32);
-                        }
-                    }
+                    Some(page) => add_item(r, buf, pos, fade, (t, run), &page.0, at),
                     None => misses += 1,
                 }
                 t += run;
@@ -1021,6 +1042,7 @@ impl Processor {
                     for node in graph.nodes.iter_mut() {
                         let Some(old) = node.prev.and_then(|k| self.graph.nodes.get_mut(k)).filter(|o| o.track == node.track) else { continue };
                         crate::graph::adopt_chain(&mut node.fx, &mut old.fx);
+                        crate::stretch::adopt(&mut node.items, &mut old.items);
                     }
                     crate::graph::adopt_chain(&mut graph.master_fx, &mut self.graph.master_fx);
                     graph.adopt_plugins(&mut self.graph);

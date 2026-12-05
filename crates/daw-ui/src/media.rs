@@ -873,7 +873,7 @@ impl State {
         let mut clips = Clips::new();
         let mut missing = Vec::new();
         for p in projects {
-            let keys = p.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_key);
+            let keys = p.tracks.iter().flat_map(|t| &t.items).filter_map(Item::source_key).map(std::borrow::Cow::into_owned);
             for path in p.media().map(Path::to_path_buf).chain(keys) {
                 match self.media.get(&path) {
                     Some(c) => {

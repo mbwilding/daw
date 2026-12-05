@@ -1516,7 +1516,6 @@ dependencies = [
  "mp3lame-sys",
  "rubato",
  "rustfft",
- "signalsmith-stretch",
  "symphonia 0.6.1",
  "thiserror 2.0.21",
  "unsafe-libopus",

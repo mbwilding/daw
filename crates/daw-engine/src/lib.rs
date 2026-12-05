@@ -17,6 +17,7 @@ mod reamp;
 mod record;
 mod render;
 mod stream;
+pub mod stretch;
 #[cfg(test)]
 mod strip_tests;
 
@@ -97,6 +98,8 @@ pub struct Engine {
     /// their old processor has been dropped.
     renegotiate: HashMap<u64, usize>,
     plugins_changed: bool,
+    /// Stretchers back from retired graphs, for the next graph's stretched items.
+    spares: stretch::Spares,
 }
 
 struct Built {
@@ -110,7 +113,7 @@ struct Built {
 /// arrives or changes.
 fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
     let at = |p: &Path| clips(p).map_or(0, |c| Arc::as_ptr(&c) as usize);
-    let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.clip_key()).map(|k| at(&k));
+    let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()).map(|k| at(&k));
     let zones = project.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref()).flat_map(|i| i.files()).map(at);
     items.chain(zones).chain(metronome.samples().map(at)).collect()
 }
@@ -213,6 +216,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         stale: HashSet::new(),
         renegotiate: HashMap::new(),
         plugins_changed: false,
+        spares: stretch::Spares::default(),
     };
     Parts { engine, processor, taps, watch_taps, other_taps, analysis_in }
 }
@@ -422,6 +426,7 @@ impl Engine {
             s.graph(&g);
         }
         self.places.link(&mut g);
+        self.spares.fill(&mut g);
         g.leave_behind(|key| self.renegotiate.contains_key(&key));
         self.places = graph::Places::of(&g);
         let staged = graph::Staged::of(&g, playable.tracks.len());
@@ -479,7 +484,11 @@ impl Engine {
                 break;
             }
         }
-        while self.garbage.pop().is_ok() {}
+        while let Ok(g) = self.garbage.pop() {
+            if let Garbage::Graph(mut g) = g {
+                self.spares.reclaim(&mut g);
+            }
+        }
     }
 
     /// Drop retired graphs, resend anything the queue refused and run hosted plugins' main

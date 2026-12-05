@@ -124,12 +124,6 @@ impl Fnv {
             self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
         }
     }
-
-    pub fn bytes(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 = (self.0 ^ b as u64).wrapping_mul(0x100_0000_01b3);
-        }
-    }
 }
 
 /// `markers` moved onto the nearest of `grid` (stretched-take seconds, rising), keeping them in
