@@ -3,7 +3,33 @@
 use crate::builtin::Builtins;
 use std::path::{Path, PathBuf};
 
-static IMPULSES: Builtins = Builtins::new(daw_core::builtin::IMPULSE, "wav", &[("Zilla Djent", include_bytes!("impulses/ZillaCabDjent.wav"))]);
+/// "Zilla Djent", then cabs voiced to speakers' published curves (`daw_dsp::speakers` makes
+/// them), named for the speaker and cabinet.
+static IMPULSES: Builtins = Builtins::new(
+    daw_core::builtin::IMPULSE,
+    "wav",
+    &[
+        ("Zilla Djent", include_bytes!("impulses/ZillaCabDjent.wav")),
+        ("V30 4x12", include_bytes!("impulses/V30-4x12.wav")),
+        ("V30 2x12 Open", include_bytes!("impulses/V30-2x12-Open.wav")),
+        ("V30 1x12 Open", include_bytes!("impulses/V30-1x12-Open.wav")),
+        ("T75 4x12", include_bytes!("impulses/T75-4x12.wav")),
+        ("T75 2x12 Open", include_bytes!("impulses/T75-2x12-Open.wav")),
+        ("T75 1x12 Open", include_bytes!("impulses/T75-1x12-Open.wav")),
+        ("Greenback 4x12", include_bytes!("impulses/Greenback-4x12.wav")),
+        ("Greenback 2x12 Open", include_bytes!("impulses/Greenback-2x12-Open.wav")),
+        ("Greenback 1x12 Open", include_bytes!("impulses/Greenback-1x12-Open.wav")),
+        ("G12H 4x12", include_bytes!("impulses/G12H-4x12.wav")),
+        ("G12H 2x12 Open", include_bytes!("impulses/G12H-2x12-Open.wav")),
+        ("G12H 1x12 Open", include_bytes!("impulses/G12H-1x12-Open.wav")),
+        ("C12N 4x12", include_bytes!("impulses/C12N-4x12.wav")),
+        ("C12N 2x12 Open", include_bytes!("impulses/C12N-2x12-Open.wav")),
+        ("C12N 1x12 Open", include_bytes!("impulses/C12N-1x12-Open.wav")),
+        ("V128 4x12", include_bytes!("impulses/V128-4x12.wav")),
+        ("V128 2x12 Open", include_bytes!("impulses/V128-2x12-Open.wav")),
+        ("V128 1x12 Open", include_bytes!("impulses/V128-1x12-Open.wav")),
+    ],
+);
 
 /// The names of the built-in impulses, in order.
 pub fn names() -> impl Iterator<Item = &'static str> {
