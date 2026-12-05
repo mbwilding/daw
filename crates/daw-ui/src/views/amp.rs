@@ -108,6 +108,15 @@ impl State {
     }
 }
 
+/// A menu of files built into the app, showing `label`, ticking `chosen` and playing the one picked.
+fn built_ins(key: &str, label: &'static str, chosen: Option<&'static str>, color: rune_ui::Color, names: fn() -> Vec<&'static str>, play: impl Fn(&mut State, &str) -> Result<(), String> + 'static) -> El {
+    fxkit::dropdown(key, label, Some(color), move |_| rune_ui::PopupMenu::picker(names().into_iter().map(|n| (n.to_string(), n.to_string())), chosen.unwrap_or("")), move |s: &mut State, name| {
+        if let Err(e) = play(s, name) {
+            s.notice = Some(e);
+        }
+    })
+}
+
 fn pick_model(s: &mut State, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     let options = rune_ui::FileDialogOptions { title: "Neural capture".into(), directory: s.browser.dir.clone(), ..Default::default() }.filter("NAM model", &["nam"]);
     tx.open_file(options, move |s: &mut State, r, _| {
@@ -206,7 +215,10 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
         let anchor = key.clone();
         fxkit::action(&key, "Name…", "Name the model or its knobs, kept in its file (a copy in your library if it came from elsewhere)", 70.0).on_press_tx(move |s: &mut State, tx: &mut Tx| super::ampmodel::naming_menu(s, owner, slot, &anchor, tx))
     });
-    let left = [load, norm].into_iter().chain(name).chain(super::ampmodel::naming(s, owner, slot));
+    let chosen = path.as_deref().and_then(daw_media::models::name);
+    let label = chosen.unwrap_or(if path.is_some() { "Your capture" } else { "Built-in captures" });
+    let models = built_ins(&format!("amp-model-{slot}"), label, chosen, AMBER(), || daw_media::models::names().collect(), move |s, name| s.set_amp_model(owner, slot, &daw_media::models::key(name))).help("Play one of the captures built into the app");
+    let left = [models, load, norm].into_iter().chain(name).chain(super::ampmodel::naming(s, owner, slot));
     editor(s, owner, slot, shown, bar(left, []), controls(cards))
 }
 
@@ -289,18 +301,8 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
     let closed = toggle(&format!("cab-closed-{slot}"), "Closed back", c.closed, TEAL(), "A closed back: tighter lows with a thump; open, looser and airier", move |s: &mut State| change::<Cab>(s, owner, slot, "Closed back", Gesture::Step, |c| c.closed = !c.closed));
     let load = fxkit::action(&format!("cab-load-{slot}"), "Load IR…", "Play an impulse response file in place of the cab made here", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_ir(s, tx, owner, slot));
     let ir = file.as_deref().and_then(daw_media::impulses::name);
-    let irs = fxkit::dropdown(
-        &format!("cab-ir-{slot}"),
-        ir.unwrap_or(if file.is_some() { "Your IR" } else { "Built-in IRs" }),
-        Some(TEAL()),
-        move |_| rune_ui::PopupMenu::picker(daw_media::impulses::names().map(|n| (n.to_string(), n.to_string())), ir.unwrap_or("")),
-        move |s: &mut State, name| {
-            if let Err(e) = s.set_cab_impulse(owner, slot, Some(&daw_media::impulses::key(name))) {
-                s.notice = Some(e);
-            }
-        },
-    )
-    .help("Play one of the impulse responses built into the app");
+    let label = ir.unwrap_or(if file.is_some() { "Your IR" } else { "Built-in IRs" });
+    let irs = built_ins(&format!("cab-ir-{slot}"), label, ir, TEAL(), || daw_media::impulses::names().collect(), move |s, name| s.set_cab_impulse(owner, slot, Some(&daw_media::impulses::key(name)))).help("Play one of the impulse responses built into the app");
     let built_in = (!made).then(|| {
         fxkit::action(&format!("cab-made-{slot}"), "Make it here", "Drop the file and make the cab from its speaker, back and mic", 110.0).on_press(move |s: &mut State| {
             if let Err(e) = s.set_cab_impulse(owner, slot, None) {
@@ -339,5 +341,23 @@ mod tests {
         s.undo();
         assert!(s.chain(id)[1].impulse.is_some());
         let _ = std::fs::remove_file(ir);
+    }
+
+    #[test]
+    fn a_built_in_capture_plays_with_its_knobs_and_is_never_sent_as_a_file() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = Some(s.project.tracks[0].id);
+        s.add_fx(id, "Amp");
+        let key = daw_media::models::key("Granophyre");
+        s.set_amp_model(id, 0, &key).unwrap();
+        let info = about_slot(&s, id, 0).unwrap();
+        assert_eq!(info.knobs.len(), 8);
+        assert_eq!(s.chain(id)[0].name, "Granophyre");
+        assert!(daw_engine::models::load(&key).is_some());
+        let mut slot = s.chain(id)[0].clone();
+        let mut seen = 0;
+        daw_core::sync::slot_paths(&mut slot, &mut |_| seen += 1);
+        assert_eq!(seen, 0, "every copy of the app has it");
     }
 }

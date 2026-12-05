@@ -346,7 +346,7 @@ pub fn slot_paths(s: &mut FxSlot, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
     if let Some(p) = s.impulse.as_mut().filter(|p| !crate::builtin::is_builtin(p)) {
         f(p);
     }
-    if let Some(p) = s.model.as_mut() {
+    if let Some(p) = s.model.as_mut().filter(|p| !crate::builtin::is_builtin(p)) {
         f(p);
     }
     if let Some(i) = s.instrument.as_mut() {

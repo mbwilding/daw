@@ -10,7 +10,9 @@ mod lossy;
 pub mod video;
 mod write;
 mod encode;
+mod builtin;
 pub mod impulses;
+pub mod models;
 
 pub use clip::{Clip, PAGE, Page, Pinned};
 pub use decode::{Progress, STREAM_ABOVE_SECS, decode, load, load_with, prune_cache, resample_stereo};

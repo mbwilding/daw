@@ -7,6 +7,8 @@ use std::path::Path;
 pub const PREFIX: &str = "daw:";
 /// Where built-in impulse responses' paths start.
 pub const IMPULSE: &str = "daw:impulse/";
+/// Where built-in neural captures' paths start.
+pub const MODEL: &str = "daw:model/";
 /// The impulse response a new cab plays.
 pub const DEFAULT_CAB_IR: &str = "daw:impulse/Zilla Djent.wav";
 

@@ -1,30 +1,28 @@
 //! Impulse responses built into the app, played from memory under paths of their own.
 
+use crate::builtin::Builtins;
 use std::path::{Path, PathBuf};
 
-/// Each built-in impulse's name and its WAV file.
-const IMPULSES: &[(&str, &[u8])] = &[("Zilla Djent", include_bytes!("impulses/ZillaCabDjent.wav"))];
+static IMPULSES: Builtins = Builtins::new(daw_core::builtin::IMPULSE, "wav", &[("Zilla Djent", include_bytes!("impulses/ZillaCabDjent.wav"))]);
 
 /// The names of the built-in impulses, in order.
 pub fn names() -> impl Iterator<Item = &'static str> {
-    IMPULSES.iter().map(|(n, _)| *n)
+    IMPULSES.names()
 }
 
 /// The path a project keeps for the built-in impulse called `name`.
 pub fn key(name: &str) -> PathBuf {
-    PathBuf::from(format!("{}{name}.wav", daw_core::builtin::IMPULSE))
+    IMPULSES.key(name)
 }
 
 /// The name of the built-in impulse at `path`.
 pub fn name(path: &Path) -> Option<&'static str> {
-    let rest = path.to_str()?.strip_prefix(daw_core::builtin::IMPULSE)?.strip_suffix(".wav")?;
-    names().find(|n| *n == rest)
+    IMPULSES.name(path)
 }
 
 /// The WAV file of the built-in impulse at `path`.
 pub(crate) fn bytes(path: &Path) -> Option<&'static [u8]> {
-    let n = name(path)?;
-    IMPULSES.iter().find(|(m, _)| *m == n).map(|(_, b)| *b)
+    IMPULSES.bytes(path)
 }
 
 #[cfg(test)]
