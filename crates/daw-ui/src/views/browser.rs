@@ -289,6 +289,19 @@ impl Browser {
         f(&self.entries)
     }
 
+    /// A search result picked with a plain click: the browser goes to where it lives (into it,
+    /// for a folder), picks it there and clears the search.
+    pub fn show_found(&mut self, path: &Path, dir: bool) {
+        let at = if dir { Some(path) } else { path.parent() };
+        let Some(at) = at else { return };
+        self.search = TextEdit::new("");
+        self.tab = Tab::Media;
+        self.go(at.to_path_buf());
+        if !dir {
+            self.click(path, Mods::default());
+        }
+    }
+
     /// A click on the file at `path`: alone it chooses just that file, Ctrl or Cmd adds or
     /// takes it away, and Shift chooses the run from the last click to it.
     pub fn click(&mut self, path: &Path, mods: Mods) {
@@ -497,12 +510,20 @@ fn entry_row(e: &Entry, selected: bool, playing: bool, show_dir: bool) -> El {
         .role("button")
         .label(e.name.clone())
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-            if dir {
+            let mods = tx.mods();
+            let plain = !(mods.shift || mods.cmd || mods.ctrl);
+            if show_dir && plain {
+                s.browser.show_found(&path, dir);
+                tx.scroll_into_view(format!("entry-{}", path.display()));
+            } else if dir {
                 s.browser.go(path.clone());
                 return;
+            } else {
+                s.browser.click(&path, mods);
             }
-            let mods = tx.mods();
-            s.browser.click(&path, mods);
+            if dir {
+                return;
+            }
             if media && !image && !midi && !(mods.shift || mods.cmd || mods.ctrl) {
                 let stop = s.previewing(&path);
                 s.preview((!stop).then(|| path.clone()));
@@ -695,6 +716,31 @@ pub fn view(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicking_a_search_result_goes_to_its_folder_picks_it_and_clears_the_search() {
+        let root = std::env::temp_dir().join(format!("daw-found-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Kicks/Deep")).unwrap();
+        let boom = root.join("Kicks").join("Deep").join("boom.wav");
+        std::fs::write(&boom, b"").unwrap();
+        let mut s = State::new();
+        s.browser.go(root.clone());
+        s.browser.index = Some(Arc::new(index(std::slice::from_ref(&root))));
+        s.browser.search = TextEdit::new("boom");
+        let mut rt = crate::cursor::window(s);
+        rt.frame(0.0);
+        let key = format!("entry-{}", boom.display());
+        let r = crate::cursor::rect(&rt, &key);
+        let at = (r[0] + 20.0, r[1] + r[3] / 2.0);
+        rt.pointer_down(at.0, at.1);
+        rt.pointer_up(at.0, at.1);
+        rt.frame(0.1);
+        let b = &rt.state.browser;
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(b.search.text, "", "the search clears");
+        assert_eq!(b.dir.as_deref(), Some(root.join("Kicks").join("Deep").as_path()), "it goes to the file's folder");
+        assert_eq!(b.selected.as_deref(), Some(boom.as_path()), "and picks the file there");
+    }
 
     #[test]
     fn the_index_finds_audio_and_projects_but_not_hidden_or_skipped_folders() {

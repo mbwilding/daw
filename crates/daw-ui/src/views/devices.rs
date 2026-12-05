@@ -164,9 +164,17 @@ pub fn row_el(s: &State, d: &Device) -> El {
         .opacity(if usable { 1.0 } else { 0.45 })
         .fill(if selected { CYAN().alpha(0.08) } else { fg(0.0) })
         .border(1.0, if selected { CYAN().alpha(0.35) } else { fg(0.0) })
-        .on_press({
+        .on_press_tx({
             let kind = d.kind.clone();
-            move |s: &mut State| s.browser.device = Some(kind.clone())
+            let key = format!("device-{}", d.key());
+            move |s: &mut State, tx: &mut rune_ui::Tx| {
+                s.browser.device = Some(kind.clone());
+                if !s.browser.search.text.trim().is_empty() {
+                    s.browser.search = rune_ui::TextEdit::new("");
+                    s.browser.tab = super::browser::Tab::Plugins;
+                    tx.scroll_into_view(key.clone());
+                }
+            }
         })
         .child(match d.picture(s) {
             Some(p) => el().size(36.0, 26.0).radius(5.0).border(1.0, fg(0.1)).pixels_fit(&p, rune_ui::SurfaceFit::Fill),
