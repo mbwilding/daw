@@ -23,6 +23,8 @@ pub struct PluginPanel {
     pub keyed: bool,
     /// Stereo output pairs past the main one.
     pub extra_pairs: usize,
+    /// The size a JS effect draws itself at, when it does.
+    pub gfx: Option<(u32, u32)>,
     pub(crate) values: Vec<f64>,
     pub params: Vec<PanelParam>,
 }
@@ -39,10 +41,10 @@ pub struct PanelParam {
 
 impl PluginPanel {
     fn read(key: u64, p: &mut daw_host::Plugin, old: Option<&PluginPanel>) -> PluginPanel {
-        let (has_editor, editor_open, keyed, extra_pairs) = (p.has_editor(), p.editor_open(), p.keyed(), p.extra_pairs());
+        let (has_editor, editor_open, keyed, extra_pairs, gfx) = (p.has_editor(), p.editor_open(), p.keyed(), p.extra_pairs(), super::jsgfx::size_of(p));
         let values = p.values().to_vec();
         if let Some(o) = old.filter(|o| o.key == key && o.values == values) {
-            return PluginPanel { has_editor, editor_open, keyed, extra_pairs, ..o.clone() };
+            return PluginPanel { has_editor, editor_open, keyed, extra_pairs, gfx, ..o.clone() };
         }
         let infos = p.params().to_vec();
         let params = infos
@@ -52,7 +54,7 @@ impl PluginPanel {
             .take(MAX_PARAMS)
             .map(|(index, i)| PanelParam { index, name: i.name.clone(), text: p.text(index), value: i.normalise(values[index]), default: i.normalise(i.default) })
             .collect();
-        PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, values, params }
+        PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, gfx, values, params }
     }
 }
 
@@ -398,7 +400,10 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     });
     let rows = panel.params.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|p| plugin_knob(key, p))));
     let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT()) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).child(apart).children(window)).child(params)
+    let sliders = panel.gfx.is_none() || s.js_gfx.sliders(key);
+    let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
+    let drawing = panel.gfx.map(|size| super::jsgfx::surface(s, key, size));
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(toggle).child(apart).children(window)).children(drawing).children(sliders.then_some(params))
 }
 
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {

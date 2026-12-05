@@ -34,6 +34,7 @@ pub mod menus;
 pub mod metronome;
 pub mod midiimport;
 pub mod instrument;
+pub mod jsgfx;
 pub mod limiter;
 pub mod matrix;
 pub mod mblevel;

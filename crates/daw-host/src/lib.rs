@@ -186,7 +186,7 @@ pub use daw_jsfx::gfx::{Input as GfxInput, MenuItem, cap as mouse_cap, key as ke
 /// A plugin that draws into the app's window, as a JS effect's `@gfx` does.
 #[cfg(feature = "js")]
 pub trait Gfx {
-    /// The size it asks for, 0 where it names none.
+    /// The size to draw it at: what it asks for, or 480 by 300 where it names none.
     fn size(&self) -> (u32, u32);
     /// How many frames a second it wants.
     fn hz(&self) -> u32;

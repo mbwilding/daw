@@ -332,7 +332,8 @@ impl Driver {
 
 impl crate::Gfx for Driver {
     fn size(&self) -> (u32, u32) {
-        self.program.gfx_size()
+        let (w, h) = self.program.gfx_size();
+        (if w == 0 { 480 } else { w.min(4096) }, if h == 0 { 300 } else { h.min(4096) })
     }
 
     fn hz(&self) -> u32 {

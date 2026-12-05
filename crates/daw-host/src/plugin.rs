@@ -383,6 +383,15 @@ impl Plugin {
     /// Open the plugin's window where nobody sees it, let it draw for `wait`, and take its
     /// picture.
     pub fn picture_hidden(&mut self, wait: std::time::Duration) -> Result<crate::Picture> {
+        #[cfg(feature = "js")]
+        if let Some(g) = self.driver.gfx() {
+            let (width, height) = g.size();
+            let mut rgba = Vec::new();
+            for _ in 0..4 {
+                g.frame(width, height, &crate::GfxInput::default(), &mut rgba);
+            }
+            return Ok(crate::Picture { width, height, rgba });
+        }
         let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
         let window = Window::new(&self.info.name)?;
         let (w, h) = editor.attach(window.parent())?;
