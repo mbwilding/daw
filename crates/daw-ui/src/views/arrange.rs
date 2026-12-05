@@ -4,6 +4,7 @@ use super::devices::{DeviceDrag, Target};
 use crate::grid::Grid;
 use daw_core::tempo::{Line, Step};
 use crate::media::{DragMode, ItemDrag, ItemRef, MediaDrag};
+use crate::razor::RazorDrag;
 use crate::mouse::{self, Act};
 use crate::kit::{self, Gesture, chip, ghost_button, icon, label};
 use crate::theme::*;
@@ -1367,6 +1368,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
         let act = place.map_or(Act::Trim, |p| mouse::act(&s.settings, p, mouse::combo(tx.mods())));
         match d.phase {
             Phase::Down => {
+                s.razor.clear();
                 s.item_fresh = !s.item_selected(r);
                 if s.item_fresh {
                     s.click_item(r, tx.mods());
@@ -1397,8 +1399,9 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                 }
                 let Some(item) = s.item(r) else { return };
                 let (to, next) = drag_result(s, drag, item, &rows, &heights(s, &rows));
-                if mode == DragMode::Move && s.selected_items().len() > 1 {
-                    s.move_items(next.position - item.position, rows_moved(&rows, r.track, to), drag.act.copies(), &rows);
+                let lanes = next.lane as i32 - item.lane as i32;
+                if mode == DragMode::Move && (s.selected_items().len() > 1 || lanes != 0) {
+                    s.move_items(next.position - item.position, rows_moved(&rows, r.track, to), lanes, drag.act.copies(), &rows);
                     return;
                 }
                 match mode {
@@ -1427,7 +1430,16 @@ fn dragging(s: &State, d: ItemDrag, rows: &[TrackId], heights: &[f32]) -> Option
     let (to, next) = drag_result(s, d, item, rows, heights);
     let others = if d.mode == DragMode::Move && s.selected_items().len() > 1 {
         let moves = s.item_moves(next.position - item.position, rows_moved(rows, d.item.track, to), rows);
-        moves.into_iter().filter(|m| m.0 != d.item).filter_map(|(r, to, at)| Some((r, to, Item { position: at, ..s.item(r)?.clone() }))).collect()
+        let step = next.lane as i32 - item.lane as i32;
+        let lanes = |t: TrackId| s.project.track(t).and_then(|t| t.fixed_lanes.as_ref()).map_or(1, |f| f.lanes.len().max(1)) as i32;
+        moves
+            .into_iter()
+            .filter(|m| m.0 != d.item)
+            .filter_map(|(r, to, at)| {
+                let i = s.item(r)?;
+                Some((r, to, Item { position: at, lane: (i.lane as i32 + step).clamp(0, lanes(to) - 1) as u16, ..i.clone() }))
+            })
+            .collect()
     } else {
         Vec::new()
     };
@@ -1490,7 +1502,16 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
     next.fade_in = next.fade_in.min(next.length);
     next.fade_out = next.fade_out.min(next.length - next.fade_in);
     let from = rows.iter().position(|&id| id == d.item.track).unwrap_or(0);
-    let to = row_at(heights, from, d.dy);
+    let layout = s.project.track(d.item.track).map(|t| RowLayout::of(s, t)).filter(|l| l.fixed > 0);
+    let Some(layout) = layout.filter(|_| d.mode == DragMode::Move) else {
+        let to = row_at(heights, from, d.dy);
+        return (rows.get(to).copied().unwrap_or(d.item.track), next);
+    };
+    let held = 5.0 + (item.lane as f32 + 0.5) * layout.fixed_h - heights.get(from).copied().unwrap_or(ROW_H) / 2.0;
+    let to = row_at(heights, from, held + d.dy);
+    if to == from {
+        next.lane = (item.lane as i32 + (d.dy / layout.fixed_h).round() as i32).clamp(0, layout.fixed as i32 - 1) as u16;
+    }
     (rows.get(to).copied().unwrap_or(d.item.track), next)
 }
 
@@ -1729,6 +1750,12 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
             );
         }
     }
+    if let Some(f) = &t.fixed_lanes {
+        l = lane_marks(s, t, f, info, l, first, last);
+    }
+    if !s.razor.is_empty() {
+        l = razor_areas(s, t, info, rows, l);
+    }
     let lead = dragged.map(|d| d.drag.item);
     let key = |what: &str, r: ItemRef, item: &Item| if lead == Some(r) { what.to_string() } else { format!("{what}-{}", item.id.0) };
     for (from, _, next) in landing() {
@@ -1809,6 +1836,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
             ));
         }
     }
+    let rows_for_razor = rows.clone();
     l.on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, false))
     .on_magnify(magnify)
     .on_smart_magnify(|s: &mut State, _, _, tx: &mut Tx| fit(s, tx))
@@ -1819,6 +1847,15 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
             let (a, b) = (t.bar_start(bar), t.bar_start(bar + 1.0));
             s.insert_midi_item(id, a, b);
         }
+        Phase::Down if matches!(mouse::act(&s.settings, "empty", mouse::combo(tx.mods())), Act::Razor | Act::RazorAdd) => {
+            let add = mouse::act(&s.settings, "empty", mouse::combo(tx.mods())) == Act::RazorAdd;
+            razor_start(s, id, d.x, d.y, add, false);
+        }
+        Phase::Move if matches!(s.razor_drag, Some(RazorDrag::Draw { .. })) => {
+            let (to, y) = track_at(s, &rows_for_razor, id, d.start_y + d.dy);
+            razor_to(s, to, d.x, y);
+        }
+        Phase::Up if matches!(s.razor_drag, Some(RazorDrag::Draw { .. })) => s.razor_drag = None,
         Phase::Down if matches!(mouse::act(&s.settings, "empty", mouse::combo(tx.mods())), Act::DrawMidi | Act::DrawMidiFree) => {
             s.selected = Some(id);
             s.item = None;
@@ -1851,13 +1888,27 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
         _ => {
             if d.phase == Phase::Down {
                 s.selected = Some(id);
+                s.razor.clear();
             }
             select_time(s, d, d.x);
         }
     })
     .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
+        if tx.mods().alt {
+            razor_start(s, id, p.x, p.y, tx.mods().shift, true);
+            return;
+        }
         let at = secs_free(s, p.x);
         menus::lane_context(s, id, Some(at), p.window(), tx);
+    })
+    .on_pointer_move_local(move |s: &mut State, p: PointerEvent, _| {
+        if let Some(RazorDrag::Draw { secondary: true, .. }) = s.razor_drag {
+            if p.pressing {
+                razor_to(s, id, p.x, p.y);
+            } else {
+                s.razor_drag = None;
+            }
+        }
     })
     .on_payload_drop_as(move |s: &mut State, m: &MediaDrag, pt: PointerEvent, _| {
         s.drop_hover = None;
@@ -1870,6 +1921,138 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
         s.drop_files(files, Some(id), at);
     })
     .accepts_files(crate::media::droppable)
+}
+
+/// The fixed lane under `y` points into track `id`'s row, when it has fixed lanes.
+fn lane_under(s: &State, id: TrackId, y: f32) -> Option<u16> {
+    let t = s.project.track(id)?;
+    let l = RowLayout::of(s, t);
+    (l.fixed > 0).then(|| ((y - 5.0) / l.fixed_h).floor().clamp(0.0, l.fixed as f32 - 1.0) as u16)
+}
+
+/// The track `y` points below the top of track `from`'s row lands in, and how far into it.
+fn track_at(s: &State, rows: &[TrackId], from: TrackId, y: f32) -> (TrackId, f32) {
+    let hs = heights(s, rows);
+    let Some(i) = rows.iter().position(|&t| t == from) else { return (from, y) };
+    let mut top: f32 = -hs[..i].iter().sum::<f32>();
+    for (k, h) in hs.iter().enumerate() {
+        if y < top + h || k + 1 == hs.len() {
+            return (rows[k], y - top);
+        }
+        top += h;
+    }
+    (from, y)
+}
+
+/// Start drawing a razor area at `x`, `y` points into track `id`'s lane, over the areas there
+/// are with `add`, or in place of them.
+fn razor_start(s: &mut State, id: TrackId, x: f32, y: f32, add: bool, secondary: bool) {
+    let base = if add { std::mem::take(&mut s.razor) } else { Vec::new() };
+    let start = secs_at(s, x);
+    let lane = lane_under(s, id, y);
+    s.razor.clone_from(&base);
+    s.razor_drag = Some(RazorDrag::Draw { base, track: id, start, lane, secondary });
+    s.selected = Some(id);
+    s.item = None;
+    s.picked_items.clear();
+}
+
+/// Stretch the razor area being drawn to `x` on track `to`, `y` points into its row.
+fn razor_to(s: &mut State, to: TrackId, x: f32, y: f32) {
+    let Some(RazorDrag::Draw { base, track, start, lane, secondary }) = s.razor_drag.take() else { return };
+    let end = secs_at(s, x);
+    let lanes = lane.zip(lane_under(s, to, y)).filter(|_| to == track);
+    let new = s.razor_span(track, to, start, end, lanes);
+    s.set_razor(&base, new);
+    s.razor_drag = Some(RazorDrag::Draw { base, track, start, lane, secondary });
+}
+
+/// Track `t`'s razor areas, and those its media lead carries to it, over its lane: dragging
+/// one moves, or copies, what all of them hold.
+fn razor_areas(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, mut l: El) -> El {
+    let id = t.id;
+    let shift = match s.razor_drag {
+        Some(RazorDrag::Move { dx, .. }) => dx,
+        _ => 0.0,
+    };
+    let drawn = s.razor.len();
+    for (k, a) in s.razor_areas().into_iter().enumerate().filter(|(_, a)| a.track == id) {
+        let (x0, x1) = (pos_x(s, a.start) + shift, pos_x(s, a.end) + shift);
+        let (y, h) = match a.lanes {
+            Some((p, q)) if info.layout.fixed > 0 => (3.0 + p as f32 * info.layout.fixed_h, (q - p + 1) as f32 * info.layout.fixed_h),
+            _ => (1.0, info.layout.row_h - 2.0),
+        };
+        let own = k < drawn;
+        let rows = rows.clone();
+        let start = a.start;
+        l = l.child(exact(
+            el().key(format!("razor-{}-{k}", id.0))
+                .absolute(x0, y)
+                .size((x1 - x0).max(2.0), h)
+                .radius(3.0)
+                .fill(fg(if own { 0.16 } else { 0.1 }))
+                .border(1.0, fg(if own { 0.7 } else { 0.4 }))
+                .label("Razor edit area: drag to move what it holds, Ctrl drag to copy")
+                .cursor(Cursor::Grab)
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+                    Phase::Down => {
+                        let act = mouse::act(&s.settings, "razor", mouse::combo(tx.mods()));
+                        s.razor_drag = Some(RazorDrag::Move { dx: 0.0, dy: 0.0, copy: act.copies() });
+                    }
+                    Phase::Move => {
+                        if let Some(RazorDrag::Move { dx, dy, .. }) = s.razor_drag.as_mut() {
+                            (*dx, *dy) = (d.dx, d.dy);
+                        }
+                    }
+                    Phase::Up => {
+                        let Some(RazorDrag::Move { copy, .. }) = s.razor_drag.take() else { return };
+                        if d.cancelled() || (d.dx.abs() < 3.0 && d.dy.abs() < 3.0) {
+                            return;
+                        }
+                        let free = mouse::act(&s.settings, "razor", mouse::combo(tx.mods())).free();
+                        let x = pos_x(s, start) + d.dx;
+                        let to = if free { secs_free(s, x) } else { secs_at(s, x) };
+                        let (land, _) = track_at(s, &rows, id, d.start_y + d.dy);
+                        s.razor_move(to - start, rows_moved(&rows, id, land), copy);
+                    }
+                }),
+        ));
+    }
+    l
+}
+
+/// What a fixed lane track's lanes show over its items: the parts later lanes mask, dimmed, and
+/// the comp lane's areas, marked on the lanes they came from.
+fn lane_marks(s: &State, t: &Track, f: &daw_core::project::FixedLanes, info: &RowInfo, mut l: El, first: f64, last: f64) -> El {
+    let fh = info.layout.fixed_h;
+    let lane_y = |k: u16| 5.0 + k.min(info.layout.fixed as u16 - 1) as f32 * fh;
+    if f.mask {
+        let heard = t.heard();
+        for (k, item) in t.items.iter().enumerate().filter(|(_, i)| t.plays(i) && i.end() >= first && i.position <= last) {
+            let gap = |a: f64, b: f64, n: usize, l: El| {
+                if b - a <= 1e-6 {
+                    return l;
+                }
+                let (x0, x1) = (pos_x(s, a), pos_x(s, b));
+                l.child(el().key(format!("masked-{}-{n}", item.id.0)).absolute(x0, lane_y(item.lane)).size((x1 - x0).max(1.0), fh - 4.0).radius(4.0).fill(BG().alpha(0.55)).label("Masked by a later lane"))
+            };
+            let (mut at, mut n) = (item.position, 0);
+            let from = heard.partition_point(|h| h.index < k);
+            for h in heard[from..].iter().take_while(|h| h.index == k) {
+                l = gap(at, h.item.position, n, l);
+                n += 1;
+                at = at.max(h.item.end());
+            }
+            l = gap(at, item.end(), n, l);
+        }
+    }
+    let onto = f.comp_on();
+    for (k, c) in f.comp.iter().enumerate().filter(|(_, c)| c.end >= first && c.start <= last) {
+        let (x0, x1) = (pos_x(s, c.start), pos_x(s, c.end));
+        l = l.child(el().key(format!("comp-area-{}-{k}", t.id.0)).absolute(x0, lane_y(c.lane)).size((x1 - x0).max(2.0), fh - 4.0).radius(4.0).border(1.5, CYAN().alpha(0.7)).label(format!("Comp area: lane {} plays here on lane {}", f.name(c.lane as usize), f.name(onto as usize))));
+        l = l.child(el().key(format!("comp-mark-{}-{k}", t.id.0)).absolute(x0, lane_y(onto) + fh - 8.0).size((x1 - x0).max(2.0), 3.0).radius(1.5).fill(CYAN().alpha(0.8)));
+    }
+    l
 }
 
 /// A track's FX chain being dragged by its FX button.
@@ -2398,7 +2581,7 @@ mod tests {
 
         let s = &mut rt.state;
         s.item_drag = None;
-        s.move_items(0.0, 1, false, &rows);
+        s.move_items(0.0, 1, 0, false, &rows);
         assert!(s.project.find_item(other_id).is_some_and(|(track, _)| track == t[2]), "it lands where it was drawn");
     }
 
@@ -2454,5 +2637,135 @@ mod tests {
         let back = &s.project.tracks[0].items[0];
         assert!((daw_core::stretch::rate_before(&back.stretch, 1).unwrap() - 1.0).abs() < 1e-9);
         assert!((back.length - 8.0).abs() < 1e-9);
+    }
+
+    /// A window on two tracks, the first with three fixed lanes and two items on its top lane.
+    fn lane_window() -> (rune_ui::Runtime<State>, TrackId, TrackId, [daw_core::ItemId; 2]) {
+        let mut s = State::new();
+        s.add_track();
+        s.add_track();
+        let (id, below) = (s.project.tracks[0].id, s.project.tracks[1].id);
+        s.edit("Lanes", Edit::FixedLanes { id, lanes: Some(daw_core::project::FixedLanes::new(3)) });
+        s.edit("Items", Edit::SetItems { track: id, items: vec![Item::audio("a.wav", 0.0, 1.0), Item::audio("b.wav", 2.0, 1.0)] });
+        let items = [s.project.tracks[0].items[0].id, s.project.tracks[0].items[1].id];
+        (crate::cursor::window(s), id, below, items)
+    }
+
+    fn drag(rt: &mut rune_ui::Runtime<State>, (x, y): (f32, f32), (dx, dy): (f32, f32), clock: &mut f64) {
+        rt.pointer_down(x, y);
+        for k in 1..=8 {
+            rt.pointer_move(x + dx * k as f32 / 8.0, y + dy * k as f32 / 8.0);
+            rt.frame(*clock + k as f64 * 0.016);
+        }
+        rt.pointer_up(x + dx, y + dy);
+        *clock += 0.4;
+        rt.frame(*clock);
+    }
+
+    fn middle(rt: &rune_ui::Runtime<State>, key: &str) -> (f32, f32) {
+        let r = crate::cursor::rect(rt, key);
+        (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    }
+
+    #[test]
+    fn dragging_items_down_a_fixed_lane_track_moves_them_to_the_lane_under_the_pointer() {
+        let (mut rt, id, below, items) = lane_window();
+        let mut clock = 0.1;
+        rt.update(|s, _| s.pick_items(&items));
+        rt.frame(clock);
+        let lane_h = crate::cursor::rect(&rt, &format!("item-{}", items[0].0))[3] + 4.0;
+        let at = middle(&rt, &format!("item-{}", items[0].0));
+        drag(&mut rt, at, (0.0, lane_h), &mut clock);
+        let lanes = |s: &State| items.map(|id| s.project.find_item(id).and_then(|(t, k)| s.project.track(t)?.items.get(k)).map_or(9, |i| i.lane));
+        assert_eq!(lanes(&rt.state), [1, 1], "both picked items step down a lane");
+        assert!(rt.state.project.tracks[0].items.iter().all(|i| i.position == 0.0 || i.position == 2.0), "and stay where they were in time");
+        rt.update(|s, _| s.pick_items(&items[..1]));
+        rt.frame(clock);
+        let at = middle(&rt, &format!("item-{}", items[0].0));
+        drag(&mut rt, at, (0.0, lane_h), &mut clock);
+        assert_eq!(lanes(&rt.state), [2, 1], "one item alone moves alone");
+        let at = middle(&rt, &format!("item-{}", items[0].0));
+        drag(&mut rt, at, (0.0, -2.0 * lane_h), &mut clock);
+        assert_eq!(lanes(&rt.state), [0, 1], "and back up");
+        let row = crate::cursor::rect(&rt, &format!("lane-{}", id.0))[3];
+        let at = middle(&rt, &format!("item-{}", items[0].0));
+        drag(&mut rt, at, (0.0, row + 10.0), &mut clock);
+        let (track, _) = rt.state.project.find_item(items[0]).unwrap();
+        assert_eq!(track, below, "past the track it goes to the next, as before");
+        assert_eq!(rt.state.project.track(below).unwrap().items[0].lane, 0);
+    }
+
+    #[test]
+    fn a_razor_drag_draws_an_area_over_tracks_and_dragging_the_area_moves_what_it_holds() {
+        let (mut rt, id, below, _) = lane_window();
+        let mut clock = 0.1;
+        crate::mouse::set(&mut rt.state.settings, "empty", "none", Act::Razor);
+        (rt.state.snap, rt.state.view, rt.state.bars) = (false, 0.0, 3.0);
+        rt.state.edit("Item", Edit::SetItems { track: below, items: vec![Item::audio("c.wav", 0.0, 4.0)] });
+        rt.frame(clock);
+        let lane = crate::cursor::rect(&rt, &format!("lane-{}", below.0));
+        let x = |s: &State, secs: f64| lane[0] + x_of(s, secs);
+        let (x0, x1) = (x(&rt.state, 0.5), x(&rt.state, 1.5));
+        drag(&mut rt, (x0, lane[1] + lane[3] / 2.0), (x1 - x0, 0.0), &mut clock);
+        let areas: Vec<(TrackId, f64, f64)> = rt.state.razor.iter().map(|a| (a.track, a.start, a.end)).collect();
+        assert_eq!(areas.len(), 1, "{areas:?}");
+        let (start, end) = (areas[0].1, areas[0].2);
+        assert!(areas[0].0 == below && start < end, "{areas:?}");
+        assert!(crate::cursor::rect(&rt, &format!("razor-{}-0", below.0))[2] > 0.0, "the area shows");
+        let top = crate::cursor::rect(&rt, &format!("lane-{}", id.0));
+        let (a, b) = (x(&rt.state, 1.2), x(&rt.state, 1.8));
+        drag(&mut rt, (a, top[1] + 8.0), (b - a, lane[1] - top[1] + 20.0), &mut clock);
+        let tracks: Vec<TrackId> = rt.state.razor.iter().map(|a| a.track).collect();
+        assert_eq!(tracks, [id, below], "a drag down across tracks covers both");
+        rt.update(|s, _| s.set_razor(&[], s.razor_span(below, below, start, end, None)));
+        clock += 0.1;
+        rt.frame(clock);
+        let (ax, ay) = middle(&rt, &format!("razor-{}-0", below.0));
+        let shift = x(&rt.state, 3.0) - x(&rt.state, 2.0);
+        drag(&mut rt, (ax, ay), (shift, 0.0), &mut clock);
+        let spans: Vec<(f64, f64)> = rt.state.project.track(below).unwrap().items.iter().map(|i| (i.position, i.end())).collect();
+        assert_eq!(spans.len(), 3, "{spans:?}");
+        assert!((spans[0].1 - start).abs() < 1e-6, "it leaves a gap where it was: {spans:?}");
+        assert!(spans.iter().any(|s| (s.0 - start - 1.0).abs() < 1e-3 && (s.1 - end - 1.0).abs() < 1e-3), "the piece lands a second on: {spans:?}");
+        assert_eq!(rt.state.razor.len(), 1, "the area goes with it");
+    }
+
+    #[test]
+    fn a_trimmed_item_trims_the_items_its_media_lead_reaches_and_a_click_picks_them() {
+        use daw_core::group::{Group, GroupId, Membership, Role};
+        let mut s = State::new();
+        s.add_track();
+        s.add_track();
+        let (lead, follow) = (s.project.tracks[0].id, s.project.tracks[1].id);
+        s.edit("Items", Edit::SetItems { track: lead, items: vec![Item::audio("kick.wav", 1.0, 2.0)] });
+        s.edit("Items", Edit::SetItems { track: follow, items: vec![Item::audio("snare.wav", 1.0, 2.0), Item::audio("hat.wav", 5.0, 1.0)] });
+        let g = GroupId(s.project.alloc_id().0);
+        s.edit("Group", Edit::PutGroup { index: 0, group: Group { id: g, name: "Drums".into(), color: daw_core::Rgb(0), on: true } });
+        s.edit("Lead", Edit::SetMembership { id: lead, membership: Membership { media: Some(Role::Lead), ..Membership::new(g) } });
+        s.edit("Follow", Edit::SetMembership { id: follow, membership: Membership { media: Some(Role::Follow), ..Membership::new(g) } });
+        let r = ItemRef { track: lead, index: 0 };
+        s.click_item(r, rune_ui::Mods::default());
+        assert_eq!(s.selected_items().len(), 2, "the lined up item on the follower comes with it");
+        let mut trimmed = s.item(r).unwrap().clone();
+        trimmed.length = 1.5;
+        trimmed.fade_in = 0.1;
+        s.set_item("Trim item", r, trimmed);
+        let snare = &s.project.track(follow).unwrap().items[0];
+        assert_eq!((snare.length, snare.fade_in), (1.5, 0.1));
+        assert_eq!(s.project.track(follow).unwrap().items[1].length, 1.0, "items that don't line up stay");
+        s.undo();
+        assert_eq!(s.project.track(follow).unwrap().items[0].length, 2.0, "one undo step");
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::ItemGrouping);
+        s.click_item(r, rune_ui::Mods::default());
+        assert_eq!(s.selected_items().len(), 1, "with grouping off it's alone");
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::ItemGrouping);
+        s.click_item(ItemRef { track: follow, index: 1 }, rune_ui::Mods::default());
+        s.click_item(r, rune_ui::Mods { cmd: true, ctrl: true, ..Default::default() });
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::GroupItems);
+        let hat = s.project.track(follow).unwrap().items[1].id;
+        s.click_item(ItemRef { track: follow, index: 1 }, rune_ui::Mods::default());
+        assert!(s.selected_items().len() >= 2 && s.picked_items.contains(&hat), "an item group picks together");
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::Split);
+        assert!(s.project.track(lead).unwrap().items.len() == 1, "the cursor at 0 splits nothing");
     }
 }

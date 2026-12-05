@@ -138,6 +138,12 @@ pub struct Settings {
     /// The master shows as a row at the top of the arrange view, with its automation lanes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_master: bool,
+    /// Item groups and track media and razor edit grouping are off, as REAPER's toggle for them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_item_grouping: bool,
+    /// Which of a following track's items a media edit on its lead reaches.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub media_match: crate::group::MediaMatch,
 }
 
 /// How much blur and glow the window draws.

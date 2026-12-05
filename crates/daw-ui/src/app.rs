@@ -164,6 +164,10 @@ pub struct State {
     pub picked_items: Vec<daw_core::ItemId>,
     /// The item pressed last wasn't picked before, so its press picked it.
     pub item_fresh: bool,
+    /// Razor edit areas: this person's own, never sent.
+    pub razor: Vec<daw_core::razor::Area>,
+    /// The razor area being drawn or dragged.
+    pub razor_drag: Option<crate::razor::RazorDrag>,
     /// Where each selected track's fader or pan started, while one of them is being moved.
     pub mix_from: Vec<(TrackId, f32, bool)>,
     pub renaming: Option<TrackId>,
@@ -507,6 +511,8 @@ impl State {
             picked: Default::default(),
             picked_items: Vec::new(),
             item_fresh: false,
+            razor: Vec::new(),
+            razor_drag: None,
             mix_from: Vec::new(),
             midi_draw: None,
             context_at: None,
@@ -1382,6 +1388,8 @@ impl State {
         self.renaming_source = None;
         self.item = None;
         self.item_drag = None;
+        self.razor.clear();
+        self.razor_drag = None;
         self.selection = None;
         self.marker_drag = None;
         self.subprojects.clear();
@@ -1861,6 +1869,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &e.key {
         Key::Escape if s.fx_full => views::menus::pick(s, "fx-full", tx),
+        Key::Escape if !s.razor.is_empty() => s.razor.clear(),
         Key::Escape if s.selection.is_some() => s.selection = None,
         _ => return false,
     }
