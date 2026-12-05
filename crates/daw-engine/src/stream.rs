@@ -15,6 +15,9 @@ struct Span {
     start: i64,
     end: i64,
     offset: i64,
+    /// Frames before `start` it begins reading, for a stretcher to start on time.
+    lead: i64,
+    map: Option<crate::stretch::Map>,
 }
 
 #[derive(Default)]
@@ -46,7 +49,7 @@ impl Streamer {
     }
 
     pub fn graph(&self, g: &Graph) {
-        let spans: Arc<[Span]> = g.nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(|r| Span { clip: r.clip.clone(), start: r.start, end: r.end, offset: r.offset }).collect();
+        let spans: Arc<[Span]> = g.nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(|r| Span { clip: r.clip.clone(), start: r.start, end: r.end, offset: r.offset, lead: r.lead(), map: r.live.as_ref().map(|l| l.map.clone()) }).collect();
         let looping = g.looping.then_some(g.loop_range);
         self.update(|w| {
             w.spans = spans;
@@ -99,11 +102,11 @@ fn run(want: &(Mutex<Want>, Condvar), shared: &Shared, rate: f64) {
         needed.clear();
         for (w0, w1) in windows.into_iter().flatten() {
             for s in spans.iter() {
-                let (a, b) = (w0.max(s.start), w1.min(s.end));
+                let (a, b) = (w0.max(s.start - s.lead), w1.min(s.end));
                 if a >= b {
                     continue;
                 }
-                let (src0, src1) = ((s.offset + a - s.start).max(0) as usize, (s.offset + b - s.start).max(0) as usize);
+                let (src0, src1) = crate::stretch::source_range(s.map.as_ref(), (s.start, s.offset), (a, b), s.clip.frames());
                 let last = src1.min(s.clip.frames()).saturating_sub(1) / PAGE;
                 for page in src0 / PAGE..=last.min(s.clip.page_count().saturating_sub(1)) {
                     if needed.insert((key(&s.clip), page)) {

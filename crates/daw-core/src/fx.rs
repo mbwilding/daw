@@ -37,6 +37,12 @@ pub enum Unit {
     Switch,
     /// A whole number of things, such as voices or stages.
     Count,
+    /// A pitch change in semitones, which also takes cents typed as `50c`.
+    Semitones,
+    /// A pitch change in cents, which also takes semitones typed as `1st`.
+    Cents,
+    /// How many times as fast, such as a play rate, which also takes a percentage.
+    Times,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,11 +99,17 @@ impl Param {
             Unit::Ratio => format!("{value:.1}:1"),
             Unit::Percent => format!("{:.0}%", value * 100.0),
             Unit::Beats => note_value(value),
-            Unit::Secs => format!("{value:.2} s"),
+            Unit::Secs => {
+                let t = format!("{value:.3}");
+                format!("{} s", if t.ends_with('0') { &t[..t.len() - 1] } else { &t })
+            }
             Unit::Plain => format!("{value:.2}"),
             Unit::DbTp => format!("{value:+.1} dBTP"),
             Unit::Switch => (if value >= 0.5 { "On" } else { "Off" }).to_string(),
             Unit::Count => format!("{}", value.round() as i64),
+            Unit::Semitones => format!("{value:+.2} st"),
+            Unit::Cents => format!("{value:+.0} ct"),
+            Unit::Times => format!("{value:.3}×"),
         }
     }
 
@@ -135,6 +147,9 @@ impl Unit {
                 _ => num(t).map(|v| if v >= 0.5 { 1.0 } else { 0.0 }),
             },
             Unit::Plain | Unit::Count => num(t),
+            Unit::Semitones => scaled(t, &[("semitones", 1.0), ("semitone", 1.0), ("st", 1.0), ("cents", 0.01), ("ct", 0.01), ("c", 0.01)]),
+            Unit::Cents => scaled(t, &[("cents", 1.0), ("ct", 1.0), ("c", 1.0), ("semitones", 100.0), ("semitone", 100.0), ("st", 100.0)]),
+            Unit::Times => scaled(t, &[("×", 1.0), ("x", 1.0), ("%", 0.01)]),
         }
     }
 }
@@ -3414,6 +3429,16 @@ mod tests {
         assert_eq!(p("Ratio", 1.0, 20.0, 4.0, Unit::Ratio, false).parse("8:1"), Some(8.0));
         assert_eq!(p("Time", 0.0625, 8.0, 1.0, Unit::Beats, false).parse("3/16"), Some(0.75));
         assert_eq!(p("On", 0.0, 1.0, 0.0, Unit::Switch, false).parse("on"), Some(1.0));
+        let pitch = p("Pitch", -48.0, 48.0, 0.0, Unit::Semitones, false);
+        assert_eq!([pitch.parse("+3"), pitch.parse("-2 st"), pitch.parse("50c"), pitch.parse("-25 cents")], [Some(3.0), Some(-2.0), Some(0.5), Some(-0.25)]);
+        assert_eq!(pitch.format(-1.5), "-1.50 st");
+        let cents = p("Cents", -99.0, 99.0, 0.0, Unit::Cents, false);
+        assert_eq!([cents.parse("12"), cents.parse("-30 ct"), cents.parse("0.5st")], [Some(12.0), Some(-30.0), Some(50.0)]);
+        let rate = p("Rate", 0.05, 20.0, 1.0, Unit::Times, false);
+        assert_eq!([rate.parse("1.5"), rate.parse("0.835x"), rate.parse("2×"), rate.parse("50%")], [Some(1.5), Some(0.835), Some(2.0), Some(0.5)]);
+        assert_eq!(rate.format(0.835), "0.835×");
+        let secs = p("Position", 0.0, 100.0, 0.0, Unit::Secs, false);
+        assert_eq!([secs.format(1.5), secs.format(1.234)], ["1.50 s", "1.234 s"]);
     }
 
     #[test]

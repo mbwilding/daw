@@ -316,6 +316,8 @@ pub struct State {
     pub audio_dialog: Option<views::audio::AudioDialog>,
     /// The metronome's settings show under its toolbar button.
     pub metronome_open: bool,
+    /// The item properties window, while open.
+    pub item_props: Option<views::itemprops::ItemProps>,
     /// The routing window, open for a track or the master with `None`.
     pub io_window: Option<Option<daw_core::TrackId>>,
     /// Help > About, open at this part.
@@ -653,6 +655,7 @@ impl State {
             settings_loaded: false,
             audio_dialog: None,
             metronome_open: false,
+            item_props: None,
             io_window: None,
             about: None,
             recovery: None,
@@ -705,21 +708,10 @@ impl State {
         for key in view.tracks.iter().flat_map(|t| &t.items).filter(|i| i.channels.picks().is_some()).filter_map(daw_core::Item::source_key) {
             self.media.request(&key);
         }
-        let mut families = std::collections::HashMap::new();
-        for item in self.project.tracks.iter().flat_map(|t| &t.items) {
-            let Some(warp) = item.warp() else { continue };
-            let (Some(source), Some(key)) = (item.source_key().and_then(|p| self.media.get(&p)), item.audio_key()) else { continue };
-            let family = item.stretch_family();
-            self.media.request_stretch(&key, family, source, warp);
-            families.insert(key, family);
-        }
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
             let media = &self.media;
-            e.sync(&view, |p| match families.get(p) {
-                Some(&f) => media.get_or_previous(p, f),
-                None => media.get(p),
-            });
+            e.sync(&view, |p| media.get(p));
         }
         self.follow_tempo();
     }

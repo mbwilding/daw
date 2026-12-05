@@ -9,7 +9,7 @@ use std::sync::Arc;
 pub const TAIL_SECS: f64 = 1.0;
 const CHUNK: usize = 4096;
 
-/// Every audio file `p` plays, decoded at `rate`, and stretched where it's stretched. A missing
+/// Every audio file `p` plays, decoded at `rate`. A missing
 /// REAPER sub-project render is made from its project, with plugins from `catalog`. `failed`
 /// hears each file that won't decode, and gives up by returning an error.
 pub fn clips(p: &Project, rate: u32, catalog: &daw_host::Catalog, failed: impl FnMut(&Path, MediaError) -> Result<(), String>) -> Result<HashMap<PathBuf, Arc<Clip>>, String> {
@@ -34,10 +34,6 @@ fn clips_nested(p: &Project, rate: u32, catalog: &daw_host::Catalog, depth: usiz
             },
             Err(e) => failed(path, e)?,
         }
-    }
-    for item in p.tracks.iter().flat_map(|t| &t.items) {
-        let (Some(warp), Some(key), Some(source)) = (item.warp(), item.audio_key(), item.audio_path().and_then(|p| clips.get(p).cloned())) else { continue };
-        clips.entry(key.clone()).or_insert_with(|| Arc::new(daw_media::stretch(&source, &warp, key, &|_| {})));
     }
     Ok(clips)
 }
@@ -125,9 +121,10 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     for (k, chunk) in out.chunks_mut(CHUNK * 2).enumerate() {
         let (a, b) = (first + (k * CHUNK) as i64, first + (k * CHUNK + chunk.len() / 2) as i64);
         for r in &regions {
-            let (x, y) = (a.max(r.start), b.min(r.end));
+            let (x, y) = (a.max(r.start - r.lead()), b.min(r.end));
             if x < y {
-                let _ = r.clip.ensure((r.offset + x - r.start) as usize..(r.offset + y - r.start) as usize);
+                let (from, to) = r.source_span(x, y);
+                let _ = r.clip.ensure(from..to);
             }
         }
         engine.automate_plugins(&project, a as f64 / rate as f64);

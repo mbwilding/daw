@@ -41,6 +41,9 @@ pub fn sweep_of(b: &daw_core::Builtin, param: usize) -> Option<Sweep> {
         Unit::Secs => (Some("s"), 1.0),
         Unit::Percent => (Some("%"), 100.0),
         Unit::Ratio => (Some(":1"), 1.0),
+        Unit::Semitones => (Some("st"), 1.0),
+        Unit::Cents => (Some("ct"), 1.0),
+        Unit::Times => (Some("×"), 1.0),
         Unit::Plain | Unit::Beats | Unit::Switch | Unit::Count => (None, 1.0),
     };
     let display = vec![(0.0, p.min * k), (1.0, p.max * k)];

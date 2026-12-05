@@ -22,7 +22,6 @@ unsafe-libopus = "0.2"
 vorbis_rs = { version = "0.5", default-features = false }
 rubato = "5.1"
 rustfft.workspace = true
-signalsmith-stretch = "0.1.3"
 symphonia = { version = "0.6", features = ["all"] }
 thiserror.workspace = true
 

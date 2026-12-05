@@ -193,6 +193,11 @@ pub fn drag_number<S: 'static>(key: &str, value: f64, r: NumberRange, face: El, 
 
 /// The face of a dragged value: its name over its value, on a tile `w` wide.
 pub fn value_tile(label: impl Into<String>, value: impl Into<String>, w: f32) -> El {
+    value_tile_with(label, rune_ui::text(value).font(MONO).color(TEXT()).truncate(), w)
+}
+
+/// [`value_tile`] with its value line given whole, such as a field while it's typed into.
+pub fn value_tile_with(label: impl Into<String>, value: El, w: f32) -> El {
     rune_ui::col()
         .w(w)
         .gap(3.0)
@@ -203,7 +208,7 @@ pub fn value_tile(label: impl Into<String>, value: impl Into<String>, w: f32) ->
         .border(1.0, fg(0.07))
         .hover_fill(fg(0.07))
         .child(rune_ui::text(label).font(TINY).color(FAINT()).truncate())
-        .child(rune_ui::text(value).font(MONO).color(TEXT()).truncate())
+        .child(value)
 }
 
 /// The face of a dial: its name, `arc` drawn in a 32 point square, and its value.

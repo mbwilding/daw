@@ -527,14 +527,10 @@ mod tests {
         let item = s.project.tracks[0].items[0].clone();
         let on_grid = |t: f64| (crate::views::arrange::grid_snap(&s, t) - t).abs() < 1e-9;
         assert!(item.stretch[1..4].iter().all(|m| on_grid(item.take_to_time(m.pos))), "{:?}", item.stretch);
-        let key = item.audio_key().unwrap();
-        assert_ne!(key, wav);
-        wait(&mut s, &|s| s.media.get(&key).is_some());
-        let stretched = s.media.get(&key).unwrap();
-        assert!((stretched.secs() - item.take_secs(2.0)).abs() < 0.01);
+        let heard = daw_engine::render_range(&s.project, rate, &s.catalog, |p| s.media.get(p), (0.0, 2.5), 0.0, |_| {});
         let first = item.stretch[1];
-        let loud = (0..stretched.frames()).find(|&f| stretched.frame(f).unwrap()[0].abs() > 0.3).unwrap() as f64 / rate as f64;
-        assert!((loud - first.pos).abs() < 0.01, "first hit plays at {loud}, pinned at {}", first.pos);
+        let loud = heard.as_chunks::<2>().0.iter().position(|f| f[0].abs() > 0.3).unwrap() as f64 / rate as f64;
+        assert!((loud - item.take_to_time(first.pos)).abs() < 0.01, "first hit plays at {loud}, pinned at {}", first.pos);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

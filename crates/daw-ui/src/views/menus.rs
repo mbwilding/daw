@@ -145,6 +145,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("split", if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" })))
             .item(keyed(s, item("clear-selection", "Clear time selection")).enabled(s.selection.is_some()))
             .item(keyed(s, item("delete-selected", "Delete selected item or track")).enabled(s.item.is_some() || has))
+            .item(keyed(s, item("item-properties", "Item properties…")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-rename", "Rename item…")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate", "Duplicate item")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate-pooled", "Duplicate item, pooled")).enabled(s.item.is_some()))
@@ -158,6 +159,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
             .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
+            .submenu_enabled("Item pitch", pitch_menu(s), audio_item)
             .separator()
             .submenu_enabled("Take envelopes", take_envelopes_menu(s.item.and_then(|r| s.item(r))), audio_item)
             .item(item("item-loop", "Loop item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
@@ -475,6 +477,11 @@ pub enum Cmd {
     ItemLoop,
     Explode,
     RenameItem,
+    /// Open the selected item's properties.
+    ItemProperties,
+    /// Move the selected audio items' pitch by this many cents.
+    ItemPitch(i32),
+    ItemPitchReset,
     MacroRemove(String),
     PaletteNew,
     PaletteFolder,
@@ -697,6 +704,12 @@ impl Cmd {
             "item-loop" => Cmd::ItemLoop,
             "explode" => Cmd::Explode,
             "item-rename" => Cmd::RenameItem,
+            "item-properties" => Cmd::ItemProperties,
+            "item-pitch-up" => Cmd::ItemPitch(100),
+            "item-pitch-down" => Cmd::ItemPitch(-100),
+            "item-pitch-up-cent" => Cmd::ItemPitch(1),
+            "item-pitch-down-cent" => Cmd::ItemPitch(-1),
+            "item-pitch-reset" => Cmd::ItemPitchReset,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
             m if m.starts_with("macro:") => Cmd::Macro(m[6..].to_string()),
             "palette-none" => Cmd::Palette(None),
@@ -1115,6 +1128,12 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 s.edit("Show every track", Edit::Batch(edits));
             }
         }
+        Cmd::ItemProperties => match s.item.filter(|&r| s.item(r).is_some()) {
+            Some(r) => s.open_item_props(r),
+            None => s.notice = Some("Select an item to see its properties".into()),
+        },
+        Cmd::ItemPitch(cents) => s.nudge_item_pitch(cents as f64 / 100.0),
+        Cmd::ItemPitchReset => s.reset_item_pitch(),
         Cmd::RenameItem => {
             if let Some(r) = s.item.filter(|&r| s.item(r).is_some()) {
                 return Ran::Ui(Ui::RenameItem(r));
@@ -1347,6 +1366,16 @@ pub fn item_timebase_menu(s: &State) -> PopupMenu {
         std::iter::once(("item-timebase-track".to_string(), format!("Track or project default ({})", track.label()))).chain(Timebase::ALL.map(|t| (format!("item-timebase-{}", t.key()), t.label().to_string()))),
         &item.and_then(|i| i.timebase).map_or("item-timebase-track".to_string(), |t| format!("item-timebase-{}", t.key())),
     )
+}
+
+/// Moving the selected audio items' pitch up or down, as it plays.
+pub fn pitch_menu(s: &State) -> PopupMenu {
+    PopupMenu::new()
+        .item(keyed(s, item("item-pitch-up", "Pitch up a semitone")))
+        .item(keyed(s, item("item-pitch-down", "Pitch down a semitone")))
+        .item(keyed(s, item("item-pitch-up-cent", "Pitch up a cent")))
+        .item(keyed(s, item("item-pitch-down-cent", "Pitch down a cent")))
+        .item(keyed(s, item("item-pitch-reset", "Reset pitch")))
 }
 
 /// The selected item's take envelopes, those it has ticked.

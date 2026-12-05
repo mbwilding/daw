@@ -705,38 +705,14 @@ impl Item {
         (!w.is_identity()).then_some(w)
     }
 
-    /// What the engine plays for this item: the audio file, or its stretched sound, which the
-    /// media pool renders under this name.
-    pub fn audio_key(&self) -> Option<PathBuf> {
-        self.clip_key().map(Cow::into_owned)
-    }
-
-    /// [`Item::audio_key`], borrowed when it's the file itself.
-    pub fn clip_key(&self) -> Option<Cow<'_, Path>> {
-        let path = self.source_key()?;
-        let Some(w) = self.warp() else { return Some(path) };
-        Some(Cow::Owned(PathBuf::from(format!("{}#stretch-{:016x}-{:016x}", path.display(), self.stretch_family(), w.key()))))
-    }
-
-    /// What the media pool decodes for this item before any stretch: the audio file, or the
-    /// channels of it that its channel mode picks.
+    /// What the media pool decodes for this item and the engine plays: the audio file, or the
+    /// channels of it that its channel mode picks. Stretching happens as it plays.
     pub fn source_key(&self) -> Option<Cow<'_, Path>> {
         let path = self.audio_path()?;
         Some(match self.channels.picks() {
             Some(p) => Cow::Owned(channel_key(path, p)),
             None => Cow::Borrowed(path),
         })
-    }
-
-    /// Renders of this item's stretched sound share this, so the last one can play while the
-    /// next renders.
-    pub fn stretch_family(&self) -> u64 {
-        let mut h = crate::stretch::Fnv::default();
-        h.put(self.id.0);
-        if let Some(p) = self.audio_path() {
-            h.bytes(p.as_os_str().as_encoded_bytes());
-        }
-        h.0
     }
 
     /// How long the stretched take is, given its source's length.

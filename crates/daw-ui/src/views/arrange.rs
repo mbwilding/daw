@@ -998,10 +998,9 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             let warp = item.warp();
             let period = item.loop_period(clip.secs());
             let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits));
-            let stretching = item.warp().and(item.audio_key()).and_then(|k| s.media.progress(&k));
             let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
-            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, wave_h), tone, period)).absolute(a, 0.0).size(vw, wave_h))).children(stretching.map(|p| badge("Stretching…", Some(p), a)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, wave_h), tone, period)).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {
@@ -1063,12 +1062,12 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, len_w(s, item.fade_in), w, rows)))
         .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, w - len_w(s, item.fade_out), w, rows)))
         .on_drag(drag_handler(r, DragMode::Move, rows.clone()))
-        .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_double_press(move |s: &mut State| {
             s.item = Some(r);
             if is_midi {
                 s.show_dock(crate::app::Dock::Midi);
             } else {
-                s.start_item_rename(r, tx);
+                s.open_item_props(r);
             }
         })
         .on_secondary_press(move |s: &mut State, at, tx| item_menu(s, r, at, tx))
@@ -1511,6 +1510,7 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .separator()
         .submenu(format!("Rate ({}×)", item.rate), rates)
         .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)
+        .submenu_enabled("Nudge pitch", super::menus::pitch_menu(s), audio)
         .item(PopupItem::new("stretch-preserve", "Preserve pitch when the rate changes").checked(item.preserve_pitch).enabled(audio))
 }
 
@@ -1527,7 +1527,8 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("add-take", browsed.as_ref().and_then(|p| p.file_name()).map_or("Add take from the browser".to_string(), |n| format!("Add {} as a take", n.to_string_lossy()))).enabled(browsed.is_some()))
         .item(PopupItem::new("delete-take", "Delete active take").enabled(item.takes.len() > 1));
     let menu = PopupMenu::new()
-        .item(PopupItem::new("rename", "Rename…    F2"))
+        .item(PopupItem::new("item-properties", "Item properties…    F2"))
+        .item(PopupItem::new("rename", "Rename…"))
         .item(PopupItem::new("edit-inline", "Edit notes in place    E").checked(s.piano.inline == Some(item.id)).enabled(item.notes().is_some()))
         .item(PopupItem::new("split", "Split at edit cursor"))
         .item(PopupItem::new("mute", "Mute").checked(item.muted))

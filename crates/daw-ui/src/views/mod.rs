@@ -29,6 +29,7 @@ pub mod fxview;
 pub mod filter;
 pub mod groups;
 pub mod instances;
+pub mod itemprops;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;
@@ -203,6 +204,7 @@ impl State {
     /// Whether one of the dialogs [`root`] lays over the window is open.
     pub fn dialog_open(&self) -> bool {
         self.metronome_open
+            || self.item_props.is_some()
             || self.io_window.is_some()
             || self.audio_dialog.is_some()
             || self.about.is_some()
@@ -365,6 +367,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if s.metronome_open {
         root = root.child(metronome::view(s));
+    }
+    if let Some(p) = &s.item_props {
+        root = root.child(itemprops::view(s, p));
     }
     if let Some(owner) = s.io_window {
         root = root.child(trackio::view(s, owner));

@@ -196,6 +196,8 @@ pub struct Node {
     pub vca: Vec<VcaLead>,
     /// The pair it plays into its folder or the master from, and the folder's pair it lands on.
     pub parent_chans: (usize, usize),
+    /// Stretchers for its items to borrow as they play, made by the engine.
+    pub voices: Vec<Box<crate::stretch::Voice>>,
 }
 
 /// A VCA lead as its followers hear it.
@@ -899,6 +901,8 @@ impl Graph {
 pub struct Places {
     nodes: HashMap<TrackId, usize>,
     plugins: HashMap<u64, (Option<usize>, usize)>,
+    /// Where each stretched item is among its track's items.
+    items: HashMap<daw_core::ItemId, usize>,
 }
 
 impl Places {
@@ -906,6 +910,11 @@ impl Places {
         let mut p = Places::default();
         for (k, n) in g.nodes.iter().enumerate() {
             p.nodes.entry(n.track).or_insert(k);
+            for (j, r) in n.items.iter().enumerate() {
+                if let Some(l) = &r.live {
+                    p.items.insert(l.item, j);
+                }
+            }
         }
         let chains = g.nodes.iter().enumerate().map(|(k, n)| (Some(k), &n.fx)).chain([(None, &g.master_fx)]);
         for (node, chain) in chains {
@@ -922,6 +931,9 @@ impl Places {
     pub fn link(&self, g: &mut Graph) {
         for n in &mut g.nodes {
             n.prev = self.nodes.get(&n.track).copied();
+            for l in n.items.iter_mut().filter_map(|r| r.live.as_deref_mut()) {
+                l.from = self.items.get(&l.item).copied();
+            }
         }
         for s in g.stages() {
             if let Stage::Plugin { key, from, .. } = s {
@@ -932,7 +944,7 @@ impl Places {
 }
 
 /// An item ready to play: where it sits on the timeline and where it reads its clip, in frames.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Region {
     pub start: i64,
     pub end: i64,
@@ -954,9 +966,22 @@ pub struct Region {
     pub channels: daw_core::ChannelMode,
     /// Plays the clip over again to its end.
     pub looped: bool,
+    /// Stretched or pitch shifted as it plays, along its warp: `offset` then counts along the
+    /// stretched take.
+    pub live: Option<Box<crate::stretch::Live>>,
 }
 
 impl Region {
+    /// The source frames it reads to play timeline frames `a` to `b`.
+    pub fn source_span(&self, a: i64, b: i64) -> (usize, usize) {
+        crate::stretch::source_range(self.live.as_ref().map(|l| &l.map), (self.start, self.offset), (a, b), self.clip.frames())
+    }
+
+    /// Frames before its start that it begins working out its sound.
+    pub fn lead(&self) -> i64 {
+        self.live.as_ref().map_or(0, |l| l.lead())
+    }
+
     /// The left and right gain its take envelopes give at timeline frame `at`.
     pub fn envelope_gains(&self, at: i64) -> [f32; 2] {
         let x = (at - self.start) as f64;
@@ -1152,9 +1177,14 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .enumerate()
                 .filter(|(_, i)| t.plays(i) && i.length > 0.0)
                 .filter_map(|(k, i)| {
-                    let clip = clips(&i.clip_key()?).filter(|c| c.rate as f64 == sample_rate)?;
+                    let clip = clips(&i.source_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = fades[k];
-                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
+                    let (start, offset) = (frames(i.position), frames(i.offset).max(0));
+                    let live = i.warp().map(|w| {
+                        let period = i.looped.then(|| w.pos_at(clip.secs()) * sample_rate);
+                        crate::stretch::Live::new(i.id, w, sample_rate, period, (start, offset), &clip)
+                    });
+                    Some(Region { start, end: frames(i.end()), offset, live, gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
             let mut midi = Vec::new();
@@ -1231,7 +1261,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
