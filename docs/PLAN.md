@@ -413,11 +413,25 @@ FabFilter makes none, so Serum 2's versions and the classic hardware set the ref
 * Phaser: 2 to 24 stages, centre and spacing, feedback polarity, stereo offset and the follower.
 * Status: done. `daw-dsp`'s `sweep` holds one Hermite read modulated delay line for the chorus and flanger and one all-pass chain for the phaser, with a shared LFO and follower. The editors (`views/sweep.rs`) show a voice map, the comb response or the moving notches with an LFO strip under each, all draggable, and the shared header, cards and modulation row. Through zero holds the dry back 10 ms, reported as latency.
 
+### Phase 25: Amp Sim and the block graph
+An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, pedals, cabs and every other effect as blocks in a graph.
+* The chain is a graph. A slot with no inputs hears the one before it; one that lists inputs hears their sum, each with a level. Every slot no later slot hears is summed at the output, and the engine delays shorter paths to line up with the longest. Edits address slots by id, so it all works while collaborating.
+* The FX panel draws the chain as blocks on a grid with cables between them. Dots run along a cable while sound flows, and each block shows its level. Press a cable's plus to put a block on it, drag a block onto a cable to move it, drag an output port onto a block to send there too, and press a port to start a new path. Blocks shrink to a single line when the panel is short.
+* Amp plays any NAM model (`.nam`, v0.7): WaveNet A1 and A2, LSTM, Linear, ConvNet, and slimmable and sequential containers. `daw_dsp::nam` is our own port and matches NAM's renderer to within 2e-5. It has a gate, drive, a tone stack (depth, bass, mid, treble, presence), normalising from the file's loudness, a size dial for slimmable models, and up to 8 knobs that conditioned models hear as extra inputs.
+* Cab makes its own response, with no impulse file: a speaker voicing (resonance, cone breakup, horn), a closed or open back, a mic type, and the mic's position, distance and angle, plus a room mic. The response is made minimum phase and played with no latency. It also plays an IR file.
+* Over MCP, `fx_graph` shows and rewires a chain and loads captures and IRs, and `add_effect` places a block on a cable or a path of its own.
+* Status: in progress. The graph, the Amp, the Cab, the block view and the MCP tools are done.
+
 ## Todo
 
 Kept in the order we mean to do them. Tick an item when it lands, and move anything done into its phase's status.
 
 ### Next
+- [ ] Amp Sim: a capture tool that plays a reamp signal through a hosted plugin or a hardware loop, then trains a NAM WaveNet on it in Rust and writes a standard `.nam`. Sweeping knobs gives a conditioned model, with its knob names stored in the file's metadata.
+- [ ] Amp Sim: resample models made at another rate (most are 48 kHz) when the project runs at 44.1 or 96 kHz.
+- [ ] Amp Sim: rigs, presets of a whole graph, and starter rigs for guitar and bass.
+- [ ] Amp Sim: built-in cab presets voiced against measured speakers.
+- [ ] Block view: change a cable's level without rebuilding the graph, and keep parsed models across rebuilds.
 - [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
 - [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.
 - [ ] Dials that take a note name such as "A4" for any frequency, in every editor.
@@ -425,6 +439,7 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [ ] The phaser's stereo offset is still named Spread beside its stage Spacing; rename it Stereo once a rename is worth the shifted automation names.
 
 ### Left out on purpose
+- Pulling models or settings out of Neural DSP's plugins (or anyone else's) by decompiling them: their licences forbid it and the models are protected. We capture what we own through the capture tool instead, and keep those captures private. Only our own captures, and models whose authors share them, ship as built-ins, under generic names.
 - Counterparts to FabFilter's Twin 3, One, Simplon and Micro: the first two are synths the Synthesiser already goes past, and the other two are cut-down filters the one Filter effect covers.
 - Surround and Dolby Atmos layouts: the engine is stereo.
 - Exact amp and tape models in the saturation: its styles are voiced approximations.
