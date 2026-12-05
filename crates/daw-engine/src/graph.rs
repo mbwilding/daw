@@ -162,6 +162,8 @@ pub struct Node {
     pub out: Option<(u8, u8)>,
     /// The track's effects, each with its slot in the chain.
     pub fx: Vec<(usize, Stage)>,
+    /// How sound runs between them when the chain is drawn as a graph rather than a line.
+    pub flow: Option<Box<crate::flow::Flow>>,
     /// The fader, pan and polarity, for automation to move.
     pub stage: daw_core::strip::Stage,
     pub auto: Vec<Auto>,
@@ -409,7 +411,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs == y.inputs && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -521,7 +523,7 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
     let mut master = 0usize;
     let mut out = vec![0usize; g.nodes.len()];
     for (k, node) in g.nodes.iter_mut().enumerate() {
-        let own: usize = node.fx.iter().map(|(_, s)| latency(s)).sum();
+        let own = chain_latency(&node.fx, node.flow.as_deref_mut(), latency);
         node.latency = own;
         out[k] = arrive[node.slot] + own;
         match node.parent.filter(|&p| p != node.slot) {
@@ -550,7 +552,16 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
         }
         node.latency = out[k];
     }
-    g.latency = master + g.master_fx.iter().map(|(_, s)| latency(s)).sum::<usize>();
+    g.latency = master + chain_latency(&g.master_fx, g.master_flow.as_deref_mut(), latency);
+}
+
+/// The latency through a chain: the sum of its stages', or the slowest path through its graph,
+/// lining the paths up on the way.
+fn chain_latency(fx: &[(usize, Stage)], flow: Option<&mut crate::flow::Flow>, latency: &mut dyn FnMut(&Stage) -> usize) -> usize {
+    match flow {
+        Some(f) => f.align(&fx.iter().map(|(_, s)| latency(s)).collect::<Vec<_>>()),
+        None => fx.iter().map(|(_, s)| latency(s)).sum(),
+    }
 }
 
 /// How many MIDI events a track's plugins can hear in one block.
@@ -887,6 +898,7 @@ pub struct Graph {
     pub monitoring: bool,
     pub armed: bool,
     pub master_fx: Vec<(usize, Stage)>,
+    pub master_flow: Option<Box<crate::flow::Flow>>,
     /// The master's gain to each device output pair, or none where it doesn't play.
     pub master_outs: [Option<[f32; 2]>; OUT_PAIRS],
     pub click: ClickSpec,
@@ -1084,6 +1096,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 (c, t.input.stereo.then_some(c + 1))
             });
             let fx = chain(&t.fx, sample_rate, project.tempo.bpm, clips, plugins);
+            let flow = crate::flow::build(&t.fx, &fx);
             let auto = autos(t, &fx);
             let keys = t
                 .fx
@@ -1121,7 +1134,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -1138,6 +1151,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         carry_controllers(&mut nodes);
     }
     let master_fx = chain(&project.master.fx, sample_rate, project.tempo.bpm, clips, plugins);
+    let master_flow = crate::flow::build(&project.master.fx, &master_fx);
     let mut cells = 0;
     for n in &mut nodes {
         n.cost = cells;
@@ -1166,6 +1180,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         loop_range: ((a * sample_rate).round() as i64, (b * sample_rate).round() as i64),
         loop_whole: whole,
         master_fx,
+        master_flow,
         master_outs: master_outs(&project.master.outputs),
         click: ClickSpec::new(&daw_core::settings::Metronome::default(), sample_rate, clips),
         latency: 0,

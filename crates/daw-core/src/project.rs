@@ -107,11 +107,15 @@ pub struct FxSlot {
     /// there's no sidechain track and it isn't 0.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub key_pair: u8,
+    /// What it hears in a chain drawn as a graph: other slots by id, or the chain's input. With
+    /// none it hears the slot before it. See [`crate::flow`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<crate::flow::Link>,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, instrument: None, key_pair: 0 }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, instrument: None, key_pair: 0, inputs: Vec::new() }
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {

@@ -38,6 +38,7 @@ pub mod edit;
 pub mod example;
 pub mod expression;
 pub mod file;
+pub mod flow;
 pub mod freeze;
 pub mod fx;
 pub mod gather;

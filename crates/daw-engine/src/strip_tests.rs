@@ -152,3 +152,32 @@ fn meters_read_before_the_fader_and_as_rms() {
     assert!(near(rms, [0.5, 0.1]), "a steady level's RMS is the level: {rms:?}");
     assert_eq!(feed.mean_square(0, false), [0.0, 0.0]);
 }
+
+#[test]
+fn a_chain_drawn_as_a_graph_plays_its_paths_side_by_side() {
+    use daw_core::flow::{From, branch, connect};
+    let utility = |db: f32| {
+        let mut b = daw_core::fx::Builtin::new("Utility").unwrap();
+        b.set(0, db);
+        daw_core::FxSlot::builtin(b)
+    };
+    let (mut p, dc) = lopsided();
+    let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+    engine.sync(&p, |_| Some(dc.clone()));
+    engine.play();
+    let dry = frame(&mut proc);
+    let mut sync = |p: &Project, proc: &mut Processor| {
+        engine.sync(p, |_| Some(dc.clone()));
+        frame(proc)
+    };
+    p.tracks[0].fx = vec![utility(-6.0206)];
+    assert!(near(sync(&p, &mut proc), dry.map(|v| v * 0.5)), "a line");
+    branch(&mut p.tracks[0].fx, From::Input, utility(0.0));
+    assert!(near(sync(&p, &mut proc), dry.map(|v| v * 1.5)), "two paths add at the output");
+    p.tracks[0].fx.push(utility(0.0));
+    let last = p.tracks[0].fx.len() - 1;
+    assert!(connect(&mut p.tracks[0].fx, From::Slot(0), last));
+    assert!(near(sync(&p, &mut proc), dry.map(|v| v * 1.5)), "and merge into a slot after them");
+    p.tracks[0].fx[0].bypass = true;
+    assert!(near(sync(&p, &mut proc), dry.map(|v| v * 2.0)), "a bypassed block passes its sound on");
+}

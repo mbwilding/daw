@@ -4,6 +4,7 @@
 mod analyser;
 mod driver;
 pub mod finish;
+mod flow;
 mod graph;
 mod instrument;
 mod midi_out;
