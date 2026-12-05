@@ -24,18 +24,33 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
             }
         }
         if takes(t) {
-            let fades = t.fades_with(crossfade);
-            let mut kept = Vec::with_capacity(t.items.len());
-            for (mut i, (fade_in, fade_out)) in std::mem::take(&mut t.items).into_iter().zip(fades) {
-                let Some(fx) = i.take().filter(|_| t.plays(&i)).map(|k| k.fx.clone()).filter(|fx| !fx.is_empty()) else {
+            let heard: Vec<_> = t
+                .heard(crossfade)
+                .into_iter()
+                .map(|h| {
+                    let mut i = h.item.into_owned();
+                    (i.fade_in, i.fade_out, i.lane) = (h.fades.0, h.fades.1, 0);
+                    i
+                })
+                .collect();
+            t.fixed_lanes = None;
+            let start = extra.len();
+            let mut kept = Vec::with_capacity(heard.len());
+            for i in heard {
+                let Some(fx) = i.take().map(|k| &k.fx).filter(|fx| !fx.is_empty()) else {
                     kept.push(i);
                     continue;
                 };
-                (i.fade_in, i.fade_out, i.lane) = (fade_in, fade_out, 0);
-                let mut c = inside(t, i.id.chain(), "take FX");
-                c.items = vec![i];
-                c.fx = fx;
-                extra.push(c);
+                let id = i.id.chain();
+                match extra[start..].iter_mut().find(|c: &&mut Track| c.id == id) {
+                    Some(c) => c.items.push(i),
+                    None => {
+                        let mut c = inside(t, id, "take FX");
+                        c.fx = fx.clone();
+                        c.items = vec![i];
+                        extra.push(c);
+                    }
+                }
             }
             t.items = kept;
         }

@@ -17,6 +17,7 @@ mod reamp;
 mod record;
 mod render;
 mod stream;
+pub mod stretch;
 #[cfg(test)]
 mod strip_tests;
 
@@ -100,6 +101,8 @@ pub struct Engine {
     /// Each modulated plugin parameter's audio follower, by instance and parameter: its value
     /// and when it was last moved.
     followers: HashMap<(u64, u32), (f64, f64)>,
+    /// Stretchers back from retired graphs, for the next graph's stretched items.
+    spares: stretch::Spares,
 }
 
 struct Built {
@@ -113,7 +116,7 @@ struct Built {
 /// arrives or changes.
 fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
     let at = |p: &Path| clips(p).map_or(0, |c| Arc::as_ptr(&c) as usize);
-    let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.clip_key()).map(|k| at(&k));
+    let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()).map(|k| at(&k));
     let zones = project.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref()).flat_map(|i| i.files()).map(at);
     items.chain(zones).chain(metronome.samples().map(at)).collect()
 }
@@ -168,7 +171,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
     let (live_tx, live_rec) = rtrb::RingBuffer::new(2048);
-    let (out_tx, out_rx) = rtrb::RingBuffer::new(4096);
+    let (out_tx, out_rx) = rtrb::RingBuffer::new(16384);
     let (cc_tx, cc_rx) = rtrb::RingBuffer::new(1024);
     let ports = processor::Ports { commands: rx, garbage: gc_tx, feed: feed_in, taps: taps_tx, watch_taps: watch_tx, other_taps: other_tx, input: mix_rx, midi_in, midi_rec: rec_tx, live_rec: live_tx, midi_out: out_tx };
     let processor = Processor::new(graph, ports, shared.clone(), info.sample_rate as f32);
@@ -217,6 +220,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         renegotiate: HashMap::new(),
         plugins_changed: false,
         followers: HashMap::new(),
+        spares: stretch::Spares::default(),
     };
     Parts { engine, processor, taps, watch_taps, other_taps, analysis_in }
 }
@@ -418,6 +422,10 @@ impl Engine {
         if let Some(sender) = self.midi_out.as_mut() {
             for node in &mut g.nodes {
                 node.out = project.tracks.get(node.slot).and_then(|t| t.midi_out.as_ref()).and_then(|o| Some((sender.port(&o.port)?, o.channel)));
+                if node.out.is_some() && node.fx.iter().any(|(_, s)| matches!(s, graph::Stage::Plugin { .. })) {
+                    node.sent = Vec::with_capacity(graph::EVENTS);
+                    node.sent_sysex = Vec::with_capacity(daw_host::SYSEX);
+                }
             }
         }
         self.shared.monitoring.store(g.monitoring, Ordering::Relaxed);
@@ -426,6 +434,7 @@ impl Engine {
             s.graph(&g);
         }
         self.places.link(&mut g);
+        self.spares.fill(&mut g);
         g.leave_behind(|key| self.renegotiate.contains_key(&key));
         self.places = graph::Places::of(&g);
         let staged = graph::Staged::of(&g, playable.tracks.len());
@@ -483,7 +492,11 @@ impl Engine {
                 break;
             }
         }
-        while self.garbage.pop().is_ok() {}
+        while let Ok(g) = self.garbage.pop() {
+            if let Garbage::Graph(mut g) = g {
+                self.spares.reclaim(&mut g);
+            }
+        }
     }
 
     /// Drop retired graphs, resend anything the queue refused and run hosted plugins' main
@@ -650,6 +663,22 @@ impl Engine {
             }
         }
         any
+    }
+
+    /// Load the plugins in the slots keyed `keys` again from their files on the next sync,
+    /// keeping their settings: what each one has is written into the project first. The
+    /// running ones play on until their replacements reach the audio thread.
+    pub fn reload_plugins(&mut self, project: &mut Project, keys: &[u64]) {
+        let slots = project.tracks.iter_mut().flat_map(|t| t.fx.iter_mut()).chain(project.master.fx.iter_mut());
+        for r in slots.filter_map(|s| s.plugin.as_mut()).filter(|r| keys.contains(&r.instance)) {
+            if let Some(mut p) = self.plugins.remove(&r.instance) {
+                let _ = p.capture(r);
+            }
+            self.stale.remove(&r.instance);
+            self.failed.remove(&r.instance);
+            self.renegotiate.remove(&r.instance);
+        }
+        self.built = None;
     }
 
     pub fn feed(&mut self) -> &Feed {
@@ -1115,6 +1144,21 @@ mod tests {
         assert!((at(&p, 18_000) - 0.5 * std::f32::consts::SQRT_2).abs() < 0.02, "crossfaded, equal power across the overlap");
         p.auto_crossfade = false;
         assert!((at(&p, 18_000) - 1.0).abs() < 0.02, "without, the two play over each other");
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        let mut a = daw_core::Item::audio("a.wav", 0.0, 1.0);
+        a.takes[0].fx.push(utility(-6.0206, 1.0));
+        let mut b = daw_core::Item::audio("a.wav", 0.4, 0.2);
+        b.lane = 1;
+        t.items = vec![a, b];
+        t.fixed_lanes = Some(daw_core::project::FixedLanes { mask: true, ..daw_core::project::FixedLanes::new(2) });
+        p.tracks.push(t);
+        p.assign_item_ids();
+        assert!((at(&p, 9_600) - 0.25).abs() < 1e-3 && (at(&p, 24_000) - 0.5).abs() < 1e-3, "a masked item's take effects play only where it's heard");
+        let i = &mut p.tracks[0].items[0];
+        i.preserve_pitch = false;
+        i.set_rate(0.5);
+        assert!((at(&p, 9_600) - 0.25).abs() < 0.01, "and through the live stretcher");
     }
 
     #[test]
@@ -2060,6 +2104,33 @@ mod stream_tests {
         let sent: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();
         let at = |clock: i64, message: [u8; 3]| midi_out::OutMidi { port: 1, clock, message };
         assert_eq!(sent, vec![at(1000 + 24_000, [0x92, 60, 100]), at(1000 + 48_000, [0xB2, 123, 0]), at(1000 + 48_000, [0xB2, 64, 0])]);
+    }
+
+    #[test]
+    fn midi_out_plays_what_a_js_effect_sends_sysex_included() {
+        let dir = std::env::temp_dir().join("daw-engine-tests").join(format!("js-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("syx");
+        std::fs::write(&path, "desc:SysEx\n@block\nwhile (midirecv(o, a, b, c)) (midisend(o, a, b, c); (a & 0xF0) == 0x90 ? (100[0] = 0x43; 100[1] = b; midisend_buf(o, 100, 2)));\n").unwrap();
+        let info = daw_host::describe(daw_host::Format::Js, &path).unwrap().remove(0);
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "Synth".into(), channel: 0 });
+        t.items.push(daw_core::Item::midi(0.0, 4.0, vec![daw_core::Note { start: 0.5, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false }]));
+        t.fx.push(daw_core::FxSlot::plugin(&info.name, daw_core::PluginFormat::Js, info.reference()));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.set_catalog(daw_host::Catalog { plugins: vec![info], ..Default::default() });
+        engine.midi_out = Some(midi_out::Sender::fake(vec!["Synth".into()]));
+        let mut ring = engine.midi_out_ring.take().unwrap();
+        engine.sync(&p, |_| None);
+        engine.play();
+        run(&mut proc, 48_000);
+        let sent: Vec<_> = std::iter::from_fn(|| ring.pop().ok()).collect();
+        let on = sent.iter().position(|e| e.message == [0x90, 60, 100]).expect("the note passes through the effect");
+        assert_eq!(sent[on + 1].message, [0xF0, 4, 0], "then a SysEx head with its length");
+        assert_eq!((sent[on + 2].message, sent[on + 3].message[0]), ([0xF0, 0x43, 60], 0xF7), "and its bytes, F0 and F7 added");
+        assert!(sent.iter().all(|e| e.clock == sent[on].clock || e.message[0] != 0x90), "sent once, not again from the notes");
     }
 
     #[test]

@@ -59,13 +59,23 @@ impl State {
         }
     }
 
+    /// Whether a panel has a tab: the console only in debug builds, the code editor only while
+    /// a file is open in it.
+    pub fn panel_offered(&self, p: Panel) -> bool {
+        match p {
+            Panel::Console => cfg!(debug_assertions),
+            Panel::Code => !self.code.docs.is_empty(),
+            _ => true,
+        }
+    }
+
     /// The panels docked under the arrange view, in tab order.
     pub fn docked_panels(&self) -> Vec<Panel> {
         self.docked().collect()
     }
 
     fn docked(&self) -> impl Iterator<Item = Panel> + '_ {
-        Panel::ALL.into_iter().filter(|p| (*p != Panel::Console || cfg!(debug_assertions)) && !self.is_floating(*p))
+        Panel::ALL.into_iter().filter(|p| self.panel_offered(*p) && !self.is_floating(*p))
     }
 
     /// Give `p` a window of its own, or bring its window forward.
@@ -210,7 +220,7 @@ impl State {
             }
         }
         for p in &layout.floating {
-            if *p != Panel::Console || cfg!(debug_assertions) {
+            if self.panel_offered(*p) {
                 self.float_panel(*p, tx.as_deref_mut());
             }
         }
@@ -270,10 +280,10 @@ fn place(h: &WindowHandle, f: &Frame) {
 /// functions, so each panel gets its own.
 macro_rules! per_panel {
     ($p:expr, $f:ident) => {
-        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>, $f::<8>, $f::<9>, $f::<10>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
+        [$f::<0>, $f::<1>, $f::<2>, $f::<3>, $f::<4>, $f::<5>, $f::<6>, $f::<7>, $f::<8>, $f::<9>, $f::<10>, $f::<11>][Panel::ALL.iter().position(|q| *q == $p).expect("every panel is in ALL")]
     };
 }
-const _: () = assert!(Panel::ALL.len() == 11, "per_panel names a function for each panel");
+const _: () = assert!(Panel::ALL.len() == 12, "per_panel names a function for each panel");
 
 fn view_at<const K: usize>(s: &State, cx: &mut Cx<State>) -> El {
     window_view(s, cx, Panel::ALL[K])
@@ -346,7 +356,7 @@ pub fn window_view(s: &State, cx: &mut Cx<State>, p: Panel) -> El {
 pub fn float_menu(s: &State) -> rune_ui::PopupMenu {
     Panel::ALL
         .into_iter()
-        .filter(|p| *p != Panel::Console || cfg!(debug_assertions))
+        .filter(|p| s.panel_offered(*p))
         .fold(rune_ui::PopupMenu::new(), |m, p| m.item(rune_ui::PopupItem::new(format!("float-{}", p.id()), p.name()).checked(s.is_floating(p))))
 }
 

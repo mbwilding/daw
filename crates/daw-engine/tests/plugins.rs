@@ -368,3 +368,38 @@ fn a_js_effect_follows_the_tempo_and_passes_its_midi_down_the_chain() {
     assert_eq!(at(0.1)[0], 0.0);
     assert!((at(1.2)[0] - 0.072 * gains[0]).abs() < 1e-4, "the second hears the first's note an octave up: {:?}", at(1.2));
 }
+
+#[test]
+fn a_js_effect_hears_sysex_from_the_one_before_and_the_timeline_across_a_tempo_change() {
+    let dir = std::env::temp_dir().join("daw-engine-tests").join(format!("js-syx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let send = dir.join("send");
+    std::fs::write(&send, "desc:Send SysEx\n@block\nwhile (midirecv(o, a, b, c)) ((a & 0xF0) == 0x90 ? (100[0] = 0x7D; 100[1] = b; 100[2] = 0x55; midisend_buf(o, 100, 3)));\n").unwrap();
+    let hear = dir.join("hear");
+    std::fs::write(&hear, "desc:Hear SysEx\n@block\nwhile ((n = midirecv_buf(o, 200, 64)) > 0) (200[0] == 0xF0 && 200[n - 1] == 0xF7 ? (got = 200[2]; len = n));\n@sample\nspl0 = got / 1000;\nspl1 = len / 100;\n").unwrap();
+    let pos = dir.join("pos");
+    std::fs::write(&pos, "desc:Position\n@sample\nspl0 = play_position / 10;\nspl1 = beat_position / 10;\n").unwrap();
+    let infos: Vec<_> = [&send, &hear, &pos].iter().map(|p| daw_host::describe(Format::Js, p).unwrap().remove(0)).collect();
+    let catalog = Catalog { plugins: infos.clone(), ..Default::default() };
+    let gains = daw_core::mix::pan_gains(0.0);
+    let at = |out: &[f32], secs: f64| [out[(secs * 48_000.0) as usize * 2] / gains[0], out[(secs * 48_000.0) as usize * 2 + 1] / gains[1]];
+
+    let mut project = Project { metronome: false, ..Default::default() };
+    let mut t = project.new_track();
+    t.items.push(Item::midi(0.0, 2.0, vec![daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0, muted: false }]));
+    t.fx.push(FxSlot::plugin(&infos[0].name, PluginFormat::Js, infos[0].reference()));
+    t.fx.push(FxSlot::plugin(&infos[1].name, PluginFormat::Js, infos[1].reference()));
+    project.tracks.push(t);
+    let heard = at(&daw_engine::render(&project, 48_000, &catalog, |_| None, |_| {}), 1.2);
+    assert!((heard[0] - 0.06).abs() < 1e-4 && (heard[1] - 0.05).abs() < 1e-4, "the second hears F0 7D 3C 55 F7 from the first: {heard:?}");
+
+    let mut project = Project { metronome: false, tempo: daw_core::Tempo::new(120.0, 4, 4), ..Default::default() };
+    project.tempo.set_points(vec![Point { shape: daw_core::Shape::Square, ..Point::new(0.0, 120.0) }, Point::new(4.0, 60.0)]);
+    let mut t = project.new_track();
+    t.items.push(Item::midi(0.0, 4.0, Vec::new()));
+    t.fx.push(FxSlot::plugin(&infos[2].name, PluginFormat::Js, infos[2].reference()));
+    project.tracks.push(t);
+    let [secs, beats] = at(&daw_engine::render(&project, 48_000, &catalog, |_| None, |_| {}), 3.0);
+    assert!((secs - 0.3).abs() < 0.002, "play_position is the transport's seconds: {secs}");
+    assert!((beats - 0.5).abs() < 0.002, "beat_position follows the tempo map, two beats a second and then one: {beats}");
+}

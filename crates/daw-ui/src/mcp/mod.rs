@@ -157,9 +157,9 @@ fn asks_for_headless(line: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(line).is_ok_and(|m| m["method"] == "tools/call" && m["params"]["name"] == "headless")
 }
 
-/// Keep stdout for MCP alone: anything else printing to it, such as a plugin, goes to stderr.
+/// Keep stdout for the protocol alone (MCP or LSP): anything else printing to it, such as a plugin, goes to stderr.
 #[cfg(windows)]
-fn protocol_out() -> std::fs::File {
+pub(crate) fn protocol_out() -> std::fs::File {
     use std::os::windows::io::{FromRawHandle, RawHandle};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
     unsafe {
@@ -170,7 +170,7 @@ fn protocol_out() -> std::fs::File {
 }
 
 #[cfg(unix)]
-fn protocol_out() -> std::fs::File {
+pub(crate) fn protocol_out() -> std::fs::File {
     use std::os::fd::FromRawFd;
     unsafe {
         let out = libc::dup(1);
@@ -433,7 +433,7 @@ mod tests {
         let mut s = State::new();
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
         let id = s.project.tracks[0].id.0;
-        let tempo = json!({ "bpm": 100.0, "num": 4, "den": 4, "shape": "linear", "changes": [{ "at": 8.0, "value": 140.0 }], "signatures": [{ "bar": 2, "num": 7, "den": 8 }] });
+        let tempo = json!({ "bpm": 100.0, "num": 4, "den": 4, "shape": "linear", "changes": [{ "at": 8.0, "value": 140.0 }], "signatures": [{ "at": 8.0, "num": 7, "den": 8 }] });
         let (err, text) = call(&mut s, "edit", json!({ "edit": { "SetTempo": { "tempo": tempo } } }));
         assert!(!err, "{text}");
         assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "Compressor" })).0);
@@ -527,14 +527,10 @@ mod tests {
         let item = s.project.tracks[0].items[0].clone();
         let on_grid = |t: f64| (crate::views::arrange::grid_snap(&s, t) - t).abs() < 1e-9;
         assert!(item.stretch[1..4].iter().all(|m| on_grid(item.take_to_time(m.pos))), "{:?}", item.stretch);
-        let key = item.audio_key().unwrap();
-        assert_ne!(key, wav);
-        wait(&mut s, &|s| s.media.get(&key).is_some());
-        let stretched = s.media.get(&key).unwrap();
-        assert!((stretched.secs() - item.take_secs(2.0)).abs() < 0.01);
+        let heard = daw_engine::render_range(&s.project, rate, &s.catalog, |p| s.media.get(p), (0.0, 2.5), 0.0, |_| {});
         let first = item.stretch[1];
-        let loud = (0..stretched.frames()).find(|&f| stretched.frame(f).unwrap()[0].abs() > 0.3).unwrap() as f64 / rate as f64;
-        assert!((loud - first.pos).abs() < 0.01, "first hit plays at {loud}, pinned at {}", first.pos);
+        let loud = heard.as_chunks::<2>().0.iter().position(|f| f[0].abs() > 0.3).unwrap() as f64 / rate as f64;
+        assert!((loud - item.take_to_time(first.pos)).abs() < 0.01, "first hit plays at {loud}, pinned at {}", first.pos);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -863,6 +859,34 @@ mod tests {
         let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "remove", "slot": 0 }));
         assert!(!err, "{text}");
         assert!(matches!(s.chain(Some(daw_core::TrackId(id)))[0].builtin, Some(daw_core::fx::Builtin::Amp(_))), "the amp now hears the input");
+    }
+
+    #[test]
+    fn pin_connectors_and_cable_channels_are_set_over_mcp() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id.0;
+        for kind in ["Utility", "EQ"] {
+            call(&mut s, "add_effect", json!({ "track": id, "kind": kind }));
+        }
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "pins", "slot": 0, "ins": [[2], [1]] }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["slots"][0]["pins"]["ins"], json!([[2], [1]]), "{text}");
+        assert_eq!(v["channels"], 2);
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "channels", "from": 0, "to": 1, "chans": [[1, 2], []] }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["slots"][1]["inputs"][0]["chans"], json!([[1, 2]]), "the cable sums both into channel 1: {text}");
+        assert_eq!(v["plain"], false);
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "channels", "from": 1, "chans": [[2], [1]] }));
+        assert!(!err, "{text}");
+        assert!(s.chain(Some(daw_core::TrackId(id)))[1].out_chans.is_some(), "the output can be mapped too");
+        let (err, _) = call(&mut s, "fx_graph", json!({ "track": id, "action": "channels", "from": 1, "to": 0, "chans": [[1]] }));
+        assert!(err, "a cable that isn't there can't carry channels");
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "pins", "slot": 0 }));
+        assert!(!err, "{text}");
+        assert_eq!(s.chain(Some(daw_core::TrackId(id)))[0].pins, None, "neither map clears the pin connector");
     }
 
     #[test]

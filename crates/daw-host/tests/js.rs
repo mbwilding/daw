@@ -120,6 +120,34 @@ spl2 = 1;
 }
 
 #[test]
+fn its_drawing_sees_the_running_effect_and_moves_its_sliders() {
+    let dir = std::env::temp_dir().join("daw-host-tests").join(format!("js-gfx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("meter");
+    std::fs::write(&path, "desc:Meter\nslider1:0<0,1,0.01>Mix\n@init\nbuf = 1000;\n@block\nbuf[3] = 0.5;\nseen = slider1;\n@gfx 40 10\ngfx_set(1, 1, 1);\ngfx_rect(0, 0, buf[3] * gfx_w, gfx_h);\nmouse_cap & 1 ? (slider1 = mouse_x / gfx_w; sliderchange(slider1));\n").unwrap();
+    let info = daw_host::describe(Format::Js, &path).unwrap().pop().unwrap();
+    let mut p = daw_host::load(&info).unwrap();
+    let mut run = p.activate(48000.0, 64, 2).unwrap();
+    let mut buf = vec![0.0f32; 128];
+    let mut rgba = Vec::new();
+    let g = p.gfx().expect("it draws");
+    assert_eq!((g.size(), g.hz()), ((40, 10), 30));
+    g.frame(40, 10, &daw_host::GfxInput::default(), &mut rgba);
+    assert_eq!(rgba.len(), 40 * 10 * 4);
+    assert_eq!(rgba[..4], [0, 0, 0, 255], "nothing from the audio side yet");
+    for _ in 0..20 {
+        assert_no_alloc::assert_no_alloc(|| run.process(&mut buf, &[]));
+        p.gfx().unwrap().frame(40, 10, &daw_host::GfxInput::default(), &mut rgba);
+    }
+    assert_eq!((rgba[19 * 4], rgba[20 * 4]), (255, 0), "half the width, from memory the audio thread wrote");
+    p.gfx().unwrap().frame(40, 10, &daw_host::GfxInput { x: 30.0, y: 5.0, cap: daw_host::mouse_cap::LEFT, ..Default::default() }, &mut rgba);
+    p.idle();
+    assert_eq!(p.values()[0], 0.75, "a slider the drawing moves is the plugin's parameter");
+    assert_no_alloc::assert_no_alloc(|| run.process(&mut buf, &[]));
+    run.stop();
+}
+
+#[test]
 fn a_broken_effect_says_where() {
     let dir = std::env::temp_dir().join("daw-host-tests").join(format!("js-broken-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

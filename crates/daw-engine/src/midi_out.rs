@@ -15,6 +15,32 @@ pub struct OutMidi {
     pub message: [u8; 3],
 }
 
+/// Queue a SysEx message for output `port`: a head with status `F0` and the byte count, then
+/// the bytes three to an entry, all made visible at once. Dropped whole when there's no room.
+/// Never allocates.
+pub fn push_sysex(ring: &mut rtrb::Producer<OutMidi>, port: u8, clock: i64, bytes: &[u8]) {
+    let len = bytes.len().min(u16::MAX as usize);
+    let Ok(chunk) = ring.write_chunk_uninit(1 + len.div_ceil(3)) else { return };
+    let head = OutMidi { port, clock, message: [0xF0, len as u8, (len >> 8) as u8] };
+    let body = bytes[..len].chunks(3).map(|c| OutMidi { port, clock, message: [c[0], c.get(1).copied().unwrap_or(0), c.get(2).copied().unwrap_or(0)] });
+    chunk.fill_from_iter(std::iter::once(head).chain(body));
+}
+
+/// Take the next message from the ring with the bytes to send: a SysEx one gathered whole.
+fn pop(ring: &mut rtrb::Consumer<OutMidi>) -> Option<(OutMidi, Vec<u8>)> {
+    let e = ring.pop().ok()?;
+    if e.message[0] != 0xF0 {
+        return Some((e, e.message.to_vec()));
+    }
+    let len = e.message[1] as usize | (e.message[2] as usize) << 8;
+    let mut bytes = Vec::with_capacity(len);
+    while bytes.len() < len {
+        let Ok(c) = ring.pop() else { break };
+        bytes.extend_from_slice(&c.message[..(len - bytes.len()).min(3)]);
+    }
+    Some((e, bytes))
+}
+
 pub struct Sender {
     ports: mpsc::Sender<(u8, midir::MidiOutputConnection)>,
     names: Vec<String>,
@@ -33,7 +59,7 @@ impl Sender {
             .name("midi-out".into())
             .spawn(move || {
                 let mut conns: Vec<Option<midir::MidiOutputConnection>> = Vec::new();
-                let mut pending: Vec<OutMidi> = Vec::with_capacity(1024);
+                let mut pending: Vec<(OutMidi, Vec<u8>)> = Vec::with_capacity(1024);
                 while !shared.stop.load(Ordering::Relaxed) {
                     while let Ok((i, c)) = rx.try_recv() {
                         let i = i as usize;
@@ -42,19 +68,19 @@ impl Sender {
                         }
                         conns[i] = Some(c);
                     }
-                    while let Ok(e) = ring.pop() {
+                    while let Some(e) = pop(&mut ring) {
                         pending.push(e);
                     }
                     if !pending.is_empty() {
                         let now = shared.epoch.elapsed().as_nanos() as i64;
                         let anchor = shared.out_anchor.get();
-                        pending.retain(|e| {
+                        pending.retain(|(e, bytes)| {
                             let due = anchor.map_or(now, |(clock, wall)| wall as i64 + ((e.clock - clock) as f64 * 1e9 / rate) as i64);
                             if due > now + 500_000 {
                                 return true;
                             }
                             if let Some(Some(c)) = conns.get_mut(e.port as usize) {
-                                let _ = c.send(&e.message);
+                                let _ = c.send(bytes);
                             }
                             false
                         });

@@ -49,6 +49,8 @@ pub struct State {
     pub fx_focus: Option<usize>,
     /// Where the next block added to the chain goes, set by pressing a cable or a block's output.
     pub fx_place: Option<crate::views::blocks::Place>,
+    /// The pin connector or cable whose channels show under the blocks.
+    pub routing: Option<crate::views::pins::Routing>,
     /// The chain being kept as a rig, and the name typed for it.
     pub rig_naming: Option<(Option<TrackId>, rune_ui::TextEdit)>,
     /// A capture being recorded and trained, and the one being set up.
@@ -167,6 +169,10 @@ pub struct State {
     pub picked_items: Vec<daw_core::ItemId>,
     /// The item pressed last wasn't picked before, so its press picked it.
     pub item_fresh: bool,
+    /// Razor edit areas: this person's own, never sent.
+    pub razor: Vec<daw_core::razor::Area>,
+    /// The razor area being drawn or dragged.
+    pub razor_drag: Option<crate::razor::RazorDrag>,
     /// Where each selected track's fader or pan started, while one of them is being moved.
     pub mix_from: Vec<(TrackId, f32, bool)>,
     pub renaming: Option<TrackId>,
@@ -319,6 +325,8 @@ pub struct State {
     pub audio_dialog: Option<views::audio::AudioDialog>,
     /// The metronome's settings show under its toolbar button.
     pub metronome_open: bool,
+    /// The item properties window, while open.
+    pub item_props: Option<views::itemprops::ItemProps>,
     /// The routing window, open for a track or the master with `None`.
     pub io_window: Option<Option<daw_core::TrackId>>,
     /// Help > About, open at this part.
@@ -336,6 +344,10 @@ pub struct State {
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
     pub plugin_scan_quiet: bool,
     pub plugin_panel: Option<views::fx::PluginPanel>,
+    /// The focused JS effect's own drawing.
+    pub js_gfx: views::jsgfx::JsGfx,
+    /// The JS effect files open in the code editor.
+    pub code: crate::code::Code,
     /// Requests from MCP clients, while the window listens for them.
     pub mcp: Option<crate::mcp::Inbox>,
     pinch_hooked: bool,
@@ -488,6 +500,7 @@ impl State {
             fx_extra: None,
             fx_focus: Some(0),
             fx_place: None,
+            routing: None,
             rig_naming: None,
             capture: None,
             capture_setup: None,
@@ -511,6 +524,8 @@ impl State {
             picked: Default::default(),
             picked_items: Vec::new(),
             item_fresh: false,
+            razor: Vec::new(),
+            razor_drag: None,
             mix_from: Vec::new(),
             midi_draw: None,
             context_at: None,
@@ -657,6 +672,7 @@ impl State {
             settings_loaded: false,
             audio_dialog: None,
             metronome_open: false,
+            item_props: None,
             io_window: None,
             about: None,
             recovery: None,
@@ -669,6 +685,8 @@ impl State {
             plugin_scan: None,
             plugin_scan_quiet: false,
             plugin_panel: None,
+            js_gfx: Default::default(),
+            code: Default::default(),
             mcp: None,
             pinch_hooked: false,
             shown_theme: None,
@@ -709,21 +727,10 @@ impl State {
         for key in view.tracks.iter().flat_map(|t| &t.items).filter(|i| i.channels.picks().is_some()).filter_map(daw_core::Item::source_key) {
             self.media.request(&key);
         }
-        let mut families = std::collections::HashMap::new();
-        for item in self.project.tracks.iter().flat_map(|t| &t.items) {
-            let Some(warp) = item.warp() else { continue };
-            let (Some(source), Some(key)) = (item.source_key().and_then(|p| self.media.get(&p)), item.audio_key()) else { continue };
-            let family = item.stretch_family();
-            self.media.request_stretch(&key, family, source, warp);
-            families.insert(key, family);
-        }
         if let Some(e) = self.engine.as_mut() {
             e.set_metronome(&self.settings.metronome);
             let media = &self.media;
-            e.sync(&view, |p| match families.get(p) {
-                Some(&f) => media.get_or_previous(p, f),
-                None => media.get(p),
-            });
+            e.sync(&view, |p| media.get(p));
         }
         self.follow_tempo();
     }
@@ -1386,6 +1393,8 @@ impl State {
         self.renaming_source = None;
         self.item = None;
         self.item_drag = None;
+        self.razor.clear();
+        self.razor_drag = None;
         self.selection = None;
         self.marker_drag = None;
         self.subprojects.clear();
@@ -1679,7 +1688,10 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
         tx.animated();
     }
     let asked = crate::mcp::answer(s, tx);
-    let rebuild = tick(s, t) | asked | midi;
+    let rebuild = tick(s, t) | asked | midi | s.js_gfx_poll(t, Some(tx));
+    if let Some(due) = s.js_gfx.due() {
+        tx.wake_at(due);
+    }
     if before != (s.notice.is_some(), s.notice_id, s.notice_running) {
         tx.animated();
     }
@@ -1694,7 +1706,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -1877,6 +1889,10 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
 /// take it as a press. Text fields keep it for typing. Tab is kept for a binding of its own,
 /// except in a dialog, where it walks the dialog's controls.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if e.is_command('s') && !e.mods.shift && !e.mods.alt && s.code_owns_save() {
+        s.save_code();
+        return true;
+    }
     if s.capture_key(e) || s.actions_key(e, tx) || s.custom_key(e) {
         return true;
     }
@@ -1912,6 +1928,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     match &e.key {
         Key::Escape if s.fx_full => views::menus::pick(s, "fx-full", tx),
+        Key::Escape if !s.razor.is_empty() => s.razor.clear(),
         Key::Escape if s.selection.is_some() => s.selection = None,
         _ => return false,
     }
@@ -2526,7 +2543,7 @@ pub fn run(options: Options) {
                     daw_core::Point::new(48.0, 90.0).shaped(daw_core::Shape::Slow),
                     daw_core::Point::new(64.0, 128.0).shaped(daw_core::Shape::Square),
                 ]);
-                t.signatures.push(daw_core::Signature { bar: 20, num: 7, den: 8 });
+                t.set_signature(t.qn_at_bar(20.0), Some((7, 8)));
                 s.edit("Tempo", daw_core::Edit::SetTempo { tempo: Box::new(t), retime: true });
             }),
             ("automation", |s| {
@@ -2948,8 +2965,34 @@ pub fn run(options: Options) {
                     editor_open: false,
                     keyed: true,
                     extra_pairs: 7,
+                    gfx: None,
                     values: Vec::new(),
                     params: params.iter().enumerate().map(|(index, &(name, text, value))| crate::views::fx::PanelParam { index, name: name.into(), text: text.into(), value, default: 0.5 }).collect(),
+                });
+            }),
+            ("fx-js", |s| {
+                fx_scene(s);
+                let id = s.project.tracks[1].id;
+                let r = daw_core::PluginRef::new("analysis/gfxanalyzer", "", None);
+                let key = r.instance;
+                s.change_chain(Some(id), "FX", Gesture::Step, |fx| fx.push(daw_core::FxSlot::plugin("gfxanalyzer", daw_core::PluginFormat::Js, r)));
+                s.fx_focus = Some(3);
+                let (w, h) = (480u32, 300u32);
+                let rgba = (0..w * h).flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    let peak = 260.0 - 200.0 * (-((x as f32 - 140.0) / 60.0).powi(2)).exp() + x as f32 * 0.1;
+                    if (y as f32 - peak).abs() < 1.5 { [230, 220, 60, 255] } else if y as f32 > peak { [50, 48, 16, 255] } else if x % 48 == 0 || y % 30 == 0 { [60, 60, 60, 255] } else { [0, 0, 0, 255] }
+                });
+                s.js_gfx.show_still(key, (w, h), rgba.collect());
+                s.plugin_panel = Some(crate::views::fx::PluginPanel {
+                    key,
+                    has_editor: false,
+                    editor_open: false,
+                    keyed: false,
+                    extra_pairs: 0,
+                    gfx: Some((w, h)),
+                    values: Vec::new(),
+                    params: [("Floor", "-120.0", 0.0), ("Smoothing", "0", 0.0), ("FFT size", "1024", 0.4)].iter().enumerate().map(|(index, &(name, text, value))| crate::views::fx::PanelParam { index, name: name.into(), text: text.into(), value, default: 0.5 }).collect(),
                 });
             }),
             ("sidechain", |s| {

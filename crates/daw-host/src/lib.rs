@@ -23,7 +23,7 @@ mod vst3;
 #[cfg(all(feature = "au", target_os = "macos"))]
 mod au;
 
-pub use audio::{Event, Key, MAX_WIDTH, Processor, Transport};
+pub use audio::{Event, Key, MAX_WIDTH, Processor, SYSEX, Transport, sysex_at};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, set_dark};
@@ -173,6 +173,32 @@ pub(crate) trait Driver {
     fn process_id(&self) -> Option<u32> {
         None
     }
+    /// What the plugin draws itself, in the app's own window.
+    #[cfg(feature = "js")]
+    fn gfx(&mut self) -> Option<&mut dyn Gfx> {
+        None
+    }
+}
+
+#[cfg(feature = "js")]
+pub use daw_jsfx::gfx::{Input as GfxInput, MenuItem, cap as mouse_cap, key as key_code};
+
+/// A plugin that draws into the app's window, as a JS effect's `@gfx` does.
+#[cfg(feature = "js")]
+pub trait Gfx {
+    /// The size to draw it at: what it asks for, or 480 by 300 where it names none.
+    fn size(&self) -> (u32, u32);
+    /// How many frames a second it wants.
+    fn hz(&self) -> u32;
+    /// Draw a frame `w` by `h` with what the user did since the last, into `out` as opaque
+    /// RGBA.
+    fn frame(&mut self, w: u32, h: u32, input: &GfxInput, out: &mut Vec<u8>);
+    /// The menu it asked for, waiting for an answer.
+    fn menu(&self) -> Option<Vec<MenuItem>>;
+    /// Answer the menu with an item's id, or 0 for none.
+    fn choose(&mut self, id: usize);
+    /// The pointer it asked for, 0 for the usual one.
+    fn cursor(&self) -> i32;
 }
 
 /// A plugin window that another process opens and closes.

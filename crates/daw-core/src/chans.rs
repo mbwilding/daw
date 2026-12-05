@@ -39,6 +39,107 @@ impl Chans {
     }
 }
 
+const CH: usize = MAX_CHANNELS as usize;
+
+/// Which channels feed which, for up to [`MAX_CHANNELS`]: for each channel fed (or each pin),
+/// the channels feeding it (or that it feeds) as bits, channel 1 being bit 0. Saved as lists
+/// of channel numbers from 1, leaving out the empty ones at the end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ChanMap(pub [u16; CH]);
+
+impl ChanMap {
+    /// Each of the first `n` channels to itself.
+    pub fn straight(n: usize) -> ChanMap {
+        ChanMap(std::array::from_fn(|i| if i < n { 1 << i } else { 0 }))
+    }
+
+    /// The bits of entry `i`, none past the last.
+    pub fn get(&self, i: usize) -> u16 {
+        self.0.get(i).copied().unwrap_or(0)
+    }
+
+    /// Turn bit `bit` of entry `i` on or off.
+    pub fn set(&mut self, i: usize, bit: usize, on: bool) {
+        if let (Some(e), true) = (self.0.get_mut(i), bit < CH) {
+            if on {
+                *e |= 1 << bit;
+            } else {
+                *e &= !(1 << bit);
+            }
+        }
+    }
+
+    /// Map `this` after `first`, both read as each channel fed from the channels feeding it:
+    /// what feeds each of `this`'s channels through `first`. `None` is each to itself.
+    pub fn after(this: Option<ChanMap>, first: Option<ChanMap>) -> Option<ChanMap> {
+        match (this, first) {
+            (a, None) => a,
+            (None, b) => b,
+            (Some(a), Some(b)) => Some(ChanMap(a.0.map(|m| (0..CH).filter(|c| m & (1 << c) != 0).fold(0, |acc, c| acc | b.0[c])))),
+        }
+    }
+
+    /// The same routes read the other way: for each channel, the channels it feeds.
+    pub fn flipped(&self) -> ChanMap {
+        ChanMap(std::array::from_fn(|c| (0..CH).filter(|&d| self.0[d] & (1 << c) != 0).fold(0, |acc, d| acc | (1 << d))))
+    }
+}
+
+impl Serialize for ChanMap {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let len = self.0.iter().rposition(|m| *m != 0).map_or(0, |i| i + 1);
+        let lists: Vec<Vec<u8>> = self.0[..len].iter().map(|m| (0..MAX_CHANNELS).filter(|c| m & (1 << c) != 0).map(|c| c + 1).collect()).collect();
+        lists.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ChanMap {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let lists = Vec::<Vec<u8>>::deserialize(d)?;
+        let mut m = ChanMap::default();
+        for (i, list) in lists.iter().enumerate().take(CH) {
+            for &c in list.iter().filter(|&&c| (1..=MAX_CHANNELS).contains(&c)) {
+                m.set(i, c as usize - 1, true);
+            }
+        }
+        Ok(m)
+    }
+}
+
+impl schemars::JsonSchema for ChanMap {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ChanMap".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "array",
+            "maxItems": CH,
+            "items": { "type": "array", "items": { "type": "integer", "minimum": 1, "maximum": CH } },
+            "description": "One list per channel (or pin): the channel numbers, from 1, it hears or plays to. Empty lists at the end can be left out."
+        })
+    }
+}
+
+/// An effect's pin connector, as Reaper's: which of the channels it sits on feed each of its
+/// input pins, and which channels each output pin plays to. A channel no output pin plays to
+/// passes it by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Pins {
+    /// For each input pin, the channels summed into it.
+    pub ins: ChanMap,
+    /// For each output pin, the channels it plays to.
+    pub outs: ChanMap,
+}
+
+impl Pins {
+    /// Each of `ins` input pins hearing its own channel and each of `outs` output pins playing
+    /// to its own, as an effect sits with no pin connector.
+    pub fn straight(ins: usize, outs: usize) -> Pins {
+        Pins { ins: ChanMap::straight(ins), outs: ChanMap::straight(outs) }
+    }
+}
+
 /// A pair's channels, as "3/4".
 pub fn pair_label(pair: u8) -> String {
     format!("{}/{}", pair as u16 * 2 + 1, pair as u16 * 2 + 2)
@@ -78,5 +179,22 @@ mod tests {
         assert_eq!(Chans { from: 0, to: 1 }.tag().as_deref(), Some("3/4"));
         assert_eq!(Chans { from: 1, to: 0 }.tag().as_deref(), Some("3/4→1/2"));
         assert_eq!(Chans::default().tag(), None);
+    }
+
+    #[test]
+    fn channel_maps_compose_flip_and_read_as_channel_lists() {
+        let mut swap = ChanMap::default();
+        swap.set(0, 1, true);
+        swap.set(1, 0, true);
+        let mut sum = ChanMap::default();
+        sum.set(0, 0, true);
+        sum.set(0, 1, true);
+        assert_eq!(ChanMap::after(Some(swap), Some(swap)), Some(ChanMap::straight(2)), "two swaps undo each other");
+        assert_eq!(ChanMap::after(Some(sum), Some(swap)).map(|m| m.get(0)), Some(0b11));
+        assert_eq!(ChanMap::after(None, Some(swap)), Some(swap));
+        assert_eq!(sum.flipped().get(1), 0b01, "channel 2 feeds channel 1");
+        let text = serde_json::to_string(&sum).unwrap();
+        assert_eq!(text, "[[1,2]]");
+        assert_eq!(serde_json::from_str::<ChanMap>("[[1,2],[],[0,17]]").unwrap(), sum, "channels out of range are dropped");
     }
 }

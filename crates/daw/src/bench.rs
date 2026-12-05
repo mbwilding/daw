@@ -218,6 +218,38 @@ fn effects(rate: u32, block: usize) -> Value {
     Value::Object(out)
 }
 
+/// Items stretched and pitch shifted at once on one track, for [`live_stretch`].
+const STRETCHED: usize = 8;
+
+/// What stretching an item live costs: the share of a core each of [`STRETCHED`] items playing
+/// `clip` stretched and pitch shifted on one track takes, beyond playing them as they are, and
+/// how much faster than real time they all play.
+fn live_stretch(clip: &Arc<Clip>, rate: u32) -> (f64, f64) {
+    let secs = clip.secs().min(10.0);
+    let make = |stretched: bool| {
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        for k in 0..STRETCHED {
+            let mut i = Item::audio(&clip.path, 0.0, secs);
+            if stretched {
+                i.set_rate(0.8 + k as f64 * 0.02);
+                i.pitch = (k % 3) as f64;
+            }
+            t.items.push(i);
+        }
+        p.tracks.push(t);
+        p
+    };
+    let time = |p: &Project| {
+        let t = Instant::now();
+        let _ = daw_engine::render_range(p, rate, &Default::default(), |_| Some(clip.clone()), (0.0, secs), 0.0, |_| {});
+        t.elapsed().as_secs_f64()
+    };
+    let plain = time(&make(false));
+    let stretched = time(&make(true));
+    ((stretched - plain).max(0.0) / STRETCHED as f64 / secs, secs / stretched.max(1e-9))
+}
+
 /// Time the media work the app does on files: peaks, transients and stretching.
 fn media(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32) -> Value {
     let longest = p.media().filter_map(|path| clips.get(path)).max_by_key(|c| c.frames()).cloned().or_else(|| clips.values().max_by_key(|c| c.frames()).cloned());
@@ -230,10 +262,7 @@ fn media(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32) -> Value {
     let t = Instant::now();
     let hits = daw_media::transients(&clip, 0.5, 0.05);
     let transients = t.elapsed().as_secs_f64();
-    let warp = daw_core::Warp::new(&[], 0.8, 0.0, true);
-    let t = Instant::now();
-    let _ = daw_media::stretch(&clip, &warp, "bench-stretch", &|_| {});
-    let stretch = t.elapsed().as_secs_f64();
+    let (per_item, speed) = live_stretch(&clip, rate);
     let mut decode = Value::Null;
     if let Some(path) = p.media().find(|path| path.exists()) {
         let size = std::fs::metadata(path).map_or(0, |m| m.len());
@@ -247,7 +276,7 @@ fn media(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32) -> Value {
     let mut out = json!({
         "peaks": { "secs": peaks, "text": format!("{secs:.1} s of audio in {:.1} ms ({:.0}× real time)", peaks * 1000.0, rt(peaks)) },
         "hits": { "secs": transients, "found": hits.len(), "text": format!("{} transients in {secs:.1} s in {:.1} ms ({:.0}× real time)", hits.len(), transients * 1000.0, rt(transients)) },
-        "stretch": { "secs": stretch, "text": format!("{secs:.1} s slowed to 80% in {:.1} ms ({:.1}× real time)", stretch * 1000.0, rt(stretch)) },
+        "stretch": { "core_per_item": per_item, "text": format!("{:.2}% of a core for each item stretched live, {STRETCHED} at once on a track ({speed:.1}× real time)", per_item * 100.0) },
     });
     if !decode.is_null() {
         out["decode"] = decode;

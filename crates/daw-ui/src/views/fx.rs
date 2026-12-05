@@ -23,6 +23,8 @@ pub struct PluginPanel {
     pub keyed: bool,
     /// Stereo output pairs past the main one.
     pub extra_pairs: usize,
+    /// The size a JS effect draws itself at, when it does.
+    pub gfx: Option<(u32, u32)>,
     pub(crate) values: Vec<f64>,
     pub params: Vec<PanelParam>,
 }
@@ -39,10 +41,10 @@ pub struct PanelParam {
 
 impl PluginPanel {
     fn read(key: u64, p: &mut daw_host::Plugin, old: Option<&PluginPanel>) -> PluginPanel {
-        let (has_editor, editor_open, keyed, extra_pairs) = (p.has_editor(), p.editor_open(), p.keyed(), p.extra_pairs());
+        let (has_editor, editor_open, keyed, extra_pairs, gfx) = (p.has_editor(), p.editor_open(), p.keyed(), p.extra_pairs(), super::jsgfx::size_of(p));
         let values = p.values().to_vec();
         if let Some(o) = old.filter(|o| o.key == key && o.values == values) {
-            return PluginPanel { has_editor, editor_open, keyed, extra_pairs, ..o.clone() };
+            return PluginPanel { has_editor, editor_open, keyed, extra_pairs, gfx, ..o.clone() };
         }
         let infos = p.params().to_vec();
         let params = infos
@@ -52,7 +54,7 @@ impl PluginPanel {
             .take(MAX_PARAMS)
             .map(|(index, i)| PanelParam { index, name: i.name.clone(), text: p.text(index), value: i.normalise(values[index]), default: i.normalise(i.default) })
             .collect();
-        PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, values, params }
+        PluginPanel { key, has_editor, editor_open, keyed, extra_pairs, gfx, values, params }
     }
 }
 
@@ -380,9 +382,17 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
             .child(text(format!("{} isn't installed here, so you hear {host}'s render of this track. Its settings still change for everyone, and the render follows a moment later.", f.name)).font(SMALL).color(FAINT()).wrap().w_full())
             .child(col().key("plugin-params").w_full().max_h(360.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(knobs));
     }
+    let code = (f.format == PluginFormat::Js).then(|| {
+        text_button("fx-plugin-code", "Edit code", Some(JS())).help("Open its code in the code editor; saving swaps every slot running it to the new code").on_press(move |s: &mut State| {
+            if let Err(e) = s.edit_fx_code(owner, slot) {
+                s.notice = Some(e);
+            }
+        })
+    });
     if let Some(problem) = s.plugin_problem(f) {
         let again = s.plugin_crashed(f).then(|| row().child(text_button("fx-plugin-restart", "Start it again", Some(TEAL())).on_press(move |s: &mut State| s.restart_plugin(owner, slot))));
-        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(again);
+        let code = code.map(|c| row().child(c));
+        return col().gap(6.0).child(text(problem.to_string()).font(SMALL).color(AMBER_TEXT())).child(text("Its saved settings stay in the project for when it's back.").font(SMALL).color(FAINT())).children(again).children(code);
     }
     let apart = f.plugin.as_ref().is_some_and(|r| r.sandboxed);
     let apart = text_button("fx-plugin-apart", "Own process", apart.then(VIOLET))
@@ -391,7 +401,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let r = f.plugin.as_ref();
     let vendor = r.map(|r| r.vendor.clone()).filter(|v| !v.is_empty());
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
-    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).child(apart) };
+    let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).child(apart) };
     let key = panel.key;
     let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
     let key_picker = owner.filter(|_| panel.keyed).map(|id| sidechain(s, id, slot));
@@ -403,7 +413,10 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     });
     let rows = panel.params.chunks(PARAMS_PER_ROW).map(|c| row().gap(6.0).children(c.iter().map(|p| plugin_knob(key, p))));
     let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT()) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).child(apart).children(window)).child(params)
+    let sliders = panel.gfx.is_none() || s.js_gfx.sliders(key);
+    let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
+    let drawing = panel.gfx.map(|size| super::jsgfx::surface(s, key, size));
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart).children(window)).children(drawing).children(sliders.then_some(params))
 }
 
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
@@ -488,7 +501,7 @@ pub fn panel(s: &State) -> El {
     let board = row().key("fx-blocks").w_full().min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
     let board = col().gap(8.0).child(header).child(board);
     let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
-    col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capturebar::bar(s)).child(editor(s, owner, focus))
+    col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capturebar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))
 }
 
 #[cfg(test)]

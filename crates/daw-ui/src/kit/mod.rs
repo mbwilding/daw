@@ -59,7 +59,7 @@ pub fn shown(p: &std::path::Path) -> String {
 
 pub use button::{chip, ghost_button, icon_button, text_button, unavailable};
 pub use dialog::{cancel, clear_scrim, dialog, dialog_actions, scrim};
-pub use control::{Bipolar, Gesture, NumberRange, dial_face, dial_face_with, drag_number, fader, hfader, knob, pan_knob, pan_text, value_tile, width_text};
+pub use control::{Bipolar, Gesture, NumberRange, dial_face, dial_face_with, drag_number, fader, hfader, knob, pan_knob, pan_text, value_tile, value_tile_with, width_text};
 pub use icon::Icon;
 pub use meter::{Axis, Level, Meter, Palette};
 pub use picker::{on_menu, picker};

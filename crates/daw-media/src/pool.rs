@@ -27,20 +27,11 @@ const PEAKS_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
 enum Job {
     Load(PathBuf),
-    Stretch { key: PathBuf, family: u64, source: Arc<Clip>, warp: daw_core::Warp },
-}
-
-/// Stretched renders by family: the newest asked for, and the newest finished.
-#[derive(Default)]
-struct Family {
-    wanted: Option<PathBuf>,
-    ready: Option<PathBuf>,
 }
 
 struct Inner {
     clips: Mutex<HashMap<PathBuf, Status>>,
     loading: Mutex<HashMap<PathBuf, Loading>>,
-    families: Mutex<HashMap<u64, Family>>,
     revision: AtomicU64,
     rate: u32,
     cache: Option<PathBuf>,
@@ -60,7 +51,7 @@ impl Pool {
         if let Some(dir) = cache.clone() {
             let _ = std::thread::Builder::new().name("media-prune".into()).spawn(move || prune_cache(&dir, 30));
         }
-        let inner = Arc::new(Inner { clips: Mutex::new(HashMap::new()), loading: Mutex::default(), families: Mutex::default(), revision: AtomicU64::new(0), rate, cache, wake });
+        let inner = Arc::new(Inner { clips: Mutex::new(HashMap::new()), loading: Mutex::default(), revision: AtomicU64::new(0), rate, cache, wake });
         let (tx, rx) = channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
         let workers = (0..workers.max(1))
@@ -137,35 +128,6 @@ impl Pool {
         });
     }
 
-    /// Render `source` stretched along `warp` under `key`, unless it's there or on its way.
-    /// Renders sharing a `family` replace each other: one asked for later skips any waiting.
-    pub fn request_stretch(&self, key: &Path, family: u64, source: Arc<Clip>, warp: daw_core::Warp) {
-        let mut clips = self.inner.clips.lock().unwrap();
-        let mut families = self.inner.families.lock().unwrap();
-        let f = families.entry(family).or_default();
-        if clips.contains_key(key) {
-            if matches!(clips.get(key), Some(Status::Loading)) {
-                f.wanted = Some(key.to_path_buf());
-            }
-            return;
-        }
-        f.wanted = Some(key.to_path_buf());
-        clips.insert(key.to_path_buf(), Status::Loading);
-        drop((clips, families));
-        if let Some(tx) = &self.jobs {
-            let _ = tx.send(Job::Stretch { key: key.to_path_buf(), family, source, warp });
-        }
-    }
-
-    /// The clip for `key`, or while a stretched render is on its way, the last one finished
-    /// for the same item.
-    pub fn get_or_previous(&self, key: &Path, family: u64) -> Option<Arc<Clip>> {
-        self.get(key).or_else(|| {
-            let ready = self.inner.families.lock().unwrap().get(&family)?.ready.clone()?;
-            self.get(&ready)
-        })
-    }
-
     /// Add a clip decoded elsewhere.
     pub fn insert(&self, clip: Arc<Clip>) {
         self.inner.clips.lock().unwrap().insert(clip.path.clone(), Status::Ready(clip));
@@ -191,14 +153,7 @@ fn bump(inner: &Inner) {
 fn work(inner: &Inner, rx: &Mutex<Receiver<Job>>) {
     loop {
         let job = rx.lock().unwrap().recv();
-        let path = match job {
-            Ok(Job::Load(path)) => path,
-            Ok(Job::Stretch { key, family, source, warp }) => {
-                stretch_job(inner, key, family, &source, &warp);
-                continue;
-            }
-            Err(_) => return,
-        };
+        let Ok(Job::Load(path)) = job else { return };
         let shown = std::sync::atomic::AtomicU32::new(0);
         let start = std::time::Instant::now();
         let drawn_at = std::cell::Cell::new(start.checked_sub(PEAKS_EVERY).unwrap_or(start));
@@ -234,33 +189,6 @@ fn work(inner: &Inner, rx: &Mutex<Receiver<Job>>) {
         drop(clips);
         bump(inner);
     }
-}
-
-fn stretch_job(inner: &Inner, key: PathBuf, family: u64, source: &Arc<Clip>, warp: &daw_core::Warp) {
-    let stale = inner.families.lock().unwrap().get(&family).is_some_and(|f| f.wanted.as_ref() != Some(&key));
-    if stale {
-        inner.clips.lock().unwrap().remove(&key);
-        return;
-    }
-    let shown = std::sync::atomic::AtomicU32::new(0);
-    let clip = crate::stretch(source, warp, &key, &|p| {
-        let pct = (p * 100.0) as u32;
-        if pct >= shown.load(Ordering::Relaxed) + 5 {
-            shown.store(pct, Ordering::Relaxed);
-            inner.loading.lock().unwrap().entry(key.clone()).or_default().progress = p;
-            bump(inner);
-        }
-    });
-    let mut clips = inner.clips.lock().unwrap();
-    inner.loading.lock().unwrap().remove(&key);
-    let mut families = inner.families.lock().unwrap();
-    let f = families.entry(family).or_default();
-    if let Some(old) = f.ready.replace(key.clone()).filter(|old| *old != key) {
-        clips.remove(&old);
-    }
-    clips.insert(key, Status::Ready(Arc::new(clip)));
-    drop((clips, families));
-    bump(inner);
 }
 
 impl Drop for Pool {

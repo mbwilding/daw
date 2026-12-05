@@ -186,6 +186,7 @@ pub fn body(s: &State, panel: Dock, mixer_geo: mixer::Geo) -> El {
         Dock::Console => console(s),
         Dock::Groups => super::groups::view(s),
         Dock::Matrix => super::matrix::view(s),
+        Dock::Code => super::code::view(s),
     }
 }
 

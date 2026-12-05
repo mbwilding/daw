@@ -3,7 +3,7 @@
 
 use crate::app::State;
 use crate::media::ItemRef;
-use daw_core::project::FixedLanes;
+use daw_core::project::{FixedLanes, LaneRecord};
 use daw_core::{Edit, TrackId};
 
 impl State {
@@ -19,7 +19,7 @@ impl State {
     }
 
     /// Change track `id`'s fixed lanes with `f`.
-    fn change_lanes(&mut self, label: &str, id: TrackId, f: impl FnOnce(&mut FixedLanes)) {
+    pub(crate) fn change_lanes(&mut self, label: &str, id: TrackId, f: impl FnOnce(&mut FixedLanes)) {
         let Some(mut lanes) = self.project.track(id).and_then(|t| t.fixed_lanes.clone()) else { return };
         f(&mut lanes);
         self.edit(label, Edit::FixedLanes { id, lanes: Some(lanes) });
@@ -47,26 +47,50 @@ impl State {
         });
     }
 
+    /// Mask earlier lanes with later ones on track `id`, or stop.
+    pub fn toggle_lane_mask(&mut self, id: TrackId) {
+        self.change_lanes("Lanes mask lanes above", id, |f| f.mask = !f.mask);
+    }
+
+    /// Record new lanes at the bottom of track `id`, or in the first lane with room.
+    pub fn toggle_lanes_at_bottom(&mut self, id: TrackId) {
+        self.change_lanes("Record new lanes at the bottom", id, |f| f.at_bottom = !f.at_bottom);
+    }
+
+    /// What recording over items that play does on track `id`.
+    pub fn set_lane_record(&mut self, id: TrackId, mode: LaneRecord) {
+        self.change_lanes("Lane recording", id, |f| f.record = mode);
+    }
+
+    /// Record into lane `k` of track `id` whatever it overlaps, or with `None`, as `record` says.
+    pub fn record_into_lane(&mut self, id: TrackId, k: Option<u16>) {
+        self.change_lanes("Record into lane", id, |f| f.record_into = k.filter(|&k| (k as usize) < f.lanes.len()));
+    }
+
     /// Move item `r` to the fixed lane `by` above (negative) or below its own.
     pub fn move_item_lane(&mut self, r: ItemRef, by: i32) {
         let Some(n) = self.project.track(r.track).and_then(|t| t.fixed_lanes.as_ref()).map(|f| f.lanes.len()) else { return };
         self.change_item("Move item to lane", r, |i| i.lane = (i.lane as i32 + by).clamp(0, n as i32 - 1) as u16);
     }
 
-    /// Copy what item `r`'s lane holds in the time selection onto the track's top lane, the
-    /// comp lane, over what was there, and play the comp lane alone.
+    /// Copy what item `r`'s lane holds in the time selection onto the track's comp lane (the
+    /// top one unless it has another), over what was there, note the comp area, and play the
+    /// comp lane alone.
     pub fn comp_from_lane(&mut self, r: ItemRef) {
         let (Some((a, b)), Some(t)) = (self.selection.filter(|(a, b)| b > a), self.project.track(r.track)) else {
             self.notice = Some("Select a time range on an item's lane to comp it".into());
             return;
         };
-        let Some(from) = t.fixed_lanes.as_ref().and(t.items.get(r.index)).map(|i| i.lane) else { return };
-        if from == 0 {
+        let (Some(f), Some(from)) = (t.fixed_lanes.as_ref(), t.items.get(r.index).map(|i| i.lane)) else { return };
+        let onto = f.comp_on();
+        if from == onto {
             return;
         }
-        let items = t.comped(from, 0, (a, b));
-        let mut lanes = t.fixed_lanes.clone().unwrap_or_else(|| FixedLanes::new(1));
-        lanes.solo(0);
+        let items = t.comped(from, onto, (a, b));
+        let mut lanes = f.clone();
+        lanes.comp_lane = Some(onto);
+        lanes.add_comp((a, b), from);
+        lanes.solo(onto as usize);
         self.edit("Comp from lane", Edit::Batch(vec![Edit::SetItems { track: r.track, items }, Edit::FixedLanes { id: r.track, lanes: Some(lanes) }]));
     }
 }
@@ -77,7 +101,7 @@ mod tests {
     use crate::views::menus::{self, Cmd};
 
     #[test]
-    fn fixed_lanes_choose_what_plays_and_comp_onto_the_top_lane() {
+    fn fixed_lanes_choose_what_plays_and_comp_onto_the_comp_lane() {
         let mut s = State::new();
         s.add_track();
         let id = s.project.tracks[0].id;
@@ -99,6 +123,8 @@ mod tests {
         let comp: Vec<(u16, f64, f64)> = t.items.iter().map(|i| (i.lane, i.position, i.length)).collect();
         assert_eq!(comp, [(1, 1.0, 4.0), (0, 2.0, 1.0)]);
         assert!(t.plays(&t.items[1]) && !t.plays(&t.items[0]), "the comp lane plays alone");
+        let f = t.fixed_lanes.as_ref().unwrap();
+        assert_eq!((f.comp_lane, f.comp.iter().map(|c| (c.start, c.end, c.lane)).collect::<Vec<_>>()), (Some(0), vec![(2.0, 3.0, 1)]), "the comp area is kept");
         assert_ne!(t.items[1].id, t.items[0].id);
         s.play_fixed_lane(id, 1, true);
         assert!(s.project.tracks[0].fixed_lanes.as_ref().unwrap().lanes.iter().all(|l| l.plays));

@@ -1,12 +1,35 @@
 //! The audio thread's side of a plugin. The engine works in interleaved pairs; plugins get
 //! one buffer per channel, laid out here once for every format.
 
-/// A MIDI message at a frame within the block.
+/// A MIDI message at a frame within the block. A SysEx message has status `0xF0`, and the
+/// other two bytes say where its bytes, from `F0` to `F7`, start in the SysEx bytes that come
+/// with the block: [`Event::sysex_start`] reads it and [`sysex_at`] finds them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
     pub frame: u32,
     pub data: [u8; 3],
 }
+
+impl Event {
+    /// A SysEx message whose bytes start at `at` in the block's SysEx bytes.
+    pub fn sysex(frame: u32, at: usize) -> Event {
+        Event { frame, data: [0xF0, at as u8, (at >> 8) as u8] }
+    }
+
+    /// Where a SysEx message's bytes start, when it is one.
+    pub fn sysex_start(&self) -> Option<usize> {
+        (self.data[0] == 0xF0).then(|| self.data[1] as usize | (self.data[2] as usize) << 8)
+    }
+}
+
+/// The SysEx message starting at `at` in `bytes`: up to and including its `F7`.
+pub fn sysex_at(bytes: &[u8], at: usize) -> &[u8] {
+    let rest = bytes.get(at..).unwrap_or(&[]);
+    &rest[..rest.iter().position(|&b| b == 0xF7).map_or(rest.len(), |e| e + 1)]
+}
+
+/// Room for one block's SysEx bytes: as far as [`Event::sysex`] can point.
+pub const SYSEX: usize = 1 << 16;
 
 /// Where the project is in time at a block's first frame, for plugins that follow it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,6 +140,15 @@ pub(crate) trait Audio: Send {
     fn midi_out(&self) -> Option<&[Event]> {
         None
     }
+    /// The SysEx bytes the next block's events point into, for a plugin that takes SysEx,
+    /// which says so by returning true. Plugins that don't never see SysEx events.
+    fn sysex_in(&mut self, _bytes: &[u8]) -> bool {
+        false
+    }
+    /// The SysEx bytes the last block's [`Audio::midi_out`] points into.
+    fn sysex_out(&self) -> &[u8] {
+        &[]
+    }
     /// How long a block may take before it's passed over, for plugins in another process.
     fn set_patience(&mut self, _patience: std::time::Duration) {}
 }
@@ -139,8 +171,13 @@ pub struct Processor {
     keyed: bool,
     /// Each extra output pair, interleaved, from the last call.
     extra: Vec<Box<[f32]>>,
-    /// What a plugin that passes MIDI along sent over the whole of the last call, and how much.
+    /// What a plugin that passes MIDI along sent over the whole of the last call, and how much,
+    /// with the SysEx bytes it points into.
     midi: Option<(Box<[Event]>, usize)>,
+    sysex: Option<(Box<[u8]>, usize)>,
+    /// Room to leave SysEx out of the events for a plugin that doesn't take it.
+    plain: Box<[Event]>,
+    takes_sysex: bool,
     stopped: bool,
     /// Held while the processor lives, so the plugin knows when it may stop and start again.
     _alive: std::sync::Arc<()>,
@@ -152,8 +189,12 @@ impl Processor {
         let keyed = audio.keyed();
         let width = audio.width().clamp(2, MAX_WIDTH);
         let extra = (0..audio.extra_pairs()).map(|_| vec![0.0; max_frames * 2].into_boxed_slice()).collect();
-        let midi = audio.midi_out().map(|_| (vec![Event { frame: 0, data: [0; 3] }; MIDI_PASSED].into_boxed_slice(), 0));
-        Processor { audio, input: (0..width).map(|_| buf()).collect(), output: (0..width).map(|_| buf()).collect(), key: [buf(), buf()], keyed, extra, midi, stopped: false, _alive: alive }
+        let mut audio = audio;
+        let events = || vec![Event { frame: 0, data: [0; 3] }; MIDI_PASSED].into_boxed_slice();
+        let midi = audio.midi_out().map(|_| (events(), 0));
+        let takes_sysex = audio.sysex_in(&[]);
+        let sysex = midi.as_ref().map(|_| (vec![0; SYSEX].into_boxed_slice(), 0));
+        Processor { audio, input: (0..width).map(|_| buf()).collect(), output: (0..width).map(|_| buf()).collect(), key: [buf(), buf()], keyed, extra, midi, sysex, plain: events(), takes_sysex, stopped: false, _alive: alive }
     }
 
     /// How many of the track's channels the plugin takes: 2 for stereo, more for a main bus
@@ -193,6 +234,12 @@ impl Processor {
     /// pairs past it, each interleaved and at least as long as `buf`. Pairs past the plugin's
     /// width are left as they are, and so are its channels past the pairs given.
     pub fn process_wide<P: AsMut<[f32]> + AsRef<[f32]>>(&mut self, buf: &mut [f32], pairs: &mut [P], events: &[Event], key: Key) {
+        self.process_with_sysex(buf, pairs, events, &[], key);
+    }
+
+    /// [`Self::process_wide`] with the SysEx bytes `events` point into. A plugin that doesn't
+    /// take SysEx hears the rest.
+    pub fn process_with_sysex<P: AsMut<[f32]> + AsRef<[f32]>>(&mut self, buf: &mut [f32], pairs: &mut [P], events: &[Event], sysex: &[u8], key: Key) {
         crate::threads::mark_audio();
         if self.stopped {
             return;
@@ -207,7 +254,20 @@ impl Processor {
         }
         .filter(|_| self.keyed);
         let mut events = events;
+        if self.takes_sysex {
+            self.audio.sysex_in(sysex);
+        } else if events.iter().any(|e| e.sysex_start().is_some()) {
+            let mut n = 0;
+            for e in events.iter().filter(|e| e.sysex_start().is_none()).take(self.plain.len()) {
+                self.plain[n] = *e;
+                n += 1;
+            }
+            events = &self.plain[..n];
+        }
         if let Some((_, len)) = &mut self.midi {
+            *len = 0;
+        }
+        if let Some((_, len)) = &mut self.sysex {
             *len = 0;
         }
         for (n, chunk) in buf.chunks_mut(max * 2).enumerate() {
@@ -239,8 +299,25 @@ impl Processor {
             self.audio.process(io, events);
             events = &[];
             if let (Some((kept, len)), Some(out)) = (&mut self.midi, self.audio.midi_out()) {
-                for e in out.iter().take(kept.len() - *len) {
-                    kept[*len] = Event { frame: e.frame + (n * max) as u32, data: e.data };
+                let from = self.audio.sysex_out();
+                for e in out.iter() {
+                    if *len >= kept.len() {
+                        break;
+                    }
+                    let frame = e.frame + (n * max) as u32;
+                    kept[*len] = match (e.sysex_start(), &mut self.sysex) {
+                        (None, _) => Event { frame, data: e.data },
+                        (Some(at), Some((bytes, used))) => {
+                            let msg = sysex_at(from, at);
+                            if msg.is_empty() || *used + msg.len() > bytes.len() {
+                                continue;
+                            }
+                            bytes[*used..*used + msg.len()].copy_from_slice(msg);
+                            *used += msg.len();
+                            Event::sysex(frame, *used - msg.len())
+                        }
+                        (Some(_), None) => continue,
+                    };
                     *len += 1;
                 }
             }
@@ -272,6 +349,11 @@ impl Processor {
     /// one that passes MIDI along: what follows it in the chain hears this instead.
     pub fn midi_out(&self) -> Option<&[Event]> {
         self.midi.as_ref().filter(|_| !self.stopped).map(|(e, n)| &e[..*n])
+    }
+
+    /// The SysEx bytes the events of [`Self::midi_out`] point into.
+    pub fn sysex_out(&self) -> &[u8] {
+        self.sysex.as_ref().map_or(&[], |(b, n)| &b[..*n])
     }
 
     /// How long a block may wait on a plugin in its own process before it's passed over dry,

@@ -44,6 +44,9 @@ enum Command {
         #[arg(long)]
         headless: bool,
     },
+    /// Serve the Language Server Protocol over stdin and stdout for JS effect files (.jsfx and
+    /// .jsfx-inc): highlighting, problems, completion, hover and go to definition.
+    Lsp,
     /// Measure how fast the engine and media code run, on a busy synthetic session or a
     /// project, block by block against the time each block has. Use a release build.
     Bench {
@@ -171,6 +174,7 @@ fn main() -> ExitCode {
             }
         },
         Some(Command::Mcp { project, headless }) => daw_ui::mcp::serve(project, headless),
+        Some(Command::Lsp) => daw_ui::lsp::serve(),
         Some(Command::ScanPlugin { format, path }) => daw_ui::plugins::scan_one(&format, &path),
         Some(Command::SnapPlugin { format, path, id }) => daw_ui::pictures::snap_one(&format, &path, &id),
         Some(Command::PluginHost) => ExitCode::from(daw_engine::daw_host::sandbox::serve().clamp(0, 255) as u8),

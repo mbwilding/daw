@@ -112,6 +112,7 @@ pub enum Ext {
     FftReal,
     IfftReal,
     FftPermute,
+    FftIpermute,
     ConvolveC,
     Mdct,
     Imdct,
@@ -150,16 +151,40 @@ pub enum Ext {
     HostChannels,
     /// `slider_next_chg`: no changes are queued within a block.
     NoChange,
+    /// Drawing, which only does anything on a machine with a [`crate::gfx::Gfx`].
+    Gfx(crate::gfx::Op),
 }
 
-/// A MIDI message at a frame within the block.
+/// A MIDI message at a frame within the block. A SysEx message has status `0xF0`, and the
+/// other two bytes say where its bytes, from `F0` to `F7`, start in the block's SysEx buffer:
+/// [`MidiEvent::sysex`] makes one and [`sysex_at`] finds its bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MidiEvent {
     pub frame: u32,
     pub data: [u8; 3],
 }
 
+impl MidiEvent {
+    /// A SysEx message whose bytes start at `at` in the block's SysEx buffer.
+    pub fn sysex(frame: u32, at: usize) -> MidiEvent {
+        MidiEvent { frame, data: [0xF0, at as u8, (at >> 8) as u8] }
+    }
+
+    /// Where a SysEx message's bytes start, when it is one.
+    pub fn sysex_start(&self) -> Option<usize> {
+        (self.data[0] == 0xF0).then(|| self.data[1] as usize | (self.data[2] as usize) << 8)
+    }
+}
+
+/// The SysEx message starting at `at` in `bytes`: up to and including its `F7`.
+pub fn sysex_at(bytes: &[u8], at: usize) -> &[u8] {
+    let rest = bytes.get(at..).unwrap_or(&[]);
+    &rest[..rest.iter().position(|&b| b == 0xF7).map_or(rest.len(), |e| e + 1)]
+}
+
 pub const MIDI_MAX: usize = 1024;
+/// Room for a block's SysEx bytes, each way: as far as [`MidiEvent::sysex`] can point.
+pub const SYSEX: usize = 1 << 16;
 
 pub struct Midi {
     pub input: Box<[MidiEvent]>,
@@ -167,11 +192,24 @@ pub struct Midi {
     pub in_pos: usize,
     pub output: Box<[MidiEvent]>,
     pub out_len: usize,
+    /// The SysEx bytes the input's events point into, and how many there are.
+    pub syx_in: Box<[u8]>,
+    pub syx_in_len: usize,
+    /// The SysEx bytes the output's events point into, and how many there are.
+    pub syx_out: Box<[u8]>,
+    pub syx_out_len: usize,
 }
 
 impl Midi {
     fn new() -> Self {
-        Midi { input: vec![MidiEvent::default(); MIDI_MAX].into_boxed_slice(), in_len: 0, in_pos: 0, output: vec![MidiEvent::default(); MIDI_MAX].into_boxed_slice(), out_len: 0 }
+        let events = || vec![MidiEvent::default(); MIDI_MAX].into_boxed_slice();
+        Midi { input: events(), in_len: 0, in_pos: 0, output: events(), out_len: 0, syx_in: Box::new([]), syx_in_len: 0, syx_out: Box::new([]), syx_out_len: 0 }
+    }
+
+    /// Make room for SysEx both ways. Not for the audio thread.
+    pub fn with_sysex(&mut self) {
+        self.syx_in = vec![0; SYSEX].into_boxed_slice();
+        self.syx_out = vec![0; SYSEX].into_boxed_slice();
     }
 
     pub fn send(&mut self, e: MidiEvent) {
@@ -179,6 +217,58 @@ impl Midi {
             self.output[self.out_len] = e;
             self.out_len += 1;
         }
+    }
+
+    /// Send a SysEx message, adding the `F0` and `F7` around `payload` when it lacks them.
+    /// Dropped when there's no room left.
+    pub fn send_sysex(&mut self, frame: u32, payload: impl ExactSizeIterator<Item = u8> + Clone) -> bool {
+        let mut bytes = payload.clone();
+        let first = bytes.next();
+        let last = bytes.last().or(first);
+        let len = payload.len() + usize::from(first != Some(0xF0)) + usize::from(last != Some(0xF7));
+        let at = self.syx_out_len;
+        if self.out_len >= self.output.len() || at + len > self.syx_out.len() || len < 2 {
+            return false;
+        }
+        let out = &mut self.syx_out[at..at + len];
+        let mut i = 0;
+        if first != Some(0xF0) {
+            out[0] = 0xF0;
+            i = 1;
+        }
+        for b in payload {
+            out[i] = b;
+            i += 1;
+        }
+        if i < len {
+            out[i] = 0xF7;
+        }
+        self.syx_out_len += len;
+        self.send(MidiEvent::sysex(frame, at));
+        true
+    }
+
+    /// Pass an input event on to the output, bringing its SysEx bytes with it.
+    pub fn pass(&mut self, e: MidiEvent) {
+        match e.sysex_start() {
+            Some(at) => {
+                let Midi { syx_in, syx_in_len, syx_out, syx_out_len, output, out_len, .. } = self;
+                let bytes = sysex_at(&syx_in[..*syx_in_len], at);
+                let to = *syx_out_len;
+                if *out_len < output.len() && to + bytes.len() <= syx_out.len() && !bytes.is_empty() {
+                    syx_out[to..to + bytes.len()].copy_from_slice(bytes);
+                    *syx_out_len += bytes.len();
+                    output[*out_len] = MidiEvent::sysex(e.frame, to);
+                    *out_len += 1;
+                }
+            }
+            None => self.send(e),
+        }
+    }
+
+    /// The bytes of an input SysEx event.
+    pub fn sysex_in(&self, e: MidiEvent) -> &[u8] {
+        e.sysex_start().map_or(&[], |at| sysex_at(&self.syx_in[..self.syx_in_len], at))
     }
 }
 
@@ -211,6 +301,8 @@ pub struct Machine {
     pub work: Box<[f64]>,
     /// What `printf` writes, while the preprocessor runs.
     pub print: Option<String>,
+    /// What `@gfx` draws on, on the machine that draws.
+    pub gfx: Option<Box<crate::gfx::Gfx>>,
 }
 
 impl Machine {
@@ -230,6 +322,7 @@ impl Machine {
             fft: None,
             work: Box::new([]),
             print: None,
+            gfx: None,
         }
     }
 
@@ -424,11 +517,17 @@ impl Machine {
             Ext::Pass => arg(self, 0),
             Ext::SliderShow => 1.0,
             Ext::MidiRecv => {
-                if self.midi.in_pos >= self.midi.in_len {
-                    return 0.0;
-                }
-                let e = self.midi.input[self.midi.in_pos];
-                self.midi.in_pos += 1;
+                let e = loop {
+                    if self.midi.in_pos >= self.midi.in_len {
+                        return 0.0;
+                    }
+                    let e = self.midi.input[self.midi.in_pos];
+                    self.midi.in_pos += 1;
+                    if e.sysex_start().is_none() {
+                        break e;
+                    }
+                    self.midi.pass(e);
+                };
                 let [a, b, c] = e.data.map(f64::from);
                 let vals: [f64; 4] = if p.len() >= 4 { [e.frame as f64, a, b, c] } else { [e.frame as f64, a, b + c * 256.0, 0.0] };
                 for (place, x) in p.iter().zip(vals) {
@@ -448,17 +547,21 @@ impl Machine {
                 self.midi.send(MidiEvent { frame: frame.max(0.0) as u32, data: [a as i64 as u8, b as i64 as u8, c as i64 as u8] });
                 a
             }
-            Ext::MidiSendBuf => {
+            Ext::MidiSendBuf | Ext::MidiSyx => {
                 let (frame, buf, len) = (arg(self, 0), arg(self, 1), arg(self, 2));
                 let r = self.span(buf, len);
-                if (1..=3).contains(&r.len()) {
+                let frame = frame.max(0.0) as u32;
+                let bytes = self.ram[r.clone()].iter().map(|x| *x as i64 as u8);
+                let first = self.ram.get(r.start).map_or(0, |x| *x as i64 as u8);
+                if e == Ext::MidiSendBuf && (1..=3).contains(&r.len()) && (0x80..0xF0).contains(&first) {
                     let mut data = [0u8; 3];
-                    for (d, x) in data.iter_mut().zip(&self.ram[r.clone()]) {
-                        *d = *x as i64 as u8;
+                    for (d, x) in data.iter_mut().zip(bytes) {
+                        *d = x;
                     }
-                    self.midi.send(MidiEvent { frame: frame.max(0.0) as u32, data });
+                    self.midi.send(MidiEvent { frame, data });
+                    return r.len() as f64;
                 }
-                r.len() as f64
+                if !r.is_empty() && self.midi.send_sysex(frame, bytes) { r.len() as f64 } else { 0.0 }
             }
             Ext::MidiRecvBuf => {
                 let (buf, max) = (arg(self, 0), arg(self, 1));
@@ -466,22 +569,23 @@ impl Machine {
                     return 0.0;
                 }
                 let e = self.midi.input[self.midi.in_pos];
-                let len = midi_len(e.data[0]);
+                let len = if e.sysex_start().is_some() { self.midi.sysex_in(e).len() } else { midi_len(e.data[0]) };
                 let r = self.span(buf, len as f64);
-                if (max as usize) < len || r.len() < len {
+                if (max as usize) < len || r.len() < len || len == 0 {
                     return 0.0;
                 }
                 self.midi.in_pos += 1;
-                for (s, d) in self.ram[r].iter_mut().zip(e.data) {
-                    *s = d as f64;
+                let Machine { midi, ram, .. } = self;
+                let bytes = if e.sysex_start().is_some() { midi.sysex_in(e) } else { &e.data[..len] };
+                for (s, d) in ram[r].iter_mut().zip(bytes) {
+                    *s = *d as f64;
                 }
                 if let Some(place) = p.first() {
                     self.put(place, e.frame as f64);
                 }
                 len as f64
             }
-            Ext::MidiSyx => arg(self, 2),
-            Ext::Fft | Ext::Ifft | Ext::FftReal | Ext::IfftReal | Ext::FftPermute | Ext::ConvolveC | Ext::Mdct | Ext::Imdct => {
+            Ext::Fft | Ext::Ifft | Ext::FftReal | Ext::IfftReal | Ext::FftPermute | Ext::FftIpermute | Ext::ConvolveC | Ext::Mdct | Ext::Imdct => {
                 let (a, b, c) = (arg(self, 0), arg(self, 1), arg(self, 2));
                 fft::call(self, e, a, b, c)
             }
@@ -539,6 +643,7 @@ impl Machine {
             }
             Ext::HostChannels => 2.0,
             Ext::NoChange => -1.0,
+            Ext::Gfx(op) => crate::gfx::call(self, op, v, p),
         }
     }
 }
