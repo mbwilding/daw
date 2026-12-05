@@ -16,7 +16,7 @@ pub fn install() {
     std::panic::set_hook(Box::new(move |info| {
         assert_no_alloc::permit_alloc(|| {
             if let Some(path) = write(info) {
-                eprintln!("daw: crash report written to {}", path.display());
+                log::error!("crash report written to {}", path.display());
             }
             previous(info);
         })

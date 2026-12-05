@@ -38,7 +38,7 @@ pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), 
     };
     let loaded = daw_core::file::load(project).map_err(|e| format!("{}: {e}", project.display()))?;
     let clips = clips(&loaded, rate, |path, e| {
-        eprintln!("warning: {}: {e}", path.display());
+        log::warn!("{}: {e}", path.display());
         Ok(())
     })?;
     let mut shown = 0;

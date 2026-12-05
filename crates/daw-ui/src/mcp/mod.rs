@@ -106,13 +106,13 @@ struct Route {
 
 impl Route {
     fn start_headless(&mut self) -> &mut State {
-        eprintln!("daw: running headless");
+        log::info!("running headless");
         let mut s = State::new();
         crate::app::boot(&mut s, self.wake.clone());
         if let Some(p) = self.project.take()
             && let Err(e) = s.try_open(&p)
         {
-            eprintln!("daw: {e}");
+            log::error!("{e}");
         }
         self.live.insert(s)
     }
@@ -125,7 +125,7 @@ impl Route {
         if self.window.is_none() {
             self.window = link::Window::attach();
             if self.window.is_some() {
-                eprintln!("daw: driving the open window");
+                log::info!("driving the open window");
             }
         }
         let answered = serde_json::from_str::<serde_json::Value>(line).map_or(true, |m| m.get("id").is_some());
@@ -133,7 +133,7 @@ impl Route {
             match w.send(line, answered) {
                 Ok(answer) => return (answer, false),
                 Err(_) => {
-                    eprintln!("daw: the window closed");
+                    log::info!("the window closed");
                     self.window = None;
                 }
             }

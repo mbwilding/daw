@@ -159,14 +159,14 @@ fn main() -> ExitCode {
         Some(Command::Render { project, out, rate, format }) => match render::run(&project, &out, rate, format) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("{e}");
+                log::error!("{e}");
                 ExitCode::FAILURE
             }
         },
         Some(Command::Bench { project, tracks, synths, seconds, rate, block, json }) => match bench::run(&bench::Options { project, tracks, synths, seconds, rate, block: block.clamp(16, daw_engine::MAX_BLOCK * 16), json }) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
-                eprintln!("{e}");
+                log::error!("{e}");
                 ExitCode::FAILURE
             }
         },
