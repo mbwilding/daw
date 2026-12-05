@@ -1,0 +1,28 @@
+# What stops this going open source
+
+The code is ours, but some of what ships with it isn't. Everything here must be removed, replaced or cleared before the repository goes public. A test (`crates/daw/tests/licensing.rs`) fails when an audio, model or image file lands under `crates/` without an entry in one of these lists, so a new asset can't slip in unnoticed. An entry ending in `/` covers everything under that folder.
+
+## Blocks open sourcing
+
+These are not ours to publish. Remove them (or swap in our own) before going public.
+
+- `crates/daw-media/src/models/Granophyre.nam`: a NAM capture of Neural DSP's Granophyre amp, trained on the output of their proprietary plugin.
+- `crates/daw-media/src/models/Plumes.nam`: a NAM capture of the Plumes drive in Neural DSP's Granophyre, modelled after EarthQuaker Devices' Plumes. Same plugin, same problem, and both names are other people's trademarks.
+- `crates/daw-media/src/impulses/ZillaCabDjent.wav`: a cab impulse response whose source and licence we don't know. Treat it as not redistributable until someone confirms where it came from and that it may be shared.
+
+## Check before open sourcing
+
+Probably fine, but confirm each one first.
+
+- `crates/daw-jsfx/src/lang/docs.rs`: the one line docs for every JSFX built-in. Make sure the wording is our own and not copied from Cockos's JSFX reference.
+- `crates/daw-dsp/src/speakers.rs` and the cab impulses it makes (`crates/daw-media/src/impulses/`, every file except `ZillaCabDjent.wav`): voiced to frequency response curves read off Celestion, Jensen and Eminence data sheets. The curves are facts, but the names (V30, T75, Greenback, G12H, C12N, V128) are the makers' model names; check that naming presets after them is acceptable, or rename them.
+- `crates/daw-vst2-sys/`: clean room VST 2.4 definitions with no Steinberg headers. Steinberg no longer licenses VST2 and has acted against copies of its SDK. Ours isn't a copy, but "VST" is their trademark; check before publishing.
+- ASIO: `cpal`'s `asio` feature builds against Steinberg's ASIO SDK, which `cargo ffmpeg` downloads; it isn't in the repository. Publishing the source is fine, but shipping binaries with ASIO needs Steinberg's terms checked.
+- FFmpeg: linked statically (LGPL parts only). Publishing the source is fine; shipping a binary needs the LGPL's relinking terms met (object files to relink against, or dynamic linking).
+
+## Ours, or open source with its notice kept
+
+- `crates/daw-dsp/tests/nam/`: NAM test models, input and reference outputs from NeuralAmpModelerCore, MIT, with its `LICENSE` beside them.
+- `crates/daw-engine/tests/golden/`: renders made by our own engine.
+- `crates/daw-jsfx/src/fft.rs`: a port of Cockos WDL's `fft.c` (WDL's permissive licence, after djbfft); keep the credit in its header.
+- Rust dependencies: published crates under their own licences; `cargo about` or similar should produce the notices file for a release.
