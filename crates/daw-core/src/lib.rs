@@ -57,6 +57,7 @@ pub mod plugin;
 pub mod preset;
 pub mod project;
 pub mod razor;
+pub mod ripple;
 pub mod rpp;
 pub mod scale;
 mod serde_util;

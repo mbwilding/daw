@@ -1239,7 +1239,17 @@ pub struct Track {
     /// Effects on what it records and monitors, ahead of everything else, as REAPER's input FX.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_fx: Vec<FxSlot>,
+    /// A gap this many points tall above the track in the arrange view, and a narrow one
+    /// before it in the mixer, as REAPER 7's visual spacers. It moves with the track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacer: Option<f32>,
 }
+
+/// A spacer's height when it's put in, as REAPER's 16 pixels.
+pub const SPACER_H: f32 = 16.0;
+/// The least and most a spacer is tall.
+pub const MIN_SPACER_H: f32 = 4.0;
+pub const MAX_SPACER_H: f32 = 200.0;
 
 /// A track's fixed lanes, top first. Each item sits in one by its `lane`; lanes hold takes or
 /// alternatives to comp between, and only those that play are heard.
@@ -1454,7 +1464,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, spacer } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -1502,6 +1512,7 @@ impl Track {
             play_offset: *play_offset,
             notes: notes.clone(),
             input_fx: input_fx.clone(),
+            spacer: *spacer,
         }
     }
 
@@ -1558,6 +1569,7 @@ impl Track {
             play_offset: 0.0,
             notes: String::new(),
             input_fx: Vec::new(),
+            spacer: None,
         }
     }
 }
@@ -1703,6 +1715,13 @@ pub struct Project {
     /// other with only their own fades, as REAPER without auto crossfade.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub auto_crossfade: bool,
+    /// The play rate keeps the pitch, or changes it as tape would: for the transport's rate
+    /// and the master's play rate lane, in playback and renders.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub preserve_pitch: bool,
+    /// This person's ripple editing: whether edits shift what comes after, and how far.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub ripple: crate::ripple::Ripple,
     /// How another program last had the project in view and set up, for this person to start
     /// from when it opens. Never saved or sent.
     #[serde(skip)]
@@ -1721,6 +1740,8 @@ pub struct Opened {
     /// The grid's note, 4 for quarters, and whether it's triplet (`Some(true)`) or dotted.
     pub grid: Option<(u32, Option<bool>)>,
     pub render: Option<crate::render::RenderSpec>,
+    /// The transport's play rate.
+    pub rate: Option<f64>,
 }
 
 impl Default for Project {
@@ -1750,6 +1771,8 @@ impl Default for Project {
             notes: String::new(),
             sample_rate: None,
             auto_crossfade: true,
+            preserve_pitch: true,
+            ripple: Default::default(),
             opened: None,
         }
     }
@@ -1881,7 +1904,7 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, opened: _ } = self;
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, ripple, opened: _ } = self;
         Project {
             name: name.clone(),
             tempo: tempo.clone(),
@@ -1907,6 +1930,8 @@ impl Project {
             notes: String::new(),
             sample_rate: *sample_rate,
             auto_crossfade: *auto_crossfade,
+            preserve_pitch: *preserve_pitch,
+            ripple: *ripple,
             opened: None,
         }
     }

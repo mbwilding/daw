@@ -79,6 +79,7 @@ impl Project {
         self.looping = from.looping;
         self.metronome = from.metronome;
         self.solo_cuts_parent = from.solo_cuts_parent;
+        self.ripple = from.ripple;
         self.next_id = from.next_id;
         self.master.outputs = from.master.outputs.clone();
         self.master.mono = from.master.mono;
@@ -104,7 +105,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, opened: _ } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, preserve_pitch, ripple: _, opened: _ } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
@@ -194,6 +195,9 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     if a.auto_crossfade != *auto_crossfade {
         out.push(Edit::AutoCrossfade { on: *auto_crossfade });
     }
+    if a.preserve_pitch != *preserve_pitch {
+        out.push(Edit::PreservePitch { on: *preserve_pitch });
+    }
     out
 }
 
@@ -247,6 +251,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         play_offset,
         notes,
         input_fx,
+        spacer,
     } = b;
     let id = *id;
     if &a.name != name {
@@ -324,6 +329,9 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     }
     if &a.notes != notes {
         out.push(Edit::TrackNotes { id, notes: notes.clone() });
+    }
+    if &a.spacer != spacer {
+        out.push(Edit::Spacer { id, height: *spacer });
     }
     reorder(&a.items, items, |i| i.id, Item::eq, |index, item, _| out.push(Edit::PutItem { track: id, index, item: Box::new(item.clone()) }));
     slots(Some(id), &a.fx, fx, out);

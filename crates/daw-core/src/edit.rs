@@ -183,6 +183,12 @@ pub enum Edit {
     /// trim together; 0 takes them out of their groups. A new group's number is any unused one
     /// (get_state's next_id).
     GroupItems { ids: Vec<ItemId>, group: u64 },
+    /// Whether the play rate, the transport's and the master's play rate lane, keeps the pitch.
+    PreservePitch { on: bool },
+    /// Your ripple editing: its mode and what it moves.
+    Ripple { ripple: crate::ripple::Ripple },
+    /// Put a visual spacer this many points tall above a track, or take it away with `None`.
+    Spacer { id: TrackId, height: Option<f32> },
     Batch(Vec<Edit>),
 }
 
@@ -275,7 +281,8 @@ impl Edit {
             | Edit::ProjectRate { .. }
             | Edit::AutoCrossfade { .. }
             | Edit::GroupItems { .. } => Scope::Shared,
-            Edit::MasterShowAutomation { .. } => Scope::Personal,
+            Edit::MasterShowAutomation { .. } | Edit::Ripple { .. } => Scope::Personal,
+            Edit::PreservePitch { .. } | Edit::Spacer { .. } => Scope::Shared,
             Edit::Batch(steps) => {
                 let rank = |s: &Scope| match s {
                     Scope::Machine => 0,
@@ -966,6 +973,12 @@ impl Edit {
                 Edit::ProjectRate { rate: std::mem::replace(&mut p.sample_rate, rate) }
             }
             Edit::AutoCrossfade { on } => Edit::AutoCrossfade { on: std::mem::replace(&mut p.auto_crossfade, on) },
+            Edit::PreservePitch { on } => Edit::PreservePitch { on: std::mem::replace(&mut p.preserve_pitch, on) },
+            Edit::Ripple { ripple } => Edit::Ripple { ripple: std::mem::replace(&mut p.ripple, ripple) },
+            Edit::Spacer { id, height } => {
+                let height = height.filter(|h| h.is_finite()).map(|h| h.clamp(crate::project::MIN_SPACER_H, crate::project::MAX_SPACER_H));
+                swap(p, id, |t| &mut t.spacer, height, |id, height| Edit::Spacer { id, height })?
+            }
             Edit::FixedLanes { id, mut lanes } => {
                 if let Some(f) = lanes.as_mut() {
                     f.lanes.truncate(crate::project::MAX_FIXED_LANES);
@@ -977,12 +990,13 @@ impl Edit {
                 Edit::FixedLanes { id, lanes: std::mem::replace(&mut t.fixed_lanes, lanes) }
             }
             Edit::SetAutomation { id, mut lanes } => {
+                lanes.retain(|l| l.target != crate::automation::Target::PlayRate);
                 tidy_lanes(&mut lanes);
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
                 Edit::SetAutomation { id, lanes: std::mem::replace(&mut t.automation, lanes) }
             }
             Edit::MasterAutomation { mut lanes } => {
-                lanes.retain(|l| matches!(l.target, crate::automation::Target::Volume | crate::automation::Target::Pan | crate::automation::Target::Mute));
+                lanes.retain(|l| p.automates(None, l.target));
                 tidy_lanes(&mut lanes);
                 Edit::MasterAutomation { lanes: std::mem::replace(&mut p.master.automation, lanes) }
             }

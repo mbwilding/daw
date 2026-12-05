@@ -115,6 +115,20 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         "MARKER" => marker(v, &cx, &mut p, &mut open),
         "MASTERHWOUT" => master_outs.extend(hw_out(v)),
         "AUTOXFADE" => p.auto_crossfade = int(v, 1).unwrap_or(1) & 1 != 0,
+        "PLAYRATE" => {
+            opened.rate = num(v, 1).filter(|r| (crate::automation::RATE_MIN..=crate::automation::RATE_MAX).contains(r) && (r - 1.0).abs() > 1e-9);
+            p.preserve_pitch = int(v, 2).is_none_or(|k| k != 0);
+        }
+        "RIPPLE" => {
+            let flags = int(v, 2).unwrap_or(0);
+            p.ripple.mode = match int(v, 1) {
+                Some(1) => crate::ripple::Mode::PerTrack,
+                Some(2) => crate::ripple::Mode::AllTracks,
+                _ => crate::ripple::Mode::Off,
+            };
+            p.ripple.lanes = flags & 2 != 0;
+            p.ripple.edges = flags & 4 != 0;
+        }
         "ZOOM" => {
             if let Some(z) = num(v, 1).filter(|z| *z > 0.0) {
                 opened.zoom = Some(z);
@@ -145,7 +159,8 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     if let Some(range) = loop_points.filter(|(a, b)| b > a).or(selection.filter(|(a, b)| b > a)) {
         p.loop_range = range;
     }
-    p.master.automation = lanes(proj, &cx.auto_pools, &[("MASTERVOLENV2", Target::Volume, Scale::Gain), ("MASTERVOLENV", Target::Volume, Scale::Gain), ("MASTERPANENV2", Target::Pan, Scale::Flip), ("MASTERPANENV", Target::Pan, Scale::Flip), ("MASTERMUTEENV", Target::Mute, Scale::Unmute)]);
+    p.master.automation = lanes(proj, &cx.auto_pools, &[("MASTERVOLENV2", Target::Volume, Scale::Gain), ("MASTERVOLENV", Target::Volume, Scale::Gain), ("MASTERPANENV2", Target::Pan, Scale::Flip), ("MASTERPANENV", Target::Pan, Scale::Flip), ("MASTERMUTEENV", Target::Mute, Scale::Unmute), ("MASTERPLAYSPEEDENV", Target::PlayRate, Scale::Rate)]);
+    p.master.automation.retain(|l| l.target != Target::PlayRate || !(l.off && l.items.is_empty() && l.curve.points.iter().all(|q| (q.value - 1.0).abs() < 1e-9)));
     if let Some(c) = proj.chunk("MASTERFXLIST") {
         let chain = fx_chain(c, master_fx, 2, &cx.auto_pools);
         p.master.fx = chain.slots;
@@ -702,6 +717,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         }
         "PLAYOFFS" => t.play_offset = play_offset(v, cx.rate),
         "TRACKHEIGHT" => t.height = num(v, 1).filter(|h| *h > 0.0).map(|h| h as f32),
+        "SPACER" => t.spacer = (int(v, 1).unwrap_or(0) != 0).then_some(crate::project::SPACER_H),
         "HWOUT" => {
             if let Some(o) = hw_out(v) {
                 t.output.pairs.push(o);
@@ -942,6 +958,8 @@ enum Scale {
     Flip,
     /// REAPER's mute envelopes are 1 where it plays and 0 where it's muted.
     Unmute,
+    /// A play rate, kept to the rates a lane plays.
+    Rate,
     Plain,
 }
 
@@ -987,6 +1005,7 @@ fn envelope(c: &Chunk, scale: Scale) -> Option<(Curve, bool)> {
         Scale::Gain => gain_points(&raw, fader),
         Scale::Flip => raw.iter().map(|p| Point { value: (-p.value).clamp(-1.0, 1.0), ..*p }).collect(),
         Scale::Unmute => raw.iter().map(|p| Point { value: if p.value >= 0.5 { 0.0 } else { 1.0 }, ..*p }).collect(),
+        Scale::Rate => raw.iter().map(|p| Point { value: p.value.clamp(crate::automation::RATE_MIN, crate::automation::RATE_MAX), ..*p }).collect(),
         Scale::Plain => raw,
     };
     Some((Curve::new(points), off))
@@ -3256,6 +3275,51 @@ GROUP_FLAGS {}
         assert_eq!(t.midi_out, Some(crate::project::MidiOut { port: format!("{PORT_BY_INDEX}2"), channel: 0 }));
         assert_eq!((t.armed, t.input, t.monitor), (true, crate::project::Input { channel: 2, stereo: true }, true));
         assert_eq!(p.tracks[1].play_offset, 0.0, "a bypassed offset doesn't apply");
+    }
+
+    #[test]
+    fn the_master_playrate_envelope_ripple_and_spacers_come_in() {
+        let p = project(
+            "RIPPLE 2 6
+            PLAYRATE 1.25 0 0.25 4
+            <MASTERPLAYSPEEDENV
+              ACT 1 -1
+              VIS 1 1 1
+              PT 0 1 1
+              PT 37.33333333 0.496 2
+              PT 41.66666667 0.05 0
+              PT 44 2 5 0 0 0 0.4
+            >
+            <TRACK
+            >
+            <TRACK
+              SPACER 1
+            >",
+        );
+        let lane = p.master.automation.iter().find(|l| l.target == Target::PlayRate).unwrap();
+        assert!(!lane.off);
+        let pts = &lane.curve.points;
+        assert_eq!(pts.iter().map(|q| q.value).collect::<Vec<_>>(), [1.0, 0.496, crate::automation::RATE_MIN, 2.0], "rates are kept to what a lane plays");
+        assert_eq!(pts.iter().map(|q| q.shape).collect::<Vec<_>>(), [Shape::Square, Shape::Slow, Shape::Linear, Shape::Bezier]);
+        assert_eq!(pts[3].tension, 0.4);
+        assert!(p.rate_lane().is_some());
+        assert!(!p.preserve_pitch);
+        assert_eq!(p.opened.as_deref().unwrap().rate, Some(1.25));
+        assert_eq!(p.ripple, crate::ripple::Ripple { mode: crate::ripple::Mode::AllTracks, lanes: true, edges: true, ..Default::default() });
+        assert_eq!((p.tracks[0].spacer, p.tracks[1].spacer), (None, Some(crate::project::SPACER_H)));
+
+        let p = project(
+            "RIPPLE 1 0
+            PLAYRATE 1 1 0.25 4
+            <MASTERPLAYSPEEDENV
+              ACT 0 -1
+              VIS 0 1 1
+              PT 0 1 0
+            >",
+        );
+        assert!(p.master.automation.is_empty(), "REAPER's unused playrate envelope stays out");
+        assert!(p.preserve_pitch && p.opened.is_none());
+        assert_eq!(p.ripple.mode, crate::ripple::Mode::PerTrack);
     }
 
     #[test]

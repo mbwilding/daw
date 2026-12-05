@@ -25,6 +25,9 @@ pub enum Target {
     SendPan { send: crate::project::SendId },
     /// The track's send with this id is muted at 0.5 and above.
     SendMute { send: crate::project::SendId },
+    /// How fast the whole project plays, from 0.1 to 4 times, as REAPER's master playrate
+    /// envelope: only the master has it, and while it plays it sets the transport's rate.
+    PlayRate,
 }
 
 /// How a track's automation behaves while it plays.
@@ -58,6 +61,10 @@ impl Mode {
 /// The lowest volume a lane draws, which plays as silence.
 pub const VOLUME_MIN: f64 = -60.0;
 
+/// The slowest and fastest a play rate lane plays the project, as REAPER's playrate envelope.
+pub const RATE_MIN: f64 = 0.1;
+pub const RATE_MAX: f64 = 4.0;
+
 impl Target {
     /// The range for targets that don't depend on an effect.
     pub fn range(self) -> Option<(f64, f64)> {
@@ -67,6 +74,7 @@ impl Target {
             Target::Mute | Target::SendMute { .. } => Some((0.0, 1.0)),
             Target::Param { .. } => None,
             Target::Width => Some((-1.0, 1.0)),
+            Target::PlayRate => Some((RATE_MIN, RATE_MAX)),
         }
     }
 
@@ -291,10 +299,18 @@ impl crate::project::Project {
         }
     }
 
-    /// Whether the owner can have a lane for `target`: the master moves only its volume, pan
-    /// and mute.
+    /// Whether the owner can have a lane for `target`: the master moves only its volume, pan,
+    /// mute and the play rate, which only it has.
     pub fn automates(&self, owner: Owner, target: Target) -> bool {
-        owner.is_some() || matches!(target, Target::Volume | Target::Pan | Target::Mute)
+        match owner {
+            Some(_) => target != Target::PlayRate,
+            None => matches!(target, Target::Volume | Target::Pan | Target::Mute | Target::PlayRate),
+        }
+    }
+
+    /// The master's play rate lane, when it's on and has something to play.
+    pub fn rate_lane(&self) -> Option<&Lane> {
+        self.master.automation.iter().find(|l| l.target == Target::PlayRate && !l.off && !l.is_empty())
     }
 }
 
