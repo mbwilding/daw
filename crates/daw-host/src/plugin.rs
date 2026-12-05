@@ -336,6 +336,12 @@ impl Plugin {
         std::mem::take(&mut self.dirty)
     }
 
+    /// What it draws in the app's own window, when it draws.
+    #[cfg(feature = "js")]
+    pub fn gfx(&mut self) -> Option<&mut dyn crate::Gfx> {
+        self.driver.gfx()
+    }
+
     pub fn has_editor(&mut self) -> bool {
         self.driver.own_window().is_some() || self.driver.editor().is_some()
     }

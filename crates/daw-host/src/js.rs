@@ -4,7 +4,7 @@
 use crate::audio::{Audio, Event, Io, Transport};
 use crate::queue::AudioEnd;
 use crate::{Format, Idle, ParamInfo, PluginInfo, Result, err};
-use daw_jsfx::{Instance, MidiEvent, Program};
+use daw_jsfx::{Change, Instance, MidiEvent, Program, Snapshot, View};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -27,6 +27,10 @@ const SNAPSHOT_EVERY: Duration = Duration::from_secs(1);
 const FILE_QUEUE: usize = 64;
 const MIDI_IN: usize = 1024;
 const MIDI_OUT: usize = 1024;
+/// Memory slots of the running effect copied for drawing each block.
+const SNAPSHOT_CHUNK: usize = 1 << 15;
+/// Changes the drawing makes, waiting for the audio thread.
+const CHANGES: usize = 1 << 14;
 
 /// Extensions that are never JS effects, so a scan doesn't open them.
 const NOT_EFFECTS: &[&str] = &["jsfx-inc", "rpl", "dll", "so", "dylib", "exe", "clap", "vst3", "vst", "component", "wav", "png", "jpg", "txt", "md", "ini", "json"];
@@ -73,6 +77,10 @@ struct Link {
     files: rtrb::Producer<(u32, Option<Arc<[u8]>>)>,
     asked: Option<Instant>,
     spare: Option<Vec<u8>>,
+    /// Empty copies of the effect's state for drawing, and filled ones.
+    views: rtrb::Producer<Box<Snapshot>>,
+    viewed: rtrb::Consumer<Box<Snapshot>>,
+    changes: rtrb::Producer<(u64, Change)>,
 }
 
 pub(crate) struct Driver {
@@ -86,6 +94,14 @@ pub(crate) struct Driver {
     files: Vec<Arc<[u8]>>,
     latency: u32,
     link: Option<Link>,
+    rate: f64,
+    /// Where `@gfx` runs, made when something first draws it.
+    view: Option<View>,
+    /// Copies of the running effect's state not out with the audio thread.
+    snaps: Vec<Box<Snapshot>>,
+    made: u8,
+    /// Sliders the drawing moved, for the next idle.
+    moved: Vec<(u32, f64)>,
 }
 
 fn decimals(step: f64) -> usize {
@@ -117,7 +133,7 @@ impl Driver {
         let program = Arc::new(program);
         let start = Instance::new(program.clone(), 48000.0);
         let values = params.iter().map(|p| start.slider(p.id)).collect();
-        Ok(Driver { program, params, values, state: None, files: Vec::new(), latency: 0, link: None })
+        Ok(Driver { program, params, values, state: None, files: Vec::new(), latency: 0, link: None, rate: 48000.0, view: None, snaps: Vec::new(), made: 0, moved: Vec::new() })
     }
 
     fn index(&self, id: u32) -> Option<usize> {
@@ -238,7 +254,14 @@ impl crate::Driver for Driver {
         let (blank, blank_rx) = rtrb::RingBuffer::new(2);
         let (filled_tx, filled) = rtrb::RingBuffer::new(2);
         let (files, files_rx) = rtrb::RingBuffer::new(FILE_QUEUE);
-        self.link = Some(Link { blank, filled, files, asked: None, spare: self.program.has_serialize().then(room) });
+        let (views, views_rx) = rtrb::RingBuffer::new(2);
+        let (viewed_tx, viewed) = rtrb::RingBuffer::new(2);
+        let (changes, changes_rx) = rtrb::RingBuffer::new(CHANGES);
+        self.rate = rate;
+        self.snaps.clear();
+        self.made = 0;
+        self.view = None;
+        self.link = Some(Link { blank, filled, files, asked: None, spare: self.program.has_serialize().then(room), views, viewed, changes });
         Ok(Box::new(JsAudio {
             width: crate::audio::width_of(self.program.channels(), channels),
             inst,
@@ -250,6 +273,11 @@ impl crate::Driver for Driver {
             blank: blank_rx,
             filled: filled_tx,
             files: files_rx,
+            snap: None,
+            views: views_rx,
+            viewed: viewed_tx,
+            changes: changes_rx,
+            applied: 0,
         }))
     }
 
@@ -262,8 +290,18 @@ impl crate::Driver for Driver {
         self.latency
     }
 
+    fn gfx(&mut self) -> Option<&mut dyn crate::Gfx> {
+        if self.program.has_gfx() { Some(self) } else { None }
+    }
+
     fn idle(&mut self) -> Idle {
         let mut idle = Idle::default();
+        for (id, v) in self.moved.drain(..) {
+            if let Some(i) = self.params.iter().position(|p| p.id == id) {
+                self.values[i] = v;
+                idle.edits.push((id, v, v));
+            }
+        }
         self.files.retain(|f| Arc::strong_count(f) > 1);
         let Some(link) = self.link.as_mut() else { return idle };
         while let Ok(buf) = link.filled.pop() {
@@ -292,6 +330,71 @@ impl Driver {
     }
 }
 
+impl crate::Gfx for Driver {
+    fn size(&self) -> (u32, u32) {
+        self.program.gfx_size()
+    }
+
+    fn hz(&self) -> u32 {
+        self.program.gfx_hz()
+    }
+
+    fn frame(&mut self, w: u32, h: u32, input: &crate::GfxInput, out: &mut Vec<u8>) {
+        let view = self.view.get_or_insert_with(|| View::new(self.program.clone(), self.rate, self.state.as_deref(), daw_jsfx::GFX_WINDOW));
+        match self.link.as_mut() {
+            Some(link) => {
+                while let Ok(s) = link.viewed.pop() {
+                    view.load(&s);
+                    self.snaps.push(s);
+                }
+                if self.snaps.is_empty() && self.made < 2 {
+                    self.snaps.push(Box::new(Snapshot::new(&self.program, view.window())));
+                    self.made += 1;
+                }
+                if let Some(s) = self.snaps.pop() {
+                    if let Err(rtrb::PushError::Full(s)) = link.views.push(s) {
+                        self.snaps.push(s);
+                    }
+                }
+            }
+            None => {
+                for (p, &v) in self.params.iter().zip(&self.values) {
+                    view.set_slider(p.id, v);
+                }
+            }
+        }
+        view.frame(w as usize, h as usize, input);
+        let sliders = 64..64 + 256;
+        for (seq, c) in view.take_changes() {
+            if let Change::Var(i, v) = c
+                && sliders.contains(&i)
+            {
+                let id = i - 63;
+                self.moved.retain(|m| m.0 != id);
+                self.moved.push((id, v));
+            }
+            if let Some(link) = self.link.as_mut() {
+                let _ = link.changes.push((seq, c));
+            }
+        }
+        view.image().opaque(out);
+    }
+
+    fn menu(&self) -> Option<Vec<crate::MenuItem>> {
+        self.view.as_ref()?.menu()
+    }
+
+    fn choose(&mut self, id: usize) {
+        if let Some(v) = self.view.as_mut() {
+            v.choose(id);
+        }
+    }
+
+    fn cursor(&self) -> i32 {
+        self.view.as_ref().map_or(0, View::cursor)
+    }
+}
+
 struct JsAudio {
     width: usize,
     inst: Instance,
@@ -303,10 +406,21 @@ struct JsAudio {
     blank: rtrb::Consumer<Vec<u8>>,
     filled: rtrb::Producer<Vec<u8>>,
     files: rtrb::Consumer<(u32, Option<Arc<[u8]>>)>,
+    /// The copy of its state for drawing under way, and where they come and go.
+    snap: Option<Box<Snapshot>>,
+    views: rtrb::Consumer<Box<Snapshot>>,
+    viewed: rtrb::Producer<Box<Snapshot>>,
+    changes: rtrb::Consumer<(u64, Change)>,
+    /// The last change from the drawing taken.
+    applied: u64,
 }
 
 impl Audio for JsAudio {
     fn process(&mut self, io: Io, events: &[Event]) {
+        while let Ok((seq, c)) = self.changes.pop() {
+            self.inst.apply(c);
+            self.applied = seq;
+        }
         while let Some((id, v)) = self.queue.next() {
             self.inst.set_slider(id, v);
         }
@@ -329,6 +443,19 @@ impl Audio for JsAudio {
         if let Ok(mut buf) = self.blank.pop() {
             self.inst.save_state(&mut buf);
             let _ = self.filled.push(buf);
+        }
+        if self.snap.is_none() {
+            self.snap = self.views.pop().ok();
+        }
+        if let Some(s) = self.snap.as_mut()
+            && self.inst.copy_into(s, SNAPSHOT_CHUNK)
+        {
+            s.seq = self.applied;
+            if let Some(s) = self.snap.take()
+                && let Err(rtrb::PushError::Full(s)) = self.viewed.push(s)
+            {
+                self.snap = Some(s);
+            }
         }
     }
 
