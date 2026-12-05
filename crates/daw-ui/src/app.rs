@@ -247,6 +247,8 @@ pub struct State {
     pub item: Option<ItemRef>,
     pub item_drag: Option<ItemDrag>,
     pub curve_drag: Option<views::curve::CurveDrag>,
+    /// Automation or tempo points picked to move or delete together.
+    pub points: Option<views::curve::Picked>,
     pub item_grab: Option<views::curve::ItemGrab>,
     pub swipe: Option<Swipe>,
     pub drop_hover: Option<(Option<TrackId>, f64)>,
@@ -578,6 +580,7 @@ impl State {
             item: None,
             item_drag: None,
             curve_drag: None,
+            points: None,
             item_grab: None,
             swipe: None,
             drop_hover: None,
@@ -1717,7 +1720,7 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if views::piano::on_key(s, e) {
+    if views::piano::on_key(s, e) || views::curve::on_key(s, e) {
         return true;
     }
     if s.actions.is_none()

@@ -151,6 +151,47 @@ impl State {
         self.selected = Some(id);
     }
 
+    /// Copy track `from`'s FX chain onto the end of `to`'s, or move it there, as dragging the FX
+    /// button onto another track does in Reaper.
+    pub fn copy_chain(&mut self, from: TrackId, to: TrackId, moving: bool) {
+        let (Some(a), Some(b)) = (self.project.track(from), self.project.track(to)) else { return };
+        if from == to || a.fx.is_empty() {
+            return;
+        }
+        let mut fx = b.fx.clone();
+        daw_core::flow::append(&mut fx, &a.fx);
+        let mut edits = vec![Edit::SetFx { owner: Some(to), fx }];
+        if moving {
+            edits.push(Edit::SetFx { owner: Some(from), fx: Vec::new() });
+        }
+        self.edit(if moving { "Move FX chain" } else { "Copy FX chain" }, one_or_batch(edits));
+    }
+
+    /// Take every effect off `id`, and off every selected track with it.
+    pub fn clear_chain(&mut self, id: TrackId) {
+        let edits: Vec<Edit> = self.group_of(id).into_iter().filter(|&t| self.project.track(t).is_some_and(|t| !t.fx.is_empty())).map(|t| Edit::SetFx { owner: Some(t), fx: Vec::new() }).collect();
+        if !edits.is_empty() {
+            self.edit("Remove all FX", one_or_batch(edits));
+        }
+    }
+
+    /// Bypass every effect on `id`, or bring them all back when they all are, and the same on
+    /// every selected track with it.
+    pub fn toggle_chain_bypass(&mut self, id: TrackId) {
+        let Some(t) = self.project.track(id) else { return };
+        let bypass = t.fx.iter().any(|f| !f.bypass);
+        let edits: Vec<Edit> = self
+            .group_of(id)
+            .into_iter()
+            .filter_map(|t| self.project.track(t))
+            .filter(|t| t.fx.iter().any(|f| f.bypass != bypass))
+            .map(|t| Edit::SetFx { owner: Some(t.id), fx: t.fx.iter().map(|f| daw_core::FxSlot { bypass, ..f.clone() }).collect() })
+            .collect();
+        if !edits.is_empty() {
+            self.edit(if bypass { "Bypass all FX" } else { "Bring back all FX" }, one_or_batch(edits));
+        }
+    }
+
     /// Turn mute, solo, arm or monitoring of `id` over, and every selected track with it to
     /// the same state, as one step.
     pub fn toggle_track(&mut self, id: TrackId, what: &str) {
@@ -378,6 +419,50 @@ mod tests {
         assert_eq!(all.len(), s.project.tracks.iter().map(|t| t.items.len()).sum::<usize>(), "every item has an id of its own");
         s.undo();
         assert_eq!(s.project.tracks.len(), 4, "one step");
+    }
+
+    #[test]
+    fn fx_chains_copy_move_bypass_and_clear_as_reapers_fx_button() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        s.add_fx(Some(ids[0]), "EQ");
+        s.add_fx(Some(ids[0]), "Compressor");
+        s.add_fx(Some(ids[1]), "Gate");
+        s.copy_chain(ids[0], ids[1], false);
+        let names = |s: &State, k: usize| s.project.tracks[k].fx.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&s, 1).len(), 3, "added after what was there: {:?}", names(&s, 1));
+        assert_eq!(names(&s, 0).len(), 2, "copying leaves the original");
+        let fx = &s.project.tracks[1].fx;
+        assert!(fx.iter().enumerate().all(|(k, f)| fx[..k].iter().all(|o| o.id != f.id)), "every slot keeps an id of its own");
+        s.copy_chain(ids[0], ids[2], true);
+        assert!(s.project.tracks[0].fx.is_empty() && s.project.tracks[2].fx.len() == 2, "Shift moves it");
+        s.undo();
+        assert_eq!(s.project.tracks[0].fx.len(), 2, "one step");
+        s.toggle_chain_bypass(ids[1]);
+        assert!(s.project.tracks[1].fx.iter().all(|f| f.bypass));
+        s.toggle_chain_bypass(ids[1]);
+        assert!(s.project.tracks[1].fx.iter().all(|f| !f.bypass));
+        s.clear_chain(ids[1]);
+        assert!(s.project.tracks[1].fx.is_empty());
+    }
+
+    #[test]
+    fn files_dropped_together_fill_the_tracks_below_then_make_new_ones() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let paths: Vec<std::path::PathBuf> = (0..3).map(|k| std::env::temp_dir().join(format!("daw-drop-{k}.bmp"))).collect();
+        for p in &paths {
+            crate::demo::bmp(p, 4, 4, |_, _| [1, 2, 3]).unwrap();
+        }
+        let counts = |s: &State| s.project.tracks.iter().map(|t| t.items.len()).collect::<Vec<_>>();
+        let before = counts(&s);
+        s.add_media(&paths, Some(ids[2]), 30.0);
+        let after = counts(&s);
+        assert_eq!(after.len(), 5, "one new track past the last");
+        assert_eq!(after[..2], before[..2], "nothing above the track dropped on");
+        assert_eq!((after[2] - before[2], after[3] - before[3], after[4]), (1, 1, 1));
     }
 
     #[test]

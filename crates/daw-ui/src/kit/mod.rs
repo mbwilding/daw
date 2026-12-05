@@ -18,6 +18,39 @@ pub fn double(clicks: u32) -> bool {
     clicks >= 2 && clicks.is_multiple_of(2)
 }
 
+/// A click on `index` with `m` held, as Reaper takes one wherever things are picked: plain picks
+/// it alone unless it's picked already, Ctrl adds it or takes it away, Shift picks `between`
+/// it and the one clicked last, and Ctrl Shift adds those. The one clicked goes last. Returns
+/// false when it was taken away, so nothing drags.
+pub fn pick(picked: &mut Vec<usize>, index: usize, m: rune_ui::Mods, between: impl Fn(usize, usize) -> Vec<usize>) -> bool {
+    if m.shift
+        && let Some(&from) = picked.last()
+    {
+        let run = between(from, index);
+        if !m.cmd {
+            picked.clear();
+        }
+        for i in run {
+            if !picked.contains(&i) {
+                picked.push(i);
+            }
+        }
+        picked.retain(|&i| i != index);
+        picked.push(index);
+        return true;
+    }
+    if m.cmd {
+        if let Some(k) = picked.iter().position(|&i| i == index) {
+            picked.remove(k);
+            return false;
+        }
+        picked.push(index);
+    } else if !picked.contains(&index) {
+        *picked = vec![index];
+    }
+    true
+}
+
 /// A path as this system writes it, with one kind of separator throughout.
 pub fn shown(p: &std::path::Path) -> String {
     let s = p.display().to_string();

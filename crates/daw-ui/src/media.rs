@@ -100,8 +100,8 @@ fn stem(path: &Path) -> String {
 }
 
 impl State {
-    /// Place audio, video, image and MIDI files at `position`: the first on `track` if given,
-    /// the rest on new tracks. Images and MIDI go straight on; the others once their length is
+    /// Place audio, video, image and MIDI files at `position`: the first on `track` if given and
+    /// each next one on the track below, as Reaper does, with new tracks past the last. Images and MIDI go straight on; the others once their length is
     /// known, from the file's header when it has one.
     pub fn add_media(&mut self, paths: &[PathBuf], track: Option<TrackId>, position: f64) {
         self.import_media(paths, track, position, None);
@@ -110,14 +110,15 @@ impl State {
     /// [`State::add_media`], with MIDI files brought in as `midi` says, or as the MIDI import
     /// dialog asks when it's `None` and the file has a tempo map, markers or several tracks.
     pub fn import_media(&mut self, paths: &[PathBuf], track: Option<TrackId>, position: f64, midi: Option<MidiOptions>) {
-        let mut first = true;
+        let rows = crate::views::shown(&self.project);
+        let mut below = track.and_then(|id| rows.iter().position(|&r| r == id)).map(|k| rows[k..].iter().copied());
         for path in paths {
             if !placeable(path) {
                 self.notice = Some(format!("{} isn't an audio, video, image or MIDI file", path.display()));
                 continue;
             }
-            let p = Pending { path: path.clone(), track: if first { track } else { None }, position: position.max(0.0) };
-            first = false;
+            let on = below.as_mut().and_then(Iterator::next);
+            let p = Pending { path: path.clone(), track: on, position: position.max(0.0) };
             if is_midi(path) {
                 self.read_midi(p, midi);
                 continue;

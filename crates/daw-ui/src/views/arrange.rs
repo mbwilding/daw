@@ -527,10 +527,27 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         .child(super::strip::polarity_chip(&format!("polarity-{}", id.0), t, 24.0))
         .child(auto_chip(t))
         .child(
-            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain", t.name), 30.0).on_press(move |s: &mut State| {
-                s.selected = Some(id);
-                s.show_dock(Dock::Fx);
-            }),
+            chip(&format!("fx-{}", id.0), "FX", !t.fx.is_empty(), CYAN(), format!("{} FX chain: Ctrl click to bypass it, Alt click to clear it, drag onto another track to copy it (Shift to move)", t.name), 30.0)
+                .opacity(if !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass) { 0.5 } else { 1.0 })
+                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    let m = tx.mods();
+                    if m.alt {
+                        s.clear_chain(id);
+                    } else if m.cmd {
+                        s.toggle_chain_bypass(id);
+                    } else {
+                        s.selected = Some(id);
+                        s.show_dock(Dock::Fx);
+                    }
+                })
+                .drag_payload(ChainDrag(id))
+                .drag_preview_label(format!("{} FX", t.name))
+                .accepts_payload(move |_: &State, p: &rune_ui::DragPayload| p.downcast_ref::<ChainDrag>().is_some_and(|c| c.0 != id))
+                .on_payload_drop(move |s: &mut State, p: &rune_ui::DragPayload, _, tx: &mut Tx| {
+                    if let Some(&ChainDrag(from)) = p.downcast_ref::<ChainDrag>() {
+                        s.copy_chain(from, id, tx.mods().shift);
+                    }
+                }),
         )
         .child(
             chip(&format!("io-{}", id.0), "I/O", !t.sends.is_empty() || !t.output.pairs.is_empty(), TEAL(), format!("{} routing; right click to add a send, receive or output", t.name), 34.0)
@@ -1745,6 +1762,9 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     })
     .accepts_files(crate::media::placeable)
 }
+
+/// A track's FX chain being dragged by its FX button.
+struct ChainDrag(TrackId);
 
 fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged: Option<&Dragged>) -> El {
     let id = t.id;

@@ -421,34 +421,12 @@ fn note_menu_at(s: &mut State, at: rune_ui::PointerEvent, roll: Roll, tx: &mut T
 /// Shift takes every note between it and the last one clicked, in time and pitch, and Ctrl
 /// Shift adds those. Returns false when it took the note away, so nothing drags.
 pub fn pick_note(selected: &mut Vec<usize>, notes: &[Note], index: usize, m: rune_ui::Mods) -> bool {
-    if m.shift
-        && let Some(from) = selected.last().and_then(|&i| notes.get(i))
-    {
-        let to = &notes[index];
+    crate::kit::pick(selected, index, m, |a, b| {
+        let (Some(from), Some(to)) = (notes.get(a), notes.get(b)) else { return Vec::new() };
         let (t0, t1) = (from.start.min(to.start), from.start.max(to.start));
         let (p0, p1) = (from.pitch.min(to.pitch), from.pitch.max(to.pitch));
-        if !m.cmd {
-            selected.clear();
-        }
-        for (i, n) in notes.iter().enumerate() {
-            if n.start >= t0 - 1e-9 && n.start <= t1 + 1e-9 && (p0..=p1).contains(&n.pitch) && i != index && !selected.contains(&i) {
-                selected.push(i);
-            }
-        }
-        selected.retain(|&i| i != index);
-        selected.push(index);
-        return true;
-    }
-    if m.cmd {
-        if let Some(k) = selected.iter().position(|&i| i == index) {
-            selected.remove(k);
-            return false;
-        }
-        selected.push(index);
-    } else if !selected.contains(&index) {
-        *selected = vec![index];
-    }
-    true
+        notes.iter().enumerate().filter(|(_, n)| n.start >= t0 - 1e-9 && n.start <= t1 + 1e-9 && (p0..=p1).contains(&n.pitch)).map(|(i, _)| i).collect()
+    })
 }
 
 /// Which of `count` notes are among `selected`, to look up by index.

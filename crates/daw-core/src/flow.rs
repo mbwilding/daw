@@ -17,6 +17,23 @@ pub struct Link {
     pub gain_db: f32,
 }
 
+/// Put a copy of `chain` after the slots of `to`, as Reaper does when an FX chain is dragged onto
+/// another track: its slots take ids `to` hasn't used, keeping their links to each other, and
+/// what heard the chain's input hears the end of `to` instead.
+pub fn append(to: &mut Vec<FxSlot>, chain: &[FxSlot]) {
+    let mut chain = chain.to_vec();
+    FxSlot::number(&mut chain);
+    let base = to.iter().map(|s| s.id).max().unwrap_or(0);
+    let last = to.last().map_or(INPUT, |s| s.id);
+    for s in &mut chain {
+        s.id += base;
+        for l in &mut s.inputs {
+            l.from = if l.from == INPUT { last } else { l.from + base };
+        }
+    }
+    to.extend(chain);
+}
+
 /// Where a slot hears from: the chain's input or an earlier slot, by index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum From {
@@ -282,6 +299,18 @@ pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_appended_split_chain_keeps_its_links_and_hears_the_end_of_the_chain_before() {
+        let slot = |id: u32, inputs: Vec<Link>| FxSlot { id, inputs, ..FxSlot::builtin(crate::fx::Builtin::Utility(Default::default())) };
+        let mut to = vec![slot(1, vec![]), slot(2, vec![])];
+        let split = [slot(1, vec![Link { from: INPUT, gain_db: 0.0 }]), slot(2, vec![Link { from: INPUT, gain_db: 0.0 }]), slot(3, vec![Link { from: 1, gain_db: 0.0 }, Link { from: 2, gain_db: 0.0 }])];
+        append(&mut to, &split);
+        let ids: Vec<u32> = to.iter().map(|s| s.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5]);
+        assert_eq!(to[2].inputs[0].from, 2, "what heard the input hears the end of the chain before");
+        assert_eq!(to[4].inputs.iter().map(|l| l.from).collect::<Vec<_>>(), [3, 4]);
+    }
     use crate::fx::Builtin;
 
     fn slot(kind: &str) -> FxSlot {

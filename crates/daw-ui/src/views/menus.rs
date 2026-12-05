@@ -218,6 +218,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 has,
             )
             .item(item("track-io", "Routing…").enabled(has))
+            .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass))))
+            .item(item("fx-clear", "Remove all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())))
             .item(item("freeze", "Freeze").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
             .item(item("delete", "Delete").enabled(has))
             .separator()
@@ -417,6 +419,10 @@ pub enum Cmd {
     DuplicateItem(bool),
     /// Duplicate the selected tracks.
     DuplicateTracks,
+    /// Bypass every effect on the selected tracks, or bring them back.
+    FxBypassAll,
+    /// Take every effect off the selected tracks.
+    FxClear,
     /// Delete the selected MIDI notes.
     NotesDelete,
     /// Quantise the selected MIDI notes, or every note when none are.
@@ -616,6 +622,8 @@ impl Cmd {
             "item-duplicate" => Cmd::DuplicateItem(false),
             "item-duplicate-pooled" => Cmd::DuplicateItem(true),
             "track-duplicate" => Cmd::DuplicateTracks,
+            "fx-bypass-all" => Cmd::FxBypassAll,
+            "fx-clear" => Cmd::FxClear,
             "notes-delete" => Cmd::NotesDelete,
             "notes-quantise" => Cmd::NotesQuantise,
             "notes-legato" => Cmd::NotesLegato,
@@ -948,6 +956,16 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             None => s.duplicate_tracks(),
         },
         Cmd::DuplicateTracks => s.duplicate_tracks(),
+        Cmd::FxBypassAll => {
+            if let Some(id) = s.selected {
+                s.toggle_chain_bypass(id);
+            }
+        }
+        Cmd::FxClear => {
+            if let Some(id) = s.selected {
+                s.clear_chain(id);
+            }
+        }
         Cmd::NotesDelete => s.delete_notes(),
         Cmd::NotesQuantise => s.quantise_notes(),
         Cmd::NotesLegato => s.legato_notes(),
