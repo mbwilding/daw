@@ -115,7 +115,8 @@ pub fn follow(old: &Tempo, new: &Tempo) -> impl Fn(f64) -> f64 + use<> {
 /// Keep the time each tempo change in `new` had in `before`, as a tempo map whose timebase is
 /// [`Anchor::Time`] does: a change the edit didn't touch moves to the beat that now falls at
 /// its old time. Changes are taken in order, as each one's time hangs on those before it. Time
-/// signatures stay on their bars.
+/// signature changes the edit didn't touch keep their time too, so one can land part way
+/// through a bar, cutting it short.
 pub fn keep_times(new: &mut Tempo, before: &Tempo) {
     let was = TempoMap::new(before.clone());
     let mut changes = std::mem::take(&mut new.changes);
@@ -125,6 +126,13 @@ pub fn keep_times(new: &mut Tempo, before: &Tempo) {
         new.changes.push(crate::Point { at, ..c });
     }
     new.changes.sort_by(|a, b| a.at.total_cmp(&b.at));
+    if new.signatures.iter().any(|s| before.signatures.contains(s)) {
+        let now = TempoMap::new(new.clone());
+        for s in new.signatures.iter_mut().filter(|s| before.signatures.contains(s)) {
+            s.at = now.qn_at(was.secs_at(s.at));
+        }
+        new.signatures.sort_by(|a, b| a.at.total_cmp(&b.at));
+    }
 }
 
 /// The beat to put change `c` at, after those already in `t`, so it falls at `secs`. Its own
@@ -412,6 +420,34 @@ mod tests {
         p.tempo_timebase = Anchor::Beats;
         crate::Edit::Tempo { bpm: 60.0 }.apply(&mut p).unwrap();
         assert_eq!(p.tempo.changes, before.changes, "in beats they keep their beats");
+    }
+
+    #[test]
+    fn a_tempo_map_in_time_keeps_signature_changes_at_their_seconds_mid_bar() {
+        let mut before = Tempo::default();
+        before.set_signature(8.0, Some((7, 8)));
+        before.changes.push(crate::Point::new(8.0, 120.0));
+        before.set_signature(16.0, Some((4, 4)));
+        let mut p = project(Timebase::Time);
+        p.tempo = before.clone();
+        p.tempo_timebase = Anchor::Time;
+        crate::Edit::Tempo { bpm: 90.0 }.apply(&mut p).unwrap();
+        let t = &p.tempo;
+        assert!((t.secs_at(t.signatures[0].at) - 4.0).abs() < 1e-6, "the 7/8 still starts four seconds in");
+        assert!((t.signatures[0].at - 6.0).abs() < 1e-6, "which at 90 is six beats, half way through bar 2");
+        assert!((t.signatures[0].at - t.changes[0].at).abs() < 1e-9, "it stays with the tempo change it shared");
+        assert!((t.bar_qn(1.0) - 2.0).abs() < 1e-9, "bar 2 is cut short");
+        assert!((t.secs_at(t.signatures[1].at) - 8.0).abs() < 1e-6);
+
+        let mut moved = before.clone();
+        moved.signatures[1].num = 5;
+        keep_times(&mut moved, &before);
+        assert_eq!(moved.signatures[1].at, 16.0, "the change the edit made stays where it put it");
+
+        p.tempo = before.clone();
+        p.tempo_timebase = Anchor::Beats;
+        crate::Edit::Tempo { bpm: 90.0 }.apply(&mut p).unwrap();
+        assert_eq!(p.tempo.signatures, before.signatures, "in beats they keep their bars");
     }
 
     #[test]

@@ -17,10 +17,11 @@ fn is_square(s: &Shape) -> bool {
     *s == Shape::Square
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Signature {
-    /// The bar it starts at, counted from 0.
-    pub bar: u32,
+    /// Where it starts, in quarter notes. A new bar starts here: one it lands part way through
+    /// is cut short, as REAPER's partial measures.
+    pub at: f64,
     pub num: u32,
     pub den: u32,
 }
@@ -38,7 +39,7 @@ pub struct Tempo {
     /// each with the shape of the tempo on to the next.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<Point>,
-    /// Time signature changes after the first bar, in order.
+    /// Time signature changes after the start, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<Signature>,
 }
@@ -54,6 +55,17 @@ impl Default for Tempo {
 pub enum Step {
     Qn(f64),
     Bars(u32),
+}
+
+/// A run of bars with one signature: the first bar, the quarter note it starts at, how long a
+/// whole bar is, and the signature.
+#[derive(Clone, Copy, Debug, Default)]
+struct Span {
+    bar: f64,
+    qn: f64,
+    len: f64,
+    num: u32,
+    den: u32,
 }
 
 /// What a grid line marks.
@@ -289,51 +301,83 @@ impl Tempo {
 
     /// The time signature of bar `bar`, counted from 0.
     pub fn signature(&self, bar: f64) -> (u32, u32) {
-        let b = bar.floor().max(0.0) as u32;
-        let i = self.signatures.partition_point(|s| s.bar <= b);
-        i.checked_sub(1).map_or((self.num, self.den), |k| (self.signatures[k].num, self.signatures[k].den))
+        let s = self.span(|s| s.bar <= bar.floor()).0;
+        (s.num, s.den)
     }
 
     fn bar_len(num: u32, den: u32) -> f64 {
         num.max(1) as f64 * 4.0 / den.max(1) as f64
     }
 
-    /// Spans of bars with one signature: (first bar, quarter note it starts at, bar length).
-    fn sig_spans(&self) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
-        let firsts = std::iter::once(Signature { bar: 0, num: self.num, den: self.den }).chain(self.signatures.iter().copied());
-        let mut qn = 0.0;
-        let mut prev: Option<Signature> = None;
-        firsts.map(move |s| {
-            if let Some(p) = prev {
-                qn += (s.bar.saturating_sub(p.bar)) as f64 * Self::bar_len(p.num, p.den);
-            }
-            prev = Some(s);
-            (s.bar as f64, qn, Self::bar_len(s.num, s.den))
-        })
+    /// Runs of bars with one signature, each starting at a signature change: a bar the next
+    /// change cuts short still counts.
+    fn spans(&self) -> impl Iterator<Item = Span> + '_ {
+        let first = Span { bar: 0.0, qn: 0.0, len: Self::bar_len(self.num, self.den), num: self.num, den: self.den };
+        let mut prev = first;
+        std::iter::once(first).chain(self.signatures.iter().map(move |s| {
+            let bars = ((s.at - prev.qn) / prev.len - 1e-9).ceil().max(0.0);
+            prev = Span { bar: prev.bar + bars, qn: s.at.max(prev.qn), len: Self::bar_len(s.num, s.den), num: s.num, den: s.den };
+            prev
+        }))
     }
 
-    /// The quarter note bar `bar` starts at; fractions go part way through it.
-    pub fn qn_at_bar(&self, bar: f64) -> f64 {
-        let mut at = (0.0, 0.0, Self::bar_len(self.num, self.den));
-        for span in self.sig_spans() {
-            if span.0 > bar && span.0 > 0.0 {
-                break;
+    /// The last span `hit` takes, the first always, and the quarter note the next one starts at.
+    fn span(&self, hit: impl Fn(&Span) -> bool) -> (Span, f64) {
+        let mut spans = self.spans();
+        let mut at = spans.next().unwrap_or_default();
+        for s in spans {
+            if !hit(&s) {
+                return (at, s.qn);
             }
-            at = span;
+            at = s;
         }
-        at.1 + (bar - at.0) * at.2
+        (at, f64::INFINITY)
+    }
+
+    /// The quarter note bar `bar` starts at; fractions go part way through it, through a bar
+    /// cut short too.
+    pub fn qn_at_bar(&self, bar: f64) -> f64 {
+        let b = bar.floor();
+        let (s, next) = self.span(|s| s.bar <= b);
+        let start = s.qn + (b - s.bar) * s.len;
+        start + (bar - b) * (next - start).min(s.len)
     }
 
     /// The bar, with a fraction, at `qn` quarter notes.
     pub fn bar_at_qn(&self, qn: f64) -> f64 {
-        let mut at = (0.0, 0.0, Self::bar_len(self.num, self.den));
-        for span in self.sig_spans() {
-            if span.1 > qn && span.0 > 0.0 {
-                break;
+        let (s, next) = self.span(|s| s.qn <= qn);
+        let k = ((qn - s.qn) / s.len).floor();
+        let start = s.qn + k * s.len;
+        s.bar + k + (qn - start) / (next - start).min(s.len)
+    }
+
+    /// How many quarter notes bar `bar` lasts: its signature's, or fewer when the next change
+    /// cuts it short.
+    pub fn bar_qn(&self, bar: f64) -> f64 {
+        let b = bar.floor();
+        self.qn_at_bar(b + 1.0) - self.qn_at_bar(b)
+    }
+
+    /// Start time signature `sig` at `at` quarter notes (the first bar's at 0), or take away the
+    /// change there with `None`. A change part way through a bar cuts that bar short.
+    pub fn set_signature(&mut self, at: f64, sig: Option<(u32, u32)>) {
+        if at <= 1e-9 {
+            if let Some((num, den)) = sig {
+                (self.num, self.den) = (num, den);
             }
-            at = span;
+            return;
         }
-        at.0 + (qn - at.1) / at.2
+        self.signatures.retain(|s| (s.at - at).abs() > 1e-9);
+        if let Some((num, den)) = sig {
+            self.signatures.push(Signature { at, num, den });
+            self.signatures.sort_by(|a, b| a.at.total_cmp(&b.at));
+        }
+    }
+
+    /// The signature change that starts bar `bar`, if one does.
+    pub fn change_at_bar(&self, bar: f64) -> Option<&Signature> {
+        let at = self.qn_at_bar(bar.floor());
+        self.signatures.iter().find(|s| (s.at - at).abs() < 1e-9)
     }
 
     /// Bars, with a fraction, from the start to `secs`.
@@ -382,9 +426,9 @@ impl Tempo {
             }
             Step::Qn(s) => {
                 let (start, end) = (self.qn_at_bar(bar), self.qn_at_bar(bar + 1.0));
-                let line = start + ((qn - start) / s.max(1e-9)).round() * s;
                 let last = start + ((end - start) / s.max(1e-9) - 1e-9).floor() * s;
-                if line > last && (end - qn).abs() < (qn - last).abs() { end } else { line.min(last.max(start)) }
+                let line = (start + ((qn - start) / s.max(1e-9)).round() * s).min(last.max(start));
+                if (end - qn).abs() < (qn - line).abs() { end } else { line }
             }
         }
     }
@@ -527,8 +571,8 @@ mod tests {
     #[test]
     fn signature_changes_move_later_bars() {
         let mut t = Tempo::default();
-        t.signatures.push(Signature { bar: 2, num: 3, den: 4 });
-        t.signatures.push(Signature { bar: 3, num: 7, den: 8 });
+        t.signatures.push(Signature { at: 8.0, num: 3, den: 4 });
+        t.signatures.push(Signature { at: 11.0, num: 7, den: 8 });
         assert!(close(t.qn_at_bar(2.0), 8.0));
         assert!(close(t.qn_at_bar(3.0), 11.0));
         assert!(close(t.qn_at_bar(4.0), 14.5));
@@ -542,10 +586,68 @@ mod tests {
     #[test]
     fn snapping_restarts_the_grid_at_each_bar() {
         let mut t = Tempo::default();
-        t.signatures.push(Signature { bar: 1, num: 5, den: 8 });
+        t.signatures.push(Signature { at: 4.0, num: 5, den: 8 });
         assert!(close(t.snap_qn(5.4, Step::Qn(1.5)), 5.5));
         assert!(close(t.snap_qn(6.4, Step::Qn(1.5)), 6.5));
         assert!(close(t.snap_qn(1.7, Step::Qn(2.0 / 3.0)), 4.0 / 3.0 + 2.0 / 3.0));
         assert!(close(t.snap_qn(5.0, Step::Bars(1)), 4.0));
+    }
+
+    /// 4/4, then 3/4 from two and a half beats into bar 2.
+    fn partial() -> Tempo {
+        let mut t = Tempo::default();
+        t.set_signature(6.5, Some((3, 4)));
+        t
+    }
+
+    #[test]
+    fn a_signature_part_way_through_a_bar_cuts_it_short_and_starts_the_next() {
+        let t = partial();
+        assert!(close(t.qn_at_bar(1.0), 4.0));
+        assert!(close(t.qn_at_bar(2.0), 6.5), "bar 2 is two and a half beats long");
+        assert!(close(t.qn_at_bar(3.0), 9.5));
+        assert!(close(t.bar_qn(1.0), 2.5));
+        assert!(close(t.bar_qn(2.0), 3.0));
+        assert!(close(t.qn_at_bar(1.5), 5.25), "a fraction goes part way through the short bar");
+        for qn in [0.0, 3.9, 4.0, 5.0, 6.49, 6.5, 7.0, 9.5, 20.25] {
+            assert!(close(t.qn_at_bar(t.bar_at_qn(qn)), qn), "{qn}");
+        }
+        assert!(close(t.bar_at_qn(6.5), 2.0));
+        assert_eq!(t.signature(1.9), (4, 4));
+        assert_eq!(t.signature(2.0), (3, 4));
+        assert_eq!(t.bbt(t.secs_at(6.0)), "2.3.000");
+        assert_eq!(t.bbt(t.secs_at(6.5)), "3.1.000");
+        assert_eq!(t.bbt(t.secs_at(7.5)), "3.2.000");
+        assert!(close(t.to_bars(t.bar_start(2.0)), 2.0));
+        assert!(t.change_at_bar(2.0).is_some() && t.change_at_bar(1.0).is_none());
+    }
+
+    #[test]
+    fn the_grid_beats_and_snapping_restart_at_a_partial_measure() {
+        let t = partial();
+        let mut lines = Vec::new();
+        t.lines(4.0, 8.5, Step::Qn(1.0), |q, k| lines.push((q, k)));
+        assert_eq!(lines, [(4.0, Line::Bar), (5.0, Line::Beat), (6.0, Line::Beat), (6.5, Line::Bar), (7.5, Line::Beat), (8.5, Line::Beat)]);
+        assert_eq!(t.next_beat(6.1), (6.5, true), "the short bar ends where the next starts");
+        assert_eq!(t.next_beat(6.6), (7.5, false));
+        assert!(close(t.snap_qn(6.3, Step::Qn(1.0)), 6.5), "the bar line is nearer than the last beat");
+        assert!(close(t.snap_qn(6.1, Step::Qn(1.0)), 6.0));
+        assert!(close(t.snap_qn(7.6, Step::Qn(1.0)), 7.5), "lines start again from the new bar");
+        assert!(close(t.snap_qn(5.9, Step::Bars(1)), 6.5));
+        let mut bars = Vec::new();
+        t.lines(0.0, 12.5, Step::Bars(1), |q, _| bars.push(q));
+        assert_eq!(bars, [0.0, 4.0, 6.5, 9.5, 12.5]);
+    }
+
+    #[test]
+    fn setting_a_signature_replaces_one_at_the_same_place_and_removes_it() {
+        let mut t = partial();
+        t.set_signature(6.5, Some((7, 8)));
+        assert_eq!(t.signatures, [Signature { at: 6.5, num: 7, den: 8 }]);
+        t.set_signature(4.0, Some((2, 4)));
+        assert_eq!(t.signatures.iter().map(|s| s.at).collect::<Vec<_>>(), [4.0, 6.5]);
+        t.set_signature(6.5, None);
+        t.set_signature(0.0, Some((6, 8)));
+        assert_eq!((t.num, t.den, t.signatures.len()), (6, 8, 1));
     }
 }

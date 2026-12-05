@@ -311,11 +311,16 @@ fn ruler(s: &State, lane: f32) -> El {
         );
     }
     if per >= 120.0 {
+        let t = &p.tempo;
         for bar in first..=last {
-            let beats = p.tempo.signature(bar as f64).0.max(1) as usize;
-            for k in 1..beats {
-                let x = bar_x(s, bar as f64 + k as f64 / beats as f64);
-                r = r.child(el().absolute(x, 38.0).size(1.0, 6.0).fill(fg(0.08)));
+            let (start, end) = (t.qn_at_bar(bar as f64), t.qn_at_bar(bar as f64 + 1.0));
+            let beat = 4.0 / t.signature(bar as f64).1.max(1) as f64;
+            for k in 1..64 {
+                let qn = start + k as f64 * beat;
+                if qn >= end - 1e-9 {
+                    break;
+                }
+                r = r.child(el().absolute(bar_x(s, t.bar_at_qn(qn)), 38.0).size(1.0, 6.0).fill(fg(0.08)));
             }
         }
     }
@@ -1155,7 +1160,7 @@ pub fn tempo_key(t: &daw_core::Tempo) -> u64 {
         h = h.rotate_left(7) ^ p.at.to_bits() ^ p.value.to_bits().rotate_left(3) ^ p.shape as u64 ^ p.tension.to_bits();
     }
     for s in &t.signatures {
-        h = h.rotate_left(5) ^ (s.bar as u64) << 16 ^ (s.num as u64) << 8 ^ s.den as u64;
+        h = h.rotate_left(5) ^ s.at.to_bits() ^ (s.num as u64) << 8 ^ s.den as u64;
     }
     h
 }
@@ -2307,6 +2312,25 @@ mod snap_tests {
         p.tempo.num = 3;
         assert_eq!(at(&p, 40.0), Step::Qn(1.0), "a beat of 3/4, never part way through a bar");
         assert_eq!(at(&p, 15.0), Step::Bars(1));
+    }
+
+    #[test]
+    fn snapping_and_the_grid_restart_at_a_partial_measure() {
+        let mut s = State::new();
+        let mut t = s.project.tempo.clone();
+        t.set_signature(6.5, Some((3, 4)));
+        s.edit("Time signature", daw_core::Edit::SetTempo { tempo: Box::new(t), retime: true });
+        s.snap = true;
+        s.grid = Grid::parse("4").unwrap();
+        s.bars = 4.0;
+        s.view = 0.0;
+        s.lives.lane_width.set(800.0);
+        let t = &s.project.tempo;
+        let near = |qn: f64| t.qn_at(grid_snap(&s, t.secs_at(qn)));
+        assert!((near(6.3) - 6.5).abs() < 1e-9, "the short bar's end is a line");
+        assert!((near(7.4) - 7.5).abs() < 1e-9, "beats count again from the new bar");
+        assert!((bar_x(&s, 2.0) - pos_x(&s, t.secs_at(6.5))).abs() < 1e-3, "bar 3 is drawn where the 3/4 starts");
+        assert_eq!(t.bbt(t.secs_at(6.5)), "3.1.000");
     }
 }
 

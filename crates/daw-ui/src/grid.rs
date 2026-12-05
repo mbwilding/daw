@@ -74,8 +74,8 @@ impl Grid {
     /// grid, made coarser until lines are at least `min_px` apart, so snapping follows the
     /// lines on screen.
     pub fn step(self, tempo: &Tempo, bar: f64, bar_px: f64, min_px: f64) -> Step {
-        let (num, den) = tempo.signature(bar);
-        let bar_qn = num.max(1) as f64 * 4.0 / den.max(1) as f64;
+        let den = tempo.signature(bar).1;
+        let bar_qn = tempo.bar_qn(bar);
         let px = bar_px / bar_qn;
         let beat = 4.0 / den.max(1) as f64;
         let mut q = self.qn();
@@ -138,5 +138,14 @@ mod tests {
         assert!(matches!(g.step(&t, 0.0, 100.0, 12.0), Step::Qn(q) if (q - 2.0 / 3.0).abs() < 1e-9));
         assert_eq!(g.step(&t, 0.0, 30.0, 12.0), Step::Bars(1));
         assert_eq!(g.step(&t, 0.0, 5.0, 12.0), Step::Bars(4));
+    }
+
+    #[test]
+    fn a_bar_cut_short_measures_its_grid_by_its_own_length() {
+        let mut t = Tempo::default();
+        t.set_signature(5.0, Some((4, 4)));
+        let beats = Grid::parse("4").unwrap();
+        assert_eq!(beats.step(&t, 0.0, 60.0, 12.0), Step::Qn(1.0));
+        assert_eq!(beats.step(&t, 1.0, 60.0, 12.0), Step::Bars(1), "a one beat bar drawn a bar wide has no beat lines inside it");
     }
 }

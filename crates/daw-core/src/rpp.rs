@@ -353,13 +353,18 @@ fn tempo(proj: &Chunk) -> Tempo {
         if v[0] == "PT"
             && let (Some(at), Some(bpm)) = (num(v, 1), num(v, 2))
         {
-            let sig = int(v, 4).filter(|&s| s > 0).map(|s| ((s & 0xFFFF) as u32, (s >> 16) as u32)).filter(|&(n, d)| (1..=64).contains(&n) && (1..=64).contains(&d));
-            points.push((at.max(0.0), bpm.clamp(MIN_BPM, MAX_BPM), shape(num(v, 3)) == Shape::Square, sig));
+            let flags = int(v, 6);
+            let sig = int(v, 4)
+                .filter(|&s| s > 0 && flags.is_none_or(|f| f & 1 != 0))
+                .map(|s| ((s & 0xFFFF) as u32, (s >> 16) as u32))
+                .filter(|&(n, d)| (1..=64).contains(&n) && (1..=64).contains(&d));
+            let partial = flags.is_some_and(|f| f & 4 != 0);
+            points.push((at.max(0.0), bpm.clamp(MIN_BPM, MAX_BPM), shape(num(v, 3)) == Shape::Square, sig, partial));
         }
     });
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (mut secs, mut bpm, mut square, mut qn) = (0.0, t.bpm, true, 0.0);
-    for (k, &(at, value, sq, sig)) in points.iter().enumerate() {
+    for (k, &(at, value, sq, sig, partial)) in points.iter().enumerate() {
         if k == 0 && at <= 1e-9 {
             t.bpm = value;
             t.shape = if sq { Shape::Square } else { Shape::Linear };
@@ -370,11 +375,13 @@ fn tempo(proj: &Chunk) -> Tempo {
             qn += span_qn(at - secs, bpm, value, square);
             t.changes.push(Point { at: qn, value, shape: if sq { Shape::Square } else { Shape::Linear }, tension: 0.0 });
             if let Some((n, d)) = sig {
-                let bar = t.bar_at_qn(qn).round().max(0.0) as u32;
-                if bar == 0 {
+                let bar = t.bar_at_qn(qn).round().max(0.0);
+                let on_bar = (t.qn_at_bar(bar) - qn).abs() < 1e-6;
+                let at = if partial && !on_bar { qn } else { t.qn_at_bar(bar) };
+                if at <= 1e-9 {
                     (t.num, t.den) = (n, d);
-                } else if t.signature(bar as f64) != (n, d) {
-                    t.signatures.push(Signature { bar, num: n, den: d });
+                } else if (partial && !on_bar) || t.signature(bar) != (n, d) {
+                    t.signatures.push(Signature { at, num: n, den: d });
                 }
             }
         }
@@ -1412,7 +1419,51 @@ mod tests {
         for (point, secs) in t.changes.iter().zip([2.0, 4.0, 6.0]) {
             assert!(close(TempoMap::new(t.clone()).secs_at(point.at), secs), "{point:?}");
         }
-        assert_eq!(t.signatures, [Signature { bar: 1, num: 3, den: 4 }]);
+        assert_eq!(t.signatures, [Signature { at: 4.0, num: 3, den: 4 }]);
+    }
+
+    #[test]
+    fn a_time_signature_allowing_a_partial_measure_starts_a_bar_where_it_lands() {
+        let p = project(
+            "TEMPO 120 4 4
+            <TEMPOENVEX
+              PT 0 120 1 262148 0 1
+              PT 3.25 120 1 262147 0 5
+              PT 6 120 1 262148 0 1
+              PT 7.1 120 1 262148 0 1
+            >",
+        );
+        let t = &p.tempo;
+        assert!(close(t.signatures[0].at, 6.5), "half a beat into bar 2 cuts it short");
+        assert_eq!((t.signatures[0].num, t.signatures[0].den), (3, 4));
+        assert!(close(t.qn_at_bar(2.0), 6.5));
+        assert!(close(t.signatures[1].at, 12.5), "without the flag a change sits on the nearest bar");
+        assert_eq!(t.signatures.len(), 2, "a change to the signature already playing on a bar line is no change");
+    }
+
+    #[test]
+    fn a_real_partial_measure_comes_in_mid_bar() {
+        // Keyan.rpp (REAPER 6.04): 7/8 at 107 from 152.18 s, in bar 96 of 4/4 at 150.
+        let p = project(
+            "TEMPO 107 4 4
+            <TEMPOENVEX
+              ACT 1 -1
+              VIS 1 0 1
+              LANEHEIGHT 0 0
+              ARM 0
+              DEFSHAPE 1 -1 -1
+              PT 0.000000000000 150.0000000000 1 262148 0 1
+              PT 152.178393591687 107.0000000000 1 524295 0 5
+            >",
+        );
+        let t = &p.tempo;
+        let qn = 152.178393591687 * 150.0 / 60.0;
+        assert_eq!(t.signatures.len(), 1);
+        assert!(close(t.signatures[0].at, qn));
+        assert!(close(t.bar_qn(95.0), qn - 380.0), "bar 96 is cut short");
+        assert!(close(t.bar_at_qn(qn), 96.0));
+        assert_eq!(t.signature(96.0), (7, 8));
+        assert!(close(TempoMap::new(t.clone()).secs_at(t.qn_at_bar(97.0)), 152.178393591687 + 3.5 * 60.0 / 107.0));
     }
 
     #[test]

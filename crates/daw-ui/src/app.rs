@@ -2475,7 +2475,7 @@ pub fn run(options: Options) {
                     daw_core::Point::new(48.0, 90.0).shaped(daw_core::Shape::Slow),
                     daw_core::Point::new(64.0, 128.0).shaped(daw_core::Shape::Square),
                 ]);
-                t.signatures.push(daw_core::Signature { bar: 20, num: 7, den: 8 });
+                t.set_signature(t.qn_at_bar(20.0), Some((7, 8)));
                 s.edit("Tempo", daw_core::Edit::SetTempo { tempo: Box::new(t), retime: true });
             }),
             ("automation", |s| {

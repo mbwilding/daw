@@ -201,20 +201,13 @@ impl State {
         self.gesture(label, edit, g);
     }
 
-    /// Set the time signature from bar `bar` on, the first bar's included.
-    pub fn set_signature(&mut self, bar: u32, sig: Option<(u32, u32)>) {
+    /// Set the time signature from `at` quarter notes on, the first bar's at 0, or take away the
+    /// change there with `None`. Part way through a bar it cuts that bar short.
+    pub fn set_signature(&mut self, at: f64, sig: Option<(u32, u32)>) {
         let mut t = self.project.tempo.clone();
-        match (bar, sig) {
-            (0, Some((num, den))) => (t.num, t.den) = (num, den),
-            (0, None) => return,
-            (bar, sig) => {
-                t.signatures.retain(|s| s.bar != bar);
-                if let Some((num, den)) = sig {
-                    t.signatures.push(daw_core::Signature { bar, num, den });
-                }
-            }
-        }
-        self.edit("Time signature", Edit::SetTempo { tempo: Box::new(t), retime: true });
+        t.set_signature(at, sig);
+        let edit = self.tempo_edit(t, &self.project.tempo);
+        self.edit("Time signature", edit);
     }
 }
 
@@ -552,16 +545,21 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
     }
     let t = &s.project.tempo;
     let mut menu = shape_menu(current, !removable.is_empty(), removable.len());
-    let bar = f.bar(e.x).floor().max(0.0) as u32;
+    let bar = f.bar(e.x).floor().max(0.0);
+    let bar_qn = t.qn_at_bar(bar);
+    let here_qn = match spec.axis {
+        Axis::Qn => at,
+        Axis::Secs => t.qn_at(at),
+    };
     if lane == LaneId::Tempo {
-        let here = t.signature(bar as f64);
-        let mut sig = PopupMenu::new();
-        for (num, den) in SIGNATURES {
-            sig = sig.item(PopupItem::new(format!("sig-{num}/{den}"), format!("{num}/{den}")).checked(here == (num, den)));
+        let here = t.signature(bar);
+        let picker = |prefix: &str| SIGNATURES.into_iter().fold(PopupMenu::new(), |m, (num, den)| m.item(PopupItem::new(format!("{prefix}{num}/{den}"), format!("{num}/{den}")).checked(here == (num, den))));
+        let own = t.change_at_bar(bar).is_some();
+        let sig = picker("sig-").separator().item(PopupItem::new("sig-remove", "Remove change").enabled(own));
+        menu = menu.separator().submenu(format!("Time signature from bar {}", bar as u64 + 1), sig);
+        if (here_qn - bar_qn).abs() > 1e-6 {
+            menu = menu.submenu("Time signature here (partial measure)", picker("sig-here-"));
         }
-        let own = bar > 0 && t.signatures.iter().any(|s| s.bar == bar);
-        sig = sig.separator().item(PopupItem::new("sig-remove", "Remove change").enabled(own));
-        menu = menu.separator().submenu(format!("Time signature from bar {}", bar + 1), sig);
     }
     if let LaneId::Auto(..) = lane {
         let label = if s.selection.is_some_and(|(a, b)| b > a) { "Insert automation item over the selection" } else { "Insert automation item" };
@@ -588,9 +586,12 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
                 s.insert_auto_item(id, i, at);
             }
         } else if picked == "sig-remove" {
-            s.set_signature(bar, None);
-        } else if let Some((Ok(num), Ok(den))) = picked.strip_prefix("sig-").and_then(|v| v.split_once('/')).map(|(n, d)| (n.parse(), d.parse())) {
-            s.set_signature(bar, Some((num, den)));
+            s.set_signature(bar_qn, None);
+        } else if let Some(v) = picked.strip_prefix("sig-") {
+            let (at, v) = v.strip_prefix("here-").map_or((bar_qn, v), |v| (here_qn, v));
+            if let Some((Ok(num), Ok(den))) = v.split_once('/').map(|(n, d)| (n.parse(), d.parse())) {
+                s.set_signature(at, Some((num, den)));
+            }
         }
     });
 }
@@ -682,9 +683,9 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
     }
     if lane == LaneId::Tempo {
         let t = &s.project.tempo;
-        let marks = std::iter::once((0, t.num, t.den)).chain(t.signatures.iter().map(|g| (g.bar, g.num, g.den)));
+        let marks = std::iter::once((0.0, t.num, t.den)).chain(t.signatures.iter().map(|g| (t.bar_at_qn(g.at), g.num, g.den)));
         for (bar, num, den) in marks {
-            let x = ((bar as f64 - f.view) / f.bars) as f32 * w;
+            let x = ((bar - f.view) / f.bars) as f32 * w;
             if (-40.0..w).contains(&x) {
                 e = e.child(el().absolute(x, 0.0).size(1.0, h).fill(fg(0.14))).child(text(format!("{num}/{den}")).font(TINY).color(DIM()).absolute(x + 4.0, 2.0));
             }

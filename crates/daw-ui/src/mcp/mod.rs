@@ -433,7 +433,7 @@ mod tests {
         let mut s = State::new();
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
         let id = s.project.tracks[0].id.0;
-        let tempo = json!({ "bpm": 100.0, "num": 4, "den": 4, "shape": "linear", "changes": [{ "at": 8.0, "value": 140.0 }], "signatures": [{ "bar": 2, "num": 7, "den": 8 }] });
+        let tempo = json!({ "bpm": 100.0, "num": 4, "den": 4, "shape": "linear", "changes": [{ "at": 8.0, "value": 140.0 }], "signatures": [{ "at": 8.0, "num": 7, "den": 8 }] });
         let (err, text) = call(&mut s, "edit", json!({ "edit": { "SetTempo": { "tempo": tempo } } }));
         assert!(!err, "{text}");
         assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "Compressor" })).0);
