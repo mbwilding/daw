@@ -4,13 +4,17 @@
 //! semitone of tuning expression, so tests can hear notes arrive; as VST3 MIDI volume moves the
 //! gain. Each
 //! format has a stereo sidechain input whose sound it adds to its output, and a second output
-//! pair that plays its input untouched.
+//! pair that plays its input untouched. Its main bus can be as wide as [`WIDEST`]; as CLAP and
+//! VST3 a second plugin, Test Gain Stereo, offers only stereo.
 
 mod clap;
 mod vst2;
 mod vst3;
 
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The widest main bus the plugin takes, as CLAP, VST3 and VST2.
+pub const WIDEST: usize = 8;
 
 pub const GAIN: u32 = 0;
 pub const MODE: u32 = 1;

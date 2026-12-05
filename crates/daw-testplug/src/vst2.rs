@@ -7,6 +7,8 @@ struct Effect {
     raw: AEffect,
     settings: Settings,
     chunk: Vec<u8>,
+    /// How wide its main bus is; at 2 it also has a sidechain and a second output pair.
+    width: i32,
 }
 
 fn this<'a>(e: *mut AEffect) -> &'a mut Effect {
@@ -84,6 +86,16 @@ unsafe extern "C" fn dispatcher(e: *mut AEffect, opcode: i32, index: i32, value:
                 1
             }
             op::GET_VST_VERSION => 2400,
+            op::SET_SPEAKER_ARRANGEMENT => {
+                let n = (*(ptr as *const v::SpeakerArrangement)).channels;
+                if !(2..=crate::WIDEST as i32).contains(&n) || n % 2 != 0 {
+                    return 0;
+                }
+                let me = this(e);
+                me.width = n;
+                (me.raw.num_inputs, me.raw.num_outputs) = if n == 2 { (4, 4) } else { (n, n) };
+                1
+            }
             op::CAN_BE_AUTOMATED => 1,
             _ => 0,
         }
@@ -99,8 +111,18 @@ unsafe extern "C" fn get_parameter(e: *mut AEffect, index: i32) -> f32 {
 }
 
 unsafe extern "C" fn process(e: *mut AEffect, inputs: *const *const f32, outputs: *mut *mut f32, frames: i32) {
-    let g = this(e).settings.factor();
+    let me = this(e);
+    let g = me.settings.factor();
     let n = frames as usize;
+    if me.width != 2 {
+        for c in 0..me.width as usize {
+            unsafe {
+                let src = std::slice::from_raw_parts(*inputs.add(c), n);
+                std::slice::from_raw_parts_mut(*outputs.add(c), n).iter_mut().zip(src).for_each(|(d, s)| *d = s * g);
+            }
+        }
+        return;
+    }
     for c in 0..2 {
         unsafe {
             let src = std::slice::from_raw_parts(*inputs.add(c), n);
@@ -146,6 +168,7 @@ pub unsafe extern "C" fn VSTPluginMain(_host: v::HostCallback) -> *mut AEffect {
         },
         settings: Settings::default(),
         chunk: Vec::new(),
+        width: 2,
     });
     Box::into_raw(effect) as *mut AEffect
 }

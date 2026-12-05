@@ -1,4 +1,4 @@
-//! The audio thread's side of a plugin. The engine works in interleaved stereo; plugins get
+//! The audio thread's side of a plugin. The engine works in interleaved pairs; plugins get
 //! one buffer per channel, laid out here once for every format.
 
 /// A MIDI message at a frame within the block.
@@ -8,39 +8,59 @@ pub struct Event {
     pub data: [u8; 3],
 }
 
-/// One block for a format's audio half: a buffer per channel in and out, and the sidechain
-/// key when there is one.
-pub(crate) struct Io<'a> {
-    pub input: [&'a [f32]; 2],
-    pub output: [&'a mut [f32]; 2],
+/// The most channels a plugin's main bus is given, as many as a track carries.
+pub const MAX_WIDTH: usize = daw_core::chans::MAX_CHANNELS as usize;
+
+/// The widths to ask a plugin's main bus for, widest first: as many channels as the track
+/// carries, then each even count below it down to stereo.
+pub(crate) fn widths(channels: usize) -> impl Iterator<Item = usize> {
+    (1..=channels.clamp(2, MAX_WIDTH) / 2).rev().map(|n| n * 2)
+}
+
+/// How many of a track's channels a main bus of `bus` channels takes: as many as both have,
+/// and at least the stereo pair, which a mono bus mixes down and doubles.
+pub(crate) fn width_of(bus: usize, channels: usize) -> usize {
+    (bus.min(channels.clamp(2, MAX_WIDTH)) & !1).max(2)
+}
+
+/// One block for a format's audio half: a buffer per channel of the main bus in and out, and
+/// the sidechain key when there is one.
+pub(crate) struct Io<'a, 'b> {
+    pub input: &'b [&'a [f32]],
+    pub output: &'b mut [&'a mut [f32]],
     pub key: Option<[&'a [f32]; 2]>,
     pub frames: usize,
 }
 
-/// Put a stereo signal in a port's channels, mixed down for one, or silence without one.
-pub(crate) fn fill(bufs: &mut [Box<[f32]>], src: Option<[&[f32]; 2]>, frames: usize) {
+/// Put a signal in a port's channels: each channel its own, both of a pair mixed down for a
+/// mono port, and silence for channels the signal lacks or with no signal at all.
+pub(crate) fn fill<S: AsRef<[f32]>>(bufs: &mut [Box<[f32]>], src: Option<&[S]>, frames: usize) {
     match (src, bufs) {
         (_, []) => {}
-        (Some([l, r]), [mono]) => mono[..frames].iter_mut().enumerate().for_each(|(i, s)| *s = 0.5 * (l[i] + r[i])),
-        (Some([l, r]), [a, b, ..]) => {
-            a[..frames].copy_from_slice(l);
-            b[..frames].copy_from_slice(r);
+        (Some([l, r, ..]), [mono]) => mono[..frames].iter_mut().zip(l.as_ref().iter().zip(r.as_ref())).for_each(|(s, (l, r))| *s = 0.5 * (l + r)),
+        (src, bufs) => {
+            let src = src.unwrap_or(&[]);
+            for (c, b) in bufs.iter_mut().enumerate() {
+                match src.get(c) {
+                    Some(x) => b[..frames].copy_from_slice(&x.as_ref()[..frames]),
+                    None => b[..frames].fill(0.0),
+                }
+            }
         }
-        (None, bufs) => bufs.iter_mut().for_each(|b| b[..frames].fill(0.0)),
     }
 }
 
-/// Take a port's channels as the stereo output, doubling one, or pass `input` through when
-/// the plugin gave nothing.
-pub(crate) fn drain(bufs: Option<&[Box<[f32]>]>, input: [&[f32]; 2], output: [&mut [f32]; 2], frames: usize) {
-    let [l, r] = output;
-    let [a, b] = match bufs {
-        Some([a, b, ..]) => [&a[..frames], &b[..frames]],
-        Some([a]) => [&a[..frames]; 2],
-        _ => input,
-    };
-    l.copy_from_slice(a);
-    r.copy_from_slice(b);
+/// Take a port's channels as the output, doubling a mono one, and pass `input` through for
+/// channels the port lacks or when the plugin gave nothing.
+pub(crate) fn drain(bufs: Option<&[Box<[f32]>]>, input: &[&[f32]], output: &mut [&mut [f32]], frames: usize) {
+    for (c, out) in output.iter_mut().enumerate() {
+        let src: &[f32] = match bufs {
+            Some([mono]) if c < 2 => mono,
+            Some(b) if c < b.len() => &b[c],
+            _ => input[c],
+        };
+        out[..frames].copy_from_slice(&src[..frames]);
+    }
 }
 
 /// Call into a plugin from the audio thread. Its own code may allocate, which the audio
@@ -52,6 +72,10 @@ pub(crate) fn foreign<R>(call: impl FnOnce() -> R) -> R {
 /// A format's raw calls on the audio thread.
 pub(crate) trait Audio: Send {
     fn process(&mut self, io: Io, events: &[Event]);
+    /// How many channels of the track the main bus takes, as it was negotiated.
+    fn width(&self) -> usize {
+        2
+    }
     /// Whether the plugin has a sidechain input for a key.
     fn keyed(&self) -> bool {
         false
@@ -70,33 +94,51 @@ pub(crate) trait Audio: Send {
     fn set_patience(&mut self, _patience: std::time::Duration) {}
 }
 
+/// Where a block's sidechain key comes from: nowhere, interleaved stereo as long as the
+/// block, or one of the track's own pairs past 1/2 that is handed in with it.
+#[derive(Clone, Copy, Debug)]
+pub enum Key<'a> {
+    None,
+    Stereo(&'a [f32]),
+    Pair(usize),
+}
+
 /// A running plugin, owned by the audio thread. Never allocates or locks.
 pub struct Processor {
     audio: Box<dyn Audio>,
-    input: [Box<[f32]>; 2],
-    output: [Box<[f32]>; 2],
+    input: Box<[Box<[f32]>]>,
+    output: Box<[Box<[f32]>]>,
     key: [Box<[f32]>; 2],
     keyed: bool,
     /// Each extra output pair, interleaved, from the last call.
     extra: Vec<Box<[f32]>>,
     stopped: bool,
+    /// Held while the processor lives, so the plugin knows when it may stop and start again.
+    _alive: std::sync::Arc<()>,
 }
 
 impl Processor {
-    pub(crate) fn new(audio: Box<dyn Audio>, max_frames: usize) -> Self {
+    pub(crate) fn new(audio: Box<dyn Audio>, max_frames: usize, alive: std::sync::Arc<()>) -> Self {
         let buf = || vec![0.0; max_frames].into_boxed_slice();
         let keyed = audio.keyed();
+        let width = audio.width().clamp(2, MAX_WIDTH);
         let extra = (0..audio.extra_pairs()).map(|_| vec![0.0; max_frames * 2].into_boxed_slice()).collect();
-        Processor { audio, input: [buf(), buf()], output: [buf(), buf()], key: [buf(), buf()], keyed, extra, stopped: false }
+        Processor { audio, input: (0..width).map(|_| buf()).collect(), output: (0..width).map(|_| buf()).collect(), key: [buf(), buf()], keyed, extra, stopped: false, _alive: alive }
     }
 
-    /// How many stereo output pairs the plugin has past its main one.
+    /// How many of the track's channels the plugin takes: 2 for stereo, more for a main bus
+    /// as wide as the track.
+    pub fn width(&self) -> usize {
+        self.input.len()
+    }
+
+    /// How many stereo output pairs the plugin has past its main bus.
     pub fn extra_pairs(&self) -> usize {
         self.extra.len()
     }
 
-    /// Extra output pair `pair`, 0 being the plugin's outputs 3 and 4, interleaved: the first
-    /// `max_frames` of the last call.
+    /// Extra output pair `pair`, 0 being the first output past the main bus, interleaved: the
+    /// first `max_frames` of the last call.
     pub fn extra(&self, pair: usize) -> Option<&[f32]> {
         self.extra.get(pair).map(|b| &b[..])
     }
@@ -114,32 +156,53 @@ impl Processor {
 
     /// [`Self::process`] with an interleaved stereo key as long as `buf` for its sidechain.
     pub fn process_keyed(&mut self, buf: &mut [f32], events: &[Event], key: Option<&[f32]>) {
+        self.process_wide::<&mut [f32]>(buf, &mut [], events, key.map_or(Key::None, Key::Stereo));
+    }
+
+    /// Run the plugin in place over a track's channels: `buf` is pair 1/2 and `pairs` the
+    /// pairs past it, each interleaved and at least as long as `buf`. Pairs past the plugin's
+    /// width are left as they are, and so are its channels past the pairs given.
+    pub fn process_wide<P: AsMut<[f32]> + AsRef<[f32]>>(&mut self, buf: &mut [f32], pairs: &mut [P], events: &[Event], key: Key) {
         crate::threads::mark_audio();
         if self.stopped {
             return;
         }
         let max = self.input[0].len();
-        let key = key.filter(|k| self.keyed && k.len() >= buf.len());
+        let all = self.input.len();
+        let width = all.min(2 + 2 * pairs.len());
+        let key = match key {
+            Key::Stereo(k) if k.len() >= buf.len() => Some((k, None)),
+            Key::Pair(p) if p < pairs.len() => Some((&[][..], Some(p))),
+            _ => None,
+        }
+        .filter(|_| self.keyed);
         let mut events = events;
         for (n, chunk) in buf.chunks_mut(max * 2).enumerate() {
             let frames = chunk.len() / 2;
-            for (i, f) in chunk.as_chunks::<2>().0.iter().enumerate() {
-                self.input[0][i] = f[0];
-                self.input[1][i] = f[1];
+            let at = n * max * 2..n * max * 2 + frames * 2;
+            for c in 0..width {
+                let src: &[f32] = if c < 2 { chunk } else { &pairs[c / 2 - 1].as_ref()[at.clone()] };
+                for (d, f) in self.input[c].iter_mut().zip(src.as_chunks::<2>().0) {
+                    *d = f[c & 1];
+                }
             }
-            if let Some(k) = key {
-                for (i, f) in k[n * max * 2..][..frames * 2].as_chunks::<2>().0.iter().enumerate() {
+            for b in &mut self.input[width..] {
+                b[..frames].fill(0.0);
+            }
+            if let Some((k, own)) = key {
+                let k = match own {
+                    Some(p) => &pairs[p].as_ref()[at.clone()],
+                    None => &k[at.clone()],
+                };
+                for (i, f) in k.as_chunks::<2>().0.iter().enumerate() {
                     self.key[0][i] = f[0];
                     self.key[1][i] = f[1];
                 }
             }
-            let [l, r] = &mut self.output;
-            let io = Io {
-                input: [&self.input[0][..frames], &self.input[1][..frames]],
-                output: [&mut l[..frames], &mut r[..frames]],
-                key: key.map(|_| [&self.key[0][..frames], &self.key[1][..frames]]),
-                frames,
-            };
+            let ins: [&[f32]; MAX_WIDTH] = std::array::from_fn(|c| self.input.get(c).map_or(&[][..], |b| &b[..frames]));
+            let mut outs = self.output.iter_mut();
+            let mut outs: [&mut [f32]; MAX_WIDTH] = std::array::from_fn(|_| outs.next().map_or(Default::default(), |b| &mut b[..frames]));
+            let io = Io { input: &ins[..all], output: &mut outs[..all], key: key.map(|_| [&self.key[0][..frames], &self.key[1][..frames]]), frames };
             self.audio.process(io, events);
             events = &[];
             if n == 0 {
@@ -152,19 +215,22 @@ impl Processor {
                     }
                 }
             }
-            for (i, f) in chunk.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                *f = [self.output[0][i], self.output[1][i]];
+            for c in 0..width {
+                let dst: &mut [f32] = if c < 2 { &mut *chunk } else { &mut pairs[c / 2 - 1].as_mut()[at.clone()] };
+                for (f, s) in dst.as_chunks_mut::<2>().0.iter_mut().zip(&self.output[c][..frames]) {
+                    f[c & 1] = *s;
+                }
             }
         }
     }
 
-    /// Stop processing, on the audio thread, before the processor is sent away to be dropped.
     /// How long a block may wait on a plugin in its own process before it's passed over dry,
     /// longer for renders than live playback.
     pub fn set_patience(&mut self, patience: std::time::Duration) {
         self.audio.set_patience(patience);
     }
 
+    /// Stop processing, on the audio thread, before the processor is sent away to be dropped.
     pub fn stop(&mut self) {
         if !std::mem::replace(&mut self.stopped, true) {
             self.audio.stop();

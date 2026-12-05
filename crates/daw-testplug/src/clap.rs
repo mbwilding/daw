@@ -2,6 +2,7 @@ use crate::{GAIN_RANGE, MODE, Settings};
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::configurable_audio_ports::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::state::*;
@@ -13,6 +14,7 @@ use clap_sys::process::*;
 use clap_sys::stream::*;
 use clap_sys::version::CLAP_VERSION;
 use std::ffi::{CStr, c_char, c_void};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 struct Features([*const c_char; 3]);
 unsafe impl Sync for Features {}
@@ -31,10 +33,15 @@ static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
     features: &FEATURES.0 as *const _ as *const *const c_char,
 };
 
+static STEREO: clap_plugin_descriptor = clap_plugin_descriptor { id: c"rs.daw.test-gain-stereo".as_ptr(), name: c"Test Gain Stereo".as_ptr(), ..DESCRIPTOR };
+
 #[repr(C)]
 struct Plugin {
     raw: clap_plugin,
     settings: Settings,
+    /// Whether its main ports can be made wider than stereo, and how wide they are.
+    wide: bool,
+    width: AtomicU32,
 }
 
 fn this<'a>(p: *const clap_plugin) -> &'a Plugin {
@@ -229,20 +236,39 @@ static STATE: clap_plugin_state = clap_plugin_state { save: Some(save), load: So
 unsafe extern "C" fn ports_count(_: *const clap_plugin, _: bool) -> u32 {
     2
 }
-unsafe extern "C" fn port_get(_: *const clap_plugin, index: u32, _: bool, info: *mut clap_audio_port_info) -> bool {
+unsafe extern "C" fn port_get(p: *const clap_plugin, index: u32, _: bool, info: *mut clap_audio_port_info) -> bool {
     if index > 1 {
         return false;
     }
     let info = unsafe { &mut *info };
+    let channels = if index == 0 { this(p).width.load(Ordering::Relaxed) } else { 2 };
     info.id = index;
     info.name = [0; _];
     info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
-    info.channel_count = 2;
-    info.port_type = CLAP_PORT_STEREO.as_ptr();
+    info.channel_count = channels;
+    info.port_type = if channels == 2 { CLAP_PORT_STEREO.as_ptr() } else { std::ptr::null() };
     info.in_place_pair = CLAP_INVALID_ID;
     true
 }
 static PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports { count: Some(ports_count), get: Some(port_get) };
+
+/// The main ports' new width when every request is for them and as wide as each other, an
+/// even count up to [`crate::WIDEST`].
+fn requested(requests: *const clap_audio_port_configuration_request, count: u32) -> Option<u32> {
+    let all = unsafe { std::slice::from_raw_parts(requests, count as usize) };
+    let n = all.first()?.channel_count;
+    let fits = (2..=crate::WIDEST as u32).contains(&n) && n % 2 == 0;
+    (fits && all.iter().all(|r| r.port_index == 0 && r.channel_count == n)).then_some(n)
+}
+unsafe extern "C" fn can_apply(_: *const clap_plugin, requests: *const clap_audio_port_configuration_request, count: u32) -> bool {
+    requested(requests, count).is_some()
+}
+unsafe extern "C" fn apply_config(p: *const clap_plugin, requests: *const clap_audio_port_configuration_request, count: u32) -> bool {
+    let Some(n) = requested(requests, count) else { return false };
+    this(p).width.store(n, Ordering::Relaxed);
+    true
+}
+static CONFIGURABLE: clap_plugin_configurable_audio_ports = clap_plugin_configurable_audio_ports { can_apply_configuration: Some(can_apply), apply_configuration: Some(apply_config) };
 
 unsafe extern "C" fn note_ports_count(_: *const clap_plugin, is_input: bool) -> u32 {
     is_input as u32
@@ -259,9 +285,11 @@ unsafe extern "C" fn note_port_get(_: *const clap_plugin, index: u32, is_input: 
 }
 static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports { count: Some(note_ports_count), get: Some(note_port_get) };
 
-unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn extension(p: *const clap_plugin, id: *const c_char) -> *const c_void {
     let id = unsafe { CStr::from_ptr(id) };
-    if id == CLAP_EXT_PARAMS {
+    if id == CLAP_EXT_CONFIGURABLE_AUDIO_PORTS && this(p).wide {
+        &CONFIGURABLE as *const _ as _
+    } else if id == CLAP_EXT_PARAMS {
         &PARAMS as *const _ as _
     } else if id == CLAP_EXT_STATE {
         &STATE as *const _ as _
@@ -276,18 +304,23 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
 unsafe extern "C" fn on_main_thread(_: *const clap_plugin) {}
 
 unsafe extern "C" fn count(_: *const clap_plugin_factory) -> u32 {
-    1
+    2
 }
 unsafe extern "C" fn descriptor(_: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
-    if i == 0 { &DESCRIPTOR } else { std::ptr::null() }
+    match i {
+        0 => &DESCRIPTOR,
+        1 => &STEREO,
+        _ => std::ptr::null(),
+    }
 }
 unsafe extern "C" fn create(_: *const clap_plugin_factory, _: *const clap_host, id: *const c_char) -> *const clap_plugin {
-    if unsafe { CStr::from_ptr(id) } != unsafe { CStr::from_ptr(DESCRIPTOR.id) } {
-        return std::ptr::null();
-    }
+    let id = unsafe { CStr::from_ptr(id) };
+    let Some(desc) = [&DESCRIPTOR, &STEREO].into_iter().find(|d| unsafe { CStr::from_ptr(d.id) } == id) else { return std::ptr::null() };
     let p = Box::into_raw(Box::new(Plugin {
+        wide: std::ptr::eq(desc, &DESCRIPTOR),
+        width: AtomicU32::new(2),
         raw: clap_plugin {
-            desc: &DESCRIPTOR,
+            desc,
             plugin_data: std::ptr::null_mut(),
             init: Some(init),
             destroy: Some(destroy),

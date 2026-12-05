@@ -399,7 +399,7 @@ impl crate::Driver for Driver {
         if status == 0 { Ok(()) } else { err("the Audio Unit couldn't load its saved state") }
     }
 
-    fn activate(&mut self, rate: f64, max_frames: u32, queue: AudioEnd) -> Result<Box<dyn Audio>> {
+    fn activate(&mut self, rate: f64, max_frames: u32, _channels: usize, queue: AudioEnd) -> Result<Box<dyn Audio>> {
         let format = StreamFormat { rate, format: u32::from_be_bytes(*b"lpcm"), flags: 1 | 8 | (1 << 5), bytes_per_packet: 4, frames_per_packet: 1, bytes_per_frame: 4, channels: 2, bits: 32, reserved: 0 };
         let size = size_of::<StreamFormat>() as u32;
         let set_format = |scope: u32, bus: u32| unsafe { AudioUnitSetProperty(self.u(), STREAM_FORMAT, scope, bus, &format as *const _ as *const c_void, size) } == 0;
@@ -422,6 +422,12 @@ impl crate::Driver for Driver {
         }
         self.inst.active.store(true, Ordering::Release);
         Ok(audio)
+    }
+
+    fn deactivate(&mut self) {
+        if self.inst.active.swap(false, Ordering::AcqRel) {
+            unsafe { AudioUnitUninitialize(self.u()) };
+        }
     }
 
     fn latency(&mut self) -> u32 {
@@ -501,7 +507,6 @@ fn render(u: AudioUnit, ts: &TimeStamp, bus: u32, frames: usize, outs: &mut [Box
 impl Audio for AuAudio {
     fn process(&mut self, io: Io, events: &[Event]) {
         let Io { input, output, frames, key } = io;
-        let [out_l, out_r] = output;
         let u = self.inst.unit;
         while let Some((id, v)) = self.queue.next() {
             crate::audio::foreign(|| unsafe { AudioUnitSetParameter(u, id, GLOBAL, 0, v as f32, 0) });
@@ -514,17 +519,12 @@ impl Audio for AuAudio {
         self.input.frames = frames;
         if let Some(k) = self.key.as_mut() {
             k.frames = frames;
-            crate::audio::fill(&mut k.bufs, key, frames);
+            crate::audio::fill(&mut k.bufs, key.as_ref().map(|k| &k[..]), frames);
         }
         let ts = TimeStamp { sample_time: self.time, flags: 1, ..Default::default() };
         self.time += frames as f64;
-        if render(u, &ts, 0, frames, &mut self.outs) {
-            out_l.copy_from_slice(&self.outs[0][..frames]);
-            out_r.copy_from_slice(&self.outs[1][..frames]);
-        } else {
-            out_l.copy_from_slice(input[0]);
-            out_r.copy_from_slice(input[1]);
-        }
+        let rendered = render(u, &ts, 0, frames, &mut self.outs);
+        crate::audio::drain(rendered.then_some(&self.outs[..]), input, output, frames);
         for (bus, outs) in &mut self.extra {
             if !render(u, &ts, *bus, frames, outs) {
                 outs.iter_mut().for_each(|b| b[..frames].fill(0.0));

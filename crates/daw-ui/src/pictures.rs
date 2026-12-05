@@ -109,7 +109,7 @@ pub fn snap_one(format: &str, path: &Path, id: &str) -> ExitCode {
         Ok(p) => p,
         Err(e) => return fail(&e.0),
     };
-    let _running = plugin.activate(48_000.0, 512).ok();
+    let _running = plugin.activate(48_000.0, 512, 2).ok();
     match plugin.picture_hidden(daw_host::PICTURE_AFTER) {
         Ok(picture) => match save(format, id, picture) {
             Ok(_) => ExitCode::SUCCESS,

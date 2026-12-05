@@ -27,6 +27,11 @@ pub struct Plugin {
     pictured: bool,
     keyed: bool,
     extra_pairs: usize,
+    /// The channels it was last started for and how many its main bus took.
+    channels: usize,
+    width: usize,
+    /// Alive while its processor is, which must be gone before it stops.
+    running: std::sync::Weak<()>,
 }
 
 /// How long an editor gets to draw itself before its picture is taken.
@@ -64,7 +69,7 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
+        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, running: std::sync::Weak::new() };
         p.refresh();
         p
     }
@@ -201,21 +206,54 @@ impl Plugin {
         Ok(())
     }
 
-    /// Start processing at a sample rate, for blocks of up to `max_frames`.
-    pub fn activate(&mut self, rate: f64, max_frames: u32) -> Result<Processor> {
+    /// Start processing at a sample rate, for blocks of up to `max_frames`, with a main bus
+    /// as wide as a track of `channels` where the plugin takes it, and narrower, down to
+    /// stereo, where it doesn't. The channels it leaves pass through.
+    pub fn activate(&mut self, rate: f64, max_frames: u32, channels: usize) -> Result<Processor> {
         if self.queue.is_some() {
             return err("the plugin is already running");
         }
+        let channels = channels.clamp(2, crate::MAX_WIDTH);
         let (mut main, audio) = queue::pair();
-        let a = self.driver.activate(rate, max_frames.max(1), audio)?;
+        let a = self.driver.activate(rate, max_frames.max(1), channels, audio)?;
         for (id, v) in self.pending.drain(..) {
             main.send(id, v);
         }
         self.queue = Some(main);
-        let p = Processor::new(a, max_frames.max(1) as usize);
+        let alive = std::sync::Arc::new(());
+        self.running = std::sync::Arc::downgrade(&alive);
+        let p = Processor::new(a, max_frames.max(1) as usize, alive);
         self.keyed = p.keyed();
         self.extra_pairs = p.extra_pairs();
+        (self.channels, self.width) = (channels, p.width());
         Ok(p)
+    }
+
+    /// Stop processing so the plugin can start again, for a track whose channels changed.
+    /// Its processor must have been dropped first.
+    pub fn deactivate(&mut self) -> Result<()> {
+        if self.running() {
+            return err("the plugin's processor is still running");
+        }
+        if self.queue.take().is_some() {
+            self.driver.deactivate();
+        }
+        Ok(())
+    }
+
+    /// Whether its processor is still alive.
+    pub fn running(&self) -> bool {
+        self.running.strong_count() > 0
+    }
+
+    /// The channels the plugin was last started for.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// How many of those channels its main bus took.
+    pub fn width(&self) -> usize {
+        self.width
     }
 
     /// How many stereo output pairs the running plugin has past its main one.

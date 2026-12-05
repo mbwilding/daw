@@ -35,6 +35,9 @@ fn squeeze(buf: &mut [f32; MAX_BLOCK * 2], from: usize, to: usize) {
 
 pub enum Command {
     Graph(Box<Graph>),
+    /// A plugin started again for its track's channels, for the stage of the running graph
+    /// it was taken from. The box goes back empty, to be freed off the audio thread.
+    Install(u64, Box<Option<daw_host::Processor>>),
     Mix(Box<crate::graph::Mix>),
     Play(Lead),
     Pause,
@@ -74,6 +77,7 @@ pub struct Captured {
 /// Anything the audio thread lets go of, sent back to be dropped elsewhere.
 pub enum Garbage {
     Graph(#[allow(dead_code)] Box<Graph>),
+    Plugin(#[allow(dead_code)] Box<Option<daw_host::Processor>>),
     Mix(#[allow(dead_code)] Box<crate::graph::Mix>),
     Clip(#[allow(dead_code)] Arc<Clip>),
 }
@@ -331,12 +335,12 @@ fn instrument(s: &mut crate::graph::Stage) -> Option<&mut crate::instrument::Voi
 }
 
 /// A chain's keys, every keyed track's taps by slot, and the chain's own slot with its pairs
-/// past 1/2.
-type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a [crate::graph::Buffer]));
+/// past 1/2, which plugins with a main bus wider than stereo work on too.
+type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a mut [crate::graph::Buffer]));
 
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], keys: Keys, (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -351,7 +355,12 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
             f.gather(Some(i), buf);
         }
         'stage: {
-        let key = keys.0.iter().find(|key| key.stage == *k).and_then(|key| if key.from == keys.2.0 { keys.2.1.get(key.pair.wrapping_sub(1)) } else { keys.1.get(key.from)?.as_deref()?.get(key.pair) }).map(|key| &key[..buf.len()]);
+        let from = keys.iter().find(|key| key.stage == *k).and_then(|key| if key.from == slot { Some(daw_host::Key::Pair(key.pair.wrapping_sub(1))) } else { Some(daw_host::Key::Stereo(&keyed.get(key.from)?.as_deref()?.get(key.pair)?[..buf.len()])) });
+        let key = match from {
+            Some(daw_host::Key::Pair(p)) => own.get(p).map(|key| &key[..buf.len()]),
+            Some(daw_host::Key::Stereo(key)) => Some(key),
+            _ => None,
+        };
         if watch == node | *k as u64 {
             let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
             shared.watch_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
@@ -374,7 +383,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
                 Some(fx)
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
-                p.process_keyed(buf, events, key);
+                p.process_wide(buf, own, events, from.unwrap_or(daw_host::Key::None));
                 None
             }
             crate::graph::Stage::Instrument(v) => {
@@ -969,6 +978,10 @@ impl Processor {
                     m.apply(&mut self.graph);
                     self.discard(Garbage::Mix(m));
                 }
+                Ok(Command::Install(key, mut p)) => {
+                    self.graph.install(key, &mut p);
+                    self.discard(Garbage::Plugin(p));
+                }
                 Ok(Command::Preview(clip)) => {
                     self.jumps += 1;
                     self.preview_at = 0;
@@ -1107,15 +1120,18 @@ impl Processor {
             {
                 let nodes = Shards::new(&mut g.nodes[from..to]);
                 let buffers = Shards::new(&mut g.buffers);
+                let extra = Shards::new(&mut g.extra);
                 let watched = Shard(&mut self.watch_taps as *mut rtrb::Producer<f32>);
                 let compare = Shard(&mut self.other_taps as *mut rtrb::Producer<f32>);
-                let (taps, extra, shared, costs) = (&g.taps, &g.extra, &*self.shared, &*g.costs);
+                let (taps, shared, costs) = (&g.taps, &*self.shared, &*g.costs);
                 self.pool.run(nodes.len, &|i| {
                     let began = Instant::now();
                     // SAFETY: as above; only the watched node's chain reaches the watch taps.
                     let node = unsafe { nodes.get(i) };
                     let slot = node.slot;
                     let buf = unsafe { &mut buffers.get(slot)[..n * 2] };
+                    // SAFETY: as the buffers; each node has its own slot.
+                    let own = unsafe { &mut extra.get(slot)[..] };
                     if !node.auto.is_empty() {
                         node.automate_fx(t0);
                     }
@@ -1124,7 +1140,7 @@ impl Processor {
                     // SAFETY: as above; only the compared node's chain reaches the other taps.
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
-                    run_chain(&mut node.fx, node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, &extra[slot])), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
+                    run_chain(&mut node.fx, node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
                     node.events.clear();
                     cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
@@ -1204,7 +1220,7 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        run_chain(&mut g.master_fx, g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &[])), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
+        run_chain(&mut g.master_fx, g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut [])), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
