@@ -47,6 +47,14 @@ strip = true
 lto = "fat"
 codegen-units = 1
 
+# Release speed without the long link, for trying things: target/fast/daw.exe.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
+
 [patch.crates-io]
 accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "1ad24d4c227bbc47f61a350c17f2f00e29f4e2ba" }
