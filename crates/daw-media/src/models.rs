@@ -3,7 +3,7 @@
 use crate::builtin::Builtins;
 use std::path::{Path, PathBuf};
 
-static MODELS: Builtins = Builtins::new(daw_core::builtin::MODEL, "nam", &[("Granophyre", include_bytes!("models/Granophyre.nam"))]);
+static MODELS: Builtins = Builtins::new(daw_core::builtin::MODEL, "nam", &[("Granophyre", include_bytes!("models/Granophyre.nam")), ("Granophyre Drive", include_bytes!("models/GranophyreDrive.nam"))]);
 
 /// The names of the built-in models, in order.
 pub fn names() -> impl Iterator<Item = &'static str> {

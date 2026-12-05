@@ -47,7 +47,14 @@ The finished model lands in `%APPDATA%/daw/models/<name>.nam`, playing in an Amp
 | 0.01 to 0.03 | what NAM gets on a high-gain amp at one setting |
 | about 0.1 | close, but a difference you can hear side by side |
 
-Results so far: the Granophyre amp with 8 knobs reached 0.096; a single setting of it trains to about 0.03. One standard model covering several switches is the limit; still to try are a model per switch combination and a bigger network for conditioned captures.
+Results so far (standard size, 60 s passes, 40 epochs, both DIs):
+
+| Capture | Knobs | Passes | ESR |
+| --- | --- | --- | --- |
+| Granophyre amp | Gain, Bass, Mid, Treble, Master, Voice, High/Low, Tubes | 64 | 0.096 |
+| Granophyre drive pedal | Gain, Tone, Level, Mode | 48 | 0.015 |
+
+A single setting of the amp trains to about 0.03. One standard model covering several switches is the limit; still to try are a model per switch combination and a bigger network for conditioned captures.
 
 ## 5. Name it
 
