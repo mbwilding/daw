@@ -3,6 +3,7 @@ use super::{NamError, Weights, kernel};
 /// A causal, dilated, grouped 1D convolution over channel-major blocks, keeping each input
 /// channel's history in a flat buffer that rewinds when full. A kernel size of one is NAM's
 /// `Conv1x1`. Rows of every block are `m` frames apart.
+#[derive(Clone)]
 pub struct Conv {
     pub cols: usize,
     pub rows: usize,
@@ -110,6 +111,7 @@ impl Conv {
 
 /// Feature-wise linear modulation: a 1x1 convolution of the condition gives a scale, and
 /// optionally a shift, for each of `dim` channels.
+#[derive(Clone)]
 pub struct Film {
     conv: Conv,
     dim: usize,

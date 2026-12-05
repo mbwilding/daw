@@ -200,3 +200,22 @@ fn an_amp_plays_its_neural_capture_in_mono_with_no_latency() {
     assert!(!near(played, bare) && played[0].is_finite(), "the capture shapes the sound: {played:?}");
     assert!((played[0] - played[1]).abs() < 1e-6);
 }
+
+#[test]
+fn a_cable_level_reaches_the_running_graph_without_building_it() {
+    use daw_core::flow::{From, branch, set_gain};
+    let utility = || daw_core::FxSlot::builtin(daw_core::fx::Builtin::new("Utility").unwrap());
+    let (mut p, dc) = lopsided();
+    p.tracks[0].fx = vec![utility()];
+    branch(&mut p.tracks[0].fx, From::Input, utility());
+    let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+    engine.sync(&p, |_| Some(dc.clone()));
+    engine.play();
+    let both = frame(&mut proc);
+    let builds = engine.builds();
+    set_gain(&mut p.tracks[0].fx, From::Input, 1, -6.0206);
+    engine.sync(&p, |_| Some(dc.clone()));
+    let quieter = frame(&mut proc);
+    assert_eq!(engine.builds(), builds, "a level is part of the mix");
+    assert!(near(quieter, both.map(|v| v * 0.75)), "{both:?} then {quieter:?}");
+}

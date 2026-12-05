@@ -1,5 +1,6 @@
 use super::{NamError, Weights};
 
+#[derive(Clone)]
 struct Cell {
     inputs: usize,
     hidden: usize,
@@ -68,6 +69,7 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
+#[derive(Clone)]
 pub struct Lstm {
     pub inputs: usize,
     pub outputs: usize,

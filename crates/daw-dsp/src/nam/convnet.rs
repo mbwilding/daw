@@ -2,11 +2,13 @@ use super::act::Act;
 use super::conv::Conv;
 use super::{NamError, Weights};
 
+#[derive(Clone)]
 struct Norm {
     scale: Box<[f32]>,
     loc: Box<[f32]>,
 }
 
+#[derive(Clone)]
 struct Block {
     conv: Conv,
     norm: Option<Norm>,
@@ -15,6 +17,7 @@ struct Block {
 
 /// Dilated two-tap convolutions, each with an optional batch norm and an activation, then a
 /// 1x1 head.
+#[derive(Clone)]
 pub struct ConvNet {
     pub inputs: usize,
     pub outputs: usize,

@@ -39,6 +39,7 @@ impl Kernel {
     }
 }
 
+#[derive(Clone)]
 pub struct Convolver {
     fft: Arc<dyn Fft<f32>>,
     ifft: Arc<dyn Fft<f32>>,

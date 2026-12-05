@@ -24,6 +24,7 @@ pub mod nam;
 mod oversample;
 mod saturate;
 mod satvoice;
+pub mod resample;
 mod reverb;
 mod spectral;
 mod sweep;

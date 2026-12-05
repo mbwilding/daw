@@ -95,6 +95,7 @@ pub struct Engine {
 
 struct Built {
     project: Project,
+    staged: graph::Staged,
     found: Vec<usize>,
     metronome: daw_core::settings::Metronome,
 }
@@ -344,7 +345,7 @@ impl Engine {
             && b.metronome == self.metronome
             && graph::mix_only(&b.project, project)
         {
-            let m = graph::Mix::new(project, &b.project, self.generation, rate as f32);
+            let m = graph::Mix::new(project, &b.project, self.generation, rate as f32, &b.staged);
             graph::copy_mix(&mut b.project, project);
             self.send(Command::Mix(Box::new(m)));
             return;
@@ -403,7 +404,8 @@ impl Engine {
         }
         self.places.link(&mut g);
         self.places = graph::Places::of(&g);
-        self.built = Some(Built { project: playable.into_owned(), found, metronome: self.metronome.clone() });
+        let staged = graph::Staged::of(&g, playable.tracks.len());
+        self.built = Some(Built { project: playable.into_owned(), staged, found, metronome: self.metronome.clone() });
         self.send(Command::Graph(Box::new(g)));
     }
 

@@ -185,6 +185,7 @@ fn as_usize(v: &Value) -> Result<usize, NamError> {
     v.as_u64().map(|v| v as usize).ok_or_else(|| NamError::new("expected a non-negative integer"))
 }
 
+#[derive(Clone)]
 struct Layer {
     conv: Conv,
     mixin: Conv,
@@ -347,6 +348,7 @@ impl Layer {
     }
 }
 
+#[derive(Clone)]
 struct Array {
     rechannel: Conv,
     layers: Vec<Layer>,
@@ -419,6 +421,7 @@ impl Array {
     }
 }
 
+#[derive(Clone)]
 struct Head {
     convs: Vec<Conv>,
     acts: Vec<Act>,
@@ -462,6 +465,7 @@ impl Head {
     }
 }
 
+#[derive(Clone)]
 pub struct WaveNet {
     inputs: usize,
     outputs: usize,
@@ -476,6 +480,7 @@ pub struct WaveNet {
     m: usize,
 }
 
+#[derive(Clone)]
 struct Config {
     inputs: usize,
     arrays: Vec<ArrayP>,
@@ -640,6 +645,7 @@ impl WaveNet {
 
 /// A WaveNet that can run with fewer channels in its slimmable layer arrays. Every size it can
 /// take is built up front so switching never allocates.
+#[derive(Clone)]
 pub struct Slim {
     allowed: Vec<Vec<usize>>,
     full: Vec<usize>,

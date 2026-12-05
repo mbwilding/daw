@@ -70,6 +70,7 @@ impl Metadata {
 
 /// A loaded model. Parse it and `prepare` it off the audio thread; `process`, `reset` and
 /// `set_slim` never allocate.
+#[derive(Clone)]
 pub struct Model {
     dsp: Dsp,
     rate: f64,
@@ -187,6 +188,7 @@ impl Model {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Weights<'a>(&'a [f32]);
 
 impl<'a> Weights<'a> {
@@ -275,6 +277,7 @@ fn build(j: &Value) -> Result<(Dsp, f64), NamError> {
 }
 
 /// Submodels for ranges of the slim value; the first whose `max_value` is above it plays.
+#[derive(Clone)]
 pub(crate) struct Container {
     models: Vec<(f64, Dsp)>,
     active: usize,
@@ -308,6 +311,7 @@ impl Container {
 }
 
 /// Models run one into the next.
+#[derive(Clone)]
 pub(crate) struct Sequential {
     models: Vec<Dsp>,
     stages: Vec<Box<[f32]>>,
@@ -342,6 +346,7 @@ impl Sequential {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum Dsp {
     WaveNet(Box<wavenet::WaveNet>),
     Slim(Box<wavenet::Slim>),

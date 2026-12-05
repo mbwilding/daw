@@ -30,13 +30,18 @@ fn taps(list: Vec<(usize, f32)>) -> Box<[Tap]> {
     list.into_iter().map(|(from, gain)| Tap { from, gain, delay: None }).collect()
 }
 
-/// The running graph for `slots`, whose stages `chain` holds, or `None` for a plain line.
-/// Slots without a stage, as bypassed built-ins are, pass on what they hear.
-pub fn build(slots: &[daw_core::FxSlot], chain: &[(usize, Stage)]) -> Option<Box<Flow>> {
-    if daw_core::flow::is_plain(slots) {
-        return None;
-    }
-    let n = chain.len();
+/// Sources with their gains.
+type Taps = Vec<(usize, f32)>;
+
+/// The slots that have a stage, in order, for a chain.
+pub fn staged(chain: &[(usize, Stage)]) -> Vec<usize> {
+    chain.iter().map(|(k, _)| *k).collect()
+}
+
+/// What each stage hears and what reaches the output, as (source, gain), for `slots` whose
+/// stages sit at `staged`. A source of `staged.len()` is the chain's input.
+fn plan(slots: &[daw_core::FxSlot], staged: &[usize]) -> (Vec<Taps>, Taps) {
+    let n = staged.len();
     let mut heard: Vec<Vec<(usize, f32)>> = Vec::with_capacity(slots.len());
     let mut out_of: Vec<Vec<(usize, f32)>> = Vec::with_capacity(slots.len());
     for k in 0..slots.len() {
@@ -48,7 +53,7 @@ pub fn build(slots: &[daw_core::FxSlot], chain: &[(usize, Stage)]) -> Option<Box
                 From::Slot(j) => out_of[j].iter().for_each(|&(s, x)| add(&mut h, s, x * g)),
             }
         }
-        out_of.push(match chain.iter().position(|(j, _)| *j == k) {
+        out_of.push(match staged.iter().position(|j| *j == k) {
             Some(i) => vec![(i, 1.0)],
             None => h.clone(),
         });
@@ -60,8 +65,29 @@ pub fn build(slots: &[daw_core::FxSlot], chain: &[(usize, Stage)]) -> Option<Box
             out_of[k].iter().for_each(|&(s, x)| add(&mut outs, s, x));
         }
     }
-    let inputs = chain.iter().map(|(k, _)| taps(std::mem::take(&mut heard[*k]))).collect();
+    (staged.iter().map(|k| std::mem::take(&mut heard[*k])).collect(), outs)
+}
+
+/// The running graph for `slots`, whose stages `chain` holds, or `None` for a plain line.
+/// Slots without a stage, as bypassed built-ins are, pass on what they hear.
+pub fn build(slots: &[daw_core::FxSlot], chain: &[(usize, Stage)]) -> Option<Box<Flow>> {
+    if daw_core::flow::is_plain(slots) {
+        return None;
+    }
+    let n = chain.len();
+    let (heard, outs) = plan(slots, &staged(chain));
+    let inputs = heard.into_iter().map(taps).collect();
     Some(Box::new(Flow { inputs, outs: taps(outs), bufs: vec![[0.0; MAX_BLOCK * 2]; n + 1].into_boxed_slice(), scratch: Box::new([0.0; MAX_BLOCK * 2]) }))
+}
+
+/// Every tap's gain in the order [`Flow::set_gains`] takes them, for a chain whose cables
+/// differ from the running one's only in level.
+pub fn gains(slots: &[daw_core::FxSlot], staged: &[usize]) -> Option<Box<[f32]>> {
+    if daw_core::flow::is_plain(slots) {
+        return None;
+    }
+    let (heard, outs) = plan(slots, staged);
+    Some(heard.iter().flatten().chain(&outs).map(|t| t.1).collect())
 }
 
 fn delay(frames: usize) -> Option<Delay> {
@@ -81,6 +107,13 @@ fn line_up(taps: &mut [Tap], ready: &[usize]) -> usize {
 }
 
 impl Flow {
+    /// Take new levels for every tap, as [`gains`] lists them.
+    pub fn set_gains(&mut self, gains: &[f32]) {
+        for (t, g) in self.inputs.iter_mut().flat_map(|i| i.iter_mut()).chain(self.outs.iter_mut()).zip(gains) {
+            t.gain = *g;
+        }
+    }
+
     /// Delay the paths that reach each stage and the output sooner, given each stage's
     /// latency, and return the latency from the chain's input to its output.
     pub fn align(&mut self, latency: &[usize]) -> usize {

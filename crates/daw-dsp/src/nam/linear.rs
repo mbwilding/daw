@@ -6,6 +6,7 @@ use crate::fir::{BLOCK, Convolver, Kernel};
 /// `BLOCK` taps directly and the rest by FFT, which keeps it free of latency.
 const DIRECT: usize = 1024;
 
+#[derive(Clone)]
 struct Tail {
     conv: Convolver,
     kernel: Kernel,
@@ -15,6 +16,7 @@ struct Tail {
 }
 
 /// An impulse response per channel, or one shared by every channel, plus a bias.
+#[derive(Clone)]
 pub struct Linear {
     pub inputs: usize,
     pub outputs: usize,

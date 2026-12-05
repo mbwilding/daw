@@ -261,6 +261,26 @@ pub struct Mix {
     /// By track index.
     pub nodes: Vec<NodeMix>,
     pub master_outs: [Option<[f32; 2]>; OUT_PAIRS],
+    pub master_flow: Option<Box<[f32]>>,
+}
+
+/// Which slots of each chain have a stage, by track index then the master, as last built.
+#[derive(Clone, Default)]
+pub struct Staged {
+    pub tracks: Vec<Vec<usize>>,
+    pub master: Vec<usize>,
+}
+
+impl Staged {
+    pub fn of(g: &Graph, tracks: usize) -> Staged {
+        let mut s = Staged { tracks: vec![Vec::new(); tracks], master: crate::flow::staged(&g.master_fx) };
+        for n in &g.nodes {
+            if let Some(t) = s.tracks.get_mut(n.slot) {
+                *t = crate::flow::staged(&n.fx);
+            }
+        }
+        s
+    }
 }
 
 /// A send's settings as a [`Mix`] carries them.
@@ -288,6 +308,8 @@ pub struct NodeMix {
     pub mods: Vec<Modulation>,
     /// Each chain slot's synthesiser parameter values, where they changed.
     pub synths: Vec<Option<Box<SynthValues>>>,
+    /// The levels of the chain's cables, when it's a graph.
+    pub flow: Option<Box<[f32]>>,
 }
 
 pub type SynthValues = [f32; daw_core::synthesiser::PARAM_COUNT];
@@ -332,14 +354,16 @@ fn modulations(slots: &[daw_core::FxSlot], before: &[daw_core::FxSlot], rate: f3
 impl Mix {
     /// The settings `project` carries; modulators are built only where they differ from
     /// `before`, which differs from it only in the mix (see [`mix_only`]).
-    pub fn new(project: &Project, before: &Project, generation: u64, rate: f32) -> Mix {
+    pub fn new(project: &Project, before: &Project, generation: u64, rate: f32, staged: &Staged) -> Mix {
         let routing = project.routing();
         let (audible, feeding, leads) = hearing(project, &routing);
         let nodes = project.tracks[..project.tracks.len().min(MAX_TRACKS)]
             .iter()
             .zip(&before.tracks)
             .zip(audible.into_iter().zip(feeding).zip(leads))
-            .map(|((t, b), ((audible, feeding), leads))| NodeMix {
+            .enumerate()
+            .map(|(i, ((t, b), ((audible, feeding), leads)))| NodeMix {
+                flow: crate::flow::gains(&t.fx, staged.tracks.get(i).map_or(&[][..], Vec::as_slice)),
                 gain: vca_stage(t.stage(project.pan_law), &leads, &project.tracks).gains(),
                 audible,
                 feeding,
@@ -354,7 +378,8 @@ impl Mix {
             .collect();
         let master_mods = modulations(&project.master.fx, &before.master.fx, rate);
         let master_stage = project.master.strip();
-        Mix { generation, master: master_stage.gains_at([], 0.0), master_stage, master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), master_mods, nodes, master_outs: master_outs(&project.master.outputs) }
+        let master_flow = crate::flow::gains(&project.master.fx, &staged.master);
+        Mix { generation, master: master_stage.gains_at([], 0.0), master_stage, master_fx: project.master.fx.iter().map(|s| s.builtin).collect(), master_mods, nodes, master_outs: master_outs(&project.master.outputs), master_flow }
     }
 
     /// Put these settings into the running graph. Never allocates: replaced modulators stay
@@ -365,6 +390,9 @@ impl Mix {
         g.master_stage = self.master_stage;
         g.master_outs = self.master_outs;
         configure(&mut g.master_fx, &self.master_fx, &mut self.master_mods);
+        if let (Some(f), Some(gains)) = (g.master_flow.as_deref_mut(), self.master_flow.as_deref()) {
+            f.set_gains(gains);
+        }
         for node in g.nodes.iter_mut() {
             let Some(n) = self.nodes.get_mut(node.slot) else { continue };
             node.gain = n.gain;
@@ -384,6 +412,9 @@ impl Mix {
                 *gain = *new;
             }
             configure(&mut node.fx, &n.fx, &mut n.mods);
+            if let (Some(f), Some(gains)) = (node.flow.as_deref_mut(), n.flow.as_deref()) {
+                f.set_gains(gains);
+            }
             for (k, stage) in node.fx.iter_mut() {
                 if let (Stage::Instrument(v), Some(Some(values))) = (stage, n.synths.get(*k)) {
                     v.set_values(values);
@@ -411,7 +442,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs == y.inputs && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from) && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -452,6 +483,9 @@ pub fn copy_mix(to: &mut Project, from: &Project) {
     let chain = |to: &mut [daw_core::FxSlot], from: &[daw_core::FxSlot]| {
         for (x, y) in to.iter_mut().zip(from) {
             x.builtin = y.builtin;
+            if x.inputs != y.inputs {
+                x.inputs.clone_from(&y.inputs);
+            }
             if x.instrument != y.instrument {
                 x.instrument.clone_from(&y.instrument);
             }

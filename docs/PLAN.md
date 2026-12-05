@@ -420,6 +420,7 @@ An all in one rig builder in the style of a Quad Cortex, Helix or Axe-FX: amps, 
 * Amp plays any NAM model (`.nam`, v0.7): WaveNet A1 and A2, LSTM, Linear, ConvNet, and slimmable and sequential containers. `daw_dsp::nam` is our own port and matches NAM's renderer to within 2e-5. It has a gate, drive, a tone stack (depth, bass, mid, treble, presence), normalising from the file's loudness, a size dial for slimmable models, and up to 8 knobs that conditioned models hear as extra inputs.
 * Cab makes its own response, with no impulse file: a speaker voicing (resonance, cone breakup, horn), a closed or open back, a mic type, and the mic's position, distance and angle, plus a room mic. The response is made minimum phase and played with no latency. It also plays an IR file.
 * Over MCP, `fx_graph` shows and rewires a chain and loads captures and IRs, and `add_effect` places a block on a cable or a path of its own.
+* A model made at another rate runs at its own rate through a windowed sinc bridge, its delay reported for latency compensation. Parsed models are kept by file and cloned for each build, and a cable's level reaches the running graph without building it again.
 * Status: in progress. The graph, the Amp, the Cab, the block view and the MCP tools are done.
 
 ## Todo
@@ -428,10 +429,8 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 
 ### Next
 - [ ] Amp Sim: a capture tool that plays a reamp signal through a hosted plugin or a hardware loop, then trains a NAM WaveNet on it in Rust and writes a standard `.nam`. Sweeping knobs gives a conditioned model, with its knob names stored in the file's metadata.
-- [ ] Amp Sim: resample models made at another rate (most are 48 kHz) when the project runs at 44.1 or 96 kHz.
 - [ ] Amp Sim: rigs, presets of a whole graph, and starter rigs for guitar and bass.
 - [ ] Amp Sim: built-in cab presets voiced against measured speakers.
-- [ ] Block view: change a cable's level without rebuilding the graph, and keep parsed models across rebuilds.
 - [ ] Plugin main buses wider than stereo on tracks with more channels, renegotiating each format's channel layout when a track's count changes.
 - [ ] Filter: a display range picker and zoom, as the EQ has, and a choice of 2x to 16x for High quality.
 - [ ] Dials that take a note name such as "A4" for any frequency, in every editor.
