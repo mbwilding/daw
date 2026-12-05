@@ -392,9 +392,9 @@ impl Wheel {
     pub fn of(dx: f32, dy: f32, mods: rune_ui::Mods, precise: bool, ruler: bool) -> Wheel {
         let ctrl = mods.cmd || mods.ctrl;
         if ctrl && mods.alt {
-            Wheel::Taller((dy * 0.002).exp())
-        } else if ctrl {
             Wheel::Down(-dy)
+        } else if ctrl {
+            Wheel::Taller((dy * 0.002).exp())
         } else if dx.abs() > dy.abs() {
             Wheel::Across(-dx)
         } else if mods.alt || mods.shift {
@@ -411,7 +411,7 @@ impl Wheel {
     pub fn of_ctrl_notch(delta: f32, alt: bool) -> Option<Wheel> {
         let notches = (1.0 + delta).max(1e-6).ln() / 1.2f32.ln();
         let whole = notches.round();
-        ((notches - whole).abs() < 0.02 && whole != 0.0).then(|| if alt { Wheel::Taller(1.15f32.powf(whole)) } else { Wheel::Down(-whole * NOTCH) })
+        ((notches - whole).abs() < 0.02 && whole != 0.0).then(|| if alt { Wheel::Down(-whole * NOTCH) } else { Wheel::Taller(1.15f32.powf(whole)) })
     }
 }
 
@@ -426,13 +426,13 @@ mod wheel_tests {
         let ctrl = Mods { ctrl: true, cmd: true, ..none };
         let alt = Mods { alt: true, ..none };
         assert!(matches!(Wheel::of(0.0, 120.0, none, false, false), Wheel::ZoomAcross(f) if f < 1.0), "forward zooms in");
-        assert_eq!(Wheel::of(0.0, 120.0, ctrl, false, false), Wheel::Down(-120.0));
+        assert!(matches!(Wheel::of(0.0, 120.0, ctrl, false, false), Wheel::Taller(f) if f > 1.0), "Ctrl makes the tracks taller");
         assert_eq!(Wheel::of(0.0, 120.0, alt, false, false), Wheel::Across(-120.0));
-        assert!(matches!(Wheel::of(0.0, 120.0, Mods { alt: true, ..ctrl }, false, false), Wheel::Taller(f) if f > 1.0));
+        assert_eq!(Wheel::of(0.0, 120.0, Mods { alt: true, ..ctrl }, false, false), Wheel::Down(-120.0));
         assert_eq!(Wheel::of(-50.0, 3.0, none, true, false), Wheel::Across(50.0));
         assert_eq!(Wheel::of(0.0, 30.0, none, true, false), Wheel::List, "a trackpad swipe scrolls the list");
-        assert_eq!(Wheel::of_ctrl_notch(0.2, false), Some(Wheel::Down(-super::NOTCH)));
-        assert!(matches!(Wheel::of_ctrl_notch(1.0 / 1.2 - 1.0, true), Some(Wheel::Taller(f)) if f < 1.0));
+        assert!(matches!(Wheel::of_ctrl_notch(0.2, false), Some(Wheel::Taller(f)) if f > 1.0));
+        assert_eq!(Wheel::of_ctrl_notch(1.0 / 1.2 - 1.0, true), Some(Wheel::Down(super::NOTCH)));
         assert_eq!(Wheel::of_ctrl_notch(0.05, false), None, "a pinch zooms");
     }
 

@@ -52,7 +52,7 @@ Results so far (standard size, 60 s passes, 40 epochs, both DIs):
 | Capture | Knobs | Passes | ESR |
 | --- | --- | --- | --- |
 | Granophyre amp | Gain, Bass, Mid, Treble, Master, Voice, High/Low, Tubes | 64 | 0.096 |
-| EarthQuaker Devices Plumes Small Signal Shredder Overdrive Pedal (the Granophyre's drive) | Gain, Tone, Level, Mode | 48 | 0.015 |
+| Plumes (the Granophyre's drive) | Gain, Tone, Level, Mode | 48 | 0.015 |
 
 A single setting of the amp trains to about 0.03. One standard model covering several switches is the limit; still to try are a model per switch combination and a bigger network for conditioned captures.
 

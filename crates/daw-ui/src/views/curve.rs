@@ -688,8 +688,8 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
                 e = e.child(el().absolute(x, 0.0).size(1.0, h).fill(fg(0.14))).child(text(format!("{num}/{den}")).font(TINY).color(DIM()).absolute(x + 4.0, 2.0));
             }
         }
-        for p in pts.iter().skip(1) {
-            let x = f.x(t, p.at);
+        for (i, p) in pts.iter().enumerate() {
+            let x = if i == 0 { f.x(t, p.at).max(0.0) } else { f.x(t, p.at) };
             if (0.0..w - 30.0).contains(&x) {
                 e = e.child(text(format!("{:.0}", p.value)).font(TINY).color(FAINT()).absolute(x + 5.0, (f.y(p.value) - 16.0).max(1.0)));
             }

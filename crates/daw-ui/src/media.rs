@@ -205,7 +205,7 @@ impl State {
         let tempo = match smf.tempo.as_ref().filter(|_| options.tempo) {
             Some(file) => {
                 let tempo = daw_midi::smf::splice_tempo(&self.project.tempo, at, file);
-                steps.push(Edit::SetTempo { tempo: Box::new(tempo.clone()), retime: true });
+                steps.push(Edit::SetTempo { tempo: Box::new(tempo.clone()), retime: false });
                 tempo
             }
             None => self.project.tempo.clone(),
@@ -1094,5 +1094,39 @@ fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec
         F::Ogg => enc(Codec::Vorbis { kbps }, progress),
         F::Opus => enc(Codec::Opus { kbps }, progress),
         F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, &to_stereo(audio, channels), path, job.start, progress),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one track MIDI file at 200 BPM with a kick on its first beat.
+    fn kick_at_200() -> Vec<u8> {
+        let mut track = vec![0x00, 0xFF, 0x51, 0x03, 0x04, 0x93, 0xE0, 0x00, 0x90, 36, 100, 0x83, 0x60, 0x80, 36, 0];
+        track.extend([0x00, 0xFF, 0x2F, 0x00]);
+        let mut out = b"MThd".to_vec();
+        out.extend([0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xE0]);
+        out.extend(b"MTrk");
+        out.extend((track.len() as u32).to_be_bytes());
+        out.extend(track);
+        out
+    }
+
+    #[test]
+    fn a_midi_files_tempo_map_leaves_audio_already_there_where_it_was() {
+        let mut s = State::new();
+        let mut t = s.project.new_track();
+        t.items.push(Item::audio("kick.wav", 0.0, 60.0));
+        t.items.push(Item::audio("kick.wav", 12.0, 2.0));
+        let id = t.id;
+        s.edit("Add", Edit::InsertTrack { index: 0, track: Box::new(t) });
+        let path = std::env::temp_dir().join("daw-kick-200.mid");
+        std::fs::write(&path, kick_at_200()).unwrap();
+        s.import_media(&[path], Some(id), 0.0, Some(MidiOptions::default()));
+        assert_eq!(s.project.tempo.bpm, 200.0, "the file's tempo is taken");
+        let items = &s.project.track(id).unwrap().items;
+        let audio: Vec<(f64, f64, f64)> = items.iter().filter(|i| i.audio_path().is_some()).map(|i| (i.position, i.length, i.rate)).collect();
+        assert_eq!(audio, [(0.0, 60.0, 1.0), (12.0, 2.0, 1.0)], "recorded to that tempo, so they keep their time");
     }
 }

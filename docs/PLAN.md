@@ -436,7 +436,7 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [x] Browser: Ctrl and Shift click to choose several files, and drag them all in at once.
 - [x] Ctrl and Shift picking as Reaper's for tracks (arrange and mixer), MIDI notes and automation points; Ctrl+D duplicates tracks; the FX button's Ctrl, Alt and drag; files dropped together fill the tracks below.
 - [ ] Items: Ctrl and Shift click to pick several, then move, delete, duplicate and glue them together. Today one item is picked at a time.
-- [x] Arrange wheel as REAPER's: zoom across without Ctrl, Ctrl scrolls up and down, Alt scrolls across, Ctrl+Alt makes tracks taller or shorter.
+- [x] Arrange wheel as REAPER's: zoom across without Ctrl, Ctrl makes tracks taller or shorter, Alt scrolls across, Ctrl+Alt scrolls up and down.
 - [x] Arrange scroll bars both ways; scrolling across lands exactly and can reach the start.
 - [x] Dragging a time selection past the arrange view's edge scrolls the view after it.
 - [x] Transport keys as REAPER's: W and Home to the start, End to the end, Space plays and stops back at the edit cursor, Enter pauses and plays on.

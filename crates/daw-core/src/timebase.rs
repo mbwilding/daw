@@ -8,13 +8,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Timebase {
-    /// Stays at its time in seconds.
+    /// Stays at its time in seconds: audio never stretches when the tempo changes. The default,
+    /// where Reaper's is [`Timebase::BeatsStretch`].
+    #[default]
     Time,
     /// Its start stays on its beat; how long it lasts in seconds and how it sounds don't change.
     Beats,
     /// Stays on its beats from start to end, its rate changed to fit, as Reaper's "Beats
-    /// (position, length, rate)" and its default.
-    #[default]
+    /// (position, length, rate)".
     BeatsStretch,
     /// As [`Timebase::BeatsStretch`], with stretch markers where the tempo changes inside it, so
     /// each part keeps its own beats.
@@ -185,7 +186,7 @@ mod tests {
         assert_eq!(p.markers[0].position, 0.5);
         let m = &p.tracks[0].items[1];
         assert_eq!((m.position, m.length), (2.0, 2.0), "a MIDI item's start keeps its beat");
-        assert_eq!(Project::default().timebase, Timebase::BeatsStretch, "Reaper's default");
+        assert_eq!(Project::default().timebase, Timebase::Time, "audio doesn't stretch unless asked to");
 
         let mut p = project(Timebase::Time);
         p.tracks[0].timebase = Some(Timebase::BeatsStretch);

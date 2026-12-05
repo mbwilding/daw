@@ -1355,6 +1355,10 @@ mod tests {
             s.edit("Tempo", daw_core::Edit::SetTempo { tempo: Box::new(t), retime: true });
         };
         faster(&mut s);
+        assert_eq!(at(&s), before, "by default audio keeps its time");
+        s.undo();
+        run(&mut s, Cmd::parse("timebase-beats-stretch").unwrap());
+        faster(&mut s);
         assert!((at(&s).0 - before.0 / 2.0).abs() < 1e-9 && (at(&s).1 - 2.0).abs() < 1e-9, "Reaper's default stretches to keep the beats");
         s.undo();
         assert!((at(&s).0 - before.0).abs() < 1e-9 && (at(&s).1 - 1.0).abs() < 1e-9);
