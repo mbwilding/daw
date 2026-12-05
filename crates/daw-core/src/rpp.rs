@@ -10,6 +10,7 @@ use crate::plugin::{Blob, Params, PluginRef};
 use crate::project::{ChannelMode, FadeShape, FixedLanes, FxSlot, Item, Marker, PluginFormat, Project, Region, Rgb, SendId, SendMode, SendSignal, Source, Take, TakeEnv, Track, TrackId, TrackSend, PALETTE};
 use crate::stretch::{MAX_RATE, MIN_RATE};
 use crate::tempo::{MAX_BPM, MIN_BPM};
+use crate::chans::{ChanMap, Pins};
 use crate::{Cc, Chans, Note, Signature, StretchMarker, Tempo, TempoMap, Timebase};
 use base64::Engine as _;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -107,7 +108,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     }
     p.master.automation = lanes(proj, &[("MASTERVOLENV2", Target::Volume, Scale::Gain), ("MASTERVOLENV", Target::Volume, Scale::Gain), ("MASTERPANENV2", Target::Pan, Scale::Flip), ("MASTERPANENV", Target::Pan, Scale::Flip), ("MASTERMUTEENV", Target::Mute, Scale::Unmute)]);
     if let Some(c) = proj.chunk("MASTERFXLIST") {
-        let (fx, params) = fx_chain(c, master_fx);
+        let (fx, params, _) = fx_chain(c, master_fx, 2);
         p.master.fx = fx;
         p.master.automation.extend(params);
     }
@@ -353,13 +354,18 @@ fn tempo(proj: &Chunk) -> Tempo {
         if v[0] == "PT"
             && let (Some(at), Some(bpm)) = (num(v, 1), num(v, 2))
         {
-            let sig = int(v, 4).filter(|&s| s > 0).map(|s| ((s & 0xFFFF) as u32, (s >> 16) as u32)).filter(|&(n, d)| (1..=64).contains(&n) && (1..=64).contains(&d));
-            points.push((at.max(0.0), bpm.clamp(MIN_BPM, MAX_BPM), shape(num(v, 3)) == Shape::Square, sig));
+            let flags = int(v, 6);
+            let sig = int(v, 4)
+                .filter(|&s| s > 0 && flags.is_none_or(|f| f & 1 != 0))
+                .map(|s| ((s & 0xFFFF) as u32, (s >> 16) as u32))
+                .filter(|&(n, d)| (1..=64).contains(&n) && (1..=64).contains(&d));
+            let partial = flags.is_some_and(|f| f & 4 != 0);
+            points.push((at.max(0.0), bpm.clamp(MIN_BPM, MAX_BPM), shape(num(v, 3)) == Shape::Square, sig, partial));
         }
     });
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (mut secs, mut bpm, mut square, mut qn) = (0.0, t.bpm, true, 0.0);
-    for (k, &(at, value, sq, sig)) in points.iter().enumerate() {
+    for (k, &(at, value, sq, sig, partial)) in points.iter().enumerate() {
         if k == 0 && at <= 1e-9 {
             t.bpm = value;
             t.shape = if sq { Shape::Square } else { Shape::Linear };
@@ -370,11 +376,13 @@ fn tempo(proj: &Chunk) -> Tempo {
             qn += span_qn(at - secs, bpm, value, square);
             t.changes.push(Point { at: qn, value, shape: if sq { Shape::Square } else { Shape::Linear }, tension: 0.0 });
             if let Some((n, d)) = sig {
-                let bar = t.bar_at_qn(qn).round().max(0.0) as u32;
-                if bar == 0 {
+                let bar = t.bar_at_qn(qn).round().max(0.0);
+                let on_bar = (t.qn_at_bar(bar) - qn).abs() < 1e-6;
+                let at = if partial && !on_bar { qn } else { t.qn_at_bar(bar) };
+                if at <= 1e-9 {
                     (t.num, t.den) = (n, d);
-                } else if t.signature(bar as f64) != (n, d) {
-                    t.signatures.push(Signature { bar, num: n, den: d });
+                } else if (partial && !on_bar) || t.signature(bar) != (n, d) {
+                    t.signatures.push(Signature { at, num: n, den: d });
                 }
             }
         }
@@ -572,7 +580,8 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>)
     });
     t.automation = lanes(c, &[("VOLENV2", Target::Volume, Scale::Gain), ("PANENV2", Target::Pan, Scale::Flip), ("WIDTHENV2", Target::Width, Scale::Plain), ("MUTEENV", Target::Mute, Scale::Unmute)]);
     if let Some(fx) = c.chunk("FXCHAIN") {
-        let (slots, params) = fx_chain(fx, fx_on);
+        let (slots, params, width) = fx_chain(fx, fx_on, t.channels as usize);
+        t.channels = crate::chans::clamp_channels(width as u8);
         t.fx = slots;
         t.automation.extend(params);
     }
@@ -717,29 +726,80 @@ fn gain_points(raw: &[Point], fader: bool) -> Vec<Point> {
 }
 
 /// A chain's plugins in order, each bypassed as the `BYPASS` line before it says, and all of
-/// them when the chain is off, with the lanes of their parameter envelopes. Effects REAPER runs
-/// in parallel, and those in containers, become one chain whose slots hear each other as
-/// REAPER routes them.
-fn fx_chain(c: &Chunk, on: bool) -> (Vec<FxSlot>, Vec<Lane>) {
+/// them when the chain is off, with the lanes of their parameter envelopes, on a track of
+/// `channels`. Effects REAPER runs in parallel, and those in containers, become one chain whose
+/// slots hear each other as REAPER routes them, through the channels its pin maps say. Also
+/// returns how many channels the chain needs: more than the track's when a container has more.
+fn fx_chain(c: &Chunk, on: bool, channels: usize) -> (Vec<FxSlot>, Vec<Lane>, usize) {
+    let width = container_width(c, 0).max(channels).min(crate::chans::MAX_CHANNELS as usize);
     let mut slots = Vec::new();
     let mut lanes = Vec::new();
-    chain_into(c, on, vec![INPUT], &mut slots, &mut lanes, 0);
-    let plain = slots.iter().enumerate().all(|(k, s)| matches!(s.inputs[..], [Link { from, .. }] if from == if k == 0 { INPUT } else { slots[k - 1].id }));
+    let ends = chain_into(c, on, vec![Link::new(INPUT)], &mut slots, &mut lanes, Reach { width, depth: 0 });
+    for end in ends.iter().filter(|l| l.from != INPUT && l.chans.is_some()) {
+        let heard = slots.iter().any(|s| s.inputs.iter().any(|l| l.from == end.from));
+        if let Some(s) = slots.iter_mut().find(|s| s.id == end.from) {
+            s.out_chans = merged(s.out_chans, end.chans, width);
+            s.out |= heard;
+        }
+    }
+    let plain = slots.iter().enumerate().all(|(k, s)| matches!(s.inputs[..], [Link { from, chans: None, .. }] if from == if k == 0 { INPUT } else { slots[k - 1].id }));
     if plain {
         for s in &mut slots {
             s.inputs.clear();
         }
     }
-    (slots, lanes)
+    (slots, lanes, width)
+}
+
+/// The most channels any container in `c` has, or 0.
+fn container_width(c: &Chunk, depth: usize) -> usize {
+    if depth > MAX_DEPTH {
+        return 0;
+    }
+    c.chunks("CONTAINER")
+        .map(|x| {
+            let own = x.lines().find(|l| l.starts_with("CONTAINER_CFG")).and_then(|l| int(&tokens(l).collect::<Vec<_>>(), 1)).unwrap_or(0).clamp(0, 64) as usize;
+            own.max(container_width(x, depth + 1))
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// How a chain is read: how many channels it runs on, and how deep in containers.
+#[derive(Clone, Copy)]
+struct Reach {
+    width: usize,
+    depth: usize,
+}
+
+/// Two channel maps of one link together, `None` being each of `width` channels to its own.
+fn merged(a: Option<ChanMap>, b: Option<ChanMap>, width: usize) -> Option<ChanMap> {
+    let (a, b) = (a.unwrap_or(ChanMap::straight(width)), b.unwrap_or(ChanMap::straight(width)));
+    let m = ChanMap(std::array::from_fn(|i| a.0[i] | b.0[i]));
+    (m != ChanMap::straight(width)).then_some(m)
+}
+
+/// Add `link` to `list`, merging its channels into a link already there from the same place.
+fn hear(list: &mut Vec<Link>, link: Link, width: usize) {
+    match list.iter_mut().find(|l| l.from == link.from) {
+        Some(l) => l.chans = merged(l.chans, link.chans, width),
+        None => list.push(link),
+    }
+}
+
+/// `links` with `map` after each one's own channels.
+fn through(links: &[Link], map: Option<ChanMap>) -> Vec<Link> {
+    links.iter().map(|l| Link { chans: ChanMap::after(map, l.chans), ..*l }).collect()
 }
 
 /// Read the effects of `c`, a chain or a container, onto `slots`, hearing `input` (slots by id,
-/// [`INPUT`] for the chain's own), and return what its end plays: the slots summed there. Each
-/// effect hears what the one before it plays, unless REAPER's `PARALLEL` line before it puts
-/// it beside that one, hearing what it hears and adding to what it plays.
-fn chain_into(c: &Chunk, on: bool, input: Vec<u32>, slots: &mut Vec<FxSlot>, lanes: &mut Vec<Lane>, depth: usize) -> Vec<u32> {
+/// [`INPUT`] for the chain's own, each through its channels), and return what its end plays:
+/// the links summed there. Each effect hears what the one before it plays, unless REAPER's
+/// `PARALLEL` line before it puts it beside that one, hearing what it hears and adding to what
+/// it plays.
+fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, slots: &mut Vec<FxSlot>, lanes: &mut Vec<Lane>, at: Reach) -> Vec<Link> {
     let (mut bypass, mut parallel) = (false, false);
-    let (mut heard, mut sum) = (input, Vec::<u32>::new());
+    let (mut heard, mut sum) = (input, Vec::<Link>::new());
     let mut first = true;
     let mut last: Option<usize> = None;
     for n in &c.nodes {
@@ -757,39 +817,42 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<u32>, slots: &mut Vec<FxSlot>, lan
                     lanes.push(lane);
                 }
             }
+            Node::Chunk(x) if x.name() == "JS_PINMAP" => {
+                if let Some(k) = last {
+                    slots[k].pins = decode(x).and_then(|d| js_pins(&d));
+                }
+            }
             Node::Chunk(x) if matches!(x.name(), "IN_PINS" | "OUT_PINS") => {}
             Node::Chunk(x) => {
                 if !first && !parallel {
                     heard = std::mem::take(&mut sum);
                     if heard.is_empty() {
-                        heard = vec![INPUT];
+                        heard = vec![Link::new(INPUT)];
                     }
                 }
                 first = false;
                 last = None;
                 let plays = if x.name() == "CONTAINER" {
-                    if depth < MAX_DEPTH {
-                        chain_into(x, on && !bypass, heard.clone(), slots, lanes, depth + 1)
+                    if at.depth < MAX_DEPTH {
+                        container(x, on && !bypass, &heard, slots, lanes, at)
                     } else {
                         heard.clone()
                     }
                 } else if let Some(mut slot) = plugin(x) {
                     slot.bypass = bypass || !on;
                     slot.id = slots.len() as u32 + 1;
-                    slot.inputs = heard.iter().map(|&from| Link { from, gain_db: 0.0 }).collect();
+                    slot.inputs = heard.clone();
                     last = Some(slots.len());
                     let id = slot.id;
                     slots.push(slot);
-                    vec![id]
+                    vec![Link::new(id)]
                 } else if parallel {
                     Vec::new()
                 } else {
                     heard.clone()
                 };
-                for id in plays {
-                    if !sum.contains(&id) {
-                        sum.push(id);
-                    }
+                for l in plays {
+                    hear(&mut sum, l, at.width);
                 }
                 bypass = false;
                 parallel = false;
@@ -797,6 +860,95 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<u32>, slots: &mut Vec<FxSlot>, lan
         }
     }
     if sum.is_empty() { heard } else { sum }
+}
+
+/// A container's effects onto `slots`, hearing `heard`. Its input pins (`IN_PINS`) take the
+/// channels it hears into its own, counted from 1 as the track's are, and its output pins
+/// (`OUT_PINS`) play its channels back to the track's, a channel no output pin plays to passing
+/// it by. A bypassed one passes everything as it is.
+fn container(x: &Chunk, on: bool, heard: &[Link], slots: &mut Vec<FxSlot>, lanes: &mut Vec<Lane>, at: Reach) -> Vec<Link> {
+    let cfg: Vec<i64> = x.lines().find(|l| l.starts_with("CONTAINER_CFG")).map(|l| tokens(l).skip(1).filter_map(|t| t.parse().ok()).collect()).unwrap_or_default();
+    let count = |i: usize| cfg.get(i).map_or(at.width, |&n| (n.max(0) as usize).min(at.width));
+    let (channels, ins, outs) = (count(0), count(1), count(2));
+    let straight = ChanMap::straight(at.width);
+    let into = text_pins(x.chunk("IN_PINS"), ins.min(channels));
+    let back = text_pins(x.chunk("OUT_PINS"), outs.min(channels));
+    let into = (on && into != straight).then_some(into);
+    let back = (on && back != straight).then_some(back.flipped());
+    let start = slots.len();
+    let ends = chain_into(x, on, through(heard, into), slots, lanes, Reach { depth: at.depth + 1, ..at });
+    if slots.len() == start {
+        return heard.to_vec();
+    }
+    if back.is_none() && into.is_none() {
+        return ends;
+    }
+    let covered = back.map_or(u16::MAX, |b| (0..at.width).filter(|&t| b.get(t) != 0).fold(0, |m, t| m | (1 << t)));
+    let pass = ChanMap(std::array::from_fn(|t| if t < at.width && covered & (1 << t) == 0 { 1 << t } else { 0 }));
+    let mut out = through(&ends, back);
+    if pass != ChanMap::default() {
+        for l in through(heard, Some(pass)) {
+            hear(&mut out, l, at.width);
+        }
+    }
+    out
+}
+
+/// A pin map REAPER keeps as text, as a container's `IN_PINS` and `OUT_PINS`: `pins` pins, pin
+/// `i` on channel `i` unless a `PIN i` line lists its channels (counted from 0), none when it
+/// lists none.
+fn text_pins(c: Option<&Chunk>, pins: usize) -> ChanMap {
+    let mut m = ChanMap::straight(pins);
+    if let Some(c) = c {
+        each_line(c, |v| {
+            if v[0] == "PIN"
+                && let Some(i) = int(v, 1).filter(|i| (0..crate::chans::MAX_CHANNELS as i64).contains(i))
+            {
+                m.0[i as usize] = (2..v.len()).filter_map(|k| int(v, k)).filter(|c| (0..16).contains(c)).fold(0, |m, c| m | (1 << c));
+            }
+        });
+    }
+    m
+}
+
+/// A pin connector from REAPER's masks, each pin's channels as 64 bits, or none when each pin
+/// is on its own channel, as with no pin connector.
+fn pins_of(ins: &[u64], outs: &[u64]) -> Option<Pins> {
+    let straight = |m: &[u64]| m.iter().enumerate().all(|(i, &b)| i < 64 && b == 1u64 << i);
+    if straight(ins) && straight(outs) {
+        return None;
+    }
+    let map = |m: &[u64]| ChanMap(std::array::from_fn(|i| m.get(i).map_or(0, |&b| (b & 0xFFFF) as u16)));
+    Some(Pins { ins: map(ins), outs: map(outs) })
+}
+
+/// Pin masks at `at` in `data`: a count, then each pin's channels as 64 bits. Also returns
+/// where they end.
+fn masks(data: &[u8], at: usize) -> Option<(Vec<u64>, usize)> {
+    let n = (u32_at(data, at)? as usize).min(64);
+    let list = (0..n).map(|k| Some(u64::from_le_bytes(data.get(at + 4 + k * 8..at + 12 + k * 8)?.try_into().ok()?))).collect::<Option<Vec<u64>>>()?;
+    Some((list, at + 4 + n * 8))
+}
+
+/// The pin maps at the head of REAPER's wrapping of a VST, VST3 or AU, after its id and magic
+/// number: its input pins' masks, then its outputs'.
+fn header_pins(data: &[u8]) -> Option<Pins> {
+    let (ins, at) = masks(data, 8)?;
+    let (outs, _) = masks(data, at)?;
+    pins_of(&ins, &outs)
+}
+
+/// A JS effect's pin connector from its `JS_PINMAP`: a version, then for its inputs and for its
+/// outputs a record's size, two words and its pins' masks.
+fn js_pins(data: &[u8]) -> Option<Pins> {
+    let record = |at: usize| -> Option<(Vec<u64>, usize)> {
+        let len = u32_at(data, at)? as usize;
+        let (list, end) = masks(data, at + 12)?;
+        (end == at + 4 + len).then_some((list, end))
+    };
+    let (ins, at) = record(4)?;
+    let (outs, _) = record(at)?;
+    pins_of(&ins, &outs)
 }
 
 /// A `PARMENV` envelope of a plugin as a lane. REAPER names the parameter by its place in the
@@ -875,7 +1027,22 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
     r.instrument = instrument;
     r.state = state;
     r.params = params;
-    Some(FxSlot::plugin(name, format, r))
+    let pins = match format {
+        PluginFormat::Clap => clap_pins(c),
+        _ => decode(c).as_deref().and_then(header_pins),
+    };
+    Some(FxSlot { pins, ..FxSlot::plugin(name, format, r) })
+}
+
+/// A CLAP plugin's pin connector, taken to be kept as a container's is, in `IN_PINS` and
+/// `OUT_PINS` chunks inside its own.
+fn clap_pins(c: &Chunk) -> Option<Pins> {
+    let (ins, outs) = (c.chunk("IN_PINS"), c.chunk("OUT_PINS"));
+    if ins.into_iter().chain(outs).all(|x| x.lines().next().is_none()) {
+        return None;
+    }
+    let all = crate::chans::MAX_CHANNELS as usize;
+    Some(Pins { ins: text_pins(ins, all), outs: text_pins(outs, all) })
 }
 
 /// A JS effect, by its path under REAPER's Effects folder. The first line holds each slider's
@@ -1380,9 +1547,9 @@ mod tests {
         for w in [id, magic, 2] {
             b.extend(w.to_le_bytes());
         }
-        b.extend([0u8; 16]);
+        b.extend([1u64, 2].map(u64::to_le_bytes).concat());
         b.extend(2u32.to_le_bytes());
-        b.extend([0u8; 16]);
+        b.extend([1u64, 2].map(u64::to_le_bytes).concat());
         for w in [body.len() as u32, chunk as u32, 0x0010_0000] {
             b.extend(w.to_le_bytes());
         }
@@ -1412,7 +1579,51 @@ mod tests {
         for (point, secs) in t.changes.iter().zip([2.0, 4.0, 6.0]) {
             assert!(close(TempoMap::new(t.clone()).secs_at(point.at), secs), "{point:?}");
         }
-        assert_eq!(t.signatures, [Signature { bar: 1, num: 3, den: 4 }]);
+        assert_eq!(t.signatures, [Signature { at: 4.0, num: 3, den: 4 }]);
+    }
+
+    #[test]
+    fn a_time_signature_allowing_a_partial_measure_starts_a_bar_where_it_lands() {
+        let p = project(
+            "TEMPO 120 4 4
+            <TEMPOENVEX
+              PT 0 120 1 262148 0 1
+              PT 3.25 120 1 262147 0 5
+              PT 6 120 1 262148 0 1
+              PT 7.1 120 1 262148 0 1
+            >",
+        );
+        let t = &p.tempo;
+        assert!(close(t.signatures[0].at, 6.5), "half a beat into bar 2 cuts it short");
+        assert_eq!((t.signatures[0].num, t.signatures[0].den), (3, 4));
+        assert!(close(t.qn_at_bar(2.0), 6.5));
+        assert!(close(t.signatures[1].at, 12.5), "without the flag a change sits on the nearest bar");
+        assert_eq!(t.signatures.len(), 2, "a change to the signature already playing on a bar line is no change");
+    }
+
+    #[test]
+    fn a_real_partial_measure_comes_in_mid_bar() {
+        // Keyan.rpp (REAPER 6.04): 7/8 at 107 from 152.18 s, in bar 96 of 4/4 at 150.
+        let p = project(
+            "TEMPO 107 4 4
+            <TEMPOENVEX
+              ACT 1 -1
+              VIS 1 0 1
+              LANEHEIGHT 0 0
+              ARM 0
+              DEFSHAPE 1 -1 -1
+              PT 0.000000000000 150.0000000000 1 262148 0 1
+              PT 152.178393591687 107.0000000000 1 524295 0 5
+            >",
+        );
+        let t = &p.tempo;
+        let qn = 152.178393591687 * 150.0 / 60.0;
+        assert_eq!(t.signatures.len(), 1);
+        assert!(close(t.signatures[0].at, qn));
+        assert!(close(t.bar_qn(95.0), qn - 380.0), "bar 96 is cut short");
+        assert!(close(t.bar_at_qn(qn), 96.0));
+        assert_eq!(t.signature(96.0), (7, 8));
+        assert!(close(TempoMap::new(t.clone()).secs_at(t.qn_at_bar(97.0)), 152.178393591687 + 3.5 * 60.0 / 107.0));
     }
 
     #[test]
@@ -1886,6 +2097,143 @@ mod tests {
         let plain = &p.tracks[1].fx;
         assert_eq!(plain.len(), 2);
         assert!(plain.iter().all(|s| s.inputs.is_empty()), "a container in series is a plain chain");
+    }
+
+    fn bits(m: &ChanMap) -> Vec<u16> {
+        let len = m.0.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+        m.0[..len].to_vec()
+    }
+
+    #[test]
+    fn a_plugins_pin_maps_come_in_from_reapers_wrapping() {
+        let mut head = Vec::new();
+        for w in [1u32, 0xFEED_5EEE, 2] {
+            head.extend(w.to_le_bytes());
+        }
+        head.extend([2u64, 1].map(u64::to_le_bytes).concat());
+        head.extend(2u32.to_le_bytes());
+        head.extend([1u64, 0].map(u64::to_le_bytes).concat());
+        for w in [1u32, 1, 0x0010_0000] {
+            head.extend(w.to_le_bytes());
+        }
+        head.push(b'x');
+        let swapped = format!("<VST \"VST: A (Co)\" A.dll 0 \"\" 1<00> \"\"\n{}\n>", b64(&head));
+        let straight = format!("<VST \"VST: B (Co)\" B.dll 0 \"\" 1<00> \"\"\n{}\n>", b64(&wrapped(1, 0xFEED_5EEE, true, b"x")));
+        let p = project(&format!("<TRACK\n<FXCHAIN\nBYPASS 0 0 0\n{swapped}\nBYPASS 0 0 0\n{straight}\n>\n>"));
+        let fx = &p.tracks[0].fx;
+        let pins = fx[0].pins.expect("a pin map that isn't each pin on its own channel");
+        assert_eq!(bits(&pins.ins), [2, 1], "its inputs hear the sides crossed");
+        assert_eq!(bits(&pins.outs), [1], "its right output plays nowhere");
+        assert_eq!(fx[1].pins, None, "each pin on its own channel is no pin connector");
+        assert!(fx.iter().all(|s| s.inputs.is_empty()), "pins don't make a chain a graph");
+    }
+
+    #[test]
+    fn a_containers_documented_pin_maps_route_its_channels_and_pass_the_rest() {
+        // The layout the REAPER chunk reference documents: four channels, inputs 2 and 4 from
+        // the track's 1 and 3, 1 and 3 off; outputs 1 and 2 to the track's 3 and 4.
+        let vst = |name: &str| format!("<VST \"VST: {name} (Co)\" {name}.dll 0 \"\" 1<00> \"\"\n{}\n>", b64(&wrapped(1, 0xFEED_5EEE, true, b"x")));
+        let p = project(&format!(
+            "<TRACK
+              <FXCHAIN
+                BYPASS 0 0 0
+                {a}
+                BYPASS 0 0 0
+                <CONTAINER Container \"\"
+                  CONTAINER_CFG 4 4 2 0
+                  <IN_PINS
+                    PIN 0
+                    PIN 1 0
+                    PIN 2
+                    PIN 3 2
+                  >
+                  <OUT_PINS
+                    PIN 0 2
+                    PIN 1 3
+                  >
+                  BYPASS 0 0 0
+                  {b}
+                >
+                BYPASS 0 0 0
+                {c}
+              >
+            >",
+            a = vst("A"),
+            b = vst("B"),
+            c = vst("C")
+        ));
+        let t = &p.tracks[0];
+        assert_eq!(t.channels, 4, "the track takes the container's four channels");
+        let fx = &t.fx;
+        let names: Vec<&str> = fx.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C"]);
+        let into = fx[1].inputs[0];
+        assert_eq!(into.from, fx[0].id);
+        assert_eq!(bits(&into.chans.unwrap()), [0, 0b0001, 0, 0b0100], "its inputs take channels 1 and 3 onto 2 and 4");
+        let after: Vec<(u32, Vec<u16>)> = fx[2].inputs.iter().map(|l| (l.from, l.chans.map(|m| bits(&m)).unwrap_or_default())).collect();
+        assert_eq!(after, [(fx[1].id, vec![0, 0, 0b0001, 0b0010]), (fx[0].id, vec![0b0001, 0b0010])], "its outputs play onto 3 and 4, and 1 and 2 pass it by");
+    }
+
+    #[test]
+    fn a_real_container_runs_its_plugins_on_its_own_channels() {
+        // From a REAPER 7.14 project: a four channel container of two analysers whose pins take
+        // channels 3 and 4, on a four channel track.
+        let p = project(
+            "<TRACK
+              NCHAN 2
+              <FXCHAIN
+                BYPASS 0 0 0
+                <CONTAINER Container Analyser
+                  CONTAINER_CFG 4 4 4 0
+                  <IN_PINS
+                  >
+                  <OUT_PINS
+                  >
+                  SHOW 0
+                  LASTSEL 1
+                  DOCKED 0
+                  BYPASS 0 0 0
+                  <VST \"VST3: GUI_less (Shameless Plugs)\" GUI_less.vst3 0 \"\" 200693380{F2AEE70D00DE4F4ED626F14B2AB732D7} \"\"
+                    hFb2C+5e7f4CAAAABAAAAAAAAAAIAAAAAAAAAAQAAAAEAAAAAAAAAAgAAAAAAAAABAAAAAAAAAAIAAAAAAAAADQAAAABAAAA//8QAA==
+                    JAAAAAEAAAAiPbEWaqmLQAAAAJTt/E1ADzVXyLHAwUAAAAAAAAAywAAAAAAAAAAAAAAAAA==
+                    AAAQAAAA
+                  >
+                  FLOATPOS 120 516 618 245
+                  FXID {F51F6ED0-D29B-4CC1-975C-3FEE3871ECAF}
+                  WAK 0 0
+                >
+              >
+            >",
+        );
+        let t = &p.tracks[0];
+        assert_eq!(t.channels, 4, "a container wider than its track widens it");
+        let s = &t.fx[0];
+        let pins = s.pins.expect("its pins");
+        assert_eq!(bits(&pins.ins), [0b0100, 0b1000], "inputs on channels 3 and 4");
+        assert_eq!(bits(&pins.outs), [0b0100, 0b1000, 0b0100, 0b1000]);
+        assert!(s.inputs.is_empty() && s.out_chans.is_none(), "a container of all four channels each to its own is a plain chain");
+        assert!(s.plugin.as_ref().unwrap().state.contains_key("processor"), "and its state still comes out of the wrapping");
+    }
+
+    #[test]
+    fn a_js_effects_pin_map_comes_from_its_own_chunk() {
+        let p = project(
+            "<TRACK
+              <FXCHAIN
+                BYPASS 0 0 0
+                <JS \"Guitar/tremolo\" \"\"
+                  0 - -
+                >
+                <JS_PINMAP
+                  6AMAABwAAADoAwAABgAAAAIAAAAFAAAAAAAAAAoAAAAAAAAAHAAAAOgD
+                  AAAGAAAAAgAAAAUAAAAAAAAACgAAAAAAAAA=
+                >
+              >
+            >",
+        );
+        let pins = p.tracks[0].fx[0].pins.expect("the documented pin map");
+        assert_eq!(bits(&pins.ins), [0b0101, 0b1010], "each input hears two channels");
+        assert_eq!(bits(&pins.outs), [0b0101, 0b1010]);
     }
 
     #[test]

@@ -179,17 +179,17 @@ fn handles(a: [f32; 2], b: [f32; 2]) -> [[f32; 2]; 4] {
     [a, [a[0] + bend, a[1]], [b[0] - bend, b[1]], b]
 }
 
-/// Every cable: where it comes from, the block it goes into (the output with `None`) and the
-/// link's gain.
-fn cables(chain: &[FxSlot]) -> Vec<(From, Option<usize>, f32)> {
-    let mut out: Vec<_> = (0..chain.len()).flat_map(|k| flow::sources(chain, k).map(move |(f, g)| (f, Some(k), g))).collect();
+/// Every cable: where it comes from, the block it goes into (the output with `None`), the
+/// link's gain, and whether it carries channels other than each to its own.
+fn cables(chain: &[FxSlot]) -> Vec<(From, Option<usize>, f32, bool)> {
+    let mut out: Vec<_> = (0..chain.len()).flat_map(|k| flow::sources(chain, k).map(move |(f, l)| (f, Some(k), l.gain_db, l.chans.is_some()))).collect();
     for (k, o) in flow::outputs(chain).into_iter().enumerate() {
         if o {
-            out.push((From::Slot(k), None, 0.0));
+            out.push((From::Slot(k), None, 0.0, chain[k].out_chans.is_some()));
         }
     }
     if chain.is_empty() {
-        out.push((From::Input, None, 0.0));
+        out.push((From::Input, None, 0.0, false));
     }
     out
 }
@@ -317,6 +317,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
         .item(PopupItem::new("bypass", if f.bypass { "Turn on" } else { "Bypass" }))
         .item(PopupItem::new("duplicate", "Duplicate beside"))
         .item(PopupItem::new("capture", "Capture as a model…").enabled(!f.plays_notes()))
+        .item(PopupItem::new("pins", if f.pins.is_some() { "Pin connector… (routed)" } else { "Pin connector…" }))
         .children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable")))
         .separator()
         .item(PopupItem::new("remove", "Remove"));
@@ -332,6 +333,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             Some(flow::branch(fx, from, copy))
         }),
         Some("capture") => s.setup_capture(owner, k),
+        Some("pins") => s.routing = Some(super::pins::Routing::Pins(k)),
         Some("unmerge") => s.rewire(owner, "Unmerge", |fx| {
             let extra: Vec<From> = flow::sources(fx, k).skip(1).map(|(f, _)| f).collect();
             for f in extra {
@@ -366,7 +368,7 @@ impl ChildrenIf for PopupMenu {
 
 /// The plus in a cable's middle: press it to put a block there, drop a block on it to move it
 /// there, right click for the link's level or to remove it.
-fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, gain: f32, at: [f32; 2]) -> El {
+fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, (gain, mapped): (f32, bool), at: [f32; 2]) -> El {
     let key = format!("block-wire-{n}");
     let anchor = key.clone();
     let menu_anchor = key.clone();
@@ -381,8 +383,8 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, gain: f
         .hover_fill(CYAN().alpha(0.3))
         .role("button")
         .label("Add a block here")
-        .help("Press to put a block here, drop a block to move it here, right click for the cable's level")
-        .child(text(if gain != 0.0 { format!("{gain:+.0}") } else { "+".into() }).font(TINY).color(if gain != 0.0 { AMBER_TEXT() } else { DIM() }))
+        .help("Press to put a block here, drop a block to move it here, right click for the cable's level and channels")
+        .child(text(if gain != 0.0 { format!("{gain:+.0}") } else if mapped { "ch".into() } else { "+".into() }).font(TINY).color(if gain != 0.0 || mapped { AMBER_TEXT() } else { DIM() }))
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             s.fx_place = Some(Place::Wire(from, to));
             add_menu(s, owner, &anchor, tx);
@@ -390,9 +392,11 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, gain: f
         .on_secondary_press(move |_: &mut State, _, tx: &mut Tx| {
             let Some(to) = to else {
                 let From::Slot(k) = from else { return };
-                let menu = PopupMenu::new().item(PopupItem::new("cut", "Remove cable"));
+                let menu = PopupMenu::new().item(PopupItem::new("chans", "Channels…")).item(PopupItem::new("cut", "Remove cable"));
                 tx.popup_menu(menu, &menu_anchor, move |s: &mut State, picked, _| {
-                    if picked == Some("cut") {
+                    if picked == Some("chans") {
+                        s.routing = Some(super::pins::Routing::Cable(from, None));
+                    } else if picked == Some("cut") {
                         let mut refused = false;
                         s.rewire(owner, "Remove cable", |fx| {
                             refused = !flow::cut_output(fx, k);
@@ -405,8 +409,9 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, gain: f
                 });
                 return;
             };
-            let menu = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0].into_iter().fold(PopupMenu::new(), |m, db: f32| m.item(PopupItem::new(format!("{db}"), if db == 0.0 { "Level 0 dB".to_string() } else { format!("Level {db:+} dB") }))).separator().item(PopupItem::new("cut", "Remove cable"));
+            let menu = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0].into_iter().fold(PopupMenu::new(), |m, db: f32| m.item(PopupItem::new(format!("{db}"), if db == 0.0 { "Level 0 dB".to_string() } else { format!("Level {db:+} dB") }))).separator().item(PopupItem::new("chans", "Channels…")).item(PopupItem::new("cut", "Remove cable"));
             tx.popup_menu(menu, &menu_anchor, move |s: &mut State, picked, _| match picked {
+                Some("chans") => s.routing = Some(super::pins::Routing::Cable(from, Some(to))),
                 Some("cut") => s.rewire(owner, "Remove cable", |fx| {
                     flow::disconnect(fx, from, to);
                     None
@@ -441,7 +446,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
     let [w, h] = size(&g);
     let all = cables(chain);
     let mut sh = Shape::new().view_box(w, h);
-    for &(f, to, gain) in &all {
+    for &(f, to, gain, _) in &all {
         let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
         let path = Path::new().move_to(a).cubic_to(b, c, d);
         let tone = match f {
@@ -451,7 +456,7 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
         sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07)).stroke_path(&path, 1.8, LineCap::Round, tone.alpha(if gain != 0.0 { 0.9 } else { 0.5 }));
     }
     let mut board = el().key("blocks").size(w, h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
-    for &(f, to, _) in &all {
+    for &(f, to, _, _) in &all {
         let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
         let (lo, hi) = ([a[0].min(d[0]) - 6.0, a[1].min(d[1]) - 6.0], [a[0].max(d[0]) + 6.0, a[1].max(d[1]) + 6.0]);
         let (bw, bh) = (hi[0] - lo[0], hi[1] - lo[1]);
@@ -480,10 +485,10 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
         let [x, y] = block_xy(&g, g.at[k]);
         board = board.child(block(s, &g, owner, k, f, focus == Some(k)).absolute(x, y));
     }
-    for (n, &(f, to, gain)) in all.iter().enumerate() {
+    for (n, &(f, to, gain, mapped)) in all.iter().enumerate() {
         let [a, b, c, d] = handles(out_of(&g, f), into(&g, f, to, w));
         let mid = [0.125 * a[0] + 0.375 * b[0] + 0.375 * c[0] + 0.125 * d[0], 0.125 * a[1] + 0.375 * b[1] + 0.375 * c[1] + 0.125 * d[1]];
-        board = board.child(plug(owner, n, f, to, gain, mid));
+        board = board.child(plug(owner, n, f, to, (gain, mapped), mid));
     }
     board
 }

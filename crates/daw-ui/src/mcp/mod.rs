@@ -433,7 +433,7 @@ mod tests {
         let mut s = State::new();
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
         let id = s.project.tracks[0].id.0;
-        let tempo = json!({ "bpm": 100.0, "num": 4, "den": 4, "shape": "linear", "changes": [{ "at": 8.0, "value": 140.0 }], "signatures": [{ "bar": 2, "num": 7, "den": 8 }] });
+        let tempo = json!({ "bpm": 100.0, "num": 4, "den": 4, "shape": "linear", "changes": [{ "at": 8.0, "value": 140.0 }], "signatures": [{ "at": 8.0, "num": 7, "den": 8 }] });
         let (err, text) = call(&mut s, "edit", json!({ "edit": { "SetTempo": { "tempo": tempo } } }));
         assert!(!err, "{text}");
         assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "Compressor" })).0);
@@ -863,6 +863,34 @@ mod tests {
         let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "remove", "slot": 0 }));
         assert!(!err, "{text}");
         assert!(matches!(s.chain(Some(daw_core::TrackId(id)))[0].builtin, Some(daw_core::fx::Builtin::Amp(_))), "the amp now hears the input");
+    }
+
+    #[test]
+    fn pin_connectors_and_cable_channels_are_set_over_mcp() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id.0;
+        for kind in ["Utility", "EQ"] {
+            call(&mut s, "add_effect", json!({ "track": id, "kind": kind }));
+        }
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "pins", "slot": 0, "ins": [[2], [1]] }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["slots"][0]["pins"]["ins"], json!([[2], [1]]), "{text}");
+        assert_eq!(v["channels"], 2);
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "channels", "from": 0, "to": 1, "chans": [[1, 2], []] }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["slots"][1]["inputs"][0]["chans"], json!([[1, 2]]), "the cable sums both into channel 1: {text}");
+        assert_eq!(v["plain"], false);
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "channels", "from": 1, "chans": [[2], [1]] }));
+        assert!(!err, "{text}");
+        assert!(s.chain(Some(daw_core::TrackId(id)))[1].out_chans.is_some(), "the output can be mapped too");
+        let (err, _) = call(&mut s, "fx_graph", json!({ "track": id, "action": "channels", "from": 1, "to": 0, "chans": [[1]] }));
+        assert!(err, "a cable that isn't there can't carry channels");
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "pins", "slot": 0 }));
+        assert!(!err, "{text}");
+        assert_eq!(s.chain(Some(daw_core::TrackId(id)))[0].pins, None, "neither map clears the pin connector");
     }
 
     #[test]

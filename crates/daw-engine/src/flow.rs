@@ -1,60 +1,79 @@
-//! A chain drawn as a graph, ready to run: what each stage hears, what plays at the output, a
-//! buffer for each stage's sound, and delays lining up paths with different latency.
+//! A chain drawn as a graph, ready to run: what each stage hears and through which channels,
+//! what plays at the output, a buffer for each stage's sound on every channel, delays lining up
+//! paths with different latency, and each stage's pin connector.
 
 use crate::graph::{Buffer, Delay, MAX_BLOCK, Stage};
+use daw_core::chans::{ChanMap, Pins};
 use daw_core::flow::{From, outputs, sources};
 
 /// One sound a stage hears: a stage's output, or the chain's input at `from == stages`.
 pub struct Tap {
     from: usize,
     gain: f32,
-    delay: Option<Delay>,
+    /// For each channel heard, the source's channels feeding it; each its own with none.
+    chans: Option<ChanMap>,
+    /// One for each pair, when this path waits for a slower one.
+    delay: Option<Box<[Delay]>>,
+}
+
+/// A stage's pin connector, with how many pins it has each way.
+struct StagePins {
+    pins: Pins,
+    ins: usize,
+    outs: usize,
 }
 
 pub struct Flow {
+    /// Whether the chain is a graph: without, it's a plain line whose stages only have pins.
+    graph: bool,
     inputs: Box<[Box<[Tap]>]>,
     outs: Box<[Tap]>,
-    /// Each stage's output, then the chain's input.
+    pairs: usize,
+    /// Each stage's output, then the chain's input, `pairs` buffers each.
     bufs: Box<[Buffer]>,
-    scratch: Box<Buffer>,
+    /// A delayed tap's sound, on every pair.
+    scratch: Box<[Buffer]>,
+    pins: Box<[Option<StagePins>]>,
+    /// What a stage with pins heard, kept for the channels its outputs leave alone.
+    held: Box<[Buffer]>,
 }
 
-fn add(taps: &mut Vec<(usize, f32)>, from: usize, gain: f32) {
-    match taps.iter_mut().find(|t| t.0 == from) {
+/// Sources with their gains and channels.
+type Taps = Vec<(usize, f32, Option<ChanMap>)>;
+
+fn add(taps: &mut Taps, from: usize, gain: f32, chans: Option<ChanMap>) {
+    match taps.iter_mut().find(|t| t.0 == from && t.2 == chans) {
         Some(t) => t.1 += gain,
-        None => taps.push((from, gain)),
+        None => taps.push((from, gain, chans)),
     }
 }
 
-fn taps(list: Vec<(usize, f32)>) -> Box<[Tap]> {
-    list.into_iter().map(|(from, gain)| Tap { from, gain, delay: None }).collect()
+fn taps(list: Taps) -> Box<[Tap]> {
+    list.into_iter().map(|(from, gain, chans)| Tap { from, gain, chans, delay: None }).collect()
 }
-
-/// Sources with their gains.
-type Taps = Vec<(usize, f32)>;
 
 /// The slots that have a stage, in order, for a chain.
 pub fn staged(chain: &[(usize, Stage)]) -> Vec<usize> {
     chain.iter().map(|(k, _)| *k).collect()
 }
 
-/// What each stage hears and what reaches the output, as (source, gain), for `slots` whose
-/// stages sit at `staged`. A source of `staged.len()` is the chain's input.
+/// What each stage hears and what reaches the output, as (source, gain, channels), for `slots`
+/// whose stages sit at `staged`. A source of `staged.len()` is the chain's input.
 fn plan(slots: &[daw_core::FxSlot], staged: &[usize]) -> (Vec<Taps>, Taps) {
     let n = staged.len();
-    let mut heard: Vec<Vec<(usize, f32)>> = Vec::with_capacity(slots.len());
-    let mut out_of: Vec<Vec<(usize, f32)>> = Vec::with_capacity(slots.len());
+    let mut heard: Vec<Taps> = Vec::with_capacity(slots.len());
+    let mut out_of: Vec<Taps> = Vec::with_capacity(slots.len());
     for k in 0..slots.len() {
         let mut h = Vec::new();
-        for (f, db) in sources(slots, k) {
-            let g = daw_core::mix::db_to_gain(db);
+        for (f, l) in sources(slots, k) {
+            let g = daw_core::mix::db_to_gain(l.gain_db);
             match f {
-                From::Input => add(&mut h, n, g),
-                From::Slot(j) => out_of[j].iter().for_each(|&(s, x)| add(&mut h, s, x * g)),
+                From::Input => add(&mut h, n, g, l.chans),
+                From::Slot(j) => out_of[j].iter().for_each(|&(s, x, c)| add(&mut h, s, x * g, ChanMap::after(l.chans, c))),
             }
         }
         out_of.push(match staged.iter().position(|j| *j == k) {
-            Some(i) => vec![(i, 1.0)],
+            Some(i) => vec![(i, 1.0, None)],
             None => h.clone(),
         });
         heard.push(h);
@@ -62,22 +81,55 @@ fn plan(slots: &[daw_core::FxSlot], staged: &[usize]) -> (Vec<Taps>, Taps) {
     let mut outs = Vec::new();
     for (k, o) in outputs(slots).into_iter().enumerate() {
         if o {
-            out_of[k].iter().for_each(|&(s, x)| add(&mut outs, s, x));
+            out_of[k].iter().for_each(|&(s, x, c)| add(&mut outs, s, x, ChanMap::after(slots[k].out_chans, c)));
         }
     }
     (staged.iter().map(|k| std::mem::take(&mut heard[*k])).collect(), outs)
 }
 
-/// The running graph for `slots`, whose stages `chain` holds, or `None` for a plain line.
-/// Slots without a stage, as bypassed built-ins are, pass on what they hear.
-pub fn build(slots: &[daw_core::FxSlot], chain: &[(usize, Stage)]) -> Option<Box<Flow>> {
-    if daw_core::flow::is_plain(slots) {
+/// How many pins a stage has each way: two for a built-in, the chain's width for a plugin.
+fn pin_counts(stage: &Stage, width: usize) -> usize {
+    match stage {
+        Stage::Plugin { .. } => width,
+        _ => 2,
+    }
+}
+
+/// The running graph for `slots`, whose stages `chain` holds on `pairs` channel pairs, or `None`
+/// for a plain line with no pin connectors. Slots without a stage, as bypassed built-ins are,
+/// pass on what they hear.
+pub fn build(slots: &[daw_core::FxSlot], chain: &[(usize, Stage)], pairs: usize) -> Option<Box<Flow>> {
+    let graph = !daw_core::flow::is_plain(slots);
+    let pairs = pairs.max(1);
+    let pins: Box<[Option<StagePins>]> = chain
+        .iter()
+        .map(|(k, stage)| {
+            let n = pin_counts(stage, pairs * 2);
+            slots.get(*k).and_then(|s| s.pins).map(|pins| StagePins { pins, ins: n, outs: n })
+        })
+        .collect();
+    let pinned = pins.iter().any(Option::is_some);
+    if !graph && !pinned {
         return None;
     }
     let n = chain.len();
-    let (heard, outs) = plan(slots, &staged(chain));
-    let inputs = heard.into_iter().map(taps).collect();
-    Some(Box::new(Flow { inputs, outs: taps(outs), bufs: vec![[0.0; MAX_BLOCK * 2]; n + 1].into_boxed_slice(), scratch: Box::new([0.0; MAX_BLOCK * 2]) }))
+    let (inputs, outs) = if graph {
+        let (heard, outs) = plan(slots, &staged(chain));
+        (heard.into_iter().map(taps).collect(), taps(outs))
+    } else {
+        (Box::default(), Box::default())
+    };
+    let room = |k: usize| vec![[0.0; MAX_BLOCK * 2]; k].into_boxed_slice();
+    Some(Box::new(Flow {
+        graph,
+        inputs,
+        outs,
+        pairs,
+        bufs: room(if graph { (n + 1) * pairs } else { 0 }),
+        scratch: room(if graph { pairs } else { 0 }),
+        held: room(if pinned { pairs } else { 0 }),
+        pins,
+    }))
 }
 
 /// Every tap's gain in the order [`Flow::set_gains`] takes them, for a chain whose cables
@@ -90,20 +142,46 @@ pub fn gains(slots: &[daw_core::FxSlot], staged: &[usize]) -> Option<Box<[f32]>>
     Some(heard.iter().flatten().chain(&outs).map(|t| t.1).collect())
 }
 
-fn delay(frames: usize) -> Option<Delay> {
+fn delay(frames: usize, pairs: usize) -> Option<Box<[Delay]>> {
     (frames > 0).then(|| {
-        let mut d = Delay::frames(frames);
-        d.set_len(frames);
-        d
+        (0..pairs)
+            .map(|_| {
+                let mut d = Delay::frames(frames);
+                d.set_len(frames);
+                d
+            })
+            .collect()
     })
 }
 
-fn line_up(taps: &mut [Tap], ready: &[usize]) -> usize {
+fn line_up(taps: &mut [Tap], ready: &[usize], pairs: usize) -> usize {
     let most = taps.iter().map(|t| ready[t.from]).max().unwrap_or(0);
     for t in taps {
-        t.delay = delay(most - ready[t.from]);
+        t.delay = delay(most - ready[t.from], pairs);
     }
     most
+}
+
+/// Pair `p` of a chain's channels: its main buffer, then its pairs past 1/2.
+fn pair<'a>(buf: &'a [f32], own: &'a [Buffer], p: usize) -> Option<&'a [f32]> {
+    if p == 0 { Some(buf) } else { own.get(p - 1).map(|b| &b[..buf.len()]) }
+}
+
+fn pair_mut<'a>(buf: &'a mut [f32], own: &'a mut [Buffer], p: usize) -> Option<&'a mut [f32]> {
+    let len = buf.len();
+    if p == 0 { Some(buf) } else { own.get_mut(p - 1).map(|b| &mut b[..len]) }
+}
+
+/// Add channel `c` of `src` (pairs of interleaved frames) into channel `d` of `dst`, scaled.
+fn mix_chan(dst: &mut [f32], d: usize, src: &[f32], c: usize, gain: f32) {
+    for (o, s) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<2>().0) {
+        o[d & 1] += s[c & 1] * gain;
+    }
+}
+
+/// The channels set in `bits` below `width`.
+fn bits(bits: u16, width: usize) -> impl Iterator<Item = usize> {
+    (0..width.min(16)).filter(move |c| bits & (1 << c) != 0)
 }
 
 impl Flow {
@@ -117,48 +195,152 @@ impl Flow {
     /// Delay the paths that reach each stage and the output sooner, given each stage's
     /// latency, and return the latency from the chain's input to its output.
     pub fn align(&mut self, latency: &[usize]) -> usize {
+        if !self.graph {
+            return latency.iter().sum();
+        }
         let n = self.inputs.len();
         let mut ready = vec![0usize; n + 1];
         for i in 0..n {
-            ready[i] = line_up(&mut self.inputs[i], &ready) + latency.get(i).copied().unwrap_or(0);
+            ready[i] = line_up(&mut self.inputs[i], &ready, self.pairs) + latency.get(i).copied().unwrap_or(0);
         }
-        line_up(&mut self.outs, &ready)
+        line_up(&mut self.outs, &ready, self.pairs)
     }
 
     /// Keep the chain's input, before the first stage runs.
-    pub fn start(&mut self, buf: &[f32]) {
-        let n = self.inputs.len();
-        self.bufs[n][..buf.len()].copy_from_slice(buf);
+    pub fn start(&mut self, buf: &[f32], own: &[Buffer]) {
+        if self.graph {
+            let n = self.inputs.len();
+            self.keep(n, buf, own);
+        }
     }
 
-    /// Fill `buf` with what stage `stage` hears, or with the output for `None`.
-    pub fn gather(&mut self, stage: Option<usize>, buf: &mut [f32]) {
-        let Flow { inputs, outs, bufs, scratch } = self;
+    /// Fill the chain's channels with what stage `stage` hears, or with the output for `None`.
+    pub fn gather(&mut self, stage: Option<usize>, buf: &mut [f32], own: &mut [Buffer]) {
+        if !self.graph {
+            return;
+        }
+        let Flow { inputs, outs, bufs, scratch, pairs, .. } = self;
+        let pairs = *pairs;
         let taps = match stage {
             Some(i) => &mut inputs[i][..],
             None => &mut outs[..],
         };
-        buf.fill(0.0);
         let len = buf.len();
+        for p in 0..pairs {
+            if let Some(d) = pair_mut(buf, own, p) {
+                d.fill(0.0);
+            }
+        }
         for t in taps.iter_mut() {
-            let src = &bufs[t.from][..len];
-            let src = match t.delay.as_mut() {
-                Some(d) => {
-                    scratch[..len].copy_from_slice(src);
-                    d.run(&mut scratch[..len]);
-                    &scratch[..len]
+            let from = &bufs[t.from * pairs..(t.from + 1) * pairs];
+            let src: &[Buffer] = match t.delay.as_mut() {
+                Some(ds) => {
+                    for ((s, f), d) in scratch.iter_mut().zip(from).zip(ds.iter_mut()) {
+                        s[..len].copy_from_slice(&f[..len]);
+                        d.run(&mut s[..len]);
+                    }
+                    scratch
                 }
-                None => src,
+                None => from,
             };
-            for (o, s) in buf.iter_mut().zip(src) {
-                *o += s * t.gain;
+            match t.chans {
+                None => {
+                    for (p, s) in src.iter().enumerate() {
+                        if let Some(d) = pair_mut(buf, own, p) {
+                            for (o, x) in d.iter_mut().zip(&s[..len]) {
+                                *o += x * t.gain;
+                            }
+                        }
+                    }
+                }
+                Some(m) => {
+                    for d in 0..pairs * 2 {
+                        let Some(dst) = pair_mut(buf, own, d / 2) else { continue };
+                        for c in bits(m.get(d), pairs * 2) {
+                            mix_chan(dst, d, &src[c / 2][..len], c, t.gain);
+                        }
+                    }
+                }
             }
         }
     }
 
     /// Keep stage `stage`'s output for the stages after it.
-    pub fn keep(&mut self, stage: usize, buf: &[f32]) {
-        self.bufs[stage][..buf.len()].copy_from_slice(buf);
+    pub fn keep(&mut self, stage: usize, buf: &[f32], own: &[Buffer]) {
+        if !self.graph {
+            return;
+        }
+        let len = buf.len();
+        for p in 0..self.pairs {
+            if let Some(s) = pair(buf, own, p) {
+                self.bufs[stage * self.pairs + p][..len].copy_from_slice(s);
+            }
+        }
+    }
+
+    /// Whether stage `stage` has a pin connector.
+    pub fn has_pins(&self, stage: usize) -> bool {
+        self.pins.get(stage).is_some_and(Option::is_some)
+    }
+
+    /// Pair `p` of what the stage with pins now running heard, `len` samples of it.
+    pub fn held(&self, p: usize, len: usize) -> Option<&[f32]> {
+        self.held.get(p).map(|h| &h[..len])
+    }
+
+    /// Before stage `stage` runs, give each of its input pins the channels its pin connector
+    /// takes, keeping what it heard.
+    pub fn pins_in(&mut self, stage: usize, buf: &mut [f32], own: &mut [Buffer]) {
+        let Some(Some(sp)) = self.pins.get(stage) else { return };
+        let len = buf.len();
+        let width = self.pairs * 2;
+        for (p, h) in self.held.iter_mut().enumerate() {
+            match pair(buf, own, p) {
+                Some(s) => h[..len].copy_from_slice(s),
+                None => h[..len].fill(0.0),
+            }
+        }
+        for p in 0..width {
+            let Some(dst) = pair_mut(buf, own, p / 2) else { continue };
+            for f in dst.as_chunks_mut::<2>().0 {
+                f[p & 1] = 0.0;
+            }
+            if p >= sp.ins {
+                continue;
+            }
+            for c in bits(sp.pins.ins.get(p), width) {
+                mix_chan(dst, p, &self.held[c / 2][..len], c, 1.0);
+            }
+        }
+    }
+
+    /// After stage `stage` runs, play its output pins to the channels its pin connector says,
+    /// the channels none plays to keeping what the stage heard.
+    pub fn pins_out(&mut self, stage: usize, buf: &mut [f32], own: &mut [Buffer]) {
+        let Some(Some(sp)) = self.pins.get(stage) else { return };
+        let len = buf.len();
+        let width = self.pairs * 2;
+        let outs = sp.pins.outs.flipped();
+        for c in 0..width {
+            let from = outs.get(c) & if sp.outs >= 16 { u16::MAX } else { (1u16 << sp.outs) - 1 };
+            if from == 0 {
+                continue;
+            }
+            let h = &mut self.held[c / 2][..len];
+            for f in h.as_chunks_mut::<2>().0 {
+                f[c & 1] = 0.0;
+            }
+            for q in bits(from, width) {
+                if let Some(src) = pair(buf, own, q / 2) {
+                    mix_chan(h, c, src, q, 1.0);
+                }
+            }
+        }
+        for (p, h) in self.held.iter().enumerate() {
+            if let Some(d) = pair_mut(buf, own, p) {
+                d.copy_from_slice(&h[..len]);
+            }
+        }
     }
 }
 
@@ -166,7 +348,7 @@ impl Flow {
 mod tests {
     use super::*;
     use daw_core::FxSlot;
-    use daw_core::flow::branch;
+    use daw_core::flow::{branch, set_chans};
     use daw_core::fx::Builtin;
 
     fn utility(gain_db: f32) -> FxSlot {
@@ -175,18 +357,22 @@ mod tests {
         FxSlot::builtin(b)
     }
 
+    fn stages(slots: &[FxSlot]) -> Vec<(usize, Stage)> {
+        slots.iter().enumerate().map(|(k, s)| (k, Stage::Builtin(daw_dsp::Fx::new(s.builtin.as_ref().unwrap(), 48_000.0, 120.0)))).collect()
+    }
+
     #[test]
     fn parallel_paths_sum_at_the_output_and_bypassed_slots_pass_their_sound_on() {
         let mut slots = vec![utility(0.0)];
         branch(&mut slots, From::Input, utility(0.0));
         let chain: Vec<(usize, Stage)> = vec![(0, Stage::Builtin(daw_dsp::Fx::new(slots[0].builtin.as_ref().unwrap(), 48_000.0, 120.0)))];
-        let mut f = build(&slots, &chain).unwrap();
+        let mut f = build(&slots, &chain, 1).unwrap();
         assert_eq!(f.align(&[0]), 0);
         let mut buf = [0.5f32; 8];
-        f.start(&buf);
-        f.gather(Some(0), &mut buf);
-        f.keep(0, &buf);
-        f.gather(None, &mut buf);
+        f.start(&buf, &[]);
+        f.gather(Some(0), &mut buf, &mut []);
+        f.keep(0, &buf, &[]);
+        f.gather(None, &mut buf, &mut []);
         assert_eq!(buf, [1.0; 8], "the second slot has no stage, so it passes the input on beside the first");
     }
 
@@ -194,10 +380,89 @@ mod tests {
     fn a_path_with_less_latency_waits_for_the_other() {
         let mut slots = vec![utility(0.0)];
         branch(&mut slots, From::Input, utility(0.0));
-        let chain: Vec<(usize, Stage)> = slots.iter().enumerate().map(|(k, s)| (k, Stage::Builtin(daw_dsp::Fx::new(s.builtin.as_ref().unwrap(), 48_000.0, 120.0)))).collect();
-        let mut f = build(&slots, &chain).unwrap();
+        let mut f = build(&slots, &stages(&slots), 2).unwrap();
         assert_eq!(f.align(&[3, 0]), 3);
-        assert!(f.outs.iter().any(|t| t.from == 1 && t.delay.as_ref().is_some_and(|d| d.latency() == 3)));
+        assert!(f.outs.iter().any(|t| t.from == 1 && t.delay.as_ref().is_some_and(|d| d.len() == 2 && d[0].latency() == 3)), "each pair waits");
         assert!(f.outs.iter().any(|t| t.from == 0 && t.delay.is_none()));
+    }
+
+    /// Four channels as a main pair and one more, each channel's frames all `v[c]`.
+    fn four(v: [f32; 4]) -> ([f32; 8], [Buffer; 1]) {
+        let mut own = [[0.0; MAX_BLOCK * 2]];
+        for f in own[0][..8].as_chunks_mut::<2>().0 {
+            *f = [v[2], v[3]];
+        }
+        ([v[0], v[1], v[0], v[1], v[0], v[1], v[0], v[1]], own)
+    }
+
+    fn read(buf: &[f32], own: &[Buffer]) -> [f32; 4] {
+        [buf[0], buf[1], own[0][0], own[0][1]]
+    }
+
+    #[test]
+    fn a_link_routes_the_channels_its_map_says_on_every_pair() {
+        let mut slots = vec![utility(0.0), utility(0.0)];
+        branch(&mut slots, From::Input, utility(0.0));
+        let mut swap = ChanMap::default();
+        for (d, c) in [(0, 3), (1, 2), (2, 0), (3, 0)] {
+            swap.set(d, c, true);
+        }
+        set_chans(&mut slots, From::Slot(0), 1, Some(swap));
+        let mut f = build(&slots, &stages(&slots), 2).unwrap();
+        f.align(&[0, 0, 0]);
+        let (mut buf, mut own) = four([1.0, 2.0, 3.0, 4.0]);
+        f.start(&buf, &own);
+        f.gather(Some(0), &mut buf, &mut own);
+        f.keep(0, &buf, &own);
+        f.gather(Some(1), &mut buf, &mut own);
+        assert_eq!(read(&buf, &own), [4.0, 3.0, 1.0, 1.0], "4 into 1, 3 into 2, 1 into both 3 and 4");
+        f.keep(1, &buf, &own);
+        let (b2, o2) = four([1.0, 2.0, 3.0, 4.0]);
+        let (mut b3, mut o3) = (b2, o2);
+        f.gather(Some(2), &mut b3, &mut o3);
+        f.keep(2, &b3, &o3);
+        f.gather(None, &mut buf, &mut own);
+        assert_eq!(read(&buf, &own), [5.0, 5.0, 4.0, 5.0], "the swapped path and the straight one sum at the output");
+    }
+
+    #[test]
+    fn a_pin_connector_feeds_its_pins_and_passes_the_channels_it_leaves() {
+        let mut slots = vec![utility(0.0)];
+        let mut pins = Pins::straight(2, 2);
+        pins.ins = ChanMap::default();
+        pins.ins.set(0, 2, true);
+        pins.ins.set(1, 3, true);
+        pins.outs = ChanMap::default();
+        pins.outs.set(0, 2, true);
+        pins.outs.set(1, 3, true);
+        slots[0].pins = Some(pins);
+        let chain = stages(&slots);
+        let mut f = build(&slots, &chain, 2).expect("a plain line with pins still runs through a flow");
+        assert!(!f.graph);
+        let (mut buf, mut own) = four([1.0, 2.0, 3.0, 4.0]);
+        f.pins_in(0, &mut buf, &mut own);
+        assert_eq!(read(&buf, &own), [3.0, 4.0, 0.0, 0.0], "the pins hear 3 and 4");
+        for x in buf.iter_mut() {
+            *x *= 10.0;
+        }
+        f.pins_out(0, &mut buf, &mut own);
+        assert_eq!(read(&buf, &own), [1.0, 2.0, 30.0, 40.0], "they play back onto 3 and 4, and 1 and 2 pass by");
+    }
+
+    #[test]
+    fn an_output_map_sends_a_slot_to_the_channels_it_names() {
+        let mut slots = vec![utility(0.0)];
+        let mut m = ChanMap::default();
+        m.set(2, 0, true);
+        m.set(3, 1, true);
+        slots[0].out_chans = Some(m);
+        let mut f = build(&slots, &stages(&slots), 2).unwrap();
+        f.align(&[0]);
+        let (mut buf, mut own) = four([1.0, 2.0, 3.0, 4.0]);
+        f.start(&buf, &own);
+        f.gather(Some(0), &mut buf, &mut own);
+        f.keep(0, &buf, &own);
+        f.gather(None, &mut buf, &mut own);
+        assert_eq!(read(&buf, &own), [0.0, 0.0, 1.0, 2.0]);
     }
 }

@@ -219,3 +219,43 @@ fn a_cable_level_reaches_the_running_graph_without_building_it() {
     assert_eq!(engine.builds(), builds, "a level is part of the mix");
     assert!(near(quieter, both.map(|v| v * 0.75)), "{both:?} then {quieter:?}");
 }
+
+#[test]
+fn pin_connectors_and_channel_maps_route_channels_in_the_running_graph() {
+    use daw_core::chans::{ChanMap, Pins};
+    use daw_core::flow::{From, branch, set_chans};
+    let utility = |db: f32| {
+        let mut b = daw_core::fx::Builtin::new("Utility").unwrap();
+        b.set(0, db);
+        daw_core::FxSlot::builtin(b)
+    };
+    let map = |routes: &[(usize, usize)]| {
+        let mut m = ChanMap::default();
+        for &(i, c) in routes {
+            m.set(i, c, true);
+        }
+        m
+    };
+    let (mut p, dc) = lopsided();
+    let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+    let mut sync = |p: &Project, proc: &mut Processor| {
+        engine.sync(p, |_| Some(dc.clone()));
+        engine.play();
+        frame(proc)
+    };
+    let mut swapped = utility(0.0);
+    swapped.pins = Some(Pins { ins: map(&[(0, 1), (1, 0)]), outs: ChanMap::straight(2) });
+    p.tracks[0].fx = vec![swapped];
+    assert!(near(sync(&p, &mut proc), [0.1, 0.5]), "the pins hear the sides crossed");
+    let mut left = utility(-6.0206);
+    left.pins = Some(Pins { ins: ChanMap::straight(2), outs: map(&[(0, 0)]) });
+    p.tracks[0].fx = vec![left];
+    assert!(near(sync(&p, &mut proc), [0.25, 0.1]), "only the left pin plays back; the right passes by");
+    p.tracks[0].fx = vec![utility(0.0)];
+    p.tracks[0].fx[0].out_chans = Some(map(&[(0, 0), (0, 1)]));
+    assert!(near(sync(&p, &mut proc), [0.6, 0.0]), "both sides into the left of the output");
+    p.tracks[0].fx = vec![utility(0.0)];
+    branch(&mut p.tracks[0].fx, From::Input, utility(-6.0206));
+    set_chans(&mut p.tracks[0].fx, From::Input, 1, Some(map(&[(1, 0)])));
+    assert!(near(sync(&p, &mut proc), [0.5, 0.35]), "a path hearing only the left, on its right");
+}

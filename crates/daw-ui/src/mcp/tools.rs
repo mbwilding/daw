@@ -84,7 +84,7 @@ fn make() -> Vec<Tool> {
         tool("capture_hardware", "Capture real gear patched between an output and an input of the audio device (a reamp loop): check (play a 1 kHz test tone at level_db and report the level that comes back: its peak and RMS in dBFS and whether it's silent, low, good or clipping), start (the level check, refusing a silent or clipping return and warning on a low one, then time the round trip with a sweep, play the capture signal through the gear, line what comes back up by the round trip and train a NAM WaveNet on it, played afterwards in the Amp in `slot`, or a new Amp at the end of the chain), status or cancel. Channels count from 0. The signal peaks at level_db (0 dBFS when left out), so set the reamp box or the gear's input for that. Runs on the open device in the background: start, then status until it says done. Set the knobs on the gear before starting; each capture is one setting of them.", capture_hardware),
         tool("model", "The NAM model the Amp in a slot plays: info shows its name, gear and knobs (name, the range the model hears, where it starts from 0 to 1); edit names it, its gear and its knobs and sets where knobs start. Changes are kept in the model's .nam (in extra metadata NAM's loaders skip, so it still plays anywhere); a model from outside this person's library is copied in first and the Amp pointed at the copy, leaving the original as it was. load plays a .nam, its knobs at their starts.", model),
         tool("rig", "Rigs: whole chains, graph and all, kept by name. List the starter rigs and this person's own, load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
-        tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam or one of `built_in_models`, through the Amp in `slot`; answers what the file says about itself) or cab_ir (play the impulse response at `path` through the Cab in `slot`, or make the cab itself with no path). Each change is one undo step.", fx_graph),
+        tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam or one of `built_in_models`, through the Amp in `slot`; answers what the file says about itself), cab_ir (play the impulse response at `path` through the Cab in `slot`, or make the cab itself with no path), pins (the pin connector of `slot`, as REAPER's: `ins` lists each input pin's channels and `outs` the channels each output pin plays to, counted from 1; a channel no output pin plays to passes by; neither given puts each pin back on its own channel) or channels (which channels of `from` feed which of `to`'s on their cable, `chans` listing for each channel fed the channels feeding it; with no `to`, the channels `from` plays into the output; left out, each feeds its own). Show also gives the chain's channel count. Each change is one undo step.", fx_graph),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
         tool("plugin_params", "Read an effect's parameters and set some, by index or name: a loaded plugin's, or a built-in's (EQ, compressor and the rest), whose changes are undoable. Plugins can also open their own window. Built-in choices that aren't numbers, such as an EQ band's shape, change with edit SetFx. A built-in's presets, whole or of one band, modulation source or the delay's taps, are loaded and saved with fx_preset; A/B compare is fx_compare.", plugin_params),
@@ -1562,6 +1562,8 @@ pub enum GraphAction {
     Remove,
     AmpModel,
     CabIr,
+    Pins,
+    Channels,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1585,6 +1587,17 @@ pub struct FxGraph {
     /// `built_in_impulses` lists them. Leave out for cab_ir to make the cab from its speaker and mic.
     #[serde(default)]
     path: Option<std::path::PathBuf>,
+    /// For pins: each input pin's channels, from 1. Left out with `outs` too, the slot goes back
+    /// to no pin connector.
+    #[serde(default)]
+    ins: Option<daw_core::chans::ChanMap>,
+    /// For pins: the channels each output pin plays to.
+    #[serde(default)]
+    outs: Option<daw_core::chans::ChanMap>,
+    /// For channels: for each channel the cable feeds, the channels of `from` feeding it. Left
+    /// out, each channel feeds its own.
+    #[serde(default)]
+    chans: Option<daw_core::chans::ChanMap>,
 }
 
 fn graph_json(s: &State, owner: Option<TrackId>) -> Value {
@@ -1592,10 +1605,10 @@ fn graph_json(s: &State, owner: Option<TrackId>) -> Value {
     let chain = s.chain(owner);
     let outs = flow::outputs(chain);
     let slots: Vec<Value> = chain.iter().enumerate().map(|(k, f)| {
-        let inputs: Vec<Value> = flow::sources(chain, k).map(|(from, gain_db)| json!({ "from": match from { flow::From::Input => Value::Null, flow::From::Slot(j) => json!(j) }, "gain_db": gain_db })).collect();
-        json!({ "slot": k, "name": f.name, "bypass": f.bypass, "inputs": inputs, "to_output": outs[k], "model": f.model, "impulse": f.impulse })
+        let inputs: Vec<Value> = flow::sources(chain, k).map(|(from, l)| json!({ "from": match from { flow::From::Input => Value::Null, flow::From::Slot(j) => json!(j) }, "gain_db": l.gain_db, "chans": l.chans })).collect();
+        json!({ "slot": k, "name": f.name, "bypass": f.bypass, "inputs": inputs, "to_output": outs[k], "output_chans": f.out_chans, "pins": f.pins, "model": f.model, "impulse": f.impulse })
     }).collect();
-    json!({ "plain": flow::is_plain(chain), "slots": slots })
+    json!({ "plain": flow::is_plain(chain), "channels": s.chain_width(owner), "slots": slots })
 }
 
 fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
@@ -1663,6 +1676,38 @@ fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
             model = Some(serde_json::to_value(crate::views::amp::about(path)?).unwrap_or_default());
         }
         GraphAction::CabIr => s.set_cab_impulse(owner, slot()?, a.path.as_deref())?,
+        GraphAction::Pins => {
+            let k = slot()?;
+            let width = s.chain_width(owner);
+            change(s, "Pin connector", &mut |fx| {
+                let n = crate::views::pins::pin_count(&fx[k], width);
+                let straight = daw_core::chans::Pins::straight(n, n);
+                let pins = match (a.ins, a.outs) {
+                    (None, None) => None,
+                    (ins, outs) => Some(daw_core::chans::Pins { ins: ins.unwrap_or(straight.ins), outs: outs.unwrap_or(straight.outs) }),
+                };
+                fx[k].pins = pins.filter(|p| *p != straight);
+                Ok(())
+            })?;
+        }
+        GraphAction::Channels => {
+            if a.to.is_some_and(|t| t >= n) {
+                return Err("no such slot for to".into());
+            }
+            if a.to.is_none() && from == GraphFrom::Input {
+                return Err("the input doesn't go straight to the output; pass from, or to".into());
+            }
+            if let Some(t) = a.to
+                && !flow::sources(s.chain(owner), t).any(|(f, _)| f == from)
+            {
+                return Err("there's no cable from there into that slot; connect them first".into());
+            }
+            let width = s.chain_width(owner);
+            change(s, "Cable channels", &mut |fx| {
+                crate::views::pins::set_cable_chans(fx, from, a.to, a.chans.filter(|m| *m != daw_core::chans::ChanMap::straight(width)));
+                Ok(())
+            })?;
+        }
     }
     let mut out = graph_json(s, owner);
     out["built_in_impulses"] = json!(daw_media::impulses::names().map(daw_media::impulses::key).collect::<Vec<_>>());

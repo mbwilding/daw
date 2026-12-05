@@ -353,7 +353,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
-        f.start(buf);
+        f.start(buf, own);
     }
     let transport = daw_host::Transport { tempo: ctx.bpm as f64, playing: ctx.playing, seconds: ctx.beats * 60.0 / (ctx.bpm as f64).max(1.0), beats: ctx.beats, ..daw_host::Transport::default() };
     let mut passed = [daw_host::Event { frame: 0, data: [0; 3] }; PASSED_MIDI];
@@ -364,11 +364,21 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
     }
     for (i, ((k, stage), spent)) in chain.iter_mut().zip(spent).enumerate() {
         if let Some(f) = flow.as_deref_mut() {
-            f.gather(Some(i), buf);
+            f.gather(Some(i), buf, own);
         }
         'stage: {
         let events = passed_len.map_or(events, |n| &passed[..n]);
-        let from = keys.iter().find(|key| key.stage == *k).and_then(|key| if key.from == slot { Some(daw_host::Key::Pair(key.pair.wrapping_sub(1))) } else { Some(daw_host::Key::Stereo(&keyed.get(key.from)?.as_deref()?.get(key.pair)?[..buf.len()])) });
+        let runs = matches!(stage, crate::graph::Stage::Builtin(_) | crate::graph::Stage::Instrument(_) | crate::graph::Stage::Plugin { bypass: false, run: Some(_), .. });
+        let pinned = runs && flow.as_deref().is_some_and(|f| f.has_pins(i));
+        if pinned && let Some(f) = flow.as_deref_mut() {
+            f.pins_in(i, buf, own);
+        }
+        let held = flow.as_deref().filter(|_| pinned);
+        let from = keys.iter().find(|key| key.stage == *k).and_then(|key| match (key.from == slot, held) {
+            (true, Some(f)) => Some(daw_host::Key::Stereo(f.held(key.pair, buf.len())?)),
+            (true, None) => Some(daw_host::Key::Pair(key.pair.wrapping_sub(1))),
+            _ => Some(daw_host::Key::Stereo(&keyed.get(key.from)?.as_deref()?.get(key.pair)?[..buf.len()])),
+        });
         let key = match from {
             Some(daw_host::Key::Pair(p)) => own.get(p).map(|key| &key[..buf.len()]),
             Some(daw_host::Key::Stereo(key)) => Some(key),
@@ -423,6 +433,9 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
             }
             crate::graph::Stage::Plugin { .. } => break 'stage,
         };
+        if pinned && let Some(f) = flow.as_deref_mut() {
+            f.pins_out(i, buf, own);
+        }
         spent.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if compared == node | *k as u64
             && let Some(o) = other.as_mut()
@@ -461,7 +474,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
         shared.change_count.store(count as u32, Ordering::Relaxed);
     }
         if let Some(f) = flow.as_deref_mut() {
-            f.keep(i, buf);
+            f.keep(i, buf, own);
         }
         if flowing && let Some(cell) = shared.flow_out.get(*k) {
             let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
@@ -469,7 +482,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
         }
     }
     if let Some(f) = flow {
-        f.gather(None, buf);
+        f.gather(None, buf, own);
     }
     if compared == node | OUT as u64
         && let Some(o) = other.as_mut()

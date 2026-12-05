@@ -1,8 +1,10 @@
 //! A chain as a graph of blocks, as on an amp modeller's grid: each slot hears other slots by
 //! id, so paths split and merge, and every slot no later slot hears plays at the output, as does
 //! one marked `out`. A slot with no links hears the one before it, so a plain chain is a
-//! straight line.
+//! straight line. A link can say which channels of what it hears feed which of the slot's,
+//! and a slot's pin connector which channels its pins take and play to.
 
+use crate::chans::ChanMap;
 use crate::project::FxSlot;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +17,16 @@ pub struct Link {
     pub from: u32,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub gain_db: f32,
+    /// For each of this slot's channels, the channels of what it hears that feed it. With none
+    /// each channel feeds its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chans: Option<ChanMap>,
+}
+
+impl Link {
+    pub fn new(from: u32) -> Link {
+        Link { from, gain_db: 0.0, chans: None }
+    }
 }
 
 /// Put a copy of `chain` after the slots of `to`, as Reaper does when an FX chain is dragged onto
@@ -41,18 +53,18 @@ pub enum From {
     Slot(usize),
 }
 
-/// Whether every slot hears the one before it.
+/// Whether every slot hears all of the one before it, and the last plays all its channels.
 pub fn is_plain(chain: &[FxSlot]) -> bool {
-    chain.iter().all(|s| s.inputs.is_empty() && !s.out)
+    chain.iter().all(|s| s.inputs.is_empty() && !s.out && s.out_chans.is_none())
 }
 
-/// What slot `k` hears, with each link's gain in dB. Links to a slot that isn't earlier in the
-/// chain are left out.
-pub fn sources(chain: &[FxSlot], k: usize) -> impl Iterator<Item = (From, f32)> + '_ {
-    let plain = chain[k].inputs.is_empty().then_some((if k == 0 { From::Input } else { From::Slot(k - 1) }, 0.0));
+/// What slot `k` hears, with each link's gain and channels. Links to a slot that isn't earlier
+/// in the chain are left out.
+pub fn sources(chain: &[FxSlot], k: usize) -> impl Iterator<Item = (From, Link)> + '_ {
+    let plain = chain[k].inputs.is_empty().then(|| if k == 0 { (From::Input, Link::new(INPUT)) } else { (From::Slot(k - 1), Link::new(chain[k - 1].id)) });
     let linked = chain[k].inputs.iter().filter_map(move |l| match l.from {
-        INPUT => Some((From::Input, l.gain_db)),
-        id => chain[..k].iter().position(|s| s.id == id).map(|j| (From::Slot(j), l.gain_db)),
+        INPUT => Some((From::Input, *l)),
+        id => chain[..k].iter().position(|s| s.id == id).map(|j| (From::Slot(j), *l)),
     });
     plain.into_iter().chain(linked)
 }
@@ -106,7 +118,7 @@ pub fn columns(chain: &[FxSlot]) -> Vec<usize> {
 /// Every slot's links spelled out, so the chain can be reordered without changing what it hears.
 fn spell(chain: &mut [FxSlot]) {
     FxSlot::number(chain);
-    let links: Vec<Vec<Link>> = (0..chain.len()).map(|k| sources(chain, k).map(|(f, g)| Link { from: id_of(chain, f), gain_db: g }).collect()).collect();
+    let links: Vec<Vec<Link>> = (0..chain.len()).map(|k| sources(chain, k).map(|(f, l)| Link { from: id_of(chain, f), ..l }).collect()).collect();
     for (s, l) in chain.iter_mut().zip(links) {
         s.inputs = l;
     }
@@ -140,6 +152,7 @@ fn settle(chain: &mut Vec<FxSlot>) {
         if let [l] = chain[k].inputs[..]
             && l.from == before
             && l.gain_db == 0.0
+            && l.chans.is_none()
         {
             chain[k].inputs.clear();
         }
@@ -168,7 +181,7 @@ pub fn connect(chain: &mut Vec<FxSlot>, from: From, to: usize) -> bool {
     if chain[to].inputs.iter().any(|l| l.from == id) {
         return false;
     }
-    chain[to].inputs.push(Link { from: id, gain_db: 0.0 });
+    chain[to].inputs.push(Link::new(id));
     settle(chain);
     true
 }
@@ -179,7 +192,7 @@ pub fn disconnect(chain: &mut Vec<FxSlot>, from: From, to: usize) {
     let id = id_of(chain, from);
     chain[to].inputs.retain(|l| l.from != id);
     if chain[to].inputs.is_empty() {
-        chain[to].inputs.push(Link { from: u32::MAX, gain_db: 0.0 });
+        chain[to].inputs.push(Link::new(u32::MAX));
     }
     settle(chain);
 }
@@ -194,13 +207,23 @@ pub fn set_gain(chain: &mut Vec<FxSlot>, from: From, to: usize, gain_db: f32) {
     settle(chain);
 }
 
+/// Set which channels of `from` feed which of `to`'s, each its own with `None`.
+pub fn set_chans(chain: &mut Vec<FxSlot>, from: From, to: usize, chans: Option<ChanMap>) {
+    spell(chain);
+    let id = id_of(chain, from);
+    if let Some(l) = chain[to].inputs.iter_mut().find(|l| l.from == id) {
+        l.chans = chans;
+    }
+    settle(chain);
+}
+
 /// Put `slot` on the wire from `from` into `to` (the output with `None`), and return its index.
 pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: FxSlot) -> usize {
     spell(chain);
     let id = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     let was = id_of(chain, from);
     slot.id = id;
-    slot.inputs = vec![Link { from: was, gain_db: 0.0 }];
+    slot.inputs = vec![Link::new(was)];
     match (to, from) {
         (Some(t), _) => {
             for l in chain[t].inputs.iter_mut().filter(|l| l.from == was) {
@@ -225,7 +248,7 @@ pub fn branch(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
     spell(chain);
     let id = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     slot.id = id;
-    slot.inputs = vec![Link { from: id_of(chain, from), gain_db: 0.0 }];
+    slot.inputs = vec![Link::new(id_of(chain, from))];
     slot.out = false;
     if let From::Slot(j) = from
         && outputs(chain)[j]
@@ -249,16 +272,17 @@ pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
         for l in &gone.inputs {
             if let Some(s) = chain.iter_mut().find(|s| s.id == l.from) {
                 s.out = true;
+                s.out_chans = ChanMap::after(gone.out_chans, l.chans);
             }
         }
     }
     for s in chain.iter_mut() {
         if let Some(i) = s.inputs.iter().position(|l| l.from == gone.id) {
-            let g = s.inputs.remove(i).gain_db;
+            let was = s.inputs.remove(i);
             let mut at = i;
             for l in &gone.inputs {
                 if !s.inputs.iter().any(|m| m.from == l.from) {
-                    s.inputs.insert(at, Link { from: l.from, gain_db: l.gain_db + g });
+                    s.inputs.insert(at, Link { from: l.from, gain_db: l.gain_db + was.gain_db, chans: ChanMap::after(was.chans, l.chans) });
                     at += 1;
                 }
             }
@@ -285,7 +309,7 @@ pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -
         Some(t) => Some(chain.iter().position(|s| s.id == t)?),
         None => None,
     };
-    let at = insert(chain, from, to, FxSlot { inputs: Vec::new(), out: false, ..slot });
+    let at = insert(chain, from, to, FxSlot { inputs: Vec::new(), out: false, out_chans: None, ..slot });
     let new = chain[at].id;
     for s in chain.iter_mut() {
         for l in s.inputs.iter_mut().filter(|l| l.from == new) {
@@ -304,7 +328,7 @@ mod tests {
     fn an_appended_split_chain_keeps_its_links_and_hears_the_end_of_the_chain_before() {
         let slot = |id: u32, inputs: Vec<Link>| FxSlot { id, inputs, ..FxSlot::builtin(crate::fx::Builtin::Utility(Default::default())) };
         let mut to = vec![slot(1, vec![]), slot(2, vec![])];
-        let split = [slot(1, vec![Link { from: INPUT, gain_db: 0.0 }]), slot(2, vec![Link { from: INPUT, gain_db: 0.0 }]), slot(3, vec![Link { from: 1, gain_db: 0.0 }, Link { from: 2, gain_db: 0.0 }])];
+        let split = [slot(1, vec![Link::new(INPUT)]), slot(2, vec![Link::new(INPUT)]), slot(3, vec![Link::new(1), Link::new(2)])];
         append(&mut to, &split);
         let ids: Vec<u32> = to.iter().map(|s| s.id).collect();
         assert_eq!(ids, [1, 2, 3, 4, 5]);
@@ -380,6 +404,22 @@ mod tests {
         assert_eq!(heard(&chain, 0), ["in"]);
         let eq = chain.iter().position(|s| s.name == "EQ").unwrap();
         assert_eq!(heard(&chain, eq), ["in", "Delay"]);
+    }
+
+    #[test]
+    fn removing_a_slot_composes_the_channels_of_the_cables_through_it() {
+        let mut chain = vec![slot("Gate"), slot("Saturation"), slot("EQ")];
+        FxSlot::number(&mut chain);
+        let mut swap = ChanMap::default();
+        swap.set(0, 1, true);
+        swap.set(1, 0, true);
+        set_chans(&mut chain, From::Slot(0), 1, Some(swap));
+        set_chans(&mut chain, From::Slot(1), 2, Some(swap));
+        assert!(!is_plain(&chain), "a cable with a map needs links");
+        remove(&mut chain, 1);
+        assert_eq!(sources(&chain, 1).map(|(_, l)| l.chans).collect::<Vec<_>>(), [Some(ChanMap::straight(2))], "a swap through a swap");
+        set_chans(&mut chain, From::Slot(0), 1, None);
+        assert!(is_plain(&chain), "with no map the line needs no links");
     }
 
     #[test]

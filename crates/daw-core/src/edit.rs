@@ -879,9 +879,9 @@ impl Edit {
                     c.at = c.at.max(0.0);
                 }
                 new.changes.sort_by(|a, b| a.at.total_cmp(&b.at));
-                new.signatures.retain(|s| s.bar > 0 && s.num > 0 && s.den.is_power_of_two());
-                new.signatures.sort_by_key(|s| s.bar);
-                new.signatures.dedup_by_key(|s| s.bar);
+                new.signatures.retain(|s| s.at > 1e-9 && s.at.is_finite() && s.num > 0 && s.den.is_power_of_two());
+                new.signatures.sort_by(|a, b| a.at.total_cmp(&b.at));
+                new.signatures.dedup_by(|a, b| (a.at - b.at).abs() < 1e-9);
                 if !(new.num > 0 && new.den.is_power_of_two()) {
                     return Err(EditError::Invalid("a time signature needs beats and a power of two below".into()));
                 }
@@ -938,7 +938,7 @@ impl Edit {
             Edit::Tempo { bpm } => {
                 let was = p.tempo.clone();
                 let old = std::mem::replace(&mut p.tempo.bpm, bpm.clamp(MIN_BPM, MAX_BPM));
-                let timed = p.tempo_timebase == crate::Anchor::Time && !p.tempo.changes.is_empty();
+                let timed = p.tempo_timebase == crate::Anchor::Time && !p.tempo.is_steady();
                 if timed {
                     crate::timebase::keep_times(&mut p.tempo, &was);
                 }
