@@ -18,6 +18,8 @@ const GMEM_NAMED: usize = 8 << 20;
 /// What REAPER adds to every input sample unless `ext_nodenorm` is set, so silence never
 /// reaches a filter as an exact zero.
 const DENORMAL_LIFT: f64 = 1e-30;
+/// The most channels an effect has, `spl0` to `spl63`.
+pub const CHANNELS: usize = 64;
 /// Room for `@serialize` to write, in values, when saving from the audio thread.
 pub const SERIAL_ROOM: usize = 1 << 18;
 
@@ -158,6 +160,14 @@ impl Program {
         self.serialize.is_some()
     }
 
+    /// How many channels the effect works on: as many as its widest pin list, or the stereo
+    /// pair when it names no pins. `none` names none.
+    pub fn channels(&self) -> usize {
+        let count = |pins: &[String]| pins.iter().filter(|p| !p.eq_ignore_ascii_case("none")).count();
+        let h = &self.header;
+        if h.in_pins.is_empty() && h.out_pins.is_empty() { 2 } else { count(&h.in_pins).max(count(&h.out_pins)).clamp(1, CHANNELS) }
+    }
+
     fn memory(&self) -> usize {
         self.header.options.maxmem.map_or(MEMORY, |m| m.clamp(1 << 16, MEMORY_MAX))
     }
@@ -239,7 +249,7 @@ impl Instance {
     fn reset_vars(&mut self) {
         let v = &mut self.m.vars;
         v[compile::SRATE as usize] = self.srate;
-        v[compile::NUM_CH as usize] = 2.0;
+        v[compile::NUM_CH as usize] = self.program.channels() as f64;
         if v[compile::TEMPO as usize] == 0.0 {
             v[compile::TEMPO as usize] = 120.0;
             v[compile::TS_NUM as usize] = 4.0;
@@ -366,7 +376,14 @@ impl Instance {
     /// Process a block of stereo in place of the outputs, with the track's MIDI. Never
     /// allocates, locks or formats.
     pub fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], midi: &[MidiEvent], t: &Transport) {
-        let frames = input[0].len().min(input[1].len()).min(output[0].len()).min(output[1].len());
+        let [l, r] = output;
+        self.process_channels(&input, &mut [l, r], midi, t);
+    }
+
+    /// [`Self::process`] over any number of channels up to 64, `spl0` being the first.
+    pub fn process_channels(&mut self, input: &[&[f32]], output: &mut [&mut [f32]], midi: &[MidiEvent], t: &Transport) {
+        let ch = input.len().min(output.len()).min(CHANNELS);
+        let frames = input[..ch].iter().map(|c| c.len()).chain(output[..ch].iter().map(|c| c.len())).min().unwrap_or(0);
         let n = midi.len().min(MIDI_MAX);
         self.m.midi.input[..n].copy_from_slice(&midi[..n]);
         self.m.midi.in_len = n;
@@ -390,21 +407,23 @@ impl Instance {
         }
         self.m.vars[compile::SAMPLESBLOCK as usize] = frames as f64;
         self.run(|p| &p.block);
-        let [out_l, out_r] = output;
         let lift = if self.m.vars[compile::EXT_NODENORM as usize] == 0.0 { DENORMAL_LIFT } else { 0.0 };
         match &self.program.sample {
             Some(sample) => {
                 for i in 0..frames {
-                    self.m.vars[0] = input[0][i] as f64 + lift;
-                    self.m.vars[1] = input[1][i] as f64 + lift;
+                    for (v, x) in self.m.vars[..ch].iter_mut().zip(input) {
+                        *v = x[i] as f64 + lift;
+                    }
                     sample.eval(&mut self.m);
-                    out_l[i] = finite(self.m.vars[0]);
-                    out_r[i] = finite(self.m.vars[1]);
+                    for (v, out) in self.m.vars[..ch].iter().zip(output.iter_mut()) {
+                        out[i] = finite(*v);
+                    }
                 }
             }
             None => {
-                out_l[..frames].copy_from_slice(&input[0][..frames]);
-                out_r[..frames].copy_from_slice(&input[1][..frames]);
+                for (out, x) in output.iter_mut().zip(input).take(ch) {
+                    out[..frames].copy_from_slice(&x[..frames]);
+                }
             }
         }
         let midi = &mut self.m.midi;

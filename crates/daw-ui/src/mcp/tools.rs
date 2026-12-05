@@ -70,7 +70,7 @@ fn make() -> Vec<Tool> {
         tool("synth_clip_record", "Record notes played on MIDI inputs into one of a Synthesiser's clips, as its clip editor's Record does: start plays the clip from its start (arming the track if needed) and records; overdub goes round the clip's loop adding notes each pass, extend runs on past its end and lengthens it; keep puts what's recorded into the clip (one undo step), undo throws away what's recorded since the last keep, stop keeps it all and stops recording while the clip plays on. Answers the notes waiting or kept.", synth_clip_record),
         tool("eq_sketch", "Add bands to an EQ so its curve follows the points given, each [frequency in Hz, gain in dB], as if drawn across its display: bells between the lowest and highest frequency, and a shelf (or a cut, falling more than 18 dB) where the curve runs off below 40 Hz or above 12 kHz away from 0 dB. One undo step. Answers how many bands it added.", eq_sketch),
         tool("analyser", "See or change the effect editors' spectrum analyser, this person's own and not part of the project: whether it shows the open effect's input, output and side chain key, its range below 0 dB, resolution, how fast it falls, its tilt and freezing it (building up the most each band reaches). Set only what changes; answers every setting.", analyser),
-        tool("fx_display", "See or change how an effect's frequency display is zoomed (personal, not part of the project): show only a range of frequencies or all of them again, and the multiband display's range either side of 0 dB. Answers the zoom and range.", fxdisplay::fx_display),
+        tool("fx_display", "See or change how an effect's frequency display is zoomed (personal, not part of the project): show only a range of frequencies or all of them again, and how far the EQ, filter or multiband display shows either side of 0 dB. Answers the zoom and range.", fxdisplay::fx_display),
         tool("spectra", "See or change what the open EQ compares its sound with (personal, not part of the project): another track's or effect's spectrum behind the curve, where the two collide, Spectrum Grab after hovering, and saved reference spectra (save the spectrum now under a name, show, hide or delete one). Answers each setting, the saved spectra and what can be compared.", fxdisplay::spectra),
         tool("eq_match", "Shape a track like another, or like an audio file: render the track's sound up to an EQ in its chain and the reference track's sound (or decode the file), compare their average spectra, and add bells to that EQ that make up the difference in shape (not level), up to `bands` of them (8 when not given; fewer follow only the main shape, more the smallest differences). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
@@ -79,7 +79,9 @@ fn make() -> Vec<Tool> {
         tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, each region (or each one overlapping a range, `regions_in`) or the selected items as a file, the master mix and stems of chosen tracks (`stem_sound`: through_master soloed through the master, track for each track's output after its fader and pan in one pass, or raw for just the items with no effects, fader, pan, sends or automation; `mono_media` writes a stem of only mono audio as mono; `one_file` puts the stems in one multichannel WAV, FLAC or AIFF), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video. Set the sample rate, mono, tail, fades, normalising (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `path` names the files and may hold the wildcards $project $track $tracknumber $region $regionnumber $item $index $date $time $bpm; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
         tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
         tool("add_effect", format!("Add an effect to a track's chain, or the master's with no track: a built-in ({}) or an installed plugin from the plugins tool. It goes at the end, or on a cable (`on_cable`) or a path of its own (`branch_from`) when the chain is a graph; see fx_graph.", Builtin::KINDS.join(", ")), add_effect),
-        tool("capture", "Capture a block (a built-in or a plugin) as a neural model: play a test signal through it offline, train a NAM WaveNet on what comes back, keep the .nam with this person's captures, and put an Amp playing it straight after the block, which is bypassed so the two can be compared (one undo step). Sweep up to 8 knobs for a model that learns to turn them: by parameter name (or a built-in's index, a plugin's id from plugin_params): five settings across a knob's range, every position of a switch, unless values are given. All combinations are played up to passes of them (25 unless given); past that, that many in which every knob visits each of its settings evenly. A switch is a knob whose values are its positions. Each setting plays the whole signal, so the capture is that many times seconds long. Distortion and overdrive pedals capture as well as amps: pass gear pedal. Give di files of real playing for the model to learn and be judged on real playing rather than strings made here. Runs in the background: start, then status until it says done, or cancel. Bigger sizes sound closer and train slower.", capture),
+        tool("capture", "Capture a block (a built-in or a plugin) as a neural model: play a test signal through it offline, train a NAM WaveNet on what comes back, keep the .nam with this person's captures, and put an Amp playing it straight after the block, which is bypassed so the two can be compared (one undo step). Sweep up to 8 knobs for a model that learns to turn them: by parameter name (or a built-in's index, a plugin's id from plugin_params): five settings across a knob's range, every position of a switch, unless values are given. All combinations are played up to passes of them (25 unless given); past that, that many in which every knob visits each of its settings evenly. A switch is a knob whose values are its positions. Each setting plays the whole signal, so the capture is that many times seconds long. Distortion and overdrive pedals capture as well as amps: pass gear pedal. Give di files of real playing for the model to learn and be judged on real playing rather than strings made here. Runs in the background: start, then status until it says done, or cancel. Bigger sizes sound closer and train slower. With whole_chain, the chain from its start through the block is captured as one model (a full rig: pedals, amp and cab), every block of it bypassed beside the Amp afterwards; a chain with a Cab is called an amp and cab (or pedal, amp and cab) capture, so its Amp knows the cab is baked in.", capture),
+        tool("models", "The model library the Amp's Library button shows: the NAM captures built into the app, this person's own and those in the folders they've added, grouped by gear (amp, pedal, rig for an amp with its cab, studio, other: from each file's gear_type, or the folder it sits in). list (matching `query` by name, gear or file), load one by `path` or name into the Amp in `slot` (one undo step; its knobs start where the file says, and a rig's capture bypasses the cab after it), rescan the folders, or set `folders` (this machine's own) and rescan.", models),
+        tool("capture_hardware", "Capture real gear patched between an output and an input of the audio device (a reamp loop): check (play a 1 kHz test tone at level_db and report the level that comes back: its peak and RMS in dBFS and whether it's silent, low, good or clipping), start (the level check, refusing a silent or clipping return and warning on a low one, then time the round trip with a sweep, play the capture signal through the gear, line what comes back up by the round trip and train a NAM WaveNet on it, played afterwards in the Amp in `slot`, or a new Amp at the end of the chain), status or cancel. Channels count from 0. The signal peaks at level_db (0 dBFS when left out), so set the reamp box or the gear's input for that. Runs on the open device in the background: start, then status until it says done. Set the knobs on the gear before starting; each capture is one setting of them.", capture_hardware),
         tool("model", "The NAM model the Amp in a slot plays: info shows its name, gear and knobs (name, the range the model hears, where it starts from 0 to 1); edit names it, its gear and its knobs and sets where knobs start. Changes are kept in the model's .nam (in extra metadata NAM's loaders skip, so it still plays anywhere); a model from outside this person's library is copied in first and the Amp pointed at the copy, leaving the original as it was. load plays a .nam, its knobs at their starts.", model),
         tool("rig", "Rigs: whole chains, graph and all, kept by name. List the starter rigs and this person's own, load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
         tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam or one of `built_in_models`, through the Amp in `slot`; answers what the file says about itself) or cab_ir (play the impulse response at `path` through the Cab in `slot`, or make the cab itself with no path). Each change is one undo step.", fx_graph),
@@ -1203,6 +1205,157 @@ pub struct CaptureArgs {
     /// is held out on every pass to judge the model by.
     #[serde(default)]
     di: Vec<String>,
+    /// Capture the chain from its start through the block as one model, as a full rig.
+    #[serde(default)]
+    whole_chain: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelsAction {
+    List,
+    Load,
+    Rescan,
+    Folders,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ModelsArgs {
+    action: ModelsAction,
+    /// Words every model listed has in its name, gear or file name.
+    #[serde(default)]
+    query: Option<String>,
+    /// The model to load: a path as list gives it, or a name.
+    #[serde(default)]
+    model: Option<String>,
+    /// The track whose Amp loads it; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    /// The Amp to load it into, from 0.
+    #[serde(default)]
+    slot: Option<usize>,
+    /// The folders to read, for folders.
+    #[serde(default)]
+    folders: Vec<String>,
+}
+
+fn models(s: &mut State, a: ModelsArgs, _: &mut Ctx) -> Result<Value, String> {
+    match a.action {
+        ModelsAction::List => {}
+        ModelsAction::Rescan => s.models.models.clear(),
+        ModelsAction::Folders => {
+            s.settings.model_folders = a.folders.iter().map(PathBuf::from).collect();
+            s.save_settings();
+            s.models.models.clear();
+        }
+        ModelsAction::Load => {
+            let owner = track(s, a.track)?;
+            let slot = a.slot.ok_or("pass the Amp's slot")?;
+            let want = a.model.ok_or("pass the model, by path or name")?;
+            let all = s.library_models("");
+            let path = all.iter().find(|m| m.path.as_os_str() == want.as_str()).or_else(|| all.iter().find(|m| m.name.eq_ignore_ascii_case(&want))).map(|m| m.path.clone()).unwrap_or_else(|| PathBuf::from(&want));
+            s.set_amp_model(owner, slot, &path)?;
+            return Ok(json!({ "loaded": path, "chain": chain_json(s, owner) }));
+        }
+    }
+    let found = s.library_models(a.query.as_deref().unwrap_or(""));
+    let groups: serde_json::Map<String, Value> = crate::views::modellib::Group::ALL
+        .into_iter()
+        .filter_map(|g| {
+            let list: Vec<Value> = found.iter().filter(|m| m.group == g).map(|m| json!({ "name": m.name, "path": m.path, "gear": m.gear, "built_in": m.built_in })).collect();
+            (!list.is_empty()).then(|| (g.key().to_string(), Value::Array(list)))
+        })
+        .collect();
+    Ok(json!({ "groups": groups, "folders": s.model_folders() }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HardwareAction {
+    Check,
+    Start,
+    Status,
+    Cancel,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct HardwareArgs {
+    action: HardwareAction,
+    /// The output channel that feeds the gear, from 0.
+    #[serde(default)]
+    output: usize,
+    /// The input channel the gear comes back on, from 0.
+    #[serde(default)]
+    input: usize,
+    /// The level the signal is sent at, in dBFS at its peaks; 0 when left out.
+    #[serde(default)]
+    level_db: Option<f32>,
+    /// The track whose Amp plays the model; leave out for the master.
+    #[serde(default)]
+    track: Option<u64>,
+    /// The Amp to play the model in, from 0; a new Amp at the end of the chain when left out.
+    #[serde(default)]
+    slot: Option<usize>,
+    /// What to call the model; "Gear capture" when left out.
+    #[serde(default)]
+    name: Option<String>,
+    /// What the gear is; an amp when left out. A rig with its cab is amp_cab or amp_pedal_cab.
+    #[serde(default)]
+    gear: crate::capture::Gear,
+    /// Play bass strings through it rather than guitar.
+    #[serde(default)]
+    bass: bool,
+    #[serde(default)]
+    size: crate::capture::Size,
+    /// Seconds of signal; 120 when left out.
+    #[serde(default)]
+    seconds: Option<f32>,
+    /// Passes over the recording while training; 40 when left out.
+    #[serde(default)]
+    epochs: Option<usize>,
+    /// Audio files of real playing, dry from the instrument, played in place of the strings.
+    #[serde(default)]
+    di: Vec<String>,
+}
+
+fn capture_hardware(s: &mut State, a: HardwareArgs, _: &mut Ctx) -> Result<Value, String> {
+    match a.action {
+        HardwareAction::Status => {}
+        HardwareAction::Cancel => s.capture.as_ref().ok_or("no capture is running")?.cancel(),
+        HardwareAction::Check | HardwareAction::Start => {
+            let owner = track(s, a.track)?;
+            let fx = match a.slot {
+                Some(k) => s.chain(owner).get(k).filter(|f| matches!(f.builtin, Some(Builtin::Amp(_)))).map(|f| f.id).ok_or("that slot isn't an Amp")?,
+                None => 0,
+            };
+            let hardware = crate::reamp::Loop { output: a.output, input: a.input, level_db: a.level_db.unwrap_or(0.0).clamp(-40.0, 0.0), only_level: matches!(a.action, HardwareAction::Check) };
+            let name = a.name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Gear capture".into());
+            let di: Vec<PathBuf> = a.di.iter().map(PathBuf::from).collect();
+            if let Some(p) = di.iter().find(|p| !p.is_file()) {
+                return Err(format!("{} isn't a file", p.display()));
+            }
+            let setup = crate::capture::Setup {
+                gear: a.gear,
+                bass: a.bass,
+                size: a.size,
+                secs: a.seconds.unwrap_or(120.0).clamp(20.0, 600.0),
+                epochs: a.epochs.unwrap_or(40).clamp(1, 1000),
+                di,
+                hardware: Some(hardware),
+                ..crate::capture::Setup::new(owner, fx, name)
+            };
+            s.start_capture(setup)?;
+        }
+    }
+    let level = s.capture_level.map(|l| json!({ "peak_db": l.peak_db, "rms_db": l.rms_db, "verdict": format!("{:?}", l.verdict).to_lowercase(), "advice": l.verdict.advice() }));
+    let trip = s.capture_trip.map(|t| json!({ "frames": t, "ms": t as f64 * 1000.0 / s.engine.as_ref().map_or(48_000.0, |e| e.sample_rate()) }));
+    Ok(match &s.capture {
+        Some(j) => {
+            let (done, what) = j.progress();
+            json!({ "running": true, "progress": done, "status": what, "level": level, "round_trip": trip })
+        }
+        None => json!({ "running": false, "notice": s.notice, "level": level, "round_trip": trip }),
+    })
 }
 
 fn capture(s: &mut State, a: CaptureArgs, _: &mut Ctx) -> Result<Value, String> {
@@ -1225,6 +1378,7 @@ fn capture(s: &mut State, a: CaptureArgs, _: &mut Ctx) -> Result<Value, String> 
             setup.secs = a.seconds.unwrap_or(120.0).clamp(20.0, 600.0);
             setup.epochs = a.epochs.unwrap_or(40).clamp(1, 1000);
             setup.di = a.di.iter().map(std::path::PathBuf::from).collect();
+            setup.chain = a.whole_chain;
             if let Some(p) = setup.di.iter().find(|p| !p.is_file()) {
                 return Err(format!("{} isn't a file", p.display()));
             }
@@ -1268,13 +1422,16 @@ fn plugin_sweep(s: &mut State, f: &daw_core::FxSlot, name: Option<&str>, id: Opt
             (None, None) => false,
         })
         .ok_or_else(|| format!("{} has no parameter {}", f.name, name.map_or_else(|| format!("{id:?}"), str::to_string)))?;
-    let info = &p.params()[index];
+    let info = p.params()[index].clone();
     let steps = if info.steps > 0 { info.steps as usize } else { 4 };
-    let values = (0..=steps).map(|k| info.min + (info.max - info.min) * k as f64 / steps as f64).collect();
+    let values: Vec<f64> = (0..=steps).map(|k| info.min + (info.max - info.min) * k as f64 / steps as f64).collect();
     let now = p.values().get(index).copied().unwrap_or(info.default);
     let start = ((now - info.min) / (info.max - info.min).max(1e-12)).clamp(0.0, 1.0) as f32;
     let name = p.names().get(index).unwrap_or(&info.name).clone();
-    Ok(crate::capture::Sweep { param: info.id, name, values, range: (info.min, info.max), start })
+    let (lo, hi) = (info.min, info.max);
+    let points: Vec<(f32, Option<String>)> = values.iter().map(|&v| (((v - lo) / (hi - lo).max(1e-12)) as f32, p.text_at(index, v))).collect();
+    let (unit, display) = crate::capture::readings(points.into_iter()).unwrap_or_default();
+    Ok(crate::capture::Sweep { param: info.id, name, values, range: (lo, hi), start, unit, display })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1552,7 +1709,13 @@ pub enum ParamRef {
 pub struct SetParam {
     /// The parameter's index or name.
     param: ParamRef,
+    #[serde(default)]
     value: f64,
+    /// A built-in's value as its dial takes it typed instead of `value`: a number with or
+    /// without its unit (2.5 kHz, -3 dB, 40%), and for a frequency a note name such as A4,
+    /// C#3 or A4+12 (cents).
+    #[serde(default)]
+    text: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1595,6 +1758,9 @@ fn plugin_params(s: &mut State, a: PluginParams, _: &mut Ctx) -> Result<Value, S
             ParamRef::Name(n) => p.names().iter().position(|x| x.eq_ignore_ascii_case(n)).ok_or(format!("no parameter {n:?}"))?,
         };
         let info = p.params().get(index).ok_or(format!("no parameter {index}"))?;
+        if set.text.is_some() {
+            return Err("only a built-in reads a typed value: give a plugin's value as a number".into());
+        }
         let v = if a.normalised { info.denormalise(set.value) } else { set.value };
         p.set(index, v);
     }
@@ -1683,23 +1849,30 @@ fn builtin_params(s: &mut State, owner: Option<TrackId>, a: PluginParams, name: 
             ParamRef::Name(n) => params.iter().position(|p| p.name.eq_ignore_ascii_case(n)).ok_or(format!("{name} has no parameter {n:?}"))?,
         };
         let p = params.get(index).ok_or(format!("{name} has no parameter {index}"))?;
-        b.set(index, if a.normalised { p.denormalise(set.value as f32) } else { set.value as f32 });
+        let v = match &set.text {
+            Some(t) => p.parse(t).ok_or(format!("couldn't read {t:?} as {}", p.name))?,
+            None if a.normalised => p.denormalise(set.value as f32),
+            None => set.value as f32,
+        };
+        b.set(index, v);
     }
     if !a.set.is_empty() {
         s.change_chain(owner, "Set parameters", crate::kit::Gesture::Step, |fx| fx[a.slot].builtin = Some(b));
     }
+    let slot = s.chain(owner).get(a.slot).cloned();
     let list: Vec<Value> = params
         .iter()
         .enumerate()
         .map(|(index, p)| {
             let v = b.get(index).unwrap_or(p.default);
+            let knob = slot.as_ref().and_then(|f| crate::views::amp::capture_knob(f, index));
             json!({
                 "index": index,
-                "name": p.name,
+                "name": knob.as_ref().map_or(p.name, |k| k.name.as_str()),
                 "value": if a.normalised { p.normalise(v) } else { v },
                 "min": if a.normalised { 0.0 } else { p.min },
                 "max": if a.normalised { 1.0 } else { p.max },
-                "text": p.format(v),
+                "text": knob.as_ref().map_or_else(|| p.format(v), |k| k.text(v)),
             })
         })
         .collect();
@@ -2026,6 +2199,11 @@ pub struct View {
     /// fader or pan of one of them then does them all. The last is the one commands act on.
     #[serde(default)]
     select_tracks: Option<Vec<u64>>,
+    /// Pick several items by id (as get_state lists them), as Ctrl-clicking does: commands
+    /// such as item-glue, item-duplicate and delete-selected then act on them all. The last is
+    /// the one commands for one item act on.
+    #[serde(default)]
+    select_items: Option<Vec<u64>>,
     /// Show an effect in the FX panel.
     #[serde(default)]
     fx: Option<FxFocus>,
@@ -2053,6 +2231,13 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
     if let Some(ids) = a.select_tracks {
         let ids = ids.into_iter().map(|i| one_track(s, i)).collect::<Result<Vec<_>, _>>()?;
         s.select_tracks(&ids);
+    }
+    if let Some(ids) = a.select_items {
+        let ids: Vec<daw_core::ItemId> = ids.into_iter().map(daw_core::ItemId).collect();
+        if let Some(id) = ids.iter().find(|&&id| s.project.find_item(id).is_none()) {
+            return Err(format!("no item with id {}", id.0));
+        }
+        s.pick_items(&ids);
     }
     if let Some(f) = a.fx {
         let owner = track(s, f.track)?;

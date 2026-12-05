@@ -1,10 +1,12 @@
-//! Tools for what each person sees of the effect displays: zoom, the multiband's range, and the
-//! EQ's comparisons with other sounds and saved spectra.
+//! Tools for what each person sees of the effect displays: zoom, the range of the EQ, filter
+//! and multiband, and the EQ's comparisons with other sounds and saved spectra.
 
 use super::{Ctx, one_track, track};
 use crate::app::State;
 use crate::views::fxkit::FreqView;
 use crate::views::fxview::{self, External, MB_RANGES};
+use crate::views::{eq, filter};
+use daw_core::fx::Builtin;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,14 +24,15 @@ pub struct FxDisplayArgs {
     /// Show every frequency again.
     #[serde(default)]
     reset_zoom: bool,
-    /// How far the multiband's display shows either side of 0 dB: 3, 6, 12 or 30.
+    /// How far the effect's display shows either side of 0 dB, taken to the nearest it offers:
+    /// the EQ 3, 6, 12, 18 or 30, the filter 6, 12, 24, 36 or 48, the multiband 3, 6, 12 or 30.
     #[serde(default)]
-    multiband_range_db: Option<f32>,
+    range_db: Option<f32>,
 }
 
 pub fn fx_display(s: &mut State, a: FxDisplayArgs, _: &mut Ctx) -> Result<Value, String> {
     let owner = track(s, a.track)?;
-    let id = s.chain(owner).get(a.slot).map(|f| f.id).ok_or("no effect in that slot")?;
+    let (id, b) = s.chain(owner).get(a.slot).map(|f| (f.id, f.builtin)).ok_or("no effect in that slot")?;
     if a.reset_zoom {
         s.fx_view.set_view((owner, id), FreqView::FULL);
     }
@@ -37,11 +40,24 @@ pub fn fx_display(s: &mut State, a: FxDisplayArgs, _: &mut Ctx) -> Result<Value,
         let (lo, hi) = (lo.min(hi).max(1.0), hi.max(lo));
         s.fx_view.set_view((owner, id), FreqView::around(lo, 0.0, (hi / lo).log2()));
     }
-    if let Some(r) = a.multiband_range_db {
-        s.fx_view.mb_range = MB_RANGES.into_iter().min_by(|x, y| (x - r).abs().total_cmp(&(y - r).abs())).unwrap_or(30.0);
-    }
+    let range: Option<(&mut f32, &[f32])> = match b {
+        Some(Builtin::Eq(_)) => Some((&mut s.eq_range, &eq::RANGES)),
+        Some(Builtin::Filter(_)) => Some((&mut s.filter_range, &filter::RANGES)),
+        Some(Builtin::Multiband(_)) => Some((&mut s.fx_view.mb_range, &MB_RANGES)),
+        _ => None,
+    };
+    let range = match (range, a.range_db) {
+        (Some((at, all)), r) => {
+            if let Some(r) = r {
+                *at = all.iter().copied().min_by(|x, y| (x - r).abs().total_cmp(&(y - r).abs())).unwrap_or(*at);
+            }
+            Some(*at)
+        }
+        (None, Some(_)) => return Err("only the EQ, filter and multiband have a display range".into()),
+        (None, None) => None,
+    };
     let v = s.fx_view.view(owner, id);
-    Ok(json!({ "zoom": [v.lo, v.hi], "zoomed": !v.is_full(), "multiband_range_db": s.fx_view.mb_range }))
+    Ok(json!({ "zoom": [v.lo, v.hi], "zoomed": !v.is_full(), "range_db": range }))
 }
 
 #[derive(Deserialize, JsonSchema)]

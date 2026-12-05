@@ -14,7 +14,7 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-pub use effect::{Instance, MEMORY, Program, SERIAL_ROOM, Transport, root_of};
+pub use effect::{CHANNELS, Instance, MEMORY, Program, SERIAL_ROOM, Transport, root_of};
 pub use run::MidiEvent;
 pub use source::{Header, Options, Slider};
 

@@ -2,7 +2,7 @@
 //! in mixes of both, on both channels, left and right or mid and side, each with its own drive,
 //! delay, level and pan; or a compact one or two filter view.
 
-use super::{FilterStyle, Param, Slot, Unit, p, placed};
+use super::{FilterStyle, Oversampling, Param, Slot, Unit, p, placed};
 use crate::synthesiser::FilterKind;
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +104,15 @@ impl FilterMode {
     pub fn split(self) -> bool {
         self != FilterMode::Stereo
     }
+}
+
+/// The rates high quality offers to run the filters at.
+pub const QUALITIES: [Oversampling; 4] = [Oversampling::X2, Oversampling::X4, Oversampling::X8, Oversampling::X16];
+pub const QUALITY_NAMES: [&str; 4] = ["2x", "4x", "8x", "16x"];
+
+/// A high quality rate as the filter's picker shows it.
+pub fn quality_name(q: Oversampling) -> &'static str {
+    QUALITY_NAMES[QUALITIES.iter().position(|x| *x == q).unwrap_or(1)]
 }
 
 /// How the filters in use are joined, numbered in their order.
@@ -283,8 +292,10 @@ pub struct FilterFx {
     pub output_pan: f32,
     /// How far every frequency follows the notes reaching the effect, 0 to 1.
     pub key_track: f32,
-    /// Run the filters at four times the rate, for less aliasing as they're driven.
+    /// Run the filters at a higher rate, for less aliasing as they're driven.
     pub high_quality: bool,
+    /// How many times the rate high quality runs at: one of [`QUALITIES`].
+    pub quality: Oversampling,
     /// Quieten filters singing by themselves once the input has been silent a moment.
     pub auto_mute: bool,
     /// The one or two filter view: big dials for each, and no more than two.
@@ -310,6 +321,7 @@ impl Default for FilterFx {
             output_pan: 0.0,
             key_track: 0.0,
             high_quality: false,
+            quality: Oversampling::X4,
             auto_mute: true,
             compact: false,
         }
@@ -322,11 +334,16 @@ impl FilterFx {
         if self.compact { COMPACT_FILTERS } else { FILTERS }
     }
 
-    /// What changes how the running filter is built: high quality, and which filters are
-    /// Synthesiser types, which need lines made for them.
+    /// What changes how the running filter is built: how many times the rate it runs at, and
+    /// which filters are Synthesiser types, which need lines made for them.
     pub fn layout(&self) -> u32 {
         let synth = self.filters.iter().enumerate().filter(|(_, f)| f.used && f.shape == FilterFxShape::Synth).fold(0, |m, (i, _)| m | 1 << i);
-        self.high_quality as u32 | synth << 1
+        self.factor() as u32 | synth << 5
+    }
+
+    /// How many times the rate the filters run at: 1 unless high quality is on.
+    pub fn factor(&self) -> usize {
+        if self.high_quality { self.quality.factor().clamp(2, 16) } else { 1 }
     }
 
     pub fn count(&self) -> usize {

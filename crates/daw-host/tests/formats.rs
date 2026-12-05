@@ -100,9 +100,83 @@ fn open(info: &PluginInfo, apart: bool) -> Plugin {
 /// Start a plugin, patient enough with one in its own process that a slow test machine
 /// doesn't pass blocks over.
 fn start(p: &mut Plugin, rate: f64, frames: u32) -> Processor {
-    let mut a = p.activate(rate, frames).unwrap();
+    start_wide(p, rate, frames, 2)
+}
+
+/// [`start`] for a track of `channels`.
+fn start_wide(p: &mut Plugin, rate: f64, frames: u32, channels: usize) -> Processor {
+    let mut a = p.activate(rate, frames, channels).unwrap();
     a.set_patience(std::time::Duration::from_secs(10));
     a
+}
+
+/// Run a block over a track of `channels` whose channel `c` holds `c + 1`, and return what
+/// each channel holds after.
+fn run_wide(p: &mut Processor, channels: usize) -> Vec<f32> {
+    let frames = 128;
+    let pair = |k: usize| (0..frames).flat_map(|_| [(2 * k + 1) as f32, (2 * k + 2) as f32]).collect::<Vec<f32>>();
+    let mut buf = pair(0);
+    let mut pairs: Vec<Vec<f32>> = (1..channels / 2).map(pair).collect();
+    guarded(|| p.process_wide(&mut buf, &mut pairs, &[], daw_host::Key::None));
+    let at = 64 * 2;
+    std::iter::once(&buf).chain(&pairs).flat_map(|b| [b[at], b[at + 1]]).collect()
+}
+
+/// The test plugin takes a main bus as wide as tracks of 4, 6 and 8 channels, falls back to
+/// its widest for a track wider than that and passes the rest through, and its stereo only
+/// sibling falls back to stereo. A track's channels changing starts it again at the new width.
+fn wide(format: Format, apart: bool) {
+    let path = installed(format, if apart { "-wide-apart" } else { "-wide" });
+    let found = daw_host::describe(format, &path).unwrap();
+    let mut plugin = open(&found[0], apart);
+    plugin.set(0, if format == Format::Vst2 { 54.0 / 72.0 } else { -6.0 });
+    let half = 10f32.powf(-6.0 / 20.0);
+    for channels in [4, 6, 8, 12, 2] {
+        let mut audio = start_wide(&mut plugin, 48_000.0, 256, channels);
+        let width = channels.min(WIDEST);
+        assert_eq!((audio.width(), plugin.width(), plugin.channels()), (width, width, channels), "{format:?} on {channels} channels");
+        let out = run_wide(&mut audio, channels);
+        for (c, v) in out.iter().enumerate() {
+            let want = (c + 1) as f32 * if c < width { half } else { 1.0 };
+            assert!((v - want).abs() < 0.01, "{format:?} on {channels} channels: channel {} gives {v}, not {want}", c + 1);
+        }
+        assert!(plugin.deactivate().is_err(), "it can't stop while its processor runs");
+        audio.stop();
+        drop(audio);
+        plugin.deactivate().unwrap();
+    }
+    if format != Format::Vst2 {
+        let stereo = found.iter().find(|p| p.name == "Test Gain Stereo").expect("the stereo plugin is found");
+        let mut plugin = open(stereo, apart);
+        plugin.set(0, -6.0);
+        let mut audio = start_wide(&mut plugin, 48_000.0, 256, 6);
+        assert_eq!(audio.width(), 2, "a stereo plugin falls back to stereo");
+        let out = run_wide(&mut audio, 6);
+        assert!((out[0] - half).abs() < 0.01 && (out[1] - 2.0 * half).abs() < 0.01 && out[2..] == [3.0, 4.0, 5.0, 6.0], "and passes the other channels through: {out:?}");
+    }
+}
+
+/// The widest main bus the test plugin takes.
+const WIDEST: usize = 8;
+
+#[test]
+fn clap_buses_as_wide_as_the_track() {
+    wide(Format::Clap, false);
+}
+
+#[test]
+fn vst3_buses_as_wide_as_the_track() {
+    wide(Format::Vst3, false);
+}
+
+#[test]
+fn vst2_buses_as_wide_as_the_track() {
+    wide(Format::Vst2, false);
+}
+
+#[test]
+fn wide_buses_reach_a_plugin_in_its_own_process() {
+    wide(Format::Clap, true);
 }
 
 /// This test program, run as a plugin's own process.
@@ -123,7 +197,7 @@ fn exercise(format: Format, apart: bool) {
     let (db, mode, range) = scale(format);
     let path = installed(format, if apart { "-apart" } else { "" });
     let found = daw_host::describe(format, &path).unwrap();
-    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found.len(), if format == Format::Vst2 { 1 } else { 2 }, "{found:?}");
     let info = &found[0];
     assert_eq!(info.name, "Test Gain");
     assert_eq!(info.format, format);

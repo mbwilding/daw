@@ -1,7 +1,7 @@
 //! The menu bar. Each menu lists only what works today.
 
 use crate::app::{Dock, State};
-use daw_core::Timebase;
+use daw_core::{Anchor, Timebase};
 use rune_ui::{PopupItem, PopupMenu, Tx};
 
 pub const MENUS: [&str; 10] = ["File", "Edit", "View", "Insert", "Transport", "Track", "Options", "Actions", "Collaborate", "Help"];
@@ -122,6 +122,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
     let track = s.selected.and_then(|id| s.project.track(id));
     let has = track.is_some();
     let audio_item = s.item.and_then(|r| s.item(r)).is_some_and(|i| i.audio_path().is_some());
+    let on_lanes = s.item.is_some_and(|r| s.project.track(r.track).is_some_and(|t| t.fixed_lanes.is_some()));
     match name {
         "File" => PopupMenu::new()
             .item(keyed(s, item("new", "New project")))
@@ -147,6 +148,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("item-rename", "Rename item…")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate", "Duplicate item")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate-pooled", "Duplicate item, pooled")).enabled(s.item.is_some()))
+            .item(keyed(s, item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" })).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
             .submenu_enabled("Item timebase", item_timebase_menu(s), s.item.is_some())
             .separator()
             .item(keyed(s, item("edit-inline", "Edit MIDI notes in place")).checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
@@ -157,7 +159,11 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
             .separator()
-            .item(item("take-envelope", "Take volume envelope").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).and_then(|i| i.take()).is_some_and(|k| k.volume.is_some())))
+            .submenu_enabled("Take envelopes", take_envelopes_menu(s.item.and_then(|r| s.item(r))), audio_item)
+            .item(item("item-loop", "Loop item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
+            .item(item("item-lane-up", "Move item to lane above").enabled(on_lanes))
+            .item(item("item-lane-down", "Move item to lane below").enabled(on_lanes))
+            .item(item("comp-lane", "Comp time selection onto the top lane").enabled(on_lanes && s.selection.is_some()))
             .item(item("explode", "Explode multichannel audio to new one-channel items").enabled(s.item.is_some_and(|r| s.source_channels(r) > 1)))
             .submenu("Scripts", scripts_menu(s)),
         "View" => {
@@ -250,6 +256,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("arm", "Arm for recording").enabled(has).checked(track.is_some_and(|t| t.armed)))
             .item(item("monitor", "Monitor input").enabled(has).checked(track.is_some_and(|t| t.monitor)))
             .item(item("lanes", "Show take lanes").enabled(has).checked(track.is_some_and(|t| t.lanes)))
+            .item(item("fixed-lanes", "Fixed item lanes").enabled(has).checked(track.is_some_and(|t| t.fixed_lanes.is_some())))
+            .item(item("lane-add", "Add item lane").enabled(track.is_some_and(|t| t.fixed_lanes.is_some())))
             .submenu_enabled(
                 "Add instrument",
                 PopupMenu::new().item(item("inst-synth", "Synthesiser")).item(item("inst-sampler", "Sampler")),
@@ -274,6 +282,10 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())))
             .submenu("Master outputs", s.master_output_menu())
             .submenu("Timebase for items, automation and markers", PopupMenu::picker(Timebase::ALL.map(|t| (format!("timebase-{}", t.key()), t.label().to_string())), &format!("timebase-{}", s.project.timebase.key())))
+            .submenu("Timebase for the tempo map", PopupMenu::picker(Anchor::ALL.map(|t| (format!("tempo-timebase-{}", t.key()), t.label().to_string())), &format!("tempo-timebase-{}", s.project.tempo_timebase.key())))
+            .submenu("Timebase for markers", anchor_menu(s, "marker", s.project.marker_timebase))
+            .submenu("Timebase for regions", anchor_menu(s, "region", s.project.region_timebase))
+            .item(item("follow-tempo", "Edit cursor follows the tempo").checked(s.project.follows_tempo()))
             .submenu("Default pan law", PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", s.project.pan_law).to_lowercase())))
             .item(item("master-io", "Master output levels…"))
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
@@ -388,6 +400,14 @@ pub enum Cmd {
     Arm,
     Monitor,
     Lanes,
+    /// Keep the track's items on fixed lanes, or stop.
+    FixedLanes,
+    /// Give the track another fixed lane.
+    LaneAdd,
+    /// Move the selected item to the fixed lane above (-1) or below (1).
+    ItemLane(i32),
+    /// Copy the time selection of the selected item's lane onto the top lane, and play it.
+    CompLane,
     MidiOut(Option<String>),
     MidiChannel(u8),
     Instrument(&'static str),
@@ -419,6 +439,9 @@ pub enum Cmd {
     DuplicateItem(bool),
     /// Duplicate the selected tracks.
     DuplicateTracks,
+    /// Glue the picked items that touch or overlap on each track into one, as Reaper's "Glue
+    /// items": audio renders to a new file, MIDI merges.
+    GlueItems,
     /// Bypass every effect on the selected tracks, or bring them back.
     FxBypassAll,
     /// Take every effect off the selected tracks.
@@ -428,6 +451,8 @@ pub enum Cmd {
     /// Quantise the selected MIDI notes, or every note when none are.
     NotesQuantise,
     NotesLegato,
+    /// Mute the selected notes, or every note when none are, or unmute them when all are muted.
+    NotesMute,
     /// Move the selected notes by this many semitones, in key when key snap is on.
     NotesTranspose(i32),
     NotesSelectAll,
@@ -444,7 +469,10 @@ pub enum Cmd {
     ScriptNew,
     ScriptPanelNew,
     ScriptFolder,
-    TakeEnvelope,
+    /// Give the selected item's playing take an envelope of this kind, or take it away.
+    TakeEnvelope(daw_core::TakeEnv),
+    /// Loop the selected item's source to its end, or stop looping it.
+    ItemLoop,
     Explode,
     RenameItem,
     MacroRemove(String),
@@ -495,6 +523,14 @@ pub enum Cmd {
     TrackTimebase(Option<Timebase>),
     /// The chosen item's own timebase, or its track's with `None`.
     ItemTimebase(Option<Timebase>),
+    /// What later tempo changes keep when an earlier one changes.
+    TempoTimebase(Anchor),
+    /// What markers keep when the tempo changes, or the project's timebase with `None`.
+    MarkerTimebase(Option<Anchor>),
+    /// What regions keep when the tempo changes, or the project's timebase with `None`.
+    RegionTimebase(Option<Anchor>),
+    /// Whether the edit cursor and time selection keep their beats when the tempo changes.
+    FollowTempo,
     /// Meter the selected tracks before their faders, or after.
     MeterPre,
     /// Meter the selected tracks' RMS, or their peaks.
@@ -601,6 +637,11 @@ impl Cmd {
             "arm" => Cmd::Arm,
             "monitor" => Cmd::Monitor,
             "lanes" => Cmd::Lanes,
+            "fixed-lanes" => Cmd::FixedLanes,
+            "lane-add" => Cmd::LaneAdd,
+            "item-lane-up" => Cmd::ItemLane(-1),
+            "item-lane-down" => Cmd::ItemLane(1),
+            "comp-lane" => Cmd::CompLane,
             "out-none" => Cmd::MidiOut(None),
             "freeze" => Cmd::Freeze,
             "output-master" => Cmd::Output(None),
@@ -621,12 +662,20 @@ impl Cmd {
             "delete-selected" => Cmd::DeleteSelected,
             "item-duplicate" => Cmd::DuplicateItem(false),
             "item-duplicate-pooled" => Cmd::DuplicateItem(true),
+            "item-glue" => Cmd::GlueItems,
+            "follow-tempo" => Cmd::FollowTempo,
+            m if m.starts_with("tempo-timebase-") => Cmd::TempoTimebase(Anchor::parse(&m[15..])?),
+            "marker-timebase-project" => Cmd::MarkerTimebase(None),
+            m if m.starts_with("marker-timebase-") => Cmd::MarkerTimebase(Some(Anchor::parse(&m[16..])?)),
+            "region-timebase-project" => Cmd::RegionTimebase(None),
+            m if m.starts_with("region-timebase-") => Cmd::RegionTimebase(Some(Anchor::parse(&m[16..])?)),
             "track-duplicate" => Cmd::DuplicateTracks,
             "fx-bypass-all" => Cmd::FxBypassAll,
             "fx-clear" => Cmd::FxClear,
             "notes-delete" => Cmd::NotesDelete,
             "notes-quantise" => Cmd::NotesQuantise,
             "notes-legato" => Cmd::NotesLegato,
+            "notes-mute" => Cmd::NotesMute,
             "notes-up" => Cmd::NotesTranspose(1),
             "notes-down" => Cmd::NotesTranspose(-1),
             "notes-octave-up" => Cmd::NotesTranspose(12),
@@ -641,7 +690,11 @@ impl Cmd {
                 let (place, combo, act) = crate::mouse::parse_id(m)?;
                 Cmd::Mouse(place, combo, act)
             }
-            "take-envelope" => Cmd::TakeEnvelope,
+            "take-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Volume),
+            "take-pan-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Pan),
+            "take-mute-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Mute),
+            "take-pitch-envelope" => Cmd::TakeEnvelope(daw_core::TakeEnv::Pitch),
+            "item-loop" => Cmd::ItemLoop,
             "explode" => Cmd::Explode,
             "item-rename" => Cmd::RenameItem,
             m if m.starts_with("macro-remove:") => Cmd::MacroRemove(m[13..].to_string()),
@@ -970,6 +1023,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NotesDelete => s.delete_notes(),
         Cmd::NotesQuantise => s.quantise_notes(),
         Cmd::NotesLegato => s.legato_notes(),
+        Cmd::NotesMute => s.mute_notes(),
         Cmd::NotesTranspose(by) => s.transpose_notes(by),
         Cmd::NotesSelectAll => s.select_all_notes(),
         Cmd::NotesSelectNone => s.piano.selected.clear(),
@@ -1011,9 +1065,29 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             crate::mouse::set(&mut s.settings, place, combo, act);
             s.save_settings();
         }
-        Cmd::TakeEnvelope => s.toggle_take_envelope(),
+        Cmd::TakeEnvelope(kind) => s.toggle_take_envelope(kind),
+        Cmd::ItemLoop => {
+            if let Some(r) = s.item {
+                s.toggle_item_loop(r);
+            }
+        }
+        Cmd::ItemLane(by) => {
+            if let Some(r) = s.item {
+                s.move_item_lane(r, by);
+            }
+        }
+        Cmd::CompLane => {
+            if let Some(r) = s.item {
+                s.comp_from_lane(r);
+            }
+        }
         Cmd::ClearSolos => s.clear_solos(),
         Cmd::SoloCutsParent => s.edit("Solo option", Edit::SoloCutsParent { on: !s.project.solo_cuts_parent }),
+        Cmd::GlueItems => s.glue_items(),
+        Cmd::TempoTimebase(timebase) => s.edit("Tempo map timebase", Edit::TempoTimebase { timebase }),
+        Cmd::MarkerTimebase(timebase) => s.edit("Marker timebase", Edit::MarkerTimebase { timebase }),
+        Cmd::RegionTimebase(timebase) => s.edit("Region timebase", Edit::RegionTimebase { timebase }),
+        Cmd::FollowTempo => s.edit("Cursor follows the tempo", Edit::FollowTempo { on: Some(!s.project.follows_tempo()) }),
         Cmd::NewGroup => {
             s.new_group();
             s.show_dock(Dock::Groups);
@@ -1090,6 +1164,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 Cmd::Arm => s.toggle_track(t.id, "Arm"),
                 Cmd::Monitor => s.toggle_track(t.id, "Monitor"),
                 Cmd::Lanes => s.edit("Take lanes", Edit::Lanes { id: t.id, on: !t.lanes }),
+                Cmd::FixedLanes => s.toggle_fixed_lanes(t.id),
+                Cmd::LaneAdd => s.add_fixed_lane(t.id),
                 Cmd::Freeze => s.toggle_freeze(t.id),
                 Cmd::TrackIo => s.io_window = Some(Some(t.id)),
                 Cmd::AutoMode(mode) => s.set_auto_mode(t.id, mode),
@@ -1253,6 +1329,16 @@ pub fn master_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
     });
 }
 
+/// What markers or regions (`what`) keep when the tempo changes: the project's choice, or one
+/// of their own.
+pub fn anchor_menu(s: &State, what: &str, current: Option<Anchor>) -> PopupMenu {
+    let project = Anchor::of(s.project.timebase);
+    PopupMenu::picker(
+        std::iter::once((format!("{what}-timebase-project"), format!("Project default ({})", project.label()))).chain(Anchor::ALL.map(|t| (format!("{what}-timebase-{}", t.key()), t.label().to_string()))),
+        &current.map_or(format!("{what}-timebase-project"), |t| format!("{what}-timebase-{}", t.key())),
+    )
+}
+
 /// The chosen item's timebase: its track's, or one of its own.
 pub fn item_timebase_menu(s: &State) -> PopupMenu {
     let item = s.item.and_then(|r| s.item(r));
@@ -1263,6 +1349,19 @@ pub fn item_timebase_menu(s: &State) -> PopupMenu {
     )
 }
 
+/// The selected item's take envelopes, those it has ticked.
+pub fn take_envelopes_menu(chosen: Option<&daw_core::Item>) -> PopupMenu {
+    daw_core::TakeEnv::ALL.into_iter().fold(PopupMenu::new(), |m, kind| {
+        let id = match kind {
+            daw_core::TakeEnv::Volume => "take-envelope",
+            daw_core::TakeEnv::Pan => "take-pan-envelope",
+            daw_core::TakeEnv::Mute => "take-mute-envelope",
+            daw_core::TakeEnv::Pitch => "take-pitch-envelope",
+        };
+        m.item(item(id, &format!("Take {} envelope", kind.key())).checked(chosen.is_some_and(|i| i.envelopes().any(|k| k == kind))))
+    })
+}
+
 /// What can be done to the selected notes, or every note when none are.
 pub fn notes_menu(s: &State) -> PopupMenu {
     let any = !s.piano.selected.is_empty();
@@ -1270,6 +1369,7 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-delete", "Delete").enabled(any))
         .item(item("notes-quantise", "Quantise"))
         .item(item("notes-legato", "Legato"))
+        .item(item("notes-mute", "Mute or unmute"))
         .separator()
         .item(item("notes-up", "Up a semitone"))
         .item(item("notes-down", "Down a semitone"))

@@ -2,7 +2,7 @@ use super::menus;
 use crate::app::State;
 use crate::kit::{self, icon, icon_button, pill, vrule};
 use crate::theme::*;
-use daw_core::{Edit, tempo};
+use daw_core::tempo;
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text};
 
 fn logo() -> El {
@@ -88,8 +88,8 @@ fn time(s: &State) -> El {
         .child(col().gap(4.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT()).live_text(&s.lives.bbt)).child(text("00:00.000").key("clock").font(MONO).color(FAINT()).live_text(&s.lives.clock)))
         .child(vrule(34.0))
         .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", move |s: &mut State, bpm, g| {
-            let t = s.tempo_here(bpm);
-            s.gesture("Tempo", Edit::SetTempo { tempo: Box::new(t), retime: true }, g)
+            let edit = s.tempo_here(bpm);
+            s.gesture("Tempo", edit, g)
         }))
         .child(tap)
         .child(vrule(34.0))

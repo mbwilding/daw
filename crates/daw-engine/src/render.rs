@@ -1,12 +1,80 @@
 use crate::Engine;
 use daw_core::{Project, TrackId};
-use daw_media::Clip;
-use std::path::Path;
+use daw_media::{Clip, MediaError};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Seconds rendered past the last item, for reverb and release tails.
 pub const TAIL_SECS: f64 = 1.0;
 const CHUNK: usize = 4096;
+
+/// Every audio file `p` plays, decoded at `rate`, and stretched where it's stretched. A missing
+/// REAPER sub-project render is made from its project, with plugins from `catalog`. `failed`
+/// hears each file that won't decode, and gives up by returning an error.
+pub fn clips(p: &Project, rate: u32, catalog: &daw_host::Catalog, failed: impl FnMut(&Path, MediaError) -> Result<(), String>) -> Result<HashMap<PathBuf, Arc<Clip>>, String> {
+    clips_nested(p, rate, catalog, 0, failed)
+}
+
+fn clips_nested(p: &Project, rate: u32, catalog: &daw_host::Catalog, depth: usize, mut failed: impl FnMut(&Path, MediaError) -> Result<(), String>) -> Result<HashMap<PathBuf, Arc<Clip>>, String> {
+    let mut clips = HashMap::new();
+    for path in p.media() {
+        if clips.contains_key(path) {
+            continue;
+        }
+        match daw_media::decode(path, rate) {
+            Ok(c) => {
+                clips.insert(path.to_path_buf(), Arc::new(c));
+            }
+            Err(_) if needs_render(path) => match subproject_nested(path, rate, catalog, depth) {
+                Ok(out) => {
+                    clips.insert(path.to_path_buf(), Arc::new(interleaved_clip(path, rate, &out)));
+                }
+                Err(e) => log::warn!("{}: {e}", path.display()),
+            },
+            Err(e) => failed(path, e)?,
+        }
+    }
+    for item in p.tracks.iter().flat_map(|t| &t.items) {
+        let (Some(warp), Some(key), Some(source)) = (item.warp(), item.audio_key(), item.audio_path().and_then(|p| clips.get(p).cloned())) else { continue };
+        clips.entry(key.clone()).or_insert_with(|| Arc::new(daw_media::stretch(&source, &warp, key, &|_| {})));
+    }
+    Ok(clips)
+}
+
+/// The deepest sub-projects inside sub-projects are rendered.
+const MAX_NESTING: usize = 4;
+
+/// Whether `path` is a REAPER sub-project render that isn't there, but whose project is.
+pub fn needs_render(path: &Path) -> bool {
+    !path.exists() && daw_core::rpp::proxy_of(path).is_some_and(|p| p.is_file())
+}
+
+/// Render the REAPER project that the sub-project render `proxy` stands for, as REAPER makes
+/// it: from its `=START` marker to its `=END` one, or from the start to the end of its last
+/// item. It's interleaved stereo.
+pub fn subproject(proxy: &Path, rate: u32, catalog: &daw_host::Catalog) -> Result<Vec<f32>, String> {
+    subproject_nested(proxy, rate, catalog, 0)
+}
+
+/// Interleaved stereo as a clip named `path`.
+pub fn interleaved_clip(path: &Path, rate: u32, audio: &[f32]) -> Clip {
+    let (l, r) = audio.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
+    Clip::from_planes(path, rate, [l, r])
+}
+
+fn subproject_nested(proxy: &Path, rate: u32, catalog: &daw_host::Catalog, depth: usize) -> Result<Vec<f32>, String> {
+    let rpp = daw_core::rpp::proxy_of(proxy).ok_or("not a sub-project")?;
+    if depth >= MAX_NESTING {
+        return Err("sub-projects nest too deep".into());
+    }
+    let p = daw_core::file::open(&rpp).map_err(|e| format!("{}: {e}", rpp.display()))?;
+    let clips = clips_nested(&p, rate, catalog, depth + 1, |path, e| {
+        log::warn!("{}: {e}", path.display());
+        Ok(())
+    })?;
+    Ok(render_range(&p, rate, catalog, |x| clips.get(x).cloned(), daw_core::rpp::proxy_span(&p), 0.0, |_| {}))
+}
 
 /// Render the whole project to interleaved stereo, faster than real time, with the
 /// metronome and loop off. Plugins load from `catalog` with the settings the project saved.
@@ -39,7 +107,7 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     let frames = ((end - start).max(0.0) + tail.max(0.0)) * rate as f64;
     let frames = frames.ceil() as usize;
     let first = (start.max(0.0) * rate as f64).round() as i64;
-    let plan = crate::graph::compile(&project, rate as f64, 0, &clips, &mut |_| None);
+    let plan = crate::graph::compile(&project, rate as f64, 0, &clips, &mut |_, _| None);
     let regions: Vec<_> = plan.nodes.iter().flat_map(|n| &n.items).collect();
     let _pins: Vec<_> = regions.iter().map(|r| r.clip.pin()).collect();
     let (mut engine, mut processor) = Engine::offline(&project, rate);

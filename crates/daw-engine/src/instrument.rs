@@ -373,6 +373,14 @@ impl Voices {
         }
     }
 
+    /// A synthesiser's mixer channels' mean squares since this was last asked.
+    pub fn take_power(&mut self) -> Option<[[f32; 2]; daw_core::synthesiser::STRIPS]> {
+        match &mut self.kind {
+            Kind::Synthesiser(e) => Some(e.take_power()),
+            _ => None,
+        }
+    }
+
     /// The delay it adds to what it plays, in frames.
     pub fn latency(&self) -> usize {
         match &self.kind {

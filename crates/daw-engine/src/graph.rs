@@ -104,7 +104,7 @@ fn mpe(item: &daw_core::Item, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -
     }
     let mut free_at = [f64::NEG_INFINITY; 15];
     let clock = item.note_clock(tempo);
-    for n in notes {
+    for n in notes.iter().filter(|n| !n.muted) {
         let start = clock.secs(n.start).max(item.position);
         let end = clock.secs(n.start + n.length).min(item.end());
         if end <= start {
@@ -204,6 +204,8 @@ pub struct VcaLead {
     pub pan: f32,
     /// Its volume, pan and mute lanes.
     pub auto: Vec<Auto>,
+    /// It scales the follower's sound before its effects, by its volume and mute alone.
+    pub pre_fx: bool,
 }
 
 /// How a track's solo state and VCA leads reach the graph, by track index.
@@ -217,8 +219,8 @@ fn hearing(project: &Project, routing: &daw_core::Routing) -> (Vec<bool>, Vec<Op
 }
 
 /// A track's fader and pan with its VCA leads' added.
-fn vca_stage(mut stage: daw_core::strip::Stage, leads: &[usize], tracks: &[daw_core::Track]) -> daw_core::strip::Stage {
-    for l in leads.iter().filter_map(|&j| tracks.get(j)) {
+fn vca_stage(mut stage: daw_core::strip::Stage, leads: &[usize], tracks: &[daw_core::Track], groups: &[daw_core::group::Group], k: usize) -> daw_core::strip::Stage {
+    for l in leads.iter().filter(|&&j| !daw_core::group::vca_pre_fx(tracks, groups, k, j)).filter_map(|&j| tracks.get(j)) {
         stage.db = add_db(stage.db, l.volume_db);
         stage.pan += l.pan;
     }
@@ -364,7 +366,7 @@ impl Mix {
             .enumerate()
             .map(|(i, ((t, b), ((audible, feeding), leads)))| NodeMix {
                 flow: crate::flow::gains(&t.fx, staged.tracks.get(i).map_or(&[][..], Vec::as_slice)),
-                gain: vca_stage(t.stage(project.pan_law), &leads, &project.tracks).gains(),
+                gain: vca_stage(t.stage(project.pan_law), &leads, &project.tracks, &project.groups, i).gains(),
                 audible,
                 feeding,
                 vca: leads.iter().filter(|&&j| j < MAX_TRACKS).map(|&j| (project.tracks[j].volume_db, project.tracks[j].pan)).collect(),
@@ -683,13 +685,26 @@ impl Node {
             return daw_core::strip::SILENT;
         }
         let Some(mut stage) = self.stage.at(self.auto.iter().filter(|a| a.param.is_none()).map(|a| &a.lane), secs) else { return daw_core::strip::SILENT };
-        for l in &self.vca {
+        for l in self.vca.iter().filter(|l| !l.pre_fx) {
             let Some((d, p)) = levels(l.volume_db, l.pan, &l.auto, secs) else { return daw_core::strip::SILENT };
             stage.db = add_db(stage.db, d);
             stage.pan += p;
         }
         stage.pan = mix::clamp_pan(stage.pan);
         stage.gains()
+    }
+
+    /// The gain its pre-FX VCA leads put on its sound before its effects at `secs`, or `None`
+    /// when it has none.
+    pub fn pre_fx_gain(&self, secs: f64) -> Option<f32> {
+        let mut leads = self.vca.iter().filter(|l| l.pre_fx).peekable();
+        leads.peek()?;
+        let mut db = 0.0;
+        for l in leads {
+            let Some((d, _)) = levels(l.volume_db, l.pan, &l.auto, secs) else { return Some(0.0) };
+            db = add_db(db, d);
+        }
+        Some(mix::db_to_gain(db))
     }
 
     /// Whether its gain moves within a block, so [`Node::gain_at`] is needed over `gain`.
@@ -761,17 +776,19 @@ pub enum Stage {
     Plugin { key: u64, bypass: bool, run: Option<daw_host::Processor>, from: Option<(Option<usize>, usize)> },
 }
 
-/// Makes a processor for a newly added plugin slot. `None` leaves the slot out, for a plugin
-/// that failed to load, `Some(None)` keeps one that is already running.
-pub type Plugins<'a> = dyn FnMut(&daw_core::FxSlot) -> Option<Option<daw_host::Processor>> + 'a;
+/// Makes a processor for a newly added plugin slot on a track of so many channels. `None`
+/// leaves the slot out, for a plugin that failed to load, `Some(None)` keeps one that is
+/// already running.
+pub type Plugins<'a> = dyn FnMut(&daw_core::FxSlot, usize) -> Option<Option<daw_host::Processor>> + 'a;
 
-/// A chain's effects ready to run: built-ins that aren't bypassed, and every plugin.
-pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Vec<(usize, Stage)> {
+/// A chain's effects ready to run on a track of `channels`: built-ins that aren't bypassed,
+/// and every plugin.
+pub fn chain(slots: &[daw_core::FxSlot], channels: usize, rate: f64, bpm: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Vec<(usize, Stage)> {
     slots
         .iter()
         .enumerate()
         .filter_map(|(k, s)| match &s.plugin {
-            Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s)?, from: None })),
+            Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s, channels)?, from: None })),
             None if s.bypass => None,
             None if s.instrument.is_some() => {
                 let v = Voices::new(s.instrument.as_ref()?, rate as f32, clips);
@@ -832,6 +849,25 @@ pub fn adopt_chain(new: &mut [(usize, Stage)], old: &mut [(usize, Stage)]) {
 impl Graph {
     fn stages(&mut self) -> impl Iterator<Item = &mut Stage> {
         self.nodes.iter_mut().flat_map(|n| n.fx.iter_mut()).chain(self.master_fx.iter_mut()).map(|(_, s)| s)
+    }
+
+    /// Leave the running processors of the plugins `restarts` names in the graph this one
+    /// replaces, so they're stopped and dropped and the plugins can start again differently.
+    pub fn leave_behind(&mut self, restarts: impl Fn(u64) -> bool) {
+        for stage in self.stages() {
+            if let Stage::Plugin { key, from, .. } = stage
+                && restarts(*key)
+            {
+                *from = None;
+            }
+        }
+    }
+
+    /// Move a plugin started again into its stage, leaving it in `p` when no stage waits for it.
+    pub fn install(&mut self, key: u64, p: &mut Option<daw_host::Processor>) {
+        if let Some(Stage::Plugin { run, .. }) = self.stages().find(|s| matches!(s, Stage::Plugin { key: k, run: None, .. } if *k == key)) {
+            *run = p.take();
+        }
     }
 
     /// Move running plugins from the graph being replaced, wherever they sit now, and stop
@@ -911,7 +947,31 @@ pub struct Region {
     pub clip: Arc<Clip>,
     /// The take's volume envelope in dB, by frames from `start`.
     pub volume: Option<Box<daw_core::Curve>>,
+    /// The take's pan envelope, by frames from `start`.
+    pub pan: Option<Box<daw_core::Curve>>,
+    /// The take's mute envelope, by frames from `start`.
+    pub mute: Option<Box<daw_core::Curve>>,
     pub channels: daw_core::ChannelMode,
+    /// Plays the clip over again to its end.
+    pub looped: bool,
+}
+
+impl Region {
+    /// The left and right gain its take envelopes give at timeline frame `at`.
+    pub fn envelope_gains(&self, at: i64) -> [f32; 2] {
+        let x = (at - self.start) as f64;
+        let level = self.volume.as_ref().and_then(|v| v.value_at(x)).map_or(1.0, |db| daw_core::mix::db_to_gain(db as f32));
+        let level = if self.mute.as_ref().and_then(|m| m.value_at(x)).is_some_and(|m| m >= 0.5) { 0.0 } else { level };
+        match self.pan.as_ref().and_then(|p| p.value_at(x)) {
+            Some(pan) => daw_core::mix::pan_gains(pan as f32).map(|g| g * level),
+            None => [level; 2],
+        }
+    }
+}
+
+/// A take envelope with its points moved to frames from the item's start.
+fn region_curve(item: &daw_core::Item, kind: daw_core::TakeEnv, sample_rate: f64) -> Option<Box<daw_core::Curve>> {
+    item.envelope(kind).map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - item.position) * sample_rate, ..*p }).collect() }))
 }
 
 /// An immutable render plan compiled off the audio thread. Nodes run deepest first, so a
@@ -1090,11 +1150,11 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .items
                 .iter()
                 .enumerate()
-                .filter(|(_, i)| !i.muted && i.length > 0.0)
+                .filter(|(_, i)| t.plays(i) && i.length > 0.0)
                 .filter_map(|(k, i)| {
                     let clip = clips(&i.clip_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = fades[k];
-                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: i.volume_envelope().map(|c| Box::new(daw_core::Curve { points: c.points.iter().map(|p| daw_core::Point { at: (p.at - i.position) * sample_rate, ..*p }).collect() })) })
+                    Some(Region { start: frames(i.position), end: frames(i.end()), offset: frames(i.offset).max(0), gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
             let mut midi = Vec::new();
@@ -1102,13 +1162,13 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let instruments = t.fx.iter().any(|s| !s.bypass && s.instrument.is_some());
             let plays = t.fx.iter().any(|s| !s.bypass && s.plays_notes());
             if plays || t.midi_out.is_some() || has_plugins || sends_midi {
-                for i in t.items.iter().filter(|i| !i.muted && i.length > 0.0) {
+                for i in t.items.iter().filter(|i| t.plays(i) && i.length > 0.0) {
                     let Some(notes) = i.notes() else { continue };
                     if !i.expression().is_empty() {
                         mpe(i, &tempo, &frames, &mut midi);
                     }
                     let clock = i.note_clock(&tempo);
-                    for n in notes.iter().filter(|_| i.expression().is_empty()) {
+                    for n in notes.iter().filter(|n| !n.muted && i.expression().is_empty()) {
                         let start = clock.secs(n.start).max(i.position);
                         let end = clock.secs(n.start + n.length).min(i.end());
                         if end <= start {
@@ -1132,7 +1192,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 let c = t.input.channel as usize;
                 (c, t.input.stereo.then_some(c + 1))
             });
-            let fx = chain(&t.fx, sample_rate, project.tempo.bpm, clips, plugins);
+            let fx = chain(&t.fx, t.pairs() as usize * 2, sample_rate, project.tempo.bpm, clips, plugins);
             let flow = crate::flow::build(&t.fx, &fx);
             let auto = autos(t, &fx);
             let keys = t
@@ -1168,10 +1228,10 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 .collect();
             let vca = leads[slot].iter().filter(|&&j| j < count).map(|&j| {
                 let l = &project.tracks[j];
-                VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]) }
+                VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);
@@ -1187,7 +1247,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
     if midi_sends {
         carry_controllers(&mut nodes);
     }
-    let master_fx = chain(&project.master.fx, sample_rate, project.tempo.bpm, clips, plugins);
+    let master_fx = chain(&project.master.fx, 2, sample_rate, project.tempo.bpm, clips, plugins);
     let master_flow = crate::flow::build(&project.master.fx, &master_fx);
     let mut cells = 0;
     for n in &mut nodes {
@@ -1257,7 +1317,7 @@ mod tests {
         planes[0][2000] = 1.0;
         planes[1][2000] = 1.0;
         let clip = Arc::new(Clip::from_planes("room.wav", 48_000, planes));
-        let stages = chain(std::slice::from_ref(&slot), 48_000.0, 120.0, &|p: &Path| (p == Path::new("room.wav")).then(|| clip.clone()), &mut |_| None);
+        let stages = chain(std::slice::from_ref(&slot), 2, 48_000.0, 120.0, &|p: &Path| (p == Path::new("room.wav")).then(|| clip.clone()), &mut |_, _| None);
         let Some((_, Stage::Builtin(mut fx))) = stages.into_iter().next() else { panic!("a built-in stage") };
         let mut buf = vec![0.0f32; 2 * 4000];
         buf[0] = 1.0;
@@ -1277,7 +1337,7 @@ mod tests {
         let (folder, child, grandchild) = (p.tracks[0].id, p.tracks[1].id, p.tracks[2].id);
         p.track_mut(child).unwrap().parent = Some(folder);
         p.track_mut(grandchild).unwrap().parent = Some(child);
-        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _| None);
         let order: Vec<usize> = g.nodes.iter().map(|n| n.slot).collect();
         assert_eq!(order, vec![2, 1, 0]);
         assert_eq!(g.nodes[0].parent, Some(1));
@@ -1298,12 +1358,12 @@ mod tests {
         p.tracks[0].items.push(keys);
         p.tracks[0].sends.push(TrackSend { signal: SendSignal::Midi, ..TrackSend::new(ids[1]) });
         p.tracks[1].sends.push(TrackSend { signal: SendSignal::Midi, ..TrackSend::new(ids[2]) });
-        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _| None);
         let at = |id: TrackId| g.nodes.iter().find(|n| n.track == id).unwrap();
         let modwheel = |n: &Node| n.controllers.iter().any(|e| e.message == [0xB0, Cc::MOD, 90]);
         assert!(modwheel(at(ids[1])) && modwheel(at(ids[2])), "passed along both sends");
         p.tracks[1].sends[0].signal = SendSignal::Audio;
-        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _| None);
         assert!(!g.nodes.iter().find(|n| n.track == ids[2]).unwrap().controllers.iter().any(|e| e.message[1] == Cc::MOD), "not through an audio send");
     }
 
@@ -1315,14 +1375,14 @@ mod tests {
         t.fx = vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap())];
         daw_core::FxSlot::number(&mut t.fx);
         let fx = t.fx[0].id;
-        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new() };
+        let lane = |target, points| Lane { target, curve: daw_core::Curve::new(points), off: false, items: Vec::new(), normalised: false };
         t.automation = vec![
             lane(Target::Volume, vec![Point::new(0.0, 0.0), Point::new(1.0, -6.0)]),
             lane(Target::Mute, vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(2.0, 1.0)]),
             lane(Target::Param { fx, param: 0 }, vec![Point::new(0.0, -40.0)]),
         ];
         p.tracks.push(t);
-        let mut g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        let mut g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _| None);
         let n = &mut g.nodes[0];
         let centre = mix::pan_gains(0.0)[0];
         assert!((n.gain_at(0.0)[0][0] - centre).abs() < 1e-5);
@@ -1339,13 +1399,13 @@ mod tests {
         let mut p = Project::default();
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
-        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0 };
+        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false };
         let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
         let (notes, expr) = item.expression_mut().unwrap();
         daw_core::expression::set_curve(notes, expr, 1, Expr::Pitch, vec![ExprPoint { at: 0.0, value: 0.0 }, ExprPoint { at: 1.0, value: 12.0 }]).unwrap();
         t.items.push(item);
         p.tracks.push(t);
-        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_| None);
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _| None);
         let midi = &g.nodes[0].midi;
         let ons: Vec<(u8, u8)> = midi.iter().filter(|e| e.message[0] & 0xF0 == 0x90).map(|e| (e.message[0] & 0x0F, e.message[1])).collect();
         assert_eq!(ons.len(), 3);

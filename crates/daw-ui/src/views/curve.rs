@@ -15,8 +15,8 @@ pub enum LaneId {
     Tempo,
     /// A track's automation lane, or the master's with `None`, by its place among its lanes.
     Auto(Owner, usize),
-    /// An item's playing take's volume envelope.
-    Take(TrackId, daw_core::ItemId),
+    /// One of an item's playing take's envelopes.
+    Take(TrackId, daw_core::ItemId, daw_core::TakeEnv),
     /// An automation item's pattern: the track or the master, its lane and the item, by place.
     AutoItem(Owner, usize, usize),
 }
@@ -142,7 +142,7 @@ impl State {
         match lane {
             LaneId::Tempo => Cow::Owned(self.project.tempo.points().collect()),
             LaneId::Auto(id, i) => self.project.lanes(id).and_then(|l| l.get(i)).map_or(Cow::Borrowed(&[][..]), |l| Cow::Borrowed(&l.curve.points[..])),
-            LaneId::Take(id, item) => Cow::Owned(self.project.track(id).and_then(|t| t.items.iter().find(|i| i.id == item)).and_then(|i| i.volume_envelope()).map(|c| c.points).unwrap_or_default()),
+            LaneId::Take(id, item, kind) => Cow::Owned(self.project.track(id).and_then(|t| t.items.iter().find(|i| i.id == item)).and_then(|i| i.envelope(kind)).map(|c| c.points).unwrap_or_default()),
             LaneId::AutoItem(id, i, k) => Cow::Owned(self.auto_item(id, i, k).map(|it| it.pattern.points.iter().map(|p| Point { at: it.position + p.at, ..*p }).collect()).unwrap_or_default()),
         }
     }
@@ -157,10 +157,11 @@ impl State {
                 Spec { min: (lo / 20.0).floor() * 20.0, max: (hi / 20.0).ceil() * 20.0, axis: Axis::Qn, fixed_first: true, color: VIOLET(), toggle: false, rest: None }
             }
             LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _) => self.auto_spec(id, i),
-            LaneId::Take(id, item) => {
+            LaneId::Take(id, item, kind) => {
                 let t = self.project.track(id);
                 let color = t.and_then(|t| t.items.iter().find(|i| i.id == item).map(|i| rgb(i.color.unwrap_or(t.color)))).unwrap_or(VIOLET());
-                Spec { min: daw_core::automation::VOLUME_MIN, max: daw_core::mix::MAX_DB as f64, axis: Axis::Secs, fixed_first: false, color, toggle: false, rest: Some(0.0) }
+                let (min, max, rest) = kind.range();
+                Spec { min, max, axis: Axis::Secs, fixed_first: false, color, toggle: kind == daw_core::TakeEnv::Mute, rest: Some(rest) }
             }
         }
     }
@@ -170,7 +171,7 @@ impl State {
             LaneId::Tempo => {
                 let mut t = self.project.tempo.clone();
                 t.set_points(points);
-                ("Edit tempo", Edit::SetTempo { tempo: Box::new(t), retime: true })
+                ("Edit tempo", self.tempo_edit(t, self.tempo_before()))
             }
             LaneId::Auto(id, i) => {
                 let mut lanes = self.project.lanes(id).map(<[_]>::to_vec).unwrap_or_default();
@@ -179,13 +180,13 @@ impl State {
                 }
                 ("Edit automation", Edit::lanes(id, lanes))
             }
-            LaneId::Take(id, item) => {
+            LaneId::Take(id, item, kind) => {
                 let found = self.project.track(id).and_then(|t| t.items.iter().position(|i| i.id == item).map(|k| (k, t.items[k].clone())));
-                let Some((index, mut it)) = found else { return ("Edit take volume", Edit::Batch(Vec::new())) };
+                let Some((index, mut it)) = found else { return ("Edit take envelope", Edit::Batch(Vec::new())) };
                 let (a, b) = (it.position, it.end());
                 let points = points.into_iter().map(|p| Point { at: p.at.clamp(a, b), ..p }).collect();
-                it.set_volume_envelope(Some(&daw_core::Curve::new(points)));
-                ("Edit take volume", Edit::SetItem { track: id, index, item: Box::new(it) })
+                it.set_envelope(kind, Some(&daw_core::Curve::new(points)));
+                ("Edit take envelope", Edit::SetItem { track: id, index, item: Box::new(it) })
             }
             LaneId::AutoItem(id, i, k) => {
                 let Some(pos) = self.auto_item(id, i, k).map(|it| it.position) else { return ("Edit automation item", Edit::Batch(Vec::new())) };
@@ -660,7 +661,7 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
             Cursor::Crosshair
         }
     });
-    if let LaneId::Take(id, item) = lane
+    if let LaneId::Take(id, item, _) = lane
         && let Some(i) = s.project.track(id).and_then(|t| t.items.iter().find(|i| i.id == item))
     {
         let t = &s.project.tempo;

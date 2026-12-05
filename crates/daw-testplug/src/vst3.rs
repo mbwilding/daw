@@ -49,6 +49,9 @@ unsafe fn read_all(stream: *mut IBStream) -> String {
 
 struct Processor {
     settings: Arc<Settings>,
+    /// Whether its main buses can be made wider than stereo, and their speakers.
+    wide: bool,
+    main: Cell<SpeakerArrangement>,
 }
 
 impl Class for Processor {
@@ -57,6 +60,11 @@ impl Class for Processor {
 
 impl Processor {
     const CID: TUID = uid(0x5A1D0001, 0x44415754, 0x47414E31, 0x00000001);
+    const STEREO_CID: TUID = uid(0x5A1D0001, 0x44415754, 0x47414E31, 0x00000003);
+
+    fn new(wide: bool) -> Processor {
+        Processor { settings: Arc::default(), wide, main: Cell::new(SpeakerArr::kStereo) }
+    }
 }
 
 impl IPluginBaseTrait for Processor {
@@ -99,7 +107,7 @@ impl IComponentTrait for Processor {
         }
         bus.mediaType = media;
         bus.direction = dir;
-        bus.channelCount = 2;
+        bus.channelCount = if index == 0 { self.main.get().count_ones() as i32 } else { 2 };
         copy16(if index == 0 { "Main" } else { "Sidechain" }, &mut bus.name);
         bus.busType = if index == 0 { BusTypes_::kMain as BusType } else { BusTypes_::kAux as BusType };
         bus.flags = if index == 0 { BusInfo_::BusFlags_::kDefaultActive as _ } else { 0 };
@@ -128,13 +136,24 @@ impl IComponentTrait for Processor {
 
 impl IAudioProcessorTrait for Processor {
     unsafe fn setBusArrangements(&self, inputs: *mut SpeakerArrangement, n_in: i32, outputs: *mut SpeakerArrangement, n_out: i32) -> tresult {
-        if n_in >= 1 && n_out >= 1 && unsafe { *inputs == SpeakerArr::kStereo && *outputs == SpeakerArr::kStereo } { kResultTrue } else { kResultFalse }
+        if n_in < 1 || n_out < 1 {
+            return kResultFalse;
+        }
+        let (main, out) = unsafe { (*inputs, *outputs) };
+        let n = main.count_ones() as usize;
+        let side = n_in < 2 || unsafe { *inputs.add(1) } == SpeakerArr::kStereo;
+        let fits = if self.wide { (2..=crate::WIDEST).contains(&n) && n % 2 == 0 } else { main == SpeakerArr::kStereo };
+        if main != out || !side || !fits {
+            return kResultFalse;
+        }
+        self.main.set(main);
+        kResultTrue
     }
     unsafe fn getBusArrangement(&self, dir: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
         if index < 0 || index >= unsafe { self.getBusCount(MediaTypes_::kAudio as MediaType, dir) } {
             return kInvalidArgument;
         }
-        unsafe { *arr = SpeakerArr::kStereo };
+        unsafe { *arr = if index == 0 { self.main.get() } else { SpeakerArr::kStereo } };
         kResultOk
     }
     unsafe fn canProcessSampleSize(&self, size: i32) -> tresult {
@@ -193,7 +212,7 @@ impl IAudioProcessorTrait for Processor {
         let n = d.numSamples as usize;
         unsafe {
             let (i, o) = (&*d.inputs, &*d.outputs);
-            for c in 0..2 {
+            for c in 0..o.numChannels.min(i.numChannels).max(0) as usize {
                 let src = std::slice::from_raw_parts(*i.__field0.channelBuffers32.add(c), n);
                 let dst = std::slice::from_raw_parts_mut(*o.__field0.channelBuffers32.add(c), n);
                 for (d, s) in dst.iter_mut().zip(src) {
@@ -340,24 +359,26 @@ impl IPluginFactoryTrait for Factory {
         kResultOk
     }
     unsafe fn countClasses(&self) -> i32 {
-        2
+        3
     }
     unsafe fn getClassInfo(&self, index: i32, info: *mut PClassInfo) -> tresult {
         let info = unsafe { &mut *info };
-        let (cid, category) = match index {
-            0 => (Processor::CID, "Audio Module Class"),
-            1 => (Controller::CID, "Component Controller Class"),
+        let (cid, category, name) = match index {
+            0 => (Processor::CID, "Audio Module Class", "Test Gain"),
+            1 => (Controller::CID, "Component Controller Class", "Test Gain"),
+            2 => (Processor::STEREO_CID, "Audio Module Class", "Test Gain Stereo"),
             _ => return kInvalidArgument,
         };
         info.cid = cid;
         info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as _;
         copy8(category, &mut info.category);
-        copy8("Test Gain", &mut info.name);
+        copy8(name, &mut info.name);
         kResultOk
     }
     unsafe fn createInstance(&self, cid: FIDString, iid: FIDString, obj: *mut *mut c_void) -> tresult {
         let made: Option<ComPtr<FUnknown>> = match unsafe { *(cid as *const TUID) } {
-            Processor::CID => ComWrapper::new(Processor { settings: Arc::default() }).to_com_ptr(),
+            Processor::CID => ComWrapper::new(Processor::new(true)).to_com_ptr(),
+            Processor::STEREO_CID => ComWrapper::new(Processor::new(false)).to_com_ptr(),
             Controller::CID => ComWrapper::new(Controller { values: [Cell::new(normal(GAIN, 0.0)), Cell::new(0.0)] }).to_com_ptr(),
             _ => None,
         };

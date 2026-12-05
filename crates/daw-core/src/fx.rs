@@ -14,7 +14,7 @@ pub use amp::{AMP_KNOBS, Amp, Cab, Mic, Speaker};
 pub use limiter::{DisplayMode, LimiterMeter, LoudnessScale, LoudnessTime, MeterScale};
 pub use motion::{CHORUS_FAST, CHORUS_VOICES, Chorus, ChorusMode, ChorusVoice, Dimension, FLANGER_TZ_MS, Flanger, LfoShape, PHASER_ENV_OCTAVES, PHASER_STAGES, Phaser, Shifter, Utility, lfo_hz};
 pub use filter::{BAND_PARAMS as FILTER_BAND_PARAMS, COMPACT_FILTERS, FILTER_START as FILTER_FX_START, FILTERS as FILTER_FX_FILTERS, FilterBand, FilterFx, FilterFxShape, FilterMode, FilterRouting, LONGEST_DELAY as FILTER_LONGEST_DELAY, SLOPES as FILTER_SLOPES};
-pub use filter::{band as filter_band, param as filter_param};
+pub use filter::{QUALITIES as FILTER_QUALITIES, band as filter_band, param as filter_param, quality_name as filter_quality_name};
 pub use reverb::{DECAY_BANDS, DECAY_START as REVERB_DECAY_START, DecayBand, DecayShape, LARGEST_ROOM, NitrousMode, POST_BANDS, POST_START as REVERB_POST_START, PostBand, Reverb, ReverbStyle};
 pub use delay::{Delay, EchoFilter, EchoShape, FILTERS as DELAY_FILTERS, FilterStyle, Reading, Routing, TAPS, Tap};
 pub use delay::{FILTER_START as DELAY_FILTER_START, LONGEST as DELAY_LONGEST, TAP_START as DELAY_TAP_START};
@@ -100,6 +100,76 @@ impl Param {
             Unit::Count => format!("{}", value.round() as i64),
         }
     }
+
+    /// A value typed for this parameter, within its range: a number with or without its unit,
+    /// and for a frequency a note name such as `A4` too.
+    pub fn parse(&self, text: &str) -> Option<f32> {
+        let v = self.unit.parse(text)?;
+        v.is_finite().then(|| v.clamp(self.min.min(self.max), self.max.max(self.min)))
+    }
+}
+
+impl Unit {
+    /// A value typed in this unit: a number, or a number followed by a unit it may be written
+    /// in, such as `2.5k` or `1.2 kHz` for a frequency and `1.5 s` for milliseconds.
+    pub fn parse(self, text: &str) -> Option<f32> {
+        let t = text.trim().to_ascii_lowercase();
+        let t = t.as_str();
+        let num = |s: &str| s.trim().parse::<f32>().ok();
+        let scaled = |s: &str, units: &[(&str, f32)]| units.iter().find_map(|(u, k)| s.strip_suffix(u).and_then(num).map(|v| v * k)).or_else(|| num(s));
+        match self {
+            Unit::Hz => note_hz(text).or_else(|| scaled(t, &[("khz", 1000.0), ("hz", 1.0), ("k", 1000.0)])),
+            Unit::Db => scaled(t, &[("db", 1.0)]),
+            Unit::DbTp => scaled(t, &[("dbtp", 1.0), ("db", 1.0)]),
+            Unit::Ms => scaled(t, &[("ms", 1.0), ("s", 1000.0)]),
+            Unit::Secs => scaled(t, &[("ms", 0.001), ("s", 1.0)]),
+            Unit::Percent => num(t.strip_suffix('%').unwrap_or(t)).map(|v| v / 100.0),
+            Unit::Ratio => num(t.strip_suffix(":1").unwrap_or(t)),
+            Unit::Beats => match t.split_once('/') {
+                Some((n, d)) => Some(4.0 * num(n)? / num(d).filter(|d| *d != 0.0)?),
+                None => scaled(t, &[("beats", 1.0), ("beat", 1.0)]),
+            },
+            Unit::Switch => match t {
+                "on" | "yes" | "true" => Some(1.0),
+                "off" | "no" | "false" => Some(0.0),
+                _ => num(t).map(|v| if v >= 0.5 { 1.0 } else { 0.0 }),
+            },
+            Unit::Plain | Unit::Count => num(t),
+        }
+    }
+}
+
+/// The frequency of a note name such as `A4`, `C#3`, `Db3` or `C-1`, with A4 at 440 Hz, and
+/// cents after it such as `A4+12` or `A4-30c`.
+pub fn note_hz(text: &str) -> Option<f32> {
+    const STEPS: [(char, i32); 7] = [('C', 0), ('D', 2), ('E', 4), ('F', 5), ('G', 7), ('A', 9), ('B', 11)];
+    let mut rest = text.trim();
+    let first = rest.chars().next()?;
+    let mut semis = STEPS.iter().find(|(c, _)| *c == first.to_ascii_uppercase())?.1;
+    rest = &rest[first.len_utf8()..];
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '#' | '\u{266F}' => semis += 1,
+            'b' | '\u{266D}' => semis -= 1,
+            _ => break,
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    let sign = usize::from(rest.starts_with('-'));
+    let digits = rest[sign..].bytes().take_while(u8::is_ascii_digit).count();
+    let octave: i32 = rest.get(..sign + digits).filter(|_| digits > 0)?.parse().ok()?;
+    rest = rest[sign + digits..].trim();
+    let cents = if rest.is_empty() {
+        0.0
+    } else {
+        let c = rest.strip_suffix("cents").or_else(|| rest.strip_suffix("ct")).or_else(|| rest.strip_suffix('c')).unwrap_or(rest).trim();
+        if !c.starts_with(['+', '-']) {
+            return None;
+        }
+        c.parse::<f32>().ok()?
+    };
+    let note = (octave + 1) * 12 + semis;
+    Some(440.0 * ((note - 69) as f32 / 12.0 + cents / 1200.0).exp2())
 }
 
 /// Which part of a stereo signal a band works on.
@@ -3316,6 +3386,35 @@ impl Builtin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_values_read_in_their_units_and_frequencies_as_notes() {
+        let hz = |t: &str| note_hz(t).map(|v| (v * 100.0).round() / 100.0);
+        assert_eq!(hz("A4"), Some(440.0));
+        assert_eq!(hz("a3"), Some(220.0));
+        assert_eq!(hz("C4"), Some(261.63));
+        assert_eq!(hz("C#3"), hz("Db3"));
+        assert_eq!(hz("C#3"), Some(138.59));
+        assert_eq!(hz("C-1"), Some(8.18));
+        assert_eq!(hz("A4+1200"), Some(880.0));
+        assert_eq!(hz("A4 -100c"), hz("G#4"));
+        assert_eq!(hz("A4+12"), Some(443.06));
+        assert_eq!([hz("H4"), hz("A"), hz("A4x"), hz("4A")], [None; 4]);
+        let freq = p("Freq", 20.0, 20_000.0, 1000.0, Unit::Hz, true);
+        assert_eq!(freq.parse("A4"), Some(440.0));
+        assert_eq!(freq.parse("2.5k"), Some(2500.0));
+        assert_eq!(freq.parse("1.2 kHz"), Some(1200.0));
+        assert_eq!(freq.parse("300 Hz"), Some(300.0));
+        assert_eq!(freq.parse("C-1"), Some(20.0), "held in range");
+        assert_eq!(freq.parse("loud"), None);
+        assert_eq!(p("Gain", -24.0, 24.0, 0.0, Unit::Db, false).parse("-3.5 dB"), Some(-3.5));
+        assert_eq!(p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false).parse("40%"), Some(0.4));
+        assert_eq!(p("Mix", 0.0, 1.0, 1.0, Unit::Percent, false).parse("40"), Some(0.4));
+        assert_eq!(p("Attack", 0.1, 5000.0, 10.0, Unit::Ms, true).parse("1.5 s"), Some(1500.0));
+        assert_eq!(p("Ratio", 1.0, 20.0, 4.0, Unit::Ratio, false).parse("8:1"), Some(8.0));
+        assert_eq!(p("Time", 0.0625, 8.0, 1.0, Unit::Beats, false).parse("3/16"), Some(0.75));
+        assert_eq!(p("On", 0.0, 1.0, 0.0, Unit::Switch, false).parse("on"), Some(1.0));
+    }
 
     #[test]
     fn delay_times_read_as_note_values() {

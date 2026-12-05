@@ -89,7 +89,7 @@ fn now(s: &State, b: &Builtin) -> Now {
     }
     let at = |c: usize| match b {
         Builtin::Flanger(f) => f.sweep(f.shape.at(c as f32 * f.spread * 0.5), 0.0),
-        Builtin::Phaser(p) => p.sweep_octaves(p.shape.at(c as f32 * p.spread * 0.5), 0.0),
+        Builtin::Phaser(p) => p.sweep_octaves(p.shape.at(c as f32 * p.stereo * 0.5), 0.0),
         _ => 0.0,
     };
     let voices = match b {
@@ -229,7 +229,7 @@ fn lfo_curves(b: &Builtin, n: &Now) -> Vec<(Vec<f32>, Color)> {
             .enumerate()
             .map(|(c, color)| {
                 let reach = PHASER_ENV_OCTAVES;
-                (ts(n.lfo + c as f32 * p.spread * 0.5).map(|t| 0.5 + 0.5 * p.sweep_octaves(p.shape.at(t), n.env) / reach).collect(), color)
+                (ts(n.lfo + c as f32 * p.stereo * 0.5).map(|t| 0.5 + 0.5 * p.sweep_octaves(p.shape.at(t), n.env) / reach).collect(), color)
             })
             .collect(),
         _ => Vec::new(),

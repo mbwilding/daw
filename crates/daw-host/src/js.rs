@@ -212,7 +212,7 @@ impl crate::Driver for Driver {
         Ok(())
     }
 
-    fn activate(&mut self, rate: f64, _max_frames: u32, queue: AudioEnd) -> Result<Box<dyn Audio>> {
+    fn activate(&mut self, rate: f64, _max_frames: u32, channels: usize, queue: AudioEnd) -> Result<Box<dyn Audio>> {
         let mut inst = Instance::new(self.program.clone(), rate);
         for (p, &v) in self.params.iter().zip(&self.values) {
             inst.set_slider(p.id, v);
@@ -240,6 +240,7 @@ impl crate::Driver for Driver {
         let (files, files_rx) = rtrb::RingBuffer::new(FILE_QUEUE);
         self.link = Some(Link { blank, filled, files, asked: None, spare: self.program.has_serialize().then(room) });
         Ok(Box::new(JsAudio {
+            width: crate::audio::width_of(self.program.channels(), channels),
             inst,
             queue,
             transport: daw_jsfx::Transport::default(),
@@ -250,6 +251,11 @@ impl crate::Driver for Driver {
             filled: filled_tx,
             files: files_rx,
         }))
+    }
+
+    fn deactivate(&mut self) {
+        self.idle();
+        self.link = None;
     }
 
     fn latency(&mut self) -> u32 {
@@ -287,6 +293,7 @@ impl Driver {
 }
 
 struct JsAudio {
+    width: usize,
     inst: Instance,
     queue: AudioEnd,
     transport: daw_jsfx::Transport,
@@ -310,8 +317,7 @@ impl Audio for JsAudio {
         for (d, e) in self.midi_in.iter_mut().zip(&events[..n]) {
             *d = MidiEvent { frame: e.frame.min(io.frames as u32), data: e.data };
         }
-        let [l, r] = io.output;
-        self.inst.process(io.input, [l, r], &self.midi_in[..n], &self.transport);
+        self.inst.process_channels(io.input, io.output, &self.midi_in[..n], &self.transport);
         for (id, v) in self.inst.take_changes() {
             self.queue.report(id, v);
         }
@@ -324,6 +330,10 @@ impl Audio for JsAudio {
             self.inst.save_state(&mut buf);
             let _ = self.filled.push(buf);
         }
+    }
+
+    fn width(&self) -> usize {
+        self.width
     }
 
     fn transport(&mut self, t: &Transport) {

@@ -5,6 +5,7 @@ pub mod arrange;
 pub mod amp;
 pub mod audio;
 pub mod ampmodel;
+pub mod modellib;
 pub mod blocks;
 pub mod capturebar;
 pub mod automation;
@@ -57,6 +58,7 @@ pub mod trackio;
 pub mod masterrow;
 pub mod chans;
 pub mod synthmixer;
+pub mod typing;
 
 use crate::app::State;
 use crate::kit::hairline;

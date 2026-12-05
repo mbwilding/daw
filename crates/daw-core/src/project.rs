@@ -331,6 +331,9 @@ pub struct Note {
     /// Names the note for its per-note expression; 0 when it has none.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub id: u32,
+    /// Kept in place but not played.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 /// A controller value at a beat from the start of its source. Controllers 0 to 127 are MIDI
@@ -406,11 +409,80 @@ pub struct Take {
     /// as the item is trimmed, split or moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<crate::Curve>,
+    /// Its pan envelope, from -1 (left) to 1 (right), kept as `volume` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan: Option<crate::Curve>,
+    /// Its mute envelope: muted at 0.5 and above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mute: Option<crate::Curve>,
+    /// Its pitch envelope in semitones, on top of the item's pitch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<crate::Curve>,
+}
+
+/// One of a take's envelopes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TakeEnv {
+    Volume,
+    Pan,
+    Mute,
+    Pitch,
+}
+
+impl TakeEnv {
+    pub const ALL: [TakeEnv; 4] = [TakeEnv::Volume, TakeEnv::Pan, TakeEnv::Mute, TakeEnv::Pitch];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TakeEnv::Volume => "Volume",
+            TakeEnv::Pan => "Pan",
+            TakeEnv::Mute => "Mute",
+            TakeEnv::Pitch => "Pitch",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            TakeEnv::Volume => "volume",
+            TakeEnv::Pan => "pan",
+            TakeEnv::Mute => "mute",
+            TakeEnv::Pitch => "pitch",
+        }
+    }
+
+    /// The values it draws between, and the one a new envelope starts flat at.
+    pub fn range(self) -> (f64, f64, f64) {
+        match self {
+            TakeEnv::Volume => (crate::automation::VOLUME_MIN, crate::mix::MAX_DB as f64, 0.0),
+            TakeEnv::Pan => (-1.0, 1.0, 0.0),
+            TakeEnv::Mute => (0.0, 1.0, 0.0),
+            TakeEnv::Pitch => (-24.0, 24.0, 0.0),
+        }
+    }
+
+    pub fn of(self, take: &Take) -> Option<&crate::Curve> {
+        match self {
+            TakeEnv::Volume => take.volume.as_ref(),
+            TakeEnv::Pan => take.pan.as_ref(),
+            TakeEnv::Mute => take.mute.as_ref(),
+            TakeEnv::Pitch => take.pitch.as_ref(),
+        }
+    }
+
+    pub fn of_mut(self, take: &mut Take) -> &mut Option<crate::Curve> {
+        match self {
+            TakeEnv::Volume => &mut take.volume,
+            TakeEnv::Pan => &mut take.pan,
+            TakeEnv::Mute => &mut take.mute,
+            TakeEnv::Pitch => &mut take.pitch,
+        }
+    }
 }
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new() }, volume: None }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new() }, volume: None, pan: None, mute: None, pitch: None }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -424,7 +496,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: source(path), volume: None }
+        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None }
     }
 }
 
@@ -472,6 +544,12 @@ pub struct Item {
     /// Which of its source's channels it plays, and how.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub channels: ChannelMode,
+    /// Plays its audio source over again to the item's end, rather than stopping where it ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub looped: bool,
+    /// Which of its track's fixed lanes it sits in, when the track has them.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub lane: u16,
 }
 
 /// The media pool's name for channels `a` and `b` of `path`.
@@ -616,10 +694,14 @@ impl Item {
     /// How the audio is stretched, unless it plays as it is or isn't audio.
     pub fn warp(&self) -> Option<crate::Warp> {
         self.audio_path()?;
-        if self.stretch.is_empty() && self.rate == 1.0 && self.pitch == 0.0 {
+        let bend = self.take().and_then(|t| t.pitch.as_ref()).filter(|c| !c.is_empty());
+        if self.stretch.is_empty() && self.rate == 1.0 && self.pitch == 0.0 && bend.is_none() {
             return None;
         }
-        let w = crate::Warp::new(&self.stretch, self.rate, self.pitch, self.preserve_pitch);
+        let mut w = crate::Warp::new(&self.stretch, self.rate, self.pitch, self.preserve_pitch);
+        if let Some(c) = bend {
+            w.bend = crate::Curve { points: c.points.iter().map(|p| crate::Point { at: p.at / self.rate.max(1e-6), ..*p }).collect() };
+        }
         (!w.is_identity()).then_some(w)
     }
 
@@ -727,7 +809,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new() }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0 }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -789,15 +871,36 @@ impl Item {
 
     /// The playing take's volume envelope, with points moved to seconds on the timeline.
     pub fn volume_envelope(&self) -> Option<crate::Curve> {
-        let v = self.take()?.volume.as_ref()?;
-        Some(crate::Curve { points: v.points.iter().map(|p| crate::Point { at: self.position + (p.at - self.offset) / self.rate.max(1e-6), ..*p }).collect() })
+        self.envelope(TakeEnv::Volume)
     }
 
     /// Give the playing take a volume envelope from points on the timeline, or none.
     pub fn set_volume_envelope(&mut self, envelope: Option<&crate::Curve>) {
+        self.set_envelope(TakeEnv::Volume, envelope);
+    }
+
+    /// The playing take's envelope of this kind, with its points on the timeline.
+    pub fn envelope(&self, kind: TakeEnv) -> Option<crate::Curve> {
+        let v = kind.of(self.take()?)?;
+        Some(crate::Curve { points: v.points.iter().map(|p| crate::Point { at: self.position + (p.at - self.offset) / self.rate.max(1e-6), ..*p }).collect() })
+    }
+
+    /// Give the playing take an envelope of this kind from points on the timeline, or none.
+    pub fn set_envelope(&mut self, kind: TakeEnv, envelope: Option<&crate::Curve>) {
         let (position, offset, rate) = (self.position, self.offset, self.rate);
         let Some(take) = self.takes.get_mut(self.active_take) else { return };
-        take.volume = envelope.map(|c| crate::Curve { points: c.points.iter().map(|p| crate::Point { at: offset + (p.at - position) * rate, ..*p }).collect() });
+        *kind.of_mut(take) = envelope.map(|c| crate::Curve { points: c.points.iter().map(|p| crate::Point { at: offset + (p.at - position) * rate, ..*p }).collect() });
+    }
+
+    /// The envelopes its playing take has.
+    pub fn envelopes(&self) -> impl Iterator<Item = TakeEnv> + '_ {
+        TakeEnv::ALL.into_iter().filter(|k| self.take().is_some_and(|t| k.of(t).is_some()))
+    }
+
+    /// How long one pass of a looped item's source lasts along its take, given the source's
+    /// length, or `None` when it doesn't loop.
+    pub fn loop_period(&self, source_secs: f64) -> Option<f64> {
+        self.looped.then(|| self.take_secs(source_secs)).filter(|p| *p > 1e-6)
     }
 
     pub fn take(&self) -> Option<&Take> {
@@ -820,6 +923,31 @@ impl Item {
 
     pub fn end(&self) -> f64 {
         self.position + self.length
+    }
+
+    /// The parts of it outside `a..b`, and the part inside, split where it crosses them.
+    ///
+    /// ```
+    /// let i = daw_core::Item::audio("a.wav", 0.0, 4.0);
+    /// let (outside, inside) = i.cut(1.0, 3.0);
+    /// assert_eq!(outside.iter().map(|o| (o.position, o.length)).collect::<Vec<_>>(), [(0.0, 1.0), (3.0, 1.0)]);
+    /// assert_eq!(inside.map(|m| (m.position, m.length, m.offset)), Some((1.0, 2.0, 1.0)));
+    /// ```
+    pub fn cut(&self, a: f64, b: f64) -> (Vec<Item>, Option<Item>) {
+        if self.end() <= a || self.position >= b {
+            return (vec![self.clone()], None);
+        }
+        let mut outside = Vec::new();
+        let mut rest = self.clone();
+        if let Some((l, r)) = rest.split(a) {
+            outside.push(l);
+            rest = r;
+        }
+        if let Some((l, r)) = rest.split(b) {
+            outside.push(r);
+            rest = l;
+        }
+        (outside, Some(rest))
     }
 
     /// The two halves either side of `at`, if it falls inside. The fade in stays on the left
@@ -1001,6 +1129,92 @@ pub struct Track {
     /// What a tempo change does to its items and automation, or the project's choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timebase: Option<crate::Timebase>,
+    /// Its items sit in fixed lanes, as REAPER 7's, and only the lanes that play are heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_lanes: Option<FixedLanes>,
+}
+
+/// A track's fixed lanes, top first. Each item sits in one by its `lane`; lanes hold takes or
+/// alternatives to comp between, and only those that play are heard.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FixedLanes {
+    pub lanes: Vec<FixedLane>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FixedLane {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub plays: bool,
+}
+
+impl Default for FixedLane {
+    fn default() -> Self {
+        FixedLane { name: String::new(), plays: true }
+    }
+}
+
+/// The most fixed lanes a track has.
+pub const MAX_FIXED_LANES: usize = 64;
+
+impl FixedLanes {
+    /// `n` lanes, every one playing.
+    pub fn new(n: usize) -> Self {
+        FixedLanes { lanes: (0..n.clamp(1, MAX_FIXED_LANES)).map(|_| FixedLane::default()).collect() }
+    }
+
+    pub fn plays(&self, lane: u16) -> bool {
+        self.lanes.get(lane as usize).is_some_and(|l| l.plays)
+    }
+
+    /// Play lane `k` alone.
+    pub fn solo(&mut self, k: usize) {
+        for (j, l) in self.lanes.iter_mut().enumerate() {
+            l.plays = j == k;
+        }
+    }
+
+    /// Lane `k`'s name: its own, or its number.
+    pub fn name(&self, k: usize) -> Cow<'_, str> {
+        match self.lanes.get(k).map(|l| l.name.as_str()).filter(|n| !n.is_empty()) {
+            Some(n) => n.into(),
+            None => (k + 1).to_string().into(),
+        }
+    }
+}
+
+impl Track {
+    /// Whether `item` is heard: it isn't muted, and its lane plays when the track has fixed lanes.
+    pub fn plays(&self, item: &Item) -> bool {
+        !item.muted && self.fixed_lanes.as_ref().is_none_or(|f| f.plays(item.lane))
+    }
+
+    /// Whether two of its items share a lane, as every item does without fixed lanes.
+    fn same_lane(&self, a: &Item, b: &Item) -> bool {
+        self.fixed_lanes.is_none() || a.lane == b.lane
+    }
+
+    /// Its items once the span `a..b` of lane `from` is copied onto lane `to`, over what that
+    /// lane held there: how a comp is made from takes on fixed lanes.
+    pub fn comped(&self, from: u16, to: u16, (a, b): (f64, f64)) -> Vec<Item> {
+        let mut out = Vec::with_capacity(self.items.len() + 2);
+        for i in &self.items {
+            if i.lane == to {
+                out.extend(i.cut(a, b).0);
+                continue;
+            }
+            out.push(i.clone());
+            if i.lane == from
+                && let Some(mut c) = i.cut(a, b).1
+            {
+                c.id = ItemId(0);
+                c.lane = to;
+                out.push(c);
+            }
+        }
+        out
+    }
 }
 
 fn full_spread() -> [f32; 2] {
@@ -1018,7 +1232,7 @@ impl Track {
         let Some(i) = self.items.get(index) else { return (0.0, 0.0) };
         let (mut fi, mut fo) = (i.fade_in, i.fade_out);
         for (k, j) in self.items.iter().enumerate() {
-            if k == index || j.muted || i.muted {
+            if k == index || !self.plays(j) || !self.plays(i) || !self.same_lane(i, j) {
                 continue;
             }
             if j.position < i.position && i.position < j.end() && j.end() < i.end() {
@@ -1035,19 +1249,19 @@ impl Track {
     pub fn fades_all(&self) -> Vec<(f64, f64)> {
         let items = &self.items;
         let mut out: Vec<(f64, f64)> = items.iter().map(|i| (i.fade_in, i.fade_out)).collect();
-        let mut order: Vec<usize> = (0..items.len()).filter(|&k| !items[k].muted).collect();
+        let mut order: Vec<usize> = (0..items.len()).filter(|&k| self.plays(&items[k])).collect();
         order.sort_by(|&a, &b| items[a].position.total_cmp(&items[b].position));
         let mut open: Vec<usize> = Vec::new();
         for (n, &k) in order.iter().enumerate() {
             let i = &items[k];
             open.retain(|&j| i.position < items[j].end());
             for j in open.iter().map(|&j| &items[j]) {
-                if j.position < i.position && j.end() < i.end() {
+                if j.position < i.position && j.end() < i.end() && self.same_lane(i, j) {
                     out[k].0 = out[k].0.max(j.end() - i.position);
                 }
             }
             for j in order[n + 1..].iter().map(|&j| &items[j]).take_while(|j| j.position < i.end()) {
-                if i.position < j.position && i.end() < j.end() {
+                if i.position < j.position && i.end() < j.end() && self.same_lane(i, j) {
                     out[k].1 = out[k].1.max(i.end() - j.position);
                 }
             }
@@ -1071,7 +1285,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -1115,6 +1329,7 @@ impl Track {
             channels: *channels,
             parent_chans: *parent_chans,
             timebase: *timebase,
+            fixed_lanes: fixed_lanes.clone(),
         }
     }
 
@@ -1167,6 +1382,7 @@ impl Track {
             channels: crate::chans::STEREO,
             parent_chans: Default::default(),
             timebase: None,
+            fixed_lanes: None,
         }
     }
 }
@@ -1288,6 +1504,19 @@ pub struct Project {
     /// item chooses for itself.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub timebase: crate::Timebase,
+    /// What later tempo changes keep when an earlier one changes: their beats, or their time.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub tempo_timebase: crate::Anchor,
+    /// What markers keep when the tempo changes, or the project's timebase with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_timebase: Option<crate::Anchor>,
+    /// What regions keep when the tempo changes, or the project's timebase with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_timebase: Option<crate::Anchor>,
+    /// Whether the edit cursor and time selection keep their beats when the tempo changes, or
+    /// as the project's timebase does with `None`. See [`Project::follows_tempo`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_tempo: Option<bool>,
 }
 
 impl Default for Project {
@@ -1310,6 +1539,10 @@ impl Default for Project {
             pan_law: Default::default(),
             solo_cuts_parent: false,
             timebase: Default::default(),
+            tempo_timebase: Default::default(),
+            marker_timebase: None,
+            region_timebase: None,
+            follow_tempo: None,
         }
     }
 }
@@ -1399,8 +1632,30 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase } = self;
-        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id, midi_maps: Vec::new(), groups: groups.clone(), pan_law: *pan_law, solo_cuts_parent: *solo_cuts_parent, timebase: *timebase }
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo } = self;
+        Project {
+            name: name.clone(),
+            tempo: tempo.clone(),
+            tracks,
+            master,
+            regions: regions.clone(),
+            markers: markers.clone(),
+            loop_range: *loop_range,
+            looping: *looping,
+            metronome: *metronome,
+            key: *key,
+            key_snap: *key_snap,
+            next_id: *next_id,
+            midi_maps: Vec::new(),
+            groups: groups.clone(),
+            pan_law: *pan_law,
+            solo_cuts_parent: *solo_cuts_parent,
+            timebase: *timebase,
+            tempo_timebase: *tempo_timebase,
+            marker_timebase: *marker_timebase,
+            region_timebase: *region_timebase,
+            follow_tempo: *follow_tempo,
+        }
     }
 
     pub fn end(&self) -> f64 {
@@ -1492,7 +1747,7 @@ impl Project {
     pub fn picture_at(&self, secs: f64, is_video: impl Fn(&std::path::Path) -> bool) -> Option<(&std::path::Path, f64)> {
         let audible = crate::mix::audible_all(&self.routing());
         self.tracks.iter().zip(audible).filter(|(_, a)| *a).find_map(|(t, _)| {
-            t.items.iter().rev().filter(|i| !i.muted && secs >= i.position && secs < i.end()).find_map(|i| match i.image_path() {
+            t.items.iter().rev().filter(|i| t.plays(i) && secs >= i.position && secs < i.end()).find_map(|i| match i.image_path() {
                 Some(p) => Some((p, 0.0)),
                 None => i.audio_path().filter(|p| is_video(p)).map(|p| (p, i.warp().map_or(i.time_to_take(secs), |w| w.source_at(i.time_to_take(secs))))),
             })

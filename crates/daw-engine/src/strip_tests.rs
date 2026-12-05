@@ -27,7 +27,7 @@ fn near(a: [f32; 2], b: [f32; 2]) -> bool {
 }
 
 fn lane(target: Target, v: f64) -> Lane {
-    Lane { target, curve: daw_core::Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new() }
+    Lane { target, curve: daw_core::Curve::new(vec![Point::new(0.0, v)]), off: false, items: Vec::new(), normalised: false }
 }
 
 #[test]

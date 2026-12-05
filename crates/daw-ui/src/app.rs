@@ -51,6 +51,11 @@ pub struct State {
     /// A capture being recorded and trained, and the one being set up.
     pub capture: Option<crate::capture::Job>,
     pub capture_setup: Option<crate::capture::Setup>,
+    /// The last level check of gear on a loop, and the round trip last timed through it.
+    pub capture_level: Option<daw_dsp::capture::Level>,
+    pub capture_trip: Option<usize>,
+    /// The model library beside an Amp.
+    pub models: crate::views::modellib::Library,
     /// A model or one of its knobs being named, on the amp in a slot.
     pub model_naming: Option<(Option<TrackId>, usize, crate::views::ampmodel::Naming, rune_ui::TextEdit)>,
     pub eq_band: Option<usize>,
@@ -188,6 +193,8 @@ pub struct State {
     pub layout_name: Option<TextEdit>,
     /// Takes typing meant for a field that has gone.
     pub spare_edit: TextEdit,
+    /// The dial a value is being typed into.
+    pub typing: Option<crate::views::typing::Typing>,
     /// The action list, while it's open.
     pub actions: Option<crate::views::actions::Actions>,
     /// The shared session this window is in, hosting or joined.
@@ -297,6 +304,10 @@ pub struct State {
     pub render_queue_running: bool,
     /// A track's render being made to freeze it.
     pub freezing: Option<crate::freeze::Freezing>,
+    /// Picked items being glued: their audio rendering on a thread.
+    pub gluing: Option<crate::glue::Gluing>,
+    /// REAPER sub-projects rendering, by the path of the render they stand for.
+    pub subprojects: std::collections::HashMap<PathBuf, std::sync::mpsc::Receiver<Result<std::sync::Arc<daw_media::Clip>, String>>>,
     pub matching: Option<crate::eqmatch::Matching>,
     pub settings: Settings,
     /// The settings came from the settings file, so saving them won't put defaults over it, as
@@ -327,6 +338,8 @@ pub struct State {
     pinch_hooked: bool,
     shown_theme: Option<daw_core::Theme>,
     gesture: Option<(String, Edit)>,
+    /// The tempo map as last seen, so the edit cursor can follow a change to it.
+    tempo_seen: daw_core::Tempo,
     /// Automation being written from the controls while playing.
     pub autorec: crate::autorec::Recorder,
     last_t: f64,
@@ -357,6 +370,8 @@ pub struct State {
     pub filter_grab: Option<crate::views::filter::FilterGrab>,
     pub filter_rect: Option<[f32; 4]>,
     pub filter_piano: bool,
+    /// How far either side of 0 dB the filter's display shows.
+    pub filter_range: f32,
 }
 
 /// A time selection being dragged out in the arrange view.
@@ -472,6 +487,9 @@ impl State {
             rig_naming: None,
             capture: None,
             capture_setup: None,
+            capture_level: None,
+            capture_trip: None,
+            models: Default::default(),
             model_naming: None,
             eq_band: None,
             eq_range: 18.0,
@@ -554,6 +572,7 @@ impl State {
             frames_checked: 0.0,
             layout_name: None,
             spare_edit: TextEdit::new(""),
+            typing: None,
             actions: None,
             collab: None,
             collab_dialog: None,
@@ -627,6 +646,8 @@ impl State {
             render_queue: Default::default(),
             render_queue_running: false,
             freezing: None,
+            gluing: None,
+            subprojects: std::collections::HashMap::new(),
             matching: None,
             settings: Settings::default(),
             settings_loaded: false,
@@ -648,6 +669,7 @@ impl State {
             pinch_hooked: false,
             shown_theme: None,
             gesture: None,
+            tempo_seen: Default::default(),
             autorec: Default::default(),
             last_t: 0.0,
             lane_seen: 0.0,
@@ -666,6 +688,7 @@ impl State {
             filter_grab: None,
             filter_rect: None,
             filter_piano: false,
+            filter_range: crate::views::filter::RANGE,
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
             s.open_path(&path);
@@ -698,6 +721,44 @@ impl State {
                 None => media.get(p),
             });
         }
+        self.follow_tempo();
+    }
+
+    /// The tempo changed since it was last seen: keep the edit cursor, the play position when
+    /// stopped, and the time selection on their beats, when the project asks for that.
+    fn follow_tempo(&mut self) {
+        if self.project.tempo == self.tempo_seen {
+            return;
+        }
+        let old = std::mem::replace(&mut self.tempo_seen, self.project.tempo.clone());
+        if !self.project.follows_tempo() {
+            return;
+        }
+        let mv = daw_core::timebase::follow(&old, &self.project.tempo);
+        self.selection = self.selection.map(|(a, b)| (mv(a), mv(b)));
+        let at = mv(self.cursor);
+        if self.playing {
+            self.cursor = at;
+        } else {
+            self.seek(at);
+        }
+    }
+
+    /// The tempo map as it was when the tempo gesture under way began, or as it is.
+    pub(crate) fn tempo_before(&self) -> &daw_core::Tempo {
+        match &self.gesture {
+            Some((_, Edit::SetTempo { tempo, .. })) => tempo,
+            _ => &self.project.tempo,
+        }
+    }
+
+    /// Change tempo map `t`, built from `from`, into the edit that sets it: with the tempo map's
+    /// timebase in time, changes the edit didn't touch keep their seconds.
+    pub(crate) fn tempo_edit(&self, mut t: daw_core::Tempo, from: &daw_core::Tempo) -> Edit {
+        if self.project.tempo_timebase == daw_core::Anchor::Time {
+            daw_core::timebase::keep_times(&mut t, from);
+        }
+        Edit::SetTempo { tempo: Box::new(t), retime: true }
     }
 
     pub fn edit(&mut self, label: &str, edit: Edit) {
@@ -712,6 +773,52 @@ impl State {
         self.history.apply(&mut self.project, label, edit)?;
         self.sync();
         Ok(())
+    }
+
+    /// Name the parameters of plugin lanes read from REAPER by their place in the plugin's
+    /// list, once each plugin has loaded and listed them, scaling their values to the
+    /// parameter's range. Returns whether any changed.
+    pub fn resolve_param_lanes(&mut self) -> bool {
+        let waiting = |lanes: &[daw_core::Lane]| lanes.iter().any(|l| l.normalised);
+        let owners: Vec<Option<TrackId>> = self.project.tracks.iter().filter(|t| waiting(&t.automation)).map(|t| Some(t.id)).chain(waiting(&self.project.master.automation).then_some(None)).collect();
+        if owners.is_empty() {
+            return false;
+        }
+        let Some(engine) = self.engine.as_mut() else { return false };
+        let mut edits = Vec::new();
+        for owner in owners {
+            let (fx, lanes) = match owner.and_then(|id| self.project.track(id)) {
+                Some(t) => (&t.fx, &t.automation),
+                None => (&self.project.master.fx, &self.project.master.automation),
+            };
+            let mut changed = lanes.clone();
+            let mut any = false;
+            for l in changed.iter_mut().filter(|l| l.normalised) {
+                let daw_core::Target::Param { fx: slot, param } = l.target else { continue };
+                let Some(r) = fx.iter().find(|s| s.id == slot).and_then(|s| s.plugin.as_ref()) else { continue };
+                let Some(info) = engine.plugin(r.instance).and_then(|p| p.params().get(param as usize)) else { continue };
+                l.target = daw_core::Target::Param { fx: slot, param: info.id };
+                for p in &mut l.curve.points {
+                    p.value = info.min + p.value.clamp(0.0, 1.0) * (info.max - info.min);
+                }
+                l.normalised = false;
+                any = true;
+            }
+            if any {
+                edits.push(match owner {
+                    Some(id) => Edit::SetAutomation { id, lanes: changed },
+                    None => Edit::MasterAutomation { lanes: changed },
+                });
+            }
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        for e in edits {
+            let _ = e.apply(&mut self.project);
+        }
+        self.sync();
+        true
     }
 
     /// Write a control's change into its track's automation, if it's playing in a mode that
@@ -896,8 +1003,8 @@ impl State {
         }
     }
 
-    /// The tempo with the change in force at the edit cursor (or the start) set to `bpm`.
-    pub fn tempo_here(&self, bpm: f64) -> daw_core::Tempo {
+    /// The edit that sets the tempo change in force at the edit cursor (or the start) to `bpm`.
+    pub fn tempo_here(&self, bpm: f64) -> Edit {
         let mut t = self.project.tempo.clone();
         let qn = t.qn_at(self.cursor);
         let mut points: Vec<_> = t.points().collect();
@@ -906,7 +1013,7 @@ impl State {
             p.value = bpm;
         }
         t.set_points(points);
-        t
+        self.tempo_edit(t, &self.project.tempo)
     }
 
     /// Play at `rate` times the speed, kept to Reaper's range and to hundredths.
@@ -939,8 +1046,8 @@ impl State {
         let beat = now.duration_since(first).as_secs_f64() / (n - 1) as f64;
         let bpm = ((60.0 / beat.max(1e-3)) * 100.0).round() / 100.0;
         let depth = *depth;
-        let tempo = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
-        self.edit("Tap tempo", Edit::SetTempo { tempo: Box::new(tempo), retime: true });
+        let edit = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
+        self.edit("Tap tempo", edit);
         self.history.squash(depth, "Tap tempo");
     }
 
@@ -1277,9 +1384,11 @@ impl State {
         self.item_drag = None;
         self.selection = None;
         self.marker_drag = None;
+        self.subprojects.clear();
         self.pending.clear();
         self.playing = false;
         self.cursor = 0.0;
+        self.tempo_seen.clone_from(&self.project.tempo);
         self.sync();
         self.zoom_to_fit();
         self.lives.place_playhead(&self.project, 0.0, self.bars);
@@ -1534,7 +1643,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -1630,6 +1739,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let watched_input = engine.watched_input();
     let watched_output = engine.watched_output();
     let synth_meters = engine.synth_meters();
+    let synth_power = engine.synth_power();
     let flow = engine.flow_levels();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
@@ -1676,8 +1786,9 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         s.lives.set_pulse(&s.project, secs, feed.playing);
     }
     s.lives.apply_output(watched_output, dt);
-    for (m, peaks) in s.lives.syn_meters.iter().zip(synth_meters) {
+    for ((m, rms), (peaks, power)) in s.lives.syn_meters.iter().zip(&s.lives.syn_rms).zip(synth_meters.into_iter().zip(synth_power)) {
         m.apply(peaks, dt);
+        rms.apply_rms(power, peaks, dt);
     }
     s.lives.apply_flow(flow, dt);
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
@@ -1775,6 +1886,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return crate::windows::window_view(s, cx, p);
     }
     theme_for(s, cx);
+    crate::views::typing::mirror(s.typing.as_ref());
     if let Some([w, _]) = cx.layout_size("ruler") {
         s.lives.lane_width.set(w);
     }
@@ -2156,8 +2268,8 @@ pub fn run(options: Options) {
                 crate::demo::items(s);
                 let id = s.project.tracks[2].id;
                 s.item = Some(crate::media::ItemRef { track: id, index: 0 });
-                s.toggle_take_envelope();
-                let lane = crate::views::curve::LaneId::Take(id, s.project.tracks[2].items[0].id);
+                s.toggle_take_envelope(daw_core::TakeEnv::Volume);
+                let lane = crate::views::curve::LaneId::Take(id, s.project.tracks[2].items[0].id, daw_core::TakeEnv::Volume);
                 let pts = s.lane_points(lane);
                 let (a, b) = (pts[0].at, pts[1].at);
                 let mid = (a + b) / 2.0;
@@ -2372,7 +2484,7 @@ pub fn run(options: Options) {
                 let id = s.project.tracks[1].id;
                 s.edit("FX", daw_core::Edit::SetFx { owner: Some(id), fx: vec![daw_core::FxSlot::builtin(daw_core::Builtin::new("Saturation").unwrap())] });
                 let fx = s.project.tracks[1].fx[0].id;
-                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new() };
+                let lane = |target, points| Lane { target, curve: Curve::new(points), off: false, items: Vec::new(), normalised: false };
                 let lanes = vec![
                     lane(Target::Volume, vec![Point::new(0.0, -12.0).shaped(Shape::Slow), Point::new(4.0, 0.0), Point::new(10.0, 0.0).shaped(Shape::FastEnd), Point::new(16.0, -40.0)]),
                     lane(Target::Pan, Vec::new()),
@@ -2970,6 +3082,97 @@ pub fn run(options: Options) {
         ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
     rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
+}
+
+#[cfg(test)]
+mod timebase_tests {
+    use super::*;
+    use crate::views::curve::LaneId;
+    use crate::views::menus::{Cmd, run};
+    use daw_core::{Anchor, Point, Timebase};
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn the_cursor_and_time_selection_keep_their_beats_in_a_beats_project() {
+        let mut s = State::new();
+        s.seek(2.0);
+        s.selection = Some((1.0, 3.0));
+        let faster = |s: &mut State, bpm| {
+            let edit = s.tempo_here(bpm);
+            s.edit("Tempo", edit);
+        };
+        faster(&mut s, 240.0);
+        assert_eq!(s.cursor, 2.0, "a time project leaves them where they were");
+        s.undo();
+
+        run(&mut s, Cmd::ProjectTimebase(Timebase::Beats));
+        assert!(s.project.follows_tempo(), "on by default in a beats project");
+        faster(&mut s, 240.0);
+        assert!(close(s.cursor, 1.0) && s.selection.is_some_and(|(a, b)| close(a, 0.5) && close(b, 1.5)), "{} {:?}", s.cursor, s.selection);
+        s.undo();
+        assert!(close(s.cursor, 2.0), "undoing the tempo brings it back");
+
+        run(&mut s, Cmd::FollowTempo);
+        assert_eq!(s.project.follow_tempo, Some(false));
+        faster(&mut s, 240.0);
+        assert!(close(s.cursor, 2.0), "turned off, it stays");
+        let undo_label = s.history.undo_label().map(str::to_string);
+        assert_eq!(undo_label.as_deref(), Some("Tempo"));
+    }
+
+    #[test]
+    fn a_tempo_map_in_time_keeps_later_points_at_their_seconds_through_a_drag() {
+        let mut s = State::new();
+        let mut t = s.project.tempo.clone();
+        t.changes = vec![Point::new(8.0, 60.0), Point::new(16.0, 90.0)];
+        s.edit("Tempo", Edit::SetTempo { tempo: Box::new(t), retime: false });
+        let secs: Vec<f64> = s.project.tempo.changes.iter().map(|c| s.project.tempo.secs_at(c.at)).collect();
+        run(&mut s, Cmd::TempoTimebase(Anchor::Time));
+        let base = s.lane_points(LaneId::Tempo).into_owned();
+        let start = |bpm: f64| {
+            let mut p = base.clone();
+            p[0].value = bpm;
+            p
+        };
+        s.lane_set(LaneId::Tempo, base.clone(), crate::kit::Gesture::Begin);
+        for bpm in [100.0, 80.0, 60.0] {
+            s.lane_set(LaneId::Tempo, start(bpm), crate::kit::Gesture::Update);
+            let t = &s.project.tempo;
+            for (c, was) in t.changes.iter().zip(&secs) {
+                assert!(close(t.secs_at(c.at), *was), "at {bpm}: {:?}", t.changes);
+            }
+        }
+        s.lane_set(LaneId::Tempo, start(60.0), crate::kit::Gesture::Commit);
+        assert!(close(s.project.tempo.changes[0].at, 4.0));
+        s.undo();
+        assert_eq!(s.project.tempo.changes, [Point::new(8.0, 60.0), Point::new(16.0, 90.0)]);
+
+        run(&mut s, Cmd::TempoTimebase(Anchor::Beats));
+        s.lane_set(LaneId::Tempo, start(60.0), crate::kit::Gesture::Step);
+        assert_eq!(s.project.tempo.changes[0].at, 8.0, "in beats they keep their beats");
+    }
+
+    #[test]
+    fn markers_and_regions_choose_their_timebase_from_the_menus() {
+        let mut s = State::new();
+        for (id, want) in [("marker-timebase-time", Some(Anchor::Time)), ("marker-timebase-beats", Some(Anchor::Beats)), ("marker-timebase-project", None)] {
+            run(&mut s, Cmd::parse(id).unwrap());
+            assert_eq!(s.project.marker_timebase, want);
+        }
+        run(&mut s, Cmd::parse("region-timebase-beats").unwrap());
+        assert_eq!(s.project.region_timebase, Some(Anchor::Beats));
+        run(&mut s, Cmd::parse("tempo-timebase-time").unwrap());
+        assert_eq!(s.project.tempo_timebase, Anchor::Time);
+        s.undo();
+        assert_eq!(s.project.tempo_timebase, Anchor::Beats);
+        let all = crate::views::menus::all(&s);
+        for id in ["tempo-timebase-time", "marker-timebase-project", "region-timebase-time", "follow-tempo", "item-glue"] {
+            assert!(all.iter().any(|(_, i)| i.id() == id), "{id} is in the menus");
+        }
+    }
 }
 
 #[cfg(test)]

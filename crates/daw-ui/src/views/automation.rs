@@ -44,9 +44,9 @@ fn plain_name(target: Target) -> Option<&'static str> {
     })
 }
 
-/// The track's items whose playing take has a volume envelope.
-fn enveloped(t: &Track) -> impl Iterator<Item = &daw_core::Item> {
-    t.items.iter().filter(|i| i.take().is_some_and(|k| k.volume.is_some()))
+/// Each envelope of the track's items' playing takes, with its item.
+fn enveloped(t: &Track) -> impl Iterator<Item = (&daw_core::Item, daw_core::TakeEnv)> {
+    t.items.iter().flat_map(|i| i.envelopes().map(move |k| (i, k)))
 }
 
 /// What a parameter target points at: the effect's name, the parameter's name and range, and
@@ -65,7 +65,8 @@ impl State {
         let slot = t.fx.iter().find(|s| s.id == fx)?;
         if let Some(b) = &slot.builtin {
             let p = *b.params().get(param as usize)?;
-            return Some(ParamInfo { fx: slot.name.clone(), name: p.name.into(), min: p.min as f64, max: p.max as f64, value: b.get(param as usize)? as f64, builtin: Some(p) });
+            let name = super::amp::capture_knob(slot, param as usize).map_or_else(|| p.name.into(), |k| k.name);
+            return Some(ParamInfo { fx: slot.name.clone(), name, min: p.min as f64, max: p.max as f64, value: b.get(param as usize)? as f64, builtin: Some(p) });
         }
         let key = slot.plugin.as_ref()?.instance;
         let p = self.engine.as_ref()?.plugin_ref(key)?;
@@ -134,34 +135,47 @@ impl State {
     }
 
     /// Give the selected item's playing take a flat volume envelope, or take it away.
-    pub fn toggle_take_envelope(&mut self) {
+    /// Give the selected item's playing take an envelope of this kind, or take it away.
+    pub fn toggle_take_envelope(&mut self, kind: daw_core::TakeEnv) {
         let Some(r) = self.item else {
-            self.notice = Some("Select an item for its take's volume envelope".into());
+            self.notice = Some(format!("Select an item for its take's {} envelope", kind.key()));
             return;
         };
         let Some(mut item) = self.item(r).cloned() else { return };
-        if item.take().is_some_and(|k| k.volume.is_some()) {
-            return self.remove_take_envelope(r.track, item.id);
+        if item.envelopes().any(|k| k == kind) {
+            return self.remove_take_envelope(r.track, item.id, kind);
         }
-        let flat = daw_core::Curve::new(vec![daw_core::Point::new(item.position, 0.0), daw_core::Point::new(item.end(), 0.0)]);
-        item.set_volume_envelope(Some(&flat));
+        if item.audio_path().is_none() {
+            self.notice = Some(format!("Only audio takes have a {} envelope", kind.key()));
+            return;
+        }
+        let rest = kind.range().2;
+        let flat = daw_core::Curve::new(vec![daw_core::Point::new(item.position, rest), daw_core::Point::new(item.end(), rest)]);
+        item.set_envelope(kind, Some(&flat));
         let mut steps = vec![Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) }];
         if self.project.track(r.track).is_some_and(|t| !t.show_automation) {
             steps.push(Edit::ShowAutomation { id: r.track, on: true });
         }
-        self.edit("Take volume envelope", Edit::Batch(steps));
+        self.edit(&format!("Take {} envelope", kind.key()), Edit::Batch(steps));
     }
 
-    pub fn remove_take_envelope(&mut self, track: TrackId, item: daw_core::ItemId) {
+    pub fn remove_take_envelope(&mut self, track: TrackId, item: daw_core::ItemId, kind: daw_core::TakeEnv) {
         let Some((index, mut it)) = self.project.track(track).and_then(|t| t.items.iter().position(|i| i.id == item).map(|k| (k, t.items[k].clone()))) else { return };
-        it.set_volume_envelope(None);
+        it.set_envelope(kind, None);
         self.edit("Remove take envelope", Edit::SetItem { track, index, item: Box::new(it) });
     }
 
     /// A lane's value as its target shows it.
     pub fn auto_text(&self, lane: LaneId, v: f64) -> String {
-        if let LaneId::Take(..) = lane {
-            return if v <= daw_core::automation::VOLUME_MIN { "−∞ dB".into() } else { crate::kit::scale::db_unit(v as f32) };
+        if let LaneId::Take(_, _, kind) = lane {
+            return match kind {
+                daw_core::TakeEnv::Volume if v <= daw_core::automation::VOLUME_MIN => "−∞ dB".into(),
+                daw_core::TakeEnv::Volume => crate::kit::scale::db_unit(v as f32),
+                daw_core::TakeEnv::Pan if v.abs() < 0.005 => "Centre".into(),
+                daw_core::TakeEnv::Pan => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
+                daw_core::TakeEnv::Mute => if v >= 0.5 { "Muted" } else { "On" }.into(),
+                daw_core::TakeEnv::Pitch => format!("{v:+.2} st"),
+            };
         }
         let (LaneId::Auto(id, i) | LaneId::AutoItem(id, i, _)) = lane else { return format!("{v:.1}") };
         let Some(lanes) = self.project.lanes(id) else { return String::new() };
@@ -172,10 +186,16 @@ impl State {
             Some(Target::Pan | Target::SendPan { .. }) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
             Some(Target::Mute | Target::SendMute { .. }) => if v >= 0.5 { "Muted" } else { "On" }.into(),
             Some(Target::Width) => format!("{:.0}%", v * 100.0),
-            Some(Target::Param { fx, param }) => match id.and_then(|id| self.project.track(id)).and_then(|t| self.param_info(t, fx, param)) {
-                Some(ParamInfo { builtin: Some(p), .. }) => p.format(v as f32),
-                _ => format!("{v:.3}"),
-            },
+            Some(Target::Param { fx, param }) => {
+                let track = id.and_then(|id| self.project.track(id));
+                if let Some(k) = track.and_then(|t| t.fx.iter().find(|s| s.id == fx)).and_then(|s| super::amp::capture_knob(s, param as usize)) {
+                    return k.text(v as f32);
+                }
+                match track.and_then(|t| self.param_info(t, fx, param)) {
+                    Some(ParamInfo { builtin: Some(p), .. }) => p.format(v as f32),
+                    _ => format!("{v:.3}"),
+                }
+            }
             None => String::new(),
         }
     }
@@ -292,11 +312,11 @@ pub fn rows(s: &State, t: &Track, panel: f32, width: f32) -> Vec<El> {
     }
     let id = t.id;
     let mut out = lanes(s, Some(id), &t.automation, rgb(t.color), panel, width);
-    for item in enveloped(t) {
-        let (iid, name) = (item.id, item.take().map_or(String::new(), |k| k.name.clone()));
-        let head = lane_head(panel, rgb(item.color.unwrap_or(t.color)).alpha(0.9), format!("Take volume · {name}"), TEXT())
-            .child(ghost_button(&format!("take-env-remove-{}-{}", id.0, iid.0), icon::CLOSE, 24.0, "Remove this take envelope").on_press(move |s: &mut State| s.remove_take_envelope(id, iid)));
-        out.push(lane_row(s, format!("take-env-{}-{}", id.0, iid.0), head, LaneId::Take(id, iid), &format!("take-lane-{}-{}", id.0, iid.0), width));
+    for (item, kind) in enveloped(t) {
+        let (iid, name, k) = (item.id, item.take().map_or(String::new(), |k| k.name.clone()), kind.key());
+        let head = lane_head(panel, rgb(item.color.unwrap_or(t.color)).alpha(0.9), format!("Take {k} · {name}"), TEXT())
+            .child(ghost_button(&format!("take-env-remove-{}-{}-{k}", id.0, iid.0), icon::CLOSE, 24.0, "Remove this take envelope").on_press(move |s: &mut State| s.remove_take_envelope(id, iid, kind)));
+        out.push(lane_row(s, format!("take-env-{}-{}-{k}", id.0, iid.0), head, LaneId::Take(id, iid, kind), &format!("take-lane-{}-{}-{k}", id.0, iid.0), width));
     }
     out.push(add_row(Some(id), panel));
     out

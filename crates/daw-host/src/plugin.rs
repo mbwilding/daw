@@ -27,6 +27,11 @@ pub struct Plugin {
     pictured: bool,
     keyed: bool,
     extra_pairs: usize,
+    /// The channels it was last started for and how many its main bus took.
+    channels: usize,
+    width: usize,
+    /// Alive while its processor is, which must be gone before it stops.
+    running: std::sync::Weak<()>,
 }
 
 /// How long an editor gets to draw itself before its picture is taken.
@@ -70,7 +75,7 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0 };
+        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, running: std::sync::Weak::new() };
         p.refresh();
         p
     }
@@ -109,6 +114,12 @@ impl Plugin {
         self.by_id = self.params.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         self.by_name = self.names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
         self.values = self.params.iter().map(|p| self.driver.value(p.id).unwrap_or(p.default)).collect();
+    }
+
+    /// What the plugin shows for a parameter at `value`, when it says.
+    pub fn text_at(&mut self, index: usize, value: f64) -> Option<String> {
+        let id = self.params.get(index)?.id;
+        self.driver.text(id, value).filter(|t| !t.trim().is_empty())
     }
 
     /// A parameter's value as the plugin shows it.
@@ -153,6 +164,12 @@ impl Plugin {
         }
     }
 
+    /// Where a parameter saved under `name` is: by its name, or for `#n`, a name the plugin
+    /// doesn't use, by its id `n`, as values saved from another host by index are named.
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied().or_else(|| self.by_id.get(&name.strip_prefix('#')?.parse().ok()?).copied())
+    }
+
     /// Bring back what the project saved: the plugin's own state first, then any parameter
     /// whose saved value differs from what that state gave, so edits to the file take effect.
     pub fn restore(&mut self, r: &PluginRef) -> Result<()> {
@@ -162,7 +179,7 @@ impl Plugin {
         }
         self.refresh();
         for (name, v) in &r.params.0 {
-            let Some(&i) = self.by_name.get(name) else { continue };
+            let Some(i) = self.index_of(name) else { continue };
             let span = (self.params[i].max - self.params[i].min).abs().max(1e-9);
             if (self.values[i] - v).abs() > span * 1e-5 {
                 self.set(i, *v);
@@ -185,7 +202,7 @@ impl Plugin {
             if known.get(name.as_str()).is_some_and(|k| (k - v).abs() < 1e-9) {
                 continue;
             }
-            if let Some(&i) = self.by_name.get(name) {
+            if let Some(i) = self.index_of(name) {
                 self.automate(i, *v);
             }
         }
@@ -207,21 +224,54 @@ impl Plugin {
         Ok(())
     }
 
-    /// Start processing at a sample rate, for blocks of up to `max_frames`.
-    pub fn activate(&mut self, rate: f64, max_frames: u32) -> Result<Processor> {
+    /// Start processing at a sample rate, for blocks of up to `max_frames`, with a main bus
+    /// as wide as a track of `channels` where the plugin takes it, and narrower, down to
+    /// stereo, where it doesn't. The channels it leaves pass through.
+    pub fn activate(&mut self, rate: f64, max_frames: u32, channels: usize) -> Result<Processor> {
         if self.queue.is_some() {
             return err("the plugin is already running");
         }
+        let channels = channels.clamp(2, crate::MAX_WIDTH);
         let (mut main, audio) = queue::pair();
-        let a = self.driver.activate(rate, max_frames.max(1), audio)?;
+        let a = self.driver.activate(rate, max_frames.max(1), channels, audio)?;
         for (id, v) in self.pending.drain(..) {
             main.send(id, v);
         }
         self.queue = Some(main);
-        let p = Processor::new(a, max_frames.max(1) as usize);
+        let alive = std::sync::Arc::new(());
+        self.running = std::sync::Arc::downgrade(&alive);
+        let p = Processor::new(a, max_frames.max(1) as usize, alive);
         self.keyed = p.keyed();
         self.extra_pairs = p.extra_pairs();
+        (self.channels, self.width) = (channels, p.width());
         Ok(p)
+    }
+
+    /// Stop processing so the plugin can start again, for a track whose channels changed.
+    /// Its processor must have been dropped first.
+    pub fn deactivate(&mut self) -> Result<()> {
+        if self.running() {
+            return err("the plugin's processor is still running");
+        }
+        if self.queue.take().is_some() {
+            self.driver.deactivate();
+        }
+        Ok(())
+    }
+
+    /// Whether its processor is still alive.
+    pub fn running(&self) -> bool {
+        self.running.strong_count() > 0
+    }
+
+    /// The channels the plugin was last started for.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// How many of those channels its main bus took.
+    pub fn width(&self) -> usize {
+        self.width
     }
 
     /// How many stereo output pairs the running plugin has past its main one.

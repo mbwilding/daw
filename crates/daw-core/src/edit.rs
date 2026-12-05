@@ -58,6 +58,19 @@ pub enum Edit {
     ProjectTimebase { timebase: crate::Timebase },
     /// A track's own timebase for its items and automation, or the project's with `None`.
     TrackTimebase { id: TrackId, timebase: Option<crate::Timebase> },
+    /// What later tempo changes keep when an earlier one changes: their beats, or their time.
+    /// Changing the start tempo honours it here; a whole new map is taken as it comes.
+    TempoTimebase { timebase: crate::Anchor },
+    /// What markers keep when the tempo changes, or the project's timebase with `None`.
+    MarkerTimebase { timebase: Option<crate::Anchor> },
+    /// What regions keep when the tempo changes, or the project's timebase with `None`.
+    RegionTimebase { timebase: Option<crate::Anchor> },
+    /// Whether the edit cursor, the stopped play position and the time selection keep their
+    /// beats when the tempo changes, or as the project's timebase does with `None`.
+    FollowTempo { on: Option<bool> },
+    /// Put a track's items in fixed lanes, set which lanes there are and which play, or with
+    /// `None` go back to one lane where every item plays.
+    FixedLanes { id: TrackId, lanes: Option<crate::project::FixedLanes> },
     /// Replace a track's automation lanes.
     SetAutomation { id: TrackId, lanes: Vec<crate::automation::Lane> },
     /// Show or hide a track's automation lanes.
@@ -203,6 +216,11 @@ impl Edit {
             | Edit::SetTempo { .. }
             | Edit::ProjectTimebase { .. }
             | Edit::TrackTimebase { .. }
+            | Edit::TempoTimebase { .. }
+            | Edit::MarkerTimebase { .. }
+            | Edit::RegionTimebase { .. }
+            | Edit::FollowTempo { .. }
+            | Edit::FixedLanes { .. }
             | Edit::SetAutomation { .. }
             | Edit::InsertItem { .. }
             | Edit::RemoveItem { .. }
@@ -878,6 +896,20 @@ impl Edit {
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
                 Edit::TrackTimebase { id, timebase: std::mem::replace(&mut t.timebase, timebase) }
             }
+            Edit::TempoTimebase { timebase } => Edit::TempoTimebase { timebase: std::mem::replace(&mut p.tempo_timebase, timebase) },
+            Edit::MarkerTimebase { timebase } => Edit::MarkerTimebase { timebase: std::mem::replace(&mut p.marker_timebase, timebase) },
+            Edit::RegionTimebase { timebase } => Edit::RegionTimebase { timebase: std::mem::replace(&mut p.region_timebase, timebase) },
+            Edit::FollowTempo { on } => Edit::FollowTempo { on: std::mem::replace(&mut p.follow_tempo, on) },
+            Edit::FixedLanes { id, mut lanes } => {
+                if let Some(f) = lanes.as_mut() {
+                    f.lanes.truncate(crate::project::MAX_FIXED_LANES);
+                    if f.lanes.is_empty() {
+                        *f = crate::project::FixedLanes::new(1);
+                    }
+                }
+                let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
+                Edit::FixedLanes { id, lanes: std::mem::replace(&mut t.fixed_lanes, lanes) }
+            }
             Edit::SetAutomation { id, mut lanes } => {
                 tidy_lanes(&mut lanes);
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
@@ -906,8 +938,12 @@ impl Edit {
             Edit::Tempo { bpm } => {
                 let was = p.tempo.clone();
                 let old = std::mem::replace(&mut p.tempo.bpm, bpm.clamp(MIN_BPM, MAX_BPM));
+                let timed = p.tempo_timebase == crate::Anchor::Time && !p.tempo.changes.is_empty();
+                if timed {
+                    crate::timebase::keep_times(&mut p.tempo, &was);
+                }
                 crate::timebase::retime(p, &was);
-                Edit::Tempo { bpm: old }
+                if timed { Edit::SetTempo { tempo: Box::new(was), retime: true } } else { Edit::Tempo { bpm: old } }
             }
             Edit::InsertItem { track, index, mut item } => {
                 if item.id.0 == 0 {
@@ -1513,7 +1549,7 @@ mod tests {
     fn pooled_copies_share_their_notes() {
         let mut p = with_tracks(2);
         let (a, b) = (p.tracks[0].id, p.tracks[1].id);
-        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100, id: 0 };
+        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100, id: 0, muted: false };
         Edit::InsertItem { track: a, index: 0, item: Box::new(Item::midi(0.0, 2.0, vec![note(60)])) }.apply(&mut p).unwrap();
         Edit::duplicate(&p, a, 0, true).unwrap().apply(&mut p).unwrap();
         Edit::duplicate(&p, a, 0, false).unwrap().apply(&mut p).unwrap();

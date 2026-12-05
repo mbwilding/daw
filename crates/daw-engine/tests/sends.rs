@@ -115,7 +115,7 @@ fn send_automation_moves_its_level_and_mutes_it() {
     p.track_mut(src).unwrap().parent_send = false;
     send(&mut p, src, TrackSend::new(bus));
     let id = p.track(src).unwrap().sends[0].id;
-    let lane = |target, v| Lane { target, curve: daw_core::Curve::new(vec![Point::new(0.0, v), Point::new(1.0, v)]), off: false, items: Vec::new() };
+    let lane = |target, v| Lane { target, curve: daw_core::Curve::new(vec![Point::new(0.0, v), Point::new(1.0, v)]), off: false, items: Vec::new(), normalised: false };
     p.track_mut(src).unwrap().automation = vec![lane(Target::SendVolume { send: id }, -6.0)];
     let got = middle(&p, &clip);
     assert!(near(got, [0.25 * daw_core::mix::db_to_gain(-6.0); 2]), "{got:?}");
@@ -128,7 +128,7 @@ fn a_midi_send_plays_another_tracks_instrument() {
     let clip = dc(0.0, 0.0);
     let mut p = Project { metronome: false, ..Default::default() };
     let keys = track(&mut p, false);
-    p.track_mut(keys).unwrap().items.push(Item::midi(0.0, 1.0, vec![Note { start: 0.0, length: 2.0, pitch: 60, velocity: 110, id: 0 }]));
+    p.track_mut(keys).unwrap().items.push(Item::midi(0.0, 1.0, vec![Note { start: 0.0, length: 2.0, pitch: 60, velocity: 110, id: 0, muted: false }]));
     let synth = track(&mut p, false);
     p.track_mut(synth).unwrap().fx.push(FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
     send(&mut p, keys, TrackSend { signal: SendSignal::Midi, ..TrackSend::new(synth) });

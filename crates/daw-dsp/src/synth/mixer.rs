@@ -300,6 +300,11 @@ mod tests {
         assert!(m[0][0] > 0.05 && m[1] == [0.0; 2] && m[BUS_STRIP + 3] == [0.0; 2], "{m:?}");
         assert!((m[MAIN_NODE][0] - peak(&out)).abs() < 1e-4, "Main reads what comes out");
         assert_eq!(e.take_meters(), [[0.0; 2]; STRIPS], "taking them starts them again");
+        let p = e.take_power();
+        let mean_square = out.iter().step_by(2).map(|s| s * s).sum::<f32>() / (out.len() / 2) as f32;
+        assert!((p[MAIN_NODE][0] - mean_square).abs() < 1e-4 * mean_square.max(1e-3), "Main's RMS reads what comes out: {} {mean_square}", p[MAIN_NODE][0]);
+        assert!(p[0][0] > 0.0 && p[0][0].sqrt() < m[0][0] && p[1] == [0.0; 2], "a sine's RMS sits under its peak: {:?} {:?}", p[0], m[0]);
+        assert_eq!(e.take_power(), [[0.0; 2]; STRIPS], "and taking the squares starts them again");
         s.set(strip_switch(0, MUTE), 1.0);
         e.set_values(&s.values());
         out.fill(0.0);

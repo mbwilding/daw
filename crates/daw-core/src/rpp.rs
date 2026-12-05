@@ -4,8 +4,10 @@
 use crate::automation::{Lane, Mode, Target, VOLUME_MIN};
 use crate::curve::{Curve, Point, Shape};
 use crate::file::FileError;
-use crate::plugin::{Blob, PluginRef};
-use crate::project::{ChannelMode, FadeShape, FxSlot, Item, Marker, PluginFormat, Project, Region, Rgb, SendMode, SendSignal, Source, Take, Track, TrackId, TrackSend, PALETTE};
+use crate::flow::{INPUT, Link};
+use crate::group::{Group, GroupId, Membership, Role, Vca};
+use crate::plugin::{Blob, Params, PluginRef};
+use crate::project::{ChannelMode, FadeShape, FixedLanes, FxSlot, Item, Marker, PluginFormat, Project, Region, Rgb, SendId, SendMode, SendSignal, Source, Take, TakeEnv, Track, TrackId, TrackSend, PALETTE};
 use crate::stretch::{MAX_RATE, MIN_RATE};
 use crate::tempo::{MAX_BPM, MIN_BPM};
 use crate::{Cc, Chans, Note, Signature, StretchMarker, Tempo, TempoMap, Timebase};
@@ -21,6 +23,31 @@ const MAX_DEPTH: usize = 64;
 /// The most times a looped MIDI item's notes repeat, and the most notes the repeats make.
 const MAX_LOOPS: usize = 4096;
 const MAX_NOTES: usize = 1_000_000;
+
+/// The suffix REAPER gives the render of a sub-project it keeps beside it.
+pub const PROXY_SUFFIX: &str = "-PROX";
+
+/// The sub-project a REAPER proxy path stands for, `x.rpp` for `x.rpp-PROX`.
+pub fn proxy_of(path: &Path) -> Option<PathBuf> {
+    let s = path.to_str()?.strip_suffix(PROXY_SUFFIX)?;
+    let rpp = PathBuf::from(s);
+    is_rpp(&rpp).then_some(rpp)
+}
+
+/// The span REAPER renders of a sub-project: from its `=START` marker to its `=END` one, or
+/// from the start to the end of its last item.
+pub fn proxy_span(p: &Project) -> (f64, f64) {
+    let at = |name: &str| p.markers.iter().find(|m| m.name == name).map(|m| m.position);
+    let start = at("=START").unwrap_or(0.0);
+    let end = at("=END").filter(|&e| e > start).unwrap_or_else(|| p.tracks.iter().flat_map(|t| &t.items).map(Item::end).fold(start, f64::max));
+    (start, end)
+}
+
+/// How many fields REAPER's `GROUP_FLAGS` line has, one per thing a group links.
+const GROUP_FIELDS: usize = 25;
+
+/// A track's group flags: for each field, the groups it's set for, groups 33 to 64 above 32.
+type GroupFlags = [u64; GROUP_FIELDS];
 
 pub fn is_rpp(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
@@ -51,7 +78,15 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     let (mut selection, mut loop_points) = (None, None);
     let mut master_fx = true;
     let mut open: Vec<(&str, Region)> = Vec::new();
+    let mut group_names: BTreeMap<usize, String> = BTreeMap::new();
+    let mut disabled = 0u64;
     each_line(proj, |v| match v[0] {
+        "GROUP_NAME" => {
+            if let (Some(k), Some(name)) = (int(v, 1).and_then(|k| usize::try_from(k).ok()), v.get(2)) {
+                group_names.insert(k, name.to_string());
+            }
+        }
+        "GROUPS_DISABLED" => disabled = mask(v, 1) | mask(v, 2) << 32,
         "LOOP" => p.looping = flag(v, 1),
         "SELECTION" => selection = num(v, 1).zip(num(v, 2)),
         "SELECTION2" => loop_points = num(v, 1).zip(num(v, 2)),
@@ -70,13 +105,68 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     if let Some(range) = loop_points.filter(|(a, b)| b > a).or(selection.filter(|(a, b)| b > a)) {
         p.loop_range = range;
     }
+    p.master.automation = lanes(proj, &[("MASTERVOLENV2", Target::Volume, Scale::Gain), ("MASTERVOLENV", Target::Volume, Scale::Gain), ("MASTERPANENV2", Target::Pan, Scale::Flip), ("MASTERPANENV", Target::Pan, Scale::Flip), ("MASTERMUTEENV", Target::Mute, Scale::Unmute)]);
     if let Some(c) = proj.chunk("MASTERFXLIST") {
-        p.master.fx = fx_chain(c, master_fx);
+        let (fx, params) = fx_chain(c, master_fx);
+        p.master.fx = fx;
+        p.master.automation.extend(params);
     }
-    p.master.automation = lanes(proj, &[("MASTERVOLENV2", Target::Volume), ("MASTERVOLENV", Target::Volume), ("MASTERPANENV2", Target::Pan), ("MASTERPANENV", Target::Pan)]);
-    tracks(proj, &cx, &mut p);
+    let flags = tracks(proj, &cx, &mut p);
+    groups(&mut p, &flags, &group_names, disabled);
     p.assign_item_ids();
     Ok(p)
+}
+
+/// A 32 bit mask, however it's written.
+fn mask(v: &[&str], i: usize) -> u64 {
+    int(v, i).map_or(0, |n| n as u32 as u64)
+}
+
+/// REAPER's groups, from the flags each track carries: every group a track is in for anything
+/// becomes one of ours, named as the project names it.
+fn groups(p: &mut Project, flags: &[GroupFlags], names: &BTreeMap<usize, String>, disabled: u64) {
+    let used = flags.iter().flatten().fold(0u64, |a, f| a | f);
+    for g in (0..64).filter(|g| used >> g & 1 != 0) {
+        let id = GroupId(p.alloc_id().0);
+        let name = names.get(&g).filter(|n| !n.trim().is_empty()).cloned().unwrap_or_else(|| format!("Group {}", g + 1));
+        p.groups.push(Group { id, name, color: PALETTE[g % PALETTE.len()], on: disabled >> g & 1 == 0 });
+        for (t, f) in p.tracks.iter_mut().zip(flags) {
+            let m = membership(f, g, id);
+            if !m.is_empty() {
+                t.groups.push(m);
+            }
+        }
+    }
+}
+
+/// How a track takes part in group `g`, from REAPER's fields: lead then follow for volume, pan,
+/// mute, solo, record arm, polarity and automation mode, the reversals, "do not lead when
+/// following", width, the VCA's lead, follow and pre-FX follow, and media editing.
+fn membership(f: &GroupFlags, g: usize, id: GroupId) -> Membership {
+    let bit = |k: usize| f[k] >> g & 1 != 0;
+    let role = |lead: usize| match (bit(lead), bit(lead + 1)) {
+        (true, true) => Some(Role::Both),
+        (true, false) => Some(Role::Lead),
+        (false, true) => Some(Role::Follow),
+        _ => None,
+    };
+    Membership {
+        volume: role(0),
+        pan: role(2),
+        mute: role(4),
+        solo: role(6),
+        arm: role(8),
+        polarity: role(10),
+        auto_mode: role(12),
+        reverse_volume: bit(14),
+        reverse_pan: bit(15),
+        no_lead_when_following: bit(16),
+        reverse_width: bit(17),
+        width: role(18),
+        vca: if bit(20) { Some(Vca::Lead) } else if bit(21) || bit(22) { Some(Vca::Follow) } else { None },
+        vca_pre_fx: bit(22),
+        ..Membership::new(id)
+    }
 }
 
 /// What converting needs to hand: where media is, the tempo to place MIDI by, and whether
@@ -318,22 +408,44 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
     }
 }
 
-/// A send waiting for every track to exist, with what it carries.
+/// A send waiting for every track to exist, with what it carries and its envelopes.
 struct Recv {
     from: usize,
     to: usize,
     send: TrackSend,
     audio: bool,
     midi: bool,
+    lanes: Vec<(SendEnv, Curve, bool)>,
 }
 
-fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) {
+/// Which of a send's controls an envelope moves.
+#[derive(Clone, Copy)]
+enum SendEnv {
+    Volume,
+    Pan,
+    Mute,
+}
+
+impl SendEnv {
+    fn target(self, send: SendId) -> Target {
+        match self {
+            SendEnv::Volume => Target::SendVolume { send },
+            SendEnv::Pan => Target::SendPan { send },
+            SendEnv::Mute => Target::SendMute { send },
+        }
+    }
+}
+
+/// Each track, and the group flags each carries.
+fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) -> Vec<GroupFlags> {
     let mut folders: Vec<TrackId> = Vec::new();
     let mut recvs = Vec::new();
+    let mut flags = Vec::new();
     for (k, c) in proj.chunks("TRACK").enumerate() {
         let mut t = p.new_track();
         t.parent = folders.last().copied();
-        let (bus, close) = track(c, &mut t, cx, k, &mut recvs);
+        let (bus, close, f) = track(c, &mut t, cx, k, &mut recvs);
+        flags.push(f);
         match bus {
             1 => folders.push(t.id),
             2 => {
@@ -350,6 +462,7 @@ fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) {
             continue;
         }
         let to = p.tracks[r.to].id;
+        let id = SendId(p.alloc_id().0);
         let Some(src) = p.tracks.get_mut(r.from) else { continue };
         let midi_items = src.items.iter().any(|i| i.notes().is_some());
         let signal = match (r.audio, r.midi) {
@@ -358,16 +471,59 @@ fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) {
             (false, true) => SendSignal::Midi,
             (false, false) => continue,
         };
-        src.sends.push(TrackSend { to, signal, ..r.send });
+        src.sends.push(TrackSend { to, signal, id, ..r.send });
+        for (kind, curve, off) in r.lanes {
+            src.automation.push(Lane { curve, off, ..Lane::new(kind.target(id)) });
+        }
     }
+    flags
 }
 
-/// Fill `t` from its chunk. Returns its folder state: 1 starts a folder, 2 ends as many as the
-/// second number says.
-fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>) -> (i64, i64) {
+/// Fill `t` from its chunk. Returns its folder state (1 starts a folder, 2 ends as many as the
+/// second number says) and its group flags.
+fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>) -> (i64, i64, GroupFlags) {
     let mut bus = (0, 0);
     let mut fx_on = true;
+    let mut flags = [0u64; GROUP_FIELDS];
+    let (mut fixed, mut lane_count, mut solo, mut lane_names) = (false, 0usize, None::<Vec<u64>>, Vec::new());
+    let mut open = false;
+    for n in &c.nodes {
+        match n {
+            Node::Line(l) if l.starts_with("AUXRECV") => {
+                let v: Vec<&str> = tokens(l).collect();
+                open = match recv_line(&v, index) {
+                    Some(r) => {
+                        recvs.push(r);
+                        true
+                    }
+                    None => false,
+                };
+            }
+            Node::Chunk(e) => {
+                let kind = match e.name() {
+                    "AUXVOLENV" => (SendEnv::Volume, Scale::Gain),
+                    "AUXPANENV" => (SendEnv::Pan, Scale::Flip),
+                    "AUXMUTEENV" => (SendEnv::Mute, Scale::Unmute),
+                    _ => continue,
+                };
+                if let (true, Some(r), Some((curve, off))) = (open, recvs.last_mut(), envelope(e, kind.1)) {
+                    r.lanes.push((kind.0, curve, off));
+                }
+            }
+            _ => {}
+        }
+    }
     each_line(c, |v| match v[0] {
+        "GROUP_FLAGS" | "GROUP_FLAGS_HIGH" => {
+            let shift = if v[0] == "GROUP_FLAGS" { 0 } else { 32 };
+            for (k, f) in flags.iter_mut().enumerate() {
+                *f |= mask(v, k + 1) << shift;
+            }
+        }
+        "FREEMODE" => fixed = int(v, 1) == Some(2),
+        "ITEMLANES" => lane_count = int(v, 1).unwrap_or(0).clamp(0, crate::project::MAX_FIXED_LANES as i64) as usize,
+        "LANESOLO" => solo = Some((1..v.len()).map(|i| mask(v, i)).collect()),
+        "LANENAME" => lane_names = v[1..].iter().map(|n| n.to_string()).collect(),
         "NAME" => {
             if let Some(n) = v.get(1).filter(|n| !n.trim().is_empty()) {
                 t.name = n.to_string();
@@ -412,23 +568,35 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>)
             t.hide_in_mixer = num(v, 1) == Some(0.0);
             t.hide_in_arrange = num(v, 4) == Some(0.0);
         }
-        "AUXRECV" => {
-            if let Some(r) = recv(v, index) {
-                recvs.push(r);
-            }
-        }
         _ => {}
     });
+    t.automation = lanes(c, &[("VOLENV2", Target::Volume, Scale::Gain), ("PANENV2", Target::Pan, Scale::Flip), ("WIDTHENV2", Target::Width, Scale::Plain), ("MUTEENV", Target::Mute, Scale::Unmute)]);
     if let Some(fx) = c.chunk("FXCHAIN") {
-        t.fx = fx_chain(fx, fx_on);
+        let (slots, params) = fx_chain(fx, fx_on);
+        t.fx = slots;
+        t.automation.extend(params);
     }
     t.items = c.chunks("ITEM").filter_map(|i| item(i, cx)).collect();
-    t.automation = lanes(c, &[("VOLENV2", Target::Volume), ("PANENV2", Target::Pan)]);
-    bus
+    if fixed {
+        let count = t.items.iter().map(|i| i.lane as usize + 1).max().unwrap_or(1).max(lane_count).max(1);
+        let mut lanes = FixedLanes::new(count);
+        for (k, l) in lanes.lanes.iter_mut().enumerate() {
+            l.name = lane_names.get(k).filter(|n| **n != (k + 1).to_string()).cloned().unwrap_or_default();
+            if let Some(words) = &solo {
+                l.plays = words.get(k / 32).is_some_and(|w| w >> (k % 32) & 1 != 0);
+            }
+        }
+        t.fixed_lanes = Some(lanes);
+    } else {
+        for i in &mut t.items {
+            i.lane = 0;
+        }
+    }
+    (bus.0, bus.1, flags)
 }
 
 /// An `AUXRECV` line: the track it comes from, how and how loud, and which channels.
-fn recv(v: &[&str], to: usize) -> Option<Recv> {
+fn recv_line(v: &[&str], to: usize) -> Option<Recv> {
     let from = usize::try_from(int(v, 1)?).ok()?;
     let mode = match int(v, 2) {
         Some(1) => SendMode::PreFx,
@@ -448,73 +616,197 @@ fn recv(v: &[&str], to: usize) -> Option<Recv> {
         chans: Chans { from: if src >= 0 { pair(src) } else { 0 }, to: pair(dst) },
         ..TrackSend::new(TrackId(0))
     };
-    Some(Recv { from, to, send, audio: src >= 0, midi: int(v, 11).is_none_or(|m| m & 31 != 31) })
+    Some(Recv { from, to, send, audio: src >= 0, midi: int(v, 11).is_none_or(|m| m & 31 != 31), lanes: Vec::new() })
 }
 
 /// The first of each envelope chunk named in `kinds` that has points, as a lane.
-fn lanes(c: &Chunk, kinds: &[(&str, Target)]) -> Vec<Lane> {
+fn lanes(c: &Chunk, kinds: &[(&str, Target, Scale)]) -> Vec<Lane> {
     let mut out: Vec<Lane> = Vec::new();
-    for &(name, target) in kinds {
+    for &(name, target, scale) in kinds {
         if out.iter().any(|l| l.target == target) {
             continue;
         }
-        if let Some(lane) = c.chunk(name).and_then(|e| lane(e, target)) {
-            out.push(lane);
+        if let Some((curve, off)) = c.chunk(name).and_then(|e| envelope(e, scale)) {
+            out.push(Lane { curve, off, ..Lane::new(target) });
         }
     }
     out
 }
 
-/// A volume or pan envelope as a lane. Volume is read as gain; one in fader scaling is left
-/// out, not knowing REAPER's fader curve. Pan is upside down in REAPER: 1 is left.
-fn lane(c: &Chunk, target: Target) -> Option<Lane> {
-    let mut lane = Lane::new(target);
-    let mut fader = false;
-    let mut points = Vec::new();
+/// How an envelope's stored values become a lane's.
+#[derive(Clone, Copy, PartialEq)]
+enum Scale {
+    /// Linear gain, to dB.
+    Gain,
+    /// Upside down: REAPER's pans have 1 at the left.
+    Flip,
+    /// REAPER's mute envelopes are 1 where it plays and 0 where it's muted.
+    Unmute,
+    Plain,
+}
+
+/// The points put between two of a volume envelope's, so a lane moving in dB follows REAPER's
+/// line, which moves in gain or along its fader.
+const GAIN_STEPS: usize = 8;
+
+/// REAPER's fader: gain is `FADER_K * x * (1 + x)` where `x` is the cube of the fader's place
+/// from 0 to 1, so the top is +12 dB and unity sits at 716.2 of 1000.
+const FADER_K: f64 = 1.990_535_852_767_486;
+
+/// The gain at a place on REAPER's fader, from 0 to 1000.
+fn fader_gain(pos: f64) -> f64 {
+    let x = (pos.max(0.0) / 1000.0).powi(3);
+    FADER_K * x * (1.0 + x)
+}
+
+/// Where on REAPER's fader a gain sits, from 0 to 1000.
+fn fader_pos(gain: f64) -> f64 {
+    let x = ((1.0 + 4.0 * gain.max(0.0) / FADER_K).sqrt() - 1.0) / 2.0;
+    1000.0 * x.cbrt()
+}
+
+/// An envelope chunk's points as a lane's line, and whether it's off.
+fn envelope(c: &Chunk, scale: Scale) -> Option<(Curve, bool)> {
+    let (mut off, mut fader) = (false, false);
+    let mut raw = Vec::new();
     each_line(c, |v| match v[0] {
-        "ACT" => lane.off = !flag(v, 1),
+        "ACT" => off = !flag(v, 1),
         "VOLTYPE" => fader = int(v, 1) == Some(1),
         "PT" => {
             if let (Some(at), Some(value)) = (num(v, 1), num(v, 2)) {
-                let value = match target {
-                    Target::Volume => (db(value) as f64).max(VOLUME_MIN),
-                    _ => (-value).clamp(-1.0, 1.0),
-                };
-                points.push(Point { at, value, shape: shape(num(v, 3)), tension: num(v, 7).unwrap_or(0.0).clamp(-1.0, 1.0) });
+                raw.push(Point { at, value, shape: shape(num(v, 3)), tension: num(v, 7).unwrap_or(0.0).clamp(-1.0, 1.0) });
             }
         }
         _ => {}
     });
-    if points.is_empty() || (fader && target == Target::Volume) {
+    if raw.is_empty() {
         return None;
     }
-    lane.curve = Curve::new(points);
-    Some(lane)
+    raw.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let points = match scale {
+        Scale::Gain => gain_points(&raw, fader),
+        Scale::Flip => raw.iter().map(|p| Point { value: (-p.value).clamp(-1.0, 1.0), ..*p }).collect(),
+        Scale::Unmute => raw.iter().map(|p| Point { value: if p.value >= 0.5 { 0.0 } else { 1.0 }, ..*p }).collect(),
+        Scale::Plain => raw,
+    };
+    Some((Curve::new(points), off))
 }
 
-/// A chain's plugins in order, each bypassed as the `BYPASS` line before it says, and all of
-/// them when the chain is off.
-fn fx_chain(c: &Chunk, on: bool) -> Vec<FxSlot> {
-    let mut out = Vec::new();
-    let mut bypass = false;
-    for n in &c.nodes {
-        match n {
-            Node::Line(l) => {
-                let v: Vec<&str> = tokens(l).take(3).collect();
-                if v.first() == Some(&"BYPASS") {
-                    bypass = flag(&v, 1) || flag(&v, 2);
+/// A volume envelope's gains as dB, with points between any two that change, following how
+/// REAPER moves between them: along its fader when `fader`, otherwise in gain.
+fn gain_points(raw: &[Point], fader: bool) -> Vec<Point> {
+    let place = |g: f64| if fader { fader_pos(g.abs()) } else { g.abs() };
+    let gain = |x: f64| if fader { fader_gain(x) } else { x };
+    let to_db = |g: f64| (db(g) as f64).max(VOLUME_MIN);
+    let mut out = Vec::with_capacity(raw.len());
+    for (k, p) in raw.iter().enumerate() {
+        let next = raw.get(k + 1).filter(|n| p.shape != Shape::Square && n.at > p.at && (n.value - p.value).abs() > 1e-9);
+        match next {
+            None => out.push(Point { value: to_db(p.value), ..*p }),
+            Some(n) => {
+                out.push(Point::new(p.at, to_db(p.value)));
+                let (a, b) = (place(p.value), place(n.value));
+                for s in 1..GAIN_STEPS {
+                    let u = s as f64 / GAIN_STEPS as f64;
+                    out.push(Point::new(p.at + (n.at - p.at) * u, to_db(gain(a + (b - a) * p.shape.ease(p.tension, u)))));
                 }
-            }
-            Node::Chunk(p) => {
-                if let Some(mut slot) = plugin(p) {
-                    slot.bypass = bypass || !on;
-                    out.push(slot);
-                }
-                bypass = false;
             }
         }
     }
     out
+}
+
+/// A chain's plugins in order, each bypassed as the `BYPASS` line before it says, and all of
+/// them when the chain is off, with the lanes of their parameter envelopes. Effects REAPER runs
+/// in parallel, and those in containers, become one chain whose slots hear each other as
+/// REAPER routes them.
+fn fx_chain(c: &Chunk, on: bool) -> (Vec<FxSlot>, Vec<Lane>) {
+    let mut slots = Vec::new();
+    let mut lanes = Vec::new();
+    chain_into(c, on, vec![INPUT], &mut slots, &mut lanes, 0);
+    let plain = slots.iter().enumerate().all(|(k, s)| matches!(s.inputs[..], [Link { from, .. }] if from == if k == 0 { INPUT } else { slots[k - 1].id }));
+    if plain {
+        for s in &mut slots {
+            s.inputs.clear();
+        }
+    }
+    (slots, lanes)
+}
+
+/// Read the effects of `c`, a chain or a container, onto `slots`, hearing `input` (slots by id,
+/// [`INPUT`] for the chain's own), and return what its end plays: the slots summed there. Each
+/// effect hears what the one before it plays, unless REAPER's `PARALLEL` line before it puts
+/// it beside that one, hearing what it hears and adding to what it plays.
+fn chain_into(c: &Chunk, on: bool, input: Vec<u32>, slots: &mut Vec<FxSlot>, lanes: &mut Vec<Lane>, depth: usize) -> Vec<u32> {
+    let (mut bypass, mut parallel) = (false, false);
+    let (mut heard, mut sum) = (input, Vec::<u32>::new());
+    let mut first = true;
+    let mut last: Option<usize> = None;
+    for n in &c.nodes {
+        match n {
+            Node::Line(l) => {
+                let v: Vec<&str> = tokens(l).take(3).collect();
+                match v.first() {
+                    Some(&"BYPASS") => bypass = flag(&v, 1) || flag(&v, 2),
+                    Some(&"PARALLEL") => parallel = flag(&v, 1),
+                    _ => {}
+                }
+            }
+            Node::Chunk(x) if x.name() == "PARMENV" => {
+                if let Some(lane) = last.and_then(|k| param_lane(x, &slots[k])) {
+                    lanes.push(lane);
+                }
+            }
+            Node::Chunk(x) if matches!(x.name(), "IN_PINS" | "OUT_PINS") => {}
+            Node::Chunk(x) => {
+                if !first && !parallel {
+                    heard = std::mem::take(&mut sum);
+                    if heard.is_empty() {
+                        heard = vec![INPUT];
+                    }
+                }
+                first = false;
+                last = None;
+                let plays = if x.name() == "CONTAINER" {
+                    if depth < MAX_DEPTH {
+                        chain_into(x, on && !bypass, heard.clone(), slots, lanes, depth + 1)
+                    } else {
+                        heard.clone()
+                    }
+                } else if let Some(mut slot) = plugin(x) {
+                    slot.bypass = bypass || !on;
+                    slot.id = slots.len() as u32 + 1;
+                    slot.inputs = heard.iter().map(|&from| Link { from, gain_db: 0.0 }).collect();
+                    last = Some(slots.len());
+                    let id = slot.id;
+                    slots.push(slot);
+                    vec![id]
+                } else if parallel {
+                    Vec::new()
+                } else {
+                    heard.clone()
+                };
+                for id in plays {
+                    if !sum.contains(&id) {
+                        sum.push(id);
+                    }
+                }
+                bypass = false;
+                parallel = false;
+            }
+        }
+    }
+    if sum.is_empty() { heard } else { sum }
+}
+
+/// A `PARMENV` envelope of a plugin as a lane. REAPER names the parameter by its place in the
+/// plugin's list, with values from 0 to 1: for a VST2 plugin that's its id and its value, and
+/// for the others the lane waits for the plugin to load to name them.
+fn param_lane(c: &Chunk, slot: &FxSlot) -> Option<Lane> {
+    slot.plugin.as_ref()?;
+    let index: u32 = c.arg(0)?.split(':').next()?.parse().ok()?;
+    let (curve, off) = envelope(c, Scale::Plain)?;
+    Some(Lane { curve, off, normalised: slot.format != PluginFormat::Vst2, ..Lane::new(Target::Param { fx: slot.id, param: index }) })
 }
 
 /// A VST, VST3, CLAP, AU or JS plugin, found by its id as the scanner records it, with its
@@ -537,6 +829,7 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
     };
     let (name, vendor) = name_vendor(rest.trim());
     let mut state = BTreeMap::new();
+    let mut params = Params::default();
     let mut put = |key: &str, bytes: &[u8]| {
         if !bytes.is_empty() {
             state.insert(key.to_string(), Blob::from_bytes(bytes));
@@ -544,7 +837,7 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
     };
     let id = match format {
         PluginFormat::Vst3 => {
-            if let Some((body, _)) = decode(c).as_deref().and_then(unwrap_vst) {
+            if let Some((body, _)) = decode(c).as_deref().and_then(|d| unwrap_vst(d, true)) {
                 let (processor, controller) = split_vst3(body);
                 put("processor", processor);
                 put("controller", controller);
@@ -552,8 +845,10 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
             c.head.iter().skip(2).find_map(|a| a.split_once('{')).map(|(_, h)| h.trim_end_matches('}').to_ascii_uppercase()).unwrap_or_default()
         }
         PluginFormat::Vst2 => {
-            if let Some((body, true)) = decode(c).as_deref().and_then(unwrap_vst) {
-                put("chunk", body);
+            match decode(c).as_deref().and_then(|d| unwrap_vst(d, true)) {
+                Some((body, true)) => put("chunk", body),
+                Some((body, false)) => params = vst2_params(body),
+                None => {}
             }
             let number = |a: &str| a.split(['<', '{']).next().and_then(|n| n.parse::<i64>().ok());
             let uid = c.arg(4).and_then(number).or_else(|| c.head.iter().skip(2).filter(|a| a.contains('<')).find_map(|a| number(a)));
@@ -566,15 +861,20 @@ fn plugin(c: &Chunk) -> Option<FxSlot> {
             c.arg(1).unwrap_or_default().to_string()
         }
         _ => {
-            if let Some((body, _)) = decode(c).as_deref().and_then(unwrap_vst) {
+            if let Some((body, _)) = decode(c).as_deref().and_then(|d| unwrap_vst(d, false)) {
                 put("class-info", body);
             }
-            c.arg(1).unwrap_or_default().to_string()
+            let code = |i: usize| c.arg(i).and_then(|n| n.parse::<i64>().ok()).filter(|&n| n > 0).map(|n| String::from_utf8_lossy(&(n as u32).to_be_bytes()).into_owned());
+            match (code(3), code(4), code(5)) {
+                (Some(kind), Some(sub), Some(maker)) => format!("{kind}:{sub}:{maker}"),
+                _ => c.arg(1).unwrap_or_default().to_string(),
+            }
         }
     };
     let mut r = PluginRef::new(id, vendor, None);
     r.instrument = instrument;
     r.state = state;
+    r.params = params;
     Some(FxSlot::plugin(name, format, r))
 }
 
@@ -604,6 +904,17 @@ fn js(c: &Chunk) -> Option<FxSlot> {
     }
     let name = path.rsplit('/').next().unwrap_or(&path).to_string();
     Some(FxSlot::plugin(name, PluginFormat::Js, r))
+}
+
+/// The marker REAPER puts before a VST2 plugin's parameter values when it saves them in place
+/// of a chunk.
+const PARAM_MARKER: [u8; 8] = [0xEF, 0xBE, 0xAD, 0xDE, 0x0D, 0xF0, 0xAD, 0xDE];
+
+/// A VST2 plugin's parameter values as REAPER saves them: the marker, then one value from 0 to
+/// 1 per parameter in order. They're named by index, which the host matches to the plugin's ids.
+fn vst2_params(body: &[u8]) -> Params {
+    let Some(values) = body.strip_prefix(&PARAM_MARKER[..]) else { return Params::default() };
+    Params(values.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).enumerate().filter(|(_, v)| v.is_finite()).map(|(k, v)| (format!("#{k}"), v as f64)).collect())
 }
 
 /// A plugin's name and vendor from REAPER's "Name (Vendor)", leaving off a channel count after.
@@ -657,12 +968,13 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
-/// The plugin's own bytes inside REAPER's wrapping of a VST or VST3: its id, a magic number,
-/// the pin maps, the size, then the bytes. True when they're its saved chunk; false when they're
-/// its parameter values, which can't be matched to names without it.
-fn unwrap_vst(data: &[u8]) -> Option<(&[u8], bool)> {
+/// The plugin's own bytes inside REAPER's wrapping of a VST, VST3 or AU: an id and a magic
+/// number (for an AU, 1001 and 0, so only a VST's is checked), the pin maps, the size, a flag,
+/// then the bytes. True when the flag says they're its saved chunk; false when they're its
+/// parameter values.
+fn unwrap_vst(data: &[u8], vst: bool) -> Option<(&[u8], bool)> {
     let magic = u32_at(data, 4)?;
-    if magic != 0xFEED_5EEE && magic != 0xFEED_5EEF {
+    if vst && magic != 0xFEED_5EEE && magic != 0xFEED_5EEF {
         return None;
     }
     let ins = u32_at(data, 8)? as usize;
@@ -670,9 +982,10 @@ fn unwrap_vst(data: &[u8]) -> Option<(&[u8], bool)> {
     let outs = u32_at(data, at)? as usize;
     let at = at.checked_add(4)?.checked_add(outs.checked_mul(8)?)?;
     let size = u32_at(data, at)? as usize;
+    let chunk = u32_at(data, at.checked_add(4)?)? != 0;
     let start = at.checked_add(12)?;
     let body = data.get(start..)?;
-    Some((&body[..size.min(body.len())], magic == 0xFEED_5EEE))
+    Some((&body[..size.min(body.len())], chunk))
 }
 
 /// A VST3's processor and controller state. REAPER writes the processor's size, a 1, its
@@ -720,12 +1033,25 @@ struct TakeInfo {
     stretch: Vec<(f64, f64)>,
     selected: bool,
     color: Option<Rgb>,
+    /// Its envelopes, by seconds from the item's start at its own rate.
+    envelopes: Vec<(TakeEnv, Curve)>,
 }
 
 impl TakeInfo {
     fn new(selected: bool) -> Self {
-        TakeInfo { name: None, source: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None }
+        TakeInfo { name: None, source: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new() }
     }
+}
+
+/// A take envelope chunk's kind and how its values read.
+fn take_envelope(name: &str) -> Option<(TakeEnv, Scale)> {
+    Some(match name {
+        "VOLENV" => (TakeEnv::Volume, Scale::Gain),
+        "PANENV" => (TakeEnv::Pan, Scale::Flip),
+        "MUTEENV" => (TakeEnv::Mute, Scale::Unmute),
+        "PITCHENV" => (TakeEnv::Pitch, Scale::Plain),
+        _ => return None,
+    })
 }
 
 fn fade(v: &[&str]) -> (f64, FadeShape) {
@@ -752,14 +1078,18 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     let mut takes = vec![TakeInfo::new(false)];
     let (mut position, mut length, mut looped, mut muted, mut gain) = (0.0, 0.0, false, false, 1.0);
     let (mut fade_in, mut fade_out) = ((0.0, FadeShape::default()), (0.0, FadeShape::default()));
-    let (mut color, mut timebase_of) = (None, None);
+    let (mut color, mut timebase_of, mut ypos) = (None, None, None);
     let mut buf = Vec::new();
     for n in &c.nodes {
         let Node::Line(line) = n else {
-            if let (Node::Chunk(s), Some(t)) = (n, takes.last_mut())
-                && s.name() == "SOURCE"
-            {
-                t.source = source(s, cx);
+            if let (Node::Chunk(s), Some(t)) = (n, takes.last_mut()) {
+                if s.name() == "SOURCE" {
+                    t.source = source(s, cx);
+                } else if let Some((kind, scale)) = take_envelope(s.name())
+                    && let Some((curve, false)) = envelope(s, scale)
+                {
+                    t.envelopes.push((kind, curve));
+                }
             }
             continue;
         };
@@ -776,6 +1106,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             Some("LENGTH") => length = num(v, 1).unwrap_or(0.0).max(0.0),
             Some("LOOP") => looped = flag(v, 1),
             Some("MUTE") => muted = flag(v, 1),
+            Some("YPOS") => ypos = num(v, 1).zip(num(v, 2)),
             Some("FADEIN") => fade_in = fade(v),
             Some("FADEOUT") => fade_out = fade(v),
             Some("COLOR") => color = colour(v.get(1).copied(), cx.bgr),
@@ -822,11 +1153,14 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     item.color = color.or(a.color);
     item.timebase = timebase_of;
     item.channels = a.channels;
+    item.lane = ypos.filter(|&(_, h)| h > 1e-6).map_or(0, |(top, h)| (top / h).round().clamp(0.0, crate::project::MAX_FIXED_LANES as f64 - 1.0) as u16);
     if !midi {
         (item.rate, item.pitch, item.preserve_pitch) = (rate, a.pitch, a.preserve);
         item.stretch = a.stretch.iter().map(|&(pos, src)| StretchMarker { pos: (a.offset + start + pos) / rate, source: src + start }).collect();
+        item.looped = looped;
     }
     let origin = cx.tempo.qn_at(position - offset);
+    let (item_offset, item_rate) = (item.offset, item.rate);
     item.takes = takes
         .into_iter()
         .filter_map(|t| {
@@ -836,11 +1170,17 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                 Src::File(path) => Source::Audio { path },
                 Src::Midi(m) => midi_source(m, position - (t.offset + start), origin, position + length, looped, &cx.tempo),
             };
-            let take = match source {
+            let mut take = match source {
                 Source::Audio { path } => Take::audio(path),
                 Source::Image { path } => Take::image(path),
                 s => Take { source: s, ..Take::midi(Vec::new()) },
             };
+            if matches!(take.source, Source::Audio { .. }) {
+                for (kind, curve) in t.envelopes {
+                    let scale = item_rate / t.rate.max(1e-6);
+                    *kind.of_mut(&mut take) = Some(Curve { points: curve.points.into_iter().map(|p| Point { at: item_offset + p.at * scale, ..p }).collect() });
+                }
+            }
             Some(match t.name {
                 Some(name) => Take { name, ..take },
                 None => take,
@@ -865,18 +1205,29 @@ fn source(c: &Chunk, cx: &Cx) -> Option<(Src, f64)> {
             let (src, inner) = source(c.chunk("SOURCE")?, cx)?;
             Some((src, start + inner))
         }
-        "MIDI" => Some((Src::Midi(midi(c)?), 0.0)),
-        "EMPTY" | "CLICK" | "LTC" | "RPP_PROJECT" | "VIDEOEFFECT" => None,
-        _ => {
-            let mut file = None;
-            each_line(c, |v| {
-                if v[0] == "FILE" && file.is_none() {
-                    file = v.get(1).map(|f| media_path(f, cx.dir));
-                }
-            });
-            Some((Src::File(file?), 0.0))
+        "MIDI" => Some((Src::Midi(midi(c, cx)?), 0.0)),
+        "EMPTY" | "CLICK" | "LTC" | "VIDEOEFFECT" => None,
+        kind => {
+            let file = file_of(c, cx)?;
+            if kind == "RPP_PROJECT" {
+                let mut proxy = file.into_os_string();
+                proxy.push(PROXY_SUFFIX);
+                return Some((Src::File(proxy.into()), 0.0));
+            }
+            Some((Src::File(file), 0.0))
         }
     }
+}
+
+/// The media file a source's `FILE` line names.
+fn file_of(c: &Chunk, cx: &Cx) -> Option<PathBuf> {
+    let mut file = None;
+    each_line(c, |v| {
+        if v[0] == "FILE" && file.is_none() {
+            file = v.get(1).map(|f| media_path(f, cx.dir));
+        }
+    });
+    file
 }
 
 /// A media path: absolute, or from the project's folder. One that's gone is looked for in the
@@ -897,13 +1248,14 @@ fn media_path(file: &str, dir: &Path) -> PathBuf {
     path
 }
 
-/// The notes and controllers of an in-project MIDI source, in its own beats. One that reads a
-/// MIDI file instead is `None`.
-fn midi(c: &Chunk) -> Option<Midi> {
+/// The notes and controllers of a MIDI source, in its own beats: those in the project, or the
+/// MIDI file it reads, every track of it together.
+fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     let mut per_qn = 960.0;
     let mut fixed = None;
     let mut tick = 0u64;
-    let mut held: HashMap<(u8, u8), VecDeque<(u64, u8)>> = HashMap::new();
+    let mut held: HashMap<(u8, u8), VecDeque<(u64, u8, bool)>> = HashMap::new();
+    let mut file = None;
     let mut notes = Vec::new();
     let mut cc = Vec::new();
     let delta = |t: Option<&&str>| t.and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
@@ -926,23 +1278,22 @@ fn midi(c: &Chunk) -> Option<Midi> {
         match first {
             "HASDATA" => per_qn = num(v, 2).filter(|q| *q > 0.0).unwrap_or(960.0),
             "IGNTEMPO" if flag(v, 1) => fixed = num(v, 2).filter(|b| *b > 0.0),
-            "FILE" => return None,
+            "FILE" => file = v.get(1).map(|f| media_path(f, cx.dir)),
             t if event(t, 'X') => tick = tick.saturating_add(delta(v.get(1))),
             t if event(t, 'E') => {
                 tick = tick.saturating_add(delta(v.get(1)));
                 let byte = |i: usize| v.get(i).and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(0);
                 let [status, a, b] = [byte(2), byte(3), byte(4)];
-                if t.contains(['m', 'M']) {
-                    continue;
-                }
+                let muted = t.contains(['m', 'M']);
                 let key = (status & 0x0F, a & 0x7F);
                 match status & 0xF0 {
-                    0x90 if b > 0 => held.entry(key).or_default().push_back((tick, b & 0x7F)),
+                    0x90 if b > 0 => held.entry(key).or_default().push_back((tick, b & 0x7F, muted)),
                     0x80 | 0x90 => {
-                        if let Some((on, velocity)) = held.get_mut(&key).and_then(VecDeque::pop_front) {
-                            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch: key.1, velocity, id: 0 });
+                        if let Some((on, velocity, muted)) = held.get_mut(&key).and_then(VecDeque::pop_front) {
+                            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch: key.1, velocity, id: 0, muted });
                         }
                     }
+                    _ if muted => {}
                     0xB0 if a < 120 => cc.extend(Cc::from_message(tick as f64 / per_qn, [status, a, b])),
                     0xE0 => cc.extend(Cc::from_message(tick as f64 / per_qn, [status, a, b])),
                     _ => {}
@@ -951,13 +1302,31 @@ fn midi(c: &Chunk) -> Option<Midi> {
             _ => {}
         }
     }
+    if let Some(path) = file {
+        return midi_file(&path, fixed);
+    }
     for ((_, pitch), queue) in held {
-        for (on, velocity) in queue {
-            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch, velocity, id: 0 });
+        for (on, velocity, muted) in queue {
+            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch, velocity, id: 0, muted });
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     Some(Midi { notes, cc, len: tick as f64 / per_qn, fixed })
+}
+
+/// A MIDI file's notes and controllers, every track's together, in beats from its start.
+fn midi_file(path: &Path, fixed: Option<f64>) -> Option<Midi> {
+    let bytes = std::fs::read(path).ok()?;
+    let smf = crate::smf::read(&bytes, "").ok()?;
+    let mut notes = Vec::new();
+    let mut cc = Vec::new();
+    for part in smf.parts {
+        notes.extend(part.notes);
+        cc.extend(part.cc);
+    }
+    notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    Some(Midi { notes, cc, len: smf.length, fixed })
 }
 
 /// A MIDI source placed in its item: its beats from `origin_secs`, where REAPER starts it,
@@ -1004,8 +1373,9 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
-    /// REAPER's wrapping of a VST's bytes, as `magic` says, with two inputs and two outputs.
-    fn wrapped(id: u32, magic: u32, body: &[u8]) -> Vec<u8> {
+    /// REAPER's wrapping of a VST's bytes, as `magic` says, with two inputs and two outputs:
+    /// its chunk, or with `chunk` false, its parameter values.
+    fn wrapped(id: u32, magic: u32, chunk: bool, body: &[u8]) -> Vec<u8> {
         let mut b = Vec::new();
         for w in [id, magic, 2] {
             b.extend(w.to_le_bytes());
@@ -1013,7 +1383,7 @@ mod tests {
         b.extend([0u8; 16]);
         b.extend(2u32.to_le_bytes());
         b.extend([0u8; 16]);
-        for w in [body.len() as u32, 1, 0x0010_0000] {
+        for w in [body.len() as u32, chunk as u32, 0x0010_0000] {
             b.extend(w.to_le_bytes());
         }
         b.extend(body);
@@ -1182,9 +1552,10 @@ mod tests {
         );
         let i = &p.tracks[0].items[0];
         let notes = i.notes().unwrap();
-        assert_eq!(notes.len(), 2, "the muted note is left out");
-        assert_eq!((notes[0].start, notes[0].length, notes[0].pitch, notes[0].velocity), (0.0, 0.5, 60, 100));
-        assert_eq!((notes[1].start, notes[1].length, notes[1].pitch, notes[1].velocity), (1.0, 1.0, 64, 80));
+        assert_eq!(notes.len(), 3);
+        assert_eq!((notes[0].start, notes[0].length, notes[0].pitch, notes[0].velocity, notes[0].muted), (0.0, 0.5, 60, 100, false));
+        assert_eq!((notes[1].start, notes[1].length, notes[1].pitch, notes[1].muted), (0.5, 0.25, 48, true), "a muted note is kept, muted");
+        assert_eq!((notes[2].start, notes[2].length, notes[2].pitch, notes[2].velocity, notes[2].muted), (1.0, 1.0, 64, 80, false));
         assert_eq!(i.cc(), [Cc { beat: 2.0, controller: 7, value: 100 }, Cc { beat: 2.0, controller: Cc::PITCH_BEND, value: 80 }]);
         assert!(close(i.note_secs(&p.tempo, 1.0), 2.5));
     }
@@ -1219,10 +1590,15 @@ mod tests {
         vst3.extend(b"abc");
         vst3.extend(2u64.to_le_bytes());
         vst3.extend(b"xy");
-        let data = b64(&wrapped(756089518, 0xFEED_5EEE, &vst3));
+        let data = b64(&wrapped(756089518, 0xFEED_5EEE, true, &vst3));
         let (head, tail) = data.split_at(40);
-        let chunk = b64(&wrapped(1400128611, 0xFEED_5EEE, b"WIDGET = Decapitator;"));
-        let params = b64(&wrapped(1, 0xFEED_5EEF, &[0; 8]));
+        let chunk = b64(&wrapped(1400128611, 0xFEED_5EEE, true, b"WIDGET = Decapitator;"));
+        let mut values = PARAM_MARKER.to_vec();
+        for v in [0.25f32, 0.75] {
+            values.extend(v.to_le_bytes());
+        }
+        values.extend(b"Default\0");
+        let params = b64(&wrapped(1, 0xFEED_5EEF, false, &values));
         let serial = b64(&2.5f32.to_le_bytes());
         let p = project(&format!(
             "<TRACK
@@ -1268,7 +1644,9 @@ mod tests {
         assert_eq!((r.id.as_str(), r.vendor.as_str()), ("StDc", "SoundToys"));
         assert_eq!(r.state["chunk"].to_bytes().unwrap(), b"WIDGET = Decapitator;");
         assert!(fx[2].bypass, "offline is bypassed");
-        assert!(fx[2].plugin.as_ref().unwrap().state.is_empty(), "parameter values without names are left out");
+        let r = fx[2].plugin.as_ref().unwrap();
+        assert!(r.state.is_empty());
+        assert_eq!(r.params.0[..2], [("#0".to_string(), 0.25), ("#1".to_string(), 0.75)], "parameter values come in by index");
     }
 
     #[test]
@@ -1334,12 +1712,420 @@ mod tests {
         assert_eq!(lanes.len(), 2);
         assert_eq!(lanes[0].target, Target::Volume);
         let pts = &lanes[0].curve.points;
+        assert_eq!(pts.len(), GAIN_STEPS + 1, "a line in gain is followed in dB");
         assert_eq!((pts[0].at, pts[0].value, pts[0].shape), (0.0, 0.0, Shape::Linear));
-        assert!((pts[1].value + 6.0206).abs() < 1e-3 && pts[1].shape == Shape::Square);
+        let mid = &pts[GAIN_STEPS / 2];
+        assert!(close(mid.at, 1.0) && (mid.value - 20.0 * 0.75f64.log10()).abs() < 1e-3, "halfway in gain: {mid:?}");
+        let last = pts.last().unwrap();
+        assert!((last.value + 6.0206).abs() < 1e-3 && last.shape == Shape::Square);
         assert!(lanes[1].off && lanes[1].target == Target::Pan);
         assert_eq!(lanes[1].curve.points[0].value, -1.0, "REAPER's 1 is left");
         assert!((p.master.volume_db + 6.0206).abs() < 1e-3);
-        assert!(p.master.automation.is_empty(), "fader scaled volume is left out");
+        let m = &p.master.automation[0];
+        assert!(m.target == Target::Volume && (m.curve.points[0].value - 20.0 * 0.7f64.log10()).abs() < 1e-3, "a fader scaled envelope's points are still gains");
+    }
+
+    #[test]
+    fn reapers_fader_puts_unity_at_716_and_twelve_db_at_the_top() {
+        assert!((fader_pos(1.0) - 716.217_850_312_61).abs() < 1e-6);
+        assert!((fader_pos(0.5) - 592.4487).abs() < 1e-3);
+        assert!((fader_pos(2.0) - 852.7745).abs() < 1e-3);
+        assert!((db(fader_gain(1000.0)) as f64 - 12.0).abs() < 1e-3);
+        for g in [0.01, 0.3, 1.0, 3.0] {
+            assert!((fader_gain(fader_pos(g)) - g).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_fader_scaled_volume_envelope_moves_along_the_fader() {
+        let p = project(
+            "<TRACK
+              <VOLENV2
+                VOLTYPE 1
+                PT 0 0.5 0
+                PT 1 2 0
+              >
+            >",
+        );
+        let pts = &p.tracks[0].automation[0].curve.points;
+        let mid = &pts[GAIN_STEPS / 2];
+        let want = fader_gain((fader_pos(0.5) + fader_pos(2.0)) / 2.0);
+        assert!(close(mid.at, 0.5) && (mid.value - 20.0 * want.log10()).abs() < 1e-3, "{mid:?}");
+        assert!(want < 1.25 - 1e-3, "halfway along the fader is below halfway in gain");
+    }
+
+    #[test]
+    fn send_envelopes_follow_their_receive_onto_the_send() {
+        let p = project(
+            "<TRACK
+              NAME Gtr
+            >
+            <TRACK
+              NAME Verb
+              AUXRECV 0 0 1 0 0 0 0 0 0 -1:U 0 -1 ''
+              <AUXVOLENV
+                ACT 1 -1
+                PT 0 0.5 0
+              >
+              <AUXPANENV
+                PT 0 1 0
+              >
+              AUXRECV 0 0 1 0 0 0 0 0 0 -1:U 0 -1 ''
+              <AUXMUTEENV
+                PT 0 0 1
+              >
+            >",
+        );
+        let src = &p.tracks[0];
+        let (a, b) = (src.sends[0].id, src.sends[1].id);
+        let lane = |t: Target| src.automation.iter().find(|l| l.target == t).unwrap_or_else(|| panic!("no {t:?}"));
+        assert!((lane(Target::SendVolume { send: a }).curve.points[0].value + 6.0206).abs() < 1e-3);
+        assert_eq!(lane(Target::SendPan { send: a }).curve.points[0].value, -1.0);
+        assert_eq!(lane(Target::SendMute { send: b }).curve.points[0].value, 1.0, "REAPER's 0 is muted");
+        assert_eq!(src.automation.len(), 3);
+    }
+
+    #[test]
+    fn track_mute_and_width_envelopes_come_in() {
+        let p = project(
+            "<TRACK
+              <WIDTHENV2
+                PT 0 -0.5 0
+              >
+              <MUTEENV
+                PT 0 1 1
+                PT 2 0 1
+              >
+            >",
+        );
+        let a = &p.tracks[0].automation;
+        assert_eq!(a.iter().find(|l| l.target == Target::Width).unwrap().curve.points[0].value, -0.5);
+        let mute: Vec<f64> = a.iter().find(|l| l.target == Target::Mute).unwrap().curve.points.iter().map(|p| p.value).collect();
+        assert_eq!(mute, [0.0, 1.0]);
+    }
+
+    #[test]
+    fn plugin_parameter_envelopes_become_param_lanes() {
+        let chunk = b64(&wrapped(1400128611, 0xFEED_5EEE, true, b"x"));
+        let p = project(&format!(
+            "<TRACK
+              <FXCHAIN
+                BYPASS 0 0 0
+                <VST \"VST: Decapitator (SoundToys)\" Decapitator.dll 0 \"\" 1400128611<56535453744463646563617069746174> \"\"
+                  {chunk}
+                >
+                <PARMENV 8 0 1 0.5
+                  ACT 1 -1
+                  PT 0 0.25 0
+                >
+                BYPASS 0 0 0
+                <VST \"VST3: Pro-Q 3 (FabFilter)\" \"FabFilter Pro-Q 3.vst3\" 0 \"\" 756089518{{72c4db717a4d459ab97e51745d84b39d}} \"\"
+                  {chunk}
+                >
+                <PARMENV 3:wet 0 1 0.5
+                  PT 1 0.75 0
+                >
+              >
+            >"
+        ));
+        let t = &p.tracks[0];
+        let (vst2, vst3) = (t.fx[0].id, t.fx[1].id);
+        let l = &t.automation[0];
+        assert_eq!((l.target, l.normalised, l.curve.points[0].value), (Target::Param { fx: vst2, param: 8 }, false, 0.25), "a VST2's index is its id");
+        let l = &t.automation[1];
+        assert_eq!((l.target, l.normalised, l.curve.points[0].value), (Target::Param { fx: vst3, param: 3 }, true, 0.75), "the others wait for their plugin");
+    }
+
+    #[test]
+    fn parallel_effects_and_containers_become_one_routed_chain() {
+        let chunk = b64(&wrapped(1, 0xFEED_5EEE, true, b"x"));
+        let vst = |name: &str| format!("<VST \"VST: {name} (Co)\" {name}.dll 0 \"\" 1<00> \"\"\n{chunk}\n>");
+        let p = project(&format!(
+            "<TRACK
+              <FXCHAIN
+                BYPASS 0 0 0
+                {a}
+                PARALLEL 1
+                BYPASS 0 0 0
+                {b}
+                BYPASS 1 0 0
+                <CONTAINER Container \"\"
+                  CONTAINER_CFG 2 2 2 0
+                  BYPASS 0 0 0
+                  {c}
+                  BYPASS 0 0 0
+                  {d}
+                >
+              >
+            >
+            <TRACK
+              <FXCHAIN
+                BYPASS 0 0 0
+                {a}
+                BYPASS 0 0 0
+                <CONTAINER Container \"\"
+                  BYPASS 0 0 0
+                  {b}
+                >
+              >
+            >",
+            a = vst("A"),
+            b = vst("B"),
+            c = vst("C"),
+            d = vst("D")
+        ));
+        let fx = &p.tracks[0].fx;
+        let names: Vec<&str> = fx.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C", "D"]);
+        let from = |k: usize| fx[k].inputs.iter().map(|l| l.from).collect::<Vec<_>>();
+        assert_eq!(from(0), [INPUT]);
+        assert_eq!(from(1), [INPUT], "parallel with A: it hears what A hears");
+        assert_eq!(from(2), [fx[0].id, fx[1].id], "after both, it hears them summed");
+        assert_eq!(from(3), [fx[2].id]);
+        assert!(!fx[0].bypass && !fx[1].bypass && fx[2].bypass && fx[3].bypass, "a bypassed container bypasses what's in it");
+        let plain = &p.tracks[1].fx;
+        assert_eq!(plain.len(), 2);
+        assert!(plain.iter().all(|s| s.inputs.is_empty()), "a container in series is a plain chain");
+    }
+
+    #[test]
+    fn clap_state_is_its_own_bytes() {
+        let p = project(&format!(
+            "<TRACK
+              <FXCHAIN
+                <CLAP \"CLAP: Surge XT (Surge Synth Team)\" org.surge-synth-team.surge-xt \"\"
+                  CFG 4 760 335 \"\"
+                  <STATE
+                    {}
+                  >
+                >
+              >
+            >",
+            b64(b"surge state")
+        ));
+        let s = &p.tracks[0].fx[0];
+        let r = s.plugin.as_ref().unwrap();
+        assert_eq!((s.format, r.id.as_str()), (PluginFormat::Clap, "org.surge-synth-team.surge-xt"));
+        assert_eq!(r.state.values().next().unwrap().to_bytes().unwrap(), b"surge state");
+    }
+
+    #[test]
+    fn an_au_comes_in_by_its_codes_with_its_class_info() {
+        let mut data = Vec::new();
+        for w in [1001u32, 0, 1] {
+            data.extend(w.to_le_bytes());
+        }
+        data.extend(3u64.to_le_bytes());
+        data.extend(1u32.to_le_bytes());
+        data.extend(3u64.to_le_bytes());
+        let plist = b"<?xml version=\"1.0\"?><plist/>";
+        for w in [plist.len() as u32, 1, 0] {
+            data.extend(w.to_le_bytes());
+        }
+        data.extend(plist);
+        data.extend([0u8; 4]);
+        let code = |s: &[u8; 4]| u32::from_be_bytes(*s);
+        let p = project(&format!(
+            "<TRACK
+              <FXCHAIN
+                <AU \"AU: AUDelay (Apple)\" \"Apple: AUDelay\" \"\" {} {} {}
+                  {}
+                >
+              >
+            >",
+            code(b"aufx"),
+            code(b"dely"),
+            code(b"appl"),
+            b64(&data)
+        ));
+        let s = &p.tracks[0].fx[0];
+        let r = s.plugin.as_ref().unwrap();
+        assert_eq!((s.format, r.id.as_str()), (PluginFormat::Au, "aufx:dely:appl"));
+        assert!(String::from_utf8(r.state["class-info"].to_bytes().unwrap()).unwrap().contains("<plist"), "the class info is the plist inside");
+    }
+
+    #[test]
+    fn groups_come_in_with_their_names_and_what_each_track_does() {
+        let mut lead = vec!["0"; GROUP_FIELDS];
+        lead[0] = "1";
+        lead[4] = "3";
+        lead[14] = "1";
+        lead[20] = "2";
+        let mut follow = vec!["0"; GROUP_FIELDS];
+        follow[1] = "1";
+        follow[5] = "2";
+        follow[16] = "1";
+        follow[22] = "2";
+        let p = project(&format!(
+            "GROUP_NAME 0 Drums
+            GROUPS_DISABLED 2 0
+            <TRACK
+              GROUP_FLAGS {}
+            >
+            <TRACK
+              GROUP_FLAGS {}
+              GROUP_FLAGS_HIGH 0 0 0 0 1
+            >",
+            lead.join(" "),
+            follow.join(" ")
+        ));
+        let names: Vec<(&str, bool)> = p.groups.iter().map(|g| (g.name.as_str(), g.on)).collect();
+        assert_eq!(names, [("Drums", true), ("Group 2", false), ("Group 33", true)]);
+        let (drums, two, high) = (p.groups[0].id, p.groups[1].id, p.groups[2].id);
+        let m = p.tracks[0].membership(drums).unwrap();
+        assert_eq!((m.volume, m.mute, m.reverse_volume), (Some(Role::Lead), Some(Role::Lead), true));
+        let m = p.tracks[0].membership(two).unwrap();
+        assert_eq!((m.mute, m.vca), (Some(Role::Lead), Some(Vca::Lead)));
+        let m = p.tracks[1].membership(drums).unwrap();
+        assert_eq!((m.volume, m.no_lead_when_following), (Some(Role::Follow), true));
+        let m = p.tracks[1].membership(two).unwrap();
+        assert_eq!((m.mute, m.vca, m.vca_pre_fx), (Some(Role::Follow), Some(Vca::Follow), true));
+        assert_eq!(p.tracks[1].membership(high).unwrap().mute, Some(Role::Lead));
+    }
+
+    #[test]
+    fn fixed_lanes_come_in_with_the_lanes_that_play() {
+        let p = project(
+            "<TRACK
+              FREEMODE 2
+              ITEMLANES 3
+              LANESOLO 4 0 0 0
+              LANENAME Comp 2 \"Take B\"
+              <ITEM
+                POSITION 0
+                LENGTH 1
+                YPOS 0.666667 0.333333 2
+                <SOURCE WAVE
+                  FILE a.wav
+                >
+              >
+              <ITEM
+                POSITION 0
+                LENGTH 1
+                YPOS 0 0.333333 2
+                <SOURCE WAVE
+                  FILE b.wav
+                >
+              >
+            >
+            <TRACK
+              <ITEM
+                POSITION 0
+                LENGTH 1
+                YPOS 0.5 0.5 2
+                <SOURCE WAVE
+                  FILE c.wav
+                >
+              >
+            >",
+        );
+        let t = &p.tracks[0];
+        let f = t.fixed_lanes.as_ref().unwrap();
+        assert_eq!(f.lanes.iter().map(|l| (l.name.as_str(), l.plays)).collect::<Vec<_>>(), [("Comp", false), ("", false), ("Take B", true)]);
+        assert_eq!((t.items[0].lane, t.items[1].lane), (2, 0));
+        assert!(t.plays(&t.items[0]) && !t.plays(&t.items[1]));
+        assert!(p.tracks[1].fixed_lanes.is_none() && p.tracks[1].items[0].lane == 0, "free item positions are left alone");
+    }
+
+    #[test]
+    fn take_envelopes_and_looping_come_in_on_audio_items() {
+        let p = project(
+            "<TRACK
+              <ITEM
+                POSITION 10
+                LENGTH 8
+                LOOP 1
+                <SOURCE WAVE
+                  FILE a.wav
+                >
+                PLAYRATE 2 1 0 -1 0 0.0025
+                SOFFS 1
+                <VOLENV
+                  PT 0 0.5 1
+                >
+                <PANENV
+                  PT 1 1 1
+                >
+                <MUTEENV
+                  PT 0 0 1
+                >
+                <PITCHENV
+                  PT 2 3 1
+                >
+              >
+            >",
+        );
+        let i = &p.tracks[0].items[0];
+        assert!(i.looped);
+        let take = i.take().unwrap();
+        let vol = take.volume.as_ref().unwrap();
+        assert!(close(vol.points[0].at, 0.5) && (vol.points[0].value + 6.0206).abs() < 1e-3, "{vol:?}");
+        let pan = take.pan.as_ref().unwrap();
+        assert!(close(pan.points[0].at, 1.5) && pan.points[0].value == -1.0, "in the take's time, and REAPER's 1 is left: {pan:?}");
+        assert_eq!(take.mute.as_ref().unwrap().points[0].value, 1.0);
+        assert!(close(take.pitch.as_ref().unwrap().points[0].at, 2.5));
+        let on_timeline = i.envelope(TakeEnv::Pan).unwrap();
+        assert!(close(on_timeline.points[0].at, 10.5), "a second of source at double speed is half a second along: {on_timeline:?}");
+    }
+
+    #[test]
+    fn a_midi_file_source_reads_the_file() {
+        let dir = std::env::temp_dir().join(format!("daw-rpp-midi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut smf = midly::Smf::new(midly::Header::new(midly::Format::SingleTrack, midly::Timing::Metrical(480.into())));
+        let ev = |delta: u32, message| midly::TrackEvent { delta: delta.into(), kind: midly::TrackEventKind::Midi { channel: 0.into(), message } };
+        smf.tracks.push(vec![
+            ev(0, midly::MidiMessage::NoteOn { key: 60.into(), vel: 100.into() }),
+            ev(480, midly::MidiMessage::NoteOff { key: 60.into(), vel: 0.into() }),
+            ev(0, midly::MidiMessage::NoteOn { key: 62.into(), vel: 90.into() }),
+            ev(960, midly::MidiMessage::NoteOff { key: 62.into(), vel: 0.into() }),
+            midly::TrackEvent { delta: 0.into(), kind: midly::TrackEventKind::Meta(midly::MetaMessage::EndOfTrack) },
+        ]);
+        smf.save(dir.join("riff.mid")).unwrap();
+        let p = read(
+            "<REAPER_PROJECT 0.1 \"7.0/win64\" 0
+            TEMPO 120 4 4
+            <TRACK
+              <ITEM
+                POSITION 0
+                LENGTH 1.5
+                SOFFS 0.5
+                <SOURCE MIDI
+                  FILE \"riff.mid\" 1
+                >
+              >
+            >
+            >",
+            &dir,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let i = &p.tracks[0].items[0];
+        let notes = i.notes().unwrap();
+        assert_eq!(notes.iter().map(|n| (n.pitch, n.start, n.length)).collect::<Vec<_>>(), [(60, 0.0, 1.0), (62, 1.0, 2.0)]);
+        assert!(close(i.offset, 0.5), "the item starts half a second in");
+    }
+
+    #[test]
+    fn a_sub_project_plays_its_render() {
+        let p = project(
+            "<TRACK
+              <ITEM
+                POSITION 0
+                LENGTH 4
+                <SOURCE RPP_PROJECT
+                  FILE \"song/verse.rpp\"
+                >
+              >
+            >",
+        );
+        let path = p.tracks[0].items[0].audio_path().unwrap();
+        assert!(path.ends_with("verse.rpp-PROX"), "{}", path.display());
+        assert_eq!(proxy_of(path).unwrap().file_name().unwrap(), "verse.rpp");
+        assert!(proxy_of(Path::new("a.wav")).is_none());
+        let mut sub = Project::default();
+        sub.markers = vec![Marker { position: 1.0, name: "=START".into() }, Marker { position: 3.0, name: "=END".into() }];
+        assert_eq!(proxy_span(&sub), (1.0, 3.0));
     }
 
     #[test]
@@ -1389,9 +2175,11 @@ mod tests {
                 let fx: Vec<String> = t.fx.iter().map(|f| format!("{} [{:?} {}{}]", f.name, f.format, f.plugin.as_ref().map_or("", |r| r.id.as_str()), f.plugin.as_ref().map_or(String::new(), |r| format!(" {}", r.state.keys().cloned().collect::<Vec<_>>().join("+"))))).collect();
                 let midi = t.items.iter().filter_map(|i| i.notes()).map(<[Note]>::len).sum::<usize>();
                 let missing = t.items.iter().filter_map(Item::audio_path).filter(|a| !a.exists()).count();
-                println!("{}{} {:.1} dB, {} items ({} notes, {} files missing), {} sends, fx: {}", "  ".repeat(depth + 1), t.name, t.volume_db, t.items.len(), midi, missing, t.sends.len(), fx.join(", "));
+                let lanes: Vec<String> = t.automation.iter().map(|l| format!("{:?}{}", l.target, if l.normalised { "?" } else { "" })).collect();
+                let takes = t.items.iter().map(|i| i.envelopes().count()).sum::<usize>();
+                println!("{}{} {:.1} dB, {} items ({} notes, {} files missing, {} take envelopes), {} sends, fx: {}, lanes: {}", "  ".repeat(depth + 1), t.name, t.volume_db, t.items.len(), midi, missing, takes, t.sends.len(), fx.join(", "), lanes.join(" "));
             }
-            println!("  master {:.1} dB, fx: {}", p.master.volume_db, p.master.fx.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "));
+            println!("  master {:.1} dB, fx: {}, {} groups", p.master.volume_db, p.master.fx.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "), p.groups.len());
         }
     }
 }

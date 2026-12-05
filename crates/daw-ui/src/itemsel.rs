@@ -61,20 +61,34 @@ impl State {
         self.picked_items = if now.len() > 1 { now } else { Vec::new() };
     }
 
-    /// Move, or copy when `copy`, every picked item by `secs` along the timeline and `rows`
-    /// tracks down, as one step.
-    pub fn move_items(&mut self, secs: f64, rows: isize, copy: bool) {
-        let shown = crate::views::shown(&self.project);
-        let moves: Vec<(ItemId, TrackId, f64)> = self
-            .selected_items()
-            .iter()
-            .filter_map(|&r| {
+    /// Pick items `ids`, as Ctrl-clicking each in turn does; the last leads.
+    pub fn pick_items(&mut self, ids: &[ItemId]) {
+        let found: Vec<ItemId> = ids.iter().copied().filter(|&id| self.project.find_item(id).is_some()).collect();
+        self.item = found.last().and_then(|&id| self.project.find_item(id)).map(|(track, index)| ItemRef { track, index });
+        if let Some(r) = self.item {
+            self.selected = Some(r.track);
+        }
+        self.picked_items = if found.len() > 1 { found } else { Vec::new() };
+    }
+
+    /// Where each picked item goes when they all move by `secs` along the timeline and `rows`
+    /// down the tracks of `list`, kept to its first and last: the item, its track and its start.
+    pub fn item_moves(&self, secs: f64, rows: isize, list: &[TrackId]) -> Vec<(ItemRef, TrackId, f64)> {
+        self.selected_items()
+            .into_iter()
+            .filter_map(|r| {
                 let i = self.item(r)?;
-                let row = shown.iter().position(|&t| t == r.track)? as isize;
-                let to = shown[(row + rows).clamp(0, shown.len() as isize - 1) as usize];
-                Some((i.id, to, i.position + secs))
+                let row = list.iter().position(|&t| t == r.track)? as isize;
+                let to = list[(row + rows).clamp(0, list.len() as isize - 1) as usize];
+                Some((r, to, (i.position + secs).max(0.0)))
             })
-            .collect();
+            .collect()
+    }
+
+    /// Move, or copy when `copy`, every picked item by `secs` along the timeline and `rows`
+    /// down the tracks of `list`, as one step.
+    pub fn move_items(&mut self, secs: f64, rows: isize, copy: bool, list: &[TrackId]) {
+        let moves: Vec<(ItemId, TrackId, f64)> = self.item_moves(secs, rows, list).into_iter().filter_map(|(r, to, at)| Some((self.item(r)?.id, to, at))).collect();
         let lead = self.item.and_then(|r| self.item(r)).map(|i| i.id);
         if let Some(edit) = Edit::move_items(&self.project, &moves, copy) {
             self.edit(if copy { "Copy items" } else { "Move items" }, edit);
@@ -128,7 +142,7 @@ mod tests {
         let run = s.selected_items();
         assert!(run.len() >= 3 && run.iter().any(|r| r.track == s.project.tracks[1].id), "Shift takes the tracks between: {run:?}");
         let before: Vec<(TrackId, f64)> = run.iter().map(|&r| (r.track, s.item(r).unwrap().position)).collect();
-        s.move_items(1.0, 0, false);
+        s.move_items(1.0, 0, false, &crate::views::shown(&s.project));
         let after: Vec<f64> = s.selected_items().iter().map(|&r| s.item(r).unwrap().position).collect();
         assert_eq!(after.len(), before.len());
         assert!(before.iter().zip(&after).all(|(b, a)| (a - b.1 - 1.0).abs() < 1e-9), "{before:?} {after:?}");

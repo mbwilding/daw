@@ -195,6 +195,26 @@ mod tests {
     }
 
     #[test]
+    fn items_picked_over_mcp_glue_with_a_command() {
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let a = s.project.tracks[0].id;
+        let note = daw_core::Note { start: 0.0, length: 0.5, pitch: 60, velocity: 100, id: 0, muted: false };
+        for (k, at) in [0.0, 1.0].into_iter().enumerate() {
+            let item = daw_core::Item::midi(at, 1.0, vec![note]);
+            assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": a.0, "index": k, "item": item } } })).0);
+        }
+        let ids: Vec<u64> = s.project.tracks[0].items.iter().map(|i| i.id.0).collect();
+        assert!(call(&mut s, "view", json!({ "select_items": [ids[0], 999_999] })).0, "an unknown item is an error");
+        assert!(!call(&mut s, "view", json!({ "select_items": ids })).0);
+        let (err, text) = call(&mut s, "command", json!({ "id": "item-glue" }));
+        assert!(!err, "{text}");
+        let items = &s.project.tracks[0].items;
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].position, items[0].length, items[0].notes().map(<[_]>::len)), (0.0, 2.0, Some(2)));
+    }
+
+    #[test]
     fn every_tool_takes_an_object_and_is_named_once() {
         let mut s = State::new();
         let tools = ask(&mut s, 1, "tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
@@ -352,6 +372,34 @@ mod tests {
         assert!(!err, "{text}");
         let Some(daw_core::Builtin::Compressor(c)) = s.project.tracks[0].fx[0].builtin else { panic!("a compressor") };
         assert_ne!((c.ratio, c.threshold_db), (6.0, -30.0), "one undo puts both back");
+        assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": "Phaser" })).0);
+        let (err, text) = call(&mut s, "plugin_params", json!({ "track": id, "slot": 1, "set": [{ "param": "freq", "text": "A4" }, { "param": "mix", "text": "25%" }] }));
+        assert!(!err, "{text}");
+        let Some(daw_core::Builtin::Phaser(p)) = s.project.tracks[0].fx[1].builtin else { panic!("a phaser") };
+        assert_eq!((p.freq, p.mix), (440.0, 0.25), "a typed value reads as the dial reads it");
+        assert!(call(&mut s, "plugin_params", json!({ "track": id, "slot": 1, "set": [{ "param": "freq", "text": "loud" }] })).0);
+    }
+
+    #[test]
+    fn each_display_takes_its_range_to_the_nearest_it_offers() {
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id.0;
+        for kind in ["Filter", "EQ", "Multiband", "Compressor"] {
+            assert!(!call(&mut s, "add_effect", json!({ "track": id, "kind": kind })).0, "{kind}");
+        }
+        let range = |s: &mut State, slot: usize, r: f32| {
+            let (err, text) = call(s, "fx_display", json!({ "track": id, "slot": slot, "range_db": r, "zoom": [100.0, 2000.0] }));
+            assert!(!err, "{text}");
+            serde_json::from_str::<Value>(&text).unwrap()["range_db"].as_f64().unwrap()
+        };
+        assert_eq!(range(&mut s, 0, 40.0), 36.0);
+        assert_eq!(s.filter_range, 36.0);
+        assert_eq!(range(&mut s, 1, 20.0), 18.0);
+        assert_eq!(range(&mut s, 2, 40.0), 30.0);
+        assert!(call(&mut s, "fx_display", json!({ "track": id, "slot": 3, "range_db": 12.0 })).0, "a compressor has no display range");
+        let filter = s.project.tracks[0].fx[0].id;
+        assert!(!s.fx_view.view(Some(s.project.tracks[0].id), filter).is_full(), "the filter zooms");
     }
 
     #[test]
@@ -815,6 +863,26 @@ mod tests {
         let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "remove", "slot": 0 }));
         assert!(!err, "{text}");
         assert!(matches!(s.chain(Some(daw_core::TrackId(id)))[0].builtin, Some(daw_core::fx::Builtin::Amp(_))), "the amp now hears the input");
+    }
+
+    #[test]
+    fn the_model_library_lists_by_gear_and_loads_over_mcp_and_gear_capture_needs_a_device() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id.0;
+        call(&mut s, "add_effect", json!({ "track": id, "kind": "Amp" }));
+        let (err, text) = call(&mut s, "models", json!({ "action": "list", "query": "plumes" }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["groups"]["pedal"][0]["name"], "Plumes", "{text}");
+        assert!(v["groups"].get("amp").is_none(), "the search leaves the rest out");
+        let (err, text) = call(&mut s, "models", json!({ "action": "load", "model": "Granophyre", "track": id, "slot": 0 }));
+        assert!(!err, "{text}");
+        assert_eq!(s.chain(Some(daw_core::TrackId(id)))[0].name, "Granophyre");
+        let (err, text) = call(&mut s, "capture_hardware", json!({ "action": "check", "output": 2, "input": 0, "track": id, "slot": 0 }));
+        assert!(err && text.contains("engine"), "no device in a test to play through: {text}");
+        let (err, text) = call(&mut s, "capture_hardware", json!({ "action": "status" }));
+        assert!(!err && serde_json::from_str::<Value>(&text).unwrap()["running"] == false, "{text}");
     }
 
     #[test]

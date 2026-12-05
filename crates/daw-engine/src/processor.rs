@@ -35,12 +35,16 @@ fn squeeze(buf: &mut [f32; MAX_BLOCK * 2], from: usize, to: usize) {
 
 pub enum Command {
     Graph(Box<Graph>),
+    /// A plugin started again for its track's channels, for the stage of the running graph
+    /// it was taken from. The box goes back empty, to be freed off the audio thread.
+    Install(u64, Box<Option<daw_host::Processor>>),
     Mix(Box<crate::graph::Mix>),
     Play(Lead),
     Pause,
     Stop,
     Seek(i64),
     Preview(Option<Arc<Clip>>),
+    Reamp(Box<crate::reamp::Out>),
 }
 
 /// What plays before the transport rolls from where it is, in frames: the project from
@@ -74,8 +78,10 @@ pub struct Captured {
 /// Anything the audio thread lets go of, sent back to be dropped elsewhere.
 pub enum Garbage {
     Graph(#[allow(dead_code)] Box<Graph>),
+    Plugin(#[allow(dead_code)] Box<Option<daw_host::Processor>>),
     Mix(#[allow(dead_code)] Box<crate::graph::Mix>),
     Clip(#[allow(dead_code)] Arc<Clip>),
+    Reamp(#[allow(dead_code)] Box<crate::reamp::Out>),
 }
 
 /// What the audio thread reports to the UI. Peaks are the maximum since the UI last read.
@@ -157,6 +163,8 @@ pub(crate) struct Shared {
     /// The output clock against `epoch`: frames processed, and when the first of the latest
     /// buffer plays, in nanoseconds.
     pub out_anchor: Anchor,
+    /// The output frame a loop through gear started playing at, or `i64::MIN` before it has.
+    pub reamp_clock: AtomicI64,
     /// The effect whose output the UI follows: [`watch_code`], or 0 for none.
     pub watch: AtomicU64,
     /// The watched effect's gain changes in dB as f32 bits, and how many it has.
@@ -186,6 +194,10 @@ pub(crate) struct Shared {
     /// The loudest peak of each of the watched Synthesiser's mixer channels on each side since
     /// the UI last looked.
     pub synth_meters: [AtomicU32; 2 * daw_core::synthesiser::STRIPS],
+    /// The watched synthesiser's mixer channels' squares summed over the frames since the UI
+    /// last read them, and those frames, for RMS readings.
+    pub synth_power: [AtomicU32; 2 * daw_core::synthesiser::STRIPS],
+    pub synth_frames: AtomicU32,
 }
 
 /// The slot of a [`watch_code`] meaning the end of the chain rather than one effect.
@@ -230,6 +242,7 @@ impl Shared {
             capture_track: AtomicU64::new(0),
             epoch: Instant::now(),
             out_anchor: Anchor::default(),
+            reamp_clock: AtomicI64::new(i64::MIN),
             watch: AtomicU64::new(0),
             changes: Default::default(),
             change_count: AtomicU32::new(0),
@@ -244,6 +257,8 @@ impl Shared {
             analyser: AtomicU32::new(crate::analyser::packed_default()),
             other: AtomicU64::new(0),
             synth_meters: Default::default(),
+            synth_power: Default::default(),
+            synth_frames: AtomicU32::new(0),
         })
     }
 }
@@ -329,12 +344,12 @@ fn instrument(s: &mut crate::graph::Stage) -> Option<&mut crate::instrument::Voi
 const PASSED_MIDI: usize = 512;
 
 /// A chain's keys, every keyed track's taps by slot, and the chain's own slot with its pairs
-/// past 1/2.
-type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a [crate::graph::Buffer]));
+/// past 1/2, which plugins with a main bus wider than stereo work on too.
+type Keys<'a> = (&'a [crate::graph::Key], &'a [Option<Box<[crate::graph::Buffer]>>], (usize, &'a mut [crate::graph::Buffer]));
 
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], keys: Keys, (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
+fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx): (&[daw_host::Event], daw_dsp::modulate::Ctx), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64]) {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
@@ -353,7 +368,12 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
         }
         'stage: {
         let events = passed_len.map_or(events, |n| &passed[..n]);
-        let key = keys.0.iter().find(|key| key.stage == *k).and_then(|key| if key.from == keys.2.0 { keys.2.1.get(key.pair.wrapping_sub(1)) } else { keys.1.get(key.from)?.as_deref()?.get(key.pair) }).map(|key| &key[..buf.len()]);
+        let from = keys.iter().find(|key| key.stage == *k).and_then(|key| if key.from == slot { Some(daw_host::Key::Pair(key.pair.wrapping_sub(1))) } else { Some(daw_host::Key::Stereo(&keyed.get(key.from)?.as_deref()?.get(key.pair)?[..buf.len()])) });
+        let key = match from {
+            Some(daw_host::Key::Pair(p)) => own.get(p).map(|key| &key[..buf.len()]),
+            Some(daw_host::Key::Stereo(key)) => Some(key),
+            _ => None,
+        };
         if watch == node | *k as u64 {
             let peak = key.unwrap_or(buf).iter().fold(0.0f32, |m, s| m.max(s.abs()));
             shared.watch_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
@@ -369,6 +389,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
         }
         let began = Instant::now();
         let mut meters = None;
+        let mut power = None;
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => {
                 fx.run_block(buf, key, events.iter().map(|e| (e.frame, e.data)), ctx);
@@ -376,7 +397,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
             }
             crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
                 p.set_transport(&transport);
-                p.process_keyed(buf, events, key);
+                p.process_wide(buf, own, events, from.unwrap_or(daw_host::Key::None));
                 if let Some(out) = p.midi_out() {
                     let n = out.len().min(PASSED_MIDI);
                     passed[..n].copy_from_slice(&out[..n]);
@@ -397,6 +418,7 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
                 }
                 v.render(&mut buf[at..]);
                 meters = v.take_meters();
+                power = v.take_power();
                 None
             }
             crate::graph::Stage::Plugin { .. } => break 'stage,
@@ -419,6 +441,13 @@ fn run_chain(chain: &mut [(usize, crate::graph::Stage)], mut flow: Option<&mut c
         }
         for (slot, v) in shared.synth_meters.iter().zip(meters.iter().flatten().flatten()) {
             slot.fetch_max(v.to_bits(), Ordering::Relaxed);
+        }
+        if let Some(power) = power {
+            let frames = buf.len() as f32 / 2.0;
+            for (slot, v) in shared.synth_power.iter().zip(power.iter().flatten()) {
+                let _ = slot.try_update(Ordering::Relaxed, Ordering::Relaxed, |b| Some((f32::from_bits(b) + v * frames).to_bits()));
+            }
+            shared.synth_frames.fetch_add(frames as u32, Ordering::Relaxed);
         }
         if let Some(out) = fx.as_ref().and_then(|f| f.mod_outputs()) {
             for (slot, v) in shared.mod_out.iter().zip(out.iter().flatten()) {
@@ -491,6 +520,10 @@ impl<T> Shard<T> {
     }
 }
 
+/// The most frames a take envelope's gain is held straight across, so its steps and mutes
+/// don't click.
+const ENVELOPE_STEP: i64 = 32;
+
 /// A track's own sound for the block: its items and input, held back by its source delay, and
 /// its MIDI for the chain. Returns how many pages weren't ready.
 fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>) -> u64 {
@@ -503,26 +536,32 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
             let floor = if r.declick { fade } else { 0.0 };
             let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
             let frames = r.clip.frames();
+            let enveloped = r.volume.is_some() || r.pan.is_some() || r.mute.is_some();
             let (mut t, stop) = (r.start.max(pos), r.end.min(end));
             while t < stop {
-                let src = (r.offset + t - r.start) as usize;
+                let mut src = (r.offset + t - r.start).max(0) as usize;
                 if src >= frames {
-                    break;
+                    if !r.looped || frames == 0 {
+                        break;
+                    }
+                    src %= frames;
                 }
                 let at = src % PAGE;
-                let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
+                let mut run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
+                if enveloped {
+                    run = run.min(ENVELOPE_STEP);
+                }
                 match r.clip.page(src / PAGE) {
                     Some(page) => {
-                        let envelope = |at: i64| r.volume.as_ref().and_then(|v| v.value_at((at - r.start) as f64)).map_or(1.0, |db| daw_core::mix::db_to_gain(db as f32));
-                        let (ea, eb) = if r.volume.is_some() { (envelope(t), envelope(t + run)) } else { (1.0, 1.0) };
-                        let de = (eb - ea) / run as f32;
+                        let (ga, gb) = if enveloped { (r.envelope_gains(t), r.envelope_gains(t + run)) } else { ([1.0; 2], [1.0; 2]) };
+                        let dg = [(gb[0] - ga[0]) / run as f32, (gb[1] - ga[1]) / run as f32];
                         for k in 0..run {
                             let tk = t + k;
-                            let gain = r.gain * (ea + de * k as f32) * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
+                            let gain = r.gain * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
                             let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
-                            let [l, r] = r.channels.apply([page.0[j], page.0[j + 1]]);
-                            buf[i] += l * gain;
-                            buf[i + 1] += r * gain;
+                            let [l, rr] = r.channels.apply([page.0[j], page.0[j + 1]]);
+                            buf[i] += l * gain * (ga[0] + dg[0] * k as f32);
+                            buf[i + 1] += rr * gain * (ga[1] + dg[1] * k as f32);
                         }
                     }
                     None => misses += 1,
@@ -628,6 +667,8 @@ pub struct Processor {
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
     /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
     capture: Option<Box<Capture>>,
+    /// A signal playing out of one channel into gear on a loop.
+    reamp: Option<Box<crate::reamp::Out>>,
     /// Fits what plays at a rate other than 1 back into each block.
     stretch: Box<signalsmith_stretch::Stretch>,
     stretched: [f32; MAX_BLOCK * 2],
@@ -685,6 +726,7 @@ impl Processor {
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
             capture: None,
+            reamp: None,
             stretch: Box::new(signalsmith_stretch::Stretch::preset_default(2, sample_rate as u32)),
             stretched: [0.0; MAX_BLOCK * 2],
             rate_carry: 0.0,
@@ -714,9 +756,10 @@ impl Processor {
         let _ = self.midi_out.push(OutMidi { port, clock: self.clock + at as i64, message: [status, message[1], message[2]] });
     }
 
-    /// Whether the sound can be worked out ahead of time: nothing is armed or listening to input.
+    /// Whether the sound can be worked out ahead of time: nothing is armed or listening to input,
+    /// and no loop through gear is playing, which waits to be worked out as it's heard.
     pub fn can_anticipate(&self) -> bool {
-        !self.graph.armed && !self.graph.monitoring
+        !self.graph.armed && !self.graph.monitoring && self.reamp.is_none()
     }
 
     /// Counts the transport moves `process` has applied.
@@ -907,6 +950,13 @@ impl Processor {
                     }
                 }
             }
+            if self.lead == 0
+                && let Some(r) = self.reamp.as_deref_mut()
+                && r.play(dst, channels, self.clock - n as i64, &self.shared)
+                && let Some(r) = self.reamp.take()
+            {
+                self.discard(Garbage::Reamp(r));
+            }
             done += n;
         }
         let budget = frames as f32 / self.sample_rate;
@@ -950,7 +1000,7 @@ impl Processor {
             self.spare = Some(old);
         }
         while let Ok(command) = self.commands.peek() {
-            if matches!(command, Command::Graph(_) | Command::Mix(_) | Command::Preview(_)) && self.spare.is_some() {
+            if matches!(command, Command::Graph(_) | Command::Mix(_) | Command::Preview(_) | Command::Reamp(_)) && self.spare.is_some() {
                 break;
             }
             match self.commands.pop() {
@@ -968,11 +1018,20 @@ impl Processor {
                     m.apply(&mut self.graph);
                     self.discard(Garbage::Mix(m));
                 }
+                Ok(Command::Install(key, mut p)) => {
+                    self.graph.install(key, &mut p);
+                    self.discard(Garbage::Plugin(p));
+                }
                 Ok(Command::Preview(clip)) => {
                     self.jumps += 1;
                     self.preview_at = 0;
                     if let Some(old) = std::mem::replace(&mut self.preview, clip) {
                         self.discard(Garbage::Clip(old));
+                    }
+                }
+                Ok(Command::Reamp(out)) => {
+                    if let Some(old) = self.reamp.replace(out) {
+                        self.discard(Garbage::Reamp(old));
                     }
                 }
                 Ok(Command::Play(lead)) => {
@@ -1106,24 +1165,35 @@ impl Processor {
             {
                 let nodes = Shards::new(&mut g.nodes[from..to]);
                 let buffers = Shards::new(&mut g.buffers);
+                let extra = Shards::new(&mut g.extra);
                 let watched = Shard(&mut self.watch_taps as *mut rtrb::Producer<f32>);
                 let compare = Shard(&mut self.other_taps as *mut rtrb::Producer<f32>);
-                let (taps, extra, shared, costs) = (&g.taps, &g.extra, &*self.shared, &*g.costs);
+                let (taps, shared, costs) = (&g.taps, &*self.shared, &*g.costs);
                 self.pool.run(nodes.len, &|i| {
                     let began = Instant::now();
                     // SAFETY: as above; only the watched node's chain reaches the watch taps.
                     let node = unsafe { nodes.get(i) };
                     let slot = node.slot;
                     let buf = unsafe { &mut buffers.get(slot)[..n * 2] };
+                    // SAFETY: as the buffers; each node has its own slot.
+                    let own = unsafe { &mut extra.get(slot)[..] };
                     if !node.auto.is_empty() {
                         node.automate_fx(t0);
+                    }
+                    if let (Some(a), Some(b)) = (node.pre_fx_gain(t0), node.pre_fx_gain(t1)) {
+                        let step = (b - a) / n as f32;
+                        for (k, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                            let g = a + step * k as f32;
+                            f[0] *= g;
+                            f[1] *= g;
+                        }
                     }
                     let code = watch_code(Some(slot), 0);
                     let out = (watch >> 32 == code >> 32).then(|| unsafe { watched.get() });
                     // SAFETY: as above; only the compared node's chain reaches the other taps.
                     let other = (compared >> 32 == code >> 32).then(|| unsafe { compare.get() });
                     let cells = &costs[node.cost..=node.cost + node.fx.len()];
-                    run_chain(&mut node.fx, node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, &extra[slot])), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
+                    run_chain(&mut node.fx, node.flow.as_deref_mut(), buf, (&node.keys, taps, (slot, own)), (&node.events, ctx), watch, code, (out, other), shared, &cells[1..]);
                     node.events.clear();
                     cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 });
@@ -1203,7 +1273,7 @@ impl Processor {
 
         let began = Instant::now();
         let cells = &g.costs[g.master_cost..=g.master_cost + g.master_fx.len()];
-        run_chain(&mut g.master_fx, g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &[])), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
+        run_chain(&mut g.master_fx, g.master_flow.as_deref_mut(), &mut mix[..n * 2], (&[], &[], (usize::MAX, &mut [])), (&[], ctx), watch, watch_code(None, 0), (Some(&mut self.watch_taps), Some(&mut self.other_taps)), &self.shared, &cells[1..]);
         cells[0].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let mut triggers = [(usize::MAX, false); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };

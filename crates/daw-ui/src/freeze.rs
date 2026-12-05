@@ -71,13 +71,13 @@ impl State {
     /// Where a track's render goes: a Frozen folder beside the project, or the data folder
     /// before it's saved.
     fn frozen_path(&self, id: TrackId) -> Option<PathBuf> {
-        let name = self.project.track(id)?.name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').collect::<String>();
+        let name = file_name(&self.project.track(id)?.name);
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let dir = match self.path.as_ref().and_then(|p| p.parent()) {
             Some(d) => d.join("Frozen"),
             None => crate::dirs::data()?.join("frozen"),
         };
-        Some(dir.join(format!("{} {}-{stamp}.wav", name.trim(), id.0)))
+        Some(dir.join(format!("{name} {}-{stamp}.wav", id.0)))
     }
 
     /// Put a finished render in place. Returns whether one finished.
@@ -96,6 +96,11 @@ impl State {
         }
         true
     }
+}
+
+/// A track's name as it can go into a file name: letters, digits, spaces and hyphens.
+pub(crate) fn file_name(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric() || *c == ' ' || *c == '-').collect::<String>().trim().to_string()
 }
 
 /// Track `id` alone, as [`daw_core::freeze::alone`] gives it, with only its first `keep`

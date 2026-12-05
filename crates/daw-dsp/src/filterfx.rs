@@ -9,8 +9,6 @@ use daw_core::fx::{FILTER_FX_FILTERS as FILTERS, FILTER_LONGEST_DELAY, FilterBan
 use rustfft::num_complex::Complex32 as C;
 use std::f32::consts::{PI, SQRT_2};
 
-/// How many times the rate the filters run at in high quality.
-pub const FACTOR: usize = 4;
 const K24: [f32; 2] = [1.847_759, 0.765_367];
 const K48: [f32; 4] = [1.961_571, 1.662_939, 1.111_14, 0.390_181];
 /// A bell's or shelf's Q at each slope, before the peak narrows it.
@@ -369,10 +367,11 @@ pub struct FilterDsp {
 
 impl FilterDsp {
     pub fn new(s: &FilterFx, rate: f32) -> FilterDsp {
-        let os = s.high_quality.then(|| Box::new(Oversampler::new(FACTOR)));
-        let high = rate * if s.high_quality { FACTOR as f32 } else { 1.0 };
+        let factor = s.factor();
+        let os = (factor > 1).then(|| Box::new(Oversampler::new(factor)));
+        let high = rate * factor as f32;
         let lines = (FILTER_LONGEST_DELAY * 0.001 * high) as usize + 4;
-        let mask = s.layout() >> 1;
+        let mask = s.layout() >> 5;
         let latency = os.as_ref().map_or(0, |o| o.latency());
         let smooth = |r: f32| 1.0 - (-1.0 / (0.002 * r)).exp();
         let mut fx = FilterDsp {

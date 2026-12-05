@@ -104,6 +104,9 @@ pub struct Settings {
     /// Projects opened or saved lately, newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<std::path::PathBuf>,
+    /// Folders of NAM models the Amp's library lists, beside this person's own captures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_folders: Vec<std::path::PathBuf>,
     /// How many recent projects to keep; 50 when left out, 0 keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recent_max: Option<usize>,

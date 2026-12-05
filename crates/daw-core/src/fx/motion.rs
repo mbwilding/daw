@@ -280,7 +280,8 @@ pub struct Phaser {
     pub freq: f32,
     pub feedback: f32,
     pub stages: f32,
-    pub spread: f32,
+    /// How far the right side's sweep runs ahead of the left's, as a part of a turn.
+    pub stereo: f32,
     pub mix: f32,
     /// How far apart the stages sit, in octaves from the lowest to the highest.
     pub depth2: f32,
@@ -302,7 +303,7 @@ impl Default for Phaser {
             freq: 800.0,
             feedback: 0.4,
             stages: 6.0,
-            spread: 0.25,
+            stereo: 0.25,
             mix: 0.5,
             depth2: 0.0,
             sync: false,
@@ -497,7 +498,7 @@ pub const PHASER: [Param; 13] = [
     p("Freq", 40.0, 10_000.0, 800.0, Unit::Hz, true),
     p("Feedback", -0.95, 0.95, 0.4, Unit::Percent, false),
     p("Stages", 2.0, PHASER_STAGES as f32, 6.0, Unit::Count, false),
-    p("Spread", 0.0, 1.0, 0.25, Unit::Percent, false),
+    p("Stereo", 0.0, 1.0, 0.25, Unit::Percent, false),
     p("Mix", 0.0, 1.0, 0.5, Unit::Percent, false),
     p("Depth 2", 0.0, 4.0, 0.0, Unit::Plain, false),
     rate_beats(4.0),
@@ -559,7 +560,7 @@ impl Flanger {
 impl Phaser {
     fields! { $
         pub(super) fn (this, i) {
-            [r!(this.rate_hz), r!(this.depth), r!(this.freq), r!(this.feedback), r!(this.stages), r!(this.spread), r!(this.mix), r!(this.depth2), r!(this.rate_beats), r!(this.level_db), r!(this.env_amount), r!(this.env_attack_ms), r!(this.env_release_ms)].into_iter().nth(i)
+            [r!(this.rate_hz), r!(this.depth), r!(this.freq), r!(this.feedback), r!(this.stages), r!(this.stereo), r!(this.mix), r!(this.depth2), r!(this.rate_beats), r!(this.level_db), r!(this.env_amount), r!(this.env_attack_ms), r!(this.env_release_ms)].into_iter().nth(i)
         }
     }
 }

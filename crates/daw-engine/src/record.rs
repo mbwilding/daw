@@ -107,6 +107,7 @@ pub struct Capture {
     disk: rtrb::Producer<f32>,
     mix: rtrb::Producer<f32>,
     rolling: bool,
+    reamp: crate::reamp::Ends,
 }
 
 /// Write `n` samples in one go, or none when they don't all fit.
@@ -121,13 +122,21 @@ pub(crate) fn push(p: &mut rtrb::Producer<f32>, n: usize, it: impl Iterator<Item
 }
 
 impl Capture {
-    pub(crate) fn new(shared: Arc<Shared>, disk: rtrb::Producer<f32>, mix: rtrb::Producer<f32>) -> Self {
-        Self { shared, disk, mix, rolling: false }
+    pub(crate) fn new(shared: Arc<Shared>, disk: rtrb::Producer<f32>, mix: rtrb::Producer<f32>, reamp: crate::reamp::Ends) -> Self {
+        Self { shared, disk, mix, rolling: false, reamp }
     }
 
     /// Take a block of interleaved input. `start` gives the timeline frame of the block's first
     /// frame, or `None` while the transport isn't rolling.
+    #[cfg(test)]
     pub(crate) fn input(&mut self, data: &[f32], channels: usize, start: impl FnOnce() -> Option<i64>) {
+        self.input_at(data, channels, start, || None);
+    }
+
+    /// As [`Capture::input`], with `clock` placing the block's first frame on the output clock
+    /// for a loop through gear.
+    pub(crate) fn input_at(&mut self, data: &[f32], channels: usize, start: impl FnOnce() -> Option<i64>, clock: impl FnOnce() -> Option<i64>) {
+        self.reamp.input(data, channels.max(1), clock, &self.shared);
         let s = &*self.shared;
         let channels = channels.max(1);
         let ch = channels.min(MAX_INPUTS);

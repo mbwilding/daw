@@ -40,7 +40,7 @@ fn a_js_effect_runs_saves_and_restores() {
     let gain = p.names().iter().position(|n| n == "Gain (dB)").unwrap();
     p.set(gain, -6.0);
     assert_eq!(p.text(gain), "-6.0");
-    let mut run = p.activate(48000.0, 64).unwrap();
+    let mut run = p.activate(48000.0, 64, 2).unwrap();
     let mut buf = vec![0.5f32; 128];
     run.set_transport(&Transport { tempo: 90.0, playing: true, ..Transport::default() });
     let events = [Event { frame: 2, data: [0x90, 60, 100] }];
@@ -70,7 +70,7 @@ fn a_js_effect_runs_saves_and_restores() {
     let mut q = daw_host::load(&info).unwrap();
     q.restore(&back).unwrap();
     assert_eq!(q.values()[gain], -6.0);
-    let mut run2 = q.activate(48000.0, 64).unwrap();
+    let mut run2 = q.activate(48000.0, 64, 2).unwrap();
     let mut buf = vec![0.5f32; 8];
     run2.process(&mut buf, &[]);
     assert!((buf[0] - 0.5 * 0.501).abs() < 0.001);
@@ -79,6 +79,44 @@ fn a_js_effect_runs_saves_and_restores() {
     assert_eq!(s.state["serialize"].to_bytes().unwrap(), 1f32.to_le_bytes(), "restoring ran @serialize with the saved state");
     run.stop();
     run2.stop();
+}
+
+#[test]
+fn its_pins_say_how_many_channels_it_takes() {
+    let dir = std::env::temp_dir().join("daw-host-tests").join(format!("js-pins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wide = dir.join("wide");
+    std::fs::write(&wide, "desc:Wide
+in_pin:1
+in_pin:2
+in_pin:3
+in_pin:4
+out_pin:1
+out_pin:2
+out_pin:3
+out_pin:4
+@sample
+spl2 *= 2;
+spl3 = num_ch / 10;
+").unwrap();
+    let plain = dir.join("plain");
+    std::fs::write(&plain, "desc:Plain
+@sample
+spl0 = 0;
+spl2 = 1;
+").unwrap();
+    let run = |path: &std::path::Path| {
+        let info = daw_host::describe(Format::Js, path).unwrap().pop().unwrap();
+        let mut p = daw_host::load(&info).unwrap();
+        let mut proc = p.activate(48000.0, 64, 4).unwrap();
+        let mut buf = vec![0.5f32; 16];
+        let mut pairs = [vec![0.25f32; 16]];
+        assert_no_alloc::assert_no_alloc(|| proc.process_wide(&mut buf, &mut pairs, &[], daw_host::Key::None));
+        proc.stop();
+        (proc.width(), buf[0], pairs[0][0], pairs[0][1])
+    };
+    assert_eq!(run(&wide), (4, 0.5, 0.5, 0.4));
+    assert_eq!(run(&plain), (2, 0.0, 0.25, 0.25), "a stereo effect leaves 3/4 alone");
 }
 
 #[test]
@@ -117,7 +155,7 @@ fn reapers_effects_are_listed_and_load() {
     let mut p = daw_host::load(volume).unwrap();
     assert!(!p.names().is_empty());
     assert!(catalog.resolve(Format::Js, &daw_core::PluginRef::new("Utility/Volume", "", None)).is_some());
-    let mut run = p.activate(48000.0, 64).unwrap();
+    let mut run = p.activate(48000.0, 64, 2).unwrap();
     let mut buf = vec![0.5f32; 128];
     assert_no_alloc::assert_no_alloc(|| run.process(&mut buf, &[]));
     run.stop();
