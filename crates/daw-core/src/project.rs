@@ -382,6 +382,9 @@ pub struct Note {
     /// Kept in place but not played.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// Its MIDI channel, 0 to 15.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub channel: u8,
 }
 
 /// A controller value at a beat from the start of its source. Controllers 0 to 127 are MIDI
@@ -391,6 +394,22 @@ pub struct Cc {
     pub beat: f64,
     pub controller: u8,
     pub value: u8,
+    /// Its MIDI channel, 0 to 15.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub channel: u8,
+    /// How the value gets to the next one of its lane, as REAPER's CC shapes: square holds
+    /// it, the others glide there.
+    #[serde(default = "Cc::square", skip_serializing_if = "Cc::is_square")]
+    pub shape: crate::curve::Shape,
+    /// How far a bezier shape bends, from -1 to 1.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub tension: f32,
+}
+
+impl Default for Cc {
+    fn default() -> Self {
+        Cc { beat: 0.0, controller: 0, value: 0, channel: 0, shape: crate::curve::Shape::Square, tension: 0.0 }
+    }
 }
 
 impl Cc {
@@ -400,22 +419,130 @@ impl Cc {
     pub const SUSTAIN: u8 = 64;
     pub const PITCH_BEND: u8 = 128;
 
+    pub fn new(beat: f64, controller: u8, value: u8) -> Cc {
+        Cc { beat, controller, value, ..Cc::default() }
+    }
+
+    fn square() -> crate::curve::Shape {
+        crate::curve::Shape::Square
+    }
+
+    fn is_square(s: &crate::curve::Shape) -> bool {
+        *s == crate::curve::Shape::Square
+    }
+
     /// The MIDI message this sends.
     pub fn message(&self) -> [u8; 3] {
-        if self.controller == Cc::PITCH_BEND {
-            let v = (self.value.min(127) as u16) << 7 | if self.value >= 64 { (self.value as u16 - 64) * 2 } else { 0 };
-            [0xE0, (v & 0x7F) as u8, (v >> 7) as u8]
+        Cc::message_of(self.controller, self.value, self.channel)
+    }
+
+    /// The message a controller sends at `value` on `channel`.
+    pub fn message_of(controller: u8, value: u8, channel: u8) -> [u8; 3] {
+        let ch = channel & 0x0F;
+        if controller == Cc::PITCH_BEND {
+            let v = (value.min(127) as u16) << 7 | if value >= 64 { (value as u16 - 64) * 2 } else { 0 };
+            [0xE0 | ch, (v & 0x7F) as u8, (v >> 7) as u8]
         } else {
-            [0xB0, self.controller & 0x7F, self.value.min(127)]
+            [0xB0 | ch, controller & 0x7F, value.min(127)]
         }
     }
 
     /// Reads a controller or pitch bend message.
     pub fn from_message(beat: f64, [status, a, b]: [u8; 3]) -> Option<Cc> {
+        let channel = status & 0x0F;
         match status & 0xF0 {
-            0xB0 => Some(Cc { beat, controller: a & 0x7F, value: b & 0x7F }),
-            0xE0 => Some(Cc { beat, controller: Cc::PITCH_BEND, value: b & 0x7F }),
+            0xB0 => Some(Cc { channel, ..Cc::new(beat, a & 0x7F, b & 0x7F) }),
+            0xE0 => Some(Cc { channel, ..Cc::new(beat, Cc::PITCH_BEND, b & 0x7F) }),
             _ => None,
+        }
+    }
+
+    /// Whether `other` is in the same lane: the same controller on the same channel.
+    pub fn same_lane(&self, other: &Cc) -> bool {
+        self.controller == other.controller && self.channel == other.channel
+    }
+
+    /// The value a lane holds at `beat` from its events in time order, following each one's
+    /// shape to the next, as a fraction of 127.
+    pub fn lane_value(lane: &[Cc], beat: f64) -> Option<f64> {
+        let first = lane.first()?;
+        if beat <= first.beat {
+            return Some(first.value as f64);
+        }
+        let i = lane.partition_point(|c| c.beat <= beat);
+        let a = &lane[i - 1];
+        let Some(b) = lane.get(i) else { return Some(a.value as f64) };
+        let span = b.beat - a.beat;
+        if span <= 0.0 || a.shape == crate::curve::Shape::Square {
+            return Some(a.value as f64);
+        }
+        let u = a.shape.ease(a.tension as f64, (beat - a.beat) / span);
+        Some(a.value as f64 + (b.value as f64 - a.value as f64) * u)
+    }
+
+    /// The values `cc[k]` sends on its way to the next event in its lane when its shape isn't
+    /// square, each beat a value changes, as REAPER plays and exports CC shapes.
+    pub fn glide(cc: &[Cc], k: usize) -> impl Iterator<Item = (f64, u8)> + '_ {
+        let c = &cc[k];
+        let next = (c.shape != crate::curve::Shape::Square).then(|| cc[k + 1..].iter().find(|n| n.same_lane(c))).flatten();
+        let span = next.map_or(0.0, |n| n.beat - c.beat);
+        let to = next.map_or(c.value, |n| n.value) as f64;
+        let mut last = c.value;
+        (1..).map(|s| s as f64 * CC_STEP).take_while(move |b| *b < span).filter_map(move |b| {
+            let v = (c.value as f64 + (to - c.value as f64) * c.shape.ease(c.tension as f64, b / span)).round().clamp(0.0, 127.0) as u8;
+            (v != last).then(|| {
+                last = v;
+                (c.beat + b, v)
+            })
+        })
+    }
+}
+
+/// How often a CC glide is sampled, in beats.
+pub const CC_STEP: f64 = 1.0 / 128.0;
+
+/// A MIDI source's own tempo and time signature, used instead of the project's.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SourceTempo {
+    pub bpm: f64,
+    #[serde(default = "four")]
+    pub num: u32,
+    #[serde(default = "four")]
+    pub den: u32,
+}
+
+fn four() -> u32 {
+    4
+}
+
+/// Which MIDI channel an item plays, as REAPER's take channel: every channel as it is, only
+/// one channel's events, or every event moved onto one channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case", tag = "mode", content = "channel")]
+pub enum MidiChannel {
+    #[default]
+    All,
+    /// Play only events on this channel, 0 to 15.
+    Only(u8),
+    /// Play every event on this channel, 0 to 15.
+    Force(u8),
+}
+
+impl MidiChannel {
+    /// The channel an event on `channel` plays on, or none when it's filtered out.
+    pub fn map(self, channel: u8) -> Option<u8> {
+        match self {
+            MidiChannel::All => Some(channel & 0x0F),
+            MidiChannel::Only(c) => (channel & 0x0F == c & 0x0F).then_some(channel & 0x0F),
+            MidiChannel::Force(c) => Some(c & 0x0F),
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            MidiChannel::All => "All channels".into(),
+            MidiChannel::Only(c) => format!("Only channel {}", c + 1),
+            MidiChannel::Force(c) => format!("Everything on channel {}", c + 1),
         }
     }
 }
@@ -442,6 +569,13 @@ pub enum Source {
         /// Per-note expression, by the notes' ids.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         expression: Vec<crate::NoteExpression>,
+        /// Lyrics, markers, cue points and other text events, in time order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        text: Vec<crate::miditext::TextEvent>,
+        /// Its own tempo and time signature when it ignores the project's, as REAPER's "ignore
+        /// project tempo": its beats then pass at this tempo wherever it's placed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tempo: Option<SourceTempo>,
     },
     /// A still picture: it shows in the Video panel and renders, and makes no sound.
     Image {
@@ -548,7 +682,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new() }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), markers: Vec::new() }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), markers: Vec::new() }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -610,6 +744,9 @@ pub struct Item {
     /// Which of its source's channels it plays, and how.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub channels: ChannelMode,
+    /// Which MIDI channel its notes and controllers play on.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub midi_channel: MidiChannel,
     /// Plays its audio source over again to the item's end, rather than stopping where it ends.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub looped: bool,
@@ -901,12 +1038,13 @@ impl Item {
 
     /// Turns the item's MIDI beats to seconds and back, finding where its source starts once.
     pub fn note_clock<'a, T: crate::Timing>(&self, tempo: &'a T) -> NoteClock<'a, T> {
-        NoteClock { tempo, origin: tempo.qn_at(self.position - self.offset) }
+        let start = self.position - self.offset;
+        NoteClock { tempo, origin: tempo.qn_at(start), start, bpm: self.source_tempo().map(|t| t.bpm).filter(|b| *b > 0.0) }
     }
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::All, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -932,6 +1070,29 @@ impl Item {
         match self.take().map(|t| &t.source) {
             Some(Source::Midi { cc, .. }) => cc,
             _ => &[],
+        }
+    }
+
+    /// The active take's text events: lyrics, markers and the rest.
+    pub fn text(&self) -> &[crate::miditext::TextEvent] {
+        match self.take().map(|t| &t.source) {
+            Some(Source::Midi { text, .. }) => text,
+            _ => &[],
+        }
+    }
+
+    pub fn text_mut(&mut self) -> Option<&mut Vec<crate::miditext::TextEvent>> {
+        match &mut self.takes.get_mut(self.active_take)?.source {
+            Source::Midi { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The active take's own tempo, when it ignores the project's.
+    pub fn source_tempo(&self) -> Option<SourceTempo> {
+        match self.take().map(|t| &t.source) {
+            Some(Source::Midi { tempo, .. }) => *tempo,
+            _ => None,
         }
     }
 
@@ -1074,6 +1235,10 @@ pub struct NoteClock<'a, T = crate::Tempo> {
     tempo: &'a T,
     /// The quarter note the item's source starts at.
     origin: f64,
+    /// The second it starts at.
+    start: f64,
+    /// The source's own tempo, when it ignores the project's.
+    bpm: Option<f64>,
 }
 
 impl<T> Clone for NoteClock<'_, T> {
@@ -1087,12 +1252,18 @@ impl<T> Copy for NoteClock<'_, T> {}
 impl<T: crate::Timing> NoteClock<'_, T> {
     /// When something `qn` quarter notes into the item's MIDI sounds.
     pub fn secs(&self, qn: f64) -> f64 {
-        self.tempo.secs_at(self.origin + qn)
+        match self.bpm {
+            Some(bpm) => self.start + qn * 60.0 / bpm,
+            None => self.tempo.secs_at(self.origin + qn),
+        }
     }
 
     /// How many quarter notes into the item's MIDI `secs` is.
     pub fn qn(&self, secs: f64) -> f64 {
-        self.tempo.qn_at(secs) - self.origin
+        match self.bpm {
+            Some(bpm) => (secs - self.start) * bpm / 60.0,
+            None => self.tempo.qn_at(secs) - self.origin,
+        }
     }
 }
 
@@ -1239,6 +1410,9 @@ pub struct Track {
     /// Effects on what it records and monitors, ahead of everything else, as REAPER's input FX.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_fx: Vec<FxSlot>,
+    /// Names for its MIDI notes, shown on the piano roll's keys, as REAPER's note names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_names: Vec<crate::notenames::NoteName>,
 }
 
 /// A track's fixed lanes, top first. Each item sits in one by its `lane`; lanes hold takes or
@@ -1454,7 +1628,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, note_names } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -1502,6 +1676,7 @@ impl Track {
             play_offset: *play_offset,
             notes: notes.clone(),
             input_fx: input_fx.clone(),
+            note_names: note_names.clone(),
         }
     }
 
@@ -1558,6 +1733,7 @@ impl Track {
             play_offset: 0.0,
             notes: String::new(),
             input_fx: Vec::new(),
+            note_names: Vec::new(),
         }
     }
 }
@@ -1624,6 +1800,17 @@ pub struct Region {
     pub start: f64,
     pub end: f64,
     pub color: Rgb,
+    /// What the region render matrix renders for it: the master mix, tracks, or both.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub render: Vec<RenderTarget>,
+}
+
+/// Something the region render matrix can render for a region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderTarget {
+    Master,
+    Track(TrackId),
 }
 
 /// A plugin's extra output pair: the track and effect slot it's on, and which pair, 1 being the
@@ -1721,6 +1908,9 @@ pub struct Opened {
     /// The grid's note, 4 for quarters, and whether it's triplet (`Some(true)`) or dotted.
     pub grid: Option<(u32, Option<bool>)>,
     pub render: Option<crate::render::RenderSpec>,
+    /// Where renders go and the file name pattern.
+    pub render_folder: Option<PathBuf>,
+    pub render_pattern: Option<String>,
 }
 
 impl Default for Project {

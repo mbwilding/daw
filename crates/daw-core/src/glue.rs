@@ -73,13 +73,16 @@ pub fn merge_midi(p: &Project, g: &Group) -> Option<Item> {
     let mut notes = Vec::new();
     let mut cc = Vec::new();
     let mut expression = Vec::new();
+    let mut text = Vec::new();
     let mut next_id = 1;
     for i in members(p, g).filter(|i| !i.muted) {
-        let origin = map.qn_at(i.position - i.offset);
+        let clock = i.note_clock(&map);
+        let qn = |b: f64| map.qn_at(clock.secs(b));
         let (from, to) = (map.qn_at(i.position), map.qn_at(i.end()));
         let mut ids = HashMap::new();
         for n in i.notes().unwrap_or_default() {
-            let at = origin + n.start;
+            let at = qn(n.start);
+            let Some(channel) = i.midi_channel.map(n.channel) else { continue };
             if at < from - TOUCH || at >= to {
                 continue;
             }
@@ -91,20 +94,22 @@ pub fn merge_midi(p: &Project, g: &Group) -> Option<Item> {
                     next_id - 1
                 })
             };
-            notes.push(Note { start: at - base, length: n.length.min(to - at), id, ..*n });
+            notes.push(Note { start: at - base, length: (qn(n.start + n.length) - at).min(to - at), id, channel, ..*n });
         }
-        cc.extend(i.cc().iter().filter(|c| (from - TOUCH..to).contains(&(origin + c.beat))).map(|c| crate::Cc { beat: origin + c.beat - base, ..*c }));
+        cc.extend(i.cc().iter().filter(|c| (from - TOUCH..to).contains(&qn(c.beat))).filter_map(|c| Some(crate::Cc { beat: qn(c.beat) - base, channel: i.midi_channel.map(c.channel)?, ..*c })));
         expression.extend(i.expression().iter().filter_map(|e| Some(NoteExpression { note: *ids.get(&e.note)?, ..e.clone() })));
+        text.extend(i.text().iter().filter(|t| (from - TOUCH..to).contains(&qn(t.beat))).map(|t| crate::miditext::TextEvent { beat: qn(t.beat) - base, ..t.clone() }));
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start));
     cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    crate::miditext::sort(&mut text);
     let mut item = Item::midi(g.start, g.end - g.start, notes);
     item.color = first.color;
     item.timebase = first.timebase;
     if let Some(take) = item.takes.first_mut() {
         take.name = first.take().map_or_else(|| take.name.clone(), |t| t.name.clone());
-        if let Source::Midi { cc: c, expression: e, .. } = &mut take.source {
-            (*c, *e) = (cc, expression);
+        if let Source::Midi { cc: c, expression: e, text: w, .. } = &mut take.source {
+            (*c, *e, *w) = (cc, expression, text);
         }
     }
     Some(item)
@@ -193,9 +198,9 @@ mod tests {
     fn midi_merges_where_it_plays() {
         let mut p = Project::default();
         let mut t = p.new_track();
-        let note = |start, pitch, id| Note { start, length: 1.0, pitch, velocity: 100, id, muted: false };
+        let note = |start, pitch, id| Note { start, length: 1.0, pitch, velocity: 100, id, muted: false, channel: 0 };
         let mut left = Item::midi(0.0, 1.0, vec![note(0.0, 60, 1), note(2.5, 61, 0)]);
-        left.midi_mut().unwrap().1.push(crate::Cc { beat: 0.5, controller: 1, value: 64 });
+        left.midi_mut().unwrap().1.push(crate::Cc::new(0.5, 1, 64));
         if let Some((_, e)) = left.expression_mut() {
             e.push(NoteExpression { note: 1, kind: crate::Expr::Pressure, points: Vec::new() });
         }

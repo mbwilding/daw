@@ -252,8 +252,8 @@ pub fn render(s: &mut State) {
     items(s);
     let c = |k: usize| daw_core::PALETTE[k % daw_core::PALETTE.len()];
     let regions = vec![
-        daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 8.0, color: c(2) },
-        daw_core::project::Region { name: "Chorus".into(), start: 8.0, end: 16.0, color: c(5) },
+        daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 8.0, color: c(2), render: Vec::new() },
+        daw_core::project::Region { name: "Chorus".into(), start: 8.0, end: 16.0, color: c(5), render: Vec::new() },
     ];
     s.edit("Regions", daw_core::Edit::SetRegions { regions });
     s.selection = Some((4.0, 12.0));
@@ -266,7 +266,7 @@ pub fn render(s: &mut State) {
         let files = (0..files).map(|k| folder.join(format!("{name} {k}.wav"))).collect();
         s.render_queue.push_back(crate::media::QueuedRender { name: name.into(), spec: spec.clone(), base: folder.join(name), project: s.project.clone(), files });
     }
-    s.render_dialog = Some(crate::views::render::RenderDialog { spec, folder, stems: crate::views::render::Stems::All });
+    s.render_dialog = Some(crate::views::render::RenderDialog { spec, folder, stems: crate::views::render::Stems::All, source: crate::views::render::Source::MasterAndStems });
 }
 
 /// A file dragged over the bass track before anything is known of it, and one dropped on the
@@ -295,10 +295,10 @@ pub fn midi(s: &mut State) {
     let mut notes = Vec::new();
     for (bar, chord) in chords.iter().enumerate() {
         for (k, &p) in chord.iter().enumerate() {
-            notes.push(daw_core::Note { start: bar as f64 * 2.0, length: 1.75, pitch: p, velocity: 70 + 15 * k as u8, id: 0, muted: false });
+            notes.push(daw_core::Note { start: bar as f64 * 2.0, length: 1.75, pitch: p, velocity: 70 + 15 * k as u8, id: 0, muted: false, channel: 0 });
         }
-        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 0.5, length: 0.25, pitch: chord[2] + 12, velocity: 110, id: 0, muted: false });
-        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 1.0, length: 0.5, pitch: chord[1] + 12, velocity: 90, id: 0, muted: false });
+        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 0.5, length: 0.25, pitch: chord[2] + 12, velocity: 110, id: 0, muted: false, channel: 0 });
+        notes.push(daw_core::Note { start: bar as f64 * 2.0 + 1.0, length: 0.5, pitch: chord[1] + 12, velocity: 90, id: 0, muted: false, channel: 0 });
     }
     if let Some(r) = s.item
         && let Some(mut item) = s.item(r).cloned()

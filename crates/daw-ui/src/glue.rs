@@ -160,7 +160,7 @@ mod tests {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let track = s.project.tracks[0].id;
-        let note = |start| daw_core::Note { start, length: 0.5, pitch: 60, velocity: 100, id: 0, muted: false };
+        let note = |start| daw_core::Note { start, length: 0.5, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 };
         s.edit("Items", Edit::SetItems { track, items: vec![Item::midi(0.0, 1.0, vec![note(0.0)]), Item::midi(0.5, 1.0, vec![note(0.0)])] });
         s.click_item(ItemRef { track, index: 0 }, rune_ui::Mods::default());
         s.click_item(ItemRef { track, index: 1 }, rune_ui::Mods { cmd: true, ctrl: true, ..Default::default() });

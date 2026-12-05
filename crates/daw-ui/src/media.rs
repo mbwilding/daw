@@ -1123,25 +1123,24 @@ impl Finished {
     }
 }
 
-/// When a render starts, for the `$date` and `$time` wildcards, in local time.
+/// When a render starts, for the date and time wildcards, in local time.
 pub fn stamp() -> daw_core::render::Stamp {
-    let (y, mo, d, h, mi) = local_now();
-    daw_core::render::Stamp { date: format!("{y:04}-{mo:02}-{d:02}"), time: format!("{h:02}-{mi:02}") }
+    local_now()
 }
 
 #[cfg(windows)]
-fn local_now() -> (u16, u16, u16, u16, u16) {
+fn local_now() -> daw_core::render::Stamp {
     let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
-    (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute)
+    daw_core::render::Stamp { year: t.wYear, month: t.wMonth as u8, day: t.wDay as u8, hour: t.wHour as u8, minute: t.wMinute as u8, second: t.wSecond as u8 }
 }
 
 #[cfg(unix)]
-fn local_now() -> (u16, u16, u16, u16, u16) {
+fn local_now() -> daw_core::render::Stamp {
     let now = unsafe { libc::time(std::ptr::null_mut()) };
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&now, &mut tm) };
-    ((tm.tm_year + 1900) as u16, (tm.tm_mon + 1) as u16, tm.tm_mday as u16, tm.tm_hour as u16, tm.tm_min as u16)
+    daw_core::render::Stamp { year: (tm.tm_year + 1900) as u16, month: (tm.tm_mon + 1) as u8, day: tm.tm_mday as u8, hour: tm.tm_hour as u8, minute: tm.tm_min as u8, second: tm.tm_sec as u8 }
 }
 
 /// The markers and regions inside `job`, as cue points `rate` frames from its start.

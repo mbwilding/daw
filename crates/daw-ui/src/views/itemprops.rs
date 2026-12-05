@@ -25,7 +25,7 @@ pub struct ItemProps {
 
 const FIELD_W: f32 = 104.0;
 
-fn param(name: &'static str, min: f64, max: f64, unit: Unit) -> Param {
+pub(crate) fn param(name: &'static str, min: f64, max: f64, unit: Unit) -> Param {
     Param { name, min: min as f32, max: max as f32, default: 0.0, unit, log: false }
 }
 
@@ -138,7 +138,7 @@ impl State {
 }
 
 /// A number dragged up or down or typed, named `label`, set by `set` in `p`'s units.
-fn number(key: &str, label: &str, value: f64, p: Param, (per_point, reset): (f64, f64), set: impl Fn(&mut State, f64, Gesture) + 'static) -> El {
+pub(crate) fn number(key: &str, label: &str, value: f64, p: Param, (per_point, reset): (f64, f64), set: impl Fn(&mut State, f64, Gesture) + 'static) -> El {
     let set = Rc::new(set);
     let face = kit::value_tile_with(label, typing::value(key, p.format(value as f32)), FIELD_W);
     let range = NumberRange { per_point, min: p.min as f64, max: p.max as f64, reset };

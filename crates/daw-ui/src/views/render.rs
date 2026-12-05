@@ -4,6 +4,7 @@ use crate::app::State;
 use crate::kit::{self, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::fx::Shaping;
+use daw_core::project::RenderTarget;
 use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, StemSound, WILDCARDS};
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
@@ -11,15 +12,45 @@ use std::path::{Path, PathBuf};
 /// Which tracks get a stem of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stems {
-    None,
     Selected,
     All,
+}
+
+/// What a render takes its sound from, as REAPER's render source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Master,
+    MasterAndStems,
+    Stems,
+    /// The region render matrix: for each region, what it ticks.
+    Matrix,
+    /// The selected items, a file each.
+    Items,
+}
+
+impl Source {
+    pub const ALL: [Source; 5] = [Source::Master, Source::MasterAndStems, Source::Stems, Source::Matrix, Source::Items];
+
+    fn label(self) -> &'static str {
+        match self {
+            Source::Master => "Master mix",
+            Source::MasterAndStems => "Master mix and stems",
+            Source::Stems => "Stems",
+            Source::Matrix => "Region render matrix",
+            Source::Items => "Selected items",
+        }
+    }
+
+    fn stems(self) -> bool {
+        matches!(self, Source::MasterAndStems | Source::Stems)
+    }
 }
 
 pub struct RenderDialog {
     pub spec: RenderSpec,
     pub folder: PathBuf,
     pub stems: Stems,
+    pub source: Source,
 }
 
 const TAILS: [f64; 6] = [0.0, 0.5, 1.0, 2.0, 4.0, 8.0];
@@ -50,10 +81,48 @@ impl State {
             Bounds::RegionsIn { .. } => self.selection.filter(|_| !self.project.regions.is_empty()).map_or(Bounds::Regions, |(start, end)| Bounds::RegionsIn { start, end }),
             b => b,
         };
-        let stems = if spec.stems.is_empty() { Stems::None } else { Stems::Selected };
-        self.render_name = rune_ui::TextEdit::new(self.project.name.clone());
-        self.render_dialog = Some(RenderDialog { spec, folder, stems });
+        let source = match (spec.matrix, spec.bounds, spec.mix, spec.stems.is_empty()) {
+            (true, ..) => Source::Matrix,
+            (_, Bounds::Items, ..) if self.item.is_some() => Source::Items,
+            (_, _, true, false) => Source::MasterAndStems,
+            (_, _, false, false) => Source::Stems,
+            _ => Source::Master,
+        };
+        if spec.bounds == Bounds::Items {
+            spec.bounds = Bounds::Project;
+        }
+        let folder = self.render_folder.clone().unwrap_or(folder);
+        self.render_name = rune_ui::TextEdit::new(self.render_pattern.clone().unwrap_or_else(|| self.project.name.clone()));
+        self.render_dialog = Some(RenderDialog { spec, folder, stems: Stems::Selected, source });
         tx.focus("render-name", true);
+    }
+
+    /// Open the render dialog on the region render matrix.
+    pub fn open_render_matrix(&mut self, tx: &mut Tx) {
+        if self.project.regions.is_empty() {
+            self.notice = Some("Add a region first: the matrix picks what renders for each region".into());
+            return;
+        }
+        self.open_render_dialog(tx);
+        if let Some(d) = self.render_dialog.as_mut() {
+            d.source = Source::Matrix;
+        }
+    }
+
+    /// Tick or untick what the region render matrix renders for region `k`.
+    pub fn toggle_region_render(&mut self, k: usize, target: RenderTarget) {
+        let mut regions = self.project.regions.clone();
+        let Some(r) = regions.get_mut(k) else { return };
+        match r.render.iter().position(|t| *t == target) {
+            Some(i) => {
+                r.render.remove(i);
+            }
+            None => {
+                r.render.push(target);
+                r.render.sort();
+            }
+        }
+        self.edit("Region render matrix", daw_core::Edit::SetRegions { regions });
     }
 
     /// The settings the dialog shows, with its stems turned into tracks.
@@ -61,14 +130,19 @@ impl State {
         let d = self.render_dialog.as_ref()?;
         let mut spec = d.spec.clone();
         spec.stems = match d.stems {
-            Stems::None => Vec::new(),
+            _ if !d.source.stems() => Vec::new(),
             Stems::Selected => self.selected_tracks(),
             Stems::All => {
                 let raw = d.spec.stem_sound == StemSound::Raw;
                 self.project.tracks.iter().filter(|t| !t.items.is_empty() || (!raw && self.project.is_folder(t.id))).map(|t| t.id).collect()
             }
         };
-        spec.items = self.item.and_then(|r| self.item(r)).map(|i| i.id).into_iter().collect();
+        spec.mix = matches!(d.source, Source::Master | Source::MasterAndStems);
+        spec.matrix = d.source == Source::Matrix;
+        if d.source == Source::Items {
+            spec.bounds = Bounds::Items;
+        }
+        spec.items = self.selected_items().into_iter().filter_map(|r| self.item(r)).map(|i| i.id).collect();
         let [title, artist, album, genre, year, comment] = self.render_tags.each_ref().map(|t| t.text.trim().to_string());
         spec.metadata = daw_core::render::Metadata { title, artist, album, genre, year, comment };
         let name = self.render_name.text.trim();
@@ -79,9 +153,19 @@ impl State {
     pub fn confirm_render_dialog(&mut self) {
         let Some((mut spec, base)) = self.render_choice() else { return };
         spec.dry_run = false;
+        self.keep_render_place();
         match self.start_render(spec, base) {
             Ok(_) => self.render_dialog = None,
             Err(e) => self.notice = Some(e),
+        }
+    }
+
+    /// Remember the dialog's folder and name pattern for the next render.
+    fn keep_render_place(&mut self) {
+        if let Some(d) = &self.render_dialog {
+            self.render_folder = Some(d.folder.clone());
+            let name = self.render_name.text.trim();
+            self.render_pattern = (!name.is_empty() && name != self.project.name).then(|| name.to_string());
         }
     }
 
@@ -233,34 +317,190 @@ fn stats(s: &State) -> Option<El> {
     Some(col().w_full().gap(4.0).child(section("Last render")).child(header).children(rows).children(more))
 }
 
-pub fn view(s: &State, d: &RenderDialog) -> El {
+/// Where the sound comes from: the mix, stems, the region render matrix or the selected items,
+/// and how stems and items are heard.
+fn source_column(s: &State, d: &RenderDialog) -> El {
     let p = &s.project;
     let spec = &d.spec;
-    let bounds = spec.bounds;
+    let picked = s.selected_tracks();
+    let items = s.selected_items().len();
+    let source = |v: Source| {
+        let enabled = match v {
+            Source::Matrix => !p.regions.is_empty(),
+            Source::Items => items > 0,
+            _ => true,
+        };
+        let name = match v {
+            Source::Items if items > 1 => format!("{items} selected items, a file each"),
+            Source::Items if items == 1 => "Selected item".into(),
+            _ => v.label().to_string(),
+        };
+        kit::field::tick(&format!("render-src-{v:?}").to_lowercase(), d.source == v, true, &name, enabled, move |s: &mut State| {
+            if let Some(d) = dialog(s) {
+                d.source = v;
+            }
+        })
+    };
+    let stems_of = match picked.len() {
+        0 => "Selected tracks (none)".to_string(),
+        1 => p.track(picked[0]).map_or("Selected track".into(), |t| format!("Selected: {}", t.name)),
+        n => format!("{n} selected tracks"),
+    };
+    let of = picker_w("render-stems-of", 200.0, if d.stems == Stems::All { "Every track" } else { &stems_of }, format!("{:?}", d.stems), |s, _| {
+        let n = s.selected_tracks().len();
+        vec![("Selected".into(), format!("Selected tracks ({n})")), ("All".into(), "Every track".into())]
+    }, |d, id| d.stems = if id == "All" { Stems::All } else { Stems::Selected });
+    let stems_on = d.source.stems();
+    let sounds: &'static [StemSound] = match d.source {
+        Source::Items => &[StemSound::ThroughMaster, StemSound::Raw],
+        Source::Matrix => &[StemSound::ThroughMaster, StemSound::Track],
+        _ => &StemSound::ALL,
+    };
+    let sound_label = |v: StemSound, source: Source| match (source, v) {
+        (Source::Items, StemSound::Raw) => "Alone, as the item sounds",
+        (Source::Items | Source::Matrix, StemSound::ThroughMaster) => "Through the master",
+        _ => v.label(),
+    };
+    let shown = if sounds.contains(&spec.stem_sound) { spec.stem_sound } else { sounds[0] };
+    let sound_on = !matches!(d.source, Source::Master);
+    let sound = {
+        let p = kit::picker(
+            "render-stem-sound",
+            sound_label(shown, d.source),
+            200.0,
+            move |s: &State| {
+                let Some(d) = s.render_dialog.as_ref() else { return PopupMenu::new() };
+                let list = match d.source {
+                    Source::Items => vec![StemSound::ThroughMaster, StemSound::Raw],
+                    Source::Matrix => vec![StemSound::ThroughMaster, StemSound::Track],
+                    _ => StemSound::ALL.to_vec(),
+                };
+                let src = d.source;
+                PopupMenu::picker(list.into_iter().map(|v| (format!("{v:?}"), sound_label(v, src).to_string())), &format!("{:?}", d.spec.stem_sound))
+            },
+            |s: &mut State, id| {
+                if let Some(d) = dialog(s)
+                    && let Some(v) = StemSound::ALL.into_iter().find(|v| format!("{v:?}") == id)
+                {
+                    d.spec.stem_sound = v;
+                }
+            },
+        );
+        if sound_on { p } else { p.disabled(true) }
+    };
+    col()
+        .gap(2.0)
+        .grow(1.0)
+        .w(0.0)
+        .child(label("Source"))
+        .children(Source::ALL.map(source))
+        .child(field_if("Stems of", stems_on, if stems_on { of } else { of.disabled(true) }).pt(4.0))
+        .child(field_if(if d.source == Source::Items { "Items" } else { "Heard" }, sound_on, sound))
+        .child(toggle("render-mono-media", spec.mono_media, "Tracks with only mono media to mono files", sound_on && !spec.mono, |d| d.spec.mono_media = !d.spec.mono_media))
+        .child(toggle("render-one-file", spec.one_file, "Stems in one multichannel file", stems_on && spec.format.holds_many_channels(), |d| d.spec.one_file = !d.spec.one_file))
+}
+
+/// The stretch of time rendered: the project, a custom range, the time selection, the loop,
+/// regions or markers. The matrix and items set their own.
+fn bounds_column(s: &State, d: &RenderDialog) -> El {
+    let p = &s.project;
+    let bounds = d.spec.bounds;
+    let own = matches!(d.source, Source::Matrix | Source::Items);
     let selection = s.selection.filter(|(a, b)| b > a);
+    let (sel_a, sel_b) = selection.unwrap_or((0.0, 0.0));
     let regions = p.regions.len();
     let bound = |key: &str, b: Bounds, name: String, enabled: bool| {
-        let on = std::mem::discriminant(&bounds) == std::mem::discriminant(&b);
-        kit::field::tick(key, on, true, &name, enabled, move |s: &mut State| {
+        let on = !own && std::mem::discriminant(&bounds) == std::mem::discriminant(&b);
+        kit::field::tick(key, on, true, &name, enabled && !own, move |s: &mut State| {
             if let Some(d) = dialog(s) {
                 d.spec.bounds = b;
             }
         })
     };
-    let (sel_a, sel_b) = selection.unwrap_or((0.0, 0.0));
-    let stem = |key: &str, v: Stems, name: String, enabled: bool| {
-        kit::field::tick(key, d.stems == v, true, &name, enabled, move |s: &mut State| {
+    let (ca, cb) = match bounds {
+        Bounds::Custom { start, end } => (start, end),
+        _ => selection.unwrap_or((0.0, p.end())),
+    };
+    let custom_field = |key: &'static str, name: &'static str, v: f64, end: bool| {
+        super::itemprops::number(key, name, v, super::itemprops::param(name, 0.0, 1e6, daw_core::fx::Unit::Secs), (0.01, v), move |s: &mut State, v, _| {
             if let Some(d) = dialog(s) {
-                d.stems = v;
+                let (a, b) = match d.spec.bounds {
+                    Bounds::Custom { start, end } => (start, end),
+                    _ => (ca, cb),
+                };
+                d.spec.bounds = if end { Bounds::Custom { start: a, end: v.max(0.0) } } else { Bounds::Custom { start: v.max(0.0), end: b } };
             }
         })
     };
-    let picked = s.selected_tracks();
-    let selected = match picked.len() {
-        0 => "Selected tracks as stems".to_string(),
-        1 => p.track(picked[0]).map_or("Selected track as a stem".into(), |t| format!("{} as a stem", t.name)),
-        n => format!("{n} selected tracks as stems"),
+    let custom = matches!(bounds, Bounds::Custom { .. }) && !own;
+    let note = match d.source {
+        Source::Matrix => Some("Each region with something ticked in the matrix"),
+        Source::Items => Some("Each item from its start to its end"),
+        _ => None,
     };
+    col()
+        .gap(2.0)
+        .grow(1.0)
+        .w(0.0)
+        .child(label("Bounds"))
+        .children(note.map(|n| text(n.to_string()).font(SMALL).color(DIM()).wrap()))
+        .child(bound("render-project", Bounds::Project, format!("Entire project, {:.1} s", p.end()), true))
+        .child(bound("render-custom", Bounds::Custom { start: ca, end: cb }, "Custom time range".into(), true))
+        .children(custom.then(|| row().gap(8.0).pl(26.0).child(custom_field("render-custom-start", "Start", ca, false)).child(custom_field("render-custom-end", "End", cb, true))))
+        .child(bound("render-selection", Bounds::Range { start: sel_a, end: sel_b }, if selection.is_some() { format!("Time selection, {:.1} s", sel_b - sel_a) } else { "Time selection".into() }, selection.is_some()))
+        .child(bound("render-loop", Bounds::Loop, if p.has_loop() { format!("Loop, {:.1} s", p.loop_range.1 - p.loop_range.0) } else { "Loop".into() }, p.has_loop()))
+        .child(bound("render-regions", Bounds::Regions, match regions {
+            0 => "Project regions".into(),
+            1 => "1 region".into(),
+            n => format!("{n} regions, a file each"),
+        }, regions > 0))
+        .child({
+            let inside = selection.map_or(0, |(a, b)| p.regions.iter().filter(|r| r.end > a && r.start < b).count());
+            bound("render-regions-in", Bounds::RegionsIn { start: sel_a, end: sel_b }, match (selection.is_some(), inside) {
+                (false, _) => "Regions in the time selection".into(),
+                (true, 1) => "1 region in the time selection".into(),
+                (true, n) => format!("{n} regions in the time selection"),
+            }, inside > 0)
+        })
+        .child(bound("render-markers", Bounds::Markers, match p.markers.len() {
+            0 => "Project markers".into(),
+            n => format!("Between {n} markers, a file each"),
+        }, !p.markers.is_empty()))
+}
+
+/// The region render matrix: a row for each region, a column for the master mix and each
+/// track, and a tick where the region renders it.
+fn matrix(s: &State) -> El {
+    let p = &s.project;
+    const NAME_W: f32 = 140.0;
+    const COL: f32 = 64.0;
+    let columns: Vec<(RenderTarget, String, rune_ui::Color)> = std::iter::once((RenderTarget::Master, "Master".to_string(), CYAN())).chain(p.tracks.iter().map(|t| (RenderTarget::Track(t.id), t.name.clone(), rgb(t.color)))).collect();
+    let head = row().gap(2.0).child(el().w(NAME_W)).children(columns.iter().map(|(_, name, color)| col().w(COL).gap(3.0).items_center().child(text(name.clone()).font(SMALL).color(DIM()).w(COL - 4.0).truncate().align(rune_ui::Align::Center)).child(el().size(COL - 24.0, 3.0).radius(1.5).fill(*color))));
+    let rows = p.regions.iter().enumerate().map(|(k, r)| {
+        let name = if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { format!("{}. {}", k + 1, r.name) };
+        row().gap(2.0).center_y().child(text(name).font(BODY).color(TEXT()).w(NAME_W).truncate()).children(columns.iter().map(|&(target, ref tname, color)| {
+            let on = r.render.contains(&target);
+            let key = match target {
+                RenderTarget::Master => format!("render-matrix-{k}-master"),
+                RenderTarget::Track(id) => format!("render-matrix-{k}-{}", id.0),
+            };
+            let cell = row().key(key).size(26.0, 22.0).radius(6.0).role("switch").checked(on).label(format!("Render {tname} for {}", r.name));
+            let cell = if on { cell.fill(color.alpha(0.85)).border(1.0, color).hover_fill(color) } else { cell.fill(fg(0.03)).border(1.0, fg(0.08)).hover_fill(fg(0.1)) };
+            row().w(COL).h(26.0).center().child(cell.on_press(move |s: &mut State| s.toggle_region_render(k, target)))
+        }))
+    });
+    let ticked = p.regions.iter().map(|r| r.render.len()).sum::<usize>();
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(section("Region render matrix"))
+        .child(text(if ticked == 0 { "Tick what each region renders: the master mix, tracks, or both. Regions with nothing ticked aren't rendered.".to_string() } else { format!("{ticked} files from {} regions", p.regions.iter().filter(|r| !r.render.is_empty()).count()) }).font(SMALL).color(DIM()).wrap())
+        .child(col().key("render-matrix-scroll").w_full().gap(2.0).max_h(220.0).scroll_xy().child(head).children(rows))
+}
+
+pub fn view(s: &State, d: &RenderDialog) -> El {
+    let p = &s.project;
+    let spec = &d.spec;
     let format = spec.format;
     let project_rate = s.project.sample_rate.unwrap_or(s.media.rate());
     let written = format.rate_for(spec.rate.unwrap_or(project_rate));
@@ -413,61 +653,8 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .child(row().w_full().gap(8.0).center_y().child(name).child(wildcard_button))
         .child(label("Location"))
         .child(location)
-        .child(
-            row()
-                .w_full()
-                .gap(24.0)
-                .items_start()
-                .pt(4.0)
-                .child(
-                    col()
-                        .gap(2.0)
-                        .grow(1.0)
-                        .w(0.0)
-                        .child(label("Time"))
-                        .child(bound("render-project", Bounds::Project, format!("Whole project, {:.1} s", p.end()), true))
-                        .child(bound("render-selection", Bounds::Range { start: sel_a, end: sel_b }, if selection.is_some() { format!("Time selection, {:.1} s", sel_b - sel_a) } else { "Time selection".into() }, selection.is_some()))
-                        .child(bound("render-loop", Bounds::Loop, if p.has_loop() { format!("Loop, {:.1} s", p.loop_range.1 - p.loop_range.0) } else { "Loop".into() }, p.has_loop()))
-                        .child(bound("render-regions", Bounds::Regions, match regions {
-                            0 => "Regions".into(),
-                            1 => "1 region".into(),
-                            n => format!("{n} regions, a file each"),
-                        }, regions > 0))
-                        .child({
-                            let inside = selection.map_or(0, |(a, b)| p.regions.iter().filter(|r| r.end > a && r.start < b).count());
-                            bound("render-regions-in", Bounds::RegionsIn { start: sel_a, end: sel_b }, match (selection.is_some(), inside) {
-                                (false, _) => "Regions in the time selection".into(),
-                                (true, 1) => "1 region in the time selection".into(),
-                                (true, n) => format!("{n} regions in the time selection"),
-                            }, inside > 0)
-                        })
-                        .child(bound("render-item", Bounds::Items, match s.item.and_then(|r| s.item(r)) {
-                            Some(i) => format!("Selected item, {:.1} s, through its track", i.length),
-                            None => "Selected item".into(),
-                        }, s.item.is_some())),
-                )
-                .child(
-                    col()
-                        .gap(2.0)
-                        .grow(1.0)
-                        .w(0.0)
-                        .child(label("Tracks"))
-                        .child(toggle("render-mix", spec.mix, "Master mix", true, |d| d.spec.mix = !d.spec.mix))
-                        .child(stem("render-stems-none", Stems::None, "No stems".into(), true))
-                        .child(stem("render-stems-selected", Stems::Selected, selected, !picked.is_empty()))
-                        .child(stem("render-stems-all", Stems::All, "Every track as a stem".into(), !p.tracks.is_empty()))
-                        .child(field_if("Stems", d.stems != Stems::None, {
-                            let p = picker_w("render-stem-sound", 200.0, spec.stem_sound.label(), format!("{:?}", spec.stem_sound), |_, _| StemSound::ALL.iter().map(|v| (format!("{v:?}"), v.label().to_string())).collect(), |d, id| {
-                                if let Some(v) = StemSound::ALL.into_iter().find(|v| format!("{v:?}") == id) {
-                                    d.spec.stem_sound = v;
-                                }
-                            });
-                            if d.stems != Stems::None { p } else { p.disabled(true) }
-                        }).pt(4.0))
-                        .child(toggle("render-mono-media", spec.mono_media, "Tracks with only mono media to mono files", d.stems != Stems::None && !spec.mono, |d| d.spec.mono_media = !d.spec.mono_media))
-                        .child(toggle("render-one-file", spec.one_file, "Stems in one multichannel file", d.stems != Stems::None && spec.format.holds_many_channels(), |d| d.spec.one_file = !d.spec.one_file)),
-                ),
-        )
+        .child(row().w_full().gap(24.0).items_start().pt(4.0).child(source_column(s, d)).child(bounds_column(s, d)))
+        .children((d.source == Source::Matrix).then(|| matrix(s)))
         .child(section("Output"))
         .child(output)
         .children(rate_note.map(|n| text(n).font(SMALL).color(DIM())))

@@ -173,6 +173,8 @@ pub enum Edit {
     PlayOffset { id: TrackId, secs: f64 },
     /// The notes kept with a track.
     TrackNotes { id: TrackId, notes: String },
+    /// Replace the names a track gives its MIDI notes.
+    NoteNames { id: TrackId, names: Vec<crate::notenames::NoteName> },
     /// The notes kept with the project.
     ProjectNotes { notes: String },
     /// The sample rate the project asks for, or the device's with `None`.
@@ -271,6 +273,7 @@ impl Edit {
             | Edit::ParentChannels { .. }
             | Edit::PlayOffset { .. }
             | Edit::TrackNotes { .. }
+            | Edit::NoteNames { .. }
             | Edit::ProjectNotes { .. }
             | Edit::ProjectRate { .. }
             | Edit::AutoCrossfade { .. }
@@ -621,7 +624,7 @@ impl Edit {
             p.track(track)?.items.get(index)?;
             return Some(Edit::SetItem { track, index, item: Box::new(item) });
         };
-        let (cc, expr) = (item.cc(), item.expression());
+        let (cc, expr, text, tempo) = (item.cc(), item.expression(), item.text(), item.source_tempo());
         let pooled = |take: &crate::project::Take| matches!(take.source, Source::Midi { pool: Some(q), .. } if q == pool);
         let mut edits = Vec::new();
         let mut mine = None;
@@ -639,7 +642,7 @@ impl Edit {
                 }
                 let mut other = other.clone();
                 for take in &mut other.takes {
-                    if let Source::Midi { notes: n, cc: c, pool: Some(q), expression: x } = &mut take.source
+                    if let Source::Midi { notes: n, cc: c, pool: Some(q), expression: x, text: w, tempo: m } = &mut take.source
                         && *q == pool
                     {
                         n.clear();
@@ -648,6 +651,9 @@ impl Edit {
                         c.extend_from_slice(cc);
                         x.clear();
                         x.extend_from_slice(expr);
+                        w.clear();
+                        w.extend_from_slice(text);
+                        *m = tempo;
                     }
                 }
                 edits.push(Edit::SetItem { track: t.id, index: k, item: Box::new(other) });
@@ -958,6 +964,10 @@ impl Edit {
                 swap(p, id, |t| &mut t.play_offset, secs.clamp(-MAX_PLAY_OFFSET, MAX_PLAY_OFFSET), |id, secs| Edit::PlayOffset { id, secs })?
             }
             Edit::TrackNotes { id, notes } => swap(p, id, |t| &mut t.notes, notes, |id, notes| Edit::TrackNotes { id, notes })?,
+            Edit::NoteNames { id, mut names } => {
+                crate::notenames::tidy(&mut names);
+                swap(p, id, |t| &mut t.note_names, names, |id, names| Edit::NoteNames { id, names })?
+            }
             Edit::ProjectNotes { notes } => Edit::ProjectNotes { notes: std::mem::replace(&mut p.notes, notes) },
             Edit::ProjectRate { rate } => {
                 if rate.is_some_and(|r| !(8_000..=384_000).contains(&r)) {
@@ -1677,7 +1687,7 @@ mod tests {
     fn pooled_copies_share_their_notes() {
         let mut p = with_tracks(2);
         let (a, b) = (p.tracks[0].id, p.tracks[1].id);
-        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100, id: 0, muted: false };
+        let note = |pitch| crate::project::Note { start: 0.0, length: 1.0, pitch, velocity: 100, id: 0, muted: false, channel: 0 };
         Edit::InsertItem { track: a, index: 0, item: Box::new(Item::midi(0.0, 2.0, vec![note(60)])) }.apply(&mut p).unwrap();
         Edit::duplicate(&p, a, 0, true).unwrap().apply(&mut p).unwrap();
         Edit::duplicate(&p, a, 0, false).unwrap().apply(&mut p).unwrap();

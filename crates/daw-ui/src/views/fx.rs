@@ -574,14 +574,17 @@ mod tests {
         let mut t = p.new_track();
         t.midi_out = Some(daw_core::MidiOut { port: format!("{}999", daw_core::rpp::PORT_BY_INDEX), channel: 0 });
         p.tracks.push(t);
-        let spec = daw_core::render::RenderSpec { mono: true, ..Default::default() };
-        p.opened = Some(Box::new(daw_core::project::Opened { zoom: Some(100.0), scroll: Some(4.0), cursor: Some(3.0), grid: Some((8, Some(true))), render: Some(spec.clone()) }));
+        let spec = daw_core::render::RenderSpec { mono: true, stems: vec![p.tracks[0].id], ..Default::default() };
+        let folder = std::path::PathBuf::from("renders");
+        p.opened = Some(Box::new(daw_core::project::Opened { zoom: Some(100.0), scroll: Some(4.0), cursor: Some(3.0), grid: Some((8, Some(true))), render: Some(spec.clone()), render_folder: Some(folder.clone()), render_pattern: Some("$project - $region".into()) }));
         let mut s = State::new();
         s.replace_project(p, None);
         assert!(s.project.opened.is_none());
         assert_eq!((s.cursor, s.grid.div, s.grid.feel, &s.render_spec), (3.0, 8, crate::grid::Feel::Triplet, &spec));
         assert!((s.view - s.project.tempo.to_bars(4.0)).abs() < 1e-9);
         assert_eq!(s.project.tracks[0].midi_out, None, "a port this machine doesn't have sends nowhere");
+        assert_eq!((s.render_folder.as_ref(), s.render_pattern.as_deref()), (Some(&folder), Some("$project - $region")));
+        assert_eq!(s.selected_tracks(), [s.project.tracks[0].id], "the tracks it renders stems of are selected");
     }
 
     #[test]

@@ -20,7 +20,13 @@ pub struct MidiEvent {
 
 impl MidiEvent {
     pub fn note(frame: i64, pitch: u8, velocity: u8) -> Self {
-        MidiEvent { frame, message: if velocity > 0 { [0x90, pitch, velocity] } else { [0x80, pitch, 0] } }
+        Self::note_on(frame, 0, pitch, velocity)
+    }
+
+    /// A note on, or off with no velocity, on `channel`.
+    pub fn note_on(frame: i64, channel: u8, pitch: u8, velocity: u8) -> Self {
+        let ch = channel & 0x0F;
+        MidiEvent { frame, message: if velocity > 0 { [0x90 | ch, pitch, velocity] } else { [0x80 | ch, pitch, 0] } }
     }
 
     /// Note offs first, then controllers, then note ons.
@@ -133,6 +139,27 @@ fn mpe(item: &daw_core::Item, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -
         }
         midi.push(MidiEvent { frame: frames(start), message: [0x90 | ch, n.pitch, n.velocity.clamp(1, 127)] });
         midi.push(MidiEvent { frame: frames(end), message: [0x80 | ch, n.pitch, 0] });
+    }
+}
+
+/// How finely a shaped controller is sent between its points, in beats.
+/// An item's controllers on the channels it plays, each glide between points that aren't
+/// square sent as the value changes along its shape, as REAPER plays CC shapes.
+fn controllers<T: daw_core::Timing>(item: &daw_core::Item, clock: &daw_core::project::NoteClock<T>, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
+    let cc = item.cc();
+    let (from, to) = (item.position - 1e-9, item.end());
+    for (k, c) in cc.iter().enumerate() {
+        let Some(ch) = item.midi_channel.map(c.channel) else { continue };
+        let at = clock.secs(c.beat);
+        if at >= from && at < to {
+            midi.push(MidiEvent { frame: frames(at.max(item.position)), message: daw_core::Cc::message_of(c.controller, c.value, ch) });
+        }
+        for (beat, v) in daw_core::Cc::glide(cc, k) {
+            let secs = clock.secs(beat);
+            if secs >= from && secs < to {
+                midi.push(MidiEvent { frame: frames(secs.max(item.position)), message: daw_core::Cc::message_of(c.controller, v, ch) });
+            }
+        }
     }
 }
 
@@ -1212,20 +1239,16 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     }
                     let clock = i.note_clock(&tempo);
                     for n in notes.iter().filter(|n| !n.muted && i.expression().is_empty()) {
+                        let Some(ch) = i.midi_channel.map(n.channel) else { continue };
                         let start = clock.secs(n.start).max(i.position);
                         let end = clock.secs(n.start + n.length).min(i.end());
                         if end <= start {
                             continue;
                         }
-                        midi.push(MidiEvent::note(frames(start), n.pitch, n.velocity.max(1)));
-                        midi.push(MidiEvent::note(frames(end), n.pitch, 0));
+                        midi.push(MidiEvent::note_on(frames(start), ch, n.pitch, n.velocity.max(1)));
+                        midi.push(MidiEvent::note_on(frames(end), ch, n.pitch, 0));
                     }
-                    for c in i.cc() {
-                        let at = clock.secs(c.beat);
-                        if at >= i.position - 1e-9 && at < i.end() {
-                            midi.push(MidiEvent { frame: frames(at.max(i.position)), message: c.message() });
-                        }
-                    }
+                    controllers(i, &clock, &frames, &mut midi);
                 }
                 midi.sort_by_key(MidiEvent::order);
             }
@@ -1400,7 +1423,7 @@ mod tests {
         }
         let ids: Vec<TrackId> = p.tracks.iter().map(|t| t.id).collect();
         let mut keys = Item::midi(0.0, 4.0, Vec::new());
-        keys.midi_mut().unwrap().1.push(Cc { beat: 1.0, controller: Cc::MOD, value: 90 });
+        keys.midi_mut().unwrap().1.push(Cc::new(1.0, Cc::MOD, 90));
         p.tracks[0].items.push(keys);
         p.tracks[0].sends.push(TrackSend { signal: SendSignal::Midi, ..TrackSend::new(ids[1]) });
         p.tracks[1].sends.push(TrackSend { signal: SendSignal::Midi, ..TrackSend::new(ids[2]) });
@@ -1445,7 +1468,7 @@ mod tests {
         let mut p = Project::default();
         let mut t = p.new_track();
         t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
-        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false };
+        let n = |start, pitch| Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false, channel: 0 };
         let mut item = Item::midi(0.0, 4.0, vec![n(0.0, 60), n(0.0, 64), n(2.0, 67)]);
         let (notes, expr) = item.expression_mut().unwrap();
         daw_core::expression::set_curve(notes, expr, 1, Expr::Pitch, vec![ExprPoint { at: 0.0, value: 0.0 }, ExprPoint { at: 1.0, value: 12.0 }]).unwrap();

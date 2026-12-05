@@ -192,6 +192,10 @@ pub struct State {
     pub render_stats: Vec<crate::media::Rendered>,
     /// The render settings used last, to start the dialog from.
     pub render_spec: daw_core::render::RenderSpec,
+    /// The folder renders went to last, and the file name pattern, as REAPER keeps its render
+    /// path and pattern with the project.
+    pub render_folder: Option<std::path::PathBuf>,
+    pub render_pattern: Option<String>,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     /// The pop-up menu open in the main window, drawn there.
@@ -585,6 +589,8 @@ impl State {
             render_progress: 0.0,
             render_stats: Vec::new(),
             render_spec: Default::default(),
+            render_folder: None,
+            render_pattern: None,
             windows: Vec::new(),
             popup: None,
             windows_opened: false,
@@ -1406,6 +1412,7 @@ impl State {
         self.sync();
         self.zoom_to_fit();
         self.lives.place_playhead(&self.project, 0.0, self.bars);
+        (self.render_folder, self.render_pattern) = (None, None);
         self.take_opened();
     }
 
@@ -1450,7 +1457,17 @@ impl State {
             self.grid = crate::grid::Grid { div, feel };
         }
         if let Some(r) = o.render {
+            if let Some(&first) = r.stems.first() {
+                self.selected = Some(first);
+                self.picked = r.stems.iter().copied().collect();
+            }
             self.render_spec = r;
+        }
+        if o.render_folder.is_some() {
+            self.render_folder = o.render_folder;
+        }
+        if o.render_pattern.is_some() {
+            self.render_pattern = o.render_pattern;
         }
     }
 
@@ -3016,7 +3033,7 @@ pub fn run(options: Options) {
                 let Some(r) = s.item else { return };
                 if let Some(mut item) = s.item(r).cloned() {
                     if let Some((_, cc)) = item.midi_mut() {
-                        *cc = (0..32).map(|k| daw_core::Cc { beat: k as f64 * 0.25, controller: 1, value: (64.0 + 50.0 * (k as f64 * 0.4).sin()) as u8 }).collect();
+                        *cc = (0..32).map(|k| daw_core::Cc::new(k as f64 * 0.25, 1, (64.0 + 50.0 * (k as f64 * 0.4).sin()) as u8)).collect();
                     }
                     s.set_item("CC", r, item);
                 }

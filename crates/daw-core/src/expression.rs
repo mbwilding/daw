@@ -133,7 +133,7 @@ mod tests {
     use super::*;
 
     fn note(start: f64) -> Note {
-        Note { start, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false }
+        Note { start, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 }
     }
 
     #[test]

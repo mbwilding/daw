@@ -145,7 +145,7 @@ fn an_instrument_plugin_plays_the_tracks_notes() {
     let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
     let mut project = Project { metronome: false, ..Default::default() };
     let mut t = project.new_track();
-    let note = daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0, muted: false };
+    let note = daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0, muted: false, channel: 0 };
     t.items.push(Item::midi(0.0, 2.0, vec![note]));
     t.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, info.reference()));
     project.tracks.push(t);
@@ -356,7 +356,7 @@ fn a_js_effect_follows_the_tempo_and_passes_its_midi_down_the_chain() {
     let catalog = Catalog { plugins: infos.clone(), ..Default::default() };
     let mut project = Project { metronome: false, tempo: daw_core::Tempo::new(90.0, 4, 4), ..Default::default() };
     let mut t = project.new_track();
-    t.items.push(Item::midi(0.0, 2.0, vec![daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0, muted: false }]));
+    t.items.push(Item::midi(0.0, 2.0, vec![daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0, muted: false, channel: 0 }]));
     for i in &infos {
         t.fx.push(FxSlot::plugin(&i.name, PluginFormat::Js, i.reference()));
     }
@@ -386,7 +386,7 @@ fn a_js_effect_hears_sysex_from_the_one_before_and_the_timeline_across_a_tempo_c
 
     let mut project = Project { metronome: false, ..Default::default() };
     let mut t = project.new_track();
-    t.items.push(Item::midi(0.0, 2.0, vec![daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0, muted: false }]));
+    t.items.push(Item::midi(0.0, 2.0, vec![daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0, muted: false, channel: 0 }]));
     t.fx.push(FxSlot::plugin(&infos[0].name, PluginFormat::Js, infos[0].reference()));
     t.fx.push(FxSlot::plugin(&infos[1].name, PluginFormat::Js, infos[1].reference()));
     project.tracks.push(t);

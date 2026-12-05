@@ -354,14 +354,14 @@ mod tests {
     #[test]
     fn markers_and_regions_keep_their_time_or_beats_as_they_choose() {
         let mut p = project(Timebase::Time);
-        p.regions.push(crate::project::Region { name: "R".into(), start: 2.0, end: 4.0, color: crate::Rgb(0) });
+        p.regions.push(crate::project::Region { name: "R".into(), start: 2.0, end: 4.0, color: crate::Rgb(0), render: Vec::new() });
         p.marker_timebase = Some(Anchor::Beats);
         faster(&mut p);
         assert_eq!(p.markers[0].position, 0.5, "markers keep their beat");
         assert_eq!((p.regions[0].start, p.regions[0].end), (2.0, 4.0), "regions follow the project");
 
         let mut p = project(Timebase::Beats);
-        p.regions.push(crate::project::Region { name: "R".into(), start: 2.0, end: 4.0, color: crate::Rgb(0) });
+        p.regions.push(crate::project::Region { name: "R".into(), start: 2.0, end: 4.0, color: crate::Rgb(0), render: Vec::new() });
         p.marker_timebase = Some(Anchor::Time);
         faster(&mut p);
         assert_eq!(p.markers[0].position, 1.0, "markers keep their time");

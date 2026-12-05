@@ -90,7 +90,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     let (mut selection, mut loop_points) = (None, None);
     let mut master_fx = true;
     let mut opened = crate::project::Opened::default();
-    let (mut render_range, mut render_fmt, mut render_stems) = (None, None, 0);
+    let mut render = RenderLines::default();
     let mut master_outs = Vec::new();
     let mut open: Vec<(&str, Region)> = Vec::new();
     let mut group_names: BTreeMap<usize, String> = BTreeMap::new();
@@ -123,9 +123,14 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         }
         "CURSOR" => opened.cursor = num(v, 1).map(|c| c.max(0.0)),
         "GRID" => opened.grid = num(v, 3).and_then(grid),
-        "RENDER_RANGE" => render_range = int(v, 1).map(|k| (k, num(v, 2).unwrap_or(0.0), num(v, 3).unwrap_or(0.0))),
-        "RENDER_FMT" => render_fmt = Some((int(v, 2).unwrap_or(2), int(v, 3).unwrap_or(0))),
-        "RENDER_STEMS" => render_stems = int(v, 1).unwrap_or(0),
+        "RENDER_RANGE" => render.range = int(v, 1).map(|k| (k, num(v, 2).unwrap_or(0.0), num(v, 3).unwrap_or(0.0), int(v, 4).unwrap_or(0), num(v, 5).unwrap_or(0.0))),
+        "RENDER_FMT" => render.fmt = Some((int(v, 2).unwrap_or(2), int(v, 3).unwrap_or(0))),
+        "RENDER_STEMS" => render.stems = int(v, 1).unwrap_or(0),
+        "RENDER_DITHER" => render.dither = int(v, 1).unwrap_or(0),
+        "RENDER_ADDTOPROJ" => render.add = int(v, 1).unwrap_or(0),
+        "RENDER_NORMALIZE" => render.normalise = int(v, 1).map(|f| (f, num(v, 2).unwrap_or(1.0), num(v, 3).unwrap_or(1.0), num(v, 4).unwrap_or(0.0), num(v, 5).unwrap_or(0.0))),
+        "RENDER_FILE" => opened.render_folder = v.get(1).filter(|f| !f.is_empty()).map(|f| media_path(f, cx.dir)),
+        "RENDER_PATTERN" => opened.render_pattern = v.get(1).filter(|f| !f.is_empty()).map(|f| f.to_string()),
         _ => {}
     });
     if !master_outs.is_empty() {
@@ -134,11 +139,13 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     if let Some(n) = proj.chunk("NOTES") {
         p.notes = notes(n);
     }
-    if render_range.is_some() || render_fmt.is_some() {
-        opened.render = Some(render_spec(render_range, render_fmt, render_stems, selection, proj.chunk("RENDER_CFG").and_then(decode)));
-    }
-    if opened != crate::project::Opened::default() {
-        p.opened = Some(Box::new(opened));
+    if opened.render_pattern.is_none()
+        && let Some(file) = opened.render_folder.take()
+    {
+        match file.extension() {
+            Some(_) => (opened.render_folder, opened.render_pattern) = (file.parent().map(Path::to_path_buf), file.file_stem().map(|s| s.to_string_lossy().into_owned())),
+            None => opened.render_folder = Some(file),
+        }
     }
     p.markers.sort_by(|a, b| a.position.total_cmp(&b.position));
     p.regions.sort_by(|a, b| a.start.total_cmp(&b.start));
@@ -153,6 +160,20 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         learned(&mut p, None, chain.learned);
     }
     let flags = tracks(proj, &cx, &mut p);
+    if render.range.is_some() || render.fmt.is_some() {
+        let mut spec = render_spec(&render, selection, proj.chunk("RENDER_CFG").and_then(decode));
+        if render.stems & 3 != 0 {
+            spec.stems = proj.chunks("TRACK").zip(&p.tracks).filter(|(c, _)| c.lines().any(|l| l.trim() == "SEL 1")).map(|(_, t)| t.id).collect();
+        }
+        if let Some(m) = proj.chunk("RENDER_METADATA") {
+            spec.metadata = render_metadata(m);
+        }
+        opened.render = Some(spec);
+    }
+    if opened != crate::project::Opened::default() {
+        p.opened = Some(Box::new(opened));
+    }
+    region_matrix(proj, &mut p);
     groups(&mut p, &flags, &group_names, disabled);
     item_groups(&mut p);
     p.assign_item_ids();
@@ -526,7 +547,58 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
         p.regions.push(r);
     } else {
         let color = colour(v.get(5).copied(), cx.bgr).unwrap_or(PALETTE[(p.regions.len() + open.len()) % PALETTE.len()]);
-        open.push((idx, Region { name, start: at, end: at, color }));
+        open.push((idx, Region { name, start: at, end: at, color, render: Vec::new() }));
+    }
+}
+
+/// The region render matrix: each region's `REGIONRENDER` block after its start, the tracks
+/// it renders by GUID, and the master mix (4) or every track (2) in its marker flags.
+fn region_matrix(proj: &Chunk, p: &mut Project) {
+    use crate::project::RenderTarget;
+    let guids: HashMap<&str, TrackId> = proj
+        .chunks("TRACK")
+        .zip(&p.tracks)
+        .filter_map(|(c, t)| c.lines().find_map(|l| l.strip_prefix("TRACKID ")).or(c.arg(0)).map(|g| (g.trim(), t.id)))
+        .collect();
+    let all: Vec<RenderTarget> = p.tracks.iter().map(|t| RenderTarget::Track(t.id)).collect();
+    let mut seen: HashMap<String, (f64, String)> = HashMap::new();
+    let mut picks: Vec<((f64, String), Vec<RenderTarget>)> = Vec::new();
+    let mut buf = Vec::new();
+    for n in &proj.nodes {
+        match n {
+            Node::Line(l) if l.starts_with("MARKER ") => {
+                buf.clear();
+                buf.extend(tokens(l));
+                let flags = int(&buf, 4).unwrap_or(0);
+                let (Some(idx), Some(at)) = (buf.get(1), num(&buf, 2)) else { continue };
+                if flags & 1 == 0 || seen.contains_key(*idx) {
+                    continue;
+                }
+                let key = (at, buf.get(3).copied().unwrap_or("").to_string());
+                seen.insert(idx.to_string(), key.clone());
+                let mut targets = Vec::new();
+                if flags & 4 != 0 {
+                    targets.push(RenderTarget::Master);
+                }
+                if flags & 2 != 0 {
+                    targets.extend(all.iter().copied());
+                }
+                picks.push((key, targets));
+            }
+            Node::Chunk(c) if c.name() == "REGIONRENDER" => {
+                let Some(key) = c.arg(0).and_then(|i| seen.get(i)) else { continue };
+                let Some((_, targets)) = picks.iter_mut().find(|(k, _)| k == key) else { continue };
+                targets.extend(c.lines().filter_map(|l| guids.get(l.strip_prefix("TRACK ")?.split_whitespace().next()?).map(|&id| RenderTarget::Track(id))));
+            }
+            _ => {}
+        }
+    }
+    for ((start, name), mut targets) in picks.into_iter().filter(|(_, t)| !t.is_empty()) {
+        targets.sort();
+        targets.dedup();
+        if let Some(r) = p.regions.iter_mut().find(|r| r.start == start && r.name == name && r.render.is_empty()) {
+            r.render = targets;
+        }
     }
 }
 
@@ -735,6 +807,9 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         t.input_fx = fx_chain(fx, true, t.channels as usize, &cx.auto_pools).slots;
     }
     t.items = c.chunks("ITEM").filter_map(|i| item(i, cx)).collect();
+    if let Some(n) = c.chunk("MIDINOTENAMES") {
+        t.note_names = note_names(n);
+    }
     if let Some(f) = freeze {
         let originals: Vec<Item> = f.chunks("ITEM").filter_map(|i| item(i, cx)).collect();
         if !originals.is_empty()
@@ -894,38 +969,170 @@ fn grid(whole: f64) -> Option<(u32, Option<bool>)> {
     note(1.0 / whole).map(|n| (n, None)).or_else(|| note(2.0 / (3.0 * whole)).map(|n| (n, Some(true)))).or_else(|| note(1.5 / whole).map(|n| (n, Some(false))))
 }
 
-/// How REAPER would render, from its `RENDER_RANGE`, `RENDER_FMT` and `RENDER_STEMS` lines
-/// and the format in its `RENDER_CFG`.
-fn render_spec(range: Option<(i64, f64, f64)>, fmt: Option<(i64, i64)>, stems: i64, selection: Option<(f64, f64)>, cfg: Option<Vec<u8>>) -> crate::render::RenderSpec {
-    use crate::render::{Bounds, RenderFormat};
-    let bounds = match range {
-        Some((0, start, end)) if end > start => Bounds::Range { start, end },
-        Some((2, ..)) => selection.filter(|(a, b)| b > a).map_or(Bounds::Project, |(start, end)| Bounds::Range { start, end }),
-        Some((3 | 5, ..)) => Bounds::Regions,
+/// A project's render lines, as REAPER saves its render dialog.
+#[derive(Default)]
+struct RenderLines {
+    /// `RENDER_RANGE`: the bounds, custom start and end, which bounds get the tail (a bit for
+    /// each bounds number) and the tail in milliseconds.
+    range: Option<(i64, f64, f64, i64, f64)>,
+    /// `RENDER_FMT`: channels and sample rate.
+    fmt: Option<(i64, i64)>,
+    /// `RENDER_STEMS`: the source. 0 the master mix, 1 master and stems, 2 stems, 8 the
+    /// region render matrix, 32 selected items, 64 selected items through the master; 16
+    /// writes tracks with only mono media to mono files and 128 renders stems through the
+    /// master.
+    stems: i64,
+    /// `RENDER_DITHER`: 1 dithers the master, 2 noise shapes it, 4 and 8 do so for stems.
+    dither: i64,
+    /// `RENDER_ADDTOPROJ`: 1 adds the files to the project.
+    add: i64,
+    /// `RENDER_NORMALIZE`: flags, the target and brickwall as gains, then the fade in and out
+    /// in seconds.
+    normalise: Option<(i64, f64, f64, f64, f64)>,
+}
+
+/// Render settings from a project's render lines, the time selection and its format block.
+fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u8>>) -> crate::render::RenderSpec {
+    use crate::render::{Bounds, RenderFormat, StemSound};
+    let (kind, start, end, tail_bits, tail_ms) = r.range.unwrap_or((1, 0.0, 0.0, 0, 0.0));
+    let selected = selection.filter(|(a, b)| b > a);
+    let bounds = match kind {
+        0 if end > start => Bounds::Custom { start, end },
+        2 => selected.map_or(Bounds::Project, |(start, end)| Bounds::Range { start, end }),
+        3 => Bounds::Regions,
+        5 => selected.map_or(Bounds::Regions, |(start, end)| Bounds::RegionsIn { start, end }),
+        6 | 7 => Bounds::Markers,
+        4 => Bounds::Items,
         _ => Bounds::Project,
     };
     let mut spec = crate::render::RenderSpec { bounds, ..Default::default() };
-    if let Some((channels, rate)) = fmt {
+    let tail_bit = match kind {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        3 | 6 => 8,
+        4 => 16,
+        _ => 32,
+    };
+    spec.tail = if tail_bits & tail_bit != 0 { (tail_ms / 1000.0).clamp(0.0, 60.0) } else { 0.0 };
+    if let Some((channels, rate)) = r.fmt {
         spec.mono = channels == 1;
         spec.rate = u32::try_from(rate).ok().filter(|r| (8000..=384000).contains(r));
     }
-    spec.mix = stems & 1 == 0 || stems & 2 != 0;
+    let source = r.stems & (1 | 2 | 8 | 32 | 64);
+    spec.mix = source & (2 | 8 | 32 | 64) == 0;
+    spec.matrix = source & 8 != 0;
+    if source & (32 | 64) != 0 {
+        spec.bounds = Bounds::Items;
+    }
+    spec.stem_sound = match (r.stems & 128 != 0, source & 32 != 0) {
+        (_, true) => StemSound::Raw,
+        (true, _) => StemSound::ThroughMaster,
+        _ => StemSound::Track,
+    };
+    spec.mono_media = r.stems & 16 != 0;
+    spec.dither = r.dither & 5 != 0;
+    spec.dither = spec.dither || r.dither & 10 != 0;
+    spec.shaping = if r.dither & 10 != 0 { crate::fx::Shaping::Optimised } else { crate::fx::Shaping::Basic };
+    spec.add_to_project = r.add & 1 != 0;
+    if let Some((flags, target, wall, fade_in, fade_out)) = r.normalise {
+        use crate::render::{Measure, Normalise};
+        let measure = match flags & 14 {
+            0 => Some(Measure::Lufs),
+            2 => Some(Measure::Rms),
+            4 => Some(Measure::Peak),
+            6 => Some(Measure::TruePeak),
+            8 => Some(Measure::Momentary),
+            10 => Some(Measure::ShortTerm),
+            _ => None,
+        };
+        let db = |g: f64| (20.0 * g.max(1e-9).log10()) as f32;
+        spec.normalise = measure.filter(|_| flags & 1 != 0).map(|measure| Normalise { measure, target: db(target), only_louder: flags & 256 != 0, together: flags & (32 | 4096) != 0 });
+        spec.limit = (flags & 64 != 0).then(|| db(wall));
+        spec.fade_in = if flags & 512 != 0 { fade_in.max(0.0) } else { 0.0 };
+        spec.fade_out = if flags & 1024 != 0 { fade_out.max(0.0) } else { 0.0 };
+    }
     let bits = |c: &[u8]| c.get(4).copied();
+    let field = |c: &[u8], k: usize| u32_at(c, 4 + 4 * k);
+    let kbps = |k: u32| Some(k).filter(|k| (8..=640).contains(k));
     spec.format = match cfg.as_deref() {
-        Some(c) if c.starts_with(b"evaw") => match bits(c) {
-            Some(16) => RenderFormat::Wav16,
-            Some(32) => RenderFormat::Wav32,
-            _ => RenderFormat::Wav24,
-        },
+        Some(c) if c.starts_with(b"evaw") => {
+            spec.cues = c.get(5).is_some_and(|f| f & 8 != 0);
+            match bits(c) {
+                Some(8 | 16) => RenderFormat::Wav16,
+                Some(32 | 64) => RenderFormat::Wav32,
+                _ => RenderFormat::Wav24,
+            }
+        }
         Some(c) if c.starts_with(b"calf") => if bits(c) == Some(16) { RenderFormat::Flac16 } else { RenderFormat::Flac24 },
         Some(c) if c.starts_with(b"ffia") => if bits(c) == Some(16) { RenderFormat::Aiff16 } else { RenderFormat::Aiff24 },
-        Some(c) if c.starts_with(b"l3pm") => RenderFormat::Mp3,
-        Some(c) if c.starts_with(b"vggo") => RenderFormat::Ogg,
-        Some(c) if c.starts_with(b"SggO") => RenderFormat::Opus,
+        Some(c) if c.starts_with(b"l3pm") => {
+            spec.bitrate = match (field(c, 0), field(c, 3)) {
+                (_, Some(4)) => field(c, 6).and_then(kbps),
+                (Some(32 | 64), _) => None,
+                (k, _) => k.and_then(kbps),
+            };
+            RenderFormat::Mp3
+        }
+        Some(c) if c.starts_with(b"vggo") => {
+            spec.bitrate = match c.get(8) {
+                Some(1) => u32_at(c, 9).and_then(kbps),
+                Some(2) => u32_at(c, 13).and_then(kbps),
+                _ => None,
+            };
+            RenderFormat::Ogg
+        }
+        Some(c) if c.starts_with(b"SggO") => {
+            spec.bitrate = c.get(4..8).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|k| k.is_finite()).map(|k| k.round() as u32).and_then(kbps);
+            RenderFormat::Opus
+        }
         Some(c) if c.starts_with(b"PMFF") || c.starts_with(b"FFMP") => RenderFormat::Mp4,
         _ => spec.format,
     };
     spec
+}
+
+/// Render tags from a `RENDER_METADATA` block: a `TAG` line for each, its scheme and field
+/// (`ID3:TIT2`, `INFO:IART`, `VORBIS:ALBUM` and so on), then its value.
+fn render_metadata(c: &Chunk) -> crate::render::Metadata {
+    let mut m = crate::render::Metadata::default();
+    for line in c.lines() {
+        let v: Vec<&str> = tokens(line).collect();
+        let (Some(key), Some(value)) = (v.get(1), v.get(2)) else { continue };
+        let field = key.rsplit(':').next().unwrap_or(key).to_ascii_uppercase();
+        let slot = match field.as_str() {
+            "TIT2" | "INAM" | "TITLE" => &mut m.title,
+            "TPE1" | "IART" | "ARTIST" => &mut m.artist,
+            "TALB" | "IPRD" | "ALBUM" => &mut m.album,
+            "TCON" | "IGNR" | "GENRE" => &mut m.genre,
+            "TYER" | "TDRC" | "ICRD" | "DATE" | "YEAR" => &mut m.year,
+            "COMM" | "ICMT" | "COMMENT" | "DESCRIPTION" => &mut m.comment,
+            _ => continue,
+        };
+        if slot.is_empty() {
+            *slot = value.to_string();
+        }
+    }
+    m
+}
+
+/// A track's note names from its `MIDINOTENAMES` block: a line for each, its channel (-1 for
+/// every channel), note number (128 and up name controllers) and name. Unnamed notes are
+/// saved as `-`.
+fn note_names(c: &Chunk) -> Vec<crate::notenames::NoteName> {
+    let mut names: Vec<crate::notenames::NoteName> = c
+        .lines()
+        .filter_map(|l| {
+            let v: Vec<&str> = tokens(l).collect();
+            let channel = int(&v, 0)?;
+            let number = u8::try_from(int(&v, 1)?).ok()?;
+            let name = v.get(2).filter(|n| !n.is_empty() && **n != "-")?;
+            let channel = u8::try_from(channel).ok().filter(|c| *c < 16);
+            Some(if number < 128 { crate::notenames::NoteName::note(channel, number, *name) } else { crate::notenames::NoteName::cc(channel, number - 128, *name) })
+        })
+        .collect();
+    crate::notenames::tidy(&mut names);
+    names
 }
 
 /// A notes chunk's text: its lines, each saved after a `|`.
@@ -1588,8 +1795,9 @@ enum Src {
 struct Midi {
     notes: Vec<Note>,
     cc: Vec<Cc>,
+    text: Vec<crate::miditext::TextEvent>,
     len: f64,
-    fixed: Option<f64>,
+    fixed: Option<crate::SourceTempo>,
     /// Its REAPER pool, as [`pool_key`] gives it.
     pool: Option<u64>,
 }
@@ -1767,7 +1975,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             let source = match src {
                 Src::File(path) if crate::project::is_image(&path) => Source::Image { path },
                 Src::File(path) => Source::Audio { path },
-                Src::Midi(m) => midi_source(m, position - (t.offset + start), origin, position + length, looped, &cx.tempo),
+                Src::Midi(m) => midi_source(m, position - (t.offset + start), origin, position - offset, position + length, looped, &cx.tempo),
             };
             let mut take = match source {
                 Source::Audio { path } => Take::audio(path),
@@ -1867,8 +2075,8 @@ fn media_path(file: &str, dir: &Path) -> PathBuf {
     path
 }
 
-/// The notes and controllers of a MIDI source, in its own beats: those in the project, or the
-/// MIDI file it reads, every track of it together.
+/// The notes, controllers and text events of a MIDI source, in its own beats: those in the
+/// project, or the MIDI file it reads, every track of it together.
 fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     let pool = pool_id(c);
     let c = match pool.and_then(|id| cx.pools.get(id)) {
@@ -1881,16 +2089,22 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     let mut held: HashMap<(u8, u8), VecDeque<(u64, u8, bool)>> = HashMap::new();
     let mut file = None;
     let mut notes = Vec::new();
-    let mut cc = Vec::new();
+    let mut cc: Vec<Cc> = Vec::new();
+    let mut text = Vec::new();
     let delta = |t: Option<&&str>| t.and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
     let event = |t: &str, k: char| t.starts_with([k, k.to_ascii_lowercase()]) && t[1..].chars().all(|c| c == 'm' || c == 'M');
     let mut buf = Vec::new();
+    let mut shaped = false;
     for n in &c.nodes {
         let line = match n {
             Node::Line(l) => l,
             Node::Chunk(x) => {
-                if x.name() == "X" {
+                shaped = false;
+                if event(x.name(), 'X') {
                     tick = tick.saturating_add(delta(x.head.get(1)));
+                    if let Some(e) = decode(x).and_then(|b| meta_text(&b, tick as f64 / per_qn)) {
+                        text.push(e);
+                    }
                 }
                 continue;
             }
@@ -1901,26 +2115,38 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
         let Some(&first) = v.first() else { continue };
         match first {
             "HASDATA" => per_qn = num(v, 2).filter(|q| *q > 0.0).unwrap_or(960.0),
-            "IGNTEMPO" if flag(v, 1) => fixed = num(v, 2).filter(|b| *b > 0.0),
+            "IGNTEMPO" if flag(v, 1) => {
+                fixed = num(v, 2).filter(|b| *b > 0.0).map(|bpm| crate::SourceTempo { bpm, num: int(v, 3).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(4), den: int(v, 4).and_then(|n| u32::try_from(n).ok()).filter(|n| n.is_power_of_two()).unwrap_or(4) })
+            }
             "FILE" => file = v.get(1).map(|f| media_path(f, cx.dir)),
-            t if event(t, 'X') => tick = tick.saturating_add(delta(v.get(1))),
+            t if event(t, 'X') => {
+                shaped = false;
+                tick = tick.saturating_add(delta(v.get(1)));
+            }
             t if event(t, 'E') => {
                 tick = tick.saturating_add(delta(v.get(1)));
                 let byte = |i: usize| v.get(i).and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(0);
                 let [status, a, b] = [byte(2), byte(3), byte(4)];
                 let muted = t.contains(['m', 'M']);
-                let key = (status & 0x0F, a & 0x7F);
+                let channel = status & 0x0F;
+                let key = (channel, a & 0x7F);
                 match status & 0xF0 {
                     0x90 if b > 0 => held.entry(key).or_default().push_back((tick, b & 0x7F, muted)),
                     0x80 | 0x90 => {
                         if let Some((on, velocity, muted)) = held.get_mut(&key).and_then(VecDeque::pop_front) {
-                            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch: key.1, velocity, id: 0, muted });
+                            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch: key.1, velocity, id: 0, muted, channel });
                         }
                     }
                     _ if muted => {}
                     0xB0 if a < 120 => cc.extend(Cc::from_message(tick as f64 / per_qn, [status, a, b])),
                     0xE0 => cc.extend(Cc::from_message(tick as f64 / per_qn, [status, a, b])),
                     _ => {}
+                }
+                shaped = !muted && (status & 0xF0 == 0xB0 && a < 120 || status & 0xF0 == 0xE0);
+            }
+            "ENV" if shaped => {
+                if let Some(last) = cc.last_mut() {
+                    *last = cc_shape(*last, int(v, 1), num(v, 2));
                 }
             }
             _ => {}
@@ -1929,13 +2155,37 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     if let Some(path) = file {
         return midi_file(&path, fixed);
     }
-    for ((_, pitch), queue) in held {
+    for ((channel, pitch), queue) in held {
         for (on, velocity, muted) in queue {
-            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch, velocity, id: 0, muted });
+            notes.push(Note { start: on as f64 / per_qn, length: (tick - on) as f64 / per_qn, pitch, velocity, id: 0, muted, channel });
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-    Some(Midi { notes, cc, len: tick as f64 / per_qn, fixed, pool: pool.map(pool_key) })
+    crate::miditext::sort(&mut text);
+    Some(Midi { notes, cc, text, len: tick as f64 / per_qn, fixed, pool: pool.map(pool_key) })
+}
+
+/// A controller with the shape REAPER saved on the `ENV` line after it: 0 square, 1 linear,
+/// 2 slow start and end, 3 fast start, 4 fast end, 5 bezier with its tension.
+fn cc_shape(c: Cc, shape: Option<i64>, tension: Option<f64>) -> Cc {
+    use crate::curve::Shape as S;
+    let tension = tension.unwrap_or(0.0).clamp(-1.0, 1.0) as f32;
+    let shape = match shape {
+        Some(1) => S::Linear,
+        Some(2) => S::Slow,
+        Some(3) => S::FastStart,
+        Some(4) => S::FastEnd,
+        Some(5) => S::Bezier,
+        _ => S::Square,
+    };
+    Cc { shape, tension: if shape == S::Bezier { tension } else { 0.0 }, ..c }
+}
+
+/// A text event from a long event's bytes: a meta event's type and text after `FF`.
+fn meta_text(bytes: &[u8], beat: f64) -> Option<crate::miditext::TextEvent> {
+    let [0xFF, kind, rest @ ..] = bytes else { return None };
+    let kind = crate::miditext::TextKind::from_meta(*kind)?;
+    Some(crate::miditext::TextEvent::new(beat, kind, String::from_utf8_lossy(rest).trim_end_matches('\0').to_string()))
 }
 
 /// A pool id as a number, to know which takes share it until they're given a pool of ours.
@@ -1945,38 +2195,43 @@ fn pool_key(id: &str) -> u64 {
     h.0
 }
 
-/// A MIDI file's notes and controllers, every track's together, in beats from its start.
-fn midi_file(path: &Path, fixed: Option<f64>) -> Option<Midi> {
+/// A MIDI file's notes, controllers and text, every track's together, in beats from its start.
+fn midi_file(path: &Path, fixed: Option<crate::SourceTempo>) -> Option<Midi> {
     let bytes = std::fs::read(path).ok()?;
     let smf = crate::smf::read(&bytes, "").ok()?;
     let mut notes = Vec::new();
     let mut cc = Vec::new();
+    let mut text = Vec::new();
     for part in smf.parts {
         notes.extend(part.notes);
         cc.extend(part.cc);
+        text.extend(part.text);
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
-    Some(Midi { notes, cc, len: smf.length, fixed, pool: None })
+    crate::miditext::sort(&mut text);
+    Some(Midi { notes, cc, text, len: smf.length, fixed, pool: None })
 }
 
 /// A MIDI source placed in its item: its beats from `origin_secs`, where REAPER starts it,
-/// moved to beats from `origin`, where the item's offset starts it here, and repeated to the
-/// item's end when it loops.
-fn midi_source(m: Midi, origin_secs: f64, origin: f64, end_secs: f64, looped: bool, tempo: &TempoMap) -> Source {
+/// moved to beats from `origin`, where the item's offset starts it here (at `start_secs`), and
+/// repeated to the item's end when it loops. A source with its own tempo keeps it.
+#[allow(clippy::too_many_arguments)]
+fn midi_source(m: Midi, origin_secs: f64, origin: f64, start_secs: f64, end_secs: f64, looped: bool, tempo: &TempoMap) -> Source {
     let from = tempo.qn_at(origin_secs);
     let at = |beat: f64| match m.fixed {
-        Some(bpm) => tempo.qn_at(origin_secs + beat * 60.0 / bpm),
-        None => from + beat,
-    } - origin;
+        Some(t) => beat + (origin_secs - start_secs) * t.bpm / 60.0,
+        None => from + beat - origin,
+    };
     let end = match m.fixed {
-        Some(bpm) => (end_secs - origin_secs) * bpm / 60.0,
+        Some(t) => (end_secs - origin_secs) * t.bpm / 60.0,
         None => tempo.qn_at(end_secs) - from,
     };
     let repeats = if looped && m.len > 1e-6 && end > m.len { ((end / m.len - 1e-6).ceil() as usize).clamp(1, MAX_LOOPS) } else { 1 };
-    let repeats = repeats.min(MAX_NOTES / (m.notes.len() + m.cc.len()).max(1)).max(1);
+    let repeats = repeats.min(MAX_NOTES / (m.notes.len() + m.cc.len() + m.text.len()).max(1)).max(1);
     let mut notes = Vec::with_capacity(m.notes.len() * repeats);
     let mut cc = Vec::with_capacity(m.cc.len() * repeats);
+    let mut text = Vec::with_capacity(m.text.len() * repeats);
     for k in 0..repeats {
         let shift = k as f64 * m.len;
         notes.extend(m.notes.iter().map(|n| {
@@ -1984,8 +2239,9 @@ fn midi_source(m: Midi, origin_secs: f64, origin: f64, end_secs: f64, looped: bo
             Note { start, length: (at(n.start + n.length + shift) - start).max(0.0), ..*n }
         }));
         cc.extend(m.cc.iter().map(|c| Cc { beat: at(c.beat + shift), ..*c }));
+        text.extend(m.text.iter().map(|e| crate::miditext::TextEvent { beat: at(e.beat + shift), ..e.clone() }));
     }
-    Source::Midi { notes, cc, pool: m.pool, expression: Vec::new() }
+    Source::Midi { notes, cc, pool: m.pool, expression: Vec::new(), text, tempo: m.fixed }
 }
 
 #[cfg(test)]
@@ -2231,8 +2487,109 @@ mod tests {
         assert_eq!((notes[0].start, notes[0].length, notes[0].pitch, notes[0].velocity, notes[0].muted), (0.0, 0.5, 60, 100, false));
         assert_eq!((notes[1].start, notes[1].length, notes[1].pitch, notes[1].muted), (0.5, 0.25, 48, true), "a muted note is kept, muted");
         assert_eq!((notes[2].start, notes[2].length, notes[2].pitch, notes[2].velocity, notes[2].muted), (1.0, 1.0, 64, 80, false));
-        assert_eq!(i.cc(), [Cc { beat: 2.0, controller: 7, value: 100 }, Cc { beat: 2.0, controller: Cc::PITCH_BEND, value: 80 }]);
+        assert_eq!(i.cc(), [Cc::new(2.0, 7, 100), Cc::new(2.0, Cc::PITCH_BEND, 80)]);
         assert!(close(i.note_secs(&p.tempo, 1.0), 2.5));
+    }
+
+    #[test]
+    fn midi_text_shapes_channels_and_its_own_tempo_come_in() {
+        let p = project(
+            "TEMPO 120 4 4
+            <TRACK
+              <MIDINOTENAMES
+                -1 36 Kick 0 36
+                9 38 \"Snare 10\" 0 38
+                0 1 - 0 1
+                -1 202 Cutoff 0 202
+              >
+              <ITEM
+                POSITION 0
+                LENGTH 4
+                <SOURCE MIDI
+                  HASDATA 1 960 QN
+                  IGNTEMPO 1 60 3 8
+                  E 0 92 3c 64 -12
+                  <X 0 0 0 0 5 Hel
+                    /wVIZWw=
+                  >
+                  E 960 82 3c 00
+                  E 0 b2 4a 00
+                  ENV 5 0.5 0
+                  E 960 b2 4a 7f
+                  E 0 b0 7b 00
+                >
+              >
+            >",
+        );
+        let t = &p.tracks[0];
+        use crate::notenames::NoteName;
+        assert_eq!(t.note_names, [NoteName::note(None, 36, "Kick"), NoteName::cc(None, 74, "Cutoff"), NoteName::note(Some(9), 38, "Snare 10")]);
+        let i = &t.items[0];
+        assert_eq!(i.source_tempo(), Some(crate::SourceTempo { bpm: 60.0, num: 3, den: 8 }), "a source with its own tempo keeps it");
+        let n = i.notes().unwrap()[0];
+        assert_eq!((n.start, n.length, n.channel), (0.0, 1.0, 2));
+        assert!(close(i.note_secs(&p.tempo, 1.0), 1.0), "a beat lasts a second at the source's 60 BPM");
+        let cc = i.cc();
+        assert_eq!((cc[0].channel, cc[0].controller, cc[0].shape, cc[0].tension), (2, 74, crate::curve::Shape::Bezier, 0.5));
+        assert_eq!(cc[1].shape, crate::curve::Shape::Square);
+        assert_eq!(i.text(), [crate::miditext::TextEvent::new(0.0, crate::miditext::TextKind::Lyric, "Hel")]);
+    }
+
+    #[test]
+    fn render_settings_place_and_the_region_matrix_come_in() {
+        let p = project(
+            "RENDER_FILE \"C:\\Renders\"
+            RENDER_PATTERN \"$project - $region\"
+            RENDER_FMT 0 2 48000
+            RENDER_RANGE 3 0 0 8 1500
+            RENDER_STEMS 1
+            RENDER_DITHER 3
+            RENDER_ADDTOPROJ 1
+            RENDER_NORMALIZE 1537 0.125893 0.891251 0.5 1 0 0
+            <RENDER_METADATA
+              TAG ID3:TIT2 \"Night drive\"
+              TAG INFO:IART Someone
+            >
+            <RENDER_CFG
+              bDNwbcAAAAAAAAAABQAAAP////8EAAAAwAAAAAAAAAA=
+            >
+            MARKER 1 0 Verse 5 0 1 R {A} 0
+            <REGIONRENDER 1
+              TRACK {T2} 0
+            >
+            MARKER 1 8 \"\" 1
+            MARKER 2 8 Chorus 1 0 1 R {B} 0
+            MARKER 2 16 \"\" 1
+            <TRACK {T1}
+              TRACKID {T1}
+              SEL 1
+            >
+            <TRACK {T2}
+              TRACKID {T2}
+              SEL 0
+            >",
+        );
+        let o = p.opened.as_deref().unwrap();
+        assert_eq!((o.render_folder.as_deref(), o.render_pattern.as_deref()), (Some(Path::new("C:\\Renders")), Some("$project - $region")));
+        let r = o.render.as_ref().unwrap();
+        use crate::render::{Bounds, Measure, RenderFormat};
+        assert_eq!((r.bounds, r.tail, r.mix, r.stems.as_slice()), (Bounds::Regions, 1.5, true, &[p.tracks[0].id][..]), "master and stems of the selected tracks, with the tail regions get");
+        assert_eq!((r.format, r.bitrate, r.rate, r.dither, r.add_to_project), (RenderFormat::Mp3, Some(192), Some(48000), true, true));
+        let n = r.normalise.unwrap();
+        assert_eq!((n.measure, n.target.round(), r.fade_in, r.fade_out), (Measure::Lufs, -18.0, 0.5, 1.0));
+        assert_eq!((r.metadata.title.as_str(), r.metadata.artist.as_str()), ("Night drive", "Someone"));
+        use crate::project::RenderTarget;
+        assert_eq!(p.regions[0].render, [RenderTarget::Master, RenderTarget::Track(p.tracks[1].id)]);
+        assert!(p.regions[1].render.is_empty());
+    }
+
+    #[test]
+    fn an_old_render_file_with_no_pattern_splits_into_folder_and_name() {
+        let p = project("RENDER_FILE \"D:\\Mixes\\Song (Instrumental).mp3\"\nRENDER_PATTERN \"\"\nRENDER_FMT 0 2 0\nRENDER_RANGE 1 0 0 18 1000\nRENDER_STEMS 136");
+        let o = p.opened.as_deref().unwrap();
+        assert_eq!((o.render_folder.as_deref(), o.render_pattern.as_deref()), (Some(Path::new("D:\\Mixes")), Some("Song (Instrumental)")));
+        let r = o.render.as_ref().unwrap();
+        assert!(r.matrix && !r.mix && r.tail == 1.0 && r.stem_sound == crate::render::StemSound::ThroughMaster);
     }
 
     #[test]
@@ -2358,7 +2715,7 @@ mod tests {
             ",
         );
         assert_eq!(p.markers, [Marker { position: 1.5, name: "Verse one".into() }, Marker { position: 3.0, name: "Chorus".into() }]);
-        assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Rgb(0xFF0000) }]);
+        assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Rgb(0xFF0000), render: Vec::new() }]);
         assert!(p.looping);
         assert_eq!(p.loop_range, (4.0, 8.0));
     }
@@ -3248,7 +3605,8 @@ GROUP_FLAGS {}
         let o = p.opened.as_deref().unwrap();
         assert_eq!((o.zoom, o.scroll, o.cursor, o.grid), (Some(50.0), Some(2.0), Some(3.5), Some((4, Some(true)))));
         let r = o.render.as_ref().unwrap();
-        assert_eq!((r.bounds, r.mono, r.rate, r.format), (crate::render::Bounds::Range { start: 2.0, end: 6.0 }, true, Some(96000), crate::render::RenderFormat::Wav24));
+        assert_eq!((r.bounds, r.mono, r.rate, r.format), (crate::render::Bounds::Custom { start: 2.0, end: 6.0 }, true, Some(96000), crate::render::RenderFormat::Wav24));
+        assert_eq!(r.tail, 0.0, "the tail flags leave custom bounds out");
         let t = &p.tracks[0];
         assert_eq!((t.notes.as_str(), t.height, t.play_offset), ("Bass DI", Some(80.0), 0.1));
         let hw = &t.output.pairs[0];

@@ -305,7 +305,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     let mut notes = list.clone();
                     let first = notes.len();
                     let length = s.piano.length.unwrap_or_else(|| step(s));
-                    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0, muted: false }));
+                    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0, muted: false, channel: 0 }));
                     let group: Vec<usize> = (first..notes.len()).collect();
                     s.piano.selected = group.clone();
                     NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
@@ -594,7 +594,7 @@ fn cc_drag(s: &mut State, d: &mut Drag, controller: u8) {
                 let b = from + (beat - from) * t;
                 let v = (from_value as f64 + (value as f64 - from_value as f64) * t).round() as u8;
                 drag.cc.retain(|c| c.controller != controller || (c.beat - b).abs() > step * 0.5 - 1e-9);
-                drag.cc.push(Cc { beat: b, controller, value: v });
+                drag.cc.push(Cc::new(b, controller, v));
             }
             drag.last = Some((beat, value));
         }
@@ -1332,7 +1332,7 @@ mod tests {
         s.new_midi_item();
         let r = s.item.unwrap();
         let mut item = s.item(r).unwrap().clone();
-        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90, id: 0, muted: false }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0, muted: false }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90, id: 0, muted: false }];
+        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90, id: 0, muted: false, channel: 0 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0, muted: false, channel: 0 }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90, id: 0, muted: false, channel: 0 }];
         s.set_item("Notes", r, item);
         s.piano.selected = vec![2, 0];
         s.set_key(Some(MusicKey { root: 0, scale: Scale::Major }), true);
@@ -1359,7 +1359,7 @@ mod tests {
         s.new_midi_item();
         let r = s.item.unwrap();
         let mut item = s.item(r).unwrap().clone();
-        *item.notes_mut().unwrap() = vec![Note { start: 0.0, length: 1.0, pitch: 60, velocity: 90, id: 0, muted: false }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0, muted: true }];
+        *item.notes_mut().unwrap() = vec![Note { start: 0.0, length: 1.0, pitch: 60, velocity: 90, id: 0, muted: false, channel: 0 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0, muted: true, channel: 0 }];
         s.set_item("Notes", r, item);
         let muted = |s: &State| target(s).unwrap().1.notes().unwrap().iter().map(|n| n.muted).collect::<Vec<_>>();
         s.piano.selected = vec![0, 1];
