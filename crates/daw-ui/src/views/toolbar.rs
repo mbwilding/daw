@@ -63,6 +63,17 @@ fn time(s: &State) -> El {
     let t = &s.project.tempo;
     let qn = t.qn_at(s.cursor);
     let index = t.points().take_while(|p| p.at <= qn).count().saturating_sub(1);
+    let tap = row()
+        .key("tap-tempo")
+        .px(8.0)
+        .py(4.0)
+        .radius(6.0)
+        .hover_fill(fg(0.08))
+        .role("button")
+        .label("Tap tempo")
+        .help("Tap in time to set the tempo")
+        .on_press(|s: &mut State| s.tap_tempo())
+        .child(text("TAP").font(TINY).color(FAINT()));
     let (num, den) = t.signature(t.to_bars(s.cursor).floor());
     let tempo_face = col().gap(4.0).child(text(format!("{:.2}", t.bpm_at(s.cursor))).font(MONO_MID).color(TEXT())).child(text(format!("BPM · {num}/{den}")).font(TINY).color(FAINT()));
     let bpm = t.points().nth(index).map_or(t.bpm, |p| p.value);
@@ -77,14 +88,10 @@ fn time(s: &State) -> El {
         .child(col().gap(4.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT()).live_text(&s.lives.bbt)).child(text("00:00.000").key("clock").font(MONO).color(FAINT()).live_text(&s.lives.clock)))
         .child(vrule(34.0))
         .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", move |s: &mut State, bpm, g| {
-            let mut t = s.project.tempo.clone();
-            let mut points: Vec<_> = t.points().collect();
-            if let Some(p) = points.get_mut(index) {
-                p.value = bpm;
-            }
-            t.set_points(points);
+            let t = s.tempo_here(bpm);
             s.gesture("Tempo", Edit::SetTempo { tempo: Box::new(t) }, g)
         }))
+        .child(tap)
 }
 
 /// Roughly how wide text in the toolbar's faces is.

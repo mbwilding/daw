@@ -670,13 +670,18 @@ fn select_time(s: &mut State, d: &Drag, x: f32) {
             s.item = None;
             let at = secs_at(s, x);
             s.seek(at);
+            s.time_drag = Some(crate::app::TimeDrag { anchor: at, x, moved: false, last: None });
         }
         Phase::Move if d.dx.abs() > 3.0 => {
-            let (a, b) = (secs_at(s, x - d.dx), secs_at(s, x));
-            s.selection = Some((a.min(b), a.max(b)));
+            if let Some(t) = &mut s.time_drag {
+                t.x = x;
+                t.moved = true;
+            }
+            stretch_selection(s);
         }
         Phase::Move => {}
         Phase::Up if d.dx.abs() > 3.0 && !d.cancelled() => {
+            s.time_drag = None;
             let range = s.selection;
             s.set_selection(range);
             if let Some((a, _)) = s.selection {
@@ -684,11 +689,35 @@ fn select_time(s: &mut State, d: &Drag, x: f32) {
             }
         }
         Phase::Up => {
+            s.time_drag = None;
             if d.dx.abs() <= 3.0 {
                 s.selection = None;
             }
         }
     }
+}
+
+/// The time selection from where its drag began to the pointer, kept to the lane.
+fn stretch_selection(s: &mut State) {
+    let Some(t) = s.time_drag else { return };
+    let b = secs_at(s, t.x.clamp(0.0, s.lives.lane_width.get()));
+    s.selection = Some((t.anchor.min(b), t.anchor.max(b)));
+}
+
+/// While a time selection is dragged past the lane's edge, scroll after it, faster the
+/// further past. Returns whether it scrolled.
+pub fn follow_selection(s: &mut State, now: f64) -> bool {
+    let Some(t) = s.time_drag.filter(|t| t.moved) else { return false };
+    let lane = s.lives.lane_width.get();
+    let past = if t.x < 0.0 { t.x } else { (t.x - lane).max(0.0) };
+    let dt = t.last.map_or(0.0, |l| (now - l).clamp(0.0, 0.05)) as f32;
+    s.time_drag = Some(crate::app::TimeDrag { last: Some(now), ..t });
+    if past == 0.0 || (past < 0.0 && s.view <= 0.0) {
+        return false;
+    }
+    s.scroll((past * 12.0).clamp(-4000.0, 4000.0) * dt);
+    stretch_selection(s);
+    true
 }
 
 /// The grid-snapped time under `x` points into the lane.
@@ -1875,7 +1904,7 @@ pub fn view(s: &State, height: f32) -> El {
             if d.phase == Phase::Down {
                 s.selected = None;
             }
-            select_time(s, d, (d.x - PANEL_W).max(0.0));
+            select_time(s, d, d.x - PANEL_W);
         })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| {
             let mut e = e;

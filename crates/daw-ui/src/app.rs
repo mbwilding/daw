@@ -255,6 +255,9 @@ pub struct State {
     pub drop_file: Option<std::path::PathBuf>,
     /// Where the timeline was scrolled to when its scroll bar's drag began, in bars.
     pub across_drag: Option<f64>,
+    pub time_drag: Option<TimeDrag>,
+    /// The recent taps of tap tempo, and how deep the undo history was when they began.
+    pub taps: (std::collections::VecDeque<std::time::Instant>, usize),
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
     /// A routing cable being dragged, and the strip it's over: `Some(None)` for the master.
@@ -347,6 +350,18 @@ pub struct State {
     pub filter_piano: bool,
 }
 
+/// A time selection being dragged out in the arrange view.
+#[derive(Clone, Copy, Debug)]
+pub struct TimeDrag {
+    /// Where it began, in seconds.
+    pub anchor: f64,
+    /// The pointer, in points into the lane: past either end while it's off the lane.
+    pub x: f32,
+    pub moved: bool,
+    /// When the view last followed it.
+    pub last: Option<f64>,
+}
+
 /// What a wheel over the timeline does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wheel {
@@ -414,6 +429,22 @@ mod wheel_tests {
         assert_eq!(Wheel::of_ctrl_notch(0.2, false), Some(Wheel::Down(-super::NOTCH)));
         assert!(matches!(Wheel::of_ctrl_notch(1.0 / 1.2 - 1.0, true), Some(Wheel::Taller(f)) if f < 1.0));
         assert_eq!(Wheel::of_ctrl_notch(0.05, false), None, "a pinch zooms");
+    }
+
+    #[test]
+    fn taps_set_the_tempo_as_one_undo_step() {
+        use std::time::{Duration, Instant};
+        let mut s = super::State::new();
+        let t0 = Instant::now();
+        for k in 0..4 {
+            s.tap_tempo_at(t0 + Duration::from_millis(500 * k));
+        }
+        assert!((s.project.tempo.bpm - 120.0).abs() < 0.01);
+        s.tap_tempo_at(t0 + Duration::from_millis(5000));
+        s.tap_tempo_at(t0 + Duration::from_millis(5600));
+        assert!((s.project.tempo.bpm - 100.0).abs() < 0.01, "a pause starts again: {}", s.project.tempo.bpm);
+        s.undo();
+        assert!((s.project.tempo.bpm - 120.0).abs() < 0.01, "the second run undoes alone");
     }
 }
 
@@ -550,6 +581,8 @@ impl State {
             drop_hover: None,
             drop_file: None,
             across_drag: None,
+            time_drag: None,
+            taps: (std::collections::VecDeque::new(), 0),
             device_hover: None,
             route_drag: None,
             route_hover: None,
@@ -839,6 +872,54 @@ impl State {
         if !on {
             self.finish_automation();
         }
+    }
+
+    /// The tempo with the change in force at the edit cursor (or the start) set to `bpm`.
+    pub fn tempo_here(&self, bpm: f64) -> daw_core::Tempo {
+        let mut t = self.project.tempo.clone();
+        let qn = t.qn_at(self.cursor);
+        let mut points: Vec<_> = t.points().collect();
+        let index = points.iter().take_while(|p| p.at <= qn).count().saturating_sub(1);
+        if let Some(p) = points.get_mut(index) {
+            p.value = bpm;
+        }
+        t.set_points(points);
+        t
+    }
+
+    /// REAPER's tap tempo: the tempo at the edit cursor follows the last few taps, a pause of
+    /// two seconds starting again, the whole run one undo step.
+    pub fn tap_tempo(&mut self) {
+        self.tap_tempo_at(std::time::Instant::now());
+    }
+
+    pub fn tap_tempo_at(&mut self, now: std::time::Instant) {
+        let (taps, depth) = &mut self.taps;
+        if taps.back().is_some_and(|&t| now.duration_since(t).as_secs_f64() > 2.0) {
+            taps.clear();
+        }
+        if taps.is_empty() {
+            *depth = self.history.depth();
+        }
+        taps.push_back(now);
+        if taps.len() > 8 {
+            taps.pop_front();
+        }
+        let (Some(&first), n) = (taps.front(), taps.len()) else { return };
+        if n < 2 {
+            return;
+        }
+        let beat = now.duration_since(first).as_secs_f64() / (n - 1) as f64;
+        let bpm = ((60.0 / beat.max(1e-3)) * 100.0).round() / 100.0;
+        let depth = *depth;
+        let tempo = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
+        self.edit("Tap tempo", Edit::SetTempo { tempo: Box::new(tempo) });
+        self.history.squash(depth, "Tap tempo");
+    }
+
+    /// REAPER's Space: stop back at where playing began, or play.
+    pub fn play_stop(&mut self) {
+        if self.playing || self.is_recording() { self.stop() } else { self.play_pause() }
     }
 
     /// What the play button does: pause, or play after any pre-roll and count-in.
@@ -1386,6 +1467,9 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     let before = (s.notice.is_some(), s.notice_id, s.notice_running);
     s.midi_triggers(tx);
     s.clip_record_tick();
+    if views::arrange::follow_selection(s, t) {
+        tx.animated();
+    }
     let midi = s.midi_poll(t);
     if s.midi.moving() {
         tx.animated();
@@ -1582,7 +1666,7 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
     (to.generation, to.pos, to.playing, to.master, to.load, to.previewing, to.misses) = (*generation, *pos, *playing, *master, *load, *previewing, *misses);
 }
 
-/// Space plays and pauses wherever focus is, ahead of a focused button that would otherwise
+/// Space plays and stops, and Enter pauses, wherever focus is, ahead of a focused button that would otherwise
 /// take it as a press. Text fields keep it for typing. Tab is kept for a binding of its own,
 /// except in a dialog, where it walks the dialog's controls.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1592,11 +1676,17 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd && !s.dialog_open() {
         return true;
     }
-    if tx.text_focused() || s.actions.is_some() || s.custom.is_some() || crate::keys::find(&s.settings, e, tx).as_deref() != Some("play-pause") {
+    if tx.text_focused() || s.actions.is_some() || s.custom.is_some() {
         return false;
     }
+    let found = crate::keys::find(&s.settings, e, tx);
+    let id = match found.as_deref() {
+        Some(id @ "play-stop") => id,
+        Some(id @ "play-pause") if !s.dialog_open() => id,
+        _ => return false,
+    };
     if !tx.key_repeat() {
-        views::menus::pick(s, "play-pause", tx);
+        views::menus::pick(s, id, tx);
     }
     true
 }

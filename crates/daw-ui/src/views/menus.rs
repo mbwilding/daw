@@ -88,6 +88,7 @@ fn transport_menu(s: &State) -> PopupMenu {
         m.item(keyed(s, item(&format!("goto-marker-{k}"), &name)).enabled(k <= s.project.markers.len()))
     });
     PopupMenu::new()
+        .item(keyed(s, item("play-stop", if s.playing { "Stop" } else { "Play" })))
         .item(keyed(s, item("play-pause", if s.playing { "Pause" } else { "Play" })))
         .item(keyed(s, item("stop", "Stop")))
         .item(keyed(s, item("record", "Record")))
@@ -95,6 +96,8 @@ fn transport_menu(s: &State) -> PopupMenu {
         .item(keyed(s, item("go-start", "Go to start")))
         .item(keyed(s, item("go-end", "Go to end of project")))
         .submenu("Go to marker", markers)
+        .separator()
+        .item(keyed(s, item("tap-tempo", "Tap tempo")))
 }
 
 /// The item with the first key bound to it.
@@ -376,6 +379,8 @@ pub enum Cmd {
     /// Make a custom action, or change the one with this name.
     CustomEdit(Option<String>),
     PlayPause,
+    PlayStop,
+    TapTempo,
     Stop,
     GoStart,
     GoEnd,
@@ -556,6 +561,8 @@ impl Cmd {
             "custom-new" => Cmd::CustomEdit(None),
             m if m.starts_with("macro-edit:") => Cmd::CustomEdit(Some(m[11..].to_string())),
             "play-pause" => Cmd::PlayPause,
+            "play-stop" => Cmd::PlayStop,
+            "tap-tempo" => Cmd::TapTempo,
             "stop" => Cmd::Stop,
             "go-start" => Cmd::GoStart,
             "go-end" => Cmd::GoEnd,
@@ -809,6 +816,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::CountIn => s.metronome_with(|m| m.count_in.record = !m.count_in.record),
         Cmd::PreRoll => s.metronome_with(|m| m.pre_roll.record = !m.pre_roll.record),
         Cmd::PlayPause => s.play_pause(),
+        Cmd::PlayStop => s.play_stop(),
+        Cmd::TapTempo => s.tap_tempo(),
         Cmd::Punch => {
             s.settings.record.punch = !s.settings.record.punch;
             s.save_settings();
