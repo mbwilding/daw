@@ -14,7 +14,7 @@ pub use amp::{AMP_KNOBS, Amp, Cab, Mic, Speaker};
 pub use limiter::{DisplayMode, LimiterMeter, LoudnessScale, LoudnessTime, MeterScale};
 pub use motion::{CHORUS_FAST, CHORUS_VOICES, Chorus, ChorusMode, ChorusVoice, Dimension, FLANGER_TZ_MS, Flanger, LfoShape, PHASER_ENV_OCTAVES, PHASER_STAGES, Phaser, Shifter, Utility, lfo_hz};
 pub use filter::{BAND_PARAMS as FILTER_BAND_PARAMS, COMPACT_FILTERS, FILTER_START as FILTER_FX_START, FILTERS as FILTER_FX_FILTERS, FilterBand, FilterFx, FilterFxShape, FilterMode, FilterRouting, LONGEST_DELAY as FILTER_LONGEST_DELAY, SLOPES as FILTER_SLOPES};
-pub use filter::{band as filter_band, param as filter_param};
+pub use filter::{QUALITIES as FILTER_QUALITIES, band as filter_band, param as filter_param, quality_name as filter_quality_name};
 pub use reverb::{DECAY_BANDS, DECAY_START as REVERB_DECAY_START, DecayBand, DecayShape, LARGEST_ROOM, NitrousMode, POST_BANDS, POST_START as REVERB_POST_START, PostBand, Reverb, ReverbStyle};
 pub use delay::{Delay, EchoFilter, EchoShape, FILTERS as DELAY_FILTERS, FilterStyle, Reading, Routing, TAPS, Tap};
 pub use delay::{FILTER_START as DELAY_FILTER_START, LONGEST as DELAY_LONGEST, TAP_START as DELAY_TAP_START};

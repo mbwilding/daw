@@ -286,6 +286,8 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
                 w.switch(names[4], &mut band.on);
             }
             w.switch("High quality", &mut f.high_quality);
+            let at = filter::QUALITIES.iter().position(|q| *q == f.quality).unwrap_or(1);
+            f.quality = filter::QUALITIES[w.visit("Quality", &filter::QUALITY_NAMES, at)];
             w.switch("Auto mute", &mut f.auto_mute);
             let mut compact = f.compact;
             w.switch("Compact", &mut compact);

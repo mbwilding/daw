@@ -11,7 +11,7 @@ use daw_core::TrackId;
 use daw_core::fx::{BRICKWALL, Builtin, Character, EQ_BANDS, EQ_DYN_PARAMS, SplitInto, Eq, EqBand, EqPhase, FilterShape, PanMode, Param, Placement, Unit, slope_name};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, el, text};
 
-const RANGES: [f32; 5] = [3.0, 6.0, 12.0, 18.0, 30.0];
+pub const RANGES: [f32; 5] = [3.0, 6.0, 12.0, 18.0, 30.0];
 const POINTS: usize = 260;
 pub(crate) const RATE: f32 = 48_000.0;
 const HIT: f32 = 12.0;
@@ -542,11 +542,7 @@ fn live_dots(s: &State, e: &Eq, v: FreqView, w: f32, h: f32, range: f32) -> Vec<
 /// The bar under the display: phase, filter length, character, auto gain, the display's range,
 /// matching, and the sidechain key when a band listens to it.
 fn eq_bar(s: &State, owner: Option<TrackId>, slot: usize, e: &Eq) -> El {
-    let range = s.eq_range;
-    let scale = fxkit::action("eq-range", &format!("±{range:.0} dB"), "Display range", 72.0).on_press(move |s: &mut State| {
-        let k = RANGES.iter().position(|r| *r == s.eq_range).unwrap_or(3);
-        s.eq_range = RANGES[(k + 1) % RANGES.len()];
-    });
+    let scale = fxkit::range_picker("eq-range", &RANGES, s.eq_range, |s: &mut State, r| s.eq_range = r);
     let auto = toggle("eq-auto-gain", "Auto gain", e.auto_gain, TEAL(), "Make up for the bands' overall lift or cut", move |s: &mut State| {
         change::<Eq>(s, owner, slot, "Auto gain", Gesture::Step, |e| e.auto_gain = !e.auto_gain)
     });

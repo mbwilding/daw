@@ -359,6 +359,8 @@ pub struct State {
     pub filter_grab: Option<crate::views::filter::FilterGrab>,
     pub filter_rect: Option<[f32; 4]>,
     pub filter_piano: bool,
+    /// How far either side of 0 dB the filter's display shows.
+    pub filter_range: f32,
 }
 
 /// A time selection being dragged out in the arrange view.
@@ -669,6 +671,7 @@ impl State {
             filter_grab: None,
             filter_rect: None,
             filter_piano: false,
+            filter_range: crate::views::filter::RANGE,
         };
         if let Some(path) = OPTIONS.get().and_then(|o| o.project.clone()) {
             s.open_path(&path);

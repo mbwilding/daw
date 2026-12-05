@@ -108,6 +108,25 @@ pub fn picker<T: Copy + PartialEq + 'static>(key: &str, all: &'static [T], name:
     })
 }
 
+/// A display range in words, as "±12 dB".
+pub fn range_name(r: f32) -> &'static str {
+    match r as u32 {
+        3 => "±3 dB",
+        6 => "±6 dB",
+        12 => "±12 dB",
+        18 => "±18 dB",
+        24 => "±24 dB",
+        30 => "±30 dB",
+        36 => "±36 dB",
+        _ => "±48 dB",
+    }
+}
+
+/// Picks how far either side of 0 dB a display shows, from `ranges`.
+pub fn range_picker(key: &str, ranges: &'static [f32], current: f32, pick: impl Fn(&mut State, f32) + 'static) -> El {
+    picker(key, ranges, range_name, current, None, pick).help("How far the display shows either side of 0 dB")
+}
+
 /// A dropdown over `options` by name, `at` being chosen; `pick` gets the index chosen.
 pub fn choices(key: &str, options: &'static [&'static str], at: usize, color: Option<Color>, pick: impl Fn(&mut State, usize) + 'static) -> El {
     dropdown(key, options.get(at).copied().unwrap_or(""), color, move |_| PopupMenu::picker(options.iter().enumerate().map(|(i, v)| (i.to_string(), *v)), &at.to_string()), move |s, p| {
