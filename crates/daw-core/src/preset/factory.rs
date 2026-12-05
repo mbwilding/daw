@@ -25,6 +25,8 @@ pub fn bank(bank: &str) -> Bank {
         "Dimension" => dimension(),
         "Filter" => filter(),
         "Utility" => utility(),
+        "Amp" => amp(),
+        "Cab" => cab(),
         "EQ band" => eq_bands(),
         "Multiband band" => mb_bands(),
         "Saturation band" => sat_bands(),
@@ -352,6 +354,31 @@ fn utility() -> Bank {
         ("Swap sides", Builtin::Utility(Utility { swap: true, ..u })),
         ("Flip polarity", Builtin::Utility(Utility { invert_left: true, invert_right: true, ..u })),
         ("Down 6 dB", Builtin::Utility(Utility { gain_db: -6.0, ..u })),
+    ])
+}
+
+fn amp() -> Bank {
+    let a = Amp::default();
+    wholes(vec![
+        ("Flat", Builtin::Amp(a)),
+        ("Scooped", Builtin::Amp(Amp { bass_db: 3.0, mid_db: -5.0, treble_db: 2.0, ..a })),
+        ("Mid push", Builtin::Amp(Amp { bass_db: -2.0, mid_db: 4.0, ..a })),
+        ("Tight", Builtin::Amp(Amp { input_db: 3.0, bass_db: -3.0, depth_db: -2.0, gate_db: -60.0, ..a })),
+        ("Bright", Builtin::Amp(Amp { treble_db: 3.0, presence_db: 4.0, ..a })),
+        ("Dark", Builtin::Amp(Amp { treble_db: -4.0, presence_db: -5.0, ..a })),
+    ])
+}
+
+fn cab() -> Bank {
+    let c = Cab::default();
+    wholes(vec![
+        ("British 4x12, on axis", Builtin::Cab(Cab { speaker: Speaker::British30, position: 0.15, ..c })),
+        ("British 4x12, off axis", Builtin::Cab(Cab { speaker: Speaker::British30, angle: 35.0, ..c })),
+        ("Warm 2x12", Builtin::Cab(Cab { speaker: Speaker::British25, position: 0.5, ..c })),
+        ("Open back combo", Builtin::Cab(Cab { speaker: Speaker::AmericanAlnico, closed: false, distance: 8.0, room: 0.2, ..c })),
+        ("Ribbon, back a bit", Builtin::Cab(Cab { mic: Mic::Ribbon, distance: 15.0, ..c })),
+        ("Bass 4x10", Builtin::Cab(Cab { speaker: Speaker::Bass410, mic: Mic::BigDynamic, low_cut: 25.0, high_cut: 9000.0, ..c })),
+        ("Bass 8x10", Builtin::Cab(Cab { speaker: Speaker::Bass810, mic: Mic::BigDynamic, low_cut: 25.0, high_cut: 6000.0, ..c })),
     ])
 }
 

@@ -1,0 +1,17 @@
+convnet_bn convnet_bn.nam -
+convnet_plain convnet_plain.nam -
+linear_long linear_long.nam -
+linear_short linear_short.nam -
+lstm lstm.nam -
+lstm_deep lstm_deep.nam -
+sequential sequential.nam -
+slimmable_container slimmable_container.nam -
+slimmable_wavenet slimmable_wavenet.nam -
+wavenet wavenet.nam -
+wavenet_a2_feature_test wavenet_a2_feature_test.nam -
+wavenet_condition_dsp wavenet_condition_dsp.nam -
+wavenet_head wavenet_head.nam -
+slimmable_wavenet_slim0.2 slimmable_wavenet.nam 0.2
+slimmable_wavenet_slim0.5 slimmable_wavenet.nam 0.5
+slimmable_container_slim0.1 slimmable_container.nam 0.1
+slimmable_container_slim0.5 slimmable_container.nam 0.5

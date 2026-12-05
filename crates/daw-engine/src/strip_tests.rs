@@ -181,3 +181,22 @@ fn a_chain_drawn_as_a_graph_plays_its_paths_side_by_side() {
     p.tracks[0].fx[0].bypass = true;
     assert!(near(sync(&p, &mut proc), dry.map(|v| v * 2.0)), "a bypassed block passes its sound on");
 }
+
+#[test]
+fn an_amp_plays_its_neural_capture_in_mono_with_no_latency() {
+    let model = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../daw-dsp/tests/nam/models/lstm.nam");
+    let (mut p, dc) = lopsided();
+    let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+    let mut sync = |p: &Project, proc: &mut Processor| {
+        engine.sync(p, |_| Some(dc.clone()));
+        engine.play();
+        frame(proc)
+    };
+    p.tracks[0].fx = vec![daw_core::FxSlot::builtin(daw_core::fx::Builtin::new("Amp").unwrap())];
+    let bare = sync(&p, &mut proc);
+    assert!(near(bare, [0.3, 0.3]), "with no capture it sums to mono: {bare:?}");
+    p.tracks[0].fx[0].model = Some(model.clone());
+    let played = sync(&p, &mut proc);
+    assert!(!near(played, bare) && played[0].is_finite(), "the capture shapes the sound: {played:?}");
+    assert!((played[0] - played[1]).abs() < 1e-6);
+}

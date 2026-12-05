@@ -1,8 +1,10 @@
 //! The built-in effects. Each works on interleaved stereo in place, never allocates once
 //! built, and can take over another instance's state so edits don't cut tails off.
 
+mod amp;
 mod analog;
 mod biquad;
+mod cab;
 mod convolve;
 mod deesser;
 pub mod detect;
@@ -18,6 +20,7 @@ mod mbphase;
 pub mod modulate;
 mod motion;
 mod multiband;
+pub mod nam;
 mod oversample;
 mod saturate;
 mod satvoice;
@@ -29,6 +32,8 @@ pub mod synth;
 use daw_core::fx::Builtin;
 
 pub use biquad::{Biquad, band_response, eq_response};
+pub use amp::amp_tone;
+pub use cab::{cab_impulse, cab_response};
 pub use multiband::regions;
 pub use saturate::transfer;
 pub use convolve::LONGEST_SECS;
@@ -113,6 +118,8 @@ enum Kind {
     DeEsser(Box<deesser::DeEsserFx>),
     Motion(Box<motion::Motion>),
     Filter(Box<filterfx::FilterDsp>),
+    Cab(Box<cab::CabFx>),
+    Amp(Box<amp::AmpFx>),
 }
 
 impl Fx {
@@ -129,6 +136,8 @@ impl Fx {
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
             Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
             Builtin::Filter(f) => Kind::Filter(Box::new(filterfx::FilterDsp::new(f, rate))),
+            Builtin::Cab(c) => Kind::Cab(Box::new(cab::CabFx::new(c, rate))),
+            Builtin::Amp(a) => Kind::Amp(Box::new(amp::AmpFx::new(a, rate))),
             b => Kind::Motion(Box::new(motion::Motion::new(b, rate).expect("a motion effect"))),
         };
         let (input, output) = host_gains(settings);
@@ -144,10 +153,34 @@ impl Fx {
     /// Give a convolution the impulse response `ir` to play, known by `id`, reshaped as its
     /// settings ask. Off the audio thread: it designs the filters.
     pub fn set_impulse(&mut self, id: u64, ir: [&[f32]; 2]) {
-        if let (Kind::Convolution(k), Builtin::Convolution(c)) = (&mut self.kind, &self.base) {
-            let shaped = convolve::shape(c, ir, self.rate);
-            k.set_impulse([&shaped[0], &shaped[1]], c.ir_gain_db);
+        match (&mut self.kind, &self.base) {
+            (Kind::Convolution(k), Builtin::Convolution(c)) => {
+                let shaped = convolve::shape(c, ir, self.rate);
+                k.set_impulse([&shaped[0], &shaped[1]], c.ir_gain_db);
+                self.impulse = id;
+            }
+            (Kind::Cab(k), Builtin::Cab(_)) => {
+                k.set_taps(&cab::file_impulse(ir[0], self.rate));
+                self.impulse = id;
+            }
+            _ => {}
+        }
+    }
+
+    /// Give an amp the model `model` to play, known by `id`. Off the audio thread: it makes the
+    /// model's buffers.
+    pub fn set_model(&mut self, id: u64, model: nam::Model) {
+        if let Kind::Amp(k) = &mut self.kind {
+            k.set_model(model);
             self.impulse = id;
+        }
+    }
+
+    /// The model an amp plays.
+    pub fn model(&self) -> Option<&nam::Model> {
+        match &self.kind {
+            Kind::Amp(k) => k.model(),
+            _ => None,
         }
     }
 
@@ -223,6 +256,8 @@ impl Fx {
             (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
             (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
             (Kind::Filter(k), Builtin::Filter(s)) => k.configure(s),
+            (Kind::Cab(k), Builtin::Cab(s)) => k.configure(s, rate),
+            (Kind::Amp(k), Builtin::Amp(s)) => k.configure(s),
             (Kind::Motion(k), s) => {
                 if !k.configure(s, bpm) {
                     return;
@@ -357,6 +392,8 @@ impl Fx {
             Kind::DeEsser(k) => k.process(buf),
             Kind::Motion(k) => k.process(buf),
             Kind::Filter(k) => k.process(buf),
+            Kind::Cab(k) => k.process(buf),
+            Kind::Amp(k) => k.process(buf),
         }
     }
 
@@ -373,6 +410,7 @@ impl Fx {
             Kind::Convolution(k) => k.latency(),
             Kind::Filter(k) => k.latency(),
             Kind::Motion(k) => k.latency(),
+            Kind::Amp(k) => k.latency(),
             _ => 0,
         }
     }

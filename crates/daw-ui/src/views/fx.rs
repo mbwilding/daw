@@ -8,9 +8,8 @@ use crate::theme::*;
 use daw_core::fx::Builtin;
 use daw_core::{Edit, FxSlot, PluginFormat, TrackId};
 use daw_engine::daw_host::{self, PluginInfo};
-use rune_ui::{Color, El, PopupItem, PopupMenu, Tx, col, el, row, text};
+use rune_ui::{El, PopupItem, PopupMenu, Tx, col, el, row, text};
 
-pub const RACK_W: f32 = 200.0;
 const PARAMS_PER_ROW: usize = 8;
 const MAX_PARAMS: usize = 256;
 
@@ -126,8 +125,7 @@ impl State {
     pub fn add_plugin(&mut self, owner: Option<TrackId>, format: PluginFormat, id: &str) {
         let Some(info) = self.catalog.plugins.iter().find(|p| p.format == format && p.id == id).cloned() else { return };
         let slot = FxSlot::plugin(info.name.clone(), info.format, info.reference());
-        self.change_chain(owner, &format!("Add {}", info.name), Gesture::Step, |fx| fx.push(slot));
-        self.fx_focus = Some(self.chain(owner).len().saturating_sub(1));
+        self.add_slot(owner, &format!("Add {}", info.name), slot);
     }
 
     /// The instance key of the plugin in a chain's slot.
@@ -223,8 +221,7 @@ impl State {
             slot.builtin = Some(w.fx);
             slot.modulation = w.modulation;
         }
-        self.change_chain(owner, &format!("Add {kind}"), Gesture::Step, |fx| fx.push(slot));
-        self.fx_focus = Some(self.chain(owner).len().saturating_sub(1));
+        self.add_slot(owner, &format!("Add {kind}"), slot);
     }
 
     /// The slot the editor shows, `None` for an empty chain.
@@ -400,73 +397,6 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).child(apart).children(window)).child(params)
 }
 
-fn rack_row(key: String, name: String, sub: Option<String>, color: Color, on: bool, focused: bool) -> El {
-    row()
-        .key(&key)
-        .h(34.0)
-        .px(10.0)
-        .gap(8.0)
-        .center_y()
-        .radius(8.0)
-        .fill(if focused { color.alpha(0.14) } else { fg(0.025) })
-        .border(1.0, if focused { color.alpha(0.45) } else { fg(0.05) })
-        .hover_fill(fg(0.06))
-        .child(crate::kit::dot(if on { color } else { GHOST() }, 7.0))
-        .child(text(name).font(BODY).color(if on { TEXT() } else { FAINT() }).grow(1.0))
-        .children(sub.map(|t| text(t).font(TINY).color(GHOST())))
-}
-
-fn rack(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
-    let chain = s.chain(owner);
-    let name = owner.and_then(|id| s.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
-    let header = row()
-        .gap(6.0)
-        .center_y()
-        .child(crate::kit::caption(&format!("FX · {name}")).grow(1.0))
-        .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master));
-    let count = chain.len();
-    let slots = chain.iter().enumerate().map(|(k, f)| {
-        let color = if f.plays_notes() { VIOLET() } else { super::mixer::format_color(f.format) };
-        let focused = focus == Some(k);
-        let sub = s.plugin_problem(f).map(|_| if s.plugin_crashed(f) { "Crashed" } else { "Not loaded" }.to_string());
-        let item = rack_row(format!("fx-slot-{k}"), f.name.clone(), sub, color, !f.bypass, focused).on_press(move |s: &mut State| s.fx_focus = Some(k));
-        let power = text_button(&format!("fx-on-{k}"), if f.bypass { "○" } else { "●" }, (!f.bypass).then_some(color)).on_press(move |s: &mut State| {
-            s.change_chain(owner, "Bypass", Gesture::Step, |fx| {
-                if let Some(x) = fx.get_mut(k) {
-                    x.bypass = !x.bypass;
-                }
-            })
-        });
-        let tools = focused.then(|| {
-            row()
-                .gap(2.0)
-                .children((k > 0).then(|| text_button(&format!("fx-up-{k}"), "▲", None).on_press(move |s: &mut State| {
-                    s.change_chain(owner, "Move effect", Gesture::Step, |fx| fx.swap(k, k - 1));
-                    s.fx_focus = Some(k - 1);
-                })))
-                .children((k + 1 < count).then(|| text_button(&format!("fx-down-{k}"), "▼", None).on_press(move |s: &mut State| {
-                    s.change_chain(owner, "Move effect", Gesture::Step, |fx| fx.swap(k, k + 1));
-                    s.fx_focus = Some(k + 1);
-                })))
-                .child(text_button(&format!("fx-del-{k}"), "✕", None).on_press(move |s: &mut State| {
-                    s.change_chain(owner, "Remove effect", Gesture::Step, |fx| {
-                        if k < fx.len() {
-                            fx.remove(k);
-                        }
-                    });
-                    s.fx_focus = k.checked_sub(1).or(if count > 1 { Some(0) } else { None });
-                }))
-        });
-        row().gap(4.0).center_y().child(item.grow(1.0)).children(tools).child(power)
-    });
-    col()
-        .w(RACK_W + 80.0)
-        .gap(6.0)
-        .child(header)
-        .child(col().key("fx-rack").grow(1.0).min_h(0.0).gap(5.0).scroll(rune_ui::ScrollSpec::default()).children(slots))
-        .child(text_button("fx-add", if owner.is_some() { "+ Add instrument or effect" } else { "+ Add effect" }, Some(TEAL())).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx)))
-}
-
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     let Some(k) = focus else {
         return match owner {
@@ -503,10 +433,15 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
         Some(Builtin::Filter(f)) => super::filter::view(s, owner, k, f),
         Some(b @ (Builtin::Chorus(_) | Builtin::Flanger(_) | Builtin::Phaser(_))) => super::sweep::view(s, owner, k, b),
+        Some(Builtin::Amp(a)) => super::amp::amp_view(s, owner, k, a),
+        Some(Builtin::Cab(c)) => super::amp::cab_view(s, owner, k, c),
         Some(b) => super::motion::view(s, owner, k, b),
     });
     col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)
 }
+
+/// The height an editor wants, with the panel's padding and the gap above it.
+const EDITOR_H: f32 = 336.0 + 2.0 * 12.0 + 8.0 + 16.0;
 
 pub fn panel(s: &State) -> El {
     let Some(owner) = s.fx_owner() else {
@@ -517,9 +452,23 @@ pub fn panel(s: &State) -> El {
         return col().key("fx-full").grow(1.0).w_full().h_full().min_h(0.0).padding(14.0).child(editor(s, owner, focus));
     }
     let target = owner.map_or(super::devices::Target::Master, super::devices::Target::Track);
-    let rack = rack(s, owner, focus);
-    let rack = if s.device_hover == Some(target) { rack.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { rack };
-    row().grow(1.0).min_h(0.0).gap(16.0).padding(14.0).child(super::devices::target(rack, target)).child(editor(s, owner, focus))
+    let name = owner.and_then(|id| s.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());
+    let header = col()
+        .w(132.0)
+        .gap(4.0)
+        .child(crate::kit::caption(&format!("FX · {name}")))
+        .child(
+            row()
+                .gap(6.0)
+                .child(chip("fx-master", "Master", s.fx_master, AMBER(), "Edit the master's FX", 58.0).on_press(|s: &mut State| s.fx_master = !s.fx_master))
+                .child(text_button("fx-add", "+ Add", Some(TEAL())).help(if owner.is_some() { "Add an instrument or effect" } else { "Add an effect" }).on_press_tx(move |s: &mut State, tx: &mut Tx| add_menu(s, owner, "fx-add", tx))),
+        );
+    let room = s.lives.fx_panel.get()[1];
+    let tall = room <= 0.0 || room - super::blocks::tall_height(s.chain(owner)) >= EDITOR_H;
+    let board = row().key("fx-blocks").grow(1.0).min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
+    let board = row().gap(10.0).child(header).child(board);
+    let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
+    col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).child(editor(s, owner, focus))
 }
 
 #[cfg(test)]

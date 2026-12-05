@@ -293,6 +293,12 @@ fn walk(b: &mut Builtin, w: &mut Walk) {
                 f.set_compact(compact);
             }
         }
+        Builtin::Amp(a) => w.switch("Normalise", &mut a.normalise),
+        Builtin::Cab(c) => {
+            pick!(w, "Speaker", Speaker, c.speaker);
+            pick!(w, "Mic", Mic, c.mic);
+            w.switch("Closed back", &mut c.closed);
+        }
         Builtin::Chorus(c) => {
             w.switch("Sync", &mut c.sync);
             pick!(w, "Mode", ChorusMode, c.mode);

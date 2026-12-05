@@ -411,7 +411,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs == y.inputs && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs == y.inputs && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -751,6 +751,9 @@ pub fn chain(slots: &[daw_core::FxSlot], rate: f64, bpm: f64, clips: &dyn Fn(&Pa
                 if let Some(clip) = s.impulse.as_deref().and_then(clips).filter(|c| c.rate as f64 == rate) {
                     let (id, ir) = impulse(&clip, rate);
                     fx.set_impulse(id, [&ir[0], &ir[1]]);
+                }
+                if let Some((id, model)) = s.model.as_deref().and_then(crate::models::load) {
+                    fx.set_model(id, model);
                 }
                 fx.modulate(&s.modulation);
                 Some((k, Stage::Builtin(fx)))

@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 daw-core.workspace = true
 rustfft.workspace = true
+serde_json.workspace = true

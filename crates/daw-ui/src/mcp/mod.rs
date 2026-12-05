@@ -745,6 +745,41 @@ mod tests {
     }
 
     #[test]
+    fn an_amp_rig_is_built_wired_and_given_a_capture_over_mcp() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id.0;
+        for kind in ["Amp", "Cab"] {
+            let (err, text) = call(&mut s, "add_effect", json!({ "track": id, "kind": kind }));
+            assert!(!err, "{text}");
+        }
+        let (err, text) = call(&mut s, "add_effect", json!({ "track": id, "kind": "Gate", "on_cable": [null, 0] }));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "add_effect", json!({ "track": id, "kind": "Delay", "branch_from": 1 }));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "show" }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["plain"], false);
+        let names: Vec<&str> = v["slots"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+        assert_eq!(names[..2], ["Gate", "Amp"]);
+        let delay = names.iter().position(|n| *n == "Delay").unwrap();
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "gain", "from": 1, "to": delay, "gain_db": -6.0 }));
+        assert!(!err && text.contains("-6"), "{text}");
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "connect", "from": delay, "to": 1 }));
+        assert!(err, "a loop is refused: {text}");
+        let model = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../daw-dsp/tests/nam/models/lstm.nam");
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "amp_model", "slot": 1, "path": model }));
+        assert!(!err, "{text}");
+        assert!(text.contains("\"kind\""), "answers what the model is: {text}");
+        let (err, _) = call(&mut s, "fx_graph", json!({ "track": id, "action": "amp_model", "slot": 0, "path": model }));
+        assert!(err, "only an amp takes a model");
+        let (err, text) = call(&mut s, "fx_graph", json!({ "track": id, "action": "remove", "slot": 0 }));
+        assert!(!err, "{text}");
+        assert!(matches!(s.chain(Some(daw_core::TrackId(id)))[0].builtin, Some(daw_core::fx::Builtin::Amp(_))), "the amp now hears the input");
+    }
+
+    #[test]
     fn panels_float_resize_and_layouts_bring_them_back() {
         let mut s = State::new();
         let (err, text) = call(&mut s, "layout", json!({ "action": "float", "panel": "mixer" }));

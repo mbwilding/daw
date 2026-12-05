@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+mod amp;
 mod delay;
 mod filter;
 mod limiter;
@@ -9,6 +10,7 @@ mod motion;
 mod reverb;
 mod settings;
 pub use settings::Setting;
+pub use amp::{AMP_KNOBS, Amp, Cab, Mic, Speaker};
 pub use limiter::{DisplayMode, LimiterMeter, LoudnessScale, LoudnessTime, MeterScale};
 pub use motion::{CHORUS_FAST, CHORUS_VOICES, Chorus, ChorusMode, ChorusVoice, Dimension, FLANGER_TZ_MS, Flanger, LfoShape, PHASER_ENV_OCTAVES, PHASER_STAGES, Phaser, Shifter, Utility, lfo_hz};
 pub use filter::{BAND_PARAMS as FILTER_BAND_PARAMS, COMPACT_FILTERS, FILTER_START as FILTER_FX_START, FILTERS as FILTER_FX_FILTERS, FilterBand, FilterFx, FilterFxShape, FilterMode, FilterRouting, LONGEST_DELAY as FILTER_LONGEST_DELAY, SLOPES as FILTER_SLOPES};
@@ -2770,6 +2772,8 @@ pub enum Builtin {
     Dimension(Dimension),
     Filter(FilterFx),
     Utility(Utility),
+    Amp(Amp),
+    Cab(Cab),
 }
 
 const EQ_DYN: [Param; EQ_DYN_PARAMS] = [
@@ -2986,7 +2990,7 @@ const SAT_FILTER: [Param; 4] = [
 ];
 
 impl Builtin {
-    pub const KINDS: [&'static str; 17] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility"];
+    pub const KINDS: [&'static str; 19] = ["EQ", "Multiband", "Compressor", "Gate", "Delay", "Reverb", "Convolution", "Limiter", "Saturation", "De-esser", "Chorus", "Flanger", "Phaser", "Frequency shifter", "Dimension", "Filter", "Utility", "Amp", "Cab"];
 
     /// A built-in by name from [`Builtin::KINDS`], at its defaults.
     pub fn new(kind: &str) -> Option<Builtin> {
@@ -3008,6 +3012,8 @@ impl Builtin {
             "Dimension" => Builtin::Dimension(Dimension::default()),
             "Filter" => Builtin::Filter(FilterFx::default()),
             "Utility" => Builtin::Utility(Utility::default()),
+            "Amp" => Builtin::Amp(Amp::default()),
+            "Cab" => Builtin::Cab(Cab::default()),
             _ => return None,
         })
     }
@@ -3030,6 +3036,8 @@ impl Builtin {
             Builtin::Phaser(p) => (0.0, p.level_db),
             Builtin::Shifter(f) => (0.0, f.level_db),
             Builtin::Dimension(d) => (0.0, d.level_db),
+            Builtin::Amp(a) => (a.input_db, a.output_db),
+            Builtin::Cab(c) => (0.0, c.output_db),
             _ => (0.0, 0.0),
         }
     }
@@ -3096,6 +3104,8 @@ impl Builtin {
             Builtin::Convolution(c) => c.shaping(),
             Builtin::Filter(f) => f.layout(),
             Builtin::Flanger(f) => f.through_zero as u32,
+            Builtin::Amp(a) => (a.size * 16.0).round() as u32,
+            Builtin::Cab(c) => c.shaping(),
             _ => 0,
         }
     }
@@ -3131,6 +3141,8 @@ impl Builtin {
             Builtin::Dimension(_) => "Dimension",
             Builtin::Filter(_) => "Filter",
             Builtin::Utility(_) => "Utility",
+            Builtin::Amp(_) => "Amp",
+            Builtin::Cab(_) => "Cab",
         }
     }
 
@@ -3154,6 +3166,8 @@ impl Builtin {
             Builtin::Dimension(_) => &motion::DIMENSION,
             Builtin::Filter(_) => &filter::PARAMS,
             Builtin::Utility(_) => &motion::UTILITY,
+            Builtin::Amp(_) => &amp::AMP,
+            Builtin::Cab(_) => &amp::CAB,
         }
     }
 
@@ -3280,6 +3294,8 @@ impl Builtin {
                 Builtin::Dimension(d) => sub!(d, i),
                 Builtin::Filter(f) => sub!(f, i),
                 Builtin::Utility(u) => sub!(u, i),
+                Builtin::Amp(a) => sub!(a, i),
+                Builtin::Cab(c) => sub!(c, i),
             }
         }
     }

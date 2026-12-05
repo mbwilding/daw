@@ -339,6 +339,9 @@ pub fn slot_paths(s: &mut FxSlot, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
     if let Some(p) = s.impulse.as_mut() {
         f(p);
     }
+    if let Some(p) = s.model.as_mut() {
+        f(p);
+    }
     if let Some(i) = s.instrument.as_mut() {
         for p in i.files_mut() {
             f(p);

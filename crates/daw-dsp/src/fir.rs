@@ -62,6 +62,14 @@ impl Convolver {
         Convolver { fft, ifft, scratch, parts, spectra: vec![C::default(); parts * SIZE], head: 0, time: vec![C::default(); SIZE], fill: 0, acc: vec![C::default(); SIZE] }
     }
 
+    /// Forget everything heard.
+    pub fn clear(&mut self) {
+        self.spectra.fill(C::default());
+        self.time.fill(C::default());
+        self.head = 0;
+        self.fill = 0;
+    }
+
     /// Where in the block the next frame goes: the output frame at this index plays now.
     pub fn fill(&self) -> usize {
         self.fill

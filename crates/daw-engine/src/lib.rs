@@ -8,6 +8,7 @@ mod flow;
 mod graph;
 mod instrument;
 mod midi_out;
+pub mod models;
 mod perf;
 mod pool;
 mod processor;
@@ -20,6 +21,7 @@ mod strip_tests;
 pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
 pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
+pub use processor::FLOW_SLOTS;
 pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
 pub use processor::{Captured, Feed, Lead, LiveMidi, Processor};
@@ -616,6 +618,12 @@ impl Engine {
     /// linear.
     pub fn watched_output(&self) -> [f32; 2] {
         self.shared.watch_out.each_ref().map(|p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+    }
+
+    /// The watched chain's input peak and each of its slots' output peaks since this was last
+    /// asked, linear, for drawing its graph.
+    pub fn flow_levels(&self) -> (f32, [f32; FLOW_SLOTS]) {
+        (f32::from_bits(self.shared.flow_in.swap(0, Ordering::Relaxed)), std::array::from_fn(|k| f32::from_bits(self.shared.flow_out[k].swap(0, Ordering::Relaxed))))
     }
 
     /// The watched Synthesiser's mixer channels' loudest peaks on each side since this was last

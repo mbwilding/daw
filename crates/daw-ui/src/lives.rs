@@ -11,6 +11,9 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 pub struct Lives {
+    /// How loud the shown chain's input and each of its blocks are, 0 to 1, for its graph.
+    pub flow_in: Live<f32>,
+    pub flow: [Live<f32>; daw_engine::FLOW_SLOTS],
     pub playhead: Live<[f32; 2]>,
     pub bbt: LiveText,
     pub clock: LiveText,
@@ -32,6 +35,8 @@ pub struct Lives {
     pub fx_size: Cell<[f32; 2]>,
     /// The room the effect editor has, so its display can take what the controls leave.
     pub fx_room: Cell<[f32; 2]>,
+    /// The size of the docked FX panel, which says whether its blocks can be shown full height.
+    pub fx_panel: Cell<[f32; 2]>,
     /// The watched effect's output spectrum as [`CURVE`] heights, four to a slot, and its gain
     /// changes down and up.
     pub fx_curve: [Live<[f32; 4]>; CURVE / 4],
@@ -295,6 +300,8 @@ fn write_lufs(out: &mut String, v: f32) {
 impl Lives {
     pub fn new() -> Self {
         Self {
+            flow_in: Live::new(0.0),
+            flow: std::array::from_fn(|_| Live::new(0.0)),
             playhead: Live::new([0.0, 0.0]),
             bbt: LiveText::new("1.1.000".to_string()),
             clock: LiveText::new(clock(0.0)),
@@ -313,6 +320,7 @@ impl Lives {
             spectrum_size: Cell::new([900.0, 150.0]),
             fx_size: Cell::new([1000.0, 196.0]),
             fx_room: Cell::new([0.0; 2]),
+            fx_panel: Cell::new([0.0; 2]),
             fx_curve: std::array::from_fn(|_| Live::new([0.0; 4])),
             fx_held: RefCell::new([0.0; CURVE]),
             fx_pre: std::array::from_fn(|_| Live::new([0.0; 4])),
@@ -472,6 +480,23 @@ impl Lives {
     }
 
     /// Show the watched effect's spectrum, gain changes and input peak, or clear them.
+    /// Follow the shown chain's levels, falling back slowly so flow fades rather than blinks.
+    pub fn apply_flow(&self, (input, outs): (f32, [f32; daw_engine::FLOW_SLOTS]), dt: f32) {
+        let fall = (-dt / 0.25).exp();
+        let follow = |live: &Live<f32>, peak: f32| {
+            let v = ((peak_db(peak) + 60.0) / 60.0).clamp(0.0, 1.0);
+            let now = live.get();
+            let next = if v > now { v } else { now * fall };
+            if (next - now).abs() > 1e-3 || (next == 0.0) != (now == 0.0) {
+                live.set(if next < 0.01 { 0.0 } else { next });
+            }
+        };
+        follow(&self.flow_in, input);
+        for (live, peak) in self.flow.iter().zip(outs) {
+            follow(live, peak);
+        }
+    }
+
     pub fn apply_watch(&self, watch: Option<(&[f32], &[f32], f32)>) {
         let (spectrum, changes, input) = watch.unwrap_or((&[], &[], 0.0));
         self.follow_dynamics(input, changes.first().copied().unwrap_or(0.0));
@@ -602,6 +627,10 @@ impl Lives {
         let x = |db: f32| ((db - lo) / -lo).clamp(0.0, 1.0) * side;
         self.fx_dot.set([x(at), side - x(at + change)]);
     }
+}
+
+fn peak_db(x: f32) -> f32 {
+    20.0 * x.max(1e-6).log10()
 }
 
 #[cfg(test)]

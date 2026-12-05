@@ -97,9 +97,12 @@ pub struct FxSlot {
     /// A built-in's modulation sources and where they go.
     #[serde(default, skip_serializing_if = "crate::modulation::Modulation::is_empty")]
     pub modulation: crate::modulation::Modulation,
-    /// The impulse response a convolution plays the sound through.
+    /// The impulse response a convolution or cab plays the sound through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impulse: Option<std::path::PathBuf>,
+    /// The neural capture an amp plays: a NAM model file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<std::path::PathBuf>,
     /// A built-in instrument, which plays the track's MIDI and adds its sound to what reaches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<crate::instrument::Instrument>,
@@ -115,7 +118,7 @@ pub struct FxSlot {
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, instrument: None, key_pair: 0, inputs: Vec::new() }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new() }
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {

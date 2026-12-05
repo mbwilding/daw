@@ -51,10 +51,9 @@ impl State {
     /// Add a built-in instrument to the end of track `id`'s chain, as any effect is added.
     pub fn add_instrument(&mut self, id: TrackId, kind: &str) {
         let i = if kind == "Sampler" { Instrument::Sampler(Default::default()) } else { Instrument::Synthesiser(Default::default()) };
-        self.change_chain(Some(id), &format!("Add {}", i.name()), Gesture::Step, |fx| fx.push(FxSlot::instrument(i)));
+        self.add_slot(Some(id), &format!("Add {}", i.name()), FxSlot::instrument(i));
         self.fx_master = false;
         self.selected = Some(id);
-        self.fx_focus = Some(self.chain(Some(id)).len().saturating_sub(1));
     }
 
     /// Add the file selected in the browser to the selected track's sampler, adding one when

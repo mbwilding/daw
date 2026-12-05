@@ -45,6 +45,8 @@ pub struct State {
     pub fx_master: bool,
     /// The effect the FX tab shows, `None` for the track's instrument.
     pub fx_focus: Option<usize>,
+    /// Where the next block added to the chain goes, set by pressing a cable or a block's output.
+    pub fx_place: Option<crate::views::blocks::Place>,
     pub eq_band: Option<usize>,
     pub eq_range: f32,
     pub eq_grab: Option<crate::views::eq::EqGrab>,
@@ -346,6 +348,7 @@ impl State {
             dock: Dock::Mixer,
             fx_master: false,
             fx_focus: Some(0),
+            fx_place: None,
             eq_band: None,
             eq_range: 18.0,
             eq_grab: None,
@@ -1402,6 +1405,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let watched_input = engine.watched_input();
     let watched_output = engine.watched_output();
     let synth_meters = engine.synth_meters();
+    let flow = engine.flow_levels();
     if s.project.tracks.iter().any(|t| t.armed) {
         let input = engine.input_peaks();
         for (i, t) in s.project.tracks.iter().enumerate().filter(|(_, t)| t.armed) {
@@ -1450,6 +1454,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     for (m, peaks) in s.lives.syn_meters.iter().zip(synth_meters) {
         m.apply(peaks, dt);
     }
+    s.lives.apply_flow(flow, dt);
     s.lives.apply_watch(watch.map(|_| (&analysis.watch[..], &changes[..n_changes], watched_input)));
     match watch {
         Some(_) => s.lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),
@@ -1556,6 +1561,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(size) = cx.layout_size("fx-editor") {
         s.lives.fx_room.set(size);
+    }
+    if let Some(size) = cx.layout_size("fx-panel") {
+        s.lives.fx_panel.set(size);
     }
     let sizes = views::Sizes {
         toolbar: cx.layout_size("toolbar").map(|[w, _]| w).unwrap_or(1440.0),

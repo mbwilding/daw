@@ -1449,6 +1449,7 @@ version = "0.1.0"
 dependencies = [
  "daw-core",
  "rustfft",
+ "serde_json",
 ]
 
 [[package]]
