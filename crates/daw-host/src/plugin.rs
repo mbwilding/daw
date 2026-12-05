@@ -158,6 +158,12 @@ impl Plugin {
         }
     }
 
+    /// Where a parameter saved under `name` is: by its name, or for `#n`, a name the plugin
+    /// doesn't use, by its id `n`, as values saved from another host by index are named.
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name).copied().or_else(|| self.by_id.get(&name.strip_prefix('#')?.parse().ok()?).copied())
+    }
+
     /// Bring back what the project saved: the plugin's own state first, then any parameter
     /// whose saved value differs from what that state gave, so edits to the file take effect.
     pub fn restore(&mut self, r: &PluginRef) -> Result<()> {
@@ -167,7 +173,7 @@ impl Plugin {
         }
         self.refresh();
         for (name, v) in &r.params.0 {
-            let Some(&i) = self.by_name.get(name) else { continue };
+            let Some(i) = self.index_of(name) else { continue };
             let span = (self.params[i].max - self.params[i].min).abs().max(1e-9);
             if (self.values[i] - v).abs() > span * 1e-5 {
                 self.set(i, *v);
@@ -190,7 +196,7 @@ impl Plugin {
             if known.get(name.as_str()).is_some_and(|k| (k - v).abs() < 1e-9) {
                 continue;
             }
-            if let Some(&i) = self.by_name.get(name) {
+            if let Some(i) = self.index_of(name) {
                 self.automate(i, *v);
             }
         }

@@ -184,9 +184,8 @@ fn member_row(t: &Track, g: &Group) -> El {
         }),
     )
     .on_press(move |s: &mut State| s.change_membership(id, gid, |m| m.vca = next_vca(m.vca)));
-    let reverse = |what: &'static str, on: bool, f: fn(&mut Membership)| {
-        cell(format!("grp-{}-{}-rev-{what}", gid.0, id.0), if on { "↔" } else { "" }, on, c, format!("{} {what} moves the other way", t.name)).on_press(move |s: &mut State| s.change_membership(id, gid, f))
-    };
+    let switch = |what: &'static str, mark: &str, on: bool, aria: String, f: fn(&mut Membership)| cell(format!("grp-{}-{}-{what}", gid.0, id.0), if on { mark } else { "" }, on, c, aria).on_press(move |s: &mut State| s.change_membership(id, gid, f));
+    let reverse = |what: &'static str, on: bool, f: fn(&mut Membership)| switch(what, "↔", on, format!("{} {what} moves the other way", t.name), f);
     row()
         .key(format!("grp-row-{}", id.0))
         .gap(6.0)
@@ -197,9 +196,12 @@ fn member_row(t: &Track, g: &Group) -> El {
         .child(vca)
         .child(reverse("volume", m.reverse_volume, |m| m.reverse_volume = !m.reverse_volume))
         .child(reverse("pan", m.reverse_pan, |m| m.reverse_pan = !m.reverse_pan))
+        .child(reverse("width", m.reverse_width, |m| m.reverse_width = !m.reverse_width))
+        .child(switch("vca-pre", "Pre", m.vca_pre_fx, format!("{} follows its VCA leads before its effects, by their volume and mute", t.name), |m| m.vca_pre_fx = !m.vca_pre_fx))
+        .child(switch("no-lead", "×", m.no_lead_when_following, format!("{} doesn't lead while it follows another member", t.name), |m| m.no_lead_when_following = !m.no_lead_when_following))
 }
 
-const HEADS: [&str; 11] = ["Volume", "Pan", "Width", "Mute", "Solo", "Ø", "Arm", "Auto", "VCA", "Vol rev", "Pan rev"];
+const HEADS: [&str; 14] = ["Volume", "Pan", "Width", "Mute", "Solo", "Ø", "Arm", "Auto", "VCA", "Vol rev", "Pan rev", "Wid rev", "VCA pre", "No lead"];
 
 pub fn view(s: &State) -> El {
     let shown = s.shown_group().map(|g| g.id);
@@ -223,7 +225,7 @@ pub fn view(s: &State) -> El {
                 .gap(6.0)
                 .child(head)
                 .child(col().key("groups-rows").grow(1.0).min_h(0.0).scroll_xy().child(rows))
-                .child(text("L/F leads and follows, L only leads, F only follows. A VCA lead's fader scales its followers without moving theirs. Hold Shift as you take a control to move it alone.").font(SMALL).color(FAINT()))
+                .child(text("L/F leads and follows, L only leads, F only follows. A VCA lead's fader scales its followers without moving theirs; VCA pre scales a follower before its effects. No lead keeps a member that follows from leading. Hold Shift as you take a control to move it alone.").font(SMALL).color(FAINT()))
         }
     };
     row().key("groups-panel").grow(1.0).min_h(0.0).gap(18.0).padding(16.0).items_stretch().child(list).child(grid)

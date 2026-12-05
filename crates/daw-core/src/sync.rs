@@ -234,6 +234,7 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
         channels,
         parent_chans,
         timebase,
+        fixed_lanes,
     } = b;
     let id = *id;
     if &a.name != name {
@@ -302,6 +303,9 @@ fn track(a: &Track, b: &Track, out: &mut Vec<Edit>, counts: &mut Vec<Edit>) {
     }
     if &a.timebase != timebase {
         out.push(Edit::TrackTimebase { id, timebase: *timebase });
+    }
+    if &a.fixed_lanes != fixed_lanes {
+        out.push(Edit::FixedLanes { id, lanes: fixed_lanes.clone() });
     }
     reorder(&a.items, items, |i| i.id, Item::eq, |index, item, _| out.push(Edit::PutItem { track: id, index, item: Box::new(item.clone()) }));
     slots(Some(id), &a.fx, fx, out);
@@ -427,6 +431,9 @@ mod tests {
         let moved = b.tracks[0].items.remove(0);
         b.tracks[1].items.insert(0, moved);
         b.tracks[1].items.swap(0, 1);
+        b.tracks[2].fixed_lanes = Some(crate::project::FixedLanes::new(3));
+        b.tracks[2].items.iter_mut().for_each(|i| i.lane = 2);
+        b.tracks[2].automation.push(crate::Lane { normalised: true, ..crate::Lane::new(crate::Target::Param { fx: 1, param: 4 }) });
         if let Some(i) = b.tracks[1].items.last_mut() {
             i.gain_db = 3.0;
         }

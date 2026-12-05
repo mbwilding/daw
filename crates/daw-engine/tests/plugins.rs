@@ -120,7 +120,7 @@ fn an_instrument_plugin_plays_the_tracks_notes() {
     let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
     let mut project = Project { metronome: false, ..Default::default() };
     let mut t = project.new_track();
-    let note = daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0 };
+    let note = daw_core::Note { pitch: 60, velocity: 100, start: 1.0, length: 1.0, id: 0, muted: false };
     t.items.push(Item::midi(0.0, 2.0, vec![note]));
     t.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, info.reference()));
     project.tracks.push(t);

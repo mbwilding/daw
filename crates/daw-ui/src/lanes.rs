@@ -1,0 +1,128 @@
+//! Fixed item lanes: a track's items kept on lanes one above another, of which the lanes chosen
+//! play, and comping between them.
+
+use crate::app::State;
+use crate::media::ItemRef;
+use daw_core::project::FixedLanes;
+use daw_core::{Edit, TrackId};
+
+impl State {
+    /// Keep track `id`'s items on fixed lanes, or stop.
+    pub fn toggle_fixed_lanes(&mut self, id: TrackId) {
+        let Some(t) = self.project.track(id) else { return };
+        let lanes = match t.fixed_lanes {
+            Some(_) => None,
+            None => Some(FixedLanes::new(t.items.iter().map(|i| i.lane as usize + 1).max().unwrap_or(1))),
+        };
+        let label = if lanes.is_some() { "Fixed item lanes" } else { "No fixed item lanes" };
+        self.edit(label, Edit::FixedLanes { id, lanes });
+    }
+
+    /// Change track `id`'s fixed lanes with `f`.
+    fn change_lanes(&mut self, label: &str, id: TrackId, f: impl FnOnce(&mut FixedLanes)) {
+        let Some(mut lanes) = self.project.track(id).and_then(|t| t.fixed_lanes.clone()) else { return };
+        f(&mut lanes);
+        self.edit(label, Edit::FixedLanes { id, lanes: Some(lanes) });
+    }
+
+    /// Give track `id` another fixed lane at the bottom.
+    pub fn add_fixed_lane(&mut self, id: TrackId) {
+        self.change_lanes("Add item lane", id, |f| {
+            if f.lanes.len() < daw_core::project::MAX_FIXED_LANES {
+                f.lanes.push(Default::default());
+            }
+        });
+    }
+
+    /// Play lane `k` of track `id` alone, or with `add`, play it as well or stop playing it.
+    pub fn play_fixed_lane(&mut self, id: TrackId, k: usize, add: bool) {
+        self.change_lanes("Play item lane", id, |f| {
+            if add {
+                if let Some(l) = f.lanes.get_mut(k) {
+                    l.plays = !l.plays;
+                }
+            } else {
+                f.solo(k);
+            }
+        });
+    }
+
+    /// Move item `r` to the fixed lane `by` above (negative) or below its own.
+    pub fn move_item_lane(&mut self, r: ItemRef, by: i32) {
+        let Some(n) = self.project.track(r.track).and_then(|t| t.fixed_lanes.as_ref()).map(|f| f.lanes.len()) else { return };
+        self.change_item("Move item to lane", r, |i| i.lane = (i.lane as i32 + by).clamp(0, n as i32 - 1) as u16);
+    }
+
+    /// Copy what item `r`'s lane holds in the time selection onto the track's top lane, the
+    /// comp lane, over what was there, and play the comp lane alone.
+    pub fn comp_from_lane(&mut self, r: ItemRef) {
+        let (Some((a, b)), Some(t)) = (self.selection.filter(|(a, b)| b > a), self.project.track(r.track)) else {
+            self.notice = Some("Select a time range on an item's lane to comp it".into());
+            return;
+        };
+        let Some(from) = t.fixed_lanes.as_ref().and(t.items.get(r.index)).map(|i| i.lane) else { return };
+        if from == 0 {
+            return;
+        }
+        let items = t.comped(from, 0, (a, b));
+        let mut lanes = t.fixed_lanes.clone().unwrap_or_else(|| FixedLanes::new(1));
+        lanes.solo(0);
+        self.edit("Comp from lane", Edit::Batch(vec![Edit::SetItems { track: r.track, items }, Edit::FixedLanes { id: r.track, lanes: Some(lanes) }]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::menus::{self, Cmd};
+
+    #[test]
+    fn fixed_lanes_choose_what_plays_and_comp_onto_the_top_lane() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        s.project.tracks[0].items.push(daw_core::Item::audio("take.wav", 1.0, 4.0));
+        s.project.assign_item_ids();
+        s.selected = Some(id);
+        menus::run(&mut s, Cmd::FixedLanes);
+        assert_eq!(s.project.tracks[0].fixed_lanes.as_ref().map(|f| f.lanes.len()), Some(1));
+        menus::run(&mut s, Cmd::LaneAdd);
+        let r = ItemRef { track: id, index: 0 };
+        s.item = Some(r);
+        menus::run(&mut s, Cmd::ItemLane(1));
+        assert_eq!(s.project.tracks[0].items[0].lane, 1);
+        menus::run(&mut s, Cmd::ItemLane(1));
+        assert_eq!(s.project.tracks[0].items[0].lane, 1, "there's no lane below the last");
+        s.selection = Some((2.0, 3.0));
+        menus::run(&mut s, Cmd::CompLane);
+        let t = &s.project.tracks[0];
+        let comp: Vec<(u16, f64, f64)> = t.items.iter().map(|i| (i.lane, i.position, i.length)).collect();
+        assert_eq!(comp, [(1, 1.0, 4.0), (0, 2.0, 1.0)]);
+        assert!(t.plays(&t.items[1]) && !t.plays(&t.items[0]), "the comp lane plays alone");
+        assert_ne!(t.items[1].id, t.items[0].id);
+        s.play_fixed_lane(id, 1, true);
+        assert!(s.project.tracks[0].fixed_lanes.as_ref().unwrap().lanes.iter().all(|l| l.plays));
+        s.play_fixed_lane(id, 1, false);
+        assert_eq!(s.project.tracks[0].fixed_lanes.as_ref().unwrap().lanes.iter().map(|l| l.plays).collect::<Vec<_>>(), [false, true]);
+        s.undo();
+        s.undo();
+        s.undo();
+        assert_eq!(s.project.tracks[0].items.len(), 1, "the comp is one step");
+        menus::run(&mut s, Cmd::FixedLanes);
+        assert!(s.project.tracks[0].fixed_lanes.is_none());
+    }
+
+    #[test]
+    fn dropping_a_reaper_project_opens_it() {
+        let dir = std::env::temp_dir().join(format!("daw-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("song.rpp");
+        std::fs::write(&path, "<REAPER_PROJECT 0.1 \"7.0/win64\" 0\n<TRACK\nNAME Dropped\n>\n>\n").unwrap();
+        let mut s = State::new();
+        assert!(crate::media::droppable(&path) && crate::media::droppable(std::path::Path::new("a.daw")) && crate::media::droppable(std::path::Path::new("a.wav")));
+        s.drop_files(&[path.clone()], None, 0.0);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(s.project.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Dropped"]);
+        assert!(s.path.is_none(), "it opens as a new project");
+    }
+}

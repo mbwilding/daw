@@ -12,6 +12,7 @@ mod eqmatch;
 mod freeze;
 mod glue;
 mod keys;
+mod lanes;
 mod mouse;
 mod palette;
 mod scripts;

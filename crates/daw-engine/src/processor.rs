@@ -506,6 +506,10 @@ impl<T> Shard<T> {
     }
 }
 
+/// The most frames a take envelope's gain is held straight across, so its steps and mutes
+/// don't click.
+const ENVELOPE_STEP: i64 = 32;
+
 /// A track's own sound for the block: its items and input, held back by its source delay, and
 /// its MIDI for the chain. Returns how many pages weren't ready.
 fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>) -> u64 {
@@ -518,26 +522,32 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, 
             let floor = if r.declick { fade } else { 0.0 };
             let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
             let frames = r.clip.frames();
+            let enveloped = r.volume.is_some() || r.pan.is_some() || r.mute.is_some();
             let (mut t, stop) = (r.start.max(pos), r.end.min(end));
             while t < stop {
-                let src = (r.offset + t - r.start) as usize;
+                let mut src = (r.offset + t - r.start).max(0) as usize;
                 if src >= frames {
-                    break;
+                    if !r.looped || frames == 0 {
+                        break;
+                    }
+                    src %= frames;
                 }
                 let at = src % PAGE;
-                let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
+                let mut run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
+                if enveloped {
+                    run = run.min(ENVELOPE_STEP);
+                }
                 match r.clip.page(src / PAGE) {
                     Some(page) => {
-                        let envelope = |at: i64| r.volume.as_ref().and_then(|v| v.value_at((at - r.start) as f64)).map_or(1.0, |db| daw_core::mix::db_to_gain(db as f32));
-                        let (ea, eb) = if r.volume.is_some() { (envelope(t), envelope(t + run)) } else { (1.0, 1.0) };
-                        let de = (eb - ea) / run as f32;
+                        let (ga, gb) = if enveloped { (r.envelope_gains(t), r.envelope_gains(t + run)) } else { ([1.0; 2], [1.0; 2]) };
+                        let dg = [(gb[0] - ga[0]) / run as f32, (gb[1] - ga[1]) / run as f32];
                         for k in 0..run {
                             let tk = t + k;
-                            let gain = r.gain * (ea + de * k as f32) * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
+                            let gain = r.gain * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
                             let (i, j) = ((tk - pos) as usize * 2, (at + k as usize) * 2);
-                            let [l, r] = r.channels.apply([page.0[j], page.0[j + 1]]);
-                            buf[i] += l * gain;
-                            buf[i + 1] += r * gain;
+                            let [l, rr] = r.channels.apply([page.0[j], page.0[j + 1]]);
+                            buf[i] += l * gain * (ga[0] + dg[0] * k as f32);
+                            buf[i + 1] += rr * gain * (ga[1] + dg[1] * k as f32);
                         }
                     }
                     None => misses += 1,
@@ -1155,6 +1165,14 @@ impl Processor {
                     let own = unsafe { &mut extra.get(slot)[..] };
                     if !node.auto.is_empty() {
                         node.automate_fx(t0);
+                    }
+                    if let (Some(a), Some(b)) = (node.pre_fx_gain(t0), node.pre_fx_gain(t1)) {
+                        let step = (b - a) / n as f32;
+                        for (k, f) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                            let g = a + step * k as f32;
+                            f[0] *= g;
+                            f[1] *= g;
+                        }
                     }
                     let code = watch_code(Some(slot), 0);
                     let out = (watch >> 32 == code >> 32).then(|| unsafe { watched.get() });

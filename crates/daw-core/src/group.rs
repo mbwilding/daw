@@ -120,6 +120,15 @@ pub struct Membership {
     pub reverse_volume: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverse_pan: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse_width: bool,
+    /// Moved by this group, it doesn't go on to lead this group's other tracks, as REAPER's
+    /// "do not lead when following".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_lead_when_following: bool,
+    /// As a VCA follower, its leads scale its sound before its effects rather than at its fader.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vca_pre_fx: bool,
 }
 
 impl Membership {
@@ -166,6 +175,7 @@ impl Membership {
         match p {
             Param::Volume => self.reverse_volume,
             Param::Pan => self.reverse_pan,
+            Param::Width => self.reverse_width,
             _ => false,
         }
     }
@@ -195,9 +205,10 @@ pub fn linked(p: &Project, id: TrackId, param: Param) -> Vec<(TrackId, bool)> {
     let mut out = vec![(id, false)];
     let mut k = 0;
     while let Some(&(at, flip)) = out.get(k) {
+        let following = k > 0;
         k += 1;
         let Some(t) = p.track(at) else { continue };
-        for m in t.groups.iter().filter(|m| on(m.group) && m.role(param).is_some_and(Role::leads)) {
+        for m in t.groups.iter().filter(|m| on(m.group) && m.role(param).is_some_and(Role::leads) && !(following && m.no_lead_when_following)) {
             for other in &p.tracks {
                 if out.iter().any(|(x, _)| *x == other.id) {
                     continue;
@@ -229,6 +240,14 @@ pub fn vca_leads(tracks: &[Track], groups: &[Group], k: usize) -> Vec<usize> {
         }
     }
     out
+}
+
+/// Whether track `k` hears VCA lead `lead` before its effects: it follows the lead pre-FX in
+/// an on group the lead leads.
+pub fn vca_pre_fx(tracks: &[Track], groups: &[Group], k: usize, lead: usize) -> bool {
+    let on = live(groups);
+    let (Some(t), Some(l)) = (tracks.get(k), tracks.get(lead)) else { return false };
+    t.groups.iter().any(|m| m.vca == Some(Vca::Follow) && m.vca_pre_fx && on(m.group) && l.membership(m.group).is_some_and(|x| x.vca == Some(Vca::Lead)))
 }
 
 /// Whether any on group has a VCA in it, to skip looking for leads when none does.

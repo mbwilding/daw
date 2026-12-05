@@ -305,7 +305,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     let mut notes = list.clone();
                     let first = notes.len();
                     let length = s.piano.length.unwrap_or_else(|| step(s));
-                    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0 }));
+                    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0, muted: false }));
                     let group: Vec<usize> = (first..notes.len()).collect();
                     s.piano.selected = group.clone();
                     NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
@@ -469,6 +469,17 @@ impl State {
     pub fn legato_notes(&mut self) {
         self.edit_notes("Legato", |n, w, _| {
             daw_midi::legato(n, w);
+            true
+        });
+    }
+
+    /// Mute the chosen notes, or play them again when they all are muted.
+    pub fn mute_notes(&mut self) {
+        self.edit_notes("Mute notes", |n, w, _| {
+            let on = !w.iter().all(|&i| n[i].muted);
+            for &i in w {
+                n[i].muted = on;
+            }
             true
         });
     }
@@ -854,13 +865,14 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
         let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
         let y = f.y(n.pitch);
         let picked = selected.get(i).copied().unwrap_or(false);
-        let a = 0.45 + 0.55 * n.velocity as f32 / 127.0;
+        let a = if n.muted { 0.2 } else { 0.45 + 0.55 * n.velocity as f32 / 127.0 };
         let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0];
         if picked {
             sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, fg(0.9));
         }
-        sh = sh.rounded_rect(rect, 3.0, if picked { color.mix(fg(1.0), 0.45) } else { color.mix(fg(1.0), 0.15).alpha(a) });
-        sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, row - 2.0], fg(0.6));
+        let body = if n.muted { fg(0.35) } else { color.mix(fg(1.0), 0.15) };
+        sh = sh.rounded_rect(rect, 3.0, if picked { body.mix(fg(1.0), 0.45) } else { body.alpha(a) });
+        sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, row - 2.0], fg(if n.muted { 0.25 } else { 0.6 }));
         if let Some(bend) = curve(item, n, Expr::Pitch).filter(|_| x1 > 0.0 && x0 < w) {
             let (a, b) = (x0.max(0.0), x1.min(w));
             let path: Vec<[f32; 2]> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).chain([b]).map(|x| [x, y + row * 0.5 - bend.value_at(f.beat_at(x) - n.start) * row]).collect();
@@ -883,7 +895,7 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
     let f = frame_in(s, item, [w, h], view);
     let ghosts = if s.piano.ghosts { ghosts(s, r, item, &f) } else { Vec::new() };
     let mut k = std::collections::hash_map::DefaultHasher::new();
-    let note = |n: &Note, k: &mut std::collections::hash_map::DefaultHasher| (n.start.to_bits(), n.length.to_bits(), n.pitch, n.velocity, n.id).hash(k);
+    let note = |n: &Note, k: &mut std::collections::hash_map::DefaultHasher| (n.start.to_bits(), n.length.to_bits(), n.pitch, n.velocity, n.id, n.muted).hash(k);
     notes.iter().for_each(|n| note(n, &mut k));
     ghosts.iter().for_each(|n| note(n, &mut k));
     for e in item.expression().iter().filter(|e| e.kind == Expr::Pitch) {
@@ -1320,7 +1332,7 @@ mod tests {
         s.new_midi_item();
         let r = s.item.unwrap();
         let mut item = s.item(r).unwrap().clone();
-        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90, id: 0 }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0 }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90, id: 0 }];
+        *item.notes_mut().unwrap() = vec![Note { start: 0.1, length: 1.0, pitch: 60, velocity: 90, id: 0, muted: false }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0, muted: false }, Note { start: 2.0, length: 1.0, pitch: 67, velocity: 90, id: 0, muted: false }];
         s.set_item("Notes", r, item);
         s.piano.selected = vec![2, 0];
         s.set_key(Some(MusicKey { root: 0, scale: Scale::Major }), true);
@@ -1338,6 +1350,24 @@ mod tests {
         assert_eq!(pitches(&s), vec![(0.0, 62), (1.0, 64)]);
         s.undo();
         assert_eq!(pitches(&s).len(), 3);
+    }
+
+    #[test]
+    fn muting_notes_keeps_them_and_unmutes_when_all_are_muted() {
+        let mut s = State::new();
+        s.add_track();
+        s.new_midi_item();
+        let r = s.item.unwrap();
+        let mut item = s.item(r).unwrap().clone();
+        *item.notes_mut().unwrap() = vec![Note { start: 0.0, length: 1.0, pitch: 60, velocity: 90, id: 0, muted: false }, Note { start: 1.0, length: 1.0, pitch: 64, velocity: 90, id: 0, muted: true }];
+        s.set_item("Notes", r, item);
+        let muted = |s: &State| target(s).unwrap().1.notes().unwrap().iter().map(|n| n.muted).collect::<Vec<_>>();
+        s.piano.selected = vec![0, 1];
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::NotesMute);
+        assert_eq!(muted(&s), [true, true]);
+        s.mute_notes();
+        assert_eq!(muted(&s), [false, false], "all muted, they play again");
+        assert_eq!(pitches(&s).len(), 2);
     }
 
     #[test]
