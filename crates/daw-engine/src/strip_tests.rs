@@ -183,7 +183,7 @@ fn a_chain_drawn_as_a_graph_plays_its_paths_side_by_side() {
 }
 
 #[test]
-fn an_amp_plays_its_neural_capture_in_mono_with_no_latency() {
+fn an_amp_plays_each_side_through_its_capture_with_no_latency() {
     let model = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../daw-dsp/tests/nam/models/lstm.nam");
     let (mut p, dc) = lopsided();
     let (mut engine, mut proc) = Engine::offline(&p, 48_000);
@@ -194,11 +194,11 @@ fn an_amp_plays_its_neural_capture_in_mono_with_no_latency() {
     };
     p.tracks[0].fx = vec![daw_core::FxSlot::builtin(daw_core::fx::Builtin::new("Amp").unwrap())];
     let bare = sync(&p, &mut proc);
-    assert!(near(bare, [0.3, 0.3]), "with no capture it sums to mono: {bare:?}");
+    assert!(near(bare, [0.5, 0.1]), "with no capture each side passes through: {bare:?}");
     p.tracks[0].fx[0].model = Some(model.clone());
     let played = sync(&p, &mut proc);
-    assert!(!near(played, bare) && played[0].is_finite(), "the capture shapes the sound: {played:?}");
-    assert!((played[0] - played[1]).abs() < 1e-6);
+    assert!(!near(played, bare) && played.iter().all(|v| v.is_finite()), "the capture shapes the sound: {played:?}");
+    assert!((played[0] - played[1]).abs() > 1e-6, "sides that differ play through captures of their own");
 }
 
 #[test]
