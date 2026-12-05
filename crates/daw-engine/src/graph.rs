@@ -442,7 +442,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from) && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from) && x.out == y.out && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {

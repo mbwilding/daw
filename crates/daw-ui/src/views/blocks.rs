@@ -86,13 +86,31 @@ pub fn tall_height(chain: &[FxSlot]) -> f32 {
 
 pub fn grid(chain: &[FxSlot], tall: bool) -> Grid {
     let cols = flow::columns(chain);
+    let outs = flow::outputs(chain);
+    let mut heir: std::collections::HashMap<From, usize> = std::collections::HashMap::new();
+    for k in 0..chain.len() {
+        for (f, _) in flow::sources(chain, k) {
+            let carries_on = match f {
+                From::Slot(j) => !outs[j],
+                From::Input => true,
+            };
+            if carries_on {
+                heir.entry(f).or_insert(k);
+            }
+        }
+    }
     let mut taken = std::collections::HashSet::new();
-    let mut at = Vec::with_capacity(chain.len());
+    let mut at: Vec<(usize, usize)> = Vec::with_capacity(chain.len());
     for (k, &col) in cols.iter().enumerate() {
-        let want = flow::sources(chain, k).map(|(f, _)| match f {
+        let row_of = |f: From| match f {
             From::Input => 0,
             From::Slot(j) => at.get(j).map_or(0, |&(_, r)| r),
-        }).min().unwrap_or(0);
+        };
+        let first = flow::sources(chain, k).next().map(|(f, _)| f);
+        let want = match flow::sources(chain, k).map(|(f, _)| f).find(|f| heir.get(f) == Some(&k)) {
+            Some(f) => row_of(f),
+            None => first.map_or(0, |f| row_of(f) + 1),
+        };
         let mut r = want;
         while !taken.insert((col, r)) {
             r += 1;
@@ -342,7 +360,23 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, gain: f
             add_menu(s, owner, &anchor, tx);
         })
         .on_secondary_press(move |_: &mut State, _, tx: &mut Tx| {
-            let Some(to) = to else { return };
+            let Some(to) = to else {
+                let From::Slot(k) = from else { return };
+                let menu = PopupMenu::new().item(PopupItem::new("cut", "Remove cable"));
+                tx.popup_menu(menu, &menu_anchor, move |s: &mut State, picked, _| {
+                    if picked == Some("cut") {
+                        let mut refused = false;
+                        s.rewire(owner, "Remove cable", |fx| {
+                            refused = !flow::cut_output(fx, k);
+                            None
+                        });
+                        if refused {
+                            s.notice = Some("Its only way out: it would go nowhere".into());
+                        }
+                    }
+                });
+                return;
+            };
             let menu = [-12.0, -6.0, -3.0, 0.0, 3.0, 6.0].into_iter().fold(PopupMenu::new(), |m, db: f32| m.item(PopupItem::new(format!("{db}"), if db == 0.0 { "Level 0 dB".to_string() } else { format!("Level {db:+} dB") }))).separator().item(PopupItem::new("cut", "Remove cable"));
             tx.popup_menu(menu, &menu_anchor, move |s: &mut State, picked, _| match picked {
                 Some("cut") => s.rewire(owner, "Remove cable", |fx| {
@@ -369,7 +403,7 @@ fn plug(owner: Option<TrackId>, n: usize, from: From, to: Option<usize>, gain: f
 }
 
 fn io_node(key: &str, label: &str, x: f32, y: f32, h: f32) -> El {
-    col().key(key).absolute(x, y).size(IO, h).center().radius(10.0).fill(fg(0.03)).border(1.0, fg(0.08)).child(text(label).font(TINY).color(DIM()))
+    col().key(key).absolute(x, y).size(IO, h).hover_fill(fg(0.06)).center().radius(10.0).fill(fg(0.03)).border(1.0, fg(0.08)).child(text(label).font(TINY).color(DIM()))
 }
 
 /// The chain as blocks, full height with `tall`.
@@ -382,22 +416,38 @@ pub fn view(s: &State, owner: Option<TrackId>, focus: Option<usize>, tall: bool)
     for &(f, to, gain) in &all {
         let [a, b, c, d] = handles(out_of(&g, f), into(&g, to, w));
         let path = Path::new().move_to(a).cubic_to(b, c, d);
-        let tone = if gain != 0.0 { AMBER() } else { fg(0.35) };
-        sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.06)).stroke_path(&path, 1.8, LineCap::Round, tone);
+        let tone = match f {
+            From::Slot(j) => tint(&chain[j]),
+            From::Input => CYAN(),
+        };
+        sh = sh.stroke_path(&path, 6.0, LineCap::Round, tone.alpha(0.07)).stroke_path(&path, 1.8, LineCap::Round, tone.alpha(if gain != 0.0 { 0.9 } else { 0.5 }));
     }
     let mut board = el().key("blocks").size(w, h).child(canvas(sh).absolute(0.0, 0.0).size(w, h));
     for &(f, to, _) in &all {
         let [a, b, c, d] = handles(out_of(&g, f), into(&g, to, w));
         let (lo, hi) = ([a[0].min(d[0]) - 6.0, a[1].min(d[1]) - 6.0], [a[0].max(d[0]) + 6.0, a[1].max(d[1]) + 6.0]);
-        let local = |p: [f32; 2]| [p[0] - lo[0], p[1] - lo[1]];
+        let (bw, bh) = (hi[0] - lo[0], hi[1] - lo[1]);
+        let local = |p: [f32; 2]| [(p[0] - lo[0]) / bw, (p[1] - lo[1]) / bh];
         let color = match f {
             From::Slot(j) => tint(&chain[j]),
             From::Input => CYAN(),
         };
-        let shader = FLOW.with(|sp| ElementShader::new(sp.clone())).uniform_color(color).uniform_vec4([local(a)[0], local(a)[1], local(b)[0], local(b)[1]]).uniform_vec4([local(c)[0], local(c)[1], local(d)[0], local(d)[1]]).with_clock();
+        let shader = FLOW.with(|sp| ElementShader::new(sp.clone())).uniform_color(color).uniform_vec4([local(a)[0], local(a)[1], local(b)[0], local(b)[1]]).uniform_vec4([local(c)[0], local(c)[1], local(d)[0], local(d)[1]]).uniform_vec4([bh, 0.0, 0.0, 0.0]).with_clock();
         board = board.child(el().absolute(lo[0], lo[1]).size(hi[0] - lo[0], hi[1] - lo[1]).fill(fg(0.0).alpha(0.001)).shader(shader).live_opacity(level(s, f)));
     }
-    board = board.child(io_node("blocks-in", "In", PAD, PAD, g.bh)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + IO - 7.0, PAD + g.bh / 2.0 - 7.0)).child(io_node("blocks-out", "Out", w - PAD - IO, PAD, g.bh));
+    board = board.child(io_node("blocks-in", "In", PAD, PAD, g.bh)).child(port("blocks-in-port", CYAN(), From::Input, owner).absolute(PAD + IO - 7.0, PAD + g.bh / 2.0 - 7.0)).child(
+        io_node("blocks-out", "Out", w - PAD - IO, PAD, g.bh)
+            .help("Drop a block's output here to play it at the output too")
+            .accepts_payload(|_: &State, p: &DragPayload| matches!(p.downcast_ref::<WireDrag>(), Some(WireDrag(From::Slot(_)))))
+            .on_payload_drop(move |s: &mut State, p: &DragPayload, _, _| {
+                if let Some(&WireDrag(From::Slot(k))) = p.downcast_ref::<WireDrag>() {
+                    s.rewire(owner, "Connect to the output", |fx| {
+                        flow::to_output(fx, k);
+                        None
+                    });
+                }
+            }),
+    );
     for (k, f) in chain.iter().enumerate() {
         let [x, y] = block_xy(&g, g.at[k]);
         board = board.child(block(s, &g, owner, k, f, focus == Some(k)).absolute(x, y));

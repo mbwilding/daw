@@ -114,11 +114,14 @@ pub struct FxSlot {
     /// none it hears the slot before it. See [`crate::flow`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<crate::flow::Link>,
+    /// Plays at the output as well as into the slots that hear it, as a split's dry path does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub out: bool,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new() }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false }
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {

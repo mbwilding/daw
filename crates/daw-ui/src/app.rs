@@ -1729,6 +1729,31 @@ fn filter_scene(s: &mut State, shape: fn(&mut daw_core::fx::FilterFx) -> usize) 
     s.filter_picked = 1 << sel;
 }
 
+/// A guitar rig as blocks: a gate, an amp and a cab, with a delay and reverb on a path beside.
+fn rig_scene(s: &mut State) {
+    use daw_core::flow::From;
+    use crate::views::blocks::Place;
+    crate::demo::items(s);
+    let id = Some(s.project.tracks[1].id);
+    s.selected = id;
+    s.dock = Dock::Fx;
+    for kind in ["Gate", "Amp", "Cab"] {
+        s.add_fx(id, kind);
+    }
+    s.fx_place = Some(Place::Branch(From::Slot(2)));
+    s.add_fx(id, "Delay");
+    s.fx_place = Some(Place::Wire(From::Slot(3), None));
+    s.add_fx(id, "Reverb");
+    s.change_chain(id, "FX", Gesture::Step, |fx| {
+        daw_core::flow::set_gain(fx, From::Slot(2), 3, -6.0);
+    });
+    s.fx_focus = Some(0);
+    for (k, live) in s.lives.flow.iter().take(5).enumerate() {
+        live.set(0.9 - 0.12 * k as f32);
+    }
+    s.lives.flow_in.set(0.8);
+}
+
 fn builtin_scene(s: &mut State, kind: &str) {
     crate::demo::items(s);
     let id = s.project.tracks[1].id;
@@ -2177,6 +2202,15 @@ pub fn run(options: Options) {
                 });
             }),
             ("fx-gate", |s| builtin_scene(s, "Gate")),
+            ("fx-rig", rig_scene),
+            ("fx-amp", |s| {
+                rig_scene(s);
+                s.fx_focus = Some(1);
+            }),
+            ("fx-cab", |s| {
+                rig_scene(s);
+                s.fx_focus = Some(2);
+            }),
             ("fx-modulation", |s| mod_scene(s, 0)),
             ("fx-modulation-controls", |s| {
                 mod_scene(s, 0);

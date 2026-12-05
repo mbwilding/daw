@@ -1,6 +1,7 @@
 //! A chain as a graph of blocks, as on an amp modeller's grid: each slot hears other slots by
-//! id, so paths split and merge, and every slot no later slot hears plays at the output. A slot
-//! with no links hears the one before it, so a plain chain is a straight line.
+//! id, so paths split and merge, and every slot no later slot hears plays at the output, as does
+//! one marked `out`. A slot with no links hears the one before it, so a plain chain is a
+//! straight line.
 
 use crate::project::FxSlot;
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ pub enum From {
 
 /// Whether every slot hears the one before it.
 pub fn is_plain(chain: &[FxSlot]) -> bool {
-    chain.iter().all(|s| s.inputs.is_empty())
+    chain.iter().all(|s| s.inputs.is_empty() && !s.out)
 }
 
 /// What slot `k` hears, with each link's gain in dB. Links to a slot that isn't earlier in the
@@ -39,17 +40,41 @@ pub fn sources(chain: &[FxSlot], k: usize) -> impl Iterator<Item = (From, f32)> 
     plain.into_iter().chain(linked)
 }
 
-/// For each slot, whether it plays at the output: no later slot hears it.
+/// For each slot, whether it plays at the output: no later slot hears it, or it's marked to.
 pub fn outputs(chain: &[FxSlot]) -> Vec<bool> {
     let mut out = vec![true; chain.len()];
     for k in 0..chain.len() {
         for (f, _) in sources(chain, k) {
             if let From::Slot(j) = f {
-                out[j] = false;
+                out[j] = chain[j].out;
             }
         }
     }
     out
+}
+
+/// Whether some later slot hears slot `k`.
+fn heard(chain: &[FxSlot], k: usize) -> bool {
+    (k + 1..chain.len()).any(|j| sources(chain, j).any(|(f, _)| f == From::Slot(k)))
+}
+
+/// Send slot `k` to the output as well as into the slots that hear it.
+pub fn to_output(chain: &mut [FxSlot], k: usize) -> bool {
+    if k >= chain.len() || outputs(chain)[k] {
+        return false;
+    }
+    chain[k].out = true;
+    true
+}
+
+/// Stop slot `k` playing at the output. Refused when nothing else hears it, as it would then
+/// go nowhere.
+pub fn cut_output(chain: &mut [FxSlot], k: usize) -> bool {
+    if k >= chain.len() || !chain[k].out || !heard(chain, k) {
+        return false;
+    }
+    chain[k].out = false;
+    true
 }
 
 /// How far along the graph each slot sits: one past the furthest slot it hears.
@@ -87,6 +112,11 @@ fn settle(chain: &mut Vec<FxSlot>) {
             left.iter().position(|s| s.inputs.iter().all(|l| !waiting(l.from))).unwrap_or(0)
         };
         chain.push(left.remove(k));
+    }
+    for k in 0..chain.len() {
+        if chain[k].out && !heard(chain, k) {
+            chain[k].out = false;
+        }
     }
     for k in 0..chain.len() {
         let before = if k == 0 { INPUT } else { chain[k - 1].id };
@@ -154,11 +184,16 @@ pub fn insert(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, mut slot: 
     let was = id_of(chain, from);
     slot.id = id;
     slot.inputs = vec![Link { from: was, gain_db: 0.0 }];
-    if let Some(t) = to {
-        for l in chain[t].inputs.iter_mut().filter(|l| l.from == was) {
-            l.from = id;
+    match (to, from) {
+        (Some(t), _) => {
+            for l in chain[t].inputs.iter_mut().filter(|l| l.from == was) {
+                l.from = id;
+            }
         }
+        (None, From::Slot(j)) => chain[j].out = false,
+        (None, From::Input) => {}
     }
+    slot.out = false;
     let at = match from {
         From::Input => 0,
         From::Slot(j) => j + 1,
@@ -174,6 +209,12 @@ pub fn branch(chain: &mut Vec<FxSlot>, from: From, mut slot: FxSlot) -> usize {
     let id = chain.iter().map(|s| s.id).max().unwrap_or(0) + 1;
     slot.id = id;
     slot.inputs = vec![Link { from: id_of(chain, from), gain_db: 0.0 }];
+    slot.out = false;
+    if let From::Slot(j) = from
+        && outputs(chain)[j]
+    {
+        chain[j].out = true;
+    }
     chain.push(slot);
     settle(chain);
     chain.iter().position(|s| s.id == id).unwrap_or(0)
@@ -185,7 +226,15 @@ pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
         return None;
     }
     spell(chain);
+    let was_out = outputs(chain)[k];
     let gone = chain.remove(k);
+    if was_out {
+        for l in &gone.inputs {
+            if let Some(s) = chain.iter_mut().find(|s| s.id == l.from) {
+                s.out = true;
+            }
+        }
+    }
     for s in chain.iter_mut() {
         if let Some(i) = s.inputs.iter().position(|l| l.from == gone.id) {
             let g = s.inputs.remove(i).gain_db;
@@ -219,7 +268,7 @@ pub fn shift(chain: &mut Vec<FxSlot>, k: usize, from: From, to: Option<usize>) -
         Some(t) => Some(chain.iter().position(|s| s.id == t)?),
         None => None,
     };
-    let at = insert(chain, from, to, FxSlot { inputs: Vec::new(), ..slot });
+    let at = insert(chain, from, to, FxSlot { inputs: Vec::new(), out: false, ..slot });
     let new = chain[at].id;
     for s in chain.iter_mut() {
         for l in s.inputs.iter_mut().filter(|l| l.from == new) {
@@ -322,5 +371,25 @@ mod tests {
         let text = crate::yaml::to_string(&chain).unwrap();
         let back: Vec<FxSlot> = serde_yaml_ng::from_str(&text).unwrap();
         assert_eq!(back, chain);
+    }
+
+    #[test]
+    fn a_split_keeps_its_dry_path_and_can_lose_it_again() {
+        let mut chain = vec![slot("Amp"), slot("Cab")];
+        let delay = branch(&mut chain, From::Slot(1), slot("Delay"));
+        assert_eq!(outputs(&chain), [false, true, true], "the cab still plays beside its delay");
+        let reverb = insert(&mut chain, From::Slot(delay), None, slot("Reverb"));
+        assert_eq!(heard(&chain, reverb).len(), 1);
+        assert_eq!(outputs(&chain), [false, true, false, true]);
+        assert!(cut_output(&mut chain, 1), "the cab can go only to the delay");
+        assert_eq!(outputs(&chain), [false, false, false, true]);
+        assert!(!cut_output(&mut chain, 3), "the last block can't go nowhere");
+        assert!(to_output(&mut chain, 1));
+        remove(&mut chain, reverb);
+        assert_eq!(outputs(&chain), [false, true, true]);
+        let d = chain.iter().position(|s| s.name == "Delay").unwrap();
+        remove(&mut chain, d);
+        assert_eq!(outputs(&chain), [false, true]);
+        assert!(is_plain(&chain), "the out mark goes once nothing else hears it");
     }
 }

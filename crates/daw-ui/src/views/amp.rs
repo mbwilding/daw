@@ -179,32 +179,68 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     editor(s, owner, slot, shown, bar([load, norm], []), controls(cards))
 }
 
-fn hit_mic(b: &Builtin, at: [f32; 2], [w, h]: [f32; 2]) -> Option<u8> {
-    let Builtin::Cab(c) = b else { return None };
-    let (x, y) = (c.position * w, c.distance / 100.0 * h);
-    (((at[0] - x).powi(2) + (at[1] - y).powi(2)).sqrt() < 40.0).then_some(0)
+/// The speaker's front as the mic sees it: the mic moves from the dust cap (0) to the cone's
+/// edge (1) across it, and back from the grille as it's dragged down.
+fn speaker_face(c: &Cab, side: f32) -> Shape {
+    let (cx, cy, r) = (side / 2.0, side / 2.0, side / 2.0 - 14.0);
+    let ring = |k: f32| Path::new().polygon((0..72).map(|i| {
+        let a = i as f32 / 72.0 * std::f32::consts::TAU;
+        [cx + k * r * a.cos(), cy + k * r * a.sin()]
+    }).collect::<Vec<_>>()).close();
+    let mut sh = Shape::new().view_box(side, side).fill_path(&ring(1.0), fg(0.05)).stroke_path(&ring(1.0), 2.0, LineCap::Round, fg(0.18)).stroke_path(&ring(0.86), 1.0, LineCap::Round, fg(0.12));
+    for k in [0.6, 0.42] {
+        sh = sh.stroke_path(&ring(k), 1.0, LineCap::Round, fg(0.06));
+    }
+    sh = sh.fill_path(&ring(0.2), fg(0.1)).stroke_path(&ring(0.2), 1.0, LineCap::Round, fg(0.2));
+    let x = cx + c.position * r;
+    let back = (c.distance / 30.0).clamp(0.0, 1.0);
+    let dot = 9.0 - 4.0 * back;
+    let tilt = c.angle.to_radians();
+    sh.line([x, cy], [x + tilt.sin() * 24.0, cy + tilt.cos() * 24.0], 3.0, LineCap::Round, TEAL().alpha(0.5)).fill_path(&Path::new().polygon((0..24).map(|i| {
+        let a = i as f32 / 24.0 * std::f32::consts::TAU;
+        [x + dot * a.cos(), cy + dot * a.sin()]
+    }).collect::<Vec<_>>()).close(), TEAL().alpha(0.35 + 0.5 * (1.0 - back)))
 }
 
-fn move_mic(b: &mut Builtin, _: u8, from: [f32; 2], by: [f32; 2], [w, h]: [f32; 2], _: bool) {
+fn hit_mic(_: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<u8> {
+    Some(0)
+}
+
+fn move_mic(b: &mut Builtin, _: u8, from: [f32; 2], by: [f32; 2], [w, _]: [f32; 2], fine: bool) {
     let Builtin::Cab(c) = b else { return };
-    c.position = ((from[0] + by[0]) / w.max(1.0)).clamp(0.0, 1.0);
-    c.distance = ((from[1] + by[1]) / h.max(1.0) * 100.0).clamp(0.0, 100.0).round();
+    let r = w / 2.0 - 14.0;
+    c.position = ((from[0] + by[0] - w / 2.0) / r.max(1.0)).clamp(0.0, 1.0);
+    c.distance = (c.distance + by[1] * if fine { 0.05 } else { 0.25 }).clamp(0.0, 100.0);
 }
 
-const CAB_HINT: &str = "Drag the mic across the speaker, from the centre to the edge, and down to move it back · or load an impulse response file";
+const CAB_HINT: &str = "Drag the mic from the dust cap to the cone's edge, and down to move it back from the grille · or load an impulse response file";
 
 pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
     let [w, _] = s.lives.fx_size.get();
     let h = fxkit::display_h(s);
     let file = s.chain(owner).get(slot).and_then(|f| f.impulse.clone());
     let made = file.is_none();
+    let side = h;
+    let plot = (w - side).max(1.0);
     let shape = made.then(|| {
         let cab = *c;
-        memo("cab-curve", (w as i32, h as i32, c.shaping()), move || canvas(curve(|f| daw_dsp::cab_response(&cab, f) - daw_dsp::cab_response(&cab, 1000.0), [w, h], 30.0, TEAL())).absolute(0.0, 0.0).size(w, h))
+        memo("cab-curve", (plot as i32, h as i32, c.shaping()), move || canvas(curve(|f| daw_dsp::cab_response(&cab, f) - daw_dsp::cab_response(&cab, 1000.0), [plot, h], 30.0, TEAL())).absolute(side, 0.0).size(plot, h))
     });
-    let (mx, my) = (c.position * w, c.distance / 100.0 * h);
-    let mic = made.then(|| {
-        el().absolute(mx - 9.0, my - 9.0).size(18.0, 18.0).radius(9.0).fill(TEAL().alpha(0.3)).border(2.0, TEAL()).child(el().absolute(6.0, 6.0).size(6.0, 6.0).radius(3.0).fill(TEXT()))
+    let face = made.then(|| {
+        let cab = *c;
+        let face = memo("cab-face", (side as i32, cab.position.to_bits(), cab.distance.to_bits(), cab.angle.to_bits()), move || canvas(speaker_face(&cab, side)).absolute(0.0, 0.0).size(side, side));
+        el().key("cab-speaker")
+            .absolute(0.0, 0.0)
+            .size(side, side)
+            .child(face)
+            .child(fxkit::tag(format!("{:.0} cm · {:.0}°", c.distance, c.angle), TEAL(), 6.0, side - 22.0))
+            .help(CAB_HINT)
+            .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
+            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                if read::<Cab>(s, owner, slot).is_some() {
+                    grab(s, d, tx, owner, slot, "Move mic", hit_mic, move_mic)
+                }
+            })
     });
     let caption = match &file {
         Some(p) => file_name(p),
@@ -214,15 +250,8 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
         .grow(1.0)
         .min_w(0.0)
         .children(shape)
-        .children(mic)
-        .child(fxkit::tag(caption, TEXT_2(), 6.0, 5.0))
-        .help(CAB_HINT)
-        .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair })
-        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
-            if read::<Cab>(s, owner, slot).is_some() {
-                grab(s, d, tx, owner, slot, "Move mic", hit_mic, move_mic)
-            }
-        })
+        .children(face)
+        .child(fxkit::tag(caption, TEXT_2(), if made { side + 6.0 } else { 6.0 }, 5.0))
         .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Position"));
     let speaker = picker(&format!("cab-speaker-{slot}"), &Speaker::ALL, Speaker::name, c.speaker, Some(TEAL()), move |s: &mut State, v| change::<Cab>(s, owner, slot, "Speaker", Gesture::Step, |c| c.speaker = v));
     let mic_pick = picker(&format!("cab-mic-{slot}"), &Mic::ALL, Mic::name, c.mic, None, move |s: &mut State, v| change::<Cab>(s, owner, slot, "Mic", Gesture::Step, |c| c.mic = v));
