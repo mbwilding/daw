@@ -435,7 +435,8 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [x] MIDI files: list them in the browser and load them by dragging, double clicking or MCP, as REAPER does: ask whether to take the file's tempo map and markers, and put each MIDI track on its own track.
 - [x] Browser: Ctrl and Shift click to choose several files, and drag them all in at once.
 - [x] Ctrl and Shift picking as Reaper's for tracks (arrange and mixer), MIDI notes and automation points; Ctrl+D duplicates tracks; the FX button's Ctrl, Alt and drag; files dropped together fill the tracks below.
-- [ ] Items: Ctrl and Shift click to pick several, then move, delete, duplicate and glue them together. Today one item is picked at a time.
+- [x] Items: Ctrl and Shift click to pick several, then move, copy, delete and duplicate them together.
+- [ ] Items: glue picked items, and draw the picked items moving to other tracks while dragged (they follow along the timeline only).
 - [x] Arrange wheel as REAPER's: zoom across without Ctrl, Ctrl makes tracks taller or shorter, Alt scrolls across, Ctrl+Alt scrolls up and down.
 - [x] Arrange scroll bars both ways; scrolling across lands exactly and can reach the start.
 - [x] Dragging a time selection past the arrange view's edge scrolls the view after it.

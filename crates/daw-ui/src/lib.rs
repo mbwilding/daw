@@ -35,6 +35,7 @@ mod presets;
 mod recording;
 mod timeline;
 mod tracksel;
+mod itemsel;
 pub mod kit;
 pub mod theme;
 mod views;

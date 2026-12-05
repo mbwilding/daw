@@ -910,7 +910,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let r = ItemRef { track: t.id, index };
     let tint = item.color.unwrap_or(t.color);
     let color = rgb(tint);
-    let selected = s.item == Some(r);
+    let selected = s.item_selected(r);
     let held = dragged.filter(|d| d.drag.item == r);
     let dragging = held.map(|d| d.drag);
     let (leaving, item) = match held {
@@ -919,7 +919,8 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     };
     let audible = info.audible;
     let layout = info.layout;
-    let x = pos_x(s, item.position);
+    let along = s.item_drag.filter(|d| d.mode == DragMode::Move && d.item != r && selected && s.picked_items.len() > 1).map_or(0.0, |d| d.dx);
+    let x = pos_x(s, item.position) + along;
     let w = len_w(s, item.length).max(6.0);
     let h = layout.row_h - 10.0;
     let name = item.take().map(|t| t.name.clone()).unwrap_or_default();
@@ -1321,6 +1322,10 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
         let act = place.map_or(Act::Trim, |p| mouse::act(&s.settings, p, mouse::combo(tx.mods())));
         match d.phase {
             Phase::Down => {
+                s.item_fresh = !s.item_selected(r);
+                if s.item_fresh {
+                    s.click_item(r, tx.mods());
+                }
                 s.item = Some(r);
                 s.selected = Some(r.track);
                 s.item_drag = Some(ItemDrag { item: r, mode, act, dx: 0.0, dy: 0.0 });
@@ -1340,10 +1345,18 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                     if let (DragMode::Marker(k) | DragMode::Rate(k), true) = (mode, tx.mods().alt) {
                         s.remove_stretch_marker(r, k);
                     }
+                    if mode == DragMode::Move && !s.item_fresh {
+                        s.click_item(r, tx.mods());
+                    }
                     return;
                 }
                 let Some(item) = s.item(r) else { return };
                 let (to, next) = drag_result(s, drag, item, &rows, &heights(s, &rows));
+                if mode == DragMode::Move && s.selected_items().len() > 1 {
+                    let row = |t: TrackId| rows.iter().position(|&x| x == t).unwrap_or(0) as isize;
+                    s.move_items(next.position - item.position, row(to) - row(r.track), drag.act.copies());
+                    return;
+                }
                 match mode {
                     DragMode::Move if drag.act.copies() => s.copy_item_to(r, to, next.position),
                     DragMode::Move => s.move_item(r, to, next.position),

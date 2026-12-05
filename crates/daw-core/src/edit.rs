@@ -499,6 +499,43 @@ impl Edit {
         Some(Edit::Batch(vec![Edit::RemoveItem { track: from, index }, Edit::InsertItem { track: to, index: at, item: Box::new(item) }]))
     }
 
+    /// Move or copy several items in one step, each by id to its track and start. Copies take
+    /// fresh ids and leave any MIDI pool.
+    pub fn move_items(p: &Project, moves: &[(ItemId, TrackId, f64)], copy: bool) -> Option<Edit> {
+        let mut edits = if copy { Vec::new() } else { Self::removals(p, moves.iter().map(|m| m.0)) };
+        let mut lens: std::collections::HashMap<TrackId, usize> = std::collections::HashMap::new();
+        let gone: Vec<(TrackId, usize)> = if copy { Vec::new() } else { moves.iter().filter_map(|m| p.find_item(m.0)).collect() };
+        for &(id, to, position) in moves {
+            let (from, index) = p.find_item(id)?;
+            let mut item = p.track(from)?.items.get(index)?.clone();
+            item.position = position.max(0.0);
+            if copy {
+                item.id = ItemId(0);
+                for take in &mut item.takes {
+                    if let Source::Midi { pool, .. } = &mut take.source {
+                        *pool = None;
+                    }
+                }
+            }
+            let len = lens.entry(to).or_insert_with(|| p.track(to).map_or(0, |t| t.items.len()) - gone.iter().filter(|g| g.0 == to).count());
+            edits.push(Edit::InsertItem { track: to, index: *len, item: Box::new(item) });
+            *len += 1;
+        }
+        (!edits.is_empty()).then_some(Edit::Batch(edits))
+    }
+
+    /// Remove several items in one step, by id.
+    pub fn remove_items(p: &Project, ids: &[ItemId]) -> Option<Edit> {
+        let edits = Self::removals(p, ids.iter().copied());
+        (!edits.is_empty()).then_some(Edit::Batch(edits))
+    }
+
+    fn removals(p: &Project, ids: impl Iterator<Item = ItemId>) -> Vec<Edit> {
+        let mut at: Vec<(TrackId, usize)> = ids.filter_map(|id| p.find_item(id)).collect();
+        at.sort_by(|a, b| b.1.cmp(&a.1));
+        at.into_iter().map(|(track, index)| Edit::RemoveItem { track, index }).collect()
+    }
+
     /// Move marker `index` to `position`, keeping markers in time order.
     pub fn move_marker(project: &Project, index: usize, position: f64) -> Option<Edit> {
         let mut marker = project.markers.get(index)?.clone();

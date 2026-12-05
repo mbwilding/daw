@@ -943,8 +943,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::GotoMarker(k) => s.goto_marker(k),
         Cmd::DeleteSelected => {
-            if let Some(r) = s.item {
-                s.delete_item(r);
+            if s.item.is_some() {
+                s.delete_items();
             } else {
                 for id in s.selected_tracks() {
                     s.delete_track(id);
@@ -952,7 +952,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             }
         }
         Cmd::DuplicateItem(pooled) => match s.item {
-            Some(r) => s.duplicate_item(r, pooled),
+            Some(r) if s.selected_items().len() <= 1 => s.duplicate_item(r, pooled),
+            Some(_) => s.duplicate_items(),
             None => s.duplicate_tracks(),
         },
         Cmd::DuplicateTracks => s.duplicate_tracks(),

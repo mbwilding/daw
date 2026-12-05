@@ -1,0 +1,144 @@
+//! Picking several items, as Reaper does: Ctrl click adds or takes one away, Shift click takes
+//! every item between the last one clicked and this one, across the tracks between. The picked
+//! items move, copy, delete and duplicate together.
+
+use crate::app::State;
+use crate::media::ItemRef;
+use daw_core::{Edit, ItemId, TrackId};
+use rune_ui::Mods;
+
+impl State {
+    /// Every picked item: the one last clicked and any picked with it.
+    pub fn selected_items(&self) -> Vec<ItemRef> {
+        let Some(r) = self.item else { return Vec::new() };
+        let lead = self.item(r).map(|i| i.id);
+        if !lead.is_some_and(|id| self.picked_items.contains(&id)) {
+            return vec![r];
+        }
+        self.picked_items.iter().filter_map(|&id| self.project.find_item(id)).map(|(track, index)| ItemRef { track, index }).collect()
+    }
+
+    pub fn item_selected(&self, r: ItemRef) -> bool {
+        self.item == Some(r) || self.item(r).is_some_and(|i| self.picked_items.contains(&i.id)) && self.selected_items().len() > 1
+    }
+
+    /// A click on item `r` with `mods`, as tracks and notes take one.
+    pub fn click_item(&mut self, r: ItemRef, mods: Mods) {
+        let Some(id) = self.item(r).map(|i| i.id) else { return };
+        let mut now: Vec<ItemId> = self.selected_items().iter().filter_map(|&x| self.item(x).map(|i| i.id)).collect();
+        if mods.shift
+            && let Some(from) = self.item.and_then(|x| self.item(x).map(|i| (x.track, i.position, i.end())))
+            && let Some(to) = self.item(r).map(|i| (r.track, i.position, i.end()))
+        {
+            let rows = crate::views::shown(&self.project);
+            let (Some(a), Some(b)) = (rows.iter().position(|&t| t == from.0), rows.iter().position(|&t| t == to.0)) else { return };
+            let (t0, t1) = (from.1.min(to.1), from.2.max(to.2));
+            if !mods.cmd {
+                now.clear();
+            }
+            for &track in &rows[a.min(b)..=a.max(b)] {
+                let Some(t) = self.project.track(track) else { continue };
+                now.extend(t.items.iter().filter(|i| i.position < t1 && i.end() > t0 && !now.contains(&i.id)).map(|i| i.id).collect::<Vec<_>>());
+            }
+            if !now.contains(&id) {
+                now.push(id);
+            }
+        } else if mods.cmd {
+            match now.iter().position(|&x| x == id) {
+                Some(k) => {
+                    now.remove(k);
+                }
+                None => now.push(id),
+            }
+        } else {
+            now = vec![id];
+        }
+        let lead = if now.contains(&id) { Some(id) } else { now.last().copied() };
+        self.item = lead.and_then(|x| self.project.find_item(x)).map(|(track, index)| ItemRef { track, index });
+        if let Some(r) = self.item {
+            self.selected = Some(r.track);
+        }
+        self.picked_items = if now.len() > 1 { now } else { Vec::new() };
+    }
+
+    /// Move, or copy when `copy`, every picked item by `secs` along the timeline and `rows`
+    /// tracks down, as one step.
+    pub fn move_items(&mut self, secs: f64, rows: isize, copy: bool) {
+        let shown = crate::views::shown(&self.project);
+        let moves: Vec<(ItemId, TrackId, f64)> = self
+            .selected_items()
+            .iter()
+            .filter_map(|&r| {
+                let i = self.item(r)?;
+                let row = shown.iter().position(|&t| t == r.track)? as isize;
+                let to = shown[(row + rows).clamp(0, shown.len() as isize - 1) as usize];
+                Some((i.id, to, i.position + secs))
+            })
+            .collect();
+        let lead = self.item.and_then(|r| self.item(r)).map(|i| i.id);
+        if let Some(edit) = Edit::move_items(&self.project, &moves, copy) {
+            self.edit(if copy { "Copy items" } else { "Move items" }, edit);
+            if !copy {
+                self.item = lead.and_then(|id| self.project.find_item(id)).map(|(track, index)| ItemRef { track, index });
+            }
+        }
+    }
+
+    pub fn delete_items(&mut self) {
+        let ids: Vec<ItemId> = self.selected_items().iter().filter_map(|&r| self.item(r).map(|i| i.id)).collect();
+        if let Some(edit) = Edit::remove_items(&self.project, &ids) {
+            self.edit(if ids.len() > 1 { "Delete items" } else { "Delete item" }, edit);
+            self.item = None;
+            self.picked_items.clear();
+        }
+    }
+
+    /// Copy the picked items to right after the last of them ends, as a block, and pick the copies.
+    pub fn duplicate_items(&mut self) {
+        let picked = self.selected_items();
+        let spans: Vec<(f64, f64)> = picked.iter().filter_map(|&r| self.item(r).map(|i| (i.position, i.end()))).collect();
+        let (Some(start), Some(end)) = (spans.iter().map(|s| s.0).reduce(f64::min), spans.iter().map(|s| s.1).reduce(f64::max)) else { return };
+        let moves: Vec<(ItemId, TrackId, f64)> = picked.iter().filter_map(|&r| self.item(r).map(|i| (i.id, r.track, i.position + end - start))).collect();
+        let before = self.project.next_id;
+        if let Some(edit) = Edit::move_items(&self.project, &moves, true) {
+            self.edit("Duplicate items", edit);
+            let copies: Vec<ItemId> = self.project.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id)).filter(|id| id.0 >= before && daw_core::sync::peer_of(id.0) == daw_core::sync::peer_of(before)).collect();
+            self.item = copies.last().and_then(|&id| self.project.find_item(id)).map(|(track, index)| ItemRef { track, index });
+            self.picked_items = if copies.len() > 1 { copies } else { Vec::new() };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn items_pick_with_ctrl_and_shift_then_move_duplicate_and_delete_together() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let at = |s: &State, k: usize| ItemRef { track: s.project.tracks[k].id, index: 0 };
+        let ctrl = Mods { cmd: true, ctrl: true, ..Mods::default() };
+        s.click_item(at(&s, 0), Mods::default());
+        s.click_item(at(&s, 2), ctrl);
+        assert_eq!(s.selected_items().len(), 2, "Ctrl adds");
+        s.click_item(at(&s, 0), ctrl);
+        assert_eq!(s.selected_items(), [at(&s, 2)], "Ctrl takes away");
+        s.click_item(at(&s, 0), Mods { shift: true, ..Mods::default() });
+        let run = s.selected_items();
+        assert!(run.len() >= 3 && run.iter().any(|r| r.track == s.project.tracks[1].id), "Shift takes the tracks between: {run:?}");
+        let before: Vec<(TrackId, f64)> = run.iter().map(|&r| (r.track, s.item(r).unwrap().position)).collect();
+        s.move_items(1.0, 0, false);
+        let after: Vec<f64> = s.selected_items().iter().map(|&r| s.item(r).unwrap().position).collect();
+        assert_eq!(after.len(), before.len());
+        assert!(before.iter().zip(&after).all(|(b, a)| (a - b.1 - 1.0).abs() < 1e-9), "{before:?} {after:?}");
+        s.undo();
+        let count = |s: &State| s.project.tracks.iter().map(|t| t.items.len()).sum::<usize>();
+        let n = count(&s);
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::DuplicateItem(false));
+        assert_eq!(count(&s), n + run.len(), "Ctrl+D copies them all");
+        assert_eq!(s.selected_items().len(), run.len(), "and picks the copies");
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::DeleteSelected);
+        assert_eq!(count(&s), n, "Delete takes the copies away");
+    }
+}

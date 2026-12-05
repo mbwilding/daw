@@ -155,6 +155,10 @@ pub struct State {
     pub selected: Option<TrackId>,
     /// The tracks selected along with `selected`, when it's one of them.
     pub picked: std::collections::HashSet<TrackId>,
+    /// Items picked with the one in `item`, by id.
+    pub picked_items: Vec<daw_core::ItemId>,
+    /// The item pressed last wasn't picked before, so its press picked it.
+    pub item_fresh: bool,
     /// Where each selected track's fader or pan started, while one of them is being moved.
     pub mix_from: Vec<(TrackId, f32, bool)>,
     pub renaming: Option<TrackId>,
@@ -483,6 +487,8 @@ impl State {
             eq_piano: false,
             fx_full: false,
             picked: Default::default(),
+            picked_items: Vec::new(),
+            item_fresh: false,
             mix_from: Vec::new(),
             midi_draw: None,
             context_at: None,
