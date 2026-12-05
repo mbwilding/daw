@@ -777,6 +777,15 @@ impl State {
         self.selected = Some(id);
     }
 
+    /// Copy the selected tracks to right after the last of them, and select the copies.
+    pub fn duplicate_tracks(&mut self) {
+        let ids = self.selected_tracks();
+        if let Some((edit, copies)) = Edit::duplicate_tracks(&self.project, &ids) {
+            self.edit(if copies.len() == 1 { "Duplicate track" } else { "Duplicate tracks" }, edit);
+            self.select_tracks(&copies);
+        }
+    }
+
     pub fn delete_track(&mut self, id: TrackId) {
         let next = self.project.index_of(id).and_then(|i| self.project.tracks.get(i + 1).or(i.checked_sub(1).and_then(|j| self.project.tracks.get(j)))).map(|t| t.id);
         let edit = Edit::remove_track(&self.project, id);
@@ -2089,6 +2098,18 @@ pub fn run(options: Options) {
             ("groups", |s| {
                 groups_scene(s);
                 s.dock = Dock::Groups;
+            }),
+            ("tab-routing", |s| {
+                crate::demo::items(s);
+                s.dock = Dock::Routing;
+            }),
+            ("tab-video", |s| {
+                crate::demo::items(s);
+                s.dock = Dock::Video;
+            }),
+            ("tab-performance", |s| {
+                crate::demo::items(s);
+                s.dock = Dock::Performance;
             }),
             ("matrix", |s| {
                 crate::demo::routing(s);

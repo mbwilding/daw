@@ -863,7 +863,6 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     card = socket(card, id);
     if let Some(tid) = id {
         card = card
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| s.click_track(tid, tx.mods()))
             .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, tid, at, tx))
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, tid, index, width + GAP, g.from));
     }

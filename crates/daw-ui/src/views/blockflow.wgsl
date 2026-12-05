@@ -43,6 +43,6 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let g = best / px;
     let glow = exp(-g * g / 6.0) * 0.45;
     let fade = smoothstep(0.0, 10.0 * px, at) * (1.0 - smoothstep(run - 10.0 * px, run, at));
-    let a = clamp(max(blob, glow) * fade, 0.0, 1.0) * colour.a;
-    return vec4<f32>(colour.rgb * a, a);
+    let alpha = clamp(max(blob, glow) * fade, 0.0, 1.0) * colour.a;
+    return vec4<f32>(colour.rgb * alpha, alpha);
 }

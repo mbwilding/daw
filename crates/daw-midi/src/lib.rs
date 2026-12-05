@@ -108,9 +108,10 @@ pub fn transpose(notes: &mut [Note], which: &[usize], semitones: i32, key: Optio
     true
 }
 
-/// Stretch `which` notes to reach the next start among them, as legato playing would.
+/// Stretch `which` notes to reach the next note's start, as legato playing would; the last
+/// note keeps its length.
 pub fn legato(notes: &mut [Note], which: &[usize]) {
-    let mut starts: Vec<f64> = which.iter().filter_map(|&i| notes.get(i).map(|n| n.start)).collect();
+    let mut starts: Vec<f64> = notes.iter().map(|n| n.start).collect();
     starts.sort_by(f64::total_cmp);
     starts.dedup();
     for &i in which {
@@ -321,7 +322,10 @@ mod tests {
     fn legato_and_sort() {
         let mut notes = vec![n(2.0, 60), n(0.0, 64), n(0.0, 60), n(3.5, 67)];
         legato(&mut notes, &[0, 1, 2]);
-        assert_eq!(notes.iter().map(|n| n.length).collect::<Vec<_>>(), vec![1.0, 2.0, 2.0, 1.0]);
+        assert_eq!(notes.iter().map(|n| n.length).collect::<Vec<_>>(), vec![1.5, 2.0, 2.0, 1.0]);
+        let mut one = vec![n(0.0, 60), n(3.0, 62)];
+        legato(&mut one, &[0]);
+        assert_eq!(one[0].length, 3.0, "a single note reaches the next one");
         let moved = sort(&mut notes);
         assert_eq!(moved, vec![2, 1, 0, 3]);
         assert_eq!(notes.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(), vec![(0.0, 60), (0.0, 64), (2.0, 60), (3.5, 67)]);

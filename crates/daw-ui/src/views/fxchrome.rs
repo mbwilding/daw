@@ -30,11 +30,11 @@ fn menu(s: &State, at: At) -> PopupMenu {
     let is = |name: &str, factory: bool| shown.is_some_and(|l| l.factory == factory && l.name == name);
     let all = s.preset_entries(bank);
     let (made, own): (Vec<_>, Vec<_>) = all.iter().partition(|e| e.factory);
-    let mut m = PopupMenu::new().item(PopupItem::new("-", "Factory").enabled(false));
+    let mut m = PopupMenu::new().item(PopupItem::new("-factory", "Factory").enabled(false));
     m = made.iter().fold(m, |m, e| m.item(PopupItem::new(format!("f|{}", e.name), e.name.as_str()).checked(is(&e.name, true))));
-    m = m.separator().item(PopupItem::new("-", "Yours").enabled(false));
+    m = m.separator().item(PopupItem::new("-yours", "Yours").enabled(false));
     m = if own.is_empty() {
-        m.item(PopupItem::new("-", if s.fx_chrome.store.is_some() { "None saved yet" } else { "Nowhere to keep them" }).enabled(false))
+        m.item(PopupItem::new("-none", if s.fx_chrome.store.is_some() { "None saved yet" } else { "Nowhere to keep them" }).enabled(false))
     } else {
         own.iter().fold(m, |m, e| m.item(PopupItem::new(format!("u|{}", e.name), e.name.as_str()).checked(is(&e.name, false))))
     };

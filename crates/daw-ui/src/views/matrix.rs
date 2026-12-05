@@ -9,8 +9,11 @@ use daw_core::{Track, TrackId};
 use rune_ui::{Color, El, col, el, row, text};
 
 const NAME_W: f32 = 150.0;
+/// The width of each column, its heading and its cells alike.
+const COL: f32 = 56.0;
 const CELL: f32 = 30.0;
 const HEAD_H: f32 = 30.0;
+const GAP: f32 = 2.0;
 
 /// Where a cell of the matrix sends: another track, the folder or master, or a device pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,16 +64,17 @@ impl State {
 }
 
 fn head(name: String, color: Color, help: String) -> El {
-    col().w(CELL).h(HEAD_H).justify_end().items_center().gap(4.0).help(help).child(text(name).font(SCALE).color(DIM()).w(CELL).truncate().align(rune_ui::Align::Center)).child(el().size(CELL - 10.0, 3.0).radius(1.5).fill(color))
+    col().w(COL).h(HEAD_H).justify_end().items_center().gap(4.0).help(help).child(text(name).font(SCALE).color(DIM()).w(COL - 4.0).truncate().align(rune_ui::Align::Center)).child(el().size(CELL - 6.0, 3.0).radius(1.5).fill(color))
 }
 
 fn face(key: String, cell: Cell, color: Color, label: String) -> El {
     let base = row().key(key).size(CELL - 4.0, CELL - 4.0).center().radius(6.0).label(label);
-    match cell {
+    let face = match cell {
         Cell::On { pre } => base.role("switch").checked(true).fill(color.alpha(0.85)).border(1.0, color).hover_fill(color).box_shadow(glow(color, 8.0, 0.4)).children(pre.then(|| text("pre").font(SCALE).color(INK()))),
         Cell::Off => base.role("switch").checked(false).fill(fg(0.03)).border(1.0, fg(0.08)).hover_fill(fg(0.1)),
         Cell::Closed => base.fill(fg(0.015)).border(1.0, fg(0.03)),
-    }
+    };
+    row().w(COL).h(CELL).center().child(face)
 }
 
 pub fn view(s: &State) -> El {
@@ -89,7 +93,7 @@ pub fn view(s: &State) -> El {
         Column::Parent => head("Master".into(), TEXT(), "The parent send: play through the track's folder, or the master when it has none".into()),
         Column::Pair(k) => head(format!("{}/{}", 2 * k + 1, 2 * k + 2), FAINT(), s.pair_name(k)),
     });
-    let top = row().gap(4.0).child(el().w(NAME_W)).children(heads.collect::<Vec<_>>());
+    let top = row().gap(GAP).child(el().w(NAME_W)).children(heads.collect::<Vec<_>>());
     let rows = p.tracks.iter().map(|t| {
         let (from, c) = (t.id, rgb(t.color));
         let parent = t.parent.and_then(|f| routing.track(f)).map_or("the master", |f| f.name.as_str());
@@ -100,12 +104,13 @@ pub fn view(s: &State) -> El {
                 Column::Parent => (format!("matrix-{}-parent", from.0), format!("{} to {parent}", t.name)),
                 Column::Pair(k) => (format!("matrix-{}-out-{k}", from.0), format!("{} to outputs {} and {}", t.name, 2 * k + 1, 2 * k + 2)),
             };
+            let pressable = cell != Cell::Closed;
             let f = face(key, cell, c, what);
-            if cell == Cell::Closed { f } else { f.on_press(move |s: &mut State| s.matrix_press(from, to)) }
+            if pressable { f.on_press(move |s: &mut State| s.matrix_press(from, to)) } else { f }
         });
         row()
             .key(format!("matrix-row-{}", from.0))
-            .gap(4.0)
+            .gap(GAP)
             .h(CELL)
             .center_y()
             .child(row().w(NAME_W).gap(8.0).center_y().pl(4.0 + routing.depth(from).min(3) as f32 * 10.0).child(kit::dot(c, 7.0)).child(text(t.name.clone()).font(BODY).color(TEXT_2()).truncate().min_w(0.0)))
@@ -116,9 +121,10 @@ pub fn view(s: &State) -> El {
             let on = p.master.outputs.iter().any(|o| o.pair == k);
             face(format!("matrix-master-out-{k}"), if on { Cell::On { pre: false } } else { Cell::Off }, TEXT(), format!("Master to outputs {} and {}", 2 * k + 1, 2 * k + 2)).on_press(move |s: &mut State| s.toggle_master_output(k))
         }
-        _ => face(String::new(), Cell::Closed, TEXT(), String::new()),
+        Column::Track(x) => face(format!("matrix-master-{}", x.0), Cell::Closed, TEXT(), String::new()),
+        Column::Parent => face("matrix-master-parent".into(), Cell::Closed, TEXT(), String::new()),
     });
-    let master = row().key("matrix-row-master").gap(4.0).h(CELL).center_y().child(row().w(NAME_W).gap(8.0).center_y().pl(4.0).child(kit::dot(TEXT(), 7.0)).child(text("Master").font(NAME).color(TEXT()))).children(master.collect::<Vec<_>>());
+    let master = row().key("matrix-row-master").gap(GAP).h(CELL).center_y().child(row().w(NAME_W).gap(8.0).center_y().pl(4.0).child(kit::dot(TEXT(), 7.0)).child(text("Master").font(NAME).color(TEXT()))).children(master.collect::<Vec<_>>());
     let grid = col().gap(2.0).child(top).children(rows.collect::<Vec<_>>()).child(master);
     col()
         .key("matrix")

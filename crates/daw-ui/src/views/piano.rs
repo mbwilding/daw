@@ -274,7 +274,8 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
         Phase::Down => {
             let list = item.notes().unwrap_or(&[]).to_vec();
             let (x, y) = (d.start_x, d.start_y);
-            let shift = tx.mods().shift;
+            let mods = tx.mods();
+            let shift = mods.shift || mods.cmd;
             if crate::kit::double(d.clicks) && !shift {
                 if let Some((index, _)) = hit(&f, &list, x, y)
                     && s.piano.added.take() != Some(list[index])
@@ -287,14 +288,8 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             s.piano.added = None;
             let drag = match hit(&f, &list, x, y) {
                 Some((index, edge)) => {
-                    if shift {
-                        if let Some(k) = s.piano.selected.iter().position(|&i| i == index) {
-                            s.piano.selected.remove(k);
-                            return;
-                        }
-                        s.piano.selected.push(index);
-                    } else if !s.piano.selected.contains(&index) {
-                        s.piano.selected = vec![index];
+                    if !pick_note(&mut s.piano.selected, &list, index, mods) {
+                        return;
                     }
                     let mode = if edge { NoteMode::Resize } else { NoteMode::Move };
                     NoteDrag { item: r, lead: index, group: s.piano.selected.clone(), mode, original: list.clone(), notes: list, sounding: Vec::new(), label: if edge { "Resize notes" } else { "Move notes" } }
@@ -408,17 +403,52 @@ fn finish(s: &mut State, cancelled: bool) {
     store(s, drag.item, drag.label, drag.notes, selected);
 }
 
-fn delete_at(s: &mut State, x: f32, y: f32, size: [f32; 2], roll: Roll) {
-    let Some((r, item)) = target(s) else { return };
-    let f = frame_in(s, item, size, roll);
+/// A right click in the notes: the note under it is selected, unless it already is, and the
+/// notes menu opens.
+fn note_menu_at(s: &mut State, at: rune_ui::PointerEvent, roll: Roll, tx: &mut Tx) {
+    let Some((_, item)) = target(s) else { return };
+    let f = frame_in(s, item, [at.w, at.h], roll);
     let notes = item.notes().unwrap_or(&[]);
-    let Some((index, _)) = hit(&f, notes, x, y) else { return };
-    let mut doomed = marks(&s.piano.selected, notes.len());
-    if !doomed[index] {
-        doomed = marks(&[index], notes.len());
+    if let Some((index, _)) = hit(&f, notes, at.x, at.y)
+        && !s.piano.selected.contains(&index)
+    {
+        s.piano.selected = vec![index];
     }
-    let kept = notes.iter().zip(doomed).filter(|(_, gone)| !gone).map(|(n, _)| *n).collect();
-    store(s, r, "Delete notes", kept, Vec::new());
+    super::menus::notes_context(s, at.window(), tx);
+}
+
+/// A click on note `index` with `m` held, as tracks take one: Ctrl adds it or takes it away,
+/// Shift takes every note between it and the last one clicked, in time and pitch, and Ctrl
+/// Shift adds those. Returns false when it took the note away, so nothing drags.
+pub fn pick_note(selected: &mut Vec<usize>, notes: &[Note], index: usize, m: rune_ui::Mods) -> bool {
+    if m.shift
+        && let Some(from) = selected.last().and_then(|&i| notes.get(i))
+    {
+        let to = &notes[index];
+        let (t0, t1) = (from.start.min(to.start), from.start.max(to.start));
+        let (p0, p1) = (from.pitch.min(to.pitch), from.pitch.max(to.pitch));
+        if !m.cmd {
+            selected.clear();
+        }
+        for (i, n) in notes.iter().enumerate() {
+            if n.start >= t0 - 1e-9 && n.start <= t1 + 1e-9 && (p0..=p1).contains(&n.pitch) && i != index && !selected.contains(&i) {
+                selected.push(i);
+            }
+        }
+        selected.retain(|&i| i != index);
+        selected.push(index);
+        return true;
+    }
+    if m.cmd {
+        if let Some(k) = selected.iter().position(|&i| i == index) {
+            selected.remove(k);
+            return false;
+        }
+        selected.push(index);
+    } else if !selected.contains(&index) {
+        *selected = vec![index];
+    }
+    true
 }
 
 /// Which of `count` notes are among `selected`, to look up by index.
@@ -465,7 +495,7 @@ impl State {
         });
     }
 
-    fn transpose_notes(&mut self, semitones: i32) {
+    pub fn transpose_notes(&mut self, semitones: i32) {
         let key = self.project.key.filter(|_| self.project.key_snap);
         self.edit_notes("Transpose", |n, w, _| daw_midi::transpose(n, w, semitones, key));
     }
@@ -483,7 +513,11 @@ impl State {
         });
     }
 
-    fn delete_notes(&mut self) {
+    pub fn select_all_notes(&mut self) {
+        self.piano.selected = (0..target(self).and_then(|(_, i)| i.notes()).map_or(0, |n| n.len())).collect();
+    }
+
+    pub fn delete_notes(&mut self) {
         let Some((r, item)) = target(self) else { return };
         let notes = item.notes().unwrap_or(&[]);
         let doomed = marks(&self.piano.selected, notes.len());
@@ -512,7 +546,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
         Key::Right if any && !m.cmd => s.nudge_notes(1.0),
         Key::Escape if any => s.piano.selected.clear(),
         Key::Text(t) if t.eq_ignore_ascii_case("q") && !m.cmd && !m.ctrl => s.quantise_notes(),
-        _ if e.is_command('a') => s.piano.selected = (0..target(s).and_then(|(_, i)| i.notes()).map_or(0, |n| n.len())).collect(),
+        _ if e.is_command('a') => s.select_all_notes(),
         _ => return false,
     }
     true
@@ -1023,7 +1057,7 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
     let what = if selected > 0 { format!("{selected} of {count} selected") } else { format!("{count} notes") };
     let pooled = if item.pool().is_some() { " · pooled" } else { "" };
     row()
-        .h(30.0)
+        .h(44.0)
         .px(14.0)
         .gap(10.0)
         .center_y()
@@ -1072,7 +1106,7 @@ pub fn view(s: &State) -> El {
         .cursor(drag_cursor(s, r).or(s.hovered("piano-grid")).unwrap_or(Cursor::Crosshair))
         .child(roll_canvas(s, "piano-roll".into(), r, item, shown, selected, color, [w, h], Roll::Dock))
         .on_drag(grid_drag)
-        .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, _| delete_at(s, at.x, at.y, [at.w, at.h], Roll::Dock))
+        .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| note_menu_at(s, at, Roll::Dock, tx))
         .on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e));
     let grid = crate::cursor::hover(grid, "piano-grid", |s, p| target(s).map_or(Cursor::Default, |(r, item)| note_cursor(s, r, item, p, Roll::Dock)));
     let lane = row()
@@ -1148,9 +1182,9 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
             }
             grid_drag_in(s, d, tx, Roll::Inline);
         })
-        .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| {
+        .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| {
             s.item = Some(r);
-            delete_at(s, at.x, at.y, [at.w, at.h], Roll::Inline);
+            note_menu_at(s, at, Roll::Inline, tx);
         })
         .on_wheel(|s: &mut State, e: WheelEvent, _| {
             let rows = if e.dy.abs() >= INLINE_ROW { (e.dy / INLINE_ROW).round() as i32 } else { e.dy.signum() as i32 };

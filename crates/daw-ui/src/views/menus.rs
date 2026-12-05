@@ -150,6 +150,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .submenu_enabled("Item timebase", item_timebase_menu(s), s.item.is_some())
             .separator()
             .item(keyed(s, item("edit-inline", "Edit MIDI notes in place")).checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
+            .submenu_enabled("MIDI notes", notes_menu(s), crate::views::piano::target(s).is_some())
             .separator()
             .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio_item))
             .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
@@ -199,6 +200,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("track-new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item" }).enabled(has))
             .separator()
             .item(keyed(s, item("track-add", "New track")))
+            .item(item("track-duplicate", "Duplicate").enabled(has))
             .item(item("rename", "Rename").enabled(has))
             .item(item("automation", "Show automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
             .submenu_enabled(
@@ -411,8 +413,19 @@ pub enum Cmd {
     /// Move to the marker at this place in the list.
     GotoMarker(usize),
     DeleteSelected,
-    /// Duplicate the selected item, pooled or not.
+    /// Duplicate the selected item, pooled or not; with no item selected, the selected tracks.
     DuplicateItem(bool),
+    /// Duplicate the selected tracks.
+    DuplicateTracks,
+    /// Delete the selected MIDI notes.
+    NotesDelete,
+    /// Quantise the selected MIDI notes, or every note when none are.
+    NotesQuantise,
+    NotesLegato,
+    /// Move the selected notes by this many semitones, in key when key snap is on.
+    NotesTranspose(i32),
+    NotesSelectAll,
+    NotesSelectNone,
     Script(String),
     Ambient,
     /// Let the effect editor fill the screen, or bring it back.
@@ -602,6 +615,16 @@ impl Cmd {
             "delete-selected" => Cmd::DeleteSelected,
             "item-duplicate" => Cmd::DuplicateItem(false),
             "item-duplicate-pooled" => Cmd::DuplicateItem(true),
+            "track-duplicate" => Cmd::DuplicateTracks,
+            "notes-delete" => Cmd::NotesDelete,
+            "notes-quantise" => Cmd::NotesQuantise,
+            "notes-legato" => Cmd::NotesLegato,
+            "notes-up" => Cmd::NotesTranspose(1),
+            "notes-down" => Cmd::NotesTranspose(-1),
+            "notes-octave-up" => Cmd::NotesTranspose(12),
+            "notes-octave-down" => Cmd::NotesTranspose(-12),
+            "notes-select-all" => Cmd::NotesSelectAll,
+            "notes-select-none" => Cmd::NotesSelectNone,
             "script-new" => Cmd::ScriptNew,
             "script-panel-new" => Cmd::ScriptPanelNew,
             "script-folder" => Cmd::ScriptFolder,
@@ -920,11 +943,17 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 }
             }
         }
-        Cmd::DuplicateItem(pooled) => {
-            if let Some(r) = s.item {
-                s.duplicate_item(r, pooled);
-            }
-        }
+        Cmd::DuplicateItem(pooled) => match s.item {
+            Some(r) => s.duplicate_item(r, pooled),
+            None => s.duplicate_tracks(),
+        },
+        Cmd::DuplicateTracks => s.duplicate_tracks(),
+        Cmd::NotesDelete => s.delete_notes(),
+        Cmd::NotesQuantise => s.quantise_notes(),
+        Cmd::NotesLegato => s.legato_notes(),
+        Cmd::NotesTranspose(by) => s.transpose_notes(by),
+        Cmd::NotesSelectAll => s.select_all_notes(),
+        Cmd::NotesSelectNone => s.piano.selected.clear(),
         Cmd::Script(name) => {
             for step in s.run_script(&name) {
                 if let Some(c) = Cmd::parse(&step).filter(|c| !matches!(c, Cmd::Script(_) | Cmd::Macro(_))) {
@@ -1213,6 +1242,31 @@ pub fn item_timebase_menu(s: &State) -> PopupMenu {
         std::iter::once(("item-timebase-track".to_string(), format!("Track or project default ({})", track.label()))).chain(Timebase::ALL.map(|t| (format!("item-timebase-{}", t.key()), t.label().to_string()))),
         &item.and_then(|i| i.timebase).map_or("item-timebase-track".to_string(), |t| format!("item-timebase-{}", t.key())),
     )
+}
+
+/// What can be done to the selected notes, or every note when none are.
+pub fn notes_menu(s: &State) -> PopupMenu {
+    let any = !s.piano.selected.is_empty();
+    PopupMenu::new()
+        .item(item("notes-delete", "Delete").enabled(any))
+        .item(item("notes-quantise", "Quantise"))
+        .item(item("notes-legato", "Legato"))
+        .separator()
+        .item(item("notes-up", "Up a semitone"))
+        .item(item("notes-down", "Down a semitone"))
+        .item(item("notes-octave-up", "Up an octave"))
+        .item(item("notes-octave-down", "Down an octave"))
+        .separator()
+        .item(item("notes-select-all", "Select all"))
+        .item(item("notes-select-none", "Select none").enabled(any))
+}
+
+pub fn notes_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
+    tx.popup_menu(notes_menu(s), at, |s: &mut State, picked, tx| {
+        if let Some(id) = picked {
+            pick(s, id, tx);
+        }
+    });
 }
 
 pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {

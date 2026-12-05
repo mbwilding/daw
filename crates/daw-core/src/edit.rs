@@ -1,5 +1,5 @@
 use crate::mix::{clamp_db, clamp_pan};
-use crate::project::{FxSlot, Input, Item, ItemId, Marker, Output, Project, Rgb, Source, Track, TrackId};
+use crate::project::{FxSlot, Input, Item, ItemId, Marker, Output, Project, Rgb, SendId, Source, Track, TrackId};
 use crate::tempo::{MAX_BPM, MIN_BPM};
 
 /// A change to the project, undone as one step.
@@ -575,6 +575,39 @@ impl Edit {
         let at = t.items.iter().position(|i| i.position > original.position).unwrap_or(t.items.len());
         edits.push(Edit::InsertItem { track, index: at, item: Box::new(copy) });
         Some(Edit::Batch(edits))
+    }
+
+    /// Copy tracks `ids` to right after the last of them, as Reaper's Duplicate tracks: each
+    /// copy keeps its items, effects and sends, and a copy whose folder was copied too goes in
+    /// that folder's copy. Returns the edit and the copies' ids, in order.
+    pub fn duplicate_tracks(p: &Project, ids: &[TrackId]) -> Option<(Edit, Vec<TrackId>)> {
+        let picked: Vec<&Track> = p.tracks.iter().filter(|t| ids.contains(&t.id)).collect();
+        let last = p.index_of(picked.last()?.id)?;
+        let mut next = p.next_id;
+        let mut fresh = || {
+            next += 1;
+            next - 1
+        };
+        let new_ids: Vec<TrackId> = picked.iter().map(|_| TrackId(fresh())).collect();
+        let mut edits = Vec::with_capacity(picked.len());
+        for (k, t) in picked.iter().enumerate() {
+            let mut copy = (*t).clone();
+            copy.id = new_ids[k];
+            copy.parent = t.parent.map(|up| picked.iter().position(|u| u.id == up).map_or(up, |j| new_ids[j]));
+            for i in &mut copy.items {
+                i.id = ItemId(fresh());
+                for take in &mut i.takes {
+                    if let Source::Midi { pool, .. } = &mut take.source {
+                        *pool = None;
+                    }
+                }
+            }
+            for s in &mut copy.sends {
+                s.id = SendId(0);
+            }
+            edits.push(Edit::InsertTrack { index: last + 1 + k, track: Box::new(copy) });
+        }
+        Some((Edit::Batch(edits), new_ids))
     }
 
     /// Make `take` play for the part of item `index` between `a` and `b`, splitting it there;

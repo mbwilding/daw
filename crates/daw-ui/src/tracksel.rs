@@ -332,6 +332,55 @@ mod tests {
     }
 
     #[test]
+    fn clicking_headers_with_ctrl_and_shift_selects_as_reaper_does() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let mut rt = crate::cursor::window(s);
+        let click = |rt: &mut rune_ui::Runtime<State>, k: usize, mods: Mods, t: f64| {
+            rt.physical_input(rune_ui::PhysicalInput::Modifiers(mods));
+            let r = crate::cursor::rect(rt, &format!("{}-{}", if t > 3.0 { "strip" } else { "row" }, ids[k].0));
+            let (x, y) = (r[0] + 60.0, r[1] + 8.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(t);
+            rt.state.selected_tracks()
+        };
+        let ctrl = Mods { cmd: true, ctrl: true, ..Mods::default() };
+        assert_eq!(click(&mut rt, 0, Mods::default(), 0.1), [ids[0]]);
+        assert_eq!(click(&mut rt, 2, ctrl, 0.6), [ids[0], ids[2]], "Ctrl adds");
+        assert_eq!(click(&mut rt, 0, ctrl, 1.2), [ids[2]], "Ctrl takes away");
+        assert_eq!(click(&mut rt, 0, Mods { shift: true, ..Mods::default() }, 1.8), ids[..3], "Shift takes the run");
+        assert_eq!(click(&mut rt, 3, Mods::default(), 2.4), [ids[3]]);
+        assert_eq!(click(&mut rt, 1, Mods::default(), 3.1), [ids[1]], "and in the mixer");
+        assert_eq!(click(&mut rt, 3, ctrl, 3.7), [ids[1], ids[3]]);
+        assert_eq!(click(&mut rt, 1, ctrl, 4.3), [ids[3]]);
+        assert_eq!(click(&mut rt, 0, Mods { shift: true, ..Mods::default() }, 4.9), ids);
+    }
+
+    #[test]
+    fn ctrl_d_with_no_item_duplicates_the_selected_tracks_after_the_last() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        s.item = None;
+        s.select_tracks(&[ids[0], ids[1]]);
+        let names: Vec<String> = s.project.tracks.iter().map(|t| t.name.clone()).collect();
+        let items = s.project.tracks[0].items.len();
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::DuplicateItem(false));
+        let now: Vec<&str> = s.project.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(now, [&names[0], &names[1], &names[0], &names[1], &names[2], &names[3]]);
+        let copies = [s.project.tracks[2].id, s.project.tracks[3].id];
+        assert!(copies.iter().all(|c| !ids.contains(c)));
+        assert_eq!(s.selected_tracks(), copies, "the copies are selected");
+        assert_eq!(s.project.tracks[2].items.len(), items);
+        let all: std::collections::HashSet<u64> = s.project.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id.0)).collect();
+        assert_eq!(all.len(), s.project.tracks.iter().map(|t| t.items.len()).sum::<usize>(), "every item has an id of its own");
+        s.undo();
+        assert_eq!(s.project.tracks.len(), 4, "one step");
+    }
+
+    #[test]
     fn modifiers_on_solo_pick_plain_exclusive_and_defeat() {
         let mut s = State::new();
         crate::demo::items(&mut s);
