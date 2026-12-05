@@ -1247,7 +1247,8 @@ impl State {
             return;
         }
         let index = self.project.track(id).map_or(0, |t| t.items.len());
-        self.edit("New MIDI item", daw_core::Edit::InsertItem { track: id, index, item: Box::new(Item::midi(at, length, Vec::new())) });
+        let gap = (id, None, daw_core::ripple::Gap::Shift { at, by: length });
+        self.ripple_edit("New MIDI item", daw_core::Edit::InsertItem { track: id, index, item: Box::new(Item::midi(at, length, Vec::new())) }, &[gap], &[]);
         self.selected = Some(id);
         self.item = Some(ItemRef { track: id, index });
         self.show_dock(Dock::Midi);

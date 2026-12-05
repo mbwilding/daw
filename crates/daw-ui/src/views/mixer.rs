@@ -963,6 +963,9 @@ fn ghost(s: &State, at: &[(TrackId, usize, usize)], x0: f32, y0: f32, bottom: f3
     )
 }
 
+/// The widest gap a track's spacer leaves before its strip.
+const MAX_MIXER_SPACER: f32 = 40.0;
+
 /// The track strips and the master, as the screen and the dock both lay them out. Only the
 /// strips in view are built, so a big session's mixer costs what a small one's does.
 fn strips(s: &State, g: Geo, at: std::rc::Rc<[(TrackId, usize, usize)]>) -> Vec<El> {
@@ -976,7 +979,12 @@ fn strips(s: &State, g: Geo, at: std::rc::Rc<[(TrackId, usize, usize)]>) -> Vec<
             match s.project.tracks.get(k).filter(|t| t.id == id).or_else(|| s.project.track(id)) {
                 Some(t) => {
                     let m = s.lives.track(t.id);
-                    super::hide(s, strip(s, track_spec(t, &m, t.id.0.to_string(), subtitle(s, t), index), g.w, g), t.id, g.from)
+                    let card = strip(s, track_spec(t, &m, t.id.0.to_string(), subtitle(s, t), index), g.w, g);
+                    let card = match t.spacer {
+                        Some(h) => row().items_stretch().child(el().key(g.key(&format!("mixer-spacer-{}", t.id.0))).w(h.min(MAX_MIXER_SPACER))).child(card),
+                        None => card,
+                    };
+                    super::hide(s, card, t.id, g.from)
                 }
                 None => el(),
             }

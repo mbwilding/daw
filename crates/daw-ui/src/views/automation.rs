@@ -40,6 +40,7 @@ fn plain_name(target: Target) -> Option<&'static str> {
         Target::Pan => "Pan",
         Target::Width => "Width",
         Target::Mute => "Mute",
+        Target::PlayRate => "Playrate",
         _ => return None,
     })
 }
@@ -77,7 +78,7 @@ impl State {
 
     pub fn auto_name(&self, t: &Track, target: Target) -> String {
         match target {
-            Target::Volume | Target::Pan | Target::Width | Target::Mute => plain_name(target).unwrap_or_default().into(),
+            Target::Volume | Target::Pan | Target::Width | Target::Mute | Target::PlayRate => plain_name(target).unwrap_or_default().into(),
             Target::Param { fx, param } => self.param_info(t, fx, param).map_or_else(|| format!("Parameter {param}"), |p| format!("{}: {}", p.fx, p.name)),
             Target::SendVolume { send } => format!("{}: Volume", self.send_name(t, send)),
             Target::SendPan { send } => format!("{}: Pan", self.send_name(t, send)),
@@ -115,6 +116,7 @@ impl State {
             return match target {
                 Target::Volume => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, m.volume_db as f64),
                 Target::Pan => spec(-1.0, 1.0, m.pan as f64),
+                Target::PlayRate => spec(daw_core::automation::RATE_MIN, daw_core::automation::RATE_MAX, self.play_rate as f64),
                 _ => spec(0.0, 1.0, if m.mute { 1.0 } else { 0.0 }),
             };
         }
@@ -131,6 +133,7 @@ impl State {
             Target::SendVolume { send } => spec(daw_core::automation::VOLUME_MIN, daw_core::mix::MAX_DB as f64, t.send(send).map_or(0.0, |s| s.level_db as f64)),
             Target::SendPan { send } => spec(-1.0, 1.0, t.send(send).map_or(0.0, |s| s.pan as f64)),
             Target::SendMute { send } => spec(0.0, 1.0, if t.send(send).is_some_and(|s| s.mute) { 1.0 } else { 0.0 }),
+            Target::PlayRate => spec(daw_core::automation::RATE_MIN, daw_core::automation::RATE_MAX, 1.0),
         }
     }
 
@@ -186,6 +189,7 @@ impl State {
             Some(Target::Pan | Target::SendPan { .. }) => format!("{} {:.0}", if v < 0.0 { "L" } else { "R" }, v.abs() * 100.0),
             Some(Target::Mute | Target::SendMute { .. }) => if v >= 0.5 { "Muted" } else { "On" }.into(),
             Some(Target::Width) => format!("{:.0}%", v * 100.0),
+            Some(Target::PlayRate) => format!("{v:.2}x"),
             Some(Target::Param { fx, param }) => {
                 let track = id.and_then(|id| self.project.track(id));
                 if let Some(k) = track.and_then(|t| t.fx.iter().find(|s| s.id == fx)).and_then(|s| super::amp::capture_knob(s, param as usize)) {
@@ -218,6 +222,25 @@ impl State {
         }
     }
 
+    /// Give the master a play rate lane starting at the transport's rate, shown under it, or
+    /// take the lane away.
+    pub fn toggle_rate_lane(&mut self) {
+        let mut lanes = self.project.master.automation.clone();
+        if let Some(k) = lanes.iter().position(|l| l.target == Target::PlayRate) {
+            lanes.remove(k);
+            return self.set_automation(None, lanes);
+        }
+        let mut lane = Lane::new(Target::PlayRate);
+        lane.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, self.play_rate as f64)]);
+        lanes.push(lane);
+        let mut steps = vec![Edit::MasterAutomation { lanes }];
+        if !self.project.master.show_automation {
+            steps.push(Edit::MasterShowAutomation { on: true });
+        }
+        self.settings.show_master = true;
+        self.edit("Playrate envelope", Edit::Batch(steps));
+    }
+
     pub fn toggle_automation(&mut self, id: impl Into<Owner>) {
         let id = id.into();
         if id.is_some_and(|id| self.project.track(id).is_none()) {
@@ -237,12 +260,12 @@ impl State {
 }
 
 /// The targets every owner's add menu starts with, those `lanes` has ticked: the master's
-/// leave out width.
+/// leave out width and add the play rate.
 fn plain_menu(lanes: &[Lane], master: bool) -> PopupMenu {
     let has = |target| lanes.iter().any(|l| l.target == target);
-    [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Width, "auto-width", "Width"), (Target::Mute, "auto-mute", "Mute")]
+    [(Target::Volume, "auto-volume", "Volume"), (Target::Pan, "auto-pan", "Pan"), (Target::Width, "auto-width", "Width"), (Target::Mute, "auto-mute", "Mute"), (Target::PlayRate, "auto-playrate", "Playrate")]
         .into_iter()
-        .filter(|(target, ..)| !(master && *target == Target::Width))
+        .filter(|(target, ..)| if master { *target != Target::Width } else { *target != Target::PlayRate })
         .fold(PopupMenu::new(), |m, (target, id, name)| m.item(PopupItem::new(id, name).checked(has(target))))
 }
 
@@ -288,6 +311,7 @@ fn parse_pick(picked: &str) -> Option<Target> {
         "pan" => Target::Pan,
         "width" => Target::Width,
         "mute" => Target::Mute,
+        "playrate" => Target::PlayRate,
         rest if rest.starts_with("send-") => {
             let (id, what) = rest[5..].split_once('-')?;
             let send = daw_core::SendId(id.parse().ok()?);

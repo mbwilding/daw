@@ -27,6 +27,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("add-region", &["shift+r"]),
     ("audio-settings", &["mod+comma"]),
     ("snap", &["g"]),
+    ("ripple-cycle", &["alt+p"]),
     ("loop", &["l"]),
     ("record", &["r"]),
     ("metronome", &["ctrl+shift+m"]),

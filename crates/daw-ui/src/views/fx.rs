@@ -575,7 +575,7 @@ mod tests {
         t.midi_out = Some(daw_core::MidiOut { port: format!("{}999", daw_core::rpp::PORT_BY_INDEX), channel: 0 });
         p.tracks.push(t);
         let spec = daw_core::render::RenderSpec { mono: true, ..Default::default() };
-        p.opened = Some(Box::new(daw_core::project::Opened { zoom: Some(100.0), scroll: Some(4.0), cursor: Some(3.0), grid: Some((8, Some(true))), render: Some(spec.clone()) }));
+        p.opened = Some(Box::new(daw_core::project::Opened { zoom: Some(100.0), scroll: Some(4.0), cursor: Some(3.0), rate: None, grid: Some((8, Some(true))), render: Some(spec.clone()) }));
         let mut s = State::new();
         s.replace_project(p, None);
         assert!(s.project.opened.is_none());

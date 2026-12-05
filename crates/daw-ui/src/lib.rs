@@ -38,6 +38,8 @@ pub mod pictures;
 pub mod plugins;
 mod presets;
 mod razor;
+mod ripple;
+mod spacers;
 mod recording;
 mod timeline;
 mod tracksel;

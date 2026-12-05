@@ -56,7 +56,30 @@ fn transport(s: &State) -> El {
         .child(icon_button("play", if playing { icon::PAUSE } else { icon::PLAY }, [52.0, 40.0], playing.then_some(CYAN()), if playing { "Pause" } else { "Play" }).on_press(|s: &mut State| s.play_pause()))
         .child(icon_button("record", icon::RECORD, [40.0, 40.0], s.is_recording().then_some(REC()), if s.is_recording() { "Stop recording (R)" } else { "Record (R)" }).on_press(|s: &mut State| s.toggle_record()))
         .child(icon_button("loop", icon::LOOP, [40.0, 40.0], s.project.looping.then_some(AMBER()), "Loop").on_press(|s: &mut State| s.toggle_loop()))
+        .child(ripple_button(s))
         .child(icon_button("metronome", icon::METRONOME, [40.0, 40.0], s.project.metronome.then_some(VIOLET()), "Metronome").help("Metronome: right click for its sound").on_press(|s: &mut State| s.toggle_metronome()).on_secondary_press(|s: &mut State, _, _| s.metronome_open = !s.metronome_open))
+}
+
+/// Ripple editing, as REAPER's toolbar button: click to step off, per track and all tracks
+/// (Alt+P), right click for what it moves.
+fn ripple_button(s: &State) -> El {
+    use daw_core::ripple::Mode;
+    let mode = s.project.ripple.mode;
+    let (face, tint) = match mode {
+        Mode::Off => (icon::RIPPLE_ONE, None),
+        Mode::PerTrack => (icon::RIPPLE_ONE, Some(TEAL())),
+        Mode::AllTracks => (icon::RIPPLE_ALL, Some(TEAL())),
+    };
+    icon_button("ripple", face, [40.0, 40.0], tint, mode.label())
+        .help(format!("{}: click to change (Alt+P), right click for options", mode.label()))
+        .on_press(|s: &mut State| s.set_ripple(None))
+        .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
+            tx.popup_menu(menus::ripple_menu(s), at, |s: &mut State, picked, tx| {
+                if let Some(id) = picked {
+                    menus::pick(s, id, tx);
+                }
+            });
+        })
 }
 
 fn time(s: &State) -> El {
@@ -99,15 +122,26 @@ fn time(s: &State) -> El {
 /// The play rate, as Reaper's: drag it, double click for 1.0, right click to keep the pitch or not.
 fn rate(s: &State) -> El {
     let r = s.play_rate;
-    let off = (r - 1.0).abs() > 1e-3;
+    let lane = s.project.rate_lane().is_some();
+    let shown = if lane { s.rate_at(s.cursor) as f32 } else { r };
+    let off = (shown - 1.0).abs() > 1e-3;
+    let keep = s.project.preserve_pitch;
     let face = col()
         .gap(4.0)
         .w(46.0)
-        .child(text(format!("{r:.2}x")).font(MONO_MID).color(if off { AMBER_TEXT() } else { TEXT() }))
-        .child(text(if s.keep_pitch { "RATE" } else { "TAPE" }).font(TINY).color(FAINT()));
+        .child(text(format!("{shown:.2}x")).font(MONO_MID).color(if lane { VIOLET() } else if off { AMBER_TEXT() } else { TEXT() }))
+        .child(text(match (lane, keep) {
+            (true, _) => "LANE",
+            (false, true) => "RATE",
+            (false, false) => "TAPE",
+        }).font(TINY).color(FAINT()));
     kit::drag_number("play-rate", r as f64, kit::NumberRange { per_point: 0.01, min: daw_engine::MIN_RATE as f64, max: daw_engine::MAX_RATE as f64, reset: 1.0 }, face, "Play rate", |s: &mut State, v, _| s.set_play_rate(v as f32))
-        .help(if s.keep_pitch { "Play rate: drag, double click for 1.0, right click to let the pitch follow" } else { "Play rate: drag, double click for 1.0, right click to keep the pitch" })
-        .on_secondary_press(|s: &mut State, _, _| s.keep_pitch = !s.keep_pitch)
+        .help(match (lane, keep) {
+            (true, _) => "Play rate: the master's play rate lane sets it while it plays; right click to keep the pitch or not",
+            (false, true) => "Play rate: drag, double click for 1.0, right click to let the pitch follow",
+            (false, false) => "Play rate: drag, double click for 1.0, right click to keep the pitch",
+        })
+        .on_secondary_press(|s: &mut State, _, _| s.toggle_preserve_pitch())
 }
 
 /// Roughly how wide text in the toolbar's faces is.
@@ -118,7 +152,7 @@ fn text_w(t: &str, per: f32) -> f32 {
 /// What fits beside the transport: the menus in full, and the device's name in the status.
 fn fits(s: &State, width: f32) -> (bool, bool) {
     let name = text_w(&format!("{} •", s.project.name), 8.0).min(200.0) + 110.0;
-    let fixed = 32.0 + 12.0 * 7.0 + name + 740.0 + if s.collab.is_some() { 80.0 } else { 0.0 };
+    let fixed = 32.0 + 12.0 * 7.0 + name + 786.0 + if s.collab.is_some() { 80.0 } else { 0.0 };
     let menus: f32 = menus::MENUS.iter().map(|m| text_w(m, 7.4) + 14.0).sum();
     let (text, ok) = s.device_summary();
     let summary = text_w(&text, 8.4) + 12.0;

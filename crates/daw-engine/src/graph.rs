@@ -1024,6 +1024,8 @@ pub struct Graph {
     pub master_stage: daw_core::strip::MasterStage,
     /// Lanes moving the master's volume, pan and mute.
     pub master_auto: Vec<daw_core::Lane>,
+    /// The master's play rate lane, which sets how fast the timeline runs while it plays.
+    pub rate: Option<Box<daw_core::Lane>>,
     pub tempo: daw_core::TempoMap,
     pub sample_rate: f64,
     pub metronome: bool,
@@ -1314,7 +1316,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         taps: project.tracks[..count].iter().zip(&pairs).map(|(t, &n)| (!routing.keyed_by(t.id).is_empty()).then(|| vec![[0.0; MAX_BLOCK * 2]; n].into_boxed_slice())).collect(),
         master: project.master.strip().gains_at([], 0.0),
         master_stage: project.master.strip(),
-        master_auto: project.master.automation.iter().filter(|l| !l.off && !l.is_empty()).cloned().collect(),
+        master_auto: project.master.automation.iter().filter(|l| !l.off && !l.is_empty() && l.target != daw_core::Target::PlayRate).cloned().collect(),
+        rate: project.rate_lane().cloned().map(Box::new),
         tempo,
         sample_rate,
         metronome: project.metronome,

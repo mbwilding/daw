@@ -55,7 +55,7 @@ impl RowLayout {
             let fixed = f.lanes.len().max(1);
             let fixed_h = ((base_h(t) - 10.0) / fixed as f32).max(FIXED_H);
             let row_h = base_h(t).max(fixed as f32 * fixed_h + 10.0);
-            return Self { wave_h: fixed_h - 4.0 - 18.0, takes: 0, lane_h: 0.0, row_h, track_h: row_h + super::automation::height(t), fixed, fixed_h };
+            return Self { wave_h: fixed_h - 4.0 - 18.0, takes: 0, lane_h: 0.0, row_h, track_h: spacer_h(t) + row_h + super::automation::height(t), fixed, fixed_h };
         }
         let wave_h = base_h(t) - 10.0 - 18.0;
         let most = t.items.iter().map(|i| i.takes.len()).max().unwrap_or(0);
@@ -65,8 +65,13 @@ impl RowLayout {
         let open = s.piano.inline.is_some_and(|id| t.items.iter().any(|i| i.id == id && i.notes().is_some()));
         let inline_extra = if open { (super::piano::INLINE_BODY_H - wave_h).max(0.0) } else { 0.0 };
         let row_h = base_h(t) + lanes_extra.max(inline_extra);
-        Self { wave_h, takes, lane_h, row_h, track_h: row_h + super::automation::height(t), fixed: 0, fixed_h: 0.0 }
+        Self { wave_h, takes, lane_h, row_h, track_h: spacer_h(t) + row_h + super::automation::height(t), fixed: 0, fixed_h: 0.0 }
     }
+}
+
+/// How tall the gap above a track is, when it has a spacer.
+fn spacer_h(t: &Track) -> f32 {
+    t.spacer.unwrap_or(0.0)
 }
 
 /// The track's own row height, without take lanes or an open piano roll.
@@ -1419,7 +1424,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                     DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
                     DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
                     DragMode::Rate(_) => s.set_item("Stretch marker rate", r, next),
-                    _ => s.set_item("Trim item", r, next),
+                    _ => s.trim_item(r, next),
                 }
             }
         }
@@ -1947,11 +1952,12 @@ fn lane_under(s: &State, id: TrackId, y: f32) -> Option<u16> {
 /// The track `y` points below the top of track `from`'s row lands in, and how far into it.
 fn track_at(s: &State, rows: &[TrackId], from: TrackId, y: f32) -> (TrackId, f32) {
     let hs = heights(s, rows);
+    let gap = |id: TrackId| s.project.track(id).map_or(0.0, spacer_h);
     let Some(i) = rows.iter().position(|&t| t == from) else { return (from, y) };
-    let mut top: f32 = -hs[..i].iter().sum::<f32>();
+    let mut top: f32 = -hs[..i].iter().sum::<f32>() - gap(from);
     for (k, h) in hs.iter().enumerate() {
         if y < top + h || k + 1 == hs.len() {
-            return (rows[k], y - top);
+            return (rows[k], y - top - gap(rows[k]));
         }
         top += h;
     }
@@ -2095,8 +2101,59 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
         .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
     let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
-    let row = if autos.is_empty() { row } else { col().key(format!("track-box-{}", id.0)).w_full().child(row).children(autos) };
+    let row = if autos.is_empty() && t.spacer.is_none() { row } else { col().key(format!("track-box-{}", id.0)).w_full().children(t.spacer.map(|h| spacer(s, t, h))).child(row).children(autos) };
     super::hide(s, row, id, super::DragFrom::Arrange)
+}
+
+/// The visual spacer above a track: drag its lower edge to resize it, double click it for the
+/// default height, right click it to take it away.
+fn spacer(s: &State, t: &Track, h: f32) -> El {
+    let id = t.id;
+    let active = s.spacer_resize.is_some_and(|(r, _)| r == id);
+    let handle = el()
+        .key(format!("spacer-resize-{}", id.0))
+        .absolute(0.0, h - 4.0)
+        .w_full()
+        .h(7.0)
+        .fill(if active { CYAN().alpha(0.5) } else { fg(0.0) })
+        .hover_fill(fg(0.12))
+        .cursor(Cursor::ResizeNs)
+        .role("slider")
+        .label(format!("Spacer above {}: drag to resize", t.name))
+        .on_drag(move |s: &mut State, d: &mut Drag, _| {
+            let Some(was) = s.project.track(id).and_then(|t| t.spacer) else { return };
+            match d.phase {
+                Phase::Down => {
+                    s.spacer_resize = Some((id, was));
+                    s.gesture("Spacer height", Edit::Spacer { id, height: Some(was) }, Gesture::Begin);
+                }
+                Phase::Move => {
+                    let Some((_, from)) = s.spacer_resize else { return };
+                    s.gesture("Spacer height", Edit::Spacer { id, height: Some(from + d.dy) }, Gesture::Update);
+                }
+                Phase::Up => {
+                    s.spacer_resize = None;
+                    s.gesture("Spacer height", Edit::Spacer { id, height: Some(was) }, if d.cancelled() { Gesture::Cancel } else { Gesture::Commit });
+                }
+            }
+        });
+    el().key(format!("spacer-{}", id.0))
+        .w_full()
+        .h(h)
+        .fill(fg(0.015))
+        .role("separator")
+        .label("Track spacer: drag its lower edge to resize, double click for the default height, right click to remove")
+        .on_double_press(move |s: &mut State| s.edit("Spacer height", Edit::Spacer { id, height: Some(daw_core::project::SPACER_H) }))
+        .on_secondary_press(move |_: &mut State, at, tx| {
+            let menu = PopupMenu::new().item(PopupItem::new("remove", "Remove spacer")).item(PopupItem::new("default", "Default height"));
+            tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
+                Some("remove") => s.edit("Remove spacer", Edit::Spacer { id, height: None }),
+                Some("default") => s.edit("Spacer height", Edit::Spacer { id, height: Some(daw_core::project::SPACER_H) }),
+                _ => {}
+            });
+        })
+        .child(el().absolute(0.0, h - 1.0).w_full().h(1.0).fill(fg(0.05)))
+        .child(handle)
 }
 
 /// The strip along a track's bottom edge: drag it to make the track taller or shorter, double

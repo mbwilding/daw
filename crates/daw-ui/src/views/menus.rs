@@ -114,7 +114,7 @@ fn transport_menu(s: &State) -> PopupMenu {
                 .item(keyed(s, item("rate-up", "Faster by a semitone")))
                 .item(keyed(s, item("rate-down", "Slower by a semitone")))
                 .separator()
-                .item(keyed(s, item("keep-pitch", "Preserve pitch when changing play rate")).checked(s.keep_pitch)),
+                .item(keyed(s, item("keep-pitch", "Preserve pitch when changing play rate")).checked(s.project.preserve_pitch)),
         )
 }
 
@@ -245,6 +245,18 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(keyed(s, item("track-add", "New track")))
             .item(item("track-duplicate", "Duplicate").enabled(has))
+            .submenu_enabled(
+                "Visual spacer",
+                PopupMenu::new()
+                    .item(item("spacer-before", "Insert spacer before tracks"))
+                    .item(item("spacer-after", "Insert spacer after tracks"))
+                    .item(item("spacer-both", "Insert spacer before and after tracks"))
+                    .separator()
+                    .item(item("spacer-remove-before", "Remove spacer before tracks").enabled(track.is_some_and(|t| t.spacer.is_some())))
+                    .item(item("spacer-remove-after", "Remove spacer after tracks").enabled(s.spacer_after().is_some()))
+                    .item(item("spacers-clear", "Remove track spacers").enabled(s.project.tracks.iter().any(|t| t.spacer.is_some()))),
+                has,
+            )
             .item(item("rename", "Rename").enabled(has))
             .item(item("automation", "Show automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
             .submenu_enabled(
@@ -330,6 +342,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .submenu("Timebase for regions", anchor_menu(s, "region", s.project.region_timebase))
             .item(item("follow-tempo", "Edit cursor follows the tempo").checked(s.project.follows_tempo()))
             .item(item("auto-crossfade", "Crossfade overlapping items").checked(s.project.auto_crossfade))
+            .submenu("Ripple editing", ripple_menu(s))
             .submenu(
                 "Project sample rate",
                 PopupMenu::picker(
@@ -374,6 +387,16 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
         "Help" => PopupMenu::new().item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
         _ => PopupMenu::new(),
     }
+}
+
+/// Ripple editing's modes and what it moves, for the Options menu and the toolbar button.
+pub fn ripple_menu(s: &State) -> PopupMenu {
+    use daw_core::ripple::Mode;
+    let r = s.project.ripple;
+    let modes = Mode::ALL.into_iter().fold(PopupMenu::new(), |m, mode| m.item(keyed(s, item(&format!("ripple-{}", mode.key()), mode.label())).checked(r.mode == mode)));
+    crate::ripple::Opt::ALL
+        .into_iter()
+        .fold(modes.item(keyed(s, item("ripple-cycle", "Cycle ripple editing mode"))).separator(), |m, o| m.item(item(&format!("ripple-option-{}", o.key()), o.label()).checked(o.get(r))))
 }
 
 /// A fixed lane track's options: masking, where recording goes and what it does.
@@ -577,6 +600,13 @@ pub enum Cmd {
     /// Show the selected track's input effects in the FX tab.
     InputFx,
     AutoCrossfade,
+    /// Ripple editing's mode, or the next one with `None`, as REAPER's Alt+P.
+    Ripple(Option<daw_core::ripple::Mode>),
+    RippleOption(crate::ripple::Opt),
+    /// Add the master's play rate lane, or take it away.
+    PlayRateLane,
+    /// Put in or take out visual spacers around the selected tracks.
+    Spacer(crate::spacers::Spacers),
     /// The rate the project renders at, or the audio device's.
     ProjectRate(Option<u32>),
     Explode,
@@ -842,6 +872,13 @@ impl Cmd {
             "item-take-fx" => Cmd::ItemTakeFx,
             "track-input-fx" => Cmd::InputFx,
             "auto-crossfade" => Cmd::AutoCrossfade,
+            "ripple-cycle" => Cmd::Ripple(None),
+            "ripple-off" => Cmd::Ripple(Some(daw_core::ripple::Mode::Off)),
+            "ripple-per-track" => Cmd::Ripple(Some(daw_core::ripple::Mode::PerTrack)),
+            "ripple-all" => Cmd::Ripple(Some(daw_core::ripple::Mode::AllTracks)),
+            r if r.starts_with("ripple-option-") => Cmd::RippleOption(crate::ripple::Opt::parse(&r[14..])?),
+            "playrate-lane" => Cmd::PlayRateLane,
+            r if r.starts_with("spacer") => Cmd::Spacer(crate::spacers::Spacers::parse(r)?),
             "project-rate-device" => Cmd::ProjectRate(None),
             r if r.starts_with("project-rate-") => Cmd::ProjectRate(Some(r[13..].parse().ok().filter(|r| PROJECT_RATES.contains(r))?)),
             "explode" => Cmd::Explode,
@@ -1110,7 +1147,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::RateReset => s.set_play_rate(1.0),
         Cmd::RateUp => s.set_play_rate(s.play_rate * SEMITONE),
         Cmd::RateDown => s.set_play_rate(s.play_rate / SEMITONE),
-        Cmd::KeepPitch => s.keep_pitch = !s.keep_pitch,
+        Cmd::KeepPitch => s.toggle_preserve_pitch(),
         Cmd::Punch => {
             s.settings.record.punch = !s.settings.record.punch;
             s.save_settings();
@@ -1271,6 +1308,10 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             }
         }
         Cmd::AutoCrossfade => s.edit("Crossfade overlapping items", Edit::AutoCrossfade { on: !s.project.auto_crossfade }),
+        Cmd::Ripple(mode) => s.set_ripple(mode),
+        Cmd::RippleOption(opt) => s.toggle_ripple_option(opt),
+        Cmd::PlayRateLane => s.toggle_rate_lane(),
+        Cmd::Spacer(what) => s.spacers(what),
         Cmd::ProjectRate(rate) => s.edit("Project sample rate", Edit::ProjectRate { rate }),
         Cmd::ItemLane(by) => {
             if let Some(r) = s.item {
@@ -1558,6 +1599,7 @@ fn master_automation(s: &State) -> PopupMenu {
     let modes = daw_core::Mode::ALL.map(|x| (format!("master-auto-mode-{}", x.label().to_lowercase()), x.label().to_string()));
     PopupMenu::new()
         .item(PopupItem::new("master-automation", "Show master automation").checked(m.show_automation && s.settings.show_master))
+        .item(PopupItem::new("playrate-lane", "Playrate envelope").checked(m.automation.iter().any(|l| l.target == daw_core::Target::PlayRate)))
         .submenu("Master automation mode", PopupMenu::picker(modes, &format!("master-auto-mode-{}", m.auto_mode.label().to_lowercase())))
 }
 

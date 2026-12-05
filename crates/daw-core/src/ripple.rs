@@ -211,7 +211,8 @@ pub fn cuts(p: &Project, ids: &[ItemId]) -> Vec<(TrackId, Option<u16>, Gap)> {
 
 /// `base` with the ripple `r` adds to it: what follows each of `changes` on its track (or
 /// every track) moves as the gap says. `placed` are items the edit put where they are, which
-/// stay. Returns `base` alone when ripple is off or there's nothing to move.
+/// stay, as do items it made. Returns `base` alone when ripple is off or there's nothing to
+/// move.
 pub fn ripple(p: &Project, r: &Ripple, base: Edit, changes: &[(TrackId, Option<u16>, Gap)], placed: &[ItemId]) -> Edit {
     if !r.is_on() || changes.is_empty() {
         return base;
@@ -225,6 +226,7 @@ pub fn ripple(p: &Project, r: &Ripple, base: Edit, changes: &[(TrackId, Option<u
         e => vec![e],
     };
     let edited: Vec<TrackId> = changes.iter().map(|c| c.0).collect();
+    let before: std::collections::HashSet<ItemId> = p.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id)).collect();
     let all = r.mode == Mode::AllTracks;
     let everywhere = if all { Gap::merge(changes.iter().map(|c| &c.2)) } else { None };
     for t in &after.tracks {
@@ -240,7 +242,7 @@ pub fn ripple(p: &Project, r: &Ripple, base: Edit, changes: &[(TrackId, Option<u
         let mut items = t.items.clone();
         let mut moved = false;
         for i in &mut items {
-            if placed.contains(&i.id) || i.locked || lane.is_some_and(|l| l != i.lane) {
+            if placed.contains(&i.id) || !before.contains(&i.id) || i.locked || lane.is_some_and(|l| l != i.lane) {
                 continue;
             }
             let to = gap.map(i.position);

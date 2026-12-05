@@ -734,6 +734,26 @@ pub struct Processor {
     rate_carry: f64,
     /// The transport move the stretcher last started from, or `None` while playing at 1.
     varied: Option<u64>,
+    /// Where each output frame of a block reads the timeline, in frames from the block's start.
+    reads: [f64; VARIED_BLOCK + 1],
+    /// Timeline frames the varispeed reads from: the last `HELD` of the block before, then
+    /// this block's.
+    tape: Box<[[f32; 2]; MAX_BLOCK + HELD]>,
+}
+
+/// The most output frames a block at a varied rate makes: the timeline runs up to
+/// `MAX_RATE` times as fast through a block of at most `MAX_BLOCK` frames.
+const VARIED_BLOCK: usize = MAX_BLOCK / MAX_RATE as usize;
+/// Timeline frames the varispeed keeps from one block for the next, to interpolate across.
+const HELD: usize = 4;
+
+/// The value at `t` between `b` and `c`, through `a` before and `d` after: a cubic Hermite
+/// curve, as tape speeding up and slowing down reads between samples.
+fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let c1 = 0.5 * (c - a);
+    let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
+    let c3 = 0.5 * (d - a) + 1.5 * (b - c);
+    ((c3 * t + c2) * t + c1) * t + b
 }
 
 impl Processor {
@@ -789,6 +809,8 @@ impl Processor {
             stretched: [0.0; MAX_BLOCK * 2],
             rate_carry: 0.0,
             varied: None,
+            reads: [0.0; VARIED_BLOCK + 1],
+            tape: Box::new([[0.0; 2]; MAX_BLOCK + HELD]),
         }
     }
 
@@ -828,6 +850,16 @@ impl Processor {
     /// Set how many frames ahead of what's heard the processor is running.
     pub fn set_lead(&mut self, frames: usize) {
         self.lead = frames as i64;
+    }
+
+    /// Where the timeline is, in frames.
+    pub fn position(&self) -> i64 {
+        self.pos
+    }
+
+    /// Frames the stretcher holds back when the play rate keeps the pitch.
+    pub fn stretch_latency(&self) -> usize {
+        self.stretch.input_latency() + self.stretch.output_latency()
     }
 
     /// Whether the transport is rolling, and where the last `process` call started rendering,
@@ -970,13 +1002,14 @@ impl Processor {
             self.power_frames /= 2;
         }
         let rate = f32::from_bits(self.shared.rate.load(Ordering::Relaxed)).clamp(MIN_RATE, MAX_RATE) as f64;
-        let varied = (rate - 1.0).abs() > 1e-4 && (self.playing || self.count_in.is_some()) && self.capture.is_none() && !self.shared.recording.load(Ordering::Relaxed);
+        let enveloped = self.graph.rate.is_some() && self.playing;
+        let varied = ((rate - 1.0).abs() > 1e-4 || enveloped) && (self.playing || self.count_in.is_some()) && self.capture.is_none() && !self.shared.recording.load(Ordering::Relaxed);
         if !varied {
             self.varied = None;
         }
         let mut done = 0;
         while done < frames {
-            let n = if varied { (frames - done).min(MAX_BLOCK / MAX_RATE as usize) } else { (frames - done).min(MAX_BLOCK) };
+            let n = if varied { (frames - done).min(VARIED_BLOCK) } else { (frames - done).min(MAX_BLOCK) };
             if varied {
                 self.varied_block(n, rate);
             } else {
@@ -1027,25 +1060,60 @@ impl Processor {
         self.shared.cycles.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// `n` frames of the project played at `rate`: as many frames of it as the rate takes,
-    /// fitted into `n` by the stretcher, keeping the pitch or letting it follow the speed.
+    /// How fast the timeline runs at frame `at` (fractional): the master's play rate lane
+    /// where it has one, otherwise the transport's `rate`.
+    fn rate_at(&self, at: f64, rate: f64) -> f64 {
+        let Some(lane) = self.graph.rate.as_deref() else { return rate };
+        let (a, b) = self.graph.loop_range;
+        let at = if self.graph.looping && self.pos < b && at >= b as f64 && b > a { a as f64 + (at - b as f64) } else { at };
+        lane.value_at(at / self.graph.sample_rate).map_or(rate, |r| r.clamp(daw_core::automation::RATE_MIN, MAX_RATE as f64))
+    }
+
+    /// `n` frames of the project played at `rate`, or as the master's play rate lane says
+    /// frame by frame: as many frames of the timeline as the rate takes, fitted into `n` by
+    /// the stretcher keeping the pitch, or read as tape speeding up and slowing down.
     fn varied_block(&mut self, n: usize, rate: f64) {
+        let keep = self.shared.keep_pitch.load(Ordering::Relaxed);
         if self.varied != Some(self.jumps) {
             self.stretch.reset();
             self.rate_carry = 0.0;
+            self.tape.fill([0.0; 2]);
             self.varied = Some(self.jumps);
         }
-        self.rate_carry += n as f64 * rate;
-        let m = (self.rate_carry.floor() as usize).min(MAX_BLOCK);
-        self.rate_carry -= m as f64;
+        let start = self.pos as f64;
+        let mut x = self.rate_carry;
+        for i in 0..n {
+            self.reads[i] = x;
+            x += self.rate_at(start + x, rate);
+        }
+        self.reads[n] = x;
+        let m = (x.floor() as usize).min(MAX_BLOCK);
+        self.rate_carry = x - m as f64;
         for d in self.direct.iter_mut() {
             d[..m * 2].fill(0.0);
         }
         self.block(m);
-        let pitch = if self.shared.keep_pitch.load(Ordering::Relaxed) { 1.0 } else { rate as f32 };
-        self.stretch.set_transpose_factor(pitch, None);
-        self.stretch.process(&self.mix[..m * 2], &mut self.stretched[..n * 2]);
-        self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
+        if keep {
+            self.stretch.set_transpose_factor(1.0, None);
+            self.stretch.process(&self.mix[..m * 2], &mut self.stretched[..n * 2]);
+            self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
+        } else {
+            for (k, f) in self.mix[..m * 2].as_chunks::<2>().0.iter().enumerate() {
+                self.tape[HELD + k] = *f;
+            }
+            for i in 0..n {
+                let at = self.reads[i] + (HELD - 3) as f64;
+                let (k, t) = (at.floor() as usize, at.fract() as f32);
+                let tape = &self.tape;
+                let p = |j: usize| tape[(k + j - 1).min(m + HELD - 1)];
+                let (a, b, c, d) = (p(0), p(1), p(2), p(3));
+                for ch in 0..2 {
+                    self.stretched[i * 2 + ch] = hermite(a[ch], b[ch], c[ch], d[ch], t);
+                }
+            }
+            self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
+            self.tape.copy_within(m..m + HELD, 0);
+        }
         for d in self.direct.iter_mut() {
             squeeze(d, m, n);
         }

@@ -1,6 +1,7 @@
 //! Audio files in the project: loading, placing, previewing, and item edits.
 
 use crate::app::State;
+use daw_core::ripple::Gap;
 use daw_core::{Edit, Item, Rgb, Take, TrackId};
 use daw_media::{Status, is_audio, is_image};
 use daw_midi::smf::is_midi;
@@ -298,9 +299,13 @@ impl State {
         let mut on = track.filter(|&id| self.project.track(id).is_some());
         let mut last = None;
         let mut added = 0;
+        let mut gaps = Vec::new();
         for (name, item) in items {
             let (track, index) = match on.take() {
-                Some(id) => (id, self.project.track(id).map_or(0, |t| t.items.len())),
+                Some(id) => {
+                    gaps.push((id, Some(item.lane), Gap::Shift { at: item.position, by: item.length }));
+                    (id, self.project.track(id).map_or(0, |t| t.items.len()))
+                }
                 None => {
                     let mut t = self.project.new_track();
                     t.name = name;
@@ -316,7 +321,7 @@ impl State {
             last = Some(ItemRef { track, index });
         }
         let Some(last) = last else { return };
-        self.edit(label, Edit::Batch(steps));
+        self.ripple_edit(label, Edit::Batch(steps), &gaps, &[]);
         self.selected = Some(last.track);
         self.item = Some(last);
     }
@@ -328,16 +333,18 @@ impl State {
     /// Copy the item to right after itself; a pooled copy of MIDI stays linked to the original.
     pub fn duplicate_item(&mut self, r: ItemRef, pooled: bool) {
         if let Some(edit) = Edit::duplicate(&self.project, r.track, r.index, pooled) {
-            let end = self.item(r).map_or(0.0, |i| i.end());
-            self.edit(if pooled { "Duplicate pooled" } else { "Duplicate item" }, edit);
+            let Some((end, length, lane)) = self.item(r).map(|i| (i.end(), i.length, i.lane)) else { return };
+            self.ripple_edit(if pooled { "Duplicate pooled" } else { "Duplicate item" }, edit, &[(r.track, Some(lane), Gap::Shift { at: end, by: length })], &[]);
             self.item = self.project.track(r.track).and_then(|t| t.items.iter().position(|i| (i.position - end).abs() < 1e-9)).map(|index| ItemRef { track: r.track, index });
         }
     }
 
     pub fn delete_item(&mut self, r: ItemRef) {
         let Some(id) = self.item(r).map(|i| i.id) else { return };
-        if let Some(edit) = Edit::remove_items(&self.project, &self.grouped_items(&[id])) {
-            self.edit("Delete item", edit);
+        let ids = self.grouped_items(&[id]);
+        if let Some(edit) = Edit::remove_items(&self.project, &ids) {
+            let gaps = daw_core::ripple::cuts(&self.project, &ids);
+            self.ripple_edit("Delete item", edit, &gaps, &[]);
             self.item = None;
         }
     }
@@ -608,15 +615,30 @@ impl State {
     /// Replace an item after a trim, keeping it where it is, and make the same change to the
     /// items grouped with it.
     pub fn set_item(&mut self, label: &str, r: ItemRef, item: Item) {
-        let Some(old) = self.item(r).filter(|old| **old != item) else { return };
-        let mut edits = self.mirrored(old, &item);
-        let Some(edit) = Edit::set_item(&self.project, r.track, r.index, item) else { return };
-        if edits.is_empty() {
+        if let Some(edit) = self.item_edit(r, item) {
             self.edit(label, edit);
-        } else {
-            edits.insert(0, edit);
-            self.edit(label, Edit::Batch(edits));
         }
+    }
+
+    fn item_edit(&self, r: ItemRef, item: Item) -> Option<Edit> {
+        let old = self.item(r).filter(|old| **old != item)?;
+        let mut edits = self.mirrored(old, &item);
+        let edit = Edit::set_item(&self.project, r.track, r.index, item)?;
+        if edits.is_empty() {
+            return Some(edit);
+        }
+        edits.insert(0, edit);
+        Some(Edit::Batch(edits))
+    }
+
+    /// `set_item` for a trim: with ripple editing set to follow item edges, what comes after
+    /// the old end moves as far as the end did.
+    pub fn trim_item(&mut self, r: ItemRef, item: Item) {
+        let Some(old) = self.item(r) else { return };
+        let (id, lane, end, by) = (old.id, old.lane, old.end(), item.end() - old.end());
+        let Some(edit) = self.item_edit(r, item) else { return };
+        let gaps = if self.project.ripple.edges && by.abs() > 1e-9 { vec![(r.track, Some(lane), Gap::Shift { at: end, by })] } else { Vec::new() };
+        self.ripple_edit("Trim item", edit, &gaps, &[id]);
     }
 
     /// Put a copy of the item on `to` at `position`, unlinked from any pool.
@@ -629,15 +651,22 @@ impl State {
         }
         let Some(t) = self.project.track(to) else { return };
         let index = t.items.iter().position(|i| i.position > position).unwrap_or(t.items.len());
-        self.edit("Copy item", Edit::InsertItem { track: to, index, item: Box::new(copy) });
+        let gap = (to, Some(copy.lane), Gap::Shift { at: position, by: copy.length });
+        self.ripple_edit("Copy item", Edit::InsertItem { track: to, index, item: Box::new(copy) }, &[gap], &[]);
         self.item = Some(ItemRef { track: to, index });
         self.selected = Some(to);
     }
 
     pub fn move_item(&mut self, r: ItemRef, to: TrackId, position: f64) {
+        let Some((id, lane, from)) = self.item(r).map(|i| (i.id, i.lane, i.position)) else { return };
         if let Some(edit) = Edit::move_item(&self.project, r.track, r.index, to, position) {
             let index = if r.track == to { r.index } else { self.project.track(to).map_or(0, |t| t.items.len()) };
-            self.edit("Move item", edit);
+            let shift = Gap::Shift { at: from, by: position - from };
+            let mut gaps = vec![(r.track, Some(lane), shift.clone())];
+            if to != r.track {
+                gaps.push((to, None, shift));
+            }
+            self.ripple_edit("Move item", edit, &gaps, &[id]);
             self.item = Some(ItemRef { track: to, index });
             self.selected = Some(to);
         }

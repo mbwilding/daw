@@ -308,6 +308,21 @@ impl crate::project::Project {
         }
     }
 
+    /// Seconds it takes to play the timeline from `from` to `to` at the master's play rate.
+    pub fn played_secs(&self, from: f64, to: f64) -> f64 {
+        let Some(lane) = self.rate_lane() else { return (to - from).max(0.0) };
+        const STEP: f64 = 1e-3;
+        let mut t = from;
+        let mut secs = 0.0;
+        while t < to {
+            let dt = STEP.min(to - t);
+            let r = lane.value_at(t + dt / 2.0).unwrap_or(1.0).clamp(RATE_MIN, RATE_MAX);
+            secs += dt / r;
+            t += dt;
+        }
+        secs
+    }
+
     /// The master's play rate lane, when it's on and has something to play.
     pub fn rate_lane(&self) -> Option<&Lane> {
         self.master.automation.iter().find(|l| l.target == Target::PlayRate && !l.off && !l.is_empty())

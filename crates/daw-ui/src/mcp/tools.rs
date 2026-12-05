@@ -324,7 +324,8 @@ pub struct Transport {
     /// own, not shared with collaborators.
     #[serde(default)]
     rate: Option<f32>,
-    /// Whether a play rate other than 1 keeps the pitch.
+    /// Whether a play rate other than 1, the transport's or the master's play rate lane, keeps
+    /// the pitch. Shared with collaborators: renders follow it.
     #[serde(default)]
     keep_pitch: Option<bool>,
 }
@@ -336,8 +337,8 @@ fn transport(s: &mut State, a: Transport, _: &mut Ctx) -> Result<Value, String> 
         }
         s.set_play_rate(r);
     }
-    if let Some(k) = a.keep_pitch {
-        s.keep_pitch = k;
+    if let Some(k) = a.keep_pitch.filter(|&k| k != s.project.preserve_pitch) {
+        s.edit("Preserve pitch", daw_core::Edit::PreservePitch { on: k });
     }
     if let Some((start, end)) = a.loop_range {
         if !(start >= 0.0 && end > start) {
@@ -358,7 +359,7 @@ fn transport(s: &mut State, a: Transport, _: &mut Ctx) -> Result<Value, String> 
         }
         None => {}
     }
-    Ok(json!({ "playing": s.playing, "recording": s.is_recording(), "cursor": s.cursor, "loop": s.project.loop_range, "rate": s.play_rate, "keep_pitch": s.keep_pitch }))
+    Ok(json!({ "playing": s.playing, "recording": s.is_recording(), "cursor": s.cursor, "loop": s.project.loop_range, "rate": s.play_rate, "rate_now": s.rate_at(s.cursor), "keep_pitch": s.project.preserve_pitch }))
 }
 
 #[derive(Deserialize, JsonSchema)]

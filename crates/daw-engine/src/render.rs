@@ -100,8 +100,11 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     for t in &mut project.tracks {
         t.output.pairs.clear();
     }
-    let frames = ((end - start).max(0.0) + tail.max(0.0)) * rate as f64;
+    let enveloped = tracks.is_empty() && project.rate_lane().is_some();
+    let played = if enveloped { project.played_secs(start.max(0.0), end) } else { (end - start).max(0.0) };
+    let frames = (played + tail.max(0.0)) * rate as f64;
     let frames = frames.ceil() as usize;
+    let fastest = project.rate_lane().filter(|_| enveloped).map_or(1.0, |l| l.curve.points.iter().map(|p| p.value).fold(1.0, f64::max).min(daw_core::automation::RATE_MAX));
     let first = (start.max(0.0) * rate as f64).round() as i64;
     let plan = crate::graph::compile(&project, rate as f64, 0, &clips, &mut |_, _| None);
     let regions: Vec<_> = plan.nodes.iter().flat_map(|n| &n.items).collect();
@@ -109,17 +112,24 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     let (mut engine, mut processor) = Engine::offline(&project, rate);
     engine.set_catalog(catalog.clone());
     engine.sync(&project, clips);
+    engine.set_rate(1.0, project.preserve_pitch);
     engine.seek(start.max(0.0));
     engine.play();
     let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t)).collect();
-    let skip = latencies.iter().copied().fold(engine.latency(), usize::max);
+    let stretched = if enveloped && project.preserve_pitch { processor.stretch_latency() } else { 0 };
+    let lead = engine.latency() + stretched;
+    let skip = latencies.iter().copied().fold(lead, usize::max);
     if !tracks.is_empty() {
         processor.capture(tracks.to_vec());
     }
     let mut out = vec![0.0f32; (frames + skip) * 2];
     let chunks = out.len().div_ceil(CHUNK * 2).max(1);
+    let mut at = first;
     for (k, chunk) in out.chunks_mut(CHUNK * 2).enumerate() {
-        let (a, b) = (first + (k * CHUNK) as i64, first + (k * CHUNK + chunk.len() / 2) as i64);
+        if k > 0 {
+            at = processor.position();
+        }
+        let (a, b) = (at, at + ((chunk.len() / 2) as f64 * fastest).ceil() as i64);
         for r in &regions {
             let (x, y) = (a.max(r.start - r.lead()), b.min(r.end));
             if x < y {
@@ -144,7 +154,7 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
             s
         })
         .collect();
-    out.drain(..engine.latency() * 2);
+    out.drain(..lead * 2);
     out.truncate(frames * 2);
     (out, stems)
 }

@@ -282,7 +282,6 @@ pub struct State {
     /// How fast this machine plays the project, as Reaper's play rate, and whether it keeps
     /// the pitch. Each listener's own, so it isn't shared.
     pub play_rate: f32,
-    pub keep_pitch: bool,
     /// Where a dragged effect or instrument would land.
     pub device_hover: Option<views::devices::Target>,
     /// A routing cable being dragged, and the strip it's over: `Some(None)` for the master.
@@ -363,6 +362,8 @@ pub struct State {
     frames_seen: Option<u32>,
     /// The track whose height is being dragged, and its height when the drag began.
     pub track_resize: Option<(TrackId, f32)>,
+    /// The spacer whose height is being dragged, and its height when the drag began.
+    pub spacer_resize: Option<(TrackId, f32)>,
     title: String,
     /// The project's name and whether it was unsaved when the title was made.
     title_of: (String, bool),
@@ -633,7 +634,6 @@ impl State {
             time_drag: None,
             taps: (std::collections::VecDeque::new(), 0),
             play_rate: 1.0,
-            keep_pitch: true,
             device_hover: None,
             route_drag: None,
             route_hover: None,
@@ -697,6 +697,7 @@ impl State {
             lane_seen: 0.0,
             frames_seen: None,
             track_resize: None,
+            spacer_resize: None,
             title: String::new(),
             title_of: Default::default(),
             slots_settled: None,
@@ -1030,6 +1031,18 @@ impl State {
     /// Play at `rate` times the speed, kept to Reaper's range and to hundredths.
     pub fn set_play_rate(&mut self, rate: f32) {
         self.play_rate = ((rate.clamp(daw_engine::MIN_RATE, daw_engine::MAX_RATE) * 100.0).round() / 100.0).clamp(daw_engine::MIN_RATE, daw_engine::MAX_RATE);
+    }
+
+    /// Keep the pitch when the play rate changes, or let it follow as tape does.
+    pub fn toggle_preserve_pitch(&mut self) {
+        let on = !self.project.preserve_pitch;
+        self.edit(if on { "Preserve pitch" } else { "Pitch follows the play rate" }, Edit::PreservePitch { on });
+    }
+
+    /// The play rate heard at `secs`: the master's play rate lane where it has one, otherwise
+    /// the transport's.
+    pub fn rate_at(&self, secs: f64) -> f64 {
+        self.project.rate_lane().and_then(|l| l.value_at(secs)).unwrap_or(self.play_rate as f64)
     }
 
     /// REAPER's tap tempo: the tempo at the edit cursor follows the last few taps, a pause of
@@ -1433,6 +1446,9 @@ impl State {
             let from = self.project.tempo.to_bars(start);
             self.show_bars(from, self.project.tempo.to_bars(start + lane / z) - from);
         }
+        if let Some(r) = o.rate {
+            self.set_play_rate(r as f32);
+        }
         if let Some(c) = o.cursor {
             self.cursor = c;
             if let Some(e) = self.engine.as_mut() {
@@ -1776,7 +1792,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let analysis = engine.analysis().clone();
     engine.watch(watch);
     engine.set_analyser(wanted);
-    engine.set_rate(s.play_rate, s.keep_pitch);
+    engine.set_rate(s.play_rate, s.project.preserve_pitch);
     engine.watch_other(other);
     let (changes, n_changes) = engine.changes();
     let watched = watch.and_then(|(track, slot)| {

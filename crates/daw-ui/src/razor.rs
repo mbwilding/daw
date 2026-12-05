@@ -48,9 +48,11 @@ impl State {
     }
 
     pub fn razor_delete(&mut self) {
-        match razor::delete(&self.project, &self.razor_areas()) {
+        let areas = self.razor_areas();
+        match razor::delete(&self.project, &areas) {
             Some(e) => {
-                self.edit("Delete razor edit contents", e);
+                let gaps: Vec<_> = areas.iter().filter(|a| a.end > a.start).map(|a| (a.track, a.lanes.filter(|l| l.0 == l.1).map(|l| l.0), daw_core::ripple::Gap::Cut(vec![(a.start, a.end)]))).collect();
+                self.ripple_edit("Delete razor edit contents", e, &gaps, &[]);
                 self.razor.clear();
                 self.item = None;
                 self.picked_items.clear();

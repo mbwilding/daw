@@ -58,4 +58,6 @@ pub const EXIT_FULL_SCREEN: Icon = line(&["M9 4v5H4", "M15 4v5h5", "M9 20v-5H4",
 pub const POP_OUT: Icon = line(&["M14 4h6v6", "M20 4l-8 8", "M18 14v5H5V6h5"]);
 pub const DOCK: Icon = line(&["M4 5h16v14H4z", "M4 14h16", "M12 4v7", "M9 8l3 3 3-3"]);
 pub const PANEL_BOTTOM: Icon = line(&["M4 5h16v14H4z", "M4 14h16"]);
+pub const RIPPLE_ONE: Icon = line(&["M3 9h5v6H3z", "M15 9h6v6h-6z", "M13 12H9", "M10.5 10l-1.5 2 1.5 2"]);
+pub const RIPPLE_ALL: Icon = line(&["M3 4h5v6H3z", "M15 4h6v6h-6z", "M3 14h5v6H3z", "M15 14h6v6h-6z", "M13 7H9", "M13 17H9"]);
 pub const WAVE: Icon = line(&["M3 12h2", "M7 8v8", "M11 5v14", "M15 9v6", "M19 11v2"]);

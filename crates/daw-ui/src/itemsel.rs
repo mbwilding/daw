@@ -5,6 +5,7 @@
 
 use crate::app::State;
 use crate::media::ItemRef;
+use daw_core::ripple::Gap;
 use daw_core::{Edit, Item, ItemId, TrackId};
 use rune_ui::Mods;
 
@@ -143,7 +144,20 @@ impl State {
         let moves: Vec<(ItemId, TrackId, f64, i32)> = self.item_moves(secs, rows, list).into_iter().filter_map(|(r, to, at)| Some((self.item(r)?.id, to, at, lanes))).collect();
         let lead = self.item.and_then(|r| self.item(r)).map(|i| i.id);
         if let Some(edit) = Edit::move_items_lanes(&self.project, &moves, copy) {
-            self.edit(if copy { "Copy items" } else { "Move items" }, edit);
+            let mut shifts: Vec<(TrackId, f64, f64)> = Vec::new();
+            for &(id, to, at, _) in &moves {
+                let Some((track, index)) = self.project.find_item(id) else { continue };
+                let Some(i) = self.project.track(track).and_then(|t| t.items.get(index)) else { continue };
+                let shift = if copy { (to, at, i.length) } else { (track, i.position, at - i.position) };
+                match shifts.iter_mut().find(|g| g.0 == shift.0) {
+                    Some(g) if shift.1 < g.1 => *g = shift,
+                    Some(_) => {}
+                    None => shifts.push(shift),
+                }
+            }
+            let gaps: Vec<(TrackId, Option<u16>, Gap)> = shifts.into_iter().map(|(t, at, by)| (t, None, Gap::Shift { at, by })).collect();
+            let placed: Vec<ItemId> = if copy { Vec::new() } else { moves.iter().map(|m| m.0).collect() };
+            self.ripple_edit(if copy { "Copy items" } else { "Move items" }, edit, &gaps, &placed);
             if !copy {
                 self.item = lead.and_then(|id| self.project.find_item(id)).map(|(track, index)| ItemRef { track, index });
             }
@@ -154,7 +168,8 @@ impl State {
         let ids: Vec<ItemId> = self.selected_items().iter().filter_map(|&r| self.item(r).map(|i| i.id)).collect();
         let ids = self.grouped_items(&ids);
         if let Some(edit) = Edit::remove_items(&self.project, &ids) {
-            self.edit(if ids.len() > 1 { "Delete items" } else { "Delete item" }, edit);
+            let gaps = daw_core::ripple::cuts(&self.project, &ids);
+            self.ripple_edit(if ids.len() > 1 { "Delete items" } else { "Delete item" }, edit, &gaps, &[]);
             self.item = None;
             self.picked_items.clear();
         }
@@ -168,7 +183,13 @@ impl State {
         let moves: Vec<(ItemId, TrackId, f64)> = picked.iter().filter_map(|&r| self.item(r).map(|i| (i.id, r.track, i.position + end - start))).collect();
         let before = self.project.next_id;
         if let Some(edit) = Edit::move_items(&self.project, &moves, true) {
-            self.edit("Duplicate items", edit);
+            let mut gaps: Vec<(TrackId, Option<u16>, Gap)> = Vec::new();
+            for &(_, track, _) in &moves {
+                if !gaps.iter().any(|g| g.0 == track) {
+                    gaps.push((track, None, Gap::Shift { at: end, by: end - start }));
+                }
+            }
+            self.ripple_edit("Duplicate items", edit, &gaps, &[]);
             let copies: Vec<ItemId> = self.project.tracks.iter().flat_map(|t| t.items.iter().map(|i| i.id)).filter(|id| id.0 >= before && daw_core::sync::peer_of(id.0) == daw_core::sync::peer_of(before)).collect();
             self.item = copies.last().and_then(|&id| self.project.find_item(id)).map(|(track, index)| ItemRef { track, index });
             self.picked_items = if copies.len() > 1 { copies } else { Vec::new() };

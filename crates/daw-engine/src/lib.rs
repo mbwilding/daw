@@ -998,8 +998,9 @@ impl Engine {
         self.shared.in_channels.load(Ordering::Relaxed) as usize
     }
 
-    /// Play the project `rate` times as fast, keeping its pitch or letting it follow, as
-    /// Reaper's play rate. Recording and rendering play at 1.
+    /// Play the project `rate` times as fast, keeping its pitch or letting it follow as tape
+    /// does, as Reaper's play rate. The master's play rate lane takes over from `rate` while
+    /// it plays. Recording plays at 1.
     pub fn set_rate(&self, rate: f32, keep_pitch: bool) {
         self.shared.rate.store(rate.clamp(MIN_RATE, MAX_RATE).to_bits(), Ordering::Relaxed);
         self.shared.keep_pitch.store(keep_pitch, Ordering::Relaxed);
@@ -1072,6 +1073,81 @@ mod tests {
         engine.set_rate(1.0, true);
         run(&mut proc, 4_800);
         assert!((engine.secs() - 2.5).abs() < 0.01, "{}", engine.secs());
+    }
+
+    fn rate_lane(points: &[(f64, f64)]) -> daw_core::Lane {
+        let mut lane = daw_core::Lane::new(daw_core::Target::PlayRate);
+        lane.curve = daw_core::Curve::new(points.iter().map(|&(at, v)| daw_core::Point::new(at, v)).collect());
+        lane
+    }
+
+    /// Times the signal crosses zero going up, for its pitch.
+    fn rises(buf: &[f32]) -> usize {
+        buf.chunks(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count()
+    }
+
+    fn tone_project(secs: f64) -> (Project, Arc<Clip>) {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("tone.wav", 0.0, secs));
+        p.tracks.push(t);
+        let wave: Vec<f32> = (0..(secs * 48_000.0) as usize).map(|i| (i as f32 * std::f32::consts::TAU * 220.0 / 48_000.0).sin() * 0.5).collect();
+        (p, Arc::new(Clip::from_planes("tone.wav", 48_000, [wave.clone(), wave])))
+    }
+
+    #[test]
+    fn the_masters_play_rate_lane_moves_the_playhead_and_sets_the_pitch_unless_it_is_kept() {
+        let (mut p, clip) = tone_project(20.0);
+        p.master.automation.push(rate_lane(&[(0.0, 2.0)]));
+        for keep in [false, true] {
+            p.preserve_pitch = keep;
+            let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+            engine.sync(&p, |_| Some(clip.clone()));
+            engine.set_rate(1.0, keep);
+            engine.play();
+            let out = run(&mut proc, 48_000);
+            assert!((engine.secs() - 2.0).abs() < 0.01, "a lane at 2 plays twice as fast: {}", engine.secs());
+            let hz = rises(&out[9_600..]) as f64 / 0.9;
+            let want = if keep { 220.0 } else { 440.0 };
+            assert!((hz - want).abs() < 6.0, "keep pitch {keep}: {hz} Hz");
+        }
+
+        p.master.automation[0] = rate_lane(&[(0.0, 1.0), (4.0, 3.0)]);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(clip.clone()));
+        engine.play();
+        for _ in 0..20 {
+            run(&mut proc, 4_800);
+        }
+        let heard = p.played_secs(0.0, engine.secs());
+        assert!((heard - 2.0).abs() < 0.01, "a ramp moves the playhead as its integral: {} s of timeline in {heard} s", engine.secs());
+
+        p.master.automation[0].off = true;
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(clip.clone()));
+        engine.set_rate(1.0, true);
+        engine.play();
+        run(&mut proc, 48_000);
+        assert!((engine.secs() - 1.0).abs() < 0.01, "a lane that's off leaves the transport's rate");
+    }
+
+    #[test]
+    fn a_render_follows_the_play_rate_lane_as_playback_does() {
+        let (mut p, clip) = tone_project(4.0);
+        p.master.automation.push(rate_lane(&[(0.0, 2.0)]));
+        p.preserve_pitch = false;
+        let catalog = daw_host::Catalog::default();
+        let out = crate::render::render_range(&p, 48_000, &catalog, |_| Some(clip.clone()), (0.0, 4.0), 0.0, |_| {});
+        assert_eq!(out.len(), 2 * 96_000, "four seconds of timeline at twice the speed take two");
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| Some(clip.clone()));
+        engine.set_rate(1.0, false);
+        engine.play();
+        let live = run(&mut proc, 96_000);
+        let lead = engine.latency() * 2;
+        let worst = out[..out.len() - lead].iter().zip(&live[lead..]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(worst < 1e-3, "the render is what plays: {worst}");
+        assert!((rises(&out[9_600..86_400]) as f64 / 0.8 - 440.0).abs() < 6.0, "at tape pitch");
     }
 
     pub(super) fn peak(buf: &[f32]) -> f32 {
