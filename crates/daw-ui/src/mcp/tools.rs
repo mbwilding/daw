@@ -2025,6 +2025,11 @@ pub struct View {
     /// fader or pan of one of them then does them all. The last is the one commands act on.
     #[serde(default)]
     select_tracks: Option<Vec<u64>>,
+    /// Pick several items by id (as get_state lists them), as Ctrl-clicking does: commands
+    /// such as item-glue, item-duplicate and delete-selected then act on them all. The last is
+    /// the one commands for one item act on.
+    #[serde(default)]
+    select_items: Option<Vec<u64>>,
     /// Show an effect in the FX panel.
     #[serde(default)]
     fx: Option<FxFocus>,
@@ -2052,6 +2057,13 @@ fn view(s: &mut State, a: View, _: &mut Ctx) -> Result<Value, String> {
     if let Some(ids) = a.select_tracks {
         let ids = ids.into_iter().map(|i| one_track(s, i)).collect::<Result<Vec<_>, _>>()?;
         s.select_tracks(&ids);
+    }
+    if let Some(ids) = a.select_items {
+        let ids: Vec<daw_core::ItemId> = ids.into_iter().map(daw_core::ItemId).collect();
+        if let Some(id) = ids.iter().find(|&&id| s.project.find_item(id).is_none()) {
+            return Err(format!("no item with id {}", id.0));
+        }
+        s.pick_items(&ids);
     }
     if let Some(f) = a.fx {
         let owner = track(s, f.track)?;

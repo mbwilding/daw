@@ -9,6 +9,7 @@ mod capture;
 mod collab;
 mod eqmatch;
 mod freeze;
+mod glue;
 mod keys;
 mod mouse;
 mod palette;

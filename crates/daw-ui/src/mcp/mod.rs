@@ -195,6 +195,26 @@ mod tests {
     }
 
     #[test]
+    fn items_picked_over_mcp_glue_with_a_command() {
+        let mut s = State::new();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let a = s.project.tracks[0].id;
+        let note = daw_core::Note { start: 0.0, length: 0.5, pitch: 60, velocity: 100, id: 0 };
+        for (k, at) in [0.0, 1.0].into_iter().enumerate() {
+            let item = daw_core::Item::midi(at, 1.0, vec![note]);
+            assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": a.0, "index": k, "item": item } } })).0);
+        }
+        let ids: Vec<u64> = s.project.tracks[0].items.iter().map(|i| i.id.0).collect();
+        assert!(call(&mut s, "view", json!({ "select_items": [ids[0], 999_999] })).0, "an unknown item is an error");
+        assert!(!call(&mut s, "view", json!({ "select_items": ids })).0);
+        let (err, text) = call(&mut s, "command", json!({ "id": "item-glue" }));
+        assert!(!err, "{text}");
+        let items = &s.project.tracks[0].items;
+        assert_eq!(items.len(), 1);
+        assert_eq!((items[0].position, items[0].length, items[0].notes().map(<[_]>::len)), (0.0, 2.0, Some(2)));
+    }
+
+    #[test]
     fn every_tool_takes_an_object_and_is_named_once() {
         let mut s = State::new();
         let tools = ask(&mut s, 1, "tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();

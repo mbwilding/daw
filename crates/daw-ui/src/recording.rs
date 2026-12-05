@@ -97,7 +97,7 @@ impl State {
         if self.recording.as_ref().is_some_and(|r| !r.stopping) { self.stop() } else { self.start_record() }
     }
 
-    fn record_dir(&self) -> PathBuf {
+    pub(crate) fn record_dir(&self) -> PathBuf {
         match self.path.as_ref().and_then(|p| p.parent()) {
             Some(dir) => dir.join("Audio"),
             None => crate::dirs::data().map(|d| d.join("recordings")).unwrap_or_else(|| std::env::temp_dir().join("daw-recordings")),

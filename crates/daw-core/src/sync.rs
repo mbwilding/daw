@@ -104,7 +104,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
@@ -166,6 +166,18 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     }
     if a.timebase != *timebase {
         out.push(Edit::ProjectTimebase { timebase: *timebase });
+    }
+    if a.tempo_timebase != *tempo_timebase {
+        out.push(Edit::TempoTimebase { timebase: *tempo_timebase });
+    }
+    if a.marker_timebase != *marker_timebase {
+        out.push(Edit::MarkerTimebase { timebase: *marker_timebase });
+    }
+    if a.region_timebase != *region_timebase {
+        out.push(Edit::RegionTimebase { timebase: *region_timebase });
+    }
+    if a.follow_tempo != *follow_tempo {
+        out.push(Edit::FollowTempo { on: *follow_tempo });
     }
     if a.loop_range != *loop_range {
         out.push(Edit::SetLoop { range: *loop_range });
@@ -433,6 +445,10 @@ mod tests {
         b.loop_range = (2.0, 6.0);
         b.looping = !a.looping;
         b.tempo.bpm = 97.0;
+        b.tempo_timebase = crate::Anchor::Time;
+        b.marker_timebase = Some(crate::Anchor::Beats);
+        b.region_timebase = Some(crate::Anchor::Time);
+        b.follow_tempo = Some(false);
         let edits = diff(&a, &b);
         let mut c = a.clone();
         for e in edits {

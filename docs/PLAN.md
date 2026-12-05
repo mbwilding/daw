@@ -436,7 +436,7 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [x] Browser: Ctrl and Shift click to choose several files, and drag them all in at once.
 - [x] Ctrl and Shift picking as Reaper's for tracks (arrange and mixer), MIDI notes and automation points; Ctrl+D duplicates tracks; the FX button's Ctrl, Alt and drag; files dropped together fill the tracks below.
 - [x] Items: Ctrl and Shift click to pick several, then move, copy, delete and duplicate them together.
-- [ ] Items: glue picked items, and draw the picked items moving to other tracks while dragged (they follow along the timeline only).
+- [x] Items: Glue items as REAPER's (Edit menu and the item's menu, `item-glue` over MCP with `view`'s `select_items`): touching or overlapping picked items on a track become one, audio rendered to a new file in the Audio folder, MIDI merged with its controllers and expression, as one undoable edit. Every picked item draws on the track it will land on while dragged, with copy sources when copying.
 - [x] Open REAPER projects (.rpp) read only: the tempo map with ramps and time signatures, markers, regions and the loop; tracks with names, colours, volume, pan, mute, solo, polarity, channels, folders and sends; items with takes, offsets, rates, pitch, fades, stretch markers and colours; embedded MIDI with notes and controllers, looped items repeated to their end; VST, VST3, CLAP and AU chains with bypass and saved state; volume and pan automation; the master's volume, pan and effects. It opens as a new unsaved project, so Save makes a .daw.
 - [ ] REAPER projects: fader scaled volume envelopes (REAPER's fader curve), plugin parameter and send automation, take envelopes, looped audio items, JS effects, FX containers, REAPER 7 fixed lanes, MIDI files referenced rather than embedded, sub-projects, groups, and checking CLAP and AU state against REAPER's.
 - [x] Arrange wheel as REAPER's: zoom across without Ctrl, Ctrl makes tracks taller or shorter, Alt scrolls across, Ctrl+Alt scrolls up and down.
@@ -453,8 +453,9 @@ Kept in the order we mean to do them. Tick an item when it lands, and move anyth
 - [x] Inline renames (tracks, items and the rest) keep the old name when the click goes elsewhere, and take the new one on Enter.
 - [x] Drag a track up or down by holding anywhere on its header that isn't a control, the name included; double clicking the name still renames. Dropping can also nest the track under another (as REAPER's folders), as well as move it between tracks.
 - [x] Timebase as REAPER's: Time, Beats (position only), Beats (position, length, rate) and Beats (auto-stretch at tempo changes) for the project, each track and each item, deciding what a tempo change moves or stretches.
-- [ ] Timebase: the edit cursor and time selection follow the tempo too, as REAPER's "playback position follows project timebase".
-- [ ] Timebase: a choice of time or beats for the tempo map itself, and a timebase of their own for marker and region lanes.
+- [x] Timebase: the edit cursor, the stopped play position and the time selection keep their beats when the tempo changes, as REAPER's "playback position follows project timebase" (Options, on by default in a beats project, the `FollowTempo` edit).
+- [x] Timebase: the tempo map keeps later changes on their beats or at their seconds (`TempoTimebase`), and markers and regions follow the project or keep their time or beats (`MarkerTimebase`, `RegionTimebase`), from Options and the marker and region menus.
+- [ ] Timebase: in a tempo map timed in seconds, time signature changes still stay on their bars, as signatures are kept by whole bar; keeping their time needs signatures that can start part way through a bar, as REAPER's partial measures.
 - [ ] Amp Sim: capture hardware through an output and input loop, lined up by the round trip it measures, with a level check before it starts.
 - [ ] Amp Sim: built-in cab presets voiced against measured speakers.
 - [ ] Amp Sim: check the trainer's four model sizes against NAM's own trainer, and add its multi resolution spectral loss term.

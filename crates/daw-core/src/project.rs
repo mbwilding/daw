@@ -1285,6 +1285,19 @@ pub struct Project {
     /// item chooses for itself.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub timebase: crate::Timebase,
+    /// What later tempo changes keep when an earlier one changes: their beats, or their time.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub tempo_timebase: crate::Anchor,
+    /// What markers keep when the tempo changes, or the project's timebase with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_timebase: Option<crate::Anchor>,
+    /// What regions keep when the tempo changes, or the project's timebase with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_timebase: Option<crate::Anchor>,
+    /// Whether the edit cursor and time selection keep their beats when the tempo changes, or
+    /// as the project's timebase does with `None`. See [`Project::follows_tempo`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_tempo: Option<bool>,
 }
 
 impl Default for Project {
@@ -1307,6 +1320,10 @@ impl Default for Project {
             pan_law: Default::default(),
             solo_cuts_parent: false,
             timebase: Default::default(),
+            tempo_timebase: Default::default(),
+            marker_timebase: None,
+            region_timebase: None,
+            follow_tempo: None,
         }
     }
 }
@@ -1396,8 +1413,30 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase } = self;
-        Project { name: name.clone(), tempo: tempo.clone(), tracks, master, regions: regions.clone(), markers: markers.clone(), loop_range: *loop_range, looping: *looping, metronome: *metronome, key: *key, key_snap: *key_snap, next_id: *next_id, midi_maps: Vec::new(), groups: groups.clone(), pan_law: *pan_law, solo_cuts_parent: *solo_cuts_parent, timebase: *timebase }
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo } = self;
+        Project {
+            name: name.clone(),
+            tempo: tempo.clone(),
+            tracks,
+            master,
+            regions: regions.clone(),
+            markers: markers.clone(),
+            loop_range: *loop_range,
+            looping: *looping,
+            metronome: *metronome,
+            key: *key,
+            key_snap: *key_snap,
+            next_id: *next_id,
+            midi_maps: Vec::new(),
+            groups: groups.clone(),
+            pan_law: *pan_law,
+            solo_cuts_parent: *solo_cuts_parent,
+            timebase: *timebase,
+            tempo_timebase: *tempo_timebase,
+            marker_timebase: *marker_timebase,
+            region_timebase: *region_timebase,
+            follow_tempo: *follow_tempo,
+        }
     }
 
     pub fn end(&self) -> f64 {

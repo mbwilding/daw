@@ -80,11 +80,25 @@ fn row_at(heights: &[f32], from: usize, dy: f32) -> usize {
     heights.len().saturating_sub(1)
 }
 
-/// The item being dragged and what the drag would make of it, worked out once per view.
+/// The item being dragged and what the drag would make of it, worked out once per view, with
+/// the other picked items moving along with it: each one, the track it lands on, and as moved.
 struct Dragged {
     drag: ItemDrag,
     to: TrackId,
     next: Item,
+    others: Vec<(ItemRef, TrackId, Item)>,
+}
+
+impl Dragged {
+    /// Every item the drag moves: where it is, the track it lands on, and as moved.
+    fn all(&self) -> impl Iterator<Item = (ItemRef, TrackId, &Item)> {
+        std::iter::once((self.drag.item, self.to, &self.next)).chain(self.others.iter().map(|(r, to, i)| (*r, *to, i)))
+    }
+
+    /// The track item `r` lands on and the item as moved, if the drag moves it.
+    fn of(&self, r: ItemRef) -> Option<(TrackId, &Item)> {
+        self.all().find(|m| m.0 == r).map(|m| (m.1, m.2))
+    }
 }
 
 /// Live followers of the pointer or playhead land at once instead of easing.
@@ -179,12 +193,18 @@ fn marker_flag(s: &State, index: usize) -> El {
                 }
             }
         })
-        .on_secondary_press(move |_: &mut State, at, tx| {
-            let menu = PopupMenu::new().item(PopupItem::new("go", "Go to marker")).separator().item(PopupItem::new("delete", "Delete marker"));
+        .on_secondary_press(move |s: &mut State, at, tx| {
+            let menu = PopupMenu::new()
+                .item(PopupItem::new("go", "Go to marker"))
+                .separator()
+                .submenu("Marker timebase", super::menus::anchor_menu(s, "marker", s.project.marker_timebase))
+                .separator()
+                .item(PopupItem::new("delete", "Delete marker"));
             tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
                 Some("go") => s.goto_marker(index),
                 Some("delete") => s.delete_marker(index),
-                _ => {}
+                Some(id) => run_id(s, id),
+                None => {}
             });
         })
 }
@@ -335,6 +355,8 @@ fn region_menu(s: &mut State, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("loop", "Loop it"))
         .item(PopupItem::new("render", "Render it…"))
         .separator()
+        .submenu("Region timebase", super::menus::anchor_menu(s, "region", s.project.region_timebase))
+        .separator()
         .item(PopupItem::new("remove", "Remove region"));
     tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {
         Some("select") => s.selection = Some((g.start, g.end)),
@@ -345,8 +367,16 @@ fn region_menu(s: &mut State, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) 
             s.render(tx);
         }
         Some("remove") => s.remove_region(k),
-        _ => {}
+        Some(id) => run_id(s, id),
+        None => {}
     });
+}
+
+/// Run the menu bar command a pop-up menu item shares its id with.
+fn run_id(s: &mut State, id: &str) {
+    if let Some(cmd) = super::menus::Cmd::parse(id) {
+        super::menus::run(s, cmd);
+    }
 }
 
 fn ruler_drag(s: &mut State, d: &mut Drag) {
@@ -911,16 +941,15 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let tint = item.color.unwrap_or(t.color);
     let color = rgb(tint);
     let selected = s.item_selected(r);
-    let held = dragged.filter(|d| d.drag.item == r);
-    let dragging = held.map(|d| d.drag);
-    let (leaving, item) = match held {
-        Some(d) => (d.to != t.id, &d.next),
+    let dragging = dragged.filter(|d| d.drag.item == r).map(|d| d.drag);
+    let moved = dragged.and_then(|d| d.of(r));
+    let (leaving, item) = match moved {
+        Some((to, next)) => (to != t.id, next),
         None => (false, item),
     };
     let audible = info.audible;
     let layout = info.layout;
-    let along = s.item_drag.filter(|d| d.mode == DragMode::Move && d.item != r && selected && s.picked_items.len() > 1).map_or(0.0, |d| d.dx);
-    let x = pos_x(s, item.position) + along;
+    let x = pos_x(s, item.position);
     let w = len_w(s, item.length).max(6.0);
     let h = layout.row_h - 10.0;
     let name = item.take().map(|t| t.name.clone()).unwrap_or_default();
@@ -982,7 +1011,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
     let body = lanes.unwrap_or(body);
     col()
         .key(format!("item-{id}"))
-        .motion(if dragging.is_some() { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
+        .motion(if moved.is_some() { Spring::snappy(0.14, 0.0) } else { Spring::snappy(0.32, 0.0) })
         .transition(Transition::opacity().combined(Transition::scale(0.96)))
         .absolute(x, 5.0)
         .size(w, h)
@@ -990,7 +1019,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .clip_rounded(7.0)
         .fill(color.alpha(if live { 0.22 } else { 0.08 }))
         .border(if selected { 1.5 } else { 1.0 }, if selected { fg(0.9) } else { color.alpha(if live { 0.6 } else { 0.3 }) })
-        .opacity(if leaving { 0.3 } else if dragging.is_some() { 0.85 } else { 1.0 })
+        .opacity(if leaving { 0.3 } else if moved.is_some() { 0.85 } else { 1.0 })
         .cursor(if dragging.is_some_and(|d| d.mode == DragMode::Move) { Cursor::Grabbing } else { Cursor::Default })
         .role("button")
         .label(format!("{name}: drag to move, right click for options"))
@@ -1353,8 +1382,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                 let Some(item) = s.item(r) else { return };
                 let (to, next) = drag_result(s, drag, item, &rows, &heights(s, &rows));
                 if mode == DragMode::Move && s.selected_items().len() > 1 {
-                    let row = |t: TrackId| rows.iter().position(|&x| x == t).unwrap_or(0) as isize;
-                    s.move_items(next.position - item.position, row(to) - row(r.track), drag.act.copies());
+                    s.move_items(next.position - item.position, rows_moved(&rows, r.track, to), drag.act.copies(), &rows);
                     return;
                 }
                 match mode {
@@ -1368,6 +1396,26 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
             }
         }
     }
+}
+
+/// How many of `rows` it is down from track `from` to track `to`.
+fn rows_moved(rows: &[TrackId], from: TrackId, to: TrackId) -> isize {
+    let row = |t: TrackId| rows.iter().position(|&x| x == t).unwrap_or(0) as isize;
+    row(to) - row(from)
+}
+
+/// What drag `d` would do: to the item it holds and, moving several picked items, to each of
+/// them, by as far along the timeline and as many rows of `rows`.
+fn dragging(s: &State, d: ItemDrag, rows: &[TrackId], heights: &[f32]) -> Option<Dragged> {
+    let item = s.item(d.item)?;
+    let (to, next) = drag_result(s, d, item, rows, heights);
+    let others = if d.mode == DragMode::Move && s.selected_items().len() > 1 {
+        let moves = s.item_moves(next.position - item.position, rows_moved(rows, d.item.track, to), rows);
+        moves.into_iter().filter(|m| m.0 != d.item).filter_map(|(r, to, at)| Some((r, to, Item { position: at, ..s.item(r)?.clone() }))).collect()
+    } else {
+        Vec::new()
+    };
+    Some(Dragged { drag: d, to, next, others })
 }
 
 /// What a drag would make of an item: the track under the pointer and the moved or trimmed item.
@@ -1469,6 +1517,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("mute", "Mute").checked(item.muted))
         .item(PopupItem::new("duplicate", "Duplicate"))
         .item(PopupItem::new("duplicate-pooled", if item.pool().is_some() { "Duplicate pooled (linked)" } else { "Duplicate pooled" }).enabled(item.notes().is_some()))
+        .item(PopupItem::new("item-glue", "Glue items").enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
         .submenu(format!("Takes ({})", item.takes.len()), takes)
         .submenu("Stretch", stretch_menu(s, &item))
         .item(PopupItem::new("take-envelope", "Take volume envelope").checked(item.take().is_some_and(|k| k.volume.is_some())).enabled(item.audio_path().is_some()))
@@ -1501,11 +1550,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         }
         Some("delete-take") => s.delete_take(r),
         Some(id) if id.starts_with("stretch-") => s.stretch_command(r, &id[8..]),
-        Some(id) if id.starts_with("item-timebase-") => {
-            if let Some(cmd) = super::menus::Cmd::parse(id) {
-                super::menus::run(s, cmd);
-            }
-        }
+        Some(id) if id.starts_with("item-") => run_id(s, id),
         Some(id) if id.starts_with("channels-") => {
             if let Some(m) = daw_core::ChannelMode::for_source(s.source_channels(r)).find(|m| format!("{m:?}") == id[9..]) {
                 s.change_item("Item channels", r, |i| i.channels = m);
@@ -1610,8 +1655,8 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
 fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Option<&Dragged>) -> El {
     let id = t.id;
     let color = rgb(t.color);
-    let landing = dragged.filter(|d| d.drag.item.track != id && d.to == id);
-    let target = landing.is_some();
+    let landing = || dragged.into_iter().flat_map(Dragged::all).filter(move |m| m.0.track != id && m.1 == id);
+    let target = landing().next().is_some();
     let tint = if target { color.alpha(0.08) } else if s.track_selected(id) { color.alpha(0.05) } else { fg(0.0) };
     let mut l = el().key(format!("lane-{}", id.0)).grow(1.0).h_full().clip_rounded(0.0).fill(tint);
     if info.folder {
@@ -1629,22 +1674,24 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
                 .border(1.5, VIOLET().alpha(0.8)),
         );
     }
-    let held = s.item_drag.map(|d| d.item);
     let fades = t.fades_all();
     for (index, item) in t.items.iter().enumerate() {
-        if item.end() >= first && item.position <= last || held == Some(ItemRef { track: id, index }) {
+        if item.end() >= first && item.position <= last || dragged.is_some_and(|d| d.of(ItemRef { track: id, index }).is_some()) {
             l = l.child(item_el(s, t, index, info, rows, fades[index], dragged));
         }
     }
-    if let Some(Dragged { drag, next, .. }) = landing {
-        let from = s.project.track(drag.item.track);
-        let tint = rgb(from.and_then(|f| f.items.get(drag.item.index)).and_then(|i| i.color).or(from.map(|f| f.color)).unwrap_or(t.color));
-        l = l.child(exact(el().key("drop-landing").absolute(pos_x(s, next.position), 5.0).size(len_w(s, next.length).max(6.0), base_h(t) - 10.0).radius(7.0).fill(tint.alpha(0.3)).border(1.5, fg(0.85))));
+    let lead = dragged.map(|d| d.drag.item);
+    let key = |what: &str, r: ItemRef, item: &Item| if lead == Some(r) { what.to_string() } else { format!("{what}-{}", item.id.0) };
+    for (from, _, next) in landing() {
+        let src = s.project.track(from.track);
+        let tint = rgb(next.color.or(src.map(|f| f.color)).unwrap_or(t.color));
+        l = l.child(exact(el().key(key("drop-landing", from, next)).absolute(pos_x(s, next.position), 5.0).size(len_w(s, next.length).max(6.0), base_h(t) - 10.0).radius(7.0).fill(tint.alpha(0.3)).border(1.5, fg(0.85))));
     }
-    if let Some(d) = s.item_drag.filter(|d| d.item.track == id && d.act.copies())
-        && let Some(i) = s.item(d.item)
-    {
-        l = l.child(exact(el().key("copy-source").absolute(pos_x(s, i.position), 5.0).size(len_w(s, i.length).max(6.0), info.layout.row_h - 10.0).radius(6.0).fill(color.alpha(0.14)).border(1.0, color.alpha(0.5))));
+    if let Some(d) = dragged.filter(|d| d.drag.act.copies()) {
+        for (r, _, _) in d.all().filter(|m| m.0.track == id) {
+            let Some(i) = s.item(r) else { continue };
+            l = l.child(exact(el().key(key("copy-source", r, i)).absolute(pos_x(s, i.position), 5.0).size(len_w(s, i.length).max(6.0), info.layout.row_h - 10.0).radius(6.0).fill(color.alpha(0.14)).border(1.0, color.alpha(0.5))));
+        }
     }
     if let Some((Some(over), at)) = s.drop_hover
         && over == id
@@ -1932,10 +1979,7 @@ pub fn view(s: &State, height: f32) -> El {
     let infos: Rc<[RowInfo]> = rows.iter().map(|&id| info(id)).collect();
     let heights: Vec<f32> = infos.iter().map(|i| i.layout.track_h).collect();
     let rows_h: f32 = heights.iter().sum();
-    let dragged: Rc<Option<Dragged>> = Rc::new(s.item_drag.and_then(|d| {
-        let (to, next) = drag_result(s, d, s.item(d.item)?, &rows, &heights);
-        Some(Dragged { drag: d, to, next })
-    }));
+    let dragged: Rc<Option<Dragged>> = Rc::new(s.item_drag.and_then(|d| dragging(s, d, &rows, &heights)));
     let tail = el()
         .key("arrange-empty")
         .w_full()
@@ -2271,6 +2315,42 @@ mod tests {
         let item = s.project.track(id).unwrap().items.last().unwrap().clone();
         assert!((item.position - s.project.tempo.bar_start(6.0)).abs() < 1e-9, "the menu puts it in the bar right clicked");
         assert_eq!(s.context_at, None);
+    }
+
+    #[test]
+    fn picked_items_dragged_down_draw_where_each_lands_and_their_copy_sources() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let t: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let (lead, other) = (ItemRef { track: t[0], index: 0 }, ItemRef { track: t[1], index: 0 });
+        let other_id = s.item(other).unwrap().id;
+        s.click_item(lead, rune_ui::Mods::default());
+        s.click_item(other, rune_ui::Mods { cmd: true, ctrl: true, ..Default::default() });
+        let rows: Vec<TrackId> = super::super::order_in(&s, &s.project.routing());
+        let dy = heights(&s, &rows)[0];
+        s.item_drag = Some(ItemDrag { item: lead, mode: DragMode::Move, act: Act::Move, dx: 0.0, dy });
+        let mut rt = crate::cursor::window(s);
+        rt.frame(1.0 / 60.0);
+        let inside = |rt: &rune_ui::Runtime<State>, key: &str, lane: TrackId| {
+            let (r, l) = (crate::cursor::rect(rt, key), crate::cursor::rect(rt, &format!("lane-{}", lane.0)));
+            r[1] >= l[1] - 0.5 && r[1] + r[3] <= l[1] + l[3] + 0.5
+        };
+        assert!(inside(&rt, "drop-landing", t[1]), "the held item lands a row down");
+        assert!(inside(&rt, &format!("drop-landing-{}", other_id.0), t[2]), "and the other picked one a row down from its own");
+        assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("copy-source")), "nothing is left behind when moving");
+
+        rt.update(|s, _| {
+            if let Some(d) = s.item_drag.as_mut() {
+                d.act = Act::Copy;
+            }
+        });
+        rt.frame(2.0 / 60.0);
+        assert!(inside(&rt, "copy-source", t[0]) && inside(&rt, &format!("copy-source-{}", other_id.0), t[1]), "copying shows what stays");
+
+        let s = &mut rt.state;
+        s.item_drag = None;
+        s.move_items(0.0, 1, false, &rows);
+        assert!(s.project.find_item(other_id).is_some_and(|(track, _)| track == t[2]), "it lands where it was drawn");
     }
 
     #[test]

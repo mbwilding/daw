@@ -58,6 +58,16 @@ pub enum Edit {
     ProjectTimebase { timebase: crate::Timebase },
     /// A track's own timebase for its items and automation, or the project's with `None`.
     TrackTimebase { id: TrackId, timebase: Option<crate::Timebase> },
+    /// What later tempo changes keep when an earlier one changes: their beats, or their time.
+    /// Changing the start tempo honours it here; a whole new map is taken as it comes.
+    TempoTimebase { timebase: crate::Anchor },
+    /// What markers keep when the tempo changes, or the project's timebase with `None`.
+    MarkerTimebase { timebase: Option<crate::Anchor> },
+    /// What regions keep when the tempo changes, or the project's timebase with `None`.
+    RegionTimebase { timebase: Option<crate::Anchor> },
+    /// Whether the edit cursor, the stopped play position and the time selection keep their
+    /// beats when the tempo changes, or as the project's timebase does with `None`.
+    FollowTempo { on: Option<bool> },
     /// Replace a track's automation lanes.
     SetAutomation { id: TrackId, lanes: Vec<crate::automation::Lane> },
     /// Show or hide a track's automation lanes.
@@ -203,6 +213,10 @@ impl Edit {
             | Edit::SetTempo { .. }
             | Edit::ProjectTimebase { .. }
             | Edit::TrackTimebase { .. }
+            | Edit::TempoTimebase { .. }
+            | Edit::MarkerTimebase { .. }
+            | Edit::RegionTimebase { .. }
+            | Edit::FollowTempo { .. }
             | Edit::SetAutomation { .. }
             | Edit::InsertItem { .. }
             | Edit::RemoveItem { .. }
@@ -878,6 +892,10 @@ impl Edit {
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
                 Edit::TrackTimebase { id, timebase: std::mem::replace(&mut t.timebase, timebase) }
             }
+            Edit::TempoTimebase { timebase } => Edit::TempoTimebase { timebase: std::mem::replace(&mut p.tempo_timebase, timebase) },
+            Edit::MarkerTimebase { timebase } => Edit::MarkerTimebase { timebase: std::mem::replace(&mut p.marker_timebase, timebase) },
+            Edit::RegionTimebase { timebase } => Edit::RegionTimebase { timebase: std::mem::replace(&mut p.region_timebase, timebase) },
+            Edit::FollowTempo { on } => Edit::FollowTempo { on: std::mem::replace(&mut p.follow_tempo, on) },
             Edit::SetAutomation { id, mut lanes } => {
                 tidy_lanes(&mut lanes);
                 let t = p.track_mut(id).ok_or(EditError::NoTrack(id))?;
@@ -906,8 +924,12 @@ impl Edit {
             Edit::Tempo { bpm } => {
                 let was = p.tempo.clone();
                 let old = std::mem::replace(&mut p.tempo.bpm, bpm.clamp(MIN_BPM, MAX_BPM));
+                let timed = p.tempo_timebase == crate::Anchor::Time && !p.tempo.changes.is_empty();
+                if timed {
+                    crate::timebase::keep_times(&mut p.tempo, &was);
+                }
                 crate::timebase::retime(p, &was);
-                Edit::Tempo { bpm: old }
+                if timed { Edit::SetTempo { tempo: Box::new(was), retime: true } } else { Edit::Tempo { bpm: old } }
             }
             Edit::InsertItem { track, index, mut item } => {
                 if item.id.0 == 0 {

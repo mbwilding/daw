@@ -1,7 +1,7 @@
 //! The menu bar. Each menu lists only what works today.
 
 use crate::app::{Dock, State};
-use daw_core::Timebase;
+use daw_core::{Anchor, Timebase};
 use rune_ui::{PopupItem, PopupMenu, Tx};
 
 pub const MENUS: [&str; 10] = ["File", "Edit", "View", "Insert", "Transport", "Track", "Options", "Actions", "Collaborate", "Help"];
@@ -147,6 +147,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(keyed(s, item("item-rename", "Rename item…")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate", "Duplicate item")).enabled(s.item.is_some()))
             .item(keyed(s, item("item-duplicate-pooled", "Duplicate item, pooled")).enabled(s.item.is_some()))
+            .item(keyed(s, item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" })).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
             .submenu_enabled("Item timebase", item_timebase_menu(s), s.item.is_some())
             .separator()
             .item(keyed(s, item("edit-inline", "Edit MIDI notes in place")).checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
@@ -274,6 +275,10 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())))
             .submenu("Master outputs", s.master_output_menu())
             .submenu("Timebase for items, automation and markers", PopupMenu::picker(Timebase::ALL.map(|t| (format!("timebase-{}", t.key()), t.label().to_string())), &format!("timebase-{}", s.project.timebase.key())))
+            .submenu("Timebase for the tempo map", PopupMenu::picker(Anchor::ALL.map(|t| (format!("tempo-timebase-{}", t.key()), t.label().to_string())), &format!("tempo-timebase-{}", s.project.tempo_timebase.key())))
+            .submenu("Timebase for markers", anchor_menu(s, "marker", s.project.marker_timebase))
+            .submenu("Timebase for regions", anchor_menu(s, "region", s.project.region_timebase))
+            .item(item("follow-tempo", "Edit cursor follows the tempo").checked(s.project.follows_tempo()))
             .submenu("Default pan law", PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", s.project.pan_law).to_lowercase())))
             .item(item("master-io", "Master output levels…"))
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
@@ -419,6 +424,9 @@ pub enum Cmd {
     DuplicateItem(bool),
     /// Duplicate the selected tracks.
     DuplicateTracks,
+    /// Glue the picked items that touch or overlap on each track into one, as Reaper's "Glue
+    /// items": audio renders to a new file, MIDI merges.
+    GlueItems,
     /// Bypass every effect on the selected tracks, or bring them back.
     FxBypassAll,
     /// Take every effect off the selected tracks.
@@ -495,6 +503,14 @@ pub enum Cmd {
     TrackTimebase(Option<Timebase>),
     /// The chosen item's own timebase, or its track's with `None`.
     ItemTimebase(Option<Timebase>),
+    /// What later tempo changes keep when an earlier one changes.
+    TempoTimebase(Anchor),
+    /// What markers keep when the tempo changes, or the project's timebase with `None`.
+    MarkerTimebase(Option<Anchor>),
+    /// What regions keep when the tempo changes, or the project's timebase with `None`.
+    RegionTimebase(Option<Anchor>),
+    /// Whether the edit cursor and time selection keep their beats when the tempo changes.
+    FollowTempo,
     /// Meter the selected tracks before their faders, or after.
     MeterPre,
     /// Meter the selected tracks' RMS, or their peaks.
@@ -621,6 +637,13 @@ impl Cmd {
             "delete-selected" => Cmd::DeleteSelected,
             "item-duplicate" => Cmd::DuplicateItem(false),
             "item-duplicate-pooled" => Cmd::DuplicateItem(true),
+            "item-glue" => Cmd::GlueItems,
+            "follow-tempo" => Cmd::FollowTempo,
+            m if m.starts_with("tempo-timebase-") => Cmd::TempoTimebase(Anchor::parse(&m[15..])?),
+            "marker-timebase-project" => Cmd::MarkerTimebase(None),
+            m if m.starts_with("marker-timebase-") => Cmd::MarkerTimebase(Some(Anchor::parse(&m[16..])?)),
+            "region-timebase-project" => Cmd::RegionTimebase(None),
+            m if m.starts_with("region-timebase-") => Cmd::RegionTimebase(Some(Anchor::parse(&m[16..])?)),
             "track-duplicate" => Cmd::DuplicateTracks,
             "fx-bypass-all" => Cmd::FxBypassAll,
             "fx-clear" => Cmd::FxClear,
@@ -1014,6 +1037,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::TakeEnvelope => s.toggle_take_envelope(),
         Cmd::ClearSolos => s.clear_solos(),
         Cmd::SoloCutsParent => s.edit("Solo option", Edit::SoloCutsParent { on: !s.project.solo_cuts_parent }),
+        Cmd::GlueItems => s.glue_items(),
+        Cmd::TempoTimebase(timebase) => s.edit("Tempo map timebase", Edit::TempoTimebase { timebase }),
+        Cmd::MarkerTimebase(timebase) => s.edit("Marker timebase", Edit::MarkerTimebase { timebase }),
+        Cmd::RegionTimebase(timebase) => s.edit("Region timebase", Edit::RegionTimebase { timebase }),
+        Cmd::FollowTempo => s.edit("Cursor follows the tempo", Edit::FollowTempo { on: Some(!s.project.follows_tempo()) }),
         Cmd::NewGroup => {
             s.new_group();
             s.show_dock(Dock::Groups);
@@ -1251,6 +1279,16 @@ pub fn master_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
             pick(s, id, tx);
         }
     });
+}
+
+/// What markers or regions (`what`) keep when the tempo changes: the project's choice, or one
+/// of their own.
+pub fn anchor_menu(s: &State, what: &str, current: Option<Anchor>) -> PopupMenu {
+    let project = Anchor::of(s.project.timebase);
+    PopupMenu::picker(
+        std::iter::once((format!("{what}-timebase-project"), format!("Project default ({})", project.label()))).chain(Anchor::ALL.map(|t| (format!("{what}-timebase-{}", t.key()), t.label().to_string()))),
+        &current.map_or(format!("{what}-timebase-project"), |t| format!("{what}-timebase-{}", t.key())),
+    )
 }
 
 /// The chosen item's timebase: its track's, or one of its own.

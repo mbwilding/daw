@@ -297,6 +297,8 @@ pub struct State {
     pub render_queue_running: bool,
     /// A track's render being made to freeze it.
     pub freezing: Option<crate::freeze::Freezing>,
+    /// Picked items being glued: their audio rendering on a thread.
+    pub gluing: Option<crate::glue::Gluing>,
     pub matching: Option<crate::eqmatch::Matching>,
     pub settings: Settings,
     /// The settings came from the settings file, so saving them won't put defaults over it, as
@@ -327,6 +329,8 @@ pub struct State {
     pinch_hooked: bool,
     shown_theme: Option<daw_core::Theme>,
     gesture: Option<(String, Edit)>,
+    /// The tempo map as last seen, so the edit cursor can follow a change to it.
+    tempo_seen: daw_core::Tempo,
     /// Automation being written from the controls while playing.
     pub autorec: crate::autorec::Recorder,
     last_t: f64,
@@ -627,6 +631,7 @@ impl State {
             render_queue: Default::default(),
             render_queue_running: false,
             freezing: None,
+            gluing: None,
             matching: None,
             settings: Settings::default(),
             settings_loaded: false,
@@ -648,6 +653,7 @@ impl State {
             pinch_hooked: false,
             shown_theme: None,
             gesture: None,
+            tempo_seen: Default::default(),
             autorec: Default::default(),
             last_t: 0.0,
             lane_seen: 0.0,
@@ -698,6 +704,44 @@ impl State {
                 None => media.get(p),
             });
         }
+        self.follow_tempo();
+    }
+
+    /// The tempo changed since it was last seen: keep the edit cursor, the play position when
+    /// stopped, and the time selection on their beats, when the project asks for that.
+    fn follow_tempo(&mut self) {
+        if self.project.tempo == self.tempo_seen {
+            return;
+        }
+        let old = std::mem::replace(&mut self.tempo_seen, self.project.tempo.clone());
+        if !self.project.follows_tempo() {
+            return;
+        }
+        let mv = daw_core::timebase::follow(&old, &self.project.tempo);
+        self.selection = self.selection.map(|(a, b)| (mv(a), mv(b)));
+        let at = mv(self.cursor);
+        if self.playing {
+            self.cursor = at;
+        } else {
+            self.seek(at);
+        }
+    }
+
+    /// The tempo map as it was when the tempo gesture under way began, or as it is.
+    pub(crate) fn tempo_before(&self) -> &daw_core::Tempo {
+        match &self.gesture {
+            Some((_, Edit::SetTempo { tempo, .. })) => tempo,
+            _ => &self.project.tempo,
+        }
+    }
+
+    /// Change tempo map `t`, built from `from`, into the edit that sets it: with the tempo map's
+    /// timebase in time, changes the edit didn't touch keep their seconds.
+    pub(crate) fn tempo_edit(&self, mut t: daw_core::Tempo, from: &daw_core::Tempo) -> Edit {
+        if self.project.tempo_timebase == daw_core::Anchor::Time {
+            daw_core::timebase::keep_times(&mut t, from);
+        }
+        Edit::SetTempo { tempo: Box::new(t), retime: true }
     }
 
     pub fn edit(&mut self, label: &str, edit: Edit) {
@@ -896,8 +940,8 @@ impl State {
         }
     }
 
-    /// The tempo with the change in force at the edit cursor (or the start) set to `bpm`.
-    pub fn tempo_here(&self, bpm: f64) -> daw_core::Tempo {
+    /// The edit that sets the tempo change in force at the edit cursor (or the start) to `bpm`.
+    pub fn tempo_here(&self, bpm: f64) -> Edit {
         let mut t = self.project.tempo.clone();
         let qn = t.qn_at(self.cursor);
         let mut points: Vec<_> = t.points().collect();
@@ -906,7 +950,7 @@ impl State {
             p.value = bpm;
         }
         t.set_points(points);
-        t
+        self.tempo_edit(t, &self.project.tempo)
     }
 
     /// Play at `rate` times the speed, kept to Reaper's range and to hundredths.
@@ -939,8 +983,8 @@ impl State {
         let beat = now.duration_since(first).as_secs_f64() / (n - 1) as f64;
         let bpm = ((60.0 / beat.max(1e-3)) * 100.0).round() / 100.0;
         let depth = *depth;
-        let tempo = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
-        self.edit("Tap tempo", Edit::SetTempo { tempo: Box::new(tempo), retime: true });
+        let edit = self.tempo_here(bpm.clamp(daw_core::tempo::MIN_BPM, daw_core::tempo::MAX_BPM));
+        self.edit("Tap tempo", edit);
         self.history.squash(depth, "Tap tempo");
     }
 
@@ -1280,6 +1324,7 @@ impl State {
         self.pending.clear();
         self.playing = false;
         self.cursor = 0.0;
+        self.tempo_seen.clone_from(&self.project.tempo);
         self.sync();
         self.zoom_to_fit();
         self.lives.place_playhead(&self.project, 0.0, self.bars);
@@ -1533,7 +1578,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.capture_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -2969,6 +3014,97 @@ pub fn run(options: Options) {
         ..AppSpec::new("daw", WINDOW_SIZE, State::new, view)
     };
     rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open).on_key_capture(on_key_capture).on_window(crate::windows::set_main).args(rune).run();
+}
+
+#[cfg(test)]
+mod timebase_tests {
+    use super::*;
+    use crate::views::curve::LaneId;
+    use crate::views::menus::{Cmd, run};
+    use daw_core::{Anchor, Point, Timebase};
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn the_cursor_and_time_selection_keep_their_beats_in_a_beats_project() {
+        let mut s = State::new();
+        s.seek(2.0);
+        s.selection = Some((1.0, 3.0));
+        let faster = |s: &mut State, bpm| {
+            let edit = s.tempo_here(bpm);
+            s.edit("Tempo", edit);
+        };
+        faster(&mut s, 240.0);
+        assert_eq!(s.cursor, 2.0, "a time project leaves them where they were");
+        s.undo();
+
+        run(&mut s, Cmd::ProjectTimebase(Timebase::Beats));
+        assert!(s.project.follows_tempo(), "on by default in a beats project");
+        faster(&mut s, 240.0);
+        assert!(close(s.cursor, 1.0) && s.selection.is_some_and(|(a, b)| close(a, 0.5) && close(b, 1.5)), "{} {:?}", s.cursor, s.selection);
+        s.undo();
+        assert!(close(s.cursor, 2.0), "undoing the tempo brings it back");
+
+        run(&mut s, Cmd::FollowTempo);
+        assert_eq!(s.project.follow_tempo, Some(false));
+        faster(&mut s, 240.0);
+        assert!(close(s.cursor, 2.0), "turned off, it stays");
+        let undo_label = s.history.undo_label().map(str::to_string);
+        assert_eq!(undo_label.as_deref(), Some("Tempo"));
+    }
+
+    #[test]
+    fn a_tempo_map_in_time_keeps_later_points_at_their_seconds_through_a_drag() {
+        let mut s = State::new();
+        let mut t = s.project.tempo.clone();
+        t.changes = vec![Point::new(8.0, 60.0), Point::new(16.0, 90.0)];
+        s.edit("Tempo", Edit::SetTempo { tempo: Box::new(t), retime: false });
+        let secs: Vec<f64> = s.project.tempo.changes.iter().map(|c| s.project.tempo.secs_at(c.at)).collect();
+        run(&mut s, Cmd::TempoTimebase(Anchor::Time));
+        let base = s.lane_points(LaneId::Tempo).into_owned();
+        let start = |bpm: f64| {
+            let mut p = base.clone();
+            p[0].value = bpm;
+            p
+        };
+        s.lane_set(LaneId::Tempo, base.clone(), crate::kit::Gesture::Begin);
+        for bpm in [100.0, 80.0, 60.0] {
+            s.lane_set(LaneId::Tempo, start(bpm), crate::kit::Gesture::Update);
+            let t = &s.project.tempo;
+            for (c, was) in t.changes.iter().zip(&secs) {
+                assert!(close(t.secs_at(c.at), *was), "at {bpm}: {:?}", t.changes);
+            }
+        }
+        s.lane_set(LaneId::Tempo, start(60.0), crate::kit::Gesture::Commit);
+        assert!(close(s.project.tempo.changes[0].at, 4.0));
+        s.undo();
+        assert_eq!(s.project.tempo.changes, [Point::new(8.0, 60.0), Point::new(16.0, 90.0)]);
+
+        run(&mut s, Cmd::TempoTimebase(Anchor::Beats));
+        s.lane_set(LaneId::Tempo, start(60.0), crate::kit::Gesture::Step);
+        assert_eq!(s.project.tempo.changes[0].at, 8.0, "in beats they keep their beats");
+    }
+
+    #[test]
+    fn markers_and_regions_choose_their_timebase_from_the_menus() {
+        let mut s = State::new();
+        for (id, want) in [("marker-timebase-time", Some(Anchor::Time)), ("marker-timebase-beats", Some(Anchor::Beats)), ("marker-timebase-project", None)] {
+            run(&mut s, Cmd::parse(id).unwrap());
+            assert_eq!(s.project.marker_timebase, want);
+        }
+        run(&mut s, Cmd::parse("region-timebase-beats").unwrap());
+        assert_eq!(s.project.region_timebase, Some(Anchor::Beats));
+        run(&mut s, Cmd::parse("tempo-timebase-time").unwrap());
+        assert_eq!(s.project.tempo_timebase, Anchor::Time);
+        s.undo();
+        assert_eq!(s.project.tempo_timebase, Anchor::Beats);
+        let all = crate::views::menus::all(&s);
+        for id in ["tempo-timebase-time", "marker-timebase-project", "region-timebase-time", "follow-tempo", "item-glue"] {
+            assert!(all.iter().any(|(_, i)| i.id() == id), "{id} is in the menus");
+        }
+    }
 }
 
 #[cfg(test)]
