@@ -46,6 +46,8 @@ pub struct State {
     pub fx_focus: Option<usize>,
     /// Where the next block added to the chain goes, set by pressing a cable or a block's output.
     pub fx_place: Option<crate::views::blocks::Place>,
+    /// The pin connector or cable whose channels show under the blocks.
+    pub routing: Option<crate::views::pins::Routing>,
     /// The chain being kept as a rig, and the name typed for it.
     pub rig_naming: Option<(Option<TrackId>, rune_ui::TextEdit)>,
     /// A capture being recorded and trained, and the one being set up.
@@ -484,6 +486,7 @@ impl State {
             fx_master: false,
             fx_focus: Some(0),
             fx_place: None,
+            routing: None,
             rig_naming: None,
             capture: None,
             capture_setup: None,

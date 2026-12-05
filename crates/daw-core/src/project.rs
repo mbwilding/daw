@@ -120,11 +120,19 @@ pub struct FxSlot {
     /// Plays at the output as well as into the slots that hear it, as a split's dry path does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub out: bool,
+    /// When it plays at the output, the channels of its own feeding each of the output's. With
+    /// none each feeds its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_chans: Option<crate::chans::ChanMap>,
+    /// Its pin connector: which channels feed its input pins and which its output pins play to.
+    /// With none, pin 1 takes channel 1 and so on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pins: Option<crate::chans::Pins>,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, out_chans: None, pins: None }
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {

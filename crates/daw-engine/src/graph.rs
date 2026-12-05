@@ -444,7 +444,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from) && x.out == y.out && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from && a.chans == b.chans) && x.out == y.out && x.out_chans == y.out_chans && x.pins == y.pins && x.format == y.format && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -1193,7 +1193,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 (c, t.input.stereo.then_some(c + 1))
             });
             let fx = chain(&t.fx, t.pairs() as usize * 2, sample_rate, project.tempo.bpm, clips, plugins);
-            let flow = crate::flow::build(&t.fx, &fx);
+            let flow = crate::flow::build(&t.fx, &fx, t.pairs() as usize);
             let auto = autos(t, &fx);
             let keys = t
                 .fx
@@ -1248,7 +1248,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         carry_controllers(&mut nodes);
     }
     let master_fx = chain(&project.master.fx, 2, sample_rate, project.tempo.bpm, clips, plugins);
-    let master_flow = crate::flow::build(&project.master.fx, &master_fx);
+    let master_flow = crate::flow::build(&project.master.fx, &master_fx, 1);
     let mut cells = 0;
     for n in &mut nodes {
         n.cost = cells;
