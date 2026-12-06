@@ -64,6 +64,9 @@ impl State {
         if g.moved > 0 {
             said += &format!(", moved {} file{}", g.moved, if g.moved == 1 { "" } else { "s" });
         }
+        if g.samples_kept > 0 {
+            said += " (instrument samples are copied, not moved, as a library may be shared)";
+        }
         if !g.missing.is_empty() {
             said += &format!(". {} file{} missing", g.missing.len(), if g.missing.len() == 1 { " is" } else { "s are" });
         }

@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 /// The folder inside a project's folder that holds its media, recordings included.
 pub const MEDIA_DIR: &str = "Audio";
 
+/// The folder inside the media folder that holds instruments' samples, each in a folder named
+/// as the one it came from, so a library's files stay together and keep their names.
+pub const SAMPLES_DIR: &str = "Samples";
+
 /// What Save As does with the files a project plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +43,8 @@ impl MediaMode {
 pub struct Gathered {
     pub copied: usize,
     pub moved: usize,
+    /// Instruments' samples copied when moving, as a library's files may be other projects' too.
+    pub samples_kept: usize,
     /// Files the project points at that don't exist.
     pub missing: Vec<PathBuf>,
     /// Files that couldn't be copied or moved, with why.
@@ -73,7 +79,8 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<Option<String>> {
 
 /// Copy or move every file the project plays into `dir`'s media folder and point the project
 /// at the new files. Files already in that folder stay put. A file used in several places is
-/// copied once.
+/// copied once. Instruments' samples go in [`SAMPLES_DIR`], a folder for each folder they came
+/// from, and are copied even when moving: a sample library is often shared with other projects.
 pub fn gather(p: &mut Project, dir: &Path, mode: MediaMode) -> Gathered {
     let mut out = Gathered::default();
     if mode == MediaMode::Leave {
@@ -83,26 +90,38 @@ pub fn gather(p: &mut Project, dir: &Path, mode: MediaMode) -> Gathered {
     let mut done: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut taken = Vec::new();
     let mut paths = Vec::new();
-    crate::paths::files_mut(p, &mut |path| paths.push(path));
-    for path in paths {
+    crate::paths::kinds_mut(p, &mut |kind, path| paths.push((kind, path)));
+    for (kind, path) in paths {
         if let Some(to) = done.get(path.as_path()) {
             *path = to.clone();
             continue;
         }
-        if path.parent() == Some(media.as_path()) {
+        if path.starts_with(&media) {
             continue;
         }
+        let sample = kind == crate::paths::Kind::Sample;
+        let folder = match path.parent().and_then(Path::file_name).filter(|_| sample) {
+            Some(name) => media.join(SAMPLES_DIR).join(name),
+            None if sample => media.join(SAMPLES_DIR),
+            None => media.clone(),
+        };
+        let mode = if sample && mode == MediaMode::Move {
+            out.samples_kept += 1;
+            MediaMode::Copy
+        } else {
+            mode
+        };
         if !path.is_file() {
             if !out.missing.contains(path) {
                 out.missing.push(path.clone());
             }
             continue;
         }
-        if let Err(e) = std::fs::create_dir_all(&media) {
+        if let Err(e) = std::fs::create_dir_all(&folder) {
             out.failed.push((path.clone(), e.to_string()));
             continue;
         }
-        let to = free_name(&media, path, &mut taken);
+        let to = free_name(&folder, path, &mut taken);
         let result = match mode {
             MediaMode::Move => move_file(path, &to),
             _ => std::fs::copy(path.as_path(), &to).map(|_| None),
@@ -188,6 +207,35 @@ mod tests {
         assert_eq!(g.moved, 1);
         assert!(!root.join("pad.wav").exists());
         assert!(root.join("Song").join(MEDIA_DIR).join("pad.wav").exists());
+    }
+
+    #[test]
+    fn instrument_samples_keep_their_folders_and_are_copied_even_when_moving() {
+        use crate::instrument::{Instrument, Sampler, Zone};
+        let root = scratch("samples");
+        let (strings, piano) = (root.join("Library").join("Strings"), root.join("Library").join("Piano"));
+        std::fs::create_dir_all(&strings).unwrap();
+        std::fs::create_dir_all(&piano).unwrap();
+        for f in [strings.join("C4.wav"), strings.join("G4.wav"), piano.join("C4.wav")] {
+            std::fs::write(f, b"s").unwrap();
+        }
+        std::fs::write(root.join("vox.wav"), b"v").unwrap();
+        let mut p = project_with(&[&root.join("vox.wav")]);
+        let zone = |path: PathBuf| Zone { path, root: 60, low: 0, high: 127 };
+        let sampler = Sampler { zones: vec![zone(strings.join("C4.wav")), zone(strings.join("G4.wav")), zone(piano.join("C4.wav"))], one_shot: false, attack: 0.0, release: 0.1, gain_db: 0.0 };
+        p.tracks[0].fx.push(crate::project::FxSlot::instrument(Instrument::Sampler(sampler)));
+        let dir = root.join("Song");
+        let g = gather(&mut p, &dir, MediaMode::Move);
+        let samples = dir.join(MEDIA_DIR).join(SAMPLES_DIR);
+        assert_eq!((g.moved, g.copied, g.samples_kept), (1, 3, 3));
+        let mut paths: Vec<PathBuf> = p.media().map(Path::to_path_buf).collect();
+        paths.sort();
+        let mut want = vec![dir.join(MEDIA_DIR).join("vox.wav"), samples.join("Piano").join("C4.wav"), samples.join("Strings").join("C4.wav"), samples.join("Strings").join("G4.wav")];
+        want.sort();
+        assert_eq!(paths, want);
+        assert!(strings.join("C4.wav").exists() && piano.join("C4.wav").exists(), "the library stays whole");
+        assert!(!root.join("vox.wav").exists(), "the project's own media moved");
+        assert_eq!(gather(&mut p, &dir, MediaMode::Copy).copied, 0, "gathered samples stay put");
     }
 
     #[test]

@@ -2672,7 +2672,7 @@ impl Project {
     pub fn media(&self) -> impl Iterator<Item = &std::path::Path> {
         let mut out = Vec::new();
         crate::paths::each(self, &mut |kind, path| {
-            if kind == crate::paths::Kind::Sound {
+            if matches!(kind, crate::paths::Kind::Sound | crate::paths::Kind::Sample) {
                 out.push(path.as_path());
             }
         });
