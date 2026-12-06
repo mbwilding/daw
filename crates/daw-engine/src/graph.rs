@@ -282,7 +282,7 @@ pub struct PluginOut {
 }
 
 /// Device output pairs a track can play straight to.
-pub const OUT_PAIRS: usize = 8;
+pub const OUT_PAIRS: usize = daw_core::chans::MAX_PAIRS as usize;
 
 /// An effect in a chain keyed from a track's channels: its slot, the track's slot (its own
 /// for a key from its own pairs past 1/2), and the pair.

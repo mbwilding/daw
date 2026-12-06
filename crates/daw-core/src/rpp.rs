@@ -113,7 +113,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         }
         "MASTERMUTESOLO" => p.master.mute = int(v, 1).unwrap_or(0) & 1 != 0,
         "MASTER_FX" => master_fx = flag(v, 1),
-        "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, 64) as u8),
+        "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
         "MARKER" => marker(v, &cx, &mut p, &mut open),
         "MASTERHWOUT" => master_outs.extend(hw_out(v)),
         "AUTOXFADE" => p.auto_crossfade = int(v, 1).unwrap_or(1) & 1 != 0,
@@ -774,7 +774,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
             t.parent_send = flag(v, 1);
             t.parent_chans.to = (int(v, 2).unwrap_or(0).max(0) / 2).min(crate::chans::MAX_PAIRS as i64 - 1) as u8;
         }
-        "NCHAN" => t.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, 64) as u8),
+        "NCHAN" => t.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
         "FX" => fx_on = flag(v, 1),
         "BEAT" => t.timebase = timebase(num(v, 1)),
         "AUTOMODE" => {
@@ -1538,7 +1538,7 @@ fn text_pins(c: Option<&Chunk>, pins: usize) -> ChanMap {
     if let Some(c) = c {
         each_line(c, |v| {
             if v[0] == "PIN"
-                && let Some(i) = int(v, 1).filter(|i| (0..crate::chans::MAX_CHANNELS as i64).contains(i))
+                && let Some(i) = int(v, 1).filter(|i| (0..crate::chans::PIN_CHANNELS as i64).contains(i))
             {
                 m.0[i as usize] = (2..v.len()).filter_map(|k| int(v, k)).filter(|c| (0..16).contains(c)).fold(0, |m, c| m | (1 << c));
             }
@@ -1695,7 +1695,7 @@ fn clap_pins(c: &Chunk) -> Option<Pins> {
     if ins.into_iter().chain(outs).all(|x| x.lines().next().is_none()) {
         return None;
     }
-    let all = crate::chans::MAX_CHANNELS as usize;
+    let all = crate::chans::PIN_CHANNELS;
     Some(Pins { ins: text_pins(ins, all), outs: text_pins(outs, all) })
 }
 
@@ -3036,7 +3036,8 @@ mod tests {
         assert_eq!(p.tracks[1].parent_chans.to, 0);
         let r = p.opened.as_deref().unwrap().render.as_ref().unwrap();
         assert!(r.all_channels && !r.mono, "six channels to render renders every one");
-        assert_eq!(project("MASTER_NCH 64 2").master.channels, crate::chans::MAX_CHANNELS, "past what tracks have, the widest they have");
+        assert_eq!(project("MASTER_NCH 64 2").master.channels, 64, "every channel REAPER's master carries");
+        assert_eq!(project("MASTER_NCH 128 2").master.channels, 128);
     }
 
     fn bits(m: &ChanMap) -> Vec<u16> {

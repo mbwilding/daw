@@ -13,6 +13,12 @@ pub const MAX_RATE: f32 = 4.0;
 
 /// Stretch or squash the first `from` stereo frames of `buf` to fill `to`, without keeping
 /// the pitch: for device outputs, which play beside the master at another rate.
+/// How many device output pairs the graph plays to: past the last the master or a track uses.
+fn out_used(g: &crate::graph::Graph) -> usize {
+    let master = g.master_outs.iter().rposition(Option::is_some).map_or(0, |k| k + 1);
+    g.nodes.iter().flat_map(|n| &n.hw).map(|h| h.0 + 1).fold(master, usize::max)
+}
+
 fn squeeze(buf: &mut [f32; MAX_BLOCK * 2], from: usize, to: usize) {
     if from == to || to == 0 {
         return;
@@ -832,6 +838,8 @@ pub struct Processor {
     pool: crate::pool::Pool,
     /// What tracks play straight to each device output pair in the block.
     direct: Box<[[f32; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]>,
+    /// How many of `direct` the block plays to or reads: the rest are left alone.
+    direct_used: usize,
     /// Offline only: tracks whose output, after their fader and pan, is kept, and what was.
     capture: Option<Box<Capture>>,
     /// A signal playing out of one channel into gear on a loop.
@@ -914,6 +922,7 @@ impl Processor {
             lead: 0,
             pool: crate::pool::Pool::new(crate::pool::workers()),
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
+            direct_used: crate::graph::OUT_PAIRS,
             capture: None,
             reamp: None,
             stretch: Box::new(signalsmith_stretch::Stretch::preset_default(2, sample_rate as u32)),
@@ -1113,6 +1122,8 @@ impl Processor {
             self.power.iter_mut().flatten().for_each(|p| *p *= 0.5);
             self.power_frames /= 2;
         }
+        let pairs = (channels / 2).clamp(1, crate::graph::OUT_PAIRS);
+        self.direct_used = out_used(&self.graph).max(pairs);
         let rate = f32::from_bits(self.shared.rate.load(Ordering::Relaxed)).clamp(MIN_RATE, MAX_RATE) as f64;
         let enveloped = self.graph.rate.is_some() && self.playing;
         let varied = ((rate - 1.0).abs() > 1e-4 || enveloped) && (self.playing || self.count_in.is_some()) && self.capture.is_none() && !self.shared.recording.load(Ordering::Relaxed);
@@ -1125,15 +1136,14 @@ impl Processor {
             if varied {
                 self.varied_block(n, rate);
             } else {
-                for d in self.direct.iter_mut() {
+                for d in self.direct.iter_mut().take(self.direct_used) {
                     d[..n * 2].fill(0.0);
                 }
                 self.block(n);
             }
             self.clock += n as i64;
             let dst = &mut out[done * channels..(done + n) * channels];
-            let pairs = (channels / 2).clamp(1, crate::graph::OUT_PAIRS);
-            let outs = self.graph.master_outs;
+            let outs = &self.graph.master_outs;
             for (i, frame) in dst.chunks_exact_mut(channels).enumerate() {
                 let pair = |k: usize| {
                     let d = &self.direct[k];
@@ -1204,7 +1214,7 @@ impl Processor {
         self.reads[n] = x;
         let m = (x.floor() as usize).min(MAX_BLOCK);
         self.rate_carry = x - m as f64;
-        for d in self.direct.iter_mut() {
+        for d in self.direct.iter_mut().take(self.direct_used) {
             d[..m * 2].fill(0.0);
         }
         self.block(m);
@@ -1229,7 +1239,8 @@ impl Processor {
             self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
             self.tape.copy_within(m..m + HELD, 0);
         }
-        for d in self.direct.iter_mut().chain(self.wide.iter_mut()) {
+        let wide = self.graph.master_extra.len();
+        for d in self.direct.iter_mut().take(self.direct_used).chain(self.wide.iter_mut().take(wide)) {
             squeeze(d, m, n);
         }
     }

@@ -3,8 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The most channels a track carries.
-pub const MAX_CHANNELS: u8 = 16;
+/// The most channels a track carries, as REAPER's 128.
+pub const MAX_CHANNELS: u8 = 128;
 
 /// The most channel pairs a track carries.
 pub const MAX_PAIRS: u8 = MAX_CHANNELS / 2;
@@ -39,9 +39,13 @@ impl Chans {
     }
 }
 
-const CH: usize = MAX_CHANNELS as usize;
+/// How many channels a [`ChanMap`] reaches: pin connectors and cable channel maps rewire the
+/// first 16 of a track's channels, and the channels past them go their own way.
+pub const PIN_CHANNELS: usize = 16;
 
-/// Which channels feed which, for up to [`MAX_CHANNELS`]: for each channel fed (or each pin),
+const CH: usize = PIN_CHANNELS;
+
+/// Which channels feed which, for up to [`PIN_CHANNELS`]: for each channel fed (or each pin),
 /// the channels feeding it (or that it feeds) as bits, channel 1 being bit 0. Saved as lists
 /// of channel numbers from 1, leaving out the empty ones at the end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -88,7 +92,7 @@ impl ChanMap {
 impl Serialize for ChanMap {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let len = self.0.iter().rposition(|m| *m != 0).map_or(0, |i| i + 1);
-        let lists: Vec<Vec<u8>> = self.0[..len].iter().map(|m| (0..MAX_CHANNELS).filter(|c| m & (1 << c) != 0).map(|c| c + 1).collect()).collect();
+        let lists: Vec<Vec<u8>> = self.0[..len].iter().map(|m| (0..CH as u8).filter(|c| m & (1 << c) != 0).map(|c| c + 1).collect()).collect();
         lists.serialize(s)
     }
 }
@@ -98,7 +102,7 @@ impl<'de> Deserialize<'de> for ChanMap {
         let lists = Vec::<Vec<u8>>::deserialize(d)?;
         let mut m = ChanMap::default();
         for (i, list) in lists.iter().enumerate().take(CH) {
-            for &c in list.iter().filter(|&&c| (1..=MAX_CHANNELS).contains(&c)) {
+            for &c in list.iter().filter(|&&c| (1..=CH as u8).contains(&c)) {
                 m.set(i, c as usize - 1, true);
             }
         }
@@ -174,8 +178,8 @@ mod tests {
 
     #[test]
     fn counts_are_even_and_in_range() {
-        assert_eq!([0, 1, 2, 3, 4, 15, 16, 40].map(clamp_channels), [2, 2, 2, 4, 4, 16, 16, 16]);
-        assert_eq!([0, 1, 7, 9].map(channels_for), [2, 4, 16, 16]);
+        assert_eq!([0, 1, 2, 3, 4, 15, 16, 40, 127, 200].map(clamp_channels), [2, 2, 2, 4, 4, 16, 16, 40, 128, 128]);
+        assert_eq!([0, 1, 7, 9, 63, 64].map(channels_for), [2, 4, 16, 20, 128, 128]);
         assert_eq!(Chans { from: 0, to: 1 }.tag().as_deref(), Some("3/4"));
         assert_eq!(Chans { from: 1, to: 0 }.tag().as_deref(), Some("3/4→1/2"));
         assert_eq!(Chans::default().tag(), None);

@@ -6,7 +6,7 @@
 use crate::app::State;
 use crate::kit::{Gesture, caption, text_button};
 use crate::theme::*;
-use daw_core::chans::{ChanMap, Pins};
+use daw_core::chans::{ChanMap, PIN_CHANNELS, Pins};
 use daw_core::flow::{self, From};
 use daw_core::{FxSlot, TrackId};
 use rune_ui::{Color, El, col, el, row, text};
@@ -59,6 +59,9 @@ impl State {
     /// Turn on or off the route between channel `c` and pin `p` of slot `k`: into the pin, or
     /// with `output` out of it.
     pub fn toggle_pin(&mut self, owner: Option<TrackId>, k: usize, output: bool, p: usize, c: usize) {
+        if p.max(c) >= PIN_CHANNELS {
+            return;
+        }
         let width = self.chain_width(owner);
         self.change_chain(owner, "Pin connector", Gesture::Step, |fx| {
             let Some(slot) = fx.get_mut(k) else { return };
@@ -73,6 +76,9 @@ impl State {
 
     /// Turn on or off channel `c` of a cable's source feeding channel `d` where it goes.
     pub fn toggle_cable_chan(&mut self, owner: Option<TrackId>, from: From, to: Option<usize>, d: usize, c: usize) {
+        if d.max(c) >= PIN_CHANNELS {
+            return;
+        }
         let width = self.chain_width(owner);
         self.change_chain(owner, "Cable channels", Gesture::Step, |fx| {
             let mut m = cable_chans(fx, from, to).unwrap_or(ChanMap::straight(width));
@@ -114,11 +120,13 @@ fn grid(key: &str, title: &str, rows: (&str, usize), cols: (&str, usize), color:
     col().gap(2.0).child(caption(title)).child(head).children(body)
 }
 
-/// The routing panel for what `s.routing` names in `owner`'s chain, if anything.
+/// The routing panel for what `s.routing` names in `owner`'s chain, if anything: the first
+/// [`PIN_CHANNELS`] of a wider track, the rest going their own way.
 pub fn view(s: &State, owner: Option<TrackId>) -> Option<El> {
     let routing = s.routing?;
     let chain = s.chain(owner);
-    let width = s.chain_width(owner);
+    let full = s.chain_width(owner);
+    let width = full.min(PIN_CHANNELS);
     let name = |f: From| match f {
         From::Input => "Input".to_string(),
         From::Slot(j) => chain.get(j).map_or_else(String::new, |x| x.name.clone()),
@@ -126,7 +134,7 @@ pub fn view(s: &State, owner: Option<TrackId>) -> Option<El> {
     let (title, body) = match routing {
         Routing::Pins(k) => {
             let slot = chain.get(k)?;
-            let n = pin_count(slot, width);
+            let n = pin_count(slot, full).min(PIN_CHANNELS);
             let pins = slot.pins.unwrap_or(Pins::straight(n, n));
             let ins = grid("pins-in", "Input pins", ("Ch ", width), ("", n), CYAN(), move |c, p| pins.ins.get(p) & (1 << c) != 0, move |s: &mut State, c, p| s.toggle_pin(owner, k, false, p, c));
             let outs = grid("pins-out", "Output pins", ("Ch ", width), ("", n), AMBER(), move |c, q| pins.outs.get(q) & (1 << c) != 0, move |s: &mut State, c, q| s.toggle_pin(owner, k, true, q, c));
