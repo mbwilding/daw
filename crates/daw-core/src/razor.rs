@@ -19,16 +19,29 @@ pub struct Area {
     /// left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lanes: Option<(u16, u16)>,
+    /// The one automation lane it sits on, as REAPER's razor area on an envelope lane: it
+    /// holds that lane's points and none of the track's items or other lanes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope: Option<Target>,
 }
 
 impl Area {
     pub fn new(track: TrackId, a: f64, b: f64) -> Area {
-        Area { track, start: a.min(b).max(0.0), end: a.max(b).max(0.0), lanes: None }
+        Area { track, start: a.min(b).max(0.0), end: a.max(b).max(0.0), lanes: None, envelope: None }
     }
 
     /// Whether it holds part of `item`'s lane.
     pub fn covers_lane(&self, item: &Item) -> bool {
-        self.lanes.is_none_or(|(a, b)| (a.min(b)..=a.max(b)).contains(&item.lane))
+        self.envelope.is_none() && self.lanes.is_none_or(|(a, b)| (a.min(b)..=a.max(b)).contains(&item.lane))
+    }
+
+    /// Whether it holds the points of automation lane `l`: every lane of its track when it
+    /// covers the whole track, or the one lane it sits on.
+    pub fn takes(&self, l: &Lane) -> bool {
+        match self.envelope {
+            Some(t) => t == l.target,
+            None => self.lanes.is_none(),
+        }
     }
 
     fn crosses(&self, item: &Item) -> bool {
@@ -130,11 +143,6 @@ fn paste_curve(curve: &Curve, points: &[Point], a: f64, b: f64) -> Curve {
     Curve { points: out }
 }
 
-/// Whether area `a` reaches its track's automation.
-fn whole(a: &Area) -> bool {
-    a.lanes.is_none()
-}
-
 /// Delete what the areas hold: the items cut at their edges and the parts inside taken away,
 /// and the automation points inside, the lines holding their values at the edges.
 pub fn delete(p: &Project, areas: &[Area]) -> Option<Edit> {
@@ -153,12 +161,10 @@ pub fn delete(p: &Project, areas: &[Area]) -> Option<Edit> {
             w.items = out;
             w.changed_items = true;
         }
-        if whole(a) {
-            for l in &mut w.lanes {
-                if l.curve.points.iter().any(|q| q.at > a.start && q.at < a.end) {
-                    l.curve = cut_curve(&l.curve, a.start, a.end).0;
-                    w.changed_lanes = true;
-                }
+        for l in w.lanes.iter_mut().filter(|l| a.takes(l)) {
+            if l.curve.points.iter().any(|q| q.at > a.start && q.at < a.end) {
+                l.curve = cut_curve(&l.curve, a.start, a.end).0;
+                w.changed_lanes = true;
             }
         }
     }
@@ -219,7 +225,7 @@ pub fn shift(p: &Project, areas: &[Area], secs: f64, rows: isize, list: &[TrackI
     for a in areas.iter().filter(|a| a.end > a.start) {
         let (Some(t), Some(to)) = (p.track(a.track), land(a.track)) else { continue };
         let items = t.items.iter().filter(|i| a.crosses(i)).filter_map(|i| i.cut(a.start, a.end).1).collect();
-        let points = if whole(a) { t.automation.iter().filter(|l| !l.curve.is_empty()).map(|l| (l.target, cut_curve(&l.curve, a.start, a.end).1)).collect() } else { Vec::new() };
+        let points = t.automation.iter().filter(|l| !l.curve.is_empty() && a.takes(l)).map(|l| (l.target, cut_curve(&l.curve, a.start, a.end).1)).collect();
         taken.push(Taken { to, from: a.track, area: *a, items, points });
     }
     if taken.is_empty() {
@@ -278,7 +284,7 @@ pub fn shift(p: &Project, areas: &[Area], secs: f64, rows: isize, list: &[TrackI
         }
         if !copy && x.to != x.from {
             if let Some(w) = tracks.get(x.from) {
-                for l in w.lanes.iter_mut() {
+                for l in w.lanes.iter_mut().filter(|l| x.area.takes(l)) {
                     if l.curve.points.iter().any(|q| q.at > x.area.start && q.at < x.area.end) {
                         l.curve = cut_curve(&l.curve, x.area.start, x.area.end).0;
                         w.changed_lanes = true;
@@ -286,7 +292,7 @@ pub fn shift(p: &Project, areas: &[Area], secs: f64, rows: isize, list: &[TrackI
                 }
             }
         }
-        moved.push(Area { track: x.to, start: a, end: b, lanes: x.area.lanes.map(|(l0, l1)| (l0.min(lanes - 1), l1.min(lanes - 1))) });
+        moved.push(Area { track: x.to, start: a, end: b, lanes: x.area.lanes.map(|(l0, l1)| (l0.min(lanes - 1), l1.min(lanes - 1))), envelope: x.area.envelope });
     }
     Some((tracks.edit()?, moved))
 }
@@ -376,6 +382,25 @@ mod tests {
         assert_eq!(lane0, [(0.0, 4.0)]);
         assert_eq!(p.tracks[0].items.iter().filter(|i| i.lane == 1).count(), 2);
         assert_eq!(p.tracks[0].automation[0].curve.points.len(), 3);
+    }
+
+    #[test]
+    fn an_area_on_one_automation_lane_takes_only_its_points() {
+        let (mut p, ids) = project();
+        let mut pan = Lane::new(Target::Pan);
+        pan.curve = Curve::new(vec![Point::new(0.0, 0.0), Point::new(2.0, 1.0), Point::new(4.0, 0.0)]);
+        p.tracks[0].automation.push(pan);
+        let area = Area { envelope: Some(Target::Pan), ..Area::new(ids[0], 1.0, 3.0) };
+        assert!(split(&p, &[area]).is_none(), "no items to split");
+        delete(&p, &[area]).unwrap().apply(&mut p).unwrap();
+        assert_eq!(spans(&p, 0), [(0.0, 4.0), (5.0, 7.0)], "the items stay");
+        assert_eq!(p.tracks[0].automation[0].curve.points.len(), 3, "and the volume line");
+        assert!(!p.tracks[0].automation[1].curve.points.iter().any(|q| q.at == 2.0), "the pan point inside goes");
+        let (e, moved) = shift(&p, &[Area { envelope: Some(Target::Volume), ..Area::new(ids[0], 1.0, 3.0) }], 4.0, 0, &ids, true).unwrap();
+        e.apply(&mut p).unwrap();
+        assert_eq!(spans(&p, 0), [(0.0, 4.0), (5.0, 7.0)], "copying the volume lane's area copies no items");
+        assert_eq!(p.tracks[0].automation[0].curve.value_at(6.0), Some(-12.0));
+        assert_eq!(moved[0].envelope, Some(Target::Volume));
     }
 
     #[test]

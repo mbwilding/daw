@@ -2565,6 +2565,84 @@ fn razor_areas(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, mut l
     l
 }
 
+/// A razor drag on automation lane `lane`: Alt drag (as the arrange's empty space has it)
+/// draws an area on that lane alone, as REAPER's razor edits on envelope lanes. Returns whether
+/// it took the drag.
+pub(crate) fn razor_on_lane(s: &mut State, lane: super::curve::LaneId, d: &Drag, tx: &mut Tx) -> bool {
+    let super::curve::LaneId::Auto(Some(id), i) = lane else { return false };
+    match d.phase {
+        Phase::Down => {
+            let act = mouse::act(&s.settings, "empty", mouse::combo(tx.mods()));
+            let Some(target) = s.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.target).filter(|_| matches!(act, Act::Razor | Act::RazorAdd)) else { return false };
+            let at = secs_at(s, d.x);
+            s.razor_envelope_start(id, target, at, act == Act::RazorAdd);
+            true
+        }
+        _ if !matches!(s.razor_drag, Some(RazorDrag::Envelope { .. })) => false,
+        Phase::Move => {
+            let at = secs_at(s, d.x);
+            s.razor_envelope_to(at);
+            true
+        }
+        Phase::Up => {
+            s.razor_drag = None;
+            true
+        }
+    }
+}
+
+/// The razor areas over automation lane `lane`: those drawn on it, and those over its whole
+/// track. Dragging one drawn on it moves (or with Ctrl copies) its points along the timeline.
+pub(crate) fn lane_razors(s: &State, lane: super::curve::LaneId, h: f32) -> Vec<El> {
+    let super::curve::LaneId::Auto(Some(id), i) = lane else { return Vec::new() };
+    let Some(target) = s.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.target) else { return Vec::new() };
+    if s.razor.is_empty() {
+        return Vec::new();
+    }
+    let shift = match s.razor_drag {
+        Some(RazorDrag::Move { dx, .. }) => dx,
+        _ => 0.0,
+    };
+    s.razor_areas()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, a)| a.track == id && (a.envelope == Some(target) || a.envelope.is_none() && a.lanes.is_none()))
+        .map(|(k, a)| {
+            let (x0, x1) = (pos_x(s, a.start) + shift, pos_x(s, a.end) + shift);
+            let start = a.start;
+            el().key(format!("razor-env-{}-{i}-{k}", id.0))
+                .absolute(x0, 1.0)
+                .size((x1 - x0).max(2.0), h - 2.0)
+                .radius(3.0)
+                .fill(fg(0.16))
+                .border(1.0, fg(0.7))
+                .label("Razor edit area: drag to move what it holds, Ctrl drag to copy")
+                .cursor(Cursor::Grab)
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+                    Phase::Down => {
+                        let act = mouse::act(&s.settings, "razor", mouse::combo(tx.mods()));
+                        s.razor_drag = Some(RazorDrag::Move { dx: 0.0, dy: 0.0, copy: act.copies() });
+                    }
+                    Phase::Move => {
+                        if let Some(RazorDrag::Move { dx, .. }) = s.razor_drag.as_mut() {
+                            *dx = d.dx;
+                        }
+                    }
+                    Phase::Up => {
+                        let Some(RazorDrag::Move { copy, .. }) = s.razor_drag.take() else { return };
+                        if d.cancelled() || d.dx.abs() < 3.0 {
+                            return;
+                        }
+                        let free = mouse::act(&s.settings, "razor", mouse::combo(tx.mods())).free();
+                        let x = pos_x(s, start) + d.dx;
+                        let to = if free { secs_free(s, x) } else { secs_at(s, x) };
+                        s.razor_move(to - start, 0, copy);
+                    }
+                })
+        })
+        .collect()
+}
+
 /// What a fixed lane track's lanes show over its items: the parts later lanes mask, dimmed, and
 /// the comp lane's areas, marked on the lanes they came from.
 fn lane_marks(s: &State, t: &Track, f: &daw_core::project::FixedLanes, info: &RowInfo, mut l: El, first: f64, last: f64) -> El {
@@ -3449,6 +3527,30 @@ mod tests {
         assert!((spans[0].1 - start).abs() < 1e-6, "it leaves a gap where it was: {spans:?}");
         assert!(spans.iter().any(|s| (s.0 - start - 1.0).abs() < 1e-3 && (s.1 - end - 1.0).abs() < 1e-3), "the piece lands a second on: {spans:?}");
         assert_eq!(rt.state.razor.len(), 1, "the area goes with it");
+    }
+
+    #[test]
+    fn a_razor_drag_on_an_automation_lane_draws_an_area_on_that_lane_alone() {
+        let (mut rt, _, below, _) = lane_window();
+        let mut clock = 0.1;
+        crate::mouse::set(&mut rt.state.settings, "empty", "none", Act::Razor);
+        rt.update(|s, _| {
+            (s.snap, s.view, s.bars) = (false, 0.0, 3.0);
+            let mut vol = daw_core::Lane::new(daw_core::Target::Volume);
+            vol.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 0.0), daw_core::Point::new(4.0, 0.0)]);
+            s.edit("Lane", Edit::SetAutomation { id: below, lanes: vec![vol] });
+            s.edit("Show", Edit::ShowAutomation { id: below, on: true });
+        });
+        clock += 0.2;
+        rt.frame(clock);
+        let lane = crate::cursor::rect(&rt, &format!("auto-lane-{}-0", below.0));
+        let x = |s: &State, secs: f64| lane[0] + x_of(s, secs);
+        let (x0, x1) = (x(&rt.state, 0.5), x(&rt.state, 1.5));
+        drag(&mut rt, (x0, lane[1] + lane[3] / 2.0), (x1 - x0, 0.0), &mut clock);
+        let areas: Vec<_> = rt.state.razor.iter().map(|a| (a.track, a.envelope, (a.start * 1e3).round() / 1e3, (a.end * 1e3).round() / 1e3)).collect();
+        assert_eq!(areas, [(below, Some(daw_core::Target::Volume), 0.5, 1.5)]);
+        assert_eq!(rt.state.project.track(below).unwrap().automation[0].curve.points.len(), 2, "drawing adds no point");
+        assert!(crate::cursor::rect(&rt, &format!("razor-env-{}-0-0", below.0))[2] > 0.0, "the area shows on the lane");
     }
 
     #[test]

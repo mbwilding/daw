@@ -755,7 +755,11 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         .role("slider")
         .label("Click to add a point, drag to move the picked ones, Ctrl or Shift to pick more, double click to remove one, right click for its shape")
         .child(memo(format!("{key}-line"), line_key, || canvas(draw(s, &f, &drawn, pts.len(), picked)).absolute(0.0, 0.0).size(w, h)))
-        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, lane, d, tx))
+        .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+            if !super::arrange::razor_on_lane(s, lane, d, tx) {
+                drag(s, lane, d, tx)
+            }
+        })
         .on_secondary_press_local(move |s: &mut State, e: PointerEvent, tx: &mut Tx| context(s, lane, e, tx))
         .cursor(match s.curve_drag.as_ref().filter(|c| c.lane == lane) {
             Some(c) if c.tension => Cursor::ResizeNs,
@@ -780,6 +784,7 @@ pub fn lane(s: &State, lane: LaneId, key: &str, w: f32, h: f32) -> El {
         let (a, b) = (f.x(t, i.position).clamp(0.0, w), f.x(t, i.end()).clamp(0.0, w));
         e = e.child(el().absolute(0.0, 0.0).size(a, h).fill(BG().alpha(0.72))).child(el().absolute(b, 0.0).size(w - b, h).fill(BG().alpha(0.72)));
     }
+    e = e.children(super::arrange::lane_razors(s, lane, h));
     if let LaneId::Auto(id, i) = lane {
         let count = s.project.lanes(id).and_then(|l| l.get(i)).map_or(0, |l| l.items.len());
         e = e.children((0..count).filter_map(|k| item_box(s, id, i, k, w, h)));
