@@ -75,6 +75,7 @@ pub mod wildcard;
 pub mod tempo;
 pub mod timebase;
 pub mod timecode;
+pub mod video;
 pub mod yaml;
 pub mod chans;
 

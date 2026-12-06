@@ -211,12 +211,12 @@ impl Frames {
         let stream = input.streams().best(media::Type::Video).ok_or_else(|| MediaError::Unsupported("no video track".into()))?;
         let index = stream.index();
         let time_base = f64::from(stream.time_base());
-        let fps = match stream.avg_frame_rate() {
-            r if r.numerator() > 0 && r.denominator() > 0 => r,
-            _ => match stream.rate() {
-                r if r.numerator() > 0 && r.denominator() > 0 => r,
-                _ => Rational(30, 1),
-            },
+        let sane = |r: Rational| r.numerator() > 0 && r.denominator() > 0;
+        let fps = match (stream.avg_frame_rate(), stream.rate()) {
+            (avg, base) if sane(avg) && sane(base) && (f64::from(avg) / f64::from(base) - 1.0).abs() < 0.05 => base,
+            (avg, _) if sane(avg) => avg,
+            (_, base) if sane(base) => base,
+            _ => Rational(30, 1),
         };
         let decoder = codec::context::Context::from_parameters(stream.parameters()).and_then(|c| c.decoder().video()).map_err(|e| MediaError::Unsupported(e.to_string()))?;
         let sar = decoder.aspect_ratio();
@@ -319,6 +319,12 @@ impl Frames {
         self.image(fit(self.info.aspect(), max))
     }
 
+    /// The picture showing `secs` into the file, scaled to exactly `size`.
+    pub fn at_size(&mut self, secs: f64, size: (u32, u32)) -> Option<Image> {
+        self.reach(secs.max(0.0), true);
+        self.image((size.0.max(1), size.1.max(1)))
+    }
+
     /// A picture near `secs`, quick to reach, `height` tall: for thumbnails.
     pub fn near(&mut self, secs: f64, height: u32) -> Option<Image> {
         self.seek(secs.max(0.0));
@@ -336,6 +342,8 @@ pub struct VideoOut {
     pub width: u32,
     pub height: u32,
     pub fps: Rational,
+    /// The video's kbit/s; none picks one from the size and frame rate.
+    pub kbps: Option<u32>,
 }
 
 /// Write `audio` (interleaved stereo at `rate`) with pictures from `picture`, which gets each
@@ -354,7 +362,7 @@ pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut pic
     venc.set_format(Pixel::YUV420P);
     venc.set_time_base(frame_tb);
     venc.set_frame_rate(Some(out.fps));
-    venc.set_bit_rate((w as f64 * h as f64 * f64::from(out.fps) * 0.12) as usize);
+    venc.set_bit_rate(out.kbps.map_or((w as f64 * h as f64 * f64::from(out.fps) * 0.12) as usize, |k| k as usize * 1000));
     venc.set_gop(f64::from(out.fps).round().max(1.0) as u32 * 2);
     if global {
         venc.set_flags(codec::Flags::GLOBAL_HEADER);
@@ -450,7 +458,7 @@ mod tests {
             let v = (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5;
             [v, v]
         }).collect();
-        let out = VideoOut { width: 160, height: 90, fps: Rational(25, 1) };
+        let out = VideoOut { width: 160, height: 90, fps: Rational(25, 1), kbps: None };
         write_video(&path, rate, &audio, out, |t, buf| {
             let c = COLOURS[(t as usize).min(2)];
             for px in buf.as_chunks_mut::<4>().0 {

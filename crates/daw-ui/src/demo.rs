@@ -90,7 +90,7 @@ pub fn video(s: &mut State) {
             let v = ((i as f64 / RATE as f64 * 220.0 * std::f64::consts::TAU).sin() * 0.3) as f32;
             [v, v]
         }).collect();
-        let out = daw_media::VideoOut { width: 320, height: 180, fps: daw_media::video::Rational(25, 1) };
+        let out = daw_media::VideoOut { width: 320, height: 180, fps: daw_media::video::Rational(25, 1), kbps: None };
         let _ = daw_media::write_video(&path, RATE, &audio, out, |t, buf| {
             for (i, px) in buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (x, y) = ((i % 320) as f64 / 320.0, (i / 320) as f64 / 180.0);

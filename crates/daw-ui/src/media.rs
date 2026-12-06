@@ -1387,7 +1387,7 @@ fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec
         F::Aac => enc(Codec::Aac { kbps }, progress),
         F::Ogg => enc(Codec::Vorbis { kbps }, progress),
         F::Opus => enc(Codec::Opus { kbps }, progress),
-        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, &to_stereo(audio, channels), path, out.start + out.shift, progress),
+        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, &spec.video, rate, &to_stereo(audio, channels), path, out.start + out.shift, progress),
     }
 }
 

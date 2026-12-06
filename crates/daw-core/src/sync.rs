@@ -105,7 +105,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, preserve_pitch, frame_rate, whole_matrix, ripple: _, opened: _ } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, preserve_pitch, frame_rate, video, whole_matrix, ripple: _, opened: _ } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
@@ -206,6 +206,9 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     }
     if a.frame_rate != *frame_rate {
         out.push(Edit::FrameRate { rate: *frame_rate });
+    }
+    if a.video != *video {
+        out.push(Edit::ProjectVideo { video: *video });
     }
     if &a.whole_matrix != whole_matrix {
         out.push(Edit::WholeMatrix { row: whole_matrix.clone() });
@@ -513,6 +516,7 @@ mod tests {
         b.marker_timebase = Some(crate::Anchor::Beats);
         b.region_timebase = Some(crate::Anchor::Time);
         b.follow_tempo = Some(false);
+        b.video = crate::video::ProjectVideo { size: Some((1280, 720)), resize_output: true, ..Default::default() };
         let edits = diff(&a, &b);
         let mut c = a.clone();
         for e in edits {

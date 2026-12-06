@@ -108,6 +108,9 @@ pub struct RenderSpec {
     /// Write each file a second time in another format, as REAPER's secondary output format.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secondary: Option<Secondary>,
+    /// The size, frame rate and aspect handling of a video render (MP4, MOV or MKV).
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub video: crate::video::VideoSpec,
 }
 
 /// A second format a render writes each file in.
@@ -297,6 +300,7 @@ impl Default for RenderSpec {
             pad_start: 0.0,
             pad_end: 0.0,
             secondary: None,
+            video: Default::default(),
         }
     }
 }

@@ -186,6 +186,8 @@ pub struct State {
     pub render_name: TextEdit,
     /// Title, artist, album, genre, year and comment for the files a render writes.
     pub render_tags: [TextEdit; 6],
+    /// The video width, height and frame rate the render dialog shows.
+    pub render_video: [TextEdit; 3],
     /// How far the running render has got, 0 to 1.
     pub render_progress: f32,
     /// What the last render made and how loud each file is.
@@ -602,6 +604,7 @@ impl State {
             render_dialog: None,
             render_name: TextEdit::new(""),
             render_tags: Default::default(),
+            render_video: Default::default(),
             render_progress: 0.0,
             render_stats: Vec::new(),
             render_spec: Default::default(),

@@ -6,6 +6,7 @@ use crate::theme::*;
 use daw_core::fx::Shaping;
 use daw_core::project::{RenderRow, RenderTarget};
 use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, RenderSpeed, Resample, Secondary, StemSound, WILDCARDS};
+use daw_core::video::{RATES as FRAME_RATES, SIZES, VideoSpec};
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
 
@@ -100,8 +101,24 @@ impl State {
         }
         let folder = self.render_folder.clone().unwrap_or(folder);
         self.render_name = rune_ui::TextEdit::new(self.render_pattern.clone().unwrap_or_else(|| self.project.name.clone()));
+        self.render_video = video_fields(&spec.video);
         self.render_dialog = Some(RenderDialog { spec, folder, stems: Stems::Selected, source });
         tx.focus("render-name", true);
+    }
+
+    /// Fill the dialog's video size and frame rate from `from`, as REAPER's menu does.
+    fn video_from(&mut self, from: crate::video::VideoFrom) {
+        let Some((size, fps)) = crate::video::video_from(&self.project, self.cursor, from) else {
+            self.notice = Some(match from {
+                crate::video::VideoFrom::Cursor => "No picture at the edit cursor to take the size from".into(),
+                _ => "No pictures on the timeline to take the size from".into(),
+            });
+            return;
+        };
+        if let Some(d) = self.render_dialog.as_mut() {
+            d.spec.video.take(size, fps);
+            self.render_video = video_fields(&d.spec.video);
+        }
     }
 
     /// Open the render dialog on the region render matrix.
@@ -177,6 +194,13 @@ impl State {
         spec.items = self.selected_items().into_iter().filter_map(|r| self.item(r)).map(|i| i.id).collect();
         let [title, artist, album, genre, year, comment] = self.render_tags.each_ref().map(|t| t.text.trim().to_string());
         spec.metadata = daw_core::render::Metadata { title, artist, album, genre, year, comment };
+        let [w, h, fps] = self.render_video.each_ref().map(|t| t.text.trim());
+        if let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) {
+            spec.video.take((w, h), None);
+        }
+        if let Ok(fps) = fps.replace(',', ".").parse::<f64>() {
+            spec.video.take((spec.video.width, spec.video.height), Some(fps));
+        }
         let name = self.render_name.text.trim();
         let name = if name.is_empty() { "Render" } else { name };
         Some((spec, d.folder.join(format!("{name}.{}", d.spec.format.extension()))))
@@ -218,6 +242,71 @@ impl State {
             Err(e) => self.notice = Some(e),
         }
     }
+}
+
+/// The text of the dialog's video width, height and frame rate fields for `v`.
+fn video_fields(v: &VideoSpec) -> [rune_ui::TextEdit; 3] {
+    let fps = format!("{:.3}", v.fps);
+    let fps = fps.trim_end_matches('0').trim_end_matches('.');
+    [v.width.to_string(), v.height.to_string(), fps.to_string()].map(rune_ui::TextEdit::new)
+}
+
+/// The video kbit/s the dialog offers besides picking one from the size.
+const VIDEO_KBPS: [u32; 7] = [1000, 2000, 4000, 8000, 12_000, 20_000, 40_000];
+
+/// The video section: size and frame rate fields, REAPER's menu of sizes, rates and where to
+/// take them from, the aspect ratio and the bit rate.
+fn video_section(s: &State, spec: &RenderSpec) -> El {
+    let number = |key: &str, k: usize, label: &str, access: for<'a> fn(&'a mut State) -> &'a mut rune_ui::TextEdit| kit::field::plain(key, &s.render_video[k], label, access).w(76.0);
+    let size = row()
+        .gap(6.0)
+        .center_y()
+        .child(number("render-video-width", 0, "Width", |s| &mut s.render_video[0]))
+        .child(text("×".to_string()).font(BODY).color(DIM()))
+        .child(number("render-video-height", 1, "Height", |s| &mut s.render_video[1]));
+    let rate = row().gap(6.0).center_y().child(number("render-video-fps", 2, "Frame rate", |s| &mut s.render_video[2])).child(text("fps".to_string()).font(BODY).color(DIM()));
+    let presets = kit::picker(
+        "render-video-presets",
+        "Presets",
+        180.0,
+        |_: &State| {
+            let sizes = SIZES.iter().map(|&(w, h, name)| (format!("size:{w}x{h}"), format!("{w} × {h} ({name})")));
+            let rates = FRAME_RATES.iter().map(|&f| (format!("fps:{f}"), format!("{f} fps")));
+            let from = [("from:cursor", "From the picture at the edit cursor"), ("from:project", "From the project"), ("from:timeline", "Largest on the timeline")].map(|(k, v)| (k.to_string(), v.to_string()));
+            PopupMenu::picker(sizes.chain(rates).chain(from), "")
+        },
+        |s: &mut State, id: &str| {
+            use crate::video::VideoFrom;
+            let from = match id {
+                "from:cursor" => Some(VideoFrom::Cursor),
+                "from:project" => Some(VideoFrom::Project),
+                "from:timeline" => Some(VideoFrom::Timeline),
+                _ => None,
+            };
+            if let Some(from) = from {
+                return s.video_from(from);
+            }
+            let Some(d) = s.render_dialog.as_mut() else { return };
+            if let Some((w, h)) = id.strip_prefix("size:").and_then(|v| v.split_once('x')) {
+                d.spec.video.take((w.parse().unwrap_or(1920), h.parse().unwrap_or(1080)), None);
+            } else if let Some(f) = id.strip_prefix("fps:").and_then(|f| f.parse().ok()) {
+                d.spec.video.take((d.spec.video.width, d.spec.video.height), Some(f));
+            }
+            s.render_video = video_fields(&d.spec.video);
+        },
+    );
+    let kbps = spec.video.kbps;
+    pair(
+        vec![
+            field("Size", size),
+            field("Frame rate", rate),
+            field("Fill from", presets),
+        ],
+        vec![
+            toggle("render-video-aspect", spec.video.keep_aspect, "Keep source aspect ratio", true, |d| d.spec.video.keep_aspect = !d.spec.video.keep_aspect),
+            field("Video bit rate", picker("render-video-kbps", &kbps.map_or("Automatic".into(), |k| format!("{k} kbps")), kbps.map_or("auto".into(), |k| k.to_string()), |_, _| std::iter::once(("auto".to_string(), "Automatic".to_string())).chain(VIDEO_KBPS.iter().map(|k| (k.to_string(), format!("{k} kbps")))).collect(), |d, id| d.spec.video.kbps = id.parse().ok())),
+        ],
+    )
 }
 
 fn close(s: &mut State) {
@@ -775,6 +864,8 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .child(section("Output"))
         .child(output)
         .children(rate_note.map(|n| text(n).font(SMALL).color(DIM())))
+        .children(format.is_video().then(|| section("Video")))
+        .children(format.is_video().then(|| video_section(s, spec)))
         .child(section("Level"))
         .child(levels)
         .child(section("Processing"))
@@ -833,5 +924,35 @@ mod tests {
         assert_eq!((s.project.whole_matrix.render.as_slice(), s.project.whole_matrix.channels(RenderTarget::Track(id))), (&[RenderTarget::Track(id)][..], Some(1)), "forcing a cell of the entire project row ticks it");
         s.undo();
         assert!(s.project.whole_matrix.render.is_empty());
+    }
+
+    #[test]
+    fn the_video_section_shows_for_video_formats_and_its_fields_reach_the_render() {
+        use daw_core::render::RenderFormat;
+        let mut rt = crate::cursor::window(State::new());
+        rt.update(|s, tx| s.open_render_dialog(tx));
+        rt.frame(0.1);
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("render-video-width")), "no video settings for WAV");
+        assert_eq!(rt.state.render_video.each_ref().map(|t| t.text.clone()), ["1920", "1080", "30"], "REAPER's defaults");
+        rt.update(|s, _| s.render_dialog.as_mut().unwrap().spec.format = RenderFormat::Mkv);
+        rt.frame(0.2);
+        crate::cursor::rect(&rt, "render-video-width");
+        crate::cursor::rect(&rt, "render-video-presets");
+        rt.update(|s, _| {
+            s.render_video = ["1280", "720", "29,97"].map(rune_ui::TextEdit::new);
+            s.render_dialog.as_mut().unwrap().spec.video.keep_aspect = false;
+        });
+        let (spec, path) = rt.state.render_choice().unwrap();
+        assert_eq!((spec.video.width, spec.video.height, spec.video.fps, spec.video.keep_aspect), (1280, 720, 29.97, false), "a comma reads as a decimal point, as in REAPER");
+        assert_eq!(path.extension().and_then(|e| e.to_str()), Some("mkv"));
+        rt.update(|s, _| {
+            s.project.video.size = Some((800, 600));
+            s.project.frame_rate = daw_core::FrameRate { base: 24, pulldown: daw_core::Pulldown::None };
+            s.video_from(crate::video::VideoFrom::Project);
+        });
+        assert_eq!(rt.state.render_video.each_ref().map(|t| t.text.clone()), ["800", "600", "24"], "from the project's preferred size and frame rate");
+        rt.update(|s, _| s.video_from(crate::video::VideoFrom::Cursor));
+        assert!(rt.state.notice.as_deref().is_some_and(|n| n.contains("edit cursor")), "nothing to take it from says so");
+        assert_eq!(rt.state.render_video[0].text, "800");
     }
 }
