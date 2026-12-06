@@ -212,7 +212,7 @@ fn sources(s: &State, id: TrackId) -> Vec<&Track> {
 
 fn tracks_menu(tracks: &[&Track], prefix: &str) -> PopupMenu {
     if tracks.is_empty() {
-        return PopupMenu::new().item(PopupItem::new("none", "No other tracks").enabled(false));
+        return PopupMenu::new().item(PopupItem::new(format!("{prefix}none"), "No other tracks").enabled(false));
     }
     tracks.iter().fold(PopupMenu::new(), |m, x| m.item(PopupItem::new(format!("{prefix}{}", x.id.0), x.name.clone())))
 }

@@ -266,6 +266,16 @@ fn block(s: &State, g: &Grid, owner: Option<TrackId>, k: usize, f: &FxSlot, focu
         .child(el().grow(1.0))
         .children(g.tall.then_some(meter))
         .on_press(move |s: &mut State| s.fx_focus = Some(k))
+        .focusable(true)
+        // Delete on a picked block removes it, as in REAPER's FX chain, not the arrange's items.
+        .on_key(move |s: &mut State, e: &rune_ui::KeyEvent, _: &mut Tx| {
+            let plain = !e.mods.cmd && !e.mods.alt && !e.mods.ctrl && !e.mods.shift;
+            if plain && matches!(e.key, rune_ui::Key::Delete | rune_ui::Key::Backspace) {
+                remove(s, owner, k);
+                return true;
+            }
+            false
+        })
         .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| block_menu(s, owner, k, tx))
         .drag_payload(BlockDrag(k))
         .drag_preview_label(f.name.clone())
@@ -355,17 +365,19 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
             }
             None
         }),
-        Some("remove") => {
-            s.rewire(owner, "Remove effect", |fx| {
-                flow::remove(fx, k);
-                k.checked_sub(1)
-            });
-            if s.chain(owner).is_empty() {
-                s.fx_focus = None;
-            }
-        }
+        Some("remove") => remove(s, owner, k),
         _ => {}
     });
+}
+
+fn remove(s: &mut State, owner: Option<TrackId>, k: usize) {
+    s.rewire(owner, "Remove effect", |fx| {
+        flow::remove(fx, k);
+        k.checked_sub(1)
+    });
+    if s.chain(owner).is_empty() {
+        s.fx_focus = None;
+    }
 }
 
 /// The factor an effect runs at, on its slot, when it or its container is oversampled.
@@ -573,5 +585,30 @@ mod tests {
         assert!(!flow::is_plain(s.chain(id)));
         s.undo();
         assert_eq!(s.chain(id).len(), 3, "each is one step");
+    }
+
+    #[test]
+    fn delete_on_a_picked_block_removes_the_effect_and_leaves_the_items_alone() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.selected = Some(id);
+        s.add_fx(Some(id), "Amp");
+        s.add_fx(Some(id), "Cab");
+        let items: usize = s.project.tracks.iter().map(|t| t.items.len()).sum();
+        s.item = Some(crate::media::ItemRef { track: id, index: 0 });
+        s.show_dock(crate::app::Dock::Fx);
+        let mut rt = crate::cursor::window(s);
+        rt.on_key = Some(crate::app::on_key);
+        let (x, y) = crate::cursor::middle(&rt, "block-1");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        rt.key(rune_ui::KeyEvent { key: rune_ui::Key::Delete, mods: rune_ui::Mods::default() });
+        rt.frame(0.2);
+        let names: Vec<_> = rt.state.chain(Some(id)).iter().map(|f| f.name.clone()).collect();
+        assert_eq!(names, ["Amp"], "the picked block went");
+        assert_eq!(rt.state.project.tracks.iter().map(|t| t.items.len()).sum::<usize>(), items, "no item went with it");
     }
 }

@@ -1880,7 +1880,6 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .submenu(format!("Rate ({}×)", item.rate), rates)
         .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)
         .submenu_enabled("Nudge pitch", super::menus::pitch_menu(), audio)
-        .item(PopupItem::new("stretch-preserve", "Preserve pitch when the rate changes").checked(item.preserve_pitch).enabled(audio))
 }
 
 /// An item's right click menu, in REAPER's order: its settings and properties, takes, colour,
@@ -3032,6 +3031,11 @@ mod tests {
         let item = s.project.track(id).unwrap().items.last().unwrap().clone();
         assert!((item.position - s.project.tempo.bar_start(6.0)).abs() < 1e-9, "the menu puts it in the bar right clicked");
         assert_eq!(s.context_at, None);
+        s.selection = Some((20.0, 23.5));
+        s.context_at = Some(at);
+        s.new_midi_item();
+        let item = s.project.track(id).unwrap().items.last().unwrap().clone();
+        assert!((item.position - 20.0).abs() < 1e-9 && (item.length - 3.5).abs() < 1e-9, "a time selection sets where it starts and ends");
     }
 
     #[test]

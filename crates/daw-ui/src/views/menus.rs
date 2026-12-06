@@ -1962,7 +1962,7 @@ pub fn arrange_menu(s: &State) -> PopupMenu {
     PopupMenu::new()
         .item(PopupItem::new("clear-selection", "Remove time selection").enabled(s.selection.is_some()))
         .separator()
-        .item(PopupItem::new("track-new-midi", "Insert new MIDI item").enabled(has))
+        .item(PopupItem::new("new-midi", "Insert new MIDI item").enabled(has))
         .item(PopupItem::new("insert-media", "Insert media file…"))
         .item(PopupItem::new("add-marker", "Insert marker"))
         .item(PopupItem::new("add-region", "Insert region from time selection").enabled(range || s.project.has_loop()))
@@ -2255,6 +2255,20 @@ mod tests {
 
     /// Problems with a menu's shape: separators at an end or doubled, empty submenus, and
     /// three dots in place of an ellipsis.
+    /// Each id once in a menu and its submenus: rune refuses a menu that repeats one.
+    fn unique_ids(path: &str, m: &PopupMenu, out: &mut Vec<String>) {
+        fn walk<'a>(m: &'a PopupMenu, seen: &mut std::collections::HashSet<&'a str>, path: &str, out: &mut Vec<String>) {
+            for e in m.entries() {
+                match e {
+                    PopupEntry::Item(i) if !seen.insert(i.id()) => out.push(format!("{path} repeats the id {}", i.id())),
+                    PopupEntry::Submenu { menu, .. } => walk(menu, seen, path, out),
+                    _ => {}
+                }
+            }
+        }
+        walk(m, &mut Default::default(), path, out);
+    }
+
     fn lint(path: &str, m: &PopupMenu, out: &mut Vec<String>) {
         let e = m.entries();
         if e.is_empty() {
@@ -2327,12 +2341,15 @@ mod tests {
         let mut out = Vec::new();
         for name in MENUS {
             lint(name, &build(&s, name), &mut out);
+            unique_ids(name, &build(&s, name), &mut out);
         }
         for (path, m) in super::super::prefs::menus(&s) {
             lint(&path, &m, &mut out);
+            unique_ids(&path, &m, &mut out);
         }
         for (place, m) in contexts(&s) {
             lint(place, &m, &mut out);
+            unique_ids(place, &m, &mut out);
         }
         assert!(out.is_empty(), "{}", out.join("\n"));
     }

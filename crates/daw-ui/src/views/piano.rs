@@ -1873,16 +1873,22 @@ impl State {
         }
     }
 
-    /// Make an empty two bar MIDI item at the edit cursor on the selected track, giving the
-    /// track a synth if it has no instrument, and open it in the piano roll.
+    /// Make an empty MIDI item on the selected track and open it in the piano roll: filling the
+    /// time selection when there is one, as REAPER does, else two bars at the edit cursor.
     pub fn new_midi_item(&mut self) {
         if self.project.tracks.is_empty() {
             self.add_track();
         }
         let Some(id) = self.selected.or(self.project.tracks.first().map(|t| t.id)) else { return };
-        let t = &self.project.tempo;
-        let bar = t.to_bars(self.context_at.take().unwrap_or(self.cursor)).floor();
-        let (start, end) = (t.bar_start(bar), t.bar_start(bar + 2.0));
+        let at = self.context_at.take();
+        let (start, end) = match self.selection {
+            Some((a, b)) if b > a => (a, b),
+            _ => {
+                let t = &self.project.tempo;
+                let bar = t.to_bars(at.unwrap_or(self.cursor)).floor();
+                (t.bar_start(bar), t.bar_start(bar + 2.0))
+            }
+        };
         self.insert_midi_item(id, start, end);
     }
 

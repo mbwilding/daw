@@ -112,7 +112,7 @@ impl State {
     pub fn free_pairs_menu(&self, outs: &[HwOut], prefix: &str) -> PopupMenu {
         let free: Vec<u16> = (0..self.out_pairs() as u16).filter(|&k| outs.iter().all(|o| o.pair != k)).collect();
         if free.is_empty() {
-            return PopupMenu::new().item(PopupItem::new("none", "Every output pair is in use").enabled(false));
+            return PopupMenu::new().item(PopupItem::new(format!("{prefix}none"), "Every output pair is in use").enabled(false));
         }
         free.into_iter().fold(PopupMenu::new(), |m, k| m.item(PopupItem::new(format!("{prefix}{k}"), self.pair_name(k))))
     }
