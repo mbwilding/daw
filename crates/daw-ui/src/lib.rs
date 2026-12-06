@@ -37,6 +37,7 @@ mod ports;
 mod media;
 mod midi_learn;
 pub mod pictures;
+pub mod plugin_embed;
 pub mod plugins;
 mod presets;
 mod razor;

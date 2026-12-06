@@ -953,7 +953,7 @@ impl Host {
                 }
                 let window = crate::editor::Window::new(&title)?;
                 let editor = self.driver()?.editor().ok_or_else(|| Error("this plugin has no window of its own".into()))?;
-                let (wd, ht) = editor.attach(window.parent())?;
+                let (wd, ht) = editor.attach(window.parent(), window.parent().scale())?;
                 window.resize(wd, ht);
                 window.show();
                 self.window = Some(window);

@@ -375,6 +375,8 @@ pub struct State {
     pub plugin_scan: Option<std::sync::mpsc::Receiver<daw_engine::daw_host::Catalog>>,
     pub plugin_scan_quiet: bool,
     pub plugin_panel: Option<views::fx::PluginPanel>,
+    /// The focused plugin's own editor, inside the FX panel.
+    pub embedded: crate::plugin_embed::Embedded,
     /// The focused JS effect's own drawing.
     pub js_gfx: views::js_gfx::JsGfx,
     /// The JS effect files open in the code editor.
@@ -747,6 +749,7 @@ impl State {
             plugin_scan: None,
             plugin_scan_quiet: false,
             plugin_panel: None,
+            embedded: Default::default(),
             js_gfx: Default::default(),
             code: Default::default(),
             mcp: None,
@@ -1881,6 +1884,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     }
     let editors = engine.editors_open();
     rebuild |= s.plugin_panel_poll();
+    rebuild |= s.plugin_embed_poll();
     if editors {
         rebuild |= s.keep_editor_pictures();
     }
@@ -2104,6 +2108,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         return crate::windows::window_view(s, cx, p);
     }
     theme_for(s, cx);
+    s.embedded.built.set(false);
     crate::views::typing::mirror(s.typing.as_ref());
     if let Some([w, _]) = cx.layout_size("ruler") {
         s.lives.lane_width.set(w);

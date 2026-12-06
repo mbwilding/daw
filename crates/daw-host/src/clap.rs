@@ -657,7 +657,7 @@ fn api() -> &'static CStr {
 }
 
 impl Editable for Driver {
-    fn attach(&mut self, parent: Parent) -> Result<(u32, u32)> {
+    fn attach(&mut self, parent: Parent, scale: f64) -> Result<(u32, u32)> {
         let gui = unsafe { self.inst.gui.as_ref() }.ok_or_else(|| Error("no editor".into()))?;
         let p = self.inst.plugin;
         unsafe {
@@ -665,6 +665,9 @@ impl Editable for Driver {
                 return err("the plugin couldn't open its window");
             }
             self.inst.gui_open.store(true, Ordering::Release);
+            if let Some(set) = gui.set_scale {
+                set(p, scale);
+            }
             let specific = match parent {
                 Parent::Win32(h) => clap_window_handle { win32: h },
                 Parent::Cocoa(v) => clap_window_handle { cocoa: v },

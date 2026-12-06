@@ -215,7 +215,8 @@ impl State {
     pub fn show_added(&mut self, owner: Option<TrackId>) {
         let Some(slot) = self.chain(owner).len().checked_sub(1) else { return };
         self.show_fx(owner, slot);
-        if self.chain(owner)[slot].plugin.is_some() {
+        let embeds = self.plugin_key(owner, slot).and_then(|k| self.engine.as_mut()?.plugin(k)).is_some_and(|p| p.can_embed());
+        if self.chain(owner)[slot].plugin.is_some() && !embeds {
             self.open_plugin_editor(owner, slot);
         }
     }
@@ -403,7 +404,19 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let about = text(vendor.map_or(f.format.label().to_string(), |v| format!("{v} · {}", f.format.label()))).font(SMALL).color(FAINT()).grow(1.0);
     let Some(panel) = s.plugin_panel.as_ref().filter(|p| Some(p.key) == r.map(|r| r.instance)) else { return row().gap(16.0).items_end().child(about).children(code).child(apart) };
     let key = panel.key;
-    let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
+    let window = panel.has_editor.then(|| text_button("fx-plugin-window", if panel.editor_open { "Show window" } else { "Open window" }, Some(TEAL())).help("Show its editor in a window of its own; closing that brings it back here").on_press(move |s: &mut State| s.open_plugin_editor(owner, slot)));
+    let embedded = (s.embedded.key == Some(key)).then(|| s.embedded.points()).flatten().map(|(w, h)| {
+        s.embedded.built.set(true);
+        el().key("plugin-embed").w(w).h(h).fill(fg(0.03)).on_layout_tx(|s: &mut State, r, tx| {
+            let scale = tx.scale();
+            let resized = scale != s.embedded.scale;
+            (s.embedded.scale, s.embedded.rect) = (scale, Some(r));
+            s.place_embedded();
+            if !resized {
+                tx.live_only();
+            }
+        })
+    });
     let key_picker = owner.filter(|_| panel.keyed).map(|id| sidechain(s, id, slot));
     let outs = owner.filter(|_| panel.extra_pairs > 0).map(|id| {
         let n = panel.extra_pairs;
@@ -416,7 +429,8 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let sliders = panel.gfx.is_none() || s.js_gfx.sliders(key);
     let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
     let drawing = panel.gfx.map(|size| super::js_gfx::surface(s, key, size));
-    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart).children(window)).children(drawing).children(sliders.then_some(params))
+    let params = (sliders && embedded.is_none()).then_some(params);
+    col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart).children(window)).children(drawing).children(embedded).children(params)
 }
 
 fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
@@ -460,7 +474,11 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::Cab(c)) => super::amp::cab_view(s, owner, k, c),
         Some(b) => super::motion::view(s, owner, k, b),
     });
-    col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body)
+    col().key("fx-editor").grow(1.0).min_w(0.0).min_h(0.0).scroll(rune_ui::ScrollSpec::default()).child(body).on_layout_tx(|s: &mut State, r, tx| {
+        s.embedded.viewport = Some(r);
+        s.place_embedded();
+        tx.live_only();
+    })
 }
 
 /// The height an editor wants, with the panel's padding and the gap above it.

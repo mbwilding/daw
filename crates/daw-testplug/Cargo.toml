@@ -14,3 +14,6 @@ crate-type = ["cdylib"]
 clap-sys.workspace = true
 daw-vst2-sys.workspace = true
 vst3.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }

@@ -24,11 +24,13 @@ pub fn open(s: &mut State, request: PopupMenuRequest, tx: &mut Tx) {
         return;
     }
     s.popup = Some(request);
+    s.place_embedded();
     tx.focus_when_shown("popup-menu", false);
 }
 
 fn close(s: &mut State, tx: &mut Tx) {
     s.popup = None;
+    s.place_embedded();
     tx.resolve_popup_menu(None);
 }
 
@@ -103,6 +105,7 @@ fn entries(list: &[PopupEntry], prefix: &[usize], current: &[usize], open_path: 
                 }
                 MenuEntry::item(row.on_select_tx(move |s: &mut State, tx: &mut Tx| {
                     s.popup = None;
+                    s.place_embedded();
                     tx.resolve_popup_menu(Some(&id));
                 }))
             }

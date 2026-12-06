@@ -495,3 +495,33 @@ fn a_rescan_only_checks_new_or_changed_files() {
     assert!(!after.plugins.iter().any(|p| p.path == first), "a removed file drops out");
     assert!(after.plugins.iter().any(|p| p.path == second));
 }
+
+/// A plugin's editor sits in the app's window, shows where it's placed, and moves out into a
+/// window of its own and back.
+#[cfg(windows)]
+#[test]
+fn a_clap_editor_embeds_in_the_app_window_and_pops_out() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let path = installed(Format::Clap, "-embed");
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let mut plugin = open(&info, false);
+    let app = unsafe {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let app = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, -32000, -32000, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+        ShowWindow(app, SW_SHOWNOACTIVATE);
+        app
+    };
+    assert!(plugin.can_embed());
+    assert_eq!(plugin.embed_editor().unwrap(), (320, 200));
+    assert_eq!(plugin.embedded_size(), Some((320, 200)));
+    assert!(!plugin.editor_open(), "embedded isn't its own window");
+    plugin.place_editor(Some(daw_host::Place { x: 10, y: 10, clip: [10, 10, 320, 120] }));
+    plugin.open_editor("Test Gain").unwrap();
+    assert_eq!(plugin.embedded_size(), None, "it left the app's window");
+    assert!(plugin.editor_open());
+    assert!(plugin.embed_editor().is_err(), "it stays in its own window while that's open");
+    plugin.close_editor();
+    assert_eq!(plugin.embed_editor().unwrap(), (320, 200), "and comes back once it's closed");
+    drop(plugin);
+    unsafe { DestroyWindow(app) };
+}

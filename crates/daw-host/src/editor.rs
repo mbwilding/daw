@@ -12,6 +12,27 @@ pub(crate) enum Parent {
     X11(u64),
 }
 
+impl Parent {
+    /// How many pixels a point is where the view sits, for the editor to draw at.
+    pub fn scale(self) -> f64 {
+        #[cfg(windows)]
+        if let Parent::Win32(h) = self {
+            let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(h.cast()) };
+            return if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+        }
+        1.0
+    }
+}
+
+/// Where an embedded editor sits in the app's window, in the window's pixels: the editor's
+/// top-left, and the part of the window it may show in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub x: i32,
+    pub y: i32,
+    pub clip: [i32; 4],
+}
+
 /// What a plugin's window looked like, as RGBA rows top to bottom.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
@@ -22,8 +43,9 @@ pub struct Picture {
 
 /// A format's editor calls.
 pub(crate) trait Editable {
-    /// Attach the editor to `parent` and return the size it wants.
-    fn attach(&mut self, parent: Parent) -> Result<(u32, u32)>;
+    /// Attach the editor to `parent`, drawn at `scale` pixels a point, and return the size it
+    /// wants in pixels.
+    fn attach(&mut self, parent: Parent, scale: f64) -> Result<(u32, u32)>;
     fn detach(&mut self);
     /// A new size the plugin asked for since the last call.
     fn requested_size(&mut self) -> Option<(u32, u32)> {
@@ -32,7 +54,23 @@ pub(crate) trait Editable {
 }
 
 #[cfg(windows)]
-pub(crate) use win32::{Window, pump};
+pub(crate) use win32::{Embed, Window, pump};
+
+/// A plugin editor's place inside the app's own window.
+#[cfg(not(windows))]
+pub(crate) struct Embed;
+
+#[cfg(not(windows))]
+impl Embed {
+    pub fn new() -> Result<Embed> {
+        crate::err("editors can't sit in the app's window on this platform yet")
+    }
+    pub fn parent(&self) -> Parent {
+        Parent::X11(0)
+    }
+    pub fn resize(&self, _w: u32, _h: u32) {}
+    pub fn place(&self, _at: Option<Place>) {}
+}
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) use x11::{Window, pump};
@@ -403,6 +441,93 @@ mod win32 {
     }
 
     const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    const EMBED_CLASS: &str = "daw-plugin-embed";
+
+    fn register(name: &str, proc: WNDPROC) -> Vec<u16> {
+        let class = wide(name);
+        unsafe {
+            let wc = WNDCLASSW {
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: proc,
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: GetModuleHandleW(std::ptr::null()),
+                hIcon: std::ptr::null_mut(),
+                hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+                hbrBackground: std::ptr::null_mut(),
+                lpszMenuName: std::ptr::null(),
+                lpszClassName: class.as_ptr(),
+            };
+            RegisterClassW(&wc);
+        }
+        class
+    }
+
+    /// A plugin editor's place inside the app's window: a clipping window over the part of the
+    /// app it shows in, holding the editor at its own size so it scrolls under the clip.
+    pub struct Embed {
+        clip: HWND,
+        inner: HWND,
+    }
+
+    impl Embed {
+        pub fn new() -> Result<Embed> {
+            let app = owner();
+            if app.is_null() {
+                return crate::err("there's no app window to show the plugin in");
+            }
+            let class = register(EMBED_CLASS, Some(DefWindowProcW));
+            unsafe {
+                let instance = GetModuleHandleW(std::ptr::null());
+                let style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+                let clip = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style, 0, 0, 1, 1, app, std::ptr::null_mut(), instance, std::ptr::null());
+                if clip.is_null() {
+                    return crate::err("couldn't make room for the plugin in the app's window");
+                }
+                let inner = CreateWindowExW(0, class.as_ptr(), std::ptr::null(), style | WS_VISIBLE, 0, 0, 1, 1, clip, std::ptr::null_mut(), instance, std::ptr::null());
+                if inner.is_null() {
+                    DestroyWindow(clip);
+                    return crate::err("couldn't make room for the plugin in the app's window");
+                }
+                Ok(Embed { clip, inner })
+            }
+        }
+
+        pub fn parent(&self) -> Parent {
+            Parent::Win32(self.inner)
+        }
+
+        pub fn resize(&self, w: u32, h: u32) {
+            unsafe { SetWindowPos(self.inner, std::ptr::null_mut(), 0, 0, w as i32, h as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
+        }
+
+        /// Show the editor at `at`, or hide it.
+        pub fn place(&self, at: Option<super::Place>) {
+            unsafe {
+                match at {
+                    Some(p) if p.clip[2] > 0 && p.clip[3] > 0 => {
+                        let [x, y, w, h] = p.clip;
+                        SetWindowPos(self.inner, std::ptr::null_mut(), p.x - x, p.y - y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        SetWindowPos(self.clip, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    }
+                    _ => {
+                        ShowWindow(self.clip, SW_HIDE);
+                    }
+                }
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn handles(&self) -> (HWND, HWND) {
+            (self.clip, self.inner)
+        }
+    }
+
+    impl Drop for Embed {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.clip) };
+        }
+    }
 
     unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe {
@@ -420,22 +545,9 @@ mod win32 {
 
     impl Window {
         pub fn new(title: &str) -> Result<Window> {
+            let class = register(CLASS, Some(proc));
             unsafe {
                 let instance = GetModuleHandleW(std::ptr::null());
-                let class = wide(CLASS);
-                let wc = WNDCLASSW {
-                    style: CS_HREDRAW | CS_VREDRAW,
-                    lpfnWndProc: Some(proc),
-                    cbClsExtra: 0,
-                    cbWndExtra: 0,
-                    hInstance: instance,
-                    hIcon: std::ptr::null_mut(),
-                    hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-                    hbrBackground: std::ptr::null_mut(),
-                    lpszMenuName: std::ptr::null(),
-                    lpszClassName: class.as_ptr(),
-                };
-                RegisterClassW(&wc);
                 let title = wide(title);
                 let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), STYLE, CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, owner(), std::ptr::null_mut(), instance, std::ptr::null());
                 if hwnd.is_null() {
@@ -457,7 +569,7 @@ mod win32 {
         pub fn resize(&self, w: u32, h: u32) {
             unsafe {
                 let mut r = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-                AdjustWindowRectEx(&mut r, STYLE, 0, 0);
+                windows_sys::Win32::UI::HiDpi::AdjustWindowRectExForDpi(&mut r, STYLE, 0, 0, windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd));
                 SetWindowPos(self.hwnd, std::ptr::null_mut(), 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
@@ -579,6 +691,33 @@ mod tests {
             let super::Parent::Win32(hwnd) = plugin.parent() else { unreachable!() };
             assert_eq!(GetWindow(hwnd.cast(), GW_OWNER), app);
             drop(plugin);
+            DestroyWindow(app);
+        }
+    }
+
+    #[test]
+    fn an_embedded_editor_sits_in_the_app_window_clipped_to_where_it_shows() {
+        unsafe {
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let app = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, class.as_ptr(), class.as_ptr(), WS_POPUP, -32000, -32000, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            ShowWindow(app, SW_SHOWNOACTIVATE);
+            let embed = super::Embed::new().unwrap();
+            let (clip, inner) = embed.handles();
+            assert_eq!(GetParent(clip), app);
+            embed.resize(400, 300);
+            embed.place(Some(super::Place { x: 10, y: 20, clip: [10, 50, 200, 100] }));
+            assert_ne!(IsWindowVisible(clip), 0);
+            let rect = |h| {
+                let mut r: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
+                GetWindowRect(h, &mut r);
+                windows_sys::Win32::Graphics::Gdi::MapWindowPoints(std::ptr::null_mut(), app, (&mut r as *mut windows_sys::Win32::Foundation::RECT).cast(), 2);
+                [r.left, r.top, r.right - r.left, r.bottom - r.top]
+            };
+            assert_eq!(rect(clip), [10, 50, 200, 100], "the clip covers where it shows");
+            assert_eq!(rect(inner), [10, 20, 400, 300], "the editor keeps its own place and size");
+            embed.place(None);
+            assert_eq!(IsWindowVisible(clip), 0);
+            drop(embed);
             DestroyWindow(app);
         }
     }

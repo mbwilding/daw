@@ -278,7 +278,7 @@ fn generic_view(u: AudioUnit) -> Option<objc2::rc::Retained<objc2::runtime::AnyO
 }
 
 impl Editable for Driver {
-    fn attach(&mut self, parent: Parent) -> Result<(u32, u32)> {
+    fn attach(&mut self, parent: Parent, _scale: f64) -> Result<(u32, u32)> {
         use objc2::msg_send;
         let Parent::Cocoa(parent) = parent else { return err("Audio Units show in Cocoa windows") };
         let Some(view) = own_view(self.u()).or_else(|| generic_view(self.u())) else { return err("the Audio Unit has no view to show") };

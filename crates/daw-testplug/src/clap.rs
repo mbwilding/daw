@@ -16,7 +16,7 @@ use clap_sys::process::*;
 use clap_sys::stream::*;
 use clap_sys::version::CLAP_VERSION;
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 
 struct Features([*const c_char; 3]);
 unsafe impl Sync for Features {}
@@ -53,6 +53,8 @@ struct Plugin {
     lag: AtomicU32,
     line: std::cell::UnsafeCell<(Vec<f32>, usize)>,
     host: *const clap_host,
+    /// Its editor's window, when one is open.
+    window: AtomicIsize,
 }
 
 // SAFETY: the delay line is only touched on the audio thread, or while the plugin is inactive.
@@ -385,6 +387,8 @@ unsafe extern "C" fn extension(p: *const clap_plugin, id: *const c_char) -> *con
         &NOTE_NAME as *const _ as _
     } else if id == CLAP_EXT_LATENCY && this(p).late {
         &LATENCY as *const _ as _
+    } else if cfg!(windows) && id == clap_sys::ext::gui::CLAP_EXT_GUI {
+        gui::extension()
     } else {
         std::ptr::null()
     }
@@ -415,6 +419,7 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
         lag: AtomicU32::new(0),
         line: std::cell::UnsafeCell::new((Vec::new(), 0)),
         host,
+        window: AtomicIsize::new(0),
         raw: clap_plugin {
             desc,
             plugin_data: std::ptr::null_mut(),
@@ -449,3 +454,94 @@ unsafe extern "C" fn get_factory(id: *const c_char) -> *const c_void {
 #[unsafe(no_mangle)]
 #[allow(non_upper_case_globals)]
 pub static clap_entry: clap_plugin_entry = clap_plugin_entry { clap_version: CLAP_VERSION, init: Some(entry_init), deinit: Some(entry_deinit), get_factory: Some(get_factory) };
+
+/// A plain editor of a fixed size, so a host's windows can be checked.
+#[cfg(windows)]
+mod gui {
+    use super::*;
+    use clap_sys::ext::gui::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+    pub const SIZE: (u32, u32) = (320, 200);
+
+    unsafe extern "C" fn supported(_: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
+        !floating && unsafe { CStr::from_ptr(api) } == CLAP_WINDOW_API_WIN32
+    }
+    unsafe extern "C" fn preferred(_: *const clap_plugin, api: *mut *const c_char, floating: *mut bool) -> bool {
+        unsafe {
+            *api = CLAP_WINDOW_API_WIN32.as_ptr();
+            *floating = false;
+        }
+        true
+    }
+    unsafe extern "C" fn create(_: *const clap_plugin, api: *const c_char, floating: bool) -> bool {
+        unsafe { supported(std::ptr::null(), api, floating) }
+    }
+    unsafe extern "C" fn destroy(p: *const clap_plugin) {
+        let hwnd = this(p).window.swap(0, Ordering::AcqRel);
+        if hwnd != 0 {
+            unsafe { DestroyWindow(hwnd as _) };
+        }
+    }
+    unsafe extern "C" fn set_scale(_: *const clap_plugin, _: f64) -> bool {
+        true
+    }
+    unsafe extern "C" fn get_size(_: *const clap_plugin, w: *mut u32, h: *mut u32) -> bool {
+        unsafe { (*w, *h) = SIZE };
+        true
+    }
+    unsafe extern "C" fn no(_: *const clap_plugin) -> bool {
+        false
+    }
+    unsafe extern "C" fn yes(_: *const clap_plugin) -> bool {
+        true
+    }
+    unsafe extern "C" fn hints(_: *const clap_plugin, _: *mut clap_gui_resize_hints) -> bool {
+        false
+    }
+    unsafe extern "C" fn adjust(_: *const clap_plugin, _: *mut u32, _: *mut u32) -> bool {
+        false
+    }
+    unsafe extern "C" fn set_size(_: *const clap_plugin, _: u32, _: u32) -> bool {
+        false
+    }
+    unsafe extern "C" fn set_parent(p: *const clap_plugin, window: *const clap_window) -> bool {
+        let class: Vec<u16> = "STATIC ".encode_utf16().collect();
+        let hwnd = unsafe { CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE, 0, 0, SIZE.0 as i32, SIZE.1 as i32, (*window).specific.win32 as _, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+        this(p).window.store(hwnd as isize, Ordering::Release);
+        !hwnd.is_null()
+    }
+    unsafe extern "C" fn set_transient(_: *const clap_plugin, _: *const clap_window) -> bool {
+        false
+    }
+    unsafe extern "C" fn suggest_title(_: *const clap_plugin, _: *const c_char) {}
+
+    static GUI: clap_plugin_gui = clap_plugin_gui {
+        is_api_supported: Some(supported),
+        get_preferred_api: Some(preferred),
+        create: Some(create),
+        destroy: Some(destroy),
+        set_scale: Some(set_scale),
+        get_size: Some(get_size),
+        can_resize: Some(no),
+        get_resize_hints: Some(hints),
+        adjust_size: Some(adjust),
+        set_size: Some(set_size),
+        set_parent: Some(set_parent),
+        set_transient: Some(set_transient),
+        suggest_title: Some(suggest_title),
+        show: Some(yes),
+        hide: Some(yes),
+    };
+
+    pub fn extension() -> *const c_void {
+        &GUI as *const _ as _
+    }
+}
+
+#[cfg(not(windows))]
+mod gui {
+    pub fn extension() -> *const std::ffi::c_void {
+        std::ptr::null()
+    }
+}

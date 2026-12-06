@@ -1,7 +1,7 @@
 //! A loaded plugin on the main thread, the same whatever its format.
 
 use crate::audio::Processor;
-use crate::editor::Window;
+use crate::editor::{Embed, Place, Window};
 use crate::queue::{self, MainEnd};
 use crate::{Driver, Error, Format, ParamInfo, PluginInfo, Result, err, threads};
 use daw_core::plugin::{Blob, Params, PluginRef, param_names};
@@ -10,6 +10,8 @@ use std::collections::HashMap;
 pub struct Plugin {
     info: PluginInfo,
     window: Option<Window>,
+    /// Its editor inside the app's own window, and the size it draws at in pixels.
+    embed: Option<(Embed, (u32, u32))>,
     queue: Option<MainEnd>,
     /// Changes made before the plugin ran, for its audio half once it does.
     pending: Vec<(u32, f64)>,
@@ -80,7 +82,7 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false };
+        let mut p = Plugin { info: info.clone(), window: None, embed: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false };
         p.refresh();
         p.refresh_names();
         p
@@ -360,10 +362,16 @@ impl Plugin {
         }
         if self.window.as_ref().is_some_and(|w| w.closed()) {
             self.close_editor();
-        } else if let Some(win) = &self.window
+        } else if (self.window.is_some() || self.embed.is_some())
             && let Some((w, h)) = self.driver.editor().and_then(|e| e.requested_size())
         {
-            win.resize(w, h);
+            if let Some(win) = &self.window {
+                win.resize(w, h);
+            }
+            if let Some((embed, size)) = &mut self.embed {
+                embed.resize(w, h);
+                *size = (w, h);
+            }
         }
         self.dirty |= changed;
         changed
@@ -398,7 +406,53 @@ impl Plugin {
         self.driver.window_open().unwrap_or(self.window.is_some())
     }
 
-    /// Show the plugin's own window, or bring it to the front.
+    /// Whether its editor can sit in the app's own window: it draws one, in this process.
+    pub fn can_embed(&mut self) -> bool {
+        self.driver.own_window().is_none() && self.driver.editor().is_some()
+    }
+
+    /// Put its editor in the app's own window, hidden until placed, unless it shows in a window
+    /// of its own. Answers the size it draws at, in pixels.
+    pub fn embed_editor(&mut self) -> Result<(u32, u32)> {
+        if let Some((_, size)) = &self.embed {
+            return Ok(*size);
+        }
+        if self.window.is_some() || self.driver.own_window().is_some() {
+            return err("it shows in a window of its own");
+        }
+        let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
+        let embed = Embed::new()?;
+        let parent = embed.parent();
+        let size = editor.attach(parent, parent.scale())?;
+        embed.resize(size.0, size.1);
+        self.embed = Some((embed, size));
+        Ok(size)
+    }
+
+    /// The size its editor draws at in the app's window, in pixels, while it's there.
+    pub fn embedded_size(&self) -> Option<(u32, u32)> {
+        self.embed.as_ref().map(|(_, size)| *size)
+    }
+
+    /// Show its editor in the app's window at `at`, or hide it there.
+    pub fn place_editor(&mut self, at: Option<Place>) {
+        if let Some((embed, _)) = &self.embed {
+            embed.place(at);
+        }
+    }
+
+    /// Take its editor out of the app's window.
+    pub fn unembed_editor(&mut self) {
+        if let Some((embed, _)) = self.embed.take() {
+            if let Some(e) = self.driver.editor() {
+                e.detach();
+            }
+            drop(embed);
+        }
+    }
+
+    /// Show the plugin's own window, or bring it to the front. An editor in the app's window
+    /// moves out into it.
     pub fn open_editor(&mut self, title: &str) -> Result<()> {
         if let Some(w) = self.driver.own_window() {
             return w.open(title);
@@ -407,9 +461,10 @@ impl Plugin {
             w.focus();
             return Ok(());
         }
+        self.unembed_editor();
         let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
         let window = Window::new(title)?;
-        let (w, h) = editor.attach(window.parent())?;
+        let (w, h) = editor.attach(window.parent(), window.parent().scale())?;
         window.resize(w, h);
         window.show();
         self.window = Some(window);
@@ -440,9 +495,10 @@ impl Plugin {
             }
             return Ok(crate::Picture { width, height, rgba });
         }
+        self.unembed_editor();
         let Some(editor) = self.driver.editor() else { return err("this plugin has no window of its own") };
         let window = Window::new(&self.info.name)?;
-        let (w, h) = editor.attach(window.parent())?;
+        let (w, h) = editor.attach(window.parent(), window.parent().scale())?;
         window.resize(w, h);
         window.show_hidden();
         self.window = Some(window);
@@ -468,6 +524,7 @@ impl Plugin {
         {
             e.detach();
         }
+        self.unembed_editor();
     }
 }
 

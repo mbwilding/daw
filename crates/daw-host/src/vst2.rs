@@ -345,7 +345,7 @@ impl crate::Driver for Driver {
 }
 
 impl Editable for Driver {
-    fn attach(&mut self, parent: Parent) -> Result<(u32, u32)> {
+    fn attach(&mut self, parent: Parent, _scale: f64) -> Result<(u32, u32)> {
         let handle = match parent {
             Parent::Win32(p) | Parent::Cocoa(p) => p,
             Parent::X11(x) => x as *mut c_void,

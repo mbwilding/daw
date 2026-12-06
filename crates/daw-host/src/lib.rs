@@ -26,7 +26,7 @@ mod au;
 pub use audio::{Event, Key, MAX_WIDTH, Processor, SYSEX, Transport, sysex_at};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
-pub use editor::{Picture, set_dark};
+pub use editor::{Picture, Place, set_dark};
 pub use plugin::{PICTURE_AFTER, Plugin, load, load_sandboxed};
 #[cfg(feature = "js")]
 pub use js::{roots as js_roots, set_folder as set_js_folder};

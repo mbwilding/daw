@@ -838,7 +838,7 @@ impl crate::Driver for Driver {
 }
 
 impl Editable for Driver {
-    fn attach(&mut self, parent: Parent) -> Result<(u32, u32)> {
+    fn attach(&mut self, parent: Parent, scale: f64) -> Result<(u32, u32)> {
         if self.view.is_none() {
             self.view = self.controller().and_then(|c| unsafe { ComPtr::from_raw(c.createView(ViewType::kEditor)) });
         }
@@ -850,6 +850,9 @@ impl Editable for Driver {
         };
         let frame = self.frame.to_com_ptr::<IPlugFrame>().expect("frame interface");
         unsafe { view.setFrame(frame.as_ptr()) };
+        if let Some(scaling) = view.cast::<IPlugViewContentScaleSupport>() {
+            unsafe { scaling.setContentScaleFactor(scale as f32) };
+        }
         if !ok(unsafe { view.attached(handle, platform) }) {
             return err("the plugin couldn't attach its window");
         }
