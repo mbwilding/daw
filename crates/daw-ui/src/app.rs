@@ -448,8 +448,8 @@ pub enum Wheel {
 const NOTCH: f32 = 60.0;
 
 impl Wheel {
-    /// REAPER's defaults: the wheel zooms across, Ctrl (Cmd) scrolls up and down, Alt scrolls
-    /// across and Ctrl+Alt makes the tracks taller. Shift and sideways wheels scroll across. A
+    /// REAPER's defaults: the wheel zooms across, Ctrl (Cmd) makes the tracks taller, Alt
+    /// scrolls across and Ctrl+Alt scrolls up and down. Shift and sideways wheels scroll across. A
     /// trackpad's two finger swipe scrolls the way it moves, and over the ruler zooms.
     pub fn of(dx: f32, dy: f32, mods: rune_ui::Mods, precise: bool, ruler: bool) -> Wheel {
         let ctrl = mods.cmd || mods.ctrl;
@@ -475,6 +475,13 @@ impl Wheel {
         let whole = notches.round();
         ((notches - whole).abs() < 0.02 && whole != 0.0).then(|| if alt { Wheel::Down(-whole * NOTCH) } else { Wheel::Taller(1.15f32.powf(whole)) })
     }
+
+    /// What Ctrl held with a wheel does when it arrives as a magnify `delta`: whole notches from
+    /// a mouse wheel, or a trackpad's swipe (`dy / 200`), with the other modifiers as the
+    /// wheel's.
+    pub fn of_ctrl_magnify(delta: f32, mods: rune_ui::Mods) -> Option<Wheel> {
+        Wheel::of_ctrl_notch(delta, mods.alt).or_else(|| (delta != 0.0).then(|| Wheel::of(0.0, delta * 200.0, rune_ui::Mods { ctrl: true, ..mods }, true, false)))
+    }
 }
 
 #[cfg(test)]
@@ -496,6 +503,9 @@ mod wheel_tests {
         assert!(matches!(Wheel::of_ctrl_notch(0.2, false), Some(Wheel::Taller(f)) if f > 1.0));
         assert_eq!(Wheel::of_ctrl_notch(1.0 / 1.2 - 1.0, true), Some(Wheel::Down(super::NOTCH)));
         assert_eq!(Wheel::of_ctrl_notch(0.05, false), None, "a pinch zooms");
+        assert!(matches!(Wheel::of_ctrl_magnify(0.05, ctrl), Some(Wheel::Taller(f)) if f > 1.0), "Ctrl and a trackpad swipe make the tracks taller, as Ctrl and the wheel do");
+        assert!(matches!(Wheel::of_ctrl_magnify(-0.05, ctrl), Some(Wheel::Taller(f)) if f < 1.0));
+        assert_eq!(Wheel::of_ctrl_magnify(0.05, Mods { alt: true, ..ctrl }), Some(Wheel::Down(-10.0)), "with Alt too it scrolls the list");
     }
 
     #[test]

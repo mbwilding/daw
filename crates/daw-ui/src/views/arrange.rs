@@ -132,8 +132,13 @@ fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
     handled
 }
 
+/// A pinch zooms across. Ctrl with a wheel or a trackpad swipe arrives here too, and does what
+/// Ctrl and the wheel do; Windows sends a touchpad pinch as Ctrl and a wheel without Ctrl
+/// held, so that still zooms.
 fn magnify(s: &mut State, e: MagnifyEvent, tx: &mut Tx) -> bool {
-    match crate::app::Wheel::of_ctrl_notch(e.delta, tx.mods().alt).filter(|_| e.wheel) {
+    let mods = tx.mods();
+    let held = mods.ctrl || mods.cmd;
+    match crate::app::Wheel::of_ctrl_magnify(e.delta, mods).filter(|_| e.wheel && held) {
         Some(w) => {
             s.wheel(e.x, w, tx);
         }
@@ -2424,7 +2429,7 @@ pub fn view(s: &State, height: f32) -> El {
         .key("arrange-empty")
         .w_full()
         .grow(1.0)
-        .min_h(ROW_H)
+        .min_h((height - HEADER_H - ROW_H).max(ROW_H))
         .role("button")
         .label("Drag to select time, double click to add a track")
         .on_drag(|s: &mut State, d: &mut Drag, _| {
@@ -2522,7 +2527,7 @@ pub fn view(s: &State, height: f32) -> El {
         })
         .children(ghost)
         .child(col().key("rows-body").w_full().grow(1.0).child(tracks).child(tail));
-    let rows = rune_kit::ScrollBar::scroll_bar_styled(rows, rune_kit::ScrollBarStyle::native(fg(0.22), fg(0.4)).always_visible());
+    let rows = rune_kit::ScrollBar::scroll_bar_styled(rows, rune_kit::ScrollBarStyle::native(fg(0.22), fg(0.4)).inside().always_visible());
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
@@ -2993,5 +2998,23 @@ mod tests {
         assert!(s.selected_items().len() >= 2 && s.picked_items.contains(&hat), "an item group picks together");
         crate::views::menus::run(&mut s, crate::views::menus::Cmd::Split);
         assert!(s.project.track(lead).unwrap().items.len() == 1, "the cursor at 0 splits nothing");
+    }
+
+    #[test]
+    fn the_track_list_always_has_a_scroll_bar_inside_the_arranger_as_reapers_does() {
+        for n in [3usize, 40] {
+            let mut s = State::new();
+            for _ in 0..n {
+                s.add_track();
+            }
+            let mut rt = crate::cursor::window(s);
+            rt.frame(0.5);
+            let arrange = crate::cursor::rect(&rt, "arrange");
+            let bar = crate::cursor::rect(&rt, "scroll-bar");
+            assert!(bar[0] >= arrange[0] && bar[0] + bar[2] <= arrange[0] + arrange[2], "{n} tracks: the bar {bar:?} is inside the arranger {arrange:?}, not clipped off its edge");
+            let rows = crate::cursor::rect(&rt, "rows");
+            let below = crate::cursor::rect(&rt, "arrange-empty");
+            assert!(below[3] >= rows[3] - ROW_H - 1.0, "{n} tracks: the list scrolls until its last track is at the top");
+        }
     }
 }
