@@ -2848,7 +2848,7 @@ pub fn view(s: &State, height: f32) -> El {
     el().key("arrange")
         .grow(1.0)
         .w_full()
-        .min_h(0.0)
+        .min_h(LEAST_H)
         .clip_rounded(0.0)
         .children((s.settings.ambient && !crate::theme::low_effects()).then(|| {
             el().key("ambient").absolute(PANEL_W, HEADER_H).size(width, grid_h).fill(fg(0.0)).shader(crate::shaders::background(&s.lives.pulse, [CYAN(), VIOLET()], s.playing))
