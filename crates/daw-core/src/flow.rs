@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// Where a link starts when it takes the chain's own input.
 pub const INPUT: u32 = 0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Link {
     /// The slot heard, by id, or 0 for the chain's input.
     pub from: u32,
@@ -63,8 +63,8 @@ pub fn is_plain(chain: &[FxSlot]) -> bool {
 pub fn sources(chain: &[FxSlot], k: usize) -> impl Iterator<Item = (From, Link)> + '_ {
     let plain = chain[k].inputs.is_empty().then(|| if k == 0 { (From::Input, Link::new(INPUT)) } else { (From::Slot(k - 1), Link::new(chain[k - 1].id)) });
     let linked = chain[k].inputs.iter().filter_map(move |l| match l.from {
-        INPUT => Some((From::Input, *l)),
-        id => chain[..k].iter().position(|s| s.id == id).map(|j| (From::Slot(j), *l)),
+        INPUT => Some((From::Input, l.clone())),
+        id => chain[..k].iter().position(|s| s.id == id).map(|j| (From::Slot(j), l.clone())),
     });
     plain.into_iter().chain(linked)
 }
@@ -149,7 +149,7 @@ fn settle(chain: &mut Vec<FxSlot>) {
     }
     for k in 0..chain.len() {
         let before = if k == 0 { INPUT } else { chain[k - 1].id };
-        if let [l] = chain[k].inputs[..]
+        if let [l] = &chain[k].inputs[..]
             && l.from == before
             && l.gain_db == 0.0
             && l.chans.is_none()
@@ -272,7 +272,7 @@ pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
         for l in &gone.inputs {
             if let Some(s) = chain.iter_mut().find(|s| s.id == l.from) {
                 s.out = true;
-                s.out_chans = ChanMap::after(gone.out_chans, l.chans);
+                s.out_chans = ChanMap::after(gone.out_chans.as_ref(), l.chans.as_ref());
             }
         }
     }
@@ -282,7 +282,7 @@ pub fn remove(chain: &mut Vec<FxSlot>, k: usize) -> Option<FxSlot> {
             let mut at = i;
             for l in &gone.inputs {
                 if !s.inputs.iter().any(|m| m.from == l.from) {
-                    s.inputs.insert(at, Link { from: l.from, gain_db: l.gain_db + was.gain_db, chans: ChanMap::after(was.chans, l.chans) });
+                    s.inputs.insert(at, Link { from: l.from, gain_db: l.gain_db + was.gain_db, chans: ChanMap::after(was.chans.as_ref(), l.chans.as_ref()) });
                     at += 1;
                 }
             }
@@ -413,7 +413,7 @@ mod tests {
         let mut swap = ChanMap::default();
         swap.set(0, 1, true);
         swap.set(1, 0, true);
-        set_chans(&mut chain, From::Slot(0), 1, Some(swap));
+        set_chans(&mut chain, From::Slot(0), 1, Some(swap.clone()));
         set_chans(&mut chain, From::Slot(1), 2, Some(swap));
         assert!(!is_plain(&chain), "a cable with a map needs links");
         remove(&mut chain, 1);

@@ -1358,7 +1358,7 @@ fn fx_chain(c: &Chunk, on: bool, channels: usize, pools: &AutoPools) -> Chain {
     for end in ends.iter().filter(|l| l.from != INPUT && l.chans.is_some()) {
         let heard = slots.iter().any(|s| s.inputs.iter().any(|l| l.from == end.from));
         if let Some(s) = slots.iter_mut().find(|s| s.id == end.from) {
-            s.out_chans = merged(s.out_chans, end.chans, width);
+            s.out_chans = merged(s.out_chans.as_ref(), end.chans.as_ref(), width);
             s.out |= heard;
         }
     }
@@ -1462,23 +1462,23 @@ struct Reach<'p> {
 }
 
 /// Two channel maps of one link together, `None` being each of `width` channels to its own.
-fn merged(a: Option<ChanMap>, b: Option<ChanMap>, width: usize) -> Option<ChanMap> {
-    let (a, b) = (a.unwrap_or(ChanMap::straight(width)), b.unwrap_or(ChanMap::straight(width)));
-    let m = ChanMap(std::array::from_fn(|i| a.0[i] | b.0[i]));
-    (m != ChanMap::straight(width)).then_some(m)
+fn merged(a: Option<&ChanMap>, b: Option<&ChanMap>, width: usize) -> Option<ChanMap> {
+    let straight = ChanMap::straight(width);
+    let m = a.unwrap_or(&straight).union(b.unwrap_or(&straight));
+    (m != straight).then_some(m)
 }
 
 /// Add `link` to `list`, merging its channels into a link already there from the same place.
 fn hear(list: &mut Vec<Link>, link: Link, width: usize) {
     match list.iter_mut().find(|l| l.from == link.from) {
-        Some(l) => l.chans = merged(l.chans, link.chans, width),
+        Some(l) => l.chans = merged(l.chans.as_ref(), link.chans.as_ref(), width),
         None => list.push(link),
     }
 }
 
 /// `links` with `map` after each one's own channels.
-fn through(links: &[Link], map: Option<ChanMap>) -> Vec<Link> {
-    links.iter().map(|l| Link { chans: ChanMap::after(map, l.chans), ..*l }).collect()
+fn through(links: &[Link], map: Option<&ChanMap>) -> Vec<Link> {
+    links.iter().map(|l| Link { chans: ChanMap::after(map, l.chans.as_ref()), ..l.clone() }).collect()
 }
 
 /// Read the effects of `c`, a chain or a container, onto `slots`, hearing `input` (slots by id,
@@ -1498,7 +1498,7 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, mut at: 
     let (mut heard, mut sum) = (input, Vec::<Link>::new());
     let mut first = true;
     let mut last: Option<usize> = None;
-    for n in &c.nodes {
+    for (i, n) in c.nodes.iter().enumerate() {
         match n {
             Node::Line(l) => {
                 let v: Vec<&str> = tokens(l).take(4).collect();
@@ -1555,7 +1555,7 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, mut at: 
                 last = None;
                 let plays = if x.name() == "CONTAINER" {
                     if at.depth < MAX_DEPTH {
-                        container(x, on && !bypass, &heard, chain, Reach { container: at.container.max(next).min(Oversampling::X16), ..at })
+                        container(x, on && !bypass, wet_after(&c.nodes[i + 1..]), &heard, chain, Reach { container: at.container.max(next).min(Oversampling::X16), ..at })
                     } else {
                         heard.clone()
                     }
@@ -1589,7 +1589,7 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, mut at: 
 /// channels it hears into its own, counted from 1 as the track's are, and its output pins
 /// (`OUT_PINS`) play its channels back to the track's, a channel no output pin plays to passing
 /// it by. A bypassed one passes everything as it is.
-fn container(x: &Chunk, on: bool, heard: &[Link], chain: &mut Chain, at: Reach) -> Vec<Link> {
+fn container(x: &Chunk, on: bool, wet: f64, heard: &[Link], chain: &mut Chain, at: Reach) -> Vec<Link> {
     let cfg: Vec<i64> = x.lines().find(|l| l.starts_with("CONTAINER_CFG")).map(|l| tokens(l).skip(1).filter_map(|t| t.parse().ok()).collect()).unwrap_or_default();
     let count = |i: usize| cfg.get(i).map_or(at.width, |&n| (n.max(0) as usize).min(at.width));
     let (channels, ins, outs) = (count(0), count(1), count(2));
@@ -1597,37 +1597,82 @@ fn container(x: &Chunk, on: bool, heard: &[Link], chain: &mut Chain, at: Reach) 
     let into = text_pins(x.chunk("IN_PINS"), ins.min(channels));
     let back = text_pins(x.chunk("OUT_PINS"), outs.min(channels));
     let into = (on && into != straight).then_some(into);
-    let back = (on && back != straight).then_some(back.flipped());
+    let back = (on && back != straight).then(|| back.flipped());
     let start = chain.slots.len();
-    let ends = chain_into(x, on, through(heard, into), chain, Reach { depth: at.depth + 1, ..at });
+    let ends = chain_into(x, on, through(heard, into.as_ref()), chain, Reach { depth: at.depth + 1, ..at });
     if chain.slots.len() == start {
         return heard.to_vec();
     }
-    if back.is_none() && into.is_none() {
-        return ends;
-    }
-    let covered = back.map_or(u16::MAX, |b| (0..at.width).filter(|&t| b.get(t) != 0).fold(0, |m, t| m | (1 << t)));
-    let pass = ChanMap(std::array::from_fn(|t| if t < at.width && covered & (1 << t) == 0 { 1 << t } else { 0 }));
-    let mut out = through(&ends, back);
-    if pass != ChanMap::default() {
-        for l in through(heard, Some(pass)) {
-            hear(&mut out, l, at.width);
+    let mut out = if back.is_none() && into.is_none() {
+        ends
+    } else {
+        let covered = back.as_ref().map_or(u128::MAX, |b| (0..at.width).filter(|&t| b.get(t) != 0).fold(0, |m, t| m | (1 << t)));
+        let mut pass = ChanMap::default();
+        for t in (0..at.width).filter(|t| covered & (1 << t) == 0) {
+            pass.set(t, t, true);
         }
+        let mut out = through(&ends, back.as_ref());
+        if pass != ChanMap::default() {
+            for l in through(heard, Some(&pass)) {
+                hear(&mut out, l, at.width);
+            }
+        }
+        out
+    };
+    if on && wet < 1.0 {
+        let db = |g: f64| (20.0 * g.max(1e-9).log10()) as f32;
+        for l in &mut out {
+            l.gain_db += db(wet);
+        }
+        for l in heard {
+            mix_in(&mut out, Link { gain_db: l.gain_db + db(1.0 - wet), ..l.clone() }, at.width);
+        }
+        out.retain(|l| l.gain_db > -170.0);
     }
     out
+}
+
+/// Add `link` to `list`: a link from the same place through the same channels adds its level,
+/// one through other channels merges them.
+fn mix_in(list: &mut Vec<Link>, link: Link, width: usize) {
+    match list.iter_mut().find(|l| l.from == link.from && l.chans == link.chans) {
+        Some(l) => l.gain_db = 20.0 * (crate::mix::db_to_gain(l.gain_db) + crate::mix::db_to_gain(link.gain_db)).log10(),
+        None => hear(list, link, width),
+    }
+}
+
+/// The `WET` level REAPER saves after the effect or container that ends at the start of
+/// `rest`, before the next one begins: what of it is heard, the rest being what it heard.
+fn wet_after(rest: &[Node]) -> f64 {
+    for n in rest {
+        match n {
+            Node::Line(l) => {
+                let v: Vec<&str> = tokens(l).take(2).collect();
+                match v.first() {
+                    Some(&"WET") => return num(&v, 1).unwrap_or(1.0).clamp(0.0, 1.0),
+                    Some(&"BYPASS") | Some(&"PARALLEL") => break,
+                    _ => {}
+                }
+            }
+            Node::Chunk(x) if matches!(x.name(), "PARMENV" | "PROGRAMENV") => {}
+            Node::Chunk(_) => break,
+        }
+    }
+    1.0
 }
 
 /// A pin map REAPER keeps as text, as a container's `IN_PINS` and `OUT_PINS`: `pins` pins, pin
 /// `i` on channel `i` unless a `PIN i` line lists its channels (counted from 0), none when it
 /// lists none.
 fn text_pins(c: Option<&Chunk>, pins: usize) -> ChanMap {
+    let all = crate::chans::PIN_CHANNELS as i64;
     let mut m = ChanMap::straight(pins);
     if let Some(c) = c {
         each_line(c, |v| {
             if v[0] == "PIN"
-                && let Some(i) = int(v, 1).filter(|i| (0..crate::chans::PIN_CHANNELS as i64).contains(i))
+                && let Some(i) = int(v, 1).filter(|i| (0..all).contains(i))
             {
-                m.0[i as usize] = (2..v.len()).filter_map(|k| int(v, k)).filter(|c| (0..16).contains(c)).fold(0, |m, c| m | (1 << c));
+                m.put(i as usize, (2..v.len()).filter_map(|k| int(v, k)).filter(|c| (0..all).contains(c)).fold(0, |m, c| m | (1 << c)));
             }
         });
     }
@@ -1641,7 +1686,13 @@ fn pins_of(ins: &[u64], outs: &[u64]) -> Option<Pins> {
     if straight(ins) && straight(outs) {
         return None;
     }
-    let map = |m: &[u64]| ChanMap(std::array::from_fn(|i| m.get(i).map_or(0, |&b| (b & 0xFFFF) as u16)));
+    let map = |m: &[u64]| {
+        let mut d = Box::new([0u128; crate::chans::PIN_CHANNELS]);
+        for (e, &b) in d.iter_mut().zip(m) {
+            *e = b as u128;
+        }
+        ChanMap::from_dense(&d)
+    };
     Some(Pins { ins: map(ins), outs: map(outs) })
 }
 
@@ -1775,15 +1826,15 @@ fn preset(c: &Chunk) -> String {
     c.lines().find_map(|l| l.strip_prefix("PRESETNAME ")).and_then(|l| tokens(l).next()).filter(|n| !n.is_empty() && *n != "-").unwrap_or("").to_string()
 }
 
-/// A CLAP plugin's pin connector, taken to be kept as a container's is, in `IN_PINS` and
-/// `OUT_PINS` chunks inside its own.
+/// A CLAP plugin's pin connector. A CLAP's state has no wrapping to hold masks, so this takes
+/// it to be kept as a container's is, in `IN_PINS` and `OUT_PINS` chunks inside its own, a
+/// `PIN` line for each pin moved off its own channel (counted from 0, any of the 128). No
+/// project to hand has one, so it's a best guess: a pin left unlisted stays on its own channel.
 fn clap_pins(c: &Chunk) -> Option<Pins> {
     let (ins, outs) = (c.chunk("IN_PINS"), c.chunk("OUT_PINS"));
-    if ins.into_iter().chain(outs).all(|x| x.lines().next().is_none()) {
-        return None;
-    }
     let all = crate::chans::PIN_CHANNELS;
-    Some(Pins { ins: text_pins(ins, all), outs: text_pins(outs, all) })
+    let pins = Pins { ins: text_pins(ins, all), outs: text_pins(outs, all) };
+    (pins != Pins::straight(all, all)).then_some(pins)
 }
 
 /// A JS effect, by its path under REAPER's Effects folder. The first line holds each slider's
@@ -3408,9 +3459,9 @@ RENDER_1X {fields}"));
         assert_eq!(project("MASTER_NCH 128 2").master.channels, 128);
     }
 
-    fn bits(m: &ChanMap) -> Vec<u16> {
-        let len = m.0.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
-        m.0[..len].to_vec()
+    fn bits(m: &ChanMap) -> Vec<u128> {
+        let len = m.dense().iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
+        m.dense()[..len].to_vec()
     }
 
     #[test]
@@ -3430,7 +3481,7 @@ RENDER_1X {fields}"));
         let straight = format!("<VST \"VST: B (Co)\" B.dll 0 \"\" 1<00> \"\"\n{}\n>", b64(&wrapped(1, 0xFEED_5EEE, true, b"x")));
         let p = project(&format!("<TRACK\n<FXCHAIN\nBYPASS 0 0 0\n{swapped}\nBYPASS 0 0 0\n{straight}\n>\n>"));
         let fx = &p.tracks[0].fx;
-        let pins = fx[0].pins.expect("a pin map that isn't each pin on its own channel");
+        let pins = fx[0].pins.clone().expect("a pin map that isn't each pin on its own channel");
         assert_eq!(bits(&pins.ins), [2, 1], "its inputs hear the sides crossed");
         assert_eq!(bits(&pins.outs), [1], "its right output plays nowhere");
         assert_eq!(fx[1].pins, None, "each pin on its own channel is no pin connector");
@@ -3476,10 +3527,10 @@ RENDER_1X {fields}"));
         let fx = &t.fx;
         let names: Vec<&str> = fx.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["A", "B", "C"]);
-        let into = fx[1].inputs[0];
+        let into = &fx[1].inputs[0];
         assert_eq!(into.from, fx[0].id);
-        assert_eq!(bits(&into.chans.unwrap()), [0, 0b0001, 0, 0b0100], "its inputs take channels 1 and 3 onto 2 and 4");
-        let after: Vec<(u32, Vec<u16>)> = fx[2].inputs.iter().map(|l| (l.from, l.chans.map(|m| bits(&m)).unwrap_or_default())).collect();
+        assert_eq!(bits(&into.chans.clone().unwrap()), [0, 0b0001, 0, 0b0100], "its inputs take channels 1 and 3 onto 2 and 4");
+        let after: Vec<(u32, Vec<u128>)> = fx[2].inputs.iter().map(|l| (l.from, l.chans.as_ref().map(bits).unwrap_or_default())).collect();
         assert_eq!(after, [(fx[1].id, vec![0, 0, 0b0001, 0b0010]), (fx[0].id, vec![0b0001, 0b0010])], "its outputs play onto 3 and 4, and 1 and 2 pass it by");
     }
 
@@ -3517,7 +3568,7 @@ RENDER_1X {fields}"));
         let t = &p.tracks[0];
         assert_eq!(t.channels, 4, "a container wider than its track widens it");
         let s = &t.fx[0];
-        let pins = s.pins.expect("its pins");
+        let pins = s.pins.clone().expect("its pins");
         assert_eq!(bits(&pins.ins), [0b0100, 0b1000], "inputs on channels 3 and 4");
         assert_eq!(bits(&pins.outs), [0b0100, 0b1000, 0b0100, 0b1000]);
         assert!(s.inputs.is_empty() && s.out_chans.is_none(), "a container of all four channels each to its own is a plain chain");
@@ -3540,9 +3591,77 @@ RENDER_1X {fields}"));
               >
             >",
         );
-        let pins = p.tracks[0].fx[0].pins.expect("the documented pin map");
+        let pins = p.tracks[0].fx[0].pins.clone().expect("the documented pin map");
         assert_eq!(bits(&pins.ins), [0b0101, 0b1010], "each input hears two channels");
         assert_eq!(bits(&pins.outs), [0b0101, 0b1010]);
+    }
+
+    #[test]
+    fn a_claps_pins_and_pins_past_channel_16_come_in() {
+        let p = project(
+            "<TRACK
+              NCHAN 32
+              <FXCHAIN
+                BYPASS 0 0 0
+                <CLAP \"CLAP: Thing (Co)\" com.co.thing \"\"
+                  <IN_PINS
+                    PIN 0 20
+                    PIN 1 21
+                  >
+                  <OUT_PINS
+                    PIN 30 0
+                  >
+                >
+                BYPASS 0 0 0
+                <CLAP \"CLAP: Other (Co)\" com.co.other \"\"
+                  <IN_PINS
+                  >
+                  <OUT_PINS
+                  >
+                >
+              >
+            >",
+        );
+        let fx = &p.tracks[0].fx;
+        let pins = fx[0].pins.clone().expect("a CLAP's pins from its own IN_PINS and OUT_PINS");
+        assert_eq!((pins.ins.get(0), pins.ins.get(1), pins.ins.get(2)), (1 << 20, 1 << 21, 1 << 2), "an unlisted pin stays on its own channel");
+        assert_eq!((pins.outs.get(30), pins.outs.get(0)), (1, 1));
+        assert_eq!((pins.ins.entries(), pins.outs.entries()), (2, 1), "only the moved pins are kept");
+        assert_eq!(fx[1].pins, None, "empty lists are no pin connector");
+    }
+
+    #[test]
+    fn a_containers_wet_mixes_its_input_past_its_plugins() {
+        let vst = |name: &str| format!("<VST \"VST: {name} (Co)\" {name}.dll 0 \"\" 1<00> \"\"\n{}\n>", b64(&wrapped(1, 0xFEED_5EEE, true, b"x")));
+        let p = project(&format!(
+            "<TRACK
+              <FXCHAIN
+                BYPASS 0 0 0
+                {a}
+                BYPASS 0 0 0
+                <CONTAINER Container \"\"
+                  CONTAINER_CFG 2 2 2 0
+                  BYPASS 0 0 0
+                  {b}
+                >
+                FXID {{00000000-0000-0000-0000-000000000000}}
+                WET 0.25 0
+                BYPASS 0 0 0
+                {c}
+              >
+            >",
+            a = vst("A"),
+            b = vst("B"),
+            c = vst("C")
+        ));
+        let fx = &p.tracks[0].fx;
+        assert_eq!(fx[1].wet, 1.0, "the container's level isn't its plugin's");
+        let heard: Vec<(u32, f32)> = fx[2].inputs.iter().map(|l| (l.from, l.gain_db)).collect();
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert_eq!(heard[0].0, fx[1].id);
+        assert!((heard[0].1 - 20.0 * 0.25f32.log10()).abs() < 1e-3, "a quarter of the container");
+        assert_eq!(heard[1].0, fx[0].id);
+        assert!((heard[1].1 - 20.0 * 0.75f32.log10()).abs() < 1e-3, "and three quarters of what it heard");
     }
 
     #[test]
