@@ -173,6 +173,8 @@ pub struct Node {
     pub to_master: bool,
     pub audible: bool,
     pub items: Vec<Region>,
+    /// Its click source items.
+    pub clicks: Vec<ClickRegion>,
     /// Input channels heard through the track: left, and right when stereo.
     pub input: Option<(usize, Option<usize>)>,
     /// Mix the items and input to mono before the effects.
@@ -621,7 +623,7 @@ pub fn compensate(g: &mut Graph, latency: &mut dyn FnMut(&Stage) -> usize) {
         }
     }
     for (k, node) in g.nodes.iter_mut().enumerate() {
-        let sources = !node.items.is_empty() || node.input.is_some();
+        let sources = !node.items.is_empty() || !node.clicks.is_empty() || node.input.is_some();
         node.source_delay = if sources { delay(arrive[node.slot]) } else { None };
         let to = match node.parent.filter(|&p| p != node.slot) {
             Some(p) => arrive[p],
@@ -1059,6 +1061,10 @@ pub struct Region {
 }
 
 impl Region {
+    pub fn edges(&self) -> Edges<'_> {
+        Edges { start: self.start, end: self.end, gain: self.gain, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: self.declick, channels: self.channels, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
+    }
+
     /// The source frames it reads to play timeline frames `a` to `b`.
     pub fn source_span(&self, a: i64, b: i64) -> (usize, usize) {
         crate::stretch::source_range(Some(&self.live.map), (self.start, self.offset), (a, b), self.clip.frames())
@@ -1067,6 +1073,28 @@ impl Region {
     /// Frames before its start that it begins working out its sound.
     pub fn lead(&self) -> i64 {
         self.live.lead()
+    }
+}
+
+/// What an item does to its sound on the way into its track: where it starts and ends in
+/// timeline frames, its gain, fades, channels and take envelopes.
+pub struct Edges<'a> {
+    pub start: i64,
+    pub end: i64,
+    pub gain: f32,
+    pub fade_in: f32,
+    pub fade_out: f32,
+    pub shapes: [daw_core::FadeShape; 2],
+    pub declick: bool,
+    pub channels: daw_core::ChannelMode,
+    pub volume: Option<&'a daw_core::Curve>,
+    pub pan: Option<&'a daw_core::Curve>,
+    pub mute: Option<&'a daw_core::Curve>,
+}
+
+impl Edges<'_> {
+    pub fn enveloped(&self) -> bool {
+        self.volume.is_some() || self.pan.is_some() || self.mute.is_some()
     }
 
     /// The left and right gain its take envelopes give at timeline frame `at`.
@@ -1079,6 +1107,120 @@ impl Region {
             None => [level; 2],
         }
     }
+}
+
+/// A click source item ready to play: its clicks in timeline frames, worked out from the
+/// tempo map when the graph is built, so a tempo change is heard as soon as it's made, and
+/// how each of its sounds plays. Its sound depends only on where the timeline is, so seeks,
+/// loops and play rates need no state, and outside the item it does nothing. Its edges get no
+/// fade beyond its own, as REAPER's, so a click on its first frame is heard whole.
+#[derive(Debug)]
+pub struct ClickRegion {
+    pub start: i64,
+    pub end: i64,
+    pub gain: f32,
+    pub fade_in: f32,
+    pub fade_out: f32,
+    pub shapes: [daw_core::FadeShape; 2],
+    pub volume: Option<Box<daw_core::Curve>>,
+    pub pan: Option<Box<daw_core::Curve>>,
+    pub mute: Option<Box<daw_core::Curve>>,
+    /// Each click's timeline frame and sound, in order.
+    pub clicks: Box<[(i64, u8)]>,
+    pub sounds: [ClickTone; 4],
+    /// Its sounds keep their pitch and length whatever the play rate.
+    pub preserve: bool,
+    /// The most frames any of its sounds lasts.
+    pub longest: usize,
+}
+
+/// One of a click source's sounds: its sample when it has one that loaded, else a tone.
+#[derive(Debug)]
+pub struct ClickTone {
+    /// Cycles a frame.
+    pub freq: f32,
+    pub frames: usize,
+    pub gain: f32,
+    pub shape: daw_core::click::ClickShape,
+    pub sample: Option<Arc<Clip>>,
+}
+
+impl ClickTone {
+    /// Its sound `x` frames after it starts, or nothing once it's over.
+    #[inline]
+    fn frame<'a>(&'a self, x: f64, read: &mut Option<crate::instrument::Reader<'a>>) -> Option<[f32; 2]> {
+        if x < 0.0 || x >= self.frames as f64 {
+            return None;
+        }
+        if let Some(c) = &self.sample {
+            let [l, r] = read.get_or_insert_with(|| crate::instrument::Reader::new(c)).frame(x as usize)?;
+            return Some([l * self.gain, r * self.gain]);
+        }
+        let s = self.shape.value((x * self.freq as f64).fract() as f32) * self.gain;
+        Some([s, s])
+    }
+}
+
+impl ClickRegion {
+    pub fn edges(&self) -> Edges<'_> {
+        Edges { start: self.start, end: self.end, gain: self.gain, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: false, channels: daw_core::ChannelMode::Normal, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
+    }
+
+    /// Add its clicks for the block into `out` by output frame, as `span` reads the timeline,
+    /// and give the output frames the item covers.
+    pub fn render(&self, span: &crate::stretch::Span, out: &mut [f32]) -> (usize, usize) {
+        let (a, b) = (span.frame(self.start as f64), span.frame(self.end as f64));
+        if a >= b {
+            return (a, a);
+        }
+        let scale = if self.preserve { 1.0 / span.rate().max(1e-6) } else { 1.0 };
+        let back = self.longest as f64 / scale + 1.0;
+        let (t0, t1) = (span.time(a), span.time(b));
+        let first = self.clicks.partition_point(|c| (c.0 as f64) < t0 - back);
+        for &(at, sound) in &self.clicks[first..] {
+            if at as f64 >= t1 {
+                break;
+            }
+            let tone = &self.sounds[sound as usize & 3];
+            let mut read = None;
+            for k in span.frame(at as f64).max(a)..b {
+                let Some([l, r]) = tone.frame((span.time(k) - at as f64) * scale, &mut read) else { break };
+                out[k * 2] += l;
+                out[k * 2 + 1] += r;
+            }
+        }
+        (a, b)
+    }
+}
+
+/// An item's click source as it plays, if it is one.
+fn click_region(i: &daw_core::Item, h: (f64, f64), tempo: &daw_core::TempoMap, sample_rate: f64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Option<ClickRegion> {
+    let c = i.click_source()?;
+    let frames = |secs: f64| (secs * sample_rate).round() as i64;
+    let pitch = if c.preserve_pitch { 1.0 } else { 2f64.powf(i.pitch / 12.0) * if c.follow == daw_core::click::ClickFollow::Own { i.rate } else { 1.0 } };
+    let sounds: [ClickTone; 4] = std::array::from_fn(|k| {
+        let sample = c.sounds[k].sample.as_deref().and_then(clips).filter(|s| s.rate as f64 == sample_rate);
+        let frames = sample.as_ref().map_or_else(|| (c.tone_secs(k, pitch) * sample_rate).round() as usize, |s| s.frames());
+        ClickTone { freq: (c.sounds[k].pitch_hz as f64 * pitch / sample_rate) as f32, frames, gain: c.gain(k), shape: c.shape, sample }
+    });
+    let mut clicks = Vec::new();
+    c.each(i, tempo, i.position, i.end(), |k| clicks.push((frames(k.at), k.sound)));
+    let (fi, fo) = h;
+    Some(ClickRegion {
+        start: frames(i.position),
+        end: frames(i.end()),
+        gain: mix::db_to_gain(i.gain_db),
+        fade_in: (fi * sample_rate) as f32,
+        fade_out: (fo * sample_rate) as f32,
+        shapes: [i.fade_in_shape, i.fade_out_shape],
+        volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate),
+        pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate),
+        mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate),
+        clicks: clicks.into_boxed_slice(),
+        longest: sounds.iter().map(|s| s.frames).max().unwrap_or(0),
+        sounds,
+        preserve: c.preserve_pitch,
+    })
 }
 
 /// A take envelope with its points moved to frames from the item's start.
@@ -1283,6 +1425,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     Some(Region { start, end: frames(i.end()), offset, live, gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
+            let clicks = if heard.iter().any(|h| h.item.click_source().is_some()) { heard.iter().filter_map(|h| click_region(&h.item, h.fades, &tempo, sample_rate, clips)).collect() } else { Vec::new() };
             let mut midi = Vec::new();
             let has_plugins = t.fx.iter().any(|s| s.plugin.is_some());
             let instruments = t.fx.iter().any(|s| !s.bypass && s.instrument.is_some());
@@ -1355,7 +1498,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                 VcaLead { volume_db: l.volume_db, pan: l.pan, auto: autos(l, &[]), pre_fx: daw_core::group::vca_pre_fx(&project.tracks, &project.groups, slot, j) }
             }).collect();
             let stage = t.stage(project.pan_law);
-            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
+            (rank[slot], Node { track: t.id, slot, gain: vca_stage(stage, &leads[slot], &project.tracks, &project.groups, slot).gains(), feeding: feeding[slot], vca, parent, to_master, audible: audible[slot], items, clicks, input, mono: t.mono, midi, controllers, prev: None, live, out: None, fx, wet, over, flow, stage, auto, sends, events: Vec::with_capacity(if has_plugins || instruments || sends_midi || hears || t.fx.iter().any(|s| s.modulation.hears_notes()) { EVENTS } else { 0 }), sent: Vec::new(), sent_sysex: Vec::new(), passes_midi: false, source_delay: None, out_delay: None, cost: 0, compensation: 0, latency: 0, keys, hw, outs, parent_chans, voices: Vec::new() })
         })
         .collect();
     nodes.sort_by_key(|n| n.0);

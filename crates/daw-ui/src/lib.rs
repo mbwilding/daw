@@ -6,6 +6,7 @@ mod app;
 mod autorec;
 mod autosave;
 mod capture;
+mod clicks;
 mod code;
 mod reamp;
 mod collab;

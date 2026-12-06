@@ -116,6 +116,11 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     let plan = crate::graph::compile(&project, rate as f64, 0, &clips, &mut |_, _, _| None);
     let regions: Vec<_> = plan.nodes.iter().flat_map(|n| &n.items).collect();
     let _pins: Vec<_> = regions.iter().map(|r| r.clip.pin()).collect();
+    let samples: Vec<_> = plan.nodes.iter().flat_map(|n| &n.clicks).flat_map(|c| &c.sounds).filter_map(|s| s.sample.as_ref()).collect();
+    let _sample_pins: Vec<_> = samples.iter().map(|c| c.pin()).collect();
+    for c in &samples {
+        let _ = c.ensure(0..c.frames());
+    }
     let (mut engine, mut processor) = Engine::offline(&project, rate);
     engine.set_catalog(catalog.clone());
     engine.sync(&project, clips);

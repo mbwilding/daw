@@ -171,6 +171,7 @@ pub fn view(s: &State, props: &ItemProps) -> El {
     let close = |s: &mut State| s.item_props = None;
     let Some((r, item)) = s.item_props_ref().and_then(|r| Some((r, s.item(r)?))) else { return kit::clear_scrim("item-props-scrim", rune_ui::el(), close) };
     let audio = item.audio_path().is_some();
+    let click = item.click_source();
     let secs = |name| param(name, 0.0, 1e6, Unit::Secs);
     let place = fields([
         number("props-position", "Position", item.position, secs("Position"), (0.01, item.position), |s, v, g| s.change_props("Move item", g, |i| i.position = v.max(0.0))),
@@ -195,7 +196,7 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         .gap(16.0)
         .child(tick("props-mute", item.muted, "Mute", |s| s.change_props("Mute item", Gesture::Step, |i| i.muted = !i.muted)))
         .child(tick("props-lock", item.locked, "Lock", |s| s.change_props("Lock item", Gesture::Step, |i| i.locked = !i.locked)))
-        .children(audio.then(|| tick("props-loop", item.looped, "Loop source", |s| s.change_props("Loop item source", Gesture::Step, |i| i.looped = !i.looped))))
+        .children((audio || click.is_some()).then(|| tick("props-loop", item.looped, "Loop source", |s| s.change_props("Loop item source", Gesture::Step, |i| i.looped = !i.looped))))
         .children(audio.then(|| tick("props-reverse", item.reversed.is_some(), "Reverse", move |s| s.reverse_item(r))));
     let (semis, cents) = split_pitch(item.pitch);
     let keeps = props.rate_sets_length;
@@ -300,6 +301,7 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         .child(section("Fades", fades))
         .children(audio.then(|| section("Rate and pitch", col().gap(8.0).child(stretch).child(stretch_flags))))
         .children(midi.map(|m| section("MIDI", m)))
+        .children(click.map(|c| section("Click source", crate::clicks::properties(s, item, c))))
         .child(section("Take", take_rows))
         .child(kit::dialog_actions([kit::text_button("props-close", "Close", Some(CYAN())).on_press(close)]));
     kit::clear_scrim("item-props-scrim", card, close).center()

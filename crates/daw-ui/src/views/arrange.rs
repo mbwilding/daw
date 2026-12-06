@@ -994,6 +994,12 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             Some(strip) => el().w_full().h(wave_h).child(thumbnails(&strip, item, w, visible, wave_h, if live { 1.0 } else { 0.4 })),
             None => row().grow(1.0).px(8.0).center_y().child(text("Loading…").font(TINY).color(TEXT_2())),
         }
+    } else if let Some(c) = item.click_source() {
+        let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
+        let (a, b) = visible;
+        let vw = (b - a).max(1.0);
+        let key = (vw as i32, a as i32, w.to_bits(), wave_h as i32, item.position.to_bits(), item.offset.to_bits(), item.length.to_bits(), item.looped, tint.0, live, crate::clicks::key(c), tempo_key(&s.project.tempo));
+        el().w_full().h(wave_h).child(memo(format!("clicks-{id}"), key, || canvas(crate::clicks::ticks(item, c, &s.project.tempo, (w, wave_h), (a, b), tone)).absolute(0.0, 0.0).size(w, wave_h)))
     } else if let Some(notes) = item.notes() {
         let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
         let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));

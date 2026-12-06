@@ -241,7 +241,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("zoom-out", "Zoom out"))
             .item(item("zoom-fit", "Zoom to project")),
         "Insert" => PopupMenu::new().item(item("insert-media", "Media file…")).item(item("add-track", "New track")).item(item("add-marker", "Marker at playhead")).item(item("add-region", "Region from time selection").enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
-            .item(item("new-midi", "MIDI item")),
+            .item(item("new-midi", "MIDI item"))
+            .item(item("insert-click", "Click source")),
         "Track" => PopupMenu::new()
             .item(item("track-new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item" }).enabled(has))
             .separator()
@@ -506,6 +507,7 @@ pub enum Cmd {
     AddMarker,
     AddRegion,
     NewMidi,
+    InsertClick,
     ToggleBrowser,
     ToggleDock,
     ToggleTempo,
@@ -830,6 +832,7 @@ impl Cmd {
             "add-region" => Cmd::AddRegion,
             "insert-media" => Cmd::InsertMedia,
             "new-midi" | "track-new-midi" => Cmd::NewMidi,
+            "insert-click" => Cmd::InsertClick,
             "dock-mixer" => Cmd::Dock(Dock::Mixer),
             "dock-analyser" => Cmd::Dock(Dock::Analyser),
             "dock-video" => Cmd::Dock(Dock::Video),
@@ -1252,6 +1255,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::AddMarker => s.add_marker(),
         Cmd::AddRegion => s.add_region(),
         Cmd::NewMidi => s.new_midi_item(),
+        Cmd::InsertClick => s.insert_click_source(),
         Cmd::Dock(d) => s.show_dock(d),
         Cmd::ToggleBrowser => s.toggle_browser(),
         Cmd::ToggleDock => s.toggle_dock(),
