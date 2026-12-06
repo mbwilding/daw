@@ -91,6 +91,35 @@ pub struct CcDrag {
     pub item: ItemRef,
     pub cc: Vec<Cc>,
     pub last: Option<(f64, u8)>,
+    /// The points as they were when picked points are being moved rather than drawn, and the
+    /// one under the pointer, which the others follow.
+    pub moving: Option<(Vec<Cc>, usize)>,
+}
+
+/// Which note rows the MIDI editor shows, as REAPER's note row views.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowView {
+    #[default]
+    All,
+    /// Only rows with notes in the open item.
+    Used,
+    /// Rows with notes or names.
+    Named,
+    /// The track's custom note order, or the rows with notes or names when it has none.
+    Custom,
+}
+
+impl RowView {
+    pub const ALL: [(RowView, &'static str, &'static str); 4] = [
+        (RowView::All, "rows-all", "Show all note rows"),
+        (RowView::Used, "rows-used", "Hide unused note rows"),
+        (RowView::Named, "rows-named", "Hide unused and unnamed note rows"),
+        (RowView::Custom, "rows-custom", "Show custom note row view"),
+    ];
+
+    pub fn id(self) -> &'static str {
+        RowView::ALL.iter().find(|v| v.0 == self).map_or("rows-all", |v| v.1)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -123,11 +152,23 @@ pub struct Piano {
     pub lane: Lane,
     /// The shape new controller points take, and its tension for a bezier.
     pub cc_shape: (daw_core::Shape, f32),
+    /// Which note rows show, and the first in view when that isn't every row.
+    pub rows: RowView,
+    pub first: usize,
+    /// The channel new notes take and note names are shown and given for, as REAPER's channel
+    /// for new events. Clicking a note takes its channel.
+    pub channel: u8,
+    /// The controller points picked in the CC lane, by their index among the item's controllers.
+    pub cc_selected: Vec<usize>,
+    /// A box being dragged out in the CC lane to pick points, and whether it adds to them.
+    pub cc_marquee: Option<([f32; 4], bool)>,
+    /// The note of a row being dragged to a new place in the custom note order.
+    pub row_drag: Option<u8>,
 }
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0) }
+        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None }
     }
 }
 
@@ -142,7 +183,12 @@ struct Frame {
     origin: f64,
     beats: f64,
     per_beat: f32,
-    top: u8,
+    /// The note of every row the view has, top down, how many there are, and the first in view.
+    order: [u8; 128],
+    count: usize,
+    first: usize,
+    /// It shows every row, as a keyboard.
+    all: bool,
     rows: usize,
     /// Timeline beats at the source's start, for snapping to the arrange grid.
     anchor: f64,
@@ -163,8 +209,46 @@ fn frame_in(s: &State, item: &Item, [w, h]: [f32; 2], roll: Roll) -> Frame {
         Roll::Inline => (INLINE_ROW, s.piano.inline_low),
     };
     let rows = ((h / row).floor() as usize).max(1);
-    let top = (low as usize + rows - 1).min(127) as u8;
-    Frame { origin, beats, per_beat: w / beats as f32, top, rows, anchor: t.qn_at(item.position - item.offset), row }
+    let mut order = [0u8; 128];
+    let view = if roll == Roll::Dock { s.piano.rows } else { RowView::All };
+    let listed = if view == RowView::All { 0 } else { row_list(s, item, view, &mut order) };
+    let (count, first) = if listed == 0 {
+        for (k, o) in order.iter_mut().enumerate() {
+            *o = 127 - k as u8;
+        }
+        (128, 127 - (low as usize + rows - 1).min(127))
+    } else {
+        (listed, s.piano.first.min(listed.saturating_sub(rows)))
+    };
+    Frame { origin, beats, per_beat: w / beats as f32, order, count, first, all: listed == 0, rows, anchor: t.qn_at(item.position - item.offset), row }
+}
+
+/// The rows a note row view shows, top down, written into `out`: how many. None means every row,
+/// as when nothing is used or named.
+fn row_list(s: &State, item: &Item, view: RowView, out: &mut [u8; 128]) -> usize {
+    let track = target(s).map(|(r, _)| r.track);
+    let custom = track.and_then(|t| s.project.track(t)).map_or(&[][..], |t| t.note_order.as_slice());
+    if view == RowView::Custom && !custom.is_empty() {
+        for (o, &p) in out.iter_mut().zip(custom.iter().rev()) {
+            *o = p;
+        }
+        return custom.len().min(128);
+    }
+    let mut on = [false; 128];
+    for n in item.notes().unwrap_or(&[]) {
+        on[n.pitch as usize & 0x7F] = true;
+    }
+    if view != RowView::Used {
+        for n in track.map_or(&[][..], |t| s.shown_note_names(t)).iter().filter(|n| !n.cc) {
+            on[n.number as usize & 0x7F] = true;
+        }
+    }
+    let mut n = 0;
+    for p in (0..128u8).rev().filter(|&p| on[p as usize]) {
+        out[n] = p;
+        n += 1;
+    }
+    n
 }
 
 impl Frame {
@@ -172,16 +256,36 @@ impl Frame {
         ((beat - self.origin) as f32) * self.per_beat
     }
 
+    /// Where among all the view's rows a note's row is.
+    fn index_of(&self, pitch: u8) -> Option<usize> {
+        self.order[..self.count].iter().position(|&p| p == pitch)
+    }
+
+    /// The row in view a note is on, when it is.
+    fn row_of(&self, pitch: u8) -> Option<usize> {
+        self.index_of(pitch)?.checked_sub(self.first).filter(|&k| k < self.rows)
+    }
+
     fn y(&self, pitch: u8) -> f32 {
-        (self.top as f32 - pitch as f32) * self.row
+        self.row_of(pitch).map_or(-1e4, |k| k as f32 * self.row)
     }
 
     fn beat_at(&self, x: f32) -> f64 {
         self.origin + (x / self.per_beat) as f64
     }
 
+    /// The place among all the view's rows of the one at `y`, the nearest end past either.
+    fn index_at(&self, y: f32) -> usize {
+        (self.first as i64 + (y / self.row).floor() as i64).clamp(0, self.count as i64 - 1) as usize
+    }
+
     fn pitch_at(&self, y: f32) -> u8 {
-        (self.top as i32 - (y / self.row).floor() as i32).clamp(0, 127) as u8
+        self.order[self.index_at(y)]
+    }
+
+    /// Each row in view, top down, and its note.
+    fn shown(&self) -> impl Iterator<Item = (usize, u8)> + '_ {
+        self.order[self.first..self.count].iter().take(self.rows).copied().enumerate()
     }
 }
 
@@ -296,6 +400,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     if !pick_note(&mut s.piano.selected, &list, index, mods) {
                         return;
                     }
+                    s.piano.channel = list[index].channel;
                     let mode = if edge { NoteMode::Resize } else { NoteMode::Move };
                     NoteDrag { item: r, lead: index, group: s.piano.selected.clone(), mode, original: list.clone(), notes: list, sounding: Vec::new(), label: if edge { "Resize notes" } else { "Move notes" } }
                 }
@@ -310,7 +415,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     let mut notes = list.clone();
                     let first = notes.len();
                     let length = s.piano.length.unwrap_or_else(|| step(s));
-                    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0, muted: false, channel: 0 }));
+                    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0, muted: false, channel: s.piano.channel }));
                     let group: Vec<usize> = (first..notes.len()).collect();
                     s.piano.selected = group.clone();
                     NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
@@ -336,13 +441,15 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     let shift = snap(s, &f, lead.start + moved).max(0.0) - lead.start;
                     let earliest = drag.group.iter().map(|&i| drag.original[i].start).fold(f64::MAX, f64::min);
                     let shift = shift.max(-earliest);
-                    let (lo, hi) = drag.group.iter().fold((127i32, 0i32), |(lo, hi), &i| (lo.min(drag.original[i].pitch as i32), hi.max(drag.original[i].pitch as i32)));
-                    let rows = (-(d.dy / f.row).round() as i32).clamp(-lo, 127 - hi);
+                    let places = drag.group.iter().filter_map(|&i| f.index_of(drag.original[i].pitch));
+                    let (top, bottom) = places.fold((f.count as i64, 0i64), |(t, b), k| (t.min(k as i64), b.max(k as i64)));
+                    let rows = (-(d.dy / f.row).round() as i64).clamp(bottom - (f.count as i64 - 1), top.max(0));
                     for &i in &drag.group {
                         let o = drag.original[i];
                         drag.notes[i].start = o.start + shift;
-                        let pitch = (o.pitch as i32 + rows) as u8;
-                        drag.notes[i].pitch = if rows == 0 { pitch } else { in_key(s, pitch) };
+                        let Some(k) = f.index_of(o.pitch) else { continue };
+                        let pitch = f.order[(k as i64 - rows) as usize];
+                        drag.notes[i].pitch = if rows == 0 || !f.all { pitch } else { in_key(s, pitch) };
                     }
                 }
                 NoteMode::Resize => {
@@ -364,10 +471,10 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
         Phase::Up => {
             let Some([x0, y0, x1, y1]) = s.piano.marquee else { return finish(s, d.cancelled()) };
             let (a, b) = (f.beat_at(x0.min(x1)), f.beat_at(x0.max(x1)));
-            let (hi, lo) = (f.pitch_at(y0.min(y1)), f.pitch_at(y0.max(y1)));
+            let rows = f.index_at(y0.min(y1))..=f.index_at(y0.max(y1));
             let notes = item.notes().unwrap_or(&[]);
             let mut picked = marks(&s.piano.selected, notes.len());
-            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(i, n)| n.start < b && n.start + n.length > a && (lo..=hi).contains(&n.pitch) && !picked[*i]).map(|(i, _)| i).collect();
+            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(i, n)| n.start < b && n.start + n.length > a && f.index_of(n.pitch).is_some_and(|k| rows.contains(&k)) && !picked[*i]).map(|(i, _)| i).collect();
             s.piano.marquee = None;
             for i in boxed {
                 if !std::mem::replace(&mut picked[i], true) {
@@ -531,7 +638,10 @@ pub fn on_key(s: &mut State, e: &KeyEvent) -> bool {
     }
     let m = e.mods;
     let any = !s.piano.selected.is_empty();
+    let points = !s.piano.cc_selected.is_empty() && matches!(s.piano.lane, Lane::Cc(_));
     match &e.key {
+        Key::Delete | Key::Backspace if points => s.delete_cc(),
+        Key::Escape if points => s.piano.cc_selected.clear(),
         Key::Escape if inline && !any => s.piano.inline = None,
         Key::Delete | Key::Backspace if any => s.delete_notes(),
         Key::Up if !m.cmd => s.transpose_notes(if m.shift { 12 } else { 1 }),
@@ -577,18 +687,91 @@ fn cc_value(y: f32, h: f32) -> u8 {
     ((1.0 - (y - 4.0) / (h - 8.0)).clamp(0.0, 1.0) * 127.0).round() as u8
 }
 
-/// Paint controller values along the drag, one per grid step, filling the steps a fast drag
-/// skips over.
+/// How high in a CC lane `h` tall a value is drawn.
+fn cc_y(v: u8, h: f32) -> f32 {
+    h - 4.0 - (h - 8.0) * v as f32 / 127.0
+}
+
+/// How near a point a press must be to pick it.
+const CC_REACH: f32 = 6.0;
+
+/// The point of controller `number` nearest `x, y` and within reach, by its index among `cc`.
+fn cc_hit(f: &Frame, cc: &[Cc], number: u8, [x, y, h]: [f32; 3]) -> Option<usize> {
+    let near = cc.iter().enumerate().filter(|(_, c)| c.controller == number).map(|(i, c)| (i, (f.x(c.beat) - x).hypot(cc_y(c.value, h) - y)));
+    near.filter(|(_, d)| *d <= CC_REACH).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+}
+
+/// Controllers back in time order, with `picked` following the points they named.
+fn sort_cc(cc: Vec<Cc>, picked: &mut [usize]) -> Vec<Cc> {
+    let mut order: Vec<usize> = (0..cc.len()).collect();
+    order.sort_by(|&a, &b| cc[a].beat.total_cmp(&cc[b].beat).then(cc[a].controller.cmp(&cc[b].controller)));
+    let mut place = vec![0; cc.len()];
+    for (to, &from) in order.iter().enumerate() {
+        place[from] = to;
+    }
+    for p in picked.iter_mut() {
+        *p = place.get(*p).copied().unwrap_or(*p);
+    }
+    order.into_iter().map(|i| cc[i]).collect()
+}
+
+/// A drag in a CC lane, as REAPER's: on a point it picks it (Ctrl adds or takes away, Shift
+/// takes the run from the last picked) and moves every picked point in time and value, keeping
+/// their shapes; Ctrl or Shift on empty space drags a box to pick points; anywhere else it
+/// paints values along the drag, one per grid step, filling the steps a fast drag skips over.
 fn cc_drag(s: &mut State, d: &mut Drag, controller: u8) {
     let Some((r, item)) = target(s) else { return };
     let f = frame(s, item, [d.w, 1.0]);
+    let wanted = d.phase == Phase::Down || (d.phase == Phase::Up && s.piano.cc_marquee.is_some());
+    let cc = if wanted { item.cc().to_vec() } else { Vec::new() };
     let step = step(s);
     let shape = s.piano.cc_shape;
     let (x, y) = if d.phase == Phase::Down { (d.start_x, d.start_y) } else { (d.x, d.y) };
+    if d.phase == Phase::Down {
+        let mods = d.press_mods();
+        if let Some(i) = cc_hit(&f, &cc, controller, [x, y, d.h]) {
+            let between = |a: usize, b: usize| {
+                let (Some(p), Some(q)) = (cc.get(a), cc.get(b)) else { return Vec::new() };
+                let (t0, t1) = (p.beat.min(q.beat), p.beat.max(q.beat));
+                cc.iter().enumerate().filter(|(_, c)| c.controller == controller && c.beat >= t0 - 1e-9 && c.beat <= t1 + 1e-9).map(|(k, _)| k).collect()
+            };
+            if crate::kit::pick(&mut s.piano.cc_selected, i, mods, between) {
+                s.piano.cc_drag = Some(CcDrag { item: r, cc: cc.clone(), last: None, moving: Some((cc, i)) });
+            }
+            return;
+        }
+        if mods.shift || mods.cmd {
+            s.piano.cc_marquee = Some(([x, y, x, y], true));
+            return;
+        }
+        s.piano.cc_selected.clear();
+    }
+    if let Some((m, _)) = s.piano.cc_marquee.as_mut() {
+        if d.phase == Phase::Move {
+            (m[2], m[3]) = (x, y);
+            return;
+        }
+        if d.phase == Phase::Up {
+            let ([x0, y0, x1, y1], add) = s.piano.cc_marquee.take().unwrap_or_default();
+            if !add {
+                s.piano.cc_selected.clear();
+            }
+            let (xs, ys) = (x0.min(x1)..=x0.max(x1), y0.min(y1)..=y0.max(y1));
+            for (i, c) in cc.iter().enumerate().filter(|(_, c)| c.controller == controller) {
+                if xs.contains(&f.x(c.beat)) && ys.contains(&cc_y(c.value, d.h)) && !s.piano.cc_selected.contains(&i) {
+                    s.piano.cc_selected.push(i);
+                }
+            }
+        }
+        return;
+    }
+    if s.piano.cc_drag.as_ref().is_some_and(|c| c.moving.is_some()) {
+        return cc_move(s, d, &f);
+    }
     match d.phase {
         Phase::Down | Phase::Move => {
             if d.phase == Phase::Down {
-                s.piano.cc_drag = Some(CcDrag { item: r, cc: item.cc().to_vec(), last: None });
+                s.piano.cc_drag = Some(CcDrag { item: r, cc, last: None, moving: None });
             }
             let beat = snap_down(s, &f, f.beat_at(x)).clamp(f.origin.max(0.0), f.origin + f.beats);
             let value = cc_value(y, d.h);
@@ -610,18 +793,80 @@ fn cc_drag(s: &mut State, d: &mut Drag, controller: u8) {
                 return;
             }
             drag.cc.sort_by(|a, b| a.beat.total_cmp(&b.beat).then(a.controller.cmp(&b.controller)));
-            if let Some(mut item) = s.item(drag.item).cloned() {
-                if let Some((_, cc)) = item.midi_mut() {
-                    *cc = drag.cc;
+            s.set_cc(drag.item, "Draw controller", drag.cc);
+        }
+    }
+}
+
+/// Move the picked points as far in time (snapped) and value as the pointer went, all of them
+/// kept inside the item and the value range.
+fn cc_move(s: &mut State, d: &mut Drag, f: &Frame) {
+    let Some(mut drag) = s.piano.cc_drag.take() else { return };
+    let Some((original, lead)) = drag.moving.take() else { return };
+    let picked = s.piano.cc_selected.clone();
+    match d.phase {
+        Phase::Down => {}
+        Phase::Move => {
+            let Some(l) = original.get(lead) else { return };
+            let chosen = || picked.iter().filter_map(|&i| original.get(i));
+            let (earliest, latest) = chosen().fold((f64::MAX, f64::MIN), |(a, b), c| (a.min(c.beat), b.max(c.beat)));
+            let (lo, hi) = chosen().fold((127i32, 0i32), |(a, b), c| (a.min(c.value as i32), b.max(c.value as i32)));
+            let by = (snap(s, f, l.beat + (d.dx / f.per_beat) as f64) - l.beat).clamp(f.origin.max(0.0) - earliest, f.origin + f.beats - latest);
+            let up = ((-d.dy / (d.h - 8.0)) * 127.0).round() as i32;
+            let up = up.clamp(-lo, 127 - hi);
+            drag.cc.clone_from(&original);
+            for &i in &picked {
+                if let Some(c) = drag.cc.get_mut(i) {
+                    c.beat = original[i].beat + by;
+                    c.value = (original[i].value as i32 + up) as u8;
                 }
-                s.set_item("Draw controller", drag.item, item);
             }
         }
+        Phase::Up => {
+            if d.cancelled() || drag.cc == original {
+                return;
+            }
+            let cc = sort_cc(std::mem::take(&mut drag.cc), &mut s.piano.cc_selected);
+            s.set_cc(drag.item, "Move CC points", cc);
+            return;
+        }
+    }
+    drag.moving = Some((original, lead));
+    s.piano.cc_drag = Some(drag);
+}
+
+impl State {
+    /// Replace an item's controllers.
+    fn set_cc(&mut self, r: ItemRef, label: &str, list: Vec<Cc>) {
+        let Some(mut item) = self.item(r).cloned() else { return };
+        if let Some((_, cc)) = item.midi_mut() {
+            *cc = list;
+        }
+        self.set_item(label, r, item);
+    }
+
+    /// Pick every point in the CC lane shown.
+    pub fn select_all_cc(&mut self) {
+        let (Some((_, item)), Lane::Cc(n)) = (target(self), self.piano.lane) else { return };
+        self.piano.cc_selected = item.cc().iter().enumerate().filter(|(_, c)| c.controller == n).map(|(i, _)| i).collect();
+    }
+
+    /// Delete the picked CC points.
+    pub fn delete_cc(&mut self) {
+        let Some((r, item)) = target(self) else { return };
+        if self.piano.cc_selected.is_empty() {
+            return;
+        }
+        let gone = marks(&self.piano.cc_selected, item.cc().len());
+        let kept = item.cc().iter().zip(gone).filter(|(_, g)| !g).map(|(c, _)| *c).collect();
+        self.piano.cc_selected.clear();
+        self.set_cc(r, "Delete CC points", kept);
     }
 }
 
 fn cc_erase(s: &mut State, x: f32, w: f32, controller: u8) {
     let Some((r, mut item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
+    s.piano.cc_selected.clear();
     let f = frame(s, &item, [w, 1.0]);
     let step = step(s);
     let at = snap_down(s, &f, f.beat_at(x));
@@ -769,6 +1014,18 @@ fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[bool], kind: 
 fn keys_drag(s: &mut State, d: &mut Drag) {
     let Some((r, item)) = target(s) else { return };
     let f = frame(s, item, [1.0, d.h]);
+    if s.piano.rows == RowView::Custom && !f.all {
+        match d.phase {
+            Phase::Down => s.piano.row_drag = Some(f.pitch_at(d.start_y)),
+            Phase::Move => {}
+            Phase::Up => {
+                if let Some(pitch) = s.piano.row_drag.take().filter(|_| !d.cancelled()) {
+                    let to = f.index_at(d.y);
+                    s.move_note_row(r.track, &f.order[..f.count], pitch, to);
+                }
+            }
+        }
+    }
     match d.phase {
         Phase::Down | Phase::Move => {
             let pitch = f.pitch_at(d.y);
@@ -796,6 +1053,10 @@ fn keys_drag(s: &mut State, d: &mut Drag) {
 fn scroll(s: &mut State, e: WheelEvent) -> bool {
     let rows = if e.dy.abs() > 0.0 { (e.dy / ROW).round() as i32 } else { 0 };
     let rows = if rows == 0 && e.dy != 0.0 { e.dy.signum() as i32 } else { rows };
+    if s.piano.rows != RowView::All {
+        s.piano.first = (s.piano.first as i32 - rows).clamp(0, 127) as usize;
+        return true;
+    }
     let low = (s.piano.low as i32 + rows).clamp(0, 100);
     s.piano.low = low as u8;
     true
@@ -829,13 +1090,11 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
     let f = frame_in(s, item, [w, h], view);
     let row = f.row;
     let mut sh = Shape::new();
-    for k in 0..f.rows {
-        let pitch = f.top as i32 - k as i32;
-        if pitch < 0 {
-            break;
-        }
+    for (k, p) in f.shown() {
         let y = k as f32 * row;
-        let p = pitch as u8;
+        if !f.all {
+            sh = sh.rect([0.0, y + row - 1.0, w, 1.0], fg(0.04));
+        }
         match s.project.key {
             Some(key) if (p + 12 - key.root % 12).is_multiple_of(12) => sh = sh.rect([0.0, y, w, row], color.alpha(0.09)),
             Some(key) if key.contains(p) => sh = sh.rect([0.0, y, w, row], fg(0.03)),
@@ -862,7 +1121,7 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
         };
         sh = std::mem::take(&mut sh).rect([x, 0.0, 1.0, h], fg(a));
     });
-    let visible = |n: &Note| n.pitch <= f.top && n.pitch as i32 > f.top as i32 - f.rows as i32;
+    let visible = |n: &Note| f.row_of(n.pitch).is_some();
     for n in ghosts.iter().filter(|n| visible(n)) {
         let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
         sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0], 3.0, fg(0.07));
@@ -909,7 +1168,7 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
         e.points.iter().for_each(|p| (p.at.to_bits(), p.value.to_bits()).hash(&mut k));
     }
     (notes.len(), ghosts.len(), selected, [w, h, color.r, color.g, color.b, color.a].map(f32::to_bits)).hash(&mut k);
-    (f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), f.top, f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock).hash(&mut k);
+    (f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), &f.order[f.first..f.count], f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock).hash(&mut k);
     super::arrange::tempo_key(&s.project.tempo).hash(&mut k);
     s.piano.marquee.filter(|_| s.piano.marquee_roll == view).map(|m| m.map(f32::to_bits)).hash(&mut k);
     memo(id, k.finish(), || canvas(roll(s, item, notes, &ghosts, selected, color, [w, h], view)).absolute(0.0, 0.0).size(w, h))
@@ -928,15 +1187,17 @@ fn velocities(s: &State, item: &Item, notes: &[Note], selected: &[bool], color: 
     sh.view_box(w, LANE_H)
 }
 
-/// A controller drawn along its points' shapes: a square one holds until the next.
+/// A controller drawn along its points' shapes: a square one holds until the next. Picked
+/// points stand out, and a box being dragged to pick them shows.
 fn controller(s: &State, item: &Item, cc: &[Cc], number: u8, color: rune_ui::Color, w: f32) -> Shape {
     let f = frame(s, item, [w, 1.0]);
-    let y = |v: u8| LANE_H - 4.0 - (LANE_H - 8.0) * v as f32 / 127.0;
+    let y = |v: u8| cc_y(v, LANE_H);
     let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], fg(0.06));
     if number == Cc::PITCH_BEND {
         sh = sh.rect([0.0, y(64), w, 1.0], fg(0.12));
     }
-    let points: Vec<&Cc> = cc.iter().filter(|c| c.controller == number).collect();
+    let picked = marks(&s.piano.cc_selected, cc.len());
+    let (points, index): (Vec<&Cc>, Vec<usize>) = cc.iter().enumerate().filter(|(_, c)| c.controller == number).map(|(i, c)| (c, i)).unzip();
     for (k, c) in points.iter().enumerate() {
         let x0 = f.x(c.beat).max(0.0);
         let x1 = points.get(k + 1).map_or(w, |n| f.x(n.beat)).min(w);
@@ -961,20 +1222,26 @@ fn controller(s: &State, item: &Item, cc: &[Cc], number: u8, color: rune_ui::Col
                 sh = sh.rect([x0, top - 1.0, (x1 - x0).max(1.0), 2.0], color.mix(fg(1.0), 0.3));
             }
         }
-        sh = sh.rounded_rect([x0 - 2.5, top - 2.5, 5.0, 5.0], 2.5, fg(0.85));
+        if picked[index[k]] {
+            sh = sh.rounded_rect([x0 - 4.0, top - 4.0, 8.0, 8.0], 4.0, CYAN()).rounded_rect([x0 - 2.0, top - 2.0, 4.0, 4.0], 2.0, fg(1.0));
+        } else {
+            sh = sh.rounded_rect([x0 - 2.5, top - 2.5, 5.0, 5.0], 2.5, fg(0.85));
+        }
+    }
+    if let Some(([x0, y0, x1, y1], _)) = s.piano.cc_marquee {
+        let rect = [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()];
+        sh = sh.rect(rect, CYAN().alpha(0.12)).rect([rect[0], rect[1], rect[2], 1.0], CYAN().alpha(0.7)).rect([rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], CYAN().alpha(0.7));
     }
     sh.view_box(w, LANE_H)
 }
 
 fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>, names: &[(usize, String)]) -> El {
+    if !f.all {
+        return row_keys(f, h, held, names);
+    }
     let mut sh = Shape::new().rect([0.0, 0.0, KEYS_W, h], hex(0xC9CCD4));
     let mut labels = Vec::new();
-    for k in 0..f.rows {
-        let pitch = f.top as i32 - k as i32;
-        if pitch < 0 {
-            break;
-        }
-        let p = pitch as u8;
+    for (k, p) in f.shown() {
         let y = k as f32 * ROW;
         if black(p) {
             continue;
@@ -986,12 +1253,7 @@ fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>, names: &
             sh = sh.rect([0.0, y + ROW - 0.5, KEYS_W, 1.0], hex(0x8A8F9C));
         }
     }
-    for k in 0..f.rows {
-        let pitch = f.top as i32 - k as i32;
-        if pitch < 0 {
-            break;
-        }
-        let p = pitch as u8;
+    for (k, p) in f.shown() {
         let y = k as f32 * ROW;
         if black(p) {
             sh = sh.rounded_rect_corners([0.0, y + 0.5, KEYS_W * 0.6, ROW - 1.0], [0.0, 2.5, 2.5, 0.0], if held == Some(p) { CYAN() } else { hex(0x16181E) });
@@ -1004,6 +1266,21 @@ fn keyboard(f: &Frame, h: f32, held: Option<u8>, key: Option<MusicKey>, names: &
             None if p.is_multiple_of(12) => labels.push(text(note_name(p)).font(TINY).color(INK()).absolute(KEYS_W - 28.0, y - 1.0)),
             None => {}
         }
+    }
+    el().size(KEYS_W, h).child(canvas(sh.view_box(KEYS_W, h)).absolute(0.0, 0.0).size(KEYS_W, h)).children(labels)
+}
+
+/// The keys as a list of the rows a note row view shows, each with its name, or its note's
+/// name where it has none.
+fn row_keys(f: &Frame, h: f32, held: Option<u8>, names: &[(usize, String)]) -> El {
+    let mut sh = Shape::new().rect([0.0, 0.0, KEYS_W, h], hex(0xC9CCD4));
+    let mut labels = Vec::new();
+    for (k, p) in f.shown() {
+        let y = k as f32 * ROW;
+        let tone = if held == Some(p) { CYAN() } else if black(p) { hex(0xA9ADB8) } else { hex(0xC9CCD4) };
+        sh = sh.rect([0.0, y, KEYS_W, ROW], tone).rect([0.0, y + ROW - 0.5, KEYS_W, 0.5], hex(0x8A8F9C));
+        let name = names.iter().find(|(row, _)| *row == k).map_or_else(|| note_name(p), |(_, n)| n.clone());
+        labels.push(text(name).font(TINY).color(INK()).truncate().max_w(KEYS_W - 4.0).absolute(2.0, y - 1.0));
     }
     el().size(KEYS_W, h).child(canvas(sh.view_box(KEYS_W, h)).absolute(0.0, 0.0).size(KEYS_W, h)).children(labels)
 }
@@ -1066,6 +1343,16 @@ fn lane_menu(s: &mut State, tx: &mut Tx) {
             s.piano.bend_range = r;
         } else if let Some(lane) = picked.and_then(|id| LANES.iter().find(|(l, _)| format!("{l:?}") == id)) {
             s.piano.lane = lane.0;
+            s.piano.cc_selected.clear();
+        }
+    });
+}
+
+/// A menu of commands under the toolbar button `anchor`.
+fn popup(tx: &mut Tx, menu: PopupMenu, anchor: &str) {
+    tx.popup_menu(menu, anchor, |s: &mut State, picked, tx| {
+        if let Some(id) = picked {
+            super::menus::pick(s, id, tx);
         }
     });
 }
@@ -1079,6 +1366,12 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
     let selected = s.piano.selected.len();
     let what = if selected > 0 { format!("{selected} of {count} selected") } else { format!("{count} notes") };
     let pooled = if item.pool().is_some() { " · pooled" } else { "" };
+    let rows = match s.piano.rows {
+        RowView::All => "All rows",
+        RowView::Used => "Used rows",
+        RowView::Named => "Named rows",
+        RowView::Custom => "Custom rows",
+    };
     row()
         .h(44.0)
         .px(14.0)
@@ -1099,6 +1392,8 @@ fn toolbar(s: &State, item: &Item, count: usize) -> El {
                 ),
         )
         .child(chords)
+        .child(text_button("piano-rows", rows, (s.piano.rows != RowView::All).then(CYAN)).help("Which note rows show, as REAPER's note row views").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::rows_menu(s), "piano-rows")))
+        .child(text_button("piano-channel", &format!("Ch {}", s.piano.channel + 1), None).help("The channel new notes take and names show for").on_press_tx(|s: &mut State, tx: &mut Tx| popup(tx, super::menus::channel_menu(s), "piano-channel")))
         .child(text_button("quantise", "Quantise", None).on_press(|s: &mut State| s.quantise_notes()))
         .child(text_button("legato", "Legato", None).on_press(|s: &mut State| s.legato_notes()))
         .child(chip("ghosts", "Ghosts", s.piano.ghosts, CYAN(), "Show the track's other MIDI items", 58.0).on_press(|s: &mut State| s.piano.ghosts = !s.piano.ghosts))
@@ -1135,7 +1430,7 @@ pub fn view(s: &State) -> El {
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midiextras::row_names(s, r.track, f.top, f.rows)).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
+        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midiextras::row_names(s, r.track, f.shown())).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
         .child(grid);
     let strip = match s.piano.lane {
         Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).cursor(Cursor::ResizeNs).child(canvas(velocities(s, item, shown, selected, color, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
@@ -1184,10 +1479,8 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
     let shown = notes(s, r, item);
     let selected = if s.item == Some(r) { marks(&s.piano.selected, shown.len()) } else { Vec::new() };
     let f = frame_in(s, item, [w, h], Roll::Inline);
-    let labels = (0..f.rows).filter_map(|k| {
-        let p = f.top as i32 - k as i32;
-        (p >= 0 && (p as u8).is_multiple_of(12)).then(|| row().absolute(2.0, k as f32 * INLINE_ROW - 3.0).px(2.0).radius(3.0).fill(WELL().alpha(0.75)).child(text(note_name(p as u8)).font(TINY).color(DIM())))
-    });
+    let labels = f.shown().filter(|(_, p)| p.is_multiple_of(12)).map(|(k, p)| row().absolute(2.0, k as f32 * INLINE_ROW - 3.0).px(2.0).radius(3.0).fill(WELL().alpha(0.75)).child(text(note_name(p)).font(TINY).color(DIM())));
+    let labels: Vec<El> = labels.collect();
     let surface: &'static str = if s.item == Some(r) { "piano-inline" } else { "piano-inline-other" };
     let e = el().key(format!("inline-{}", item.id.0))
         .w(w)
@@ -1256,8 +1549,10 @@ impl State {
             (lo + hi) / 2 - rows / 2
         };
         self.piano.low = low.clamp(0, 127 - rows + 1).max(0) as u8;
+        self.piano.first = 0;
         if self.piano.fitted.replace(id).is_some() {
             self.piano.selected.clear();
+            self.piano.cc_selected.clear();
         }
     }
 
@@ -1421,5 +1716,207 @@ mod tests {
         assert_eq!(s.piano.inline, Some(id));
         s.toggle_inline();
         assert_eq!(s.piano.inline, None);
+    }
+
+    fn note(start: f64, pitch: u8, channel: u8) -> Note {
+        Note { start, length: 1.0, pitch, velocity: 100, id: 0, muted: false, channel }
+    }
+
+    /// A track with a two bar MIDI item holding `notes` and `cc`, open in the piano roll.
+    fn with_item(notes: Vec<Note>, cc: Vec<Cc>) -> State {
+        let mut s = State::new();
+        s.add_track();
+        s.new_midi_item();
+        let r = s.item.unwrap();
+        let mut item = s.item(r).unwrap().clone();
+        if let Some((n, c)) = item.midi_mut() {
+            (*n, *c) = (notes, cc);
+        }
+        s.set_item("Notes", r, item);
+        s.piano.fitted = Some(target(&s).unwrap().1.id);
+        s
+    }
+
+    fn mods(cmd: bool, shift: bool) -> rune_ui::Mods {
+        rune_ui::Mods { cmd, ctrl: cmd, shift, ..rune_ui::Mods::default() }
+    }
+
+    /// Press at `a`, move to `b` and let go, with `m` held.
+    fn drag(rt: &mut rune_ui::Runtime<State>, [ax, ay]: [f32; 2], [bx, by]: [f32; 2], m: rune_ui::Mods, at: f64) {
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(m));
+        rt.pointer_move(ax, ay);
+        rt.frame(at);
+        rt.pointer_down(ax, ay);
+        rt.frame(at + 0.02);
+        for k in 1..=4 {
+            let t = k as f32 / 4.0;
+            rt.pointer_move(ax + (bx - ax) * t, ay + (by - ay) * t);
+            rt.frame(at + 0.02 + 0.02 * k as f64);
+        }
+        rt.pointer_up(bx, by);
+        rt.frame(at + 0.2);
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+        rt.frame(at + 0.22);
+    }
+
+    fn click(rt: &mut rune_ui::Runtime<State>, p: [f32; 2], m: rune_ui::Mods, at: f64) {
+        drag(rt, p, p, m, at);
+    }
+
+    fn read<T>(rt: &mut rune_ui::Runtime<State>, f: impl FnOnce(&State) -> T) -> T {
+        let mut out = None;
+        rt.update(|s, _| out = Some(f(s)));
+        out.unwrap()
+    }
+
+    #[test]
+    fn with_unused_rows_hidden_clicks_and_drags_go_by_the_rows_shown() {
+        let mut s = with_item(vec![note(0.0, 60, 0), note(2.0, 64, 0), note(4.0, 67, 0)], Vec::new());
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::NoteRows(RowView::Used));
+        let mut rt = window(s);
+        let g = rect(&rt, "piano-grid");
+        let y = |row: usize| g[1] + row as f32 * ROW + ROW / 2.0;
+        let x = |beat: f64| g[0] + (beat / 8.0) as f32 * g[2];
+
+        click(&mut rt, [x(6.5), y(1)], mods(false, false), 0.1);
+        let added = read(&mut rt, |s| pitches(s).iter().any(|&(start, p)| p == 64 && start >= 6.0));
+        assert!(added, "the second row shown is 64, though 66 and 65 sit between it and the top: {:?}", read(&mut rt, pitches));
+
+        drag(&mut rt, [x(0.5), y(2)], [x(0.5), y(0)], mods(false, false), 1.0);
+        let moved = read(&mut rt, pitches);
+        assert!(moved.contains(&(0.0, 67)) && !moved.iter().any(|&(_, p)| p == 60 || p == 61 || p == 62), "two rows up from 60 is 67: {moved:?}");
+
+        rt.update(|s, _| s.set_note_rows(RowView::All));
+        let g = rect(&rt, "piano-grid");
+        let low = read(&mut rt, |s| s.piano.low);
+        let top = low as f32 + (g[3] / ROW).floor() - 1.0;
+        assert!(top >= 67.0 && (low as f32) <= 64.0, "every row shows again around the notes");
+    }
+
+    #[test]
+    fn named_rows_show_the_names_and_dragging_a_key_reorders_the_custom_view() {
+        let mut s = with_item(vec![note(0.0, 36, 0)], Vec::new());
+        let id = s.project.tracks[0].id;
+        s.rename_note(id, 38, "Snare");
+        s.set_note_rows(RowView::Named);
+        let f = frame(&s, target(&s).unwrap().1, [100.0, 200.0]);
+        assert_eq!(&f.order[..f.count], &[38, 36], "used and named rows, top down");
+        s.set_note_order(id, vec![36, 38, 42]);
+        s.set_note_rows(RowView::Custom);
+        let mut rt = window(s);
+        let g = rect(&rt, "piano-grid");
+        let y = |row: usize| g[1] + row as f32 * ROW + ROW / 2.0;
+        drag(&mut rt, [g[0] - 20.0, y(2)], [g[0] - 20.0, y(0)], mods(false, false), 0.1);
+        assert_eq!(read(&mut rt, |s| s.project.tracks[0].note_order.clone()), vec![38, 42, 36], "36 dragged from the bottom to the top");
+        rt.update(|s, _| s.undo());
+        assert_eq!(read(&mut rt, |s| s.project.tracks[0].note_order.clone()), vec![36, 38, 42]);
+    }
+
+    #[test]
+    fn a_note_renamed_on_its_channel_keeps_that_name_to_that_channel() {
+        let mut s = with_item(vec![note(0.0, 38, 9), note(2.0, 40, 0)], Vec::new());
+        s.piano.low = 30;
+        let id = s.project.tracks[0].id;
+        let mut rt = window(s);
+        let g = rect(&rt, "piano-grid");
+        let low = read(&mut rt, |s| s.piano.low);
+        let top = low as f32 + (g[3] / ROW).floor() - 1.0;
+        click(&mut rt, [g[0] + g[2] / 16.0, g[1] + (top - 38.0) * ROW + ROW / 2.0], mods(false, false), 0.1);
+        assert_eq!(read(&mut rt, |s| s.piano.channel), 9, "clicking a note takes its channel");
+        let ask = |rt: &mut rune_ui::Runtime<State>, cmd, name: &str| {
+            rt.update(|s, _| {
+                crate::views::menus::run(s, cmd);
+                s.ask.as_mut().unwrap().edit = rune_ui::TextEdit::new(name);
+                s.confirm_ask();
+            })
+        };
+        ask(&mut rt, crate::views::menus::Cmd::NoteRenameChannel, "Snare 10");
+        let names = read(&mut rt, |s| s.project.tracks[0].note_names.clone());
+        use daw_core::notenames::name_of;
+        assert_eq!((name_of(&names, 9, 38), name_of(&names, 0, 38)), (Some("Snare 10"), None));
+        ask(&mut rt, crate::views::menus::Cmd::NoteRename, "Snare");
+        let shown = |rt: &mut rune_ui::Runtime<State>, ch: u8| {
+            rt.update(|s, _| s.piano.channel = ch);
+            read(rt, |s| super::super::midiextras::row_names(s, id, [(0usize, 38u8)].into_iter()))
+        };
+        assert_eq!(shown(&mut rt, 9), vec![(0, "10:Snare 10".to_string())], "where a channel's name differs it says which channel");
+        assert_eq!(shown(&mut rt, 0), vec![(0, "Snare".to_string())]);
+    }
+
+    #[test]
+    fn cc_points_are_picked_moved_with_their_shapes_and_deleted() {
+        use daw_core::curve::Shape as Curve;
+        let point = |beat: f64, value: u8, shape: Curve| Cc { beat, controller: 1, value, shape, ..Cc::default() };
+        let cc = vec![point(0.0, 20, Curve::Linear), point(2.0, 40, Curve::Square), point(4.0, 60, Curve::Slow), point(6.0, 80, Curve::FastEnd)];
+        let mut s = with_item(vec![note(0.0, 60, 0)], cc);
+        s.piano.lane = Lane::Cc(1);
+        let mut rt = window(s);
+        let c = rect(&rt, "piano-cc");
+        let at = |beat: f64, value: u8| [c[0] + (beat / 8.0) as f32 * c[2], c[1] + cc_y(value, c[3])];
+        let picked = |rt: &mut rune_ui::Runtime<State>| read(rt, |s| s.piano.cc_selected.clone());
+
+        click(&mut rt, at(2.0, 40), mods(false, false), 0.1);
+        assert_eq!(picked(&mut rt), vec![1]);
+        click(&mut rt, at(6.0, 80), mods(true, false), 0.5);
+        assert_eq!(picked(&mut rt), vec![1, 3], "Ctrl adds a point");
+        click(&mut rt, at(2.0, 40), mods(true, false), 0.9);
+        assert_eq!(picked(&mut rt), vec![3], "Ctrl on a picked point takes it away");
+        drag(&mut rt, [at(1.0, 0)[0], c[1] + 2.0], [at(5.0, 0)[0], c[1] + c[3] - 2.0], mods(false, true), 1.3);
+        let mut box_picked = picked(&mut rt);
+        box_picked.sort();
+        assert_eq!(box_picked, vec![1, 2, 3], "a box adds the points inside it");
+        let untouched = read(&mut rt, |s| target(s).unwrap().1.cc().to_vec());
+        assert_eq!(untouched.len(), 4, "picking draws nothing");
+
+        let [x, y] = at(4.0, 60);
+        let up = (c[3] - 8.0) * 10.0 / 127.0;
+        drag(&mut rt, [x, y], [x + c[2] / 8.0, y - up], mods(false, false), 2.0);
+        let moved: Vec<(f64, u8, Curve)> = read(&mut rt, |s| target(s).unwrap().1.cc().iter().map(|c| (c.beat, c.value, c.shape)).collect());
+        assert_eq!(moved, vec![(0.0, 20, Curve::Linear), (3.0, 50, Curve::Square), (5.0, 70, Curve::Slow), (7.0, 90, Curve::FastEnd)], "the picked points move a beat later and ten higher, shapes and all");
+        assert_eq!(picked(&mut rt).len(), 3, "they stay picked");
+
+        rt.update(|s, _| {
+            crate::views::menus::run(s, crate::views::menus::Cmd::CcDelete);
+        });
+        assert_eq!(read(&mut rt, |s| target(s).unwrap().1.cc().iter().map(|c| c.beat).collect::<Vec<_>>()), vec![0.0]);
+        rt.update(|s, _| s.undo());
+        assert_eq!(read(&mut rt, |s| target(s).unwrap().1.cc().len()), 4);
+        rt.update(|s, _| {
+            crate::views::menus::run(s, crate::views::menus::Cmd::CcSelectAll);
+        });
+        assert_eq!(picked(&mut rt), vec![0, 1, 2, 3]);
+
+        click(&mut rt, [at(7.5, 0)[0], c[1] + 4.0], mods(false, false), 3.0);
+        assert!(picked(&mut rt).is_empty(), "a press on empty space lets go of them and draws");
+        assert!(read(&mut rt, |s| target(s).unwrap().1.cc().len()) > 4);
+    }
+
+    #[test]
+    fn the_lyrics_window_reads_and_writes_a_measure_a_line() {
+        let s = with_item(vec![note(0.0, 60, 0), note(2.0, 62, 0), note(4.0, 64, 0), note(5.0, 64, 0)], Vec::new());
+        let mut rt = window(s);
+        rt.update(|s, _| {
+            crate::views::menus::run(s, crate::views::menus::Cmd::LyricsEdit);
+        });
+        assert_eq!(read(&mut rt, |s| s.lyrics_editor.as_ref().map(|d| d.edit.text.clone())).as_deref(), Some("
+"), "an empty line for each measure with notes");
+        rt.update(|s, _| s.lyrics_editor.as_mut().unwrap().edit = rune_ui::TextEdit::new("Hel-lo
+wide world"));
+        rt.frame(0.1);
+        let ok = rect(&rt, "lyrics-confirm");
+        click(&mut rt, [ok[0] + ok[2] / 2.0, ok[1] + ok[3] / 2.0], mods(false, false), 0.2);
+        assert!(read(&mut rt, |s| s.lyrics_editor.is_none()));
+        let words: Vec<String> = read(&mut rt, |s| target(s).unwrap().1.text().iter().map(|e| e.text.clone()).collect());
+        assert_eq!(words.len(), 4, "a syllable on each note: {words:?}");
+        rt.update(|s, _| {
+            crate::views::menus::run(s, crate::views::menus::Cmd::LyricsEdit);
+        });
+        assert_eq!(read(&mut rt, |s| s.lyrics_editor.as_ref().map(|d| d.edit.text.clone())).as_deref(), Some("Hel-lo
+wide world"), "it reads back as it was written");
+        rt.update(|s, _| {
+            s.lyrics_editor = None;
+            s.undo();
+        });
+        assert!(read(&mut rt, |s| target(s).unwrap().1.text().is_empty()), "one undo step takes them all away");
     }
 }

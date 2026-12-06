@@ -331,10 +331,24 @@ impl IAttributeListTrait for Attributes {
 struct Handler {
     edits: Mutex<Vec<(u32, f64)>>,
     restart: AtomicI32,
+    /// Its programs or units changed, which may rename its notes.
+    names: AtomicBool,
 }
 
 impl Class for Handler {
-    type Interfaces = (IComponentHandler,);
+    type Interfaces = (IComponentHandler, IUnitHandler);
+}
+
+impl IUnitHandlerTrait for Handler {
+    unsafe fn notifyUnitSelection(&self, _: UnitID) -> tresult {
+        self.names.store(true, Ordering::Release);
+        kResultOk
+    }
+
+    unsafe fn notifyProgramListChange(&self, _: ProgramListID, _: int32) -> tresult {
+        self.names.store(true, Ordering::Release);
+        kResultOk
+    }
 }
 
 impl IComponentHandlerTrait for Handler {
@@ -669,6 +683,38 @@ impl crate::Driver for Driver {
         ok(unsafe { c.getParamStringByValue(id, self.to_normal(id, value), &mut s) }).then(|| from_wide(&s))
     }
 
+    /// The pitch names of the root unit's program list (or the first list) for the program
+    /// its program change parameter has chosen.
+    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+        let Some(c) = self.controller() else { return Vec::new() };
+        let Some(units) = c.cast::<IUnitInfo>() else { return Vec::new() };
+        let root = (0..unsafe { units.getUnitCount() }).find_map(|i| {
+            let mut u: UnitInfo = unsafe { std::mem::zeroed() };
+            (ok(unsafe { units.getUnitInfo(i, &mut u) }) && u.id == kRootUnitId && u.programListId != kNoProgramListId).then_some(u.programListId)
+        });
+        let first = || {
+            let mut l: ProgramListInfo = unsafe { std::mem::zeroed() };
+            (unsafe { units.getProgramListCount() } > 0 && ok(unsafe { units.getProgramListInfo(0, &mut l) })).then_some(l.id)
+        };
+        let Some(list) = root.or_else(first) else { return Vec::new() };
+        let program = (0..unsafe { c.getParameterCount() })
+            .find_map(|i| {
+                let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+                let chosen = ok(unsafe { c.getParameterInfo(i, &mut info) }) && info.flags & ParameterInfo_::ParameterFlags_::kIsProgramChange != 0 && info.unitId == kRootUnitId;
+                chosen.then(|| (unsafe { c.getParamNormalized(info.id) } * info.stepCount.max(0) as f64).round() as i32)
+            })
+            .unwrap_or(0);
+        if unsafe { units.hasProgramPitchNames(list, program) } != kResultTrue {
+            return Vec::new();
+        }
+        (0..128u8)
+            .filter_map(|pitch| {
+                let mut name: String128 = [0; 128];
+                ok(unsafe { units.getProgramPitchName(list, program, pitch as i16, &mut name) }).then(|| from_wide(&name)).filter(|n| !n.is_empty()).map(|n| daw_core::notenames::NoteName::note(None, pitch, n))
+            })
+            .collect()
+    }
+
     fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>> {
         let mut out = Vec::new();
         let (s, p) = stream(Vec::new());
@@ -775,7 +821,8 @@ impl crate::Driver for Driver {
         let edits: Vec<(u32, f64)> = self.inst.handler.edits.lock().map(|mut e| std::mem::take(&mut *e)).unwrap_or_default();
         let restart = self.inst.handler.restart.swap(0, Ordering::AcqRel);
         let changed = RestartFlags_::kParamValuesChanged | RestartFlags_::kParamTitlesChanged;
-        Idle { dirty: !edits.is_empty(), rescan: restart & changed != 0, edits: edits.into_iter().map(|(id, n)| (id, self.to_plain(id, n), n)).collect() }
+        let names = self.inst.handler.names.swap(false, Ordering::AcqRel) || restart != 0;
+        Idle { dirty: !edits.is_empty(), rescan: restart & changed != 0, names, edits: edits.into_iter().map(|(id, n)| (id, self.to_plain(id, n), n)).collect() }
     }
 
     fn editor(&mut self) -> Option<&mut dyn Editable> {

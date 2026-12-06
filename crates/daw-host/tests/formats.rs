@@ -317,6 +317,49 @@ fn clap_notes_and_expression_go_natively_to_its_own_process() {
     clap_notes(true);
 }
 
+/// The names a plugin gives its notes come through, per channel where the format has them,
+/// and change when the plugin says they did.
+fn note_names(format: Format, apart: bool) {
+    use daw_core::notenames::name_of;
+    let (_, mode, _) = scale(format);
+    let path = installed(format, if apart { "-names-apart" } else { "-names" });
+    let info = daw_host::describe(format, &path).unwrap().remove(0);
+    let mut plugin = open(&info, apart);
+    let names = plugin.note_names();
+    assert_eq!((name_of(names, 0, 36), name_of(names, 3, 38)), (Some("Kick Clean"), Some("Snare")), "{format:?} {names:?}");
+    assert_eq!(name_of(names, 9, 42), Some("Hat"));
+    assert_eq!(name_of(names, 0, 42), if format == Format::Vst3 { Some("Hat") } else { None }, "VST3's pitch names are for every channel");
+    assert_eq!(name_of(names, 15, 100), if format == Format::Clap { Some("Any") } else { None }, "a CLAP name can cover every key");
+    assert_eq!(name_of(names, 0, 37), None);
+    plugin.take_names_changed();
+    plugin.set(1, mode(2.0));
+    plugin.idle();
+    assert!(plugin.take_names_changed(), "{format:?} said its names changed");
+    assert_eq!(name_of(plugin.note_names(), 0, 36), Some("Kick Hot"));
+    plugin.idle();
+    assert!(!plugin.take_names_changed());
+}
+
+#[test]
+fn clap_note_names() {
+    note_names(Format::Clap, false);
+}
+
+#[test]
+fn clap_note_names_from_its_own_process() {
+    note_names(Format::Clap, true);
+}
+
+#[test]
+fn vst3_program_pitch_names() {
+    note_names(Format::Vst3, false);
+}
+
+#[test]
+fn vst2_midi_key_names() {
+    note_names(Format::Vst2, false);
+}
+
 /// A VST3 plugin gets notes with ids, a member channel's bend as its note's tuning
 /// expression, and controllers as the parameters its MIDI mapping names.
 fn vst3_notes(apart: bool) {

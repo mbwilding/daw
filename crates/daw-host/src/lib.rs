@@ -124,6 +124,8 @@ pub(crate) struct Idle {
     pub dirty: bool,
     /// Its parameter list changed.
     pub rescan: bool,
+    /// The names it gives its notes changed.
+    pub names: bool,
 }
 
 /// A format's raw calls on the main thread. Only [`Plugin`] uses these.
@@ -141,6 +143,11 @@ pub(crate) trait Driver {
         audio
     }
     fn text(&mut self, id: u32, value: f64) -> Option<String>;
+    /// The names it gives its notes, as CLAP's note name extension, VST3's program pitch names
+    /// and VST2's MIDI key names report them.
+    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+        Vec::new()
+    }
     fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>>;
     fn load(&mut self, parts: &[(String, Vec<u8>)]) -> Result<()>;
     /// Start processing with a main bus as near `channels` wide as the plugin takes.

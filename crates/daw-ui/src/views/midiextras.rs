@@ -14,7 +14,8 @@ use std::path::Path;
 /// What a one line question answers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AskFor {
-    NoteName { track: TrackId, pitch: u8 },
+    /// A note's name on one channel, or every channel with none.
+    NoteName { track: TrackId, pitch: u8, channel: Option<u8> },
     /// A text event to add, or to change when it has an index (emptied, it goes).
     Text { item: ItemRef, index: Option<usize>, beat: f64, kind: TextKind },
 }
@@ -37,6 +38,13 @@ pub struct MidiExportDialog {
     pub selection: bool,
 }
 
+/// REAPER's lyrics window: a track's lyrics edited a measure a line.
+#[derive(Clone, Debug)]
+pub struct LyricsEditor {
+    pub track: TrackId,
+    pub edit: rune_ui::TextEdit,
+}
+
 const MIDI_FILTER: (&str, &str) = ("MIDI", "mid");
 const TEXT_FILTER: (&str, &str) = ("Text", "txt");
 
@@ -48,6 +56,41 @@ impl State {
     /// The track whose note names the MIDI editor shows: the open item's, or the selected one.
     pub fn note_names_track(&self) -> Option<TrackId> {
         super::piano::target(self).map(|(r, _)| r.track).or(self.selected).filter(|&id| self.project.track(id).is_some())
+    }
+
+    /// The names the MIDI editor shows for a track's notes: its own, or where it has none,
+    /// those the first plugin on it that names its notes gives, as they change.
+    pub fn shown_note_names(&self, id: TrackId) -> &[NoteName] {
+        let Some(t) = self.project.track(id) else { return &[] };
+        if !t.note_names.is_empty() {
+            return &t.note_names;
+        }
+        self.engine.as_ref().and_then(|e| e.plugin_note_names(&t.fx)).unwrap_or(&[])
+    }
+
+    /// Show the MIDI editor's rows as `view` does.
+    pub fn set_note_rows(&mut self, view: super::piano::RowView) {
+        self.piano.rows = view;
+        self.piano.first = 0;
+    }
+
+    /// Set a track's custom note order: note numbers bottom up, or none to take it away.
+    pub fn set_note_order(&mut self, id: TrackId, order: Vec<u8>) {
+        if self.project.track(id).is_some_and(|t| t.note_order != order) {
+            self.edit(if order.is_empty() { "Reset custom note order" } else { "Custom note order" }, Edit::NoteOrder { id, order });
+        }
+    }
+
+    /// Move note `pitch`'s row to place `to` among `shown`, the rows of the custom view top down,
+    /// as dragging a key in it does.
+    pub fn move_note_row(&mut self, id: TrackId, shown: &[u8], pitch: u8, to: usize) {
+        let mut rows: Vec<u8> = shown.iter().copied().filter(|&p| p != pitch).collect();
+        if rows.len() == shown.len() {
+            return;
+        }
+        rows.insert(to.min(rows.len()), pitch);
+        rows.reverse();
+        self.set_note_order(id, rows);
     }
 
     pub fn set_note_names(&mut self, label: &str, id: TrackId, names: Vec<NoteName>) {
@@ -73,9 +116,15 @@ impl State {
 
     /// Name a note on a track for every channel, or take its name away with an empty one.
     pub fn rename_note(&mut self, id: TrackId, pitch: u8, name: &str) {
+        self.rename_note_on(id, pitch, None, name);
+    }
+
+    /// Name a note on one channel of a track (every channel with none), or take that name
+    /// away with an empty one, as REAPER keeps names per channel.
+    pub fn rename_note_on(&mut self, id: TrackId, pitch: u8, channel: Option<u8>, name: &str) {
         let Some(t) = self.project.track(id) else { return };
         let mut names = t.note_names.clone();
-        notenames::set(&mut names, None, pitch, name);
+        notenames::set(&mut names, channel.map(|c| c & 0x0F), pitch, name);
         self.set_note_names("Rename note", id, names);
     }
 
@@ -104,6 +153,50 @@ impl State {
         self.item(r).map(|i| daw_core::miditext::lyrics_text(i.text())).filter(|t| !t.is_empty())
     }
 
+    /// A track's lyrics a measure a line from the first, as REAPER's lyrics window shows them.
+    pub fn measure_lyrics(&self, id: TrackId) -> Option<String> {
+        self.project.track(id).map(|t| daw_core::miditext::measure_lyrics(&t.items, &self.project.tempo))
+    }
+
+    /// Put lyrics laid out a measure a line on a track's notes, line `k` on measure `k + 1`'s,
+    /// replacing the lyrics there, as one undo step.
+    pub fn put_measure_lyrics(&mut self, id: TrackId, text: &str) -> Result<daw_core::miditext::Placed, String> {
+        let t = self.project.track(id).ok_or("no such track")?;
+        if !t.items.iter().any(|i| i.notes().is_some()) {
+            return Err("The track has no MIDI items".into());
+        }
+        let mut items = t.items.clone();
+        let (placed, changed) = daw_core::miditext::put_measure_lyrics(&mut items, &self.project.tempo, text);
+        if changed {
+            let mut edits: Vec<Edit> = t.items.iter().zip(items).enumerate().filter(|(_, (a, b))| *a != b).filter_map(|(k, (_, b))| Edit::set_item(&self.project, id, k, b)).collect();
+            let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch(edits) };
+            self.edit("Edit lyrics", edit);
+        }
+        Ok(placed)
+    }
+
+    /// Open the lyrics window on the open MIDI item's track, or the selected track's.
+    pub fn open_lyrics_editor(&mut self) {
+        let Some(id) = self.midi_item().map(|r| r.track).or(self.note_names_track()).filter(|&id| self.project.track(id).is_some_and(|t| t.items.iter().any(|i| i.notes().is_some()))) else {
+            self.notice = Some("Select a track with MIDI items to edit its lyrics".into());
+            return;
+        };
+        let text = self.measure_lyrics(id).unwrap_or_default();
+        self.lyrics_editor = Some(LyricsEditor { track: id, edit: rune_ui::TextEdit::new(&text) });
+    }
+
+    fn confirm_lyrics(&mut self) {
+        let Some(d) = self.lyrics_editor.take() else { return };
+        match self.put_measure_lyrics(d.track, &d.edit.text) {
+            Ok(p) if !p.crowded.is_empty() => {
+                let list: Vec<String> = p.crowded.iter().map(|m| (m + 1).to_string()).collect();
+                self.notice = Some(format!("Measures {} have more syllables than notes: {} of {} were placed", list.join(", "), p.placed, p.syllables));
+            }
+            Ok(_) => {}
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
     /// Add a text event to an item, change the one at `index`, or take it away with empty text.
     pub fn set_text_event(&mut self, r: ItemRef, index: Option<usize>, event: TextEvent) {
         let Some(mut item) = self.item(r).cloned() else { return };
@@ -127,13 +220,16 @@ impl State {
         self.set_item(label, r, item);
     }
 
-    /// Give the points of an item's lane a shape: those in the time selection, or all of them.
+    /// Give the points of an item's lane a shape: the picked ones, or those in the time
+    /// selection, or all of them.
     pub fn set_cc_shape(&mut self, r: ItemRef, controller: u8, shape: daw_core::Shape, tension: f32) {
         let Some(mut item) = self.item(r).cloned() else { return };
         let clock = item.note_clock(&self.project.tempo);
         let span = self.selection.map(|(a, b)| (clock.qn(a), clock.qn(b)));
+        let picked = &self.piano.cc_selected;
+        let chosen = |k: usize, c: &daw_core::Cc| c.controller == controller && if picked.is_empty() { span.is_none_or(|(a, b)| c.beat >= a - 1e-9 && c.beat < b) } else { picked.contains(&k) };
         let Some((_, cc)) = item.midi_mut() else { return };
-        for c in cc.iter_mut().filter(|c| c.controller == controller && span.is_none_or(|(a, b)| c.beat >= a - 1e-9 && c.beat < b)) {
+        for (_, c) in cc.iter_mut().enumerate().filter(|(k, c)| chosen(*k, c)) {
             c.shape = shape;
             c.tension = tension;
         }
@@ -159,16 +255,22 @@ impl State {
         }
     }
 
-    /// Ask for a new name for the note last clicked.
-    pub fn ask_note_name(&mut self, tx: Option<&mut Tx>) {
+    /// Ask for a new name for the note last clicked, on every channel or with `channel` on the
+    /// MIDI editor's channel alone.
+    pub fn ask_note_name(&mut self, channel: bool, tx: Option<&mut Tx>) {
         let Some(id) = self.note_names_track() else { return };
         let pitch = super::piano::target(self).and_then(|(_, item)| self.piano.selected.first().and_then(|&k| item.notes()?.get(k)).map(|n| n.pitch)).or(self.piano.added.map(|n| n.pitch)).or(self.piano.key);
         let Some(pitch) = pitch else {
             self.notice = Some("Click a note first to name its row".into());
             return;
         };
-        let current = self.project.track(id).and_then(|t| notenames::name_of(&t.note_names, 0, pitch)).unwrap_or("").to_string();
-        self.ask(&format!("Name {}", daw_core::instrument::note_name(pitch)), &current, AskFor::NoteName { track: id, pitch }, tx);
+        let channel = channel.then_some(self.piano.channel);
+        let current = self.project.track(id).and_then(|t| notenames::name_of(&t.note_names, channel.unwrap_or(0), pitch)).unwrap_or("").to_string();
+        let title = match channel {
+            Some(c) => format!("Name {} on channel {}", daw_core::instrument::note_name(pitch), c + 1),
+            None => format!("Name {}", daw_core::instrument::note_name(pitch)),
+        };
+        self.ask(&title, &current, AskFor::NoteName { track: id, pitch, channel }, tx);
     }
 
     /// Ask for a text event's text at the edit cursor in the open item.
@@ -188,7 +290,7 @@ impl State {
         let Some(a) = self.ask.take() else { return };
         let answer = a.edit.text.trim().to_string();
         match a.what {
-            AskFor::NoteName { track, pitch } => self.rename_note(track, pitch, &answer),
+            AskFor::NoteName { track, pitch, channel } => self.rename_note_on(track, pitch, channel, &answer),
             AskFor::Text { item, index, beat, kind } => self.set_text_event(item, index, TextEvent::new(beat, kind, answer)),
         }
     }
@@ -270,13 +372,41 @@ fn placed(a: usize, b: usize) -> String {
 
 pub fn ask_view(a: &Ask) -> El {
     let close = |s: &mut State| s.ask = None;
-    let input = kit::field::plain("ask-text", &a.edit, &a.title, |s: &mut State| &mut s.ask.get_or_insert_with(|| Ask { title: String::new(), edit: rune_ui::TextEdit::new(""), what: AskFor::NoteName { track: TrackId(0), pitch: 0 } }).edit).on_submit(|s: &mut State, _| s.confirm_ask());
+    let input = kit::field::plain("ask-text", &a.edit, &a.title, |s: &mut State| &mut s.ask.get_or_insert_with(|| Ask { title: String::new(), edit: rune_ui::TextEdit::new(""), what: AskFor::NoteName { track: TrackId(0), pitch: 0, channel: None } }).edit).on_submit(|s: &mut State, _| s.confirm_ask());
     let card = kit::dialog::<State>("ask-dialog", &a.title, 420.0, 20.0)
         .gap(12.0)
         .child(text(a.title.clone()).font(TITLE).color(TEXT()))
         .child(input)
         .child(kit::dialog_actions([kit::cancel("ask-cancel", close), kit::text_button("ask-confirm", "OK", Some(CYAN())).on_press(|s: &mut State| s.confirm_ask())]));
     kit::scrim("ask-scrim", card, close)
+}
+
+/// The lyrics window: a line for each measure, numbered as the measures are, syllables split
+/// by spaces and a word's syllables joined by hyphens.
+pub fn lyrics_view(s: &State, d: &LyricsEditor) -> El {
+    let close = |s: &mut State| s.lyrics_editor = None;
+    let k = rune_kit::Kit::from_palette(rune_kit::PaletteSeed { bg: WELL(), fg: TEXT(), accent: CYAN() });
+    let editor = rune_kit::CodeEditor::new(&d.edit)
+        .style(super::code::STYLE)
+        .plain()
+        .rows(18)
+        .highlight_active_line(true)
+        .highlight_matching_brackets(false)
+        .auto_indent(false)
+        .label("Lyrics, a measure a line")
+        .on_edit(|s: &mut State| match s.lyrics_editor.as_mut() {
+            Some(d) => &mut d.edit,
+            None => &mut s.spare_edit,
+        })
+        .build(&k);
+    let name = s.project.track(d.track).map_or("", |t| t.name.as_str());
+    let card = kit::dialog::<State>("lyrics-dialog", "Lyrics", 560.0, 20.0)
+        .gap(10.0)
+        .child(text(format!("Lyrics: {name}")).font(TITLE).color(TEXT()))
+        .child(text("Each line is a measure, numbered as the measures are. Spaces part words and a hyphen joins a word's syllables (sum-mer); each syllable goes on the next note in its measure, chords taking one. Leave a line empty for a measure with none.").font(SMALL).color(TEXT_2()).wrap())
+        .child(rune_ui::el().key("lyrics-text").w_full().radius(8.0).fill(WELL()).border(1.0, fg(0.12)).child(editor))
+        .child(kit::dialog_actions([kit::cancel("lyrics-cancel", close), kit::text_button("lyrics-confirm", "OK", Some(CYAN())).on_press(|s: &mut State| s.confirm_lyrics())]));
+    kit::scrim("lyrics-scrim", card, close)
 }
 
 pub fn export_view(s: &State, d: &MidiExportDialog) -> El {
@@ -304,10 +434,20 @@ pub fn export_view(s: &State, d: &MidiExportDialog) -> El {
     kit::scrim("midi-export-scrim", card, close)
 }
 
-/// A track's names for the rows the keyboard shows, top down, from `top`.
-pub fn row_names(s: &State, track: TrackId, top: u8, rows: usize) -> Vec<(usize, String)> {
-    let Some(t) = s.project.track(track).filter(|t| !t.note_names.is_empty()) else { return Vec::new() };
-    (0..rows).filter_map(|k| Some((k, notenames::name_of(&t.note_names, 0, top.checked_sub(k as u8)?)?.to_string()))).collect()
+/// A track's names for the rows the keyboard shows, each row and its note, on the MIDI
+/// editor's channel: its own names, or its plugin's. A name for that channel alone that isn't
+/// every channel's says which channel it's for.
+pub fn row_names(s: &State, track: TrackId, rows: impl Iterator<Item = (usize, u8)>) -> Vec<(usize, String)> {
+    let names = s.shown_note_names(track);
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let ch = s.piano.channel;
+    rows.filter_map(|(k, p)| {
+        let name = notenames::name_of(names, ch, p)?;
+        Some((k, if notenames::differs(names, ch, p) { format!("{}:{name}", ch + 1) } else { name.to_string() }))
+    })
+    .collect()
 }
 
 /// The text events lane: each event a flag with its text where it is. A press on one edits it,
@@ -358,11 +498,13 @@ pub fn menu(s: &State) -> PopupMenu {
                 .item(PopupItem::new("note-names-load", "Load note names from file…").enabled(s.note_names_track().is_some()))
                 .item(PopupItem::new("note-names-save", "Save note names to file…").enabled(names))
                 .item(PopupItem::new("note-names-clear", "Clear note names").enabled(names))
-                .item(PopupItem::new("note-rename", "Rename last clicked note…").enabled(item)),
+                .item(PopupItem::new("note-rename", "Rename last clicked note…").enabled(item))
+                .item(PopupItem::new("note-rename-channel", format!("Rename last clicked note on channel {}…", s.piano.channel + 1)).enabled(item)),
         )
         .submenu(
             "Lyrics",
             PopupMenu::new()
+                .item(PopupItem::new("lyrics-edit", "Lyrics… (a measure a line)").enabled(s.note_names_track().is_some()))
                 .item(PopupItem::new("lyrics-paste", "Import lyrics from the clipboard").enabled(item))
                 .item(PopupItem::new("lyrics-load", "Import lyrics from file…").enabled(item))
                 .item(PopupItem::new("lyrics-copy", "Copy lyrics").enabled(lyrics))

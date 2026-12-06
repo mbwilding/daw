@@ -221,6 +221,7 @@ impl State {
             || !self.midi_imports.is_empty()
             || self.ask.is_some()
             || self.midi_export.is_some()
+            || self.lyrics_editor.is_some()
     }
 
     /// Options for choosing an audio file, starting in the browser's folder.
@@ -397,6 +398,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(a) = &s.ask {
         root = root.child(midiextras::ask_view(a));
+    }
+    if let Some(d) = &s.lyrics_editor {
+        root = root.child(midiextras::lyrics_view(s, d));
     }
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));

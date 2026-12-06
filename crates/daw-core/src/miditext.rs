@@ -2,7 +2,7 @@
 //! texts, and REAPER's notation events. Lyrics go on and come off notes as plain text, as
 //! REAPER's MIDI editor does it.
 
-use crate::Note;
+use crate::{Item, Note, Tempo};
 use serde::{Deserialize, Serialize};
 
 /// What a text event is, by the MIDI meta event type it's saved as.
@@ -172,6 +172,116 @@ pub fn lyric_at(events: &[TextEvent], beat: f64) -> Option<&str> {
     events.iter().find(|e| e.kind == TextKind::Lyric && (e.beat - beat).abs() < 1e-6).map(|e| e.text.as_str())
 }
 
+/// One line's syllables: words split at spaces, a word's syllables at hyphens, each but the
+/// last keeping its hyphen so they join up again.
+pub fn line_syllables(line: &str) -> Vec<&str> {
+    line.split_whitespace().flat_map(|w| w.split_inclusive('-')).filter(|p| *p != "-").collect()
+}
+
+/// Syllables as a line: each followed by a space, unless it ends in a hyphen and joins the next.
+pub fn syllable_line<'a>(syllables: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for w in syllables {
+        if !out.is_empty() && !out.ends_with('-') {
+            out.push(' ');
+        }
+        out.push_str(w.trim());
+    }
+    out
+}
+
+/// A lyric or a note start on a track, in seconds, and the item it's in.
+struct Mark<'a> {
+    secs: f64,
+    item: usize,
+    text: &'a str,
+}
+
+/// The measure, from 0, that `secs` falls in.
+fn measure(tempo: &Tempo, secs: f64) -> usize {
+    (tempo.to_bars(secs) + 1e-9).floor().max(0.0) as usize
+}
+
+/// Every MIDI item's lyrics, or with `onsets` its note starts (chords as one), where the item
+/// shows them, in time order.
+fn marks<'a>(items: &'a [Item], tempo: &Tempo, onsets: bool) -> Vec<Mark<'a>> {
+    let mut out = Vec::new();
+    for (k, item) in items.iter().enumerate() {
+        let Some(notes) = item.notes() else { continue };
+        let clock = item.note_clock(tempo);
+        let shown = |secs: f64| secs >= item.position - 1e-9 && secs < item.end() - 1e-9;
+        if onsets {
+            out.extend(self::onsets(notes, f64::MIN).into_iter().map(|b| clock.secs(b)).filter(|&t| shown(t)).map(|secs| Mark { secs, item: k, text: "" }));
+        } else {
+            out.extend(item.text().iter().filter(|e| e.kind == TextKind::Lyric).map(|e| (clock.secs(e.beat), e.text.as_str())).filter(|&(t, _)| shown(t)).map(|(secs, text)| Mark { secs, item: k, text }));
+        }
+    }
+    out.sort_by(|a, b| a.secs.total_cmp(&b.secs));
+    if onsets {
+        out.dedup_by(|a, b| (a.secs - b.secs).abs() < 1e-6);
+    }
+    out
+}
+
+/// A track's lyrics as REAPER's lyrics window shows them: a line for each measure from the
+/// first, its syllables in time order with a space between words and a hyphen joining a word's
+/// syllables, empty where a measure has none, through the last measure with a note or lyric.
+pub fn measure_lyrics(items: &[Item], tempo: &Tempo) -> String {
+    let lyrics = marks(items, tempo, false);
+    let last = marks(items, tempo, true).iter().chain(&lyrics).map(|m| measure(tempo, m.secs)).max();
+    let Some(last) = last else { return String::new() };
+    let mut lines = vec![Vec::new(); last + 1];
+    for m in &lyrics {
+        lines[measure(tempo, m.secs)].push(m.text);
+    }
+    lines.into_iter().map(syllable_line).collect::<Vec<_>>().join("\n")
+}
+
+/// What putting lyrics on a track's notes did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placed {
+    pub placed: usize,
+    pub syllables: usize,
+    /// The measures, from 0, with more syllables than notes: the rest weren't placed.
+    pub crowded: Vec<usize>,
+}
+
+/// Put lyrics laid out as [`measure_lyrics`] writes them on a track's items: line `k` goes on
+/// the note starts in measure `k`, a syllable each in time order (chords take one, muted notes
+/// none), replacing every lyric the items show. Answers whether any item changed.
+pub fn put_measure_lyrics(items: &mut [Item], tempo: &Tempo, text: &str) -> (Placed, bool) {
+    let starts: Vec<(f64, usize)> = marks(items, tempo, true).iter().map(|m| (m.secs, m.item)).collect();
+    let mut placed = Placed::default();
+    let mut new: Vec<Vec<TextEvent>> = vec![Vec::new(); items.len()];
+    for (k, line) in text.lines().enumerate() {
+        let words = line_syllables(line);
+        placed.syllables += words.len();
+        let from = starts.partition_point(|&(t, _)| measure(tempo, t) < k);
+        let notes = starts[from..].iter().take_while(|&&(t, _)| measure(tempo, t) == k);
+        let mut n = 0;
+        for (&(secs, item), w) in notes.zip(&words) {
+            let beat = items[item].note_clock(tempo).qn(secs);
+            new[item].push(TextEvent::new(beat, TextKind::Lyric, *w));
+            n += 1;
+        }
+        placed.placed += n;
+        if n < words.len() {
+            placed.crowded.push(k);
+        }
+    }
+    let mut changed = false;
+    for (item, add) in items.iter_mut().zip(new) {
+        let (clock, from, to) = (item.note_clock(tempo), item.position, item.end());
+        let Some(list) = item.text_mut() else { continue };
+        let before = list.clone();
+        list.retain(|e| e.kind != TextKind::Lyric || !(clock.secs(e.beat) >= from - 1e-9 && clock.secs(e.beat) < to - 1e-9));
+        list.extend(add);
+        sort(list);
+        changed |= *list != before;
+    }
+    (placed, changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +317,51 @@ mod tests {
         put_lyrics(&mut events, &notes, 0.0, "one two three");
         put_lyrics(&mut events, &notes, 1.0, "deux trois");
         assert_eq!(lyrics_text(&events), "one deux trois");
+    }
+
+    fn track(tempo: &Tempo) -> Vec<Item> {
+        let secs = |qn: f64| tempo.secs_at(qn);
+        let first = vec![note(0.0, 60), note(0.0, 64), note(1.0, 62), note(2.0, 60), note(3.0, 60), note(4.0, 62), note(5.0, 64)];
+        let second = vec![note(0.0, 60), note(2.0, 62), Note { muted: true, ..note(3.0, 60) }];
+        vec![Item::midi(0.0, secs(8.0), first), Item::midi(secs(12.0), secs(4.0), second)]
+    }
+
+    #[test]
+    fn lyrics_lay_a_measure_on_each_line_and_read_back_the_same() {
+        let tempo = Tempo::default();
+        let mut items = track(&tempo);
+        let text = "Twin-kle twin-kle\nlit-tle\n\nhow I";
+        let (placed, changed) = put_measure_lyrics(&mut items, &tempo, text);
+        assert!(changed);
+        assert_eq!(placed, Placed { placed: 8, syllables: 8, crowded: vec![] });
+        let at: Vec<(f64, &str)> = items[0].text().iter().map(|e| (e.beat, e.text.as_str())).collect();
+        assert_eq!(at, [(0.0, "Twin-"), (1.0, "kle"), (2.0, "twin-"), (3.0, "kle"), (4.0, "lit-"), (5.0, "tle")], "a chord takes one syllable");
+        let at: Vec<(f64, &str)> = items[1].text().iter().map(|e| (e.beat, e.text.as_str())).collect();
+        assert_eq!(at, [(0.0, "how"), (2.0, "I")], "measure 4 is the second item's, whose muted note gets none");
+        assert_eq!(measure_lyrics(&items, &tempo), text, "it reads back as it was written");
+        assert!(!put_measure_lyrics(&mut items, &tempo, text).1, "the same lyrics again change nothing");
+    }
+
+    #[test]
+    fn lyrics_follow_the_bars_of_the_tempo_map() {
+        let mut tempo = Tempo::default();
+        tempo.set_signature(4.0, Some((3, 4)));
+        let mut items = track(&tempo);
+        let (placed, _) = put_measure_lyrics(&mut items, &tempo, "a b c d e\nf g\nnone here\n\nlast");
+        assert_eq!(placed.crowded, [0, 2], "measure 1 has four note starts and measure 3 none");
+        assert_eq!((placed.placed, placed.syllables), (7, 10));
+        assert_eq!(measure_lyrics(&items, &tempo), "a b c d\nf g\n\n\nlast", "a 3/4 bar from beat 4 holds two notes; measures with nothing are empty lines");
+    }
+
+    #[test]
+    fn rewriting_lyrics_clears_the_old_ones_only_where_items_show_them() {
+        let tempo = Tempo::default();
+        let mut items = track(&tempo);
+        items[0].text_mut().unwrap().extend([TextEvent::new(1.0, TextKind::Lyric, "old"), TextEvent::new(20.0, TextKind::Lyric, "hidden"), TextEvent::new(0.0, TextKind::Marker, "Verse")]);
+        put_measure_lyrics(&mut items, &tempo, "\nnew");
+        let kept: Vec<&str> = items[0].text().iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(kept, ["Verse", "new", "hidden"]);
+        assert_eq!(syllable_line(line_syllables(" hap-py  birth - day ")), "hap-py birth day");
     }
 
     #[test]

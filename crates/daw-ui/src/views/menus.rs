@@ -224,6 +224,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
             .item(item("toggle-master-track", "Master track").checked(s.settings.show_master))
             .submenu("Master automation", master_automation(s))
+            .submenu("MIDI editor note rows", rows_menu(s))
             .item(item("fx-full", "Full screen effect editor").checked(s.fx_full))
             .item(item("reset-peaks", "Reset meter peaks"))
             .item(item("limiter-compact", "Compact limiter editor").checked(s.limiter_compact))
@@ -585,6 +586,20 @@ pub enum Cmd {
     NoteNamesClear,
     /// Name the note last clicked.
     NoteRename,
+    /// Name the note last clicked on the MIDI editor's channel alone.
+    NoteRenameChannel,
+    /// Which note rows the MIDI editor shows.
+    NoteRows(crate::views::piano::RowView),
+    /// Take away the track's custom note order.
+    NoteOrderReset,
+    /// The MIDI editor's channel, 0 to 15: new notes take it and note names show for it.
+    NoteChannel(u8),
+    /// Pick every point in the CC lane shown, delete the picked ones, or pick none.
+    CcSelectAll,
+    CcDelete,
+    CcSelectNone,
+    /// Edit the track's lyrics a measure a line, as REAPER's lyrics window.
+    LyricsEdit,
     /// Put the lyrics on the clipboard on the open item's notes.
     LyricsPaste,
     LyricsLoad,
@@ -880,6 +895,14 @@ impl Cmd {
             "note-names-save" => Cmd::NoteNamesSave,
             "note-names-clear" => Cmd::NoteNamesClear,
             "note-rename" => Cmd::NoteRename,
+            "note-rename-channel" => Cmd::NoteRenameChannel,
+            m if m.starts_with("rows-") && m != "rows-custom-reset" => Cmd::NoteRows(crate::views::piano::RowView::ALL.into_iter().find(|v| v.1 == m)?.0),
+            "rows-custom-reset" => Cmd::NoteOrderReset,
+            m if m.starts_with("note-channel-") => Cmd::NoteChannel(m[13..].parse::<u8>().ok().filter(|c| (1..=16).contains(c))? - 1),
+            "cc-select-all" => Cmd::CcSelectAll,
+            "cc-delete" => Cmd::CcDelete,
+            "cc-select-none" => Cmd::CcSelectNone,
+            "lyrics-edit" => Cmd::LyricsEdit,
             "lyrics-paste" => Cmd::LyricsPaste,
             "lyrics-load" => Cmd::LyricsLoad,
             "lyrics-copy" => Cmd::LyricsCopy,
@@ -1305,10 +1328,20 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 _ => s.set_note_names("Clear note names", id, Vec::new()),
             }
         }
-        Cmd::NoteRename | Cmd::MidiText(_) => {
+        Cmd::NoteRows(view) => s.set_note_rows(view),
+        Cmd::NoteOrderReset => {
+            let Some(id) = s.note_names_track() else { return Ran::NoTrack };
+            s.set_note_order(id, Vec::new());
+        }
+        Cmd::NoteChannel(c) => s.piano.channel = c & 0x0F,
+        Cmd::CcSelectAll => s.select_all_cc(),
+        Cmd::CcDelete => s.delete_cc(),
+        Cmd::CcSelectNone => s.piano.cc_selected.clear(),
+        Cmd::LyricsEdit => s.open_lyrics_editor(),
+        Cmd::NoteRename | Cmd::NoteRenameChannel | Cmd::MidiText(_) => {
             match cmd {
                 Cmd::MidiText(kind) => s.ask_text_event(kind, None),
-                _ => s.ask_note_name(None),
+                _ => s.ask_note_name(cmd == Cmd::NoteRenameChannel, None),
             }
             if s.ask.is_some() {
                 return Ran::Ui(Ui::Midi(MidiUi::Ask));
@@ -1761,6 +1794,34 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .separator()
         .item(item("notes-select-all", "Select all"))
         .item(item("notes-select-none", "Select none").enabled(any))
+        .separator()
+        .submenu("Channel for new notes and names", channel_menu(s))
+        .submenu("CC points", cc_menu(s))
+}
+
+/// The MIDI editor's channel, as REAPER's channel for new events.
+pub fn channel_menu(s: &State) -> PopupMenu {
+    PopupMenu::picker((1..=16).map(|c| (format!("note-channel-{c}"), format!("Channel {c}"))), &format!("note-channel-{}", s.piano.channel + 1))
+}
+
+/// Picking and deleting the points of the CC lane shown.
+fn cc_menu(s: &State) -> PopupMenu {
+    let lane = matches!(s.piano.lane, crate::views::piano::Lane::Cc(_));
+    let any = !s.piano.cc_selected.is_empty();
+    PopupMenu::new()
+        .item(item("cc-select-all", "Select all points in the lane").enabled(lane))
+        .item(item("cc-delete", "Delete selected points").enabled(any))
+        .item(item("cc-select-none", "Select no points").enabled(any))
+}
+
+/// Which note rows the MIDI editor shows, as REAPER's View menu has them.
+pub fn rows_menu(s: &State) -> PopupMenu {
+    let custom = s.note_names_track().and_then(|id| s.project.track(id)).is_some_and(|t| !t.note_order.is_empty());
+    crate::views::piano::RowView::ALL
+        .iter()
+        .fold(PopupMenu::new(), |m, (v, id, label)| m.item(item(id, label).checked(s.piano.rows == *v)))
+        .separator()
+        .item(item("rows-custom-reset", "Reset custom note order").enabled(custom))
 }
 
 pub fn notes_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {

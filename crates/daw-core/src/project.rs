@@ -1441,6 +1441,10 @@ pub struct Track {
     /// Names for its MIDI notes, shown on the piano roll's keys, as REAPER's note names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub note_names: Vec<crate::notenames::NoteName>,
+    /// The MIDI editor's rows in its custom note row view, bottom up, as REAPER's
+    /// `CUSTOM_NOTE_ORDER`. Empty, the view shows every row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_order: Vec<u8>,
 }
 
 /// A spacer's height when it's put in, as REAPER's 16 pixels.
@@ -1662,7 +1666,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, spacer, note_names } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, spacer, note_names, note_order } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -1712,6 +1716,7 @@ impl Track {
             input_fx: input_fx.clone(),
             spacer: *spacer,
             note_names: note_names.clone(),
+            note_order: note_order.clone(),
         }
     }
 
@@ -1770,6 +1775,7 @@ impl Track {
             input_fx: Vec::new(),
             spacer: None,
             note_names: Vec::new(),
+            note_order: Vec::new(),
         }
     }
 }
