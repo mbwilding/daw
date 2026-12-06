@@ -9,6 +9,7 @@ license.workspace = true
 ab_glyph = "0.2.32"
 fontique = "0.12"
 png.workspace = true
+zune-jpeg = "0.5"
 
 [dev-dependencies]
 assert_no_alloc.workspace = true

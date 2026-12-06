@@ -398,6 +398,10 @@ impl crate::Gfx for Driver {
     fn cursor(&self) -> i32 {
         self.view.as_ref().map_or(0, View::cursor)
     }
+
+    fn retina(&self) -> bool {
+        self.view.as_ref().is_some_and(View::retina)
+    }
 }
 
 struct JsAudio {

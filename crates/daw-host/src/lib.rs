@@ -214,6 +214,8 @@ pub trait Gfx {
     fn choose(&mut self, id: usize);
     /// The pointer it asked for, 0 for the usual one.
     fn cursor(&self) -> i32;
+    /// Whether it draws at the screen's own pixels (`gfx_ext_retina`) rather than at points.
+    fn retina(&self) -> bool;
 }
 
 /// A plugin window that another process opens and closes.
