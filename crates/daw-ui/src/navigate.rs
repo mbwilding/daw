@@ -21,6 +21,10 @@ pub enum Nav {
     Volume(bool),
     /// Every track taller (or shorter).
     Taller(bool),
+    /// Waveforms drawn taller (or shorter), as REAPER's peaks display zoom.
+    Peaks(bool),
+    /// The selected track as tall as the view, scrolled to.
+    ZoomTrack,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,6 +65,9 @@ pub const ALL: &[(&str, &str)] = &[
     ("track-volume-down", "Nudge track volume down"),
     ("zoom-taller", "Zoom in vertically"),
     ("zoom-shorter", "Zoom out vertically"),
+    ("zoom-peaks-in", "Increase peaks display zoom"),
+    ("zoom-peaks-out", "Decrease peaks display zoom"),
+    ("zoom-track", "Zoom view to selected track"),
 ];
 
 impl Nav {
@@ -87,6 +94,9 @@ impl Nav {
             "track-volume-down" => Some(Nav::Volume(false)),
             "zoom-taller" => Some(Nav::Taller(true)),
             "zoom-shorter" => Some(Nav::Taller(false)),
+            "zoom-peaks-in" => Some(Nav::Peaks(true)),
+            "zoom-peaks-out" => Some(Nav::Peaks(false)),
+            "zoom-track" => Some(Nav::ZoomTrack),
             _ => None,
         }
     }
@@ -94,6 +104,10 @@ impl Nav {
 
 /// How far the view scrolls up or down a step, in points.
 const SCROLL_STEP: f32 = 60.0;
+
+/// How much taller a step of peaks display zoom draws waveforms, and the most it goes to.
+const PEAKS_STEP: f32 = std::f32::consts::SQRT_2;
+const MAX_PEAKS_ZOOM: f32 = 64.0;
 
 impl State {
     pub fn navigate(&mut self, nav: Nav) -> Ran {
@@ -117,6 +131,13 @@ impl State {
             Nav::Scroll(Side::Up) => return Ran::Ui(Ui::ScrollDown(-SCROLL_STEP)),
             Nav::Scroll(Side::Down) => return Ran::Ui(Ui::ScrollDown(SCROLL_STEP)),
             Nav::Taller(up) => self.zoom_tracks(if up { 1.25 } else { 0.8 }),
+            Nav::Peaks(up) => self.peaks_zoom = (self.peaks_zoom * if up { PEAKS_STEP } else { 1.0 / PEAKS_STEP }).clamp(1.0, MAX_PEAKS_ZOOM),
+            Nav::ZoomTrack => {
+                return match self.selected {
+                    Some(id) => self.zoom_to_track(id),
+                    None => Ran::NoTrack,
+                };
+            }
             Nav::Volume(up) => {
                 let ids = self.selected_tracks();
                 if ids.is_empty() {
@@ -128,6 +149,16 @@ impl State {
             }
         }
         Ran::Done
+    }
+
+    /// Make track `id` as tall as the arrange view shows and scroll to it, as REAPER's "Zoom
+    /// view to track" from a double click on its mixer strip.
+    pub fn zoom_to_track(&mut self, id: TrackId) -> Ran {
+        let height = (self.lives.rows_h.get() - 8.0).max(crate::views::arrange::ROW_H);
+        if (Edit::Height { id, height: Some(height) }).apply(&mut self.project).is_ok() {
+            self.sync();
+        }
+        Ran::Ui(Ui::Reveal(id))
     }
 
     /// Where the edit cursor goes a step `by` right (or left).

@@ -143,6 +143,30 @@ acts! {
     InsertNoteFree "insert-note-free" "Insert note ignoring snap, drag to extend or change pitch",
     CopySelected "copy-selected" "Copy selected notes",
     Erase "erase" "Erase notes",
+    Xfade "move-crossfade" "Move crossfade (both fades)",
+    XfadeFree "move-crossfade-free" "Move crossfade, ignoring snap",
+    XfadeAloneFree "move-crossfade-alone-free" "Move crossfade, ignoring snap, selection and grouping",
+    XfadeStretchFree "move-crossfade-stretch-free" "Move crossfade and stretch items, ignoring snap",
+    XfadeStretchAloneFree "move-crossfade-stretch-alone-free" "Move crossfade and stretch items, ignoring snap, selection and grouping",
+    XfadeLengths "crossfade-lengths" "Adjust length of both fades preserving intersection",
+    XfadeLengthsFree "crossfade-lengths-free" "Adjust length of both fades preserving intersection, ignoring snap",
+    XfadeCurves "crossfade-curves" "Adjust both fade curves",
+    FadeCurve "fade-curve" "Adjust fade curve",
+    XfadeEditor "crossfade-editor" "Open crossfade editor",
+    ResetXfade "reset-crossfade" "Reset to default crossfade",
+    OpenExternal "open-external" "Open media item in external editor",
+    TakeList "take-list" "Show take list",
+    CompList "comp-list" "Show take comps list",
+    Render "render" "Render item to new file",
+    PointEditor "point-editor" "Open envelope point editor",
+    Jog "jog" "Jog audio",
+    Scrub "scrub" "Scrub audio",
+    JogLooped "jog-looped" "Jog audio (looped-segment mode)",
+    ScrubLooped "scrub-looped" "Scrub audio (looped-segment mode)",
+    CursorOnly "cursor-only" "Move edit cursor without scrub/jog",
+    Adjust "adjust" "Adjust",
+    AdjustFine "adjust-fine" "Adjust fine",
+    ZoomTrack "zoom-track" "Zoom view to track",
 }
 
 impl Act {
@@ -180,17 +204,32 @@ impl Act {
                 | Act::CopyContentsFree
                 | Act::Freehand
                 | Act::InsertNoteFree
+                | Act::XfadeFree
+                | Act::XfadeAloneFree
+                | Act::XfadeStretchFree
+                | Act::XfadeStretchAloneFree
+                | Act::XfadeLengthsFree
         )
+    }
+
+    /// A fade drag that moves the crossfade it's part of: both items' edges together.
+    pub fn moves_crossfade(self) -> bool {
+        matches!(self, Act::Xfade | Act::XfadeFree | Act::XfadeAloneFree | Act::XfadeStretchFree | Act::XfadeStretchAloneFree)
+    }
+
+    /// A fade drag that changes a crossfade as a pair, rather than one fade.
+    pub fn crossfades(self) -> bool {
+        self.moves_crossfade() || matches!(self, Act::XfadeLengths | Act::XfadeLengthsFree | Act::XfadeCurves)
     }
 
     /// An edge drag that changes the item's rate to fit, rather than trimming it.
     pub fn stretches(self) -> bool {
-        matches!(self, Act::Stretch | Act::StretchFree | Act::StretchAlone | Act::StretchAloneFree)
+        matches!(self, Act::Stretch | Act::StretchFree | Act::StretchAlone | Act::StretchAloneFree | Act::XfadeStretchFree | Act::XfadeStretchAloneFree)
     }
 
     /// An edit that leaves the other selected and grouped things as they are.
     pub fn alone(self) -> bool {
-        matches!(self, Act::TrimAlone | Act::TrimAloneFree | Act::StretchAlone | Act::StretchAloneFree | Act::FadeAlone | Act::FadeAloneFree | Act::SelectAlone)
+        matches!(self, Act::TrimAlone | Act::TrimAloneFree | Act::StretchAlone | Act::StretchAloneFree | Act::FadeAlone | Act::FadeAloneFree | Act::SelectAlone | Act::XfadeAloneFree | Act::XfadeStretchAloneFree)
     }
 
     /// How dragging a stretch marker's rate changes the markers.
@@ -241,13 +280,16 @@ mod table {
         place("empty", "Track left drag", &[SelectTime, MoveSelection, DrawCopy, DrawCopyFree, DrawCopyPooled, DrawCopyPooledFree, DrawMidi, DrawMidiFree, Razor, RazorAdd], [SelectTime, MoveSelection, DrawCopy, Razor, DrawCopyFree, RazorAdd, DrawCopyPooled, DrawCopyPooledFree]),
         place("empty-click", "Track left click", &[CursorDeselect, CursorDeselectFree, ExtendSelection, ExtendSelectionFree, Deselect, ClearSelection], [CursorDeselect, ExtendSelection, CursorDeselectFree, Deselect, ExtendSelectionFree, None, ClearSelection, None]),
         place("tcp-double", "Track control panel double click", &[TrackItems, TrackItemsAdd, TrackItemsToggle], [TrackItems, TrackItemsAdd, TrackItemsToggle, None, None, None, None, None]),
-        place("item", "Media item left drag", &[Move, MoveFree, Copy, CopyFree, TimeOnly, TrackOnly, Slip, Pitch], [Move, MoveFree, Copy, Slip, CopyFree, Pitch, None, Copy]),
+        place("item", "Media item left drag", &[Move, MoveFree, Copy, CopyFree, TimeOnly, TrackOnly, Slip, Pitch, Render], [Move, MoveFree, Copy, Slip, CopyFree, Pitch, Render, Copy]),
         place("item-click", "Media item left click", &[SelectCursor, SelectCursorFree, Pick, PickAdd, PickToggle, PickRange, SelectAlone, RazorItem, AddStretchMarker], [SelectCursor, PickAdd, PickToggle, SelectAlone, SelectCursorFree, RazorItem, AddStretchMarker, None]),
-        place("item-double", "Media item double click", &[Open, SelectionToItem], [Open, SelectionToItem, SelectionToItem, None, None, None, None, None]),
+        place("item-double", "Media item double click", &[Open, SelectionToItem, OpenExternal, TakeList, CompList], [Open, SelectionToItem, SelectionToItem, OpenExternal, None, TakeList, CompList, None]),
         place("edge", "Media item edge left drag", &[Trim, TrimFree, TrimAlone, TrimAloneFree, Stretch, StretchFree, StretchAlone, StretchAloneFree], [Trim, TrimFree, TrimAlone, Stretch, TrimAloneFree, StretchFree, StretchAlone, StretchAloneFree]),
-        place("fade", "Media item fade left drag", &[Fade, FadeFree, FadeAlone, FadeAloneFree], [FadeFree, FadeFree, FadeAloneFree, FadeFree, FadeAloneFree, FadeFree, FadeFree, FadeAloneFree]),
-        place("fade-click", "Media item fade left click", &[NextShape, PrevShape, DeleteFade], [None, None, NextShape, DeleteFade, PrevShape, None, None, None]),
-        place("fade-double", "Media item fade double click", &[FadeProps], [FadeProps, None, None, None, None, None, None, None]),
+        place("fade", "Media item fade/autocrossfade left drag", &[Fade, FadeFree, FadeAlone, FadeAloneFree, FadeCurve, Xfade, XfadeFree, XfadeAloneFree, XfadeStretchFree, XfadeStretchAloneFree], [FadeFree, XfadeFree, FadeAloneFree, FadeFree, XfadeAloneFree, XfadeStretchFree, FadeFree, XfadeStretchAloneFree]),
+        place("fade-click", "Media item fade/autocrossfade left click", &[NextShape, PrevShape, DeleteFade], [None, None, NextShape, DeleteFade, PrevShape, None, None, None]),
+        place("fade-double", "Media item fade/autocrossfade double click", &[XfadeEditor, FadeProps], [XfadeEditor, None, None, None, None, None, None, None]),
+        place("xfade", "Media item fade intersection left drag", &[Xfade, XfadeFree, XfadeAloneFree, XfadeLengths, XfadeLengthsFree, XfadeCurves, XfadeStretchFree, XfadeStretchAloneFree], [Xfade, XfadeFree, XfadeLengthsFree, XfadeCurves, XfadeAloneFree, XfadeStretchFree, None, XfadeStretchAloneFree]),
+        place("xfade-click", "Media item fade intersection left click", &[NextShape, PrevShape, DeleteFade], [None, None, NextShape, DeleteFade, PrevShape, None, None, None]),
+        place("xfade-double", "Media item fade intersection double click", &[XfadeEditor, ResetXfade, FadeProps], [XfadeEditor, None, None, ResetXfade, None, None, None, None]),
         place("stretch", "Media item stretch marker left drag", &[Marker, MarkerFree, Contents, Pair, PairFree], [Marker, MarkerFree, Marker, Contents, MarkerFree, Pair, Contents, PairFree]),
         place("stretch-rate", "Media item stretch marker rate left drag", &[RateRipple, Rate, RateContents, RateContentsRipple, RateBothRipple, RateBoth, RateBothContents, RateBothContentsRipple], [RateRipple, Rate, RateContents, RateBothRipple, RateContentsRipple, RateBoth, RateBothContents, RateBothContentsRipple]),
         place("razor", "Razor edit area left drag", &[Move, MoveFree, Copy, CopyFree], [Move, MoveFree, Copy, Move, CopyFree, MoveFree, Copy, CopyFree]),
@@ -255,6 +297,7 @@ mod table {
         place("ruler", "Ruler left drag", &[LoopEdit, LoopEditFree, LoopMove, LoopMoveFree], [LoopEdit, LoopMove, LoopEditFree, LoopEdit, LoopMoveFree, LoopMove, LoopEditFree, LoopMoveFree]),
         place("ruler-click", "Ruler left click", &[Cursor, CursorFree, LoopExtend, LoopExtendFree, Seek, ClearLoop], [Cursor, LoopExtend, CursorFree, Seek, LoopExtendFree, None, ClearLoop, None]),
         place("ruler-double", "Ruler double click", &[LoopRegion], [LoopRegion, None, LoopRegion, LoopRegion, None, None, None, None]),
+        place("cursor-handle", "Edit cursor handle left drag", &[Jog, Scrub, JogLooped, ScrubLooped, CursorOnly], [Jog, None, Scrub, JogLooped, None, None, ScrubLooped, None]),
         place("marker", "Marker left drag", &[Move, MoveFree, Copy, CopyFree], [Move, MoveFree, Copy, None, CopyFree, None, None, None]),
         place("region", "Region left drag", &[MoveContents, MoveContentsFree, CopyContents, CopyContentsFree, Move, MoveFree, Copy, CopyFree], [MoveContents, MoveContentsFree, CopyContents, Move, CopyContentsFree, MoveFree, Copy, CopyFree]),
         place("region-edge", "Region edge left drag", &[Trim, TrimFree], [Trim, TrimFree, None, None, None, None, None, None]),
@@ -262,10 +305,13 @@ mod table {
         place("mark-double", "Region/marker double click", &[LoopOrEdit, EditMark, LoopRegion], [LoopOrEdit, EditMark, LoopRegion, None, None, LoopRegion, LoopRegion, None]),
         place("tempo", "Tempo/time signature marker left drag", &[Move, MoveFree, TempoPrev, TempoBoth], [Move, MoveFree, TempoPrev, None, None, None, TempoBoth, None]),
         place("env-point", "Envelope point left drag", &[Move, MoveFree, Freehand, OneAxis, Delete, Reset, Fine, CopyFree], [Move, MoveFree, Freehand, Delete, OneAxis, Reset, Fine, CopyFree]),
-        place("env-point-double", "Envelope point double click", &[Reset, Delete], [Reset, None, None, None, None, None, None, None]),
+        place("env-point-double", "Envelope point double click", &[Reset, Delete, PointEditor], [Reset, None, PointEditor, None, None, None, None, None]),
         place("env-segment", "Envelope segment left drag", &[MoveSegment, Insert, Freehand, Curve, MoveSegmentKeepEdges, MoveSegmentFine], [MoveSegment, Insert, Freehand, Curve, MoveSegment, MoveSegmentKeepEdges, MoveSegmentFine, None]),
         place("env-segment-double", "Envelope segment double click", &[ResetCurve, Insert], [None, None, None, ResetCurve, None, None, None, None]),
         place("env-lane", "Envelope lane left drag", &[Marquee, MarqueeAdd, Insert, Freehand], [Marquee, Insert, Freehand, MarqueeAdd, None, None, None, None]),
+        place("fader-wheel-tcp", "Fader (track control panel) mouse wheel", &[Adjust, AdjustFine], [Adjust, None, AdjustFine, None, None, None, None, None]),
+        place("fader-wheel-mcp", "Fader (mixer control panel) mouse wheel", &[Adjust, AdjustFine], [Adjust, None, AdjustFine, None, None, None, None, None]),
+        place("mcp-double", "Mixer control panel double click", &[ZoomTrack], [ZoomTrack, None, None, None, None, None, None, None]),
         place("midi-note", "MIDI note left drag", &[Move, MoveFree, Copy, CopyFree, OneAxis, Velocity, NotePitch], [Move, MoveFree, Copy, Velocity, OneAxis, None, NotePitch, NotePitch]),
         place("midi-note-click", "MIDI note left click", &[Pick, PickRange, PickToggle, SelectCursor, SelectCursorFree, SelectMeasure, SelectLater], [Pick, PickRange, PickToggle, SelectCursor, SelectCursorFree, SelectMeasure, SelectLater, None]),
         place("midi-note-double", "MIDI note double click", &[Delete], [Delete, None, None, None, None, None, None, None]),
@@ -407,6 +453,18 @@ mod tests {
         assert_eq!(row("midi-note-double")[0], Delete);
         assert_eq!(row("midi-roll")[..4], [InsertNote, InsertNoteFree, CopySelected, Erase]);
         assert_eq!(row("midi-roll-click")[..4], [CursorDeselect, None, CursorDeselectFree, Deselect]);
+        assert_eq!(row("item")[6], Render);
+        assert_eq!(row("item-double"), [Open, SelectionToItem, SelectionToItem, OpenExternal, None, TakeList, CompList, None]);
+        assert_eq!(row("fade"), [FadeFree, XfadeFree, FadeAloneFree, FadeFree, XfadeAloneFree, XfadeStretchFree, FadeFree, XfadeStretchAloneFree]);
+        assert_eq!(row("fade-double")[0], XfadeEditor);
+        assert_eq!(row("xfade"), [Xfade, XfadeFree, XfadeLengthsFree, XfadeCurves, XfadeAloneFree, XfadeStretchFree, None, XfadeStretchAloneFree]);
+        assert_eq!(row("xfade-click")[..5], [None, None, NextShape, DeleteFade, PrevShape]);
+        assert_eq!((row("xfade-double")[0], row("xfade-double")[3]), (XfadeEditor, ResetXfade));
+        assert_eq!(row("env-point-double")[..3], [Reset, None, PointEditor]);
+        assert_eq!(row("cursor-handle"), [Jog, None, Scrub, JogLooped, None, None, ScrubLooped, None]);
+        assert_eq!(row("fader-wheel-tcp")[..3], [Adjust, None, AdjustFine]);
+        assert_eq!(row("fader-wheel-mcp")[..3], [Adjust, None, AdjustFine]);
+        assert_eq!(row("mcp-double")[0], ZoomTrack);
         for p in PLACES {
             assert!(p.defaults.iter().all(|a| *a == None || p.acts.contains(a)), "{}'s defaults are among its choices", p.id);
             let ids: std::collections::HashSet<&str> = PLACES.iter().map(|p| p.id).collect();

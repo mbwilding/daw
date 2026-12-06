@@ -7,9 +7,19 @@ use daw_core::{Edit, Item, ItemId};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
+/// Where a single item rendered to a new file goes: a new take on it, or a copy of it on a
+/// track at a position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RenderTo {
+    Take,
+    Copy(daw_core::TrackId, f64),
+}
+
 pub struct Gluing {
     /// The groups that are rendering, each with the file it renders to.
     audio: Vec<(Group, PathBuf)>,
+    /// A lone item rendering to a new file, put in as this says rather than glued.
+    to: Option<RenderTo>,
     /// Merged MIDI, put in along with the audio.
     midi: Vec<(Group, Item)>,
     /// Every glued item as it was, to tell whether it changed meanwhile.
@@ -21,6 +31,20 @@ impl State {
     /// Glue the picked items that touch or overlap on each track.
     pub fn glue_items(&mut self) {
         if let Err(e) = self.try_glue() {
+            self.notice = Some(e);
+        }
+    }
+
+    /// Render item `r` to a new file as it sounds, without its track's effects or fader, as
+    /// REAPER's "Render item to new file", then put it where `to` says.
+    pub fn render_item(&mut self, r: crate::media::ItemRef, to: RenderTo) {
+        let Some(item) = self.item(r) else { return };
+        if item.audio_path().is_none() && item.click_source().is_none() {
+            self.notice = Some("Render item to new file works on audio items".into());
+            return;
+        }
+        let group = Group { track: r.track, items: vec![item.id], start: item.position, end: item.end(), midi: false };
+        if let Err(e) = self.render_groups(vec![group], Vec::new(), Some(to), "rendered") {
             self.notice = Some(e);
         }
     }
@@ -39,18 +63,31 @@ impl State {
             self.put_glued(midi);
             return Ok(());
         }
+        self.render_groups(audio, midi, None, "glued")
+    }
+
+    /// Render each of `audio` to a new file on a thread, named `what`, to go in with `midi`.
+    fn render_groups(&mut self, audio: Vec<Group>, midi: Vec<(Group, Item)>, to: Option<RenderTo>, what: &str) -> Result<(), String> {
+        if self.gluing.is_some() {
+            return Err("Items are already rendering".into());
+        }
         let dir = self.record_dir();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let mut jobs = Vec::new();
         let mut renders = Vec::new();
         for (k, g) in audio.into_iter().enumerate() {
-            let source = glue::audio_source(&self.project, &g).ok_or("No such track")?;
+            let mut source = glue::audio_source(&self.project, &g).ok_or("No such track")?;
+            if to == Some(RenderTo::Take) {
+                for i in source.tracks.iter_mut().flat_map(|t| t.items.iter_mut()) {
+                    (i.fade_in, i.fade_out, i.gain_db) = (0.0, 0.0, 0.0);
+                }
+            }
             let name = crate::freeze::file_name(self.project.track(g.track).map_or("", |t| t.name.as_str()));
-            let path = dir.join(format!("{name} glued {stamp}-{k}.wav"));
+            let path = dir.join(format!("{name} {what} {stamp}-{k}.wav"));
             renders.push((source, (g.start, g.end), path.clone()));
             jobs.push((g, path));
         }
-        let clips = self.clips_for(renders.iter().map(|r| &r.0)).map_err(|p| format!("{} is still loading; glue again once it's ready", p[0].display()))?;
+        let clips = self.clips_for(renders.iter().map(|r| &r.0)).map_err(|p| format!("{} is still loading; try again once it's ready", p[0].display()))?;
         let (catalog, rate) = (self.catalog.clone(), self.media.rate());
         let done = self.on_thread("glue", move || {
             for (project, span, path) in renders {
@@ -63,8 +100,8 @@ impl State {
         })?;
         let ids: Vec<ItemId> = jobs.iter().map(|j| &j.0).chain(midi.iter().map(|m| &m.0)).flat_map(|g| g.items.iter().copied()).collect();
         let before = ids.iter().filter_map(|&id| self.project.find_item(id)).filter_map(|(t, k)| self.project.track(t)?.items.get(k).cloned()).collect();
-        self.gluing = Some(Gluing { audio: jobs, midi, before, done });
-        self.notice = Some("Gluing…".into());
+        self.gluing = Some(Gluing { audio: jobs, midi, before, done, to });
+        self.notice = Some(if to.is_some() { "Rendering…" } else { "Gluing…" }.into());
         Ok(())
     }
 
@@ -81,6 +118,37 @@ impl State {
         self.picked_items = if made.len() > 1 { made } else { Vec::new() };
     }
 
+    /// Put an item rendered alone where `to` says: a new take, playing, or a copy.
+    fn put_rendered(&mut self, group: &Group, path: PathBuf, to: RenderTo) {
+        let Some((track, index)) = group.items.first().and_then(|&id| self.project.find_item(id)) else { return };
+        let r = crate::media::ItemRef { track, index };
+        self.media.request(&path);
+        match to {
+            RenderTo::Take => {
+                self.change_item("Render item to new take", r, |i| {
+                    i.takes.push(daw_core::Take::audio(path));
+                    i.active_take = i.takes.len() - 1;
+                    (i.offset, i.rate, i.pitch, i.stretch, i.reversed, i.looped) = (0.0, 1.0, 0.0, Vec::new(), None, false);
+                    i.channels = daw_core::ChannelMode::Normal;
+                });
+                self.notice = Some("Rendered the item to a new take".into());
+            }
+            RenderTo::Copy(to, at) => {
+                let mut item = glue::rendered(&self.project, group, path);
+                item.position = at.max(0.0);
+                if let Some(old) = self.item(r) {
+                    (item.fade_in, item.fade_out, item.fade_in_shape, item.fade_out_shape, item.lane) = (0.0, 0.0, old.fade_in_shape, old.fade_out_shape, old.lane);
+                }
+                let Some(t) = self.project.track(to) else { return };
+                let index = t.items.iter().position(|i| i.position > item.position).unwrap_or(t.items.len());
+                self.edit("Render item to new file", Edit::InsertItem { track: to, index, item: Box::new(item) });
+                self.item = Some(crate::media::ItemRef { track: to, index });
+                self.selected = Some(to);
+                self.notice = Some("Rendered the item to a new file".into());
+            }
+        }
+    }
+
     /// Put finished glue renders in place. Returns whether they finished.
     pub fn glue_poll(&mut self) -> bool {
         let Some(g) = &self.gluing else { return false };
@@ -93,6 +161,10 @@ impl State {
         let same = g.before.iter().all(|was| self.project.find_item(was.id).and_then(|(t, k)| self.project.track(t)?.items.get(k)) == Some(was));
         if !same {
             self.notice = Some("The items changed while they were gluing; glue them again".into());
+            return true;
+        }
+        if let (Some(to), Some((group, path))) = (g.to, g.audio.first()) {
+            self.put_rendered(group, path.clone(), to);
             return true;
         }
         let mut glued: Vec<(Group, Item)> = g.audio.into_iter().map(|(group, path)| {
@@ -155,6 +227,41 @@ mod tests {
 
         s.undo();
         assert_eq!(s.project.track(track).unwrap().items.len(), 3);
+        let _ = std::fs::remove_dir_all(s.path.as_ref().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn an_item_renders_to_a_new_take_or_a_copy_elsewhere() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.path = Some(daw_core::scratch::path("daw-render-item").join("Song.daw"));
+        let (track, other) = (s.project.tracks[0].id, s.project.tracks[1].id);
+        let path = s.project.tracks[0].items[0].audio_path().unwrap().to_path_buf();
+        let mut a = Item::audio(&path, 1.0, 1.0);
+        a.offset = 0.25;
+        s.edit("Items", Edit::SetItems { track, items: vec![a] });
+        let r = ItemRef { track, index: 0 };
+        let wait = |s: &mut State| {
+            let started = std::time::Instant::now();
+            while !s.glue_poll() {
+                assert!(started.elapsed().as_secs() < 30, "the render finishes");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        s.item = Some(r);
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::parse("item-render").unwrap());
+        wait(&mut s);
+        let i = s.item(r).unwrap();
+        assert_eq!((i.takes.len(), i.active_take, i.offset, i.position), (2, 1, 0.0, 1.0), "a new take, playing, from its start");
+        let file = i.audio_path().unwrap().to_path_buf();
+        assert_eq!(daw_media::load(&file, s.media.rate(), None).expect("the render loads").frames(), s.media.rate() as usize);
+        assert_eq!(s.history.undo_label(), Some("Render item to new take"));
+        s.undo();
+        s.render_item(r, RenderTo::Copy(other, 3.0));
+        wait(&mut s);
+        assert_eq!(s.project.track(track).unwrap().items.len(), 1, "the item stays");
+        let copy = s.project.track(other).unwrap().items.iter().find(|i| i.position == 3.0).expect("a copy where it was dropped");
+        assert!(copy.audio_path().is_some_and(|p| p != path) && (copy.length - 1.0).abs() < 1e-9);
         let _ = std::fs::remove_dir_all(s.path.as_ref().unwrap().parent().unwrap());
     }
 

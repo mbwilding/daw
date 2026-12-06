@@ -8,7 +8,57 @@ use crate::theme::*;
 use crate::track_selection::Control;
 use daw_core::strip::{Metering, MonoMode, PanLaw, PanMode};
 use daw_core::{Edit, Track, TrackId};
-use rune_ui::{El, PointerPress, PopupItem, PopupMenu, Tx, el, row};
+use rune_ui::{El, PointerPress, PopupItem, PopupMenu, Tx, WheelEvent, el, row};
+
+/// Notches the wheel turned over a fader or knob in `place`, as REAPER's fader mouse wheel
+/// modifiers have it: whole notches to adjust, tenths of them to adjust finely, or `None` when
+/// the keys held leave the wheel to scroll.
+pub fn wheel_notches(s: &State, place: &str, e: &WheelEvent) -> Option<f32> {
+    let k = match crate::mouse::act_for(&s.settings, place, e.mods) {
+        crate::mouse::Act::Adjust => 1.0,
+        crate::mouse::Act::AdjustFine => 0.1,
+        _ => return None,
+    };
+    let along = if e.dy != 0.0 { e.dy } else { e.dx };
+    Some(e.ticks.unwrap_or(along / 40.0) * k)
+}
+
+/// How far a wheel notch moves a fader, in dB, and a knob, of its whole travel.
+const WHEEL_DB: f32 = 0.5;
+const WHEEL_KNOB: f32 = 0.05;
+
+/// The wheel over track `id`'s fader (the master's with `None`) in `place`.
+pub fn fader_wheel(s: &mut State, place: &str, id: Option<TrackId>, e: &WheelEvent) -> bool {
+    let Some(n) = wheel_notches(s, place, e) else { return false };
+    let db = match id {
+        Some(id) => s.project.track(id).map(|t| t.volume_db),
+        None => Some(s.project.master.volume_db),
+    };
+    let Some(db) = db else { return false };
+    let to = (db.max(-60.0) + n * WHEEL_DB).min(daw_core::mix::MAX_DB);
+    match id {
+        Some(id) => s.mix_gesture(id, false, to, Gesture::Step),
+        None => s.gesture("Volume", Edit::MasterVolume { db: to }, Gesture::Step),
+    }
+    true
+}
+
+/// The wheel over one of track `id`'s knobs in `place`; the master's pan with `None`.
+pub fn knob_wheel(s: &mut State, place: &str, id: Option<TrackId>, c: Control, e: &WheelEvent) -> bool {
+    let Some(n) = wheel_notches(s, place, e) else { return false };
+    let Some(v) = (match id {
+        Some(id) => s.project.track(id).map(|t| c.get(t)),
+        None => Some(s.project.master.pan),
+    }) else {
+        return false;
+    };
+    let to = (v + n * WHEEL_KNOB).clamp(-1.0, 1.0);
+    match id {
+        Some(id) => s.control_gesture(id, c, to, Gesture::Step),
+        None => s.gesture("Pan", Edit::MasterPan { pan: to }, Gesture::Step),
+    }
+    true
+}
 
 /// A track's polarity chip.
 pub fn polarity_chip(key: &str, t: &Track, w: f32) -> El {
@@ -17,13 +67,15 @@ pub fn polarity_chip(key: &str, t: &Track, w: f32) -> El {
 }
 
 /// The knobs a track's pan mode needs, `size` points across: one pan, pan and width, or a
-/// pan for each side. A right click picks the mode and law.
-pub fn pan_knobs(t: &Track, key: &str, size: f32) -> Vec<El> {
+/// pan for each side. A right click picks the mode and law, and the wheel turns them as
+/// `place`'s mouse wheel modifiers say.
+pub fn pan_knobs(t: &Track, key: &str, size: f32, place: &'static str) -> Vec<El> {
     let (id, color) = (t.id, rgb(t.color));
     let one = |c: Control, part: &str, what: &str, reset: f32, shown: String| {
         let value = c.get(t);
         kit::knob(&format!("{key}-{part}"), Bipolar { value, reset, size }, color, &format!("{} {what}", t.name), &shown, move |s: &mut State, v, g: Gesture| s.control_gesture(id, c, v, g))
             .on_secondary_press(move |s: &mut State, at, tx| pan_menu(s, id, at, tx))
+            .on_wheel(move |s: &mut State, e: WheelEvent, _| knob_wheel(s, place, Some(id), c, &e))
     };
     match t.pan_mode {
         PanMode::Balance => vec![one(Control::Pan, "pan", "pan", 0.0, kit::pan_text(t.pan))],

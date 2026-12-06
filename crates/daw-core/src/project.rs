@@ -773,6 +773,11 @@ pub struct Item {
     pub fade_in_shape: FadeShape,
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub fade_out_shape: FadeShape,
+    /// How far the fade in is bent from its shape, as REAPER's fade curvature: -1 to 1.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fade_in_curve: f32,
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fade_out_curve: f32,
     pub takes: Vec<Take>,
     pub active_take: usize,
     pub muted: bool,
@@ -1010,6 +1015,12 @@ impl FadeShape {
         }
     }
 
+    /// [`FadeShape::gain`] bent by `curve`, from -1 (rising late) to 1 (rising early).
+    pub fn curved(self, x: f32, curve: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        self.gain(if curve == 0.0 { x } else { x.powf(4f32.powf(-curve.clamp(-1.0, 1.0))) })
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             FadeShape::Linear => "linear",
@@ -1021,7 +1032,27 @@ impl FadeShape {
     }
 }
 
+/// A fade's shape and how far it's bent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fade {
+    pub shape: FadeShape,
+    pub curve: f32,
+}
+
+impl Fade {
+    /// The level `x` of the way from the silent end, both from 0 to 1.
+    #[inline]
+    pub fn gain(self, x: f32) -> f32 {
+        self.shape.curved(x, self.curve)
+    }
+}
+
 impl Item {
+    /// Its fade in and fade out, shapes and curves.
+    pub fn fade_shapes(&self) -> [Fade; 2] {
+        [Fade { shape: self.fade_in_shape, curve: self.fade_in_curve }, Fade { shape: self.fade_out_shape, curve: self.fade_out_curve }]
+    }
+
     /// How the audio is stretched, unless it plays as it is or isn't audio.
     pub fn warp(&self) -> Option<crate::Warp> {
         self.audio_path()?;
@@ -1069,6 +1100,7 @@ impl Item {
         self.offset = ((end - self.offset * self.rate - span) / self.rate).max(0.0);
         (self.fade_in, self.fade_out) = (self.fade_out, self.fade_in);
         (self.fade_in_shape, self.fade_out_shape) = (self.fade_out_shape, self.fade_in_shape);
+        (self.fade_in_curve, self.fade_out_curve) = (self.fade_out_curve, self.fade_in_curve);
     }
 
     /// How long the stretched take is, given its source's length.
@@ -1142,7 +1174,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::All, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::All, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), fade_in_curve: 0.0, fade_out_curve: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {
@@ -1880,7 +1912,7 @@ impl Track {
     }
 
     /// Whether two of its items share a lane, as every item does without fixed lanes.
-    pub(crate) fn same_lane(&self, a: &Item, b: &Item) -> bool {
+    pub fn same_lane(&self, a: &Item, b: &Item) -> bool {
         self.fixed_lanes.is_none() || a.lane == b.lane
     }
 
@@ -1932,6 +1964,17 @@ impl Track {
             }
         }
         fit_fades(i.length, (fi, fo))
+    }
+
+    /// The item crossing item `index`'s end (or its start, `out` false) on its lane: one that
+    /// starts inside it and ends after it (or starts before it and ends inside it), the one
+    /// overlapping it most. Its fade in and `index`'s fade out (or the other way round) are a
+    /// crossfade.
+    pub fn crossfade_partner(&self, index: usize, out: bool) -> Option<usize> {
+        let i = self.items.get(index)?;
+        let crosses = |j: &Item| if out { i.position < j.position && j.position < i.end() && i.end() < j.end() } else { j.position < i.position && i.position < j.end() && j.end() < i.end() };
+        let overlap = |j: &Item| if out { i.end() - j.position } else { j.end() - i.position };
+        self.items.iter().enumerate().filter(|&(k, j)| k != index && self.same_lane(i, j) && crosses(j)).max_by(|a, b| overlap(a.1).total_cmp(&overlap(b.1))).map(|(k, _)| k)
     }
 
     /// The fades every item plays with, by index: [`Track::fades_all`] when overlaps

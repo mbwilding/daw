@@ -166,6 +166,10 @@ pub struct Settings {
     /// "Limit media item edge edits to source media content for unlooped media items".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limit_edges: bool,
+    /// The program audio items open in, as REAPER's primary external editor; the system's
+    /// own choice for the file when none is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_editor: Option<std::path::PathBuf>,
 }
 
 /// REAPER's Preferences > Project > Item loop defaults: which new items get "Loop source", so

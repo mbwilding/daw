@@ -31,6 +31,8 @@ pub mod filter;
 pub mod groups;
 pub mod instances;
 pub mod item_props;
+pub mod crossfade;
+pub mod point_editor;
 pub mod marks;
 #[cfg(test)]
 mod mouse_tests;
@@ -219,6 +221,8 @@ impl State {
             || self.prefs.is_some()
             || self.split_dialog
             || self.item_props.is_some()
+            || self.xfade_editor.is_some()
+            || self.point_editor.is_some()
             || self.io_window.is_some()
             || self.audio_dialog.is_some()
             || self.about.is_some()
@@ -245,6 +249,10 @@ impl State {
             self.run_dynamic_split();
         } else if self.item_props.is_some() {
             self.item_props_ok();
+        } else if self.xfade_editor.is_some() {
+            self.crossfade_editor_ok();
+        } else if self.point_editor.is_some() {
+            self.point_editor_ok();
         } else if self.about.is_some() {
             self.about = None;
         } else if self.prefs.is_some() {
@@ -393,6 +401,12 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(p) = &s.item_props {
         root = root.child(item_props::view(s, p));
+    }
+    if let Some(e) = &s.xfade_editor {
+        root = root.child(crossfade::view(s, e));
+    }
+    if let Some(e) = &s.point_editor {
+        root = root.child(point_editor::view(s, e));
     }
     if let Some(owner) = s.io_window {
         root = root.child(track_io::view(s, owner));

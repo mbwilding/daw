@@ -19,7 +19,9 @@ Status: **same** matches REAPER; **differs** is deliberate, with the reason; **m
 | | Ctrl+Alt click | Clear loop points | Same | same |
 | Ruler (`ruler-double`) | double click | Set loop points to region | Same | same |
 | | Ctrl / Alt double click | Time selection to region / both | Loop points, which are the time selection | same |
-| Edit cursor handle | drag, Ctrl, Alt, Ctrl+Alt | Jog, scrub, looped jog and scrub | Nothing | missing: no edit cursor handle or scrubbing yet |
+| Edit cursor handle (`cursor-handle`) | drag | Jog audio | Plays from wherever the handle is dragged, starting playback for the drag and stopping where it's let go | same (new) |
+| | Ctrl drag / Alt drag / Ctrl+Alt drag | Scrub / looped jog / looped scrub | Jog, as above | differs: the engine can't yet play at the mouse's speed or backwards, or loop a short segment, so these jog |
+| Ruler lanes | drag, Shift, Ctrl, Alt | Hand scroll, add marker, scroll and zoom, draw region | Nothing | missing: the ruler has no separate marker, region and tempo lanes yet |
 
 ## Markers, regions, tempo and time signature markers
 
@@ -78,7 +80,7 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Ctrl drag / Ctrl+Shift drag | Copy / ignoring snap | Same | same |
 | | Alt drag | Move contents ignoring snap | Same | same (was: keep on its track) |
 | | Shift+Alt drag | Adjust take pitch (fine) | Same, a cent a point | same (was: keep in time) |
-| | Ctrl+Alt drag | Render item to new file | Nothing | missing |
+| | Ctrl+Alt drag | Render item to new file | Same: a render of the item as it sounds (without its track's effects) goes where it's dropped, the item staying put | same (new) |
 | | Ctrl+Alt+Shift drag | Copy, pooling MIDI | Copy | differs: copies aren't pooled by this drag yet |
 | Item (`item-click`) | click | Select and move edit cursor | Same | same (was: select only) |
 | | Shift click | Add to selection, or extend the time selection if already selected | Same | same (was: range) |
@@ -89,13 +91,29 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Ctrl+Alt click | Add stretch marker | Same | same (new) |
 | Item (`item-double`) | double click | Open (MIDI editor or properties) | Same | same |
 | | Shift / Ctrl double click | Time selection / loop points to the item | Same (one thing here) | same (new) |
-| | Alt, Shift+Alt, Ctrl+Alt double click | External editor, take list, comps | Nothing | missing |
+| | Alt double click | Open in external editor | Same: the editor chosen in Preferences > Editing behaviour, or what the system opens the file with | same (new) |
+| | Shift+Alt double click | Take list | Same: a menu of the takes, the playing one ticked | same (new) |
+| | Ctrl+Alt double click | Take comps list | The track's fixed lanes, those playing ticked, to play one alone; says so when it has none | same (new) |
 | Item edge (`edge`) | every combination | Trim, ignoring snap, ignoring selection, stretch | Same | same |
 | Fade (`fade`) | drag | Move fade ignoring snap | Same | same (was: always ignored snap) |
-| | Shift, Ctrl and the rest | Crossfade variants, ignoring selection and grouping | Move fade (ignoring selection) | differs: fades don't edit crossfade pairs together yet |
+| | Shift drag / Ctrl+Shift drag | Move crossfade ignoring snap / and selection | Same: both items' edges and fades move together | same (new) |
+| | Ctrl drag | Move fade ignoring snap and selection | Same | same (new) |
+| | Shift+Alt drag / Ctrl+Alt+Shift drag | Move crossfade and stretch items / ignoring selection | Same | same (new) |
+| | Alt drag / Ctrl+Alt drag | Move fade and stretch crossfaded items / relative edge edit | Move fade | differs: a lone fade doesn't stretch its neighbour yet |
+| Fade intersection (`xfade`) | drag | Move both fades | Same, at the diamond where the two curves cross | same (new) |
+| | Shift drag | Ignoring snap | Same | same (new) |
+| | Ctrl drag | Adjust length of both fades preserving intersection, ignoring snap | Same: the items overlap more or less around the same middle | same (new) |
+| | Alt drag | Adjust both fade curves | Same: drag up or down to bend both | same (new) |
+| | Ctrl+Shift drag | Move both ignoring snap and selection | Same | same (new) |
+| | Shift+Alt drag / Ctrl+Alt+Shift drag | Move both and stretch items / ignoring selection | Same | same (new) |
+| Fade intersection (`xfade-click`) | Ctrl click / Ctrl+Shift click | Next / previous shape | Same, for both fades | same (new) |
+| | Alt click | Delete crossfade | Same: both fades | same (new) |
+| Fade intersection (`xfade-double`) | double click | Crossfade editor | Same | same (new) |
+| | Alt double click | Reset to default crossfade | Same: equal power, the whole overlap | same (new) |
+| Fade or intersection | right click | Fade shape and length menu | Shapes, length presets, the crossfade editor, reset and delete | same (new) |
 | Fade (`fade-click`) | Ctrl click / Ctrl+Shift click | Next shape / previous shape | Same | same (new) |
 | | Alt click | Delete fade | Same | same (new) |
-| Fade (`fade-double`) | double click | Crossfade editor | Item properties | differs: no crossfade editor yet |
+| Fade (`fade-double`) | double click | Crossfade editor | Same: both fades' shapes, lengths and curves, linked or apart, with a picture of the two | same (was: item properties) |
 | Stretch marker and rate (`stretch`, `stretch-rate`) | every combination | REAPER's | Same | same |
 | Razor area (`razor`) | drag / Shift / Ctrl / Ctrl+Shift | Move, ignoring snap, copy | Same | same |
 
@@ -112,12 +130,12 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Ctrl+Alt drag | Move vertically, finely | Same | same (new) |
 | | Ctrl+Alt+Shift drag | Copy point ignoring snap | Same | same (new) |
 | Envelope point (`env-point-double`) | double click | Reset to default | Same; on the tempo lane it edits the tempo marker | same (was: delete) |
-| | Ctrl double click | Point editor | Nothing | missing |
+| | Ctrl double click | Point editor | Same: position, value, shape and bezier tension, one undo step; also "Edit point…" on its right click menu | same (new) |
 | Envelope segment (`env-segment`) | drag | Move segment | Same, up and down | same (new) |
 | | Shift drag | Insert point | Same | same (new) |
 | | Ctrl drag | Freehand draw | Same | same (new) |
 | | Alt drag | Curvature | Same (makes it a bezier) | same (new) |
-| | Shift+Alt drag | Move segment preserving edge points | Move segment | differs: edge points aren't added yet |
+| | Shift+Alt drag | Move segment preserving edge points | Same: points at the segment's ends stay and copies of them move | same (new) |
 | | Ctrl+Alt drag | Move segment finely | Same | same (new) |
 | Envelope segment (`env-segment-double`) | Alt double click | Reset curvature | Same | same (new) |
 | Envelope lane (`env-lane`) | drag | Marquee (REAPER: right drag) | Marquee | differs: rune has no right drag |
@@ -168,8 +186,9 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Ctrl drag | Fine adjust | Same, a tenth as far | same (new) |
 | | Shift drag | (unbound) | Only this track, not its group or the others selected | differs: kept, REAPER uses grouping options for this |
 | | double click | Reset | Same | same |
-| | wheel / Ctrl wheel | Adjust / fine | The wheel scrolls or zooms the view | missing: left until the arrange wheel work settles |
-| Mixer control panel | double click | Zoom view to track | Nothing | missing |
+| Fader and pan knobs, track panel and mixer (`fader-wheel-tcp`, `fader-wheel-mcp`) | wheel / Ctrl wheel | Adjust / fine | Same: half a decibel or a twentieth of the pan a notch, a tenth of that with Ctrl | same (new) |
+| Other faders and knobs (effects, sends) | wheel / Ctrl wheel | Adjust / fine | The wheel scrolls the panel | missing: only the track and mixer faders and pan knobs yet |
+| Mixer control panel (`mcp-double`) | double click | Zoom view to track | Same: selects the track, makes it as tall as the arrange view and scrolls to it | same (new) |
 
 ## Arrow keys
 
@@ -187,4 +206,4 @@ REAPER 7.86's stock keys, read from its action list with no `reaper-kb.ini`. Pla
 | Ctrl+Shift+Up / Down, Page Up / Down | Zoom in / out vertically | `zoom-taller` / `zoom-shorter` | same (new) |
 | Ctrl+Alt+Down / Ctrl+Alt+Up | Go to next / previous track | `track-next` / `track-prev`, scrolled just into view | same (new) |
 | Ctrl+Alt+Shift+Down / Up | The same, leaving other tracks selected | `track-next-add` / `track-prev-add` | same (new) |
-| Shift+Up / Shift+Down | Peaks zoom | Nothing | missing: no waveform zoom yet |
+| Shift+Up / Shift+Down | Increase / decrease peaks display zoom | `zoom-peaks-in` / `zoom-peaks-out`, each step drawing waveforms 1.4 times as tall, up to 64 times | same (new) |

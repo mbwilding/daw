@@ -1043,7 +1043,7 @@ pub struct Region {
     pub gain: f32,
     pub fade_in: f32,
     pub fade_out: f32,
-    pub shapes: [daw_core::FadeShape; 2],
+    pub shapes: [daw_core::Fade; 2],
     /// Whether its edges get the short fade that stops clicks. A frozen track's render has its
     /// edges already.
     pub declick: bool,
@@ -1086,7 +1086,7 @@ pub struct Edges<'a> {
     pub gain: f32,
     pub fade_in: f32,
     pub fade_out: f32,
-    pub shapes: [daw_core::FadeShape; 2],
+    pub shapes: [daw_core::Fade; 2],
     pub declick: bool,
     pub channels: daw_core::ChannelMode,
     pub volume: Option<&'a daw_core::Curve>,
@@ -1123,7 +1123,7 @@ pub struct ClickRegion {
     pub gain: f32,
     pub fade_in: f32,
     pub fade_out: f32,
-    pub shapes: [daw_core::FadeShape; 2],
+    pub shapes: [daw_core::Fade; 2],
     pub volume: Option<Box<daw_core::Curve>>,
     pub pan: Option<Box<daw_core::Curve>>,
     pub mute: Option<Box<daw_core::Curve>>,
@@ -1214,7 +1214,7 @@ fn click_region(i: &daw_core::Item, h: (f64, f64), tempo: &daw_core::TempoMap, s
         gain: mix::db_to_gain(i.gain_db),
         fade_in: (fi * sample_rate) as f32,
         fade_out: (fo * sample_rate) as f32,
-        shapes: [i.fade_in_shape, i.fade_out_shape],
+        shapes: i.fade_shapes(),
         volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate),
         pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate),
         mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate),
@@ -1424,7 +1424,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let warp = i.warp();
                     let period = i.looped.then(|| warp.as_ref().map_or(clip.frames() as f64, |w| w.pos_at(clip.secs()) * sample_rate));
                     let live = crate::stretch::Live::new(i.id, warp, sample_rate, period, (start, offset), &clip);
-                    Some(Region { start, end: frames(i.end()), offset, live, gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
+                    Some(Region { start, end: frames(i.end()), offset, live, gain: mix::db_to_gain(i.gain_db), shapes: i.fade_shapes(), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
             let clicks = if heard.iter().any(|h| h.item.click_source().is_some()) { heard.iter().filter_map(|h| click_region(&h.item, h.fades, &tempo, sample_rate, clips)).collect() } else { Vec::new() };
