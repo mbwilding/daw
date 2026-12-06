@@ -43,6 +43,13 @@ fn menu_bar(full: bool) -> El {
             .role("button")
             .label(name)
             .on_press_tx(move |s: &mut State, tx: &mut Tx| menus::open(s, name, anchor.clone(), tx))
+            .on_hover_change(move |s: &mut State, inside, tx| {
+                // With a menu bar menu open, pointing at another title opens that one instead.
+                let key = format!("menu-{name}");
+                if inside && crate::popup::anchor(s).is_some_and(|a| a.starts_with("menu-") && a != "menu-all" && a != key) {
+                    menus::open(s, name, key, tx);
+                }
+            })
             .child(text(name).font(BODY).color(MENU()))
     }))
 }

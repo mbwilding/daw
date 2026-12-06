@@ -2027,6 +2027,9 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
 /// take it as a press. Text fields keep it for typing. Tab runs its binding, moving to the next
 /// transient as REAPER's does, except in a dialog, where it walks the dialog's controls.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.popup.is_some() {
+        return false;
+    }
     if e.is_command('s') && !e.mods.shift && !e.mods.alt && s.code_owns_save() {
         s.save_code();
         return true;
