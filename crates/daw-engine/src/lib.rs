@@ -99,6 +99,8 @@ pub struct Engine {
     /// multiple of the rate to start them again at once their old processor has been dropped.
     renegotiate: HashMap<u64, (usize, usize)>,
     plugins_changed: bool,
+    /// Some plugin's note names changed since the last look.
+    names_changed: bool,
     /// Each modulated plugin parameter's audio follower, by instance and parameter: its value
     /// and when it was last moved.
     followers: HashMap<(u64, u32), (f64, f64)>,
@@ -222,6 +224,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         stale: HashSet::new(),
         renegotiate: HashMap::new(),
         plugins_changed: false,
+        names_changed: false,
         followers: HashMap::new(),
         spares: stretch::Spares::default(),
     };
@@ -521,6 +524,7 @@ impl Engine {
                 self.stale.insert(key);
                 self.plugins_changed = true;
             }
+            self.names_changed |= p.take_names_changed();
         }
         self.feed.updated() || self.analysis.updated()
     }
@@ -648,6 +652,18 @@ impl Engine {
 
     pub fn plugins_changed(&mut self) -> bool {
         std::mem::take(&mut self.plugins_changed)
+    }
+
+    /// Whether any plugin's note names changed since the last call, or a plugin with names
+    /// loaded.
+    pub fn note_names_changed(&mut self) -> bool {
+        std::mem::take(&mut self.names_changed)
+    }
+
+    /// The names the first plugin on `chain` that names its notes gives them, as an instrument
+    /// or a MIDI effect would.
+    pub fn plugin_note_names(&self, chain: &[daw_core::FxSlot]) -> Option<&[daw_core::notenames::NoteName]> {
+        chain.iter().filter(|s| !s.bypass).filter_map(|s| self.plugins.get(&s.plugin.as_ref()?.instance)).map(|p| p.note_names()).find(|n| !n.is_empty())
     }
 
     /// Write the settings of every plugin that changed into the project, ready to save.

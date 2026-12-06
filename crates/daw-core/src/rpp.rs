@@ -812,6 +812,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         "PLAYOFFS" => t.play_offset = play_offset(v, cx.rate),
         "TRACKHEIGHT" => t.height = num(v, 1).filter(|h| *h > 0.0).map(|h| h as f32),
         "SPACER" => t.spacer = (int(v, 1).unwrap_or(0) != 0).then_some(crate::project::SPACER_H),
+        "CUSTOM_NOTE_ORDER" => t.note_order = crate::notenames::tidy_order((1..v.len()).filter_map(|k| u8::try_from(int(v, k)?).ok()).collect()),
         "HWOUT" => {
             if let Some(o) = hw_out(v) {
                 t.output.pairs.push(o);
@@ -2583,6 +2584,7 @@ mod tests {
                 0 1 - 0 1
                 -1 202 Cutoff 0 202
               >
+              CUSTOM_NOTE_ORDER 36 38 42 38 200
               <ITEM
                 POSITION 0
                 LENGTH 4
@@ -2605,6 +2607,7 @@ mod tests {
         let t = &p.tracks[0];
         use crate::notenames::NoteName;
         assert_eq!(t.note_names, [NoteName::note(None, 36, "Kick"), NoteName::cc(None, 74, "Cutoff"), NoteName::note(Some(9), 38, "Snare 10")]);
+        assert_eq!(t.note_order, [36, 38, 42], "the custom note order, each note once");
         let i = &t.items[0];
         assert_eq!(i.source_tempo(), Some(crate::SourceTempo { bpm: 60.0, num: 3, den: 8 }), "a source with its own tempo keeps it");
         let n = i.notes().unwrap()[0];

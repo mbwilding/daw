@@ -34,6 +34,9 @@ pub struct Plugin {
     rate: f64,
     /// Alive while its processor is, which must be gone before it stops.
     running: std::sync::Weak<()>,
+    /// The names it gives its notes, as it last said, and whether they changed since asked.
+    note_names: Vec<daw_core::notenames::NoteName>,
+    names_changed: bool,
 }
 
 /// How long an editor gets to draw itself before its picture is taken.
@@ -77,8 +80,9 @@ fn tidy(v: f64) -> f64 {
 
 impl Plugin {
     fn new(info: &PluginInfo, driver: Box<dyn Driver>) -> Plugin {
-        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, running: std::sync::Weak::new() };
+        let mut p = Plugin { info: info.clone(), window: None, queue: None, pending: Vec::new(), params: Vec::new(), names: Vec::new(), by_id: HashMap::new(), by_name: HashMap::new(), values: Vec::new(), dirty: false, known: Params::default(), driver, opened: None, pictured: false, keyed: false, extra_pairs: 0, channels: 2, width: 2, rate: 0.0, running: std::sync::Weak::new(), note_names: Vec::new(), names_changed: false };
         p.refresh();
+        p.refresh_names();
         p
     }
 
@@ -116,6 +120,25 @@ impl Plugin {
         self.by_id = self.params.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         self.by_name = self.names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
         self.values = self.params.iter().map(|p| self.driver.value(p.id).unwrap_or(p.default)).collect();
+    }
+
+    /// The names the plugin gives its notes, as it last said.
+    pub fn note_names(&self) -> &[daw_core::notenames::NoteName] {
+        &self.note_names
+    }
+
+    /// Whether its note names changed since the last call.
+    pub fn take_names_changed(&mut self) -> bool {
+        std::mem::take(&mut self.names_changed)
+    }
+
+    fn refresh_names(&mut self) {
+        let mut names = self.driver.note_names();
+        daw_core::notenames::tidy(&mut names);
+        if names != self.note_names {
+            self.note_names = names;
+            self.names_changed = true;
+        }
     }
 
     /// What the plugin shows for a parameter at `value`, when it says.
@@ -194,6 +217,7 @@ impl Plugin {
             self.driver.load(&parts)?;
         }
         self.refresh();
+        self.refresh_names();
         for (name, v) in &r.params.0 {
             let Some(i) = self.index_of(name) else { continue };
             let span = (self.params[i].max - self.params[i].min).abs().max(1e-9);
@@ -318,6 +342,9 @@ impl Plugin {
         let idle = self.driver.idle();
         if idle.rescan {
             self.refresh();
+        }
+        if idle.names || idle.rescan {
+            self.refresh_names();
         }
         let mut changed = idle.dirty || idle.rescan;
         for (id, v, audio) in idle.edits {

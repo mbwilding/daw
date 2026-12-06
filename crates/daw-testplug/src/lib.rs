@@ -23,6 +23,18 @@ pub const MODE: u32 = 1;
 pub const GAIN_RANGE: (f64, f64) = (-60.0, 12.0);
 pub const MODES: [&str; 3] = ["Clean", "Warm", "Hot"];
 
+/// The name the plugin gives `key` on `channel` (0 to 15, or none for a format without
+/// channels) in mode `mode`: a kick named for the mode and a snare everywhere, and a hi-hat on
+/// channel 10 alone. Changing the mode tells the host the names changed.
+pub fn key_name(mode: f64, channel: Option<u8>, key: u8) -> Option<String> {
+    match key {
+        36 => Some(format!("Kick {}", MODES[(mode.round() as usize).min(2)])),
+        38 => Some("Snare".into()),
+        42 if channel.is_none_or(|c| c == 9) => Some("Hat".into()),
+        _ => None,
+    }
+}
+
 /// The plugin's settings, shared between its threads.
 #[derive(Default)]
 pub struct Settings {

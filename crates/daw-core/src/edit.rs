@@ -178,6 +178,9 @@ pub enum Edit {
     TrackNotes { id: TrackId, notes: String },
     /// Replace the names a track gives its MIDI notes.
     NoteNames { id: TrackId, names: Vec<crate::notenames::NoteName> },
+    /// The rows of a track's custom note row view in the MIDI editor, note numbers bottom up,
+    /// as REAPER's custom note order. Empty shows every row.
+    NoteOrder { id: TrackId, order: Vec<u8> },
     /// The notes kept with the project.
     ProjectNotes { notes: String },
     /// The sample rate the project asks for, or the device's with `None`.
@@ -284,6 +287,7 @@ impl Edit {
             | Edit::PlayOffset { .. }
             | Edit::TrackNotes { .. }
             | Edit::NoteNames { .. }
+            | Edit::NoteOrder { .. }
             | Edit::ProjectNotes { .. }
             | Edit::ProjectRate { .. }
             | Edit::AutoCrossfade { .. }
@@ -980,6 +984,7 @@ impl Edit {
                 crate::notenames::tidy(&mut names);
                 swap(p, id, |t| &mut t.note_names, names, |id, names| Edit::NoteNames { id, names })?
             }
+            Edit::NoteOrder { id, order } => swap(p, id, |t| &mut t.note_order, crate::notenames::tidy_order(order), |id, order| Edit::NoteOrder { id, order })?,
             Edit::ProjectNotes { notes } => Edit::ProjectNotes { notes: std::mem::replace(&mut p.notes, notes) },
             Edit::ProjectRate { rate } => {
                 if rate.is_some_and(|r| !(8_000..=384_000).contains(&r)) {

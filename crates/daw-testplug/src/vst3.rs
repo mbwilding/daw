@@ -242,10 +242,71 @@ impl IAudioProcessorTrait for Processor {
 
 struct Controller {
     values: [Cell<f64>; 2],
+    handler: std::cell::RefCell<Option<ComPtr<IComponentHandler>>>,
 }
 
 impl Class for Controller {
-    type Interfaces = (IEditController, IMidiMapping);
+    type Interfaces = (IEditController, IMidiMapping, IUnitInfo);
+}
+
+/// One unit with one program list, whose pitch names are the plugin's key names for its mode.
+impl IUnitInfoTrait for Controller {
+    unsafe fn getUnitCount(&self) -> i32 {
+        1
+    }
+    unsafe fn getUnitInfo(&self, index: i32, info: *mut UnitInfo) -> tresult {
+        if index != 0 {
+            return kInvalidArgument;
+        }
+        let info = unsafe { &mut *info };
+        (info.id, info.parentUnitId, info.programListId) = (kRootUnitId, kNoParentUnitId, Self::LIST);
+        copy16("Root", &mut info.name);
+        kResultOk
+    }
+    unsafe fn getProgramListCount(&self) -> i32 {
+        1
+    }
+    unsafe fn getProgramListInfo(&self, index: i32, info: *mut ProgramListInfo) -> tresult {
+        if index != 0 {
+            return kInvalidArgument;
+        }
+        let info = unsafe { &mut *info };
+        (info.id, info.programCount) = (Self::LIST, 1);
+        copy16("Kits", &mut info.name);
+        kResultOk
+    }
+    unsafe fn getProgramName(&self, _: ProgramListID, _: i32, name: *mut String128) -> tresult {
+        copy16("Kit", unsafe { &mut *name });
+        kResultOk
+    }
+    unsafe fn getProgramInfo(&self, _: ProgramListID, _: i32, _: FIDString, _: *mut String128) -> tresult {
+        kResultFalse
+    }
+    unsafe fn hasProgramPitchNames(&self, list: ProgramListID, _: i32) -> tresult {
+        if list == Self::LIST { kResultTrue } else { kResultFalse }
+    }
+    unsafe fn getProgramPitchName(&self, list: ProgramListID, _: i32, pitch: i16, name: *mut String128) -> tresult {
+        match crate::key_name(plain(MODE, self.values[MODE as usize].get()), None, pitch as u8).filter(|_| list == Self::LIST) {
+            Some(n) => {
+                copy16(&n, unsafe { &mut *name });
+                kResultTrue
+            }
+            None => kResultFalse,
+        }
+    }
+    unsafe fn getSelectedUnit(&self) -> UnitID {
+        kRootUnitId
+    }
+    unsafe fn selectUnit(&self, _: UnitID) -> tresult {
+        kResultOk
+    }
+    unsafe fn getUnitByBus(&self, _: MediaType, _: BusDirection, _: i32, _: i32, unit: *mut UnitID) -> tresult {
+        unsafe { *unit = kRootUnitId };
+        kResultOk
+    }
+    unsafe fn setUnitProgramData(&self, _: i32, _: i32, _: *mut IBStream) -> tresult {
+        kNotImplemented
+    }
 }
 
 /// MIDI volume (CC 7) moves the gain, so tests can see controllers reach a VST3 plugin.
@@ -262,6 +323,14 @@ impl IMidiMappingTrait for Controller {
 
 impl Controller {
     const CID: TUID = uid(0x5A1D0002, 0x44415754, 0x47414E31, 0x00000002);
+    const LIST: ProgramListID = 1;
+
+    /// Tell the host the pitch names changed, as a new mode renames the kick.
+    fn names_changed(&self) {
+        if let Some(h) = self.handler.borrow().as_ref().and_then(|h| h.cast::<IUnitHandler>()) {
+            unsafe { h.notifyProgramListChange(Self::LIST, 0) };
+        }
+    }
 }
 
 impl IPluginBaseTrait for Controller {
@@ -329,13 +398,17 @@ impl IEditControllerTrait for Controller {
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         match self.values.get(id as usize) {
             Some(v) => {
-                v.set(value);
+                let was = v.replace(value);
+                if id == MODE && plain(MODE, was) != plain(MODE, value) {
+                    self.names_changed();
+                }
                 kResultOk
             }
             None => kInvalidArgument,
         }
     }
-    unsafe fn setComponentHandler(&self, _: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        *self.handler.borrow_mut() = unsafe { ComRef::from_raw(handler) }.map(|h| h.to_com_ptr());
         kResultOk
     }
     unsafe fn createView(&self, _: FIDString) -> *mut IPlugView {
@@ -379,7 +452,7 @@ impl IPluginFactoryTrait for Factory {
         let made: Option<ComPtr<FUnknown>> = match unsafe { *(cid as *const TUID) } {
             Processor::CID => ComWrapper::new(Processor::new(true)).to_com_ptr(),
             Processor::STEREO_CID => ComWrapper::new(Processor::new(false)).to_com_ptr(),
-            Controller::CID => ComWrapper::new(Controller { values: [Cell::new(normal(GAIN, 0.0)), Cell::new(0.0)] }).to_com_ptr(),
+            Controller::CID => ComWrapper::new(Controller { values: [Cell::new(normal(GAIN, 0.0)), Cell::new(0.0)], handler: Default::default() }).to_com_ptr(),
             _ => None,
         };
         match made {

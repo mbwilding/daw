@@ -86,6 +86,8 @@ pub mod effect {
     pub const GET_TAIL_SIZE: i32 = 52;
     pub const GET_PARAMETER_PROPERTIES: i32 = 56;
     pub const GET_VST_VERSION: i32 = 58;
+    /// Ask a key's name on the channel given as the index, into a [`MidiKeyName`](crate::MidiKeyName).
+    pub const GET_MIDI_KEY_NAME: i32 = 66;
     pub const SHELL_GET_NEXT_PLUGIN: i32 = 70;
     pub const START_PROCESS: i32 = 71;
     pub const STOP_PROCESS: i32 = 72;
@@ -178,6 +180,17 @@ impl SpeakerArrangement {
         let speaker = |i: usize| SpeakerProperties { azimuth: 0.0, elevation: 0.0, radius: 0.0, reserved: 0.0, name: [0; 64], kind: if i < 11 { i as i32 + 1 } else { speakers::UNDEFINED }, future: [0; 28] };
         SpeakerArrangement { kind, channels: n as i32, speakers: std::array::from_fn(speaker) }
     }
+}
+
+/// A key's name, as `GET_MIDI_KEY_NAME` fills it in: empty for the usual name.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct MidiKeyName {
+    pub program: i32,
+    pub key: i32,
+    pub name: [std::ffi::c_char; 64],
+    pub reserved: i32,
+    pub flags: i32,
 }
 
 #[repr(C)]

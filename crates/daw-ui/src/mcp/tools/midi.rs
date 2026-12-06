@@ -13,12 +13,12 @@ pub fn tools() -> [super::Tool; 3] {
     [
         tool(
             "note_names",
-            "A track's MIDI note and CC names, as REAPER's MIDI editor keeps them and shows on the piano roll's keys: list them, set them all, load a REAPER note name file (lines of a note number, or CC and a number, then the name; # starts a comment), save them to one, clear them, or rename one note (an empty name takes it away). Shared with collaborators; one undo step each.",
+            "A track's MIDI note and CC names, as REAPER's MIDI editor keeps them and shows on the piano roll's keys: list them, set them all, load a REAPER note name file (lines of a note number, or CC and a number, then the name; # starts a comment), save them to one, clear them, or rename one note (an empty name takes it away) on every channel or, with `channel` (0 to 15), that channel alone. `order` sets the custom note row view's rows (note numbers bottom up, empty to reset, as REAPER's custom note order). Every answer has the names, the custom order and `plugin_names`, the names the track's first plugin that names its notes gives (CLAP note names, VST3 program pitch names, VST2 key names), which the editor shows when the track has none of its own. Which rows show is the command tool's rows-all, rows-used, rows-named and rows-custom. Shared with collaborators; one undo step each.",
             note_names,
         ),
         tool(
             "lyrics",
-            "A MIDI item's lyrics, as lyric text events: import puts `text` (or the file at `path`) on its notes, a syllable on each note start in time order (chords take one, muted notes none), splitting words at spaces and syllables at hyphens, a new line marked with / on its first syllable; export answers them as text (and writes `path` if given). Other text events (markers, cues, notation and the rest) change with edit SetItem, in the take source's `text`.",
+            "A MIDI item's lyrics, as lyric text events: import puts `text` (or the file at `path`) on its notes, a syllable on each note start in time order (chords take one, muted notes none), splitting words at spaces and syllables at hyphens, a new line marked with / on its first syllable; export answers them as text (and writes `path` if given). measures and set_measures work on the whole track as REAPER's lyrics window does, needing no `item`: a line for each measure from the first, syllables split by spaces with a hyphen joining a word's syllables, an empty line for a measure with none; set_measures puts line k on measure k+1's note starts, replacing the track's lyrics, and answers which measures had more syllables than notes. Other text events (markers, cues, notation and the rest) change with edit SetItem, in the take source's `text`.",
             lyrics,
         ),
         tool(
@@ -38,6 +38,7 @@ pub enum NamesAction {
     Save,
     Clear,
     Rename,
+    Order,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -55,6 +56,12 @@ pub struct NoteNamesArgs {
     pitch: Option<u8>,
     #[serde(default)]
     name: Option<String>,
+    /// The channel, 0 to 15, to rename the note on alone, rather than every channel.
+    #[serde(default)]
+    channel: Option<u8>,
+    /// The custom note order, note numbers bottom up, for order.
+    #[serde(default)]
+    order: Vec<u8>,
 }
 
 fn note_names(s: &mut State, a: NoteNamesArgs, _: &mut Ctx) -> Result<Value, String> {
@@ -68,9 +75,12 @@ fn note_names(s: &mut State, a: NoteNamesArgs, _: &mut Ctx) -> Result<Value, Str
         }
         NamesAction::Save => s.save_note_names(id, &path()?)?,
         NamesAction::Clear => s.set_note_names("Clear note names", id, Vec::new()),
-        NamesAction::Rename => s.rename_note(id, a.pitch.filter(|p| *p < 128).ok_or("give pitch, 0 to 127")?, a.name.as_deref().unwrap_or("")),
+        NamesAction::Rename => s.rename_note_on(id, a.pitch.filter(|p| *p < 128).ok_or("give pitch, 0 to 127")?, a.channel.filter(|c| *c < 16), a.name.as_deref().unwrap_or("")),
+        NamesAction::Order => s.set_note_order(id, daw_core::notenames::tidy_order(a.order)),
     }
-    Ok(json!({ "names": s.project.track(id).map(|t| t.note_names.clone()).unwrap_or_default() }))
+    let t = s.project.track(id);
+    let plugin = t.and_then(|t| s.engine.as_ref()?.plugin_note_names(&t.fx)).unwrap_or(&[]);
+    Ok(json!({ "names": t.map(|t| t.note_names.as_slice()).unwrap_or(&[]), "order": t.map(|t| t.note_order.as_slice()).unwrap_or(&[]), "plugin_names": plugin }))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -78,13 +88,16 @@ fn note_names(s: &mut State, a: NoteNamesArgs, _: &mut Ctx) -> Result<Value, Str
 pub enum LyricsAction {
     Import,
     Export,
+    Measures,
+    SetMeasures,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct LyricsArgs {
     track: u64,
-    /// The item's index on the track.
-    item: usize,
+    /// The item's index on the track, for import and export.
+    #[serde(default)]
+    item: Option<usize>,
     action: LyricsAction,
     #[serde(default)]
     text: Option<String>,
@@ -93,15 +106,25 @@ pub struct LyricsArgs {
 }
 
 fn lyrics(s: &mut State, a: LyricsArgs, _: &mut Ctx) -> Result<Value, String> {
-    let r = ItemRef { track: one_track(s, a.track)?, index: a.item };
+    let track = one_track(s, a.track)?;
+    let text = || match (&a.text, &a.path) {
+        (Some(t), _) => Ok(t.clone()),
+        (None, Some(p)) => std::fs::read_to_string(p).map_err(|e| e.to_string()),
+        (None, None) => Err("give text or path".to_string()),
+    };
+    match a.action {
+        LyricsAction::Measures => return Ok(json!({ "lyrics": s.measure_lyrics(track) })),
+        LyricsAction::SetMeasures => {
+            let p = s.put_measure_lyrics(track, &text()?)?;
+            let crowded: Vec<usize> = p.crowded.iter().map(|m| m + 1).collect();
+            return Ok(json!({ "placed": p.placed, "syllables": p.syllables, "crowded_measures": crowded, "lyrics": s.measure_lyrics(track) }));
+        }
+        _ => {}
+    }
+    let r = ItemRef { track, index: a.item.ok_or("give item, its index on the track")? };
     match a.action {
         LyricsAction::Import => {
-            let text = match (a.text, &a.path) {
-                (Some(t), _) => t,
-                (None, Some(p)) => std::fs::read_to_string(p).map_err(|e| e.to_string())?,
-                (None, None) => return Err("give text or path".into()),
-            };
-            let (placed, syllables) = s.import_lyrics(r, &text)?;
+            let (placed, syllables) = s.import_lyrics(r, &text()?)?;
             Ok(json!({ "placed": placed, "syllables": syllables, "lyrics": s.lyrics_of(r) }))
         }
         LyricsAction::Export => {
@@ -111,6 +134,7 @@ fn lyrics(s: &mut State, a: LyricsArgs, _: &mut Ctx) -> Result<Value, String> {
             }
             Ok(json!({ "lyrics": text }))
         }
+        LyricsAction::Measures | LyricsAction::SetMeasures => unreachable!("answered above"),
     }
 }
 
@@ -169,5 +193,26 @@ mod tests {
         assert_eq!(smf.parts[0].names.len(), 2);
         assert_eq!(smf.parts[0].text.iter().filter(|e| e.kind == daw_core::miditext::TextKind::Lyric).count(), 4);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn names_per_channel_the_custom_order_and_lyrics_by_measure_go_through_their_tools() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        let notes = (0..6).map(|k| daw_core::Note { start: k as f64, length: 0.5, pitch: 60 + k as u8, velocity: 100, id: 0, muted: false, channel: 0 }).collect();
+        let length = s.project.tempo.secs_at(8.0);
+        s.edit("Add", daw_core::Edit::InsertItem { track: id, index: 0, item: Box::new(daw_core::Item::midi(0.0, length, notes)) });
+        call(&mut s, "note_names", json!({ "track": id.0, "action": "rename", "pitch": 38, "name": "Snare 10", "channel": 9 })).unwrap();
+        let names = &s.project.tracks[0].note_names;
+        assert_eq!((daw_core::notenames::name_of(names, 9, 38), daw_core::notenames::name_of(names, 0, 38)), (Some("Snare 10"), None));
+        let got = call(&mut s, "note_names", json!({ "track": id.0, "action": "order", "order": [36, 38, 36, 42] })).unwrap();
+        assert_eq!(got["order"], json!([36, 38, 42]));
+        let got = call(&mut s, "lyrics", json!({ "track": id.0, "action": "set_measures", "text": "Ma-ry had a\nlit-tle lamb lamb" })).unwrap();
+        assert_eq!(got["crowded_measures"], json!([2]), "the second measure has two notes for four syllables");
+        assert_eq!(got["lyrics"], json!("Ma-ry had a\nlit-tle"));
+        let got = call(&mut s, "lyrics", json!({ "track": id.0, "action": "measures" })).unwrap();
+        assert_eq!(got["lyrics"], json!("Ma-ry had a\nlit-tle"));
+        assert!(call(&mut s, "lyrics", json!({ "track": id.0, "action": "export" })).is_err(), "export needs an item");
     }
 }
