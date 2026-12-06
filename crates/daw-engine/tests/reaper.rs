@@ -314,9 +314,11 @@ fn origin(dir: &Path, copy: &Path) -> Option<std::path::PathBuf> {
     list.lines().find_map(|l| l.split_once('\t').filter(|(c, _)| *c == name).map(|(_, o)| std::path::PathBuf::from(o)))
 }
 
-/// Every REAPER project in `DAW_LOOP_PROJECTS` opens with each looped item where it was, its
-/// offset and its MIDI source's own length as saved, still looped rather than flattened, and
-/// playing its source again past each notch.
+/// The REAPER projects in `DAW_LOOP_PROJECTS` (the first `DAW_LOOP_MAX`, 20 unless set, as
+/// rendering is slow) open with each looped item where it was, its offset and its MIDI
+/// source's own length as saved, still looped rather than flattened, and playing its source
+/// again past each notch. A directory of copies can say where each came from in `origins.txt`,
+/// so their media is found.
 #[test]
 #[ignore = "reads REAPER projects from DAW_LOOP_PROJECTS"]
 fn real_projects_with_looped_items_open_with_them_repeating() {
@@ -326,6 +328,7 @@ fn real_projects_with_looped_items_open_with_them_repeating() {
     let (mut projects, mut items, mut midi_heard, mut audio_heard, mut repeating) = (0, 0, 0, 0, 0);
     let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| daw_core::rpp::is_rpp(p)).collect();
     names.sort();
+    names.truncate(std::env::var("DAW_LOOP_MAX").ok().and_then(|n| n.parse().ok()).unwrap_or(20));
     for path in names {
         let want = looped(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
         if want.is_empty() {
