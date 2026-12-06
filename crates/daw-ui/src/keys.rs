@@ -24,6 +24,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("zoom-out", &["minus", "down"]),
     ("zoom-taller", &["mod+shift+up", "pageup"]),
     ("zoom-shorter", &["mod+shift+down", "pagedown"]),
+    ("zoom-peaks-in", &["shift+up"]),
+    ("zoom-peaks-out", &["shift+down"]),
     ("track-next", &["mod+alt+down"]),
     ("track-prev", &["mod+alt+up"]),
     ("track-next-add", &["mod+alt+shift+down"]),

@@ -1701,6 +1701,17 @@ mod tests {
     }
 
     #[test]
+    fn crossfade_partners_are_the_items_crossing_an_edge() {
+        let mut p = with_tracks(1);
+        let t = &mut p.tracks[0];
+        t.items = vec![Item::audio("a.wav", 0.0, 4.0), Item::audio("b.wav", 3.0, 4.0), Item::audio("c.wav", 3.5, 0.2), Item::audio("d.wav", 10.0, 1.0)];
+        assert_eq!((t.crossfade_partner(0, true), t.crossfade_partner(1, false)), (Some(1), Some(0)));
+        assert_eq!((t.crossfade_partner(0, false), t.crossfade_partner(1, true), t.crossfade_partner(2, true), t.crossfade_partner(3, false)), (None, None, None, None), "c sits inside both, d touches nothing");
+        let f = crate::Fade { shape: crate::FadeShape::Linear, curve: 1.0 };
+        assert!(f.gain(0.25) > 0.6 && crate::Fade { curve: -1.0, ..f }.gain(0.25) < 0.01 && crate::Fade { curve: 0.0, ..f }.gain(0.25) == 0.25, "a curve bends a fade early or late");
+    }
+
+    #[test]
     fn overlapping_items_crossfade() {
         let mut p = with_tracks(1);
         let t = &mut p.tracks[0];

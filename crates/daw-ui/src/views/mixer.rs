@@ -778,6 +778,9 @@ fn pan_edit(id: Option<TrackId>, pan: f32) -> Edit {
     }
 }
 
+/// The mouse modifier place for the wheel over the mixer's faders and knobs.
+const MCP_WHEEL: &str = "fader-wheel-mcp";
+
 fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     let StripSpec { key, id, name, sub, color, db, pan, meter: m, palette, fx, track, index } = spec;
     let master = id.is_none();
@@ -789,11 +792,16 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     let fader = kit::fader(&fader_key, db, h, color, &format!("{name} volume"), move |s: &mut State, db, gst: Gesture| match id {
         Some(t) => s.mix_gesture(t, false, db, gst),
         None => s.gesture("Volume", volume_edit(id, db), gst),
-    });
+    })
+    .on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| super::strip::fader_wheel(s, MCP_WHEEL, id, &e));
     let pan_row = match track {
-        Some(t) if t.pan_mode != daw_core::strip::PanMode::Balance => row().gap(6.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 30.0)),
-        Some(t) => row().gap(8.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 40.0)).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
-        None => row().gap(8.0).center().child(kit::pan_knob(&g.part("pan", &key), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| s.gesture("Pan", pan_edit(id, pan), gst))).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
+        Some(t) if t.pan_mode != daw_core::strip::PanMode::Balance => row().gap(6.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 30.0, MCP_WHEEL)),
+        Some(t) => row().gap(8.0).center().children(super::strip::pan_knobs(t, &g.part("pan", &key), 40.0, MCP_WHEEL)).child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
+        None => row()
+            .gap(8.0)
+            .center()
+            .child(kit::pan_knob(&g.part("pan", &key), pan, color, &format!("{name} pan"), move |s: &mut State, pan, gst| s.gesture("Pan", pan_edit(id, pan), gst)).on_wheel(move |s: &mut State, e: rune_ui::WheelEvent, _| super::strip::knob_wheel(s, MCP_WHEEL, None, crate::track_selection::Control::Pan, &e)))
+            .child(text(kit::pan_text(pan)).font(MONO).color(TEXT_2()).w(30.0)),
     };
     let wide = if master { s.project.master.pairs() as usize } else { 1 };
     let meter_w = if wide > 1 { (24.0 / wide as f32).max(3.0) } else if master { 12.0 } else { 7.0 };
@@ -867,6 +875,14 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     if let Some(tid) = id {
         card = card
             .on_secondary_press(move |s: &mut State, at, tx| menus::mixer_context(s, tid, at, tx))
+            .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if crate::mouse::act_for(&s.settings, "mcp-double", tx.mods()) == crate::mouse::Act::ZoomTrack {
+                    s.select_tracks(&[tid]);
+                    if let menus::Ran::Ui(ui) = s.zoom_to_track(tid) {
+                        menus::finish(s, ui, tx);
+                    }
+                }
+            })
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, tid, index, width + GAP, g.from));
     } else {
         card = card.on_secondary_press(|s: &mut State, at, tx: &mut Tx| menus::show(s, menus::master_context_menu(s, true), at, tx));

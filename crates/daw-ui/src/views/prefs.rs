@@ -167,6 +167,13 @@ fn editing(s: &State) -> Vec<Row> {
         Row::Group("Items"),
         toggle("limit-edges", "Limit item edge edits to source media for unlooped items", s.settings.limit_edges),
         button("transient-settings", "Transient detection settings…"),
+        Row::Group("External editor"),
+        button("external-editor", &match &s.settings.external_editor {
+            Some(p) => format!("Editor: {}…", p.file_stem().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())),
+            None => "Choose an external editor…".to_string(),
+        }),
+        button("external-editor-clear", "Use the system's editor").enabled(s.settings.external_editor.is_some()),
+        Row::Note("Alt double click on an audio item opens it in the external editor, or in what the system opens the file with when none is chosen."),
         Row::Group("Grouping"),
         choice("Track media and razor edit grouping affects", media),
     ]

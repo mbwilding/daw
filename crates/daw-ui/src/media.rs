@@ -75,6 +75,8 @@ pub enum DragMode {
     Marker(usize),
     /// The rate of the stretch before a stretch marker, dragged at the marker's top.
     Rate(usize),
+    /// Where the item's fade in crosses the fade out of the item before it.
+    Xfade,
 }
 
 /// An item being dragged, with pointer travel in points.
@@ -532,6 +534,33 @@ impl State {
             f(&mut item);
             self.set_item(label, r, item);
         }
+    }
+
+    /// Open item `r`'s audio in the external editor set in Preferences, or what the system
+    /// opens the file with when none is set, as REAPER's "Open media item in external editor".
+    pub fn open_external(&mut self, r: ItemRef, tx: &mut rune_ui::Tx) {
+        let Some(path) = self.item(r).and_then(|i| i.audio_path()).map(std::path::Path::to_path_buf) else {
+            self.notice = Some("Only audio items open in an external editor".into());
+            return;
+        };
+        let opened = match self.settings.external_editor.clone() {
+            Some(editor) => std::process::Command::new(&editor).arg(&path).spawn().map(drop).map_err(|e| format!("Couldn't start {}: {e}", editor.display())),
+            None => tx.open_path(&path).map_err(|e| format!("Couldn't open {}: {e:?}", path.display())),
+        };
+        if let Err(e) = opened {
+            self.notice = Some(e);
+        }
+    }
+
+    /// Ask for the program audio items open in, as REAPER's external editor preference.
+    pub fn pick_external_editor(&mut self, tx: &mut rune_ui::Tx) {
+        let options = rune_ui::FileDialogOptions { title: "Choose an external editor".into(), ..rune_ui::FileDialogOptions::default() };
+        tx.open_file(options, |s: &mut State, r, _| {
+            if let Some(p) = s.chosen(r) {
+                s.settings.external_editor = Some(p);
+                s.save_settings();
+            }
+        });
     }
 
     /// The shape of item `r`'s fade out, or its fade in.

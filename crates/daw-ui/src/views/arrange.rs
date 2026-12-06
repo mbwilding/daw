@@ -790,7 +790,8 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .on_press(move |s: &mut State| s.lives.track(id).reset())
             .on_secondary_press(move |s: &mut State, at, tx| super::strip::meter_menu(s, id, at, tx));
         let width = PANEL_W - 4.0 - 6.0 - 10.0 - 24.0 - 6.0 - READOUT_W - indent;
-        let fader = kit::hfader(&format!("hfader-{}", id.0), t.volume_db, FADER_ROW_H, color, &format!("{} volume", t.name), move |s: &mut State, db, g| s.mix_gesture(id, false, db, g));
+        let fader = kit::hfader(&format!("hfader-{}", id.0), t.volume_db, FADER_ROW_H, color, &format!("{} volume", t.name), move |s: &mut State, db, g| s.mix_gesture(id, false, db, g))
+            .on_wheel(move |s: &mut State, e: WheelEvent, _| super::strip::fader_wheel(s, "fader-wheel-tcp", Some(id), &e));
         let level = row()
             .w(width)
             .h(FADER_ROW_H)
@@ -799,7 +800,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
             .child(fader);
         col()
             .gap(5.0)
-            .child(title.children(super::strip::pan_knobs(t, &format!("hpan-{}", id.0), 18.0)))
+            .child(title.children(super::strip::pan_knobs(t, &format!("hpan-{}", id.0), 18.0, "fader-wheel-tcp")))
             .child(row().pl(24.0).gap(8.0).center_y().child(toggles))
             .child(row().pl(24.0).gap(6.0).center_y().child(level).child(readout))
     } else {
@@ -1030,7 +1031,7 @@ fn wave_lanes(item: &Item, channels: usize) -> Vec<fn(&daw_media::Column) -> [f3
 
 /// `warp` is how the item's audio take plays, as `Item::warp` gives it.
 #[allow(clippy::too_many_arguments)]
-fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, item: &Item, warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color, period: Option<f64>) -> Shape {
+fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, item: &Item, warp: Option<&daw_core::Warp>, (from, to): (f64, f64), (w, h): (f32, f32), color: Color, period: Option<f64>, zoom: f32) -> Shape {
     let cols = (w.round() as usize).clamp(2, 4096);
     let rate = rate as f64;
     let peaks = match (warp, period) {
@@ -1056,7 +1057,7 @@ fn waveform(peaks: &daw_media::Peaks, rate: u32, channels: usize, item: &Item, w
     let mut shape = Shape::new();
     for (n, pick) in lanes.iter().enumerate() {
         let (mid, half) = (lane_h * (n as f32 + 0.5), lane_h / 2.0 - 1.0);
-        let y = |v: f32| mid - v.clamp(-1.0, 1.0) * half;
+        let y = |v: f32| mid - (v * zoom).clamp(-1.0, 1.0) * half;
         shape = shape.triangles(strip(peaks.iter().enumerate().map(|(i, p)| {
             let [lo, hi] = pick(p);
             (i as f32 * step, y(hi).min(y(lo) - 0.6), y(lo))
@@ -1204,10 +1205,11 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
             let vw = (b - a).max(1.0);
             let warp = item.warp();
             let period = item.loop_period(clip.secs());
-            let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits));
+            let zoom = s.peaks_zoom;
+            let key = ((vw as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), tint.0, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
             let tone = if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) };
             let thumbs = item.audio_path().filter(|p| daw_media::is_video(p)).and_then(|p| s.thumbs.get(p)).map(|strip| thumbnails(&strip, item, w, (a, b), wave_h, if live { 0.55 } else { 0.25 }));
-            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, wave_h), tone, period)).absolute(a, 0.0).size(vw, wave_h)))
+            el().w_full().h(wave_h).children(thumbs).child(memo(format!("wave-{id}"), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, wave_h), tone, period, zoom)).absolute(a, 0.0).size(vw, wave_h)))
         }
         Some(Status::Failed(e)) => row().grow(1.0).px(8.0).center_y().child(text(format!("Missing: {e}")).font(TINY).color(REC()).truncate()),
         _ => match live_wave(s, t.id, Some((item.position, item.end())), x, wave_h, if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }) {
@@ -1219,7 +1221,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 let (a, b) = visible;
                 let wave = path.and_then(|p| s.media.partial(p)).filter(|_| b - a >= 1.0).map(|(peaks, rate)| {
                     let span = (a as f64 / w as f64, b as f64 / w as f64);
-                    canvas(waveform(&peaks, rate, 1, item, item.warp().as_ref(), span, (b - a, wave_h), if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }, None)).absolute(a, 0.0).size(b - a, wave_h)
+                    canvas(waveform(&peaks, rate, 1, item, item.warp().as_ref(), span, (b - a, wave_h), if live { color.mix(fg(1.0), 0.2) } else { color.alpha(0.5) }, None, s.peaks_zoom)).absolute(a, 0.0).size(b - a, wave_h)
                 });
                 el().w_full().h(wave_h).children(wave).child(loading_badge(pct, a))
             }
@@ -1268,8 +1270,9 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, item.fade_in_shape, len_w(s, item.fade_in), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeIn), rows)).into_iter().flatten())
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, item.fade_out_shape, w - len_w(s, item.fade_out), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeOut), rows)).into_iter().flatten())
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, item.fade_shapes()[0], len_w(s, item.fade_in), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeIn), rows)).into_iter().flatten())
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, item.fade_shapes()[1], w - len_w(s, item.fade_out), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeOut), rows)).into_iter().flatten())
+        .children((w >= 30.0).then(|| xfade_handle(s, t, index, item, dragged, h, rows)).flatten())
         .on_drag(drag_handler(r, DragMode::Move, rows.clone()))
         .on_double_press_tx(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "item-double", tx.mods()) {
             Act::Open => {
@@ -1286,6 +1289,9 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                     s.set_selection(Some(span));
                 }
             }
+            Act::OpenExternal => s.open_external(r, tx),
+            Act::TakeList => take_list(s, r, tx),
+            Act::CompList => comp_list(s, r, tx),
             _ => {}
         })
         .on_secondary_press(move |s: &mut State, at, tx| item_menu(s, r, at, tx))
@@ -1310,8 +1316,9 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
             && lane_h >= 6.0
         {
             let period = item.loop_period(clip.secs());
-            let key = ((vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits));
-            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, lane_h), tone, period)).absolute(a, 0.0).size(vw, lane_h)));
+            let zoom = s.peaks_zoom;
+            let key = ((vw as i32, lane_h as i32, item.offset.to_bits(), item.length.to_bits(), span.0.to_bits(), span.1.to_bits(), active, live, clip.frames(), warp.as_ref().map_or(0, |w| w.key())), item.channels.label(), clip.source_channels, period.map(f64::to_bits), zoom.to_bits());
+            strip = strip.child(memo(format!("lane-{}-{k}", item.id.0), key, || canvas(waveform(&clip.peaks, clip.rate, clip.source_channels, item, warp.as_ref(), span, (vw, lane_h), tone, period, zoom)).absolute(a, 0.0).size(vw, lane_h)));
         }
         strip = strip.child(text(format!("{}", k + 1)).font(TINY).color(if active { TEXT() } else { FAINT() }).absolute(a + 4.0, 0.0));
         strip
@@ -1448,7 +1455,7 @@ const BAR_H: f32 = 18.0;
 
 /// Points along a fade's curve over an item `h` tall, from its silent end at the item's edge
 /// `from` to full level `len` points in, `dir` the way in.
-fn fade_curve(shape: daw_core::FadeShape, from: f32, dir: f32, len: f32, h: f32, steps: usize) -> impl Iterator<Item = [f32; 2]> {
+fn fade_curve(shape: daw_core::Fade, from: f32, dir: f32, len: f32, h: f32, steps: usize) -> impl Iterator<Item = [f32; 2]> {
     (0..=steps).map(move |k| {
         let t = k as f32 / steps as f32;
         [from + dir * len * t, h * (1.0 - shape.gain(t))]
@@ -1463,7 +1470,8 @@ fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Co
     let span = |secs: f64| (secs / item.length.max(1e-9)) as f32 * w;
     let (fi, fo) = (span(fade_in), span(fade_out));
     let mut shape = Shape::new();
-    for (len, from, dir, s) in [(fi, 0.0, 1.0, item.fade_in_shape), (fo, w, -1.0, item.fade_out_shape)] {
+    let [fade_in_shape, fade_out_shape] = item.fade_shapes();
+    for (len, from, dir, s) in [(fi, 0.0, 1.0, fade_in_shape), (fo, w, -1.0, fade_out_shape)] {
         if len <= 1.0 {
             continue;
         }
@@ -1479,7 +1487,7 @@ fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Co
 /// the fade meets full level (its top corner when there's no fade), shown while the item is
 /// hovered or the fade is dragged, and the fade's curve itself. Drag either to change the fade,
 /// right click for its shape.
-fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::FadeShape, at: f32, w: f32, h: f32, shown: bool, rows: &Rc<[TrackId]>) -> Vec<El> {
+fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::Fade, at: f32, w: f32, h: f32, shown: bool, rows: &Rc<[TrackId]>) -> Vec<El> {
     const HIT: f32 = 12.0;
     const DOT: f32 = 7.0;
     const STEP: f32 = 8.0;
@@ -1488,10 +1496,10 @@ fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::FadeShape, at: f32, 
     let grab = move |e: El, rows: &Rc<[TrackId]>| {
         e.cursor(Cursor::ResizeEw)
             .on_drag(drag_handler(r, mode, rows.clone()))
-            .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
-                if mouse::act_for(&s.settings, "fade-double", tx.mods()) == Act::FadeProps {
-                    s.open_item_props(r);
-                }
+            .on_double_press_tx(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "fade-double", tx.mods()) {
+                Act::FadeProps => s.open_item_props(r),
+                Act::XfadeEditor => s.open_crossfade_editor(r, out),
+                _ => {}
             })
             .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| fade_menu(s, r, out, at, tx))
     };
@@ -1503,7 +1511,7 @@ fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::FadeShape, at: f32, 
         .absolute(x - HIT / 2.0, 0.0)
         .size(HIT, HIT)
         .role("slider")
-        .label(if out { "Fade out: drag to change, right click for its shape" } else { "Fade in: drag to change, right click for its shape" })
+        .label(if out { "Fade out: drag to change, double click for the crossfade editor, right click for its shape and length" } else { "Fade in: drag to change, double click for the crossfade editor, right click for its shape and length" })
         .child(dot);
     let len = if out { w - at } else { at };
     let (from, dir) = if out { (w, -1.0) } else { (0.0, 1.0) };
@@ -1515,15 +1523,212 @@ fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::FadeShape, at: f32, 
     curve.chain(std::iter::once(grab(handle, rows))).collect()
 }
 
-fn fade_menu(s: &mut State, r: ItemRef, out: bool, at: rune_ui::PointerPress, tx: &mut Tx) {
+/// The edit cursor handle being dragged to jog or scrub: whether the drag started playback,
+/// to stop it again on release.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Jog {
+    pub started: bool,
+}
+
+/// Dragging the edit cursor handle, as REAPER's edit cursor handle modifiers: jog and scrub
+/// play from where it's dragged to, starting playback for the drag if it wasn't playing and
+/// stopping it after. Anything else just moves the cursor.
+fn cursor_handle_drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
+    match d.phase {
+        Phase::Down => {
+            s.scrub = Some(s.lives.playhead.get()[0]);
+            let heard = matches!(mouse::act_for(&s.settings, "cursor-handle", tx.mods()), Act::Jog | Act::Scrub | Act::JogLooped | Act::ScrubLooped);
+            let started = heard && !s.playing;
+            if started {
+                s.set_playing(true);
+            }
+            s.jog = heard.then_some(Jog { started });
+        }
+        Phase::Move => {
+            if let Some(x0) = s.scrub {
+                let lane = s.lives.lane_width.get();
+                let at = secs_at(s, (x0 + d.dx).clamp(0.0, lane));
+                s.seek(at);
+            }
+        }
+        Phase::Up => {
+            s.scrub = None;
+            if s.jog.take().is_some_and(|j| j.started) && s.playing {
+                let at = s.cursor;
+                s.set_playing(false);
+                s.seek(at);
+            }
+        }
+    }
+}
+
+/// REAPER's take list on a double click: the item's takes, the playing one ticked, to pick
+/// which plays.
+fn take_list(s: &mut State, r: ItemRef, tx: &mut Tx) {
     let Some(item) = s.item(r) else { return };
-    let current = if out { item.fade_out_shape } else { item.fade_in_shape };
-    let menu = PopupMenu::picker(daw_core::FadeShape::ALL.map(|f| (f.id().to_string(), f.label().to_string())), current.id());
-    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
-        if let Some(shape) = picked.and_then(|p| daw_core::FadeShape::ALL.into_iter().find(|f| f.id() == p)) {
-            s.set_fade_shape(r, out, shape);
+    let menu = PopupMenu::picker(item.takes.iter().enumerate().map(|(k, t)| (format!("take-{k}"), format!("{} {}", k + 1, t.name))), &format!("take-{}", item.active_take));
+    let at = tx.press_point().map_or_else(|| rune_ui::PopupAnchor::from(format!("item-{}", item.id.0)), |p| p.window().into());
+    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+        if let Some(k) = picked.and_then(|p| p.strip_prefix("take-")).and_then(|k| k.parse().ok()) {
+            s.set_take(r, k);
         }
     });
+}
+
+/// REAPER's take comps list on a Ctrl+Alt double click: the item's track's lanes, those
+/// playing ticked, the comp lane marked, to play one alone.
+fn comp_list(s: &mut State, r: ItemRef, tx: &mut Tx) {
+    let Some(lanes) = s.project.track(r.track).and_then(|t| t.fixed_lanes.as_ref()) else {
+        s.notice = Some("The track has no comps: turn on fixed item lanes to comp takes".into());
+        return;
+    };
+    let comp = lanes.comp_lane;
+    let menu = lanes.lanes.iter().enumerate().fold(PopupMenu::new(), |m, (k, l)| {
+        let name = if l.name.is_empty() { format!("Lane {}", k + 1) } else { l.name.clone() };
+        let name = if comp == Some(k as u16) { format!("{name} (comp)") } else { name };
+        m.item(PopupItem::new(format!("comp-{k}"), name).checked(l.plays))
+    });
+    let at = tx.press_point().map_or_else(|| rune_ui::PopupAnchor::from(format!("item-{}", s.item(r).map_or(0, |i| i.id.0))), |p| p.window().into());
+    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+        if let Some(k) = picked.and_then(|p| p.strip_prefix("comp-")).and_then(|k| k.parse().ok()) {
+            s.play_fixed_lane(r.track, k, false);
+        }
+    });
+}
+
+/// Fade lengths the fade menu offers, in milliseconds.
+const FADE_PRESETS: [u32; 6] = [10, 50, 100, 250, 500, 1000];
+
+/// A fade's right click menu, as REAPER's: its shape, then lengths, the crossfade editor and
+/// removing it. On a crossfade each choice changes both fades.
+pub fn fade_menu_for(s: &State, r: ItemRef, out: bool) -> PopupMenu {
+    let Some(item) = s.item(r) else { return PopupMenu::new() };
+    let (current, len) = if out { (item.fade_out_shape, item.fade_out) } else { (item.fade_in_shape, item.fade_in) };
+    let paired = s.crossfade_partner(r, out).is_some();
+    let lengths = FADE_PRESETS.into_iter().fold(PopupMenu::new(), |m, ms| m.item(PopupItem::new(format!("fade-len-{ms}"), if ms >= 1000 { format!("{} s", ms / 1000) } else { format!("{ms} ms") }).checked((len * 1000.0 - ms as f64).abs() < 0.5)));
+    PopupMenu::picker(daw_core::FadeShape::ALL.map(|f| (f.id().to_string(), f.label().to_string())), current.id())
+        .separator()
+        .submenu(if paired { "Crossfade length" } else { "Fade length" }, lengths)
+        .item(PopupItem::new("fade-editor", "Crossfade editor…"))
+        .item(PopupItem::new("fade-reset", "Reset to default crossfade").enabled(paired))
+        .separator()
+        .item(PopupItem::new("fade-delete", if paired { "Remove crossfade" } else { "Remove fade" }).enabled(len > 0.0 || paired))
+}
+
+/// Do what was picked from [`fade_menu_for`].
+pub fn fade_menu_pick(s: &mut State, r: ItemRef, out: bool, picked: &str) {
+    match picked {
+        "fade-editor" => s.open_crossfade_editor(r, out),
+        "fade-reset" => s.reset_crossfade(r, out),
+        "fade-delete" => s.delete_fades(r, out),
+        p => {
+            if let Some(ms) = p.strip_prefix("fade-len-").and_then(|m| m.parse::<f64>().ok()) {
+                s.set_fade_length(r, out, ms / 1000.0);
+            } else if let Some(shape) = daw_core::FadeShape::ALL.into_iter().find(|f| f.id() == p) {
+                s.set_fades_shape(r, out, shape);
+            }
+        }
+    }
+}
+
+fn fade_menu(s: &mut State, r: ItemRef, out: bool, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let menu = fade_menu_for(s, r, out);
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
+        if let Some(p) = picked {
+            fade_menu_pick(s, r, out, p);
+        }
+    });
+}
+
+/// The diamond where item `index`'s fade in crosses the fade out of the item before it, at
+/// the curves' intersection, as REAPER draws it: drag to move both fades (Ctrl to resize them
+/// around it, Alt to bend them), click with Ctrl for the next shape, double click for the
+/// crossfade editor.
+#[allow(clippy::too_many_arguments)]
+fn xfade_handle(s: &State, t: &Track, index: usize, right: &Item, dragged: Option<&Dragged>, h: f32, rows: &Rc<[TrackId]>) -> Option<El> {
+    const D: f32 = 12.0;
+    let k = t.crossfade_partner(index, false)?;
+    let r = ItemRef { track: t.id, index };
+    let left = dragged.and_then(|d| d.of(ItemRef { track: t.id, index: k })).map_or(&t.items[k], |m| m.1);
+    let (a, b) = (right.position, left.end());
+    if b <= a {
+        return None;
+    }
+    let auto = s.project.auto_crossfade;
+    let heard = |own: f64| if auto { own.max(b - a) } else { own };
+    let (fi, fo) = (heard(right.fade_in), heard(left.fade_out));
+    let (fin, fout) = (right.fade_shapes()[0], left.fade_shapes()[1]);
+    let level = |f: daw_core::Fade, x: f64, over: f64| if over > 0.0 && x < over { f.gain((x / over) as f32) } else { 1.0 };
+    let gap = |x: f64| (level(fin, x - a, fi) - level(fout, b - x, fo)).abs();
+    let at = (0..=32).map(|n| a + (b - a) * n as f64 / 32.0).min_by(|&p, &q| gap(p).total_cmp(&gap(q)))?;
+    let x = pos_x(s, at) - pos_x(s, right.position);
+    let y = h * (1.0 - level(fin, at - a, fi));
+    let held = s.item_drag.is_some_and(|d| d.item == r && d.mode == DragMode::Xfade);
+    let corners = [[D / 2.0, 1.0], [D - 1.0, D / 2.0], [D / 2.0, D - 1.0], [1.0, D / 2.0]];
+    let diamond = Shape::new().fill(corners.to_vec(), fg(0.9)).stroke(corners.iter().chain(&corners[..1]).copied().collect::<Vec<_>>(), 1.0, INK().alpha(0.6));
+    let face = canvas(diamond.view_box(D, D)).absolute(0.0, 0.0).size(D, D);
+    Some(
+        el().key(format!("xfade-{}", right.id.0))
+            .absolute(x - D / 2.0, (y - D / 2.0).clamp(0.0, (h - D).max(0.0)))
+            .size(D, D)
+            .role("slider")
+            .label("Crossfade: drag to move both fades, Ctrl drag to resize them, Alt drag to bend them, double click for the crossfade editor, right click for its shape")
+            .cursor(Cursor::ResizeEw)
+            .child(if held { face } else { face.group_opacity(0.0, 1.0) })
+            .on_drag(drag_handler(r, DragMode::Xfade, rows.clone()))
+            .on_double_press_tx(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "xfade-double", tx.mods()) {
+                Act::XfadeEditor => s.open_crossfade_editor(r, false),
+                Act::ResetXfade => s.reset_crossfade(r, false),
+                Act::FadeProps => s.open_item_props(r),
+                _ => {}
+            })
+            .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| fade_menu(s, r, false, at, tx)),
+    )
+}
+
+/// What a drag on a crossfade makes of its two items, left then right: both edges moved
+/// together (trimming or stretching the items), both fades resized around their
+/// intersection, or both curves bent. `None` when the drag isn't on a crossfade.
+fn crossfade_drag(s: &State, d: ItemDrag) -> Option<[(ItemRef, Item); 2]> {
+    let out = match d.mode {
+        DragMode::Xfade => false,
+        DragMode::FadeIn if d.act.crossfades() => false,
+        DragMode::FadeOut if d.act.crossfades() => true,
+        _ => return None,
+    };
+    let x = s.crossfade_of(d.item, out)?;
+    let (l, r) = (s.item(x.left)?, s.item(x.right)?);
+    let lane = s.lives.lane_width.get().max(1.0);
+    let t = &s.project.tempo;
+    let moved = (d.dx / lane * s.bars) as f64;
+    let shift = |secs: f64| t.bar_start(t.to_bars(secs) + moved);
+    let snapped = |secs: f64| if d.act.free() { secs } else { snap(s, secs) };
+    let min = t.qn_secs(l.position, 1.0) / 16.0;
+    let (mut nl, mut nr) = (l.clone(), r.clone());
+    match d.act {
+        Act::XfadeCurves => {
+            let by = -d.dy / 100.0;
+            nl.fade_out_curve = (l.fade_out_curve + by).clamp(-1.0, 1.0);
+            nr.fade_in_curve = (r.fade_in_curve + by).clamp(-1.0, 1.0);
+        }
+        Act::XfadeLengths | Act::XfadeLengthsFree => {
+            let c = (l.end() + r.position) / 2.0;
+            let most = (c - l.position - min).min(r.end() - c - min).max(0.0005);
+            let half = (snapped(shift(l.end())) - c).clamp(0.0005, most);
+            nl = edge_moved(s, Act::Trim, false, l, c + half);
+            nr = edge_moved(s, Act::Trim, true, r, c - half);
+            let len = (nl.end() - nr.position).max(0.0);
+            nl.fade_out = len.min(nl.length - nl.fade_in).max(0.0);
+            nr.fade_in = len.min(nr.length - nr.fade_out).max(0.0);
+        }
+        _ => {
+            let (lo, hi) = (l.position + min - r.position, r.end() - min - l.end());
+            let by = (snapped(shift(l.end())) - l.end()).clamp(lo, hi.max(lo));
+            nl = edge_moved(s, d.act, false, l, l.end() + by);
+            nr = edge_moved(s, d.act, true, r, r.position + by);
+        }
+    }
+    Some([(x.left, nl), (x.right, nr)])
 }
 
 /// A playback rate as Reaper shows one: up to three decimals, then ×.
@@ -1647,6 +1852,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
             DragMode::Marker(_) => Some("stretch"),
             DragMode::Rate(_) => Some("stretch-rate"),
             DragMode::FadeIn | DragMode::FadeOut => Some("fade"),
+            DragMode::Xfade => Some("xfade"),
         };
         let act = place.map_or(Act::Trim, |p| mouse::act(&s.settings, p, mouse::combo(tx.mods())));
         let fade = matches!(mode, DragMode::FadeIn | DragMode::FadeOut);
@@ -1669,7 +1875,9 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
             Phase::Move => {
                 let rate = matches!(mode, DragMode::Rate(_));
                 let dx = if matches!(act, Act::TrackOnly | Act::Pitch) || rate { 0.0 } else { d.dx };
-                let dy = if (mode == DragMode::Move && !matches!(act, Act::TimeOnly | Act::Slip)) || rate { d.dy } else { 0.0 };
+                let bend = matches!(act, Act::XfadeCurves | Act::FadeCurve);
+                let dy = if (mode == DragMode::Move && !matches!(act, Act::TimeOnly | Act::Slip)) || rate || bend { d.dy } else { 0.0 };
+                let dx = if bend { 0.0 } else { dx };
                 s.item_drag = Some(ItemDrag { item: r, mode, act, dx, dy });
             }
             Phase::Up => {
@@ -1686,16 +1894,32 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                         let x = s.item(r).map_or(0.0, |i| pos_x(s, i.position)) + d.x;
                         item_click(s, r, x, mouse::act_for(&s.settings, "item-click", tx.mods()), fresh);
                     }
-                    if fade {
+                    if fade || mode == DragMode::Xfade {
                         let out = mode == DragMode::FadeOut;
-                        match mouse::act_for(&s.settings, "fade-click", tx.mods()) {
-                            Act::NextShape => s.step_fade_shape(r, out, false),
-                            Act::PrevShape => s.step_fade_shape(r, out, true),
-                            Act::DeleteFade => s.delete_fade(r, out),
+                        match mouse::act_for(&s.settings, if fade { "fade-click" } else { "xfade-click" }, tx.mods()) {
+                            Act::NextShape => s.step_fades_shape(r, out, false),
+                            Act::PrevShape => s.step_fades_shape(r, out, true),
+                            Act::DeleteFade => s.delete_fades(r, out),
                             _ => {}
                         }
                     }
                     return;
+                }
+                if let Some(pair) = crossfade_drag(s, drag) {
+                    let label = match drag.act {
+                        Act::XfadeCurves => "Crossfade curves",
+                        Act::XfadeLengths | Act::XfadeLengthsFree => "Crossfade length",
+                        _ => "Move crossfade",
+                    };
+                    return s.set_items(label, pair.into());
+                }
+                if mode == DragMode::Xfade {
+                    return;
+                }
+                if drag.act == Act::Render && mode == DragMode::Move {
+                    let Some(item) = s.item(r) else { return };
+                    let (to, next) = drag_result(s, drag, item, &rows, &heights(s, &rows));
+                    return s.render_item(r, crate::glue::RenderTo::Copy(to, next.position));
                 }
                 let Some(item) = s.item(r) else { return };
                 let (to, next) = drag_result(s, drag, item, &rows, &heights(s, &rows));
@@ -1774,6 +1998,10 @@ fn rows_moved(rows: &[TrackId], from: TrackId, to: TrackId) -> isize {
 /// What drag `d` would do: to the item it holds and, moving several picked items, to each of
 /// them, by as far along the timeline and as many rows of `rows`.
 fn dragging(s: &State, d: ItemDrag, rows: &[TrackId], heights: &[f32]) -> Option<Dragged> {
+    if let Some([a, b]) = crossfade_drag(s, d) {
+        let ((_, next), other) = if a.0 == d.item { (a, b) } else { (b, a) };
+        return Some(Dragged { drag: d, to: d.item.track, next, others: vec![(other.0, other.0.track, other.1)] });
+    }
     let item = s.item(d.item)?;
     let (to, next) = drag_result(s, d, item, rows, heights);
     let others = if d.mode == DragMode::Move && s.selected_items().len() > 1 {
@@ -1815,8 +2043,11 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
         DragMode::Move => next.position = snap(shift(item.position)),
         DragMode::TrimStart => next = edge_moved(s, d.act, true, item, snap(shift(item.position))),
         DragMode::TrimEnd => next = edge_moved(s, d.act, false, item, snap(shift(item.end()))),
+        DragMode::FadeIn if d.act == Act::FadeCurve => next.fade_in_curve = (item.fade_in_curve - d.dy / 100.0).clamp(-1.0, 1.0),
+        DragMode::FadeOut if d.act == Act::FadeCurve => next.fade_out_curve = (item.fade_out_curve - d.dy / 100.0).clamp(-1.0, 1.0),
         DragMode::FadeIn => next.fade_in = (snap(shift(item.position + item.fade_in)) - item.position).clamp(0.0, item.length - item.fade_out),
         DragMode::FadeOut => next.fade_out = (item.end() - snap(shift(item.end() - item.fade_out))).clamp(0.0, item.length - item.fade_in),
+        DragMode::Xfade => {}
         DragMode::Marker(k) => {
             if let Some(m) = item.stretch.get(k) {
                 use daw_core::stretch::{move_contents, move_pair};
@@ -2082,7 +2313,7 @@ fn drop_ghost(s: &State, key: &str, path: &std::path::Path, at: f64, x_offset: f
     let peaks = clip.as_ref().map(|c| (&c.peaks, c.rate)).or(partial.as_ref().map(|(p, rate)| (&**p, *rate))).filter(|_| !image && b - a >= 1.0);
     let wave = peaks.map(|(peaks, rate)| {
         let span = (a as f64 / w as f64, b as f64 / w as f64);
-        canvas(waveform(peaks, rate, channels, &item, None, span, (b - a, wave_h), CYAN().alpha(0.8), None)).absolute(a, 0.0).size(b - a, wave_h)
+        canvas(waveform(peaks, rate, channels, &item, None, span, (b - a, wave_h), CYAN().alpha(0.8), None, 1.0)).absolute(a, 0.0).size(b - a, wave_h)
     });
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     exact(
@@ -2829,19 +3060,9 @@ pub fn view(s: &State, height: f32) -> El {
                 .size(28.0, 20.0)
                 .cursor(if s.scrub.is_some() { Cursor::Grabbing } else { Cursor::Grab })
                 .role("slider")
-                .label("Playhead: drag to move")
+                .label("Playhead: drag to jog")
                 .child(canvas(head).absolute(7.0, 4.0).size(14.0, 12.0))
-                .on_drag(|s: &mut State, d: &mut Drag, _| match d.phase {
-                    Phase::Down => s.scrub = Some(s.lives.playhead.get()[0]),
-                    Phase::Move => {
-                        if let Some(x0) = s.scrub {
-                            let lane = s.lives.lane_width.get();
-                            let at = secs_at(s, (x0 + d.dx).clamp(0.0, lane));
-                            s.seek(at);
-                        }
-                    }
-                    Phase::Up => s.scrub = None,
-                }),
+                .on_drag(cursor_handle_drag),
         );
     let cursor_x = PANEL_W + pos_x(s, s.cursor);
 

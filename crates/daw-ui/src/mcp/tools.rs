@@ -591,6 +591,11 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
             }
         }
         Ran::Ui(Ui::RenderMatrix) => return Err("use the render tool with matrix set, and edit SetRegions to tick what each region renders".into()),
+        Ran::Ui(Ui::OpenExternal(r)) => match cx.tx.as_deref_mut() {
+            Some(tx) => s.open_external(r, tx),
+            None => return Err("opening an external editor needs the window".into()),
+        },
+        Ran::Ui(Ui::PickExternalEditor) => return Err("this asks for a file: use the settings tool, setting external_editor to the program's path".into()),
     }
     Ok(json!({ "done": id, "notice": s.notice }))
 }

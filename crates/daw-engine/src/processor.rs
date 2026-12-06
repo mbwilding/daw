@@ -320,7 +320,7 @@ const RELEASE: [[u8; 3]; 2] = [[0xB0, 64, 0], [0xB0, 123, 0]];
 
 /// The fade at `frames` into a fade `over` frames long, or none.
 #[inline]
-fn edge(frames: f64, over: f32, shape: daw_core::FadeShape) -> f32 {
+fn edge(frames: f64, over: f32, shape: daw_core::Fade) -> f32 {
     if over > 0.0 && (frames as f32) < over { shape.gain(frames as f32 / over) } else { 1.0 }
 }
 

@@ -358,6 +358,15 @@ pub struct State {
     pub prefs_page: [usize; 2],
     /// The item properties window, while open.
     pub item_props: Option<views::item_props::ItemProps>,
+    /// The crossfade editor, while open.
+    pub xfade_editor: Option<views::crossfade::XfadeEditor>,
+    /// The envelope point editor, while open.
+    pub point_editor: Option<views::point_editor::PointEditor>,
+    /// How much taller than full scale waveforms are drawn, as REAPER's peaks display zoom.
+    pub peaks_zoom: f32,
+    /// The edit cursor handle being dragged: where it was grabbed in the lane, what the drag
+    /// does and whether it started playback.
+    pub jog: Option<crate::views::arrange::Jog>,
     /// The routing window, open for a track or the master with `None`.
     pub io_window: Option<Option<daw_core::TrackId>>,
     /// Help > About, open at this part.
@@ -743,6 +752,10 @@ impl State {
             prefs: None,
             prefs_page: [0; 2],
             item_props: None,
+            xfade_editor: None,
+            point_editor: None,
+            peaks_zoom: 1.0,
+            jog: None,
             io_window: None,
             about: None,
             recovery: None,
@@ -2127,6 +2140,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some([_, h]) = cx.layout_size("work") {
         s.lives.work_h.set(h);
+    }
+    if let Some([_, h]) = cx.layout_size("rows-scroll-area") {
+        s.lives.rows_h.set(h);
     }
     if let Some(size) = cx.layout_size("fx-display") {
         s.lives.fx_size.set(size);

@@ -110,7 +110,136 @@ fn fade_handles_drag_unsnapped_ctrl_click_the_shape_and_alt_click_remove() {
     click_with(&mut rt, "fade-out", mods(false, true, false), &mut clock);
     assert_eq!(rt.state.item(a).unwrap().fade_out, 0.0, "Alt click removes it");
     double_with(&mut rt, "fade-in", none(), &mut clock);
-    assert!(rt.state.item_props.is_some(), "a double click opens the item's properties");
+    assert!(rt.state.xfade_editor.is_some(), "a double click opens the crossfade editor");
+}
+
+/// The first track's items from 2 to 4 and 3.5 to 6 seconds, crossfading over half a second.
+fn crossfaded() -> (Runtime<State>, TrackId, String) {
+    let (mut rt, id, _) = setup();
+    rt.update(|s, _| {
+        let mut a = Item::audio("a.wav", 2.0, 2.0);
+        let mut b = Item::audio("b.wav", 3.5, 2.5);
+        (a.fade_out, b.fade_in) = (0.5, 0.5);
+        s.edit("Items", Edit::SetItems { track: id, items: vec![a, b] });
+    });
+    let key = format!("xfade-{}", rt.state.project.track(id).unwrap().items[1].id.0);
+    (rt, id, key)
+}
+
+#[test]
+fn the_crossfade_handle_moves_both_fades_ctrl_sizes_them_and_alt_bends_them() {
+    let (mut rt, id, key) = crossfaded();
+    let mut clock = 1.0;
+    settle(&mut rt, &mut clock);
+    let (a, b) = (ItemRef { track: id, index: 0 }, ItemRef { track: id, index: 1 });
+    let by = second(&rt, id) * 0.5;
+    drag_with(&mut rt, key.as_str(), (by, 0.0), none(), &mut clock);
+    let (ia, ib) = (rt.state.item(a).unwrap().clone(), rt.state.item(b).unwrap().clone());
+    assert!(near(ia.end(), 4.5) && near(ib.position, 4.0), "a drag moves the crossfade, both edges with it: {} {}", ia.end(), ib.position);
+    assert!(near(ia.fade_out, 0.5) && near(ib.fade_in, 0.5), "keeping its length");
+    rt.update(|s, _| s.undo());
+    settle(&mut rt, &mut clock);
+    drag_with(&mut rt, key.as_str(), (by * 0.5, 0.0), mods(true, false, false), &mut clock);
+    let (ia, ib) = (rt.state.item(a).unwrap().clone(), rt.state.item(b).unwrap().clone());
+    assert!(ia.fade_out > 0.6 && near(ia.fade_out, ib.fade_in), "Ctrl drag makes both fades longer: {} {}", ia.fade_out, ib.fade_in);
+    assert!(near(ia.end() - ia.fade_out / 2.0, 3.75) && near(ib.position + ib.fade_in / 2.0, 3.75), "around the same middle");
+    rt.update(|s, _| s.undo());
+    settle(&mut rt, &mut clock);
+    drag_with(&mut rt, key.as_str(), (0.0, -30.0), mods(false, true, false), &mut clock);
+    let (ia, ib) = (rt.state.item(a).unwrap().clone(), rt.state.item(b).unwrap().clone());
+    assert!(ia.fade_out_curve != 0.0 && ib.fade_in_curve != 0.0 && near(ia.end(), 4.0), "Alt drag bends both curves: {} {}", ia.fade_out_curve, ib.fade_in_curve);
+    let was = rt.state.item(b).unwrap().fade_in_shape;
+    click_with(&mut rt, key.as_str(), mods(true, false, false), &mut clock);
+    let (ia, ib) = (rt.state.item(a).unwrap().clone(), rt.state.item(b).unwrap().clone());
+    assert!(ib.fade_in_shape != was && ia.fade_out_shape == ib.fade_in_shape, "Ctrl click steps both shapes");
+    double_with(&mut rt, key.as_str(), none(), &mut clock);
+    let e = rt.state.xfade_editor.as_ref().expect("a double click opens the crossfade editor");
+    assert_eq!((e.left, e.right), (Some(ia.id), Some(ib.id)));
+    rt.update(|s, _| s.crossfade_editor_cancel());
+    settle(&mut rt, &mut clock);
+    click_with(&mut rt, key.as_str(), mods(false, true, false), &mut clock);
+    let (ia, ib) = (rt.state.item(a).unwrap().clone(), rt.state.item(b).unwrap().clone());
+    assert!(ia.fade_out == 0.0 && ib.fade_in == 0.0, "Alt click removes both fades: {} {} {:?} {:?}", ia.fade_out, ib.fade_in, rt.state.xfade_editor.is_some(), rt.state.history.undo_label());
+}
+
+#[test]
+fn item_double_clicks_open_the_take_and_comp_lists_and_ctrl_alt_drag_renders_a_copy() {
+    let (mut rt, id, below) = setup();
+    let mut clock = 1.0;
+    let a = ItemRef { track: id, index: 0 };
+    rt.update(|s, _| s.change_item("Takes", a, |i| i.takes.push(daw_core::Take::audio("c.wav"))));
+    settle(&mut rt, &mut clock);
+    let ka = key(&rt, a);
+    double_with(&mut rt, ka.as_str(), mods(false, true, true), &mut clock);
+    let takes = rt.popup_menu().map(|m| m.entries().len());
+    assert_eq!(takes, Some(2), "Shift Alt double click lists the takes");
+    rt.resolve_popup(Some("take-1")).unwrap();
+    settle(&mut rt, &mut clock);
+    assert_eq!(rt.state.item(a).unwrap().active_take, 1, "picking one plays it");
+    double_with(&mut rt, ka.as_str(), mods(true, true, false), &mut clock);
+    assert!(rt.state.notice.as_deref().is_some_and(|n| n.contains("comp")), "Ctrl Alt double click lists comps, or says there are none: {:?}", rt.state.notice);
+    let by = second(&rt, id);
+    let to = rect(&rt, &format!("lane-{}", below.0));
+    let from = (lane_at(&rt, id, 2.6).0, crate::cursor::middle(&rt, &ka).1);
+    drag_with(&mut rt, from, (by, to[1] + to[3] / 2.0 - from.1), mods(true, true, false), &mut clock);
+    assert_eq!(rt.state.project.track(id).unwrap().items[0].position, 2.0, "Ctrl Alt drag leaves the item where it was");
+    assert!(rt.state.notice.as_deref().is_some_and(|n| n.contains("still loading")), "and renders it to a new file once its audio is in: {:?}", rt.state.notice);
+}
+
+#[test]
+fn the_wheel_over_a_fader_or_knob_adjusts_it_and_ctrl_finely() {
+    let (mut rt, id, _) = setup();
+    let mut clock = 1.0;
+    let wheel = |rt: &mut Runtime<State>, key: &str, m: Mods, clock: &mut f64| {
+        let (x, y) = crate::cursor::middle(rt, key);
+        rt.wheel_event(rune_ui::WheelEvent::new(0.0, 80.0).at(x, y).mods(m).ticks(Some(2.0)));
+        settle(rt, clock);
+    };
+    let db = |rt: &Runtime<State>| rt.state.project.track(id).unwrap().volume_db;
+    let fader = format!("hfader-{}", id.0);
+    wheel(&mut rt, &fader, none(), &mut clock);
+    assert!((db(&rt) - 1.0).abs() < 1e-4, "two notches up add a decibel: {}", db(&rt));
+    wheel(&mut rt, &fader, mods(true, false, false), &mut clock);
+    assert!((db(&rt) - 1.1).abs() < 1e-4, "Ctrl a tenth as much: {}", db(&rt));
+    let knob = rt.elements().iter().filter_map(|e| e.key.clone()).find(|k| k.starts_with(&format!("hpan-{}", id.0))).expect("a pan knob");
+    wheel(&mut rt, &knob, none(), &mut clock);
+    assert!((rt.state.project.track(id).unwrap().pan - 0.1).abs() < 1e-4, "the pan knob turns: {}", rt.state.project.track(id).unwrap().pan);
+}
+
+#[test]
+fn shift_up_and_down_zoom_the_peaks_and_the_cursor_handle_jogs() {
+    let (mut rt, _, _) = setup();
+    rt.on_key = Some(crate::app::on_key);
+    let mut clock = 1.0;
+    rt.key(rune_ui::KeyEvent { key: rune_ui::Key::Up, mods: mods(false, false, true) });
+    settle(&mut rt, &mut clock);
+    assert!(rt.state.peaks_zoom > 1.0, "Shift+Up draws waveforms taller: {}", rt.state.peaks_zoom);
+    rt.key(rune_ui::KeyEvent { key: rune_ui::Key::Down, mods: mods(false, false, true) });
+    settle(&mut rt, &mut clock);
+    assert!((rt.state.peaks_zoom - 1.0).abs() < 1e-4, "Shift+Down back again: {}", rt.state.peaks_zoom);
+    let (x, y) = crate::cursor::middle(&rt, "playhead-handle");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    settle(&mut rt, &mut clock);
+    rt.pointer_move(x + 60.0, y);
+    settle(&mut rt, &mut clock);
+    assert!(rt.state.playing && rt.state.jog.is_some(), "dragging the cursor handle plays from where it's dragged");
+    rt.pointer_up(x + 60.0, y);
+    settle(&mut rt, &mut clock);
+    assert!(!rt.state.playing && rt.state.cursor > 0.0, "and stops where it was let go: {}", rt.state.cursor);
+}
+
+#[test]
+fn a_double_click_on_a_mixer_strip_zooms_the_view_to_its_track() {
+    let (mut rt, _, below) = setup();
+    let mut clock = 1.0;
+    rt.update(|s, _| s.dock = crate::app::Dock::Mixer);
+    settle(&mut rt, &mut clock);
+    let r = rect(&rt, &format!("strip-{}", below.0));
+    double_with(&mut rt, (r[0] + r[2] / 2.0, r[1] + 22.0), none(), &mut clock);
+    assert_eq!(rt.state.selected, Some(below), "it selects the track");
+    let h = rt.state.project.track(below).unwrap().height.unwrap_or(0.0);
+    assert!(h > crate::views::arrange::ROW_H, "and makes it as tall as the view: {h}");
 }
 
 #[test]

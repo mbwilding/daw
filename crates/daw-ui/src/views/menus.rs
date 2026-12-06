@@ -173,6 +173,8 @@ fn edit_menu(s: &State) -> PopupMenu {
             !s.razor.is_empty(),
         )
         .separator()
+        .item(item("envelope-point-edit", "Edit envelope point…").enabled(s.picked_lane().is_some()))
+        .separator()
         .submenu_enabled("MIDI notes", notes_menu(s), crate::views::piano::target(s).is_some())
         .submenu("MIDI names, text and lyrics", super::midi_extras::menu(s))
 }
@@ -210,7 +212,12 @@ fn view_menu(s: &State) -> PopupMenu {
                 .item(item("zoom-out", "Zoom out"))
                 .item(item("zoom-fit", "Zoom to project"))
                 .item(item("zoom-taller", "Zoom in vertically"))
-                .item(item("zoom-shorter", "Zoom out vertically")),
+                .item(item("zoom-shorter", "Zoom out vertically"))
+                .separator()
+                .item(item("zoom-peaks-in", "Increase peaks display zoom"))
+                .item(item("zoom-peaks-out", "Decrease peaks display zoom"))
+                .separator()
+                .item(item("zoom-track", "Zoom view to selected track").enabled(s.selected.is_some())),
         )
         .submenu("Navigate", crate::navigate::ALL.iter().filter(|(id, _)| !id.starts_with("zoom-")).fold(PopupMenu::new(), |m, (id, title)| m.item(item(id, title))))
 }
@@ -293,6 +300,10 @@ fn item_menu(s: &State) -> PopupMenu {
         .item(item("item-duplicate", "Duplicate items").enabled(any))
         .item(item("item-duplicate-pooled", "Duplicate items, pooled").enabled(any))
         .item(item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" }).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
+        .item(item("item-render", "Render item to new take").enabled(audio && s.gluing.is_none()))
+        .separator()
+        .item(item("crossfade-editor", "Crossfade editor…").enabled(any))
+        .item(item("item-external-editor", "Open item in external editor").enabled(audio))
 }
 
 /// The Track menu, which is also a track's right click menu, as REAPER's: making and removing
@@ -745,6 +756,16 @@ pub enum Cmd {
     RenameItem,
     /// Open the selected item's properties.
     ItemProperties,
+    /// Open the crossfade editor on the selected item's crossfade, or its fades.
+    CrossfadeEditor,
+    /// Open the point editor on the first picked envelope point.
+    EnvelopePointEdit,
+    /// Open the selected item's audio in the external editor.
+    ItemExternalEditor,
+    /// Render the selected item to a new take, as REAPER's "Apply track/take FX to items".
+    ItemRender,
+    /// Pick the program audio items open in, or go back to the system's choice.
+    ExternalEditor(bool),
     /// Move the selected audio items' pitch by this many cents.
     ItemPitch(i32),
     ItemPitchReset,
@@ -1068,6 +1089,12 @@ impl Cmd {
             "explode" => Cmd::Explode,
             "item-rename" => Cmd::RenameItem,
             "item-properties" => Cmd::ItemProperties,
+            "crossfade-editor" => Cmd::CrossfadeEditor,
+            "envelope-point-edit" => Cmd::EnvelopePointEdit,
+            "item-external-editor" => Cmd::ItemExternalEditor,
+            "item-render" => Cmd::ItemRender,
+            "external-editor" => Cmd::ExternalEditor(true),
+            "external-editor-clear" => Cmd::ExternalEditor(false),
             "item-pitch-up" => Cmd::ItemPitch(100),
             "item-pitch-down" => Cmd::ItemPitch(-100),
             "item-pitch-up-cent" => Cmd::ItemPitch(1),
@@ -1179,6 +1206,10 @@ pub enum Ui {
     Reveal(daw_core::TrackId),
     /// Scroll the track list this many points down.
     ScrollDown(f32),
+    /// Open this item's audio in the external editor.
+    OpenExternal(crate::media::ItemRef),
+    /// Ask for the program to open audio items in.
+    PickExternalEditor,
 }
 
 /// The MIDI extras' commands that need the window: file dialogs, the clipboard and focus.
@@ -1696,6 +1727,21 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             Some(r) => s.open_item_props(r),
             None => s.notice = Some("Select an item to see its properties".into()),
         },
+        Cmd::CrossfadeEditor => s.open_crossfade_editor_selected(),
+        Cmd::EnvelopePointEdit => s.open_point_editor_picked(),
+        Cmd::ItemExternalEditor => match s.item.filter(|&r| s.item(r).is_some()) {
+            Some(r) => return Ran::Ui(Ui::OpenExternal(r)),
+            None => s.notice = Some("Select an audio item to open it in an external editor".into()),
+        },
+        Cmd::ItemRender => match s.item.filter(|&r| s.item(r).is_some()) {
+            Some(r) => s.render_item(r, crate::glue::RenderTo::Take),
+            None => s.notice = Some("Select an audio item to render it".into()),
+        },
+        Cmd::ExternalEditor(true) => return Ran::Ui(Ui::PickExternalEditor),
+        Cmd::ExternalEditor(false) => {
+            s.settings.external_editor = None;
+            s.save_settings();
+        }
         Cmd::ItemPitch(cents) => s.nudge_item_pitch(cents as f64 / 100.0),
         Cmd::ItemPitchReset => s.reset_item_pitch(),
         Cmd::RenameItem => {
@@ -1840,6 +1886,8 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::Midi(m) => super::midi_extras::finish(s, m, tx),
         Ui::RenderMatrix => s.open_render_matrix(tx),
         Ui::Reveal(id) => tx.scroll_into_view(format!("lane-{}", id.0)),
+        Ui::OpenExternal(r) => s.open_external(r, tx),
+        Ui::PickExternalEditor => s.pick_external_editor(tx),
         Ui::ScrollDown(by) => tx.scroll_to_y("rows", (s.lives.rows_y.get() + by).max(0.0)),
         Ui::PaletteFile => {
             if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {

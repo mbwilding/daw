@@ -339,7 +339,7 @@ pub fn mirror(old: &Item, new: &Item, other: &Item, lanes: Option<usize>) -> Ite
     macro_rules! same {
         ($($f:ident),*) => {$( if new.$f != old.$f { o.$f = new.$f.clone(); } )*};
     }
-    same!(fade_in, fade_out, fade_in_shape, fade_out_shape, gain_db, muted, color, timebase, rate, pitch, preserve_pitch, channels, looped);
+    same!(fade_in, fade_out, fade_in_shape, fade_out_shape, fade_in_curve, fade_out_curve, gain_db, muted, color, timebase, rate, pitch, preserve_pitch, channels, looped);
     if new.active_take != old.active_take && new.active_take < other.takes.len() {
         o.active_take = new.active_take;
     }

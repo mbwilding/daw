@@ -97,6 +97,11 @@ impl State {
         self.points.as_ref().filter(|p| p.item == self.item && p.track == self.selected)
     }
 
+    /// The lane points are picked on, and which.
+    pub fn picked_lane(&self) -> Option<(LaneId, &[usize])> {
+        self.picked().map(|p| (p.lane, &p.points[..]))
+    }
+
     /// The points picked on `lane`.
     pub fn picked_points(&self, lane: LaneId) -> &[usize] {
         self.picked().filter(|p| p.lane == lane).map_or(&[], |p| &p.points)
@@ -433,6 +438,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
                         s.points = None;
                         s.lane_set(lane, pts, Gesture::Step);
                     }
+                    Act::PointEditor if double => s.open_point_editor(lane, index),
                     _ if double => {}
                     Act::CopyFree => {
                         let mut pts = base;
@@ -485,6 +491,16 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
                     if let Some(p) = s.points.as_mut() {
                         p.marquee = Some(([d.x, d.y, d.x, d.y], true));
                     }
+                }
+                Act::MoveSegmentKeepEdges if lane != LaneId::Tempo => {
+                    let Some(i) = seg else { return };
+                    let mut pts = base;
+                    let (a, b) = (pts[i], pts[i + 1]);
+                    pts.insert(i + 2, b);
+                    pts.insert(i, a);
+                    s.pick_points(lane, vec![i + 1, i + 2]);
+                    s.curve_drag = Some(CurveDrag::new(lane, i + 1, vec![i + 1, i + 2], pts.clone(), spec, act));
+                    s.lane_set(lane, pts, Gesture::Begin);
                 }
                 Act::MoveSegment | Act::MoveSegmentKeepEdges | Act::MoveSegmentFine | Act::Curve => {
                     let Some(i) = seg else { return };
@@ -582,7 +598,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
                         hi = hi.min(pts[j].at - gap - pts[i].at);
                     }
                 }
-                let by = if group.iter().any(|&i| held(i)) { want.clamp(lo, hi.max(lo)) } else { 0.0 };
+                let by = if want != 0.0 && group.iter().any(|&i| held(i)) { want.clamp(lo, hi.max(lo)) } else { 0.0 };
                 for &i in &group {
                     let p = pts[i];
                     pts[i] = Point { at: if held(i) { p.at + by } else { p.at }, value: toggle(f.value(f.y(p.value) + dy)), ..p };
@@ -626,11 +642,12 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
     }
 }
 
-/// A point's shape and removing it, as REAPER's envelope point menu starts.
+/// A point's shape, editing and removing it, as REAPER's envelope point menu starts.
 pub fn shape_menu(current: Option<Point>, can_delete: bool, count: usize) -> PopupMenu {
     let shapes = Ease::ALL.into_iter().fold(PopupMenu::new(), |m, shape| m.item(PopupItem::new(format!("shape-{shape:?}"), shape.label()).checked(current.is_some_and(|p| p.shape == shape))));
     PopupMenu::new()
         .submenu_enabled("Point shape", shapes, current.is_some())
+        .item(PopupItem::new("edit-point", "Edit point…").enabled(can_delete || count > 0))
         .item(PopupItem::new("delete", if count > 1 { format!("Remove {count} points") } else { "Remove point".into() }).enabled(can_delete))
 }
 
@@ -680,7 +697,11 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
     tx.popup_menu(crate::keys::hint(&s.settings, menu), e.window(), move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         let mut pts = s.lane_points(lane).into_owned();
-        if picked == "delete" {
+        if picked == "edit-point" {
+            if let Some(&i) = shaped.first() {
+                s.open_point_editor(lane, i);
+            }
+        } else if picked == "delete" {
             let kept: Vec<Point> = pts.iter().enumerate().filter(|(i, _)| !removable.contains(i)).map(|(_, p)| *p).collect();
             s.points = None;
             s.lane_set(lane, kept, Gesture::Step);
@@ -1105,5 +1126,42 @@ mod tests {
         double_with(&mut rt, p, rune_ui::Mods::default(), &mut clock);
         let rest = rt.state.lane_spec(lane).rest.unwrap();
         assert_eq!(pts(&rt)[2].value, rest, "a double click resets it");
+    }
+
+    #[test]
+    fn shift_alt_moves_a_segment_keeping_its_edges_and_ctrl_double_click_edits_a_point() {
+        use crate::cursor::{double_with, drag_with, mods};
+        let mut s = State::new();
+        s.settings.show_master = true;
+        s.add_lane(None, daw_core::Target::Volume);
+        let lane = LaneId::Auto(None, 0);
+        s.lane_set(lane, vec![Point::new(1.0, -12.0), Point::new(3.0, -12.0), Point::new(5.0, -6.0)], Gesture::Step);
+        s.snap = false;
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 1.0;
+        let r = crate::cursor::rect(&rt, "auto-lane-master-0");
+        let f = |rt: &rune_ui::Runtime<State>| frame(&rt.state, lane, rt.state.lane_spec(lane), r[2], r[3]);
+        let at = |rt: &rune_ui::Runtime<State>, i: usize| {
+            let (f, p) = (f(rt), rt.state.lane_points(lane)[i]);
+            (r[0] + f.x(&rt.state.project.tempo, p.at), r[1] + f.y(p.value))
+        };
+        let pts = |rt: &rune_ui::Runtime<State>| rt.state.lane_points(lane).into_owned();
+        let mid = {
+            let (a, b) = (at(&rt, 0), at(&rt, 1));
+            ((a.0 + b.0) / 2.0, a.1)
+        };
+        let depth = rt.state.history.depth();
+        drag_with(&mut rt, mid, (0.0, -10.0), mods(false, true, true), &mut clock);
+        let now = pts(&rt);
+        assert_eq!(now.len(), 5, "the segment's ends stay where they were: {now:?}");
+        assert!(now[0] == Point::new(1.0, -12.0) && now[3] == Point::new(3.0, -12.0), "{now:?}");
+        assert!(now[1].at == 1.0 && now[2].at == 3.0 && now[1].value > -12.0 && now[1].value == now[2].value, "the copies inside move up: {now:?}");
+        assert_eq!(rt.state.history.depth(), depth + 1, "as one undo step");
+        let p = at(&rt, 4);
+        double_with(&mut rt, p, mods(true, false, false), &mut clock);
+        assert_eq!(rt.state.point_editor.as_ref().map(|e| e.index), Some(4), "Ctrl double click opens the point editor");
+        rt.update(|s, _| s.point_change(Gesture::Step, |p| p.value = -3.0));
+        rt.update(|s, _| s.point_editor_cancel());
+        assert_eq!(pts(&rt)[4].value, -6.0, "Cancel puts it back");
     }
 }
