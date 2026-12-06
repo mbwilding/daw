@@ -354,6 +354,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                 ),
             )
             .submenu("Project frame rate", frame_rate_menu(s))
+            .submenu("Project video", video_menu(s))
             .submenu("Default pan law", PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", s.project.pan_law).to_lowercase())))
             .item(item("master-io", "Master output levels…"))
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
@@ -434,6 +435,27 @@ fn frame_rate_menu(s: &State) -> PopupMenu {
     let now = s.project.frame_rate;
     let extra = (!daw_core::timecode::RATES.contains(&now)).then_some(now);
     PopupMenu::picker(daw_core::timecode::RATES.into_iter().chain(extra).map(|r| (format!("frame-rate-{}", r.key()), r.label())), &format!("frame-rate-{}", now.key()))
+}
+
+/// The project's video settings, as REAPER's Project Settings > Video: the preferred size
+/// (REAPER's sizes, and the project's own when it's another), which tracks cover which, and
+/// resizing to the preferred size.
+fn video_menu(s: &State) -> PopupMenu {
+    let v = s.project.video;
+    let key = |size: Option<(u32, u32)>| size.map_or("video-size-none".to_string(), |(w, h)| format!("video-size-{w}x{h}"));
+    let extra = v.size.filter(|&(w, h)| !daw_core::video::SIZES.iter().any(|s| (s.0, s.1) == (w, h)));
+    let sizes = std::iter::once((key(None), "None".to_string()))
+        .chain(daw_core::video::SIZES.iter().map(|&(w, h, name)| (key(Some((w, h))), format!("{w} × {h} ({name})"))))
+        .chain(extra.map(|(w, h)| (key(Some((w, h))), format!("{w} × {h}"))));
+    PopupMenu::new()
+        .submenu("Preferred video size", PopupMenu::picker(sizes, &key(v.size)))
+        .separator()
+        .item(item("video-covers-top", "Pictures on higher tracks cover lower tracks").checked(v.top_covers))
+        .item(item("video-covers-bottom", "Pictures on lower tracks cover higher tracks").checked(!v.top_covers))
+        .separator()
+        .item(item("video-resize-sources", "Always resize pictures to the preferred size").checked(v.resize_sources).enabled(v.size.is_some()))
+        .item(item("video-resize-output", "Always resize the output to the preferred size").checked(v.resize_output).enabled(v.size.is_some()))
+        .item(item("video-letterbox", "Keep the aspect ratio when resizing (letterbox)").checked(v.letterbox))
 }
 
 /// The units the transport's second clock can show, as REAPER's time units.
@@ -679,6 +701,13 @@ pub enum Cmd {
     FrameRate(daw_core::FrameRate),
     /// What the transport's second clock shows.
     ClockUnit(daw_core::timecode::TimeUnit),
+    /// The project's preferred video size, or none.
+    VideoSize(Option<(u32, u32)>),
+    /// Whether pictures on higher tracks cover lower ones, or the other way round.
+    VideoCovers(bool),
+    VideoResizeSources,
+    VideoResizeOutput,
+    VideoLetterbox,
     Explode,
     RenameItem,
     /// Open the selected item's properties.
@@ -976,6 +1005,16 @@ impl Cmd {
             r if r.starts_with("spacer") => Cmd::Spacer(crate::spacers::Spacers::parse(r)?),
             "project-rate-device" => Cmd::ProjectRate(None),
             f if f.starts_with("frame-rate-") => Cmd::FrameRate(daw_core::FrameRate::parse(&f[11..])?),
+            "video-size-none" => Cmd::VideoSize(None),
+            v if v.starts_with("video-size-") => {
+                let (w, h) = v[11..].split_once('x')?;
+                Cmd::VideoSize(Some((w.parse().ok()?, h.parse().ok()?)))
+            }
+            "video-covers-top" => Cmd::VideoCovers(true),
+            "video-covers-bottom" => Cmd::VideoCovers(false),
+            "video-resize-sources" => Cmd::VideoResizeSources,
+            "video-resize-output" => Cmd::VideoResizeOutput,
+            "video-letterbox" => Cmd::VideoLetterbox,
             c if c.starts_with("clock-") => Cmd::ClockUnit(daw_core::timecode::TimeUnit::parse(&c[6..])?),
             r if r.starts_with("project-rate-") => Cmd::ProjectRate(Some(r[13..].parse().ok().filter(|r| PROJECT_RATES.contains(r))?)),
             "explode" => Cmd::Explode,
@@ -1492,6 +1531,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.lives.place_playhead(&s.project, s.clock_shown(), s.cursor, s.bars);
         }
         Cmd::ClockUnit(unit) => s.set_clock_unit(unit),
+        Cmd::VideoSize(size) => s.edit("Preferred video size", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { size, ..s.project.video } }),
+        Cmd::VideoCovers(top_covers) => s.edit("Video item visibility", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { top_covers, ..s.project.video } }),
+        Cmd::VideoResizeSources => s.edit("Resize pictures to the preferred size", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { resize_sources: !s.project.video.resize_sources, ..s.project.video } }),
+        Cmd::VideoResizeOutput => s.edit("Resize the output to the preferred size", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { resize_output: !s.project.video.resize_output, ..s.project.video } }),
+        Cmd::VideoLetterbox => s.edit("Letterbox when resizing", Edit::ProjectVideo { video: daw_core::video::ProjectVideo { letterbox: !s.project.video.letterbox, ..s.project.video } }),
         Cmd::ItemLane(by) => {
             if let Some(r) = s.item {
                 s.move_item_lane(r, by);
@@ -1943,6 +1987,23 @@ mod tests {
         assert!(all(&s).iter().any(|(_, i)| i.id() == "macro:Custom action 1"), "it's in the menus, so the action list and MCP have it");
         run(&mut s, Cmd::parse("macro-remove:Custom action 1").unwrap());
         assert!(s.settings.macros.is_empty());
+    }
+
+    #[test]
+    fn project_video_settings_are_menu_commands_and_one_undo_step_each() {
+        let mut s = State::new();
+        assert!(all(&s).iter().any(|(_, i)| i.id() == "video-size-1280x720"), "in the menus, so the action list and MCP have it");
+        run(&mut s, Cmd::parse("video-size-1280x720").unwrap());
+        run(&mut s, Cmd::parse("video-resize-output").unwrap());
+        run(&mut s, Cmd::parse("video-covers-bottom").unwrap());
+        run(&mut s, Cmd::parse("video-letterbox").unwrap());
+        let want = daw_core::video::ProjectVideo { size: Some((1280, 720)), top_covers: false, resize_sources: false, resize_output: true, letterbox: false };
+        assert_eq!(s.project.video, want);
+        assert!(all(&s).iter().any(|(_, i)| i.id() == "video-size-1280x720"));
+        s.undo();
+        assert!(s.project.video.letterbox, "one undo step");
+        run(&mut s, Cmd::parse("video-size-none").unwrap());
+        assert_eq!(s.project.video.size, None);
     }
 
     #[test]

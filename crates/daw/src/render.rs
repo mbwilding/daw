@@ -29,7 +29,8 @@ pub fn run(project: &Path, out: &Path, rate: u32, format: Format) -> Result<(), 
     });
     eprintln!();
     if daw_ui::video::renders_video(out) {
-        daw_ui::video::render(&loaded, rate, &audio, out, 0.0, |_| {}).map_err(|e| format!("{}: {e}", out.display()))?;
+        let video = loaded.opened.as_ref().and_then(|o| o.render.as_ref()).map(|r| r.video).unwrap_or_default();
+        daw_ui::video::render(&loaded, &video, rate, &audio, out, 0.0, |_| {}).map_err(|e| format!("{}: {e}", out.display()))?;
     } else {
         write_wav(out, rate, &audio, format).map_err(|e| format!("{}: {e}", out.display()))?;
     }

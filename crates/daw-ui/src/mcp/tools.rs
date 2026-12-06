@@ -655,6 +655,11 @@ pub struct RenderArgs {
     path: PathBuf,
     #[serde(flatten)]
     spec: daw_core::render::RenderSpec,
+    /// Fill `video`'s size and frame rate from the picture at the edit cursor, the project's
+    /// preferred size and frame rate, or the largest picture and highest frame rate on the
+    /// timeline, as the render dialog's menu does.
+    #[serde(default)]
+    video_from: Option<crate::video::VideoFrom>,
     /// Wait for the render to finish before answering.
     #[serde(default)]
     wait: bool,
@@ -663,8 +668,12 @@ pub struct RenderArgs {
     queue: bool,
 }
 
-fn render(s: &mut State, a: RenderArgs, _: &mut Ctx) -> Result<Value, String> {
+fn render(s: &mut State, mut a: RenderArgs, _: &mut Ctx) -> Result<Value, String> {
     let started = std::time::Instant::now();
+    if let Some(from) = a.video_from {
+        let (size, fps) = crate::video::video_from(&s.project, s.cursor, from).ok_or("no picture to take the video size from")?;
+        a.spec.video.take(size, fps);
+    }
     if a.queue {
         let files = s.queue_render(a.spec, a.path)?;
         return Ok(json!({ "files": files, "queued": s.render_queue.len() }));

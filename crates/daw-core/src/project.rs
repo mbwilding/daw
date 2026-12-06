@@ -2025,6 +2025,10 @@ pub struct Project {
     /// The video frame rate timecode and frame counts use, as REAPER's project frame rate.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub frame_rate: crate::FrameRate,
+    /// The preferred video size and how pictures are resized to it, as REAPER's project
+    /// video settings.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub video: crate::video::ProjectVideo,
     /// The region render matrix's entire project row: what renders across the whole project
     /// when the matrix renders all regions.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
@@ -2086,6 +2090,7 @@ impl Default for Project {
             auto_crossfade: true,
             preserve_pitch: true,
             frame_rate: Default::default(),
+            video: Default::default(),
             whole_matrix: RenderRow::default(),
             ripple: Default::default(),
             opened: None,
@@ -2244,7 +2249,7 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, frame_rate, whole_matrix, ripple, opened: _ } = self;
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, frame_rate, video, whole_matrix, ripple, opened: _ } = self;
         Project {
             name: name.clone(),
             tempo: tempo.clone(),
@@ -2272,6 +2277,7 @@ impl Project {
             auto_crossfade: *auto_crossfade,
             preserve_pitch: *preserve_pitch,
             frame_rate: *frame_rate,
+            video: *video,
             whole_matrix: whole_matrix.clone(),
             ripple: *ripple,
             opened: None,
@@ -2362,16 +2368,12 @@ impl Project {
     }
 
     /// The picture showing at `secs`: an image, or a video file (by `is_video`), of the highest
-    /// audible track with an unmuted item there, and how far into the file. Like Reaper, higher
-    /// tracks cover lower ones.
+    /// audible track with an unmuted item there, and how far into the file. Like REAPER, higher
+    /// tracks cover lower ones, or the other way round when the project's video settings say.
     pub fn picture_at(&self, secs: f64, is_video: impl Fn(&std::path::Path) -> bool) -> Option<(&std::path::Path, f64)> {
         let audible = crate::mix::audible_all(&self.routing());
-        self.tracks.iter().zip(audible).filter(|(_, a)| *a).find_map(|(t, _)| {
-            t.items.iter().rev().filter(|i| t.plays(i) && secs >= i.position && secs < i.end()).find_map(|i| match i.image_path() {
-                Some(p) => Some((p, 0.0)),
-                None => i.audio_path().filter(|p| is_video(p)).map(|p| (p, i.warp().map_or(i.time_to_take(secs), |w| w.source_at(i.time_to_take(secs))))),
-            })
-        })
+        let mut tracks = self.tracks.iter().zip(audible).filter(|(_, a)| *a).map(|(t, _)| t);
+        if self.video.top_covers { tracks.find_map(|t| picture_on(t, secs, &is_video)) } else { tracks.rev().find_map(|t| picture_on(t, secs, &is_video)) }
     }
 
     /// Every picture file on the timeline: images, and videos by `is_video`.
@@ -2386,6 +2388,14 @@ impl Project {
         let impulses = self.tracks.iter().flat_map(|t| &t.fx).chain(&self.master.fx).filter_map(|f| f.impulse.as_deref());
         self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen).chain(impulses)
     }
+}
+
+/// The picture `t` shows at `secs`, from its latest item there that plays.
+fn picture_on<'a>(t: &'a Track, secs: f64, is_video: &impl Fn(&std::path::Path) -> bool) -> Option<(&'a std::path::Path, f64)> {
+    t.items.iter().rev().filter(|i| t.plays(i) && secs >= i.position && secs < i.end()).find_map(|i| match i.image_path() {
+        Some(p) => Some((p, 0.0)),
+        None => i.audio_path().filter(|p| is_video(p)).map(|p| (p, i.warp().map_or(i.time_to_take(secs), |w| w.source_at(i.time_to_take(secs))))),
+    })
 }
 
 /// The folders `id` is inside, innermost first, found through `track`. A missing folder is the

@@ -195,6 +195,29 @@ mod tests {
     }
 
     #[test]
+    fn video_renders_take_their_size_and_rate_over_mcp_and_the_project_video_settings_are_an_edit() {
+        let dir = std::env::temp_dir().join(format!("daw-mcp-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("still.bmp");
+        crate::demo::bmp(&image, 96, 72, |_, _| [20, 200, 40]).unwrap();
+        let mut s = State::new();
+        s.add_media(std::slice::from_ref(&image), None, 0.0);
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Small"), "format": "mkv", "tail": 0.0, "video": { "width": 64, "height": 0, "fps": 12.5, "keep_aspect": false }, "wait": true }));
+        assert!(!err, "{text}");
+        let f = daw_media::Frames::open(&dir.join("Small.mkv")).unwrap();
+        assert_eq!((f.info.width, f.info.height, f.info.fps), (64, 36, daw_media::video::Rational(25, 2)), "a 0 height comes from the width at 16:9");
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Timeline"), "format": "mp4", "tail": 0.0, "video": { "fps": 10.0 }, "video_from": "timeline", "wait": true }));
+        assert!(!err, "{text}");
+        let f = daw_media::Frames::open(&dir.join("Timeline.mp4")).unwrap();
+        assert_eq!((f.info.width, f.info.height, f.info.fps), (96, 72, daw_media::video::Rational(10, 1)), "the image's size, the frame rate as asked");
+        let (err, text) = call(&mut s, "edit", json!({ "edit": { "ProjectVideo": { "video": { "size": [1280, 720], "resize_output": true } } } }));
+        assert!(!err, "{text}");
+        assert_eq!(s.project.video, daw_core::video::ProjectVideo { size: Some((1280, 720)), resize_output: true, ..Default::default() });
+        assert!(call(&mut s, "edit", json!({ "edit": { "ProjectVideo": { "video": { "size": [0, 720] } } } })).0, "a side of 0 is refused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn items_picked_over_mcp_glue_with_a_command() {
         let mut s = State::new();
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);

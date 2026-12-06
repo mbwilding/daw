@@ -201,6 +201,10 @@ pub enum Edit {
     /// second, with `pulldown` "drop" for drop frame or "non_drop" for non drop at 1000/1001
     /// (29.97DF, 29.97ND, 23.976).
     FrameRate { rate: crate::FrameRate },
+    /// The project's video settings, as REAPER's: the preferred video size (width and
+    /// height, none unset), whether higher tracks' pictures cover lower ones, and whether
+    /// pictures and the output are resized to the preferred size, letterboxed or stretched.
+    ProjectVideo { video: crate::video::ProjectVideo },
     /// The region render matrix's entire project row: what it renders across the whole
     /// project, and the channels any of them is forced to.
     WholeMatrix { row: crate::project::RenderRow },
@@ -305,7 +309,7 @@ impl Edit {
             | Edit::AutoCrossfade { .. }
             | Edit::GroupItems { .. } => Scope::Shared,
             Edit::MasterShowAutomation { .. } | Edit::Ripple { .. } => Scope::Personal,
-            Edit::PreservePitch { .. } | Edit::FrameRate { .. } | Edit::WholeMatrix { .. } | Edit::Spacer { .. } => Scope::Shared,
+            Edit::PreservePitch { .. } | Edit::FrameRate { .. } | Edit::ProjectVideo { .. } | Edit::WholeMatrix { .. } | Edit::Spacer { .. } => Scope::Shared,
             Edit::Batch(steps) => {
                 let rank = |s: &Scope| match s {
                     Scope::Machine => 0,
@@ -1015,6 +1019,12 @@ impl Edit {
                     return Err(EditError::Invalid(format!("the frame rate must be from 1 to {} frames a second", crate::FrameRate::MAX)));
                 }
                 Edit::FrameRate { rate: std::mem::replace(&mut p.frame_rate, rate) }
+            }
+            Edit::ProjectVideo { video } => {
+                if video.size.is_some_and(|(w, h)| !(1..=crate::video::MAX_SIDE).contains(&w) || !(1..=crate::video::MAX_SIDE).contains(&h)) {
+                    return Err(EditError::Invalid(format!("the preferred video size must be from 1 to {} pixels a side", crate::video::MAX_SIDE)));
+                }
+                Edit::ProjectVideo { video: std::mem::replace(&mut p.video, video) }
             }
             Edit::WholeMatrix { mut row } => {
                 row.render.sort();

@@ -116,6 +116,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
         "MARKER" => marker(v, &cx, &mut p, &mut open),
         "MASTERHWOUT" => master_outs.extend(hw_out(v)),
+        "VIDEO_CONFIG" => p.video = crate::video::ProjectVideo::from_rpp(int(v, 1).unwrap_or(0), int(v, 2).unwrap_or(0), int(v, 3).unwrap_or(0x10100)),
         "TIMEMODE" if v.len() > 4 => p.frame_rate = crate::FrameRate::from_rpp(int(v, 4).unwrap_or(30), int(v, 5).unwrap_or(0)),
         "AUTOXFADE" => p.auto_crossfade = int(v, 1).unwrap_or(1) & 1 != 0,
         "PLAYRATE" => {
@@ -1116,6 +1117,9 @@ fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u
     if let Some((format, bitrate, cues)) = cfg.as_deref().and_then(render_format) {
         (spec.format, spec.bitrate, spec.cues) = (format, bitrate, cues);
     }
+    if let Some(video) = cfg.as_deref().and_then(render_video) {
+        spec.video = video;
+    }
     spec.secondary = cfg2.as_deref().and_then(render_format).map(|(format, bitrate, _)| crate::render::Secondary { format, bitrate });
     if let Some((k, cap)) = r.speed {
         spec.speed = crate::render::RenderSpeed::from_rpp(k, cap);
@@ -1168,9 +1172,34 @@ fn render_format(c: &[u8]) -> Option<(crate::render::RenderFormat, Option<u32>, 
             (RenderFormat::Ogg, rate, false)
         }
         _ if c.starts_with(b"SggO") => (RenderFormat::Opus, c.get(4..8).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|k| k.is_finite()).map(|k| k.round() as u32).and_then(kbps), false),
-        _ if c.starts_with(b"PMFF") || c.starts_with(b"FFMP") => (RenderFormat::Mp4, None, false),
+        _ if c.starts_with(b"PMFF") || c.starts_with(b"FFMP") => {
+            let format = match field(0) {
+                Some(4) => RenderFormat::Mkv,
+                Some(8) => RenderFormat::Mov,
+                _ => RenderFormat::Mp4,
+            };
+            (format, None, false)
+        }
+        _ if c.starts_with(b"XAVF") || c.starts_with(b"FVAX") => (if field(0) == Some(2) { RenderFormat::Mov } else { RenderFormat::Mp4 }, None, false),
+        _ if c.starts_with(b" FMW") && matches!(field(0), Some(0 | 2)) => (RenderFormat::Mp4, None, false),
         _ => return None,
     })
+}
+
+/// The video settings of a video `RENDER_CFG`: FFmpeg's (`PMFF`: container, video codec, video
+/// kbps, audio codec, audio kbps, width, height, the frame rate as a float, keep source aspect
+/// ratio), macOS's (`FVAX`) and Windows Media's (` FMW`) alike, as REAPER 7.86 saves them. The
+/// container is 0 AVI, 3 the old QT/MOV/MP4, 4 MKV, 6 WebM, 7 MP4 and 8 MOV. A video kbps is
+/// kept from macOS and Windows Media, which encode H.264 at one; FFmpeg H.264 takes a quality.
+fn render_video(c: &[u8]) -> Option<crate::video::VideoSpec> {
+    if !(c.starts_with(b"PMFF") || c.starts_with(b"FFMP") || c.starts_with(b"XAVF") || c.starts_with(b"FVAX") || c.starts_with(b" FMW")) {
+        return None;
+    }
+    let field = |k: usize| u32_at(c, 4 + 4 * k);
+    let fps = c.get(32..36).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).filter(|f| crate::video::FPS_RANGE.contains(f))?;
+    let side = |v: Option<u32>| v.filter(|v| *v <= crate::video::MAX_SIDE);
+    let kbps = field(2).filter(|k| !(c.starts_with(b"PMFF") || c.starts_with(b"FFMP")) && (16..=1_000_000).contains(k));
+    Some(crate::video::VideoSpec { width: side(field(5))?, height: side(field(6))?, fps: (fps * 1000.0).round() / 1000.0, keep_aspect: field(8).is_none_or(|k| k & 1 != 0), kbps })
 }
 
 /// Render tags from a `RENDER_METADATA` block: a `TAG` line for each, its scheme and field
@@ -2703,6 +2732,41 @@ mod tests {
         assert_eq!((r.speed, r.resample), (RenderSpeed::Idle1x, Resample::Sinc192));
         assert_eq!((r.trim_start.map(f32::round), r.trim_end.map(f32::round), r.pad_start, r.pad_end), (Some(-60.0), Some(-40.0), 0.25, 0.5));
         assert_eq!(r.secondary, Some(Secondary { format: RenderFormat::Wav16, bitrate: None }));
+    }
+
+    #[test]
+    fn video_settings_come_in_as_reaper_7_86_saves_them() {
+        use crate::render::RenderFormat;
+        use crate::video::{ProjectVideo, VideoSpec};
+        let video = |cfg: &str, config: &str| {
+            let p = project(&format!("RENDER_FMT 0 2 48000\nVIDEO_CONFIG {config}\n<RENDER_CFG\n{cfg}\n>"));
+            let r = p.opened.as_ref().and_then(|o| o.render.clone()).unwrap();
+            (r.format, r.video, p.video)
+        };
+        let default = "UE1GRgAAAAACAAAAAAgAAAMAAACAAAAAgAcAADgEAAAAAPBBAQAAAF8AAAAAAA==";
+        assert_eq!(video(default, "0 0 65792"), (RenderFormat::Mp4, VideoSpec::default(), ProjectVideo::default()), "the FFmpeg defaults: 1920 x 1080 at 30, keeping the aspect ratio");
+        let cfg = |container: u32, w: u32, h: u32, fps: f32, keep: u32| {
+            let mut b = b"PMFF".to_vec();
+            for v in [container, 4, 2048, 2, 128, w, h, fps.to_bits(), keep, 95] {
+                b.extend(v.to_le_bytes());
+            }
+            b.extend([0, 0]);
+            b64(&b)
+        };
+        let (format, v, _) = video(&cfg(4, 1280, 720, 25.0, 1), "0 0 65792");
+        assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect, v.kbps), (RenderFormat::Mkv, 1280, 720, 25.0, true, None), "MKV, and no kbps from FFmpeg");
+        let (format, v, _) = video(&cfg(8, 640, 0, 29.97, 0), "0 0 65792");
+        assert_eq!((format, v.width, v.height, v.fps, v.keep_aspect), (RenderFormat::Mov, 640, 0, 29.97, false), "MOV, stretching, a 0 height kept for the render to fill in");
+        assert_eq!(v.size(), (640, 360));
+        assert_eq!(video(&cfg(7, 320, 240, 60.0, 1), "0 0 65792").0, RenderFormat::Mp4);
+        let wmf = "IEZNVwAAAAAAAAAAAAgAAAAAAACAAAAAgAcAADgEAAAAAPBBAQAAAF8AAAAAAA==";
+        let (format, v, _) = video(wmf, "0 0 65792");
+        assert_eq!((format, v.kbps), (RenderFormat::Mp4, Some(2048)), "Windows Media encodes at its kbps");
+        let (_, _, pv) = video(default, "800 600 69888");
+        assert_eq!(pv, ProjectVideo { size: Some((800, 600)), letterbox: false, ..Default::default() });
+        let (_, _, pv) = video(default, "1280 720 66816");
+        assert_eq!((pv.size, pv.resize_output, pv.resize_sources), (Some((1280, 720)), true, false));
+        assert!(!video(default, "0 0 65536").2.top_covers);
     }
 
     #[test]
