@@ -4,9 +4,6 @@
 use daw_host::{Event, Format, Transport};
 use std::path::PathBuf;
 
-#[global_allocator]
-static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
-
 const EFFECT: &str = "desc:Test Gain\n\
     //author: Tester\n\
     slider1:0<-60,12,0.1>Gain (dB)\n\

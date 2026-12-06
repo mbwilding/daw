@@ -8,9 +8,6 @@ use std::sync::Arc;
 
 const RATE: u32 = 48_000;
 
-#[global_allocator]
-static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
-
 fn sine(name: &str, freq: f32, amp: f32) -> Arc<Clip> {
     let wave: Vec<f32> = (0..RATE as usize * 3).map(|i| amp * (i as f32 * freq * std::f32::consts::TAU / RATE as f32).sin()).collect();
     Arc::new(Clip::from_planes(name, RATE, [wave.clone(), wave]))

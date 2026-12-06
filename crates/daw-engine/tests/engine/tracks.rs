@@ -7,9 +7,6 @@ use std::sync::Arc;
 const RATE: u32 = 48_000;
 const MANY: usize = 3000;
 
-#[global_allocator]
-static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
-
 fn tone() -> Arc<Clip> {
     let wave: Vec<f32> = (0..RATE as usize).map(|i| 0.25 * (i as f32 * 220.0 * std::f32::consts::TAU / RATE as f32).sin()).collect();
     Arc::new(Clip::from_planes("tone.wav", RATE, [wave.clone(), wave]))

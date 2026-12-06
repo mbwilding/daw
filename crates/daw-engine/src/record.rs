@@ -498,7 +498,9 @@ mod tests {
     use super::*;
 
     fn writer(looping: Option<(i64, i64)>) -> (Writer, Live, PathBuf) {
-        let dir = std::env::temp_dir().join("daw-live-tests").join(format!("{}-{}", std::process::id(), looping.is_some()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join("daw-live-tests").join(format!("{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let target = RecordTarget { track: TrackId(7), left: 0, right: Some(1), dir: dir.clone(), name: "Vox".into() };
         let live = Live::default();

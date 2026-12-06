@@ -7,9 +7,6 @@ use daw_media::Clip;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[global_allocator]
-static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
-
 /// The test plugin built and copied in as a CLAP, once for every test in the run.
 fn installed() -> PathBuf {
     static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -287,7 +284,7 @@ fn a_track_plays_a_plugins_second_output_pair() {
 /// This test program, run as a plugin's own process.
 fn child() -> std::process::Command {
     let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-    c.args(["plugin_process", "--exact", "--nocapture", "--test-threads", "1"]).env("DAW_PLUGIN_PROCESS", "1");
+    c.args(["plugins::plugin_process", "--exact", "--nocapture", "--test-threads", "1"]).env("DAW_PLUGIN_PROCESS", "1");
     c
 }
 

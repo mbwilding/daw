@@ -7,9 +7,6 @@ use std::sync::Mutex;
 
 static BUILD: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-#[global_allocator]
-static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
-
 /// Run a block as the engine does: the host's side mustn't allocate.
 fn guarded<R>(f: impl FnOnce() -> R) -> R {
     assert_no_alloc::assert_no_alloc(f)
@@ -182,7 +179,7 @@ fn wide_buses_reach_a_plugin_in_its_own_process() {
 /// This test program, run as a plugin's own process.
 fn child() -> std::process::Command {
     let mut c = std::process::Command::new(std::env::current_exe().unwrap());
-    c.args(["plugin_process", "--exact", "--nocapture", "--test-threads", "1"]).env("DAW_PLUGIN_PROCESS", "1");
+    c.args(["formats::plugin_process", "--exact", "--nocapture", "--test-threads", "1"]).env("DAW_PLUGIN_PROCESS", "1");
     c
 }
 

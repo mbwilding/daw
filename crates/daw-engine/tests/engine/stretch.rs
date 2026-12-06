@@ -10,9 +10,6 @@ use std::sync::Arc;
 const RATE: u32 = 48_000;
 const R: f64 = RATE as f64;
 
-#[global_allocator]
-static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
-
 fn chord(secs: f64) -> Arc<Clip> {
     let n = (secs * R) as usize;
     let wave = |hz: &[f64]| -> Vec<f32> { (0..n).map(|i| hz.iter().map(|f| (i as f64 * std::f64::consts::TAU * f / R).sin()).sum::<f64>() as f32 * 0.2).collect() };
