@@ -344,8 +344,10 @@ pub struct State {
     pub transient_dialog: bool,
     /// The dynamic split dialog is open.
     pub split_dialog: bool,
-    /// The item loop defaults dialog is open.
-    pub loop_defaults_dialog: bool,
+    /// Preferences or Project settings, while open.
+    pub prefs: Option<views::prefs::Prefs>,
+    /// The page each of those windows was last left at.
+    pub prefs_page: [usize; 2],
     /// The item properties window, while open.
     pub item_props: Option<views::itemprops::ItemProps>,
     /// The routing window, open for a track or the master with `None`.
@@ -707,7 +709,8 @@ impl State {
             metronome_open: false,
             transient_dialog: false,
             split_dialog: false,
-            loop_defaults_dialog: false,
+            prefs: None,
+            prefs_page: [0; 2],
             item_props: None,
             io_window: None,
             about: None,
@@ -1996,7 +1999,7 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
     (to.generation, to.pos, to.playing, to.master, to.load, to.previewing, to.misses) = (*generation, *pos, *playing, *master, *load, *previewing, *misses);
 }
 
-/// Space plays and stops, and Enter pauses, wherever focus is, ahead of a focused button that would otherwise
+/// Space plays and stops, and Enter pauses or presses the open dialog's default button, wherever focus is, ahead of a focused button that would otherwise
 /// take it as a press. Text fields keep it for typing. Tab runs its binding, moving to the next
 /// transient as REAPER's does, except in a dialog, where it walks the dialog's controls.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -2017,6 +2020,9 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if tx.text_focused() || s.actions.is_some() || s.custom.is_some() {
         return false;
+    }
+    if e.key == Key::Enter && e.mods == rune_ui::Mods::default() && s.dialog_open() {
+        return !tx.key_repeat() && s.dialog_enter();
     }
     let found = crate::keys::find(&s.settings, e, tx);
     let id = match found.as_deref() {

@@ -75,10 +75,10 @@ pub fn settings_view(s: &State) -> El {
         .child(col().gap(8.0).child(label("Sound")).child(sound).child(text(chosen(s)).font(SMALL).color(GHOST()).wrap().max_w(404.0)))
         .child(zero)
         .child(text("Stretch markers at transients, Tab and Shift+Tab and dynamic split use these. Higher sensitivity finds softer hits; hits quieter than the threshold are left out.").font(SMALL).color(GHOST()).wrap().max_w(404.0))
-        .child(kit::dialog_actions([
-            kit::text_button("transient-reset", "Reset", None).on_press(|s: &mut State| s.set_transient_settings(Transients::default())),
-            kit::text_button("transient-close", "Close", Some(CYAN())).on_press(|s: &mut State| s.transient_dialog = false),
-        ]));
+        .child(kit::dialog_footer(
+            [kit::text_button("transient-reset", "Reset", None).on_press(|s: &mut State| s.set_transient_settings(Transients::default()))],
+            [kit::text_button("transient-close", "Close", Some(CYAN())).on_press(|s: &mut State| s.transient_dialog = false)],
+        ));
     kit::scrim("transient-scrim", card, |s: &mut State| s.transient_dialog = false)
 }
 
@@ -121,13 +121,15 @@ pub fn split_view(s: &State) -> El {
         )
         .child(col().gap(8.0).child(label("Gate")).child(gate))
         .child(row().gap(10.0).child(ms("split-length", "Least length", d.min_length_ms, z.min_length_ms, |d, v| d.min_length_ms = v)).child(ms("split-fade", "Fades", d.fade_ms, z.fade_ms, |d, v| d.fade_ms = v)))
-        .child(kit::dialog_actions([
-            kit::text_button("split-transient-settings", "Transient settings…", None).on_press(|s: &mut State| {
+        .child(kit::dialog_footer(
+            [kit::text_button("split-transient-settings", "Transient settings…", None).on_press(|s: &mut State| {
                 s.split_dialog = false;
                 s.transient_dialog = true;
-            }),
-            kit::text_button("split-close", "Close", None).on_press(|s: &mut State| s.split_dialog = false),
-            kit::text_button("split-run", if s.transients.busy() { "Finding transients…" } else { "Split" }, Some(CYAN())).on_press(|s: &mut State| s.run_dynamic_split()),
-        ]));
+            })],
+            [
+                kit::cancel("split-close", |s: &mut State| s.split_dialog = false),
+                kit::text_button("split-run", if s.transients.busy() { "Finding transients…" } else { "Split" }, Some(CYAN())).on_press(|s: &mut State| s.run_dynamic_split()),
+            ],
+        ));
     kit::scrim("split-scrim", card, |s: &mut State| s.split_dialog = false)
 }

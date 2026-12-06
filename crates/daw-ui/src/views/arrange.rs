@@ -212,12 +212,7 @@ fn marker_flag(s: &State, index: usize) -> El {
             }
         })
         .on_secondary_press(move |s: &mut State, at, tx| {
-            let menu = PopupMenu::new()
-                .item(PopupItem::new("go", "Go to marker"))
-                .separator()
-                .submenu("Marker timebase", super::menus::anchor_menu(s, "marker", s.project.marker_timebase))
-                .separator()
-                .item(PopupItem::new("delete", "Delete marker"));
+            let menu = marker_menu(s);
             tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| match picked {
                 Some("go") => s.goto_marker(index),
                 Some("delete") => s.delete_marker(index),
@@ -225,6 +220,33 @@ fn marker_flag(s: &State, index: usize) -> El {
                 None => {}
             });
         })
+}
+
+/// A marker's right click menu, as REAPER's: going to it and removing it, then what keeps its time.
+pub fn marker_menu(s: &State) -> PopupMenu {
+    PopupMenu::new()
+        .item(PopupItem::new("go", "Go to marker"))
+        .item(PopupItem::new("delete", "Remove marker"))
+        .separator()
+        .submenu("Marker timebase", super::menus::anchor_menu(s, "marker", s.project.marker_timebase))
+}
+
+/// The ruler's right click menu, as REAPER's: the loop points, the time selection, then
+/// inserting markers and regions.
+pub fn ruler_menu(s: &State) -> PopupMenu {
+    let has = s.project.has_loop();
+    let range = s.selection.is_some_and(|(a, b)| b > a);
+    PopupMenu::new()
+        .item(PopupItem::new("loop", "Repeat").checked(s.project.looping))
+        .item(PopupItem::new("clear", "Remove loop points").enabled(has))
+        .item(PopupItem::new("select", "Set time selection to loop points").enabled(has))
+        .item(PopupItem::new("loop-to-selection", "Set loop points to time selection").enabled(range))
+        .item(PopupItem::new("clear-selection", "Remove time selection").enabled(s.selection.is_some()))
+        .separator()
+        .item(PopupItem::new("add-marker", "Insert marker"))
+        .item(PopupItem::new("add-region", "Insert region from time selection").enabled(range || has))
+        .separator()
+        .submenu("Secondary time unit", super::menus::clock_menu(s))
 }
 
 /// The time selection's left and right edges in lane points, clipped to the lane.
@@ -338,17 +360,11 @@ fn ruler(s: &State, lane: f32) -> El {
     }
     r.on_drag(|s: &mut State, d: &mut Drag, _| ruler_drag(s, d))
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
-            let has = s.project.has_loop();
-            let menu = PopupMenu::new()
-                .item(PopupItem::new("loop", "Repeat").checked(s.project.looping))
-                .separator()
-                .item(PopupItem::new("clear", "Remove loop points").enabled(has))
-                .item(PopupItem::new("select", "Select loop").enabled(has));
-            tx.popup_menu(crate::keys::hint(&s.settings, menu), at, |s: &mut State, picked, _| match picked {
-                Some("loop") => s.toggle_loop(),
+            tx.popup_menu(crate::keys::hint(&s.settings, ruler_menu(s)), at, |s: &mut State, picked, tx| match picked {
                 Some("clear") => s.set_loop(None),
                 Some("select") => s.selection = Some(s.project.loop_range),
-                _ => {}
+                Some(id) => super::menus::pick(s, id, tx),
+                None => {}
             });
         })
         .on_wheel(|s: &mut State, e: WheelEvent, tx: &mut Tx| wheel(s, e, tx, true))
@@ -369,18 +385,23 @@ pub enum LoopDrag {
     Move { range: (f64, f64) },
 }
 
-fn region_menu(s: &mut State, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) {
-    let Some(g) = s.project.regions.get(k).cloned() else { return };
-    let menu = PopupMenu::new()
-        .item(PopupItem::new("name", g.name.clone()).enabled(false))
+/// A region's right click menu, as REAPER's: its time as the selection or the loop, rendering
+/// it and removing it, then what keeps its time.
+pub fn region_context_menu(s: &State, name: &str) -> PopupMenu {
+    PopupMenu::new()
+        .item(PopupItem::new("name", name).enabled(false))
         .separator()
-        .item(PopupItem::new("select", "Select its time"))
-        .item(PopupItem::new("loop", "Loop it"))
-        .item(PopupItem::new("render", "Render it…"))
+        .item(PopupItem::new("select", "Set time selection to region"))
+        .item(PopupItem::new("loop", "Set loop points to region"))
+        .item(PopupItem::new("render", "Render region…"))
+        .item(PopupItem::new("remove", "Remove region"))
         .separator()
         .submenu("Region timebase", super::menus::anchor_menu(s, "region", s.project.region_timebase))
-        .separator()
-        .item(PopupItem::new("remove", "Remove region"));
+}
+
+fn region_menu(s: &mut State, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let Some(g) = s.project.regions.get(k).cloned() else { return };
+    let menu = region_context_menu(s, &g.name);
     tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, tx| match picked {
         Some("select") => s.selection = Some((g.start, g.end)),
         Some("loop") => s.set_loop(Some((g.start, g.end))),
@@ -1350,7 +1371,7 @@ fn stretch_rates(s: &State, item: &Item, w: f32) -> Vec<El> {
 
 /// The item's stretch markers, as Reaper draws them: a line through the waveform with a tab at
 /// its top, red or blue for the stretches beside it. Drag the line to move it and the top to
-/// change the rate before it, each as Options > Mouse modifiers sets for the keys held;
+/// change the rate before it, each as Preferences > Mouse modifiers sets for the keys held;
 /// Alt+click removes one and a double click plays the stretch before it at the source's speed
 /// again. Markers closer than a tab's width to the last one shown wait for a closer zoom.
 fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc<[TrackId]>) -> Vec<El> {
@@ -1605,8 +1626,6 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .item(PopupItem::new("stretch-transients", "Add stretch markers at transients").enabled(audio))
         .item(PopupItem::new("stretch-quantise", "Quantise stretch markers to grid").enabled(markers))
         .item(PopupItem::new("stretch-clear", "Remove stretch markers").enabled(markers))
-        .item(PopupItem::new("dynamic-split", "Dynamic split items…").enabled(audio))
-        .item(PopupItem::new("transient-settings", "Transient detection settings…"))
         .separator()
         .submenu(format!("Rate ({}×)", item.rate), rates)
         .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)
@@ -1614,41 +1633,65 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .item(PopupItem::new("stretch-preserve", "Preserve pitch when the rate changes").checked(item.preserve_pitch).enabled(audio))
 }
 
+/// An item's right click menu, in REAPER's order: its settings and properties, takes, colour,
+/// processing and stretch markers, then duplicating and gluing, then splitting and removing.
+pub fn item_context_menu(s: &State, r: ItemRef, item: &Item) -> PopupMenu {
+    let audio = item.audio_path().is_some();
+    let current = item.color.map_or("track".to_string(), |c| c.0.to_string());
+    let colours = PopupMenu::picker(std::iter::once(("track".to_string(), "Track colour".to_string())).chain(daw_core::PALETTE.iter().zip(COLOUR_NAMES).map(|(c, n)| (c.0.to_string(), n.to_string()))), &current);
+    let browsed = s.browser.selected.as_ref().filter(|p| daw_media::is_audio(p));
+    let takes = item
+        .takes
+        .iter()
+        .enumerate()
+        .fold(PopupMenu::new(), |m, (k, t)| m.item(PopupItem::new(format!("take-{k}"), format!("{} {}", k + 1, t.name)).checked(k == item.active_take)))
+        .separator()
+        .item(PopupItem::new("add-take", browsed.and_then(|p| p.file_name()).map_or("Add take from the browser".to_string(), |n| format!("Add {} as a take", n.to_string_lossy()))).enabled(browsed.is_some()))
+        .item(PopupItem::new("delete-take", "Delete active take").enabled(item.takes.len() > 1))
+        .separator()
+        .submenu_enabled("Take envelopes", super::menus::take_envelopes_menu(Some(item)), audio)
+        .item(PopupItem::new("item-take-fx", format!("Take FX… ({})", item.take().map_or(0, |t| t.fx.len()))));
+    let settings = PopupMenu::new()
+        .item(PopupItem::new("mute", "Mute").checked(item.muted))
+        .item(PopupItem::new("loop-source", "Loop item source").checked(item.looped).enabled(audio || item.notes().is_some() || item.click_source().is_some()))
+        .item(PopupItem::new("item-lock", "Lock item").checked(item.locked))
+        .separator()
+        .item(PopupItem::new("loop-section", "Loop section of item source").checked(item.section().is_some()).enabled(audio))
+        .item(PopupItem::new("stretch-preserve", "Preserve pitch when changing play rate").checked(item.preserve_pitch).enabled(audio))
+        .item(PopupItem::new("item-reverse", "Reverse item").checked(item.reversed.is_some()).enabled(audio))
+        .separator()
+        .submenu_enabled(format!("Channels ({})", item.channels.label()), PopupMenu::picker(daw_core::ChannelMode::for_source(s.source_channels(r)).map(|m| (format!("channels-{m:?}"), m.label())), &format!("channels-{:?}", item.channels)), audio)
+        .submenu("Item timebase", super::menus::item_timebase_menu(s));
+    let processing = PopupMenu::new()
+        .item(PopupItem::new("dynamic-split", "Dynamic split items…").enabled(audio))
+        .item(PopupItem::new("transient-settings", "Transient detection settings…"))
+        .separator()
+        .item(PopupItem::new("explode", "Explode multichannel audio to new one-channel items").enabled(s.source_channels(r) > 1));
+    PopupMenu::new()
+        .submenu("Item settings", settings)
+        .item(PopupItem::new("item-properties", "Item properties…"))
+        .item(PopupItem::new("rename", "Rename item…"))
+        .item(PopupItem::new("edit-inline", "Edit MIDI notes in place").checked(s.piano.inline == Some(item.id)).enabled(item.notes().is_some()))
+        .separator()
+        .submenu(format!("Take ({})", item.takes.len()), takes)
+        .submenu("Item colour", colours)
+        .submenu("Item processing", processing)
+        .submenu_enabled("Stretch markers, rate and pitch", stretch_menu(s, item), audio)
+        .separator()
+        .item(PopupItem::new("duplicate", "Duplicate item"))
+        .item(PopupItem::new("duplicate-pooled", if item.pool().is_some() { "Duplicate item, pooled (linked)" } else { "Duplicate item, pooled" }).enabled(item.notes().is_some()))
+        .item(PopupItem::new("item-glue", "Glue items").enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
+        .separator()
+        .item(PopupItem::new("split", "Split item at edit cursor"))
+        .item(PopupItem::new("delete", "Remove item"))
+}
+
 fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) {
     s.item = Some(r);
     s.selected = Some(r.track);
-    let Some(item) = s.item(r).cloned() else { return };
-    let current = item.color.map_or("track".to_string(), |c| c.0.to_string());
-    let colours = PopupMenu::picker(std::iter::once(("track".to_string(), "Track colour".to_string())).chain(daw_core::PALETTE.iter().zip(COLOUR_NAMES).map(|(c, n)| (c.0.to_string(), n.to_string()))), &current);
-    let takes = item.takes.iter().enumerate().fold(PopupMenu::new(), |m, (k, t)| m.item(PopupItem::new(format!("take-{k}"), format!("{} {}", k + 1, t.name)).checked(k == item.active_take)));
+    let Some(item) = s.item(r) else { return };
+    let menu = item_context_menu(s, r, item);
     let browsed = s.browser.selected.clone().filter(|p| daw_media::is_audio(p));
-    let takes = takes
-        .separator()
-        .item(PopupItem::new("add-take", browsed.as_ref().and_then(|p| p.file_name()).map_or("Add take from the browser".to_string(), |n| format!("Add {} as a take", n.to_string_lossy()))).enabled(browsed.is_some()))
-        .item(PopupItem::new("delete-take", "Delete active take").enabled(item.takes.len() > 1));
-    let menu = PopupMenu::new()
-        .item(PopupItem::new("item-properties", "Item properties…    F2"))
-        .item(PopupItem::new("rename", "Rename…"))
-        .item(PopupItem::new("edit-inline", "Edit notes in place    E").checked(s.piano.inline == Some(item.id)).enabled(item.notes().is_some()))
-        .item(PopupItem::new("split", "Split at edit cursor"))
-        .item(PopupItem::new("mute", "Mute").checked(item.muted))
-        .item(PopupItem::new("loop-source", "Loop source").checked(item.looped).enabled(item.audio_path().is_some() || item.notes().is_some() || item.click_source().is_some()))
-        .item(PopupItem::new("loop-section", "Loop section of source").checked(item.section().is_some()).enabled(item.audio_path().is_some()))
-        .item(PopupItem::new("item-reverse", "Reverse").checked(item.reversed.is_some()).enabled(item.audio_path().is_some()))
-        .item(PopupItem::new("item-lock", "Lock").checked(item.locked))
-        .item(PopupItem::new("item-take-fx", format!("Take FX… ({})", item.take().map_or(0, |t| t.fx.len()))))
-        .item(PopupItem::new("duplicate", "Duplicate"))
-        .item(PopupItem::new("duplicate-pooled", if item.pool().is_some() { "Duplicate pooled (linked)" } else { "Duplicate pooled" }).enabled(item.notes().is_some()))
-        .item(PopupItem::new("item-glue", "Glue items").enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
-        .submenu(format!("Takes ({})", item.takes.len()), takes)
-        .submenu("Stretch", stretch_menu(s, &item))
-        .submenu_enabled("Take envelopes", super::menus::take_envelopes_menu(Some(&item)), item.audio_path().is_some())
-        .submenu_enabled(format!("Channels ({})", item.channels.label()), PopupMenu::picker(daw_core::ChannelMode::for_source(s.source_channels(r)).map(|m| (format!("channels-{m:?}"), m.label())), &format!("channels-{:?}", item.channels)), item.audio_path().is_some())
-        .item(PopupItem::new("explode", "Explode multichannel audio to new one-channel items").enabled(s.source_channels(r) > 1))
-        .submenu("Timebase", super::menus::item_timebase_menu(s))
-        .submenu("Colour", colours)
-        .separator()
-        .item(PopupItem::new("delete", "Delete"));
     tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, ptx| match picked {
         Some("edit-inline") => {
             s.item = Some(r);
@@ -1691,6 +1734,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
                 s.set_take(r, k);
             }
         }
+        Some(id) if super::menus::Cmd::parse(id).is_some() => run_id(s, id),
         Some(id) => {
             if let Ok(c) = id.parse() {
                 s.set_item_color(r, Some(daw_core::Rgb(c)));

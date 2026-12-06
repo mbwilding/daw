@@ -21,6 +21,9 @@ pub struct ItemProps {
     /// properties do; otherwise the length stays and the item plays more or less of its source.
     pub rate_sets_length: bool,
     pub name: TextEdit,
+    /// The undo history's depth when the window opened, so OK keeps its changes as one step
+    /// and Cancel takes them back.
+    pub depth: usize,
 }
 
 const FIELD_W: f32 = 104.0;
@@ -42,7 +45,25 @@ impl State {
         let (id, name) = (item.id, item.take().map(|t| t.name.clone()).unwrap_or_default());
         self.item = Some(r);
         self.selected = Some(r.track);
-        self.item_props = Some(ItemProps { id, rate_sets_length: true, name: TextEdit::new(name) });
+        let depth = self.history.depth();
+        self.item_props = Some(ItemProps { id, rate_sets_length: true, name: TextEdit::new(name), depth });
+    }
+
+    /// OK: keep the changes made in item properties as one undo step.
+    pub fn item_props_ok(&mut self) {
+        if let Some(p) = self.item_props.take() {
+            self.history.squash(p.depth, "Item properties");
+        }
+    }
+
+    /// Cancel: take back the changes made in item properties.
+    pub fn item_props_cancel(&mut self) {
+        let Some(p) = self.item_props.take() else { return };
+        if self.history.depth() > p.depth {
+            self.history.squash(p.depth, "Item properties");
+            self.undo();
+            self.notice = None;
+        }
     }
 
     /// Where the item the properties window shows is now.
@@ -168,7 +189,7 @@ fn shape_picker(key: &str, shape: FadeShape, out: bool) -> El {
 }
 
 pub fn view(s: &State, props: &ItemProps) -> El {
-    let close = |s: &mut State| s.item_props = None;
+    let close = |s: &mut State| s.item_props_cancel();
     let Some((r, item)) = s.item_props_ref().and_then(|r| Some((r, s.item(r)?))) else { return kit::clear_scrim("item-props-scrim", rune_ui::el(), close) };
     let audio = item.audio_path().is_some();
     let click = item.click_source();
@@ -335,7 +356,7 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         .children(midi.map(|m| section("MIDI", m)))
         .children(click.map(|c| section("Click source", crate::clicks::properties(s, item, c))))
         .child(section("Take", take_rows))
-        .child(kit::dialog_actions([kit::text_button("props-close", "Close", Some(CYAN())).on_press(close)]));
+        .child(kit::dialog_actions([kit::cancel("props-cancel", close), kit::text_button("props-ok", "OK", Some(CYAN())).on_press(|s: &mut State| s.item_props_ok())]));
     kit::clear_scrim("item-props-scrim", card, close).center()
 }
 
@@ -344,6 +365,25 @@ mod tests {
     use crate::app::State;
     use crate::media::ItemRef;
     use rune_ui::{Key, KeyEvent, Mods, Runtime};
+
+    #[test]
+    fn item_properties_ok_is_one_step_and_cancel_takes_changes_back() {
+        let mut s = State::new();
+        s.add_track();
+        s.new_midi_item();
+        let r = s.item.unwrap();
+        let depth = s.history.depth();
+        s.open_item_props(r);
+        s.toggle_item_mute(r);
+        s.item_props_cancel();
+        assert!(s.item_props.is_none() && !s.item(r).unwrap().muted, "Cancel takes the change back");
+        assert_eq!(s.history.depth(), depth);
+        s.open_item_props(r);
+        s.toggle_item_mute(r);
+        assert!(s.dialog_enter(), "Enter presses OK");
+        assert!(s.item_props.is_none() && s.item(r).unwrap().muted, "OK keeps it");
+        assert_eq!(s.history.depth(), depth + 1);
+    }
 
     fn setup() -> (State, ItemRef) {
         let mut s = State::new();

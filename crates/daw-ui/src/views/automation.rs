@@ -380,9 +380,54 @@ fn lanes(s: &State, owner: Owner, lanes: &[Lane], color: rune_ui::Color, panel: 
                         s.set_automation(owner, lanes);
                     }
                 }));
+            let head = head.on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
+                let Some(l) = s.project.lanes(owner).and_then(|l| l.get(i)) else { return };
+                let menu = lane_menu(l, true, s.selection.is_some_and(|(a, b)| b > a));
+                tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
+                    if let Some(picked) = picked {
+                        let at = s.selection.map_or(s.cursor, |(a, _)| a);
+                        s.lane_option(owner, i, picked, at);
+                    }
+                });
+            });
             lane_row(s, format!("auto-{key}-{i}"), head, LaneId::Auto(owner, i), &format!("auto-lane-{key}-{i}"), width)
         })
         .collect()
+}
+
+/// What can be done to a whole automation lane, as REAPER's envelope menus end: an automation
+/// item, then bypassing, clearing and removing it. `head` adds selecting its points, for the
+/// lane's head, where no point is under the pointer.
+pub fn lane_menu(l: &Lane, head: bool, selection: bool) -> PopupMenu {
+    let m = if head { PopupMenu::new().item(PopupItem::new("lane-select-all", "Select all points").enabled(!l.curve.is_empty())).separator() } else { PopupMenu::new() };
+    m.item(PopupItem::new("auto-item-insert", if selection { "Insert automation item over the time selection" } else { "Insert automation item" }))
+        .separator()
+        .item(PopupItem::new("lane-off", "Bypass envelope").checked(l.off))
+        .item(PopupItem::new("lane-clear", "Clear envelope").enabled(!l.curve.is_empty() || !l.items.is_empty()))
+        .item(PopupItem::new("lane-remove", "Remove envelope"))
+}
+
+impl State {
+    /// Run `picked` from [`lane_menu`] on lane `i` of `owner`, an automation item going in at `at`.
+    pub fn lane_option(&mut self, owner: Owner, i: usize, picked: &str, at: f64) {
+        let Some(mut lanes) = self.project.lanes(owner).map(<[_]>::to_vec) else { return };
+        let Some(l) = lanes.get_mut(i) else { return };
+        match picked {
+            "auto-item-insert" => return self.insert_auto_item(owner, i, at),
+            "lane-select-all" => {
+                let n = l.curve.points.len();
+                return self.pick_points(LaneId::Auto(owner, i), (0..n).collect());
+            }
+            "lane-off" => l.off = !l.off,
+            "lane-clear" => {
+                l.curve.points.clear();
+                l.items.clear();
+            }
+            "lane-remove" => drop(lanes.remove(i)),
+            _ => return,
+        }
+        self.set_automation(owner, lanes);
+    }
 }
 
 /// The row under an owner's lanes that adds another.

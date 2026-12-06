@@ -173,12 +173,14 @@ fn signal_id(v: SendSignal) -> &'static str {
     }
 }
 
-/// Everything a send can be set to, for a right click on it.
+/// Everything a send can be set to, for a right click on it, as REAPER's send menu: muting it
+/// first and removing it last.
 pub fn send_menu(snd: &TrackSend) -> PopupMenu {
-    let m = SendMode::ALL.into_iter().fold(PopupMenu::new(), |m, x| m.item(PopupItem::new(format!("mode-{}", mode_id(x)), x.label()).checked(snd.mode == x)));
-    let m = m.separator().item(PopupItem::new("polarity", "Flip polarity").checked(snd.polarity)).item(PopupItem::new("mono", "Mono").checked(snd.mono)).separator();
+    let m = PopupMenu::new().item(PopupItem::new("mute", "Mute send").checked(snd.mute)).separator();
+    let m = SendMode::ALL.into_iter().fold(m, |m, x| m.item(PopupItem::new(format!("mode-{}", mode_id(x)), x.label()).checked(snd.mode == x)));
+    let m = m.separator().item(PopupItem::new("polarity", "Invert polarity").checked(snd.polarity)).item(PopupItem::new("mono", "Mono").checked(snd.mono)).separator();
     let m = SendSignal::ALL.into_iter().fold(m, |m, x| m.item(PopupItem::new(format!("signal-{}", signal_id(x)), x.label()).checked(snd.signal == x)));
-    m.separator().item(PopupItem::new("mute", "Mute").checked(snd.mute)).separator().item(PopupItem::new("remove", "Remove send"))
+    m.separator().item(PopupItem::new("remove", "Remove send"))
 }
 
 /// Run a pick from [`send_menu`] on send `k` of track `id`.

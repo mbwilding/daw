@@ -2,62 +2,56 @@
 
 use crate::app::{Dock, State};
 use daw_core::{Anchor, Timebase};
-use rune_ui::{PopupItem, PopupMenu, Tx};
+use rune_ui::{PopupEntry, PopupItem, PopupMenu, Tx};
 
-pub const MENUS: [&str; 10] = ["File", "Edit", "View", "Insert", "Transport", "Track", "Options", "Actions", "Collaborate", "Help"];
+pub const MENUS: [&str; 11] = ["File", "Edit", "View", "Insert", "Item", "Track", "Transport", "Options", "Actions", "Collaborate", "Help"];
 
 fn item(id: &str, title: &str) -> PopupItem {
     PopupItem::new(id, title)
 }
 
-/// The built-in colours or a colours file over them, and ways to make and find those files.
-fn ui_scale_menu(s: &State) -> PopupMenu {
-    let now = format!("ui-scale-{}", s.settings.ui_scale.unwrap_or(100));
-    PopupMenu::picker(daw_core::settings::UI_SCALES.map(|p| (format!("ui-scale-{p}"), format!("{p}%"))), &now)
-        .separator()
-        .item(item("ui-scale-larger", "Larger"))
-        .item(item("ui-scale-smaller", "Smaller"))
+/// `m` with `more`'s entries after its own.
+pub fn append(m: PopupMenu, more: &PopupMenu) -> PopupMenu {
+    more.entries().iter().fold(m, |m, e| match e {
+        PopupEntry::Item(i) => m.item(i.clone()),
+        PopupEntry::Separator => m.separator(),
+        PopupEntry::Submenu { title, menu, enabled } => m.submenu_enabled(title.clone(), menu.clone(), *enabled),
+        _ => m,
+    })
 }
 
-fn colours_menu(s: &State) -> PopupMenu {
+/// The colour themes, a colours file over them, and ways to make and find those files, as
+/// REAPER's Options > Themes.
+fn themes_menu(s: &State) -> PopupMenu {
+    let theme = match s.settings.theme {
+        daw_core::Theme::System => "theme-system",
+        daw_core::Theme::Dark => "theme-dark",
+        daw_core::Theme::Light => "theme-light",
+    };
     let current = s.settings.palette.as_deref();
-    crate::palette::names()
-        .into_iter()
-        .fold(PopupMenu::new().item(item("palette-none", "Built-in").checked(current.is_none())), |m, n| {
-            let on = current == Some(n.as_str());
-            m.item(item(&format!("palette-{n}"), &n).checked(on))
-        })
+    let colours = crate::palette::names().into_iter().fold(PopupMenu::new().item(item("palette-none", "Built-in colours").checked(current.is_none())), |m, n| {
+        let on = current == Some(n.as_str());
+        m.item(item(&format!("palette-{n}"), &n).checked(on))
+    });
+    PopupMenu::picker([("theme-system", "Follow the system"), ("theme-dark", "Dark"), ("theme-light", "Light")], theme)
         .separator()
+        .submenu("Colours file", colours)
         .item(item("palette-new", "New colours file…"))
         .item(item("palette-folder", "Show colours files"))
 }
 
-/// For each place a drag starts and each set of keys, what the drag does.
-fn mouse_menu(s: &State) -> PopupMenu {
-    use crate::mouse::{COMBOS, PLACES, act, combo_label};
-    PLACES.iter().fold(PopupMenu::new(), |m, (place, name, acts)| {
-        let combos = COMBOS.iter().fold(PopupMenu::new(), |m, combo| {
-            let now = act(&s.settings, place, combo);
-            let choices = acts.iter().fold(PopupMenu::new(), |m, a| m.item(item(&format!("mouse:{place}:{combo}:{}", a.id()), a.label()).checked(*a == now)));
-            m.submenu(format!("{}: {}", combo_label(combo), now.label()), choices)
-        });
-        m.submenu(*name, combos)
-    })
-}
-
 /// Each script to run, and ways to make and find them.
 fn scripts_menu() -> PopupMenu {
-    crate::scripts::names()
-        .into_iter()
-        .fold(PopupMenu::new(), |m, n| m.item(item(&format!("script:{n}"), &n)))
-        .separator()
+    let names = crate::scripts::names();
+    let m = names.iter().fold(PopupMenu::new(), |m, n| m.item(item(&format!("script:{n}"), n)));
+    if names.is_empty() { m } else { m.separator() }
         .item(item("script-new", "New script…"))
         .item(item("script-panel-new", "New panel script…"))
         .item(item("script-folder", "Show scripts"))
 }
 
-/// The action list, each custom action to run, and making, recording, changing and removing
-/// them.
+/// The action list, each custom action to run, making, recording, changing and removing them,
+/// then scripts and JS effects, the actions written as code.
 fn actions_menu(s: &State) -> PopupMenu {
     let list = &s.settings.macros;
     let recording = s.macro_steps.as_ref().map(Vec::len);
@@ -67,12 +61,11 @@ fn actions_menu(s: &State) -> PopupMenu {
     };
     let edit = list.iter().fold(PopupMenu::new(), |m, x| m.item(item(&format!("macro-edit:{}", x.name), &x.name)));
     let remove = list.iter().fold(PopupMenu::new(), |m, x| m.item(item(&format!("macro-remove:{}", x.name), &x.name)));
-    let menu = PopupMenu::new().item(item("actions", "Action list…")).item(item("custom-new", "New custom action…")).item(record).separator();
-    list.iter()
-        .fold(menu, |m, x| m.item(item(&format!("macro:{}", x.name), &x.name)))
-        .separator()
-        .submenu_enabled("Change custom action", edit, !list.is_empty())
-        .submenu_enabled("Remove custom action", remove, !list.is_empty())
+    let menu = PopupMenu::new().item(item("actions", "Action list…")).separator().item(item("custom-new", "New custom action…")).item(record);
+    let menu = if list.is_empty() { menu } else { list.iter().fold(menu.separator(), |m, x| m.item(item(&format!("macro:{}", x.name), &x.name))).submenu("Change custom action", edit).submenu("Remove custom action", remove) };
+    menu.separator()
+        .submenu("Scripts", scripts_menu())
+        .submenu("JS effects", code_menu(s))
 }
 
 /// Hosting, joining and leaving a shared session, and what to do in one.
@@ -83,7 +76,7 @@ fn collaborate_menu(s: &State) -> PopupMenu {
         .item(item("collab-host", "Host a session…").enabled(c.is_none()))
         .item(item("collab-join", "Join a session…").enabled(c.is_none()))
         .separator()
-        .item(item("collab-people", &format!("People ({})", c.map_or(0, |c| c.people.len()))).enabled(c.is_some()))
+        .item(item("collab-people", &format!("People ({})…", c.map_or(0, |c| c.people.len()))).enabled(c.is_some()))
         .item(item("collab-copy", "Copy invite").enabled(host))
         .item(item("collab-follow", "Follow the host's playback").enabled(guest).checked(c.is_some_and(|c| c.follow)))
         .item(item("collab-play-all", "Play for everyone").enabled(c.is_some()))
@@ -91,7 +84,9 @@ fn collaborate_menu(s: &State) -> PopupMenu {
         .item(item("collab-leave", if host { "End session" } else { "Leave session" }).enabled(c.is_some()))
 }
 
-fn transport_menu(s: &State) -> PopupMenu {
+/// The Transport menu, which is also the transport's right click menu, as REAPER's: playing,
+/// moving, repeat, play rate and the second clock's unit.
+pub fn transport_menu(s: &State) -> PopupMenu {
     let markers = (1..=9).fold(PopupMenu::new(), |m, k| {
         let name = s.project.markers.get(k - 1).map_or(format!("Marker {k}"), |x| if x.name.is_empty() { format!("Marker {k}") } else { format!("{k}: {}", x.name) });
         m.item(item(&format!("goto-marker-{k}"), &name).enabled(k <= s.project.markers.len()))
@@ -100,9 +95,12 @@ fn transport_menu(s: &State) -> PopupMenu {
         .item(item("play-stop", if s.playing { "Stop" } else { "Play" }))
         .item(item("play-pause", if s.playing { "Pause" } else { "Play" }))
         .item(item("stop", "Stop"))
-        .item(item("record", "Record"))
+        .item(item("record", if s.is_recording() { "Stop recording" } else { "Record" }))
         .separator()
-        .item(item("go-start", "Go to start"))
+        .item(item("loop", "Repeat").checked(s.project.looping))
+        .item(item("loop-to-selection", "Set loop points to time selection").enabled(s.selection.is_some_and(|(a, b)| b > a)))
+        .separator()
+        .item(item("go-start", "Go to start of project"))
         .item(item("go-end", "Go to end of project"))
         .submenu("Go to marker", markers)
         .separator()
@@ -110,12 +108,13 @@ fn transport_menu(s: &State) -> PopupMenu {
         .submenu(
             "Play rate",
             PopupMenu::new()
-                .item(item("rate-reset", "Reset play rate to 1.0"))
-                .item(item("rate-up", "Faster by a semitone"))
-                .item(item("rate-down", "Slower by a semitone"))
+                .item(item("rate-reset", "Set to 1.0"))
+                .item(item("rate-up", "Increase by about 6% (one semitone)"))
+                .item(item("rate-down", "Decrease by about 6% (one semitone)"))
                 .separator()
-                .item(item("keep-pitch", "Preserve pitch when changing play rate").checked(s.project.preserve_pitch)),
+                .item(item("keep-pitch", "Preserve pitch in audio items when changing play rate").checked(s.project.preserve_pitch)),
         )
+        .submenu("Secondary time unit", clock_menu(s))
 }
 
 fn code_menu(s: &State) -> PopupMenu {
@@ -130,273 +129,300 @@ fn code_menu(s: &State) -> PopupMenu {
         .item(item("js-close", "Close the open code").enabled(doc.is_some()))
 }
 
-pub fn build(s: &State, name: &str) -> PopupMenu {
+fn file_menu(s: &State) -> PopupMenu {
+    let queued = PopupMenu::new()
+        .item(item("render-queue", &format!("Render all ({})", s.render_queue.len())).enabled(!s.render_queue.is_empty() && !s.render_queue_running))
+        .item(item("render-queue-clear", "Clear the queue").enabled(!s.render_queue.is_empty()));
+    PopupMenu::new()
+        .item(item("new", "New project"))
+        .item(item("open", "Open project…"))
+        .item(item("example", "Open the example song"))
+        .submenu("Recent projects", recent_menu(s))
+        .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
+        .item(item("discard-recovery", "Discard unsaved changes from last time").enabled(s.recovery.is_some()))
+        .separator()
+        .item(item("save", "Save project"))
+        .item(item("save-as", "Save project as…"))
+        .separator()
+        .item(item("project-settings", "Project settings…"))
+        .separator()
+        .item(item("render", "Render…").enabled(s.project.end() > 0.0))
+        .submenu(format!("Queued renders ({})", s.render_queue.len()), queued)
+        .item(item("render-matrix", "Region render matrix…").enabled(!s.project.regions.is_empty() || s.project.end() > 0.0))
+        .separator()
+        .item(item("midi-export", "Export project MIDI…").enabled(s.project.tracks.iter().any(|t| t.items.iter().any(|i| i.notes().is_some()))))
+        .separator()
+        .item(item("quit", "Quit"))
+}
+
+fn edit_menu(s: &State) -> PopupMenu {
+    let has = s.selected.is_some();
+    PopupMenu::new()
+        .item(item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into())).enabled(s.history.undo_label().is_some()))
+        .item(item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into())).enabled(s.history.redo_label().is_some()))
+        .separator()
+        .item(item("split", if !s.razor.is_empty() { "Split items at razor edit areas" } else if s.selection.is_some() { "Split items at time selection" } else { "Split items at edit cursor" }))
+        .item(item("delete-selected", "Remove selected items or tracks").enabled(s.item.is_some() || has || !s.razor.is_empty()))
+        .item(item("clear-selection", "Remove time selection").enabled(s.selection.is_some()))
+        .submenu_enabled(
+            "Razor edits",
+            PopupMenu::new()
+                .item(item("razor-delete", "Remove contents of razor edit areas"))
+                .item(item("razor-split", "Split items at razor edit areas"))
+                .item(item("razor-clear", "Clear razor edit areas")),
+            !s.razor.is_empty(),
+        )
+        .separator()
+        .submenu_enabled("MIDI notes", notes_menu(s), crate::views::piano::target(s).is_some())
+        .submenu("MIDI names, text and lyrics", super::midiextras::menu(s))
+}
+
+fn view_menu(s: &State) -> PopupMenu {
+    let panels = PopupMenu::new()
+        .item(item("dock-mixer", "Mixer").checked(s.dock == Dock::Mixer))
+        .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
+        .item(item("dock-video", "Video").checked(s.dock == Dock::Video))
+        .item(item("dock-scripts", "Script panels").checked(s.dock == Dock::Scripts))
+        .item(item("dock-groups", "Track groups").checked(s.dock == Dock::Groups))
+        .item(item("dock-matrix", "Routing matrix").checked(s.dock == Dock::Matrix));
+    let panels = if cfg!(debug_assertions) { panels.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { panels };
+    PopupMenu::new()
+        .item(item("toggle-master-track", "Master track").checked(s.settings.show_master))
+        .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
+        .separator()
+        .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
+        .item(item("toggle-dock", "Bottom panel").checked(!s.settings.hide_dock))
+        .submenu("Bottom panel shows", panels)
+        .submenu("Panels in windows", crate::windows::float_menu(s))
+        .submenu("Layouts", crate::windows::menu(s))
+        .separator()
+        .submenu("Mixer", mixer_menu(s))
+        .submenu(
+            "Effect editor",
+            PopupMenu::new().item(item("fx-full", "Full screen effect editor").checked(s.fx_full)).item(item("limiter-compact", "Compact limiter editor").checked(s.limiter_compact)),
+        )
+        .submenu("MIDI editor note rows", rows_menu(s))
+        .separator()
+        .submenu("Zoom", PopupMenu::new().item(item("zoom-in", "Zoom in")).item(item("zoom-out", "Zoom out")).item(item("zoom-fit", "Zoom to project")))
+}
+
+/// How the mixer lays its strips out, for the View menu and the mixer's right click menus.
+pub fn mixer_menu(s: &State) -> PopupMenu {
+    PopupMenu::new()
+        .item(item("mixer-top-level", "Show only top level tracks").checked(s.settings.mixer_top_level))
+        .item(item("master-left", "Show the master on the left").checked(s.settings.master_left))
+        .item(item("show-all-tracks", "Show every hidden track").enabled(s.project.tracks.iter().any(|t| t.hide_in_mixer || t.hide_in_arrange || t.mixer_collapsed)))
+}
+
+fn insert_menu(s: &State) -> PopupMenu {
+    PopupMenu::new()
+        .item(item("insert-media", "Media file…"))
+        .item(item("new-midi", "New MIDI item"))
+        .separator()
+        .item(item("insert-click", "Click source"))
+        .separator()
+        .item(item("add-marker", "Marker"))
+        .item(item("add-region", "Region from time selection").enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
+        .separator()
+        .item(item("add-track", "Track"))
+}
+
+/// The Item menu, as REAPER's: the selected item's settings, groups, takes, processing and
+/// stretch markers, then editing, duplicating and gluing.
+fn item_menu(s: &State) -> PopupMenu {
+    let chosen = s.item.and_then(|r| s.item(r));
+    let any = chosen.is_some();
+    let audio = chosen.is_some_and(|i| i.audio_path().is_some());
+    let loopable = chosen.is_some_and(|i| i.audio_path().is_some() || i.notes().is_some() || i.click_source().is_some());
+    let on_lanes = s.item.is_some_and(|r| s.project.track(r.track).is_some_and(|t| t.fixed_lanes.is_some()));
+    let settings = PopupMenu::new()
+        .item(item("item-mute", "Mute").enabled(any).checked(chosen.is_some_and(|i| i.muted)))
+        .item(item("item-loop", "Loop item source").enabled(loopable).checked(chosen.is_some_and(|i| i.looped)))
+        .item(item("item-lock", "Lock item").enabled(any).checked(chosen.is_some_and(|i| i.locked)))
+        .separator()
+        .item(item("item-loop-section", "Loop section of item source").enabled(audio).checked(chosen.is_some_and(|i| i.section().is_some())))
+        .item(item("stretch-preserve", "Preserve pitch when changing play rate").enabled(audio).checked(chosen.is_some_and(|i| i.preserve_pitch)))
+        .item(item("item-reverse", "Reverse item").enabled(audio).checked(chosen.is_some_and(|i| i.reversed.is_some())))
+        .separator()
+        .submenu_enabled("Item timebase", item_timebase_menu(s), any);
+    let group = PopupMenu::new()
+        .item(item("item-group", "Group items").enabled(s.selected_items().len() > 1))
+        .item(item("item-ungroup", "Remove items from group").enabled(s.selected_items().iter().any(|&r| s.item(r).is_some_and(|i| i.group != 0))))
+        .item(item("item-group-select", "Select all items in group").enabled(chosen.is_some_and(|i| i.group != 0)));
+    let take = take_envelopes_menu(chosen).separator().item(item("item-take-fx", "Take FX…").enabled(any));
+    let processing = PopupMenu::new()
+        .item(item("dynamic-split", "Dynamic split items…").enabled(audio))
+        .item(item("transient-settings", "Transient detection settings…"))
+        .separator()
+        .item(item("explode", "Explode multichannel audio to new one-channel items").enabled(s.item.is_some_and(|r| s.source_channels(r) > 1)));
+    let stretch = PopupMenu::new()
+        .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio))
+        .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio))
+        .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio))
+        .item(item("stretch-clear", "Remove stretch markers").enabled(audio))
+        .separator()
+        .item(item("transient-next", "Move edit cursor to next transient"))
+        .item(item("transient-prev", "Move edit cursor to previous transient"));
+    let lanes = PopupMenu::new()
+        .item(item("item-lane-up", "Move item to lane above").enabled(on_lanes))
+        .item(item("item-lane-down", "Move item to lane below").enabled(on_lanes))
+        .item(item("comp-lane", "Comp time selection onto the comp lane").enabled(on_lanes && s.selection.is_some()));
+    PopupMenu::new()
+        .item(item("item-properties", "Item properties…").enabled(any))
+        .item(item("item-rename", "Rename item…").enabled(any))
+        .submenu_enabled("Item settings", settings, any)
+        .separator()
+        .submenu("Group", group)
+        .submenu_enabled("Take", take, any)
+        .submenu_enabled("Item processing", processing, any)
+        .submenu_enabled("Stretch markers", stretch, audio)
+        .submenu_enabled("Pitch", pitch_menu(), audio)
+        .submenu_enabled("Lanes and comping", lanes, on_lanes)
+        .separator()
+        .item(item("edit-inline", "Edit MIDI notes in place").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
+        .separator()
+        .item(item("item-duplicate", "Duplicate items").enabled(any))
+        .item(item("item-duplicate-pooled", "Duplicate items, pooled").enabled(any))
+        .item(item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" }).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
+}
+
+/// The Track menu, which is also a track's right click menu, as REAPER's: making and removing
+/// tracks, folders, lanes and spacers, then how it meters, pans and keeps time, its automation,
+/// routing and effects, its mute and solo, and where it shows.
+pub fn track_menu(s: &State) -> PopupMenu {
     let track = s.selected.and_then(|id| s.project.track(id));
     let has = track.is_some();
-    let audio_item = s.item.and_then(|r| s.item(r)).is_some_and(|i| i.audio_path().is_some());
-    let loopable = s.item.and_then(|r| s.item(r)).is_some_and(|i| i.audio_path().is_some() || i.notes().is_some() || i.click_source().is_some());
-    let on_lanes = s.item.is_some_and(|r| s.project.track(r.track).is_some_and(|t| t.fixed_lanes.is_some()));
+    let lanes = track.and_then(|t| t.fixed_lanes.as_ref());
+    let spacers = PopupMenu::new()
+        .item(item("spacer-before", "Insert spacer before tracks"))
+        .item(item("spacer-after", "Insert spacer after tracks"))
+        .item(item("spacer-both", "Insert spacer before and after tracks"))
+        .separator()
+        .item(item("spacer-remove-before", "Remove spacer before tracks").enabled(track.is_some_and(|t| t.spacer.is_some())))
+        .item(item("spacer-remove-after", "Remove spacer after tracks").enabled(s.spacer_after().is_some()))
+        .item(item("spacers-clear", "Remove all track spacers").enabled(s.project.tracks.iter().any(|t| t.spacer.is_some())));
+    let lane_menu = PopupMenu::new().item(item("lanes", "Show take lanes").enabled(has).checked(track.is_some_and(|t| t.lanes)));
+    let lane_menu = if lanes.is_some() { lanes_menu(lane_menu.separator().item(item("lane-add", "Add empty lane at bottom")).separator(), lanes) } else { lane_menu };
+    let meters = PopupMenu::new()
+        .item(item("meter-pre", "Meter before the fader").enabled(has).checked(track.is_some_and(|t| t.meter.pre_fader)))
+        .item(item("meter-rms", "Meter RMS").enabled(has).checked(track.is_some_and(|t| t.meter.rms)))
+        .separator()
+        .item(item("reset-peaks", "Reset all meter peaks"));
+    let pan_mode = PopupMenu::picker(daw_core::strip::PanMode::ALL.map(|m| (format!("pan-mode-{}", format!("{m:?}").to_lowercase()), m.label().to_string())), &format!("pan-mode-{}", format!("{:?}", track.map_or(Default::default(), |t| t.pan_mode)).to_lowercase()));
+    let pan_law = PopupMenu::picker(
+        std::iter::once(("pan-law-project".to_string(), format!("Project default ({})", s.project.pan_law.label()))).chain(daw_core::strip::PanLaw::ALL.map(|l| (format!("pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string()))),
+        &track.and_then(|t| t.pan_law).map_or("pan-law-project".to_string(), |l| format!("pan-law-{}", format!("{l:?}").to_lowercase())),
+    );
+    let timebase = PopupMenu::picker(
+        std::iter::once(("track-timebase-project".to_string(), format!("Project default ({})", s.project.timebase.label()))).chain(Timebase::ALL.map(|t| (format!("track-timebase-{}", t.key()), t.label().to_string()))),
+        &track.and_then(|t| t.timebase).map_or("track-timebase-project".to_string(), |t| format!("track-timebase-{}", t.key())),
+    );
+    let auto_mode = PopupMenu::picker(daw_core::Mode::ALL.map(|m| (format!("auto-mode-{}", m.label().to_lowercase()), m.label().to_string())), &format!("auto-mode-{}", track.map_or(daw_core::Mode::Read, |t| t.auto_mode).label().to_lowercase()));
+    let fx = PopupMenu::new()
+        .item(item("track-input-fx", "Input FX…").enabled(has).checked(track.is_some_and(|t| !t.input_fx.is_empty())))
+        .submenu_enabled("Add instrument", PopupMenu::new().item(item("inst-synth", "Synthesiser")).item(item("inst-sampler", "Sampler")), has)
+        .separator()
+        .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass))))
+        .item(item("fx-clear", "Remove all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())))
+        .submenu_enabled("Chain oversampling", super::blocks::chain_oversample_menu(track.map_or(Default::default(), |t| t.fx_oversample)), has);
+    let solo = PopupMenu::new()
+        .item(item("mute", "Mute").enabled(has).checked(track.is_some_and(|t| t.mute)))
+        .item(item("listen-mute", "Mute for me only").enabled(has).checked(track.is_some_and(|t| t.listen_mute)))
+        .separator()
+        .item(item("solo", "Solo").enabled(has).checked(track.is_some_and(|t| t.solo)))
+        .item(item("solo-plain", "Solo without sends").enabled(has).checked(track.is_some_and(|t| t.solo && t.solo_plain)))
+        .item(item("solo-exclusive", "Solo only this track").enabled(has))
+        .item(item("solo-defeat", "Solo defeat").enabled(has).checked(track.is_some_and(|t| t.solo_defeat)))
+        .separator()
+        .item(item("clear-solos", "Unsolo all tracks").enabled(s.project.tracks.iter().any(|t| t.solo)));
+    let show = PopupMenu::new()
+        .item(item("show-in-arrange", "Show in arrange view").enabled(has).checked(track.is_some_and(|t| !t.hide_in_arrange)))
+        .item(item("show-in-mixer", "Show in mixer").enabled(has).checked(track.is_some_and(|t| !t.hide_in_mixer)))
+        .item(item("mixer-collapse", "Fold children in mixer").enabled(track.is_some_and(|t| s.project.is_folder(t.id))).checked(track.is_some_and(|t| t.mixer_collapsed)));
+    PopupMenu::new()
+        .item(item("track-add", "Insert new track"))
+        .item(item("track-duplicate", "Duplicate tracks").enabled(has))
+        .item(item("delete", "Remove tracks").enabled(has))
+        .item(item("rename", "Rename track…").enabled(has))
+        .separator()
+        .item(item("indent", "Move into folder above").enabled(has))
+        .item(item("outdent", "Move out of folder").enabled(track.is_some_and(|t| t.parent.is_some())))
+        .item(item("freeze", "Freeze track").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
+        .separator()
+        .item(item("track-new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item at edit cursor" }).enabled(has))
+        .item(item("fixed-lanes", "Fixed item lanes").enabled(has).checked(lanes.is_some()))
+        .submenu_enabled("Lanes", lane_menu, has)
+        .submenu_enabled("Visual spacer", spacers, has)
+        .separator()
+        .submenu_enabled("Meters", meters, has)
+        .submenu_enabled("Pan mode", pan_mode, has)
+        .submenu_enabled("Pan law", pan_law, has)
+        .submenu_enabled("Track timebase", timebase, has)
+        .item(item("polarity", "Invert polarity").enabled(has).checked(track.is_some_and(|t| t.polarity)))
+        .item(item("mono", "Mono").enabled(has).checked(track.is_some_and(|t| t.mono)))
+        .separator()
+        .item(item("automation", "Show track automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
+        .submenu_enabled("Track automation mode", auto_mode, has)
+        .separator()
+        .item(item("track-io", "Routing…").enabled(has))
+        .submenu_enabled("Output", track.map_or_else(PopupMenu::new, |t| s.output_menu(t)), has)
+        .submenu_enabled("MIDI output", midi_out_menu(track), has)
+        .submenu_enabled("FX", fx, has)
+        .separator()
+        .submenu_enabled("Mute and solo", solo, has)
+        .item(item("arm", "Arm for recording").enabled(has).checked(track.is_some_and(|t| t.armed)))
+        .item(item("monitor", "Monitor input").enabled(has).checked(track.is_some_and(|t| t.monitor)))
+        .separator()
+        .submenu_enabled("Show track", show, has)
+        .item(item("group-new", "New group from selected tracks").enabled(has))
+        .separator()
+        .submenu("Master track", master_menu(s))
+}
+
+/// The master's outputs, levels and automation, for the Track menu and the master's right
+/// click menus.
+fn master_menu(s: &State) -> PopupMenu {
+    master_automation(s).separator().item(item("master-io", "Master outputs and levels…")).submenu("Master outputs", s.master_output_menu())
+}
+
+fn options_menu(s: &State) -> PopupMenu {
+    let grouping = daw_core::group::MediaMatch::ALL.into_iter().fold(
+        PopupMenu::new().item(item("item-grouping", "Enable item and track media/razor edit grouping").checked(!s.settings.no_item_grouping)).separator(),
+        |m, x| m.item(item(&format!("media-match-{}", x.key()), &format!("Track media/razor edit grouping affects {}", x.label().to_lowercase())).checked(s.settings.media_match == x)),
+    );
+    let snap = append(PopupMenu::new().item(item("snap", "Enable snapping").checked(s.snap)).separator(), &crate::grid::menu(s.grid));
+    PopupMenu::new()
+        .item(item("punch", "Record mode: time selection auto-punch").checked(s.settings.record.punch))
+        .separator()
+        .item(item("auto-crossfade", "Auto-crossfade media items when editing").checked(s.project.auto_crossfade))
+        .submenu("Ripple editing", ripple_menu(s))
+        .submenu("Item and track media/razor edit grouping", grouping)
+        .submenu("Snap and grid", snap)
+        .separator()
+        .item(item("metronome", "Metronome enabled").checked(s.project.metronome))
+        .item(item("metronome-settings", "Metronome and pre-roll settings…"))
+        .separator()
+        .submenu("Themes", themes_menu(s))
+        .item(item("preferences", "Preferences…"))
+}
+
+fn help_menu() -> PopupMenu {
+    PopupMenu::new().item(item("crash-reports", "Show crash reports")).separator().item(item("about-copy", "Copy build details")).item(item("about", "About daw"))
+}
+
+pub fn build(s: &State, name: &str) -> PopupMenu {
     match name {
-        "File" => PopupMenu::new()
-            .item(item("new", "New project"))
-            .item(item("example", "Open the example song"))
-            .item(item("open", "Open…"))
-            .submenu("Open recent", recent_menu(s))
-            .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
-            .item(item("discard-recovery", "Discard unsaved changes from last time").enabled(s.recovery.is_some()))
-            .separator()
-            .item(item("save", "Save"))
-            .item(item("save-as", "Save as…"))
-            .separator()
-            .item(item("render", "Render…").enabled(s.project.end() > 0.0))
-            .item(item("render-queue", &format!("Render queue ({})", s.render_queue.len())).enabled(!s.render_queue.is_empty() && !s.render_queue_running))
-            .item(item("render-queue-clear", "Clear the render queue").enabled(!s.render_queue.is_empty()))
-            .item(item("render-matrix", "Region render matrix…").enabled(!s.project.regions.is_empty() || s.project.end() > 0.0))
-            .separator()
-            .item(item("midi-export", "Export project MIDI…").enabled(s.project.tracks.iter().any(|t| t.items.iter().any(|i| i.notes().is_some()))))
-            .separator()
-            .submenu("JS effect code", code_menu(s))
-            .separator()
-            .item(item("quit", "Quit")),
-        "Edit" => PopupMenu::new()
-            .item(item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into())).enabled(s.history.undo_label().is_some()))
-            .item(item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into())).enabled(s.history.redo_label().is_some()))
-            .separator()
-            .item(item("split", if !s.razor.is_empty() { "Split at razor edit areas" } else if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" }))
-            .item(item("clear-selection", "Clear time selection").enabled(s.selection.is_some()))
-            .item(item("delete-selected", "Delete selected item or track").enabled(s.item.is_some() || has))
-            .item(item("item-properties", "Item properties…").enabled(s.item.is_some()))
-            .item(item("item-rename", "Rename item…").enabled(s.item.is_some()))
-            .item(item("item-duplicate", "Duplicate item").enabled(s.item.is_some()))
-            .item(item("item-duplicate-pooled", "Duplicate item, pooled").enabled(s.item.is_some()))
-            .item(item("item-group", "Group items").enabled(s.selected_items().len() > 1))
-            .item(item("item-ungroup", "Remove items from group").enabled(s.selected_items().iter().any(|&r| s.item(r).is_some_and(|i| i.group != 0))))
-            .item(item("item-group-select", "Select all items in groups").enabled(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.group != 0)))
-            .submenu_enabled(
-                "Razor edits",
-                PopupMenu::new()
-                    .item(item("razor-delete", "Delete contents of razor edit areas"))
-                    .item(item("razor-split", "Split items at razor edit areas"))
-                    .item(item("razor-clear", "Clear razor edit areas")),
-                !s.razor.is_empty(),
-            )
-            .item(item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" }).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
-            .submenu_enabled("Item timebase", item_timebase_menu(s), s.item.is_some())
-            .separator()
-            .item(item("edit-inline", "Edit MIDI notes in place").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
-            .submenu_enabled("MIDI notes", notes_menu(s), crate::views::piano::target(s).is_some())
-            .submenu("MIDI names, text and lyrics", super::midiextras::menu(s))
-            .separator()
-            .item(item("stretch-cursor", "Add stretch marker at edit cursor").enabled(audio_item))
-            .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
-            .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
-            .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
-            .item(item("dynamic-split", "Dynamic split items…").enabled(audio_item))
-            .item(item("transient-next", "Move cursor to next transient in items"))
-            .item(item("transient-prev", "Move cursor to previous transient in items"))
-            .item(item("transient-settings", "Transient detection settings…"))
-            .submenu_enabled("Item pitch", pitch_menu(), audio_item)
-            .separator()
-            .submenu_enabled("Take envelopes", take_envelopes_menu(s.item.and_then(|r| s.item(r))), audio_item)
-            .item(item("item-loop", "Loop item source").enabled(loopable).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
-            .item(item("item-loop-section", "Loop section of audio item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.section().is_some())))
-            .item(item("item-reverse", "Reverse item").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.reversed.is_some())))
-            .item(item("item-lock", "Lock item").enabled(s.item.is_some()).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.locked)))
-            .item(item("item-take-fx", "Take FX…").enabled(s.item.is_some()))
-            .item(item("item-lane-up", "Move item to lane above").enabled(on_lanes))
-            .item(item("item-lane-down", "Move item to lane below").enabled(on_lanes))
-            .item(item("comp-lane", "Comp time selection onto the comp lane").enabled(on_lanes && s.selection.is_some()))
-            .item(item("explode", "Explode multichannel audio to new one-channel items").enabled(s.item.is_some_and(|r| s.source_channels(r) > 1)))
-            .submenu("Scripts", scripts_menu()),
-        "View" => {
-            let m = PopupMenu::new()
-                .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
-                .item(item("dock-analyser", "Analyser").checked(s.dock == Dock::Analyser))
-                .item(item("dock-video", "Video").checked(s.dock == Dock::Video))
-                .item(item("dock-scripts", "Script panels").checked(s.dock == Dock::Scripts))
-                .item(item("dock-groups", "Groups").checked(s.dock == Dock::Groups))
-                .item(item("dock-matrix", "Routing matrix").checked(s.dock == Dock::Matrix));
-            if cfg!(debug_assertions) { m.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { m }
-        }
-            .separator()
-            .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
-            .item(item("toggle-dock", "Bottom panel").checked(!s.settings.hide_dock))
-            .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
-            .item(item("toggle-master-track", "Master track").checked(s.settings.show_master))
-            .submenu("Master automation", master_automation(s))
-            .submenu("MIDI editor note rows", rows_menu(s))
-            .submenu("Transport time display", clock_menu(s))
-            .item(item("fx-full", "Full screen effect editor").checked(s.fx_full))
-            .item(item("reset-peaks", "Reset meter peaks"))
-            .item(item("limiter-compact", "Compact limiter editor").checked(s.limiter_compact))
-            .submenu("Modulation", super::modflow::menu(s, PopupMenu::new()))
-            .submenu(
-                "Mixer layout",
-                PopupMenu::new()
-                    .item(item("mixer-top-level", "Top level tracks only").checked(s.settings.mixer_top_level))
-                    .item(item("master-left", "Master on the left").checked(s.settings.master_left))
-                    .item(item("show-all-tracks", "Show every track").enabled(s.project.tracks.iter().any(|t| t.hide_in_mixer || t.hide_in_arrange || t.mixer_collapsed))),
-            )
-            .separator()
-            .submenu("Panels in windows", crate::windows::float_menu(s))
-            .submenu("Layouts", crate::windows::menu(s))
-            .separator()
-            .item(item("zoom-in", "Zoom in"))
-            .item(item("zoom-out", "Zoom out"))
-            .item(item("zoom-fit", "Zoom to project")),
-        "Insert" => PopupMenu::new().item(item("insert-media", "Media file…")).item(item("add-track", "New track")).item(item("add-marker", "Marker at playhead")).item(item("add-region", "Region from time selection").enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
-            .item(item("new-midi", "MIDI item"))
-            .item(item("insert-click", "Click source")),
-        "Track" => PopupMenu::new()
-            .item(item("track-new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item" }).enabled(has))
-            .separator()
-            .item(item("track-add", "New track"))
-            .item(item("track-duplicate", "Duplicate").enabled(has))
-            .submenu_enabled(
-                "Visual spacer",
-                PopupMenu::new()
-                    .item(item("spacer-before", "Insert spacer before tracks"))
-                    .item(item("spacer-after", "Insert spacer after tracks"))
-                    .item(item("spacer-both", "Insert spacer before and after tracks"))
-                    .separator()
-                    .item(item("spacer-remove-before", "Remove spacer before tracks").enabled(track.is_some_and(|t| t.spacer.is_some())))
-                    .item(item("spacer-remove-after", "Remove spacer after tracks").enabled(s.spacer_after().is_some()))
-                    .item(item("spacers-clear", "Remove track spacers").enabled(s.project.tracks.iter().any(|t| t.spacer.is_some()))),
-                has,
-            )
-            .item(item("rename", "Rename").enabled(has))
-            .item(item("automation", "Show automation").enabled(has).checked(track.is_some_and(|t| t.show_automation)))
-            .submenu_enabled(
-                "Automation mode",
-                PopupMenu::picker(daw_core::Mode::ALL.map(|m| (format!("auto-mode-{}", m.label().to_lowercase()), m.label().to_string())), &format!("auto-mode-{}", track.map_or(daw_core::Mode::Read, |t| t.auto_mode).label().to_lowercase())),
-                has,
-            )
-            .submenu_enabled("Output", track.map_or_else(PopupMenu::new, |t| s.output_menu(t)), has)
-            .submenu_enabled(
-                "Track timebase",
-                PopupMenu::picker(
-                    std::iter::once(("track-timebase-project".to_string(), format!("Project default ({})", s.project.timebase.label()))).chain(Timebase::ALL.map(|t| (format!("track-timebase-{}", t.key()), t.label().to_string()))),
-                    &track.and_then(|t| t.timebase).map_or("track-timebase-project".to_string(), |t| format!("track-timebase-{}", t.key())),
-                ),
-                has,
-            )
-            .item(item("track-io", "Routing…").enabled(has))
-            .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass))))
-            .item(item("fx-clear", "Remove all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())))
-            .submenu_enabled("FX chain oversampling", super::blocks::chain_oversample_menu(track.map_or(Default::default(), |t| t.fx_oversample)), has)
-            .item(item("track-input-fx", "Input FX…").enabled(has).checked(track.is_some_and(|t| !t.input_fx.is_empty())))
-            .item(item("freeze", "Freeze").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
-            .item(item("delete", "Delete").enabled(has))
-            .separator()
-            .item(item("indent", "Move into folder above").enabled(has))
-            .item(item("outdent", "Move out of folder").enabled(track.is_some_and(|t| t.parent.is_some())))
-            .separator()
-            .item(item("mute", "Mute").enabled(has).checked(track.is_some_and(|t| t.mute)))
-            .item(item("mono", "Mono").enabled(has).checked(track.is_some_and(|t| t.mono)))
-            .item(item("polarity", "Invert polarity").enabled(has).checked(track.is_some_and(|t| t.polarity)))
-            .submenu_enabled("Pan mode", PopupMenu::picker(daw_core::strip::PanMode::ALL.map(|m| (format!("pan-mode-{}", format!("{m:?}").to_lowercase()), m.label().to_string())), &format!("pan-mode-{}", format!("{:?}", track.map_or(Default::default(), |t| t.pan_mode)).to_lowercase())), has)
-            .submenu_enabled(
-                "Pan law",
-                PopupMenu::picker(
-                    std::iter::once(("pan-law-project".to_string(), format!("Project default ({})", s.project.pan_law.label()))).chain(daw_core::strip::PanLaw::ALL.map(|l| (format!("pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string()))),
-                    &track.and_then(|t| t.pan_law).map_or("pan-law-project".to_string(), |l| format!("pan-law-{}", format!("{l:?}").to_lowercase())),
-                ),
-                has,
-            )
-            .item(item("meter-pre", "Meter before the fader").enabled(has).checked(track.is_some_and(|t| t.meter.pre_fader)))
-            .item(item("meter-rms", "Meter RMS").enabled(has).checked(track.is_some_and(|t| t.meter.rms)))
-            .item(item("solo", "Solo").enabled(has).checked(track.is_some_and(|t| t.solo)))
-            .item(item("solo-plain", "Solo without sends").enabled(has).checked(track.is_some_and(|t| t.solo && t.solo_plain)))
-            .item(item("solo-exclusive", "Solo only this").enabled(has))
-            .item(item("solo-defeat", "Solo defeat").enabled(has).checked(track.is_some_and(|t| t.solo_defeat)))
-            .item(item("clear-solos", "Clear all solos").enabled(s.project.tracks.iter().any(|t| t.solo)))
-            .item(item("solo-cuts-parent", "Soloed senders play only through soloed tracks").checked(s.project.solo_cuts_parent))
-            .item(item("listen-mute", "Mute for me only").enabled(has).checked(track.is_some_and(|t| t.listen_mute)))
-            .item(item("arm", "Arm for recording").enabled(has).checked(track.is_some_and(|t| t.armed)))
-            .item(item("monitor", "Monitor input").enabled(has).checked(track.is_some_and(|t| t.monitor)))
-            .item(item("lanes", "Show take lanes").enabled(has).checked(track.is_some_and(|t| t.lanes)))
-            .item(item("fixed-lanes", "Fixed item lanes").enabled(has).checked(track.is_some_and(|t| t.fixed_lanes.is_some())))
-            .item(item("lane-add", "Add item lane").enabled(track.is_some_and(|t| t.fixed_lanes.is_some())))
-            .submenu_enabled("Item lanes", lanes_menu(track.and_then(|t| t.fixed_lanes.as_ref())), track.is_some_and(|t| t.fixed_lanes.is_some()))
-            .submenu_enabled(
-                "Add instrument",
-                PopupMenu::new().item(item("inst-synth", "Synthesiser")).item(item("inst-sampler", "Sampler")),
-                has,
-            )
-            .submenu_enabled("MIDI output", midi_out_menu(track), has)
-            .separator()
-            .item(item("show-in-mixer", "Show in mixer").enabled(has).checked(track.is_some_and(|t| !t.hide_in_mixer)))
-            .item(item("show-in-arrange", "Show in arrange view").enabled(has).checked(track.is_some_and(|t| !t.hide_in_arrange)))
-            .item(item("mixer-collapse", "Fold in mixer").enabled(track.is_some_and(|t| s.project.is_folder(t.id))).checked(track.is_some_and(|t| t.mixer_collapsed)))
-            .item(item("group-new", "New group from selected tracks").enabled(has)),
-        "Options" => PopupMenu::new()
-            .item(item("loop", "Loop").checked(s.project.looping))
-            .item(item("metronome", "Metronome").checked(s.project.metronome))
-            .item(item("metronome-settings", "Metronome sound…"))
-            .separator()
-            .item(item("count-in", "Count in before recording").checked(s.settings.metronome.count_in.record))
-            .item(item("pre-roll", "Pre-roll before recording").checked(s.settings.metronome.pre_roll.record))
-            .item(item("punch", "Record only inside the time selection").checked(s.settings.record.punch))
-            .separator()
-            .item(item("item-grouping", "Item grouping and track media and razor edit grouping").checked(!s.settings.no_item_grouping))
-            .submenu("Track media and razor edit grouping affects", PopupMenu::picker(daw_core::group::MediaMatch::ALL.map(|m| (format!("media-match-{}", m.key()), m.label().to_string())), &format!("media-match-{}", s.settings.media_match.key())))
-            .separator()
-            .item(item("audio-settings", "Audio device…"))
-            .item(item("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())))
-            .submenu("Master outputs", s.master_output_menu())
-            .submenu("Timebase for items, automation and markers", PopupMenu::picker(Timebase::ALL.map(|t| (format!("timebase-{}", t.key()), t.label().to_string())), &format!("timebase-{}", s.project.timebase.key())))
-            .submenu("Timebase for the tempo map", PopupMenu::picker(Anchor::ALL.map(|t| (format!("tempo-timebase-{}", t.key()), t.label().to_string())), &format!("tempo-timebase-{}", s.project.tempo_timebase.key())))
-            .submenu("Timebase for markers", anchor_menu(s, "marker", s.project.marker_timebase))
-            .submenu("Timebase for regions", anchor_menu(s, "region", s.project.region_timebase))
-            .item(item("follow-tempo", "Edit cursor follows the tempo").checked(s.project.follows_tempo()))
-            .item(item("auto-crossfade", "Crossfade overlapping items").checked(s.project.auto_crossfade))
-            .item(item("loop-defaults", "Item loop defaults…"))
-            .item(item("limit-edges", "Limit item edge edits to source media for unlooped items").checked(s.settings.limit_edges))
-            .submenu("Ripple editing", ripple_menu(s))
-            .submenu(
-                "Project sample rate",
-                PopupMenu::picker(
-                    std::iter::once(("project-rate-device".to_string(), "The audio device's".to_string())).chain(PROJECT_RATES.iter().map(|r| (format!("project-rate-{r}"), format!("{} kHz", *r as f32 / 1000.0)))),
-                    &s.project.sample_rate.map_or("project-rate-device".to_string(), |r| format!("project-rate-{r}")),
-                ),
-            )
-            .submenu("Project frame rate", frame_rate_menu(s))
-            .submenu("Project video", video_menu(s))
-            .submenu("Default pan law", PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", s.project.pan_law).to_lowercase())))
-            .item(item("master-io", "Master output levels…"))
-            .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
-            .submenu("Recent projects to keep", RECENT_KEEP.iter().fold(PopupMenu::new(), |m, &n| {
-                m.item(item(&format!("recent-max-{n}"), &if n == 0 { "None".to_string() } else { n.to_string() }).checked(s.settings.recent_max() == n))
-            }))
-            .item(item("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plugins…" } else { "Rescan plugins" }).enabled(s.plugin_scan.is_none()))
-            .item(item("plugin-pictures", if s.picture_run.is_some() { "Taking plugin pictures…" } else { "Take plugin pictures" }).enabled(s.picture_run.is_none()))
-            .separator()
-            .item(item("snap", "Snap to grid").checked(s.snap))
-            .submenu("Grid", crate::grid::menu(s.grid))
-            .submenu(
-                "Theme",
-                PopupMenu::picker([("theme-system", "Follow the system"), ("theme-dark", "Dark"), ("theme-light", "Light")], match s.settings.theme {
-                    daw_core::Theme::System => "theme-system",
-                    daw_core::Theme::Dark => "theme-dark",
-                    daw_core::Theme::Light => "theme-light",
-                }),
-            )
-            .submenu("Interface size", ui_scale_menu(s))
-            .submenu("Colours", colours_menu(s))
-            .item(item("ambient", "Ambient background").checked(s.settings.ambient))
-            .submenu("Mouse modifiers", mouse_menu(s))
-            .submenu(
-                "Effects",
-                PopupMenu::picker([("effects-auto", "Automatic"), ("effects-full", "Full"), ("effects-low", "Low, to save power")], match s.settings.effects {
-                    daw_core::settings::Effects::Auto => "effects-auto",
-                    daw_core::settings::Effects::Full => "effects-full",
-                    daw_core::settings::Effects::Low => "effects-low",
-                }),
-            ),
+        "File" => file_menu(s),
+        "Edit" => edit_menu(s),
+        "View" => view_menu(s),
+        "Insert" => insert_menu(s),
+        "Item" => item_menu(s),
+        "Track" => track_menu(s),
         "Transport" => transport_menu(s),
+        "Options" => options_menu(s),
         "Actions" => actions_menu(s),
         "Collaborate" => collaborate_menu(s),
-        "Help" => PopupMenu::new().item(item("crash-reports", "Show crash reports")).separator().item(item("about", "About daw")),
+        "Help" => help_menu(),
         _ => PopupMenu::new(),
     }
 }
@@ -411,13 +437,12 @@ pub fn ripple_menu(s: &State) -> PopupMenu {
         .fold(modes.item(item("ripple-cycle", "Cycle ripple editing mode")).separator(), |m, o| m.item(item(&format!("ripple-option-{}", o.key()), o.label()).checked(o.get(r))))
 }
 
-/// A fixed lane track's options: masking, where recording goes and what it does.
-fn lanes_menu(f: Option<&daw_core::project::FixedLanes>) -> PopupMenu {
+/// A fixed lane track's options: masking, where recording goes and what it does, after `m`.
+fn lanes_menu(m: PopupMenu, f: Option<&daw_core::project::FixedLanes>) -> PopupMenu {
     use daw_core::project::LaneRecord;
-    let Some(f) = f else { return PopupMenu::new() };
+    let Some(f) = f else { return m };
     let into = std::iter::once(("lane-record-into-any".to_string(), "Any lane, as recording says".to_string())).chain((0..f.lanes.len()).map(|k| (format!("lane-record-into-{k}"), format!("Lane {}", f.name(k)))));
-    PopupMenu::new()
-        .item(item("lanes-mask", "Media in later lanes masks earlier lanes").checked(f.mask))
+    m.item(item("lanes-mask", "Media items in later lanes mask earlier lanes").checked(f.mask))
         .item(item("lanes-at-bottom", "Add new recording lanes at the bottom").checked(f.at_bottom))
         .submenu("Recording over items that play", PopupMenu::picker(LaneRecord::ALL.map(|r| (format!("lane-record-{}", format!("{r:?}").to_lowercase()), r.label().to_string())), &format!("lane-record-{}", format!("{:?}", f.record).to_lowercase())))
         .submenu("Record into lane", PopupMenu::picker(into, &f.record_into.map_or("lane-record-into-any".to_string(), |k| format!("lane-record-into-{k}"))))
@@ -437,34 +462,6 @@ fn midi_out_menu(track: Option<&daw_core::Track>) -> PopupMenu {
     PopupMenu::picker(options, &selected).separator().submenu_enabled("Channel", channels, current.is_some())
 }
 
-/// The project frame rates REAPER offers, with the project's own when it's another.
-fn frame_rate_menu(s: &State) -> PopupMenu {
-    let now = s.project.frame_rate;
-    let extra = (!daw_core::timecode::RATES.contains(&now)).then_some(now);
-    PopupMenu::picker(daw_core::timecode::RATES.into_iter().chain(extra).map(|r| (format!("frame-rate-{}", r.key()), r.label())), &format!("frame-rate-{}", now.key()))
-}
-
-/// The project's video settings, as REAPER's Project Settings > Video: the preferred size
-/// (REAPER's sizes, and the project's own when it's another), which tracks cover which, and
-/// resizing to the preferred size.
-fn video_menu(s: &State) -> PopupMenu {
-    let v = s.project.video;
-    let key = |size: Option<(u32, u32)>| size.map_or("video-size-none".to_string(), |(w, h)| format!("video-size-{w}x{h}"));
-    let extra = v.size.filter(|&(w, h)| !daw_core::video::SIZES.iter().any(|s| (s.0, s.1) == (w, h)));
-    let sizes = std::iter::once((key(None), "None".to_string()))
-        .chain(daw_core::video::SIZES.iter().map(|&(w, h, name)| (key(Some((w, h))), format!("{w} × {h} ({name})"))))
-        .chain(extra.map(|(w, h)| (key(Some((w, h))), format!("{w} × {h}"))));
-    PopupMenu::new()
-        .submenu("Preferred video size", PopupMenu::picker(sizes, &key(v.size)))
-        .separator()
-        .item(item("video-covers-top", "Pictures on higher tracks cover lower tracks").checked(v.top_covers))
-        .item(item("video-covers-bottom", "Pictures on lower tracks cover higher tracks").checked(!v.top_covers))
-        .separator()
-        .item(item("video-resize-sources", "Always resize pictures to the preferred size").checked(v.resize_sources).enabled(v.size.is_some()))
-        .item(item("video-resize-output", "Always resize the output to the preferred size").checked(v.resize_output).enabled(v.size.is_some()))
-        .item(item("video-letterbox", "Keep the aspect ratio when resizing (letterbox)").checked(v.letterbox))
-}
-
 /// The units the transport's second clock can show, as REAPER's time units.
 pub fn clock_menu(s: &State) -> PopupMenu {
     let rate = s.project.frame_rate.label();
@@ -479,9 +476,6 @@ pub fn clock_menu(s: &State) -> PopupMenu {
         &format!("clock-{}", s.settings.clock.key()),
     )
 }
-
-/// Sample rates a project can ask for.
-const PROJECT_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
 
 /// A semitone's step in play rate, as Reaper's "about 6%".
 const SEMITONE: f32 = 1.059_463_1;
@@ -525,14 +519,24 @@ pub enum Cmd {
     ZoomFit,
     AddTrack,
     Loop,
+    /// Set the loop points to the time selection.
+    LoopToSelection,
     Metronome,
     EditInline,
     /// A stretch command for the selected item, as `State::stretch_command` takes it.
     Stretch(String),
     /// REAPER's transient detection settings.
     TransientSettings,
-    /// REAPER's item loop defaults: which new items loop their source.
+    /// REAPER's item loop defaults: which new items loop their source, on the Preferences
+    /// window's Project page.
     LoopDefaults,
+    /// Turn one of the item loop defaults over.
+    LoopDefault(super::loopdefaults::LoopDefault),
+    LoopDefaultsReset,
+    /// Open Preferences or Project settings, at a page or where it was left.
+    Prefs(super::prefs::Window, Option<&'static str>),
+    /// Copy the build's details for a bug report.
+    CopyBuild,
     /// Stop unlooped items' edges at their source's start and end, or let them pass.
     LimitEdges,
     /// REAPER's "Loop section of audio item source" for the selected items.
@@ -699,6 +703,8 @@ pub enum Cmd {
     ItemReverse,
     /// Lock the selected item against moves and trims, or unlock it.
     ItemLock,
+    /// Mute the selected item, or unmute it.
+    ItemMute,
     /// Show the selected item's take effects in the FX tab.
     ItemTakeFx,
     /// Show the selected track's input effects in the FX tab.
@@ -880,12 +886,18 @@ impl Cmd {
             "zoom-fit" => Cmd::ZoomFit,
             "add-track" | "track-add" => Cmd::AddTrack,
             "loop" => Cmd::Loop,
+            "loop-to-selection" => Cmd::LoopToSelection,
             "metronome" => Cmd::Metronome,
             "edit-inline" => Cmd::EditInline,
             w if w.starts_with("stretch-") => Cmd::Stretch(w[8..].to_string()),
             "metronome-settings" => Cmd::MetronomeSettings,
             "transient-settings" => Cmd::TransientSettings,
             "loop-defaults" => Cmd::LoopDefaults,
+            "loop-defaults-reset" => Cmd::LoopDefaultsReset,
+            l if l.starts_with("loop-default-") => Cmd::LoopDefault(super::loopdefaults::LoopDefault::parse(&l[13..])?),
+            "preferences" => Cmd::Prefs(super::prefs::Window::Preferences, None),
+            "project-settings" => Cmd::Prefs(super::prefs::Window::Project, None),
+            "about-copy" => Cmd::CopyBuild,
             "limit-edges" => Cmd::LimitEdges,
             "item-loop-section" => Cmd::ItemLoopSection,
             "dynamic-split" => Cmd::DynamicSplit,
@@ -1015,6 +1027,7 @@ impl Cmd {
             "item-loop" => Cmd::ItemLoop,
             "item-reverse" => Cmd::ItemReverse,
             "item-lock" => Cmd::ItemLock,
+            "item-mute" => Cmd::ItemMute,
             "item-take-fx" => Cmd::ItemTakeFx,
             "track-input-fx" => Cmd::InputFx,
             "auto-crossfade" => Cmd::AutoCrossfade,
@@ -1038,7 +1051,7 @@ impl Cmd {
             "video-resize-output" => Cmd::VideoResizeOutput,
             "video-letterbox" => Cmd::VideoLetterbox,
             c if c.starts_with("clock-") => Cmd::ClockUnit(daw_core::timecode::TimeUnit::parse(&c[6..])?),
-            r if r.starts_with("project-rate-") => Cmd::ProjectRate(Some(r[13..].parse().ok().filter(|r| PROJECT_RATES.contains(r))?)),
+            r if r.starts_with("project-rate-") => Cmd::ProjectRate(Some(r[13..].parse().ok().filter(|r| super::prefs::PROJECT_RATES.contains(r))?)),
             "explode" => Cmd::Explode,
             "item-rename" => Cmd::RenameItem,
             "item-properties" => Cmd::ItemProperties,
@@ -1102,9 +1115,6 @@ impl Cmd {
 
 /// How deep custom actions can run inside one another, so one that runs itself stops.
 const MACRO_DEPTH: usize = 8;
-
-/// The choices for how many recent projects to keep.
-const RECENT_KEEP: [usize; 6] = [10, 25, 50, 100, 200, 0];
 
 /// Each recent project by name and folder, newest first, then clearing the list.
 fn recent_menu(s: &State) -> PopupMenu {
@@ -1304,6 +1314,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::AddTrack => s.add_track(),
         Cmd::Loop => s.toggle_loop(),
+        Cmd::LoopToSelection => {
+            if let Some((a, b)) = s.selection.filter(|(a, b)| b > a) {
+                s.set_loop(Some((a, b)));
+            }
+        }
         Cmd::Metronome => s.toggle_metronome(),
         Cmd::EditInline => s.toggle_inline(),
         Cmd::Stretch(what) => match s.item {
@@ -1315,7 +1330,14 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.split_dialog = false;
             s.transient_dialog = true;
         }
-        Cmd::LoopDefaults => s.loop_defaults_dialog = true,
+        Cmd::LoopDefaults => s.open_prefs(super::prefs::Window::Preferences, Some("Project")),
+        Cmd::LoopDefault(which) => s.flip_loop_default(which),
+        Cmd::LoopDefaultsReset => s.set_loop_defaults(daw_core::settings::LoopDefaults::default()),
+        Cmd::Prefs(window, page) => s.open_prefs(window, page),
+        Cmd::CopyBuild => {
+            s.notice = Some("Build details copied".into());
+            return Ran::Ui(Ui::CopyText(crate::about::build().report()));
+        }
         Cmd::LimitEdges => {
             s.settings.limit_edges = !s.settings.limit_edges;
             s.save_settings();
@@ -1544,6 +1566,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::ItemLock => {
             if let Some(r) = s.item {
                 s.change_item("Lock item", r, |i| i.locked = !i.locked);
+            }
+        }
+        Cmd::ItemMute => {
+            if let Some(r) = s.item {
+                s.toggle_item_mute(r);
             }
         }
         Cmd::ItemTakeFx => {
@@ -1822,13 +1849,15 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
     }
 }
 
-/// Every item in every menu, as `(path, item)`, with submenus' titles in the path.
+/// Every item in every menu, then on every page of Preferences and Project settings, as
+/// `(path, item)` with submenus' titles in the path: the action list and MCP's command tool.
+/// A page's option that a menu already has is listed once, under the menu.
 pub fn all(s: &State) -> Vec<(String, PopupItem)> {
     fn walk(path: &str, m: &PopupMenu, out: &mut Vec<(String, PopupItem)>) {
         for e in m.entries() {
             match e {
-                rune_ui::PopupEntry::Item(i) => out.push((path.to_string(), i.clone())),
-                rune_ui::PopupEntry::Submenu { title, menu, .. } => walk(&format!("{path} > {title}"), menu, out),
+                PopupEntry::Item(i) => out.push((path.to_string(), i.clone())),
+                PopupEntry::Submenu { title, menu, .. } => walk(&format!("{path} > {title}"), menu, out),
                 _ => {}
             }
         }
@@ -1837,37 +1866,116 @@ pub fn all(s: &State) -> Vec<(String, PopupItem)> {
     for name in MENUS {
         walk(name, &build(s, name), &mut out);
     }
+    let menus = out.len();
+    for (path, menu) in super::prefs::menus(s) {
+        walk(&path, &menu, &mut out);
+    }
+    let shown: std::collections::HashSet<String> = out[..menus].iter().map(|(_, i)| i.id().to_string()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut k = 0;
+    out.retain(|(_, i)| {
+        k += 1;
+        k <= menus || (!shown.contains(i.id()) && seen.insert(i.id().to_string()))
+    });
     out
 }
 
 pub fn open(s: &State, name: &'static str, anchor: String, tx: &mut Tx) {
-    tx.popup_menu(crate::keys::hint(&s.settings, build(s, name)), anchor, |s: &mut State, picked, tx| {
-        if let Some(id) = picked {
-            pick(s, id, tx);
-        }
-    });
+    tx.popup_menu(crate::keys::hint(&s.settings, build(s, name)), anchor, run_picked);
 }
 
-/// A track's right click menu.
+fn run_picked(s: &mut State, picked: Option<&str>, tx: &mut Tx) {
+    if let Some(id) = picked {
+        pick(s, id, tx);
+    }
+}
+
+/// Open `menu` where the pointer was pressed, its items running their commands, with each
+/// command's keys beside it.
+pub fn show(s: &State, menu: PopupMenu, at: rune_ui::PointerPress, tx: &mut Tx) {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, run_picked);
+}
+
 /// The master's automation: showing its lanes and its mode.
 fn master_automation(s: &State) -> PopupMenu {
     let m = &s.project.master;
     let modes = daw_core::Mode::ALL.map(|x| (format!("master-auto-mode-{}", x.label().to_lowercase()), x.label().to_string()));
     PopupMenu::new()
         .item(PopupItem::new("master-automation", "Show master automation").checked(m.show_automation && s.settings.show_master))
-        .item(PopupItem::new("playrate-lane", "Playrate envelope").checked(m.automation.iter().any(|l| l.target == daw_core::Target::PlayRate)))
+        .item(PopupItem::new("playrate-lane", "Play rate envelope").checked(m.automation.iter().any(|l| l.target == daw_core::Target::PlayRate)))
         .submenu("Master automation mode", PopupMenu::picker(modes, &format!("master-auto-mode-{}", m.auto_mode.label().to_lowercase())))
 }
 
-/// The master row's right click menu in the arrange view.
-pub fn master_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
-    let menu = master_automation(s).separator().item(PopupItem::new("master-io", "Master output levels…")).item(PopupItem::new("toggle-master-track", "Hide master track"));
-    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, |s: &mut State, picked, tx| {
-        if let Some(id) = picked {
-            pick(s, id, tx);
-        }
-    });
+/// The master's right click menu, in the arrange view and the mixers: its automation, outputs
+/// and levels, then showing it, and in a mixer how the mixer lays out.
+pub fn master_context_menu(s: &State, mixer: bool) -> PopupMenu {
+    let m = master_menu(s).separator().item(PopupItem::new("toggle-master-track", "Show master track in arrange view").checked(s.settings.show_master));
+    if mixer { m.separator().submenu("Mixer", mixer_menu(s)) } else { m }
 }
+
+pub fn master_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
+    show(s, master_context_menu(s, false), at, tx);
+}
+
+/// A track's right click menu on its header: the Track menu, as REAPER's.
+pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
+    s.context_at = None;
+    s.selected = Some(id);
+    show(s, track_menu(s), at, tx);
+}
+
+/// A mixer strip's right click menu: the Track menu, then how the mixer lays out, as REAPER's.
+pub fn mixer_track_menu(s: &State) -> PopupMenu {
+    track_menu(s).separator().submenu("Mixer", mixer_menu(s))
+}
+
+pub fn mixer_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
+    s.context_at = None;
+    s.selected = Some(id);
+    show(s, mixer_track_menu(s), at, tx);
+}
+
+/// The right click menu in a track's empty space, as REAPER's arrange context: the time
+/// selection, inserting items and markers there, splitting, then the track's own menu.
+pub fn arrange_menu(s: &State) -> PopupMenu {
+    let has = s.selected.is_some();
+    let range = s.selection.is_some_and(|(a, b)| b > a);
+    PopupMenu::new()
+        .item(PopupItem::new("clear-selection", "Remove time selection").enabled(s.selection.is_some()))
+        .separator()
+        .item(PopupItem::new("track-new-midi", "Insert new MIDI item").enabled(has))
+        .item(PopupItem::new("insert-media", "Insert media file…"))
+        .item(PopupItem::new("add-marker", "Insert marker"))
+        .item(PopupItem::new("add-region", "Insert region from time selection").enabled(range || s.project.has_loop()))
+        .separator()
+        .item(PopupItem::new("split", if !s.razor.is_empty() { "Split items at razor edit areas" } else if s.selection.is_some() { "Split items at time selection" } else { "Split items at edit cursor" }))
+        .submenu_enabled(
+            "Razor edits",
+            PopupMenu::new()
+                .item(PopupItem::new("razor-delete", "Remove contents of razor edit areas"))
+                .item(PopupItem::new("razor-split", "Split items at razor edit areas"))
+                .item(PopupItem::new("razor-clear", "Clear razor edit areas")),
+            !s.razor.is_empty(),
+        )
+        .separator()
+        .submenu_enabled("Track", track_menu(s), has)
+}
+
+/// The mixer's right click menu in its empty space, as REAPER's: adding a track, then how the
+/// mixer lays out and the master.
+pub fn mixer_empty_menu(s: &State) -> PopupMenu {
+    append(PopupMenu::new().item(PopupItem::new("track-add", "Insert new track")).separator(), &mixer_menu(s))
+        .separator()
+        .item(PopupItem::new("toggle-master-track", "Show master track in arrange view").checked(s.settings.show_master))
+}
+
+/// A track's right click menu from its empty space, `secs` being where in time it was clicked.
+pub fn lane_context(s: &mut State, id: daw_core::TrackId, secs: Option<f64>, at: rune_ui::PointerPress, tx: &mut Tx) {
+    s.context_at = secs;
+    s.selected = Some(id);
+    show(s, arrange_menu(s), at, tx);
+}
+
 
 /// What markers or regions (`what`) keep when the tempo changes: the project's choice, or one
 /// of their own.
@@ -1959,27 +2067,7 @@ pub fn rows_menu(s: &State) -> PopupMenu {
 }
 
 pub fn notes_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
-    tx.popup_menu(crate::keys::hint(&s.settings, notes_menu(s)), at, |s: &mut State, picked, tx| {
-        if let Some(id) = picked {
-            pick(s, id, tx);
-        }
-    });
-}
-
-pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, tx: &mut Tx) {
-    s.context_at = None;
-    lane_context(s, id, None, at, tx);
-}
-
-/// A track's right click menu from its empty space, `secs` being where in time it was clicked.
-pub fn lane_context(s: &mut State, id: daw_core::TrackId, secs: Option<f64>, at: rune_ui::PointerPress, tx: &mut Tx) {
-    s.context_at = secs;
-    s.selected = Some(id);
-    tx.popup_menu(crate::keys::hint(&s.settings, build(s, "Track")), at, |s: &mut State, picked, tx| {
-        if let Some(id) = picked {
-            pick(s, id, tx);
-        }
-    });
+    show(s, notes_menu(s), at, tx);
 }
 
 #[cfg(test)]
@@ -2145,4 +2233,140 @@ mod tests {
             }
         }
     }
+
+    /// Problems with a menu's shape: separators at an end or doubled, empty submenus, and
+    /// three dots in place of an ellipsis.
+    fn lint(path: &str, m: &PopupMenu, out: &mut Vec<String>) {
+        let e = m.entries();
+        if e.is_empty() {
+            out.push(format!("{path} is empty"));
+        }
+        if matches!(e.first(), Some(PopupEntry::Separator)) || matches!(e.last(), Some(PopupEntry::Separator)) {
+            out.push(format!("{path} starts or ends with a separator"));
+        }
+        if e.windows(2).any(|w| matches!(w, [PopupEntry::Separator, PopupEntry::Separator])) {
+            out.push(format!("{path} has two separators in a row"));
+        }
+        for x in e {
+            match x {
+                PopupEntry::Item(i) if i.title().contains("...") => out.push(format!("{path} > {} uses three dots for an ellipsis", i.title())),
+                PopupEntry::Submenu { title, menu, .. } => lint(&format!("{path} > {title}"), menu, out),
+                _ => {}
+            }
+        }
+    }
+
+    /// A project with items, a marker, a region, a send and an automation lane, so every
+    /// context menu has something to show.
+    fn busy() -> State {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let ids: Vec<_> = s.project.tracks.iter().map(|t| t.id).collect();
+        s.selected = ids.first().copied();
+        s.selection = Some((1.0, 3.0));
+        run(&mut s, Cmd::parse("add-marker").unwrap());
+        run(&mut s, Cmd::parse("add-region").unwrap());
+        if let [a, b, ..] = ids[..] {
+            s.add_send(a, b);
+            s.add_lane(a, daw_core::Target::Volume);
+        }
+        s
+    }
+
+    /// Every right click menu, by where it opens.
+    fn contexts(s: &State) -> Vec<(&'static str, PopupMenu)> {
+        let id = s.selected.unwrap();
+        let t = s.project.track(id).unwrap();
+        let r = crate::media::ItemRef { track: id, index: 0 };
+        let item = s.item(r).unwrap();
+        let lane = &t.automation[0];
+        let send = &t.sends[0];
+        vec![
+            ("Track header", track_menu(s)),
+            ("Track empty space", arrange_menu(s)),
+            ("Mixer strip", mixer_track_menu(s)),
+            ("Mixer empty space", mixer_empty_menu(s)),
+            ("Master row", master_context_menu(s, false)),
+            ("Master strip", master_context_menu(s, true)),
+            ("Transport", transport_menu(s)),
+            ("Ripple button", ripple_menu(s)),
+            ("Second clock", clock_menu(s)),
+            ("Media item", super::super::arrange::item_context_menu(s, r, item)),
+            ("Ruler", super::super::arrange::ruler_menu(s)),
+            ("Marker", super::super::arrange::marker_menu(s)),
+            ("Region", super::super::arrange::region_context_menu(s, "Verse")),
+            ("Automation lane head", super::super::automation::lane_menu(lane, true, true)),
+            ("Envelope point", append(super::super::curve::shape_menu(lane.curve.points.first().copied(), true, 1).separator(), &super::super::automation::lane_menu(lane, false, false))),
+            ("Send", super::super::trackio::send_menu(send)),
+            ("MIDI notes", notes_menu(s)),
+        ]
+    }
+
+    #[test]
+    fn every_menu_is_tidy() {
+        let s = busy();
+        let mut out = Vec::new();
+        for name in MENUS {
+            lint(name, &build(&s, name), &mut out);
+        }
+        for (path, m) in super::super::prefs::menus(&s) {
+            lint(&path, &m, &mut out);
+        }
+        for (place, m) in contexts(&s) {
+            lint(place, &m, &mut out);
+        }
+        assert!(out.is_empty(), "{}", out.join("\n"));
+    }
+
+    #[test]
+    fn every_preferences_page_builds_from_commands() {
+        fn walk(m: &PopupMenu, out: &mut Vec<PopupItem>) {
+            for e in m.entries() {
+                match e {
+                    PopupEntry::Item(i) => out.push(i.clone()),
+                    PopupEntry::Submenu { menu, .. } => walk(menu, out),
+                    _ => {}
+                }
+            }
+        }
+        let s = busy();
+        let pages: Vec<_> = super::super::prefs::menus(&s).collect();
+        assert!(pages.len() >= 10, "{} pages", pages.len());
+        for (path, m) in pages {
+            let mut items = Vec::new();
+            walk(&m, &mut items);
+            assert!(!items.is_empty(), "{path} has no options");
+            for i in items {
+                assert!(Cmd::parse(i.id()).is_some(), "{path} > {} ({}) has no command", i.title(), i.id());
+            }
+        }
+    }
+
+    #[test]
+    fn every_context_menu_builds() {
+        let s = busy();
+        for (place, m) in contexts(&s) {
+            assert!(!m.entries().is_empty(), "{place}'s menu is empty");
+        }
+    }
+
+    /// Every command docs/MENUS.md names in a table's last column runs, except on rows it marks
+    /// as the menu's own.
+    #[test]
+    fn every_command_in_the_menu_map_exists() {
+        let doc = include_str!("../../../../docs/MENUS.md");
+        let mut n = 0;
+        for line in doc.lines().filter(|l| l.starts_with('|') && !l.contains("(local)")) {
+            let last = line.trim_end().trim_end_matches('|').rsplit('|').next().unwrap_or("");
+            for id in last.split('`').skip(1).step_by(2) {
+                if id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == ':') {
+                    continue;
+                }
+                assert!(Cmd::parse(id).is_some(), "docs/MENUS.md names {id}, which isn't a command: {line}");
+                n += 1;
+            }
+        }
+        assert!(n > 100, "only {n} commands in docs/MENUS.md");
+    }
 }
+

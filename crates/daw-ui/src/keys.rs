@@ -28,6 +28,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("add-marker", &["m"]),
     ("add-region", &["shift+r"]),
     ("audio-settings", &["mod+comma"]),
+    ("preferences", &["mod+p"]),
+    ("project-settings", &["alt+enter"]),
     ("snap", &["g"]),
     ("ripple-cycle", &["alt+p"]),
     ("loop", &["l"]),

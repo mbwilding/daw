@@ -42,6 +42,9 @@ pub fn view(selected: usize) -> El {
         .children(p.texts.is_empty().then(|| text(format!("This crate ships without a licence file. The standard text of its licence:
 {}", spdx_links(p.licence))).font(SMALL).color(DIM()).wrap()))
         .children(p.texts.iter().map(|t| text(*t).font(MONO).color(TEXT_2()).wrap()));
+    let b = crate::about::build();
+    let facts = [("Commit", b.commit_label()), ("Built", format!("{} ({})", b.date, b.profile)), ("Rust", b.rustc.trim_start_matches("rustc ").to_string()), ("Target", b.target.to_string())];
+    let build = facts.into_iter().fold(row().gap(16.0).flex_wrap(), |r, (name, value)| r.child(row().gap(5.0).child(text(name).font(SMALL).color(FAINT())).child(text(value).font(MONO).color(TEXT_2()))));
     let card = kit::dialog::<State>("about", "About daw", 900.0, 20.0)
         .h(640.0)
         .gap(14.0)
@@ -51,8 +54,25 @@ pub fn view(selected: usize) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(col().gap(2.0).child(text(format!("daw {}", daw_core::VERSION)).font(TITLE).color(TEXT())).child(text(format!("MIT licence. Includes {} libraries, listed with their licences.", parts.len() - 1)).font(SMALL).color(DIM())))
-                .child(kit::text_button("about-close", "Close", None).on_press(|s: &mut State| s.about = None)),
+                .gap(12.0)
+                .child(
+                    col()
+                        .gap(4.0)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(text(format!("daw {}", b.version)).font(TITLE).color(TEXT()))
+                        .child(build)
+                        .child(text(format!("MIT licence. Includes {} libraries, listed with their licences.", parts.len() - 1)).font(SMALL).color(DIM())),
+                )
+                .child(
+                    row()
+                        .gap(10.0)
+                        .child(kit::text_button("about-copy", "Copy build details", None).help("Copy the version, commit, build and system for a bug report").on_press_tx(|s: &mut State, tx: &mut rune_ui::Tx| {
+                            tx.copy(crate::about::build().report());
+                            s.notice = Some("Build details copied".into());
+                        }))
+                        .child(kit::text_button("about-close", "Close", Some(CYAN())).on_press(|s: &mut State| s.about = None)),
+                ),
         )
         .child(
             row()

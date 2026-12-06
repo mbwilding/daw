@@ -1,0 +1,585 @@
+//! Preferences and Project settings: windows of pages, as REAPER's, each option a menu command
+//! so the action list, keys and MCP reach it as they reach the menus. Changes take effect as
+//! they're made; OK keeps them and Cancel puts back what was there when the window opened.
+
+use super::menus;
+use crate::app::State;
+use crate::kit;
+use crate::theme::*;
+use daw_core::{Anchor, Timebase};
+use rune_ui::{El, PopupEntry, PopupItem, PopupMenu, ScrollSpec, TextEdit, Tx, col, row, text};
+
+/// Which window: this person's preferences, kept for every project, or the open project's
+/// settings, which are shared with collaborators and undo as one step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Window {
+    Preferences,
+    Project,
+}
+
+impl Window {
+    pub fn title(self) -> &'static str {
+        match self {
+            Window::Preferences => "Preferences",
+            Window::Project => "Project settings",
+        }
+    }
+
+    pub fn pages(self) -> &'static [Page] {
+        match self {
+            Window::Preferences => PREFERENCES,
+            Window::Project => PROJECT,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Window::Preferences => "prefs",
+            Window::Project => "project-settings",
+        }
+    }
+
+    /// Its place in [`State::prefs_page`].
+    fn slot(self) -> usize {
+        self as usize
+    }
+}
+
+/// One page: its name, whether it sits under the page before it, and its rows.
+pub struct Page {
+    pub name: &'static str,
+    pub child: bool,
+    pub rows: fn(&State) -> Vec<Row>,
+}
+
+/// One line of a page.
+pub enum Row {
+    /// A heading over the rows after it.
+    Group(&'static str),
+    /// A command whose option is on or off.
+    Toggle { id: String, title: String, on: bool, enabled: bool },
+    /// A choice between commands, as a dropdown of `menu`, which ticks the one in effect.
+    Choice { title: String, menu: PopupMenu, enabled: bool },
+    /// A command that does something once or opens a dialog.
+    Button { id: String, title: String, enabled: bool },
+    /// A line explaining the rows around it.
+    Note(&'static str),
+}
+
+fn toggle(id: &str, title: &str, on: bool) -> Row {
+    Row::Toggle { id: id.into(), title: title.into(), on, enabled: true }
+}
+
+fn choice(title: &str, menu: PopupMenu) -> Row {
+    Row::Choice { title: title.into(), menu, enabled: true }
+}
+
+fn button(id: &str, title: &str) -> Row {
+    Row::Button { id: id.into(), title: title.into(), enabled: true }
+}
+
+impl Row {
+    fn title(&self) -> &str {
+        match self {
+            Row::Group(t) | Row::Note(t) => t,
+            Row::Toggle { title, .. } | Row::Choice { title, .. } | Row::Button { title, .. } => title,
+        }
+    }
+
+    fn enabled(self, on: bool) -> Row {
+        match self {
+            Row::Toggle { id, title, on: v, .. } => Row::Toggle { id, title, on: v, enabled: on },
+            Row::Choice { title, menu, .. } => Row::Choice { title, menu, enabled: on },
+            Row::Button { id, title, .. } => Row::Button { id, title, enabled: on },
+            r => r,
+        }
+    }
+}
+
+pub const PREFERENCES: &[Page] = &[
+    Page { name: "General", child: false, rows: general },
+    Page { name: "Project", child: false, rows: project_defaults },
+    Page { name: "Audio", child: false, rows: audio },
+    Page { name: "Recording", child: true, rows: recording },
+    Page { name: "Editing behaviour", child: false, rows: editing },
+    Page { name: "Mouse modifiers", child: true, rows: mouse },
+    Page { name: "Appearance", child: false, rows: appearance },
+    Page { name: "Plug-ins", child: false, rows: plugins },
+];
+
+pub const PROJECT: &[Page] = &[Page { name: "Project settings", child: false, rows: project_settings }, Page { name: "Video", child: false, rows: video }];
+
+/// The choices for how many recent projects to keep.
+const RECENT_KEEP: [usize; 6] = [10, 25, 50, 100, 200, 0];
+
+/// Sample rates a project can ask for.
+pub const PROJECT_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+
+fn general(s: &State) -> Vec<Row> {
+    let keep = PopupMenu::picker(RECENT_KEEP.map(|n| (format!("recent-max-{n}"), if n == 0 { "None".to_string() } else { n.to_string() })), &format!("recent-max-{}", s.settings.recent_max()));
+    vec![
+        Row::Group("Files"),
+        toggle("file-type", "Open .daw files with this app", !s.settings.leave_daw_files && crate::filetype::registered()),
+        choice("Recent projects to keep", keep),
+        Row::Group("Keys and actions"),
+        button("actions", "Action list and keys…"),
+    ]
+}
+
+fn project_defaults(s: &State) -> Vec<Row> {
+    let d = s.settings.loop_defaults;
+    vec![
+        Row::Group("Media item defaults: loop source for"),
+        toggle("loop-default-imported", "Imported items", d.imported),
+        toggle("loop-default-midi", "MIDI items", d.midi),
+        toggle("loop-default-recorded", "Recorded items", d.recorded),
+        toggle("loop-default-glued", "Glued items", d.glued),
+        toggle("loop-default-punch", "Time selection auto-punch audio recording creates a loopable section", d.punch_section),
+        Row::Note("A looped item repeats its source when its edges are dragged past it. Turn it on or off for any item with Item > Loop item source."),
+        button("loop-defaults-reset", "Reset item loop defaults"),
+    ]
+}
+
+fn audio(s: &State) -> Vec<Row> {
+    vec![
+        Row::Group("Device"),
+        button("audio-settings", "Audio device settings…"),
+        button("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())),
+        Row::Note("The device, sample rate, buffer size and channel names apply when you press Apply in the device window, which reopens the device."),
+        Row::Group("Metronome"),
+        button("metronome-settings", "Metronome and pre-roll settings…"),
+    ]
+}
+
+fn recording(s: &State) -> Vec<Row> {
+    let m = &s.settings.metronome;
+    vec![
+        Row::Group("Before recording"),
+        toggle("count-in", "Count in before recording", m.count_in.record),
+        toggle("pre-roll", "Pre-roll before recording", m.pre_roll.record),
+        Row::Note("How many bars each lasts is in the metronome settings."),
+    ]
+}
+
+fn editing(s: &State) -> Vec<Row> {
+    let media = PopupMenu::picker(daw_core::group::MediaMatch::ALL.map(|m| (format!("media-match-{}", m.key()), m.label().to_string())), &format!("media-match-{}", s.settings.media_match.key()));
+    vec![
+        Row::Group("Items"),
+        toggle("limit-edges", "Limit item edge edits to source media for unlooped items", s.settings.limit_edges),
+        button("transient-settings", "Transient detection settings…"),
+        Row::Group("Grouping"),
+        choice("Track media and razor edit grouping affects", media),
+    ]
+}
+
+fn mouse(s: &State) -> Vec<Row> {
+    use crate::mouse::{COMBOS, PLACES, act, combo_label};
+    PLACES
+        .iter()
+        .flat_map(|(place, name, acts)| {
+            let combos = COMBOS.iter().map(move |combo| {
+                let now = act(&s.settings, place, combo);
+                let menu = acts.iter().fold(PopupMenu::new(), |m, a| m.item(PopupItem::new(format!("mouse:{place}:{combo}:{}", a.id()), a.label()).checked(*a == now)));
+                Row::Choice { title: format!("{}: {}", name_short(name), combo_label(combo)), menu, enabled: true }
+            });
+            std::iter::once(Row::Group(name)).chain(combos)
+        })
+        .collect()
+}
+
+/// A place's name without "Dragging", to keep each choice's title short but unique.
+fn name_short(name: &str) -> &str {
+    name.strip_prefix("Dragging ").unwrap_or(name)
+}
+
+fn appearance(s: &State) -> Vec<Row> {
+    let theme = PopupMenu::picker([("theme-system", "Follow the system"), ("theme-dark", "Dark"), ("theme-light", "Light")], match s.settings.theme {
+        daw_core::Theme::System => "theme-system",
+        daw_core::Theme::Dark => "theme-dark",
+        daw_core::Theme::Light => "theme-light",
+    });
+    let current = s.settings.palette.as_deref();
+    let colours = crate::palette::names().into_iter().fold(PopupMenu::new().item(PopupItem::new("palette-none", "Built-in").checked(current.is_none())), |m, n| {
+        let on = current == Some(n.as_str());
+        m.item(PopupItem::new(format!("palette-{n}"), n).checked(on))
+    });
+    let now = format!("ui-scale-{}", s.settings.ui_scale.unwrap_or(100));
+    let scale = PopupMenu::picker(daw_core::settings::UI_SCALES.map(|p| (format!("ui-scale-{p}"), format!("{p}%"))), &now);
+    let effects = PopupMenu::picker([("effects-auto", "Automatic"), ("effects-full", "Full"), ("effects-low", "Low, to save power")], match s.settings.effects {
+        daw_core::settings::Effects::Auto => "effects-auto",
+        daw_core::settings::Effects::Full => "effects-full",
+        daw_core::settings::Effects::Low => "effects-low",
+    });
+    vec![
+        Row::Group("Theme"),
+        choice("Theme", theme),
+        choice("Colours file", colours),
+        button("palette-new", "New colours file…"),
+        button("palette-folder", "Show colours files"),
+        Row::Group("Size"),
+        choice("Interface size", scale),
+        button("ui-scale-larger", "Larger"),
+        button("ui-scale-smaller", "Smaller"),
+        Row::Group("Drawing"),
+        choice("Blur and glow", effects),
+        toggle("ambient", "Ambient background", s.settings.ambient),
+    ]
+}
+
+fn plugins(s: &State) -> Vec<Row> {
+    let mut rows = vec![
+        Row::Group("Plug-ins"),
+        button("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plug-ins…" } else { "Rescan plug-ins" }).enabled(s.plugin_scan.is_none()),
+        button("plugin-pictures", if s.picture_run.is_some() { "Taking plug-in pictures…" } else { "Take plug-in pictures" }).enabled(s.picture_run.is_none()),
+        Row::Group("Effect editors"),
+    ];
+    rows.extend(super::modflow::Pref::ALL.into_iter().map(|p| toggle(p.id(), p.label(), p.on(s))));
+    rows
+}
+
+fn project_settings(s: &State) -> Vec<Row> {
+    let p = &s.project;
+    let rate = PopupMenu::picker(
+        std::iter::once(("project-rate-device".to_string(), "The audio device's".to_string())).chain(PROJECT_RATES.iter().map(|r| (format!("project-rate-{r}"), format!("{} kHz", *r as f32 / 1000.0)))),
+        &p.sample_rate.map_or("project-rate-device".to_string(), |r| format!("project-rate-{r}")),
+    );
+    let timebase = PopupMenu::picker(Timebase::ALL.map(|t| (format!("timebase-{}", t.key()), t.label().to_string())), &format!("timebase-{}", p.timebase.key()));
+    let tempo = PopupMenu::picker(Anchor::ALL.map(|t| (format!("tempo-timebase-{}", t.key()), t.label().to_string())), &format!("tempo-timebase-{}", p.tempo_timebase.key()));
+    let pan_law = PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", p.pan_law).to_lowercase()));
+    vec![
+        Row::Group("Audio"),
+        choice("Project sample rate", rate),
+        Row::Group("Timebase"),
+        choice("Timebase for items, automation and markers", timebase),
+        choice("Timebase for the tempo map", tempo),
+        choice("Timebase for markers", menus::anchor_menu(s, "marker", p.marker_timebase)),
+        choice("Timebase for regions", menus::anchor_menu(s, "region", p.region_timebase)),
+        toggle("follow-tempo", "Edit cursor and time selection follow the tempo", p.follows_tempo()),
+        Row::Group("Mixing"),
+        choice("Default pan law", pan_law),
+        toggle("solo-cuts-parent", "Soloed senders play only through soloed tracks", p.solo_cuts_parent),
+    ]
+}
+
+fn video(s: &State) -> Vec<Row> {
+    let v = s.project.video;
+    let now = s.project.frame_rate;
+    let extra = (!daw_core::timecode::RATES.contains(&now)).then_some(now);
+    let rates = PopupMenu::picker(daw_core::timecode::RATES.into_iter().chain(extra).map(|r| (format!("frame-rate-{}", r.key()), r.label())), &format!("frame-rate-{}", now.key()));
+    let key = |size: Option<(u32, u32)>| size.map_or("video-size-none".to_string(), |(w, h)| format!("video-size-{w}x{h}"));
+    let other = v.size.filter(|&(w, h)| !daw_core::video::SIZES.iter().any(|s| (s.0, s.1) == (w, h)));
+    let sizes = std::iter::once((key(None), "None".to_string()))
+        .chain(daw_core::video::SIZES.iter().map(|&(w, h, name)| (key(Some((w, h))), format!("{w} × {h} ({name})"))))
+        .chain(other.map(|(w, h)| (key(Some((w, h))), format!("{w} × {h}"))));
+    let covers = PopupMenu::picker([("video-covers-top", "Pictures on higher tracks cover lower tracks"), ("video-covers-bottom", "Pictures on lower tracks cover higher tracks")], if v.top_covers { "video-covers-top" } else { "video-covers-bottom" });
+    vec![
+        Row::Group("Time"),
+        choice("Frame rate", rates),
+        Row::Group("Pictures"),
+        choice("Preferred video size", PopupMenu::picker(sizes, &key(v.size))),
+        choice("Which pictures show", covers),
+        toggle("video-resize-sources", "Always resize pictures to the preferred size", v.resize_sources).enabled(v.size.is_some()),
+        toggle("video-resize-output", "Always resize the output to the preferred size", v.resize_output).enabled(v.size.is_some()),
+        toggle("video-letterbox", "Keep the aspect ratio when resizing (letterbox)", v.letterbox),
+    ]
+}
+
+/// A page's rows as a menu: options as items, choices as submenus and groups as separators, so
+/// the action list and MCP list them with the menus.
+pub fn menu(s: &State, page: &Page) -> PopupMenu {
+    let mut m = PopupMenu::new();
+    let mut first = true;
+    for r in (page.rows)(s) {
+        m = match r {
+            Row::Group(_) if first => m,
+            Row::Group(_) => m.separator(),
+            Row::Toggle { id, title, on, enabled } => m.item(PopupItem::new(id, title).checked(on).enabled(enabled)),
+            Row::Button { id, title, enabled } => m.item(PopupItem::new(id, title).enabled(enabled)),
+            Row::Choice { title, menu, enabled } => m.submenu_enabled(title, menu, enabled),
+            Row::Note(_) => m,
+        };
+        first = false;
+    }
+    m
+}
+
+/// The open Preferences or Project settings window.
+pub struct Prefs {
+    pub window: Window,
+    pub page: usize,
+    pub search: TextEdit,
+    undo: Undo,
+}
+
+/// What Cancel puts back.
+enum Undo {
+    Settings(Box<daw_core::Settings>),
+    History(usize),
+}
+
+impl State {
+    /// Open a window at the page called `page`, or where it was last left.
+    pub fn open_prefs(&mut self, window: Window, page: Option<&str>) {
+        let pages = window.pages();
+        let last = self.prefs_page[window.slot()];
+        let page = page.and_then(|n| pages.iter().position(|p| p.name == n)).unwrap_or(last).min(pages.len() - 1);
+        let undo = match window {
+            Window::Preferences => Undo::Settings(Box::new(self.settings.clone())),
+            Window::Project => Undo::History(self.history.depth()),
+        };
+        self.prefs = Some(Prefs { window, page, search: TextEdit::default(), undo });
+    }
+
+    /// OK: keep what changed, the project's settings as one undo step.
+    pub fn prefs_ok(&mut self) {
+        let Some(p) = self.prefs.take() else { return };
+        self.prefs_page[p.window.slot()] = p.page;
+        if let Undo::History(depth) = p.undo {
+            self.history.squash(depth, "Project settings");
+        }
+    }
+
+    /// Cancel: put back what was there when the window opened.
+    pub fn prefs_cancel(&mut self) {
+        let Some(p) = self.prefs.take() else { return };
+        self.prefs_page[p.window.slot()] = p.page;
+        match p.undo {
+            Undo::Settings(was) => {
+                let registered = !self.settings.leave_daw_files;
+                let mut was = *was;
+                was.audio = std::mem::take(&mut self.settings.audio);
+                was.input_ports = std::mem::take(&mut self.settings.input_ports);
+                was.output_ports = std::mem::take(&mut self.settings.output_ports);
+                was.recent = std::mem::take(&mut self.settings.recent);
+                was.frames = std::mem::take(&mut self.settings.frames);
+                was.floating = std::mem::take(&mut self.settings.floating);
+                was.sizes = std::mem::take(&mut self.settings.sizes);
+                let unregister = registered && was.leave_daw_files;
+                self.settings = was;
+                if unregister || (!registered && !self.settings.leave_daw_files) {
+                    self.settings.leave_daw_files = !self.settings.leave_daw_files;
+                    self.toggle_file_type();
+                }
+                self.effects_dropped = false;
+                self.save_settings();
+            }
+            Undo::History(depth) => {
+                if self.history.depth() > depth {
+                    self.history.squash(depth, "Project settings");
+                    self.undo();
+                    self.notice = None;
+                }
+            }
+        }
+    }
+}
+
+fn search_edit(s: &mut State) -> &mut TextEdit {
+    &mut s.prefs.get_or_insert_with(|| Prefs { window: Window::Preferences, page: 0, search: TextEdit::default(), undo: Undo::History(0) }).search
+}
+
+/// Whether `row` answers `query`, lower case: its title or its page's name holds it.
+fn matches(page: &Page, row: &Row, query: &str) -> bool {
+    !matches!(row, Row::Group(_) | Row::Note(_)) && (row.title().to_lowercase().contains(query) || page.name.to_lowercase().contains(query))
+}
+
+fn pick(s: &mut State, id: &str, tx: &mut Tx) {
+    menus::pick(s, id, tx);
+}
+
+/// A row's controls: a tick, a dropdown or a button, each running its command.
+fn row_el(r: Row, n: usize) -> Option<El> {
+    Some(match r {
+        Row::Group(t) => kit::label(t).pt(if n == 0 { 0.0 } else { 10.0 }),
+        Row::Note(t) => text(t).font(SMALL).color(GHOST()).wrap(),
+        Row::Toggle { id, title, on, enabled } => {
+            let face = kit::field::tick_face(&format!("pref-{id}"), on, false, &title, enabled);
+            if enabled { face.on_press_tx(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { face }
+        }
+        Row::Button { id, title, enabled } => {
+            let b = kit::text_button(&format!("pref-{id}"), &title, None);
+            let b = if enabled { b.on_press_tx(move |s: &mut State, tx: &mut Tx| pick(s, &id, tx)) } else { b.opacity(0.45) };
+            row().child(b)
+        }
+        Row::Choice { title, menu, enabled } => {
+            let value = current(&menu).unwrap_or_default();
+            let key = format!("pref-choice-{n}");
+            let anchor = key.clone();
+            let face = kit::picker::face(&key, &value, 260.0).label(format!("{title}: {value}"));
+            let face = if enabled {
+                face.on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                    tx.popup_menu(crate::keys::hint(&s.settings, menu.clone()), anchor.clone(), |s: &mut State, picked, tx| {
+                        if let Some(id) = picked {
+                            pick(s, id, tx);
+                        }
+                    });
+                })
+            } else {
+                face.opacity(0.45)
+            };
+            kit::field::labelled(&title, 16.0, face)
+        }
+    })
+}
+
+/// The title of the option a choice has in effect: the one picked, or the first ticked.
+pub fn current(menu: &PopupMenu) -> Option<String> {
+    let selected = menu.selected_id();
+    menu.entries().iter().find_map(|e| match e {
+        PopupEntry::Item(i) if Some(i.id()) == selected || i.is_checked() => Some(i.title().to_string()),
+        _ => None,
+    })
+}
+
+pub fn view(s: &State, p: &Prefs) -> El {
+    let pages = p.window.pages();
+    let query = p.search.text.trim().to_lowercase();
+    let searching = !query.is_empty();
+    let list = pages.iter().enumerate().fold(col().gap(2.0), |l, (i, page)| {
+        let on = !searching && i == p.page;
+        let hits = !searching || (page.rows)(s).iter().any(|r| matches(page, r, &query));
+        l.child(
+            row()
+                .key(format!("{}-page-{i}", p.window.key()))
+                .h(30.0)
+                .pl(if page.child { 26.0 } else { 10.0 })
+                .pr(10.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if on { CYAN().alpha(0.12) } else { fg(0.0) })
+                .hover_fill(fg(0.06))
+                .role("tab")
+                .checked(on)
+                .label(page.name)
+                .on_press(move |s: &mut State| {
+                    if let Some(p) = s.prefs.as_mut() {
+                        p.page = i;
+                        p.search = TextEdit::default();
+                    }
+                })
+                .child(text(page.name).font(BODY).color(if on { TEXT() } else if hits { TEXT_2() } else { GHOST() })),
+        )
+    });
+    let mut n = 0;
+    let mut body = col().gap(8.0).padding(16.0);
+    if searching {
+        let mut any = false;
+        for page in pages {
+            let rows: Vec<Row> = (page.rows)(s).into_iter().filter(|r| matches(page, r, &query)).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            any = true;
+            body = body.child(kit::label(page.name).pt(if n == 0 { 0.0 } else { 10.0 }));
+            for r in rows {
+                n += 1;
+                body = body.children(row_el(r, n));
+            }
+        }
+        if !any {
+            body = body.child(text("No option matches").font(SMALL).color(DIM()));
+        }
+    } else {
+        let page = &pages[p.page.min(pages.len() - 1)];
+        body = body.child(text(page.name).font(TITLE).color(TEXT()));
+        for r in (page.rows)(s) {
+            body = body.children(row_el(r, n));
+            n += 1;
+        }
+    }
+    let key = p.window.key();
+    let note = match p.window {
+        Window::Preferences => "Changes take effect as you make them and are kept for every project. Cancel puts back what was there.",
+        Window::Project => "Changes take effect as you make them, for everyone in a shared session, and undo as one step. Cancel puts back what was there.",
+    };
+    let card = kit::dialog::<State>(key, p.window.title(), 860.0, 18.0)
+        .h(600.0)
+        .gap(14.0)
+        .child(text(p.window.title()).font(TITLE).color(TEXT()))
+        .child(
+            row()
+                .grow(1.0)
+                .min_h(0.0)
+                .gap(12.0)
+                .child(
+                    col()
+                        .w(220.0)
+                        .h_full()
+                        .gap(8.0)
+                        .child(kit::field::search(&format!("{key}-search"), &p.search, "Find an option", search_edit))
+                        .child(col().key(format!("{key}-pages")).grow(1.0).min_h(0.0).radius(10.0).fill(fg(0.03)).padding(6.0).scroll(ScrollSpec::default()).child(list)),
+                )
+                .child(col().key(format!("{key}-body-{}", if searching { usize::MAX } else { p.page })).grow(1.0).min_w(0.0).h_full().radius(10.0).fill(fg(0.03)).scroll(ScrollSpec::default()).child(body)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(text(note).font(SMALL).color(GHOST()).grow(1.0).min_w(0.0).wrap())
+                .child(kit::cancel(&format!("{key}-cancel"), |s: &mut State| s.prefs_cancel()))
+                .child(kit::text_button(&format!("{key}-ok"), "OK", Some(CYAN())).on_press(|s: &mut State| s.prefs_ok())),
+        );
+    kit::scrim(&format!("{key}-scrim"), card, |s: &mut State| s.prefs_cancel())
+}
+
+/// Every page of both windows as `(path, menu)`, for [`menus::all`].
+pub fn menus(s: &State) -> impl Iterator<Item = (String, PopupMenu)> + '_ {
+    [Window::Preferences, Window::Project].into_iter().flat_map(move |w| w.pages().iter().map(move |p| (format!("{} > {}", w.title(), p.name), menu(s, p))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::menus::{Cmd, run};
+
+    fn cmd(s: &mut State, id: &str) {
+        run(s, Cmd::parse(id).unwrap());
+    }
+
+    #[test]
+    fn cancel_puts_preferences_back_and_ok_keeps_them() {
+        let mut s = State::new();
+        let theme = s.settings.theme;
+        let limit = s.settings.limit_edges;
+        cmd(&mut s, "preferences");
+        assert!(s.prefs.as_ref().is_some_and(|p| p.window == Window::Preferences));
+        cmd(&mut s, if theme == daw_core::Theme::Light { "theme-dark" } else { "theme-light" });
+        cmd(&mut s, "limit-edges");
+        s.prefs_cancel();
+        assert!(s.prefs.is_none());
+        assert_eq!((s.settings.theme, s.settings.limit_edges), (theme, limit), "Cancel puts back what was there");
+        cmd(&mut s, "preferences");
+        cmd(&mut s, "limit-edges");
+        assert!(s.dialog_enter(), "Enter presses OK");
+        assert!(s.prefs.is_none() && s.settings.limit_edges != limit, "OK keeps the change");
+    }
+
+    #[test]
+    fn project_settings_are_one_undo_step_and_cancel_takes_them_back() {
+        let mut s = State::new();
+        let (rate, follow) = (s.project.sample_rate, s.project.follow_tempo);
+        cmd(&mut s, "project-settings");
+        assert!(s.prefs.as_ref().is_some_and(|p| p.window == Window::Project));
+        cmd(&mut s, "project-rate-96000");
+        cmd(&mut s, "follow-tempo");
+        s.prefs_cancel();
+        assert_eq!((s.project.sample_rate, s.project.follow_tempo), (rate, follow), "Cancel takes the changes back");
+        let depth = s.history.depth();
+        cmd(&mut s, "project-settings");
+        cmd(&mut s, "project-rate-96000");
+        cmd(&mut s, "follow-tempo");
+        s.prefs_ok();
+        assert_eq!(s.project.sample_rate, Some(96000));
+        assert_eq!(s.history.depth(), depth + 1, "OK keeps the changes as one step");
+        s.undo();
+        assert_eq!((s.project.sample_rate, s.project.follow_tempo), (rate, follow), "one undo takes back both");
+    }
+
+    #[test]
+    fn search_finds_options_on_every_page() {
+        let s = State::new();
+        let found: Vec<_> = Window::Preferences.pages().iter().flat_map(|p| (p.rows)(&s).into_iter().filter(move |r| matches(p, r, "colour"))).collect();
+        assert!(!found.is_empty(), "searching finds the colours options");
+    }
+}

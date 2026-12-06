@@ -1,48 +1,51 @@
-//! REAPER's Preferences > Project > Item loop defaults: which new items loop their source. This
-//! person's own, kept between runs.
+//! REAPER's Preferences > Project > Media item defaults: which new items loop their source.
+//! This person's own, kept between runs, and set on the Preferences window's Project page.
 
 use crate::app::State;
-use crate::kit;
-use crate::theme::*;
 use daw_core::settings::LoopDefaults;
-use rune_ui::{El, col, text};
 
 impl State {
     pub fn set_loop_defaults(&mut self, d: LoopDefaults) {
         self.settings.loop_defaults = d;
         self.save_settings();
     }
+
+    /// Turn one of the item loop defaults over, by its command's name.
+    pub fn flip_loop_default(&mut self, which: LoopDefault) {
+        let mut d = self.settings.loop_defaults;
+        let v = match which {
+            LoopDefault::Imported => &mut d.imported,
+            LoopDefault::Midi => &mut d.midi,
+            LoopDefault::Recorded => &mut d.recorded,
+            LoopDefault::Glued => &mut d.glued,
+            LoopDefault::Punch => &mut d.punch_section,
+        };
+        *v = !*v;
+        self.set_loop_defaults(d);
+    }
 }
 
-fn tick(key: &str, on: bool, name: &str, flip: fn(&mut LoopDefaults)) -> El {
-    kit::field::tick(key, on, false, name, true, move |s: &mut State| {
-        let mut d = s.settings.loop_defaults;
-        flip(&mut d);
-        s.set_loop_defaults(d);
-    })
+/// One of the item loop defaults, as a command turns it over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoopDefault {
+    Imported,
+    Midi,
+    Recorded,
+    Glued,
+    Punch,
 }
 
-pub fn view(s: &State) -> El {
-    let d = s.settings.loop_defaults;
-    let card = kit::dialog::<State>("loop-defaults", "Item loop defaults", 460.0, 18.0)
-        .gap(14.0)
-        .child(text("Item loop defaults").font(TITLE).color(TEXT()))
-        .child(
-            col()
-                .gap(8.0)
-                .child(kit::label("Loop source for"))
-                .child(tick("loop-default-imported", d.imported, "Imported items", |d| d.imported = !d.imported))
-                .child(tick("loop-default-midi", d.midi, "MIDI items", |d| d.midi = !d.midi))
-                .child(tick("loop-default-recorded", d.recorded, "Recorded items", |d| d.recorded = !d.recorded))
-                .child(tick("loop-default-glued", d.glued, "Glued items", |d| d.glued = !d.glued)),
-        )
-        .child(tick("loop-default-punch", d.punch_section, "Time selection auto-punch audio recording creates loopable section", |d| d.punch_section = !d.punch_section))
-        .child(text("A looped item repeats its source when its edges are dragged past it. Turn it on or off for any item with Item > Loop item source.").font(SMALL).color(GHOST()).wrap().max_w(424.0))
-        .child(kit::dialog_actions([
-            kit::text_button("loop-defaults-reset", "Reset", None).on_press(|s: &mut State| s.set_loop_defaults(LoopDefaults::default())),
-            kit::text_button("loop-defaults-close", "Close", Some(CYAN())).on_press(|s: &mut State| s.loop_defaults_dialog = false),
-        ]));
-    kit::scrim("loop-defaults-scrim", card, |s: &mut State| s.loop_defaults_dialog = false)
+impl LoopDefault {
+    pub fn parse(key: &str) -> Option<LoopDefault> {
+        Some(match key {
+            "imported" => LoopDefault::Imported,
+            "midi" => LoopDefault::Midi,
+            "recorded" => LoopDefault::Recorded,
+            "glued" => LoopDefault::Glued,
+            "punch" => LoopDefault::Punch,
+            _ => return None,
+        })
+    }
 }
 
 #[cfg(test)]

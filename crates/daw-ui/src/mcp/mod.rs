@@ -940,7 +940,22 @@ mod tests {
             let (err, text) = call(&mut s, "command", json!({ "id": id }));
             assert!(!err, "{id}: {text}");
         }
-        assert!(s.loop_defaults_dialog && s.settings.limit_edges);
+        assert!(s.prefs.as_ref().is_some_and(|p| p.window == crate::views::prefs::Window::Preferences && p.window.pages()[p.page].name == "Project") && s.settings.limit_edges, "Item loop defaults opens Preferences at its page");
+    }
+
+    #[test]
+    fn about_says_how_this_daw_was_built() {
+        let mut s = State::new();
+        let (err, text) = call(&mut s, "about", json!({}));
+        assert!(!err, "{text}");
+        let out: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(out["version"].as_str(), Some(daw_core::VERSION));
+        for key in ["commit", "commit_label", "date", "profile", "rustc", "target", "os", "arch", "report"] {
+            assert!(out[key].as_str().is_some_and(|v| !v.is_empty()), "{key} in {text}");
+        }
+        assert!(out["dirty"].is_boolean());
+        let (err, text) = call(&mut s, "command", json!({ "id": "about-copy" }));
+        assert!(!err, "{text}");
     }
 
     #[test]

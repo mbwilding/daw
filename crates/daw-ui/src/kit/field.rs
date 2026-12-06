@@ -48,10 +48,15 @@ pub fn inline_small<S: 'static>(key: &str, edit: &TextEdit, access: for<'a> fn(&
 
 /// A checkbox, or with `round` a radio button, named `name`. Dimmed and inert unless `enabled`.
 pub fn tick<S: 'static>(key: &str, on: bool, round: bool, name: &str, enabled: bool, press: impl Fn(&mut S) + 'static) -> El {
+    let r = tick_face(key, on, round, name, enabled);
+    if enabled { r.on_press(press) } else { r }
+}
+
+/// [`tick`] without its press, for a caller to give it one.
+pub fn tick_face(key: &str, on: bool, round: bool, name: &str, enabled: bool) -> El {
     let accent = if enabled { CYAN() } else { fg(0.2) };
     let mark = el().size(16.0, 16.0).radius(if round { 8.0 } else { 4.0 }).border(1.5, if on { accent } else { fg(0.3) }).center().children(on.then(|| el().size(8.0, 8.0).radius(if round { 4.0 } else { 2.0 }).fill(accent)));
-    let r = row().key(key).gap(10.0).py(3.0).center_y().role(if round { "radio" } else { "checkbox" }).checked(on).label(name).child(mark).child(text(name).font(BODY).color(if enabled { TEXT() } else { GHOST() }));
-    if enabled { r.on_press(press) } else { r }
+    row().key(key).gap(10.0).py(3.0).center_y().role(if round { "radio" } else { "checkbox" }).checked(on).label(name).child(mark).child(text(name).font(BODY).color(if enabled { TEXT() } else { GHOST() }))
 }
 
 /// A small filled checkbox with a tick, for options under a form.

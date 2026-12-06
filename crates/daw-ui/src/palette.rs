@@ -96,7 +96,7 @@ impl State {
             if *n >= PACE_FRAMES {
                 if *sum / *n as f32 > 1.0 / SLOW_FPS {
                     self.effects_dropped = true;
-                    self.notice = Some("Blur and glow are off so playback stays smooth; Options > Effects brings them back".into());
+                    self.notice = Some("Blur and glow are off so playback stays smooth; Preferences > Appearance > Blur and glow brings them back".into());
                 }
                 self.frame_pace = (0, 0.0);
             }
@@ -143,7 +143,7 @@ impl State {
             let spec = match source.map(|src| shaders::check(&src).map(|_| src)) {
                 Some(Ok(src)) => {
                     if kind == Kind::Background && !self.settings.ambient && before.is_none() {
-                        self.notice = Some(format!("{name} has a background; Options > Ambient background shows it"));
+                        self.notice = Some(format!("{name} has a background; Preferences > Appearance > Ambient background shows it"));
                     }
                     Some(rune_ui::ShaderSpec::new(src))
                 }

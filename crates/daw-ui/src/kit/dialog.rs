@@ -36,6 +36,12 @@ pub fn dialog_actions(buttons: impl IntoIterator<Item = El>) -> El {
     row().w_full().gap(10.0).justify_end().children(buttons)
 }
 
+/// A dialog's footer as REAPER lays them out: buttons that open or reset something on the left,
+/// the ones that close it on the right, the default last.
+pub fn dialog_footer(left: impl IntoIterator<Item = El>, right: impl IntoIterator<Item = El>) -> El {
+    row().w_full().gap(10.0).center_y().children(left).child(el().grow(1.0)).children(right)
+}
+
 /// A dialog's Cancel button.
 pub fn cancel<S: 'static>(key: &str, close: impl Fn(&mut S) + 'static) -> El {
     text_button(key, "Cancel", None).on_press(close)

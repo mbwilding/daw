@@ -121,7 +121,7 @@ pub fn card(s: &State, d: &Device) -> El {
     let picture = d.picture(s);
     let hint = match (&d.kind, &picture, d.blocked) {
         (_, _, Some(why)) => why.to_string(),
-        (Kind::Plugin { .. }, None, _) => "No picture yet. Open its window once, or use Options › Take plugin pictures.".into(),
+        (Kind::Plugin { .. }, None, _) => "No picture yet. Open its window once, or use Preferences > Plug-ins > Take plug-in pictures.".into(),
         _ => "Drag onto a track, a mixer strip or below the tracks, or double click to add it to the selected track.".into(),
     };
     crate::kit::card()

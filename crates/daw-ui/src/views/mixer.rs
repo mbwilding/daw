@@ -866,8 +866,10 @@ fn strip(s: &State, spec: StripSpec, width: f32, g: Geo) -> El {
     card = socket(card, id);
     if let Some(tid) = id {
         card = card
-            .on_secondary_press(move |s: &mut State, at, tx| menus::track_context(s, tid, at, tx))
+            .on_secondary_press(move |s: &mut State, at, tx| menus::mixer_context(s, tid, at, tx))
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| super::reorder(s, d, tx, tid, index, width + GAP, g.from));
+    } else {
+        card = card.on_secondary_press(|s: &mut State, at, tx: &mut Tx| menus::show(s, menus::master_context_menu(s, true), at, tx));
     }
     if selected { card.box_shadow(glow(color, 30.0, 0.19)) } else { card.shadow(10.0, 30.0, SHADOW()) }
 }
@@ -921,8 +923,9 @@ pub fn view(s: &State, g: Geo) -> El {
         .padding(16.0)
         .gap(10.0)
         .scroll_x()
-        .label("Mixer: double click empty space to add a track")
+        .label("Mixer: double click empty space to add a track, right click for the mixer's options")
         .on_double_press(|s: &mut State| s.add_track())
+        .on_secondary_press(|s: &mut State, at, tx: &mut Tx| menus::show(s, menus::mixer_empty_menu(s), at, tx))
         .child(col().gap(10.0).grow(1.0).min_h(0.0).items_center().children((!tracks.is_empty()).then(|| routing(s, &tracks, g))).child(strip_row))
 }
 
