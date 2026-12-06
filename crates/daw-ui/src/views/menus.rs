@@ -657,6 +657,7 @@ pub enum Cmd {
     NotesLegato,
     /// Mute the selected notes, or every note when none are, or unmute them when all are muted.
     NotesMute,
+    NotesClearPitch,
     /// Move the selected notes by this many semitones, in key when key snap is on.
     NotesTranspose(i32),
     NotesSelectAll,
@@ -997,6 +998,7 @@ impl Cmd {
             "notes-quantise" => Cmd::NotesQuantise,
             "notes-legato" => Cmd::NotesLegato,
             "notes-mute" => Cmd::NotesMute,
+            "notes-clear-pitch" => Cmd::NotesClearPitch,
             "notes-up" => Cmd::NotesTranspose(1),
             "notes-down" => Cmd::NotesTranspose(-1),
             "notes-octave-up" => Cmd::NotesTranspose(12),
@@ -1480,6 +1482,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::NotesQuantise => s.quantise_notes(),
         Cmd::NotesLegato => s.legato_notes(),
         Cmd::NotesMute => s.mute_notes(),
+        Cmd::NotesClearPitch => s.clear_note_pitch(),
         Cmd::NotesTranspose(by) => s.transpose_notes(by),
         Cmd::NotesSelectAll => s.select_all_notes(),
         Cmd::NotesSelectNone => s.piano.selected.clear(),
@@ -2047,6 +2050,7 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-quantise", "Quantise"))
         .item(item("notes-legato", "Legato"))
         .item(item("notes-mute", "Mute or unmute"))
+        .item(item("notes-clear-pitch", "Clear note pitch"))
         .separator()
         .item(item("notes-up", "Up a semitone"))
         .item(item("notes-down", "Down a semitone"))

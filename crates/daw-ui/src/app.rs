@@ -3195,7 +3195,6 @@ pub fn run(options: Options) {
                 for (note, points) in bends {
                     s.edit("Bend", daw_core::Edit::NoteExpression { track: r.track, index: r.index, note, kind: daw_core::Expr::Pitch, points });
                 }
-                s.piano.lane = crate::views::piano::Lane::Note(daw_core::Expr::Pitch);
                 s.piano.selected = vec![5];
             }),
             ("video", crate::demo::video),
