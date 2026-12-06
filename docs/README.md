@@ -285,19 +285,21 @@ cargo clippy --workspace --all-targets
 
 Releases are made by hand: run the Release workflow from the Actions tab, or `gh workflow run release.yml`. It builds for Windows x64 and arm64, macOS arm64, and Linux x64 and arm64, and publishes only if every build succeeds. Pull requests only run the tests.
 
-Each release has a zip or tarball of the binary for every platform, plus installers made from `packaging/`:
+Each release has one file per platform, made from `packaging/`:
 
-| Platform | Installer | Made by |
+| Platform | File | Made by |
 | --- | --- | --- |
-| Windows x64 and arm64 | `-setup.exe`: per user without admin, or for everyone as admin, with a Start menu entry and the `.daw` file type | Inno Setup, `packaging/windows/daw.iss` |
-| macOS arm64 | `.dmg` holding `daw.app` to drag into Applications | `packaging/macos/bundle.sh` |
-| Linux x64 and arm64 | `.deb` with a menu entry, icon and `.daw` file type, depending on the libraries the binary links | `packaging/linux/deb.sh` |
+| Windows x64 and arm64 | `daw.exe` itself, with its icon built in; run it from anywhere | the build, signed by `packaging/windows/sign.ps1` |
+| macOS arm64 | `.dmg` holding `daw.app`, with its icon, to drag into Applications | `packaging/macos/bundle.sh` |
+| Linux x64 and arm64 | `.AppImage` carrying the libraries a distribution may lack, with its menu entry and icon on the file | `packaging/linux/appimage.sh`, using linuxdeploy |
+
+The `.daw` file type, menu entry and icon are registered by the app itself (Options > Open .daw files with this app), so none of them need an installer; from an AppImage it registers the `.AppImage` file, not its temporary mount.
 
 Signing happens when these repository secrets are set, and is skipped otherwise (macOS then signs ad hoc):
 
 | Secret | What |
 | --- | --- |
-| `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | A code signing `.pfx`, base64, and its password; signs `daw.exe` and the installers |
+| `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD` | A code signing `.pfx`, base64, and its password; signs `daw.exe` |
 | `MACOS_CERTIFICATE`, `MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGNING_IDENTITY` | A Developer ID Application `.p12`, base64, its password, and the identity name to sign with, under the hardened runtime |
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | An Apple ID, team and app specific password; with these the `.dmg` is notarised and stapled |
 

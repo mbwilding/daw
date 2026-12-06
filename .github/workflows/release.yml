@@ -68,25 +68,10 @@ jobs:
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: ./packaging/windows/sign.ps1 target/release/daw.exe
 
-      - name: Package (Windows)
+      - name: Executable (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $dir = "daw-v$env:DAW_VERSION-${{ matrix.asset }}"
-          New-Item -ItemType Directory $dir | Out-Null
-          Copy-Item target/release/daw.exe, docs/README.md $dir
-          if (Test-Path LICENSE*) { Copy-Item LICENSE* $dir }
-          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
-
-      - name: Package (macOS, Linux)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          dir="daw-v$DAW_VERSION-${{ matrix.asset }}"
-          mkdir "$dir"
-          cp target/release/daw docs/README.md "$dir"
-          cp LICENSE* "$dir" 2>/dev/null || true
-          tar -czf "$dir.tar.gz" "$dir"
+        run: Copy-Item target/release/daw.exe "daw-v$env:DAW_VERSION-${{ matrix.asset }}.exe"
 
       - name: App and disk image (macOS)
         if: runner.os == 'macOS'
@@ -99,72 +84,21 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: packaging/macos/bundle.sh "$DAW_VERSION" ${{ matrix.asset }}
 
-      - name: Debian package (Linux)
+      - name: AppImage (Linux)
         if: runner.os == 'Linux'
-        run: packaging/linux/deb.sh "$DAW_VERSION" ${{ matrix.asset }}
+        run: packaging/linux/appimage.sh "$DAW_VERSION" ${{ matrix.asset }}
 
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: |
-            daw-*.zip
-            daw-*.tar.gz
+            daw-*.exe
             daw-*.dmg
-            daw-*.deb
-          if-no-files-found: error
-
-  installers:
-    name: Windows installers
-    needs: [version, build]
-    runs-on: windows-latest
-    env:
-      DAW_VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: windows-*
-          path: zips
-          merge-multiple: true
-
-      - name: Inno Setup
-        shell: pwsh
-        run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
-            if ($LASTEXITCODE) { throw "couldn't install Inno Setup" }
-          }
-          "ISCC=$iscc" >> $env:GITHUB_ENV
-
-      - name: Installers
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory out | Out-Null
-          foreach ($arch in 'x64', 'arm64') {
-            $name = "daw-v$env:DAW_VERSION-windows-$arch"
-            Expand-Archive "zips/$name.zip" -DestinationPath unzipped
-            $dir = (Resolve-Path "unzipped/$name").Path
-            & $env:ISCC "/DVersion=$env:DAW_VERSION" "/DArch=$arch" "/DExe=$dir\daw.exe" "/DReadme=$dir\README.md" "/DLicense=$pwd\LICENSE" /Oout packaging/windows/daw.iss
-            if ($LASTEXITCODE) { throw "ISCC failed for $arch" }
-          }
-
-      - name: Sign
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: ./packaging/windows/sign.ps1 (Get-ChildItem out/*.exe).FullName
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows-installers
-          path: out/*.exe
+            daw-*.AppImage
           if-no-files-found: error
 
   publish:
-    needs: [version, build, installers]
+    needs: [version, build]
     runs-on: ubuntu-24.04
     env:
       TAG: v${{ needs.version.outputs.version }}

@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <mime-type type="application/x-daw-project">
-    <comment>daw project</comment>
-    <icon name="daw"/>
-    <glob pattern="*.daw"/>
-  </mime-type>
-</mime-info>

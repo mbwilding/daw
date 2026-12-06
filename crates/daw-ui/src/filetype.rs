@@ -17,7 +17,14 @@ pub fn set_icon_png(png: &'static [u8]) {
     let _ = ICON.set(png);
 }
 
+/// This program as the system should start it: the AppImage itself when running from one, as
+/// its own binary sits in a mount that goes when it quits.
 fn exe() -> Result<PathBuf, String> {
+    if cfg!(target_os = "linux")
+        && let Some(image) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|p| p.is_file())
+    {
+        return Ok(image);
+    }
     std::env::current_exe().map_err(|e| format!("can't find this program: {e}"))
 }
 
