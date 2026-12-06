@@ -320,21 +320,48 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
         })
 }
 
+/// A block's right click menu, in the order of REAPER 7.86's FX chain menu, with what only a
+/// graph of blocks has beside it.
 fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
     let Some(f) = s.chain(owner).get(k) else { return };
     let merges = flow::sources(s.chain(owner), k).count() > 1;
     let chain_os = s.project.chain_oversample(owner).unwrap_or_default();
     let menu = PopupMenu::new()
-        .item(PopupItem::new("bypass", if f.bypass { "Turn on" } else { "Bypass" }))
+        .item(PopupItem::new("add", "Add FX…"))
+        .separator()
         .item(PopupItem::new("duplicate", "Duplicate beside"))
-        .item(PopupItem::new("capture", "Capture as a model…").enabled(!f.plays_notes()))
-        .item(PopupItem::new("pins", if f.pins.is_some() { "Pin connector… (routed)" } else { "Pin connector…" }))
-        .submenu(format!("Oversampling ({})", f.oversample.short()), oversample_menu("os", Some(f.oversample)))
-        .submenu(format!("Oversample the whole chain ({})", chain_os.short()), oversample_menu("os-all", Some(chain_os)))
         .children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable")))
         .separator()
-        .item(PopupItem::new("remove", "Remove"));
-    tx.popup_menu(crate::keys::hint(&s.settings, menu), format!("block-{k}"), move |s: &mut State, picked, _| match picked {
+        .item(PopupItem::new("remove", "Remove FX"))
+        .item(PopupItem::new("remove-all", "Remove all FX"))
+        .separator()
+        .item(PopupItem::new("bypass", "FX bypass").checked(f.bypass))
+        .separator()
+        .item(PopupItem::new("rename", "Rename FX instance…"))
+        .item(PopupItem::new("float", "Open in a window").enabled(f.plugin.is_some()))
+        .separator()
+        .submenu(format!("Chain oversampling ({})", chain_os.short()), oversample_menu("os-all", Some(chain_os)))
+        .submenu(format!("FX instance oversampling ({})", f.oversample.short()), oversample_menu("os", Some(f.oversample)))
+        .separator()
+        .item(PopupItem::new("pins", if f.pins.is_some() { "Pin connector… (routed)" } else { "Pin connector…" }))
+        .item(PopupItem::new("capture", "Capture as a model…").enabled(!f.plays_notes()));
+    let anchor = format!("block-{k}");
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor.clone(), move |s: &mut State, picked, tx| match picked {
+        Some("add") => {
+            let chain = s.chain(owner);
+            let to = (0..chain.len()).find(|&j| flow::sources(chain, j).any(|(f, _)| f == From::Slot(k)));
+            s.fx_place = Some(Place::Wire(From::Slot(k), to));
+            add_menu(s, owner, &anchor, tx);
+        }
+        Some("remove-all") => {
+            s.change_chain(owner, "Remove all FX", Gesture::Step, Vec::clear);
+            s.fx_focus = None;
+        }
+        Some("rename") => {
+            let name = s.chain(owner).get(k).map(|f| f.name.clone()).unwrap_or_default();
+            s.ask("Rename FX instance", &name, super::midi_extras::AskFor::FxName { owner, slot: k }, Some(tx));
+        }
+        Some("float") => s.open_plugin_editor(owner, k),
         Some("bypass") => s.change_chain(owner, "Bypass", Gesture::Step, |fx| {
             if let Some(x) = fx.get_mut(k) {
                 x.bypass = !x.bypass;
@@ -610,5 +637,38 @@ mod tests {
         let names: Vec<_> = rt.state.chain(Some(id)).iter().map(|f| f.name.clone()).collect();
         assert_eq!(names, ["Amp"], "the picked block went");
         assert_eq!(rt.state.project.tracks.iter().map(|t| t.items.len()).sum::<usize>(), items, "no item went with it");
+    }
+
+    #[test]
+    fn a_blocks_right_click_menu_follows_reapers_fx_chain_menu_and_renames_it() {
+        let spec = rune_ui::AppSpec::new("daw", (1600.0, 960.0), State::new, crate::app::view);
+        let mut rt = rune_ui::App::new(spec).in_window_popup_menus(true).on_popup_menu(crate::popup::open).headless_runtime((1600.0, 960.0), rune_ui::Env::new(true, 1.0));
+        rt.state.add_track();
+        let id = rt.state.project.tracks[0].id;
+        rt.state.selected = Some(id);
+        rt.state.add_fx(Some(id), "Amp");
+        rt.state.add_fx(Some(id), "Cab");
+        rt.state.show_dock(crate::app::Dock::Fx);
+        rt.frame(0.0);
+        let (x, y) = crate::cursor::middle(&rt, "block-1");
+        rt.pointer_move(x, y);
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        for k in 1..5 {
+            rt.frame(k as f64 / 60.0);
+        }
+        let items: Vec<String> = rt.elements().iter().filter_map(|e| e.key.as_deref()?.strip_prefix("popup-item-").map(str::to_owned)).collect();
+        assert_eq!(items[..5], ["add", "duplicate", "remove", "remove-all", "bypass"], "REAPER's order: {items:?}");
+        let (x, y) = crate::cursor::middle(&rt, "popup-item-rename");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for k in 5..9 {
+            rt.frame(k as f64 / 60.0);
+        }
+        let a = rt.state.ask.as_mut().expect("it asks for the name");
+        a.edit = rune_ui::TextEdit::new("Room");
+        rt.state.confirm_ask();
+        assert_eq!(rt.state.chain(Some(id))[1].name, "Room");
     }
 }

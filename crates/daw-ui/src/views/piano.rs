@@ -39,21 +39,22 @@ pub enum Lane {
     Text,
 }
 
-const LANES: [(Lane, &str); 9] = [
-    (Lane::Velocity, "Velocity"),
-    (Lane::Cc(Cc::MOD), "Mod wheel"),
-    (Lane::Cc(Cc::EXPRESSION), "Expression"),
-    (Lane::Cc(Cc::VOLUME), "Volume"),
-    (Lane::Cc(Cc::SUSTAIN), "Sustain"),
-    (Lane::Cc(Cc::PITCH_BEND), "Pitch bend"),
-    (Lane::Note(Expr::Pressure), "Note pressure"),
-    (Lane::Note(Expr::Timbre), "Note timbre"),
-    (Lane::Text, "Text events"),
+/// The lanes under the piano roll, with their names and commands.
+pub const LANES: [(Lane, &str, &str); 9] = [
+    (Lane::Velocity, "Velocity", "midi-lane-velocity"),
+    (Lane::Cc(Cc::MOD), "Mod wheel", "midi-lane-mod"),
+    (Lane::Cc(Cc::EXPRESSION), "Expression", "midi-lane-expression"),
+    (Lane::Cc(Cc::VOLUME), "Volume", "midi-lane-volume"),
+    (Lane::Cc(Cc::SUSTAIN), "Sustain", "midi-lane-sustain"),
+    (Lane::Cc(Cc::PITCH_BEND), "Pitch bend", "midi-lane-pitch-bend"),
+    (Lane::Note(Expr::Pressure), "Note pressure", "midi-lane-pressure"),
+    (Lane::Note(Expr::Timbre), "Note timbre", "midi-lane-timbre"),
+    (Lane::Text, "Text events", "midi-lane-text"),
 ];
 
 impl Lane {
     fn name(self) -> &'static str {
-        LANES.iter().find(|(l, _)| *l == self).map_or("CC", |(_, n)| n)
+        LANES.iter().find(|(l, ..)| *l == self).map_or("CC", |(_, n, _)| n)
     }
 }
 
@@ -1494,8 +1495,9 @@ fn cc_double(s: &mut State, r: ItemRef, f: &Frame, mut cc: Vec<Cc>, controller: 
             s.set_cc(r, "Reset CC point", cc);
         }
         Act::Properties => {
-            let Some(c) = point.and_then(|i| cc.get(i)) else { return };
-            s.ask("CC point value, 0 to 127", &c.value.to_string(), super::midi_extras::AskFor::CcValue { item: r, index: point.unwrap_or(0) }, None);
+            let Some(i) = point else { return };
+            s.piano.cc_selected = vec![i];
+            s.ask_cc_properties();
         }
         Act::ResetCurve => {
             let Some((i, _)) = segment else { return };
@@ -1535,6 +1537,13 @@ impl State {
         let Some(c) = cc.get_mut(index) else { return };
         c.value = value.min(127);
         self.set_cc(r, "CC point value", cc);
+    }
+
+    /// Ask for the value of the one picked CC point, as REAPER's Event properties.
+    pub fn ask_cc_properties(&mut self) {
+        let (Some((r, item)), &[index]) = (target(self), self.piano.cc_selected.as_slice()) else { return };
+        let Some(value) = item.cc().get(index).map(|c| c.value) else { return };
+        self.ask("CC point value, 0 to 127", &value.to_string(), super::midi_extras::AskFor::CcValue { item: r, index }, None);
     }
 
     /// Pick every point in the CC lane shown.
@@ -2165,19 +2174,7 @@ fn scale_menu(s: &mut State, tx: &mut Tx) {
 }
 
 fn lane_menu(s: &mut State, tx: &mut Tx) {
-    let current = format!("{:?}", s.piano.lane);
-    let mut menu = LANES.iter().fold(PopupMenu::new(), |m, (lane, name)| m.item(PopupItem::new(format!("{lane:?}"), *name).checked(format!("{lane:?}") == current)));
-    if let Lane::Cc(_) = s.piano.lane {
-        let shapes = daw_core::Shape::ALL.iter().fold(PopupMenu::new(), |m, sh| m.item(PopupItem::new(format!("shape-{sh:?}"), sh.label()).checked(s.piano.cc_shape.0 == *sh)));
-        menu = menu.separator().submenu("Shape of points drawn, and of those in the time selection (or all)", shapes);
-    }
-    tx.popup_menu(crate::keys::hint(&s.settings, menu), "piano-lane", |s: &mut State, picked, _| {
-        if let Some(shape) = picked.and_then(|id| id.strip_prefix("shape-")).and_then(|k| daw_core::Shape::ALL.into_iter().find(|sh| format!("{sh:?}") == k)) {
-            s.set_piano_cc_shape(shape);
-        } else if let Some(lane) = picked.and_then(|id| LANES.iter().find(|(l, _)| format!("{l:?}") == id)) {
-            s.set_piano_lane(lane.0);
-        }
-    });
+    super::menus::drop_down(s, super::menus::piano_lane_menu(s), "piano-lane", tx);
 }
 
 /// A menu of commands under the toolbar button `anchor`.

@@ -28,6 +28,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Save project | `save` |
 | Save project as… | `save-as` |
 | Project settings… | `project-settings` |
+| Project notes… | `project-notes` |
 | Render… | `render` |
 | Queued renders (n) > Render all (n) | `render-queue` |
 | Queued renders (n) > Clear the queue | `render-queue-clear` |
@@ -47,15 +48,16 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Razor edits > Remove contents of razor edit areas | `razor-delete` |
 | Razor edits > Split items at razor edit areas | `razor-split` |
 | Razor edits > Clear razor edit areas | `razor-clear` |
+| MIDI notes > Select all | `notes-select-all` |
 | MIDI notes > Delete | `notes-delete` |
-| MIDI notes > Quantise | `notes-quantise` |
-| MIDI notes > Legato | `notes-legato` |
 | MIDI notes > Mute or unmute | `notes-mute` |
+| MIDI notes > Set note ends to start of next note (legato) | `notes-legato` |
+| MIDI notes > Quantise | `notes-quantise` |
+| MIDI notes > Clear note pitch | `notes-clear-pitch` |
 | MIDI notes > Up a semitone | `notes-up` |
 | MIDI notes > Down a semitone | `notes-down` |
 | MIDI notes > Up an octave | `notes-octave-up` |
 | MIDI notes > Down an octave | `notes-octave-down` |
-| MIDI notes > Select all | `notes-select-all` |
 | MIDI notes > Select none | `notes-select-none` |
 | MIDI notes > Channel for new notes and names > Channel 1 | `note-channel-1` |
 | MIDI notes > Channel for new notes and names > Channel 2 | `note-channel-2` |
@@ -73,9 +75,22 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | MIDI notes > Channel for new notes and names > Channel 14 | `note-channel-14` |
 | MIDI notes > Channel for new notes and names > Channel 15 | `note-channel-15` |
 | MIDI notes > Channel for new notes and names > Channel 16 | `note-channel-16` |
-| MIDI notes > CC points > Select all points in the lane | `cc-select-all` |
-| MIDI notes > CC points > Delete selected points | `cc-delete` |
-| MIDI notes > CC points > Select no points | `cc-select-none` |
+| MIDI notes > CC points > Select all events in lane | `cc-select-all` |
+| MIDI notes > CC points > Unselect all events in lane | `cc-select-none` |
+| MIDI notes > CC points > Delete selected events | `cc-delete` |
+| MIDI notes > CC points > Event properties… | `cc-properties` |
+| MIDI notes > CC points > CC curve shape > Linear | `cc-shape-linear` |
+| MIDI notes > CC points > CC curve shape > Square | `cc-shape-square` |
+| MIDI notes > CC points > CC curve shape > Slow start/end | `cc-shape-slow-start-end` |
+| MIDI notes > CC points > CC curve shape > Fast start | `cc-shape-fast-start` |
+| MIDI notes > CC points > CC curve shape > Fast end | `cc-shape-fast-end` |
+| MIDI notes > CC points > CC curve shape > Bezier | `cc-shape-bezier` |
+| MIDI notes > CC points > Default CC curve shape > Linear | `cc-default-shape-linear` |
+| MIDI notes > CC points > Default CC curve shape > Square | `cc-default-shape-square` |
+| MIDI notes > CC points > Default CC curve shape > Slow start/end | `cc-default-shape-slow-start-end` |
+| MIDI notes > CC points > Default CC curve shape > Fast start | `cc-default-shape-fast-start` |
+| MIDI notes > CC points > Default CC curve shape > Fast end | `cc-default-shape-fast-end` |
+| MIDI notes > CC points > Default CC curve shape > Bezier | `cc-default-shape-bezier` |
 | MIDI names, text and lyrics > Note names > Load note names from file… | `note-names-load` |
 | MIDI names, text and lyrics > Note names > Save note names to file… | `note-names-save` |
 | MIDI names, text and lyrics > Note names > Clear note names | `note-names-clear` |
@@ -228,6 +243,7 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Duplicate tracks | `track-duplicate` |
 | Remove tracks | `delete` |
 | Rename track… | `rename` |
+| Track notes… (as SWS has them) | `track-notes` |
 | Move into folder above | `indent` |
 | Move out of folder | `outdent` |
 | Freeze track | `freeze` |
@@ -626,10 +642,11 @@ What a right click offers, by where it lands. The track header's menu is the Tra
 | Pan knob | Pan mode and pan law |
 | Meter or peak readout | Pre or post fader, peak or RMS, reset peaks |
 | Fade handle | Fade shape |
-| Effect block | Bypass, duplicate, pins, oversampling, remove |
+| Effect block | REAPER's FX chain menu, below |
 | Docked tab | Open in a window |
 | Piano roll notes | MIDI notes, as Edit > MIDI notes |
-| Piano roll lane | The lane's controller |
+| Piano roll lane picker | The lane shown, below |
+| Piano roll CC lane | REAPER's CC lane menu, below |
 | Automation item | Below |
 
 ### Track empty space
@@ -887,15 +904,16 @@ The Track menu, then:
 
 | Item | Cmd |
 | --- | --- |
+| Select all | `notes-select-all` |
 | Delete | `notes-delete` |
-| Quantise | `notes-quantise` |
-| Legato | `notes-legato` |
 | Mute or unmute | `notes-mute` |
+| Set note ends to start of next note (legato) | `notes-legato` |
+| Quantise | `notes-quantise` |
+| Clear note pitch | `notes-clear-pitch` |
 | Up a semitone | `notes-up` |
 | Down a semitone | `notes-down` |
 | Up an octave | `notes-octave-up` |
 | Down an octave | `notes-octave-down` |
-| Select all | `notes-select-all` |
 | Select none | `notes-select-none` |
 | Channel for new notes and names > Channel 1 | `note-channel-1` |
 | Channel for new notes and names > Channel 2 | `note-channel-2` |
@@ -913,9 +931,84 @@ The Track menu, then:
 | Channel for new notes and names > Channel 14 | `note-channel-14` |
 | Channel for new notes and names > Channel 15 | `note-channel-15` |
 | Channel for new notes and names > Channel 16 | `note-channel-16` |
-| CC points > Select all points in the lane | `cc-select-all` |
-| CC points > Delete selected points | `cc-delete` |
-| CC points > Select no points | `cc-select-none` |
+| CC points > Select all events in lane | `cc-select-all` |
+| CC points > Unselect all events in lane | `cc-select-none` |
+| CC points > Delete selected events | `cc-delete` |
+| CC points > Event properties… | `cc-properties` |
+| CC points > CC curve shape > Linear | `cc-shape-linear` |
+| CC points > CC curve shape > Square | `cc-shape-square` |
+| CC points > CC curve shape > Slow start/end | `cc-shape-slow-start-end` |
+| CC points > CC curve shape > Fast start | `cc-shape-fast-start` |
+| CC points > CC curve shape > Fast end | `cc-shape-fast-end` |
+| CC points > CC curve shape > Bezier | `cc-shape-bezier` |
+| CC points > Default CC curve shape > Linear | `cc-default-shape-linear` |
+| CC points > Default CC curve shape > Square | `cc-default-shape-square` |
+| CC points > Default CC curve shape > Slow start/end | `cc-default-shape-slow-start-end` |
+| CC points > Default CC curve shape > Fast start | `cc-default-shape-fast-start` |
+| CC points > Default CC curve shape > Fast end | `cc-default-shape-fast-end` |
+| CC points > Default CC curve shape > Bezier | `cc-default-shape-bezier` |
+
+### Effect block
+
+In the order of REAPER 7.86's FX chain menu, with what only a graph of blocks has beside it.
+
+| Item | Cmd |
+| --- | --- |
+| Add FX… | `add` (local) |
+| Duplicate beside | `duplicate` (local) |
+| Hear only the first cable (where cables merge) | `unmerge` (local) |
+| Remove FX | `remove` (local) |
+| Remove all FX | `remove-all` (local) |
+| FX bypass | `bypass` (local) |
+| Rename FX instance… | `rename` (local) |
+| Open in a window (plugins) | `float` (local) |
+| Chain oversampling | `os-all` (local) |
+| FX instance oversampling | `os` (local) |
+| Pin connector… | `pins` (local) |
+| Capture as a model… | `capture` (local) |
+
+### Piano roll CC lane
+
+As REAPER 7.86's CC lane menu.
+
+| Item | Cmd |
+| --- | --- |
+| Select all events in lane | `cc-select-all` |
+| Unselect all events in lane | `cc-select-none` |
+| Delete selected events | `cc-delete` |
+| Event properties… | `cc-properties` |
+| CC curve shape > Linear | `cc-shape-linear` |
+| CC curve shape > Square | `cc-shape-square` |
+| CC curve shape > Slow start/end | `cc-shape-slow-start-end` |
+| CC curve shape > Fast start | `cc-shape-fast-start` |
+| CC curve shape > Fast end | `cc-shape-fast-end` |
+| CC curve shape > Bezier | `cc-shape-bezier` |
+| Default CC curve shape > Linear | `cc-default-shape-linear` |
+| Default CC curve shape > Square | `cc-default-shape-square` |
+| Default CC curve shape > Slow start/end | `cc-default-shape-slow-start-end` |
+| Default CC curve shape > Fast start | `cc-default-shape-fast-start` |
+| Default CC curve shape > Fast end | `cc-default-shape-fast-end` |
+| Default CC curve shape > Bezier | `cc-default-shape-bezier` |
+
+### Piano roll lane picker
+
+| Item | Cmd |
+| --- | --- |
+| Velocity | `midi-lane-velocity` |
+| Mod wheel | `midi-lane-mod` |
+| Expression | `midi-lane-expression` |
+| Volume | `midi-lane-volume` |
+| Sustain | `midi-lane-sustain` |
+| Pitch bend | `midi-lane-pitch-bend` |
+| Note pressure | `midi-lane-pressure` |
+| Note timbre | `midi-lane-timbre` |
+| Text events | `midi-lane-text` |
+| Shape of points drawn (CC lanes) > Linear | `cc-shape-linear` |
+| Shape of points drawn (CC lanes) > Square | `cc-shape-square` |
+| Shape of points drawn (CC lanes) > Slow start/end | `cc-shape-slow-start-end` |
+| Shape of points drawn (CC lanes) > Fast start | `cc-shape-fast-start` |
+| Shape of points drawn (CC lanes) > Fast end | `cc-shape-fast-end` |
+| Shape of points drawn (CC lanes) > Bezier | `cc-shape-bezier` |
 
 ### Automation item
 

@@ -26,6 +26,8 @@ pub enum AskFor {
     Tempo(f64),
     /// A MIDI CC point's value, by its item and place among the item's controllers.
     CcValue { item: ItemRef, index: usize },
+    /// An effect's name in its chain, as REAPER's Rename FX instance.
+    FxName { owner: Option<TrackId>, slot: usize },
 }
 
 /// A question asked in a small dialog, answered with a line of text.
@@ -387,6 +389,12 @@ impl State {
                 Ok(v) if v <= 127 => self.set_cc_value(item, index, v),
                 _ => self.notice = Some(format!("{answer} isn't a value from 0 to 127")),
             },
+            AskFor::FxName { owner, slot } if !answer.is_empty() => self.change_chain(owner, "Rename effect", crate::kit::Gesture::Step, |fx| {
+                if let Some(f) = fx.get_mut(slot) {
+                    f.name = answer;
+                }
+            }),
+            AskFor::FxName { .. } => {}
         }
     }
 

@@ -145,6 +145,7 @@ fn file_menu(s: &State) -> PopupMenu {
         .item(item("save-as", "Save project as…"))
         .separator()
         .item(item("project-settings", "Project settings…"))
+        .item(item("project-notes", "Project notes…"))
         .separator()
         .item(item("render", "Render…").enabled(s.project.end() > 0.0))
         .submenu(format!("Queued renders ({})", s.render_queue.len()), queued)
@@ -353,6 +354,7 @@ pub fn track_menu(s: &State) -> PopupMenu {
         .item(item("track-duplicate", "Duplicate tracks").enabled(has))
         .item(item("delete", "Remove tracks").enabled(has))
         .item(item("rename", "Rename track…").enabled(has))
+        .item(item("track-notes", "Track notes…").enabled(has))
         .separator()
         .item(item("indent", "Move into folder above").enabled(has))
         .item(item("outdent", "Move out of folder").enabled(track.is_some_and(|t| t.parent.is_some())))
@@ -569,6 +571,10 @@ pub enum Cmd {
     /// One size larger, or smaller when false.
     UiScaleStep(bool),
     Rename,
+    /// REAPER's File > Project notes window.
+    ProjectNotes,
+    /// The selected track's notes window, as SWS has it.
+    TrackNotes,
     Delete,
     Indent,
     Outdent,
@@ -678,6 +684,15 @@ pub enum Cmd {
     NoteChannel(u8),
     /// Pick every point in the CC lane shown, delete the picked ones, or pick none.
     CcSelectAll,
+    /// The lane shown under the MIDI editor's notes.
+    MidiLane(crate::views::piano::Lane),
+    /// The shape of CC points drawn, given to the picked points, those in the time selection,
+    /// or every point in the lane.
+    CcShape(daw_core::Shape),
+    /// The shape of CC points drawn from now on, as REAPER's Default CC curve shape.
+    CcDefaultShape(daw_core::Shape),
+    /// REAPER's Event properties for the one picked CC point: its value.
+    CcProperties,
     CcDelete,
     CcSelectNone,
     /// Edit the track's lyrics a measure a line, as REAPER's lyrics window.
@@ -1016,6 +1031,10 @@ impl Cmd {
             "rows-custom-reset" => Cmd::NoteOrderReset,
             m if m.starts_with("note-channel-") => Cmd::NoteChannel(m[13..].parse::<u8>().ok().filter(|c| (1..=16).contains(c))? - 1),
             "cc-select-all" => Cmd::CcSelectAll,
+            "cc-properties" => Cmd::CcProperties,
+            m if m.starts_with("cc-default-shape-") => Cmd::CcDefaultShape(daw_core::Shape::ALL.into_iter().find(|sh| format!("cc-default-{}", &cc_shape_id(*sh)[3..]) == m)?),
+            m if m.starts_with("midi-lane-") => Cmd::MidiLane(crate::views::piano::LANES.iter().find(|l| l.2 == m)?.0),
+            m if m.starts_with("cc-shape-") => Cmd::CcShape(daw_core::Shape::ALL.into_iter().find(|sh| cc_shape_id(*sh) == m)?),
             "cc-delete" => Cmd::CcDelete,
             "cc-select-none" => Cmd::CcSelectNone,
             "lyrics-edit" => Cmd::LyricsEdit,
@@ -1023,6 +1042,8 @@ impl Cmd {
             "lyrics-load" => Cmd::LyricsLoad,
             "lyrics-copy" => Cmd::LyricsCopy,
             "lyrics-save" => Cmd::LyricsSave,
+            "project-notes" => Cmd::ProjectNotes,
+            "track-notes" => Cmd::TrackNotes,
             "lyrics-import-track" => Cmd::TrackLyrics(true),
             "lyrics-export-track" => Cmd::TrackLyrics(false),
             m if m.starts_with("midi-text-") => Cmd::MidiText(daw_core::midi_text::TextKind::ALL.into_iter().find(|k| k.key() == &m[10..])?),
@@ -1505,10 +1526,15 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         }
         Cmd::NoteChannel(c) => s.piano.channel = c & 0x0F,
         Cmd::CcSelectAll => s.select_all_cc(),
+        Cmd::MidiLane(lane) => s.set_piano_lane(lane),
+        Cmd::CcShape(shape) => s.set_piano_cc_shape(shape),
+        Cmd::CcDefaultShape(shape) => s.piano.cc_shape = (shape, if shape == daw_core::Shape::Bezier { 0.5 } else { 0.0 }),
+        Cmd::CcProperties => s.ask_cc_properties(),
         Cmd::CcDelete => s.delete_cc(),
         Cmd::CcSelectNone => s.piano.cc_selected.clear(),
         Cmd::LyricsEdit => s.open_lyrics_editor(),
         Cmd::TrackLyrics(import) => s.open_track_lyrics(import),
+        Cmd::ProjectNotes => s.open_notes(None),
         Cmd::NoteRename | Cmd::NoteRenameChannel | Cmd::MidiText(_) => {
             match cmd {
                 Cmd::MidiText(kind) => s.ask_text_event(kind, None),
@@ -1724,6 +1750,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             let Some(t) = s.selected.and_then(|id| s.project.track(id)).cloned() else { return Ran::NoTrack };
             match cmd {
                 Cmd::Rename => return Ran::Ui(Ui::Rename(t.id)),
+                Cmd::TrackNotes => s.open_notes(Some(t.id)),
                 Cmd::Delete => s.delete_track(t.id),
                 Cmd::Indent => s.indent(t.id),
                 Cmd::Outdent => s.outdent(t.id),
@@ -2051,10 +2078,12 @@ pub fn take_envelopes_menu(chosen: Option<&daw_core::Item>) -> PopupMenu {
 pub fn notes_menu(s: &State) -> PopupMenu {
     let any = !s.piano.selected.is_empty();
     PopupMenu::new()
+        .item(item("notes-select-all", "Select all"))
         .item(item("notes-delete", "Delete").enabled(any))
-        .item(item("notes-quantise", "Quantise"))
-        .item(item("notes-legato", "Legato"))
         .item(item("notes-mute", "Mute or unmute"))
+        .separator()
+        .item(item("notes-legato", "Set note ends to start of next note (legato)"))
+        .item(item("notes-quantise", "Quantise"))
         .item(item("notes-clear-pitch", "Clear note pitch"))
         .separator()
         .item(item("notes-up", "Up a semitone"))
@@ -2062,7 +2091,6 @@ pub fn notes_menu(s: &State) -> PopupMenu {
         .item(item("notes-octave-up", "Up an octave"))
         .item(item("notes-octave-down", "Down an octave"))
         .separator()
-        .item(item("notes-select-all", "Select all"))
         .item(item("notes-select-none", "Select none").enabled(any))
         .separator()
         .submenu("Channel for new notes and names", channel_menu(s))
@@ -2078,10 +2106,38 @@ pub fn channel_menu(s: &State) -> PopupMenu {
 fn cc_menu(s: &State) -> PopupMenu {
     let lane = matches!(s.piano.lane, crate::views::piano::Lane::Cc(_));
     let any = !s.piano.cc_selected.is_empty();
+    let default = daw_core::Shape::ALL.iter().fold(PopupMenu::new(), |m, sh| m.item(item(&format!("cc-default-{}", &cc_shape_id(*sh)[3..]), sh.label()).checked(s.piano.cc_shape.0 == *sh)));
     PopupMenu::new()
-        .item(item("cc-select-all", "Select all points in the lane").enabled(lane))
-        .item(item("cc-delete", "Delete selected points").enabled(any))
-        .item(item("cc-select-none", "Select no points").enabled(any))
+        .item(item("cc-select-all", "Select all events in lane").enabled(lane))
+        .item(item("cc-select-none", "Unselect all events in lane").enabled(any))
+        .item(item("cc-delete", "Delete selected events").enabled(any))
+        .item(item("cc-properties", "Event properties…").enabled(s.piano.cc_selected.len() == 1))
+        .separator()
+        .submenu_enabled("CC curve shape", cc_shape_menu(s), lane)
+        .submenu_enabled("Default CC curve shape", default, lane)
+}
+
+/// The shapes of CC points: given to new points, and to the picked ones, those in the time
+/// selection or every one in the lane.
+fn cc_shape_menu(s: &State) -> PopupMenu {
+    daw_core::Shape::ALL.iter().fold(PopupMenu::new(), |m, sh| m.item(item(&cc_shape_id(*sh), sh.label()).checked(s.piano.cc_shape.0 == *sh)))
+}
+
+fn cc_shape_id(sh: daw_core::Shape) -> String {
+    format!("cc-shape-{}", sh.label().to_lowercase().replace(['/', ' '], "-"))
+}
+
+/// The MIDI editor's lane picker: which lane shows under the notes, and for a CC lane the
+/// shape its points take.
+pub fn piano_lane_menu(s: &State) -> PopupMenu {
+    use crate::views::piano::{LANES, Lane};
+    let menu = LANES.iter().fold(PopupMenu::new(), |m, (lane, name, id)| m.item(item(id, name).checked(s.piano.lane == *lane)));
+    if matches!(s.piano.lane, Lane::Cc(_)) { menu.separator().submenu("Shape of points drawn, and of those in the time selection (or all)", cc_shape_menu(s)) } else { menu }
+}
+
+/// Drop `menu` from the element keyed `anchor`, its items running their commands.
+pub fn drop_down(s: &State, menu: PopupMenu, anchor: &str, tx: &mut Tx) {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, run_picked);
 }
 
 /// Which note rows the MIDI editor shows, as REAPER's View menu has them.
@@ -2344,6 +2400,8 @@ mod tests {
             ("Envelope point", append(super::super::curve::shape_menu(lane.curve.points.first().copied(), true, 1).separator(), &super::super::automation::lane_menu(lane, false, false))),
             ("Send", super::super::track_io::send_menu(send)),
             ("MIDI notes", notes_menu(s)),
+            ("MIDI CC lane", cc_menu(s)),
+            ("MIDI lane picker", piano_lane_menu(s)),
         ]
     }
 
