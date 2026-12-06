@@ -360,7 +360,8 @@ impl Live {
     /// Start the stretcher so its next output is timeline frame `t`, reading `ahead` timeline
     /// frames ahead at `rate` timeline frames per output frame, its pitch moved by `pitch`.
     /// Before the item's lead it starts there; later, it starts a latency earlier and works
-    /// that out at once, so the first frame it plays is full and in phase.
+    /// that out at once, so the first frame it plays is full and in phase. Its random phases,
+    /// past a 2x stretch, start from the item's id, so a render comes out the same every time.
     fn prime(&mut self, v: &mut Voice, clip: &Clip, at: (i64, i64), t: f64, (ahead, rate, pitch): (f64, f64, f64)) {
         let lin = self.lat.input as i64;
         let warm = t > at.0 as f64 - ahead;
@@ -369,6 +370,7 @@ impl Live {
         let head = self.map.source(q + ahead).round() as i64 + lin;
         let n = self.lat.preroll;
         v.st.reset();
+        v.st.seed(self.item.0 as u32);
         clip.read(head - n as i64, &mut v.input[..n * 2]);
         v.st.set_transpose_factor((self.map.transpose(q + ahead) * pitch) as f32, None);
         let speed = self.map.speed(q) * rate;

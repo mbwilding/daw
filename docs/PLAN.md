@@ -24,7 +24,7 @@ A modern, lightweight DAW for Windows, macOS and Linux.
 | Non-RT channels | `crossbeam-channel` | 0.5.17 |
 | Decode | `symphonia` | 0.6.1 |
 | Resample | `rubato` | 5.1.0 |
-| Time stretch, pitch shift | `signalsmith-stretch` (Signalsmith Stretch 1.3.1, MIT, compiled in) | 0.1.3 |
+| Time stretch, pitch shift | `signalsmith-stretch` (Signalsmith Stretch 1.3.1, MIT, compiled in; vendored in `crates/signalsmith-stretch` to seed its random phases so renders repeat) | 0.1.3 |
 | WAV write | `hound` | 3.5.1 |
 | FFT (analysers, spectral) | `rustfft` | 6.4.1 |
 | MIDI I/O | `midir` | 0.11.2 |

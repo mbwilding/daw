@@ -22,7 +22,7 @@ log.workspace = true
 midir = "0.11"
 rtrb.workspace = true
 rustfft.workspace = true
-signalsmith-stretch = "0.1.3"
+signalsmith-stretch = { path = "../signalsmith-stretch" }
 triple_buffer = "9.0"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]

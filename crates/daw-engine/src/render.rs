@@ -123,8 +123,9 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     }
     let (mut engine, mut processor) = Engine::offline(&project, rate);
     engine.set_catalog(catalog.clone());
-    engine.sync(&project, clips);
+    // Before the graph is built, so it comes with every stretcher a play rate keeping the pitch needs.
     engine.set_rate(1.0, project.preserve_pitch);
+    engine.sync(&project, clips);
     engine.seek(start.max(0.0));
     engine.play();
     let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t)).collect();

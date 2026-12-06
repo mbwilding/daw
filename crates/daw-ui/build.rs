@@ -1,5 +1,5 @@
-//! Collects the licence of every crate in Cargo.lock whose source this build downloaded, and
-//! writes them to `$OUT_DIR/crates.rs` for the About page. Licence files shared by several crates
+//! Collects the licence of every crate in Cargo.lock whose source this build downloaded or the
+//! workspace vendors, and writes them to `$OUT_DIR/crates.rs` for the About page. Licence files shared by several crates
 //! are stored once.
 
 use std::collections::HashMap;
@@ -41,6 +41,8 @@ fn main() {
             registries.iter().map(|r| r.join(format!("{name}-{version}"))).find(|d| d.is_dir())
         } else if let Some(git) = source.strip_prefix("git+") {
             git_dir(&home, git, name, &mut checkouts)
+        } else if source.is_empty() && !name.starts_with("daw") {
+            Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name)).filter(|d| d.is_dir())
         } else {
             None
         };

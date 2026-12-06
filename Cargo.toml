@@ -45,6 +45,11 @@ debug = false
 [profile.dev.package.daw-dsp]
 opt-level = 2
 
+# Signalsmith Stretch, vendored, is C++ that's as slow unoptimised.
+[profile.dev.package.signalsmith-stretch]
+opt-level = 3
+debug = false
+
 [profile.release]
 opt-level = 3
 debug = false

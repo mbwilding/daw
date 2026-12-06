@@ -24,6 +24,7 @@ Probably fine, but confirm each one first.
 
 - `crates/daw-dsp/tests/nam/`: NAM test models, input and reference outputs from NeuralAmpModelerCore, MIT, with its `LICENSE` beside them.
 - `crates/daw-engine/tests/golden/`: renders made by our own engine.
+- `crates/signalsmith-stretch/`: the `signalsmith-stretch` crate (Colin Marc) with the Signalsmith Stretch and Signalsmith Linear headers it compiles, all MIT, each licence beside its code. Vendored only to add `Stretch::seed`.
 - `crates/daw-core/src/wildcard.rs`: REAPER's render wildcard names, read from the strings in an installed `reaper.exe` so projects' patterns expand the same. Only the names (needed to read REAPER's files) are taken; every description is our own wording.
 - `crates/daw-jsfx/src/fft.rs`: a port of Cockos WDL's `fft.c` (WDL's permissive licence, after djbfft); keep the credit in its header.
 - Rust dependencies: published crates under their own licences; `cargo about` or similar should produce the notices file for a release.
