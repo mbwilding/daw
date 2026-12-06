@@ -159,6 +159,14 @@ mod tests {
         s.trim_item(r, shorter);
         assert_eq!(starts(s, a), [0.0, 3.0, 7.0], "trimming an edge ripples when the option is on");
         s.undo();
+        let mut later = s.item(r).unwrap().clone();
+        (later.position, later.length, later.offset) = (0.5, 1.5, 0.5);
+        s.trim_item(r, later);
+        let i = s.item(r).unwrap();
+        assert_eq!((i.position, i.length, i.offset), (0.0, 1.5, 0.5), "trimming the start keeps the item in place");
+        assert_eq!((starts(s, a), starts(s, b)), (vec![0.0, 3.5, 7.5], vec![7.5]), "and what follows moves by the change");
+        s.undo();
+        assert_eq!((starts(s, a), s.item(r).unwrap().offset), (vec![0.0, 4.0, 8.0], 0.0), "one undo step");
 
         run(s, Cmd::parse("ripple-off").unwrap());
         s.delete_item(ItemRef { track: a, index: 1 });

@@ -372,6 +372,9 @@ pub struct State {
     pub track_resize: Option<(TrackId, f32)>,
     /// The spacer whose height is being dragged, and its height when the drag began.
     pub spacer_resize: Option<(TrackId, f32)>,
+    /// The spacer being dragged to another place: the track it's above and the one it would
+    /// land above, if it can.
+    pub spacer_move: Option<(TrackId, Option<TrackId>)>,
     title: String,
     /// The project's name and whether it was unsaved when the title was made.
     title_of: (String, bool),
@@ -710,6 +713,7 @@ impl State {
             frames_seen: None,
             track_resize: None,
             spacer_resize: None,
+            spacer_move: None,
             title: String::new(),
             title_of: Default::default(),
             slots_settled: None,

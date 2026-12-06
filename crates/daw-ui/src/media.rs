@@ -641,14 +641,14 @@ impl State {
         Some(Edit::Batch(edits))
     }
 
-    /// `set_item` for a trim: with ripple editing set to follow item edges, what comes after
-    /// the old end moves as far as the end did.
-    pub fn trim_item(&mut self, r: ItemRef, item: Item) {
+    /// `set_item` for a trim: with ripple editing set to follow item edges, a trimmed start
+    /// keeps the item in place and what comes after the old end moves as far as the end did.
+    pub fn trim_item(&mut self, r: ItemRef, mut item: Item) {
         let Some(old) = self.item(r) else { return };
-        let (id, lane, end, by) = (old.id, old.lane, old.end(), item.end() - old.end());
+        let id = old.id;
+        let gap = daw_core::ripple::trim(&self.project.ripple, r.track, old, &mut item);
         let Some(edit) = self.item_edit(r, item) else { return };
-        let gaps = if self.project.ripple.edges && by.abs() > 1e-9 { vec![(r.track, Some(lane), Gap::Shift { at: end, by })] } else { Vec::new() };
-        self.ripple_edit("Trim item", edit, &gaps, &[id]);
+        self.ripple_edit("Trim item", edit, gap.as_slice(), &[id]);
     }
 
     /// Put a copy of the item on `to` at `position`, unlinked from any pool.
