@@ -462,11 +462,16 @@ const NOTCH: f32 = 60.0;
 impl Wheel {
     /// REAPER's defaults: the wheel zooms across, Ctrl (Cmd) makes the tracks taller, Alt
     /// scrolls across and Ctrl+Alt scrolls up and down. Shift and sideways wheels scroll across. A
-    /// trackpad's two finger swipe scrolls the way it moves, and over the ruler zooms.
+    /// trackpad's two finger swipe scrolls the way it moves (over the ruler it zooms), so there
+    /// Ctrl zooms across as a pinch does and Ctrl+Alt makes the tracks taller.
     pub fn of(dx: f32, dy: f32, mods: rune_ui::Mods, precise: bool, ruler: bool) -> Wheel {
         let ctrl = mods.cmd || mods.ctrl;
-        if ctrl && mods.alt {
+        if ctrl && mods.alt && precise {
+            Wheel::Taller((dy * 0.002).exp())
+        } else if ctrl && mods.alt {
             Wheel::Down(-dy)
+        } else if ctrl && precise {
+            Wheel::ZoomAcross((-dy * 0.004).exp())
         } else if ctrl {
             Wheel::Taller((dy * 0.002).exp())
         } else if dx.abs() > dy.abs() {
@@ -515,9 +520,10 @@ mod wheel_tests {
         assert!(matches!(Wheel::of_ctrl_notch(0.2, false), Some(Wheel::Taller(f)) if f > 1.0));
         assert_eq!(Wheel::of_ctrl_notch(1.0 / 1.2 - 1.0, true), Some(Wheel::Down(super::NOTCH)));
         assert_eq!(Wheel::of_ctrl_notch(0.05, false), None, "a pinch zooms");
-        assert!(matches!(Wheel::of_ctrl_magnify(0.05, ctrl), Some(Wheel::Taller(f)) if f > 1.0), "Ctrl and a trackpad swipe make the tracks taller, as Ctrl and the wheel do");
-        assert!(matches!(Wheel::of_ctrl_magnify(-0.05, ctrl), Some(Wheel::Taller(f)) if f < 1.0));
-        assert_eq!(Wheel::of_ctrl_magnify(0.05, Mods { alt: true, ..ctrl }), Some(Wheel::Down(-10.0)), "with Alt too it scrolls the list");
+        assert!(matches!(Wheel::of_ctrl_magnify(0.05, ctrl), Some(Wheel::ZoomAcross(f)) if f < 1.0), "Ctrl and a trackpad swipe zoom in across, as a pinch does");
+        assert!(matches!(Wheel::of_ctrl_magnify(-0.05, ctrl), Some(Wheel::ZoomAcross(f)) if f > 1.0));
+        assert!(matches!(Wheel::of_ctrl_magnify(0.05, Mods { alt: true, ..ctrl }), Some(Wheel::Taller(f)) if f > 1.0), "with Alt too it makes the tracks taller");
+        assert_eq!(Wheel::of(0.0, 30.0, alt, true, false), Wheel::Across(-30.0), "Alt and a trackpad swipe scroll across");
     }
 
     #[test]
