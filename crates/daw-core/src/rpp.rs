@@ -1922,6 +1922,7 @@ fn split_vst3(body: &[u8]) -> (&[u8], &[u8]) {
 enum Src {
     File(PathBuf),
     Midi(Midi),
+    Click(crate::click::ClickSource),
 }
 
 /// A MIDI source's notes and controllers in its own beats, how long it is in beats, and the
@@ -2112,13 +2113,15 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                 Src::File(path) if crate::project::is_image(&path) => Source::Image { path },
                 Src::File(path) => Source::Audio { path },
                 Src::Midi(m) => midi_source(m, position - (t.offset + start), origin, position - offset, position + length, looped, &cx.tempo),
+                Src::Click(c) => Source::Click(c),
             };
             let mut take = match source {
                 Source::Audio { path } => Take::audio(path),
                 Source::Image { path } => Take::image(path),
+                Source::Click(c) => Take::click(c),
                 s => Take { source: s, ..Take::midi(Vec::new()) },
             };
-            if matches!(take.source, Source::Audio { .. }) {
+            if matches!(take.source, Source::Audio { .. } | Source::Click(_)) {
                 for (kind, curve) in t.envelopes {
                     let scale = item_rate / t.rate.max(1e-6);
                     *kind.of_mut(&mut take) = Some(Curve { points: curve.points.into_iter().map(|p| Point { at: item_offset + p.at * scale, ..p }).collect() });
@@ -2151,7 +2154,8 @@ fn source(c: &Chunk, cx: &Cx) -> Option<(Src, f64)> {
             Some((src, start + inner))
         }
         "MIDI" | "MIDIPOOL" => Some((Src::Midi(midi(c, cx)?), 0.0)),
-        "EMPTY" | "CLICK" | "LTC" | "VIDEOEFFECT" => None,
+        "CLICK" => Some((Src::Click(click(c, cx)), 0.0)),
+        "EMPTY" | "LTC" | "VIDEOEFFECT" => None,
         kind => {
             let file = file_of(c, cx)?;
             if kind == "RPP_PROJECT" {
@@ -2162,6 +2166,75 @@ fn source(c: &Chunk, cx: &Cx) -> Option<(Src, f64)> {
             Some((Src::File(file), 0.0))
         }
     }
+}
+
+/// A click source's settings, from REAPER's `<SOURCE CLICK`: `AUTO` follows the project (1),
+/// its tempo with an own pattern (2) or nothing (0), then preserve pitch; `VOL` is sound A's
+/// gain then B, C and D's; `FREQ` A and B's pitches then the tone's shape; `SAMPLES` A to D,
+/// with `SPLIGNORE` saying A and B play their tones anyway and `SPLDEF` giving C and D's pitch,
+/// sample and the same flag; `PATTERNSTR` the pattern, or `PATTERN` two bits a beat.
+fn click(c: &Chunk, cx: &Cx) -> crate::click::ClickSource {
+    use crate::click::{ClickFollow, ClickShape, ClickSource, ClickSpeed};
+    let mut s = ClickSource::default();
+    let (mut vol, mut others) = (0.5, 0.25);
+    let (mut samples, mut ignore) = ([None, None, None, None], [false; 4]);
+    let mut bits = None;
+    let mut text = None;
+    let sample = |v: &[&str], i: usize| v.get(i).filter(|p| !p.is_empty()).map(|p| media_path(p, cx.dir));
+    each_line(c, |v| match v[0] {
+        "AUTO" => {
+            s.follow = match int(v, 1) {
+                Some(0) => ClickFollow::Own,
+                Some(2) => ClickFollow::Tempo,
+                _ => ClickFollow::Project,
+            };
+            s.preserve_pitch = flag(v, 2);
+        }
+        "BPM" => s.bpm = num(v, 1).unwrap_or(120.0),
+        "BPI" => (s.num, s.den) = (int(v, 1).unwrap_or(4).max(1) as u32, int(v, 2).unwrap_or(4).max(1) as u32),
+        "VOL" => (vol, others) = (num(v, 1).unwrap_or(vol), num(v, 2).unwrap_or(others)),
+        "BEATLEN" => s.length_ms = num(v, 1).unwrap_or(4.0) as f32,
+        "FREQ" => {
+            for k in 0..2 {
+                s.sounds[k].pitch_hz = num(v, k + 1).unwrap_or(s.sounds[k].pitch_hz as f64) as f32;
+            }
+            s.shape = match int(v, 3) {
+                Some(3) => ClickShape::Triangle,
+                Some(4) => ClickShape::Square,
+                Some(5) => ClickShape::SineSquare,
+                _ => ClickShape::Sine,
+            };
+        }
+        "SAMPLES" => {
+            for (k, at) in samples.iter_mut().enumerate() {
+                *at = sample(v, k + 1);
+            }
+        }
+        "SPLIGNORE" => (ignore[0], ignore[1]) = (flag(v, 1), flag(v, 2)),
+        "SPLDEF" => {
+            if let Some(k) = int(v, 1).filter(|k| (2..4).contains(k)).map(|k| k as usize) {
+                s.sounds[k].pitch_hz = num(v, 2).unwrap_or(s.sounds[k].pitch_hz as f64) as f32;
+                if let Some(p) = sample(v, 3) {
+                    samples[k] = Some(p);
+                }
+                ignore[k] = flag(v, 4);
+            }
+        }
+        "PATTERN" => bits = int(v, 2),
+        "PATTERNSTR" => text = v.get(1).map(|t| t.to_string()),
+        "MULT" => s.speed = ClickSpeed::from_mult(int(v, 1).unwrap_or(1)),
+        _ => {}
+    });
+    for (k, p) in samples.into_iter().enumerate() {
+        s.sounds[k].sample = p.filter(|_| !ignore[k]);
+    }
+    s.volume_db = db(vol);
+    s.others_db = db(others) - s.volume_db;
+    s.pattern = text.unwrap_or_else(|| match bits {
+        Some(b) => (0..s.num.min(32)).map(|i| ['.', 'A', 'B', 'C'][(b >> (2 * i) & 3) as usize]).collect(),
+        None => s.pattern.clone(),
+    });
+    s.clamped()
 }
 
 /// Where a section that plays backwards ends in its source (its `MODE` has 2 set), given how
@@ -3567,6 +3640,164 @@ GROUP_FLAGS {}
         assert!(f.mask && f.at_bottom);
         assert_eq!((f.record_into, f.comp_lane), (Some(2), Some(0)));
         assert_eq!(f.comp.iter().map(|c| (c.start, c.end, c.lane)).collect::<Vec<_>>(), [(0.0, 1.5, 1), (1.5, 3.0, 2)]);
+    }
+
+    /// Two click sources as REAPER 7.86 saved them (Insert > Click source, then their settings
+    /// changed): one following the project with fades and item volume, one muted with its own
+    /// tempo, pattern, tone, levels and an offset, not looped.
+    pub(crate) const CLICKS: &str = r#"<REAPER_PROJECT 0.1 "7.86/win64" 1796532842 0
+  TEMPO 120 4 4 0
+  <TEMPOENVEX
+    PT 0.000000000000 120.0000000000 1 262148 0 1 0 "" 0 169 0 ABBB
+    PT 4.000000000000 90.0000000000 1 262147 0 1 0 "" 0 41 0 ABB
+  >
+  <TRACK {E692C641-48E8-4A2D-9ED4-6C118B6EC680}
+    NAME Click
+    VOLPAN 0.5 0 -1 -1 1
+    <FXCHAIN
+      BYPASS 0 0 0
+      <JS utility/volume ""
+        6 0 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+      >
+      FXID {4B82753E-DD8C-466E-90E6-F15CCAC140C0}
+    >
+    <ITEM
+      POSITION 1
+      SNAPOFFS 0
+      LENGTH 6
+      LOOP 1
+      ALLTAKES 0
+      FADEIN 1 0.5 0 1 0 0 0 1 0 0 1 0 0
+      FADEOUT 1 0.25 0 1 0 0 0 1 0 0 1 0 0
+      MUTE 0 0
+      IGUID {B9DB360C-222B-4F85-BFD6-4AD19AC3E352}
+      IID 1
+      NAME "Click source"
+      VOLPAN 0.5 0 1 -1
+      SOFFS 0
+      PLAYRATE 1 1 0 -1 0 0.0025
+      CHANMODE 0
+      GUID {0C9D153E-4837-42D6-988C-277200E2A729}
+      <SOURCE CLICK
+        AUTO 1 0
+        BPM 120
+        BPI 4 4
+        VOL 0.5 0.25
+        BEATLEN 4
+        FREQ 1760 880 1
+        SAMPLES "" "" "" ""
+        SPLIGNORE 0 0
+        SPLDEF 2 660 "" 0 ""
+        SPLDEF 3 440 "" 0 ""
+        PATTERN 0 169
+        PATTERNSTR ABBB
+        MULT 1
+      >
+    >
+    <ITEM
+      POSITION 8
+      SNAPOFFS 0
+      LENGTH 4
+      LOOP 0
+      ALLTAKES 0
+      FADEIN 1 0 0 1 0 0 0 1 0 0 1 0 0
+      FADEOUT 1 0 0 1 0 0 0 1 0 0 1 0 0
+      MUTE 1 0
+      IGUID {3F0BD81B-2523-4CF2-BDC4-E8F8DD193AD0}
+      IID 2
+      NAME "Click source"
+      VOLPAN 1 0 1 -1
+      SOFFS 0.3
+      PLAYRATE 1 1 0 -1 0 0.0025
+      CHANMODE 0
+      GUID {660A6D4A-E267-453C-9FDC-C0A6C54D7743}
+      <SOURCE CLICK
+        AUTO 0 1
+        BPM 90
+        BPI 3 4
+        VOL 0.707946 0.177828
+        BEATLEN 10
+        FREQ 1500 750 3
+        SAMPLES "" "" "" ""
+        SPLIGNORE 0 0
+        SPLDEF 2 660 "" 0 ""
+        SPLDEF 3 440 "" 0 ""
+        PATTERN 0 33
+        PATTERNSTR A.C
+        MULT 1
+      >
+    >
+  >
+>
+"#;
+
+    #[test]
+    fn click_sources_come_in_with_their_settings_as_reaper_saved_them() {
+        use crate::click::{ClickFollow, ClickShape};
+        let p = read(CLICKS, Path::new(".")).unwrap();
+        let t = &p.tracks[0];
+        assert_eq!(t.items.len(), 2);
+        assert_eq!(t.fx.len(), 1, "the track's chain comes too");
+        let (a, b) = (&t.items[0], &t.items[1]);
+        assert_eq!(a.take().unwrap().name, "Click source");
+        let ca = a.click_source().unwrap();
+        assert_eq!((ca.follow, ca.preserve_pitch, ca.shape), (ClickFollow::Project, false, ClickShape::Sine));
+        assert!(close(a.position, 1.0) && close(a.length, 6.0) && a.looped && !a.muted);
+        assert!(close(a.fade_in, 0.5) && close(a.fade_out, 0.25) && (a.gain_db + 6.0206).abs() < 1e-3);
+        assert!((ca.gain(0) - 0.5).abs() < 1e-4 && (ca.gain(1) - 0.25).abs() < 1e-4 && ca.length_ms == 4.0);
+        assert_eq!(ca.sounds.iter().map(|s| s.pitch_hz).collect::<Vec<_>>(), [1760.0, 880.0, 660.0, 440.0]);
+        let cb = b.click_source().unwrap();
+        assert_eq!((cb.follow, cb.preserve_pitch, cb.shape, cb.num, cb.den, cb.pattern.as_str()), (ClickFollow::Own, true, ClickShape::Triangle, 3, 4, "A.C"));
+        assert!(close(cb.bpm, 90.0) && close(b.offset, 0.3) && !b.looped && b.muted);
+        assert!((cb.volume_db - ca.volume_db - 3.0206).abs() < 1e-2 && (cb.others_db + 12.0).abs() < 1e-2, "{} {}", cb.volume_db, cb.others_db);
+        let map = crate::TempoMap::new(p.tempo.clone());
+        let beats: Vec<f64> = ca.clicks(a, &map, 0.0, 100.0).iter().map(|c| c.at).collect();
+        assert!(close(beats[0], 1.0) && close(beats[2], 2.0) && close(beats[6], 4.0) && close(beats[7], 4.0 + 2.0 / 3.0), "{beats:?}");
+        let own = cb.clicks(b, &map, 0.0, 100.0);
+        assert_eq!(own.iter().map(|c| c.sound).collect::<Vec<_>>(), [2], "a measure of A . C at 90 from 0.3 s in leaves the C at 1.333 s");
+        assert!(close(own[0].at, 8.0 + 4.0 / 3.0 - 0.3));
+    }
+
+    /// A click source as REAPER 4 to 6 saved it, the way every one in a real project library
+    /// was: a single beats field, both sounds at full level, tones at 800 and 1600 Hz, samples
+    /// from another machine and the old two word pattern.
+    #[test]
+    fn click_sources_saved_by_older_reapers_come_in_following_the_project() {
+        let p = project(
+            r#"TEMPO 141 4 4
+            <TRACK
+              <ITEM
+                POSITION 872.959452749467
+                LENGTH 50.14925373134349
+                LOOP 1
+                FADEOUT 1 0.035 0 1 0 0
+                NAME "Click source"
+                VOLPAN 1 0 1 -1
+                SOFFS 0
+                <SOURCE CLICK
+                  AUTO 1
+                  BPM 141
+                  BPI 4
+                  VOL 1 1
+                  FREQ 800 1600 1
+                  BEATLEN 4
+                  SAMPLES "C:\Users\anon\Documents\Click Samples\AD Click 1.wav" "C:\Users\anon\Documents\Click Samples\AD Click 2.wav"
+                  PATTERN 2863311530 2863311529
+                >
+              >
+            >"#,
+        );
+        let i = &p.tracks[0].items[0];
+        let c = i.click_source().expect("a click source");
+        assert!(close(i.position, 872.959452749467) && close(i.length, 50.14925373134349) && i.looped && close(i.fade_out, 0.035) && i.gain_db.abs() < 1e-4);
+        assert_eq!((c.follow, c.num, c.den), (crate::click::ClickFollow::Project, 4, 4));
+        assert!(c.gain(0) == 1.0 && c.gain(1) == 1.0 && c.sounds[0].pitch_hz == 800.0 && c.sounds[1].pitch_hz == 1600.0);
+        assert_eq!(c.samples().count(), 2, "the samples are kept, and play as tones where they're missing");
+        let map = crate::TempoMap::new(p.tempo.clone());
+        let clicks = c.clicks(i, &map, i.position, i.position + 4.0);
+        let beat = 60.0 / 141.0;
+        assert!(clicks.len() >= 9 && clicks.iter().all(|k| ((k.at / beat) - (k.at / beat).round()).abs() < 1e-6), "on the project's beats");
+        assert!(clicks.iter().all(|k| (k.sound == 0) == (((k.at / beat).round() as i64) % 4 == 0)), "A on each bar, B between");
     }
 
     #[test]

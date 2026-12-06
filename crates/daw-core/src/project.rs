@@ -616,6 +616,8 @@ pub enum Source {
     Image {
         path: PathBuf,
     },
+    /// Metronome clicks along the tempo map, as REAPER's click source.
+    Click(crate::click::ClickSource),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -729,6 +731,11 @@ impl Take {
 
     pub fn image(path: impl Into<PathBuf>) -> Self {
         Self::named(path.into(), |path| Source::Image { path })
+    }
+
+    /// A click source take, named as REAPER names one.
+    pub fn click(source: crate::click::ClickSource) -> Self {
+        Take { name: crate::click::NAME.into(), source: Source::Click(source), ..Take::midi(Vec::new()) }
     }
 
     /// A take of the file at `path`, named after it.
@@ -1091,6 +1098,19 @@ impl Item {
 
     pub fn image(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         Self { takes: vec![Take::image(path)], ..Self::audio("", position, length) }
+    }
+
+    /// A click source item, looped as REAPER inserts one.
+    pub fn click(position: f64, length: f64, source: crate::click::ClickSource) -> Self {
+        Self { takes: vec![Take::click(source)], looped: true, ..Self::audio("", position, length) }
+    }
+
+    /// Its click source's settings, when it plays one.
+    pub fn click_source(&self) -> Option<&crate::click::ClickSource> {
+        match &self.take()?.source {
+            Source::Click(c) => Some(c),
+            _ => None,
+        }
     }
 
     pub fn notes(&self) -> Option<&[Note]> {
@@ -2386,7 +2406,8 @@ impl Project {
         let samples = self.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref().map(|i| i.files()));
         let frozen = self.tracks.iter().filter_map(|t| t.frozen.as_ref().map(|f| f.path.as_path()));
         let impulses = self.tracks.iter().flat_map(|t| &t.fx).chain(&self.master.fx).filter_map(|f| f.impulse.as_deref());
-        self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen).chain(impulses)
+        let clicks = self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::click_source).flat_map(crate::click::ClickSource::samples);
+        self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen).chain(impulses).chain(clicks)
     }
 }
 

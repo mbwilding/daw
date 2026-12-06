@@ -20,6 +20,8 @@ mod render;
 mod stream;
 pub mod stretch;
 #[cfg(test)]
+mod click_tests;
+#[cfg(test)]
 mod strip_tests;
 
 pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
@@ -119,13 +121,14 @@ struct Built {
     metronome: daw_core::settings::Metronome,
 }
 
-/// Which clip each item, sampler zone and metronome sound found, by address, to tell when one
-/// arrives or changes.
+/// Which clip each item, sampler zone, click source sound and metronome sound found, by
+/// address, to tell when one arrives or changes.
 fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Vec<usize> {
     let at = |p: &Path| clips(p).map_or(0, |c| Arc::as_ptr(&c) as usize);
     let items = project.tracks.iter().flat_map(|t| &t.items).filter_map(|i| i.source_key()).map(|k| at(&k));
     let zones = project.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref()).flat_map(|i| i.files()).map(at);
-    items.chain(zones).chain(metronome.samples().map(at)).collect()
+    let clicks = project.tracks.iter().flat_map(|t| &t.items).filter_map(daw_core::Item::click_source).flat_map(daw_core::click::ClickSource::samples).map(at);
+    items.chain(zones).chain(clicks).chain(metronome.samples().map(at)).collect()
 }
 
 const CRASHED: &str = "It stopped in its own process; its sound is passed by until it starts again.";

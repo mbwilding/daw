@@ -22,7 +22,8 @@ pub struct Group {
 }
 
 /// The groups picked items `ids` glue into: on each track, runs of audio items, or of MIDI
-/// items, that touch or overlap, two or more to a run. Pictures don't glue.
+/// items, that touch or overlap, two or more to a run. Click sources glue with audio, rendered
+/// as they sound. Pictures don't glue.
 pub fn groups(p: &Project, ids: &[ItemId]) -> Vec<Group> {
     let mut out = Vec::new();
     for t in &p.tracks {
@@ -52,7 +53,7 @@ pub fn groups(p: &Project, ids: &[ItemId]) -> Vec<Group> {
 fn kind(i: &Item) -> Option<bool> {
     match &i.take()?.source {
         Source::Midi { .. } => Some(true),
-        Source::Audio { .. } => Some(false),
+        Source::Audio { .. } | Source::Click(_) => Some(false),
         Source::Image { .. } => None,
     }
 }

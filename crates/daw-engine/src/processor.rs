@@ -661,10 +661,10 @@ const ENVELOPE_STEP: usize = 32;
 /// Output frames `i` to `i + run` of item `r` added into the block, read from `src` from frame
 /// `j`, with its gain, fades and take envelopes where `span` reads the timeline. `fade` is the
 /// shortest edge fade.
-fn add_item(r: &crate::graph::Region, buf: &mut [f32], span: &Span, fade: f32, (i, run): (usize, usize), src: &[f32], j: usize) {
+fn add_item(r: &crate::graph::Edges, buf: &mut [f32], span: &Span, fade: f32, (i, run): (usize, usize), src: &[f32], j: usize) {
     let floor = if r.declick { fade } else { 0.0 };
     let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
-    let enveloped = r.volume.is_some() || r.pan.is_some() || r.mute.is_some();
+    let enveloped = r.enveloped();
     let step = if enveloped { ENVELOPE_STEP } else { run };
     let (start, last) = (r.start as f64, (r.end - 1) as f64);
     let mut done = 0;
@@ -716,7 +716,7 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, span: 
                     let at = src % PAGE;
                     let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
                     match r.clip.page(src / PAGE) {
-                        Some(page) => add_item(r, buf, span, fade, ((t - pos) as usize, run as usize), &page.0, at),
+                        Some(page) => add_item(&r.edges(), buf, span, fade, ((t - pos) as usize, run as usize), &page.0, at),
                         None => misses += 1,
                     }
                     t += run;
@@ -726,7 +726,17 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, span: 
             let mut got = [0.0f32; MAX_BLOCK * 2];
             let (a, b) = r.live.play(&r.clip, (r.start, r.end, r.offset), span, voices, &mut got);
             if a < b {
-                add_item(r, buf, span, fade, (a, b - a), &got, a);
+                add_item(&r.edges(), buf, span, fade, (a, b - a), &got, a);
+            }
+        }
+        for c in &node.clicks {
+            if c.end <= pos || c.start >= end {
+                continue;
+            }
+            let mut got = [0.0f32; MAX_BLOCK * 2];
+            let (a, b) = c.render(span, &mut got);
+            if a < b {
+                add_item(&c.edges(), buf, span, fade, (a, b - a), &got, a);
             }
         }
         let last = n.saturating_sub(1);
