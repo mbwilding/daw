@@ -1,4 +1,4 @@
-//! The Synthesiser: three wavetable oscillators, a sub and a noise source through two filters,
+//! The Synthesiser: up to eight oscillators, a sub and a noise source through two filters,
 //! moved by envelopes, LFOs and macros through a modulation matrix.
 
 use crate::curve::{Curve, Point};
@@ -7,7 +7,9 @@ use crate::modulation::Lfo;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const OSCS: usize = 3;
+/// The most oscillators it holds, each in its own slot, A to H.
+pub const OSCS: usize = 8;
+pub const OSC_NAMES: [&str; OSCS] = ["Osc A", "Osc B", "Osc C", "Osc D", "Osc E", "Osc F", "Osc G", "Osc H"];
 pub const FILTERS: usize = 2;
 pub const ENVS: usize = 4;
 pub const LFOS: usize = 10;
@@ -259,10 +261,10 @@ impl Default for WarpSource {
 }
 
 impl WarpSource {
-    /// The choices for oscillator `o`'s warp: the other oscillators, sub, noise and the filters,
-    /// and itself for phase distortion.
-    pub fn choices(o: usize, own: bool) -> Vec<WarpSource> {
-        let mut v: Vec<WarpSource> = (0..OSCS as u8).filter(|&k| k as usize != o).map(WarpSource::Osc).collect();
+    /// The choices for oscillator `o`'s warp: the other oscillators there are, sub, noise and the
+    /// filters, and itself for phase distortion.
+    pub fn choices(oscs: &Oscs, o: usize, own: bool) -> Vec<WarpSource> {
+        let mut v: Vec<WarpSource> = oscs.slots().filter(|&k| k != o).map(|k| WarpSource::Osc(k as u8)).collect();
         v.extend([WarpSource::Sub, WarpSource::Noise, WarpSource::Filter(0), WarpSource::Filter(1)]);
         if own {
             v.push(WarpSource::Own);
@@ -272,7 +274,7 @@ impl WarpSource {
 
     pub fn name(self) -> &'static str {
         match self {
-            WarpSource::Osc(k) => ["Osc A", "Osc B", "Osc C"].get(k as usize).copied().unwrap_or("Osc"),
+            WarpSource::Osc(k) => OSC_NAMES.get(k as usize).copied().unwrap_or("Osc"),
             WarpSource::Sub => "Sub",
             WarpSource::Noise => "Noise",
             WarpSource::Filter(k) => ["Filter A", "Filter B"].get(k as usize).copied().unwrap_or("Filter"),
@@ -939,7 +941,7 @@ pub const SUB_STRIP: usize = OSCS;
 pub const NOISE_STRIP: usize = OSCS + 1;
 pub const FILTER_STRIP: usize = OSCS + 2;
 pub const BUS_STRIP: usize = FILTER_STRIP + FILTERS;
-pub const STRIP_NAMES: [&str; STRIPS] = ["Osc A", "Osc B", "Osc C", "Sub", "Noise", "Filter A", "Filter B", "Bus 1", "Bus 2", "Main", "Direct"];
+pub const STRIP_NAMES: [&str; STRIPS] = ["Osc A", "Osc B", "Osc C", "Osc D", "Osc E", "Osc F", "Osc G", "Osc H", "Sub", "Noise", "Filter A", "Filter B", "Bus 1", "Bus 2", "Main", "Direct"];
 /// A channel's switches, by their offset from its mute in [`strip_switch`].
 pub const MUTE: usize = 0;
 pub const SOLO: usize = 1;
@@ -1340,7 +1342,7 @@ impl ModSource {
             ModSource::Env(i) => format!("Env {}", i + 1),
             ModSource::Lfo(i) => format!("LFO {}", i + 1),
             ModSource::Macro(i) => format!("Macro {}", i + 1),
-            ModSource::Osc(i) => format!("Osc {}", ["A", "B", "C"].get(i as usize).unwrap_or(&"?")),
+            ModSource::Osc(i) => OSC_NAMES.get(i as usize).copied().unwrap_or("Osc ?").into(),
             ModSource::Filter(i) => format!("Filter {}", ["A", "B"].get(i as usize).unwrap_or(&"?")),
             ModSource::Sub => "Sub".into(),
             ModSource::Noise => "Noise".into(),
@@ -2324,9 +2326,14 @@ impl Effects {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct Synthesiser {
-    pub oscs: [Osc; OSCS],
+/// The oscillators, each in a slot from A to H that stays its own while others come and go, so
+/// links, automation and controllers keep pointing at the same one. A slot without one holds
+/// the blank settings and doesn't run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Oscs {
+    /// Which slots hold an oscillator.
+    pub used: [bool; OSCS],
+    pub osc: [Osc; OSCS],
     /// Each oscillator's audio file, for a table cut from it or its other modes.
     pub audio: [Option<PathBuf>; OSCS],
     /// Each oscillator's samples for its multisample mode.
@@ -2337,6 +2344,138 @@ pub struct Synthesiser {
     pub slices: [Vec<f32>; OSCS],
     /// Each spectral oscillator's drawn filter across its frequencies, 0 to 1 both ways.
     pub masks: [Curve; OSCS],
+}
+
+fn line() -> Curve {
+    Curve::new(vec![Point::new(0.0, 0.0), Point::new(1.0, 1.0)])
+}
+
+fn flat() -> Curve {
+    Curve::new(vec![Point::new(0.0, 1.0), Point::new(1.0, 1.0)])
+}
+
+impl Default for Oscs {
+    fn default() -> Self {
+        Oscs {
+            used: [false; OSCS],
+            osc: std::array::from_fn(Oscs::blank),
+            audio: Default::default(),
+            regions: Default::default(),
+            remaps: std::array::from_fn(|_| line()),
+            slices: Default::default(),
+            masks: std::array::from_fn(|_| flat()),
+        }
+    }
+}
+
+impl std::ops::Index<usize> for Oscs {
+    type Output = Osc;
+
+    fn index(&self, o: usize) -> &Osc {
+        &self.osc[o]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Oscs {
+    fn index_mut(&mut self, o: usize) -> &mut Osc {
+        &mut self.osc[o]
+    }
+}
+
+impl Oscs {
+    /// The settings an empty slot `o` holds: a new oscillator's, off, its warps reading the next.
+    fn blank(o: usize) -> Osc {
+        Osc { warp_sources: [WarpSource::Osc(((o + 1) % OSCS) as u8); 2], ..Osc::default() }
+    }
+
+    pub fn has(&self, o: usize) -> bool {
+        self.used.get(o).copied().unwrap_or(false)
+    }
+
+    /// The slots holding an oscillator, in order.
+    pub fn slots(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..OSCS).filter(|&o| self.used[o])
+    }
+
+    /// Each oscillator with its slot.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, &Osc)> {
+        self.slots().map(|o| (o, &self.osc[o]))
+    }
+
+    pub fn count(&self) -> usize {
+        self.used.iter().filter(|&&u| u).count()
+    }
+
+    /// The first empty slot.
+    pub fn free(&self) -> Option<usize> {
+        self.used.iter().position(|&u| !u)
+    }
+
+    /// Empty slot `o`.
+    fn clear(&mut self, o: usize) {
+        self.used[o] = false;
+        self.osc[o] = Oscs::blank(o);
+        self.audio[o] = None;
+        self.regions[o] = Vec::new();
+        self.remaps[o] = line();
+        self.slices[o] = Vec::new();
+        self.masks[o] = flat();
+    }
+}
+
+/// An oscillator as saved, with its slot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SavedOsc {
+    /// Its slot, 0 for A to 7 for H.
+    pub slot: u8,
+    pub osc: Osc,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<Region>,
+    #[serde(default = "line")]
+    pub remap: Curve,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slices: Vec<f32>,
+    #[serde(default = "flat")]
+    pub mask: Curve,
+}
+
+impl Serialize for Oscs {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        let saved: Vec<SavedOsc> = self
+            .slots()
+            .map(|o| SavedOsc { slot: o as u8, osc: self.osc[o], audio: self.audio[o].clone(), regions: self.regions[o].clone(), remap: self.remaps[o].clone(), slices: self.slices[o].clone(), mask: self.masks[o].clone() })
+            .collect();
+        saved.serialize(ser)
+    }
+}
+
+impl<'de> Deserialize<'de> for Oscs {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let mut oscs = Oscs::default();
+        for s in Vec::<SavedOsc>::deserialize(de)? {
+            let o = s.slot as usize;
+            if o >= OSCS {
+                return Err(serde::de::Error::custom(format!("oscillator slot {o} is past the last, {}", OSCS - 1)));
+            }
+            oscs.used[o] = true;
+            oscs.osc[o] = s.osc;
+            oscs.audio[o] = s.audio;
+            oscs.regions[o] = s.regions;
+            oscs.remaps[o] = s.remap;
+            oscs.slices[o] = s.slices;
+            oscs.masks[o] = s.mask;
+        }
+        Ok(oscs)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Synthesiser {
+    /// The oscillators there are, each with its slot.
+    #[schemars(with = "Vec<SavedOsc>")]
+    pub oscs: Oscs,
     pub sub: Sub,
     pub noise: Noise,
     /// The noise source's file, when it plays one.
@@ -2368,23 +2507,15 @@ pub struct Synthesiser {
 
 impl Default for Synthesiser {
     fn default() -> Self {
-        let mut oscs = [Osc::default(); OSCS];
+        let mut oscs = Oscs::default();
+        oscs.used[0] = true;
         oscs[0].on = true;
-        for (o, osc) in oscs.iter_mut().enumerate() {
-            osc.warp_sources = [WarpSource::Osc(((o + 1) % OSCS) as u8); 2];
-        }
         let mut filters = [Filter::default(); FILTERS];
         filters[0] = Filter { on: true, ..Filter::default() };
         let mut envs = [Env::default(); ENVS];
         envs[1] = Env { attack: 0.002, decay: 0.5, sustain: 0.2, release: 0.3, ..Env::default() };
-        let line = Curve::new(vec![Point::new(0.0, 0.0), Point::new(1.0, 1.0)]);
         Synthesiser {
             oscs,
-            audio: Default::default(),
-            regions: Default::default(),
-            remaps: std::array::from_fn(|_| line.clone()),
-            slices: Default::default(),
-            masks: std::array::from_fn(|_| Curve::new(vec![Point::new(0.0, 1.0), Point::new(1.0, 1.0)])),
             sub: Sub::default(),
             noise: Noise::default(),
             noise_audio: None,
@@ -2400,8 +2531,8 @@ impl Default for Synthesiser {
             arp: Arp::default(),
             keyboard: Keyboard::default(),
             sequencer: Sequencer::default(),
-            velocity_curve: line.clone(),
-            note_curve: line.clone(),
+            velocity_curve: line(),
+            note_curve: line(),
             voice_control: VoiceControl::default(),
             quality: Quality::Draft,
             tuning: Tuning::default(),
@@ -2595,6 +2726,16 @@ const fn p(name: &'static str, min: f32, max: f32, default: f32, unit: Unit, log
     Param { name, min, max, default, unit, log }
 }
 
+/// The oscillator slot parameter `i` belongs to, if it's an oscillator's.
+pub fn osc_of(i: usize) -> Option<usize> {
+    (OSC_START..SUB_START).contains(&i).then(|| (i - OSC_START) / OSC_PARAMS)
+}
+
+/// Parameter `p` of oscillator slot `o`.
+pub const fn osc_param(o: usize, p: usize) -> usize {
+    OSC_START + o * OSC_PARAMS + p
+}
+
 pub static PARAMS: std::sync::LazyLock<Vec<Param>> = std::sync::LazyLock::new(|| {
     let named = |prefix: String, p: &Param| Param { name: Box::leak(format!("{prefix} {}", p.name).into_boxed_str()), ..*p };
     let mut v = Vec::new();
@@ -2627,7 +2768,7 @@ impl Synthesiser {
     fields! { $
         fn (this, i) {
             if i < SUB_START {
-                sub!(this.oscs[(i / OSC_PARAMS).min(OSCS - 1)], i % OSC_PARAMS)
+                sub!(this.oscs.osc[(i / OSC_PARAMS).min(OSCS - 1)], i % OSC_PARAMS)
             } else if i < NOISE_START {
                 sub!(this.sub, i - SUB_START)
             } else if i < FILTER_START {
@@ -2661,9 +2802,12 @@ impl Synthesiser {
         self.field_ref(i).copied()
     }
 
-    /// Set parameter `i`, clamped to its range.
+    /// Set parameter `i`, clamped to its range. An empty oscillator slot's stay as they are.
     pub fn set(&mut self, i: usize, value: f32) {
         let Some(p) = PARAMS.get(i).copied() else { return };
+        if osc_of(i).is_some_and(|o| !self.oscs.has(o)) {
+            return;
+        }
         if let Some(v) = self.field(i) {
             *v = value.clamp(p.min, p.max);
         }
@@ -2685,11 +2829,84 @@ impl Synthesiser {
 
     /// Every audio file it plays.
     pub fn files(&self) -> impl Iterator<Item = &std::path::Path> {
-        self.audio.iter().flatten().chain(&self.noise_audio).chain(self.regions.iter().flatten().map(|r| &r.path)).map(PathBuf::as_path)
+        self.oscs.audio.iter().flatten().chain(&self.noise_audio).chain(self.oscs.regions.iter().flatten().map(|r| &r.path)).map(PathBuf::as_path)
     }
 
     pub fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
-        self.audio.iter_mut().flatten().chain(&mut self.noise_audio).chain(self.regions.iter_mut().flatten().map(|r| &mut r.path))
+        self.oscs.audio.iter_mut().flatten().chain(&mut self.noise_audio).chain(self.oscs.regions.iter_mut().flatten().map(|r| &mut r.path))
+    }
+
+    /// Whether `src` is there to modulate with: an oscillator only while its slot holds one.
+    pub fn has_source(&self, src: ModSource) -> bool {
+        match src {
+            ModSource::Osc(o) => self.oscs.has(o as usize),
+            _ => true,
+        }
+    }
+
+    /// Put a new oscillator in the first empty slot, returning the slot.
+    pub fn add_osc(&mut self) -> Option<usize> {
+        let o = self.oscs.free()?;
+        self.oscs.clear(o);
+        self.oscs.used[o] = true;
+        self.oscs[o].on = true;
+        Some(o)
+    }
+
+    /// Take out oscillator `o` with the links to and from it; whatever else read it reads
+    /// something still there.
+    pub fn remove_osc(&mut self, o: usize) -> bool {
+        if !self.oscs.has(o) {
+            return false;
+        }
+        self.oscs.clear(o);
+        let gone = ModSource::Osc(o as u8);
+        self.matrix.retain(|r| r.source != gone && osc_of(r.target as usize) != Some(o));
+        for r in &mut self.matrix {
+            if r.aux == Some(gone) {
+                r.aux = None;
+            }
+        }
+        let used = self.oscs.used;
+        for k in (0..OSCS).filter(|&k| used[k]) {
+            let fallback = (1..OSCS).map(|d| (k + d) % OSCS).find(|&j| used[j]).map_or(WarpSource::Sub, |j| WarpSource::Osc(j as u8));
+            let osc = &mut self.oscs[k];
+            if osc.ratio_of == Some(o as u8) {
+                osc.ratio_of = None;
+            }
+            for w in &mut osc.warp_sources {
+                if *w == WarpSource::Osc(o as u8) {
+                    *w = fallback;
+                }
+            }
+        }
+        true
+    }
+
+    /// Copy oscillator `o`, with its audio and the links that move it, into the first empty
+    /// slot, returning the slot.
+    pub fn duplicate_osc(&mut self, o: usize) -> Option<usize> {
+        if !self.oscs.has(o) {
+            return None;
+        }
+        let to = self.oscs.free()?;
+        let x = &mut self.oscs;
+        x.used[to] = true;
+        x.osc[to] = x.osc[o];
+        x.audio[to] = x.audio[o].clone();
+        x.regions[to] = x.regions[o].clone();
+        x.remaps[to] = x.remaps[o].clone();
+        x.slices[to] = x.slices[o].clone();
+        x.masks[to] = x.masks[o].clone();
+        let shift = |t: u16| (t as usize - o * OSC_PARAMS + to * OSC_PARAMS) as u16;
+        let links: Vec<Route> = self.matrix.iter().filter(|r| osc_of(r.target as usize) == Some(o)).map(|r| Route { target: shift(r.target), ..*r }).collect();
+        for r in links {
+            if self.matrix.len() >= ROUTES {
+                break;
+            }
+            self.matrix.push(r);
+        }
+        Some(to)
     }
 
     /// The first free matrix slot, linking `source` to parameter `target`.
@@ -2708,7 +2925,7 @@ impl Synthesiser {
     pub fn target(&self, t: u16) -> Option<Target> {
         match rack_param(t) {
             Some((k, i, p)) => self.effects.racks.get(k)?.get(i).filter(|r| p < r.fx.params().len()).map(|_| Target::Rack(k, i, p)),
-            None => ((t as usize) < PARAMS.len()).then_some(Target::Param(t as usize)),
+            None => ((t as usize) < PARAMS.len() && osc_of(t as usize).is_none_or(|o| self.oscs.has(o))).then_some(Target::Param(t as usize)),
         }
     }
 
@@ -2826,7 +3043,8 @@ mod tests {
 
     #[test]
     fn each_mixer_channel_has_its_switches_as_parameters_on_the_value_path() {
-        let s = Synthesiser::default();
+        let mut s = Synthesiser::default();
+        while s.add_osc().is_some() {}
         for (k, name) in STRIP_NAMES.iter().enumerate() {
             for (w, what) in ["mute", "solo", "polarity"].into_iter().enumerate() {
                 let p = PARAMS[strip_switch(k, w)];
@@ -2844,10 +3062,92 @@ mod tests {
         let mut s = Synthesiser { matrix: Vec::new(), ..Synthesiser::default() };
         assert_eq!(s.connect(ModSource::Lfo(0), 0, 0.5), Some(0));
         assert_eq!(s.connect(ModSource::Lfo(0), 0, 0.2), Some(0));
-        for t in 1..ROUTES as u16 {
-            s.connect(ModSource::Macro(0), t, 0.1);
+        for t in 1..ROUTES {
+            s.connect(ModSource::Macro(0), (SUB_START + t) as u16, 0.1);
         }
         assert_eq!(s.connect(ModSource::Macro(1), 0, 0.1), None);
+    }
+
+    #[test]
+    fn a_new_synthesiser_has_one_oscillator_and_takes_up_to_eight() {
+        let mut s = Synthesiser::default();
+        assert_eq!(s.oscs.slots().collect::<Vec<_>>(), [0]);
+        assert!(s.oscs[0].on);
+        for o in 1..OSCS {
+            assert_eq!(s.add_osc(), Some(o));
+            assert!(s.oscs[o].on);
+        }
+        assert_eq!(s.add_osc(), None, "eight at most");
+        assert_eq!(s.oscs.count(), OSCS);
+        assert_eq!(PARAMS[osc_param(7, OSC_LEVEL)].name, "Osc H Level");
+        assert_eq!(STRIP_NAMES[SUB_STRIP], "Sub");
+    }
+
+    #[test]
+    fn removing_an_oscillator_drops_what_pointed_at_it_and_keeps_the_rest_in_their_slots() {
+        let mut s = Synthesiser { matrix: Vec::new(), ..Synthesiser::default() };
+        s.add_osc();
+        s.add_osc();
+        assert!(s.connect(ModSource::Lfo(0), osc_param(1, OSC_POSITION) as u16, 0.5).is_some());
+        assert!(s.connect(ModSource::Lfo(1), osc_param(2, OSC_LEVEL) as u16, 0.5).is_some());
+        assert!(s.connect(ModSource::Osc(1), osc_param(0, OSC_SEMITONES) as u16, 0.5).is_some());
+        let mut aux = Route::new(ModSource::Macro(0), (FILTER_START + FILTER_CUTOFF) as u16, 0.2);
+        aux.aux = Some(ModSource::Osc(1));
+        s.matrix.push(aux);
+        s.oscs[2].pitch_mode = PitchMode::Ratio;
+        s.oscs[2].ratio_of = Some(1);
+        s.oscs[0].warp_sources = [WarpSource::Osc(1), WarpSource::Noise];
+        s.oscs.audio[1] = Some("b.wav".into());
+        s.set(osc_param(2, OSC_LEVEL), 0.3);
+        assert!(s.remove_osc(1));
+        assert!(!s.remove_osc(1), "already gone");
+        assert_eq!(s.oscs.slots().collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(s.matrix.len(), 2, "links to and from it went: {:?}", s.matrix);
+        assert_eq!(s.matrix[0].target as usize, osc_param(2, OSC_LEVEL), "Osc C's link still points at Osc C");
+        assert_eq!(s.matrix[1].aux, None);
+        assert_eq!((s.oscs[2].ratio_of, s.oscs[2].level), (None, 0.3));
+        assert_eq!(s.oscs[0].warp_sources, [WarpSource::Osc(2), WarpSource::Noise]);
+        assert_eq!(s.files().count(), 0);
+        assert!(s.target(osc_param(1, OSC_LEVEL) as u16).is_none(), "nothing to link to there");
+        s.set(osc_param(1, OSC_LEVEL), 0.1);
+        assert_eq!(s.oscs[1], Oscs::blank(1), "an empty slot stays blank");
+        assert_eq!(s.add_osc(), Some(1), "the gap fills first");
+        assert_eq!(s.oscs[1].level, Osc::default().level);
+    }
+
+    #[test]
+    fn duplicating_an_oscillator_copies_it_with_its_links_into_the_first_empty_slot() {
+        let mut s = Synthesiser { matrix: Vec::new(), ..Synthesiser::default() };
+        s.oscs[0].table = Table::Formant;
+        s.oscs.audio[0] = Some("a.wav".into());
+        s.connect(ModSource::Lfo(0), osc_param(0, OSC_POSITION) as u16, 0.4);
+        s.connect(ModSource::Osc(0), (FILTER_START + FILTER_CUTOFF) as u16, 0.1);
+        assert_eq!(s.duplicate_osc(0), Some(1));
+        assert_eq!(s.duplicate_osc(5), None, "nothing in that slot");
+        assert_eq!((s.oscs[1].table, s.oscs.audio[1].clone()), (Table::Formant, Some("a.wav".into())));
+        assert_eq!(s.matrix.len(), 3);
+        assert_eq!((s.matrix[2].source, s.matrix[2].target as usize, s.matrix[2].amount), (ModSource::Lfo(0), osc_param(1, OSC_POSITION), 0.4));
+        while s.add_osc().is_some() {}
+        assert_eq!(s.duplicate_osc(0), None, "no room");
+    }
+
+    #[test]
+    fn only_the_oscillators_there_are_are_saved_and_load_back_in_their_slots() {
+        let mut s = Synthesiser::default();
+        s.add_osc();
+        s.add_osc();
+        s.remove_osc(1);
+        s.oscs[2].table = Table::Organ;
+        s.oscs.regions[2].push(Region { path: "r.wav".into(), root: 60, keys: [0, 127], velocities: [1, 127], tune: 0.0, gain_db: 0.0, looped: false, loop_frames: None });
+        let json = serde_json::to_value(&s).unwrap();
+        let saved = json["oscs"].as_array().unwrap();
+        assert_eq!(saved.iter().map(|o| o["slot"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 2]);
+        assert!(saved[0].get("audio").is_none() && saved[0]["osc"]["table"] == "Basic", "{}", saved[0]);
+        let back: Synthesiser = serde_json::from_value(json).unwrap();
+        assert_eq!(back, s);
+        let yaml = serde_yaml_ng::to_string(&s).unwrap();
+        assert_eq!(serde_yaml_ng::from_str::<Synthesiser>(&yaml).unwrap(), s);
+        assert!(serde_json::from_str::<Oscs>(r#"[{"slot": 9}]"#).is_err());
     }
 
     #[test]

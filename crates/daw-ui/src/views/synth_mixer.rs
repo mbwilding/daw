@@ -17,6 +17,7 @@ const DIALS_W: f32 = 116.0;
 const METER_H: f32 = 214.0;
 const FLOW_W: f32 = 6.0 * STRIP_W + 5.0 * 8.0 - 20.0;
 const FLOW_H: f32 = 132.0;
+const NODE_GAP: f32 = 4.0;
 const NODE_W: f32 = 66.0;
 const NODE_H: f32 = 18.0;
 
@@ -58,9 +59,7 @@ fn route(syn: &Synthesiser, id: Inst, k: usize) -> El {
     let fx = &syn.effects;
     let out = |o: Out, put: fn(&mut Synthesiser, Out)| picker(&key, &Out::ALL, Out::name, o, None, move |s: &mut State, v| s.change_synth(id, "Output", Gesture::Step, |x| put(x, v)));
     match k {
-        0 => out(syn.oscs[0].out, |x, v| x.oscs[0].out = v),
-        1 => out(syn.oscs[1].out, |x, v| x.oscs[1].out = v),
-        2 => out(syn.oscs[2].out, |x, v| x.oscs[2].out = v),
+        o if o < OSCS => picker(&key, &Out::ALL, Out::name, syn.oscs[o].out, None, move |s: &mut State, v| s.change_synth(id, "Output", Gesture::Step, |x| x.oscs[o].out = v)),
         SUB_STRIP => out(syn.sub.out, |x, v| x.sub.out = v),
         NOISE_STRIP => out(syn.noise.out, |x, v| x.noise.out = v),
         k if k < BUS_STRIP => {
@@ -128,11 +127,23 @@ fn strip(s: &State, syn: &Synthesiser, id: Inst, k: usize, gates: &Gates) -> El 
         .child(route(syn, id, k))
 }
 
-/// Where node `k` (a channel or [`OUT`]) sits in the routing picture: its column, by what it
-/// is, and its row within it.
-fn node_at(k: usize) -> [f32; 2] {
+/// Whether strip `k` is there: every one but the oscillators the Synthesiser doesn't have.
+fn shown(syn: &Synthesiser, k: usize) -> bool {
+    k >= OSCS || syn.oscs.has(k)
+}
+
+/// How tall the routing picture is, for the sources there are.
+fn flow_h(syn: &Synthesiser) -> f32 {
+    ((syn.oscs.count() + 2) as f32 * (NODE_H + NODE_GAP)).max(FLOW_H)
+}
+
+/// Where node `k` (a channel or [`OUT`]) sits in a routing picture `h` high: its column, by
+/// what it is, and its row within it among the ones there are.
+fn node_at(syn: &Synthesiser, k: usize, h: f32) -> [f32; 2] {
+    let sources = syn.oscs.count() + 2;
     let (column, i, n) = match k {
-        k if k < FILTER_STRIP => (0, k, FILTER_STRIP),
+        k if k < OSCS => (0, syn.oscs.slots().take_while(|&o| o < k).count(), sources),
+        k if k < FILTER_STRIP => (0, sources - (FILTER_STRIP - k), sources),
         k if k < BUS_STRIP => (1, k - FILTER_STRIP, FILTERS),
         k if k < MAIN_NODE => (2, k - BUS_STRIP, 2),
         k if k <= DIRECT_NODE => (3, k - MAIN_NODE, 2),
@@ -140,18 +151,19 @@ fn node_at(k: usize) -> [f32; 2] {
     };
     let step = (FLOW_W - NODE_W) / 4.0;
     let at = if column == 2 { [0.1, 0.9][i] } else { (i as f32 + 0.5) / n as f32 };
-    [column as f32 * step, (FLOW_H - NODE_H) * at]
+    [column as f32 * step, (h - NODE_H) * at]
 }
 
 /// Every send as a cable, brighter and thicker the more it sends, faint where a mute or solo
 /// stops it.
 fn flow(syn: &Synthesiser, gates: &Gates) -> El {
-    let mut sh = Shape::new().view_box(FLOW_W, FLOW_H);
+    let h = flow_h(syn);
+    let mut sh = Shape::new().view_box(FLOW_W, h);
     each_send(syn, &syn.values(), |from, to, amount| {
         if amount <= 0.0 {
             return;
         }
-        let ([x0, y0], [x1, y1]) = (node_at(from), node_at(to));
+        let ([x0, y0], [x1, y1]) = (node_at(syn, from, h), node_at(syn, to, h));
         let (y0, y1) = (y0 + NODE_H / 2.0, y1 + NODE_H / 2.0);
         let path = if (x0 - x1).abs() < 1.0 {
             let x = x0 + NODE_W;
@@ -166,21 +178,21 @@ fn flow(syn: &Synthesiser, gates: &Gates) -> El {
         sh = std::mem::take(&mut sh).stroke_path(&path, wide * 4.0, LineCap::Round, c.alpha(0.1 * alpha)).stroke_path(&path, wide, LineCap::Round, c.alpha(alpha));
     });
     let mut labels = Vec::with_capacity(STRIPS + 1);
-    for k in 0..=STRIPS {
-        let [x, y] = node_at(k);
+    for k in (0..=STRIPS).filter(|&k| shown(syn, k)) {
+        let [x, y] = node_at(syn, k, h);
         let heard = k == OUT || gates.heard(k);
         let c = color(k);
         sh = sh.rounded_rect([x, y, NODE_W, NODE_H], NODE_H / 2.0, c.alpha(if heard { 0.22 } else { 0.06 }));
         let name = STRIP_NAMES.get(k).copied().unwrap_or("Out");
         labels.push(text(name).font(TINY).color(if heard { TEXT() } else { FAINT() }).absolute(x + 9.0, y + 3.0));
     }
-    el().key("syn-mix-flow").size(FLOW_W, FLOW_H).child(canvas(sh).size(FLOW_W, FLOW_H)).children(labels)
+    el().key("syn-mix-flow").size(FLOW_W, h).child(canvas(sh).size(FLOW_W, h)).children(labels)
 }
 
 pub fn view(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let gates = Gates::new(syn, &syn.values());
     let law = picker("syn-mix-law", &PanLaw::ALL, PanLaw::label, syn.pan_law, None, move |s: &mut State, v| s.change_synth(id, "Pan law", Gesture::Step, |x| x.pan_law = v));
-    let soloing = (0..STRIPS).any(|k| on(syn, k, SOLO));
+    let soloing = (0..STRIPS).any(|k| shown(syn, k) && on(syn, k, SOLO));
     let unsolo = soloing.then(|| {
         text_button("syn-mix-unsolo", "Clear solos", None).on_press(move |s: &mut State| {
             s.change_synth(id, "Clear solos", Gesture::Step, |x| {
@@ -200,6 +212,6 @@ pub fn view(s: &State, syn: &Synthesiser, id: Inst) -> El {
         .border(1.0, fg(0.06))
         .child(row().h(26.0).gap(8.0).center_y().child(text("ROUTING").font(TINY).color(FAINT())).child(el().grow(1.0)).children(unsolo).child(text("Pan law").font(SMALL).color(TEXT_2())).child(law))
         .child(flow(syn, &gates));
-    let strips = row().gap(8.0).items_start().children((0..STRIPS).map(|k| strip(s, syn, id, k, &gates)));
+    let strips = row().gap(8.0).items_start().children((0..STRIPS).filter(|&k| shown(syn, k)).map(|k| strip(s, syn, id, k, &gates)));
     col().key("syn-mixer").gap(10.0).child(routing).child(row().key("syn-mix-strips").w_full().scroll_x().scroll_edge_fade(28.0).child(strips))
 }

@@ -492,7 +492,7 @@ impl Voice {
             noise_buf: [0.0; CTRL],
             filt: [[0.0; CTRL]; FILTERS],
             filters: [VoiceFilter::default(), VoiceFilter::default()],
-            runs: [OscRun::new(), OscRun::new(), OscRun::new()],
+            runs: std::array::from_fn(|_| OscRun::new()),
             amp: 0.0,
             flat: 0.0,
             random2: 0.0,
@@ -933,12 +933,12 @@ impl SynthEngine {
         let base_n = std::array::from_fn(|i| params[i].normalise(base[i]));
         let audio: [Option<Arc<SourceAudio>>; OSCS] = std::array::from_fn(|o| {
             let osc = &s.oscs[o];
-            audio[o].as_ref().filter(|a| !a.is_empty()).map(|a| audio::prepared(a, osc.fade_ms, osc.normalise, osc.reverse))
+            audio[o].as_ref().filter(|a| s.oscs.has(o) && !a.is_empty()).map(|a| audio::prepared(a, osc.fade_ms, osc.normalise, osc.reverse))
         });
         let slices = std::array::from_fn(|o| match (&audio[o], s.oscs[o].slice_mode) {
             (Some(a), SliceMode::Auto) => audio::onsets(a, s.oscs[o].slice_threshold).to_vec(),
             (Some(a), SliceMode::Manual) => {
-                let mut v: Vec<f64> = s.slices[o].iter().map(|&f| f.clamp(0.0, 1.0) as f64 * a.len() as f64).collect();
+                let mut v: Vec<f64> = s.oscs.slices[o].iter().map(|&f| f.clamp(0.0, 1.0) as f64 * a.len() as f64).collect();
                 v.sort_by(f64::total_cmp);
                 v
             }
@@ -947,7 +947,7 @@ impl SynthEngine {
         let factor = s.quality.factor();
         let out_rate = rate;
         let rate = rate * factor as f32;
-        let loose = s.oscs.iter().any(|o| o.on && !o.env && matches!(o.out, Out::Main | Out::Direct))
+        let loose = s.oscs.iter().any(|(_, o)| o.on && !o.env && matches!(o.out, Out::Main | Out::Direct))
             || (s.sub.on && !s.sub.env && matches!(s.sub.out, Out::Main | Out::Direct))
             || (s.noise.on && !s.noise.env && matches!(s.noise.out, Out::Main | Out::Direct))
             || (0..FILTERS).any(|k| !s.effects.filter_env[k] && matches!(s.effects.filter_out(k), FilterOut::Main | FilterOut::Direct));
@@ -1101,6 +1101,11 @@ impl SynthEngine {
     /// Take over what's sounding in the engine this one replaces.
     pub fn adopt(&mut self, old: &mut SynthEngine) {
         std::mem::swap(&mut self.voices, &mut old.voices);
+        for o in (0..OSCS).filter(|&o| !self.s.oscs.has(o)) {
+            for v in &mut self.voices {
+                v.fm[o] = [0.0; CTRL];
+            }
+        }
         std::mem::swap(&mut self.held, &mut old.held);
         std::mem::swap(&mut self.arp, &mut old.arp);
         std::mem::swap(&mut self.seq, &mut old.seq);
@@ -1191,7 +1196,7 @@ impl SynthEngine {
         };
         v.glide_curve = voicing.glide_curve;
         v.note = pitch as f32;
-        for (o, osc) in self.s.oscs.iter().enumerate() {
+        for (o, osc) in self.s.oscs.iter() {
             let keep = if fresh { osc.phase_memory == PhaseMemory::PerVoice } else { !osc.phase_legato };
             if keep {
                 continue;
@@ -1206,7 +1211,7 @@ impl SynthEngine {
         }
         if retrigger {
             v.unit_rand = rands;
-            for (o, run) in v.runs.iter_mut().enumerate() {
+            for (o, run) in v.runs.iter_mut().enumerate().filter(|(o, _)| self.s.oscs.has(*o)) {
                 if self.s.oscs[o].mode == OscMode::Multisample {
                     let key = (pitch as f32 + base[OSC_START + o * OSC_PARAMS + OSC_TIMBRE]).round().clamp(0.0, 127.0) as u8;
                     run.zone = self.zones[o].iter().position(|z| z.region.plays(key, velocity));
@@ -1821,7 +1826,7 @@ impl SynthEngine {
                 v.vals[i] = (v.vals[i] * (v.strays[2] * vc.cutoff * 2.0).exp2()).clamp(params[i].min, params[i].max);
             }
         }
-        for (o, osc) in self.s.oscs.iter().enumerate() {
+        for (o, osc) in self.s.oscs.iter() {
             if let Some(p) = osc.xy_target.param().filter(|_| osc.manual && matches!(osc.mode, OscMode::Granular | OscMode::Spectral)) {
                 let b = OSC_START + o * OSC_PARAMS;
                 v.vals[b + p] = params[b + p].denormalise(v.vals[b + OSC_XY]);
@@ -1854,7 +1859,9 @@ impl SynthEngine {
         self.render_sub(v, &mut ch, n, &vals, glided + bend, &env, &flat, &gates);
         self.render_noise(v, &mut ch, n, &vals, glided, &env, &flat, &gates);
         for o in 0..OSCS {
-            self.render_osc(v, o, &mut ch, n, &vals, glided, bend, h, &env, &flat, &gates);
+            if self.s.oscs.has(o) {
+                self.render_osc(v, o, &mut ch, n, &vals, glided, bend, h, &env, &flat, &gates);
+            }
         }
         self.run_filters(v, &mut ch, n, &vals, glided + bend, &env, &flat, &gates);
         for (k, c) in [MAIN, DIRECT, BUS1, BUS1 + 1].into_iter().enumerate() {
@@ -1965,7 +1972,7 @@ impl SynthEngine {
             PitchMode::Semitones => key + plain(o) + vals[b + OSC_SEMITONES],
             PitchMode::Harmonics => key + plain(o) + 12.0 * (osc.harmonic.max(1) as f32).log2(),
             PitchMode::Ratio => {
-                let from = osc.ratio_of.map(usize::from).filter(|&s| s != o && s < OSCS).map_or(key, |s| key + plain(s) + vals[OSC_START + s * OSC_PARAMS + OSC_SEMITONES]);
+                let from = osc.ratio_of.map(usize::from).filter(|&s| s != o && self.s.oscs.has(s)).map_or(key, |s| key + plain(s) + vals[OSC_START + s * OSC_PARAMS + OSC_SEMITONES]);
                 from + plain(o) + 12.0 * osc.ratio.clamp(0.0625, 16.0).log2()
             }
         }
@@ -2006,7 +2013,7 @@ impl SynthEngine {
         let note = self.osc_note(o, key, vals) + if osc.track_bend { bend } else { 0.0 };
         let bends = self.pitch_offsets(v, b, n);
         let u = Unison::new(&osc, vals, b, if plays { vals[b + OSC_LEVEL] } else { 0.0 }, &v.unit_rand[o], self.s.pan_law);
-        let w = Warps { kinds: osc.warps, fm: osc.fm_kinds, srcs: osc.warp_sources.map(|s| warp_buf(v, s)), own: osc.warp_sources.map(|s| s == WarpSource::Own), remap: &self.s.remaps[o] };
+        let w = Warps { kinds: osc.warps, fm: osc.fm_kinds, srcs: osc.warp_sources.map(|s| warp_buf(v, s)), own: osc.warp_sources.map(|s| s == WarpSource::Own), remap: &self.s.oscs.remaps[o] };
         let dt0 = hz(note) / rate;
         let (pitch, velocity, released) = (v.pitch, v.velocity, !v.held && !v.sustained);
         let run = &mut v.runs[o];
@@ -2226,7 +2233,7 @@ impl SynthEngine {
                             run.hop = 0;
                             let [old, new] = &mut run.cycles;
                             old.copy_from_slice(new);
-                            self.spec.cycle(sp, &cut, &self.s.masks[o], seed, new);
+                            self.spec.cycle(sp, &cut, &self.s.oscs.masks[o], seed, new);
                             if osc.transients {
                                 run.lift = (run.lift + (sp.level(at) - sp.level(at - 1.0)).max(0.0) * 2.0).min(1.0);
                             }
@@ -2505,6 +2512,11 @@ impl GrainSpec {
 mod tests {
     use super::*;
 
+    /// Audio for Osc A alone.
+    fn first(a: Option<Arc<SourceAudio>>) -> [Option<Arc<SourceAudio>>; OSCS] {
+        std::array::from_fn(|o| if o == 0 { a.clone() } else { None })
+    }
+
     const RATE: f32 = 48_000.0;
 
     fn run(e: &mut SynthEngine, secs: f32) -> Vec<f32> {
@@ -2710,6 +2722,7 @@ mod tests {
             let mut s = Synthesiser::default();
             s.oscs[0].position = 0.0;
             s.oscs[0].random_phase = 0.0;
+            s.add_osc();
             s.oscs[1] = Osc { on: true, level: 0.0, position: 0.0, random_phase: 0.0, ..s.oscs[1] };
             s.filters[0].on = false;
             f(&mut s);
@@ -3025,13 +3038,36 @@ mod tests {
     }
 
     #[test]
+    fn only_the_oscillators_there_are_run() {
+        let play = |s: &Synthesiser| {
+            let mut e = SynthEngine::new(s, RATE);
+            e.message([0x90, 57, 100]);
+            run(&mut e, 0.1)
+        };
+        let mut one = Synthesiser::default();
+        one.oscs[0].random_phase = 0.0;
+        let want = play(&one);
+        let mut ghost = one.clone();
+        ghost.oscs.osc[3] = Osc { on: true, level: 1.0, octave: 1, ..Osc::default() };
+        assert_eq!(play(&ghost), want, "an empty slot's settings don't sound");
+        let mut many = one.clone();
+        while many.add_osc().is_some() {}
+        assert_ne!(play(&many), want);
+        for o in 1..OSCS {
+            many.remove_osc(o);
+        }
+        assert_eq!(many.oscs.count(), 1);
+        assert_eq!(play(&many), want, "taking them out leaves what was there");
+    }
+
+    #[test]
     fn every_filter_and_warp_stays_finite() {
         for kind in FilterKind::ALL {
             for warp in Warp::ALL {
                 let mut s = Synthesiser::default();
                 s.oscs[0].warps = [warp, Warp::Off];
                 s.oscs[0].warp_amounts = [0.7, 0.0];
-                s.oscs[1].on = true;
+                s.add_osc();
                 s.oscs[1].table = Table::Fm;
                 s.filters[0] = Filter { on: true, kind, resonance: 0.9, drive: 0.5, ..Filter::default() };
                 s.sub.on = true;
@@ -3059,14 +3095,14 @@ mod tests {
     #[test]
     fn a_sample_an_octave_above_its_root_plays_at_double_speed() {
         let s = audio_osc(OscMode::Sample);
-        let mut e = SynthEngine::with_audio(&s, RATE, [Some(tone(220.0, 0.5)), None, None]);
+        let mut e = SynthEngine::with_audio(&s, RATE, first(Some(tone(220.0, 0.5))));
         e.message([0x90, 69, 100]);
         let out = run(&mut e, 1.0);
         let c = crossings(&out[48_000..72_000]);
         assert!((c as f32 - 440.0 * 0.25).abs() <= 3.0, "{c}");
         let mut once = s.clone();
         once.oscs[0].loop_mode = LoopMode::Off;
-        let mut e = SynthEngine::with_audio(&once, RATE, [Some(tone(220.0, 0.1)), None, None]);
+        let mut e = SynthEngine::with_audio(&once, RATE, first(Some(tone(220.0, 0.1))));
         e.message([0x90, 57, 100]);
         let out = run(&mut e, 0.5);
         assert!(peak(&out[48_000..]) < 1e-6, "stops at its end");
@@ -3075,7 +3111,7 @@ mod tests {
     #[test]
     fn spectral_plays_the_note_and_granular_layers_grains() {
         let s = audio_osc(OscMode::Spectral);
-        let mut e = SynthEngine::with_audio(&s, RATE, [Some(tone(440.0, 1.0)), None, None]);
+        let mut e = SynthEngine::with_audio(&s, RATE, first(Some(tone(440.0, 1.0))));
         e.message([0x90, 45, 100]);
         let out = run(&mut e, 0.5);
         assert!(peak(&out) > 0.05, "{}", peak(&out));
@@ -3085,7 +3121,7 @@ mod tests {
         let mut g = audio_osc(OscMode::Granular);
         g.oscs[0].density = 8.0;
         g.oscs[0].spray = 0.5;
-        let mut e = SynthEngine::with_audio(&g, RATE, [Some(tone(440.0, 1.0)), None, None]);
+        let mut e = SynthEngine::with_audio(&g, RATE, first(Some(tone(440.0, 1.0))));
         e.message([0x90, 57, 100]);
         let out = run(&mut e, 0.5);
         assert!(peak(&out) > 0.05 && out.iter().all(|v| v.is_finite()));
@@ -3170,7 +3206,7 @@ mod tests {
             s.oscs[0].loop_start = 0.2;
             s.oscs[0].loop_end = 0.6;
             s.envs[0].release = 2.0;
-            let mut e = SynthEngine::with_audio(&s, RATE, [Some(tone(220.0, 0.2)), None, None]);
+            let mut e = SynthEngine::with_audio(&s, RATE, first(Some(tone(220.0, 0.2))));
             e.message([0x90, 57, 100]);
             let held = peak(&run(&mut e, 0.5)[36_000..]);
             e.message([0x80, 57, 0]);
@@ -3202,7 +3238,7 @@ mod tests {
         s.oscs[0].slice_play = SlicePlay::Single;
         s.oscs[0].slice_root = 36;
         let pitch_of = |key: u8| {
-            let mut e = SynthEngine::with_audio(&s, RATE, [Some(audio.clone()), None, None]);
+            let mut e = SynthEngine::with_audio(&s, RATE, first(Some(audio.clone())));
             e.message([0x90, key, 100]);
             hz_of(&run(&mut e, 0.2)[2400..])
         };
@@ -3251,7 +3287,7 @@ mod tests {
                 o.warp_amounts = [0.6, 0.4];
                 o.scan = 0.3;
                 o.loop_mode = LoopMode::ALL[k + 1];
-                let mut e = SynthEngine::with_audio(&s, RATE, [Some(tone(330.0, 0.3)), None, None]);
+                let mut e = SynthEngine::with_audio(&s, RATE, first(Some(tone(330.0, 0.3))));
                 e.message([0x90, 50, 110]);
                 let out = run(&mut e, 0.3);
                 assert!(out.iter().all(|v| v.is_finite() && v.abs() < 4.0), "{mode:?} {k}");

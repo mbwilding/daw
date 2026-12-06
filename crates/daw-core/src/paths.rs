@@ -10,7 +10,7 @@ use crate::freeze::Frozen;
 use crate::instrument::{Instrument, Sampler, Zone};
 use crate::project::{FxSlot, Item, Master, Project, Source, Take, Track};
 use crate::settings::ClickSound;
-use crate::synthesiser::{Region, Synthesiser};
+use crate::synthesiser::{Oscs, Region, Synthesiser};
 use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
@@ -86,7 +86,8 @@ macro_rules! walkers {
             }
             match instrument {
                 Some(Instrument::Synthesiser(synth)) => {
-                    let Synthesiser { audio, regions, noise_audio, oscs: _, remaps: _, slices: _, masks: _, sub: _, noise: _, filters: _, envs: _, lfos: _, macros: _, matrix: _, voicing: _, glide: _, gain_db: _, effects: _, arp: _, keyboard: _, sequencer: _, velocity_curve: _, note_curve: _, voice_control: _, quality: _, tuning: _, pan_law: _ } = & $($m)? **synth;
+                    let Synthesiser { oscs, noise_audio, sub: _, noise: _, filters: _, envs: _, lfos: _, macros: _, matrix: _, voicing: _, glide: _, gain_db: _, effects: _, arp: _, keyboard: _, sequencer: _, velocity_curve: _, note_curve: _, voice_control: _, quality: _, tuning: _, pan_law: _ } = & $($m)? **synth;
+                    let Oscs { audio, regions, used: _, osc: _, remaps: _, slices: _, masks: _ } = oscs;
                     for path in audio.into_iter().flatten() {
                         f(Kind::Sound, path);
                     }
@@ -402,9 +403,10 @@ pub(crate) mod tests {
         let mut p = Project::default();
         let mut t = p.new_track();
         let mut synth = Synthesiser::default();
-        synth.audio[0] = Some(next("osc"));
+        synth.oscs.audio[0] = Some(next("osc"));
         synth.noise_audio = Some(next("noise"));
-        synth.regions[1].push(Region { path: next("region"), root: 60, keys: [0, 127], velocities: [0, 127], tune: 0.0, gain_db: 0.0, looped: false, loop_frames: None });
+        synth.add_osc();
+        synth.oscs.regions[1].push(Region { path: next("region"), root: 60, keys: [0, 127], velocities: [0, 127], tune: 0.0, gain_db: 0.0, looped: false, loop_frames: None });
         let mut sampler = Sampler::default();
         sampler.add(next("zone"), 60);
         let mut slot = FxSlot::instrument(Instrument::Synthesiser(Box::new(synth)));

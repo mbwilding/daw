@@ -121,8 +121,12 @@ pub struct State {
     /// Which of the X-shaper's two curves the saturation editor draws.
     pub sat_curve: usize,
     pub synth_tab: crate::views::synthesiser::SynthTab,
-    /// Which part of each oscillator the Synthesiser shows.
-    pub synth_osc_page: crate::views::synthesiser::OscPage,
+    /// Which part of the oscillator whose settings show in full the Synthesiser shows.
+    pub synth_osc_page: crate::views::synth_oscillator::OscPage,
+    /// The oscillator whose settings the Synthesiser shows in full under the panels, by slot.
+    pub synth_osc_focus: Option<usize>,
+    /// The filter the Synthesiser's filter panel shows.
+    pub synth_filter: usize,
     /// The clip shown in the Synthesiser's sequencer.
     pub synth_clip: usize,
     /// The notes chosen in the shown clip, by index.
@@ -604,6 +608,8 @@ impl State {
             reverb_post: false,
             synth_tab: Default::default(),
             synth_osc_page: Default::default(),
+            synth_osc_focus: None,
+            synth_filter: 0,
             synth_clip: 0,
             synth_notes: Vec::new(),
             synth_board: Vec::new(),
@@ -2196,12 +2202,14 @@ fn synth_scene(s: &mut State, tab: crate::views::synthesiser::SynthTab) {
     s.selected = Some(id);
     s.dock = Dock::Fx;
     let mut syn = Synthesiser::default();
+    syn.add_osc();
+    syn.add_osc();
     syn.oscs[0] = Osc { on: true, table: Table::Basic, position: 0.62, unison: 7, detune: 0.22, warps: [Warp::BendPlus, Warp::Off], warp_amounts: [0.35, 0.0], ..Osc::default() };
     syn.oscs[1] = Osc { on: true, mode: OscMode::Granular, position: 0.3, density: 6.0, spray: 0.3, level: 0.5, balance: 1.0, bus: [0.4, 0.0], ..Osc::default() };
-    syn.audio[1] = s.project.tracks.iter().flat_map(|t| &t.items).find_map(|i| i.audio_path()).map(std::path::Path::to_path_buf);
+    syn.oscs.audio[1] = s.project.tracks.iter().flat_map(|t| &t.items).find_map(|i| i.audio_path()).map(std::path::Path::to_path_buf);
     syn.oscs[2] = Osc { on: false, table: Table::Fm, position: 0.7, ..Osc::default() };
     syn.oscs[2] = Osc { on: true, mode: OscMode::Multisample, level: 0.4, ..syn.oscs[2] };
-    syn.regions[2] = (0..6)
+    syn.oscs.regions[2] = (0..6)
         .flat_map(|k| {
             let low = 36 + k * 8;
             [[1, 80], [81, 127]].map(|velocities| Region { path: format!("piano/{low}-{}.wav", velocities[0]).into(), root: low + 4, keys: [low, low + 7], velocities, tune: 0.0, gain_db: 0.0, looped: false, loop_frames: None })
@@ -2266,7 +2274,7 @@ fn synth_mixer_scene(s: &mut State, solo: bool) {
             x.set(strip_switch(BUS_STRIP, SOLO), 1.0);
         }
     });
-    let levels = [0.5, 0.3, 0.0, 0.4, 0.2, 0.45, 0.25, 0.3, 0.2, 0.6, 0.15];
+    let levels = [0.5, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.2, 0.45, 0.25, 0.3, 0.2, 0.6, 0.15];
     for (m, v) in s.lives.syn_meters.iter().zip(levels) {
         m.apply([v, v * 0.85], 1.0 / 60.0);
     }
@@ -2939,6 +2947,19 @@ pub fn run(options: Options) {
                 s.reverb_band = Some(0);
             }),
             ("synthesiser", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Sound)),
+            ("synthesiser-details", |s| {
+                synth_scene(s, crate::views::synthesiser::SynthTab::Sound);
+                s.synth_osc_focus = Some(1);
+                s.synth_osc_page = crate::views::synth_oscillator::OscPage::Mode;
+                s.fx_full = true;
+            }),
+            ("synthesiser-eight", |s| {
+                synth_scene(s, crate::views::synthesiser::SynthTab::Sound);
+                let at = crate::views::instrument::Inst { track: s.project.tracks[1].id, slot: 0 };
+                while s.add_synth_osc(at).is_some() {}
+                s.synth_source = daw_core::synthesiser::ModSource::Env(0);
+                s.fx_full = true;
+            }),
             ("synthesiser-matrix", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Matrix)),
             ("synthesiser-effects", |s| synth_scene(s, crate::views::synthesiser::SynthTab::Effects)),
             ("synthesiser-rack-eq", |s| {

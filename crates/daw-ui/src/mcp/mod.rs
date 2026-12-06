@@ -296,11 +296,15 @@ mod tests {
             { "do": "export", "path": dir.join("out.wav").display().to_string() },
         ]);
         let (err, text) = call(&mut s, "synth_wavetable", json!({ "track": id.0, "osc": 1, "steps": steps }));
+        assert!(err && text.contains("no oscillator in slot 1"), "only Osc A is there yet: {text}");
+        let (err, text) = call(&mut s, "synth_osc", json!({ "track": id.0, "action": "add" }));
+        assert!(!err && text.contains("\"made\": 1"), "{text}");
+        let (err, text) = call(&mut s, "synth_wavetable", json!({ "track": id.0, "osc": 1, "steps": steps }));
         assert!(!err, "{text}");
         assert!(text.contains("\"frames\": 32"), "{text}");
         let syn = s.synthesiser(crate::views::instrument::Inst { track: id, slot: 0 }).unwrap();
         assert_eq!(syn.oscs[1].cycle, Some(2048));
-        let file = syn.audio[1].clone().unwrap();
+        let file = syn.oscs.audio[1].clone().unwrap();
         assert!(file.starts_with(dir.join("Wavetables")) && file.exists());
         assert_eq!(std::fs::metadata(dir.join("out.wav")).unwrap().len(), std::fs::metadata(&file).unwrap().len());
         assert!(s.wt_editor.is_none());

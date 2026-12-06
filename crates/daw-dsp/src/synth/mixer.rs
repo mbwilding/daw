@@ -10,7 +10,7 @@ pub const DIRECT_NODE: usize = BUS_STRIP + 3;
 /// The channel each of a voice's sums feeds: Filter A and B, Main, Direct, Bus 1 and Bus 2.
 const CHAN_NODES: [usize; 6] = [FILTER_STRIP, FILTER_STRIP + 1, MAIN_NODE, DIRECT_NODE, BUS_STRIP, BUS_STRIP + 1];
 
-const fn bit(n: usize) -> u16 {
+const fn bit(n: usize) -> u32 {
     1 << n
 }
 
@@ -18,7 +18,7 @@ const fn bit(n: usize) -> u16 {
 /// the sign its polarity gives it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gates {
-    live: [u16; STRIPS],
+    live: [u32; STRIPS],
     sign: [f32; STRIPS],
 }
 
@@ -39,7 +39,7 @@ pub fn each_send(s: &Synthesiser, vals: &[f32; PARAM_COUNT], mut f: impl FnMut(u
         f(from, BUS_STRIP, vals[b + bus1]);
         f(from, BUS_STRIP + 1, vals[b + bus2]);
     };
-    for (o, osc) in s.oscs.iter().enumerate() {
+    for (o, osc) in s.oscs.iter() {
         source(o, osc.out, OSC_START + o * OSC_PARAMS, [OSC_BALANCE, OSC_BUS1, OSC_BUS2]);
     }
     source(SUB_STRIP, s.sub.out, SUB_START, [SUB_BALANCE, SUB_BUS1, SUB_BUS2]);
@@ -69,7 +69,7 @@ pub fn each_send(s: &Synthesiser, vals: &[f32; PARAM_COUNT], mut f: impl FnMut(u
 }
 
 /// The channels that feed one in `set`, and so on back, until nothing more joins.
-fn feeding(edges: &[u16; STRIPS], mut set: u16) -> u16 {
+fn feeding(edges: &[u32; STRIPS], mut set: u32) -> u32 {
     loop {
         let more = (0..STRIPS).filter(|&x| edges[x] & set != 0).fold(set, |m, x| m | bit(x));
         if more == set {
@@ -80,7 +80,7 @@ fn feeding(edges: &[u16; STRIPS], mut set: u16) -> u16 {
 }
 
 /// The channels one in `set` feeds, and so on on, until nothing more joins.
-fn fed(edges: &[u16; STRIPS], mut set: u16) -> u16 {
+fn fed(edges: &[u32; STRIPS], mut set: u32) -> u32 {
     let all = bit(STRIPS) - 1;
     loop {
         let more = (0..STRIPS).filter(|&x| set & bit(x) != 0).fold(set, |m, x| m | (edges[x] & all));
@@ -97,7 +97,7 @@ impl Gates {
     /// channel sends nothing.
     pub fn new(s: &Synthesiser, vals: &[f32; PARAM_COUNT]) -> Gates {
         let on = |strip: usize, which: usize| vals[strip_switch(strip, which)] >= 0.5;
-        let mut edges = [0u16; STRIPS];
+        let mut edges = [0u32; STRIPS];
         each_send(s, vals, |from, to, amount| {
             if amount > 0.0 {
                 edges[from] |= bit(to);
@@ -146,6 +146,7 @@ mod tests {
     #[test]
     fn a_solo_keeps_only_the_paths_through_it() {
         let mut s = Synthesiser::default();
+        s.add_osc();
         s.oscs[0].out = Out::Filter;
         s.oscs[1].out = Out::Main;
         s.oscs[1].bus = [0.5, 0.0];
@@ -166,8 +167,20 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_slot_sends_nothing() {
+        let mut s = Synthesiser::default();
+        s.add_osc();
+        s.remove_osc(1);
+        let g = gates(&s);
+        assert!(g.heard(0) && !g.heard(1) && !g.heard(OSCS - 1));
+        s.set(strip_switch(1, SOLO), 1.0);
+        assert_eq!(gates(&s).send(0, FILTER_STRIP), 1.0, "nothing there to solo");
+    }
+
+    #[test]
     fn a_soloed_source_is_heard_through_its_filter_alone() {
         let mut s = Synthesiser::default();
+        s.add_osc();
         s.oscs[1].out = Out::Filter;
         s.set(strip_switch(0, SOLO), 1.0);
         let g = gates(&s);
@@ -182,8 +195,9 @@ mod tests {
     /// Two oscillators straight to Main, the second an octave up, starting in phase.
     fn pair() -> Synthesiser {
         let mut s = Synthesiser::default();
-        for osc in &mut s.oscs[..2] {
-            *osc = Osc { on: true, out: Out::Main, random_phase: 0.0, ..Osc::default() };
+        s.add_osc();
+        for o in 0..2 {
+            s.oscs[o] = Osc { on: true, out: Out::Main, random_phase: 0.0, ..Osc::default() };
         }
         s.oscs[1].octave = 1;
         s

@@ -69,6 +69,7 @@ pub mod track_io;
 pub mod master_row;
 pub mod chans;
 pub mod synth_mixer;
+pub mod synth_oscillator;
 pub mod typing;
 
 use crate::app::State;

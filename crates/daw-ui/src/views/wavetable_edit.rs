@@ -124,7 +124,7 @@ impl WtEditor {
 /// The frames an oscillator plays now, to start editing from.
 fn frames_of(s: &State, syn: &Synthesiser, o: usize) -> Vec<Frame> {
     let osc = &syn.oscs[o];
-    let audio = syn.audio[o].as_ref().and_then(|p| s.media.get(p)).map(|c| daw_engine::source_audio(&c));
+    let audio = syn.oscs.audio[o].as_ref().and_then(|p| s.media.get(p)).map(|c| daw_engine::source_audio(&c));
     let table = match audio.as_ref() {
         Some(a) => daw_dsp::synth::audio::wavetable_of(a, osc.cycle),
         None => None,
@@ -135,7 +135,7 @@ fn frames_of(s: &State, syn: &Synthesiser, o: usize) -> Vec<Frame> {
 
 impl State {
     pub fn open_table_editor(&mut self, at: Inst, osc: usize) {
-        let Some(syn) = self.synthesiser(at) else { return };
+        let Some(syn) = self.synthesiser(at).filter(|x| x.oscs.has(osc)) else { return };
         let frames = frames_of(self, syn, osc);
         let selected = ((syn.oscs[osc].position * (frames.len() - 1) as f32).round() as usize).min(frames.len() - 1);
         self.wt_editor = Some(Box::new(WtEditor {
@@ -178,6 +178,9 @@ impl State {
     pub fn save_table(&mut self) -> Result<PathBuf, String> {
         let Some(e) = self.wt_editor.as_ref() else { return Err("no table is open".into()) };
         let (at, o) = (e.at, e.osc);
+        if !self.synthesiser(at).is_some_and(|x| x.oscs.has(o)) {
+            return Err("that oscillator isn't there any more".into());
+        }
         let samples = wavetable_edit::export(&e.frames);
         let hash = samples.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3));
         let dir = match self.path.as_ref().and_then(|p| p.parent()) {
@@ -186,12 +189,12 @@ impl State {
         };
         std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
         let name = self.project.track(at.track).map_or_else(|| "Table".into(), |t| t.name.clone());
-        let path = dir.join(format!("{} {}-{:08x}.wav", name.trim(), ["A", "B", "C"][o.min(2)], hash as u32));
+        let path = dir.join(format!("{} {}-{:08x}.wav", name.trim(), (b'A' + o as u8) as char, hash as u32));
         write_table(&path, samples)?;
         self.media.request(&path);
         let keep = path.clone();
         self.change_synth(at, "Wavetable", Gesture::Step, move |x| {
-            x.audio[o] = Some(keep);
+            x.oscs.audio[o] = Some(keep);
             x.oscs[o].cycle = Some(CYCLE as u32);
             x.oscs[o].mode = OscMode::Wavetable;
         });

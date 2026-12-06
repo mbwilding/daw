@@ -1,5 +1,6 @@
-//! The Synthesiser's editor: three oscillators, the sub and noise, two filters, then envelopes,
-//! LFOs and macros to drag onto any dial, the matrix of every link, and the voicing.
+//! The Synthesiser's editor: its oscillators side by side with the sub and noise on one side and
+//! the filters on the other, then envelopes, LFOs and macros to drag onto any dial, the matrix
+//! of every link, the effects, the voicing and the mixer.
 
 use super::fx_kit::{self, arc_in, circle, mod_ring, picker, toggle};
 use super::modulation::{lfo_shape, plain_dial, sync_picker};
@@ -47,7 +48,11 @@ const CARD_W: f32 = 318.0;
 const SHOW_W: f32 = 298.0;
 const SHOW_H: f32 = 84.0;
 const DRAG_AMOUNT: f32 = 0.25;
-const OSC_NAMES: [&str; OSCS] = ["Osc A", "Osc B", "Osc C"];
+/// How wide the sub and noise panels are.
+const SIDE_W: f32 = 256.0;
+/// How large the modulation editor's pictures are.
+const MOD_W: f32 = 440.0;
+const MOD_H: f32 = 120.0;
 const FILTER_NAMES: [&str; FILTERS] = ["Filter A", "Filter B"];
 
 pub fn source_color(s: ModSource) -> Color {
@@ -87,7 +92,7 @@ impl State {
     }
 }
 
-fn gesture(d: &Drag) -> Gesture {
+pub(super) fn gesture(d: &Drag) -> Gesture {
     match d.phase {
         Phase::Down => Gesture::Begin,
         Phase::Move => Gesture::Update,
@@ -150,7 +155,7 @@ thread_local! {
     static MIDI: std::cell::RefCell<Mapped> = const { std::cell::RefCell::new((Vec::new(), None)) };
 }
 
-fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32; 3], color: Color, set: impl Fn(&mut State, i32, Gesture) + 'static) -> El {
+pub(super) fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32; 3], color: Color, set: impl Fn(&mut State, i32, Gesture) + 'static) -> El {
     let p = Param { name: label, min: min as f32, max: max as f32, default: reset as f32, unit: Unit::Plain, log: false };
     let norm = p.normalise(value as f32);
     let face = crate::kit::dial_face(label, arc_in(norm, min < 0 && max > 0, color, 13.0), value.to_string()).min_w(58.0).px(4.0);
@@ -159,7 +164,12 @@ fn number(key: String, label: &'static str, value: i32, [min, max, reset]: [i32;
 }
 
 pub(super) fn card(key: String, head: El, body: impl IntoIterator<Item = El>) -> El {
-    col().key(key).w(CARD_W).gap(8.0).padding(10.0).radius(10.0).fill(fg(0.025)).border(1.0, fg(0.06)).child(head).children(body)
+    panel_card(key, CARD_W, head, body)
+}
+
+/// A card `w` points wide.
+pub(super) fn panel_card(key: String, w: f32, head: El, body: impl IntoIterator<Item = El>) -> El {
+    col().key(key).w(w).gap(8.0).padding(10.0).radius(10.0).fill(fg(0.025)).border(1.0, fg(0.06)).child(head).children(body)
 }
 
 pub(super) type Power = Option<(bool, Color, Box<dyn Fn(&mut State)>)>;
@@ -173,122 +183,20 @@ pub(super) fn head(title: &str, on: Power, rest: impl IntoIterator<Item = El>) -
 }
 
 fn well(sh: Shape) -> El {
-    canvas(sh.view_box(SHOW_W, SHOW_H)).size(SHOW_W, SHOW_H).radius(8.0).clip_rounded(8.0).fill(WELL().alpha(0.9))
+    well_at(sh, SHOW_W, SHOW_H)
 }
 
-fn wave_shape(table: &daw_dsp::synth::Wavetable, position: f32, color: Color, on: bool) -> Shape {
-    let (w, h) = (SHOW_W, SHOW_H);
-    let mut sh = Shape::new().rect([0.0, h * 0.58, w, 1.0], fg(0.06));
-    let line = |pos: f32| -> Vec<[f32; 2]> {
-        let (dx, dy) = (pos * 48.0, pos * 22.0);
-        table.shape(pos, 96).iter().enumerate().map(|(i, v)| [10.0 + dx + i as f32 / 95.0 * (w - 70.0), h * 0.62 - dy - v * h * 0.28]).collect()
-    };
-    for k in (0..8).rev() {
-        sh = sh.stroke(line(k as f32 / 7.0), 1.0, fg(0.07));
-    }
-    sh.stroke(line(position), 2.0, if on { color } else { fg(0.3) })
+/// A picture `w` by `h` on the dark well the displays share.
+pub(super) fn well_at(sh: Shape, w: f32, h: f32) -> El {
+    canvas(sh.view_box(w, h)).size(w, h).radius(8.0).clip_rounded(8.0).fill(WELL().alpha(0.9))
 }
 
-/// The file's waveform, its read point and, for grains, how long each is.
-fn audio_shape(a: &daw_dsp::synth::SourceAudio, osc: &Osc, color: Color) -> Shape {
-    let (w, h) = (SHOW_W, SHOW_H);
-    let cols = w as usize / 2;
-    let n = a.len().max(1);
-    let mut sh = Shape::new().rect([0.0, h / 2.0, w, 1.0], fg(0.06));
-    for c in 0..cols {
-        let (from, to) = (c * n / cols, ((c + 1) * n / cols).max(c * n / cols + 1));
-        let stride = ((to - from) / 48).max(1);
-        let top = (from..to.min(n)).step_by(stride).map(|i| a.frames[i][0].abs().max(a.frames[i][1].abs())).fold(0.0f32, f32::max);
-        let y = top.min(1.0) * (h / 2.0 - 4.0);
-        sh = sh.rect([c as f32 * 2.0, h / 2.0 - y, 1.5, 2.0 * y + 1.0], color.alpha(if osc.on { 0.45 } else { 0.15 }));
-    }
-    let x = osc.position * w;
-    if osc.mode == OscMode::Granular {
-        let span = (osc.grain_ms * 0.001 * a.rate / n as f32 * w).max(2.0);
-        sh = sh.rect([x, 0.0, span, h], color.alpha(0.16));
-    }
-    sh.rect([x - 1.0, 0.0, 2.0, h], if osc.on { TEXT() } else { fg(0.3) })
-}
-
-fn pick_audio(s: &mut State, tx: &mut Tx, id: Inst, o: usize) {
-    let options = s.audio_file_options(format!("Audio for {}", OSC_NAMES[o]));
-    tx.open_file(options, move |s: &mut State, r, _| {
-        if let Some(path) = s.chosen(r) {
-            s.media.request(&path);
-            s.change_synth(id, "Oscillator audio", Gesture::Step, |x| {
-                x.audio[o] = Some(path);
-                x.oscs[o].cycle = None;
-            });
-        }
-    });
-}
-
-fn pick_sfz(s: &mut State, tx: &mut Tx, id: Inst, o: usize) {
-    let options = rune_ui::FileDialogOptions {
-        title: format!("SFZ instrument for {}", OSC_NAMES[o]),
-        directory: s.browser.dir.clone(),
-        filters: vec![("SFZ".into(), vec!["sfz".into()])],
-        ..rune_ui::FileDialogOptions::default()
-    };
-    tx.open_file(options, move |s: &mut State, r, _| {
-        if let Some(path) = s.chosen(r)
-            && let Err(e) = s.load_sfz(id, o, &path)
-        {
-            s.notice = Some(e);
-        }
-    });
-}
-
-/// Each region as a block across the keys it plays, as high as its velocities, its root marked.
-fn regions_shape(regions: &[Region], color: Color, on: bool) -> Shape {
-    let (w, h) = (SHOW_W, SHOW_H);
-    let x = |k: f32| k / 128.0 * w;
-    let y = |v: f32| h - 4.0 - v / 127.0 * (h - 8.0);
-    let mut sh = Shape::new();
-    for octave in 1..11 {
-        sh = sh.rect([x(octave as f32 * 12.0), 0.0, 1.0, h], fg(if octave == 5 { 0.12 } else { 0.05 }));
-    }
-    let c = if on { color } else { fg(0.3) };
-    for r in regions {
-        let (x0, x1) = (x(r.keys[0] as f32), x(r.keys[1] as f32 + 1.0));
-        let (y0, y1) = (y(r.velocities[1] as f32), y(r.velocities[0] as f32 - 1.0));
-        sh = sh.rect([x0, y0, (x1 - x0 - 1.0).max(1.0), (y1 - y0).max(1.0)], c.alpha(0.22)).rect([x0, y0, (x1 - x0 - 1.0).max(1.0), 1.5], c);
-        sh = sh.rect([x(r.root as f32 + 0.5) - 0.5, y0, 1.0, y1 - y0], TEXT().alpha(0.5));
-    }
-    sh
-}
-
-/// Which part of each oscillator its card shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OscPage {
-    #[default]
-    Pitch,
-    Unison,
-    Warp,
-    Mode,
-    Out,
-}
-
-impl OscPage {
-    const ALL: [OscPage; 5] = [OscPage::Pitch, OscPage::Unison, OscPage::Warp, OscPage::Mode, OscPage::Out];
-
-    fn name(self) -> &'static str {
-        match self {
-            OscPage::Pitch => "Pitch",
-            OscPage::Unison => "Unison",
-            OscPage::Warp => "Warp",
-            OscPage::Mode => "Mode",
-            OscPage::Out => "Out",
-        }
-    }
-}
-
-const fn param(name: &'static str, min: f32, max: f32, default: f32, unit: Unit) -> Param {
+pub(super) const fn param(name: &'static str, min: f32, max: f32, default: f32, unit: Unit) -> Param {
     Param { name, min, max, default, unit, log: false }
 }
 
 /// A dial for a setting that isn't modulated, written by `put`.
-fn field(id: Inst, key: String, p: Param, value: f32, c: Color, put: impl Fn(&mut Synthesiser, f32) + Clone + 'static) -> El {
+pub(super) fn field(id: Inst, key: String, p: Param, value: f32, c: Color, put: impl Fn(&mut Synthesiser, f32) + Clone + 'static) -> El {
     plain_dial(key, p, value, c, move |s: &mut State, v, g| {
         let put = put.clone();
         s.change_synth(id, p.name, g, move |x| put(x, v))
@@ -296,7 +204,7 @@ fn field(id: Inst, key: String, p: Param, value: f32, c: Color, put: impl Fn(&mu
 }
 
 /// A switch for a setting, flipped by `flip`.
-fn flag(id: Inst, key: String, label: &'static str, on: bool, c: Color, help: &'static str, flip: impl Fn(&mut Synthesiser) + 'static) -> El {
+pub(super) fn flag(id: Inst, key: String, label: &'static str, on: bool, c: Color, help: &'static str, flip: impl Fn(&mut Synthesiser) + 'static) -> El {
     toggle(&key, label, on, c, help, move |s: &mut State| s.change_synth(id, label, Gesture::Step, &flip))
 }
 
@@ -364,7 +272,7 @@ fn bars(key: String, values: &[f32], [w, h]: [f32; 2], c: Color, label: &'static
 /// Where a source goes: its output, the balance between the filters, its bus sends, and
 /// whether the first envelope shapes it going straight out.
 #[allow(clippy::too_many_arguments)]
-fn out_row(syn: &Synthesiser, id: Inst, key: &str, out: Out, env: bool, [balance, bus]: [usize; 2], c: Color, set_out: impl Fn(&mut Synthesiser, Out) + 'static, flip_env: impl Fn(&mut Synthesiser) + 'static) -> El {
+pub(super) fn out_row(syn: &Synthesiser, id: Inst, key: &str, out: Out, env: bool, [balance, bus]: [usize; 2], c: Color, set_out: impl Fn(&mut Synthesiser, Out) + 'static, flip_env: impl Fn(&mut Synthesiser) + 'static) -> El {
     let pick = picker(&format!("{key}-out"), &Out::ALL, Out::name, out, None, move |s: &mut State, v| s.change_synth(id, "Output", Gesture::Step, |x| set_out(x, v)));
     let extra = match out {
         Out::Filter => Some(dial(syn, id, balance, "A · B", c)),
@@ -374,270 +282,33 @@ fn out_row(syn: &Synthesiser, id: Inst, key: &str, out: Out, env: bool, [balance
     dials([pick].into_iter().chain(extra).chain([dial(syn, id, bus, "Bus 1", c), dial(syn, id, bus + 1, "Bus 2", c)]))
 }
 
-fn osc_card(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
-    let osc = syn.oscs[o];
-    let c = fx_kit::band_color(o);
-    let b = OSC_START + o * OSC_PARAMS;
-    let set = move |s: &mut State, label: &str, f: Box<dyn FnOnce(&mut Osc)>| s.change_synth(id, label, Gesture::Step, |x| f(&mut x.oscs[o]));
-    let key = |k: &str| format!("syn-{k}-{o}");
-    let ofield = |k: &str, p: Param, v: f32, put: fn(&mut Osc, f32)| field(id, key(k), p, v, c, move |x, v| put(&mut x.oscs[o], v));
-    let oflag = |k: &str, label: &'static str, on: bool, help: &'static str, flip: fn(&mut Osc)| flag(id, key(k), label, on, c, help, move |x| flip(&mut x.oscs[o]));
-    let mode = picker(&key("mode"), &OscMode::ALL, OscMode::name, osc.mode, Some(c), move |s: &mut State, m| set(s, "Oscillator mode", Box::new(move |x| x.mode = m)));
-    let audio = syn.audio[o].as_ref().and_then(|p| s.media.get(p)).map(|c| daw_engine::source_audio(&c));
-    let file = syn.audio[o].as_ref().map(|p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()));
-    let regions = syn.regions[o].len();
-    let source = match (&file, osc.mode) {
-        (_, OscMode::Multisample) if regions == 0 => row().gap(6.0).center_y().child(fx_kit::action(&key("load"), "Load SFZ…", "Choose an SFZ instrument for this oscillator to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o))).child(text("No instrument").font(SMALL).color(FAINT())),
-        (_, OscMode::Multisample) => row()
-            .gap(6.0)
-            .center_y()
-            .child(text(format!("{regions} {}", if regions == 1 { "region" } else { "regions" })).font(SMALL).color(TEXT_2()).grow(1.0).min_w(0.0))
-            .child(text_button(&key("load"), "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o)))
-            .child(text_button(&key("unload"), "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Multisample", Gesture::Step, |x| x.regions[o].clear()))),
-        (None, OscMode::Wavetable) => row().gap(6.0).center_y().child(picker(&key("table"), &Table::ALL, Table::name, osc.table, None, move |s: &mut State, t| set(s, "Wavetable", Box::new(move |x| x.table = t)))).child(fx_kit::action(&key("load"), "Audio…", "Cut a wavetable from an audio file by its pitch", 76.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(fx_kit::action(&key("edit"), "Edit…", "Draw, reshape and import this table's frames", 60.0).on_press(move |s: &mut State| s.open_table_editor(id, o))),
-        (None, _) => row().gap(6.0).center_y().child(fx_kit::action(&key("load"), "Load audio…", "Choose the audio this oscillator plays", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(text("No file").font(SMALL).color(FAINT())),
-        (Some(name), _) => row()
-            .gap(6.0)
-            .center_y()
-            .child(text(name.clone()).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
-            .child(text_button(&key("load"), "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o)))
-            .children((osc.mode == OscMode::Wavetable).then(|| text_button(&key("edit"), "Edit…", None).on_press(move |s: &mut State| s.open_table_editor(id, o))))
-            .child(text_button(&key("unload"), "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Oscillator audio", Gesture::Step, |x| { x.audio[o] = None; x.oscs[o].cycle = None }))),
+/// Where a compact source goes: its output, and the balance between the filters or whether the
+/// first envelope shapes it going straight out. Its bus sends are in the mixer.
+#[allow(clippy::too_many_arguments)]
+fn compact_out(syn: &Synthesiser, id: Inst, key: &str, out: Out, env: bool, balance: usize, c: Color, set_out: impl Fn(&mut Synthesiser, Out) + 'static, flip_env: impl Fn(&mut Synthesiser) + 'static) -> El {
+    let pick = fx_kit::picker_w(&format!("{key}-out"), &Out::ALL, Out::name, out, None, 98.0, move |s: &mut State, v| s.change_synth(id, "Output", Gesture::Step, |x| set_out(x, v)));
+    let extra = match out {
+        Out::Filter => Some(dial(syn, id, balance, "A · B", c)),
+        Out::Main | Out::Direct => Some(flag(id, format!("{key}-env"), "Envelope", env, c, "The first envelope shapes its level", flip_env)),
+        Out::None => None,
     };
-    let shape = match (osc.mode, &audio) {
-        (OscMode::Multisample, _) => regions_shape(&syn.regions[o], c, osc.on),
-        (OscMode::Wavetable, Some(a)) => daw_dsp::synth::audio::wavetable_of(a, osc.cycle).map_or_else(Shape::new, |t| wave_shape(&t, osc.position, c, osc.on)),
-        (OscMode::Wavetable, None) => wave_shape(&daw_dsp::synth::wavetable(osc.table), osc.position, c, osc.on),
-        (_, Some(a)) => audio_shape(a, &osc, c),
-        (_, None) => Shape::new(),
-    };
-    let show = well(shape).on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| {
-        let g = gesture(d);
-        let to = (d.x / SHOW_W).clamp(0.0, 1.0);
-        s.change_synth(id, "Position", g, |x| x.set(b + OSC_POSITION, to));
-    });
-    let power: Box<dyn Fn(&mut State)> = Box::new(move |s: &mut State| set(s, "Oscillator", Box::new(|x| x.on = !x.on)));
-    let pages = row().gap(3.0).children(OscPage::ALL.map(|p| chip(&format!("syn-page-{}-{o}", p.name()), p.name(), s.synth_osc_page == p, c, p.name(), 56.0).on_press(move |s: &mut State| s.synth_osc_page = p)));
-    let audio_mode = osc.mode != OscMode::Wavetable;
-    let page: Vec<El> = match s.synth_osc_page {
-        OscPage::Pitch => {
-            let octave = number(key("oct"), "Octave", osc.octave as i32, [-4, 4, 0], c, move |s, v, g| s.change_synth(id, "Octave", g, |x| x.oscs[o].octave = v as i8));
-            let pitch_mode = picker(&key("pmode"), &PitchMode::ALL, PitchMode::name, osc.pitch_mode, None, move |s: &mut State, v| set(s, "Pitch mode", Box::new(move |x| x.pitch_mode = v)));
-            let by: Vec<El> = match osc.pitch_mode {
-                PitchMode::Semitones => vec![dial(syn, id, b + OSC_SEMITONES, "Semi", c)],
-                PitchMode::Harmonics => vec![number(key("harm"), "Harmonic", osc.harmonic as i32, [1, 64, 1], c, move |s, v, g| s.change_synth(id, "Harmonic", g, |x| x.oscs[o].harmonic = v as u8))],
-                PitchMode::Ratio => {
-                    let names: &'static [Option<u8>] = &[None, Some(0), Some(1), Some(2)];
-                    let of = picker(&key("ratio-of"), names, |v| v.map_or("Note", |k| OSC_NAMES[k as usize]), osc.ratio_of, None, move |s: &mut State, v| set(s, "Ratio of", Box::new(move |x| x.ratio_of = v)));
-                    vec![ofield("ratio", Param { log: true, ..param("Ratio", 0.0625, 16.0, 1.0, Unit::Plain) }, osc.ratio, |x, v| x.ratio = v), of]
-                }
-            };
-            let memory = picker(&key("memory"), &PhaseMemory::ALL, PhaseMemory::name, osc.phase_memory, None, move |s: &mut State, v| set(s, "Phase memory", Box::new(move |x| x.phase_memory = v)));
-            vec![
-                dials([dial(syn, id, b + OSC_POSITION, "Position", c), dial(syn, id, b + OSC_LEVEL, "Level", c), dial(syn, id, b + OSC_PAN, "Pan", c), octave, dial(syn, id, b + OSC_FINE, "Fine", c)]),
-                dials([pitch_mode].into_iter().chain(by).chain([dial(syn, id, b + OSC_COARSE, "Coarse", c)])),
-                dials([dial(syn, id, b + OSC_PHASE, "Phase", c), dial(syn, id, b + OSC_RANDOM_PHASE, "Random", c), memory]),
-                dials([
-                    oflag("track", "Key track", osc.track_pitch, "Follow the note; off, it holds one pitch", |x| x.track_pitch = !x.track_pitch),
-                    oflag("bend", "Bend", osc.track_bend, "Follow the pitch wheel", |x| x.track_bend = !x.track_bend),
-                    oflag("legato", "Restart", osc.phase_legato, "Legato notes and stolen voices start their cycles again", |x| x.phase_legato = !x.phase_legato),
-                    oflag("smooth", "Smooth", osc.smooth, "Glide between a table's shapes instead of stepping", |x| x.smooth = !x.smooth),
-                ]),
-            ]
-        }
-        OscPage::Unison => {
-            let unison = number(key("uni"), "Voices", osc.unison as i32, [1, UNISON as i32, 1], c, move |s, v, g| s.change_synth(id, "Unison", g, |x| x.oscs[o].unison = v as u8));
-            let umode = picker(&key("umode"), &UnisonMode::ALL, UnisonMode::name, osc.unison_mode, None, move |s: &mut State, v| set(s, "Unison mode", Box::new(move |x| x.unison_mode = v)));
-            let stack = picker(&key("stack"), &Stack::ALL, Stack::name, osc.stack, None, move |s: &mut State, v| set(s, "Stack", Box::new(move |x| x.stack = v)));
-            let mut v = vec![
-                dials([unison, dial(syn, id, b + OSC_DETUNE, "Detune", c), ofield("range", param("Range", 0.0, 48.0, 1.0, Unit::Plain), osc.range, |x, v| x.range = v), dial(syn, id, b + OSC_BLEND, "Blend", c), dial(syn, id, b + OSC_WIDTH, "Width", c)]),
-                dials([umode, stack]),
-                dials([dial(syn, id, b + OSC_SPREAD_POSITION, "Position", c), dial(syn, id, b + OSC_SPREAD_WARP, "Warp", c), dial(syn, id, b + OSC_SPREAD_WARP2, "Warp 2", c)]),
-            ];
-            if audio_mode {
-                let spawn = (osc.mode == OscMode::Granular).then(|| picker(&key("spawn"), &Spawn::ALL, Spawn::name, osc.spawn, None, move |s: &mut State, v| set(s, "Spawn", Box::new(move |x| x.spawn = v))));
-                v.push(dials([dial(syn, id, b + OSC_UNISON_START, "Start", c), dial(syn, id, b + OSC_UNISON_SPAN, "Span", c)].into_iter().chain(spawn)));
-            }
-            v
-        }
-        OscPage::Warp => {
-            let warp = |k: usize| {
-                let w = osc.warps[k];
-                let pick = picker(&format!("syn-warp-{o}-{k}"), &Warp::ALL, Warp::name, w, None, move |s: &mut State, w| set(s, "Warp", Box::new(move |x| x.warps[k] = w)));
-                let src = w.has_source().then(|| {
-                    let choices = WarpSource::choices(o, w == Warp::Pd);
-                    let at = choices.iter().position(|v| *v == osc.warp_sources[k]).unwrap_or(0);
-                    let src_key = format!("syn-wsrc-{o}-{k}");
-                    let menu = move |_: &State| WarpSource::choices(o, w == Warp::Pd).iter().enumerate().fold(PopupMenu::new(), |m, (i, v)| m.item(PopupItem::new(format!("{i}"), v.name()).checked(i == at)));
-                    on_menu(text_button(&src_key, &format!("{} ▾", osc.warp_sources[k].name()), None), src_key, menu, move |s: &mut State, p| {
-                        if let Some(v) = p.parse::<usize>().ok().and_then(|i| WarpSource::choices(o, w == Warp::Pd).get(i).copied()) {
-                            set(s, "Warp source", Box::new(move |x| x.warp_sources[k] = v));
-                        }
-                    })
-                });
-                let fm = (w == Warp::Fm).then(|| picker(&format!("syn-fm-{o}-{k}"), &FmKind::ALL, FmKind::name, osc.fm_kinds[k], None, move |s: &mut State, v| set(s, "FM type", Box::new(move |x| x.fm_kinds[k] = v))));
-                dials([pick, dial(syn, id, b + OSC_WARP + k, if k == 0 { "Warp" } else { "Warp 2" }, c)].into_iter().chain(src).chain(fm))
-            };
-            let swap = text_button(&key("swap"), "Swap warps", None).on_press(move |s: &mut State| {
-                s.change_synth(id, "Swap warps", Gesture::Step, |x| {
-                    let osc = &mut x.oscs[o];
-                    osc.warps.swap(0, 1);
-                    osc.warp_amounts.swap(0, 1);
-                    osc.warp_sources.swap(0, 1);
-                    osc.fm_kinds.swap(0, 1);
-                })
-            });
-            vec![warp(0), warp(1), row().child(swap)]
-        }
-        OscPage::Mode => mode_page(s, syn, id, o, c),
-        OscPage::Out => vec![
-            out_row(syn, id, &key("route"), osc.out, osc.env, [b + OSC_BALANCE, b + OSC_BUS1], c, move |x, v| x.oscs[o].out = v, move |x| x.oscs[o].env = !x.oscs[o].env),
-            dials([
-                oflag("fold", "Fold keys", osc.fold, "Notes outside its keys fold into them instead of staying silent", |x| x.fold = !x.fold),
-                oflag("feeds", "Feeds warps", osc.feeds_warps, "Outside its keys it's silent but still feeds other oscillators' warps", |x| x.feeds_warps = !x.feeds_warps),
-            ]),
-        ],
-    };
-    card(format!("syn-osc-{o}"), head(OSC_NAMES[o], Some((osc.on, c, power)), [mode]), [source, show, pages].into_iter().chain(page))
-}
-
-/// The settings only an oscillator's mode has.
-fn mode_page(s: &State, syn: &Synthesiser, id: Inst, o: usize, c: Color) -> Vec<El> {
-    let osc = syn.oscs[o];
-    let b = OSC_START + o * OSC_PARAMS;
-    let set = move |s: &mut State, label: &str, f: Box<dyn FnOnce(&mut Osc)>| s.change_synth(id, label, Gesture::Step, |x| f(&mut x.oscs[o]));
-    let key = |k: &str| format!("syn-{k}-{o}");
-    let ofield = |k: &str, p: Param, v: f32, put: fn(&mut Osc, f32)| field(id, key(k), p, v, c, move |x, v| put(&mut x.oscs[o], v));
-    let oflag = |k: &str, label: &'static str, on: bool, help: &'static str, flip: fn(&mut Osc)| flag(id, key(k), label, on, c, help, move |x| flip(&mut x.oscs[o]));
-    let root = number(key("root"), "Root", osc.root as i32, [0, 127, 60], c, move |s, v, g| s.change_synth(id, "Root", g, |x| x.oscs[o].root = v as u8));
-    let scan = || {
-        let range = picker(&key("srange"), &ScanRange::ALL, ScanRange::name, osc.scan_range, None, move |s: &mut State, v| set(s, "Scan range", Box::new(move |x| x.scan_range = v)));
-        dials([
-            range,
-            oflag("srev", "Reverse", osc.scan_reverse, "Play backwards", |x| x.scan_reverse = !x.scan_reverse),
-            oflag("stempo", "Tempo", osc.scan_tempo, "The scan rate follows the tempo", |x| x.scan_tempo = !x.scan_tempo),
-            oflag("skey", "Key", osc.scan_key, "The scan rate follows the note", |x| x.scan_key = !x.scan_key),
-        ])
-    };
-    let pad = || {
-        let targets = XyTarget::for_mode(osc.mode);
-        let target = picker(&key("xyt"), targets, XyTarget::name, osc.xy_target, None, move |s: &mut State, v| set(s, "Pad target", Box::new(move |x| x.xy_target = v)));
-        dials([oflag("manual", "Pad", osc.manual, "Set the read point by hand instead of scanning; up and down moves the target", |x| x.manual = !x.manual), target, dial(syn, id, b + OSC_XY, "Pad Y", c)])
-    };
-    let _ = s;
-    match osc.mode {
-        OscMode::Wavetable => vec![text("Drag across the picture to move through the table. Load audio to cut a table from it.").font(SMALL).color(FAINT()).wrap()],
-        OscMode::Sample => {
-            let loop_mode = picker(&key("loop"), &LoopMode::ALL, LoopMode::name, osc.loop_mode, None, move |s: &mut State, v| set(s, "Loop", Box::new(move |x| x.loop_mode = v)));
-            let slice_mode = picker(&key("slice"), &SliceMode::ALL, SliceMode::name, osc.slice_mode, None, move |s: &mut State, v| set(s, "Slicing", Box::new(move |x| x.slice_mode = v)));
-            let slice_play = picker(&key("splay"), &SlicePlay::ALL, SlicePlay::name, osc.slice_play, None, move |s: &mut State, v| set(s, "Slice play", Box::new(move |x| x.slice_play = v)));
-            let slice_root = number(key("sroot"), "First slice", osc.slice_root as i32, [0, 127, 36], c, move |s, v, g| s.change_synth(id, "Slice root", g, |x| x.oscs[o].slice_root = v as u8));
-            let beats = ofield("beats", param("Beats", 0.0, 64.0, 0.0, Unit::Plain), osc.length_beats.unwrap_or(0.0), |x, v| x.length_beats = (v >= 0.25).then_some(v));
-            let mut v = vec![
-                dials([root, dial(syn, id, b + OSC_END, "End", c), dial(syn, id, b + OSC_RANDOM_START, "Random", c), beats]),
-                dials([loop_mode, dial(syn, id, b + OSC_LOOP_START, "Loop start", c), dial(syn, id, b + OSC_LOOP_END, "Loop end", c), dial(syn, id, b + OSC_CROSSFADE, "Crossfade", c)]),
-                dials([
-                    oflag("rel", "Relative", osc.relative_loop, "The loop moves with the start", |x| x.relative_loop = !x.relative_loop),
-                    oflag("exit", "Exit", osc.exit_loop, "Play on past the loop once the note is let go", |x| x.exit_loop = !x.exit_loop),
-                    oflag("srev", "Reverse", osc.scan_reverse, "Play backwards from the end", |x| x.scan_reverse = !x.scan_reverse),
-                ]),
-                dials([slice_mode, slice_play]),
-            ];
-            if osc.slice_mode != SliceMode::Off {
-                v.push(dials([slice_root, dial(syn, id, b + OSC_SLICE, "Shift", c)].into_iter().chain((osc.slice_mode == SliceMode::Auto).then(|| ofield("thresh", param("Threshold", 0.0, 1.0, 0.3, Unit::Percent), osc.slice_threshold, |x, v| x.slice_threshold = v)))));
-            }
-            v.push(dials([
-                ofield("fade", param("Fade", 0.0, 500.0, 0.0, Unit::Ms), osc.fade_ms, |x, v| x.fade_ms = v),
-                oflag("norm", "Normalise", osc.normalise, "Raise the sample to full level", |x| x.normalise = !x.normalise),
-                oflag("rev", "Flip", osc.reverse, "Reverse the sample itself", |x| x.reverse = !x.reverse),
-            ]));
-            v
-        }
-        OscMode::Granular => {
-            let window = picker(&key("window"), &GrainWindow::ALL, GrainWindow::name, osc.window, None, move |s: &mut State, w| set(s, "Grain window", Box::new(move |x| x.window = w)));
-            let density_mode = picker(&key("dmode"), &DensityMode::ALL, DensityMode::name, osc.density_mode, None, move |s: &mut State, v| set(s, "Density mode", Box::new(move |x| x.density_mode = v)));
-            let length_mode = picker(&key("lmode"), &LengthMode::ALL, LengthMode::name, osc.length_mode, None, move |s: &mut State, v| set(s, "Length mode", Box::new(move |x| x.length_mode = v)));
-            let density = match osc.density_mode {
-                DensityMode::Sync => ofield("dbeats", param("Beats apart", 0.03125, 4.0, 0.125, Unit::Plain), osc.density_beats, |x, v| x.density_beats = v),
-                _ => dial(syn, id, b + OSC_DENSITY, "Density", c),
-            };
-            let length = match osc.length_mode {
-                LengthMode::Sync => ofield("gbeats", param("Beats long", 0.03125, 4.0, 0.25, Unit::Plain), osc.grain_beats, |x, v| x.grain_beats = v),
-                LengthMode::Percent => ofield("gpct", param("Length", 0.1, 8.0, 1.0, Unit::Plain), osc.grain_percent, |x, v| x.grain_percent = v),
-                LengthMode::Free => dial(syn, id, b + OSC_GRAIN, "Size", c),
-            };
-            let most = number(key("max"), "Most", osc.max_grains as i32, [1, 64, 64], c, move |s, v, g| s.change_synth(id, "Most grains", g, |x| x.oscs[o].max_grains = v as u16));
-            vec![
-                dials([density_mode, density, length_mode, length]),
-                dials([dial(syn, id, b + OSC_SCAN, "Scan", c), root, most, oflag("jump", "Jump", osc.jump_start, "Start at full density", |x| x.jump_start = !x.jump_start)]),
-                scan(),
-                dials([window, dial(syn, id, b + OSC_WINDOW_AMOUNT, "Window", c), dial(syn, id, b + OSC_WINDOW_SKEW, "Skew", c)]),
-                dials([dial(syn, id, b + OSC_SPRAY, "Offset", c), dial(syn, id, b + OSC_RAND_DIR, "Direction", c), dial(syn, id, b + OSC_GRAIN_PITCH, "Pitch", c), dial(syn, id, b + OSC_RAND_LENGTH, "Length", c), dial(syn, id, b + OSC_RAND_PAN, "Pan", c)]),
-                dials([dial(syn, id, b + OSC_RAND_LEVEL, "Level", c), dial(syn, id, b + OSC_RAND_WINDOW, "Window", c), dial(syn, id, b + OSC_RAND_SKEW, "Skew", c), dial(syn, id, b + OSC_RAND_WARP, "Warp", c), dial(syn, id, b + OSC_RAND_WARP2, "Warp 2", c)]),
-                dials([
-                    oflag("grev", "Reverse", osc.reverse_grains, "Every grain plays backwards", |x| x.reverse_grains = !x.reverse_grains),
-                    oflag("gloop", "In loop", osc.loop_grains, "Grains stay between the loop points", |x| x.loop_grains = !x.loop_grains),
-                    dial(syn, id, b + OSC_LOOP_START, "Loop start", c),
-                    dial(syn, id, b + OSC_LOOP_END, "Loop end", c),
-                ]),
-                pad(),
-            ]
-        }
-        OscMode::Spectral => vec![
-            dials([dial(syn, id, b + OSC_SCAN, "Scan", c), dial(syn, id, b + OSC_SHIFT, "Shift", c), dial(syn, id, b + OSC_LOW, "Low cut", c), dial(syn, id, b + OSC_HIGH, "High cut", c), root]),
-            scan(),
-            dials([dial(syn, id, b + OSC_SPEC_CUT, "Filter", c), dial(syn, id, b + OSC_SPEC_MIX, "Filter mix", c)]),
-            dials([
-                oflag("csmooth", "Gentle", osc.cut_smooth, "The low and high cuts slope gently", |x| x.cut_smooth = !x.cut_smooth),
-                oflag("post", "After warp", osc.post_warp, "The low and high cuts come after the warps", |x| x.post_warp = !x.post_warp),
-                oflag("lock", "Phase lock", osc.phase_lock, "Keep the partials in phase, for tonal sounds", |x| x.phase_lock = !x.phase_lock),
-                oflag("trans", "Transients", osc.transients, "Keep attacks sharp", |x| x.transients = !x.transients),
-            ]),
-            pad(),
-        ],
-        OscMode::Multisample => {
-            let mut v = vec![dials([
-                dial(syn, id, b + OSC_TIMBRE, "Timbre", c),
-                dial(syn, id, b + OSC_RANDOM_START, "Random", c),
-                ofield("vtrack", param("Velocity", 0.0, 1.0, 1.0, Unit::Percent), osc.velocity_track, |x, v| x.velocity_track = v),
-                oflag("senv", "Own envelope", osc.sample_env.is_some(), "Shape each sample with its own envelope", |x| x.sample_env = if x.sample_env.is_some() { None } else { Some(SampleEnv { delay: 0.0, env: Env::default() }) }),
-            ])];
-            if let Some(se) = osc.sample_env {
-                let ef = |k: &str, name: &'static str, max: f32, v: f32, put: fn(&mut SampleEnv, f32)| {
-                    field(id, key(k), param(name, 0.0, max, 0.0, if name == "Sustain" { Unit::Percent } else { Unit::Secs }), v, c, move |x, v| {
-                        if let Some(se) = x.oscs[o].sample_env.as_mut() {
-                            put(se, v);
-                        }
-                    })
-                };
-                v.push(dials([
-                    ef("sdelay", "Delay", 5.0, se.delay, |e, v| e.delay = v),
-                    ef("satt", "Attack", 10.0, se.env.attack, |e, v| e.env.attack = v),
-                    ef("shold", "Hold", 10.0, se.env.hold, |e, v| e.env.hold = v),
-                    ef("sdec", "Decay", 20.0, se.env.decay, |e, v| e.env.decay = v),
-                    ef("ssus", "Sustain", 1.0, se.env.sustain, |e, v| e.env.sustain = v),
-                    ef("srel", "Release", 20.0, se.env.release, |e, v| e.env.release = v),
-                ]));
-            }
-            v.push(dials([oflag("exit", "Exit loop", osc.exit_loop, "Play on past a region's loop once the note is let go", |x| x.exit_loop = !x.exit_loop)]));
-            v
-        }
-    }
+    row().gap(6.0).center_y().child(text("OUT").font(TINY).color(FAINT()).w(30.0)).child(pick).children(extra)
 }
 
 fn sub_card(syn: &Synthesiser, id: Inst) -> El {
     let c = CYAN();
     let sub = syn.sub;
     let power: Box<dyn Fn(&mut State)> = Box::new(move |s: &mut State| s.change_synth(id, "Sub", Gesture::Step, |x| x.sub.on = !x.sub.on));
-    let shape = picker("syn-sub-shape", &SubShape::ALL, SubShape::name, sub.shape, Some(c), move |s: &mut State, v| s.change_synth(id, "Sub shape", Gesture::Step, |x| x.sub.shape = v));
+    let shape = fx_kit::picker_w("syn-sub-shape", &SubShape::ALL, SubShape::name, sub.shape, Some(c), 120.0, move |s: &mut State, v| s.change_synth(id, "Sub shape", Gesture::Step, |x| x.sub.shape = v));
     let octave = number("syn-sub-oct".into(), "Octave", sub.octave as i32, [-4, 4, -1], c, move |s, v, g| s.change_synth(id, "Sub octave", g, |x| x.sub.octave = v as i8));
-    card(
+    panel_card(
         "syn-sub".into(),
+        SIDE_W,
         head("Sub", Some((sub.on, c, power)), [shape]),
         [
-            dials([octave, dial(syn, id, SUB_START + SUB_COARSE, "Coarse", c), dial(syn, id, SUB_START + SUB_LEVEL, "Level", c), dial(syn, id, SUB_START + SUB_PAN, "Pan", c), dial(syn, id, SUB_START + SUB_PHASE, "Phase", c)]),
-            dials([flag(id, "syn-sub-cont".into(), "Carry on", sub.contiguous, c, "Keep the cycle running between notes instead of starting at the phase", |x| x.sub.contiguous = !x.sub.contiguous)]),
-            out_row(syn, id, "syn-sub-route", sub.out, sub.env, [SUB_START + SUB_BALANCE, SUB_START + SUB_BUS1], c, |x, v| x.sub.out = v, |x| x.sub.env = !x.sub.env),
+            dials([octave, dial(syn, id, SUB_START + SUB_COARSE, "Coarse", c), dial(syn, id, SUB_START + SUB_LEVEL, "Level", c), dial(syn, id, SUB_START + SUB_PAN, "Pan", c)]),
+            dials([dial(syn, id, SUB_START + SUB_PHASE, "Phase", c), flag(id, "syn-sub-cont".into(), "Carry on", sub.contiguous, c, "Keep the cycle running between notes instead of starting at the phase", |x| x.sub.contiguous = !x.sub.contiguous)]),
+            compact_out(syn, id, "syn-sub-route", sub.out, sub.env, SUB_START + SUB_BALANCE, c, |x, v| x.sub.out = v, |x| x.sub.env = !x.sub.env),
         ],
     )
 }
@@ -657,30 +328,35 @@ fn noise_card(syn: &Synthesiser, id: Inst) -> El {
     let nz = syn.noise;
     let power: Box<dyn Fn(&mut State)> = Box::new(move |s: &mut State| s.change_synth(id, "Noise", Gesture::Step, |x| x.noise.on = !x.noise.on));
     let nflag = |k: &str, label: &'static str, on: bool, help: &'static str, flip: fn(&mut Noise)| flag(id, format!("syn-noise-{k}"), label, on, c, help, move |x| flip(&mut x.noise));
-    let source = match &syn.noise_audio {
-        Some(p) => row()
-            .gap(6.0)
-            .center_y()
-            .child(text(p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
-            .child(text_button("syn-noise-load", "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id)))
-            .child(text_button("syn-noise-unload", "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Noise audio", Gesture::Step, |x| x.noise_audio = None))),
-        None => row()
-            .gap(6.0)
-            .center_y()
-            .child(picker("syn-noise-colour", &NoiseColour::ALL, NoiseColour::name, nz.colour, Some(c), move |s: &mut State, v| s.change_synth(id, "Noise", Gesture::Step, |x| x.noise.colour = v)))
-            .child(fx_kit::action("syn-noise-load", "Load audio…", "Play a file as the noise", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id))),
-    };
     let b = NOISE_START;
-    card(
+    let (top, source, file) = match &syn.noise_audio {
+        Some(p) => (
+            None,
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(text(p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())).font(SMALL).color(TEXT_2()).truncate().grow(1.0).min_w(0.0))
+                .child(text_button("syn-noise-load", "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id)))
+                .child(text_button("syn-noise-unload", "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Noise audio", Gesture::Step, |x| x.noise_audio = None))),
+            vec![
+                dials([dial(syn, id, b + NOISE_PITCH, "Pitch", c), dial(syn, id, b + NOISE_FINE, "Fine", c), dial(syn, id, b + NOISE_BEGIN, "Start", c), dial(syn, id, b + NOISE_RANDOM, "Random", c)]),
+                dials([nflag("once", "One shot", nz.one_shot, "Play the file once instead of looping", |x| x.one_shot = !x.one_shot), nflag("key", "Key track", nz.keytrack, "The file's pitch follows the note", |x| x.keytrack = !x.keytrack)]),
+            ],
+        ),
+        None => (
+            Some(fx_kit::picker_w("syn-noise-colour", &NoiseColour::ALL, NoiseColour::name, nz.colour, Some(c), 104.0, move |s: &mut State, v| s.change_synth(id, "Noise", Gesture::Step, |x| x.noise.colour = v))),
+            row().gap(6.0).center_y().child(fx_kit::action("syn-noise-load", "Load audio…", "Play a file as the noise", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id))).child(text("or a colour").font(SMALL).color(FAINT())),
+            Vec::new(),
+        ),
+    };
+    panel_card(
         "syn-noise".into(),
-        head("Noise", Some((nz.on, c, power)), []),
-        [
-            source,
-            dials([dial(syn, id, b + NOISE_LEVEL, "Level", c), dial(syn, id, b + NOISE_PAN, "Pan", c), dial(syn, id, b + NOISE_STEREO, "Stereo", c), dial(syn, id, b + NOISE_FILTER, "Filter", c)]),
-            dials([dial(syn, id, b + NOISE_PITCH, "Pitch", c), dial(syn, id, b + NOISE_FINE, "Fine", c), dial(syn, id, b + NOISE_BEGIN, "Start", c), dial(syn, id, b + NOISE_RANDOM, "Random", c)]),
-            dials([nflag("once", "One shot", nz.one_shot, "Play the file once instead of looping", |x| x.one_shot = !x.one_shot), nflag("key", "Key track", nz.keytrack, "The file's pitch follows the note", |x| x.keytrack = !x.keytrack)]),
-            out_row(syn, id, "syn-noise-route", nz.out, nz.env, [b + NOISE_BALANCE, b + NOISE_BUS1], c, |x, v| x.noise.out = v, |x| x.noise.env = !x.noise.env),
-        ],
+        SIDE_W,
+        head("Noise", Some((nz.on, c, power)), top),
+        [source, dials([dial(syn, id, b + NOISE_LEVEL, "Level", c), dial(syn, id, b + NOISE_PAN, "Pan", c), dial(syn, id, b + NOISE_STEREO, "Stereo", c), dial(syn, id, b + NOISE_FILTER, "Filter", c)])]
+            .into_iter()
+            .chain(file)
+            .chain([compact_out(syn, id, "syn-noise-route", nz.out, nz.env, b + NOISE_BALANCE, c, |x, v| x.noise.out = v, |x| x.noise.env = !x.noise.env)]),
     )
 }
 
@@ -707,9 +383,19 @@ fn kind_menu(current: FilterKind) -> PopupMenu {
     })
 }
 
-fn filter_card(syn: &Synthesiser, id: Inst, k: usize) -> El {
+fn filter_color(k: usize) -> Color {
+    if k == 0 { VIOLET() } else { AMBER() }
+}
+
+/// The filters, one at a time, picked by the letters in its corner.
+fn filter_card(s: &State, syn: &Synthesiser, id: Inst) -> El {
+    let k = s.synth_filter.min(FILTERS - 1);
+    let tabs = (0..FILTERS).map(|j| {
+        let name = ["A", "B"][j];
+        chip(&format!("syn-ftab-{j}"), name, j == k, filter_color(j), format!("Show {}{}", FILTER_NAMES[j], if syn.filters[j].on { ", on" } else { ", off" }), 28.0).on_press(move |s: &mut State| s.synth_filter = j)
+    });
     let f = syn.filters[k];
-    let c = if k == 0 { VIOLET() } else { AMBER() };
+    let c = filter_color(k);
     let b = FILTER_START + k * FILTER_PARAMS;
     let power: Box<dyn Fn(&mut State)> = Box::new(move |s: &mut State| s.change_synth(id, "Filter", Gesture::Step, |x| x.filters[k].on = !x.filters[k].on));
     let kind_key = format!("syn-fkind-{k}");
@@ -730,30 +416,34 @@ fn filter_card(syn: &Synthesiser, id: Inst, k: usize) -> El {
     });
     let clean = flag(id, format!("syn-fclean-{k}"), "Clean", f.clean, c, "Run quieter inside so loud input stays clean", move |x| x.filters[k].clean = !x.filters[k].clean);
     let var = f.kind.var().map(|name| dial(syn, id, b + FILTER_VAR, name, c));
-    let out = picker(&format!("syn-fout-{k}"), &FilterOut::ALL, FilterOut::name, syn.effects.filter_outs[k], None, move |s: &mut State, v| s.change_synth(id, "Filter output", Gesture::Step, |x| x.effects.filter_outs[k] = v));
+    let out = fx_kit::picker_w(&format!("syn-fout-{k}"), &FilterOut::ALL, FilterOut::name, syn.effects.filter_outs[k], None, 98.0, move |s: &mut State, v| s.change_synth(id, "Filter output", Gesture::Step, |x| x.effects.filter_outs[k] = v));
     let env = (matches!(syn.effects.filter_out(k), FilterOut::Main | FilterOut::Direct)).then(|| flag(id, format!("syn-fenv-{k}"), "Envelope", syn.effects.filter_env[k], c, "The first envelope shapes its level", move |x| x.effects.filter_env[k] = !x.effects.filter_env[k]));
     card(
         format!("syn-filter-{k}"),
-        head(FILTER_NAMES[k], Some((f.on, c, power)), [kind]),
+        head(FILTER_NAMES[k], Some((f.on, c, power)), std::iter::once(kind).chain(tabs)),
         [
             show,
             dials([dial(syn, id, b + FILTER_CUTOFF, "Cutoff", c), dial(syn, id, b + FILTER_RESONANCE, "Resonance", c), dial(syn, id, b + FILTER_DRIVE, "Drive", c), dial(syn, id, b + FILTER_MIX, "Mix", c), dial(syn, id, b + FILTER_PAN, "Pan", c)]),
-            dials([dial(syn, id, b + FILTER_KEY, "Key track", c)].into_iter().chain(var).chain([dial(syn, id, b + FILTER_LEVEL, "Level", c), clean])),
-            dials([out].into_iter().chain(env).chain([dial(syn, id, b + FILTER_BUS1, "Bus 1", c), dial(syn, id, b + FILTER_BUS2, "Bus 2", c)])),
+            dials([dial(syn, id, b + FILTER_KEY, "Key track", c)].into_iter().chain(var).chain([dial(syn, id, b + FILTER_LEVEL, "Level", c), dial(syn, id, b + FILTER_BUS1, "Bus 1", c), dial(syn, id, b + FILTER_BUS2, "Bus 2", c)])),
+            row().gap(6.0).center_y().child(out).children(env).child(clean),
         ],
     )
 }
 
 /// A handle for a source: press to show it, drag onto a dial to link it.
 fn handle(s: &State, src: ModSource, w: f32) -> El {
+    handle_named(s, src, &src.label(), w)
+}
+
+/// A [`handle`] showing `name` instead of the source's own.
+fn handle_named(s: &State, src: ModSource, name: &str, w: f32) -> El {
     let c = source_color(src);
     let on = s.synth_source == src;
     let label = src.label();
-    chip(&format!("syn-src-{label}"), &label, on, c, "Drag onto a dial to modulate it", w).on_press(move |s: &mut State| s.synth_source = src).drag_payload(SourceDrag(src)).drag_preview_label(label.clone())
+    chip(&format!("syn-src-{label}"), name, on, c, format!("{label}: drag onto a dial to modulate it"), w).on_press(move |s: &mut State| s.synth_source = src).drag_payload(SourceDrag(src)).drag_preview_label(label)
 }
 
-fn env_shape(e: &Env, c: Color) -> Shape {
-    let (w, h) = (SHOW_W, SHOW_H);
+fn env_shape(e: &Env, c: Color, [w, h]: [f32; 2]) -> Shape {
     let hold_s = 0.25 * (e.attack + e.hold + e.decay + e.release).max(0.2);
     let total = e.attack + e.hold + e.decay + hold_s + e.release;
     let x = |t: f32| t / total.max(1e-3) * w;
@@ -792,7 +482,7 @@ fn env_panel(syn: &Synthesiser, id: Inst, i: usize) -> Vec<El> {
     };
     let note = if i == 0 { "Shapes every note's level" } else { "Drag onto a dial to use it" };
     vec![
-        col().gap(6.0).child(well(env_shape(&e, c))).child(text(note).font(TINY).color(FAINT())),
+        col().gap(6.0).child(well_at(env_shape(&e, c, [MOD_W, MOD_H]), MOD_W, MOD_H)).child(text(note).font(TINY).color(FAINT())),
         col()
             .gap(0.0)
             .child(row().gap(0.0).child(dial(syn, id, b, "Attack", c)).child(dial(syn, id, b + 1, "Hold", c)).child(dial(syn, id, b + 2, "Decay", c)).child(dial(syn, id, b + 3, "Sustain", c)).child(dial(syn, id, b + 4, "Release", c)))
@@ -820,9 +510,9 @@ fn lfo_panel(s: &State, syn: &Synthesiser, id: Inst, i: usize) -> Vec<El> {
     let b = LFO_START + i * LFO_PARAMS;
     let n = l.lfo.steps.len();
     let chosen = s.synth_step.filter(|&k| k < n);
-    let steps = canvas(lfo_shape(&l.lfo, SHOW_W, SHOW_H, chosen, 0.0, c).view_box(SHOW_W, SHOW_H)).size(SHOW_W, SHOW_H).radius(8.0).fill(WELL().alpha(0.9)).on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| {
-        let k = ((d.x / SHOW_W) * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
-        let v = (1.0 - 2.0 * (d.y - 6.0) / (SHOW_H - 12.0)).clamp(-1.0, 1.0);
+    let steps = canvas(lfo_shape(&l.lfo, MOD_W, MOD_H, chosen, 0.0, c).view_box(MOD_W, MOD_H)).size(MOD_W, MOD_H).radius(8.0).fill(WELL().alpha(0.9)).on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| {
+        let k = ((d.x / MOD_W) * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
+        let v = (1.0 - 2.0 * (d.y - 6.0) / (MOD_H - 12.0)).clamp(-1.0, 1.0);
         let g = gesture(d);
         if d.phase == Phase::Down {
             s.synth_step = Some(k);
@@ -879,65 +569,85 @@ fn lfo_panel(s: &State, syn: &Synthesiser, id: Inst, i: usize) -> Vec<El> {
         .child(flag(id, format!("syn-lfo-swing-{i}"), "Swing", l.swing, c, "Swing with the keyboard's swing", move |x| x.lfos[i].swing = !x.lfos[i].swing));
     let shape = match l.kind {
         LfoKind::Steps => row().gap(6.0).child(steps).child(col().gap(6.0).child(more).child(fewer)),
-        LfoKind::Curve => row().child(curve_pad(id, format!("syn-lfo-curve-{i}"), &l.curve, [SHOW_W, SHOW_H], [-1.0, 1.0], c, "LFO curve", i, |x, i| &mut x.lfos[i].curve)),
-        _ => row().w(SHOW_W).h(SHOW_H).center().radius(8.0).fill(WELL().alpha(0.9)).child(text(l.kind.name()).font(SMALL).color(FAINT())),
+        LfoKind::Curve => row().child(curve_pad(id, format!("syn-lfo-curve-{i}"), &l.curve, [MOD_W, MOD_H], [-1.0, 1.0], c, "LFO curve", i, |x, i| &mut x.lfos[i].curve)),
+        _ => row().w(MOD_W).h(MOD_H).center().radius(8.0).fill(WELL().alpha(0.9)).child(text(l.kind.name()).font(SMALL).color(FAINT())),
     };
     vec![shape, col().gap(6.0).child(row().gap(6.0).child(mode).child(kind).child(direction)).child(flags).child(row().gap(6.0).center_y().child(sync).child(knobs))]
 }
 
-fn macro_panel(s: &State, syn: &Synthesiser, id: Inst) -> Vec<El> {
+/// The macros, always in reach beside the modulation editor, each with a handle to drag.
+fn macros(s: &State, syn: &Synthesiser, id: Inst) -> El {
     let c = TEAL();
-    let knobs = (0..MACROS).map(|m| {
-        let src = ModSource::Macro(m as u8);
-        col().gap(4.0).center().child(dial(syn, id, MACRO_START + m, ["Macro 1", "Macro 2", "Macro 3", "Macro 4", "Macro 5", "Macro 6", "Macro 7", "Macro 8"][m], c)).child(handle(s, src, 58.0))
-    });
-    vec![row().gap(2.0).children(knobs)]
+    let knob = |m: usize| col().gap(2.0).center().child(dial(syn, id, MACRO_START + m, ["Macro 1", "Macro 2", "Macro 3", "Macro 4", "Macro 5", "Macro 6", "Macro 7", "Macro 8"][m], c)).child(handle_named(s, ModSource::Macro(m as u8), "Link", 58.0));
+    let half = MACROS / 2;
+    col()
+        .key("syn-macros")
+        .gap(4.0)
+        .child(text("MACROS").font(TINY).color(FAINT()))
+        .child(row().gap(2.0).children((0..half).map(knob)))
+        .child(row().gap(2.0).children((half..MACROS).map(knob)))
 }
 
+/// The sources that aren't envelopes or LFOs: the keyboard, the sounds there are, and per voice.
+fn more_sources(syn: &Synthesiser) -> impl Iterator<Item = ModSource> + '_ {
+    [ModSource::Velocity, ModSource::Note, ModSource::ModWheel, ModSource::Aftertouch, ModSource::PitchBend, ModSource::Timbre, ModSource::Random]
+        .into_iter()
+        .chain(syn.oscs.slots().map(|o| ModSource::Osc(o as u8)))
+        .chain((0..FILTERS as u8).map(ModSource::Filter))
+        .chain([ModSource::Sub, ModSource::Noise])
+        .chain([
+            ModSource::Random2,
+            ModSource::RandomSteps,
+            ModSource::Alternate(0),
+            ModSource::Alternate(1),
+            ModSource::ReleaseVelocity,
+            ModSource::VoiceIndex,
+            ModSource::ActiveVoices,
+            ModSource::VoiceMod(0),
+            ModSource::VoiceMod(1),
+            ModSource::MpeX,
+            ModSource::MpeY,
+            ModSource::MpeZ,
+            ModSource::PolyPressure,
+            ModSource::Fixed,
+        ])
+}
+
+/// The strip of modulation along the bottom: a tab for each envelope and LFO, the other sources
+/// beneath, one big editor for the source picked and the macros beside it. Every tab is also a
+/// handle to drag onto a dial.
 fn modulation(s: &State, syn: &Synthesiser, id: Inst) -> El {
-    let envs = (0..ENVS).map(|i| handle(s, ModSource::Env(i as u8), 52.0));
-    let lfos = (0..LFOS).map(|i| handle(s, ModSource::Lfo(i as u8), 52.0));
-    let more = [ModSource::Velocity, ModSource::Note, ModSource::ModWheel, ModSource::Aftertouch, ModSource::PitchBend, ModSource::Timbre, ModSource::Random].map(|src| handle(s, src, 82.0));
-    let sounds = (0..OSCS as u8).map(ModSource::Osc).chain((0..FILTERS as u8).map(ModSource::Filter)).chain([ModSource::Sub, ModSource::Noise]).map(|src| handle(s, src, 70.0)).collect::<Vec<_>>();
-    let voice = [
-        ModSource::Random2,
-        ModSource::RandomSteps,
-        ModSource::Alternate(0),
-        ModSource::Alternate(1),
-        ModSource::ReleaseVelocity,
-        ModSource::VoiceIndex,
-        ModSource::ActiveVoices,
-        ModSource::VoiceMod(0),
-        ModSource::VoiceMod(1),
-        ModSource::MpeX,
-        ModSource::MpeY,
-        ModSource::MpeZ,
-        ModSource::PolyPressure,
-        ModSource::Fixed,
-    ]
-    .map(|src| handle(s, src, 96.0));
-    let macros = chip("syn-macros", "Macros", matches!(s.synth_source, ModSource::Macro(_)), TEAL(), "Show the macros", 64.0).on_press(|s: &mut State| s.synth_source = ModSource::Macro(0));
+    let tabs = (0..ENVS as u8).map(ModSource::Env).chain((0..LFOS as u8).map(ModSource::Lfo)).map(|src| handle(s, src, 56.0));
+    let more = more_sources(syn).map(|src| handle(s, src, (src.label().len() as f32 * 6.5 + 20.0).max(56.0))).collect::<Vec<_>>();
     let panel = match s.synth_source {
         ModSource::Env(i) => env_panel(syn, id, i as usize),
         ModSource::Lfo(i) => lfo_panel(s, syn, id, i as usize),
-        ModSource::Macro(_) => macro_panel(s, syn, id),
-        ModSource::Velocity => vec![curve_pad(id, "syn-vel-curve".into(), &syn.velocity_curve, [SHOW_W, SHOW_H], [0.0, 1.0], ORANGE(), "Velocity curve", 0, |x, _| &mut x.velocity_curve), text("What each velocity gives, softest on the left.").font(SMALL).color(FAINT())],
-        ModSource::Note => vec![curve_pad(id, "syn-note-curve".into(), &syn.note_curve, [SHOW_W, SHOW_H], [0.0, 1.0], ORANGE(), "Note curve", 0, |x, _| &mut x.note_curve), text("What each key gives, lowest on the left.").font(SMALL).color(FAINT())],
+        ModSource::Macro(m) => vec![text(format!("Turn {} or drag its handle onto any dial. A macro moves everything it's linked to at once.", ModSource::Macro(m).label())).font(SMALL).color(FAINT()).wrap().max_w(MOD_W)],
+        ModSource::Velocity => vec![curve_pad(id, "syn-vel-curve".into(), &syn.velocity_curve, [MOD_W, MOD_H], [0.0, 1.0], ORANGE(), "Velocity curve", 0, |x, _| &mut x.velocity_curve), text("What each velocity gives, softest on the left.").font(SMALL).color(FAINT())],
+        ModSource::Note => vec![curve_pad(id, "syn-note-curve".into(), &syn.note_curve, [MOD_W, MOD_H], [0.0, 1.0], ORANGE(), "Note curve", 0, |x, _| &mut x.note_curve), text("What each key gives, lowest on the left.").font(SMALL).color(FAINT())],
         ModSource::VoiceMod(m) => voice_mod_panel(syn, id, m as usize),
-        other if other.audio() => vec![text(format!("{} moves oscillators' pitch and filters' cutoff sample by sample, for FM and audio rate sweeps. On anything else it follows its level.", other.label())).font(SMALL).color(FAINT()).wrap()],
-        other => vec![text(format!("{} comes from the keyboard. Drag its handle onto a dial to use it.", other.label())).font(SMALL).color(FAINT()).wrap()],
+        other if other.audio() => vec![text(format!("{} moves oscillators' pitch and filters' cutoff sample by sample, for FM and audio rate sweeps. On anything else it follows its level.", other.label())).font(SMALL).color(FAINT()).wrap().max_w(MOD_W)],
+        other => vec![text(format!("{} comes from the keyboard. Drag its handle onto a dial to use it.", other.label())).font(SMALL).color(FAINT()).wrap().max_w(MOD_W)],
     };
     col()
         .key("syn-mod")
+        .w_full()
+        .min_w(0.0)
         .gap(8.0)
         .padding(10.0)
         .radius(10.0)
         .fill(fg(0.025))
         .border(1.0, fg(0.06))
-        .child(row().gap(4.0).flex_wrap().children(envs).children(lfos).child(macros))
-        .child(row().gap(4.0).flex_wrap().children(more).children(sounds))
-        .child(row().gap(4.0).flex_wrap().children(voice))
-        .child(row().gap(12.0).flex_wrap().children(panel))
+        .child(row().gap(4.0).min_w(0.0).scroll_x().scroll_edge_fade(28.0).children(tabs))
+        .child(row().gap(4.0).min_w(0.0).scroll_x().scroll_edge_fade(28.0).children(more))
+        .child(
+            row()
+                .gap(16.0)
+                .items_start()
+                .min_w(0.0)
+                .child(row().gap(12.0).items_start().flex_wrap().grow(1.0).min_w(0.0).children(panel))
+                .child(macros(s, syn, id)),
+        )
 }
 
 fn voice_mod_panel(syn: &Synthesiser, id: Inst, m: usize) -> Vec<El> {
@@ -945,7 +655,7 @@ fn voice_mod_panel(syn: &Synthesiser, id: Inst, m: usize) -> Vec<El> {
     let steps = &syn.voice_control.steps[m];
     let count = number(format!("syn-vmod-n-{m}"), "Steps", steps.len() as i32, [1, 16, 2], c, move |s, n, g| s.change_synth(id, "Voice mod steps", g, |x| x.voice_control.steps[m].resize(n as usize, 0.0)));
     vec![
-        bars(format!("syn-vmod-{m}"), steps, [SHOW_W, SHOW_H], c, "Voice mod", id, move |x, k, v| {
+        bars(format!("syn-vmod-{m}"), steps, [MOD_W, MOD_H], c, "Voice mod", id, move |x, k, v| {
             if let Some(step) = x.voice_control.steps[m].get_mut(k) {
                 *step = v;
             }
@@ -954,13 +664,13 @@ fn voice_mod_panel(syn: &Synthesiser, id: Inst, m: usize) -> Vec<El> {
     ]
 }
 
-fn source_menu(none: bool) -> PopupMenu {
+fn source_menu(syn: Option<&Synthesiser>, none: bool) -> PopupMenu {
     let base = if none { PopupMenu::new().item(PopupItem::new("none", "None")) } else { PopupMenu::new() };
-    ModSource::all().iter().enumerate().fold(base, |m, (k, src)| m.item(PopupItem::new(format!("{k}"), src.label())))
+    ModSource::all().iter().enumerate().filter(|(_, src)| syn.is_none_or(|x| x.has_source(**src))).fold(base, |m, (k, src)| m.item(PopupItem::new(format!("{k}"), src.label())))
 }
 
 fn target_menu(syn: &Synthesiser, current: u16) -> PopupMenu {
-    let mut menu = Synthesiser::params().iter().enumerate().fold(PopupMenu::new(), |m, (k, p)| m.item(PopupItem::new(format!("{k}"), p.name).checked(k == current as usize)));
+    let mut menu = Synthesiser::params().iter().enumerate().filter(|(k, _)| osc_of(*k).is_none_or(|o| syn.oscs.has(o))).fold(PopupMenu::new(), |m, (k, p)| m.item(PopupItem::new(format!("{k}"), p.name).checked(k == current as usize)));
     for (k, rack) in syn.effects.racks.iter().enumerate() {
         for (i, r) in rack.iter().enumerate() {
             let sub = shown_params(&r.fx).into_iter().fold(PopupMenu::new(), |m, p| {
@@ -986,7 +696,7 @@ fn matrix(syn: &Synthesiser, id: Inst) -> El {
         };
         let on = chip(&format!("syn-route-on-{k}"), if r.on { "On" } else { "Off" }, r.on, c, "Turn this link on or off", 40.0).on_press(move |s: &mut State| set(s, "Link", Gesture::Step, Box::new(|r| r.on = !r.on)));
         let src_key = format!("syn-route-src-{k}");
-        let source = on_menu(text_button(&src_key, &format!("{} ▾", r.source.label()), Some(c)), src_key, |_| source_menu(false), move |s: &mut State, p| {
+        let source = on_menu(text_button(&src_key, &format!("{} ▾", r.source.label()), Some(c)), src_key, move |s: &State| source_menu(s.synthesiser(id), false), move |s: &mut State, p| {
             if let Some(src) = p.parse::<usize>().ok().and_then(|i| ModSource::all().get(i).copied()) {
                 set(s, "Source", Gesture::Step, Box::new(move |r| r.source = src));
             }
@@ -1003,7 +713,7 @@ fn matrix(syn: &Synthesiser, id: Inst) -> El {
         let amount = plain_dial(format!("syn-route-amt-{k}"), Param { name: "Amount", min: -1.0, max: 1.0, default: 0.0, unit: Unit::Percent, log: false }, r.amount, c, move |s: &mut State, v, g| set(s, "Amount", g, Box::new(move |r| r.amount = v)));
         let curve = plain_dial(format!("syn-route-curve-{k}"), Param { name: "Curve", min: -1.0, max: 1.0, default: 0.0, unit: Unit::Plain, log: false }, r.curve, c, move |s: &mut State, v, g| set(s, "Curve", g, Box::new(move |r| r.curve = v)));
         let aux_key = format!("syn-route-aux-{k}");
-        let aux = on_menu(text_button(&aux_key, &format!("× {} ▾", r.aux.map_or("None".into(), |a| a.label())), None), aux_key, |_| source_menu(true), move |s: &mut State, p| {
+        let aux = on_menu(text_button(&aux_key, &format!("× {} ▾", r.aux.map_or("None".into(), |a| a.label())), None), aux_key, move |s: &State| source_menu(s.synthesiser(id), true), move |s: &mut State, p| {
             let aux = p.parse::<usize>().ok().and_then(|i| ModSource::all().get(i).copied());
             set(s, "Scaled by", Gesture::Step, Box::new(move |r| r.aux = aux));
         });
@@ -1062,7 +772,8 @@ fn matrix(syn: &Synthesiser, id: Inst) -> El {
     let add = (syn.matrix.len() < ROUTES).then(|| {
         text_button("syn-route-add", "+ Link", Some(TEAL())).on_press(move |s: &mut State| {
             s.change_synth(id, "Add link", Gesture::Step, |x| {
-                x.matrix.push(Route::new(ModSource::Velocity, (OSC_START + 1) as u16, 0.0));
+                let target = x.oscs.slots().next().map_or(FILTER_START + FILTER_CUTOFF, |o| osc_param(o, 1));
+                x.matrix.push(Route::new(ModSource::Velocity, target as u16, 0.0));
             })
         })
     });
@@ -1699,8 +1410,7 @@ fn voice_control_card(syn: &Synthesiser, id: Inst) -> El {
 }
 
 fn ranges_card(syn: &Synthesiser, id: Inst) -> El {
-    let rows = (0..OSCS).map(|o| {
-        let osc = syn.oscs[o];
+    let rows = syn.oscs.iter().map(|(o, &osc)| {
         let c = if osc.on { CYAN() } else { fg(0.3) };
         let field = move |key: &str, label: &'static str, value: u8, range: [i32; 3], f: fn(&mut Osc, u8)| {
             number(format!("syn-range-{key}-{o}"), label, value as i32, range, c, move |s, n, g| s.change_synth(id, "Oscillator range", g, |x| f(&mut x.oscs[o], n as u8)))
@@ -1729,10 +1439,10 @@ impl State {
     /// Read an SFZ instrument into oscillator `o`, making it a multisample. Returns how many
     /// regions it has.
     pub fn load_sfz(&mut self, id: Inst, o: usize, path: &std::path::Path) -> Result<usize, String> {
-        if o >= OSCS {
-            return Err(format!("the Synthesiser has {OSCS} oscillators, counting from 0"));
+        let syn = self.synthesiser(id).ok_or("that slot isn't a Synthesiser")?;
+        if !syn.oscs.has(o) {
+            return Err(format!("the Synthesiser has no oscillator {o}; add one first"));
         }
-        self.synthesiser(id).ok_or("that slot isn't a Synthesiser")?;
         let text = std::fs::read_to_string(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
         let regions = daw_core::sfz::parse(&text, path.parent().unwrap_or(std::path::Path::new(".")));
         if regions.is_empty() {
@@ -1743,7 +1453,7 @@ impl State {
         }
         let n = regions.len();
         self.change_synth(id, "Multisample", Gesture::Step, |x| {
-            x.regions[o] = regions;
+            x.oscs.regions[o] = regions;
             x.oscs[o].mode = OscMode::Multisample;
         });
         Ok(n)
@@ -1977,6 +1687,30 @@ fn effects(s: &State, syn: &Synthesiser, id: Inst) -> El {
     col().key("syn-effects").w_full().min_w(0.0).gap(10.0).child(outs).child(racks).children(dials)
 }
 
+/// How wide the editor must be for the sub, noise and filter to sit beside the oscillators.
+const BESIDE_W: f32 = 1150.0;
+
+/// The oscillators side by side, scrolling across when there are more than fit, with the sub and
+/// noise to their left and the filter to their right, or below them when the editor is narrow.
+fn sound(s: &State, syn: &Synthesiser, id: Inst) -> El {
+    let count = syn.oscs.count();
+    let oscs = row()
+        .key("syn-oscs")
+        .gap(10.0)
+        .items_start()
+        .shrink()
+        .scroll_x()
+        .scroll_edge_fade(28.0)
+        .children(syn.oscs.slots().map(|o| super::synth_oscillator::panel(s, syn, id, o)))
+        .children((count < OSCS).then(|| super::synth_oscillator::add_panel(id, count)));
+    let room = s.lives.fx_room.get()[0];
+    if room <= 0.0 || room >= BESIDE_W {
+        row().gap(10.0).items_start().min_w(0.0).child(col().gap(10.0).child(sub_card(syn, id)).child(noise_card(syn, id))).child(oscs).child(filter_card(s, syn, id))
+    } else {
+        col().gap(10.0).min_w(0.0).child(oscs).child(row().gap(10.0).items_start().flex_wrap().child(sub_card(syn, id)).child(noise_card(syn, id)).child(filter_card(s, syn, id)))
+    }
+}
+
 pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
     let fx = s.project.track(id.track).and_then(|t| t.fx.get(id.slot)).map(|f| f.id);
     MIDI.with(|m| {
@@ -1989,9 +1723,10 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
     let body = match s.synth_tab {
         SynthTab::Sound => col()
             .gap(10.0)
-            .child(row().gap(10.0).flex_wrap().children((0..OSCS).map(|o| osc_card(s, syn, id, o))))
+            .min_w(0.0)
+            .child(sound(s, syn, id))
+            .children(s.synth_osc_focus.filter(|&o| syn.oscs.has(o)).map(|o| super::synth_oscillator::details(s, syn, id, o)))
             .children(s.wt_editor.as_ref().filter(|e| e.at == id).map(|e| super::wavetable_edit::panel(s, e, fx_kit::band_color(e.osc))))
-            .child(row().gap(10.0).flex_wrap().child(sub_card(syn, id)).child(noise_card(syn, id)).children((0..FILTERS).map(|k| filter_card(syn, id, k))))
             .child(modulation(s, syn, id)),
         SynthTab::Matrix => col().gap(10.0).child(matrix(syn, id)).child(modulation(s, syn, id)),
         SynthTab::Effects => col().gap(10.0).child(effects(s, syn, id)).child(modulation(s, syn, id)),
@@ -2017,14 +1752,16 @@ mod tests {
         let file = dir.join("kit.sfz");
         std::fs::write(&file, "<region> sample=kick.wav key=36
 <region> sample=snare.wav key=38").unwrap();
+        assert!(s.load_sfz(id, 1, &file).is_err(), "there's only Osc A until another is added");
+        s.add_synth_osc(id);
         assert_eq!(s.load_sfz(id, 1, &file), Ok(2));
         let syn = s.synthesiser(id).unwrap();
-        assert_eq!((syn.oscs[1].mode, syn.regions[1][1].path.clone()), (OscMode::Multisample, dir.join("snare.wav")));
+        assert_eq!((syn.oscs[1].mode, syn.oscs.regions[1][1].path.clone()), (OscMode::Multisample, dir.join("snare.wav")));
         assert!(s.load_sfz(id, 3, &file).is_err());
         std::fs::write(&file, "// nothing").unwrap();
         assert!(s.load_sfz(id, 0, &file).is_err());
         s.undo();
-        assert!(s.synthesiser(id).unwrap().regions[1].is_empty());
+        assert!(s.synthesiser(id).unwrap().oscs.regions[1].is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

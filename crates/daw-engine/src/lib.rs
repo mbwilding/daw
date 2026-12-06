@@ -2086,6 +2086,39 @@ mod tests {
         assert_eq!(engine.synth_meters()[BUS_STRIP + 2], [0.0; 2]);
     }
 
+    #[test]
+    fn oscillators_come_and_go_while_a_note_plays_without_the_audio_thread_allocating() {
+        let note = daw_core::Note { start: 0.0, length: 8.0, pitch: 57, velocity: 100, id: 0, muted: false, channel: 0 };
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        let mut syn = daw_core::Synthesiser::default();
+        while syn.add_osc().is_some() {}
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Box::new(syn))));
+        t.items.push(daw_core::Item::midi(0.0, 8.0, vec![note]));
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.play();
+        engine.watch(Some((Some(0), 0)));
+        let mut out = vec![0.0f32; 512];
+        for _ in 0..20 {
+            assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+        }
+        assert!(engine.synth_meters()[7][0] > 0.01, "Osc H plays");
+        for o in [7, 3, 0] {
+            if let Some(daw_core::Instrument::Synthesiser(s)) = p.tracks[0].fx[0].instrument.as_mut() {
+                assert!(s.remove_osc(o));
+            }
+            engine.sync(&p, |_| None);
+            for _ in 0..20 {
+                assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+            }
+            let m = engine.synth_meters();
+            assert!(m[o] == [0.0; 2] && m[1][0] > 0.01, "slot {o} is gone and the rest play on: {m:?}");
+            assert!(out.iter().all(|x| x.is_finite()));
+        }
+    }
+
     fn clip(frames: usize, value: f32) -> Arc<Clip> {
         Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![value; frames], vec![value; frames]]))
     }

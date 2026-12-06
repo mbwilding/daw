@@ -194,9 +194,9 @@ impl Voices {
     pub fn new(instrument: &Instrument, rate: f32, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>) -> Self {
         let (kind, gain_db) = match instrument {
             Instrument::Synthesiser(s) => {
-                let audio = std::array::from_fn(|o| s.audio[o].as_deref().and_then(clips).map(|c| source_audio(&c)));
+                let audio = std::array::from_fn(|o| s.oscs.audio[o].as_deref().and_then(clips).map(|c| source_audio(&c)));
                 let mut e = SynthEngine::with_audio(s, rate, audio);
-                for (o, regions) in s.regions.iter().enumerate() {
+                for (o, regions) in s.oscs.regions.iter().enumerate() {
                     e.set_zones(o, regions.iter().filter_map(|r| clips(&r.path).map(|c| (r.clone(), source_audio(&c)))).collect());
                 }
                 e.set_noise(s.noise_audio.as_deref().and_then(clips).map(|c| source_audio(&c)));

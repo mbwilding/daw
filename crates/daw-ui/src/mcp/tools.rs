@@ -67,6 +67,7 @@ fn make() -> Vec<Tool> {
         tool("collaborate", "Share the session with others over the network, with no server: host (answers the invite code and password to give them), join by invite code or host name and password (replacing the open project with the host's, so save first), leave, list the people in it with where each is playing, follow the host's playback, or start everyone playing from a place. Volume, pan, mute, effects and the song are shared; solo, the listen mute (command listen-mute), arming and inputs are each person's own. A guest without one of the host's plugins hears the host's render of that track.", collaborate),
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
         tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), in the Modern style, keeping its mix. One undo step.", reverb_match),
+        tool("synth_osc", "List, add, remove or duplicate a track's Synthesiser oscillators, as its + panel and each oscillator's menu do. It holds up to eight, each in its own slot from 0 (A) to 7 (H) that keeps its parameters, links, automation and controllers while others come and go; a new one takes the first empty slot. Removing one drops the matrix links to and from it and points whatever else read it at something still there. Each change is one undo step, shared with collaborators. Answers the oscillators there are and the slot made. Their settings are in get_state and change with the edit tool's SetFx or plugin parameters as any other.", synth_osc),
         tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesiser oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
         tool("synth_wavetable", format!("Edit one of a track's Synthesiser oscillator tables as the table editor does, then have the oscillator play it (saved as a WAV beside the project, sent to collaborators by content). Starts from the frames it plays now. Steps run in order. Formulas read w (0 to 1 across the cycle) or x (-1 to 1), y (0 to 1 through the frames) or z (-1 to 1), in (the frame as it was), sel (the selected frame), rand (fixed noise) and q (the harmonic number, which makes the formula write harmonics: a value v is an amplitude of v squared, negative turning its phase), the constants pi and e, the functions sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh log2 log10 log ln exp sqrt sign rint abs and min max sum avg of several, and the operators + - * / % ^ < > <= >= == != && || and a ? b : c. A formula reading y or z writes every frame (a single frame becomes 256). Menu item ids, by menu: {}. Answers the frame count and the saved file.", crate::views::wavetable_edit::menu_ids()), synth_wavetable),
         tool("synth_clip_record", "Record notes played on MIDI inputs into one of a Synthesiser's clips, as its clip editor's Record does: start plays the clip from its start (arming the track if needed) and records; overdub goes round the clip's loop adding notes each pass, extend runs on past its end and lengthens it; keep puts what's recorded into the clip (one undo step), undo throws away what's recorded since the last keep, stop keeps it all and stops recording while the clip plays on. Answers the notes waiting or kept.", synth_clip_record),
@@ -903,7 +904,7 @@ pub struct SynthWavetableArgs {
     /// The Synthesiser's slot in the track's chain; leave out for its first.
     #[serde(default)]
     slot: Option<usize>,
-    /// The oscillator, from 0 (A) to 2 (C).
+    /// The oscillator by its slot, from 0 (A) to 7 (H); one the Synthesiser has.
     osc: usize,
     steps: Vec<crate::views::wavetable_edit::TableStep>,
     /// Leave the editor open in the window instead of saving and closing it.
@@ -968,11 +969,9 @@ fn synth_clip_record(s: &mut State, a: SynthClipRecordArgs, _: &mut Ctx) -> Resu
 
 fn synth_wavetable(s: &mut State, a: SynthWavetableArgs, _: &mut Ctx) -> Result<Value, String> {
     let at = synth_at(s, a.track, a.slot)?;
-    if a.osc > 2 {
-        return Err("osc is 0, 1 or 2".into());
-    }
-    if s.synthesiser(at).is_none() {
-        return Err("that slot isn't a Synthesiser".into());
+    let Some(syn) = s.synthesiser(at) else { return Err("that slot isn't a Synthesiser".into()) };
+    if !syn.oscs.has(a.osc) {
+        return Err(no_osc(syn, a.osc));
     }
     if !s.wt_editor.as_ref().is_some_and(|e| e.at == at && e.osc == a.osc) {
         s.open_table_editor(at, a.osc);
@@ -989,6 +988,62 @@ fn synth_wavetable(s: &mut State, a: SynthWavetableArgs, _: &mut Ctx) -> Result<
     Ok(json!({ "frames": frames, "file": path.display().to_string() }))
 }
 
+fn no_osc(syn: &daw_core::Synthesiser, o: usize) -> String {
+    let there: Vec<String> = syn.oscs.slots().map(|k| k.to_string()).collect();
+    format!("there's no oscillator in slot {o}; it has {}", if there.is_empty() { "none".into() } else { there.join(", ") })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OscAction {
+    /// Only answer which oscillators there are.
+    List,
+    /// A new oscillator in the first empty slot.
+    Add,
+    /// Take `osc` out, with the matrix links to and from it.
+    Remove,
+    /// Copy `osc`, with its audio and the links that move it, into the first empty slot.
+    Duplicate,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SynthOscArgs {
+    /// The track with the Synthesiser.
+    track: u64,
+    /// The Synthesiser's slot in the track's chain; leave out for its first.
+    #[serde(default)]
+    slot: Option<usize>,
+    action: OscAction,
+    /// The oscillator to remove or duplicate, by its slot from 0 (A) to 7 (H).
+    #[serde(default)]
+    osc: Option<usize>,
+}
+
+fn synth_osc(s: &mut State, a: SynthOscArgs, _: &mut Ctx) -> Result<Value, String> {
+    let at = synth_at(s, a.track, a.slot)?;
+    let syn = s.synthesiser(at).ok_or("that slot isn't a Synthesiser")?;
+    let pick = |syn: &daw_core::Synthesiser| -> Result<usize, String> {
+        let o = a.osc.ok_or("say which oscillator with osc")?;
+        if syn.oscs.has(o) { Ok(o) } else { Err(no_osc(syn, o)) }
+    };
+    let made = match a.action {
+        OscAction::List => None,
+        OscAction::Add => Some(s.add_synth_osc(at).ok_or("it already has eight oscillators")?),
+        OscAction::Remove => {
+            let o = pick(syn)?;
+            s.remove_synth_osc(at, o);
+            None
+        }
+        OscAction::Duplicate => {
+            let o = pick(syn)?;
+            Some(s.duplicate_synth_osc(at, o).ok_or("it already has eight oscillators")?)
+        }
+    };
+    let syn = s.synthesiser(at).ok_or("that slot isn't a Synthesiser")?;
+    let oscs: Vec<Value> = syn.oscs.iter().map(|(o, x)| json!({ "osc": o, "name": daw_core::synthesiser::OSC_NAMES[o], "on": x.on, "mode": x.mode.name() })).collect();
+    Ok(json!({ "oscillators": oscs, "made": made }))
+}
+
 #[derive(Deserialize, JsonSchema)]
 pub struct SynthSfzArgs {
     /// The track with the Synthesiser.
@@ -996,7 +1051,7 @@ pub struct SynthSfzArgs {
     /// The Synthesiser's slot in the track's chain; leave out for its first.
     #[serde(default)]
     slot: Option<usize>,
-    /// The oscillator, from 0 (A) to 2 (C).
+    /// The oscillator by its slot, from 0 (A) to 7 (H); one the Synthesiser has.
     osc: usize,
     /// The .sfz file; its samples are found from its folder.
     path: String,
