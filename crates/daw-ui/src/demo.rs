@@ -163,7 +163,8 @@ pub fn images(s: &mut State) {
 pub fn stretch(s: &mut State) {
     items(s);
     let drums = crate::media::ItemRef { track: s.project.tracks[0].id, index: 0 };
-    let _ = s.stretch_at_transients(drums, 0.4);
+    s.settings.transients.sensitivity = 40.0;
+    let _ = s.stretch_at_transients(drums, true);
     if let Some(mut item) = s.item(drums).cloned()
         && item.stretch.len() > 6
     {

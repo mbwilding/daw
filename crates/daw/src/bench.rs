@@ -260,7 +260,8 @@ fn media(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32) -> Value {
     let _ = daw_media::Peaks::build(&planes, rate);
     let peaks = t.elapsed().as_secs_f64();
     let t = Instant::now();
-    let hits = daw_media::transients(&clip, 0.5, 0.05);
+    let found = daw_dsp::onset::detect(&clip.mono(0..clip.frames()), clip.rate as f32, &daw_dsp::onset::Params::default());
+    let (hits, material) = (found.times, found.material.label());
     let transients = t.elapsed().as_secs_f64();
     let (per_item, speed) = live_stretch(&clip, rate);
     let mut decode = Value::Null;
@@ -275,7 +276,7 @@ fn media(p: &Project, clips: &HashMap<PathBuf, Arc<Clip>>, rate: u32) -> Value {
     let rt = |d: f64| secs / d.max(1e-9);
     let mut out = json!({
         "peaks": { "secs": peaks, "text": format!("{secs:.1} s of audio in {:.1} ms ({:.0}× real time)", peaks * 1000.0, rt(peaks)) },
-        "hits": { "secs": transients, "found": hits.len(), "text": format!("{} transients in {secs:.1} s in {:.1} ms ({:.0}× real time)", hits.len(), transients * 1000.0, rt(transients)) },
+        "hits": { "secs": transients, "found": hits.len(), "detector": material, "text": format!("{} transients ({material}) in {secs:.1} s in {:.1} ms ({:.0}× real time)", hits.len(), transients * 1000.0, rt(transients)) },
         "stretch": { "core_per_item": per_item, "text": format!("{:.2}% of a core for each item stretched live, {STRETCHED} at once on a track ({speed:.1}× real time)", per_item * 100.0) },
     });
     if !decode.is_null() {

@@ -1555,6 +1555,8 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .item(PopupItem::new("stretch-transients", "Add stretch markers at transients").enabled(audio))
         .item(PopupItem::new("stretch-quantise", "Quantise stretch markers to grid").enabled(markers))
         .item(PopupItem::new("stretch-clear", "Remove stretch markers").enabled(markers))
+        .item(PopupItem::new("dynamic-split", "Dynamic split items…").enabled(audio))
+        .item(PopupItem::new("transient-settings", "Transient detection settings…"))
         .separator()
         .submenu(format!("Rate ({}×)", item.rate), rates)
         .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)

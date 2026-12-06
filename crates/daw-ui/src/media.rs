@@ -14,9 +14,6 @@ pub(crate) type Clips = std::collections::HashMap<PathBuf, std::sync::Arc<daw_me
 #[derive(Clone, Debug)]
 pub struct MediaDrag(pub Vec<PathBuf>);
 
-/// How readily transients count, from 0 (only the clearest) to 1.
-pub const TRANSIENT_SENSITIVITY: f32 = 0.5;
-
 /// How long an image is when it's dropped on the timeline, in seconds.
 pub const IMAGE_SECS: f64 = 5.0;
 
@@ -527,7 +524,9 @@ impl State {
         match what {
             "cursor" => self.stretch_marker_at_cursor(r),
             "transients" => {
-                let _ = self.stretch_at_transients(r, TRANSIENT_SENSITIVITY);
+                if let Err(e) = self.stretch_at_transients(r, false) {
+                    self.notice = Some(e);
+                }
             }
             "quantise" => self.quantise_stretch(r),
             "clear" => self.change_item("Remove stretch markers", r, |i| i.stretch.clear()),
@@ -580,15 +579,21 @@ impl State {
         });
     }
 
-    /// Find the hits in an item's audio and pin each with a stretch marker. Returns where they
-    /// are on the timeline.
-    pub fn stretch_at_transients(&mut self, r: ItemRef, sensitivity: f32) -> Result<Vec<f64>, String> {
+    /// Find the hits in an item's audio, as the transient detection settings say, and pin each
+    /// with a stretch marker. Returns where they are on the timeline; a long item's are found
+    /// on a thread unless `wait` is set, and pinned once they're in.
+    pub fn stretch_at_transients(&mut self, r: ItemRef, wait: bool) -> Result<Vec<f64>, String> {
+        let id = self.item(r).ok_or("no item there")?.id;
+        let settings = self.settings.transients;
+        let Some(found) = self.item_transients(id, settings, wait, crate::transients::Then::Stretch(id))? else { return Ok(Vec::new()) };
+        self.pin_transients(r, &found.times)
+    }
+
+    /// Pin an item with a stretch marker at each of `times`, in seconds of its source, that
+    /// falls inside it. Returns where they are on the timeline.
+    pub fn pin_transients(&mut self, r: ItemRef, times: &[f64]) -> Result<Vec<f64>, String> {
         let item = self.item(r).ok_or("no item there")?.clone();
-        let path = item.source_key().ok_or("not an audio item")?;
-        let clip = self.media.get(&path).ok_or("its audio is still loading")?;
-        let warp = daw_core::Warp::new(&item.stretch, item.rate, item.pitch, item.preserve_pitch);
-        let (a, b) = (warp.source_at(item.offset), warp.source_at(item.offset + item.length));
-        let hits: Vec<f64> = daw_media::transients(&clip, sensitivity, 0.05).into_iter().filter(|&t| t > a && t < b).map(|t| warp.pos_at(t)).collect();
+        let hits = crate::transients::take_positions(&item, times);
         if hits.is_empty() {
             self.notice = Some("No transients found in this item".into());
             return Ok(Vec::new());

@@ -34,6 +34,7 @@ pub mod itemprops;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;
+pub mod transients;
 pub mod midiextras;
 pub mod midiimport;
 pub mod instrument;
@@ -208,6 +209,8 @@ impl State {
     /// Whether one of the dialogs [`root`] lays over the window is open.
     pub fn dialog_open(&self) -> bool {
         self.metronome_open
+            || self.transient_dialog
+            || self.split_dialog
             || self.item_props.is_some()
             || self.io_window.is_some()
             || self.audio_dialog.is_some()
@@ -374,6 +377,12 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if s.metronome_open {
         root = root.child(metronome::view(s));
+    }
+    if s.transient_dialog {
+        root = root.child(transients::settings_view(s));
+    }
+    if s.split_dialog {
+        root = root.child(transients::split_view(s));
     }
     if let Some(p) = &s.item_props {
         root = root.child(itemprops::view(s, p));

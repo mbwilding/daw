@@ -535,6 +535,76 @@ mod tests {
     }
 
     #[test]
+    fn transient_settings_drive_tab_and_dynamic_split() {
+        let dir = std::env::temp_dir().join(format!("daw-mcp-dynsplit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("hits.wav");
+        let mut s = State::new();
+        let rate = s.media.rate();
+        let mut data = vec![0.0f32; rate as usize * 4];
+        for (hit, amp) in [(0.3, 0.8), (0.8, 0.8), (1.3, 0.05)] {
+            let start = (hit * rate as f64) as usize;
+            for i in 0..12000 {
+                let v = (i as f32 * 0.4).sin() * amp * (-(i as f32) / 900.0).exp();
+                data[(start + i) * 2] = v;
+                data[(start + i) * 2 + 1] = v;
+            }
+        }
+        daw_media::write_wav(&wav, rate, &data, daw_media::WavFormat::Float32).unwrap();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let id = s.project.tracks[0].id.0;
+        let item = daw_core::Item::audio(&wav, 0.0, 2.0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": id, "index": 0, "item": item } } })).0);
+        let start = std::time::Instant::now();
+        while s.media.get(&wav).is_none() {
+            assert!(start.elapsed().as_secs() < 20, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.media_poll();
+        }
+
+        let (err, text) = call(&mut s, "transient_settings", json!({ "threshold_db": -12.0, "material": "drums" }));
+        assert!(!err, "{text}");
+        assert_eq!(s.settings.transients.material, daw_core::settings::Material::Drums);
+        let (err, text) = call(&mut s, "transients", json!({ "track": id, "item": 0, "find_only": true }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["detector"], "drums");
+        assert_eq!(v["transients"].as_array().unwrap().len(), 2, "the quiet hit is under the threshold: {text}");
+        assert!(s.project.tracks[0].items[0].stretch.is_empty(), "find_only leaves the markers");
+        let (_, text) = call(&mut s, "transients", json!({ "track": id, "item": 0, "find_only": true, "threshold_db": -60.0 }));
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["transients"].as_array().unwrap().len(), 3, "an override takes the quiet hit too: {text}");
+
+        assert!(!call(&mut s, "transient_settings", json!({ "reset": true, "threshold_db": -60.0 })).0);
+        s.item = Some(crate::media::ItemRef { track: s.project.tracks[0].id, index: 0 });
+        s.cursor = 0.0;
+        assert!(!call(&mut s, "command", json!({ "id": "transient-next" })).0);
+        assert!((s.cursor - 0.3).abs() < 0.005, "Tab goes to the first hit, not {}", s.cursor);
+        assert!(!call(&mut s, "command", json!({ "id": "transient-next" })).0);
+        assert!((s.cursor - 0.8).abs() < 0.005, "and the next, not {}", s.cursor);
+        assert!(!call(&mut s, "command", json!({ "id": "transient-prev" })).0);
+        assert!((s.cursor - 0.3).abs() < 0.005, "Shift+Tab goes back, not {}", s.cursor);
+
+        let (err, text) = call(&mut s, "dynamic_split", json!({ "track": id, "item": 0 }));
+        assert!(!err, "{text}");
+        let starts: Vec<f64> = s.project.tracks[0].items.iter().map(|i| i.position).collect();
+        assert_eq!(starts.len(), 4, "{starts:?}");
+        assert!(starts[1..].iter().zip([0.3, 0.8, 1.3]).all(|(a, b)| (a - b).abs() < 0.005), "{starts:?}");
+        assert!(!call(&mut s, "command", json!({ "id": "undo" })).0);
+        assert_eq!(s.project.tracks[0].items.len(), 1, "one undo step");
+
+        let settings = json!({ "at_transients": false, "remove_silence": true, "gate_threshold_db": -20.0, "min_silence_ms": 50.0 });
+        let (err, text) = call(&mut s, "dynamic_split", json!({ "track": id, "item": 0, "settings": settings }));
+        assert!(!err, "{text}");
+        let kept: Vec<(f64, f64)> = s.project.tracks[0].items.iter().map(|i| (i.position, i.end())).collect();
+        assert_eq!(kept.len(), 2, "the gate keeps the two loud hits and drops the rest: {kept:?}");
+        assert!(kept.iter().zip([0.3, 0.8]).all(|((a, b), hit)| a <= &hit && hit - a < 0.01 && b - hit > 0.03 && b - hit < 0.3), "{kept:?}");
+        assert!(s.settings.dynamic_split.remove_silence, "the settings given are kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_recorder_file_explodes_and_its_stems_share_one_file() {
         let dir = std::env::temp_dir().join(format!("daw-mcp-explode-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

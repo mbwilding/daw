@@ -188,6 +188,10 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
             .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
+            .item(item("dynamic-split", "Dynamic split items…").enabled(audio_item))
+            .item(item("transient-next", "Move cursor to next transient in items"))
+            .item(item("transient-prev", "Move cursor to previous transient in items"))
+            .item(item("transient-settings", "Transient detection settings…"))
             .submenu_enabled("Item pitch", pitch_menu(), audio_item)
             .separator()
             .submenu_enabled("Take envelopes", take_envelopes_menu(s.item.and_then(|r| s.item(r))), audio_item)
@@ -469,6 +473,12 @@ pub enum Cmd {
     EditInline,
     /// A stretch command for the selected item, as `State::stretch_command` takes it.
     Stretch(String),
+    /// REAPER's transient detection settings.
+    TransientSettings,
+    /// The dynamic split dialog.
+    DynamicSplit,
+    /// Move the edit cursor to the next transient in the items, or with false the one before.
+    TabTransient(bool),
     MetronomeSettings,
     CountIn,
     PreRoll,
@@ -798,6 +808,10 @@ impl Cmd {
             "edit-inline" => Cmd::EditInline,
             w if w.starts_with("stretch-") => Cmd::Stretch(w[8..].to_string()),
             "metronome-settings" => Cmd::MetronomeSettings,
+            "transient-settings" => Cmd::TransientSettings,
+            "dynamic-split" => Cmd::DynamicSplit,
+            "transient-next" => Cmd::TabTransient(true),
+            "transient-prev" => Cmd::TabTransient(false),
             "count-in" => Cmd::CountIn,
             "pre-roll" => Cmd::PreRoll,
             "file-type" => Cmd::FileType,
@@ -1205,6 +1219,15 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             None => s.notice = Some("Select an audio item to stretch".into()),
         },
         Cmd::MetronomeSettings => s.metronome_open = true,
+        Cmd::TransientSettings => {
+            s.split_dialog = false;
+            s.transient_dialog = true;
+        }
+        Cmd::DynamicSplit => {
+            s.transient_dialog = false;
+            s.split_dialog = true;
+        }
+        Cmd::TabTransient(forward) => s.tab_transient(forward),
         Cmd::MasterIo => s.io_window = Some(None),
         Cmd::FileType => s.toggle_file_type(),
         Cmd::CountIn => s.metronome_with(|m| m.count_in.record = !m.count_in.record),

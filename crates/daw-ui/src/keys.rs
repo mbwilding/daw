@@ -15,6 +15,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("redo", &["mod+shift+z", "mod+y"]),
     ("split", &["s"]),
     ("stretch-cursor", &["shift+w"]),
+    ("transient-next", &["tab"]),
+    ("transient-prev", &["shift+tab"]),
     ("edit-inline", &["e"]),
     ("toggle-browser", &["mod+b"]),
     ("toggle-dock", &["mod+j"]),
