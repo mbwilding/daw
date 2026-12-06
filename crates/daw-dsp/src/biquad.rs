@@ -246,7 +246,8 @@ pub fn band_response(b: &EqBand, phase: EqPhase, rate: f32, freqs: &[f32]) -> Ve
     }
     let mut f = BandFilter::default();
     f.configure(b, rate);
-    freqs.iter().map(|&x| f.magnitude_db(x, rate)).collect()
+    // Nothing passes above Nyquist, where a digital filter's response would mirror back.
+    freqs.iter().map(|&x| f.magnitude_db(x.min(rate * 0.5), rate)).collect()
 }
 
 /// The EQ's summed response in dB at each of `freqs`, for the bands `placed` picks.
@@ -590,6 +591,14 @@ impl EqFx {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_zero_latency_boost_draws_no_mirror_above_nyquist() {
+        let b = EqBand { used: true, on: true, shape: FilterShape::Bell, freq: 20_000.0, gain_db: 12.0, q: 1.0, ..Default::default() };
+        let freqs = [24_000.0, 26_000.0, 28_000.0, 30_000.0];
+        let r = band_response(&b, EqPhase::ZeroLatency, 48_000.0, &freqs);
+        assert!(r.iter().all(|g| (g - r[0]).abs() < 1e-3), "flat from Nyquist up, no second bump: {r:?}");
+    }
+
     use super::*;
     use crate::test::*;
 
