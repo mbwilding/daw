@@ -1136,14 +1136,13 @@ pub struct ClickRegion {
     pub longest: usize,
 }
 
-/// One of a click source's sounds: its sample when it has one that loaded, else a tone.
+/// One of a click source's sounds: its sample when it has one that loaded, else its tone
+/// worked out frame by frame when the graph is built, at its level.
 #[derive(Debug)]
 pub struct ClickTone {
-    /// Cycles a frame.
-    pub freq: f32,
     pub frames: usize,
     pub gain: f32,
-    pub shape: daw_core::click::ClickShape,
+    pub tone: Box<[f32]>,
     pub sample: Option<Arc<Clip>>,
 }
 
@@ -1158,7 +1157,10 @@ impl ClickTone {
             let [l, r] = read.get_or_insert_with(|| crate::instrument::Reader::new(c)).frame(x as usize)?;
             return Some([l * self.gain, r * self.gain]);
         }
-        let s = self.shape.value((x * self.freq as f64).fract() as f32) * self.gain;
+        let i = x as usize;
+        let a = self.tone.get(i).copied().unwrap_or(0.0);
+        let b = self.tone.get(i + 1).copied().unwrap_or(0.0);
+        let s = a + (b - a) * (x - i as f64) as f32;
         Some([s, s])
     }
 }
@@ -1202,8 +1204,10 @@ fn click_region(i: &daw_core::Item, h: (f64, f64), tempo: &daw_core::TempoMap, s
     let pitch = if c.preserve_pitch { 1.0 } else { 2f64.powf(i.pitch / 12.0) * if c.follow == daw_core::click::ClickFollow::Own { i.rate } else { 1.0 } };
     let sounds: [ClickTone; 4] = std::array::from_fn(|k| {
         let sample = c.sounds[k].sample.as_deref().and_then(clips).filter(|s| s.rate as f64 == sample_rate);
-        let frames = sample.as_ref().map_or_else(|| (c.tone_secs(k, pitch) * sample_rate).round() as usize, |s| s.frames());
-        ClickTone { freq: (c.sounds[k].pitch_hz as f64 * pitch / sample_rate) as f32, frames, gain: c.gain(k), shape: c.shape, sample }
+        let gain = c.gain(k);
+        let tone: Box<[f32]> = if sample.is_some() { Box::new([]) } else { c.tone(k, pitch, sample_rate).into_iter().map(|s| s * gain).collect() };
+        let frames = sample.as_ref().map_or(tone.len(), |s| s.frames());
+        ClickTone { frames, gain, tone, sample }
     });
     let mut clicks = Vec::new();
     c.each(i, tempo, i.position, i.end(), |k| clicks.push((frames(k.at), k.sound)));

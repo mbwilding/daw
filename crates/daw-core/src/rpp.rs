@@ -491,8 +491,17 @@ fn shape(v: Option<f64>) -> Shape {
     }
 }
 
+/// A click pattern REAPER saved as its text, or as `PATTERN`'s bits for `clicks` clicks.
+fn click_pattern(text: Option<&str>, bits: Option<i64>, clicks: u32) -> Option<crate::click::ClickPattern> {
+    use crate::click::ClickPattern;
+    text.filter(|t| !t.is_empty()).map(ClickPattern::new).or_else(|| bits.filter(|b| *b != 0).map(|b| ClickPattern::from_bits(b as u64, clicks)))
+}
+
 /// The tempo and time signature, with the tempo envelope's points moved from seconds to
 /// quarter notes. Ramps other than square are taken as straight, so every point keeps its time.
+/// The metronome's pattern and speed come from `<METRONOME`'s `PATTERNSTR` (or `PATTERN`) and
+/// `MULT`, and a time signature marker sets its own pattern from there when its flags have 8:
+/// `PT`'s eleventh field holds the bits and its thirteenth the text.
 fn tempo(proj: &Chunk) -> Tempo {
     let mut t = Tempo::default();
     each_line(proj, |v| {
@@ -502,6 +511,16 @@ fn tempo(proj: &Chunk) -> Tempo {
             t.den = int(v, 3).filter(|n| (1..=64).contains(n)).unwrap_or(4) as u32;
         }
     });
+    if let Some(m) = proj.chunk("METRONOME") {
+        let (mut text, mut bits) = (None, None);
+        each_line(m, |v| match v[0] {
+            "PATTERNSTR" => text = v.get(1).map(|s| s.to_string()),
+            "PATTERN" => bits = int(v, 2),
+            "MULT" => t.click_speed = crate::click::ClickSpeed::from_mult(int(v, 1).unwrap_or(1)),
+            _ => {}
+        });
+        t.pattern = click_pattern(text.as_deref(), bits, t.num);
+    }
     let Some(env) = proj.chunk("TEMPOENVEX") else { return t };
     let mut points = Vec::new();
     each_line(env, |v| {
@@ -514,17 +533,21 @@ fn tempo(proj: &Chunk) -> Tempo {
                 .map(|s| ((s & 0xFFFF) as u32, (s >> 16) as u32))
                 .filter(|&(n, d)| (1..=64).contains(&n) && (1..=64).contains(&d));
             let partial = flags.is_some_and(|f| f & 4 != 0);
-            points.push((at.max(0.0), bpm.clamp(MIN_BPM, MAX_BPM), shape(num(v, 3)) == Shape::Square, sig, partial));
+            let pattern = sig.filter(|_| flags.is_some_and(|f| f & 8 != 0)).and_then(|(n, _)| click_pattern(v.get(12).copied(), int(v, 10), n));
+            points.push((at.max(0.0), bpm.clamp(MIN_BPM, MAX_BPM), shape(num(v, 3)) == Shape::Square, sig, partial, pattern));
         }
     });
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (mut secs, mut bpm, mut square, mut qn) = (0.0, t.bpm, true, 0.0);
-    for (k, &(at, value, sq, sig, partial)) in points.iter().enumerate() {
+    for (k, &(at, value, sq, sig, partial, pattern)) in points.iter().enumerate() {
         if k == 0 && at <= 1e-9 {
             t.bpm = value;
             t.shape = if sq { Shape::Square } else { Shape::Linear };
             if let Some((n, d)) = sig {
                 (t.num, t.den) = (n, d);
+            }
+            if pattern.is_some() {
+                t.pattern = pattern;
             }
         } else {
             qn += span_qn(at - secs, bpm, value, square);
@@ -535,8 +558,9 @@ fn tempo(proj: &Chunk) -> Tempo {
                 let at = if partial && !on_bar { qn } else { t.qn_at_bar(bar) };
                 if at <= 1e-9 {
                     (t.num, t.den) = (n, d);
-                } else if (partial && !on_bar) || t.signature(bar) != (n, d) {
-                    t.signatures.push(Signature { at, num: n, den: d });
+                    t.pattern = pattern.or(t.pattern);
+                } else if (partial && !on_bar) || t.signature(bar) != (n, d) || pattern.is_some() {
+                    t.signatures.push(Signature { at, num: n, den: d, pattern });
                 }
             }
         }
@@ -2291,10 +2315,9 @@ fn click(c: &Chunk, cx: &Cx) -> crate::click::ClickSource {
     }
     s.volume_db = db(vol);
     s.others_db = db(others) - s.volume_db;
-    s.pattern = text.unwrap_or_else(|| match bits {
-        Some(b) => (0..s.num.min(32)).map(|i| ['.', 'A', 'B', 'C'][(b >> (2 * i) & 3) as usize]).collect(),
-        None => s.pattern.clone(),
-    });
+    if let Some(p) = text.map(|t| crate::click::ClickPattern::new(&t)).or_else(|| click_pattern(None, bits, s.num)) {
+        s.pattern = p.as_str().to_string();
+    }
     s.clamped()
 }
 
@@ -2580,7 +2603,7 @@ mod tests {
         for (point, secs) in t.changes.iter().zip([2.0, 4.0, 6.0]) {
             assert!(close(TempoMap::new(t.clone()).secs_at(point.at), secs), "{point:?}");
         }
-        assert_eq!(t.signatures, [Signature { at: 4.0, num: 3, den: 4 }]);
+        assert_eq!(t.signatures, [Signature { at: 4.0, num: 3, den: 4, pattern: None }]);
     }
 
     #[test]
@@ -3594,6 +3617,20 @@ RENDER_1X {fields}"));
         let pins = p.tracks[0].fx[0].pins.clone().expect("the documented pin map");
         assert_eq!(bits(&pins.ins), [0b0101, 0b1010], "each input hears two channels");
         assert_eq!(bits(&pins.outs), [0b0101, 0b1010]);
+    }
+
+    /// The metronome's pattern and speed, and a time signature marker setting its own (flag 8),
+    /// as REAPER 7.86 saves them; a marker that only keeps one (no flag 8) leaves it.
+    #[test]
+    fn the_metronomes_patterns_come_in_with_its_speed() {
+        let p = project(
+            "TEMPO 120 4 4\n<METRONOME 6 2\nVOL 0.25 0.125\nPATTERN 0 169\nPATTERNSTR ABBB\nMULT -1\n>\n<TEMPOENVEX\nPT 0 120 1 262148 0 1 0 \"\" 0 169 0 ABBB\nPT 2 120 1 262150 0 9 0 \"\" 0 2729 0 CADB.A\nPT 5 120 1 262147 0 1 0 \"\" 0 41 0 ABB\nPT 6.5 120 1 262148 0 9 0 \"\" 0 119 0\n>",
+        );
+        let t = &p.tempo;
+        assert_eq!((t.pattern.map(|p| p.as_str().to_string()), t.click_speed), (Some("ABBB".into()), crate::click::ClickSpeed::Half));
+        let sigs: Vec<_> = t.signatures.iter().map(|s| (s.at, s.num, s.pattern.map(|p| p.as_str().to_string()))).collect();
+        assert_eq!(sigs, [(4.0, 6, Some("CADB.A".into())), (10.0, 3, None), (13.0, 4, Some("CACA".into()))], "the bits stand in for a missing text");
+        assert_eq!(t.click_pattern_at(12.0).map(|p| p.as_str()), Some("CADB.A"));
     }
 
     #[test]

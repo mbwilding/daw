@@ -1,5 +1,6 @@
 //! The tempo map: tempo over time as a curve, and time signature changes, in quarter notes.
 
+use crate::click::{ClickPattern, ClickSpeed};
 use crate::curve::{Point, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,9 @@ pub struct Signature {
     pub at: f64,
     pub num: u32,
     pub den: u32,
+    /// The metronome's click pattern from here on, when this change sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ClickPattern>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -42,6 +46,17 @@ pub struct Tempo {
     /// Time signature changes after the start, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<Signature>,
+    /// The metronome's click pattern from the start, as REAPER's; with none it clicks A on
+    /// each bar's first beat and B on the rest. Click sources following the project follow it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<ClickPattern>,
+    /// How many clicks the metronome gives a beat.
+    #[serde(default, skip_serializing_if = "is_one")]
+    pub click_speed: ClickSpeed,
+}
+
+fn is_one(s: &ClickSpeed) -> bool {
+    *s == ClickSpeed::One
 }
 
 impl Default for Tempo {
@@ -194,7 +209,7 @@ impl std::ops::Deref for TempoMap {
 
 impl Tempo {
     pub fn new(bpm: f64, num: u32, den: u32) -> Tempo {
-        Tempo { bpm, num, den, shape: Shape::Square, changes: Vec::new(), signatures: Vec::new() }
+        Tempo { bpm, num, den, shape: Shape::Square, changes: Vec::new(), signatures: Vec::new(), pattern: None, click_speed: ClickSpeed::One }
     }
 
     /// Whether the tempo and time signature never change.
@@ -367,11 +382,26 @@ impl Tempo {
             }
             return;
         }
+        let kept = self.signatures.iter().find(|s| (s.at - at).abs() <= 1e-9).and_then(|s| s.pattern);
         self.signatures.retain(|s| (s.at - at).abs() > 1e-9);
         if let Some((num, den)) = sig {
-            self.signatures.push(Signature { at, num, den });
+            self.signatures.push(Signature { at, num, den, pattern: kept });
             self.signatures.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
+    }
+
+    /// The run of one signature `qn` is in: where it starts, where the next change starts (or
+    /// infinity) and the signature.
+    pub fn signature_run(&self, qn: f64) -> (f64, f64, u32, u32) {
+        let (s, next) = self.span(|s| s.qn <= qn);
+        (s.qn, next, s.num, s.den)
+    }
+
+    /// The metronome's click pattern at `qn`: the last change at or before it that sets one,
+    /// or the one from the start.
+    pub fn click_pattern_at(&self, qn: f64) -> Option<&ClickPattern> {
+        let k = self.signatures.partition_point(|s| s.at <= qn + 1e-9);
+        self.signatures[..k].iter().rev().find_map(|s| s.pattern.as_ref()).or(self.pattern.as_ref())
     }
 
     /// The signature change that starts bar `bar`, if one does.
@@ -571,8 +601,8 @@ mod tests {
     #[test]
     fn signature_changes_move_later_bars() {
         let mut t = Tempo::default();
-        t.signatures.push(Signature { at: 8.0, num: 3, den: 4 });
-        t.signatures.push(Signature { at: 11.0, num: 7, den: 8 });
+        t.signatures.push(Signature { at: 8.0, num: 3, den: 4, pattern: None });
+        t.signatures.push(Signature { at: 11.0, num: 7, den: 8, pattern: None });
         assert!(close(t.qn_at_bar(2.0), 8.0));
         assert!(close(t.qn_at_bar(3.0), 11.0));
         assert!(close(t.qn_at_bar(4.0), 14.5));
@@ -586,7 +616,7 @@ mod tests {
     #[test]
     fn snapping_restarts_the_grid_at_each_bar() {
         let mut t = Tempo::default();
-        t.signatures.push(Signature { at: 4.0, num: 5, den: 8 });
+        t.signatures.push(Signature { at: 4.0, num: 5, den: 8, pattern: None });
         assert!(close(t.snap_qn(5.4, Step::Qn(1.5)), 5.5));
         assert!(close(t.snap_qn(6.4, Step::Qn(1.5)), 6.5));
         assert!(close(t.snap_qn(1.7, Step::Qn(2.0 / 3.0)), 4.0 / 3.0 + 2.0 / 3.0));
@@ -643,7 +673,7 @@ mod tests {
     fn setting_a_signature_replaces_one_at_the_same_place_and_removes_it() {
         let mut t = partial();
         t.set_signature(6.5, Some((7, 8)));
-        assert_eq!(t.signatures, [Signature { at: 6.5, num: 7, den: 8 }]);
+        assert_eq!(t.signatures, [Signature { at: 6.5, num: 7, den: 8, pattern: None }]);
         t.set_signature(4.0, Some((2, 4)));
         assert_eq!(t.signatures.iter().map(|s| s.at).collect::<Vec<_>>(), [4.0, 6.5]);
         t.set_signature(6.5, None);

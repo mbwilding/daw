@@ -301,3 +301,35 @@ fn real_projects_with_click_sources_open_with_them_playing() {
     eprintln!("{projects} projects, {items} click items, {heard_items} heard on their beats, {chained} on tracks with effects, {mastered} reaching the master");
     assert!(projects > 0);
 }
+
+/// The metronome plays its own pattern and speed, and a time signature change that sets a
+/// pattern, and a click source following the project plays the same, all while playing live
+/// without allocating.
+#[test]
+fn the_metronome_and_a_click_source_following_it_play_its_patterns() {
+    use daw_core::click::{ClickPattern, ClickSpeed};
+    let mut tempo = daw_core::Tempo { pattern: Some(ClickPattern::new("A.B.")), click_speed: ClickSpeed::Two, ..daw_core::Tempo::new(120.0, 4, 4) };
+    tempo.signatures.push(daw_core::tempo::Signature { at: 4.0, num: 4, den: 4, pattern: Some(ClickPattern::new("AB")) });
+    let p = Project { tempo, ..Default::default() };
+    let (mut engine, mut proc) = Engine::offline(&p, RATE as u32);
+    engine.play();
+    let mut out = Vec::new();
+    let mut block = vec![0.0f32; 1024 * 2];
+    for _ in 0..(RATE * 4 / 1024) {
+        block.fill(0.0);
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut block, 2));
+        out.extend_from_slice(&block);
+    }
+    let mut got: Vec<usize> = onsets(&out).iter().map(|o| o.0).collect();
+    got.dedup_by(|b, a| *b - *a < RATE / 20);
+    let eighth = RATE / 4;
+    let want: Vec<usize> = [0, 2, 4, 6, 8, 9, 10, 11, 12, 13, 14, 15].iter().map(|k| k * eighth).collect();
+    assert!(got.len() == want.len() && got.iter().zip(&want).all(|(g, w)| g.abs_diff(*w) <= 1), "eighths, every other one resting in the first bar: {got:?}");
+    let mut q = p.clone();
+    q.metronome = false;
+    let mut t = q.new_track();
+    t.items.push(Item::click(0.0, 4.0, ClickSource::default()));
+    q.tracks.push(t);
+    let rendered = render_range(&q, RATE as u32, &Default::default(), no_clips, (0.0, 4.0), 0.0, |_| {});
+    assert!(starts(&rendered, &want), "{:?}", onsets(&rendered));
+}

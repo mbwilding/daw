@@ -147,7 +147,7 @@ pub fn splice_tempo(project: &Tempo, at: f64, file: &Tempo) -> Tempo {
     out.changes.push(Point::new(at, file.bpm).shaped(file.shape));
     out.changes.extend(file.changes.iter().map(|p| Point { at: p.at + at, ..*p }));
     out.signatures.retain(|s| s.at < at - 1e-9);
-    out.signatures.push(crate::tempo::Signature { at, num: file.num, den: file.den });
+    out.signatures.push(crate::tempo::Signature { at, num: file.num, den: file.den, pattern: None });
     out.signatures.extend(file.signatures.iter().map(|s| crate::tempo::Signature { at: s.at + at, ..*s }));
     out
 }
@@ -171,7 +171,7 @@ fn tempo_map(mut tempos: Vec<(u64, f64)>, mut sigs: Vec<(u64, u32, u32)>, per_qn
             (tempo.num, tempo.den) = (num, den);
             continue;
         }
-        let sig = crate::tempo::Signature { at: tick as f64 / per_qn, num, den };
+        let sig = crate::tempo::Signature { at: tick as f64 / per_qn, num, den, pattern: None };
         match tempo.signatures.last_mut() {
             Some(last) if last.at == sig.at => *last = sig,
             _ => tempo.signatures.push(sig),
@@ -549,7 +549,7 @@ mod tests {
         assert!((tempo.bpm - 100.0).abs() < 1e-9 && (tempo.num, tempo.den) == (3, 4));
         assert_eq!(tempo.changes.len(), 1);
         assert!((tempo.changes[0].at - 3.0).abs() < 1e-9 && (tempo.changes[0].value - 120.0).abs() < 1e-9);
-        assert_eq!(tempo.signatures, [crate::tempo::Signature { at: 3.0, num: 4, den: 4 }]);
+        assert_eq!(tempo.signatures, [crate::tempo::Signature { at: 3.0, num: 4, den: 4, pattern: None }]);
         assert_eq!(smf.markers, [(2.0, "Verse".to_string())]);
         let names: Vec<&str> = smf.parts.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["Piano", "song ch 3", "song ch 10"]);
@@ -566,7 +566,7 @@ mod tests {
     fn a_files_tempo_map_takes_over_from_where_it_lands() {
         let mut file = Tempo::new(90.0, 3, 4);
         file.changes.push(Point::new(6.0, 140.0).shaped(Shape::Square));
-        file.signatures.push(crate::tempo::Signature { at: 6.0, num: 7, den: 8 });
+        file.signatures.push(crate::tempo::Signature { at: 6.0, num: 7, den: 8, pattern: None });
         assert_eq!(splice_tempo(&Tempo::default(), 0.0, &file), file);
         let mut project = Tempo::default();
         project.changes.push(Point::new(20.0, 150.0));
@@ -574,7 +574,7 @@ mod tests {
         assert_eq!((out.bpm, out.num, out.den), (120.0, 4, 4));
         let at: Vec<(f64, f64)> = out.changes.iter().map(|p| (p.at, p.value)).collect();
         assert_eq!(at, [(8.0, 90.0), (14.0, 140.0)]);
-        assert_eq!(out.signatures, [crate::tempo::Signature { at: 8.0, num: 3, den: 4 }, crate::tempo::Signature { at: 14.0, num: 7, den: 8 }]);
+        assert_eq!(out.signatures, [crate::tempo::Signature { at: 8.0, num: 3, den: 4, pattern: None }, crate::tempo::Signature { at: 14.0, num: 7, den: 8, pattern: None }]);
         let mid = splice_tempo(&project, 9.0, &file);
         assert_eq!(mid.bar_qn(2.0), 1.0, "a file landing a beat into bar 3 cuts it short");
         assert_eq!(mid.bar_at_qn(9.0), 3.0, "and its own bars start where it lands");
