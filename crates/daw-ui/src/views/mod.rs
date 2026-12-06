@@ -231,6 +231,7 @@ impl State {
             || self.ask.is_some()
             || self.midi_export.is_some()
             || self.lyrics_editor.is_some()
+            || self.track_lyrics.is_some()
     }
 
     /// Enter in a dialog presses its default button, as REAPER's dialogs do: the topmost
@@ -416,6 +417,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(d) = &s.lyrics_editor {
         root = root.child(midi_extras::lyrics_view(s, d));
+    }
+    if let Some(d) = &s.track_lyrics {
+        root = root.child(midi_extras::track_lyrics_view(s, d));
     }
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));

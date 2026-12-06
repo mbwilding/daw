@@ -687,6 +687,8 @@ pub enum Cmd {
     LyricsLoad,
     LyricsCopy,
     LyricsSave,
+    /// REAPER's Import track lyrics, or with false its Export track lyrics.
+    TrackLyrics(bool),
     /// Add a text event of this kind at the edit cursor in the open item.
     MidiText(daw_core::midi_text::TextKind),
     MidiExportItem,
@@ -1021,6 +1023,8 @@ impl Cmd {
             "lyrics-load" => Cmd::LyricsLoad,
             "lyrics-copy" => Cmd::LyricsCopy,
             "lyrics-save" => Cmd::LyricsSave,
+            "lyrics-import-track" => Cmd::TrackLyrics(true),
+            "lyrics-export-track" => Cmd::TrackLyrics(false),
             m if m.starts_with("midi-text-") => Cmd::MidiText(daw_core::midi_text::TextKind::ALL.into_iter().find(|k| k.key() == &m[10..])?),
             "midi-export-item" => Cmd::MidiExportItem,
             "midi-export" => Cmd::MidiExport,
@@ -1504,6 +1508,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::CcDelete => s.delete_cc(),
         Cmd::CcSelectNone => s.piano.cc_selected.clear(),
         Cmd::LyricsEdit => s.open_lyrics_editor(),
+        Cmd::TrackLyrics(import) => s.open_track_lyrics(import),
         Cmd::NoteRename | Cmd::NoteRenameChannel | Cmd::MidiText(_) => {
             match cmd {
                 Cmd::MidiText(kind) => s.ask_text_event(kind, None),
@@ -2091,6 +2096,9 @@ pub fn rows_menu(s: &State) -> PopupMenu {
 
 pub fn notes_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
     show(s, notes_menu(s), at, tx);
+}
+pub fn cc_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
+    show(s, cc_menu(s), at, tx);
 }
 
 #[cfg(test)]

@@ -18,7 +18,7 @@ pub fn tools() -> [super::Tool; 3] {
         ),
         tool(
             "lyrics",
-            "A MIDI item's lyrics, as lyric text events: import puts `text` (or the file at `path`) on its notes, a syllable on each note start in time order (chords take one, muted notes none), splitting words at spaces and syllables at hyphens, a new line marked with / on its first syllable; export answers them as text (and writes `path` if given). measures and set_measures work on the whole track as REAPER's lyrics window does, needing no `item`: a line for each measure from the first, syllables split by spaces with a hyphen joining a word's syllables, an empty line for a measure with none; set_measures puts line k on measure k+1's note starts, replacing the track's lyrics, and answers which measures had more syllables than notes. Other text events (markers, cues, notation and the rest) change with edit SetItem, in the take source's `text`.",
+            "A MIDI item's lyrics, as lyric text events: import puts `text` (or the file at `path`) on its notes, a syllable on each note start in time order (chords take one, muted notes none), splitting words at spaces and syllables at hyphens, a new line marked with / on its first syllable; export answers them as text (and writes `path` if given). measures and set_measures work on the whole track as REAPER's lyrics window does, needing no `item`: a line for each measure from the first, syllables split by spaces with a hyphen joining a word's syllables, an empty line for a measure with none; set_measures puts line k on measure k+1's note starts, replacing the track's lyrics, and answers which measures had more syllables than notes. import_track and export_track read and write REAPER's track lyrics file (its Import and Export track lyrics), also needing no `item`: a line for each measure; export_track puts a tab between slots `beats` beats long (default 1) or with `tabs` false a space between lyrics; import_track splits each line at any whitespace (each word the next slot) or with `split` tabs at tabs (an empty piece keeps its slot), places them `beats` apart from the measure's start, replaces the track's lyrics and makes a MIDI item where none is. Other text events (markers, cues, notation and the rest) change with edit SetItem, in the take source's `text`.",
             lyrics,
         ),
         tool(
@@ -90,6 +90,8 @@ pub enum LyricsAction {
     Export,
     Measures,
     SetMeasures,
+    ImportTrack,
+    ExportTrack,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -103,6 +105,15 @@ pub struct LyricsArgs {
     text: Option<String>,
     #[serde(default)]
     path: Option<PathBuf>,
+    /// import_track: split each line at tabs or any whitespace (the default).
+    #[serde(default)]
+    split: daw_core::midi_text::LyricSplit,
+    /// import_track and export_track: how many beats a slot lasts, 1 by default.
+    #[serde(default)]
+    beats: Option<f64>,
+    /// export_track: a tab between slots (the default), or with false a space between lyrics.
+    #[serde(default)]
+    tabs: Option<bool>,
 }
 
 fn lyrics(s: &mut State, a: LyricsArgs, _: &mut Ctx) -> Result<Value, String> {
@@ -119,6 +130,17 @@ fn lyrics(s: &mut State, a: LyricsArgs, _: &mut Ctx) -> Result<Value, String> {
             let crowded: Vec<usize> = p.crowded.iter().map(|m| m + 1).collect();
             return Ok(json!({ "placed": p.placed, "syllables": p.syllables, "crowded_measures": crowded, "lyrics": s.measure_lyrics(track) }));
         }
+        LyricsAction::ImportTrack => {
+            let done = s.import_track_lyrics(track, &text()?, a.split, a.beats.unwrap_or(1.0))?;
+            return Ok(json!({ "placed": done.placed, "dropped": done.dropped, "new_item": done.new_item.is_some(), "lyrics": s.track_lyrics(track, Some(a.beats.unwrap_or(1.0))) }));
+        }
+        LyricsAction::ExportTrack => {
+            let text = s.track_lyrics(track, a.tabs.unwrap_or(true).then_some(a.beats.unwrap_or(1.0))).unwrap_or_default();
+            if let Some(p) = &a.path {
+                std::fs::write(p, &text).map_err(|e| e.to_string())?;
+            }
+            return Ok(json!({ "lyrics": text }));
+        }
         _ => {}
     }
     let r = ItemRef { track, index: a.item.ok_or("give item, its index on the track")? };
@@ -134,7 +156,7 @@ fn lyrics(s: &mut State, a: LyricsArgs, _: &mut Ctx) -> Result<Value, String> {
             }
             Ok(json!({ "lyrics": text }))
         }
-        LyricsAction::Measures | LyricsAction::SetMeasures => unreachable!("answered above"),
+        LyricsAction::Measures | LyricsAction::SetMeasures | LyricsAction::ImportTrack | LyricsAction::ExportTrack => unreachable!("answered above"),
     }
 }
 
@@ -214,5 +236,9 @@ mod tests {
         let got = call(&mut s, "lyrics", json!({ "track": id.0, "action": "measures" })).unwrap();
         assert_eq!(got["lyrics"], json!("Ma-ry had a\nlit-tle"));
         assert!(call(&mut s, "lyrics", json!({ "track": id.0, "action": "export" })).is_err(), "export needs an item");
+        let got = call(&mut s, "lyrics", json!({ "track": id.0, "action": "import_track", "text": "Ma ry\nhad\ta", "split": "tabs" })).unwrap();
+        assert_eq!(got["lyrics"], json!("Ma ry\r\nhad\ta\r\n"), "REAPER's track lyrics file, tabs every beat");
+        let got = call(&mut s, "lyrics", json!({ "track": id.0, "action": "export_track", "tabs": false })).unwrap();
+        assert_eq!(got["lyrics"], json!("Ma ry\r\nhad a\r\n"));
     }
 }

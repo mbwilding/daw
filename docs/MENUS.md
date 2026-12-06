@@ -86,6 +86,8 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | MIDI names, text and lyrics > Lyrics > Import lyrics from file… | `lyrics-load` |
 | MIDI names, text and lyrics > Lyrics > Copy lyrics | `lyrics-copy` |
 | MIDI names, text and lyrics > Lyrics > Export lyrics to file… | `lyrics-save` |
+| MIDI names, text and lyrics > Lyrics > Import track lyrics… (REAPER's track lyrics file) | `lyrics-import-track` |
+| MIDI names, text and lyrics > Lyrics > Export track lyrics… | `lyrics-export-track` |
 | MIDI names, text and lyrics > Insert text event at edit cursor > Text | `midi-text-text` |
 | MIDI names, text and lyrics > Insert text event at edit cursor > Lyric | `midi-text-lyric` |
 | MIDI names, text and lyrics > Insert text event at edit cursor > Marker | `midi-text-marker` |
