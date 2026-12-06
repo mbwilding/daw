@@ -24,7 +24,7 @@ fn main() {
     let dir = std::env::temp_dir().join("daw-record-check");
     let rate = engine.sample_rate();
     engine.seek(1.0);
-    engine.record(RecordPlan { targets: vec![RecordTarget { track: id, left: 0, right: None, dir: dir.clone(), name: "check".into() }], from: rate as i64, looping: None }).unwrap();
+    engine.record(RecordPlan { targets: vec![RecordTarget { track: id, left: 0, right: None, dir: dir.clone(), name: "check".into() }], from: rate as i64, looping: None, speed: None }).unwrap();
     engine.play();
     for _ in 0..200 {
         std::thread::sleep(Duration::from_millis(10));

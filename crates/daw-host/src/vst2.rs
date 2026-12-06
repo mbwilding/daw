@@ -264,6 +264,24 @@ impl crate::Driver for Driver {
         Some(if label.is_empty() { display } else { format!("{display} {label}") })
     }
 
+    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+        let program = self.inst.call(op::GET_PROGRAM, 0, 0, std::ptr::null_mut(), 0.0) as i32;
+        let mut out = Vec::new();
+        for channel in 0..16u8 {
+            for key in 0..128u8 {
+                let mut k = v::MidiKeyName { program, key: key as i32, name: [0; 64], reserved: 0, flags: 0 };
+                if self.inst.call(op::GET_MIDI_KEY_NAME, channel as i32, 0, &mut k as *mut _ as *mut c_void, 0.0) == 0 {
+                    continue;
+                }
+                let name = library::field(&k.name);
+                if !name.is_empty() {
+                    out.push(daw_core::notenames::NoteName::note(Some(channel), key, name));
+                }
+            }
+        }
+        daw_core::notenames::merge_channels(out)
+    }
+
     fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>> {
         if self.inst.e().flags & flags::PROGRAM_CHUNKS == 0 {
             return Ok(Vec::new());
@@ -317,7 +335,8 @@ impl crate::Driver for Driver {
             self.inst.call(op::EDIT_IDLE, 0, 0, std::ptr::null_mut(), 0.0);
         }
         let edits = self.inst.shared.automated.take().map(|(id, v)| (id, v, v)).collect();
-        Idle { edits, dirty: self.inst.shared.redraw.swap(false, Ordering::AcqRel), rescan: false }
+        let redraw = self.inst.shared.redraw.swap(false, Ordering::AcqRel);
+        Idle { edits, dirty: redraw, rescan: false, names: redraw }
     }
 
     fn editor(&mut self) -> Option<&mut dyn Editable> {

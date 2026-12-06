@@ -690,6 +690,59 @@ mod tests {
     }
 
     #[test]
+    fn matrix_channels_trimming_and_a_second_format_shape_the_files() {
+        let dir = std::env::temp_dir().join(format!("daw-mcp-shape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let mut s = State::new();
+        let rate = s.media.rate();
+        let data: Vec<f32> = (0..rate as usize).flat_map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
+        daw_media::write_wav(&wav, rate, &data, daw_media::WavFormat::Float32).unwrap();
+        assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
+        let a = s.project.tracks[0].id.0;
+        let item = daw_core::Item::audio(&wav, 0.5, 1.0);
+        assert!(!call(&mut s, "edit", json!({ "edit": { "InsertItem": { "track": a, "index": 0, "item": item } } })).0);
+        let start = std::time::Instant::now();
+        while s.media.get(&wav).is_none() {
+            assert!(start.elapsed().as_secs() < 20, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.media_poll();
+        }
+        let regions = json!([{ "name": "Verse", "start": 0.0, "end": 2.0, "color": "#3366CC", "render": ["master", { "track": a }], "render_channels": [["master", 6], [{ "track": a }, 1]] }]);
+        let (err, text) = call(&mut s, "edit", json!({ "edit": { "SetRegions": { "regions": regions } } }));
+        assert!(!err, "{text}");
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("$region $track"), "matrix": true, "format": "wav24", "tail": 0.0, "wait": true }));
+        assert!(!err, "{text}");
+        let header = |name: &str| {
+            let bytes = std::fs::read(dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}: {text}"));
+            let u16_at = |k: usize| u16::from_le_bytes([bytes[k], bytes[k + 1]]);
+            let data = bytes.windows(4).position(|w| w == b"data").unwrap();
+            let len = u32::from_le_bytes(bytes[data + 4..data + 8].try_into().unwrap()) as usize;
+            (u16_at(22), len / (u16_at(22) as usize * 3))
+        };
+        let (master, frames) = header("Verse Master.wav");
+        assert_eq!(master, 6, "the master's cell forces six channels");
+        assert_eq!(frames, rate as usize * 2);
+        assert_eq!(header("Verse Track 1.wav").0, 1, "the track's cell forces mono");
+
+        let (err, text) = call(&mut s, "render", json!({
+            "path": dir.join("Trimmed"), "format": "wav24", "tail": 0.0, "trim_start": -60.0, "trim_end": -60.0, "pad_end": 0.25,
+            "secondary": { "format": "mp3", "bitrate": 128 }, "resample": "sinc64", "speed": "limit2x", "wait": true,
+        }));
+        assert!(!err, "{text}");
+        let (ch, frames) = header("Trimmed.wav");
+        assert_eq!(ch, 2);
+        let secs = frames as f64 / rate as f64;
+        assert!((secs - 1.25).abs() < 0.01, "half a second of silence went from the front and a quarter was padded at the end: {secs}");
+        let mp3 = daw_media::decode(&dir.join("Trimmed.mp3"), rate).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert!((mp3.secs() - 1.25).abs() < 0.08, "the second file has the same sound: {}", mp3.secs());
+        let peak = (0..mp3.frames()).filter_map(|f| mp3.frame(f)).map(|f| f[0].abs()).fold(0.0f32, f32::max);
+        assert!(peak > 0.3, "{peak}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn queued_renders_keep_the_project_as_it_was_and_run_in_turn() {
         let dir = std::env::temp_dir().join(format!("daw-mcp-queue-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

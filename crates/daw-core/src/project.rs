@@ -1469,6 +1469,10 @@ pub struct Track {
     /// Names for its MIDI notes, shown on the piano roll's keys, as REAPER's note names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub note_names: Vec<crate::notenames::NoteName>,
+    /// The MIDI editor's rows in its custom note row view, bottom up, as REAPER's
+    /// `CUSTOM_NOTE_ORDER`. Empty, the view shows every row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_order: Vec<u8>,
 }
 
 /// A spacer's height when it's put in, as REAPER's 16 pixels.
@@ -1690,7 +1694,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, spacer, note_names } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, spacer, note_names, note_order } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -1742,6 +1746,7 @@ impl Track {
             input_fx_oversample: *input_fx_oversample,
             spacer: *spacer,
             note_names: note_names.clone(),
+            note_order: note_order.clone(),
         }
     }
 
@@ -1802,6 +1807,7 @@ impl Track {
             input_fx_oversample: Default::default(),
             spacer: None,
             note_names: Vec::new(),
+            note_order: Vec::new(),
         }
     }
 }
@@ -1884,6 +1890,26 @@ pub struct Region {
     /// What the region render matrix renders for it: the master mix, tracks, or both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub render: Vec<RenderTarget>,
+    /// The channel count a matrix cell forces its file to, as REAPER's number in a cell: 1 for
+    /// mono, 2, 4, 6 and so on. What isn't listed takes the render's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub render_channels: Vec<(RenderTarget, u16)>,
+}
+
+impl Region {
+    /// The channels the matrix forces `target`'s file to here, if it does.
+    pub fn channels(&self, target: RenderTarget) -> Option<u16> {
+        self.render_channels.iter().find(|(t, _)| *t == target).map(|&(_, c)| c).filter(|&c| c > 0)
+    }
+
+    /// Force `target`'s file to `channels`, or with none, to the render's own.
+    pub fn set_channels(&mut self, target: RenderTarget, channels: Option<u16>) {
+        self.render_channels.retain(|(t, _)| *t != target);
+        if let Some(c) = channels.filter(|&c| c > 0) {
+            self.render_channels.push((target, c));
+            self.render_channels.sort();
+        }
+    }
 }
 
 /// Something the region render matrix can render for a region.

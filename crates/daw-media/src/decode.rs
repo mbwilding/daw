@@ -365,6 +365,73 @@ pub fn resample_stereo(audio: &[f32], from: u32, to: u32) -> Result<Vec<f32>, Me
     Ok(out)
 }
 
+/// [`resample_stereo`] in one of REAPER's render resample modes: point sampling, linear (with
+/// an IIR filter against aliasing once or twice), a windowed sinc of a given length, or the
+/// band limited FFT resampler for `Best`.
+pub fn resample_stereo_with(audio: &[f32], from: u32, to: u32, quality: daw_core::render::Resample) -> Result<Vec<f32>, MediaError> {
+    use daw_core::render::Resample;
+    use rubato::{Async, FixedAsync, PolynomialDegree, SincInterpolationParameters, WindowFunction};
+    if from == to || audio.is_empty() || quality == Resample::Best {
+        return resample_stereo(audio, from, to);
+    }
+    let mut planes: [Vec<f32>; 2] = Default::default();
+    deinterleave(audio, &mut planes);
+    let frames = planes[0].len();
+    let err = |e: &dyn std::fmt::Display| MediaError::Decode(format!("resampling: {e}"));
+    let ratio = to as f64 / from as f64;
+    let filters = match quality {
+        Resample::LinearIir => 1,
+        Resample::LinearIir2 => 2,
+        _ => 0,
+    };
+    let corner = 0.45 * from.min(to) as f64;
+    if to < from {
+        for p in &mut planes {
+            lowpass(p, from as f64, corner, filters);
+        }
+    }
+    let mut r = match quality.sinc() {
+        Some(len) => Async::<f32>::new_sinc(ratio, 1.0, &SincInterpolationParameters::new(len, WindowFunction::BlackmanHarris2), 1024, 2, FixedAsync::Input),
+        None => Async::<f32>::new_poly(ratio, 1.0, if quality == Resample::Point { PolynomialDegree::Nearest } else { PolynomialDegree::Linear }, 1024, 2, FixedAsync::Input),
+    }
+    .map_err(|e| err(&e))?;
+    let needed = r.process_all_needed_output_len(frames);
+    let mut output = [vec![0.0f32; needed], vec![0.0f32; needed]];
+    let src = SequentialSliceOfVecs::new(&planes[..], 2, frames).map_err(|e| err(&e))?;
+    let mut dst = SequentialSliceOfVecs::new_mut(&mut output[..], 2, needed).map_err(|e| err(&e))?;
+    let (_, produced) = r.process_all_into_buffer(&src, &mut dst, frames, None).map_err(|e| err(&e))?;
+    for p in &mut output {
+        p.truncate(produced);
+        if to > from {
+            lowpass(p, to as f64, corner, filters);
+        }
+    }
+    let mut out = Vec::with_capacity(produced * 2);
+    for (l, r) in output[0].iter().zip(&output[1]) {
+        out.extend([*l, *r]);
+    }
+    Ok(out)
+}
+
+/// A second order Butterworth low pass at `corner` Hz run `times` over `x`, at `rate` Hz.
+fn lowpass(x: &mut [f32], rate: f64, corner: f64, times: usize) {
+    let w = std::f64::consts::TAU * corner / rate;
+    let (sin, cos) = w.sin_cos();
+    let alpha = sin / std::f64::consts::SQRT_2;
+    let a0 = 1.0 + alpha;
+    let (b0, b1, b2) = ((1.0 - cos) / 2.0 / a0, (1.0 - cos) / a0, (1.0 - cos) / 2.0 / a0);
+    let (a1, a2) = (-2.0 * cos / a0, (1.0 - alpha) / a0);
+    for _ in 0..times {
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        for s in x.iter_mut() {
+            let x0 = *s as f64;
+            let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            (x2, x1, y2, y1) = (x1, x0, y1, y0);
+            *s = y0 as f32;
+        }
+    }
+}
+
 fn resample(planes: &[Vec<f32>; 2], from: u32, to: u32) -> Result<[Vec<f32>; 2], MediaError> {
     let frames = planes[0].len();
     let err = |e: &dyn std::fmt::Display| MediaError::Decode(format!("resampling: {e}"));

@@ -66,6 +66,36 @@ fn lookup(names: &[NoteName], channel: u8, number: u8, cc: bool) -> Option<&str>
     mine(Some(channel)).or_else(|| mine(None)).map(|n| n.name.as_str())
 }
 
+/// A custom note order with each note number once, in its first place, and none past 127.
+pub fn tidy_order(mut order: Vec<u8>) -> Vec<u8> {
+    let mut seen = [false; 128];
+    order.retain(|&n| n < 128 && !std::mem::replace(&mut seen[n as usize], true));
+    order
+}
+
+/// Names given channel by channel, those the same on all 16 channels made one for every channel.
+pub fn merge_channels(mut names: Vec<NoteName>) -> Vec<NoteName> {
+    tidy(&mut names);
+    let everywhere = |n: &NoteName| (0..16).all(|c| names.iter().any(|m| m.cc == n.cc && m.number == n.number && m.channel == Some(c) && m.name == n.name));
+    let common: Vec<NoteName> = names.iter().filter(|n| n.channel == Some(0) && everywhere(n)).map(|n| NoteName { channel: None, ..n.clone() }).collect();
+    names.retain(|n| !common.iter().any(|c| c.cc == n.cc && c.number == n.number && c.name == n.name));
+    names.extend(common);
+    tidy(&mut names);
+    names
+}
+
+/// Whether note `number` has a name on any channel.
+pub fn named(names: &[NoteName], number: u8) -> bool {
+    names.iter().any(|n| !n.cc && n.number == number)
+}
+
+/// Whether note `number`'s name on `channel` isn't the one every channel has, so it's
+/// worth saying which channel it's for.
+pub fn differs(names: &[NoteName], channel: u8, number: u8) -> bool {
+    let all = names.iter().find(|n| !n.cc && n.number == number && n.channel.is_none()).map(|n| n.name.as_str());
+    names.iter().any(|n| !n.cc && n.number == number && n.channel == Some(channel)) && name_of(names, channel, number) != all
+}
+
 /// Name note `number` on `channel` (every channel with none), or take its name away with an
 /// empty one.
 pub fn set(names: &mut Vec<NoteName>, channel: Option<u8>, number: u8, name: &str) {
@@ -151,6 +181,20 @@ mod tests {
         assert_eq!(write(&names, Some(9)), "# MIDI note/CC name map\n36 Kick 10\n");
         set(&mut names, None, 36, "");
         assert_eq!(names, [NoteName::note(Some(9), 36, "Kick 10")]);
+    }
+
+    #[test]
+    fn a_name_for_one_channel_says_so_only_where_it_differs() {
+        let names = vec![NoteName::note(None, 36, "Kick"), NoteName::note(Some(9), 36, "Kick 10"), NoteName::note(Some(2), 36, "Kick"), NoteName::note(Some(9), 40, "Rim")];
+        assert!(differs(&names, 9, 36));
+        assert!(!differs(&names, 2, 36), "the same name as every channel's");
+        assert!(!differs(&names, 0, 36));
+        assert!(differs(&names, 9, 40));
+        assert!(named(&names, 40) && !named(&names, 41));
+        assert_eq!(tidy_order(vec![36, 38, 36, 200, 42]), [36, 38, 42]);
+        let mut each: Vec<NoteName> = (0..16).map(|c| NoteName::note(Some(c), 36, "Kick")).collect();
+        each.push(NoteName::note(Some(9), 38, "Snare"));
+        assert_eq!(merge_channels(each), [NoteName::note(None, 36, "Kick"), NoteName::note(Some(9), 38, "Snare")]);
     }
 
     #[test]

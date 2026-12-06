@@ -351,7 +351,7 @@ mod tests {
             p.tracks.push(t);
         }
         p.markers = vec![Marker { position: 5.0, name: "A".into() }, Marker { position: 9.0, name: "B".into() }];
-        p.regions = vec![Region { name: "R".into(), start: 4.0, end: 10.0, color: Rgb(0), render: Vec::new() }];
+        p.regions = vec![Region { name: "R".into(), start: 4.0, end: 10.0, color: Rgb(0), render: Vec::new(), render_channels: Vec::new() }];
         p.tempo.changes = vec![Point::new(20.0, 140.0)];
         p.next_id = 1000;
         p

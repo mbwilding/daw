@@ -475,3 +475,31 @@ fn notes_reach_an_oversampled_plugin_when_they_play() {
         assert!((left[on + 64] - 0.25).abs() < 0.02, "{os:?}: the note is held from where it starts: {}", left[on + 64]);
     }
 }
+
+#[test]
+fn a_plugins_note_names_are_found_on_its_chain_and_followed_as_they_change() {
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let mut project = Project { metronome: false, ..Default::default() };
+    let mut t = project.new_track();
+    let r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+    let key = r.instance;
+    t.fx.push(FxSlot::plugin(&info.name, PluginFormat::Clap, r));
+    project.tracks.push(t);
+    let (mut engine, mut proc) = Engine::offline(&project, 48_000);
+    engine.set_catalog(Catalog { plugins: vec![info], ..Default::default() });
+    engine.sync(&project, |_| None);
+    engine.poll();
+    assert!(engine.note_names_changed(), "a plugin with names loading counts as a change");
+    let name = |e: &Engine| e.plugin_note_names(&project.tracks[0].fx).and_then(|n| daw_core::notenames::name_of(n, 0, 36)).map(str::to_string);
+    assert_eq!(name(&engine).as_deref(), Some("Kick Clean"));
+    engine.plugin(key).unwrap().set(1, 2.0);
+    engine.poll();
+    level(&mut proc);
+    engine.poll();
+    assert!(engine.note_names_changed(), "the plugin said its names changed");
+    assert_eq!(name(&engine).as_deref(), Some("Kick Hot"));
+    let mut bypassed = project.tracks[0].fx.clone();
+    bypassed[0].bypass = true;
+    assert!(engine.plugin_note_names(&bypassed).is_none(), "a bypassed plugin names nothing");
+}

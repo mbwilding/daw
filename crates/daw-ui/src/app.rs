@@ -200,6 +200,8 @@ pub struct State {
     pub ask: Option<views::midiextras::Ask>,
     /// File > Export project MIDI's dialog, while it's open.
     pub midi_export: Option<views::midiextras::MidiExportDialog>,
+    /// The lyrics window, a measure a line, while it's open.
+    pub lyrics_editor: Option<views::midiextras::LyricsEditor>,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     /// The pop-up menu open in the main window, drawn there.
@@ -601,6 +603,7 @@ impl State {
             render_pattern: None,
             ask: None,
             midi_export: None,
+            lyrics_editor: None,
             windows: Vec::new(),
             popup: None,
             windows_opened: false,
@@ -1778,6 +1781,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         return rebuild;
     };
     engine.poll();
+    rebuild |= engine.note_names_changed();
     if s.project.tracks.iter().any(|t| !t.automation.is_empty() || t.fx.iter().any(|f| !f.mods.is_empty())) || s.project.master.fx.iter().any(|f| !f.mods.is_empty()) {
         let secs = engine.secs();
         engine.automate_plugins(&s.project, secs);

@@ -236,7 +236,7 @@ fn a_six_channel_master_renders_to_a_six_channel_file() {
     let mut audio = daw_engine::render_master(&p, RATE, &Default::default(), |_| Some(tone.clone()), (0.0, 1.0), 0.0, |_| {});
     let spec = daw_core::render::RenderSpec { rate: Some(44_100), all_channels: true, format: daw_core::render::RenderFormat::Wav24, ..Default::default() };
     assert_eq!(spec.mix_channels(&p), 6);
-    let (rate, _) = daw_engine::finish::finish_wide(&mut audio, 6, RATE, &spec, None).unwrap();
+    let rate = daw_engine::finish::finish_wide(&mut audio, 6, RATE, &spec, None).unwrap().rate;
     assert_eq!(rate, 44_100);
     assert_eq!(audio.len() % 6, 0);
     assert!((audio.len() / 6).abs_diff(44_100) < 64, "a second at the new rate: {}", audio.len() / 6);

@@ -9,6 +9,7 @@ struct Effect {
     chunk: Vec<u8>,
     /// How wide its main bus is; at 2 it also has a sidechain and a second output pair.
     width: i32,
+    host: v::HostCallback,
 }
 
 fn this<'a>(e: *mut AEffect) -> &'a mut Effect {
@@ -97,13 +98,24 @@ unsafe extern "C" fn dispatcher(e: *mut AEffect, opcode: i32, index: i32, value:
                 1
             }
             op::CAN_BE_AUTOMATED => 1,
+            op::GET_MIDI_KEY_NAME => {
+                let k = &mut *(ptr as *mut v::MidiKeyName);
+                let Some(name) = crate::key_name(this(e).settings.get(MODE), u8::try_from(index).ok(), k.key as u8) else { return 0 };
+                put(k.name.as_mut_ptr() as *mut c_void, &name);
+                1
+            }
             _ => 0,
         }
     }
 }
 
 unsafe extern "C" fn set_parameter(e: *mut AEffect, index: i32, value: f32) {
-    this(e).settings.set(index as u32, to_plain(index as u32, value));
+    let me = this(e);
+    let mode = me.settings.get(MODE);
+    me.settings.set(index as u32, to_plain(index as u32, value));
+    if me.settings.get(MODE) != mode {
+        unsafe { (me.host)(e, v::host::UPDATE_DISPLAY, 0, 0, std::ptr::null_mut(), 0.0) };
+    }
 }
 
 unsafe extern "C" fn get_parameter(e: *mut AEffect, index: i32) -> f32 {
@@ -139,7 +151,7 @@ unsafe extern "C" fn process(e: *mut AEffect, inputs: *const *const f32, outputs
 /// # Safety
 /// Called by a VST2 host with its callback.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn VSTPluginMain(_host: v::HostCallback) -> *mut AEffect {
+pub unsafe extern "C" fn VSTPluginMain(host: v::HostCallback) -> *mut AEffect {
     let effect = Box::new(Effect {
         raw: AEffect {
             magic: v::MAGIC,
@@ -169,6 +181,7 @@ pub unsafe extern "C" fn VSTPluginMain(_host: v::HostCallback) -> *mut AEffect {
         settings: Settings::default(),
         chunk: Vec::new(),
         width: 2,
+        host,
     });
     Box::into_raw(effect) as *mut AEffect
 }

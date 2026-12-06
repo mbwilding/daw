@@ -13,7 +13,7 @@ use rune_ui::{Color, El, LineFill, PointerEvent, Shape, Span, TextStyle, Tx, col
 pub const SCROLL: &str = "code-scroll";
 /// The element the code editor and what floats over it sit in.
 pub const AREA: &str = "code-area";
-const STYLE: TextStyle = TextStyle::new(12.5, 450.0).mono();
+pub const STYLE: TextStyle = TextStyle::new(12.5, 450.0).mono();
 const PAD_X: f32 = 10.0;
 const PAD_Y: f32 = 8.0;
 const GUTTER_PAD: f32 = 10.0;

@@ -3,6 +3,7 @@
 
 use crate::fx::Shaping;
 use crate::project::{ItemId, Project, TrackId};
+use crate::wildcard::{Names, Whole};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -85,6 +86,175 @@ pub struct RenderSpec {
     /// The items `Items` bounds render, each to a file of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemId>,
+    /// How fast it renders, as REAPER's render speed.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub speed: RenderSpeed,
+    /// How the sound is brought to the rate written when it isn't the project's.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub resample: Resample,
+    /// Cut what's quieter than this many dBFS from the start of each file, as REAPER's "trim
+    /// leading silence".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_start: Option<f32>,
+    /// Cut what's quieter than this many dBFS from the end of each file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trim_end: Option<f32>,
+    /// Seconds of silence put before each file, after any trimming.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub pad_start: f64,
+    /// Seconds of silence put after each file.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub pad_end: f64,
+    /// Write each file a second time in another format, as REAPER's secondary output format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<Secondary>,
+}
+
+/// A second format a render writes each file in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Secondary {
+    pub format: RenderFormat,
+    /// Kbit/s when it's lossy; none takes the format's usual.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate: Option<u32>,
+}
+
+impl Secondary {
+    /// `spec` writing this format instead of its own.
+    pub fn spec(&self, spec: &RenderSpec) -> RenderSpec {
+        RenderSpec { format: self.format, bitrate: self.bitrate, secondary: None, ..spec.clone() }
+    }
+}
+
+/// How fast a render runs, as REAPER's render speed: offline as fast as it can or held to real
+/// time or twice it, online in real time, or any of the offline ones at a low priority, leaving
+/// the rest of the computer room.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RenderSpeed {
+    #[default]
+    Full,
+    Limit1x,
+    Limit2x,
+    Online,
+    IdleFull,
+    Idle1x,
+    Idle2x,
+}
+
+impl RenderSpeed {
+    pub const ALL: [RenderSpeed; 7] = [Self::Online, Self::Full, Self::Limit1x, Self::Limit2x, Self::IdleFull, Self::Idle1x, Self::Idle2x];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Online => "Online render",
+            Self::Full => "Offline render, full speed",
+            Self::Limit1x => "Offline render, limit 1x",
+            Self::Limit2x => "Offline render, limit 2x",
+            Self::IdleFull => "Offline render (idle), full speed",
+            Self::Idle1x => "Offline render (idle), limit 1x",
+            Self::Idle2x => "Offline render (idle), limit 2x",
+        }
+    }
+
+    /// How many times real time it may go, none for as fast as it can.
+    pub fn limit(self) -> Option<f64> {
+        match self {
+            Self::Online | Self::Limit1x | Self::Idle1x => Some(1.0),
+            Self::Limit2x | Self::Idle2x => Some(2.0),
+            Self::Full | Self::IdleFull => None,
+        }
+    }
+
+    /// Whether it runs at a low priority.
+    pub fn idle(self) -> bool {
+        matches!(self, Self::IdleFull | Self::Idle1x | Self::Idle2x)
+    }
+
+    /// From `RENDER_1X`'s first field: 0 offline at full speed, 1 offline at 1x, 2 online,
+    /// 3 idle at full speed and 4 idle at 1x, as REAPER documents; REAPER 7's 2x limits take
+    /// 5 and 6, which is a guess.
+    pub fn from_rpp(k: i64) -> Self {
+        match k {
+            1 => Self::Limit1x,
+            2 => Self::Online,
+            3 => Self::IdleFull,
+            4 => Self::Idle1x,
+            5 => Self::Limit2x,
+            6 => Self::Idle2x,
+            _ => Self::Full,
+        }
+    }
+}
+
+/// How a render is resampled to the rate written, as REAPER's render resample modes. `Best`
+/// stands for REAPER's r8brain free: a band limited FFT resampler, and the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Resample {
+    Point,
+    Linear,
+    /// Linear with an IIR filter against aliasing, once or twice.
+    LinearIir,
+    LinearIir2,
+    Sinc16,
+    Sinc64,
+    Sinc192,
+    Sinc384,
+    Sinc512,
+    Sinc768,
+    #[default]
+    Best,
+}
+
+impl Resample {
+    pub const ALL: [Resample; 11] = [Self::Point, Self::Linear, Self::LinearIir, Self::LinearIir2, Self::Sinc16, Self::Sinc64, Self::Sinc192, Self::Sinc384, Self::Sinc512, Self::Sinc768, Self::Best];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Point => "Point sampling (lowest quality, retro)",
+            Self::Linear => "Linear interpolation (low quality)",
+            Self::LinearIir => "Linear interpolation + IIR",
+            Self::LinearIir2 => "Linear interpolation + IIRx2",
+            Self::Sinc16 => "Sinc interpolation: 16pt",
+            Self::Sinc64 => "Sinc interpolation: 64pt (medium quality)",
+            Self::Sinc192 => "Sinc interpolation: 192pt",
+            Self::Sinc384 => "Sinc interpolation: 384pt",
+            Self::Sinc512 => "Sinc interpolation: 512pt (slow)",
+            Self::Sinc768 => "Sinc interpolation: 768pt (very slow)",
+            Self::Best => "Highest quality (as r8brain free)",
+        }
+    }
+
+    /// The sinc filter's length, for the sinc modes.
+    pub fn sinc(self) -> Option<usize> {
+        match self {
+            Self::Sinc16 => Some(16),
+            Self::Sinc64 => Some(64),
+            Self::Sinc192 => Some(192),
+            Self::Sinc384 => Some(384),
+            Self::Sinc512 => Some(512),
+            Self::Sinc768 => Some(768),
+            _ => None,
+        }
+    }
+
+    /// From `RENDER_RESAMPLE`'s first field, REAPER's resample mode number.
+    pub fn from_rpp(k: i64) -> Self {
+        match k {
+            0 => Self::Sinc64,
+            1 => Self::Linear,
+            2 => Self::Point,
+            3 => Self::Sinc192,
+            4 => Self::Sinc384,
+            5 => Self::LinearIir,
+            6 => Self::LinearIir2,
+            7 => Self::Sinc16,
+            8 => Self::Sinc512,
+            9 => Self::Sinc768,
+            _ => Self::Best,
+        }
+    }
 }
 
 fn tail() -> f64 {
@@ -119,6 +289,13 @@ impl Default for RenderSpec {
             keep_existing: false,
             dry_run: false,
             items: Vec::new(),
+            speed: RenderSpeed::default(),
+            resample: Resample::default(),
+            trim_start: None,
+            trim_end: None,
+            pad_start: 0.0,
+            pad_end: 0.0,
+            secondary: None,
         }
     }
 }
@@ -135,6 +312,27 @@ impl RenderSpec {
         let wide = project.master.pairs() as usize * 2;
         let most = if matches!(self.format, RenderFormat::Flac16 | RenderFormat::Flac24) { 8 } else { wide };
         if self.all_channels && !self.mono && self.format.holds_many_channels() && wide > 2 { wide.min(most) } else { 2 }
+    }
+
+    /// How many channels `job` is written with: what its region matrix cell forces, as far as
+    /// the format holds, or the mix's channels for the mix and one or two for anything else.
+    /// A stem with only mono media can still come out as one, which this doesn't know.
+    pub fn job_channels(&self, job: &Job, project: &Project) -> usize {
+        self.channels_for(job.channels, job.solo.is_none() && job.item.is_none() && job.tracks.is_empty(), project)
+    }
+
+    fn channels_for(&self, forced: Option<u16>, mix: bool, project: &Project) -> usize {
+        let most = match self.format {
+            _ if !self.format.holds_many_channels() => 2,
+            RenderFormat::Flac16 | RenderFormat::Flac24 => 8,
+            _ => 64,
+        };
+        match forced {
+            Some(n) => (n as usize).clamp(1, most),
+            None if self.mono => 1,
+            None if mix => self.mix_channels(project),
+            None => 2,
+        }
     }
 }
 
@@ -433,313 +631,18 @@ impl Stamp {
     }
 
     /// The day of the week, 0 for Sunday.
-    fn weekday(&self) -> usize {
+    pub(crate) fn weekday(&self) -> usize {
         let (m, y) = if self.month < 3 { (self.month as i32 + 12, self.year as i32 - 1) } else { (self.month as i32, self.year as i32) };
         let h = (self.day as i32 + 13 * (m + 1) / 5 + y + y / 4 - y / 100 + y / 400) % 7;
         ((h + 6) % 7) as usize
     }
 }
 
-const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+pub(crate) const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub(crate) const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/// The wildcards a render's name can hold, as REAPER's, and what each becomes. A `/` in a name
-/// makes folders. As in REAPER, a capital first letter (`$Track`) capitalises the first letter,
-/// the first two (`$TRack`) each word's, all of them every letter, and a small first and capital
-/// second letter (`$tRack`) none. After a wildcard, `[01]` pads a number to that many digits,
-/// `[<N]` keeps the first N characters and `<XY>` puts Y for each X (`$track< >` drops spaces).
-/// When one comes out empty, a space, dash, underscore or dot next to it goes too.
-pub const WILDCARDS: &[(&str, &str)] = &[
-    ("$project", "the project's name"),
-    ("$projectbase", "the project's name without a number on its end"),
-    ("$title", "the project's title, its name when it has none"),
-    ("$author", "the project's author"),
-    ("$track", "the stem's track, or Master"),
-    ("$tracknameornumber", "the stem's track, or Track and its number when it has no name"),
-    ("$tracknumber", "the stem's track number"),
-    ("$parent", "the folder the stem's track is in"),
-    ("$parenttrack", "the folder the stem's track is in"),
-    ("$folders", "every folder the stem's track is in, as folders"),
-    ("$region", "the region's name, or its number when it has none"),
-    ("$regionname", "the region's name"),
-    ("$regionnumber", "the region's number"),
-    ("$marker", "the marker where the file starts, or the last one before it, or its number"),
-    ("$markername", "that marker's name"),
-    ("$markernumber", "that marker's number"),
-    ("$item", "the item's take"),
-    ("$itemnumber", "the item's number on its track"),
-    ("$itemnotes", "the item's notes"),
-    ("$timelineorder", "the file's place in time among this render's files"),
-    ("$filenumber", "the file's number in this render"),
-    ("$filecount", "how many files this render makes"),
-    ("$index", "the file's number in this render"),
-    ("$start", "where the file starts, as minutes and seconds"),
-    ("$end", "where the file ends"),
-    ("$length", "how long the file is"),
-    ("$startseconds", "where the file starts, in seconds"),
-    ("$endseconds", "where the file ends, in seconds"),
-    ("$lengthseconds", "how long the file is, in seconds"),
-    ("$startbeats", "where the file starts, as bars and beats"),
-    ("$endbeats", "where the file ends, as bars and beats"),
-    ("$lengthbeats", "how long the file is, as bars and beats"),
-    ("$tempo", "the tempo where the file starts"),
-    ("$bpm", "the tempo where the file starts"),
-    ("$timesignature", "the time signature where the file starts, as 4-4"),
-    ("$timesignum", "its beats in a bar"),
-    ("$timesigdenom", "its beat's note"),
-    ("$format", "the file format"),
-    ("$samplerate", "the sample rate, as 48000"),
-    ("$sampleratek", "the sample rate in kHz, as 48"),
-    ("$srate", "the sample rate in kHz, as 48k"),
-    ("$bitdepth", "the bit depth, as 24"),
-    ("$channels", "how many channels the file has"),
-    ("$date", "today, as 2026-12-04"),
-    ("$time", "the time, as 14-30-05"),
-    ("$year", "the year, as 2026"),
-    ("$year2", "the year, as 26"),
-    ("$month", "the month, as 12"),
-    ("$monthname", "the month's name"),
-    ("$day", "the day of the month, as 04"),
-    ("$dayname", "the day of the week"),
-    ("$hour", "the hour, 00 to 23"),
-    ("$hour12", "the hour, 1 to 12"),
-    ("$ampm", "am or pm"),
-    ("$minute", "the minute"),
-    ("$second", "the second"),
-    ("$user", "who is logged in"),
-    ("$computer", "the computer's name"),
-];
-
-/// What one file's name is made from.
-#[derive(Clone, Copy, Default)]
-struct Names<'a> {
-    /// The stem's track and its number, none for the master.
-    track: Option<(&'a crate::Track, usize)>,
-    /// A stem's file, whose track's name is added when the pattern doesn't place it.
-    stem: bool,
-    /// The stems' one multichannel file, whose `$track` is Stems.
-    stems_file: bool,
-    region: Option<(&'a str, usize)>,
-    /// The item's take name, its number on its track and its notes.
-    item: Option<(&'a str, usize, &'a str)>,
-    start: f64,
-    end: f64,
-}
-
-/// The rest a name needs: the whole render's files and how they're written.
-struct Whole<'a> {
-    project: &'a Project,
-    spec: &'a RenderSpec,
-    stamp: &'a Stamp,
-    /// The project's sample rate, for the rate wildcards when the spec keeps it.
-    rate: u32,
-    count: usize,
-}
-
-/// A time as REAPER's render wildcards give it: minutes and seconds with milliseconds, made
-/// safe for a file name.
-fn mmss(secs: f64) -> String {
-    let ms = (secs.max(0.0) * 1000.0).round() as u64;
-    format!("{}-{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
-}
-
-/// What `wildcard` (with its `$`) becomes for one file, or none for one it doesn't know.
-fn value(wildcard: &str, n: &Names, index: usize, order: usize, w: &Whole) -> Option<String> {
-    let p = w.project;
-    let s = w.stamp;
-    let qn = p.tempo.qn_at(n.start);
-    let bar_beats = |secs: f64| p.tempo.bbt(secs).replace(':', ".");
-    let folders = || {
-        let mut chain = Vec::new();
-        let mut at = n.track.and_then(|(t, _)| t.parent);
-        while let Some(id) = at {
-            let Some(t) = p.track(id) else { break };
-            chain.push(clean(&t.name));
-            at = t.parent;
-            if chain.len() > p.tracks.len() {
-                break;
-            }
-        }
-        chain.reverse();
-        chain.join("/")
-    };
-    let rate = w.spec.format.rate_for(w.spec.rate.unwrap_or(w.rate));
-    let hour12 = if s.hour % 12 == 0 { 12 } else { s.hour % 12 };
-    Some(match wildcard {
-        "$project" | "$title" => clean(&p.name),
-        "$projectbase" => clean(p.name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches([' ', '-', '_', '.']).trim_end()),
-        "$author" => String::new(),
-        "$track" if n.stems_file => "Stems".into(),
-        "$track" => n.track.map_or("Master".to_string(), |(t, _)| clean(&t.name)),
-        "$tracknameornumber" if n.track.is_some_and(|(t, _)| t.name.trim().is_empty()) => n.track.map_or(String::new(), |(_, k)| format!("Track {k}")),
-        "$tracknameornumber" => n.track.map_or("Master".to_string(), |(t, _)| clean(&t.name)),
-        "$tracknumber" => n.track.map_or(String::new(), |(_, k)| k.to_string()),
-        "$parenttrack" | "$parent" => n.track.and_then(|(t, _)| p.track(t.parent?)).map_or(String::new(), |t| clean(&t.name)),
-        "$folders" => folders(),
-        "$region" => n.region.map_or(String::new(), |(r, k)| if r.trim().is_empty() { k.to_string() } else { clean(r) }),
-        "$regionname" => n.region.map_or(String::new(), |(r, _)| clean(r)),
-        "$regionnumber" => n.region.map_or(String::new(), |(_, k)| k.to_string()),
-        "$marker" | "$markername" | "$markernumber" => {
-            let inside = p.markers.iter().position(|m| m.position >= n.start - 1e-9 && m.position < n.end);
-            let k = inside.or_else(|| p.markers.partition_point(|m| m.position <= n.start + 1e-9).checked_sub(1));
-            match k {
-                Some(k) if wildcard == "$markernumber" || (wildcard == "$marker" && p.markers[k].name.trim().is_empty()) => (k + 1).to_string(),
-                Some(k) => clean(&p.markers[k].name),
-                None => String::new(),
-            }
-        }
-        "$item" => n.item.map_or(String::new(), |(t, _, _)| clean(t)),
-        "$itemnumber" => n.item.map_or(String::new(), |(_, k, _)| k.to_string()),
-        "$itemnotes" => n.item.map_or(String::new(), |(_, _, notes)| clean(notes.lines().next().unwrap_or(""))),
-        "$timelineorder" => format!("{order:0width$}", width = w.count.to_string().len().max(2)),
-        "$filenumber" | "$index" => index.to_string(),
-        "$filecount" => w.count.to_string(),
-        "$start" => mmss(n.start),
-        "$end" => mmss(n.end),
-        "$length" => mmss(n.end - n.start),
-        "$startseconds" => format!("{:.3}", n.start),
-        "$endseconds" => format!("{:.3}", n.end),
-        "$lengthseconds" => format!("{:.3}", n.end - n.start),
-        "$startbeats" => bar_beats(n.start),
-        "$endbeats" => bar_beats(n.end),
-        "$lengthbeats" => {
-            let (num, den) = p.tempo.signature(p.tempo.bar_at_qn(qn).floor());
-            let beats = (p.tempo.qn_at(n.end) - qn) * den as f64 / 4.0;
-            let bars = (beats / num.max(1) as f64 + 1e-9).floor();
-            format!("{}.{:.2}", bars as u64, beats - bars * num as f64)
-        }
-        "$tempo" | "$bpm" => format!("{}", (p.tempo.bpm_at_qn(qn) * 100.0).round() / 100.0),
-        "$timesignature" | "$timesignum" | "$timesigdenom" => {
-            let (num, den) = p.tempo.signature(p.tempo.bar_at_qn(qn).floor());
-            match wildcard {
-                "$timesignum" => num.to_string(),
-                "$timesigdenom" => den.to_string(),
-                _ => format!("{num}-{den}"),
-            }
-        }
-        "$format" => w.spec.format.extension().to_ascii_uppercase(),
-        "$samplerate" => rate.to_string(),
-        "$sampleratek" => format!("{}", (rate as f64 / 100.0).round() / 10.0),
-        "$channels" => (if w.spec.mono { 1 } else { 2 }).to_string(),
-        "$srate" => format!("{}k", (rate as f64 / 100.0).round() / 10.0),
-        "$bitdepth" => w.spec.format.bits().map_or(if w.spec.format == RenderFormat::Wav32 { "32".to_string() } else { String::new() }, |b| b.to_string()),
-        "$date" => s.date(),
-        "$time" => s.time(),
-        "$year" => format!("{:04}", s.year),
-        "$year2" => format!("{:02}", s.year % 100),
-        "$month" => format!("{:02}", s.month),
-        "$monthname" => MONTHS.get(s.month.wrapping_sub(1) as usize).copied().unwrap_or("").to_string(),
-        "$day" => format!("{:02}", s.day),
-        "$dayname" => DAYS[s.weekday()].to_string(),
-        "$hour" => format!("{:02}", s.hour),
-        "$hour12" => hour12.to_string(),
-        "$ampm" => if s.hour < 12 { "am" } else { "pm" }.to_string(),
-        "$minute" => format!("{:02}", s.minute),
-        "$second" => format!("{:02}", s.second),
-        "$user" => clean(&std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()),
-        "$computer" => clean(&std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default()),
-        _ => return None,
-    })
-}
-
-/// `pattern` with its wildcards filled in, the longest name matching at each `$`, as a path
-/// relative to the render's folder: `/` and `\` make folders. A stem's track and a region's
-/// name are added after a dash when the pattern doesn't place them, so every file is told apart.
-fn expand(pattern: &str, n: &Names, index: usize, order: usize, w: &Whole) -> PathBuf {
-    let mut name = String::with_capacity(pattern.len() + 16);
-    let mut rest = pattern;
-    while let Some(at) = rest.find('$') {
-        name.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let len = rest[1..].find(|c: char| !c.is_ascii_alphanumeric()).map_or(rest.len(), |k| k + 1);
-        let found = (2..=len).rev().find_map(|l| Some((l, value(&rest[..l].to_ascii_lowercase(), n, index, order, w)?)));
-        let Some((l, v)) = found else {
-            name.push('$');
-            rest = &rest[1..];
-            continue;
-        };
-        let v = cased(&rest[1..l], v);
-        rest = &rest[l..];
-        let v = modify(v, &mut rest);
-        const SEPARATORS: [char; 4] = [' ', '-', '_', '.'];
-        if v.is_empty() {
-            if name.ends_with(SEPARATORS) {
-                name.pop();
-            } else if rest.starts_with(SEPARATORS) {
-                rest = &rest[1..];
-            }
-        }
-        name.push_str(&v);
-    }
-    name.push_str(rest);
-    let lower = pattern.to_ascii_lowercase();
-    let places = |w: &str| lower.contains(w);
-    let extra = [(n.region.map(|r| r.0), places("$region")), (n.track.filter(|_| n.stem).map(|t| t.0.name.as_str()).or(n.stems_file.then_some("Stems")), places("$track") || places("$folders")), (n.item.map(|i| i.0), places("$item"))];
-    for (part, placed) in extra {
-        if let Some(part) = part.filter(|_| !placed) {
-            name.push_str(" - ");
-            name.push_str(&clean(part));
-        }
-    }
-    let parts: Vec<String> = name.split(['/', '\\']).map(clean).filter(|p| !p.is_empty() && p != "..").collect();
-    let mut path: PathBuf = parts.iter().collect();
-    if path.as_os_str().is_empty() {
-        path = PathBuf::from("Render");
-    }
-    path
-}
-
-/// A wildcard's value cased as REAPER cases it from how the wildcard's `name` is written.
-fn cased(name: &str, v: String) -> String {
-    let mut c = name.chars();
-    let (a, b) = (c.next().is_some_and(|c| c.is_ascii_uppercase()), c.next().is_some_and(|c| c.is_ascii_uppercase()));
-    let all = name.chars().all(|c| !c.is_ascii_lowercase());
-    let first_up = |w: &str| {
-        let mut ch = w.chars();
-        ch.next().map_or(String::new(), |f| f.to_uppercase().chain(ch).collect())
-    };
-    match (a, b) {
-        _ if all && name.len() > 2 => v.to_uppercase(),
-        (true, true) => v.split(' ').map(first_up).collect::<Vec<_>>().join(" "),
-        (true, false) => first_up(&v),
-        (false, true) => v.to_lowercase(),
-        _ => v,
-    }
-}
-
-/// A wildcard's value after the modifiers that follow it in `rest`, which moves past them:
-/// `<XY>` puts Y for each X, `[<N]` keeps the first N characters and `[0..]` pads a number.
-fn modify(mut v: String, rest: &mut &str) -> String {
-    loop {
-        if let Some(r) = rest.strip_prefix('<')
-            && let Some(close) = r.char_indices().skip(1).find(|(_, c)| *c == '>').map(|(i, _)| i)
-        {
-            let mut ch = r[..close].chars();
-            if let Some(from) = ch.next() {
-                v = v.replace(from, ch.as_str());
-            }
-            *rest = &r[close + 1..];
-        } else if let Some(r) = rest.strip_prefix("[<")
-            && let Some(close) = r.find(']')
-            && let Ok(keep) = r[..close].parse::<usize>()
-        {
-            v = v.chars().take(keep).collect();
-            *rest = &r[close + 1..];
-        } else if let Some(r) = rest.strip_prefix('[')
-            && let Some(close) = r.find(']')
-            && close > 0
-            && r[..close].bytes().all(|b| b.is_ascii_digit())
-        {
-            if let Ok(k) = v.parse::<u64>() {
-                v = format!("{k:0width$}", width = close);
-            }
-            *rest = &r[close + 1..];
-        } else {
-            return v;
-        }
-    }
-}
+pub use crate::wildcard::WILDCARDS;
 
 /// A path in `dir` named `name` that no other file of this render takes, nor, with `keep`, any
 /// file already there.
@@ -779,29 +682,41 @@ fn split_base(base: &Path) -> (PathBuf, String) {
     (dir, if pattern.is_empty() { "$project".into() } else { pattern })
 }
 
-/// A stretch to render: its region's name and number if it's one, its start and end.
-type Span = (Option<(String, usize)>, f64, f64);
+/// A stretch to render: its region's index if it's one, its start and end.
+type Span = (Option<usize>, f64, f64);
 
-/// Who a file is for: none for the master mix, or a stem's track name, number and id.
+/// Who a file is for: none for the master mix, or a stem's track number and id.
 type Who = Option<(usize, TrackId)>;
 
-/// A region's name, or Region and its number when it has none.
-fn region_name(r: &crate::project::Region, k: usize) -> String {
-    if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { r.name.clone() }
+/// What a render is planned from besides the project and its settings: when it started, and
+/// the project's file, the selected tracks and the transport's rate, for the wildcards.
+#[derive(Clone, Copy, Debug)]
+pub struct Context<'a> {
+    pub stamp: Stamp,
+    pub file: Option<&'a Path>,
+    pub selected: &'a [TrackId],
+    pub play_rate: f64,
+}
+
+impl Default for Context<'_> {
+    fn default() -> Self {
+        Context { stamp: Stamp::default(), file: None, selected: &[], play_rate: 1.0 }
+    }
 }
 
 /// The files `spec` makes from `project`, named from `base`: its folder, and a file name (whose
 /// extension is replaced) that may hold [`WILDCARDS`], as may the folders under it.
 pub fn plan(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp) -> Result<Vec<Job>, String> {
-    plan_at(project, spec, base, stamp, spec.rate.or(project.sample_rate).unwrap_or(48_000))
+    plan_in(project, spec, base, &Context { stamp: *stamp, ..Default::default() })
 }
 
-/// [`plan`], with the project's rate for the rate wildcards when the spec keeps it.
-pub fn plan_at(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp, rate: u32) -> Result<Vec<Job>, String> {
+/// [`plan`] with all that the wildcards can name.
+pub fn plan_in(project: &Project, spec: &RenderSpec, base: &Path, cx: &Context) -> Result<Vec<Job>, String> {
+    let rate = spec.rate.or(project.sample_rate).unwrap_or(48_000);
     if spec.bounds == Bounds::Items {
-        return plan_items(project, spec, base, stamp, rate);
+        return plan_items(project, spec, base, cx, rate);
     }
-    let regions = |within: &dyn Fn(&crate::project::Region) -> bool| -> Vec<Span> { project.regions.iter().enumerate().filter(|(_, r)| within(r)).map(|(k, r)| (Some((region_name(r, k), k + 1)), r.start, r.end)).collect() };
+    let regions = |within: &dyn Fn(&crate::project::Region) -> bool| -> Vec<Span> { project.regions.iter().enumerate().filter(|(_, r)| within(r)).map(|(k, r)| (Some(k), r.start, r.end)).collect() };
     let spans: Vec<Span> = match spec.bounds {
         _ if spec.matrix => {
             if project.regions.iter().all(|r| r.render.is_empty()) {
@@ -862,82 +777,121 @@ pub fn plan_at(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp,
         who.push(Some((0, spec.stems[0])));
     }
     let (dir, pattern) = split_base(base);
-    let mut wanted: Vec<(&Span, Who)> = Vec::new();
+    let mut wanted: Vec<(&Span, Who, Option<u16>)> = Vec::new();
     for span in &spans {
-        if spec.matrix {
-            let k = span.0.as_ref().map_or(0, |(_, k)| k - 1);
-            for target in &project.regions[k].render {
-                match target {
-                    crate::project::RenderTarget::Master => wanted.push((span, None)),
-                    crate::project::RenderTarget::Track(id) if project.track(*id).is_some() => wanted.push((span, stem(*id)?)),
-                    crate::project::RenderTarget::Track(_) => {}
+        match span.0.filter(|_| spec.matrix) {
+            Some(k) => {
+                let r = &project.regions[k];
+                for &target in &r.render {
+                    let forced = r.channels(target);
+                    match target {
+                        crate::project::RenderTarget::Master => wanted.push((span, None, forced)),
+                        crate::project::RenderTarget::Track(id) if project.track(id).is_some() => wanted.push((span, stem(id)?, forced)),
+                        crate::project::RenderTarget::Track(_) => {}
+                    }
                 }
             }
-        } else {
-            wanted.extend(who.iter().map(|w| (span, *w)));
+            None => wanted.extend(who.iter().map(|w| (span, *w, None))),
         }
     }
-    let mut order: Vec<usize> = (0..wanted.len()).collect();
-    order.sort_by(|&a, &b| wanted[a].0.1.total_cmp(&wanted[b].0.1).then(a.cmp(&b)));
-    let mut place = vec![0; wanted.len()];
-    for (k, &i) in order.iter().enumerate() {
-        place[i] = k + 1;
-    }
-    let whole = Whole { project, spec, stamp, rate, count: wanted.len() };
+    let starts: Vec<(f64, Option<TrackId>)> = wanted.iter().map(|(s, w, _)| (s.1, w.map(|w| w.1))).collect();
+    let (place, track_place) = orders(&starts);
     let mut jobs = Vec::new();
     let mut used = std::collections::HashSet::new();
-    for (k, ((span, start, end), track)) in wanted.iter().map(|(s, w)| (*s, *w)).enumerate() {
+    for (k, ((region, start, end), track, forced)) in wanted.iter().map(|(s, w, c)| (*s, *w, *c)).enumerate() {
         let multi = track.is_some_and(|(n, _)| n == 0);
+        let channels = if multi { spec.stems.len() * if spec.mono { 1 } else { 2 } } else { spec.channels_for(forced, track.is_none(), project) };
         let names = Names {
             track: track.filter(|_| !multi).and_then(|(k, _)| Some((project.tracks.get(k - 1)?, k))),
             stem: track.is_some(),
             stems_file: multi,
-            region: span.as_ref().map(|(n, k)| (n.as_str(), *k)),
+            region: region.map(|k| (&project.regions[k], k + 1)),
             item: None,
             start: *start,
             end: *end,
+            index: k + 1,
+            order: place[k],
+            track_order: track_place[k],
+            name_number: region.map(|k| project.regions[..=k].iter().filter(|r| r.name == project.regions[k].name).count()),
+            channels,
         };
-        let name = expand(&pattern, &names, k + 1, place[k], &whole);
-        let path = free(&dir, &name, spec.format.extension(), &mut used, spec.keep_existing);
+        let whole = Whole { project, spec, stamp: &cx.stamp, rate, count: wanted.len(), file: cx.file, selected: cx.selected, play_rate: cx.play_rate, format: spec.format };
+        let (path, second) = paths(&pattern, &names, &whole, &dir, &mut used);
         let solo = track.map(|t| t.1);
         let tracks = if multi { spec.stems.clone() } else { Vec::new() };
-        jobs.push(Job { path, start: *start, end: *end, solo: solo.filter(|_| tracks.is_empty()), item: None, sound: spec.stem_sound, tracks });
+        jobs.push(Job { path, second, start: *start, end: *end, solo: solo.filter(|_| tracks.is_empty()), item: None, sound: spec.stem_sound, tracks, channels: forced });
     }
     Ok(jobs)
+}
+
+/// Each file's place in time among them all, and among those of its own track (the master's
+/// counting as one), from 1, given each one's start and track.
+fn orders(starts: &[(f64, Option<TrackId>)]) -> (Vec<usize>, Vec<usize>) {
+    let mut order: Vec<usize> = (0..starts.len()).collect();
+    order.sort_by(|&a, &b| starts[a].0.total_cmp(&starts[b].0).then(a.cmp(&b)));
+    let mut place = vec![0; starts.len()];
+    let mut track_place = vec![0; starts.len()];
+    let mut seen: std::collections::HashMap<Option<TrackId>, usize> = std::collections::HashMap::new();
+    for (k, &i) in order.iter().enumerate() {
+        place[i] = k + 1;
+        let n = seen.entry(starts[i].1).or_default();
+        *n += 1;
+        track_place[i] = *n;
+    }
+    (place, track_place)
+}
+
+/// Where a file named by `pattern` goes, and its secondary format's file when the spec asks
+/// for one, each kept apart from the files already planned.
+fn paths(pattern: &str, names: &Names, whole: &Whole, dir: &Path, used: &mut std::collections::HashSet<PathBuf>) -> (PathBuf, Option<PathBuf>) {
+    let spec = whole.spec;
+    let path = free(dir, &crate::wildcard::expand(pattern, names, whole), spec.format.extension(), used, spec.keep_existing);
+    let second = spec.secondary.map(|sec| {
+        let other = Whole { format: sec.format, ..*whole };
+        free(dir, &crate::wildcard::expand(pattern, names, &other), sec.format.extension(), used, spec.keep_existing)
+    });
+    (path, second)
 }
 
 /// A file for each of the spec's items, named after its take, heard through its track and the
 /// master, or with a raw `stem_sound` alone, as REAPER's "selected media items" and "selected
 /// media items via master".
-fn plan_items(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp, rate: u32) -> Result<Vec<Job>, String> {
+fn plan_items(project: &Project, spec: &RenderSpec, base: &Path, cx: &Context, rate: u32) -> Result<Vec<Job>, String> {
     if spec.items.is_empty() {
         return Err("select an item to render".into());
     }
     let (dir, pattern) = split_base(base);
-    let whole = Whole { project, spec, stamp, rate, count: spec.items.len() };
     let mut found = Vec::new();
     for &id in &spec.items {
         let (k, track, n, item) = project.tracks.iter().enumerate().find_map(|(k, t)| t.items.iter().position(|i| i.id == id).map(|n| (k, t, n, &t.items[n]))).ok_or_else(|| format!("no item {}", id.0))?;
         if item.length <= 0.0 {
             return Err(format!("item {} is empty", id.0));
         }
-        found.push((k, track, n, item));
+        let take = item.take().map(|t| t.name.as_str()).filter(|n| !n.trim().is_empty()).unwrap_or(&track.name);
+        found.push((k, track, n, item, take));
     }
-    let mut order: Vec<usize> = (0..found.len()).collect();
-    order.sort_by(|&a, &b| found[a].3.position.total_cmp(&found[b].3.position).then(a.cmp(&b)));
-    let mut place = vec![0; found.len()];
-    for (k, &i) in order.iter().enumerate() {
-        place[i] = k + 1;
-    }
+    let starts: Vec<(f64, Option<TrackId>)> = found.iter().map(|f| (f.3.position, Some(f.1.id))).collect();
+    let (place, track_place) = orders(&starts);
     let sound = if spec.stem_sound == StemSound::Raw { StemSound::Raw } else { StemSound::ThroughMaster };
+    let whole = Whole { project, spec, stamp: &cx.stamp, rate, count: spec.items.len(), file: cx.file, selected: cx.selected, play_rate: cx.play_rate, format: spec.format };
     let mut used = std::collections::HashSet::new();
     let mut jobs = Vec::new();
-    for (j, (k, track, n, item)) in found.into_iter().enumerate() {
-        let take = item.take().map(|t| t.name.as_str()).filter(|n| !n.trim().is_empty()).unwrap_or(&track.name);
-        let names = Names { track: Some((track, k + 1)), stem: false, stems_file: false, region: None, item: Some((take, n + 1, &item.notes)), start: item.position, end: item.end() };
-        let name = expand(&pattern, &names, j + 1, place[j], &whole);
-        let path = free(&dir, &name, spec.format.extension(), &mut used, spec.keep_existing);
-        jobs.push(Job { path, start: item.position, end: item.end(), solo: Some(track.id), item: Some(item.id), sound, tracks: Vec::new() });
+    for (j, &(k, track, n, item, take)) in found.iter().enumerate() {
+        let name_number = found.iter().filter(|f| f.4 == take && (f.3.position, f.0, f.2) <= (item.position, k, n)).count();
+        let names = Names {
+            track: Some((track, k + 1)),
+            item: Some((item, take, n + 1)),
+            start: item.position,
+            end: item.end(),
+            index: j + 1,
+            order: place[j],
+            track_order: track_place[j],
+            name_number: Some(name_number),
+            channels: if spec.mono { 1 } else { 2 },
+            ..Default::default()
+        };
+        let (path, second) = paths(&pattern, &names, &whole, &dir, &mut used);
+        jobs.push(Job { path, second, start: item.position, end: item.end(), solo: Some(track.id), item: Some(item.id), sound, tracks: Vec::new(), channels: None });
     }
     Ok(jobs)
 }
@@ -946,6 +900,8 @@ fn plan_items(project: &Project, spec: &RenderSpec, base: &Path, stamp: &Stamp, 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
     pub path: PathBuf,
+    /// The same sound in the spec's secondary format, written beside it.
+    pub second: Option<PathBuf>,
     pub start: f64,
     pub end: f64,
     /// The track soloed for a stem, or none for the mix.
@@ -956,6 +912,8 @@ pub struct Job {
     pub sound: StemSound,
     /// Stems written together into this one multichannel file, in channel order.
     pub tracks: Vec<TrackId>,
+    /// The channels its region render matrix cell forces it to, rather than the spec's.
+    pub channels: Option<u16>,
 }
 
 impl Job {
@@ -1044,12 +1002,6 @@ pub fn soloed(project: &Project, solo: Option<TrackId>) -> Project {
 }
 
 
-/// A name with the characters file systems refuse taken out.
-fn clean(name: &str) -> String {
-    let s: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect();
-    s.trim().trim_end_matches('.').to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1063,7 +1015,7 @@ mod tests {
             t.items.push(crate::Item::audio("a.wav", 0.0, 8.0));
             p.tracks.push(t);
         }
-        p.regions = vec![Region { name: "Verse".into(), start: 0.0, end: 4.0, color: p.tracks[0].color, render: Vec::new() }, Region { name: String::new(), start: 4.0, end: 8.0, color: p.tracks[0].color, render: Vec::new() }];
+        p.regions = vec![Region { name: "Verse".into(), start: 0.0, end: 4.0, color: p.tracks[0].color, render: Vec::new(), render_channels: Vec::new() }, Region { name: String::new(), start: 4.0, end: 8.0, color: p.tracks[0].color, render: Vec::new(), render_channels: Vec::new() }];
         p
     }
 
@@ -1105,7 +1057,7 @@ mod tests {
         let names: Vec<String> = jobs.iter().map(|j| j.path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names[0], "Tune 2026-12-04 1-Verse (Master) 1.wav");
         assert_eq!(names[1], "Tune 2026-12-04 1-Verse (Drums) 2.wav");
-        assert_eq!(names[3], "Tune 2026-12-04 2-Region 2 (Drums) 4.wav");
+        assert_eq!(names[3], "Tune 2026-12-04 2-2 (Drums) 4.wav");
     }
 
     #[test]
@@ -1117,7 +1069,7 @@ mod tests {
         let spec = RenderSpec { matrix: true, stems: vec![p.tracks[0].id], ..Default::default() };
         let jobs = plan(&p, &spec, Path::new("out/$region_$track.wav"), &Stamp::default()).unwrap();
         let got: Vec<(String, f64, Option<TrackId>)> = jobs.iter().map(|j| (j.path.file_name().unwrap().to_string_lossy().into_owned(), j.start, j.solo)).collect();
-        assert_eq!(got, [("Verse_Master.wav".to_string(), 0.0, None), ("Verse_Vox_Lead.wav".to_string(), 0.0, Some(p.tracks[1].id)), ("Region 2_Drums.wav".to_string(), 4.0, Some(p.tracks[0].id))]);
+        assert_eq!(got, [("Verse_Master.wav".to_string(), 0.0, None), ("Verse_Vox_Lead.wav".to_string(), 0.0, Some(p.tracks[1].id)), ("2_Drums.wav".to_string(), 4.0, Some(p.tracks[0].id))]);
         p.regions.iter_mut().for_each(|r| r.render.clear());
         assert!(plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).is_err(), "nothing ticked renders nothing");
     }
@@ -1138,7 +1090,7 @@ mod tests {
         assert_eq!(name(&p, &mix, "$dayname $time.wav"), "Sunday 09-05-07.wav");
         let regions = RenderSpec { bounds: Bounds::Regions, ..Default::default() };
         assert_eq!(name(&p, &regions, "$regionnumber[001]_$regionname.wav"), "001_Verse.wav");
-        assert_eq!(name(&p, &regions, "sub/$timesignum-$timesigdenom $startseconds.wav"), "sub/4-4 0.000 - Verse.wav", "a slash makes a folder and the region is added when unplaced");
+        assert_eq!(name(&p, &regions, "sub/$timesignum-$timesigdenom $startseconds.wav"), "sub/4-4 0 - Verse.wav", "a slash makes a folder and the region is added when unplaced");
     }
 
     #[test]

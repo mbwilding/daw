@@ -180,6 +180,7 @@ mod op {
     /// Answers once every call before it is done, so nudges reach the next block.
     pub const SETTLE: u8 = 15;
     pub const DEACTIVATE: u8 = 16;
+    pub const NOTE_NAMES: u8 = 17;
 }
 
 // Shared memory and the wake signal.
@@ -533,6 +534,22 @@ fn read_params(b: &[u8]) -> Result<Vec<ParamInfo>> {
     (0..n).map(|_| Ok(ParamInfo { id: r.u32()?, name: r.str()?, min: r.f64()?, max: r.f64()?, default: r.f64()?, steps: r.u32()?, hidden: r.bool()? })).collect()
 }
 
+/// Note names as the pipe carries them: a count, then each one's channel (16 for every
+/// channel), number and name.
+fn write_names(mut w: W, names: &[daw_core::notenames::NoteName]) -> W {
+    w = w.u32(names.len() as u32);
+    for n in names {
+        w = w.u8(n.channel.unwrap_or(16)).u8(n.number).str(&n.name);
+    }
+    w
+}
+
+fn read_names(b: &[u8]) -> Result<Vec<daw_core::notenames::NoteName>> {
+    let mut r = R(b);
+    let n = r.u32()?;
+    (0..n).map(|_| Ok(daw_core::notenames::NoteName::note(Some(r.u8()?).filter(|c| *c < 16), r.u8()?, r.str()?))).collect()
+}
+
 fn write_parts(mut w: W, parts: &[(String, Vec<u8>)]) -> W {
     w = w.u32(parts.len() as u32);
     for (k, b) in parts {
@@ -572,6 +589,10 @@ impl Driver for Remote {
         let b = self.call(W::new(op::TEXT).u32(id).f64(value)).ok()?;
         let mut r = R(&b);
         if r.bool().ok()? { r.str().ok() } else { None }
+    }
+
+    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+        self.call(W::new(op::NOTE_NAMES)).and_then(|b| read_names(&b)).unwrap_or_default()
     }
 
     fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>> {
@@ -627,7 +648,7 @@ impl Driver for Remote {
             let mut r = R(&b);
             let n = r.u32()?;
             let edits = (0..n).map(|_| Ok((r.u32()?, r.f64()?, r.f64()?))).collect::<Result<_>>()?;
-            Ok((Idle { edits, dirty: r.bool()?, rescan: r.bool()? }, r.bool()?))
+            Ok((Idle { edits, dirty: r.bool()?, rescan: r.bool()?, names: r.bool()? }, r.bool()?))
         };
         let (idle, open) = read().unwrap_or_default();
         self.window_open = open;
@@ -897,6 +918,7 @@ impl Host {
                     None => w.bool(false),
                 }
             }
+            op::NOTE_NAMES => write_names(w, &self.driver()?.note_names()),
             op::SAVE => write_parts(w, &self.driver()?.save()?),
             op::LOAD => {
                 let parts = read_parts(&mut r)?;
@@ -920,7 +942,7 @@ impl Host {
                 for (id, show, audio) in idle.edits {
                     w = w.u32(id).f64(show).f64(audio);
                 }
-                w.bool(idle.dirty).bool(idle.rescan).bool(self.window.is_some())
+                w.bool(idle.dirty).bool(idle.rescan).bool(idle.names).bool(self.window.is_some())
             }
             op::HAS_EDITOR => w.bool(self.driver()?.editor().is_some()),
             op::OPEN_EDITOR => {

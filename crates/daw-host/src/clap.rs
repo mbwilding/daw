@@ -14,6 +14,7 @@ use clap_sys::ext::configurable_audio_ports::*;
 use clap_sys::ext::gui::*;
 use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
+use clap_sys::ext::note_name::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::posix_fd_support::*;
@@ -117,6 +118,7 @@ struct Requests {
     flush: AtomicBool,
     rescan: AtomicBool,
     dirty: AtomicBool,
+    names: AtomicBool,
     resize: AtomicU64,
     /// The plugin, once created, for the timers and file descriptors it asks us to watch.
     plugin: AtomicUsize,
@@ -157,6 +159,8 @@ unsafe extern "C" fn get_extension(_: *const clap_host, id: *const c_char) -> *c
         &AUDIO_PORTS as *const _ as _
     } else if id == CLAP_EXT_TIMER_SUPPORT {
         &TIMERS as *const _ as _
+    } else if id == CLAP_EXT_NOTE_NAME {
+        &NOTE_NAME as *const _ as _
     } else if cfg!(unix) && id == CLAP_EXT_POSIX_FD_SUPPORT {
         &FDS as *const _ as _
     } else {
@@ -206,6 +210,13 @@ unsafe extern "C" fn mark_dirty(h: *const clap_host) {
     }
 }
 static STATE: clap_host_state = clap_host_state { mark_dirty: Some(mark_dirty) };
+
+unsafe extern "C" fn names_changed(h: *const clap_host) {
+    if let Some(r) = requests(h) {
+        r.names.store(true, Ordering::Release);
+    }
+}
+static NOTE_NAME: clap_host_note_name = clap_host_note_name { changed: Some(names_changed) };
 
 unsafe extern "C" fn latency_changed(_: *const clap_host) {}
 static LATENCY: clap_host_latency = clap_host_latency { changed: Some(latency_changed) };
@@ -552,6 +563,29 @@ impl crate::Driver for Driver {
         unsafe { f(self.inst.plugin, id, value, buf.as_mut_ptr(), buf.len() as u32) }.then(|| field(&buf))
     }
 
+    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+        let plugin = self.inst.plugin;
+        let ext: *const clap_plugin_note_name = unsafe { Instance::ext(plugin, CLAP_EXT_NOTE_NAME) };
+        let Some((count, get)) = (unsafe { ext.as_ref() }).and_then(|e| Some((e.count?, e.get?))) else { return Vec::new() };
+        (0..unsafe { count(plugin) })
+            .filter_map(|i| {
+                let mut n: clap_note_name = unsafe { std::mem::zeroed() };
+                if !unsafe { get(plugin, i, &mut n) } || n.port > 0 {
+                    return None;
+                }
+                let name = field(&n.name);
+                let channel = u8::try_from(n.channel).ok().filter(|c| *c < 16);
+                let keys = match u8::try_from(n.key) {
+                    Ok(k) if k < 128 => k..=k,
+                    Ok(_) => return None,
+                    Err(_) => 0..=127,
+                };
+                (!name.is_empty()).then(|| keys.map(move |k| daw_core::notenames::NoteName::note(channel, k, name.clone())).collect::<Vec<_>>())
+            })
+            .flatten()
+            .collect()
+    }
+
     fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>> {
         let Some(save) = (unsafe { self.inst.state.as_ref() }).and_then(|s| s.save) else { return Ok(Vec::new()) };
         let mut bytes = Vec::new();
@@ -598,7 +632,7 @@ impl crate::Driver for Driver {
         {
             unsafe { f(self.inst.plugin) };
         }
-        let mut idle = Idle { dirty: r.dirty.swap(false, Ordering::AcqRel), rescan: r.rescan.swap(false, Ordering::AcqRel), ..Idle::default() };
+        let mut idle = Idle { dirty: r.dirty.swap(false, Ordering::AcqRel), rescan: r.rescan.swap(false, Ordering::AcqRel), names: r.names.swap(false, Ordering::AcqRel), ..Idle::default() };
         if r.flush.swap(false, Ordering::AcqRel) && !self.inst.active.load(Ordering::Acquire) {
             idle.edits = self.flush(&[]).into_iter().map(|(id, v)| (id, v, v)).collect();
         }

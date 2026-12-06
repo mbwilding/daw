@@ -149,8 +149,10 @@ impl State {
         let mut tracks: Vec<TrackId> = targets.iter().map(|t| t.track).collect();
         tracks.extend(&midi);
         let audio = !targets.is_empty();
+        let lane = self.project.rate_lane().cloned();
+        let speed = (lane.is_some() || (self.play_rate - 1.0).abs() > 1e-4).then(|| daw_engine::Speed { rate: self.play_rate as f64, lane });
         let engine = self.engine.as_mut().expect("checked above");
-        if audio && let Err(e) = engine.record(RecordPlan { targets, from: frames(from), looping: looping.map(|(a, b)| (frames(a), frames(b))) }) {
+        if audio && let Err(e) = engine.record(RecordPlan { targets, from: frames(from), looping: looping.map(|(a, b)| (frames(a), frames(b))), speed }) {
             self.notice = Some(format!("Could not record: {e}"));
             return;
         }
@@ -263,6 +265,11 @@ impl State {
                 self.media.request(f);
             }
             let mut item = Item::audio(&r.files[0], r.position as f64 / rate, r.length as f64 / rate);
+            if r.real != r.length && r.real > 0 {
+                item.rate = r.real as f64 / r.length as f64;
+                item.preserve_pitch = self.project.preserve_pitch;
+                item.stretch = r.warp.iter().map(|&(at, frame)| daw_core::StretchMarker::new(at as f64 / rate, frame as f64 / rate)).collect();
+            }
             item.takes = r.files.iter().map(Take::audio).collect();
             item.active_take = item.takes.len() - 1;
             if let Some(e) = self.punched(item, rec).and_then(|i| self.layered(r.track, i)) {
@@ -393,7 +400,24 @@ mod tests {
     }
 
     fn take(path: &str, position: i64, length: i64, track: TrackId, files: usize) -> Recording {
-        Recording { track, files: (0..files).map(|k| PathBuf::from(format!("{path}{k}.wav"))).collect(), position, length }
+        Recording { track, files: (0..files).map(|k| PathBuf::from(format!("{path}{k}.wav"))).collect(), position, length, real: length, warp: Vec::new() }
+    }
+
+    #[test]
+    fn a_take_recorded_at_a_rate_plays_back_lined_up_with_the_timeline() {
+        let (mut s, id) = one_track();
+        s.project.preserve_pitch = false;
+        let fast = Recording { real: 500, ..take("fast", 1000, 1000, id, 1) };
+        s.place_recordings(vec![fast], 1000.0, rec(None));
+        let item = &s.project.track(id).unwrap().items[0];
+        assert_eq!((item.position, item.length), (1.0, 1.0), "it covers the timeline the transport passed");
+        assert_eq!((item.rate, item.preserve_pitch), (0.5, false), "half a second of sound plays across it, at the pitch it was sung");
+        assert!(item.stretch.is_empty());
+        let laned = Recording { real: 1500, warp: vec![(0, 0), (500, 500), (1000, 1500)], ..take("lane", 3000, 1000, id, 1) };
+        s.place_recordings(vec![laned], 1000.0, rec(None));
+        let item = s.project.track(id).unwrap().items.iter().find(|i| i.position == 3.0).unwrap();
+        let warp = daw_core::stretch::Warp::new(&item.stretch, item.rate, 0.0, item.preserve_pitch);
+        assert!((warp.source_at(0.5) - 0.5).abs() < 1e-9 && (warp.source_at(1.0) - 1.5).abs() < 1e-9, "stretch markers follow the lane");
     }
 
     #[test]

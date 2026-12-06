@@ -4,6 +4,7 @@ use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::configurable_audio_ports::*;
 use clap_sys::ext::latency::*;
+use clap_sys::ext::note_name::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::state::*;
@@ -51,6 +52,7 @@ struct Plugin {
     late: bool,
     lag: AtomicU32,
     line: std::cell::UnsafeCell<(Vec<f32>, usize)>,
+    host: *const clap_host,
 }
 
 // SAFETY: the delay line is only touched on the audio thread, or while the plugin is inactive.
@@ -131,10 +133,17 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let pr = unsafe { &*pr };
     let mut midi = [(0u32, [0u8; 3]); 64];
     let mut count = 0;
+    let mode = s.get(MODE);
     for m in apply(s, pr.in_events) {
         if count < midi.len() {
             midi[count] = m;
             count += 1;
+        }
+    }
+    if s.get(MODE) != mode {
+        let host = this(p).host;
+        if let Some(ask) = unsafe { (*host).request_callback } {
+            unsafe { ask(host) };
         }
     }
     let g = s.factor();
@@ -241,7 +250,23 @@ unsafe extern "C" fn text_to_value(_: *const clap_plugin, _: clap_id, text: *con
     }
 }
 unsafe extern "C" fn flush(p: *const clap_plugin, inp: *const clap_input_events, _: *const clap_output_events) {
+    let mode = this(p).settings.get(MODE);
     apply(&this(p).settings, inp).for_each(drop);
+    names_follow(p, mode);
+}
+
+/// Tell the host the note names changed when Mode did, which renames the kick. Main thread only.
+fn names_follow(p: *const clap_plugin, mode: f64) {
+    let me = this(p);
+    if me.settings.get(MODE) == mode {
+        return;
+    }
+    unsafe {
+        let ext = (*me.host).get_extension.map_or(std::ptr::null(), |g| g(me.host, CLAP_EXT_NOTE_NAME.as_ptr())) as *const clap_host_note_name;
+        if let Some(changed) = ext.as_ref().and_then(|e| e.changed) {
+            changed(me.host);
+        }
+    }
 }
 static PARAMS: clap_plugin_params = clap_plugin_params { count: Some(params_count), get_info: Some(param_info), get_value: Some(param_value), value_to_text: Some(value_to_text), text_to_value: Some(text_to_value), flush: Some(flush) };
 
@@ -259,7 +284,10 @@ unsafe extern "C" fn load(p: *const clap_plugin, s: *const clap_istream) -> bool
         }
         bytes.extend_from_slice(&buf[..n as usize]);
     }
-    this(p).settings.load(&String::from_utf8_lossy(&bytes))
+    let mode = this(p).settings.get(MODE);
+    let ok = this(p).settings.load(&String::from_utf8_lossy(&bytes));
+    names_follow(p, mode);
+    ok
 }
 static STATE: clap_plugin_state = clap_plugin_state { save: Some(save), load: Some(load) };
 
@@ -315,6 +343,27 @@ unsafe extern "C" fn note_port_get(_: *const clap_plugin, index: u32, is_input: 
 }
 static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports { count: Some(note_ports_count), get: Some(note_port_get) };
 
+/// The names it gives its notes, as [`crate::key_name`] says, and as CLAP lets a name cover
+/// every key, "Any" for each on channel 16.
+fn note_names(mode: f64) -> [(i16, i16, String); 4] {
+    let name = |key| crate::key_name(mode, Some(9), key).unwrap_or_default();
+    [(-1, 36, name(36)), (-1, 38, name(38)), (9, 42, name(42)), (15, -1, "Any".into())]
+}
+unsafe extern "C" fn note_name_count(_: *const clap_plugin) -> u32 {
+    4
+}
+unsafe extern "C" fn note_name_get(p: *const clap_plugin, index: u32, out: *mut clap_note_name) -> bool {
+    let Some((channel, key, name)) = note_names(this(p).settings.get(MODE)).into_iter().nth(index as usize) else { return false };
+    let out = unsafe { &mut *out };
+    out.name = [0; _];
+    for (d, &b) in out.name.iter_mut().zip(name.as_bytes()) {
+        *d = b as c_char;
+    }
+    (out.port, out.key, out.channel) = (-1, key, channel);
+    true
+}
+static NOTE_NAME: clap_plugin_note_name = clap_plugin_note_name { count: Some(note_name_count), get: Some(note_name_get) };
+
 unsafe extern "C" fn latency_get(p: *const clap_plugin) -> u32 {
     this(p).lag.load(Ordering::Relaxed)
 }
@@ -332,13 +381,18 @@ unsafe extern "C" fn extension(p: *const clap_plugin, id: *const c_char) -> *con
         &PORTS as *const _ as _
     } else if id == CLAP_EXT_NOTE_PORTS {
         &NOTE_PORTS as *const _ as _
+    } else if id == CLAP_EXT_NOTE_NAME {
+        &NOTE_NAME as *const _ as _
     } else if id == CLAP_EXT_LATENCY && this(p).late {
         &LATENCY as *const _ as _
     } else {
         std::ptr::null()
     }
 }
-unsafe extern "C" fn on_main_thread(_: *const clap_plugin) {}
+/// Mode changed while processing: say so to the host from the main thread.
+unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
+    names_follow(p, f64::NAN);
+}
 
 unsafe extern "C" fn count(_: *const clap_plugin_factory) -> u32 {
     3
@@ -351,7 +405,7 @@ unsafe extern "C" fn descriptor(_: *const clap_plugin_factory, i: u32) -> *const
         _ => std::ptr::null(),
     }
 }
-unsafe extern "C" fn create(_: *const clap_plugin_factory, _: *const clap_host, id: *const c_char) -> *const clap_plugin {
+unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_host, id: *const c_char) -> *const clap_plugin {
     let id = unsafe { CStr::from_ptr(id) };
     let Some(desc) = [&DESCRIPTOR, &STEREO, &LATE].into_iter().find(|d| unsafe { CStr::from_ptr(d.id) } == id) else { return std::ptr::null() };
     let p = Box::into_raw(Box::new(Plugin {
@@ -360,6 +414,7 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, _: *const clap_host, 
         late: std::ptr::eq(desc, &LATE),
         lag: AtomicU32::new(0),
         line: std::cell::UnsafeCell::new((Vec::new(), 0)),
+        host,
         raw: clap_plugin {
             desc,
             plugin_data: std::ptr::null_mut(),

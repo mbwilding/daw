@@ -14,7 +14,7 @@ pub mod impulses;
 pub mod models;
 
 pub use clip::{Clip, PAGE, Page, Pinned};
-pub use decode::{Progress, STREAM_ABOVE_SECS, decode, load, load_with, prune_cache, resample_stereo};
+pub use decode::{Progress, STREAM_ABOVE_SECS, decode, load, load_with, prune_cache, resample_stereo, resample_stereo_with};
 pub use peaks::{Column, Peaks, PeaksBuilder};
 pub use pool::{Pool, Status, Wake};
 pub use transients::transients;
