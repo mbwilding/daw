@@ -125,7 +125,9 @@ fn exact(e: El) -> El {
 }
 
 fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx, ruler: bool) -> bool {
-    let handled = s.wheel(e.x, crate::app::Wheel::of(e.dx, e.dy, e.mods, e.precise, ruler), tx);
+    // Windows reports a precision touchpad as fractional wheel steps rather than points.
+    let trackpad = e.precise || (cfg!(windows) && !e.notch && !e.touch);
+    let handled = s.wheel(e.x, crate::app::Wheel::of(e.dx, e.dy, e.mods, trackpad, ruler), tx);
     if handled {
         tx.instant();
     }
