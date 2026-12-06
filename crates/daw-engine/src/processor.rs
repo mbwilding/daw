@@ -1,4 +1,4 @@
-use crate::graph::{Graph, MAX_BLOCK, MAX_TRACKS};
+use crate::graph::{Graph, MAX_BLOCK};
 use daw_core::SendMode;
 use crate::midi_out::OutMidi;
 use crate::record::{Anchor, MAX_INPUTS};
@@ -100,17 +100,69 @@ pub struct Feed {
 
 impl Default for Feed {
     fn default() -> Self {
-        Self { generation: 0, pos: 0, playing: false, tracks: vec![[0.0; 2]; MAX_TRACKS], master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, previewing: false, misses: 0, pre: vec![[0.0; 2]; MAX_TRACKS], power: vec![[0.0; 4]; MAX_TRACKS], frames: 0 }
+        Self { generation: 0, pos: 0, playing: false, tracks: Vec::new(), master: [0.0; 2], master_wide: [0.0; MASTER_CHANNELS], master_channels: 2, load: 0.0, previewing: false, misses: 0, pre: Vec::new(), power: Vec::new(), frames: 0 }
     }
 }
 
 impl Feed {
+    /// A feed with room for `tracks` tracks' levels.
+    pub(crate) fn with_room(tracks: usize) -> Self {
+        let mut feed = Self::default();
+        Levels::new(tracks).swap(&mut feed);
+        feed
+    }
+
     /// Track `i`'s mean squares since the UI last read, after its fader or before it.
     pub fn mean_square(&self, i: usize, pre_fader: bool) -> [f32; 2] {
         let Some(p) = self.power.get(i) else { return [0.0; 2] };
         let k = if pre_fader { 2 } else { 0 };
         let n = self.frames.max(1) as f32;
         [p[k] / n, p[k + 1] / n]
+    }
+}
+
+/// Each track's levels by slot, as [`Feed`] carries them: peaks after the fader and before
+/// it, and sums of squares.
+#[derive(Clone, Debug, Default)]
+pub struct Levels {
+    pub tracks: Vec<[f32; 2]>,
+    pub pre: Vec<[f32; 2]>,
+    pub power: Vec<[f32; 4]>,
+}
+
+impl Levels {
+    pub fn new(n: usize) -> Self {
+        Self { tracks: vec![[0.0; 2]; n], pre: vec![[0.0; 2]; n], power: vec![[0.0; 4]; n] }
+    }
+
+    pub fn len(&self) -> usize {
+        self.tracks.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.tracks.fill([0.0; 2]);
+        self.pre.fill([0.0; 2]);
+        self.power.fill([0.0; 4]);
+    }
+
+    /// Trade storage with `feed`, without allocating.
+    fn swap(&mut self, feed: &mut Feed) {
+        std::mem::swap(&mut self.tracks, &mut feed.tracks);
+        std::mem::swap(&mut self.pre, &mut feed.pre);
+        std::mem::swap(&mut self.power, &mut feed.power);
+    }
+
+    /// Take slot `from` of `old` into slot `to`.
+    fn carry(&mut self, to: usize, old: &Levels, from: usize) {
+        if let (Some(t), Some(&f)) = (self.tracks.get_mut(to), old.tracks.get(from)) {
+            *t = f;
+            self.pre[to] = old.pre[from];
+            self.power[to] = old.power[from];
+        }
     }
 }
 
@@ -769,9 +821,10 @@ pub(crate) struct Ports {
     pub midi_out: rtrb::Producer<OutMidi>,
 }
 
-/// Offline only: tracks whose output is kept, and what each has sent so far.
+/// Offline only: tracks whose output is kept, by id with their place in the order asked for,
+/// and what each has sent so far.
 struct Capture {
-    tracks: Vec<daw_core::TrackId>,
+    tracks: Vec<(daw_core::TrackId, usize)>,
     outs: Vec<Vec<f32>>,
 }
 
@@ -796,9 +849,6 @@ pub struct Processor {
     /// A beat landed on by a seek while playing, which stays silent so scrubbing doesn't click.
     quiet_beat: Option<i64>,
     mix: [f32; MAX_BLOCK * 2],
-    peaks: Vec<[f32; 2]>,
-    pre_peaks: Vec<[f32; 2]>,
-    power: Vec<[f32; 4]>,
     power_frames: u32,
     master_peak: [f32; 2],
     /// The master's peak on every channel it carries.
@@ -868,9 +918,6 @@ impl Processor {
             click: Click { at: usize::MAX, voice: 1, sample_rate },
             quiet_beat: None,
             mix: [0.0; MAX_BLOCK * 2],
-            peaks: vec![[0.0; 2]; MAX_TRACKS],
-            pre_peaks: vec![[0.0; 2]; MAX_TRACKS],
-            power: vec![[0.0; 4]; MAX_TRACKS],
             power_frames: 0,
             master_peak: [0.0; 2],
             master_wide: [0.0; MASTER_CHANNELS],
@@ -909,6 +956,8 @@ impl Processor {
     /// offline rendering: keeping it allocates.
     pub fn capture(&mut self, tracks: Vec<daw_core::TrackId>) {
         let n = tracks.len();
+        let mut tracks: Vec<_> = tracks.into_iter().enumerate().map(|(k, t)| (t, k)).collect();
+        tracks.sort_unstable();
         self.capture = Some(Box::new(Capture { tracks, outs: vec![Vec::new(); n] }));
     }
 
@@ -1077,15 +1126,12 @@ impl Processor {
         self.input_backlog(frames);
         self.live_midi();
         if self.feed.consumed() {
-            let count = self.graph.buffers.len();
-            self.peaks[..count].iter_mut().for_each(|p| *p = [0.0; 2]);
-            self.pre_peaks[..count].iter_mut().for_each(|p| *p = [0.0; 2]);
-            self.power[..count].iter_mut().for_each(|p| *p = [0.0; 4]);
+            self.graph.meters.clear();
             self.power_frames = 0;
             self.master_peak = [0.0; 2];
             self.master_wide = [0.0; MASTER_CHANNELS];
         } else if self.power_frames > POWER_SPAN {
-            self.power.iter_mut().flatten().for_each(|p| *p *= 0.5);
+            self.graph.meters.power.iter_mut().flatten().for_each(|p| *p *= 0.5);
             self.power_frames /= 2;
         }
         let pairs = (channels / 2).clamp(1, crate::graph::OUT_PAIRS);
@@ -1208,10 +1254,15 @@ impl Processor {
             }
             match self.commands.pop() {
                 Ok(Command::Graph(mut graph)) => {
-                    for node in graph.nodes.iter_mut() {
-                        let Some(old) = node.prev.and_then(|k| self.graph.nodes.get_mut(k)).filter(|o| o.track == node.track) else { continue };
+                    let (new, was) = (&mut *graph, &mut *self.graph);
+                    for node in new.nodes.iter_mut() {
+                        let Some(old) = node.prev.and_then(|k| was.nodes.get_mut(k)).filter(|o| o.track == node.track) else { continue };
                         crate::graph::adopt_chain((&mut node.fx, &mut node.over), (&mut old.fx, &mut old.over));
                         crate::stretch::adopt(&mut node.items, &mut old.items);
+                        new.meters.carry(node.slot, &was.meters, old.slot);
+                    }
+                    if new.room.is_empty() {
+                        std::mem::swap(&mut new.room, &mut was.room);
                     }
                     crate::graph::adopt_chain((&mut graph.master_fx, &mut graph.master_over), (&mut self.graph.master_fx, &mut self.graph.master_over));
                     graph.adopt_plugins(&mut self.graph);
@@ -1457,17 +1508,17 @@ impl Processor {
                 for e in g.extra[slot].iter_mut() {
                     through(&mut e[..n * 2], &g0, &g1);
                 }
-                let held = &mut self.peaks[slot];
+                let held = &mut g.meters.tracks[slot];
                 *held = [held[0].max(m.post[0]), held[1].max(m.post[1])];
-                let pre = &mut self.pre_peaks[slot];
+                let pre = &mut g.meters.pre[slot];
                 *pre = [pre[0].max(m.pre[0]), pre[1].max(m.pre[1])];
-                for (sum, add) in self.power[slot].iter_mut().zip(m.power) {
+                for (sum, add) in g.meters.power[slot].iter_mut().zip(m.power) {
                     *sum += add;
                 }
                 if let Some(c) = self.capture.as_mut()
-                    && let Some(at) = c.tracks.iter().position(|t| *t == g.nodes[k].track)
+                    && let Ok(at) = c.tracks.binary_search_by_key(&g.nodes[k].track, |t| t.0)
                 {
-                    c.outs[at].extend_from_slice(&g.buffers[slot][..n * 2]);
+                    c.outs[c.tracks[at].1].extend_from_slice(&g.buffers[slot][..n * 2]);
                 }
                 let node = &mut g.nodes[k];
                 send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PostFader, n, (t0, t1));
@@ -1614,9 +1665,16 @@ impl Processor {
     }
 
     fn publish(&mut self) {
-        let count = self.graph.buffers.len();
-        let active = self.playing || self.preview.is_some() || self.master_peak.iter().any(|&p| p > 1e-5) || self.peaks[..count].iter().chain(&self.pre_peaks[..count]).any(|p| p[0] > 1e-5 || p[1] > 1e-5);
+        let levels = &self.graph.meters;
+        let active = self.playing || self.preview.is_some() || self.master_peak.iter().any(|&p| p > 1e-5) || levels.tracks.iter().chain(&levels.pre).any(|p| p[0] > 1e-5 || p[1] > 1e-5);
         let feed = self.feed.input_buffer_mut();
+        if feed.tracks.len() < levels.len()
+            && let Some(room) = self.graph.room.iter_mut().find(|r| r.len() >= levels.len())
+        {
+            room.swap(feed);
+        }
+        let levels = &self.graph.meters;
+        let count = levels.len().min(feed.tracks.len());
         feed.generation = self.graph.generation;
         feed.pos = match self.count_in {
             Some(clock) => clock - self.lead,
@@ -1624,9 +1682,9 @@ impl Processor {
             None => self.pos,
         };
         feed.playing = self.playing || self.count_in.is_some();
-        feed.tracks[..count].copy_from_slice(&self.peaks[..count]);
-        feed.pre[..count].copy_from_slice(&self.pre_peaks[..count]);
-        feed.power[..count].copy_from_slice(&self.power[..count]);
+        feed.tracks[..count].copy_from_slice(&levels.tracks[..count]);
+        feed.pre[..count].copy_from_slice(&levels.pre[..count]);
+        feed.power[..count].copy_from_slice(&levels.power[..count]);
         feed.frames = self.power_frames;
         feed.master = self.master_peak;
         feed.master_wide = self.master_wide;

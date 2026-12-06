@@ -7,7 +7,6 @@ use daw_media::Clip;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const MAX_TRACKS: usize = 1024;
 pub const MAX_BLOCK: usize = 256;
 
 pub type Buffer = [f32; MAX_BLOCK * 2];
@@ -403,7 +402,7 @@ impl Mix {
     pub fn new(project: &Project, before: &Project, generation: u64, rate: f32, staged: &Staged) -> Mix {
         let routing = project.routing();
         let (audible, feeding, leads) = hearing(project, &routing);
-        let nodes = project.tracks[..project.tracks.len().min(MAX_TRACKS)]
+        let nodes = project.tracks
             .iter()
             .zip(&before.tracks)
             .zip(audible.into_iter().zip(feeding).zip(leads))
@@ -413,7 +412,7 @@ impl Mix {
                 gain: vca_stage(t.stage(project.pan_law), &leads, &project.tracks, &project.groups, i).gains(),
                 audible,
                 feeding,
-                vca: leads.iter().filter(|&&j| j < MAX_TRACKS).map(|&j| (project.tracks[j].volume_db, project.tracks[j].pan)).collect(),
+                vca: leads.iter().map(|&j| (project.tracks[j].volume_db, project.tracks[j].pan)).collect(),
                 stage: t.stage(project.pan_law),
                 sends: t.sends.iter().map(|s| SendMix { id: s.id, gain: s.gain(), level_db: s.level_db, pan: s.pan, polarity: s.polarity }).collect(),
                 hw: hw_outs(&t.output.pairs).map(|(_, g, _)| g).collect(),
@@ -1133,6 +1132,12 @@ pub struct Graph {
     pub midi_sends: bool,
     /// Each track's channel pairs past 1/2, by slot: none for a stereo track.
     pub extra: Vec<Box<[Buffer]>>,
+    /// Each track's levels since the UI last read them, by slot.
+    pub meters: crate::processor::Levels,
+    /// Room for every track's levels in the feed, one for each of its three buffers, when the
+    /// feed has had less: the audio thread trades each buffer for one as it meets it, and a
+    /// graph with none takes the one it replaces.
+    pub room: Vec<crate::processor::Levels>,
 }
 
 /// Sort nodes, given in an order where each comes after what it hears, into levels.
@@ -1240,7 +1245,7 @@ pub fn click_trim(wave: daw_core::Wave, freq: f64, sample_rate: f64) -> f32 {
 }
 
 pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn Fn(&Path) -> Option<Arc<Clip>>, plugins: &mut Plugins) -> Graph {
-    let count = project.tracks.len().min(MAX_TRACKS);
+    let count = project.tracks.len();
     let routing = project.routing();
     let (audible, feeding, leads) = hearing(project, &routing);
     let tempo = daw_core::TempoMap::new(project.tempo.clone());
@@ -1410,6 +1415,8 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
         master_cost,
         midi_sends,
         extra: pairs.iter().map(|&n| vec![[0.0; MAX_BLOCK * 2]; n - 1].into_boxed_slice()).collect(),
+        meters: crate::processor::Levels::new(count),
+        room: Vec::new(),
     }
 }
 

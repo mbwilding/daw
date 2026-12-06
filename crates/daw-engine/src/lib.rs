@@ -24,7 +24,7 @@ mod strip_tests;
 
 pub use analyser::{AnalyserSettings, Analysis, BANDS, average_spectrum, collisions, FLOOR_DB as SPECTRUM_FLOOR_DB, WATCH_BANDS, WATCH_HIGH, WATCH_LOW};
 pub use driver::{DeviceInfo, HostDevices, InputInfo, OutputDevice, devices};
-pub use graph::{MAX_BLOCK, MAX_TRACKS, OUT_PAIRS};
+pub use graph::{MAX_BLOCK, OUT_PAIRS};
 pub use processor::{FLOW_SLOTS, MASTER_CHANNELS, MAX_RATE, MIN_RATE};
 pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
@@ -110,6 +110,8 @@ pub struct Engine {
     short: Vec<usize>,
     /// The running graph has a play rate lane.
     lane: bool,
+    /// How many tracks' levels the feed has room for, once the graphs sent so far are in.
+    room: usize,
 }
 
 struct Built {
@@ -167,7 +169,9 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let shared = Shared::new();
     let (commands, rx) = rtrb::RingBuffer::new(256);
     let (gc_tx, garbage) = rtrb::RingBuffer::new(64);
-    let (feed_in, feed) = triple_buffer::triple_buffer(&Feed::default());
+    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None, &mut |_, _, _| None));
+    let room = graph.meters.len();
+    let (feed_in, feed) = triple_buffer::triple_buffer(&Feed::with_room(room));
     let (taps_tx, taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
     let (watch_tx, watch_taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
     let (other_tx, other_taps) = rtrb::RingBuffer::new(info.sample_rate as usize);
@@ -175,7 +179,6 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let ring = info.sample_rate as usize * record::MAX_INPUTS;
     let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
     let (mix_tx, mix_rx) = rtrb::RingBuffer::new(ring / 4);
-    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None, &mut |_, _, _| None));
     let places = graph::Places::of(&graph);
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
@@ -233,6 +236,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         spares: stretch::Spares::default(),
         short: Vec::new(),
         lane: false,
+        room,
     };
     Parts { engine, processor, taps, watch_taps, other_taps, analysis_in }
 }
@@ -453,6 +457,10 @@ impl Engine {
         self.short = self.spares.fill(&mut g, self.every_item_stretches());
         g.leave_behind(|key| self.renegotiate.contains_key(&key));
         self.places = graph::Places::of(&g);
+        if g.meters.len() > self.room {
+            self.room = g.meters.len();
+            g.room = (0..3).map(|_| processor::Levels::new(self.room)).collect();
+        }
         let staged = graph::Staged::of(&g, playable.tracks.len());
         self.built = Some(Built { project: playable.into_owned(), staged, found, metronome: self.metronome.clone() });
         self.send(Command::Graph(Box::new(g)));
