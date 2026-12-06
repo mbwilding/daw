@@ -156,6 +156,9 @@ pub struct Settings {
     /// How dynamic split was last set.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub dynamic_split: DynamicSplit,
+    /// What the transport's second clock shows under the bars and beats.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub clock: crate::timecode::TimeUnit,
 }
 
 /// What kind of sound transients are looked for in, which picks the detector.

@@ -829,6 +829,17 @@ impl Engine {
         (self.session.is_some() && at != i64::MIN).then_some(at)
     }
 
+    /// Take a block of input on an engine from [`Engine::offline`], as the input device would:
+    /// `start` is the timeline frame its first frame was played against while the transport
+    /// rolls. For tests that record without a device. Says whether a recording is taking it.
+    #[doc(hidden)]
+    pub fn offline_input(&mut self, data: &[f32], channels: usize, start: Option<i64>) -> bool {
+        if let Some(c) = self.capture.as_mut() {
+            c.input_at(data, channels, || start, || None);
+        }
+        self.shared.recording.load(Ordering::Acquire)
+    }
+
     /// Finished recordings, once, after `stop_recording`.
     pub fn recordings(&mut self) -> Option<Result<Vec<Recording>, String>> {
         let done = self.session.as_mut()?.finished()?;
@@ -1108,7 +1119,7 @@ mod tests {
         buf.chunks(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count()
     }
 
-    fn tone_project(secs: f64) -> (Project, Arc<Clip>) {
+    pub(super) fn tone_project(secs: f64) -> (Project, Arc<Clip>) {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut t = p.new_track();
         t.items.push(daw_core::Item::audio("tone.wav", 0.0, secs));
@@ -2144,7 +2155,7 @@ mod tests {
 #[cfg(test)]
 mod stream_tests {
     use super::*;
-    use super::tests::{peak, run};
+    use super::tests::{peak, run, tone_project};
 
     #[test]
     fn missing_pages_play_silence_and_count_as_misses() {
@@ -2273,6 +2284,61 @@ mod stream_tests {
         let out = run(&mut proc, 256);
         assert!(peak(&out) > 0.3, "{}", peak(&out));
         assert!(engine.input_peaks()[1] == 0.5);
+    }
+
+    /// How strong `hz` is in the left channel of `buf`.
+    fn strength(buf: &[f32], hz: f64) -> f64 {
+        let w = std::f64::consts::TAU * hz / 48_000.0;
+        let c = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0f64, 0.0f64);
+        for f in buf.chunks(2) {
+            let s = f[0] as f64 + c * s1 - s2;
+            (s2, s1) = (s1, s);
+        }
+        (s1 * s1 + s2 * s2 - c * s1 * s2).sqrt() / (buf.len() / 2) as f64
+    }
+
+    #[test]
+    fn monitored_input_is_heard_as_played_while_the_rest_plays_at_a_rate() {
+        for keep in [true, false] {
+            let (mut p, clip) = tone_project(10.0);
+            p.preserve_pitch = keep;
+            let mut t = p.new_track();
+            t.armed = true;
+            t.monitor = true;
+            t.input = daw_core::Input { channel: 0, stereo: false };
+            p.tracks.push(t);
+            let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+            engine.sync(&p, |_| Some(clip.clone()));
+            let mut capture = engine.capture.take().unwrap();
+            capture.input(&[], 2, || None);
+            engine.set_rate(0.5, keep);
+            engine.play();
+            let mut out = Vec::new();
+            let mut at = 0usize;
+            for _ in 0..100 {
+                let block: Vec<f32> = (at..at + 480).flat_map(|i| [(i as f32 * std::f32::consts::TAU * 1_000.0 / 48_000.0).sin() * 0.25, 0.0]).collect();
+                at += 480;
+                capture.input(&block, 2, || None);
+                out.extend(run(&mut proc, 480));
+            }
+            let settled = &out[24_000 * 2..];
+            let (played, rated) = (strength(settled, 1_000.0), strength(settled, if keep { 2_000.0 } else { 500.0 }));
+            assert!(played > 0.05 && rated < played / 20.0, "keep pitch {keep}: the input keeps its own pitch, {played} at 1 kHz against {rated}");
+            let backing = strength(settled, if keep { 220.0 } else { 110.0 });
+            assert!(backing > 0.05, "keep pitch {keep}: the backing plays at the rate, {backing}");
+
+            for _ in 0..20 {
+                capture.input(&[0.0; 960], 2, || None);
+                run(&mut proc, 480);
+            }
+            let mut click = vec![0.0; 960];
+            click[100 * 2] = 1.0;
+            capture.input(&click, 2, || None);
+            let heard = run(&mut proc, 480);
+            let loudest = heard.chunks(2).enumerate().max_by(|a, b| a.1[0].abs().total_cmp(&b.1[0].abs())).unwrap().0;
+            assert_eq!(loudest, 100, "keep pitch {keep}: the input is heard straight away, not after the stretcher");
+        }
     }
 
     #[test]

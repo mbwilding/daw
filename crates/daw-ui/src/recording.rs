@@ -177,7 +177,7 @@ impl State {
         }
         self.playing = false;
         self.cursor = cursor;
-        self.lives.place_playhead(&self.project, cursor, self.bars);
+        self.lives.place_playhead(&self.project, self.clock_shown(), cursor, self.bars);
     }
 
     pub fn record_poll(&mut self) -> bool {
@@ -418,6 +418,184 @@ mod tests {
         let item = s.project.track(id).unwrap().items.iter().find(|i| i.position == 3.0).unwrap();
         let warp = daw_core::stretch::Warp::new(&item.stretch, item.rate, 0.0, item.preserve_pitch);
         assert!((warp.source_at(0.5) - 0.5).abs() < 1e-9 && (warp.source_at(1.0) - 1.5).abs() < 1e-9, "stretch markers follow the lane");
+    }
+
+    const SR: usize = 48_000;
+
+    /// A burst of `hz` for `frames` at `level`, starting at frame `at` of `buf` (left of each
+    /// interleaved pair when `stride` is 2).
+    fn burst(buf: &mut [f32], stride: usize, at: usize, frames: usize, hz: f32, level: f32) {
+        for i in 0..frames {
+            if let Some(s) = buf.get_mut((at + i) * stride) {
+                *s += (i as f32 * std::f32::consts::TAU * hz / SR as f32).sin() * level;
+            }
+        }
+    }
+
+    /// Hears a sound start: rising past 0.3 after at least 50 ms under half that, so a
+    /// stretcher's smear around a click isn't heard as another.
+    struct Ear {
+        quiet: usize,
+        ready: bool,
+    }
+
+    impl Ear {
+        fn new() -> Self {
+            Ear { quiet: 0, ready: true }
+        }
+
+        fn hears(&mut self, v: f32) -> bool {
+            let v = v.abs();
+            if self.ready && v > 0.3 {
+                (self.ready, self.quiet) = (false, 0);
+                return true;
+            }
+            self.quiet = if v > 0.15 { 0 } else { self.quiet + 1 };
+            self.ready |= self.quiet >= SR / 20;
+            false
+        }
+    }
+
+    /// Where sounds start in the left of interleaved stereo `buf`, in frames.
+    fn onsets(buf: &[f32]) -> Vec<usize> {
+        let mut ear = Ear::new();
+        buf.chunks(2).enumerate().filter(|(_, f)| ear.hears(f[0])).map(|(i, _)| i).collect()
+    }
+
+    fn strength(buf: &[f32], hz: f64) -> f64 {
+        let c = 2.0 * (std::f64::consts::TAU * hz / SR as f64).cos();
+        let (mut s1, mut s2) = (0.0f64, 0.0f64);
+        for f in buf.chunks(2) {
+            let s = f[0] as f64 + c * s1 - s2;
+            (s2, s1) = (s1, s);
+        }
+        (s1 * s1 + s2 * s2 - c * s1 * s2).sqrt()
+    }
+
+    /// A take recorded along with a click track, and where its clicks land.
+    struct Along {
+        item: Item,
+        /// The take's clicks on the timeline by the item's rate and stretch markers, in seconds.
+        placed: Vec<f64>,
+        /// Where they're heard when the project plays back at 1.0x, in seconds.
+        played: Vec<f64>,
+        /// How strong the playback is at 1 kHz, the pitch they were played at, and at 2 kHz.
+        pitch: (f64, f64),
+    }
+
+    /// Record a player clicking along with a click track every 0.125 s of timeline while it
+    /// plays at `rate` (or the rate lane), playing each click the moment they hear the
+    /// backing's, then play the take back at 1.0x.
+    fn record_along(keep: bool, rate: f32, lane: Option<daw_core::Lane>) -> Along {
+        let dir = std::env::temp_dir().join(format!("daw-along-{}-{keep}-{}", std::process::id(), lane.is_some()));
+        let (mut s, _) = one_track();
+        s.add_track();
+        let id = s.project.tracks[1].id;
+        s.project.preserve_pitch = keep;
+        s.project.metronome = false;
+        let mut clicks = vec![0.0f32; SR * 12];
+        for k in 0..96 {
+            burst(&mut clicks, 1, k * SR / 8, 1_440, 3_000.0, 0.5);
+        }
+        let clip = std::sync::Arc::new(daw_media::Clip::from_planes("clicks.wav", SR as u32, [clicks.clone(), clicks]));
+        s.project.tracks[0].items.push(Item::audio("clicks.wav", 0.0, 12.0));
+        if let Some(l) = lane.clone() {
+            s.project.master.automation.push(l);
+        }
+        let (mut engine, mut proc) = daw_engine::Engine::offline(&s.project, SR as u32);
+        let c = clip.clone();
+        engine.sync(&s.project, move |_| Some(c.clone()));
+        engine.set_rate(rate, keep);
+        engine.offline_input(&[], 2, None);
+        engine.record(RecordPlan { targets: vec![RecordTarget { track: id, left: 0, right: None, dir: dir.clone(), name: "Along".into() }], from: 0, looping: None, speed: Some(daw_engine::Speed { rate: rate as f64, lane }) }).unwrap();
+        let began = std::time::Instant::now();
+        while !engine.offline_input(&[], 2, None) {
+            assert!(began.elapsed().as_secs() < 5, "recording never started");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        engine.play();
+        let (mut ear, mut playing) = (Ear::new(), None::<usize>);
+        for _ in 0..300 {
+            let mut out = vec![0.0; 480 * 2];
+            proc.process(&mut out, 2);
+            let mut input = vec![0.0; 480 * 2];
+            for (i, f) in out.chunks(2).enumerate() {
+                if ear.hears(f[0]) {
+                    playing = Some(0);
+                }
+                if let Some(k) = playing {
+                    input[i * 2] = (k as f32 * std::f32::consts::TAU * 1_000.0 / SR as f32).sin() * 0.5;
+                    playing = (k + 1 < 1_440).then_some(k + 1);
+                }
+            }
+            engine.offline_input(&input, 2, Some(proc.transport().1));
+        }
+        assert_eq!(engine.record_start(), Some(0));
+        engine.stop_recording();
+        engine.offline_input(&[], 2, None);
+        let list = loop {
+            if let Some(r) = engine.recordings() {
+                break r.unwrap();
+            }
+            assert!(began.elapsed().as_secs() < 10, "recording never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        drop((engine, proc));
+        s.place_recordings(list, SR as f64, rec(None));
+        let item = s.project.track(id).unwrap().items[0].clone();
+        let take = std::sync::Arc::new(daw_media::decode(item.audio_path().unwrap(), SR as u32).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+        let recorded: Vec<f32> = (0..take.page_count()).filter_map(|i| take.page(i)).flat_map(|p| p.0.iter().copied()).collect();
+        let warp = daw_core::stretch::Warp::new(&item.stretch, item.rate, 0.0, item.preserve_pitch);
+        let placed = onsets(&recorded).into_iter().map(|f| item.position + warp.pos_at(f as f64 / SR as f64)).collect();
+        let mut p = s.project.clone();
+        p.master.automation.clear();
+        p.tracks[0].mute = true;
+        let out = daw_engine::render_range(&p, SR as u32, &s.catalog, |path| Some(if path.ends_with("clicks.wav") { clip.clone() } else { take.clone() }), (0.0, item.end() + 0.5), 0.0, |_| {});
+        let played = onsets(&out).into_iter().map(|f| f as f64 / SR as f64).collect();
+        Along { item, placed, played, pitch: (strength(&out, 1_000.0), strength(&out, 2_000.0)) }
+    }
+
+    /// How far the clicks are from the backing's they were played against, in seconds, past
+    /// the first: that one is heard as playback starts, while the stretcher fills.
+    fn off_the_grid(at: &[f64]) -> f64 {
+        at.iter().skip(1).map(|t| (t - (t * 8.0).round() / 8.0).abs()).fold(0.0, f64::max)
+    }
+
+    /// Check a take recorded along at a rate: on the grid where it was played, and played back
+    /// at the pitch it was played at, or as tape faster and higher.
+    fn lines_up(a: &Along, keep: bool, what: &str) {
+        assert!(a.placed.len() >= 10 && a.played.len() >= 10, "{what}: {:?} {:?}", a.placed, a.played);
+        assert!(off_the_grid(&a.placed) < 0.001, "{what}: each click sits on the backing's it was played against: {:?}", a.placed);
+        let slack = if keep { 0.0035 } else { 0.0005 };
+        assert!(off_the_grid(&a.played) < slack, "{what}: and is heard there at 1.0x: {:?}", a.played);
+        let (low, high) = a.pitch;
+        if keep {
+            assert!(low > high * 4.0, "{what}: the take keeps the pitch it was played at: {low} at 1 kHz, {high} at 2 kHz");
+        } else {
+            assert!(high > low * 2.0, "{what}: as tape, played faster is higher: {low} at 1 kHz, {high} at 2 kHz");
+        }
+    }
+
+    #[test]
+    fn a_take_recorded_at_half_speed_sits_where_it_was_played_and_plays_back_twice_as_fast() {
+        for keep in [true, false] {
+            let a = record_along(keep, 0.5, None);
+            assert!((a.item.rate - 2.0).abs() < 1e-9 && a.item.stretch.is_empty(), "keep pitch {keep}: recorded in real time, it plays twice as fast: {}", a.item.rate);
+            assert_eq!(a.item.preserve_pitch, keep);
+            lines_up(&a, keep, &format!("keep pitch {keep}"));
+        }
+    }
+
+    #[test]
+    fn a_take_recorded_along_a_rate_lane_sits_where_it_was_played() {
+        let mut lane = daw_core::Lane::new(daw_core::Target::PlayRate);
+        lane.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 0.5), daw_core::Point::new(3.0, 1.0)]);
+        for keep in [true, false] {
+            let a = record_along(keep, 1.0, Some(lane.clone()));
+            assert!(!a.item.stretch.is_empty(), "keep pitch {keep}: the lane's changing rate is kept as stretch markers");
+            lines_up(&a, keep, &format!("lane, keep pitch {keep}"));
+        }
     }
 
     #[test]

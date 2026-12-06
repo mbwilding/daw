@@ -1143,7 +1143,7 @@ impl State {
         }
         self.playing = false;
         self.finish_automation();
-        self.lives.place_playhead(&self.project, self.cursor, self.bars);
+        self.lives.place_playhead(&self.project, self.clock_shown(), self.cursor, self.bars);
     }
 
     pub fn seek(&mut self, secs: f64) {
@@ -1152,7 +1152,19 @@ impl State {
         if let Some(e) = self.engine.as_mut() {
             e.seek(secs);
         }
-        self.lives.place_playhead(&self.project, secs, self.bars);
+        self.lives.place_playhead(&self.project, self.clock_shown(), secs, self.bars);
+    }
+
+    /// How the transport's second clock reads now.
+    pub fn clock_shown(&self) -> crate::lives::Clock {
+        (self.settings.clock, self.project.frame_rate, self.project.sample_rate.unwrap_or(self.media.rate()))
+    }
+
+    /// Show the transport's second clock in `unit`, as REAPER's time units.
+    pub fn set_clock_unit(&mut self, unit: daw_core::timecode::TimeUnit) {
+        self.settings.clock = unit;
+        self.save_settings();
+        self.lives.place_playhead(&self.project, self.clock_shown(), self.cursor, self.bars);
     }
 
     pub fn toggle_browser(&mut self) {
@@ -1309,7 +1321,7 @@ impl State {
     fn after_view(&mut self) {
         self.lives.view.set(self.view);
         let secs = if self.playing { self.engine.as_mut().map_or(self.cursor, |e| e.secs()) } else { self.cursor };
-        self.lives.place_playhead(&self.project, secs, self.bars);
+        self.lives.place_playhead(&self.project, self.clock_shown(), secs, self.bars);
     }
 
     /// Do what a wheel over the timeline asks, `x` points into the lane. Returns false for a
@@ -1446,7 +1458,7 @@ impl State {
         self.ports_by_index();
         self.sync();
         self.zoom_to_fit();
-        self.lives.place_playhead(&self.project, 0.0, self.bars);
+        self.lives.place_playhead(&self.project, self.clock_shown(), 0.0, self.bars);
         (self.render_folder, self.render_pattern) = (None, None);
         self.take_opened();
     }
@@ -1483,7 +1495,7 @@ impl State {
             if let Some(e) = self.engine.as_mut() {
                 e.seek(c);
             }
-            self.lives.place_playhead(&self.project, c, self.bars);
+            self.lives.place_playhead(&self.project, self.clock_shown(), c, self.bars);
         }
         if let Some((div, feel)) = o.grid {
             let div = crate::grid::DIVS.iter().copied().min_by_key(|d| d.abs_diff(div)).unwrap_or(div);
@@ -1783,7 +1795,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     let (wanted, other) = (views::fxview::analyser_wanted(s), views::fxview::other_target(s));
     let Some(engine) = s.engine.as_mut() else {
         s.lane_seen = lane;
-        s.lives.place_playhead(&s.project, s.cursor, s.bars);
+        s.lives.place_playhead(&s.project, s.clock_shown(), s.cursor, s.bars);
         if s.video_shown() {
             rebuild |= s.video.follow(&s.project, s.cursor);
         }
@@ -1895,7 +1907,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
             rebuild = true;
         }
     }
-    s.lives.place_playhead(&s.project, secs, s.bars);
+    s.lives.place_playhead(&s.project, s.clock_shown(), secs, s.bars);
     if s.video_shown() {
         rebuild |= s.video.follow(&s.project, if feed.playing { secs } else { s.cursor });
     }

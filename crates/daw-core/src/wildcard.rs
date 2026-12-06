@@ -67,9 +67,9 @@ pub const WILDCARDS: &[(&str, &str)] = &[
     ("$startbeats", "where the file starts, as measures.beats"),
     ("$endbeats", "where the file ends, as measures.beats"),
     ("$lengthbeats", "how long the file is, as measures.beats"),
-    ("$starttc", "where the file starts, as HH.MM.SS.FF"),
+    ("$starttc", "where the file starts, as HH.MM.SS.FF at the project frame rate"),
     ("$endtc", "where the file ends, as HH.MM.SS.FF"),
-    ("$startframes", "where the file starts, in frames"),
+    ("$startframes", "where the file starts, in frames at the project frame rate"),
     ("$endframes", "where the file ends, in frames"),
     ("$lengthframes", "how long the file is, in frames"),
     ("$startseconds", "where the file starts, in whole seconds"),
@@ -150,10 +150,6 @@ const ALIASES: &[(&str, &str)] = &[
     ("$srate", "$srate"),
 ];
 
-/// Video frames a second, for timecode and frame positions: the project has no video rate of
-/// its own, so REAPER's default.
-const FPS: f64 = 30.0;
-
 /// The rest a name needs: the whole render, how it's written, and the window it came from.
 pub(crate) struct Whole<'a> {
     pub project: &'a Project,
@@ -232,14 +228,6 @@ fn note_number(name: &str) -> Option<i64> {
 fn mmss(secs: f64) -> String {
     let ms = (secs.max(0.0) * 1000.0).round() as u64;
     format!("{}-{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
-}
-
-/// HH.MM.SS.FF at [`FPS`].
-fn timecode(secs: f64) -> String {
-    let f = (secs.max(0.0) * FPS).round() as u64;
-    let fps = FPS as u64;
-    let s = f / fps;
-    format!("{:02}.{:02}.{:02}.{:02}", s / 3600, s / 60 % 60, s % 60, f % fps)
 }
 
 /// The value part of `text` for `key`, as REAPER's `$marker(key)`: with no separator the text
@@ -470,11 +458,11 @@ fn value(call: &Call, n: &Names, w: &Whole) -> Option<String> {
             let bars = (beats / num.max(1) as f64 + 1e-9).floor();
             format!("{}.{:.2}", bars as u64, beats - bars * num as f64)
         }
-        "$starttc" => timecode(n.start),
-        "$endtc" => timecode(n.end),
-        "$startframes" => ((n.start * FPS).round() as i64).to_string(),
-        "$endframes" => ((n.end * FPS).round() as i64).to_string(),
-        "$lengthframes" => ((len * FPS).round() as i64).to_string(),
+        "$starttc" => p.frame_rate.timecode(n.start, '.'),
+        "$endtc" => p.frame_rate.timecode(n.end, '.'),
+        "$startframes" => p.frame_rate.frames(n.start).to_string(),
+        "$endframes" => p.frame_rate.frames(n.end).to_string(),
+        "$lengthframes" => p.frame_rate.frames(len).to_string(),
         "$startseconds" => (n.start.max(0.0) + 1e-9).floor().to_string(),
         "$endseconds" => (n.end.max(0.0) + 1e-9).floor().to_string(),
         "$lengthseconds" => (len + 1e-9).floor().to_string(),
@@ -559,8 +547,8 @@ fn formatted(p: &Project, secs: f64, format: &str) -> String {
         "beat" => format!("{}", beat.floor() as i64 + 1),
         "totbeat.dec" => format!("{:.2}", total),
         "totbeat" => format!("{}", total.floor() as i64),
-        "hmsf" => timecode(secs),
-        "frames" => ((secs * FPS).round() as i64).to_string(),
+        "hmsf" => p.frame_rate.timecode(secs, ':'),
+        "frames" => p.frame_rate.frames(secs).to_string(),
         _ => {
             let ms = (secs.max(0.0) * 1000.0).round() as u64;
             format!("{}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
@@ -814,7 +802,7 @@ mod tests {
         p.tracks.push(unnamed);
         p.assign_item_ids();
         let color = p.tracks[0].color;
-        let region = |name: &str, start: f64, end: f64| Region { name: name.into(), start, end, color, render: Vec::new(), render_channels: Vec::new() };
+        let region = |name: &str, start: f64, end: f64| Region { name: name.into(), start, end, color, matrix: Default::default() };
         p.regions = vec![region("Verse", 0.0, 4.0), region("Chorus", 4.0, 8.0), region("Verse", 8.0, 12.0), region("isrc=AB12;year=2026", 12.0, 16.0)];
         p.markers = vec![Marker { position: 0.0, name: "Intro".into() }, Marker { position: 4.0, name: "lyric=hello;pace=slow".into() }];
         p
@@ -909,6 +897,28 @@ mod tests {
     }
 
     #[test]
+    fn frame_wildcards_follow_the_project_frame_rate_as_reapers() {
+        let mut p = project();
+        let color = p.tracks[0].color;
+        p.regions = vec![Region { name: "Two".into(), start: 0.99, end: 2.3, color, matrix: Default::default() }, Region { name: "One".into(), start: 61.5, end: 3661.5, color, matrix: Default::default() }];
+        p.tracks[0].items.push(crate::Item::audio("long.wav", 0.0, 3661.5));
+        let spec = RenderSpec { bounds: Bounds::Regions, format: RenderFormat::Flac24, ..Default::default() };
+        let pattern = "$starttc $endtc $startframes $endframes $lengthframes $projectlength(hmsf) $projectlength(frames) $region";
+        let table = [
+            ((30, 0), ["00.00.00.29 00.00.02.09 29 69 39 01_01_01_15 109845 Two", "00.01.01.15 01.01.01.15 1845 109845 108000 01_01_01_15 109845 One"]),
+            ((30, 1), ["0.00.00.29 0.00.02.08 29 68 39 1_01_01_15 109735 Two", "0.01.01.15 1.01.01.15 1843 109735 107892 1_01_01_15 109735 One"]),
+            ((30, 2), ["00.00.00.29 00.00.02.08 29 68 39 01_00_57_25 109735 Two", "00.01.01.13 01.00.57.25 1843 109735 107892 01_00_57_25 109735 One"]),
+            ((24, 2), ["00.00.00.23 00.00.02.07 23 55 31 01_00_57_20 87788 Two", "00.01.01.10 01.00.57.20 1474 87788 86313 01_00_57_20 87788 One"]),
+            ((60, 1), ["0.00.00.59 0.00.02.17 59 137 78 1_00_59_40 219470 Two", "0.01.01.28 1.00.59.40 3686 219470 215784 1_00_59_40 219470 One"]),
+            ((120, 0), ["00.00.00.118 00.00.02.36 118 276 157 01_01_01_60 439380 Two", "00.01.01.60 01.01.01.60 7380 439380 432000 01_01_01_60 439380 One"]),
+        ];
+        for ((base, drop), want) in table {
+            p.frame_rate = crate::FrameRate::from_rpp(base, drop);
+            assert_eq!(names(&p, &spec, pattern), want, "as REAPER 7.86 names them at {}", p.frame_rate.label());
+        }
+    }
+
+    #[test]
     fn item_wildcards_name_each_item() {
         let p = project();
         let spec = RenderSpec { bounds: Bounds::Items, items: vec![p.tracks[1].items[0].id, p.tracks[2].items[0].id], ..Default::default() };
@@ -934,16 +944,16 @@ mod tests {
     fn the_matrix_forces_each_cells_channels() {
         let mut p = project();
         let gtr = p.tracks[1].id;
-        p.regions[0].render = vec![RenderTarget::Master, RenderTarget::Track(gtr)];
-        p.regions[0].set_channels(RenderTarget::Master, Some(6));
-        p.regions[0].set_channels(RenderTarget::Track(gtr), Some(1));
+        p.regions[0].matrix.render = vec![RenderTarget::Master, RenderTarget::Track(gtr)];
+        p.regions[0].matrix.set_channels(RenderTarget::Master, Some(6));
+        p.regions[0].matrix.set_channels(RenderTarget::Track(gtr), Some(1));
         let spec = RenderSpec { matrix: true, ..Default::default() };
         let jobs = plan_in(&p, &spec, Path::new("out/$region $track $channels.wav"), &Context::default()).unwrap();
         let got: Vec<(String, Option<u16>)> = jobs.iter().map(|j| (j.path.file_name().unwrap().to_string_lossy().into_owned(), j.channels)).collect();
         assert_eq!(got, [("Verse Master 6.wav".to_string(), Some(6)), ("Verse Gtr_Lead 1.wav".to_string(), Some(1))]);
         let mp3 = RenderSpec { format: RenderFormat::Mp3, ..spec };
         assert_eq!(mp3.job_channels(&jobs[0], &p), 2, "MP3 holds two at most");
-        p.regions[0].set_channels(RenderTarget::Master, None);
-        assert_eq!(p.regions[0].render_channels, [(RenderTarget::Track(gtr), 1)]);
+        p.regions[0].matrix.set_channels(RenderTarget::Master, None);
+        assert_eq!(p.regions[0].matrix.render_channels, [(RenderTarget::Track(gtr), 1)]);
     }
 }

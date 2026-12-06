@@ -123,9 +123,14 @@ struct Shown {
     labels: [RefCell<String>; LABELS],
     most_peak: RefCell<String>,
     next: RefCell<String>,
-    /// Where the playhead was last placed, in seconds as bits, and the tempo it was read in.
-    placed: RefCell<Option<(u64, daw_core::Tempo)>>,
+    /// Where the playhead was last placed, in seconds as bits, the tempo it was read in and
+    /// how its clock was shown.
+    placed: RefCell<Option<(u64, daw_core::Tempo, Clock)>>,
 }
+
+/// How the transport's second clock reads: its unit, the project frame rate and the sample
+/// rate.
+pub type Clock = (daw_core::timecode::TimeUnit, daw_core::FrameRate, u32);
 
 /// What the watched limiter's meters span.
 #[derive(Clone, Copy)]
@@ -402,23 +407,25 @@ impl Lives {
         }
     }
 
-    pub fn place_playhead(&self, project: &Project, secs: f64, bars: f32) {
+    pub fn place_playhead(&self, project: &Project, shown: Clock, secs: f64, bars: f32) {
         let x = ((project.tempo.to_bars(secs) - self.view.get()) as f32 / bars) * self.lane_width.get();
         let x = if x < -1.0 { -10_000.0 } else { x };
         self.playhead.set([x, 0.0]);
         let mut placed = self.shown.placed.borrow_mut();
-        if placed.as_ref().is_some_and(|(at, tempo)| *at == secs.to_bits() && *tempo == project.tempo) {
+        if placed.as_ref().is_some_and(|(at, tempo, was)| *at == secs.to_bits() && *tempo == project.tempo && *was == shown) {
             return;
         }
         match placed.as_mut() {
-            Some((at, tempo)) => {
+            Some((at, tempo, was)) => {
                 *at = secs.to_bits();
                 tempo.clone_from(&project.tempo);
+                *was = shown;
             }
-            None => *placed = Some((secs.to_bits(), project.tempo.clone())),
+            None => *placed = Some((secs.to_bits(), project.tempo.clone(), shown)),
         }
         self.bbt.set(project.tempo.bbt(secs));
-        self.clock.set(clock(secs));
+        let (unit, rate, sample_rate) = shown;
+        self.clock.set(unit.format(secs, rate, sample_rate));
     }
 
     /// Returns whether any meter is still moving, so the caller keeps frames coming.

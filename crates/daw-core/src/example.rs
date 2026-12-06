@@ -119,7 +119,7 @@ pub fn song() -> Project {
     }));
     FxSlot::number(&mut p.master.fx);
     let bar = bar_secs();
-    p.regions = [("Intro", 0, 4), ("Groove", 4, 8), ("Full", 8, BARS)].map(|(name, a, b)| Region { name: name.into(), start: a as f64 * bar, end: b as f64 * bar, color: crate::PALETTE[a % crate::PALETTE.len()], render: Vec::new(), render_channels: Vec::new() }).to_vec();
+    p.regions = [("Intro", 0, 4), ("Groove", 4, 8), ("Full", 8, BARS)].map(|(name, a, b)| Region { name: name.into(), start: a as f64 * bar, end: b as f64 * bar, color: crate::PALETTE[a % crate::PALETTE.len()], matrix: Default::default() }).to_vec();
     p.markers.push(Marker { position: 8.0 * bar, name: "Arp in".into() });
     p.assign_item_ids();
     p

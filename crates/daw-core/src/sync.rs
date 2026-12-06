@@ -105,7 +105,7 @@ impl Project {
 /// The edits that turn `a` into `b`, leaving personal state alone. Applied to `a` in order,
 /// they give `b`'s song and mix.
 pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
-    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, preserve_pitch, ripple: _, opened: _ } = b;
+    let Project { name: _, tempo, tracks, master, regions, markers, loop_range, looping: _, metronome: _, key, key_snap, next_id: _, midi_maps: _, groups, pan_law, solo_cuts_parent: _, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes, sample_rate, auto_crossfade, preserve_pitch, frame_rate, whole_matrix, ripple: _, opened: _ } = b;
     let mut out = Vec::new();
     let was = by_id(&a.tracks);
     out.extend(dropped(&a.tracks, tracks, |t| t.id).map(|id| Edit::RemoveTrack { id }));
@@ -203,6 +203,12 @@ pub fn diff(a: &Project, b: &Project) -> Vec<Edit> {
     }
     if a.preserve_pitch != *preserve_pitch {
         out.push(Edit::PreservePitch { on: *preserve_pitch });
+    }
+    if a.frame_rate != *frame_rate {
+        out.push(Edit::FrameRate { rate: *frame_rate });
+    }
+    if &a.whole_matrix != whole_matrix {
+        out.push(Edit::WholeMatrix { row: whole_matrix.clone() });
     }
     out
 }

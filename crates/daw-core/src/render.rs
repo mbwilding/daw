@@ -171,18 +171,19 @@ impl RenderSpeed {
         matches!(self, Self::IdleFull | Self::Idle1x | Self::Idle2x)
     }
 
-    /// From `RENDER_1X`'s first field: 0 offline at full speed, 1 offline at 1x, 2 online,
-    /// 3 idle at full speed and 4 idle at 1x, as REAPER documents; REAPER 7's 2x limits take
-    /// 5 and 6, which is a guess.
-    pub fn from_rpp(k: i64) -> Self {
-        match k {
-            1 => Self::Limit1x,
-            2 => Self::Online,
-            3 => Self::IdleFull,
-            4 => Self::Idle1x,
-            5 => Self::Limit2x,
-            6 => Self::Idle2x,
-            _ => Self::Full,
+    /// From `RENDER_1X`'s two fields, as REAPER 7.86 writes and reads them: 0 offline at full
+    /// speed, 1 offline limited, 2 online, 3 idle at full speed and 4 idle limited, the limit
+    /// being 2x when the second field is 2 or more and 1x otherwise. REAPER's dialog shows any
+    /// other first field as online.
+    pub fn from_rpp(k: i64, cap: i64) -> Self {
+        match (k, cap >= 2) {
+            (0, _) => Self::Full,
+            (1, false) => Self::Limit1x,
+            (1, true) => Self::Limit2x,
+            (3, _) => Self::IdleFull,
+            (4, false) => Self::Idle1x,
+            (4, true) => Self::Idle2x,
+            _ => Self::Online,
         }
     }
 }
@@ -719,10 +720,21 @@ pub fn plan_in(project: &Project, spec: &RenderSpec, base: &Path, cx: &Context) 
     let regions = |within: &dyn Fn(&crate::project::Region) -> bool| -> Vec<Span> { project.regions.iter().enumerate().filter(|(_, r)| within(r)).map(|(k, r)| (Some(k), r.start, r.end)).collect() };
     let spans: Vec<Span> = match spec.bounds {
         _ if spec.matrix => {
-            if project.regions.iter().all(|r| r.render.is_empty()) {
-                return Err("no region has anything ticked in the region render matrix".into());
+            let ticked = |r: &crate::project::Region| !r.matrix.render.is_empty();
+            let mut spans: Vec<Span> = Vec::new();
+            match spec.bounds {
+                Bounds::RegionsIn { start, end } => spans.extend(regions(&|r| ticked(r) && r.end > start && r.start < end)),
+                _ => {
+                    if !project.whole_matrix.render.is_empty() && project.end() > 0.0 {
+                        spans.push((None, 0.0, project.end()));
+                    }
+                    spans.extend(regions(&ticked));
+                }
             }
-            regions(&|r| !r.render.is_empty())
+            if spans.is_empty() {
+                return Err("nothing is ticked in the region render matrix".into());
+            }
+            spans
         }
         Bounds::Project => vec![(None, 0.0, project.end())],
         Bounds::Loop if project.has_loop() => vec![(None, project.loop_range.0, project.loop_range.1)],
@@ -779,11 +791,10 @@ pub fn plan_in(project: &Project, spec: &RenderSpec, base: &Path, cx: &Context) 
     let (dir, pattern) = split_base(base);
     let mut wanted: Vec<(&Span, Who, Option<u16>)> = Vec::new();
     for span in &spans {
-        match span.0.filter(|_| spec.matrix) {
-            Some(k) => {
-                let r = &project.regions[k];
-                for &target in &r.render {
-                    let forced = r.channels(target);
+        match spec.matrix.then(|| span.0.map_or(&project.whole_matrix, |k| &project.regions[k].matrix)) {
+            Some(row) => {
+                for &target in &row.render {
+                    let forced = row.channels(target);
                     match target {
                         crate::project::RenderTarget::Master => wanted.push((span, None, forced)),
                         crate::project::RenderTarget::Track(id) if project.track(id).is_some() => wanted.push((span, stem(id)?, forced)),
@@ -1015,7 +1026,7 @@ mod tests {
             t.items.push(crate::Item::audio("a.wav", 0.0, 8.0));
             p.tracks.push(t);
         }
-        p.regions = vec![Region { name: "Verse".into(), start: 0.0, end: 4.0, color: p.tracks[0].color, render: Vec::new(), render_channels: Vec::new() }, Region { name: String::new(), start: 4.0, end: 8.0, color: p.tracks[0].color, render: Vec::new(), render_channels: Vec::new() }];
+        p.regions = vec![Region { name: "Verse".into(), start: 0.0, end: 4.0, color: p.tracks[0].color, matrix: Default::default() }, Region { name: String::new(), start: 4.0, end: 8.0, color: p.tracks[0].color, matrix: Default::default() }];
         p
     }
 
@@ -1064,13 +1075,24 @@ mod tests {
     fn the_region_matrix_renders_what_each_region_ticks() {
         use crate::project::RenderTarget;
         let mut p = project();
-        p.regions[0].render = vec![RenderTarget::Master, RenderTarget::Track(p.tracks[1].id)];
-        p.regions[1].render = vec![RenderTarget::Track(p.tracks[0].id)];
+        p.regions[0].matrix.render = vec![RenderTarget::Master, RenderTarget::Track(p.tracks[1].id)];
+        p.regions[1].matrix.render = vec![RenderTarget::Track(p.tracks[0].id)];
         let spec = RenderSpec { matrix: true, stems: vec![p.tracks[0].id], ..Default::default() };
         let jobs = plan(&p, &spec, Path::new("out/$region_$track.wav"), &Stamp::default()).unwrap();
         let got: Vec<(String, f64, Option<TrackId>)> = jobs.iter().map(|j| (j.path.file_name().unwrap().to_string_lossy().into_owned(), j.start, j.solo)).collect();
         assert_eq!(got, [("Verse_Master.wav".to_string(), 0.0, None), ("Verse_Vox_Lead.wav".to_string(), 0.0, Some(p.tracks[1].id)), ("2_Drums.wav".to_string(), 4.0, Some(p.tracks[0].id))]);
-        p.regions.iter_mut().for_each(|r| r.render.clear());
+        p.whole_matrix.render = vec![RenderTarget::Track(p.tracks[1].id)];
+        p.whole_matrix.set_channels(RenderTarget::Track(p.tracks[1].id), Some(1));
+        let jobs = plan(&p, &spec, Path::new("out/[$region][$track].wav"), &Stamp::default()).unwrap();
+        let whole = &jobs[0];
+        assert_eq!((whole.path.file_name().unwrap().to_string_lossy().as_ref(), whole.start, whole.end, whole.solo, whole.channels), ("[][Vox_Lead].wav", 0.0, p.end(), Some(p.tracks[1].id), Some(1)), "the entire project row comes first, across the whole project, as REAPER's");
+        assert_eq!(jobs.len(), 4);
+        let within = RenderSpec { bounds: Bounds::RegionsIn { start: 0.0, end: 1.0 }, ..spec.clone() };
+        let jobs = plan(&p, &within, Path::new("out/$region_$track.wav"), &Stamp::default()).unwrap();
+        assert_eq!(jobs.len(), 2, "rendering only the selected regions leaves the entire project row out, as REAPER does");
+        p.regions.iter_mut().for_each(|r| r.matrix.render.clear());
+        assert_eq!(plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).unwrap().len(), 1, "the entire project row renders on its own");
+        p.whole_matrix = Default::default();
         assert!(plan(&p, &spec, Path::new("a.wav"), &Stamp::default()).is_err(), "nothing ticked renders nothing");
     }
 
