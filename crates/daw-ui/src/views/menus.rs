@@ -142,6 +142,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("example", "Open the example song"))
             .item(item("open", "Open…"))
             .submenu("Open recent", recent_menu(s))
+            .item(item("recover", "Recover unsaved changes").enabled(s.recovery.is_some()))
+            .item(item("discard-recovery", "Discard unsaved changes from last time").enabled(s.recovery.is_some()))
             .separator()
             .item(item("save", "Save"))
             .item(item("save-as", "Save as…"))
@@ -490,6 +492,8 @@ pub enum Cmd {
     Example,
     New,
     Open,
+    Recover,
+    DiscardRecovery,
     Save,
     SaveAs,
     Render,
@@ -816,6 +820,8 @@ impl Cmd {
             "new" => Cmd::New,
             "example" => Cmd::Example,
             "open" => Cmd::Open,
+            "recover" => Cmd::Recover,
+            "discard-recovery" => Cmd::DiscardRecovery,
             "save" => Cmd::Save,
             "save-as" => Cmd::SaveAs,
             "render" => Cmd::Render,
@@ -1322,6 +1328,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::TabTransient(forward) => s.tab_transient(forward),
         Cmd::MasterIo => s.io_window = Some(None),
         Cmd::FileType => s.toggle_file_type(),
+        Cmd::Recover => s.recover(),
+        Cmd::DiscardRecovery => s.discard_recovery(),
         Cmd::CountIn => s.metronome_with(|m| m.count_in.record = !m.count_in.record),
         Cmd::PreRoll => s.metronome_with(|m| m.pre_roll.record = !m.pre_roll.record),
         Cmd::PlayPause => s.play_pause(),

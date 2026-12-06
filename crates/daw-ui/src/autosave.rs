@@ -16,12 +16,22 @@ pub struct Recovery {
 }
 
 fn files() -> Option<(PathBuf, PathBuf)> {
-    let dir = crate::dirs::data()?.join("autosave");
-    Some((dir.join(format!("autosave.{}", file::EXTENSION)), dir.join("autosave.path")))
+    pair("autosave")
 }
 
-fn remove() {
-    if let Some((project, path)) = files() {
+/// Where unsaved work from a session that didn't end cleanly waits for an answer, apart from
+/// the autosave so this session's autosaves don't overwrite it.
+fn kept() -> Option<(PathBuf, PathBuf)> {
+    pair("recovery")
+}
+
+fn pair(name: &str) -> Option<(PathBuf, PathBuf)> {
+    let dir = crate::dirs::data()?.join("autosave");
+    Some((dir.join(format!("{name}.{}", file::EXTENSION)), dir.join(format!("{name}.path"))))
+}
+
+fn remove(files: Option<(PathBuf, PathBuf)>) {
+    if let Some((project, path)) = files {
         let _ = std::fs::remove_file(project);
         let _ = std::fs::remove_file(path);
     }
@@ -29,7 +39,7 @@ fn remove() {
 
 impl State {
     /// Write the project aside if it has changed and isn't saved. Clears the autosave once the
-    /// project is saved. Holds off while a recovery is waiting for an answer.
+    /// project is saved.
     pub fn autosave_tick(&mut self) {
         if let Some((revision, done)) = &self.autosave.saving
             && let Ok(saved) = done.try_recv()
@@ -39,12 +49,12 @@ impl State {
             }
             self.autosave.saving = None;
         }
-        if !self.autosave.enabled || self.recovery.is_some() {
+        if !self.autosave.enabled {
             return;
         }
         if !self.history.dirty() {
             if self.autosave.revision.take().is_some() {
-                remove();
+                remove(files());
             }
             return;
         }
@@ -64,32 +74,55 @@ impl State {
         self.autosave.saving = done.ok().map(|done| (revision, done));
     }
 
-    /// Look for an autosave left behind by a session that ended with unsaved changes.
+    /// Look for an autosave left behind by a session that ended with unsaved changes, or one
+    /// still unanswered from an earlier start, and offer it back.
     pub fn check_recovery(&mut self) {
-        let Some((project, path)) = files() else { return };
+        let (Some((auto, auto_path)), Some((project, path))) = (files(), kept()) else { return };
+        if auto.exists() && std::fs::rename(&auto, &project).is_ok() {
+            let _ = std::fs::rename(&auto_path, &path);
+        }
         let Ok(meta) = std::fs::metadata(&project) else { return };
         let original = std::fs::read_to_string(&path).ok().filter(|p| !p.is_empty()).map(PathBuf::from);
         let name = file::load(&project).map(|p| p.name).unwrap_or_else(|_| "Untitled".into());
-        self.recovery = Some(Recovery { name, original, saved: meta.modified().unwrap_or(SystemTime::now()) });
+        self.offer_recovery(Recovery { name, original, saved: meta.modified().unwrap_or(SystemTime::now()) });
+    }
+
+    /// Say unsaved work was found, with buttons to recover or discard it. File has the same
+    /// two for when the notice has gone.
+    pub fn offer_recovery(&mut self, r: Recovery) {
+        let what = match &r.original {
+            Some(p) => p.file_name().map_or(r.name.clone(), |n| n.to_string_lossy().into_owned()),
+            None => r.name.clone(),
+        };
+        self.notify(format!("Unsaved changes to {what} were kept from {}.", ago(r.saved)), vec![("recover", "Recover"), ("discard-recovery", "Discard")]);
+        self.recovery = Some(r);
     }
 
     pub fn recover(&mut self) {
+        if !self.autosave.enabled {
+            return;
+        }
         let Some(r) = self.recovery.take() else { return };
-        let Some((project, _)) = files() else { return };
+        let Some((project, _)) = kept() else { return };
         let dir = r.original.as_deref().and_then(|o| file::folder(o).ok()).or_else(|| file::folder(&project).ok()).unwrap_or_default();
         match file::read_in(&project, &dir) {
             Ok((p, _)) => {
                 self.replace_project(p, r.original);
                 self.history.touch();
+                remove(kept());
                 self.notice = Some("Recovered unsaved changes. Save to keep them.".into());
             }
-            Err(e) => self.notice = Some(format!("Could not recover: {e}")),
+            Err(e) => {
+                self.notice = Some(format!("Could not recover: {e}"));
+                self.recovery = Some(r);
+            }
         }
     }
 
     pub fn discard_recovery(&mut self) {
-        self.recovery = None;
-        remove();
+        if self.recovery.take().is_some() && self.autosave.enabled {
+            remove(kept());
+        }
     }
 }
 

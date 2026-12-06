@@ -261,6 +261,8 @@ pub struct State {
     /// The notice on screen, when it went up, and whether the pointer is holding it there.
     pub notice_shown: Option<(String, f64)>,
     pub notice_hover: bool,
+    /// Buttons on the notice whose text this is: a menu command's id and its label.
+    pub notice_actions: Option<(String, Vec<(&'static str, &'static str)>)>,
     /// The pointer's shape over a surface that picks it by what is under the pointer.
     pub hover_cursor: Option<(&'static str, rune_ui::Cursor)>,
     /// Bumped for each countdown, so its bar starts again full.
@@ -682,6 +684,7 @@ impl State {
             waker: None,
             notice_shown: None,
             notice_hover: false,
+            notice_actions: None,
             hover_cursor: None,
             notice_id: 0,
             notice_running: false,
@@ -1178,7 +1181,27 @@ impl State {
         self.save_settings();
     }
 
-    /// Take a notice down once it has been up `NOTICE_SECS`, unless the pointer is on
+    /// Put up a notice with buttons. Each runs a menu command, so what it does is still in
+    /// the menus once the notice has gone.
+    pub fn notify(&mut self, text: String, actions: Vec<(&'static str, &'static str)>) {
+        self.notice_actions = Some((text.clone(), actions));
+        self.notice = Some(text);
+    }
+
+    /// The buttons on the notice showing now.
+    pub fn notice_actions(&self) -> &[(&'static str, &'static str)] {
+        match (&self.notice, &self.notice_actions) {
+            (Some(n), Some((t, a))) if n == t => a,
+            _ => &[],
+        }
+    }
+
+    /// How long the notice stays up: longer when it asks for an answer.
+    pub fn notice_secs(&self) -> f64 {
+        if self.notice_actions().is_empty() { NOTICE_SECS } else { NOTICE_SECS * 3.0 }
+    }
+
+    /// Take a notice down once it has been up `notice_secs`, unless the pointer is on
     /// it. A thread wakes the window when it's due, as nothing else may.
     fn notice_tick(&mut self, t: f64) -> bool {
         let Some(text) = self.notice.as_deref() else {
@@ -1187,7 +1210,7 @@ impl State {
             self.notice_running = false;
             return false;
         };
-        let due = NOTICE_SECS;
+        let due = self.notice_secs();
         let fresh = self.notice_shown.as_ref().is_none_or(|(shown, _)| shown != text);
         let mut shown_at = |t| match &mut self.notice_shown {
             Some((_, at)) if !fresh => *at = t,
@@ -2547,7 +2570,7 @@ pub fn run(options: Options) {
             }),
             ("recovery", |s| {
                 crate::demo::items(s);
-                s.recovery = Some(crate::autosave::Recovery { name: "Night drive".into(), original: Some(PathBuf::from("Night drive.daw")), saved: std::time::SystemTime::now() - std::time::Duration::from_secs(600) });
+                s.offer_recovery(crate::autosave::Recovery { name: "Night drive".into(), original: Some(PathBuf::from("Night drive.daw")), saved: std::time::SystemTime::now() - std::time::Duration::from_secs(600) });
             }),
             ("plugins", |s| {
                 crate::demo::items(s);
@@ -3384,5 +3407,36 @@ mod notice_tests {
         assert!(!s.notice_tick(31.0 + NOTICE_SECS - 0.1));
         assert!(s.notice_tick(31.0 + NOTICE_SECS));
         assert_eq!(s.notice, None);
+    }
+
+    #[test]
+    fn a_recovery_offer_is_a_notice_whose_buttons_stay_in_the_file_menu() {
+        let mut s = State::new();
+        let saved = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        s.offer_recovery(crate::autosave::Recovery { name: "Night drive".into(), original: None, saved });
+        assert_eq!(s.notice.as_deref(), Some("Unsaved changes to Night drive were kept from 10 minutes ago."));
+        assert_eq!(s.notice_actions(), [("recover", "Recover"), ("discard-recovery", "Discard")]);
+        assert!(s.notice_secs() > NOTICE_SECS, "an answer takes longer to give than a notice to read");
+        let file = crate::views::menus::build(&s, "File");
+        let item = |id: &str| file.entries().iter().find_map(|e| match e { rune_ui::PopupEntry::Item(i) if i.id() == id => Some(i.is_enabled()), _ => None });
+        assert_eq!((item("recover"), item("discard-recovery")), (Some(true), Some(true)));
+        s.notice = Some("Saved".into());
+        assert!(s.notice_actions().is_empty(), "another notice doesn't take its buttons");
+        assert!(s.notice_secs() == NOTICE_SECS);
+        assert!(s.recovery.is_some(), "the offer outlives its notice");
+        let mut rt = crate::cursor::window(s);
+        rt.update(|s, _| s.offer_recovery(crate::autosave::Recovery { name: "Night drive".into(), original: None, saved }));
+        rt.frame(0.1);
+        rt.frame(1.0);
+        let [x, y, w, h] = crate::cursor::rect(&rt, "notice-discard-recovery");
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.1);
+        rt.update(|s, _| {
+            assert!(s.recovery.is_none(), "Discard runs the menu command");
+            assert_eq!(s.notice, None);
+            let file = crate::views::menus::build(s, "File");
+            assert!(file.entries().iter().any(|e| matches!(e, rune_ui::PopupEntry::Item(i) if i.id() == "recover" && !i.is_enabled())));
+        });
     }
 }

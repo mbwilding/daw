@@ -353,30 +353,6 @@ pub fn root(s: &State, z: Sizes) -> El {
         .radial_gradient([0.78, -0.12], [1100.0, 520.0], [(0.0, hex(0x5B8CFF).alpha(0.10)), (1.0, hex(0x5B8CFF).alpha(0.0))])
         .child(el().absolute(0.0, 0.0).w_full().h_full().radial_gradient([0.06, 1.12], [900.0, 480.0], [(0.0, TEAL().alpha(0.07)), (1.0, TEAL().alpha(0.0))]))
         .child(col().w_full().h_full().child(toolbar::view(s, z.toolbar)).child(hairline()).child(body));
-    if let Some(r) = &s.recovery {
-        let what = match &r.original {
-            Some(p) => p.file_name().map_or(r.name.clone(), |n| n.to_string_lossy().into_owned()),
-            None => r.name.clone(),
-        };
-        root = root.child(
-            row().pin(Some(0.0), Some(64.0), Some(0.0), None).justify_center().child(
-                row()
-                    .key("recovery")
-                    .gap(14.0)
-                    .py(12.0)
-                    .px(16.0)
-                    .center_y()
-                    .radius(12.0)
-                    .fill(PANEL().alpha(0.96))
-                    .border(1.0, AMBER().alpha(0.5))
-                    .shadow(10.0, 30.0, SHADOW())
-                    .role("alert")
-                    .child(text(format!("Unsaved changes to {what} were kept from {}.", crate::autosave::ago(r.saved))).font(BODY).color(TEXT()))
-                    .child(crate::kit::text_button("recover", "Recover", Some(AMBER())).on_press(|s: &mut State| s.recover()))
-                    .child(crate::kit::text_button("discard-recovery", "Discard", None).on_press(|s: &mut State| s.discard_recovery())),
-            ),
-        );
-    }
     if s.metronome_open {
         root = root.child(metronome::view(s));
     }
@@ -433,13 +409,16 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));
-        let bar = if s.notice_running { bar.w(0.0).frame_motion(Curve::tween(crate::app::NOTICE_SECS as f32, Easing::LINEAR)) } else { bar.w_full() };
-        let body = row()
-            .gap(12.0)
-            .py(10.0)
-            .px(14.0)
-            .center_y()
-            .child(text(notice.clone()).font(SMALL).color(TEXT_2()).max_w(520.0).truncate())
+        let bar = if s.notice_running { bar.w(0.0).frame_motion(Curve::tween(s.notice_secs() as f32, Easing::LINEAR)) } else { bar.w_full() };
+        let actions = s.notice_actions();
+        let mut body = row().gap(12.0).py(10.0).px(14.0).center_y().child(text(notice.clone()).font(SMALL).color(if actions.is_empty() { TEXT_2() } else { TEXT() }).max_w(520.0).truncate());
+        for (i, &(id, label)) in actions.iter().enumerate() {
+            body = body.child(crate::kit::text_button(&format!("notice-{id}"), label, (i == 0).then(CYAN)).on_press_tx(move |s: &mut State, tx: &mut Tx| {
+                s.notice = None;
+                menus::pick(s, id, tx);
+            }));
+        }
+        let body = body
             .child(row().px(6.0).py(2.0).radius(5.0).hover_fill(fg(0.08)).role("button").label("Dismiss").on_press(|s: &mut State| s.notice = None).child(text("Dismiss").font(SMALL).color(DIM())));
         root = root.child(
             el().key("notice").pin(None, None, Some(20.0), Some(20.0)).transition(Transition::offset(0.0, 10.0).combined(Transition::opacity())).child(
