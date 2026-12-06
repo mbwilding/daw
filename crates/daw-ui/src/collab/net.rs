@@ -543,7 +543,7 @@ mod tests {
     fn a_wrong_password_is_turned_away() {
         let (tx, rx) = mpsc::channel();
         let wake: Waker = Arc::new(|| {});
-        let dir = std::env::temp_dir().join("daw-net-test");
+        let dir = daw_core::scratch::path("daw-net-test");
         let l = host(0, "right", Sink { dir: dir.clone(), named: true }, tx.clone(), wake.clone()).unwrap();
         let addr: SocketAddr = (Ipv4Addr::LOCALHOST, l.port).into();
         let hello = Hello { name: "Guest".into(), version: super::super::proto::VERSION, plugins: Vec::new() };

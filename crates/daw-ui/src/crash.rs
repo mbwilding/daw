@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn a_report_is_mentioned_once() {
-        let dir = std::env::temp_dir().join(format!("daw-crash-test-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-crash-test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert!(unseen_in(&dir).is_empty());

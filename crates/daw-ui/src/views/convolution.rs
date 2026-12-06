@@ -147,7 +147,7 @@ mod tests {
         crate::demo::items(&mut s);
         let id = Some(s.project.tracks[1].id);
         s.add_fx(id, "Convolution");
-        let dir = std::env::temp_dir().join(format!("daw-conv-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-conv");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("room.wav");
         let ir: Vec<f32> = (0..4800).flat_map(|i| {

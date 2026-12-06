@@ -286,7 +286,7 @@ mod tests {
     use daw_core::Builtin;
 
     fn temp(s: &mut State, name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("daw-ui-presets-{name}-{}", std::process::id()));
+        let dir = daw_core::scratch::path(&format!("daw-ui-presets-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         s.fx_chrome.store = Some(Store::new(&dir));
         dir

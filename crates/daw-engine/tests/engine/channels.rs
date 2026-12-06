@@ -240,7 +240,7 @@ fn a_six_channel_master_renders_to_a_six_channel_file() {
     let got = levels(&audio, 6);
     let alone = 0.3 / std::f32::consts::SQRT_2;
     assert!((got[0] - alone).abs() < 0.01 && (got[4] - alone * 10f32.powf(-12.0 / 20.0)).abs() < 0.01, "each pair keeps its level through the rate change: {got:?}");
-    let path = std::env::temp_dir().join(format!("daw-six-{}.wav", std::process::id()));
+    let path = daw_core::scratch::path("daw-six.wav");
     daw_media::write_wav_with(&path, rate, &audio, 6, daw_media::WavFormat::Int24, &[], &[]).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);

@@ -93,7 +93,7 @@ mod tests {
     fn a_rig_loads_in_one_step_and_comes_back_as_it_was_kept() {
         let mut s = State::new();
         crate::demo::items(&mut s);
-        let dir = std::env::temp_dir().join(format!("daw-rigs-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-rigs");
         let _ = std::fs::remove_dir_all(&dir);
         s.fx_chrome.store = Some(daw_core::preset::Store::new(&dir));
         let id = Some(s.project.tracks[0].id);

@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     fn clicking_a_search_result_goes_to_its_folder_picks_it_and_clears_the_search() {
-        let root = std::env::temp_dir().join(format!("daw-found-{}", std::process::id()));
+        let root = daw_core::scratch::path("daw-found");
         std::fs::create_dir_all(root.join("Kicks/Deep")).unwrap();
         let boom = root.join("Kicks").join("Deep").join("boom.wav");
         std::fs::write(&boom, b"").unwrap();
@@ -744,7 +744,7 @@ mod tests {
 
     #[test]
     fn the_index_finds_audio_and_projects_but_not_hidden_or_skipped_folders() {
-        let root = std::env::temp_dir().join(format!("daw-index-{}", std::process::id()));
+        let root = daw_core::scratch::path("daw-index");
         for d in ["Kicks/Deep", ".hidden", "node_modules"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }

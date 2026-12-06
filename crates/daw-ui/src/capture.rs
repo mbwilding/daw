@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn a_whole_chain_captures_as_one_model_and_its_blocks_are_bypassed_beside_it() {
-        let dir = std::env::temp_dir().join(format!("daw-chain-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-chain");
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = State::new();
         crate::demo::items(&mut s);
@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn a_capture_records_a_block_trains_on_it_and_writes_a_model_that_loads() {
-        let dir = std::env::temp_dir().join(format!("daw-capture-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-capture");
         let _ = std::fs::remove_dir_all(&dir);
         let block = FxSlot::builtin(Builtin::new("Saturation").unwrap());
         let b = block.builtin.unwrap();
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     #[ignore = "slow: run in release"]
     fn a_default_capture_of_a_saturator_sounds_close() {
-        let dir = std::env::temp_dir().join(format!("daw-capture-q-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-capture-q");
         let block = FxSlot { id: 1, ..FxSlot::builtin(Builtin::new("Saturation").unwrap()) };
         let setup = Setup { gear: Gear::Pedal, ..Setup::new(None, 1, "Sat".into()) };
         let started = std::time::Instant::now();

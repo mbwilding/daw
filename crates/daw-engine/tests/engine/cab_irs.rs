@@ -25,7 +25,7 @@ fn write_the_built_in_cab_impulses() {
 
 #[test]
 fn the_built_in_cab_impulses_are_the_ones_voiced_to_the_published_curves() {
-    let cache = std::env::temp_dir();
+    let cache = daw_core::scratch::path("daw-cab-cache");
     for s in &SPEAKERS {
         for c in Cabinet::ALL {
             let n = name(s, c);

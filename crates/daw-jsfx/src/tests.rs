@@ -352,7 +352,7 @@ fn the_preprocessor_writes_code() {
 
 #[test]
 fn imports_come_from_beside_the_file_or_the_root() {
-    let dir = std::env::temp_dir().join(format!("daw-jsfx-import-{}", std::process::id()));
+    let dir = daw_core::scratch::path("daw-jsfx-import");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     std::fs::create_dir_all(dir.join("fx")).unwrap();

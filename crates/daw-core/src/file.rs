@@ -132,7 +132,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("daw-file-{name}-{}", std::process::id()));
+        let d = crate::scratch::path(&format!("daw-file-{name}"));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

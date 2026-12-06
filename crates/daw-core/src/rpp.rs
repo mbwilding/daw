@@ -3946,7 +3946,7 @@ GROUP_FLAGS {}
 
     #[test]
     fn a_midi_file_source_reads_the_file() {
-        let dir = std::env::temp_dir().join(format!("daw-rpp-midi-{}", std::process::id()));
+        let dir = crate::scratch::path("daw-rpp-midi");
         std::fs::create_dir_all(&dir).unwrap();
         let mut smf = midly::Smf::new(midly::Header::new(midly::Format::SingleTrack, midly::Timing::Metrical(480.into())));
         let ev = |delta: u32, message| midly::TrackEvent { delta: delta.into(), kind: midly::TrackEventKind::Midi { channel: 0.into(), message } };

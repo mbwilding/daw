@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn video_renders_take_their_size_and_rate_over_mcp_and_the_project_video_settings_are_an_edit() {
-        let dir = std::env::temp_dir().join(format!("daw-mcp-video-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-mcp-video");
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("still.bmp");
         crate::demo::bmp(&image, 96, 72, |_, _| [20, 200, 40]).unwrap();
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn the_wavetable_tool_draws_a_table_the_oscillator_plays() {
         let mut s = State::new();
-        let dir = std::env::temp_dir().join(format!("daw-wt-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-wt");
         std::fs::create_dir_all(&dir).unwrap();
         s.path = Some(dir.join("song.daw"));
         assert!(!call(&mut s, "command", json!({ "id": "add-track" })).0);
@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn save_as_gathers_the_media_into_a_folder_of_its_own() {
-        let root = std::env::temp_dir().join(format!("daw-mcp-save-as-{}", std::process::id()));
+        let root = daw_core::scratch::path("daw-mcp-save-as");
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let wav = root.join("kick.wav");
@@ -506,7 +506,7 @@ mod tests {
 
     #[test]
     fn hits_become_stretch_markers_that_quantise_and_render_stretched() {
-        let dir = std::env::temp_dir().join(format!("daw-mcp-stretch-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-mcp-stretch");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("hits.wav");
@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn transient_settings_drive_tab_and_dynamic_split() {
-        let dir = std::env::temp_dir().join(format!("daw-mcp-dynsplit-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-mcp-dynsplit");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("hits.wav");
@@ -629,7 +629,7 @@ mod tests {
 
     #[test]
     fn a_recorder_file_explodes_and_its_stems_share_one_file() {
-        let dir = std::env::temp_dir().join(format!("daw-mcp-explode-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-mcp-explode");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("poly.wav");
@@ -685,7 +685,7 @@ mod tests {
 
     #[test]
     fn regions_render_as_files_with_a_stem_each() {
-        let dir = std::env::temp_dir().join(format!("daw-mcp-render-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-mcp-render");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn matrix_channels_trimming_and_a_second_format_shape_the_files() {
-        let dir = std::env::temp_dir().join(format!("daw-mcp-shape-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-mcp-shape");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn queued_renders_keep_the_project_as_it_was_and_run_in_turn() {
-        let dir = std::env::temp_dir().join(format!("daw-mcp-queue-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-mcp-queue");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("tone.wav");
@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn a_reaper_project_opens_as_a_new_project_with_no_file() {
-        let dir = std::env::temp_dir().join(format!("daw-rpp-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-rpp");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let rpp = dir.join("Night drive.rpp");
@@ -983,7 +983,7 @@ mod tests {
 
     #[test]
     fn opened_and_saved_projects_are_kept_as_recent() {
-        let dir = std::env::temp_dir().join(format!("daw-recent-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-recent");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut s = State::new();

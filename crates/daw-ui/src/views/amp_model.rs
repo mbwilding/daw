@@ -155,7 +155,7 @@ pub(crate) mod tests {
 
     #[test]
     fn naming_a_models_knobs_copies_it_into_the_library_once_and_keeps_the_original() {
-        let root = std::env::temp_dir().join(format!("daw-models-{}", std::process::id()));
+        let root = daw_core::scratch::path("daw-models");
         let _ = std::fs::remove_dir_all(&root);
         let (lib, away) = (root.join("lib"), root.join("away"));
         std::fs::create_dir_all(&away).unwrap();

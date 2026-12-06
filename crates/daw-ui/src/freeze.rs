@@ -133,7 +133,7 @@ mod tests {
         let clips = |p: &Path| s.media.get(p);
         let live = daw_engine::render_range(&solo, rate, &s.catalog, clips, (0.0, 8.0), 0.0, |_| {});
 
-        s.path = Some(std::env::temp_dir().join(format!("daw-freeze-{}", std::process::id())).join("Song.daw"));
+        s.path = Some(daw_core::scratch::path("daw-freeze").join("Song.daw"));
         s.freeze(id).unwrap();
         let started = std::time::Instant::now();
         while !s.freeze_poll() {

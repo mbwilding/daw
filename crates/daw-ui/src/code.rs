@@ -530,7 +530,7 @@ mod tests {
     const EFFECT: &str = "desc:Tone\nslider1:gain=0<-24,24,0.1>Gain\n@init\nfunction db(v) (10 ^ (v / 20));\n@sample\nspl0 *= db(gain);\n";
 
     fn file(name: &str, text: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join("daw-ui-tests").join(format!("code-{name}-{}", std::process::id()));
+        let dir = daw_core::scratch::path(&format!("daw-ui-tests-code-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{name}.jsfx"));

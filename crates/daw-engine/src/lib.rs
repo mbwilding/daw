@@ -1234,6 +1234,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_render_slower_than_half_speed_keeping_the_pitch_comes_out_the_same_every_time() {
+        let (mut p, clip) = tone_project(4.0);
+        p.master.automation.push(rate_lane(&[(0.0, 0.25), (4.0, 0.3)]));
+        p.preserve_pitch = true;
+        let catalog = daw_host::Catalog::default();
+        let render = || crate::render::render_range(&p, 48_000, &catalog, |_| Some(clip.clone()), (0.0, 1.0), 0.0, |_| {});
+        let first = render();
+        assert!(peak(&first) > 0.3);
+        for _ in 0..3 {
+            assert!(render() == first, "past a 2x stretch the stretcher's random phases start from the same seed");
+        }
+    }
+
     pub(super) fn peak(buf: &[f32]) -> f32 {
         buf.iter().fold(0.0f32, |m, s| m.max(s.abs()))
     }
@@ -2194,7 +2208,7 @@ mod stream_tests {
     #[test]
     fn missing_pages_play_silence_and_count_as_misses() {
         let frames = daw_media::PAGE * 2;
-        let path = std::env::temp_dir().join(format!("daw-miss-{}.pcm", std::process::id()));
+        let path = daw_core::scratch::path("daw-miss.pcm");
         std::fs::write(&path, (0..frames * 2).flat_map(|_| 0.5f32.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
         let clip = Arc::new(Clip::from_cache("x.wav", 48_000, frames, daw_media::Peaks::default(), &path).unwrap());
         let mut project = Project { metronome: false, ..Default::default() };
@@ -2245,7 +2259,7 @@ mod stream_tests {
 
     #[test]
     fn recorded_audio_lands_where_the_capture_started() {
-        let dir = std::env::temp_dir().join(format!("daw-rec-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-rec");
         let mut p = Project::default();
         let t = p.new_track();
         let id = t.id;
@@ -2274,7 +2288,7 @@ mod stream_tests {
 
     #[test]
     fn loop_recording_makes_a_file_per_pass_aligned_to_the_loop() {
-        let dir = std::env::temp_dir().join(format!("daw-loop-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-loop");
         let mut p = Project::default();
         let t = p.new_track();
         let id = t.id;
@@ -2614,7 +2628,7 @@ mod stream_tests {
 
     #[test]
     fn midi_out_plays_what_a_js_effect_sends_sysex_included() {
-        let dir = std::env::temp_dir().join("daw-engine-tests").join(format!("js-out-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-engine-tests-js-out");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("syx");
         std::fs::write(&path, "desc:SysEx\n@block\nwhile (midirecv(o, a, b, c)) (midisend(o, a, b, c); (a & 0xF0) == 0x90 ? (100[0] = 0x43; 100[1] = b; midisend_buf(o, 100, 2)));\n").unwrap();

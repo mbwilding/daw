@@ -24,9 +24,7 @@ fn song(p: &Project) -> Project {
 }
 
 fn wav(name: &str, secs: f32) -> PathBuf {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("daw-collab-test-{}-{n}", std::process::id()));
+    let dir = daw_core::scratch::path("daw-collab-test");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     let frames = (48_000.0 * secs) as usize;

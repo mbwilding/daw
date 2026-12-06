@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(r["completions"]["items"][0]["label"], "db");
         assert_eq!(r["completions"]["replace_from"], at - 1);
 
-        let dir = std::env::temp_dir().join(format!("daw-ui-jsfx-tool-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-ui-jsfx-tool");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsfx");
         std::fs::write(&path, "desc:t\n@sample\nspl0 = 0;\n").unwrap();

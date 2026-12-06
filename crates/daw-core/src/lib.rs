@@ -64,6 +64,7 @@ pub mod razor;
 pub mod ripple;
 pub mod rpp;
 pub mod scale;
+pub mod scratch;
 mod serde_util;
 pub mod settings;
 pub mod stretch;

@@ -159,7 +159,7 @@ mod tests {
     use std::time::Instant;
 
     fn streamed(frames: usize) -> (Arc<Clip>, std::path::PathBuf) {
-        let path = std::env::temp_dir().join(format!("daw-stream-{}.pcm", std::process::id()));
+        let path = daw_core::scratch::path("daw-stream.pcm");
         let bytes: Vec<u8> = (0..frames * 2).flat_map(|i| ((i / 2) as f32).to_le_bytes()).collect();
         std::fs::write(&path, bytes).unwrap();
         (Arc::new(Clip::from_cache("long.wav", 48_000, frames, daw_media::Peaks::default(), &path).unwrap()), path)

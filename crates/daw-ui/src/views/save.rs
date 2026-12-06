@@ -147,8 +147,7 @@ mod tests {
 
     #[test]
     fn a_saved_project_folder_moves_with_its_media_and_finds_what_moved_inside_it() {
-        let root = std::env::temp_dir().join(format!("daw-save-move-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = daw_core::scratch::path("daw-save-move");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("kick.wav"), b"k").unwrap();
         let mut s = State::new();
@@ -160,10 +159,20 @@ mod tests {
         let text = std::fs::read_to_string(&saved).unwrap();
         assert!(text.contains("path: Audio/kick.wav"), "copied in and named from the project's folder:\n{text}");
 
+        drop(s);
+        let rename = |from: &Path, to: &Path| {
+            for _ in 0..100 {
+                match std::fs::rename(from, to) {
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => std::thread::sleep(std::time::Duration::from_millis(20)),
+                    r => return r.unwrap(),
+                }
+            }
+            panic!("{} stayed open", from.display());
+        };
         let moved = root.join("Moved");
-        std::fs::rename(&dir, &moved).unwrap();
+        rename(&dir, &moved);
         std::fs::create_dir_all(moved.join("Drums")).unwrap();
-        std::fs::rename(moved.join("Audio").join("kick.wav"), moved.join("Drums").join("kick.wav")).unwrap();
+        rename(&moved.join("Audio").join("kick.wav"), &moved.join("Drums").join("kick.wav"));
         let mut s = State::new();
         s.try_open(&moved.join("Night.daw")).unwrap();
         assert_eq!(s.project.media().collect::<Vec<_>>(), [moved.join("Drums").join("kick.wav").as_path()]);

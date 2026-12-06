@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn models_group_by_their_gear_or_their_folder_and_are_found_by_search() {
-        let root = std::env::temp_dir().join(format!("daw-lib-{}", std::process::id()));
+        let root = daw_core::scratch::path("daw-lib");
         let _ = std::fs::remove_dir_all(&root);
         let text = daw_engine::models::read(&daw_media::models::key("Plumes"), None).unwrap();
         let put = |rel: &str, gear: Option<&str>, name: &str| {

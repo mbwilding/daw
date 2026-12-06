@@ -218,7 +218,7 @@ mod tests {
 
     #[test]
     fn flac_comes_back_sample_for_sample() {
-        let dir = std::env::temp_dir().join(format!("daw-encode-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-encode");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tone.flac");
         let audio = tone(48_000, 0.5);
@@ -234,7 +234,7 @@ mod tests {
 
     #[test]
     fn aac_keeps_the_length_and_the_level() {
-        let dir = std::env::temp_dir().join(format!("daw-encode-aac-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-encode-aac");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tone.m4a");
         let audio = tone(48_000, 1.0);
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn multichannel_files_write_and_each_channel_reads_back_alone() {
-        let dir = std::env::temp_dir().join(format!("daw-multi-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-multi");
         std::fs::create_dir_all(&dir).unwrap();
         let frames = 4_800;
         let audio: Vec<f32> = (0..frames).flat_map(|_| (0..6).map(|c| 0.1 * (c + 1) as f32)).collect();
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn every_format_writes_and_reads_back_with_its_tags() {
-        let dir = std::env::temp_dir().join(format!("daw-encode-all-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-encode-all");
         std::fs::create_dir_all(&dir).unwrap();
         let audio: Vec<f32> = tone(48_000, 1.0).chunks(2).flat_map(|f| [f[0], f[0] * 0.8]).collect();
         let mono: Vec<f32> = audio.chunks(2).map(|f| f[0]).collect();

@@ -498,10 +498,7 @@ mod tests {
     use super::*;
 
     fn writer(looping: Option<(i64, i64)>) -> (Writer, Live, PathBuf) {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join("daw-live-tests").join(format!("{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = daw_core::scratch::path("daw-live");
         let target = RecordTarget { track: TrackId(7), left: 0, right: Some(1), dir: dir.clone(), name: "Vox".into() };
         let live = Live::default();
         (Writer::new(RecordPlan { targets: vec![target], from: 1_000, looping, speed: None }, 48_000, 2, live.clone()), live, dir)
@@ -541,7 +538,7 @@ mod tests {
     fn at_a_rate_audio_is_recorded_in_real_time_and_covers_the_timeline_it_passed() {
         let rated = |looping, name: &str| {
             let (mut w, ..) = writer(looping);
-            let dir = std::env::temp_dir().join("daw-live-tests").join(format!("{}-rate-{name}", std::process::id()));
+            let dir = daw_core::scratch::path(&format!("daw-live-rate-{name}"));
             w.lanes[0].target.dir = dir.clone();
             (w, dir)
         };

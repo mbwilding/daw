@@ -24,7 +24,7 @@ fn install() -> PathBuf {
     assert!(cmd.status().unwrap().success(), "couldn't build the test plugin");
     let name = if cfg!(windows) { "daw_testplug.dll" } else if cfg!(target_os = "macos") { "libdaw_testplug.dylib" } else { "libdaw_testplug.so" };
     let lib = target.join(if release { "release" } else { "debug" }).join(name);
-    let dir = std::env::temp_dir().join("daw-engine-tests").join(std::process::id().to_string());
+    let dir = daw_core::scratch::path("daw-engine-plugins");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("Test Gain.clap");
@@ -346,7 +346,7 @@ fn a_plugin_in_its_own_process_renders_the_same_and_its_crash_is_reported() {
 
 #[test]
 fn a_js_effect_follows_the_tempo_and_passes_its_midi_down_the_chain() {
-    let dir = std::env::temp_dir().join("daw-engine-tests").join(format!("js-{}", std::process::id()));
+    let dir = daw_core::scratch::path("daw-engine-tests-js");
     std::fs::create_dir_all(&dir).unwrap();
     let up = dir.join("up");
     std::fs::write(&up, "desc:Octave Up\n@block\nwhile (midirecv(o, a, b, c)) (midisend(o, a, b + 12, c));\n").unwrap();
@@ -371,7 +371,7 @@ fn a_js_effect_follows_the_tempo_and_passes_its_midi_down_the_chain() {
 
 #[test]
 fn a_js_effect_hears_sysex_from_the_one_before_and_the_timeline_across_a_tempo_change() {
-    let dir = std::env::temp_dir().join("daw-engine-tests").join(format!("js-syx-{}", std::process::id()));
+    let dir = daw_core::scratch::path("daw-engine-tests-js-syx");
     std::fs::create_dir_all(&dir).unwrap();
     let send = dir.join("send");
     std::fs::write(&send, "desc:Send SysEx\n@block\nwhile (midirecv(o, a, b, c)) ((a & 0xF0) == 0x90 ? (100[0] = 0x7D; 100[1] = b; 100[2] = 0x55; midisend_buf(o, 100, 3)));\n").unwrap();

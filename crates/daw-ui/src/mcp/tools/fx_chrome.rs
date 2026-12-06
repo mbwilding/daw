@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn presets_ab_and_instances_are_driven_over_mcp() {
         let mut s = State::new();
-        let dir = std::env::temp_dir().join(format!("daw-mcp-presets-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-mcp-presets");
         let _ = std::fs::remove_dir_all(&dir);
         s.fx_chrome.store = Some(daw_core::preset::Store::new(&dir));
         call(&mut s, "command", json!({ "id": "add-track" })).unwrap();

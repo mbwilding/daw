@@ -152,7 +152,7 @@ fn a_pre_fx_vca_follower_is_scaled_by_its_lead() {
 
 #[test]
 fn a_sub_project_without_its_render_is_rendered_from_its_project() {
-    let dir = std::env::temp_dir().join(format!("daw-subproject-{}", std::process::id()));
+    let dir = daw_core::scratch::path("daw-subproject");
     std::fs::create_dir_all(&dir).unwrap();
     let audio: Vec<f32> = std::iter::repeat_n(0.5f32, RATE as usize * 4).collect();
     daw_media::write_wav(&dir.join("tone.wav"), RATE, &audio, daw_media::WavFormat::Float32).unwrap();

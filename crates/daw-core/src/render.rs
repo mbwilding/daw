@@ -1134,7 +1134,7 @@ mod tests {
 
     #[test]
     fn files_that_would_share_a_name_are_numbered_and_existing_ones_kept_if_asked() {
-        let dir = std::env::temp_dir().join(format!("daw-render-names-{}", std::process::id()));
+        let dir = crate::scratch::path("daw-render-names");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Song.wav"), b"").unwrap();
         let p = project();

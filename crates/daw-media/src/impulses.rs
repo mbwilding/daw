@@ -60,7 +60,7 @@ mod tests {
         let path = Path::new(daw_core::builtin::DEFAULT_CAB_IR);
         assert_eq!(name(path), Some("Zilla Djent"));
         assert_eq!(key("Zilla Djent"), path);
-        let clip = crate::load(path, 48_000, Some(&std::env::temp_dir())).unwrap();
+        let clip = crate::load(path, 48_000, Some(&daw_core::scratch::path("daw-cab-cache"))).unwrap();
         assert!(clip.frames() > 1_000 && clip.frames() < 480_000, "{}", clip.frames());
     }
 }

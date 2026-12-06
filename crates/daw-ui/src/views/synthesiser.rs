@@ -2012,7 +2012,7 @@ mod tests {
         let track = s.project.tracks[1].id;
         s.add_instrument(track, "Synthesiser");
         let id = Inst { track, slot: s.chain(Some(track)).len() - 1 };
-        let dir = std::env::temp_dir().join(format!("daw-sfz-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-sfz");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("kit.sfz");
         std::fs::write(&file, "<region> sample=kick.wav key=36

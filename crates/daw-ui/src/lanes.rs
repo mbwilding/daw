@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn dropping_a_reaper_project_opens_it() {
-        let dir = std::env::temp_dir().join(format!("daw-drop-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-drop");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("song.rpp");
         std::fs::write(&path, "<REAPER_PROJECT 0.1 \"7.0/win64\" 0\n<TRACK\nNAME Dropped\n>\n>\n").unwrap();

@@ -536,7 +536,7 @@ mod tests {
         ir[0] = 1.0;
         ir[1] = 1.0;
         fx.process(&mut ir);
-        let path = std::env::temp_dir().join(format!("daw-ir-test-{}.wav", std::process::id()));
+        let path = daw_core::scratch::path("daw-ir-test.wav");
         daw_media::write_wav(&path, RATE as u32, &ir, daw_media::WavFormat::Float32).unwrap();
         s.match_impulse(id, 0, &path).unwrap();
         let _ = std::fs::remove_file(&path);

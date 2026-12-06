@@ -551,12 +551,13 @@ mod tests {
         p
     }
 
-    /// Fill a callback's worth once the render-ahead thread has it ready, as a device would.
+    /// Fill a callback's worth once the render-ahead thread has topped up what it keeps ready,
+    /// as it has by the time a device calls back, however busy the machine is.
     fn callback(f: &mut Feeder, frames: usize) -> Vec<f32> {
         let until = Instant::now() + Duration::from_secs(2);
         while let Some(r) = f.ahead.as_ref()
             && r.a.on.load(Ordering::Acquire)
-            && r.ring.slots() < frames * 2
+            && (r.ring.slots() < frames * 2 || r.ring.slots() / 2 + AHEAD_BLOCK <= r.a.lead)
             && Instant::now() < until
         {
             std::thread::yield_now();

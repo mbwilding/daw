@@ -358,7 +358,7 @@ mod tests {
         s.add_fx(id, "Amp");
         s.add_fx(id, "Cab");
         assert!(s.set_amp_model(id, 1, FsPath::new("nope.nam")).is_err(), "only an amp takes a model");
-        let ir = std::env::temp_dir().join(format!("daw-cab-{}.wav", std::process::id()));
+        let ir = daw_core::scratch::path("daw-cab.wav");
         daw_media::write_wav(&ir, 48_000, &[1.0, 1.0, 0.5, 0.5, 0.25, 0.25], daw_media::WavFormat::Float32).unwrap();
         s.set_cab_impulse(id, 1, Some(&ir)).unwrap();
         assert_eq!(s.chain(id)[1].impulse.as_deref(), Some(ir.as_path()));
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn a_full_rig_capture_bypasses_the_cab_after_its_amp() {
-        let dir = std::env::temp_dir().join(format!("daw-rig-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-rig");
         std::fs::create_dir_all(&dir).unwrap();
         let text = daw_engine::models::read(&daw_media::models::key("Plumes"), None).unwrap();
         let rig = dir.join("Rig.nam");
@@ -393,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_capture_knob_reads_in_its_units_in_the_amp_and_its_automation() {
-        let dir = std::env::temp_dir().join(format!("daw-units-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-units");
         std::fs::create_dir_all(&dir).unwrap();
         let text = daw_engine::models::read(&daw_media::models::key("Plumes"), None).unwrap();
         let path = dir.join("Units.nam");

@@ -17,7 +17,7 @@ const EFFECT: &str = "desc:Test Gain\n\
     @serialize\nfile_var(0, seen);\n";
 
 fn installed(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join("daw-host-tests").join(format!("js-{name}-{}", std::process::id()));
+    let dir = daw_core::scratch::path(&format!("daw-host-tests-js-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("test_gain.jsfx");
@@ -80,7 +80,7 @@ fn a_js_effect_runs_saves_and_restores() {
 
 #[test]
 fn its_pins_say_how_many_channels_it_takes() {
-    let dir = std::env::temp_dir().join("daw-host-tests").join(format!("js-pins-{}", std::process::id()));
+    let dir = daw_core::scratch::path("daw-host-tests-js-pins");
     std::fs::create_dir_all(&dir).unwrap();
     let wide = dir.join("wide");
     std::fs::write(&wide, "desc:Wide
@@ -118,7 +118,7 @@ spl2 = 1;
 
 #[test]
 fn its_drawing_sees_the_running_effect_and_moves_its_sliders() {
-    let dir = std::env::temp_dir().join("daw-host-tests").join(format!("js-gfx-{}", std::process::id()));
+    let dir = daw_core::scratch::path("daw-host-tests-js-gfx");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("meter");
     std::fs::write(&path, "desc:Meter\nslider1:0<0,1,0.01>Mix\n@init\nbuf = 1000;\n@block\nbuf[3] = 0.5;\nseen = slider1;\n@gfx 40 10\ngfx_set(1, 1, 1);\ngfx_rect(0, 0, buf[3] * gfx_w, gfx_h);\nmouse_cap & 1 ? (slider1 = mouse_x / gfx_w; sliderchange(slider1));\n").unwrap();
@@ -146,7 +146,7 @@ fn its_drawing_sees_the_running_effect_and_moves_its_sliders() {
 
 #[test]
 fn a_broken_effect_says_where() {
-    let dir = std::env::temp_dir().join("daw-host-tests").join(format!("js-broken-{}", std::process::id()));
+    let dir = daw_core::scratch::path("daw-host-tests-js-broken");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("broken");
     std::fs::write(&path, "desc:Broken\n@init\nx = 1;\ny = (2 +;\n").unwrap();

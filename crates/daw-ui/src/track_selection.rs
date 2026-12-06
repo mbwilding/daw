@@ -465,7 +465,7 @@ mod tests {
         let mut s = State::new();
         crate::demo::items(&mut s);
         let ids: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
-        let paths: Vec<std::path::PathBuf> = (0..3).map(|k| std::env::temp_dir().join(format!("daw-drop-{k}.bmp"))).collect();
+        let paths: Vec<std::path::PathBuf> = (0..3).map(|k| daw_core::scratch::path(&format!("daw-drop-{k}.bmp"))).collect();
         for p in &paths {
             crate::demo::bmp(p, 4, 4, |_, _| [1, 2, 3]).unwrap();
         }

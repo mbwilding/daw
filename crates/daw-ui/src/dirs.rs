@@ -18,8 +18,17 @@ pub fn portable() -> Option<PathBuf> {
         .clone()
 }
 
+/// Where tests keep what the app keeps in its own folders, so they never touch the user's.
+fn tests() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| daw_core::scratch::path("daw-ui")).clone()
+}
+
 /// Settings and autosaves.
 pub fn data() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(tests().join("data"));
+    }
     if let Some(p) = portable() {
         return Some(p);
     }
@@ -35,6 +44,9 @@ pub fn data() -> Option<PathBuf> {
 
 /// Decoded audio, safe to delete.
 pub fn cache() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(tests().join("cache").join("media"));
+    }
     if let Some(p) = portable() {
         return Some(p.join("cache").join("media"));
     }

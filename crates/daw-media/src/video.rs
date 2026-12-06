@@ -452,7 +452,7 @@ mod tests {
     const COLOURS: [[u8; 3]; 3] = [[220, 30, 30], [30, 200, 40], [40, 60, 230]];
 
     fn made(name: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("daw-video-{}-{name}", std::process::id()));
+        let path = daw_core::scratch::path(&format!("daw-video-{name}"));
         let rate = 48_000;
         let audio: Vec<f32> = (0..rate as usize * 3).flat_map(|i| {
             let v = (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5;

@@ -140,7 +140,7 @@ mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("daw-media-{}-{name}", std::process::id()))
+        daw_core::scratch::path(&format!("daw-media-{name}"))
     }
 
     #[test]

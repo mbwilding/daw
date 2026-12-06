@@ -278,7 +278,7 @@ mod tests {
         let near = |out: &[f32], f: usize| out[2 * f..2 * (f + 100)].iter().fold(0.0f32, |m, v| m.max(v.abs()));
         assert!(near(&live, 0) > 0.01 && near(&live, beat) > 0.01 && near(&live, beat / 2) == 0.0, "a click on each beat and nothing between");
 
-        s.path = Some(std::env::temp_dir().join(format!("daw-freeze-clicks-{}", std::process::id())).join("Song.daw"));
+        s.path = Some(daw_core::scratch::path("daw-freeze-clicks").join("Song.daw"));
         s.freeze(id).unwrap();
         let started = std::time::Instant::now();
         while !s.freeze_poll() {

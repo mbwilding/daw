@@ -115,7 +115,7 @@ mod tests {
     fn picked_audio_glues_to_a_render_of_itself_and_undoes() {
         let mut s = State::new();
         crate::demo::items(&mut s);
-        s.path = Some(std::env::temp_dir().join(format!("daw-glue-{}", std::process::id())).join("Song.daw"));
+        s.path = Some(daw_core::scratch::path("daw-glue").join("Song.daw"));
         let track = s.project.tracks[0].id;
         let path = s.project.tracks[0].items[0].audio_path().unwrap().to_path_buf();
         let mut a = Item::audio(&path, 0.0, 1.0);

@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_session_over_stdio_answers_every_request() {
-        let dir = std::env::temp_dir().join(format!("daw-lsp-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-lsp");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("lib.jsfx-inc"), "@init\nfunction twice(x) (x * 2);\n").unwrap();

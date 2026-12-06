@@ -365,7 +365,7 @@ mod tests {
     use crate::fx::Limiter;
 
     fn temp(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("daw-presets-{name}-{}", std::process::id()));
+        let dir = crate::scratch::path(&format!("daw-presets-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         Store::new(dir)
     }

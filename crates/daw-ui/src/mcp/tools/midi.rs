@@ -174,7 +174,7 @@ mod tests {
         let id = s.project.tracks[0].id;
         let notes = (0..4).map(|k| daw_core::Note { start: k as f64, length: 0.5, pitch: 60 + k as u8, velocity: 100, id: 0, muted: false, channel: 0 }).collect();
         s.edit("Add", daw_core::Edit::InsertItem { track: id, index: 0, item: Box::new(daw_core::Item::midi(0.0, 4.0, notes)) });
-        let dir = std::env::temp_dir().join(format!("daw-midi-tools-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-midi-tools");
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("names.txt");
         std::fs::write(&file, "# MIDI note/CC name map\n36 Kick\nCC1 Mod\n").unwrap();

@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn tags_and_cues_follow_the_samples_and_the_file_still_reads() {
-        let path = std::env::temp_dir().join(format!("daw-wav-cues-{}.wav", std::process::id()));
+        let path = daw_core::scratch::path("daw-wav-cues.wav");
         let data: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
         let cues = [Cue { frame: 100, frames: None, name: "Drop".into() }, Cue { frame: 1000, frames: Some(2000), name: "Verse".into() }];
         write_wav_with(&path, 48_000, &data, 1, WavFormat::Int16, &[("title", "Song".into()), ("artist", "Band".into())], &cues).unwrap();
@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn a_wide_file_names_its_speakers() {
         for (channels, format, mask) in [(6, WavFormat::Int24, 0x3F), (4, WavFormat::Float32, 0x33), (8, WavFormat::Int16, 0x63F), (10, WavFormat::Int24, 0)] {
-            let path = std::env::temp_dir().join(format!("daw-wav-mask-{channels}-{}.wav", std::process::id()));
+            let path = daw_core::scratch::path(&format!("daw-wav-mask-{channels}.wav"));
             let data: Vec<f32> = (0..480 * channels).map(|i| ((i % channels) as f32 + 1.0) * 0.05).collect();
             write_wav_with(&path, 48_000, &data, channels as u16, format, &[("title", "Wide".into())], &[]).unwrap();
             let bytes = std::fs::read(&path).unwrap();

@@ -271,8 +271,7 @@ impl Collab {
 
 /// A folder of the app's own for sessions.
 pub(crate) fn folder(name: &str) -> PathBuf {
-    let base = if cfg!(test) { None } else { crate::dirs::data() };
-    base.unwrap_or_else(|| std::env::temp_dir().join(format!("daw-{}", std::process::id()))).join("collab").join(name)
+    crate::dirs::data().unwrap_or_else(|| std::env::temp_dir().join(format!("daw-{}", std::process::id()))).join("collab").join(name)
 }
 
 fn colour(peer: u16) -> daw_core::project::Rgb {

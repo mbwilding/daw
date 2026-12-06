@@ -1517,7 +1517,7 @@ mod tests {
         t.items.push(Item::audio("kick.wav", 12.0, 2.0));
         let id = t.id;
         s.edit("Add", Edit::InsertTrack { index: 0, track: Box::new(t) });
-        let path = std::env::temp_dir().join("daw-kick-200.mid");
+        let path = daw_core::scratch::path("daw-kick-200.mid");
         std::fs::write(&path, kick_at_200()).unwrap();
         s.import_media(&[path], Some(id), 0.0, Some(MidiOptions::default()));
         assert_eq!(s.project.tempo.bpm, 200.0, "the file's tempo is taken");

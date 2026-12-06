@@ -501,7 +501,7 @@ mod tests {
     /// plays at `rate` (or the rate lane), playing each click the moment they hear the
     /// backing's, then play the take back at 1.0x.
     fn record_along(keep: bool, rate: f32, lane: Option<daw_core::Lane>) -> Along {
-        let dir = std::env::temp_dir().join(format!("daw-along-{}-{keep}-{}", std::process::id(), lane.is_some()));
+        let dir = daw_core::scratch::path(&format!("daw-along-{keep}-{}", lane.is_some()));
         let (mut s, _) = one_track();
         s.add_track();
         let id = s.project.tracks[1].id;

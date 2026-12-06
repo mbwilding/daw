@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn renders_take_reapers_size_rate_and_fitting_and_fill_from_where_its_menu_says() {
-        let dir = std::env::temp_dir().join(format!("daw-ui-video-fit-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-ui-video-fit");
         std::fs::create_dir_all(&dir).unwrap();
         let (wide, square, out) = (dir.join("wide.mp4"), dir.join("square.mp4"), dir.join("out.mp4"));
         red(&wide);
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn a_render_shows_the_video_where_it_sits_on_the_timeline() {
-        let dir = std::env::temp_dir().join(format!("daw-ui-video-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-ui-video");
         std::fs::create_dir_all(&dir).unwrap();
         let (source, out) = (dir.join("red.mp4"), dir.join("out.mp4"));
         red(&source);
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn images_go_straight_on_the_timeline_and_cover_lower_tracks() {
-        let dir = std::env::temp_dir().join(format!("daw-ui-image-{}", std::process::id()));
+        let dir = daw_core::scratch::path("daw-ui-image");
         std::fs::create_dir_all(&dir).unwrap();
         let (image, video, out) = (dir.join("blue.bmp"), dir.join("red.mp4"), dir.join("out.mp4"));
         crate::demo::bmp(&image, 64, 36, |_, _| [20, 40, 230]).unwrap();
