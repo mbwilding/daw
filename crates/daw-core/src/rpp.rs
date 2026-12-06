@@ -1947,6 +1947,7 @@ struct TakeInfo {
     pitch: f64,
     preserve: bool,
     gain: f64,
+    pan: f64,
     channels: ChannelMode,
     stretch: Vec<StretchMarker>,
     selected: bool,
@@ -1960,7 +1961,7 @@ struct TakeInfo {
 
 impl TakeInfo {
     fn new(selected: bool) -> Self {
-        TakeInfo { name: None, source: None, reversed: None, section: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
+        TakeInfo { name: None, source: None, reversed: None, section: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, pan: 0.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
     }
 }
 
@@ -2048,9 +2049,13 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             Some("BEAT") => timebase_of = timebase(num(v, 1)),
             Some("VOLPAN") => {
                 gain = num(v, 1).unwrap_or(1.0);
+                t.pan = num(v, 2).unwrap_or(0.0);
                 t.gain = num(v, 3).unwrap_or(1.0);
             }
-            Some("TAKEVOLPAN") => t.gain = num(v, 2).unwrap_or(1.0),
+            Some("TAKEVOLPAN") => {
+                t.pan = num(v, 1).unwrap_or(0.0);
+                t.gain = num(v, 2).unwrap_or(1.0);
+            }
             Some("NAME") => t.name = v.get(1).filter(|n| !n.is_empty()).map(|n| n.to_string()),
             Some("SOFFS") => t.offset = num(v, 1).unwrap_or(0.0),
             Some("PLAYRATE") => {
@@ -2088,7 +2093,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     let offset = (a.offset + start) / rate;
     let mut item = Item::audio("", position, length);
     item.offset = offset;
-    item.gain_db = db(gain * a.gain);
+    item.gain_db = db(gain);
     (item.fade_in, item.fade_in_shape) = fade_in;
     (item.fade_out, item.fade_out_shape) = fade_out;
     item.muted = muted;
@@ -2136,6 +2141,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             }
             (take.fx, take.fx_oversample) = (t.fx, t.fx_oversample);
             take.markers = t.markers;
+            (take.gain_db, take.balance, take.polarity) = (db(t.gain.abs()), t.pan.clamp(-1.0, 1.0) as f32, t.gain < 0.0);
             Some(match t.name {
                 Some(name) => Take { name, ..take },
                 None => take,
@@ -2673,8 +2679,10 @@ mod tests {
         assert_eq!((i.fade_in, i.fade_in_shape), (0.1, FadeShape::Linear));
         assert_eq!((i.fade_out, i.fade_out_shape), (0.2, FadeShape::SCurve));
         assert!(i.muted);
-        assert!((i.gain_db + 12.0412).abs() < 1e-3);
+        assert!((i.gain_db + 6.0206).abs() < 1e-3);
         assert_eq!(i.takes.len(), 2, "the empty take is left out");
+        assert!((i.takes[1].gain_db + 6.0206).abs() < 1e-3, "the take keeps its own volume");
+        assert_eq!((i.takes[0].gain_db, i.takes[0].balance, i.takes[0].polarity), (0.0, 0.0, false));
         assert_eq!(i.active_take, 1);
         assert_eq!(i.takes[0].name, "first");
         assert_eq!(i.takes[1].name, "kick");

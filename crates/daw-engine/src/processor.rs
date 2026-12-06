@@ -730,8 +730,8 @@ fn add_item(r: &crate::graph::Edges, buf: &mut [f32], span: &Span, fade: f32, (i
             let gain = r.gain * edge(tk - start, fi, r.shapes[0]) * edge(last - tk, fo, r.shapes[1]);
             let (b, s) = ((o + k) * 2, (j + done + k) * 2);
             let [l, rr] = r.channels.apply([src[s], src[s + 1]]);
-            buf[b] += l * gain * (ga[0] + dg[0] * k as f32);
-            buf[b + 1] += rr * gain * (ga[1] + dg[1] * k as f32);
+            buf[b] += l * gain * r.balance[0] * (ga[0] + dg[0] * k as f32);
+            buf[b + 1] += rr * gain * r.balance[1] * (ga[1] + dg[1] * k as f32);
         }
         done += n;
     }

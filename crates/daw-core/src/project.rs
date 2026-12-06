@@ -655,6 +655,15 @@ pub struct Take {
     /// Marks inside the take, at seconds of its source, so they stay with its sound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<TakeMarker>,
+    /// The take's own volume in dB, on top of the item's, as REAPER's take volume.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub gain_db: f32,
+    /// The take's pan, from -1 (left) to 1 (right), as REAPER's take pan.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub balance: f32,
+    /// Plays with its polarity flipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub polarity: bool,
 }
 
 /// A mark inside a take, as REAPER's take markers.
@@ -730,7 +739,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new() }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -749,7 +758,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new() }
+        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false }
     }
 }
 
@@ -1461,6 +1470,21 @@ impl Item {
 
     pub fn take(&self) -> Option<&Take> {
         self.takes.get(self.active_take)
+    }
+
+    /// The gain it plays at: its volume and its playing take's, the take's polarity flipping it.
+    pub fn play_gain(&self) -> f32 {
+        let (db, flip) = self.take().map_or((0.0, false), |t| (t.gain_db, t.polarity));
+        let g = crate::mix::db_to_gain(self.gain_db + db);
+        if flip { -g } else { g }
+    }
+
+    /// The left and right gains its playing take's pan gives.
+    pub fn play_balance(&self) -> [f32; 2] {
+        match self.take().map_or(0.0, |t| t.balance) {
+            0.0 => [1.0; 2],
+            pan => crate::mix::pan_gains(pan),
+        }
     }
 
     /// The stretch of its audio file its playing take plays, when it plays only a section.

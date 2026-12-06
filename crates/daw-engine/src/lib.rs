@@ -1401,6 +1401,35 @@ mod tests {
     }
 
     #[test]
+    fn a_takes_volume_pan_and_polarity_play_on_top_of_the_items() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.items.push(daw_core::Item::audio("dc.wav", 0.0, 10.0));
+        p.tracks.push(t);
+        let dc = Arc::new(Clip::from_planes("dc.wav", 48_000, [vec![0.25; 480_000], vec![0.25; 480_000]]));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.play();
+        let mut level = |p: &Project| {
+            engine.sync(p, |_| Some(dc.clone()));
+            let out = run(&mut proc, 4_800);
+            [out[9_000], out[9_001]]
+        };
+        let full = level(&p);
+        fn take(p: &mut Project) -> &mut daw_core::Take {
+            &mut p.tracks[0].items[0].takes[0]
+        }
+        take(&mut p).gain_db = -6.0;
+        take(&mut p).polarity = true;
+        let flipped = level(&p);
+        assert!((flipped[0] / full[0] + daw_core::mix::db_to_gain(-6.0)).abs() < 1e-3, "{flipped:?} against {full:?}");
+        take(&mut p).polarity = false;
+        take(&mut p).gain_db = 0.0;
+        take(&mut p).balance = -1.0;
+        let left = level(&p);
+        assert!(left[1].abs() < 1e-4 && left[0] > full[0], "panned hard left: {left:?}");
+    }
+
+    #[test]
     fn a_soloed_bus_hears_what_sends_to_it_and_not_the_senders_themselves() {
         let mut p = Project { metronome: false, ..Default::default() };
         let mut a = p.new_track();

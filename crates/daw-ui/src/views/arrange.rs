@@ -1812,7 +1812,7 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
             next.pitch = ((item.pitch - d.dy as f64 * 0.01) * 100.0).round() / 100.0;
             return (d.item.track, next);
         }
-        DragMode::Move => next.position = snap(shift(item.position)),
+        DragMode::Move => next.position = (snap(shift(item.position + item.snap_offset)) - item.snap_offset).max(0.0),
         DragMode::TrimStart => next = edge_moved(s, d.act, true, item, snap(shift(item.position))),
         DragMode::TrimEnd => next = edge_moved(s, d.act, false, item, snap(shift(item.end()))),
         DragMode::FadeIn => next.fade_in = (snap(shift(item.position + item.fade_in)) - item.position).clamp(0.0, item.length - item.fade_out),
@@ -3151,6 +3151,23 @@ mod tests {
         let back = &s.project.tracks[0].items[0];
         assert!((daw_core::stretch::rate_before(&back.stretch, 1).unwrap() - 1.0).abs() < 1e-9);
         assert!((back.length - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn moving_an_item_snaps_its_snap_offset_to_the_grid() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.lives.lane_width.set(1000.0);
+        s.snap = true;
+        let r = ItemRef { track: s.project.tracks[0].id, index: 0 };
+        let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let heights = heights(&s, &rows);
+        let mut item = s.project.tracks[0].items[0].clone();
+        (item.position, item.snap_offset) = (0.3, 0.123);
+        let next = drag_result(&s, ItemDrag { item: r, mode: DragMode::Move, act: Act::Move, dx: 37.0, dy: 0.0 }, &item, &rows, &heights).1;
+        let point = next.position + item.snap_offset;
+        assert!((snap(&s, point) - point).abs() < 1e-9, "the snap offset lands on the grid: {point}");
+        assert!((snap(&s, next.position) - next.position).abs() > 1e-6, "not the item's start");
     }
 
     /// A window on two tracks, the first with three fixed lanes and two items on its top lane.
