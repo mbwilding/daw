@@ -115,6 +115,53 @@ impl Track {
     }
 }
 
+impl Track {
+    /// Its items and lanes once the span `a..b` of lane `from` is comped onto the comp lane
+    /// (the top one unless it has another), over what was there, which then plays alone: how
+    /// a swipe across a lane's media comps it, as REAPER 7's. `None` when `from` is the comp
+    /// lane or the span is empty.
+    pub fn comp_area(&self, from: u16, (a, b): (f64, f64)) -> Option<(Vec<Item>, FixedLanes)> {
+        let f = self.fixed_lanes.as_ref()?;
+        let onto = f.comp_on();
+        if from == onto || b - a <= 1e-9 || from as usize >= f.lanes.len() {
+            return None;
+        }
+        let mut items = self.comped(from, onto, (a, b));
+        items.sort_by(|x, y| x.position.total_cmp(&y.position));
+        let mut lanes = f.clone();
+        lanes.comp_lane = Some(onto);
+        lanes.add_comp((a, b), from);
+        lanes.solo(onto as usize);
+        Some((items, lanes))
+    }
+
+    /// Its items and lanes once comp area `k` becomes `to`: the comp lane gives up what the area
+    /// gave it and takes `to`'s span from `to`'s lane instead, over any other area there, as
+    /// dragging a comp area or its edges in REAPER 7 recomps. A span too short to hold anything
+    /// takes the area away.
+    pub fn recomp(&self, k: usize, to: CompArea) -> Option<(Vec<Item>, FixedLanes)> {
+        let f = self.fixed_lanes.as_ref()?;
+        let onto = f.comp_lane?;
+        let old = *f.comp.get(k)?;
+        let mut items = Vec::with_capacity(self.items.len() + 2);
+        for i in &self.items {
+            if i.lane == onto {
+                items.extend(i.cut(old.start, old.end).0);
+            } else {
+                items.push(i.clone());
+            }
+        }
+        let mut lanes = f.clone();
+        lanes.comp.remove(k);
+        if to.end - to.start > 1e-6 && to.lane != onto && (to.lane as usize) < f.lanes.len() {
+            items = crate::project::comped(&items, to.lane, onto, (to.start.max(0.0), to.end));
+            lanes.add_comp((to.start.max(0.0), to.end), to.lane);
+        }
+        items.sort_by(|x, y| x.position.total_cmp(&y.position));
+        Some((items, lanes))
+    }
+}
+
 fn place_recording(items: &mut Vec<Item>, f: &mut FixedLanes, mut new: Item) {
     let (s, e) = (new.position, new.end());
     let over = |i: &Item| i.position < e && i.end() > s;
@@ -329,6 +376,32 @@ mod tests {
         assert_eq!(FixedLanes { auto_remove: false, ..f.clone() }.emptied(was, &t.items[..1]), None);
         assert_eq!(FixedLanes { comp_lane: Some(1), ..f.clone() }.emptied(was, &t.items[..1]), Some(2), "the comp lane stays");
         assert_eq!(f.emptied(was, &[]), Some(1), "one lane stays");
+    }
+
+    #[test]
+    fn swiping_comps_a_span_and_dragging_an_area_recomps() {
+        let mut t = track(&[(1, 0.0, 8.0), (2, 0.0, 8.0)]);
+        t.items[0].takes[0].name = "one".into();
+        t.items[1].takes[0].name = "two".into();
+        assert!(t.comp_area(0, (1.0, 2.0)).is_none(), "the comp lane doesn't comp onto itself");
+        let (items, f) = t.comp_area(1, (2.0, 4.0)).unwrap();
+        t.items = items;
+        t.fixed_lanes = Some(f);
+        let comp = |t: &Track| t.items.iter().filter(|i| i.lane == 0).map(|i| (i.position, i.end(), i.take().unwrap().name.clone())).collect::<Vec<_>>();
+        assert_eq!(comp(&t), [(2.0, 4.0, "one".to_string())]);
+        assert!(t.plays(t.items.iter().find(|i| i.lane == 0).unwrap()), "the comp lane plays");
+        let (items, f) = t.comp_area(2, (3.0, 6.0)).unwrap();
+        t.items = items;
+        t.fixed_lanes = Some(f);
+        assert_eq!(comp(&t), [(2.0, 3.0, "one".to_string()), (3.0, 6.0, "two".to_string())], "a later swipe takes over");
+        let (items, f) = t.recomp(1, CompArea { start: 4.0, end: 7.0, lane: 1 }).unwrap();
+        t.items = items;
+        t.fixed_lanes = Some(f);
+        assert_eq!(comp(&t), [(2.0, 3.0, "one".to_string()), (4.0, 7.0, "one".to_string())], "moved and to another lane, the area recomps");
+        let f = t.fixed_lanes.as_ref().unwrap();
+        assert_eq!(f.comp.iter().map(|c| (c.start, c.end, c.lane)).collect::<Vec<_>>(), [(2.0, 3.0, 1), (4.0, 7.0, 1)]);
+        let (items, f) = t.recomp(0, CompArea { start: 2.0, end: 2.0, lane: 1 }).unwrap();
+        assert_eq!((items.iter().filter(|i| i.lane == 0).count(), f.comp.len()), (1, 1), "an empty area goes");
     }
 
     #[test]

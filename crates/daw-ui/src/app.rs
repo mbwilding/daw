@@ -292,6 +292,10 @@ pub struct State {
     pub points: Option<views::curve::Picked>,
     pub item_grab: Option<views::curve::ItemGrab>,
     pub swipe: Option<Swipe>,
+    /// A swipe across a fixed lane's media comping it: the track, the lane and the span.
+    pub lane_swipe: Option<(TrackId, u16, (f64, f64))>,
+    /// A comp area being dragged or resized: the track, the area's index and where it would go.
+    pub comp_drag: Option<(TrackId, usize, daw_core::project::CompArea)>,
     pub drop_hover: Option<(Option<TrackId>, f64)>,
     /// The file being dragged from the browser, for its ghost on the timeline.
     pub drop_file: Option<std::path::PathBuf>,
@@ -694,6 +698,8 @@ impl State {
             points: None,
             item_grab: None,
             swipe: None,
+            lane_swipe: None,
+            comp_drag: None,
             drop_hover: None,
             drop_file: None,
             across_drag: None,

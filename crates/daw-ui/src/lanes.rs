@@ -160,21 +160,28 @@ impl State {
     /// top one unless it has another), over what was there, note the comp area, and play the
     /// comp lane alone.
     pub fn comp_from_lane(&mut self, r: ItemRef) {
-        let (Some((a, b)), Some(t)) = (self.selection.filter(|(a, b)| b > a), self.project.track(r.track)) else {
+        let Some((a, b)) = self.selection.filter(|(a, b)| b > a) else {
             self.notice = Some("Select a time range on an item's lane to comp it".into());
             return;
         };
-        let (Some(f), Some(from)) = (t.fixed_lanes.as_ref(), t.items.get(r.index).map(|i| i.lane)) else { return };
-        let onto = f.comp_on();
-        if from == onto {
-            return;
+        if let Some(from) = self.item(r).map(|i| i.lane) {
+            self.comp_swipe(r.track, from, (a, b));
         }
-        let items = t.comped(from, onto, (a, b));
-        let mut lanes = f.clone();
-        lanes.comp_lane = Some(onto);
-        lanes.add_comp((a, b), from);
-        lanes.solo(onto as usize);
-        self.edit("Comp from lane", Edit::Batch(vec![Edit::SetItems { track: r.track, items }, Edit::FixedLanes { id: r.track, lanes: Some(lanes) }]));
+    }
+
+    /// Comp the span `a..b` of lane `from` onto track `id`'s comp lane, as a swipe across the
+    /// lane's media does.
+    pub fn comp_swipe(&mut self, id: TrackId, from: u16, span: (f64, f64)) {
+        if let Some((items, lanes)) = self.project.track(id).and_then(|t| t.comp_area(from, span)) {
+            self.edit("Comp from lane", Edit::Batch(vec![Edit::SetItems { track: id, items }, Edit::FixedLanes { id, lanes: Some(lanes) }]));
+        }
+    }
+
+    /// Make track `id`'s comp area `k` cover `to` instead, recomping what it gives the comp lane.
+    pub fn move_comp_area(&mut self, id: TrackId, k: usize, to: daw_core::project::CompArea) {
+        if let Some((items, lanes)) = self.project.track(id).and_then(|t| t.recomp(k, to)) {
+            self.edit("Move comp area", Edit::Batch(vec![Edit::SetItems { track: id, items }, Edit::FixedLanes { id, lanes: Some(lanes) }]));
+        }
     }
 }
 
