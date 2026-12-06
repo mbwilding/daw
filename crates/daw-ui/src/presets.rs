@@ -5,7 +5,7 @@
 
 use crate::app::State;
 use crate::kit::Gesture;
-use daw_core::preset::{self, Content, Entry, Part, Store, Whole};
+use daw_core::preset::{self, Content, Part, Store, Whole};
 use daw_core::{FxSlot, TrackId};
 use std::collections::HashMap;
 
@@ -18,7 +18,6 @@ pub type SlotKey = (Option<TrackId>, u32);
 pub struct Loaded {
     pub bank: &'static str,
     pub name: String,
-    pub factory: bool,
     pub content: Content,
 }
 
@@ -87,8 +86,9 @@ impl State {
         Ok(part.bank(b.kind()))
     }
 
-    pub fn preset_entries(&self, bank: &str) -> Vec<Entry> {
-        preset::entries(self.fx_chrome.store.as_ref(), bank)
+    /// This person's presets in a bank, sorted as people read them.
+    pub fn preset_entries(&self, bank: &str) -> Vec<String> {
+        self.fx_chrome.store.as_ref().map(|st| st.list(bank)).unwrap_or_default()
     }
 
     /// The preset last loaded into part of a slot, and whether the part has changed since.
@@ -99,9 +99,9 @@ impl State {
     }
 
     /// Load a preset into part of a slot as one undoable edit, keeping what the locks keep.
-    pub fn load_preset(&mut self, owner: Option<TrackId>, slot: usize, part: Part, index: usize, name: &str, factory: bool) -> Result<(), String> {
+    pub fn load_preset(&mut self, owner: Option<TrackId>, slot: usize, part: Part, index: usize, name: &str) -> Result<(), String> {
         let bank = self.preset_bank(owner, slot, part)?;
-        let content = preset::find(self.fx_chrome.store.as_ref(), bank, name, factory)?;
+        let content = self.fx_chrome.store.as_ref().ok_or("there's nowhere to keep presets")?.load(bank, name)?;
         let mut f = self.fx_slot(owner, slot)?.clone();
         let locks = if part == Part::Whole { self.settings.fx_locks } else { Default::default() };
         preset::apply(&mut f, &content, index, locks)?;
@@ -112,8 +112,8 @@ impl State {
                 *at = f;
             }
         });
-        let name = preset::entries(self.fx_chrome.store.as_ref(), bank).into_iter().find(|e| e.factory == factory && e.name.eq_ignore_ascii_case(name)).map_or_else(|| name.to_string(), |e| e.name);
-        self.fx_chrome.loaded.insert((key, part, index), Loaded { bank, name, factory, content: left });
+        let name = self.preset_entries(bank).into_iter().find(|n| n.eq_ignore_ascii_case(name)).unwrap_or_else(|| name.to_string());
+        self.fx_chrome.loaded.insert((key, part, index), Loaded { bank, name, content: left });
         Ok(())
     }
 
@@ -126,7 +126,7 @@ impl State {
         let store = self.fx_chrome.store.as_ref().ok_or("there's nowhere to keep presets")?;
         store.save(bank, name, &content)?;
         let name = store.list(bank).into_iter().find(|n| n.eq_ignore_ascii_case(name.trim())).unwrap_or_else(|| name.trim().to_string());
-        self.fx_chrome.loaded.insert((key, part, index), Loaded { bank, name, factory: false, content });
+        self.fx_chrome.loaded.insert((key, part, index), Loaded { bank, name, content });
         Ok(())
     }
 
@@ -150,7 +150,7 @@ impl State {
         let store = self.fx_chrome.store.as_ref().ok_or("there's nowhere to keep presets")?;
         store.rename(bank, from, to)?;
         let to = store.list(bank).into_iter().find(|n| n.eq_ignore_ascii_case(to.trim())).unwrap_or_else(|| to.trim().to_string());
-        for l in self.fx_chrome.loaded.values_mut().filter(|l| !l.factory && l.bank == bank && l.name == from) {
+        for l in self.fx_chrome.loaded.values_mut().filter(|l| l.bank == bank && l.name == from) {
             l.name.clone_from(&to);
         }
         Ok(())
@@ -158,7 +158,7 @@ impl State {
 
     pub fn delete_preset(&mut self, bank: &str, name: &str) -> Result<(), String> {
         self.fx_chrome.store.as_ref().ok_or("there's nowhere to keep presets")?.delete(bank, name)?;
-        self.fx_chrome.loaded.retain(|_, l| l.factory || l.bank != bank || l.name != name);
+        self.fx_chrome.loaded.retain(|_, l| l.bank != bank || l.name != name);
         Ok(())
     }
 
@@ -169,15 +169,14 @@ impl State {
         if all.is_empty() {
             return Err(format!("there are no {bank} presets"));
         }
-        let at = self.preset_shown(owner, slot, part, index).and_then(|(l, _)| all.iter().position(|e| e.factory == l.factory && e.name == l.name));
+        let at = self.preset_shown(owner, slot, part, index).and_then(|(l, _)| all.iter().position(|n| *n == l.name));
         let n = all.len() as isize;
         let next = match at {
             Some(at) => (at as isize + by).rem_euclid(n),
             None if by < 0 => n - 1,
             None => 0,
         } as usize;
-        let e = &all[next];
-        self.load_preset(owner, slot, part, index, &e.name.clone(), e.factory)
+        self.load_preset(owner, slot, part, index, &all[next])
     }
 
     pub fn set_lock(&mut self, output: bool, on: bool) {
@@ -303,7 +302,7 @@ mod tests {
         crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.15);
         assert_eq!(s.set_default_preset(id, 0, false), Ok("Reverb"));
         assert!(s.has_default_preset("Reverb") && !s.has_default_preset("EQ"));
-        assert!(!s.preset_entries("Reverb").iter().any(|e| !e.factory), "a default isn't one of the presets");
+        assert!(s.preset_entries("Reverb").is_empty(), "a default isn't one of the presets");
         let other = Some(s.project.tracks[1].id);
         s.add_fx(other, "Reverb");
         assert_eq!(reverb(&s, other).mix, 0.15, "a new reverb starts from the default");
@@ -320,39 +319,55 @@ mod tests {
         }
     }
 
+    /// Save the reverb in slot 0 as `name` with its mix and space set so.
+    fn keep_reverb(s: &mut State, id: Option<TrackId>, name: &str, mix: f32, space: f32) {
+        crate::views::fx_kit::change::<daw_core::fx::Reverb>(s, id, 0, "Set", Gesture::Step, |r| (r.mix, r.space) = (mix, space));
+        s.save_preset(id, 0, Part::Whole, 0, name).unwrap();
+    }
+
     #[test]
     fn loading_is_one_undoable_edit_and_the_name_dims_once_changed() {
         let mut s = State::new();
         crate::demo::items(&mut s);
+        let dir = temp(&mut s, "load");
         let id = Some(s.project.tracks[0].id);
         s.add_fx(id, "Reverb");
-        s.load_preset(id, 0, Part::Whole, 0, "concert hall", true).unwrap();
-        assert_eq!(reverb(&s, id).style, daw_core::fx::ReverbStyle::Hall);
+        keep_reverb(&mut s, id, "Hall", 0.3, 6.0);
+        keep_reverb(&mut s, id, "Plate", 0.2, 1.0);
+        keep_reverb(&mut s, id, "Room", 0.1, 0.5);
+        let before = reverb(&s, id).space;
+        s.load_preset(id, 0, Part::Whole, 0, "hall").unwrap();
+        assert_eq!(reverb(&s, id).space, 6.0);
         assert_eq!(s.history.undo_label(), Some("Load preset"));
         let (l, changed) = s.preset_shown(id, 0, Part::Whole, 0).unwrap();
-        assert_eq!((l.name.as_str(), changed), ("Concert hall", false));
+        assert_eq!((l.name.as_str(), changed), ("Hall", false));
         crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.9);
         assert!(s.preset_shown(id, 0, Part::Whole, 0).unwrap().1, "dims once changed");
         s.step_preset(id, 0, Part::Whole, 0, 1).unwrap();
-        assert_eq!(s.preset_shown(id, 0, Part::Whole, 0).unwrap().0.name, "Huge space", "next in the menu");
+        assert_eq!(s.preset_shown(id, 0, Part::Whole, 0).unwrap().0.name, "Plate", "next in the menu");
         s.step_preset(id, 0, Part::Whole, 0, -2).unwrap();
-        assert_eq!(s.preset_shown(id, 0, Part::Whole, 0).unwrap().0.name, "Vocal plate");
+        assert_eq!(s.preset_shown(id, 0, Part::Whole, 0).unwrap().0.name, "Room");
         s.undo();
-        assert_eq!(reverb(&s, id).space, 8.0, "undo takes back one load");
-        assert!(s.load_preset(id, 0, Part::EqBand, 0, "Air", true).is_err(), "a reverb has no EQ bands");
+        assert_eq!(reverb(&s, id).space, 1.0, "undo takes back one load");
+        assert_ne!(before, 1.0);
+        assert!(s.load_preset(id, 0, Part::EqBand, 0, "Hall").is_err(), "a reverb has no EQ bands");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
     fn locks_keep_the_mix_while_loading() {
         let mut s = State::new();
         crate::demo::items(&mut s);
+        let dir = temp(&mut s, "locks");
         let id = Some(s.project.tracks[0].id);
         s.add_fx(id, "Reverb");
+        keep_reverb(&mut s, id, "Small", 0.2, 0.5);
         crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 1.0);
         s.settings.fx_locks.mix = true;
-        s.load_preset(id, 0, Part::Whole, 0, "Small room", true).unwrap();
-        assert_eq!(reverb(&s, id).mix, 1.0);
+        s.load_preset(id, 0, Part::Whole, 0, "Small").unwrap();
+        assert_eq!((reverb(&s, id).mix, reverb(&s, id).space), (1.0, 0.5));
         assert!(!s.preset_shown(id, 0, Part::Whole, 0).unwrap().1, "what the lock kept isn't a change");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -362,22 +377,26 @@ mod tests {
         let dir = temp(&mut s, "own");
         let id = Some(s.project.tracks[0].id);
         s.add_fx(id, "EQ");
-        s.load_preset(id, 0, Part::EqBand, 2, "Presence", true).unwrap();
+        s.change_builtin(id, 0, "Band", Gesture::Step, |b| {
+            if let Builtin::Eq(e) = b {
+                e.bands[2] = daw_core::fx::EqBand { used: true, freq: 3500.0, gain_db: 3.0, ..e.bands[2] };
+            }
+        });
         s.save_preset(id, 0, Part::EqBand, 2, "My presence").unwrap();
         s.save_preset(id, 0, Part::Whole, 0, "My EQ").unwrap();
         assert!(s.save_preset(id, 0, Part::EqBand, 5, "Nothing").is_err(), "an unused band has nothing to save");
-        assert!(s.preset_entries("EQ band").iter().any(|e| !e.factory && e.name == "My presence"));
+        assert_eq!(s.preset_entries("EQ band"), ["My presence"]);
         s.start_naming(Naming { owner: id, slot: 0, part: Part::EqBand, index: 2, rename: Some("My presence".into()) });
         s.fx_chrome.name = rune_ui::TextEdit::new("Bite");
         s.finish_naming();
         assert_eq!(s.preset_shown(id, 0, Part::EqBand, 2).unwrap().0.name, "Bite");
         s.change_builtin(id, 0, "Clear", Gesture::Step, |b| *b = Builtin::new("EQ").unwrap());
-        s.load_preset(id, 0, Part::EqBand, 0, "Bite", false).unwrap();
+        s.load_preset(id, 0, Part::EqBand, 0, "Bite").unwrap();
         let Some(Builtin::Eq(e)) = s.chain(id)[0].builtin else { panic!() };
         assert!(e.bands[0].used && (e.bands[0].freq - 3500.0).abs() < 1.0);
         s.delete_preset("EQ band", "Bite").unwrap();
         assert!(s.preset_shown(id, 0, Part::EqBand, 0).is_none());
-        assert!(s.load_preset(id, 0, Part::EqBand, 0, "Bite", false).is_err());
+        assert!(s.load_preset(id, 0, Part::EqBand, 0, "Bite").is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

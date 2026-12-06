@@ -88,7 +88,7 @@ fn make() -> Vec<Tool> {
         tool("models", "The model library the Amp's Library button shows: the NAM captures built into the app, this person's own and those in the folders they've added, grouped by gear (amp, pedal, rig for an amp with its cab, studio, other: from each file's gear_type, or the folder it sits in). list (matching `query` by name, gear or file), load one by `path` or name into the Amp in `slot` (one undo step; its knobs start where the file says, and a rig's capture bypasses the cab after it), rescan the folders, or set `folders` (this machine's own) and rescan.", models),
         tool("capture_hardware", "Capture real gear patched between an output and an input of the audio device (a reamp loop): check (play a 1 kHz test tone at level_db and report the level that comes back: its peak and RMS in dBFS and whether it's silent, low, good or clipping), start (the level check, refusing a silent or clipping return and warning on a low one, then time the round trip with a sweep, play the capture signal through the gear, line what comes back up by the round trip and train a NAM WaveNet on it, played afterwards in the Amp in `slot`, or a new Amp at the end of the chain), status or cancel. Channels count from 0. The signal peaks at level_db (0 dBFS when left out), so set the reamp box or the gear's input for that. Runs on the open device in the background: start, then status until it says done. Set the knobs on the gear before starting; each capture is one setting of them.", capture_hardware),
         tool("model", "The NAM model the Amp in a slot plays: info shows its name, gear and knobs (name, the range the model hears, where it starts from 0 to 1); edit names it, its gear and its knobs and sets where knobs start. Changes are kept in the model's .nam (in extra metadata NAM's loaders skip, so it still plays anywhere); a model from outside this person's library is copied in first and the Amp pointed at the copy, leaving the original as it was. load plays a .nam, its knobs at their starts.", model),
-        tool("rig", "Rigs: whole chains, graph and all, kept by name. List the starter rigs and this person's own, load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
+        tool("rig", "Rigs: whole chains, graph and all, kept by name. List this person's rigs (there are no starter rigs), load one in place of a track's chain or the master's (one undo step; a missing capture or plugin is reported and degrades to silence or the dry sound), keep a chain as a rig, or delete one of this person's.", rig),
         tool("fx_graph", "See or change how a chain's effects connect, as the blocks in the effects panel do. A chain is a graph: each slot hears the slot before it unless it lists inputs, every slot no later slot hears is summed at the output, and parallel paths are lined up for latency. Slots count from 0; `from` left out is the chain's input, `to` left out its output. Show (each slot's inputs with their gains, and which reach the output), connect (send `from` into `to` too, refusing loops; with no `to`, send it to the output as well, as a split's dry path), disconnect (with no `to`, take it off the output when something else hears it), gain (a cable's level in dB), move (take `slot` out and put it on the cable from `from` to `to`), remove (its listeners hear what it heard), amp_model (play a NAM capture, `path` to a .nam or one of `built_in_models`, through the Amp in `slot`; answers what the file says about itself), cab_ir (play the impulse response at `path` through the Cab in `slot`, or make the cab itself with no path), pins (the pin connector of `slot`, as REAPER's: `ins` lists each input pin's channels and `outs` the channels each output pin plays to, counted from 1; a channel no output pin plays to passes by; neither given puts each pin back on its own channel) or channels (which channels of `from` feed which of `to`'s on their cable, `chans` listing for each channel fed the channels feeding it; with no `to`, the channels `from` plays into the output; left out, each feeds its own). Show also gives the chain's channel count. Each change is one undo step.", fx_graph),
         tool("plugins", "List installed plugins, optionally filtered, or rescan the plugin folders. Each has the path of a PNG picture of its window once one has been taken (the plugin-pictures command takes them all).", plugins),
         tool("search", "Search as the browser does: audio files and projects under the Music, Documents and Desktop folders, and every effect and instrument, built in or plugin. Each effect or instrument says how to add it.", search),
@@ -1734,9 +1734,6 @@ pub struct RigArgs {
     track: Option<u64>,
     #[serde(default)]
     name: Option<String>,
-    /// Load a starter rig rather than one of this person's.
-    #[serde(default)]
-    starter: bool,
 }
 
 fn rig(s: &mut State, a: RigArgs, _: &mut Ctx) -> Result<Value, String> {
@@ -1744,12 +1741,11 @@ fn rig(s: &mut State, a: RigArgs, _: &mut Ctx) -> Result<Value, String> {
     let name = || a.name.clone().filter(|n| !n.trim().is_empty()).ok_or_else(|| "pass name".to_string());
     match a.action {
         RigAction::List => {}
-        RigAction::Load => s.load_rig(owner, &name()?, a.starter)?,
+        RigAction::Load => s.load_rig(owner, &name()?)?,
         RigAction::Save => s.save_rig(owner, &name()?)?,
         RigAction::Delete => s.delete_preset(daw_core::preset::RIGS, &name()?)?,
     }
-    let (starter, own) = s.rig_names();
-    Ok(json!({ "starter": starter, "yours": own, "chain": graph_json(s, owner) }))
+    Ok(json!({ "yours": s.rig_names(), "chain": graph_json(s, owner) }))
 }
 
 #[derive(Deserialize, JsonSchema)]

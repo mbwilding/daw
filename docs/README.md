@@ -154,7 +154,7 @@ A plugin with more than one stereo output, such as a drum sampler, shows "Tracks
 
 ## Presets, A/B and MIDI learn
 
-Every built-in effect's header has a preset browser: factory presets for each effect, and your own, saved on this computer and shared between projects. Loading one is one undo step. A lock keeps the mix (on any effect with one) or the limiter's output and ceiling where they are while presets change. Parts of an effect save and load on their own too: an EQ, multiband or saturation band, a modulation source, or the delay's tap pattern. Start new … like this, in the browser's menu, makes an effect's settings what new ones of its kind start as, for you alone, and Start new … as made puts that back.
+Every built-in effect's header has a preset browser of your own presets, saved on this computer and shared between projects; there are no factory presets. Loading one is one undo step. A lock keeps the mix (on any effect with one) or the limiter's output and ceiling where they are while presets change. Parts of an effect save and load on their own too: an EQ, multiband or saturation band, a modulation source, or the delay's tap pattern. Start new … like this, in the browser's menu, makes an effect's settings what new ones of its kind start as, for you alone, and Start new … as made puts that back.
 
 A and B hold two settings for each effect: switch between them, or copy either to the other. Which side you're on is yours alone in a shared session, and undo puts it back. The instance list in each editor shows every effect of its kind in the project and jumps to one; on the EQ and multiband their curves can sit behind this one, and another EQ's bands can be edited from there.
 

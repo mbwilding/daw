@@ -1,5 +1,5 @@
 //! What every built-in effect's editor has beside its name, the same for each: the preset
-//! browser (previous and next, a menu of the factory presets and this person's own, Save as),
+//! browser (previous and next, a menu of this person's presets, Save as),
 //! A/B compare and the instance list; and the smaller preset button a band, a modulation source
 //! or the delay's taps has for presets of that part alone.
 
@@ -22,24 +22,22 @@ pub struct At {
 
 const NAME_W: f32 = 132.0;
 
-/// The menu of a part's presets: the factory ones, this person's own, then saving, renaming and
+/// The menu of a part's presets: this person's own, then saving, renaming and
 /// deleting, and for a whole preset what loading keeps.
 fn menu(s: &State, at: At) -> PopupMenu {
     let Ok(bank) = s.preset_bank(at.owner, at.slot, at.part) else { return PopupMenu::new() };
     let shown = s.preset_shown(at.owner, at.slot, at.part, at.index).map(|(l, _)| l);
-    let is = |name: &str, factory: bool| shown.is_some_and(|l| l.factory == factory && l.name == name);
-    let all = s.preset_entries(bank);
-    let (made, own): (Vec<_>, Vec<_>) = all.iter().partition(|e| e.factory);
-    let mut m = PopupMenu::new().item(PopupItem::new("-factory", "Factory").enabled(false));
-    m = made.iter().fold(m, |m, e| m.item(PopupItem::new(format!("f|{}", e.name), e.name.as_str()).checked(is(&e.name, true))));
-    m = m.separator().item(PopupItem::new("-yours", "Yours").enabled(false));
-    m = if own.is_empty() {
-        m.item(PopupItem::new("-none", if s.fx_chrome.store.is_some() { "None saved yet" } else { "Nowhere to keep them" }).enabled(false))
+    let own = s.preset_entries(bank);
+    let mut m = if own.is_empty() {
+        PopupMenu::new().item(PopupItem::new("-none", if s.fx_chrome.store.is_some() { "None saved yet" } else { "Nowhere to keep them" }).enabled(false))
     } else {
-        own.iter().fold(m, |m, e| m.item(PopupItem::new(format!("u|{}", e.name), e.name.as_str()).checked(is(&e.name, false))))
+        own.iter().fold(PopupMenu::new(), |m, n| {
+            let item = PopupItem::new(format!("u|{n}"), n.as_str());
+            m.item(if shown.is_some_and(|l| l.name == *n) { item.checked(true) } else { item })
+        })
     };
     m = m.separator().item(PopupItem::new("save", "Save as…").enabled(s.fx_chrome.store.is_some()));
-    if let Some(l) = shown.filter(|l| !l.factory) {
+    if let Some(l) = shown {
         m = m.item(PopupItem::new("rename", format!("Rename “{}”…", l.name))).item(PopupItem::new("delete", format!("Delete “{}”", l.name)));
     }
     let b = s.chain(at.owner).get(at.slot).and_then(|f| f.builtin);
@@ -67,8 +65,7 @@ fn menu(s: &State, at: At) -> PopupMenu {
 fn pick(s: &mut State, at: At, id: &str, tx: &mut Tx) {
     let (owner, slot, part, index) = (at.owner, at.slot, at.part, at.index);
     let done = match id.split_once('|') {
-        Some(("f", name)) => s.load_preset(owner, slot, part, index, name, true),
-        Some(("u", name)) => s.load_preset(owner, slot, part, index, name, false),
+        Some(("u", name)) => s.load_preset(owner, slot, part, index, name),
         _ => {
             match id {
                 "save" | "rename" => {
@@ -215,22 +212,30 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_groups_factory_and_own_presets_and_offers_the_locks_that_apply() {
+    fn the_menu_lists_own_presets_and_offers_the_locks_that_apply() {
         let mut s = State::new();
         crate::demo::items(&mut s);
+        let dir = daw_core::scratch::path("daw-ui-preset-menu");
+        let _ = std::fs::remove_dir_all(&dir);
+        s.fx_chrome.store = Some(daw_core::preset::Store::new(&dir));
         let id = Some(s.project.tracks[0].id);
         s.add_fx(id, "Limiter");
         let at = At { owner: id, slot: 0, part: Part::Whole, index: 0 };
         let m = ids(&menu(&s, at));
-        assert!(m.contains(&"f|Loud and punchy".to_string()));
+        assert!(m.contains(&"-none".to_string()), "nothing saved yet");
         assert!(m.contains(&"lock-output".to_string()) && !m.contains(&"lock-mix".to_string()));
         assert!(!m.contains(&"rename".to_string()), "nothing of yours is loaded");
         s.add_fx(id, "EQ");
+        s.change_builtin(id, 1, "Band", crate::kit::Gesture::Step, |b| {
+            if let daw_core::Builtin::Eq(e) = b {
+                e.bands[0].used = true;
+            }
+        });
+        s.save_preset(id, 1, Part::EqBand, 0, "Air").unwrap();
         let band = At { owner: id, slot: 1, part: Part::EqBand, index: 0 };
-        let m = ids(&menu(&s, band));
-        assert!(m.contains(&"f|Air".to_string()) && !m.iter().any(|i| i.starts_with("lock")));
-        s.load_preset(id, 1, Part::EqBand, 0, "Air", true).unwrap();
         let m = menu(&s, band);
-        assert!(m.entries().iter().any(|e| matches!(e, PopupEntry::Item(i) if i.id() == "f|Air" && i.is_checked())));
+        assert!(m.entries().iter().any(|e| matches!(e, PopupEntry::Item(i) if i.id() == "u|Air" && i.is_checked())));
+        assert!(!ids(&m).iter().any(|i| i.starts_with("lock")) && ids(&m).contains(&"rename".to_string()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

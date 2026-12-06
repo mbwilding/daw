@@ -1,5 +1,5 @@
 //! Presets for the built-in effects: a whole effect, or one part of it (a band, a modulation
-//! source, the delay's taps). Factory presets are made here; a person's own are files in a
+//! source, the delay's taps). There are no factory presets: a person's own are files in a
 //! folder of theirs, one folder per bank. Loading one changes only the slot it lands in, so the
 //! caller makes that one `SetFx` edit.
 
@@ -8,8 +8,6 @@ use crate::fx::{Builtin, DynBand, EqBand, SatBand, TAPS, Tap};
 use crate::modulation::{Modulation, SourceKind};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-
-mod factory;
 
 /// What a preset holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
@@ -209,18 +207,6 @@ pub fn apply(slot: &mut FxSlot, content: &Content, index: usize, locks: Locks) -
     Ok(())
 }
 
-/// A preset in a menu: a factory one, or one of the person's own.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
-pub struct Entry {
-    pub name: String,
-    pub factory: bool,
-}
-
-/// The factory presets of a bank, in menu order.
-pub fn factory(bank: &str) -> Vec<(&'static str, Content)> {
-    factory::bank(bank)
-}
-
 /// The bank whole chains are kept in.
 pub const RIGS: &str = "Rigs";
 
@@ -228,11 +214,6 @@ pub const RIGS: &str = "Rigs";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rig {
     pub slots: Vec<FxSlot>,
-}
-
-/// The starter rigs, by name.
-pub fn factory_rigs() -> Vec<(&'static str, Vec<FxSlot>)> {
-    factory::rigs()
 }
 
 /// Where a person's own presets are kept: a folder per bank, a YAML file per preset.
@@ -344,20 +325,6 @@ fn file_name(name: &str) -> String {
     name.trim().chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).collect::<String>().trim_end_matches('.').to_string()
 }
 
-/// A bank's presets for a menu: the factory ones, then the person's own.
-pub fn entries(store: Option<&Store>, bank: &str) -> Vec<Entry> {
-    let made = factory::bank(bank).into_iter().map(|(name, _)| Entry { name: name.into(), factory: true });
-    let own = store.map(|s| s.list(bank)).unwrap_or_default().into_iter().map(|name| Entry { name, factory: false });
-    made.chain(own).collect()
-}
-
-/// A preset's content: a factory one by name, or one of the person's own.
-pub fn find(store: Option<&Store>, bank: &str, name: &str, factory: bool) -> Result<Content, String> {
-    if factory {
-        return factory::bank(bank).into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, c)| c).ok_or_else(|| format!("no factory {bank} preset called {name:?}"));
-    }
-    store.ok_or("there's nowhere to keep presets")?.load(bank, name)
-}
 
 #[cfg(test)]
 mod tests {
@@ -370,34 +337,38 @@ mod tests {
         Store::new(dir)
     }
 
+    /// A slot of `kind` with its first band in use and an LFO, so every part has something.
+    fn full(kind: &str) -> FxSlot {
+        let mut slot = FxSlot::builtin(Builtin::new(kind).unwrap());
+        slot.modulation.add(SourceKind::Lfo(Default::default()));
+        match slot.builtin.as_mut() {
+            Some(Builtin::Eq(e)) => e.bands[0].used = true,
+            Some(Builtin::Multiband(m)) => m.bands[0].used = true,
+            Some(Builtin::Saturation(s)) => s.bands[0].used = true,
+            Some(Builtin::Delay(d)) => d.taps[0].used = true,
+            _ => {}
+        }
+        slot
+    }
+
     #[test]
-    fn every_factory_preset_fits_its_effect_in_range_and_reads_back() {
-        let mut banks = 0;
+    fn every_part_of_every_effect_saves_reads_back_and_loads() {
         for kind in Builtin::KINDS {
-            let fresh = Builtin::new(kind).unwrap();
-            for part in Part::ALL.into_iter().filter(|p| p.fits(&fresh)) {
-                let presets = factory(part.bank(kind));
-                assert!(presets.len() >= 4, "{} has {} factory presets", part.bank(kind), presets.len());
-                banks += 1;
-                for (name, c) in presets {
-                    assert_eq!(c.part(), part, "{name}");
-                    let text = crate::yaml::to_string(&c).unwrap();
-                    assert_eq!(crate::yaml::to_string(&serde_yaml_ng::from_str::<Content>(&text).unwrap()).unwrap(), text, "{name} reads back");
-                    let mut slot = FxSlot::builtin(fresh);
-                    slot.modulation.add(SourceKind::Lfo(Default::default()));
-                    apply(&mut slot, &c, 0, Locks::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
-                    let b = slot.builtin.unwrap();
-                    for (i, p) in b.params().iter().enumerate() {
-                        let v = b.get(i).unwrap();
-                        assert!(v >= p.min && v <= p.max, "{kind} {name}: {} is {v}, outside {}..{}", p.name, p.min, p.max);
-                    }
-                    if part != Part::Whole && part != Part::ModSource {
-                        assert_eq!(capture(&slot, part, 0).map(|x| x.part()), Some(part), "{name} can be saved again");
-                    }
-                }
+            let slot = full(kind);
+            for part in Part::ALL.into_iter().filter(|p| p.fits(slot.builtin.as_ref().unwrap())) {
+                let c = capture(&slot, part, 0).unwrap_or_else(|| panic!("{kind} {part:?}"));
+                let text = crate::yaml::to_string(&c).unwrap();
+                let back = serde_yaml_ng::from_str::<Content>(&text).unwrap();
+                assert_eq!(crate::yaml::to_string(&back).unwrap(), text, "{kind} {part:?} reads back");
+                let mut fresh = full(kind);
+                apply(&mut fresh, &back, 0, Locks::default()).unwrap_or_else(|e| panic!("{kind} {part:?}: {e}"));
+                assert!(same(&fresh, &c, 0), "{kind} {part:?} loads as saved");
             }
         }
-        assert!(banks >= Builtin::KINDS.len() + 5);
+    }
+
+    fn whole_of(b: Builtin) -> Content {
+        capture(&FxSlot::builtin(b), Part::Whole, 0).unwrap()
     }
 
     #[test]
@@ -405,56 +376,60 @@ mod tests {
         let mut slot = FxSlot::builtin(Builtin::new("Reverb").unwrap());
         let Some(Builtin::Reverb(r)) = slot.builtin.as_mut() else { unreachable!() };
         r.mix = 1.0;
-        let (name, hall) = factory("Reverb").into_iter().find(|(n, _)| *n == "Concert hall").unwrap();
+        let hall = whole_of(Builtin::Reverb(crate::fx::Reverb { style: crate::fx::ReverbStyle::Hall, mix: 0.3, ..Default::default() }));
         apply(&mut slot, &hall, 0, Locks { mix: true, output: false }).unwrap();
         let Some(Builtin::Reverb(r)) = slot.builtin else { unreachable!() };
-        assert_eq!(r.mix, 1.0, "{name} keeps the send's full wet");
+        assert_eq!(r.mix, 1.0, "keeps the send's full wet");
         assert_eq!(r.style, crate::fx::ReverbStyle::Hall);
         apply(&mut slot, &hall, 0, Locks::default()).unwrap();
         let Some(Builtin::Reverb(r)) = slot.builtin else { unreachable!() };
-        assert!(r.mix < 1.0);
+        assert_eq!(r.mix, 0.3);
 
         let mut slot = FxSlot::builtin(Builtin::Limiter(Limiter { gain_db: 7.0, ceiling_db: -2.0, ..Limiter::default() }));
-        let (_, loud) = factory("Limiter").into_iter().find(|(n, _)| *n == "Loud and punchy").unwrap();
+        let loud = whole_of(Builtin::Limiter(Limiter { gain_db: 3.0, ceiling_db: -0.3, style: crate::fx::LimiterStyle::Punchy, ..Limiter::default() }));
         apply(&mut slot, &loud, 0, Locks { mix: false, output: true }).unwrap();
         let Some(Builtin::Limiter(l)) = slot.builtin else { unreachable!() };
         assert_eq!((l.gain_db, l.ceiling_db, l.style), (7.0, -2.0, crate::fx::LimiterStyle::Punchy));
 
-        for (kind, preset) in [("Chorus", "Tri-chorus"), ("Flanger", "Tape through zero"), ("Phaser", "Twenty four stages")] {
-            let mut b = Builtin::new(kind).unwrap();
-            let mix = b.params().iter().position(|p| p.name == "Mix").unwrap();
+        for kind in ["Chorus", "Flanger", "Phaser"] {
+            let made = Builtin::new(kind).unwrap();
+            let params = made.params();
+            let mix = params.iter().position(|p| p.name == "Mix").unwrap();
+            let other = params.iter().position(|p| p.name != "Mix" && p.max > p.min).unwrap();
+            let mut saved = made;
+            saved.set(other, if made.get(other) == Some(params[other].max) { params[other].min } else { params[other].max });
+            let mut b = made;
             b.set(mix, 0.2);
             let mut slot = FxSlot::builtin(b);
-            let (_, content) = factory(kind).into_iter().find(|(n, _)| *n == preset).unwrap();
-            apply(&mut slot, &content, 0, Locks { mix: true, output: false }).unwrap();
+            apply(&mut slot, &whole_of(saved), 0, Locks { mix: true, output: false }).unwrap();
             let b = slot.builtin.unwrap();
-            assert_eq!(b.get(mix), Some(0.2), "{preset} keeps the mix");
-            assert_ne!(b, Builtin::new(kind).unwrap(), "{preset} loads the rest");
+            assert_eq!(b.get(mix), Some(0.2), "{kind} keeps the mix");
+            assert_eq!(b.get(other), saved.get(other), "{kind} loads the rest");
         }
     }
 
     #[test]
     fn parts_land_in_their_place_and_nowhere_else() {
+        let air = capture(&full("EQ"), Part::EqBand, 0).unwrap();
         let mut slot = FxSlot::builtin(Builtin::new("EQ").unwrap());
-        let (_, air) = factory("EQ band").into_iter().find(|(n, _)| *n == "Air").unwrap();
         apply(&mut slot, &air, 3, Locks::default()).unwrap();
         let Some(Builtin::Eq(e)) = slot.builtin else { unreachable!() };
         assert!(e.bands[3].used && !e.bands[0].used);
         assert!(apply(&mut slot, &air, 99, Locks::default()).is_err());
         let mut delay = FxSlot::builtin(Builtin::new("Delay").unwrap());
         assert!(apply(&mut delay, &air, 0, Locks::default()).is_err(), "an EQ band doesn't fit a delay");
-        let (_, tri) = factory("Delay taps").into_iter().find(|(n, _)| *n == "Triplets").unwrap();
-        apply(&mut delay, &tri, 0, Locks::default()).unwrap();
+        let pair = Content::DelayTaps(Taps { taps: vec![Tap { used: true, ..Tap::default() }; 2], main_on: true });
+        apply(&mut delay, &pair, 0, Locks::default()).unwrap();
         let Some(Builtin::Delay(d)) = delay.builtin else { unreachable!() };
         assert_eq!(d.taps.iter().filter(|t| t.used).count(), 2);
-        let mut sat = FxSlot::builtin(Builtin::new("Saturation").unwrap());
+        let mut sat = full("Saturation");
+        let crush = capture(&sat, Part::SaturationBand, 0).unwrap();
         let Some(Builtin::Saturation(s)) = sat.builtin.as_mut() else { unreachable!() };
         s.bands[0].low = 123.0;
-        let (_, crush) = factory("Saturation band").into_iter().next().unwrap();
         apply(&mut sat, &crush, 0, Locks::default()).unwrap();
         let Some(Builtin::Saturation(s)) = sat.builtin else { unreachable!() };
         assert_eq!(s.bands[0].low, 123.0, "a band keeps where it starts");
-        assert!(capture(&sat, Part::ModSource, 0).is_none(), "no source to save");
+        assert!(capture(&FxSlot::builtin(Builtin::new("Saturation").unwrap()), Part::ModSource, 0).is_none(), "no source to save");
     }
 
     #[test]
@@ -472,9 +447,6 @@ mod tests {
         store.delete("Compressor", "Glue").unwrap();
         assert_eq!(store.list("Compressor"), ["a_b_ c"]);
         assert!(store.save("Compressor", "  ", &c).is_err());
-        let all = entries(Some(&store), "Compressor");
-        assert!(all.first().is_some_and(|e| e.factory) && all.last().is_some_and(|e| !e.factory && e.name == "a_b_ c"));
-        assert_eq!(find(Some(&store), "Compressor", "a_b_ c", false).unwrap(), c);
         let _ = std::fs::remove_dir_all(store.root());
     }
 }

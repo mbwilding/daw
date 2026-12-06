@@ -12,7 +12,7 @@ pub fn tools() -> [super::Tool; 3] {
     [
         tool(
             "fx_preset",
-            "A built-in effect's presets: list a bank (the factory presets, then the user's own, kept on this computer for every project), load one (one undoable edit, shared in a session), save the effect as one of the user's own (replacing one of the same name), rename or delete one of the user's own. Whole presets hold every setting and the modulation; partial ones hold one EQ band (eq_band), multiband band (multiband_band) or saturation band (saturation_band), one modulation source (mod_source) or the delay's taps (delay_taps), with `index` the band or source from 0. `locks` reads or sets what loading a whole preset keeps: mix keeps the dry and wet balance of the effects with one, output keeps the limiter's gain, ceiling and output stage.",
+            "A built-in effect's presets: list a bank (the user's own, kept on this computer for every project; there are no factory presets), load one (one undoable edit, shared in a session), save the effect as one (replacing one of the same name), rename or delete one. Whole presets hold every setting and the modulation; partial ones hold one EQ band (eq_band), multiband band (multiband_band) or saturation band (saturation_band), one modulation source (mod_source) or the delay's taps (delay_taps), with `index` the band or source from 0. `locks` reads or sets what loading a whole preset keeps: mix keeps the dry and wet balance of the effects with one, output keeps the limiter's gain, ceiling and output stage.",
             fx_preset,
         ),
         tool("fx_compare", "A/B compare for a built-in effect: two states, the user's own, of which one shows. switch shows the other (one undoable edit), copy_a_to_b and copy_b_to_a copy one over the other (an edit when it changes the one showing), status says which shows and whether they differ.", fx_compare),
@@ -66,10 +66,6 @@ pub struct FxPreset {
     /// The preset to load, save, rename or delete.
     #[serde(default)]
     name: Option<String>,
-    /// Load the factory preset of this name rather than one of the user's own. When left out,
-    /// loading takes the user's own if there is one.
-    #[serde(default)]
-    factory: Option<bool>,
     /// A renamed preset's new name.
     #[serde(default)]
     new_name: Option<String>,
@@ -115,17 +111,14 @@ fn fx_preset(s: &mut State, a: FxPreset, _: &mut Ctx) -> Result<Value, String> {
         PresetAction::List => {
             let bank = bank(s, owner, &a)?;
             let all = s.preset_entries(bank);
-            let names = |factory: bool| all.iter().filter(|e| e.factory == factory).map(|e| e.name.as_str()).collect::<Vec<_>>();
-            let shown = a.slot.and_then(|slot| s.preset_shown(owner, slot, a.part, a.index)).map(|(l, changed)| json!({ "name": l.name, "factory": l.factory, "changed": changed }));
-            Ok(json!({ "bank": bank, "factory": names(true), "yours": names(false), "loaded": shown, "locks": locks(s), "kept_in": s.fx_chrome.store.as_ref().map(|st| st.root().display().to_string()) }))
+            let shown = a.slot.and_then(|slot| s.preset_shown(owner, slot, a.part, a.index)).map(|(l, changed)| json!({ "name": l.name, "changed": changed }));
+            Ok(json!({ "bank": bank, "yours": all, "loaded": shown, "locks": locks(s), "kept_in": s.fx_chrome.store.as_ref().map(|st| st.root().display().to_string()) }))
         }
         PresetAction::Load => {
             let slot = slot_of(&a)?;
             let name = named(a.name.as_deref())?;
-            let bank = s.preset_bank(owner, slot, a.part)?;
-            let factory = a.factory.unwrap_or_else(|| !s.preset_entries(bank).iter().any(|e| !e.factory && e.name.eq_ignore_ascii_case(name)));
-            s.load_preset(owner, slot, a.part, a.index, name, factory)?;
-            Ok(json!({ "loaded": name, "factory": factory, "effect": builtin_json(s, owner, slot) }))
+            s.load_preset(owner, slot, a.part, a.index, name)?;
+            Ok(json!({ "loaded": name, "effect": builtin_json(s, owner, slot) }))
         }
         PresetAction::Save => {
             let slot = slot_of(&a)?;
@@ -278,16 +271,25 @@ mod tests {
         call(&mut s, "add_effect", json!({ "track": b, "kind": "Delay" })).unwrap();
 
         let list = call(&mut s, "fx_preset", json!({ "kind": "delay" })).unwrap();
-        assert!(list["factory"].as_array().unwrap().iter().any(|n| n == "Slapback"));
+        assert_eq!(list["yours"], json!([]), "no factory presets");
+        let ta = Some(s.project.tracks[0].id);
+        let delay = |s: &mut State, f: &dyn Fn(&mut daw_core::fx::Delay)| crate::views::fx_kit::change::<daw_core::fx::Delay>(s, ta, 0, "Set", crate::kit::Gesture::Step, f);
+        delay(&mut s, &|d| (d.feedback, d.mix) = (0.7, 0.5));
+        call(&mut s, "fx_preset", json!({ "action": "save", "track": a, "slot": 0, "name": "Wash" })).unwrap();
+        delay(&mut s, &|d| {
+            (d.time_ms, d.feedback) = (110.0, 0.2);
+            d.taps[0].used = true;
+            d.taps[1].used = true;
+        });
+        call(&mut s, "fx_preset", json!({ "action": "save", "track": a, "slot": 0, "name": "Slap" })).unwrap();
+        delay(&mut s, &|d| d.mix = 0.25);
         call(&mut s, "fx_preset", json!({ "action": "locks", "locks": { "mix": true } })).unwrap();
-        let out = call(&mut s, "fx_preset", json!({ "action": "load", "track": a, "slot": 0, "name": "Ambient wash" })).unwrap();
-        assert_eq!(out["factory"], true);
+        let out = call(&mut s, "fx_preset", json!({ "action": "load", "track": a, "slot": 0, "name": "Wash" })).unwrap();
         assert_eq!(out["effect"]["Delay"]["feedback"].as_f64().map(|v| (v * 100.0).round()), Some(70.0));
-        assert_eq!(out["effect"]["Delay"]["mix"], 0.25, "the mix was kept, at the default");
+        assert_eq!(out["effect"]["Delay"]["mix"], 0.25, "the mix was kept");
         assert_eq!(s.history.undo_label(), Some("Load preset"));
         call(&mut s, "fx_preset", json!({ "action": "locks", "locks": { "mix": false } })).unwrap();
-        call(&mut s, "fx_preset", json!({ "action": "load", "track": a, "slot": 0, "name": "Slapback" })).unwrap();
-        call(&mut s, "fx_preset", json!({ "action": "load", "track": a, "slot": 0, "part": "delay_taps", "name": "Triplets" })).unwrap();
+        call(&mut s, "fx_preset", json!({ "action": "load", "track": a, "slot": 0, "name": "Slap" })).unwrap();
         call(&mut s, "fx_preset", json!({ "action": "save", "track": a, "slot": 0, "part": "delay_taps", "name": "Mine" })).unwrap();
         let list = call(&mut s, "fx_preset", json!({ "track": a, "slot": 0, "part": "delay_taps" })).unwrap();
         assert_eq!(list["yours"], json!(["Mine"]));
@@ -301,11 +303,11 @@ mod tests {
 
         let ab = call(&mut s, "fx_compare", json!({ "action": "switch", "track": a, "slot": 0 })).unwrap();
         assert_eq!((ab["showing"].as_str(), ab["same"].as_bool()), (Some("B"), Some(true)));
-        call(&mut s, "fx_preset", json!({ "action": "load", "track": a, "slot": 0, "name": "Ambient wash" })).unwrap();
+        call(&mut s, "fx_preset", json!({ "action": "load", "track": a, "slot": 0, "name": "Wash" })).unwrap();
         let ab = call(&mut s, "fx_compare", json!({ "track": a, "slot": 0 })).unwrap();
         assert_eq!(ab["same"], false);
         let ab = call(&mut s, "fx_compare", json!({ "action": "switch", "track": a, "slot": 0 })).unwrap();
-        assert_eq!(ab["effect"]["Delay"]["time_ms"], 110.0, "back to A's slapback");
+        assert_eq!(ab["effect"]["Delay"]["time_ms"], 110.0, "back to A's slap");
 
         call(&mut s, "add_effect", json!({ "track": a, "kind": "EQ" })).unwrap();
         call(&mut s, "add_effect", json!({ "track": b, "kind": "EQ" })).unwrap();

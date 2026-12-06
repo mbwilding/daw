@@ -1,26 +1,22 @@
 //! Rigs: whole chains, graph and all, kept by name and loaded onto any track or the master in
-//! one step. Starter rigs come built in; a person's own sit beside their presets.
+//! one step. There are no starter rigs: a person's own sit beside their presets.
 
 use super::fx_kit;
 use crate::app::State;
 use crate::kit::Gesture;
-use daw_core::preset::{RIGS, factory_rigs};
+use daw_core::preset::RIGS;
 use daw_core::{FxSlot, TrackId};
 use rune_ui::{El, PopupItem, PopupMenu, TextEdit, Tx, row};
 
 impl State {
-    /// The rigs that can be loaded: the starter ones, then this person's own.
-    pub fn rig_names(&self) -> (Vec<&'static str>, Vec<String>) {
-        (factory_rigs().into_iter().map(|(n, _)| n).collect(), self.fx_chrome.store.as_ref().map(|st| st.list(RIGS)).unwrap_or_default())
+    /// The rigs this person has kept.
+    pub fn rig_names(&self) -> Vec<String> {
+        self.fx_chrome.store.as_ref().map(|st| st.list(RIGS)).unwrap_or_default()
     }
 
     /// Put the rig called `name` in place of `owner`'s chain. One undo step.
-    pub fn load_rig(&mut self, owner: Option<TrackId>, name: &str, factory: bool) -> Result<(), String> {
-        let slots = if factory {
-            factory_rigs().into_iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, s)| s).ok_or_else(|| format!("no starter rig called {name:?}"))?
-        } else {
-            self.fx_chrome.store.as_ref().ok_or("there's nowhere to keep rigs")?.load_rig(name)?
-        };
+    pub fn load_rig(&mut self, owner: Option<TrackId>, name: &str) -> Result<(), String> {
+        let slots = self.fx_chrome.store.as_ref().ok_or("there's nowhere to keep rigs")?.load_rig(name)?;
         let slots: Vec<FxSlot> = slots.into_iter().map(|s| FxSlot { plugin: s.plugin.as_ref().map(|p| p.duplicate()), ..s }).collect();
         if let Some(f) = slots.iter().find_map(|s| s.model.as_deref().filter(|p| !p.is_file())) {
             self.notice = Some(format!("{} isn't here, so its amp plays no capture", f.display()));
@@ -43,14 +39,10 @@ impl State {
     }
 }
 
-/// The rig menu: starter rigs, this person's own, and keeping the chain as one.
+/// The rig menu: this person's rigs, and keeping the chain as one.
 pub fn menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
-    let (factory, own) = s.rig_names();
-    let starters = factory.iter().fold(PopupMenu::new(), |m, n| m.item(PopupItem::new(format!("f|{n}"), *n)));
-    let mut menu = PopupMenu::new().submenu("Starter rigs", starters);
-    if !own.is_empty() {
-        menu = menu.separator().items(own.iter().map(|n| PopupItem::new(format!("o|{n}"), n.clone())));
-    }
+    let own = s.rig_names();
+    let mut menu = if own.is_empty() { PopupMenu::new().item(PopupItem::new("-none", "No rigs kept yet").enabled(false)) } else { PopupMenu::new().items(own.iter().map(|n| PopupItem::new(format!("o|{n}"), n.clone()))) };
     menu = menu.separator().item(PopupItem::new("save", "Keep this chain as a rig…").enabled(!s.chain(owner).is_empty()));
     tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
@@ -60,8 +52,7 @@ pub fn menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
             return;
         }
         let done = match picked.split_once('|') {
-            Some(("f", n)) => s.load_rig(owner, n, true),
-            Some(("o", n)) => s.load_rig(owner, n, false),
+            Some(("o", n)) => s.load_rig(owner, n),
             _ => Ok(()),
         };
         if let Err(e) = done {
@@ -97,20 +88,21 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         s.fx_chrome.store = Some(daw_core::preset::Store::new(&dir));
         let id = Some(s.project.tracks[0].id);
-        for (name, _) in factory_rigs() {
-            s.load_rig(id, name, true).unwrap();
-            assert!(!s.chain(id).is_empty(), "{name}");
-        }
-        s.load_rig(id, "Guitar · Lead, wet beside dry", true).unwrap();
-        assert!(!flow::is_plain(s.chain(id)), "the lead rig splits");
+        assert!(s.rig_names().is_empty(), "no starter rigs");
+        assert!(s.save_rig(id, "Empty").is_err(), "nothing to keep");
+        s.add_fx(id, "Amp");
+        s.add_fx(id, "Delay");
+        s.add_fx(id, "Reverb");
+        s.change_chain(id, "Split", Gesture::Step, |fx| fx[2].inputs = vec![flow::Link::new(fx[0].id)]);
+        assert!(!flow::is_plain(s.chain(id)), "the reverb hears the amp beside the delay");
         let lead = s.chain(id).to_vec();
         s.save_rig(id, "Mine").unwrap();
         s.add_fx(id, "EQ");
-        s.load_rig(id, "Mine", false).unwrap();
+        s.load_rig(id, "Mine").unwrap();
         assert_eq!(s.chain(id), &lead[..]);
         s.undo();
         assert_eq!(s.chain(id).len(), lead.len() + 1, "loading is one step");
-        assert_eq!(s.rig_names().1, ["Mine"]);
+        assert_eq!(s.rig_names(), ["Mine"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
