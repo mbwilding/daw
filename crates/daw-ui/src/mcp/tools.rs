@@ -157,6 +157,7 @@ fn chain_json(s: &State, owner: Option<TrackId>) -> Value {
                 "crashed": s.plugin_crashed(f),
                 "own_process": f.plugin.as_ref().is_some_and(|r| r.sandboxed),
                 "oversample": f.oversample,
+                "container_oversample": f.container_oversample,
             })
         })
         .collect()
@@ -1673,9 +1674,9 @@ fn graph_json(s: &State, owner: Option<TrackId>) -> Value {
     let outs = flow::outputs(chain);
     let slots: Vec<Value> = chain.iter().enumerate().map(|(k, f)| {
         let inputs: Vec<Value> = flow::sources(chain, k).map(|(from, l)| json!({ "from": match from { flow::From::Input => Value::Null, flow::From::Slot(j) => json!(j) }, "gain_db": l.gain_db, "chans": l.chans })).collect();
-        json!({ "slot": k, "name": f.name, "bypass": f.bypass, "oversample": f.oversample, "inputs": inputs, "to_output": outs[k], "output_chans": f.out_chans, "pins": f.pins, "model": f.model, "impulse": f.impulse })
+        json!({ "slot": k, "name": f.name, "bypass": f.bypass, "oversample": f.oversample, "container_oversample": f.container_oversample, "inputs": inputs, "to_output": outs[k], "output_chans": f.out_chans, "pins": f.pins, "model": f.model, "impulse": f.impulse })
     }).collect();
-    json!({ "plain": flow::is_plain(chain), "channels": s.chain_width(owner), "slots": slots })
+    json!({ "plain": flow::is_plain(chain), "channels": s.chain_width(owner), "oversample": s.project.chain_oversample(owner), "slots": slots })
 }
 
 fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {

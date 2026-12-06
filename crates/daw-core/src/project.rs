@@ -142,11 +142,17 @@ pub struct FxSlot {
     /// back down after, as REAPER's FX instance oversampling: off, or 2x to 16x.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub oversample: crate::fx::Oversampling,
+    /// The oversampling of the container it sits in, as REAPER 7's container oversampling: the
+    /// sound is raised once before the first effect of the container and brought down after
+    /// the last, every effect between running at the higher rate. Slots side by side with the
+    /// same value run as one container.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub container_oversample: crate::fx::Oversampling,
 }
 
 impl FxSlot {
     fn empty(name: String, format: PluginFormat) -> Self {
-        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None, oversample: crate::fx::Oversampling::Off }
+        FxSlot { id: 0, name, format, bypass: false, builtin: None, plugin: None, sidechain: None, modulation: Default::default(), impulse: None, model: None, instrument: None, key_pair: 0, inputs: Vec::new(), out: false, wet: 1.0, preset: String::new(), mods: Vec::new(), out_chans: None, pins: None, oversample: crate::fx::Oversampling::Off, container_oversample: crate::fx::Oversampling::Off }
     }
 
     pub fn builtin(b: crate::fx::Builtin) -> Self {
@@ -171,6 +177,18 @@ impl FxSlot {
     /// How many times the project's rate it runs at: 1, or 2 to 16 when oversampled.
     pub fn oversample_factor(&self) -> usize {
         self.oversample.factor().min(MAX_OVERSAMPLE)
+    }
+
+    /// How many times the project's rate the run of slots it belongs to goes up to, in a chain
+    /// oversampled by `chain`: the chain's or its container's, the higher.
+    pub fn span_factor(&self, chain: crate::fx::Oversampling) -> usize {
+        chain.max(self.container_oversample).factor().min(MAX_OVERSAMPLE)
+    }
+
+    /// How many times the project's rate it runs at in a chain oversampled by `chain`: its own
+    /// or its chain's or container's, the highest.
+    pub fn rate_factor(&self, chain: crate::fx::Oversampling) -> usize {
+        self.span_factor(chain).max(self.oversample_factor())
     }
 
     /// Give each slot in a chain without an id, or sharing one, an id of its own.
@@ -621,6 +639,9 @@ pub struct Take {
     /// take's notes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fx: Vec<FxSlot>,
+    /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_oversample: crate::fx::Oversampling,
     /// Marks inside the take, at seconds of its source, so they stay with its sound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<TakeMarker>,
@@ -699,7 +720,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), markers: Vec::new() }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new() }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -713,7 +734,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), markers: Vec::new() }
+        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new() }
     }
 }
 
@@ -1434,6 +1455,13 @@ pub struct Track {
     /// Effects on what it records and monitors, ahead of everything else, as REAPER's input FX.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_fx: Vec<FxSlot>,
+    /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling: the sound
+    /// goes up once before the first effect and comes down once after the last.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_oversample: crate::fx::Oversampling,
+    /// The oversampling of its whole input effect chain.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub input_fx_oversample: crate::fx::Oversampling,
     /// A gap this many points tall above the track in the arrange view, and a narrow one
     /// before it in the mixer, as REAPER 7's visual spacers. It moves with the track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1662,7 +1690,7 @@ impl Track {
     /// A copy without its items, effects or automation, for building a changed track without
     /// cloning what's replaced.
     pub fn shell(&self) -> Track {
-        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, spacer, note_names } = self;
+        let Track { id, name, color, volume_db, pan, mono, mute, listen_mute, solo, armed, lanes, midi_out, monitor, input, parent, collapsed, items: _, fx: _, sends, automation: _, show_automation, height, output, plugin_out, auto_mode, frozen, groups, solo_plain, solo_defeat, hide_in_mixer, hide_in_arrange, mixer_collapsed, polarity, pan_mode, width, dual_pan, pan_law, parent_send, meter, channels, parent_chans, timebase, fixed_lanes, play_offset, notes, input_fx, fx_oversample, input_fx_oversample, spacer, note_names } = self;
         Track {
             id: *id,
             name: name.clone(),
@@ -1710,6 +1738,8 @@ impl Track {
             play_offset: *play_offset,
             notes: notes.clone(),
             input_fx: input_fx.clone(),
+            fx_oversample: *fx_oversample,
+            input_fx_oversample: *input_fx_oversample,
             spacer: *spacer,
             note_names: note_names.clone(),
         }
@@ -1768,6 +1798,8 @@ impl Track {
             play_offset: 0.0,
             notes: String::new(),
             input_fx: Vec::new(),
+            fx_oversample: Default::default(),
+            input_fx_oversample: Default::default(),
             spacer: None,
             note_names: Vec::new(),
         }
@@ -1814,6 +1846,9 @@ pub struct Master {
     /// `parent_chans`, and its plugins, meters, outputs and renders take every one.
     #[serde(default = "crate::chans::stereo", skip_serializing_if = "crate::chans::is_stereo")]
     pub channels: u8,
+    /// The oversampling of its whole effect chain, as REAPER 7's chain oversampling.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fx_oversample: crate::fx::Oversampling,
 }
 
 impl Master {
@@ -1836,7 +1871,7 @@ fn first_pair() -> Vec<HwOut> {
 
 impl Default for Master {
     fn default() -> Self {
-        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, channels: crate::chans::STEREO }
+        Master { volume_db: 0.0, pan: 0.0, fx: Vec::new(), outputs: first_pair(), mute: false, mono: Default::default(), polarity: false, automation: Vec::new(), auto_mode: Default::default(), show_automation: false, channels: crate::chans::STEREO, fx_oversample: Default::default() }
     }
 }
 
@@ -2027,6 +2062,31 @@ impl Project {
             return i.takes.get_mut(k).map(|t| &mut t.fx);
         }
         Some(&mut self.track_mut(id.input_track()?)?.input_fx)
+    }
+
+    /// How a chain is oversampled as a whole, by its owner as [`Project::chain`] names it.
+    pub fn chain_oversample(&self, owner: Option<TrackId>) -> Option<crate::fx::Oversampling> {
+        let Some(id) = owner else { return Some(self.master.fx_oversample) };
+        if let Some(t) = self.track(id) {
+            return Some(t.fx_oversample);
+        }
+        if let Some(item) = id.take_item() {
+            return self.tracks.iter().flat_map(|t| &t.items).find(|i| i.id == item).and_then(|i| i.take()).map(|t| t.fx_oversample);
+        }
+        Some(self.track(id.input_track()?)?.input_fx_oversample)
+    }
+
+    pub fn chain_oversample_mut(&mut self, owner: Option<TrackId>) -> Option<&mut crate::fx::Oversampling> {
+        let Some(id) = owner else { return Some(&mut self.master.fx_oversample) };
+        if let Some(k) = self.index_of(id) {
+            return Some(&mut self.tracks[k].fx_oversample);
+        }
+        if let Some(item) = id.take_item() {
+            let i = self.tracks.iter_mut().flat_map(|t| t.items.iter_mut()).find(|i| i.id == item)?;
+            let k = i.active_take;
+            return i.takes.get_mut(k).map(|t| &mut t.fx_oversample);
+        }
+        Some(&mut self.track_mut(id.input_track()?)?.input_fx_oversample)
     }
 
     /// The track and item a take chain owner names.

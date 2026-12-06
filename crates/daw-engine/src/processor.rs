@@ -360,12 +360,13 @@ type Sent<'a> = Option<(&'a mut Vec<daw_host::Event>, &'a mut Vec<u8>)>;
 /// Run a chain in place, sending the watched effect's output and gain changes to the UI.
 /// Returns whether a plugin in it passed MIDI on, which `sent` then holds.
 #[allow(clippy::too_many_arguments)]
-fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], &mut [Option<Box<crate::over::Over>>]), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
+fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], &mut crate::over::Overs), mut flow: Option<&mut crate::flow::Flow>, buf: &mut [f32], (keys, keyed, (slot, own)): Keys, (events, ctx, transport): (&[daw_host::Event], daw_dsp::modulate::Ctx, &daw_host::Transport), watch: u64, node: u64, (mut taps, mut other): (Option<&mut rtrb::Producer<f32>>, Option<&mut rtrb::Producer<f32>>), shared: &Shared, spent: &[AtomicU64], sent: Sent) -> bool {
     let compared = if other.is_some() { shared.other.load(Ordering::Relaxed) } else { 0 };
     let flowing = watch >> 32 == node >> 32;
     if let Some(f) = flow.as_deref_mut() {
         f.start(buf, own);
     }
+    let crate::over::Overs { each, spans, dry } = overs;
     let mut passed = [daw_host::Event { frame: 0, data: [0; 3] }; PASSED_MIDI];
     let mut passed_len = None;
     let mut sysex: &[u8] = &[];
@@ -373,10 +374,15 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
         let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         shared.flow_in.fetch_max(peak.to_bits(), Ordering::Relaxed);
     }
-    for (i, (((k, stage), spent), over)) in chain.iter_mut().zip(spent).zip(overs.iter_mut()).enumerate() {
-        if let Some(f) = flow.as_deref_mut() {
+    let frames = buf.len() / 2;
+    let mut owed = None;
+    for (i, ((((k, stage), spent), over), dry)) in chain.iter_mut().zip(spent).zip(each.iter_mut()).zip(dry.iter_mut()).enumerate() {
+        let span = spans.iter().position(|s| (s.first..=s.last).contains(&i));
+        let first = span.is_none_or(|j| spans[j].first == i);
+        if first && let Some(f) = flow.as_deref_mut() {
             f.gather(Some(i), buf, own);
         }
+        let mut peak = None;
         'stage: {
         let events = passed_len.map_or(events, |n| &passed[..n]);
         let runs = matches!(stage, crate::graph::Stage::Builtin(_) | crate::graph::Stage::Instrument(_) | crate::graph::Stage::Plugin { bypass: false, run: Some(_), .. });
@@ -390,8 +396,12 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
             (true, None) => Some(daw_host::Key::Pair(key.pair.wrapping_sub(1))),
             _ => Some(daw_host::Key::Stereo(&keyed.get(key.from)?.as_deref()?.get(key.pair)?[..buf.len()])),
         });
+        let mut copy = [0.0f32; crate::graph::MAX_BLOCK * 2];
         let key = match from {
-            Some(daw_host::Key::Pair(p)) => own.get(p).map(|key| &key[..buf.len()]),
+            Some(daw_host::Key::Pair(p)) => own.get(p).map(|key| {
+                copy[..buf.len()].copy_from_slice(&key[..buf.len()]);
+                &copy[..buf.len()]
+            }),
             Some(daw_host::Key::Stereo(key)) => Some(key),
             _ => None,
         };
@@ -408,36 +418,62 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
                 }
             }
         }
-        let began = Instant::now();
-        let meters;
-        let power;
-        let share = wet.get(i).copied().unwrap_or(1.0);
-        let mut dry = [0.0f32; crate::graph::MAX_BLOCK * 2];
-        let n = buf.len().min(dry.len());
-        if share < 1.0 {
-            dry[..n].copy_from_slice(&buf[..n]);
+        if let Some(j) = span.filter(|_| first) {
+            spans[j].up(buf, own);
         }
         if !runs {
             break 'stage;
         }
+        let began = Instant::now();
+        let meters;
+        let power;
+        let share = wet.get(i).copied().unwrap_or(1.0);
         let over = over.as_deref_mut();
         let factor = over.as_ref().map_or(1, |o| o.factor());
-        match over {
-            Some(o) => {
+        let mut dry = dry.as_deref_mut().filter(|_| share < 1.0);
+        match (span, over) {
+            (Some(j), Some(o)) => {
+                let (hb, hp) = spans[j].high(frames);
+                if let Some(d) = dry.as_deref_mut() {
+                    d.keep(hb, hp);
+                }
+                let h = o.up_inside(hb, hp, key, events);
+                let from = h.key.map_or(daw_host::Key::None, daw_host::Key::Stereo);
+                (meters, power) = play(stage, (h.buf, h.pairs), (h.key, from), (h.events, sysex), (ctx, transport));
+                let (hb, hp) = spans[j].high(frames);
+                o.down(hb, hp);
+                lower_extras(stage, o, frames);
+                if let Some(d) = dry {
+                    d.mix(share, hb, hp);
+                }
+                peak = Some(hb.iter().fold(0.0f32, |m, s| m.max(s.abs())));
+            }
+            (_, Some(o)) => {
+                if let Some(d) = dry.as_deref_mut() {
+                    d.keep(buf, own);
+                }
                 let h = o.up(buf, own, key, events);
                 let from = h.key.map_or(daw_host::Key::None, daw_host::Key::Stereo);
                 (meters, power) = play(stage, (h.buf, h.pairs), (h.key, from), (h.events, sysex), (ctx, transport));
                 o.down(buf, own);
-                if let crate::graph::Stage::Plugin { run: Some(p), .. } = stage {
-                    for e in 0..p.extra_pairs() {
-                        if let Some(src) = p.extra(e) {
-                            o.lower_extra(e, src, buf.len() / 2);
-                        }
-                    }
+                lower_extras(stage, o, frames);
+                if let Some(d) = dry {
+                    d.mix(share, buf, own);
                 }
             }
-            None if matches!(stage, crate::graph::Stage::Plugin { .. }) => (meters, power) = play(stage, (buf, own), (None, from.unwrap_or(daw_host::Key::None)), (events, sysex), (ctx, transport)),
-            None => (meters, power) = play(stage, (buf, &mut [] as &mut [crate::graph::Buffer]), (key, daw_host::Key::None), (events, sysex), (ctx, transport)),
+            (_, None) => {
+                if let Some(d) = dry.as_deref_mut() {
+                    d.keep(buf, own);
+                }
+                let plugin = matches!(stage, crate::graph::Stage::Plugin { .. });
+                (meters, power) = match plugin {
+                    true => play(stage, (buf, own), (None, from.unwrap_or(daw_host::Key::None)), (events, sysex), (ctx, transport)),
+                    false => play(stage, (buf, own), (key, daw_host::Key::None), (events, sysex), (ctx, transport)),
+                };
+                if let Some(d) = dry {
+                    d.mix(share, buf, own);
+                }
+            }
         }
         let fx = match stage {
             crate::graph::Stage::Builtin(fx) => Some(fx),
@@ -455,27 +491,24 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
             }
             _ => None,
         };
-        if share < 1.0 {
-            for (s, d) in buf[..n].iter_mut().zip(&dry[..n]) {
-                *s = d + (*s - d) * share;
-            }
-        }
         if pinned && let Some(f) = flow.as_deref_mut() {
             f.pins_out(i, buf, own);
         }
         spent.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        if compared == node | *k as u64
-            && let Some(o) = other.as_mut()
-        {
-            crate::record::push(o, buf.len(), buf.iter().copied());
+        let last = span.is_none_or(|j| spans[j].last == i);
+        if last {
+            heard_out(buf, (compared == node | *k as u64, other.as_deref_mut()), (watch == node | *k as u64, taps.as_deref_mut()));
+        } else if compared == node | *k as u64 || watch == node | *k as u64 {
+            owed = Some(*k);
         }
         if watch != node | *k as u64 {
             break 'stage;
         }
-        if let Some(taps) = taps.as_mut() {
-            tap(taps, crate::analyser::POST, buf);
-        }
-        let peaks = buf.as_chunks::<2>().0.iter().fold([0.0f32; 2], |[l, r], &[a, b]| [l.max(a.abs()), r.max(b.abs())]);
+        let top = peak.unwrap_or_else(|| buf.iter().fold(0.0f32, |m, s| m.max(s.abs())));
+        let peaks = match peak {
+            Some(_) => [top; 2],
+            None => buf.as_chunks::<2>().0.iter().fold([0.0f32; 2], |[l, r], &[a, b]| [l.max(a.abs()), r.max(b.abs())]),
+        };
         for (slot, v) in shared.watch_out.iter().zip(peaks) {
             slot.fetch_max(v.to_bits(), Ordering::Relaxed);
         }
@@ -500,11 +533,18 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
         }
         shared.change_count.store(count as u32, Ordering::Relaxed);
     }
-        if let Some(f) = flow.as_deref_mut() {
+        if let Some(j) = span.filter(|&j| spans[j].last == i) {
+            spans[j].down(buf, own);
+            if let Some(k) = owed.take() {
+                heard_out(buf, (compared == node | k as u64, other.as_deref_mut()), (watch == node | k as u64, taps.as_deref_mut()));
+            }
+        }
+        let last = span.is_none_or(|j| spans[j].last == i);
+        if last && let Some(f) = flow.as_deref_mut() {
             f.keep(i, buf, own);
         }
         if flowing && let Some(cell) = shared.flow_out.get(*k) {
-            let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            let peak = if last { buf.iter().fold(0.0f32, |m, s| m.max(s.abs())) } else { peak.unwrap_or(0.0) };
             cell.fetch_max(peak.to_bits(), Ordering::Relaxed);
         }
     }
@@ -524,6 +564,28 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
     true
 }
 
+/// Send what a stage gave, at the project's rate, to the comparison and the analyser when
+/// they follow it.
+fn heard_out(buf: &[f32], (compared, other): (bool, Option<&mut rtrb::Producer<f32>>), (watched, taps): (bool, Option<&mut rtrb::Producer<f32>>)) {
+    if compared && let Some(o) = other {
+        crate::record::push(o, buf.len(), buf.iter().copied());
+    }
+    if watched && let Some(t) = taps {
+        tap(t, crate::analyser::POST, buf);
+    }
+}
+
+/// Bring a plugin's extra output pairs down from the rate it ran at.
+fn lower_extras(stage: &crate::graph::Stage, o: &mut crate::over::Over, frames: usize) {
+    if let crate::graph::Stage::Plugin { run: Some(p), .. } = stage {
+        for e in 0..p.extra_pairs() {
+            if let Some(src) = p.extra(e) {
+                o.lower_extra(e, src, frames);
+            }
+        }
+    }
+}
+
 /// What an instrument measured over a block: its mixer's meters and power.
 type Measures = (Option<[[f32; 2]; daw_core::synthesiser::STRIPS]>, Option<[[f32; 2]; daw_core::synthesiser::STRIPS]>);
 
@@ -532,7 +594,7 @@ type Measures = (Option<[[f32; 2]; daw_core::synthesiser::STRIPS]>, Option<[[f32
 fn play<P: AsMut<[f32]> + AsRef<[f32]>>(stage: &mut crate::graph::Stage, (buf, pairs): (&mut [f32], &mut [P]), (key, from): (Option<&[f32]>, daw_host::Key), (events, sysex): (&[daw_host::Event], &[u8]), (ctx, transport): (daw_dsp::modulate::Ctx, &daw_host::Transport)) -> Measures {
     match stage {
         crate::graph::Stage::Builtin(fx) => {
-            fx.run_block(buf, key, events.iter().map(|e| (e.frame, e.data)), ctx);
+            fx.run_wide(buf, pairs, key, events.iter().map(|e| (e.frame, e.data)), ctx);
             (None, None)
         }
         crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. } => {
@@ -1388,7 +1450,7 @@ impl Processor {
                 for o in &node.outs {
                     let Some(at) = node.fx.iter().position(|(k, _)| *k == o.stage) else { continue };
                     let (_, crate::graph::Stage::Plugin { bypass: false, run: Some(p), .. }) = &node.fx[at] else { continue };
-                    let lowered = node.over.get(at).and_then(|v| v.as_deref());
+                    let lowered = node.over.each.get(at).and_then(|v| v.as_deref());
                     let Some(src) = (match lowered {
                         Some(v) => v.extra(o.pair),
                         None => p.extra(o.pair),

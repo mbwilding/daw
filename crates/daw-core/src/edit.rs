@@ -46,6 +46,10 @@ pub enum Edit {
     /// track's input effects (`TrackId::input_chain`, the track's id with bit 61 set), here and
     /// wherever an edit takes a chain's owner.
     SetFx { owner: Option<TrackId>, fx: Vec<crate::project::FxSlot> },
+    /// Oversample a whole chain as one, as REAPER 7's chain oversampling: its sound goes up
+    /// once before the first effect, every effect runs at the higher rate, and it comes down
+    /// once after the last. The owner is as [`Edit::SetFx`] names it.
+    ChainOversample { owner: Option<TrackId>, oversample: crate::fx::Oversampling },
     MasterVolume { db: f32 },
     MasterPan { pan: f32 },
     Tempo { bpm: f64 },
@@ -238,6 +242,7 @@ impl Edit {
             | Edit::PluginOut { .. }
             | Edit::SetSends { .. }
             | Edit::SetFx { .. }
+            | Edit::ChainOversample { .. }
             | Edit::MasterVolume { .. }
             | Edit::MasterPan { .. }
             | Edit::Tempo { .. }
@@ -931,6 +936,10 @@ impl Edit {
                 }
                 crate::FxSlot::number(&mut fx);
                 Edit::SetFx { owner, fx: std::mem::replace(chain, fx) }
+            }
+            Edit::ChainOversample { owner, oversample } => {
+                let at = p.chain_oversample_mut(owner).ok_or(EditError::NoTrack(owner.unwrap_or(TrackId(0))))?;
+                Edit::ChainOversample { owner, oversample: std::mem::replace(at, oversample.min(crate::fx::Oversampling::X16)) }
             }
             Edit::MasterVolume { db } => {
                 let old = std::mem::replace(&mut p.master.volume_db, clamp_db(db));

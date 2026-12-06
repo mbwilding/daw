@@ -313,13 +313,14 @@ fn port(key: &str, color: Color, from: From, owner: Option<TrackId>) -> El {
 fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
     let Some(f) = s.chain(owner).get(k) else { return };
     let merges = flow::sources(s.chain(owner), k).count() > 1;
+    let chain_os = s.project.chain_oversample(owner).unwrap_or_default();
     let menu = PopupMenu::new()
         .item(PopupItem::new("bypass", if f.bypass { "Turn on" } else { "Bypass" }))
         .item(PopupItem::new("duplicate", "Duplicate beside"))
         .item(PopupItem::new("capture", "Capture as a model…").enabled(!f.plays_notes()))
         .item(PopupItem::new("pins", if f.pins.is_some() { "Pin connector… (routed)" } else { "Pin connector…" }))
         .submenu(format!("Oversampling ({})", f.oversample.short()), oversample_menu("os", Some(f.oversample)))
-        .submenu("Oversample the whole chain", oversample_menu("os-all", whole(s.chain(owner))))
+        .submenu(format!("Oversample the whole chain ({})", chain_os.short()), oversample_menu("os-all", Some(chain_os)))
         .children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable")))
         .separator()
         .item(PopupItem::new("remove", "Remove"));
@@ -337,11 +338,12 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
         Some("capture") => s.setup_capture(owner, k),
         Some(v) if v.starts_with("os") => {
             let Some((all, os)) = picked_oversample(v) else { return };
+            if all {
+                return s.set_chain_oversample(owner, os);
+            }
             s.change_chain(owner, "Oversampling", Gesture::Step, |fx| {
-                for (i, x) in fx.iter_mut().enumerate() {
-                    if all || i == k {
-                        x.oversample = os;
-                    }
+                if let Some(x) = fx.get_mut(k) {
+                    x.oversample = os;
                 }
             })
         }
@@ -366,9 +368,23 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
     });
 }
 
-/// The factor an effect runs at, on its slot, when it's oversampled.
+/// The factor an effect runs at, on its slot, when it or its container is oversampled.
 pub fn oversample_badge(f: &FxSlot) -> Option<El> {
-    (f.oversample != Oversampling::Off).then(|| text(f.oversample.short()).font(TINY).color(AMBER_TEXT()).px(4.0).radius(4.0).border(1.0, AMBER().alpha(0.4)).help(format!("Runs at {} the rate", f.oversample.short())))
+    let os = f.oversample.max(f.container_oversample);
+    let help = if f.container_oversample > f.oversample { format!("Runs at {} the rate with the effects beside it in its container", os.short()) } else { format!("Runs at {} the rate", os.short()) };
+    (os != Oversampling::Off).then(|| text(os.short()).font(TINY).color(AMBER_TEXT()).px(4.0).radius(4.0).border(1.0, AMBER().alpha(0.4)).help(help))
+}
+
+/// The track menu's choice of how a whole chain is oversampled, `on` ticked: items keyed
+/// `fx-oversample-off`, `fx-oversample-2x` and so on.
+pub fn chain_oversample_menu(on: Oversampling) -> PopupMenu {
+    PopupMenu::picker(Oversampling::ALL[..=4].iter().map(|o| (format!("fx-oversample-{}", o.short().to_lowercase()), if *o == Oversampling::Off { "Off".to_string() } else { o.short().to_string() })), &format!("fx-oversample-{}", on.short().to_lowercase()))
+}
+
+/// The factor a [`chain_oversample_menu`] item names.
+pub fn parse_chain_oversample(id: &str) -> Option<Oversampling> {
+    let k = id.strip_prefix("fx-oversample-")?;
+    Oversampling::ALL[..=4].iter().copied().find(|o| o.short().to_lowercase() == k)
 }
 
 /// The factors an effect can run at, each item keyed `{prefix}|{shift}`, with `on` ticked.
@@ -380,12 +396,6 @@ pub fn oversample_menu(prefix: &str, on: Option<Oversampling>) -> PopupMenu {
 pub fn picked_oversample(v: &str) -> Option<(bool, Oversampling)> {
     let (prefix, shift) = v.split_once('|')?;
     Some((prefix == "os-all", Oversampling::from_shift(shift.parse().ok()?)))
-}
-
-/// The factor every effect in `fx` runs at, when they agree.
-pub fn whole(fx: &[FxSlot]) -> Option<Oversampling> {
-    let first = fx.first()?.oversample;
-    fx.iter().all(|f| f.oversample == first).then_some(first)
 }
 
 trait ChildrenIf {

@@ -47,6 +47,7 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
                     None => {
                         let mut c = inside(t, id, "take FX");
                         c.fx = fx.clone();
+                        c.fx_oversample = i.take().map_or_else(Default::default, |k| k.fx_oversample);
                         c.items = vec![i];
                         extra.push(c);
                     }
@@ -56,7 +57,7 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
         }
         if input(t) {
             let mut c = inside(t, t.id.input_chain(), "input FX");
-            (c.armed, c.monitor, c.input, c.fx) = (true, true, t.input, std::mem::take(&mut t.input_fx));
+            (c.armed, c.monitor, c.input, c.fx, c.fx_oversample) = (true, true, t.input, std::mem::take(&mut t.input_fx), t.input_fx_oversample);
             t.monitor = false;
             extra.push(c);
         }
