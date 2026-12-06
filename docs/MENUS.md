@@ -195,6 +195,8 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Take > Take pan envelope | `take-pan-envelope` |
 | Take > Take mute envelope | `take-mute-envelope` |
 | Take > Take pitch envelope | `take-pitch-envelope` |
+| Take > Add take marker at play position or edit cursor | `take-marker-add` |
+| Take > Delete take markers | `take-markers-delete` |
 | Take > Take FX… | `item-take-fx` |
 | Item processing > Dynamic split items… | `dynamic-split` |
 | Item processing > Transient detection settings… | `transient-settings` |

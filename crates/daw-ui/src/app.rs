@@ -183,6 +183,8 @@ pub struct State {
     pub renaming: Option<TrackId>,
     /// The item whose name is being edited in its title bar, in `rename`.
     pub renaming_item: Option<ItemRef>,
+    /// The take marker being renamed on its item, by its index, in `rename`.
+    pub renaming_take_marker: Option<(ItemRef, usize)>,
     /// The modulation source being renamed: the effect's owner, its slot and the source.
     pub renaming_source: Option<(Option<TrackId>, usize, usize)>,
     pub rename: TextEdit,
@@ -634,6 +636,7 @@ impl State {
             selected: None,
             renaming: None,
             renaming_item: None,
+            renaming_take_marker: None,
             renaming_source: None,
             rename: TextEdit::new(""),
             save_dialog: None,
@@ -1507,6 +1510,7 @@ impl State {
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
         self.renaming_item = None;
+        self.renaming_take_marker = None;
         self.renaming_source = None;
         self.item = None;
         self.item_drag = None;
@@ -2079,7 +2083,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.actions.is_none()
         && s.custom.is_none()
-        && !((s.renaming.is_some() || s.renaming_item.is_some()) && e.key == Key::Enter)
+        && !((s.renaming.is_some() || s.renaming_item.is_some() || s.renaming_take_marker.is_some()) && e.key == Key::Enter)
         && let Some(id) = crate::keys::find(&s.settings, e, tx)
     {
         views::menus::pick(s, &id, tx);

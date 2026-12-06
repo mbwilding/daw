@@ -258,7 +258,12 @@ fn item_menu(s: &State) -> PopupMenu {
         .item(item("item-group", "Group items").enabled(s.selected_items().len() > 1))
         .item(item("item-ungroup", "Remove items from group").enabled(s.selected_items().iter().any(|&r| s.item(r).is_some_and(|i| i.group != 0))))
         .item(item("item-group-select", "Select all items in group").enabled(chosen.is_some_and(|i| i.group != 0)));
-    let take = take_envelopes_menu(chosen).separator().item(item("item-take-fx", "Take FX…").enabled(any));
+    let take = take_envelopes_menu(chosen)
+        .separator()
+        .item(item("take-marker-add", "Add take marker at play position or edit cursor").enabled(any))
+        .item(item("take-markers-delete", "Delete take markers").enabled(chosen.and_then(|i| i.take()).is_some_and(|t| !t.markers.is_empty())))
+        .separator()
+        .item(item("item-take-fx", "Take FX…").enabled(any));
     let processing = PopupMenu::new()
         .item(item("dynamic-split", "Dynamic split items…").enabled(audio))
         .item(item("transient-settings", "Transient detection settings…"))
@@ -714,6 +719,8 @@ pub enum Cmd {
     ItemReverse,
     /// Lock the selected item against moves and trims, or unlock it.
     ItemLock,
+    TakeMarkerAdd,
+    TakeMarkersDelete,
     /// Mute the selected item, or unmute it.
     ItemMute,
     /// Show the selected item's take effects in the FX tab.
@@ -1040,6 +1047,8 @@ impl Cmd {
             "item-loop" => Cmd::ItemLoop,
             "item-reverse" => Cmd::ItemReverse,
             "item-lock" => Cmd::ItemLock,
+            "take-marker-add" => Cmd::TakeMarkerAdd,
+            "take-markers-delete" => Cmd::TakeMarkersDelete,
             "item-mute" => Cmd::ItemMute,
             "item-take-fx" => Cmd::ItemTakeFx,
             "track-input-fx" => Cmd::InputFx,
@@ -1588,6 +1597,8 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
                 s.change_item("Lock item", r, |i| i.locked = !i.locked);
             }
         }
+        Cmd::TakeMarkerAdd => s.add_take_marker(),
+        Cmd::TakeMarkersDelete => s.delete_take_markers(),
         Cmd::ItemMute => {
             if let Some(r) = s.item {
                 s.toggle_item_mute(r);

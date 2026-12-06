@@ -75,6 +75,8 @@ pub enum DragMode {
     Marker(usize),
     /// The rate of the stretch before a stretch marker, dragged at the marker's top.
     Rate(usize),
+    /// One of the playing take's markers, by its index.
+    TakeMarker(usize),
 }
 
 /// An item being dragged, with pointer travel in points.

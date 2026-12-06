@@ -1265,6 +1265,8 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .children(loop_notches(s, item, w, h))
         .children(stretch_rates(s, item, w))
         .children(stretch_markers(s, r, item, w, body_h, rows))
+        .children(take_markers(s, r, item, w, h, rows))
+        .children(snap_offset_mark(s, item, w, h))
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
@@ -1634,6 +1636,62 @@ fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc
         .collect()
 }
 
+/// The playing take's markers, as REAPER draws them: a line through the item with its name in
+/// a tab at the top. Drag one to move it, double click to rename it, right click for its menu.
+fn take_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc<[TrackId]>) -> Vec<El> {
+    let Some(take) = item.take().filter(|t| !t.markers.is_empty()) else { return Vec::new() };
+    let held = s.item_drag.filter(|d| d.item == r).and_then(|d| match d.mode {
+        DragMode::TakeMarker(k) => Some(k),
+        _ => None,
+    });
+    take.markers
+        .iter()
+        .enumerate()
+        .filter_map(|(k, m)| {
+            let x = len_w(s, item.source_to_time(m.at) - item.position);
+            if !(0.0..=w).contains(&x) {
+                return None;
+            }
+            let tone = m.color.map_or(AMBER(), rgb);
+            let renaming = s.renaming_take_marker == Some((r, k));
+            let label: El = if renaming {
+                kit::field::rename(kit::field::inline_small("rename-take-marker", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_take_marker_rename(), |s: &mut State| s.renaming_take_marker = None)
+            } else {
+                text(if m.name.is_empty() { format!("{}", k + 1) } else { m.name.clone() }).font(TINY).color(INK()).truncate()
+            };
+            let name = if m.name.is_empty() { format!("Take marker {}", k + 1) } else { format!("Take marker {}", m.name) };
+            Some(
+                el().key(format!("take-marker-{}-{k}", item.id.0))
+                    .absolute(x - 3.0, 18.0)
+                    .size(if renaming { 120.0 } else { (w - x + 3.0).clamp(6.0, 90.0) }, h - 18.0)
+                    .child(el().absolute(2.5, 0.0).size(1.0, h - 18.0).fill(tone.alpha(if held == Some(k) { 1.0 } else { 0.8 })))
+                    .child(row().absolute(3.0, 0.0).h(13.0).px(3.0).max_w(86.0).radius(3.0).center_y().fill(tone.alpha(0.85)).child(label))
+                    .cursor(if held == Some(k) { Cursor::Grabbing } else { Cursor::ResizeEw })
+                    .role("slider")
+                    .label(format!("{name}: drag to move, double click to rename, right click for options"))
+                    .on_drag(drag_handler(r, DragMode::TakeMarker(k), rows.clone()))
+                    .on_double_press_tx(move |s: &mut State, tx: &mut Tx| s.start_take_marker_rename(r, k, tx))
+                    .on_secondary_press(move |s: &mut State, at, tx| take_marker_menu(s, r, k, at, tx)),
+            )
+        })
+        .collect()
+}
+
+fn take_marker_menu(_: &mut State, r: ItemRef, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let menu = PopupMenu::new().item(PopupItem::new("rename", "Rename take marker…")).item(PopupItem::new("delete", "Delete take marker"));
+    tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {
+        Some("rename") => s.start_take_marker_rename(r, k, tx),
+        Some("delete") => s.delete_take_marker(r, k),
+        _ => {}
+    });
+}
+
+/// The item's snap offset, the point that lands on the grid when it moves, as a faint line.
+fn snap_offset_mark(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
+    let x = len_w(s, item.snap_offset);
+    (item.snap_offset > 0.0 && x < w).then(|| el().absolute(x, 18.0).size(1.0, h - 18.0).fill(fg(0.35)).label("Snap offset"))
+}
+
 fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &Rc<[TrackId]>) -> El {
     el().absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.clone()))
 }
@@ -1646,6 +1704,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
             DragMode::TrimStart | DragMode::TrimEnd => Some("edge"),
             DragMode::Marker(_) => Some("stretch"),
             DragMode::Rate(_) => Some("stretch-rate"),
+            DragMode::TakeMarker(_) => None,
             DragMode::FadeIn | DragMode::FadeOut => Some("fade"),
         };
         let act = place.map_or(Act::Trim, |p| mouse::act(&s.settings, p, mouse::combo(tx.mods())));
@@ -1715,6 +1774,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                     DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
                     DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
                     DragMode::Rate(_) => s.set_item("Stretch marker rate", r, next),
+                    DragMode::TakeMarker(_) => s.set_item("Move take marker", r, next),
                     _ => s.trim_items(r, drag.act, mode == DragMode::TrimStart, next),
                 }
             }
@@ -1834,6 +1894,11 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
                         next.stretch[k].pos = to.clamp(lo, hi);
                     }
                 }
+            }
+        }
+        DragMode::TakeMarker(k) => {
+            if let Some(m) = item.take().and_then(|t| t.markers.get(k)) {
+                next = crate::take_markers::moved(item, k, snap(shift(item.source_to_time(m.at))));
             }
         }
         DragMode::Rate(k) => {

@@ -1094,6 +1094,17 @@ impl Item {
         secs - self.position + self.offset
     }
 
+    /// Where on the timeline the moment `at` seconds into its playing take's source falls.
+    pub fn source_to_time(&self, at: f64) -> f64 {
+        self.take_to_time(self.take_secs(at))
+    }
+
+    /// The moment of its playing take's source heard at `secs` on the timeline.
+    pub fn time_to_source(&self, secs: f64) -> f64 {
+        let pos = self.time_to_take(secs);
+        self.warp().map_or(pos, |w| w.source_at(pos))
+    }
+
     /// Set the rate, keeping the same stretch of the source in the item: its offset and
     /// length scale, and so do stretch markers' places.
     pub fn set_rate(&mut self, rate: f64) {
