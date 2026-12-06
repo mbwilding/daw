@@ -18,7 +18,7 @@ fn tick_until(people: &mut [&mut State], what: &str, done: impl Fn(&[&mut State]
 /// The song and mix without where its files are, as each computer keeps them in its own place.
 fn song(p: &Project) -> Project {
     let mut q = p.clone();
-    project_paths(&mut q, &mut |path| *path = PathBuf::new());
+    files_mut(&mut q, &mut |path| *path = PathBuf::new());
     q.keep_personal(&Project::default());
     q
 }

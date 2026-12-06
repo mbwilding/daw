@@ -58,8 +58,8 @@ pub fn is_rpp(path: &Path) -> bool {
 /// Read the REAPER project at `path`, named after it, with its media found from its folder.
 pub fn load(path: &Path) -> Result<Project, FileError> {
     let bytes = std::fs::read(path)?;
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let mut p = read(&String::from_utf8_lossy(&bytes), dir).map_err(FileError::Decode)?;
+    let dir = crate::file::folder(path)?;
+    let mut p = read(&String::from_utf8_lossy(&bytes), &dir).map_err(FileError::Decode)?;
     if let Some(stem) = path.file_stem() {
         p.name = stem.to_string_lossy().into_owned();
     }
@@ -87,7 +87,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     });
     let track_notes = proj.chunk("EXTENSIONS").into_iter().flat_map(|e| e.chunks("S&M_TRACKNOTES")).filter_map(|c| Some((c.arg(0)?, notes(c)))).collect();
     let auto_pools = proj.chunks("POOLEDENV").filter_map(|c| Some((c.lines().find_map(|l| l.strip_prefix("ID ")).and_then(|v| v.trim().parse().ok())?, c))).collect();
-    let cx = Cx { dir, tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools };
+    let cx = Cx { dir, finder: crate::paths::Finder::new(dir), tempo: TempoMap::new(p.tempo.clone()), bgr, pools, rate, track_notes, auto_pools };
     let (mut selection, mut loop_points) = (None, None);
     let mut master_fx = true;
     let mut opened = crate::project::Opened::default();
@@ -150,7 +150,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         "RENDER_RESAMPLE" => render.resample = int(v, 1),
         "RENDER_TRIM" => render.trim = Some((num(v, 1).unwrap_or(0.0), num(v, 2).unwrap_or(0.0), num(v, 3).unwrap_or(0.0), num(v, 4).unwrap_or(0.0))),
         "RENDER_NORMALIZE" => render.normalise = int(v, 1).map(|f| (f, num(v, 2).unwrap_or(1.0), num(v, 3).unwrap_or(1.0), num(v, 4).unwrap_or(0.0), num(v, 5).unwrap_or(0.0))),
-        "RENDER_FILE" => opened.render_folder = v.get(1).filter(|f| !f.is_empty()).map(|f| media_path(f, cx.dir)),
+        "RENDER_FILE" => opened.render_folder = v.get(1).filter(|f| !f.is_empty()).map(|f| crate::paths::absolute(Path::new(f), cx.dir)),
         "RENDER_PATTERN" => opened.render_pattern = v.get(1).filter(|f| !f.is_empty()).map(|f| f.to_string()),
         _ => {}
     });
@@ -322,6 +322,7 @@ fn membership(f: &GroupFlags, g: usize, id: GroupId) -> Membership {
 /// colours are stored blue first, as on Windows.
 struct Cx<'d> {
     dir: &'d Path,
+    finder: crate::paths::Finder,
     tempo: TempoMap,
     bgr: bool,
     pools: HashMap<&'d str, &'d Chunk<'d>>,
@@ -2180,7 +2181,7 @@ fn click(c: &Chunk, cx: &Cx) -> crate::click::ClickSource {
     let (mut samples, mut ignore) = ([None, None, None, None], [false; 4]);
     let mut bits = None;
     let mut text = None;
-    let sample = |v: &[&str], i: usize| v.get(i).filter(|p| !p.is_empty()).map(|p| media_path(p, cx.dir));
+    let sample = |v: &[&str], i: usize| v.get(i).filter(|p| !p.is_empty()).map(|p| media_path(p, cx));
     each_line(c, |v| match v[0] {
         "AUTO" => {
             s.follow = match int(v, 1) {
@@ -2260,28 +2261,17 @@ fn file_of(c: &Chunk, cx: &Cx) -> Option<PathBuf> {
     let mut file = None;
     each_line(c, |v| {
         if v[0] == "FILE" && file.is_none() {
-            file = v.get(1).map(|f| media_path(f, cx.dir));
+            file = v.get(1).map(|f| media_path(f, cx));
         }
     });
     file
 }
 
-/// A media path: absolute, or from the project's folder. One that's gone is looked for in the
-/// project's folder by name, as REAPER does.
-fn media_path(file: &str, dir: &Path) -> PathBuf {
-    let text = if cfg!(windows) { file.to_string() } else { file.replace('\\', "/") };
-    let path = PathBuf::from(&text);
-    let drive = text.as_bytes().get(1) == Some(&b':');
-    if !path.is_absolute() && !drive {
-        return dir.join(path);
-    }
-    if !path.exists()
-        && let Some(name) = path.file_name()
-        && dir.join(name).exists()
-    {
-        return dir.join(name);
-    }
-    path
+/// A media path: absolute, or from the project's folder. One that's gone is looked for by
+/// name in the project's folder and those inside it, as REAPER looks in the folder.
+fn media_path(file: &str, cx: &Cx) -> PathBuf {
+    let path = crate::paths::absolute(Path::new(file), cx.dir);
+    if path.exists() { path } else { cx.finder.find(&path).unwrap_or(path) }
 }
 
 /// The notes, controllers and text events of a MIDI source, in its own beats: those in the
@@ -2327,7 +2317,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
             "IGNTEMPO" if flag(v, 1) => {
                 fixed = num(v, 2).filter(|b| *b > 0.0).map(|bpm| crate::SourceTempo { bpm, num: int(v, 3).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).unwrap_or(4), den: int(v, 4).and_then(|n| u32::try_from(n).ok()).filter(|n| n.is_power_of_two()).unwrap_or(4) })
             }
-            "FILE" => file = v.get(1).map(|f| media_path(f, cx.dir)),
+            "FILE" => file = v.get(1).map(|f| media_path(f, cx)),
             t if event(t, 'X') => {
                 shaped = false;
                 tick = tick.saturating_add(delta(v.get(1)));

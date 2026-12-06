@@ -59,7 +59,7 @@ impl State {
         let project = self.project.clone();
         let done = self.on_thread("autosave", move || {
             let _ = file.parent().map(std::fs::create_dir_all);
-            file::save(&project, &file).is_ok() && std::fs::write(&path, original).is_ok()
+            file::save_copy(&project, &file).is_ok() && std::fs::write(&path, original).is_ok()
         });
         self.autosave.saving = done.ok().map(|done| (revision, done));
     }
@@ -76,8 +76,9 @@ impl State {
     pub fn recover(&mut self) {
         let Some(r) = self.recovery.take() else { return };
         let Some((project, _)) = files() else { return };
-        match file::load(&project) {
-            Ok(p) => {
+        let dir = r.original.as_deref().and_then(|o| file::folder(o).ok()).or_else(|| file::folder(&project).ok()).unwrap_or_default();
+        match file::read_in(&project, &dir) {
+            Ok((p, _)) => {
                 self.replace_project(p, r.original);
                 self.history.touch();
                 self.notice = Some("Recovered unsaved changes. Save to keep them.".into());

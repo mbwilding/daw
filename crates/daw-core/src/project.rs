@@ -2401,13 +2401,16 @@ impl Project {
         self.tracks.iter().flat_map(|t| &t.items).filter_map(move |i| i.image_path().or_else(|| i.audio_path().filter(|p| is_video(p))))
     }
 
-    /// Every audio file the project plays.
+    /// Every file the engine decodes: audio, video, samples, impulse responses and renders,
+    /// built-in impulses included.
     pub fn media(&self) -> impl Iterator<Item = &std::path::Path> {
-        let samples = self.tracks.iter().flat_map(|t| &t.fx).filter_map(|f| f.instrument.as_ref().map(|i| i.files()));
-        let frozen = self.tracks.iter().filter_map(|t| t.frozen.as_ref().map(|f| f.path.as_path()));
-        let impulses = self.tracks.iter().flat_map(|t| &t.fx).chain(&self.master.fx).filter_map(|f| f.impulse.as_deref());
-        let clicks = self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::click_source).flat_map(crate::click::ClickSource::samples);
-        self.tracks.iter().flat_map(|t| &t.items).filter_map(Item::audio_path).chain(samples.flatten()).chain(frozen).chain(impulses).chain(clicks)
+        let mut out = Vec::new();
+        crate::paths::each(self, &mut |kind, path| {
+            if kind == crate::paths::Kind::Sound {
+                out.push(path.as_path());
+            }
+        });
+        out.into_iter()
     }
 }
 

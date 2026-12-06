@@ -1531,13 +1531,26 @@ impl State {
     }
 
     /// Open a project: one of ours, or a REAPER project read into a new one that has no file
-    /// yet, so saving asks where to keep it.
+    /// yet, so saving asks where to keep it. Files that had moved and were found by name in
+    /// the project's folder leave the project changed, so saving keeps where they were found.
     pub fn try_open(&mut self, path: &Path) -> Result<(), String> {
-        let mut p = file::open(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+        let (mut p, found) = file::open_found(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
         p.name = project_name(path);
         let reaper = daw_core::rpp::is_rpp(path);
         self.replace(p, (!reaper).then(|| path.to_path_buf()));
-        self.notice = Some(if reaper { format!("Opened {} from REAPER: save to keep it as a daw project", crate::kit::shown(path)) } else { format!("Opened {}", crate::kit::shown(path)) });
+        if !found.is_empty() {
+            self.history.touch();
+            for (from, to) in &found {
+                log::info!("{} was missing; found {}", from.display(), to.display());
+            }
+        }
+        let shown = crate::kit::shown(path);
+        self.notice = Some(match (reaper, found.len()) {
+            (true, _) => format!("Opened {shown} from REAPER: save to keep it as a daw project"),
+            (false, 0) => format!("Opened {shown}"),
+            (false, 1) => format!("Opened {shown}: found 1 moved file by name in its folder"),
+            (false, n) => format!("Opened {shown}: found {n} moved files by name in its folder"),
+        });
         log::info!("opened {}", path.display());
         self.remember_recent(path);
         Ok(())

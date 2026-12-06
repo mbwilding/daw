@@ -55,6 +55,7 @@ pub mod notenames;
 pub mod mix;
 pub mod modulation;
 pub mod parammod;
+pub mod paths;
 pub mod play;
 pub mod plugin;
 pub mod preset;

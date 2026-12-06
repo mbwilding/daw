@@ -1,7 +1,7 @@
 //! Saving a project somewhere new with its media: copied or moved into the project's own
 //! folder, as Reaper's Save As does.
 
-use crate::project::{Project, Source};
+use crate::project::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -45,26 +45,6 @@ pub struct Gathered {
     pub failed: Vec<(PathBuf, String)>,
 }
 
-/// Every media path in the project, for rewriting.
-fn paths_mut(p: &mut Project) -> Vec<&mut PathBuf> {
-    let mut out = Vec::new();
-    for t in &mut p.tracks {
-        for i in &mut t.items {
-            for take in &mut i.takes {
-                match &mut take.source {
-                    Source::Audio { path } | Source::Image { path } => out.push(path),
-                    Source::Click(c) => out.extend(c.samples_mut()),
-                    Source::Midi { .. } => {}
-                }
-            }
-        }
-        for i in t.fx.iter_mut().filter_map(|f| f.instrument.as_mut()) {
-            out.extend(i.files_mut());
-        }
-    }
-    out
-}
-
 /// A name in `dir` for `from` that no other file has taken.
 fn free_name(dir: &Path, from: &Path, taken: &mut Vec<PathBuf>) -> PathBuf {
     let stem = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "media".into());
@@ -102,7 +82,9 @@ pub fn gather(p: &mut Project, dir: &Path, mode: MediaMode) -> Gathered {
     let media = dir.join(MEDIA_DIR);
     let mut done: HashMap<PathBuf, PathBuf> = HashMap::new();
     let mut taken = Vec::new();
-    for path in paths_mut(p) {
+    let mut paths = Vec::new();
+    crate::paths::files_mut(p, &mut |path| paths.push(path));
+    for path in paths {
         if let Some(to) = done.get(path.as_path()) {
             *path = to.clone();
             continue;
