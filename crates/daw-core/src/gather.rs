@@ -52,7 +52,7 @@ fn paths_mut(p: &mut Project) -> Vec<&mut PathBuf> {
         for i in &mut t.items {
             for take in &mut i.takes {
                 match &mut take.source {
-                    Source::Audio { path } | Source::Image { path } => out.push(path),
+                    Source::Audio { path, .. } | Source::Image { path } => out.push(path),
                     Source::Click(c) => out.extend(c.samples_mut()),
                     Source::Midi { .. } => {}
                 }

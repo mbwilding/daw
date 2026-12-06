@@ -22,10 +22,6 @@ pub const EXTENSION: &str = "rpp";
 /// Deeper than any real project nests its chunks.
 const MAX_DEPTH: usize = 64;
 
-/// The most times a looped MIDI item's notes repeat, and the most notes the repeats make.
-const MAX_LOOPS: usize = 4096;
-const MAX_NOTES: usize = 1_000_000;
-
 /// The suffix REAPER gives the render of a sub-project it keeps beside it.
 pub const PROXY_SUFFIX: &str = "-PROX";
 
@@ -1943,6 +1939,8 @@ struct TakeInfo {
     source: Option<(Src, f64)>,
     /// Where its section ends in its source, when the section plays backwards.
     reversed: Option<f64>,
+    /// The stretch of its audio file it plays, when its source is a section of one.
+    section: Option<crate::project::Section>,
     offset: f64,
     rate: f64,
     pitch: f64,
@@ -1961,7 +1959,7 @@ struct TakeInfo {
 
 impl TakeInfo {
     fn new(selected: bool) -> Self {
-        TakeInfo { name: None, source: None, reversed: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
+        TakeInfo { name: None, source: None, reversed: None, section: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
     }
 }
 
@@ -2010,7 +2008,11 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             if let (Node::Chunk(s), Some(t)) = (n, takes.last_mut()) {
                 if s.name() == "SOURCE" {
                     t.source = source(s, cx);
-                    t.reversed = t.source.as_ref().and_then(|(_, start)| reversed_end(s, *start));
+                    t.section = section(s);
+                    t.reversed = match t.section {
+                        Some(sec) => reversed(s).then_some(sec.length),
+                        None => t.source.as_ref().and_then(|(_, start)| reversed_end(s, *start)),
+                    };
                 } else if s.name() == "TAKEFX" {
                     let chain = fx_chain(s, true, 2, &cx.auto_pools);
                     (t.fx, t.fx_oversample) = (chain.slots, chain.oversample);
@@ -2080,7 +2082,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     let active = takes.iter().position(|t| t.selected).unwrap_or(0);
     let a = takes.get(active)?;
     let midi = matches!(a.source, Some((Src::Midi(_), _)));
-    let start = if a.reversed.is_some() { 0.0 } else { a.source.as_ref().map_or(0.0, |s| s.1) };
+    let start = if a.reversed.is_some() || a.section.is_some() { 0.0 } else { a.source.as_ref().map_or(0.0, |s| s.1) };
     let rate = if midi { 1.0 } else { a.rate };
     let offset = (a.offset + start) / rate;
     let mut item = Item::audio("", position, length);
@@ -2097,12 +2099,16 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     item.timebase = timebase_of;
     item.channels = a.channels;
     item.lane = ypos.filter(|&(_, h)| h > 1e-6).map_or(0, |(top, h)| (top / h).round().clamp(0.0, crate::project::MAX_FIXED_LANES as f64 - 1.0) as u16);
+    let midi_length = a.source.as_ref().and_then(|(s, _)| match s {
+        Src::Midi(m) => Some(m.len),
+        _ => None,
+    });
     if !midi {
         item.reversed = a.reversed;
         (item.rate, item.pitch, item.preserve_pitch) = (rate, a.pitch, a.preserve);
         item.stretch = a.stretch.iter().map(|m| StretchMarker { pos: (a.offset + start + m.pos) / rate, source: m.source + start, slope: m.slope }).collect();
-        item.looped = looped;
     }
+    item.looped = looped;
     let origin = cx.tempo.qn_at(position - offset);
     let (item_offset, item_rate) = (item.offset, item.rate);
     item.takes = takes
@@ -2111,12 +2117,12 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
             let (src, start) = t.source?;
             let source = match src {
                 Src::File(path) if crate::project::is_image(&path) => Source::Image { path },
-                Src::File(path) => Source::Audio { path },
-                Src::Midi(m) => midi_source(m, position - (t.offset + start), origin, position - offset, position + length, looped, &cx.tempo),
+                Src::File(path) => Source::Audio { path, section: t.section },
+                Src::Midi(m) => midi_source(m, position - (t.offset + start), origin, position - offset, &cx.tempo),
                 Src::Click(c) => Source::Click(c),
             };
             let mut take = match source {
-                Source::Audio { path } => Take::audio(path),
+                Source::Audio { path, section } => Take { source: Source::Audio { path: path.clone(), section }, ..Take::audio(path) },
                 Source::Image { path } => Take::image(path),
                 Source::Click(c) => Take::click(c),
                 s => Take { source: s, ..Take::midi(Vec::new()) },
@@ -2136,6 +2142,9 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
         })
         .collect();
     item.active_take = active.min(item.takes.len().saturating_sub(1));
+    if midi && item.midi_length().is_none() {
+        item.set_midi_length(midi_length.unwrap_or(0.0));
+    }
     Some(item)
 }
 
@@ -2235,6 +2244,41 @@ fn click(c: &Chunk, cx: &Cx) -> crate::click::ClickSource {
         None => s.pattern.clone(),
     });
     s.clamped()
+}
+
+/// The stretch of a file a section source plays, nested sections adding up, unless it wraps
+/// MIDI or has no length (a whole file reversed).
+fn section(c: &Chunk) -> Option<crate::project::Section> {
+    if c.arg(0)? != "SECTION" {
+        return None;
+    }
+    let (mut start, mut length, mut fade) = (0.0, 0.0, 0.0);
+    each_line(c, |v| match v[0] {
+        "STARTPOS" => start = num(v, 1).unwrap_or(0.0),
+        "LENGTH" => length = num(v, 1).unwrap_or(0.0),
+        "OVERLAP" => fade = num(v, 1).unwrap_or(0.0).max(0.0),
+        _ => {}
+    });
+    let inner = c.chunk("SOURCE")?;
+    if matches!(inner.arg(0), Some("MIDI" | "MIDIPOOL" | "CLICK" | "EMPTY")) {
+        return None;
+    }
+    if let Some(deeper) = section(inner) {
+        start += deeper.start;
+        length = if length > 0.0 { length.min(deeper.length) } else { deeper.length };
+    }
+    (length > 1e-9).then_some(crate::project::Section { start: start.max(0.0), length, fade: fade.min(length) })
+}
+
+/// Whether a section plays backwards: its `MODE` has 2 set.
+fn reversed(c: &Chunk) -> bool {
+    let mut mode = 0;
+    each_line(c, |v| {
+        if v[0] == "MODE" {
+            mode = int(v, 1).unwrap_or(0);
+        }
+    });
+    mode & 2 != 0
 }
 
 /// Where a section that plays backwards ends in its source (its `MODE` has 2 set), given how
@@ -2423,34 +2467,21 @@ fn midi_file(path: &Path, fixed: Option<crate::SourceTempo>) -> Option<Midi> {
 }
 
 /// A MIDI source placed in its item: its beats from `origin_secs`, where REAPER starts it,
-/// moved to beats from `origin`, where the item's offset starts it here (at `start_secs`), and
-/// repeated to the item's end when it loops. A source with its own tempo keeps it.
-#[allow(clippy::too_many_arguments)]
-fn midi_source(m: Midi, origin_secs: f64, origin: f64, start_secs: f64, end_secs: f64, looped: bool, tempo: &TempoMap) -> Source {
+/// moved to beats from `origin`, where the item's offset starts it here (at `start_secs`). It
+/// keeps its length, which a looped item repeats, and a source with its own tempo keeps it.
+fn midi_source(m: Midi, origin_secs: f64, origin: f64, start_secs: f64, tempo: &TempoMap) -> Source {
     let from = tempo.qn_at(origin_secs);
     let at = |beat: f64| match m.fixed {
         Some(t) => beat + (origin_secs - start_secs) * t.bpm / 60.0,
         None => from + beat - origin,
     };
-    let end = match m.fixed {
-        Some(t) => (end_secs - origin_secs) * t.bpm / 60.0,
-        None => tempo.qn_at(end_secs) - from,
-    };
-    let repeats = if looped && m.len > 1e-6 && end > m.len { ((end / m.len - 1e-6).ceil() as usize).clamp(1, MAX_LOOPS) } else { 1 };
-    let repeats = repeats.min(MAX_NOTES / (m.notes.len() + m.cc.len() + m.text.len()).max(1)).max(1);
-    let mut notes = Vec::with_capacity(m.notes.len() * repeats);
-    let mut cc = Vec::with_capacity(m.cc.len() * repeats);
-    let mut text = Vec::with_capacity(m.text.len() * repeats);
-    for k in 0..repeats {
-        let shift = k as f64 * m.len;
-        notes.extend(m.notes.iter().map(|n| {
-            let start = at(n.start + shift);
-            Note { start, length: (at(n.start + n.length + shift) - start).max(0.0), ..*n }
-        }));
-        cc.extend(m.cc.iter().map(|c| Cc { beat: at(c.beat + shift), ..*c }));
-        text.extend(m.text.iter().map(|e| crate::miditext::TextEvent { beat: at(e.beat + shift), ..e.clone() }));
-    }
-    Source::Midi { notes, cc, pool: m.pool, expression: Vec::new(), text, tempo: m.fixed }
+    let notes = m.notes.iter().map(|n| {
+        let start = at(n.start);
+        Note { start, length: (at(n.start + n.length) - start).max(0.0), ..*n }
+    });
+    let cc = m.cc.iter().map(|c| Cc { beat: at(c.beat), ..*c });
+    let text = m.text.iter().map(|e| crate::miditext::TextEvent { beat: at(e.beat), ..e.clone() });
+    Source::Midi { notes: notes.collect(), cc: cc.collect(), pool: m.pool, expression: Vec::new(), text: text.collect(), tempo: m.fixed, length: m.len.max(0.0) }
 }
 
 #[cfg(test)]
@@ -2646,7 +2677,8 @@ mod tests {
         );
         let i = &p.tracks[0].items[0];
         assert_eq!((i.position, i.length), (1.0, 2.0));
-        assert!(close(i.offset, 0.375));
+        assert!(close(i.offset, 0.25), "into the section, at the item's rate");
+        assert_eq!(i.section().map(|s| (s.start, s.length)), Some((0.25, 3.0)));
         assert_eq!((i.rate, i.pitch, i.preserve_pitch), (2.0, 3.0, false));
         assert_eq!((i.fade_in, i.fade_in_shape), (0.1, FadeShape::Linear));
         assert_eq!((i.fade_out, i.fade_out_shape), (0.2, FadeShape::SCurve));
@@ -2659,8 +2691,8 @@ mod tests {
         let kick = if cfg!(windows) { Path::new("proj").join("Audio\\kick.wav") } else { Path::new("proj").join("Audio/kick.wav") };
         assert_eq!(i.audio_path(), Some(kick.as_path()));
         assert_eq!(i.stretch.len(), 2);
-        assert!(close(i.stretch[0].pos, 0.375) && close(i.stretch[0].source, 1.25));
-        assert!(close(i.stretch[1].pos, 0.875) && close(i.stretch[1].source, 2.75));
+        assert!(close(i.stretch[0].pos, 0.25) && close(i.stretch[0].source, 1.0));
+        assert!(close(i.stretch[1].pos, 0.75) && close(i.stretch[1].source, 2.5));
         assert_ne!(i.id.0, 0);
     }
 
@@ -2904,7 +2936,7 @@ RENDER_1X {fields}"));
     }
 
     #[test]
-    fn a_looped_midi_item_repeats_its_notes_to_its_end() {
+    fn a_looped_midi_item_keeps_its_source_and_repeats_it_to_its_end() {
         let p = project(
             "TEMPO 120 4 4
             <TRACK
@@ -2919,10 +2951,91 @@ RENDER_1X {fields}"));
                   E 960 b0 7b 00
                 >
               >
+              <ITEM
+                POSITION 4
+                LENGTH 3
+                LOOP 0
+                <SOURCE MIDI
+                  HASDATA 1 960 QN
+                  E 0 90 3c 64
+                  E 960 80 3c 00
+                  E 960 b0 7b 00
+                >
+              >
             >",
         );
-        let starts: Vec<f64> = p.tracks[0].items[0].notes().unwrap().iter().map(|n| n.start).collect();
+        let (looped, plain) = (&p.tracks[0].items[0], &p.tracks[0].items[1]);
+        assert!(looped.looped && !plain.looped);
+        assert_eq!(looped.notes().unwrap().len(), 1, "the source is kept as it is, not flattened");
+        assert_eq!((looped.midi_length(), plain.midi_length()), (Some(2.0), Some(2.0)));
+        let starts: Vec<f64> = looped.played_notes(&p.tempo).iter().map(|n| n.start).collect();
         assert_eq!(starts, [0.0, 2.0, 4.0]);
+        assert_eq!(plain.played_notes(&p.tempo).len(), 1);
+    }
+
+    #[test]
+    fn a_looped_midi_items_offset_past_its_source_and_pooled_copies_keep_looping() {
+        let p = project(
+            "TEMPO 120 4 4
+            <TRACK
+              <ITEM
+                POSITION 1
+                LENGTH 2
+                LOOP 1
+                SOFFS 2.5
+                <SOURCE MIDI
+                  HASDATA 1 960 QN
+                  POOLEDEVTS {A}
+                  E 0 90 3c 64
+                  E 480 80 3c 00
+                  E 1440 b0 7b 00
+                >
+              >
+              <ITEM
+                POSITION 4
+                LENGTH 4
+                LOOP 1
+                <SOURCE MIDI
+                  HASDATA 1 960 QN
+                  POOLEDEVTS {A}
+                >
+              >
+            >",
+        );
+        let (a, b) = (&p.tracks[0].items[0], &p.tracks[0].items[1]);
+        assert_eq!((a.midi_length(), b.midi_length()), (Some(2.0), Some(2.0)));
+        assert!(a.pool().is_some() && a.pool() == b.pool());
+        let starts = |i: &Item| i.played_notes(&p.tempo).iter().map(|n| p.tempo.secs_at(p.tempo.qn_at(i.position - i.offset) + n.start)).filter(|t| *t >= i.position - 1e-9 && *t < i.end()).collect::<Vec<_>>();
+        assert_eq!(starts(a), [1.5, 2.5], "2.5 s in is a quarter of the way through its third pass");
+        assert_eq!(starts(b), [4.0, 5.0, 6.0, 7.0]);
+    }
+
+    #[test]
+    fn looped_sections_come_in_as_sections() {
+        let p = project(
+            "<TRACK
+              <ITEM
+                POSITION 0
+                LENGTH 5
+                LOOP 1
+                SOFFS 0.25
+                <SOURCE SECTION
+                  LENGTH 1.5
+                  STARTPOS 0.5
+                  OVERLAP 0.02
+                  <SOURCE WAVE
+                    FILE \"a.wav\"
+                  >
+                >
+              >
+            >",
+        );
+        let i = &p.tracks[0].items[0];
+        assert!(i.looped);
+        assert_eq!(i.section(), Some(crate::project::Section { start: 0.5, length: 1.5, fade: 0.02 }));
+        assert!(close(i.offset, 0.25), "the offset counts from the section's start");
+        assert!(i.source_key().unwrap().to_string_lossy().ends_with("a.wav#sec-0.5-1.5-0.02"));
+        assert_eq!(i.loop_points(&p.tempo, Some(1.5)), [1.25, 2.75, 4.25]);
     }
 
     #[test]
@@ -3925,7 +4038,7 @@ GROUP_FLAGS {}
         }
         let looped = "<REAPER_PROJECT\n<TRACK\n<ITEM\nPOSITION 0\nLENGTH 100000\nLOOP 1\n<SOURCE MIDI\nHASDATA 1 960 QN\nE 0 90 3c 64\nE 1 80 3c 00\n>\n>\n>\n>";
         let p = read(looped, Path::new(".")).unwrap();
-        assert!(p.tracks[0].items[0].notes().unwrap().len() <= MAX_LOOPS, "a tiny loop is kept from filling memory");
+        assert!(p.tracks[0].items[0].played_notes(&p.tempo).len() <= 4096, "a tiny loop is kept from filling memory");
     }
 
     #[test]
@@ -4011,11 +4124,12 @@ GROUP_FLAGS {}
             >",
         );
         let (back, fwd) = (&p.tracks[0].items[0], &p.tracks[0].items[1]);
-        assert_eq!(back.reversed, Some(4.0));
+        assert_eq!(back.reversed, Some(3.0));
         assert!(close(back.offset, 0.5), "into the reversed section, which starts at its end");
-        assert!(back.source_key().unwrap().to_string_lossy().ends_with("#rev-4"));
+        assert!(back.source_key().unwrap().to_string_lossy().ends_with("a.wav#sec-1-3-0.01#rev-3"));
         assert_eq!(fwd.reversed, None);
-        assert!(close(fwd.offset, 1.5));
+        assert_eq!(fwd.section().map(|s| (s.start, s.length)), Some((1.0, 3.0)));
+        assert!(close(fwd.offset, 0.5));
     }
 
     #[test]

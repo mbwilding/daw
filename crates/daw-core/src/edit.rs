@@ -656,6 +656,7 @@ impl Edit {
             return Some(Edit::SetItem { track, index, item: Box::new(item) });
         };
         let (cc, expr, text, tempo) = (item.cc(), item.expression(), item.text(), item.source_tempo());
+        let length = item.midi_length().unwrap_or(0.0);
         let pooled = |take: &crate::project::Take| matches!(take.source, Source::Midi { pool: Some(q), .. } if q == pool);
         let mut edits = Vec::new();
         let mut mine = None;
@@ -673,7 +674,7 @@ impl Edit {
                 }
                 let mut other = other.clone();
                 for take in &mut other.takes {
-                    if let Source::Midi { notes: n, cc: c, pool: Some(q), expression: x, text: w, tempo: m } = &mut take.source
+                    if let Source::Midi { notes: n, cc: c, pool: Some(q), expression: x, text: w, tempo: m, length: l } = &mut take.source
                         && *q == pool
                     {
                         n.clear();
@@ -685,6 +686,7 @@ impl Edit {
                         w.clear();
                         w.extend_from_slice(text);
                         *m = tempo;
+                        *l = length;
                     }
                 }
                 edits.push(Edit::SetItem { track: t.id, index: k, item: Box::new(other) });

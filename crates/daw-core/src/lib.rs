@@ -93,7 +93,7 @@ pub use plugin::{Blob, PluginRef};
 pub use instrument::{Envelope, Instrument, Sampler, Wave, Zone, note_name, parse_note};
 pub use synthesiser::Synthesiser;
 pub use project::{Cc, ChannelMode, MidiChannel, SourceTempo, FadeShape, FxSlot, Input, Item, ItemId, Marker, MidiOut, Note, Output, PluginOut, Source, Take, TakeEnv, Master, PluginFormat, Project, Rgb, Routing, Track, TrackId, TrackSend, PALETTE};
-pub use project::{HwOut, SendId, SendMode, SendSignal};
+pub use project::{HwOut, Section, SendId, SendMode, SendSignal};
 pub use chans::Chans;
 pub use settings::{RecordSettings, AudioSettings, Ports, Settings, Theme};
 pub use automation::{AutoItem, Lane, Mode, Owner, Target};

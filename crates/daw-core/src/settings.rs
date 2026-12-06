@@ -159,6 +159,37 @@ pub struct Settings {
     /// What the transport's second clock shows under the bars and beats.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub clock: crate::timecode::TimeUnit,
+    /// Which new items loop their source, as REAPER's item loop defaults.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub loop_defaults: LoopDefaults,
+    /// Dragging an unlooped item's edges stops at its source's start and end, as REAPER's
+    /// "Limit media item edge edits to source media content for unlooped media items".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limit_edges: bool,
+}
+
+/// REAPER's Preferences > Project > Item loop defaults: which new items get "Loop source", so
+/// dragging their right edge repeats them. REAPER's defaults loop all four kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct LoopDefaults {
+    /// Imported or dropped media.
+    pub imported: bool,
+    /// New MIDI items, drawn, inserted or recorded.
+    pub midi: bool,
+    /// Recorded audio.
+    pub recorded: bool,
+    /// Glued items.
+    pub glued: bool,
+    /// Recording audio auto-punched into the time selection plays a section of the take that's
+    /// just the time selection, so drawing it longer repeats what was punched in.
+    pub punch_section: bool,
+}
+
+impl Default for LoopDefaults {
+    fn default() -> Self {
+        LoopDefaults { imported: true, midi: true, recorded: true, glued: true, punch_section: false }
+    }
 }
 
 /// What kind of sound transients are looked for in, which picks the detector.

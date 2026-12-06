@@ -216,11 +216,34 @@ fn decode_planes(key: &Path, rate: u32, progress: &dyn Fn(Progress)) -> Result<D
         Err(first) => crate::video::decode_audio(&path, rate, picks, progress).map_err(|_| first),
         ok => ok,
     }?;
-    if let (_, Some(end)) = daw_core::project::split_reverse_key(key) {
+    let (inner, back) = daw_core::project::split_reverse_key(key);
+    if let (_, Some(s)) = daw_core::project::split_section_key(&inner) {
+        section(&mut d.planes, rate, s);
+        d.peaks = PeaksBuilder::default();
+    }
+    if let Some(end) = back {
         reverse(&mut d.planes, (end.max(0.0) * rate as f64).round() as usize);
         d.peaks = PeaksBuilder::default();
     }
     Ok(d)
+}
+
+/// Just `s` of `planes`, its last `s.fade` crossfading into what comes before its start, so
+/// repeating it carries on without a jump, as REAPER's section overlap.
+fn section(planes: &mut [Vec<f32>; 2], rate: u32, s: daw_core::project::Section) {
+    let frames = |secs: f64| (secs.max(0.0) * rate as f64).round() as usize;
+    let (start, n) = (frames(s.start), frames(s.length).max(1));
+    let fade = frames(s.fade).min(n).min(start);
+    for p in planes {
+        let at = |i: usize| p.get(i).copied().unwrap_or(0.0);
+        let mut out: Vec<f32> = (start..start + n).map(at).collect();
+        for k in 0..fade {
+            let x = (k as f32 + 0.5) / fade as f32;
+            let o = &mut out[n - fade + k];
+            *o = *o * (1.0 - x) + at(start - fade + k) * x;
+        }
+        *p = out;
+    }
 }
 
 /// The first `end` frames of `planes` (all of them if they're fewer), back to front.

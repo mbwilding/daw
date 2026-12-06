@@ -921,6 +921,29 @@ mod tests {
     }
 
     #[test]
+    fn item_loop_defaults_change_in_parts_and_loop_menu_commands_run() {
+        let mut s = State::new();
+        let (err, text) = call(&mut s, "loop_defaults", json!({ "midi": false, "limit_edges": true }));
+        assert!(!err, "{text}");
+        let out: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((out["midi"].as_bool(), out["imported"].as_bool(), out["limit_edges"].as_bool()), (Some(false), Some(true), Some(true)));
+        assert!(!s.settings.loop_defaults.midi && s.settings.limit_edges);
+        let (_, text) = call(&mut s, "loop_defaults", json!({ "reset": true }));
+        let out: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((out["midi"].as_bool(), out["limit_edges"].as_bool()), (Some(true), Some(false)));
+        s.add_track();
+        s.new_midi_item();
+        let (err, text) = call(&mut s, "command", json!({ "id": "item-loop" }));
+        assert!(!err, "{text}");
+        assert!(!s.item(s.item.unwrap()).unwrap().looped, "Loop item source toggles a MIDI item too");
+        for id in ["loop-defaults", "limit-edges", "item-loop-section"] {
+            let (err, text) = call(&mut s, "command", json!({ "id": id }));
+            assert!(!err, "{id}: {text}");
+        }
+        assert!(s.loop_defaults_dialog && s.settings.limit_edges);
+    }
+
+    #[test]
     fn a_reaper_project_opens_as_a_new_project_with_no_file() {
         let dir = std::env::temp_dir().join(format!("daw-rpp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

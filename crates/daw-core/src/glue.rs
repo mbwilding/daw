@@ -81,7 +81,7 @@ pub fn merge_midi(p: &Project, g: &Group) -> Option<Item> {
         let qn = |b: f64| map.qn_at(clock.secs(b));
         let (from, to) = (map.qn_at(i.position), map.qn_at(i.end()));
         let mut ids = HashMap::new();
-        for n in i.notes().unwrap_or_default() {
+        for n in i.played_notes(&map).iter() {
             let at = qn(n.start);
             let Some(channel) = i.midi_channel.map(n.channel) else { continue };
             if at < from - TOUCH || at >= to {
@@ -97,9 +97,9 @@ pub fn merge_midi(p: &Project, g: &Group) -> Option<Item> {
             };
             notes.push(Note { start: at - base, length: (qn(n.start + n.length) - at).min(to - at), id, channel, ..*n });
         }
-        cc.extend(i.cc().iter().filter(|c| (from - TOUCH..to).contains(&qn(c.beat))).filter_map(|c| Some(crate::Cc { beat: qn(c.beat) - base, channel: i.midi_channel.map(c.channel)?, ..*c })));
+        cc.extend(i.played_cc(&map).iter().filter(|c| (from - TOUCH..to).contains(&qn(c.beat))).filter_map(|c| Some(crate::Cc { beat: qn(c.beat) - base, channel: i.midi_channel.map(c.channel)?, ..*c })));
         expression.extend(i.expression().iter().filter_map(|e| Some(NoteExpression { note: *ids.get(&e.note)?, ..e.clone() })));
-        text.extend(i.text().iter().filter(|t| (from - TOUCH..to).contains(&qn(t.beat))).map(|t| crate::miditext::TextEvent { beat: qn(t.beat) - base, ..t.clone() }));
+        text.extend(i.played_text(&map).iter().filter(|t| (from - TOUCH..to).contains(&qn(t.beat))).map(|t| crate::miditext::TextEvent { beat: qn(t.beat) - base, ..t.clone() }));
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start));
     cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));

@@ -758,13 +758,17 @@ fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, span: 
                     r.live.mark(end as f64);
                 }
                 while t < stop {
-                    let mut src = (r.offset + t - r.start).max(0) as usize;
-                    if src >= frames {
-                        if !r.looped || frames == 0 {
-                            break;
-                        }
-                        src %= frames;
-                    }
+                    let at = r.offset + t - r.start;
+                    let src = if r.looped && frames > 0 {
+                        at.rem_euclid(frames as i64) as usize
+                    } else if at < 0 {
+                        t += (-at).min(stop - t);
+                        continue;
+                    } else if at as usize >= frames {
+                        break;
+                    } else {
+                        at as usize
+                    };
                     let at = src % PAGE;
                     let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
                     match r.clip.page(src / PAGE) {

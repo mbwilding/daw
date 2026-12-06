@@ -69,7 +69,10 @@ impl State {
     }
 
     /// Put the glued items in place of what they were made of, and pick them.
-    fn put_glued(&mut self, glued: Vec<(Group, Item)>) {
+    fn put_glued(&mut self, mut glued: Vec<(Group, Item)>) {
+        for (_, item) in &mut glued {
+            item.set_looped(self.settings.loop_defaults.glued, &self.project.tempo);
+        }
         let first = self.project.next_id;
         let Some(edit) = Edit::glue(&self.project, glued) else { return };
         self.edit("Glue items", edit);

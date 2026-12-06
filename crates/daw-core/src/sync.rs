@@ -413,7 +413,7 @@ fn reorder<'x, T, K: Eq + Hash>(a: &'x [T], b: &'x [T], id: impl Fn(&T) -> K, sa
 pub fn item_paths(i: &mut Item, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
     for take in &mut i.takes {
         match &mut take.source {
-            crate::project::Source::Audio { path } | crate::project::Source::Image { path } => f(path),
+            crate::project::Source::Audio { path, .. } | crate::project::Source::Image { path } => f(path),
             crate::project::Source::Click(c) => c.samples_mut().for_each(&mut *f),
             crate::project::Source::Midi { .. } => {}
         }

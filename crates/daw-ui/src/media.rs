@@ -210,7 +210,7 @@ impl State {
     }
 
     fn place(&mut self, p: Pending, length: f64) {
-        let item = if is_image(&p.path) { Item::image(&p.path, p.position, length) } else { Item::audio(&p.path, p.position, length) };
+        let item = if is_image(&p.path) { Item::image(&p.path, p.position, length) } else { Item { looped: self.settings.loop_defaults.imported, ..Item::audio(&p.path, p.position, length) } };
         self.insert_items("Add media", p.track, vec![(stem(&p.path), Vec::new(), item)], Vec::new());
     }
 
@@ -288,6 +288,7 @@ impl State {
                         *text = part.text;
                     }
                 }
+                item.set_looped(self.settings.loop_defaults.imported, &self.project.tempo);
                 (part.name, part.names, item)
             })
             .collect();
@@ -361,9 +362,68 @@ impl State {
         self.change_item(if muted { "Mute item" } else { "Unmute item" }, r, |i| i.muted = muted);
     }
 
-    /// Play item `r`'s source over again to its end, or stop where the source ends.
+    /// REAPER's "Item properties: Loop item source": each selected item, or `r` alone when it
+    /// isn't among them, plays its source over again to its end, or stops looping.
     pub fn toggle_item_loop(&mut self, r: ItemRef) {
-        self.change_item("Loop item source", r, |i| i.looped = !i.looped);
+        let picked = self.selected_items();
+        let refs = if picked.contains(&r) { picked } else { vec![r] };
+        let tempo = self.project.tempo.clone();
+        self.change_items("Loop item source", &refs, |i| i.set_looped(!i.looped, &tempo));
+    }
+
+    /// REAPER's "Item properties: Loop section of audio item source": what each selected audio
+    /// item plays becomes a section of its file, which looping then repeats.
+    pub fn loop_item_sections(&mut self) {
+        let refs: Vec<ItemRef> = self.selected_items().into_iter().filter(|&r| self.item(r).is_some_and(|i| i.audio_path().is_some())).collect();
+        let secs: Vec<Option<f64>> = refs.iter().map(|&r| self.item(r).and_then(|i| i.source_key()).and_then(|k| self.media.get(&k)).map(|c| c.secs())).collect();
+        let mut failed = 0;
+        let mut edits = Vec::new();
+        for (&r, secs) in refs.iter().zip(secs) {
+            let Some(mut item) = self.item(r).cloned() else { continue };
+            if secs.is_some_and(|s| item.loop_section(s)) {
+                edits.extend(self.item_edit(r, item));
+            } else {
+                failed += 1;
+            }
+        }
+        if !edits.is_empty() {
+            self.edit("Loop section of item source", Edit::Batch(edits));
+        }
+        if failed > 0 {
+            self.notice = Some(format!("Loop section failed for {failed} of {} items: it works on audio that isn't stretched or reversed, once it's loaded", refs.len()));
+        }
+    }
+
+    /// Change each of `refs` with `f` as one undo step.
+    pub fn change_items(&mut self, label: &str, refs: &[ItemRef], f: impl Fn(&mut Item)) {
+        let list: Vec<(ItemRef, Item)> = refs
+            .iter()
+            .filter_map(|&r| {
+                let before = self.item(r)?;
+                let mut item = before.clone();
+                f(&mut item);
+                (item != *before).then_some((r, item))
+            })
+            .collect();
+        self.set_items(label, list);
+    }
+
+    /// Set each item of `list` as one undo step, each edit made against the project as the ones
+    /// before left it, so pooled MIDI among them stays in step.
+    pub fn set_items(&mut self, label: &str, list: Vec<(ItemRef, Item)>) {
+        let mut scratch = self.project.clone();
+        let mut edits = Vec::new();
+        for (r, item) in list {
+            let Some(e) = Edit::set_item(&scratch, r.track, r.index, item) else { continue };
+            if e.clone().apply(&mut scratch).is_ok() {
+                edits.push(e);
+            }
+        }
+        match edits.len() {
+            0 => {}
+            1 => self.edit(label, edits.remove(0)),
+            _ => self.edit(label, Edit::Batch(edits)),
+        }
     }
 
     /// Play item `r` backwards, or forwards again, over the same stretch of its source.
@@ -654,6 +714,29 @@ impl State {
         let gap = daw_core::ripple::trim(&self.project.ripple, r.track, old, &mut item);
         let Some(edit) = self.item_edit(r, item) else { return };
         self.ripple_edit("Trim item", edit, gap.as_slice(), &[id]);
+    }
+
+    /// Item `r` dragged by an edge to become `item`, as REAPER's relative edge edit: the other
+    /// selected items with an edge where the dragged one was move it as far, unless `act` ignores
+    /// selection and grouping, when only `r` changes.
+    pub fn trim_items(&mut self, r: ItemRef, act: crate::mouse::Act, start: bool, item: Item) {
+        let Some(old) = self.item(r) else { return };
+        let label = if act.stretches() { "Stretch item" } else { "Trim item" };
+        let edge = |i: &Item| if start { i.position } else { i.end() };
+        let (from, to) = (edge(old), edge(&item));
+        if act.alone() {
+            return self.set_items(label, vec![(r, item)]);
+        }
+        let picked = self.selected_items();
+        let others: Vec<(ItemRef, Item)> = picked
+            .iter()
+            .filter(|&&o| o != r && picked.contains(&r))
+            .filter_map(|&o| self.item(o).filter(|i| !i.locked && (edge(i) - from).abs() < 1e-6).map(|i| (o, crate::views::arrange::edge_moved(self, act, start, i, to))))
+            .collect();
+        if others.is_empty() {
+            return self.trim_item(r, item);
+        }
+        self.set_items(label, std::iter::once((r, item)).chain(others).collect());
     }
 
     /// Put a copy of the item on `to` at `position`, unlinked from any pool.

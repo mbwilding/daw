@@ -236,8 +236,15 @@ impl State {
             return Vec::new();
         }
         let mut item = Item::midi(position, length, Vec::new());
-        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression, text: Vec::new(), tempo: None }, ..Take::midi(Vec::new()) }).collect();
+        item.takes = takes.into_iter().map(|p| Take { name: "MIDI".into(), source: Source::Midi { notes: p.notes, cc: p.cc, pool: None, expression: p.expression, text: Vec::new(), tempo: None, length: 0.0 }, ..Take::midi(Vec::new()) }).collect();
         item.active_take = item.takes.len() - 1;
+        let beats = item.midi_extent(tempo);
+        for k in 0..item.takes.len() {
+            item.active_take = k;
+            item.set_midi_length(beats);
+        }
+        item.active_take = item.takes.len() - 1;
+        item.looped = self.settings.loop_defaults.midi;
         let Some(item) = self.punched(item, rec) else { return Vec::new() };
         rec.midi
             .iter()
@@ -272,7 +279,14 @@ impl State {
             }
             item.takes = r.files.iter().map(Take::audio).collect();
             item.active_take = item.takes.len() - 1;
-            if let Some(e) = self.punched(item, rec).and_then(|i| self.layered(r.track, i)) {
+            item.looped = self.settings.loop_defaults.recorded;
+            let punched = self.punched(item, rec).map(|mut i| {
+                if self.settings.loop_defaults.punch_section && self.settings.record.punch && rec.looping.is_none() && self.selection.is_some() && i.loop_section(f64::INFINITY) {
+                    i.looped = true;
+                }
+                i
+            });
+            if let Some(e) = punched.and_then(|i| self.layered(r.track, i)) {
                 edits.push(e);
             }
         }

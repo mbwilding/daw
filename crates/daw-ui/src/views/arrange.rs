@@ -1002,7 +1002,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         el().w_full().h(wave_h).child(memo(format!("clicks-{id}"), key, || canvas(crate::clicks::ticks(item, c, &s.project.tempo, (w, wave_h), (a, b), tone)).absolute(0.0, 0.0).size(w, wave_h)))
     } else if let Some(notes) = item.notes() {
         let tone = if live { color.mix(fg(1.0), 0.35) } else { color.alpha(0.5) };
-        let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
+        let key = (w as i32, wave_h as i32, item.offset.to_bits(), item.length.to_bits(), tint.0, live, (item.looped, item.midi_length().map(f64::to_bits)), notes.len(), notes.iter().map(|n| n.start.to_bits() ^ (n.pitch as u64) << 3 ^ n.length.to_bits()).fold(0u64, |a, b| a.rotate_left(5) ^ b));
         let tempo = &s.project.tempo;
         let key = (key, tempo_key(tempo));
         el().w_full().h(wave_h).child(memo(format!("notes-{id}"), key, || canvas(mini_roll(item, tempo, w, wave_h, tone)).absolute(0.0, 0.0).size(w, wave_h))).children(lyrics(item, tempo, w, wave_h, visible))
@@ -1071,6 +1071,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
                 .children(item.muted.then(|| text("M").font(TINY).color(INK()))),
         )
         .child(body)
+        .children(loop_notches(s, item, w, h))
         .children(stretch_rates(s, item, w))
         .children(stretch_markers(s, r, item, w, body_h, rows))
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
@@ -1104,7 +1105,7 @@ fn take_lanes(s: &State, r: ItemRef, item: &Item, x: f32, w: f32, lane_h: f32, c
         let active = k == item.active_take;
         let tone = if active && live { color.mix(fg(1.0), 0.25) } else { color.alpha(0.3) };
         let mut strip = el().w_full().h(lane_h).fill(if active { color.alpha(0.2) } else { INK().alpha(0.25) }).border(1.0, if active { color.alpha(0.7) } else { fg(0.04) });
-        if let daw_core::Source::Audio { path } = &take.source
+        if let daw_core::Source::Audio { path, .. } = &take.source
             && let Some(Status::Ready(clip)) = s.media.status(path)
             && lane_h >= 6.0
         {
@@ -1189,7 +1190,8 @@ fn lyrics(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, (a, b): (f32, f3
 }
 
 fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color) -> Shape {
-    let notes = item.notes().unwrap_or(&[]);
+    let played = item.played_notes(tempo);
+    let notes = played.as_ref();
     let mut sh = Shape::new();
     let (lo, hi) = notes.iter().fold((127u8, 0u8), |(lo, hi), n| (lo.min(n.pitch), hi.max(n.pitch)));
     if notes.is_empty() {
@@ -1210,6 +1212,33 @@ fn mini_roll(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, color: Color)
         sh = sh.rect([x0.max(0.0), y, (x1.min(w) - x0.max(0.0)).max(1.5), (row - 0.5).max(1.0)], if n.muted { color.alpha(0.3) } else { color });
     }
     sh.view_box(w, h)
+}
+
+/// Where in an item `w` wide its looped source starts over, in view: REAPER's loop notches.
+pub fn notch_xs(s: &State, item: &Item, w: f32) -> Vec<f32> {
+    if !item.looped {
+        return Vec::new();
+    }
+    let secs = item.source_key().and_then(|p| s.media.get(&p)).map(|c| c.secs());
+    let (x0, lane) = (pos_x(s, item.position), s.lives.lane_width.get());
+    let span = item.length.max(1e-9);
+    item.loop_points(&s.project.tempo, secs).into_iter().map(|t| ((t - item.position) / span) as f32 * w).filter(|x| x0 + x >= -2.0 && x0 + x <= lane + 2.0).collect()
+}
+
+/// A notch at the top and bottom of the item wherever its looped source starts over, as
+/// REAPER draws them.
+fn loop_notches(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
+    let xs = notch_xs(s, item, w);
+    if xs.is_empty() {
+        return None;
+    }
+    let mut sh = Shape::new();
+    for x in xs {
+        sh = sh.fill_path(&rune_ui::Path::new().polygon(vec![[x - 4.0, BAR_H], [x + 4.0, BAR_H], [x, BAR_H + 5.0]]).close(), fg(0.75));
+        sh = sh.fill_path(&rune_ui::Path::new().polygon(vec![[x - 4.0, h], [x + 4.0, h], [x, h - 5.0]]).close(), fg(0.75));
+        sh = sh.rect([x - 0.5, BAR_H, 1.0, h - BAR_H], fg(0.12));
+    }
+    Some(canvas(sh.view_box(w, h)).absolute(0.0, 0.0).size(w, h))
 }
 
 const EDGE: f32 = 6.0;
@@ -1442,7 +1471,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                     DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
                     DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
                     DragMode::Rate(_) => s.set_item("Stretch marker rate", r, next),
-                    _ => s.trim_item(r, next),
+                    _ => s.trim_items(r, drag.act, mode == DragMode::TrimStart, next),
                 }
             }
         }
@@ -1484,24 +1513,12 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
     let t = &s.project.tempo;
     let moved = (d.dx / lane * s.bars) as f64;
     let shift = |secs: f64| t.bar_start(t.to_bars(secs) + moved);
-    let min = t.qn_secs(item.position, 1.0) / 16.0;
-    let source = item.source_key().and_then(|p| s.media.get(&p)).filter(|_| !item.looped).map_or(f64::MAX, |c| item.take_secs(c.secs()));
     let snap = |secs: f64| if d.act.free() { secs } else { snap(s, secs) };
     let mut next = item.clone();
     match d.mode {
         DragMode::Move => next.position = snap(shift(item.position)),
-        DragMode::TrimStart => {
-            let earliest = (item.position - item.offset).max(0.0);
-            let start = snap(shift(item.position)).clamp(earliest, item.end() - min);
-            next.offset = item.offset + (start - item.position);
-            next.position = start;
-            next.length = item.end() - start;
-        }
-        DragMode::TrimEnd => {
-            let latest = item.position + (source - item.offset).max(min);
-            let end = snap(shift(item.end())).clamp(item.position + min, latest);
-            next.length = end - item.position;
-        }
+        DragMode::TrimStart => next = edge_moved(s, d.act, true, item, snap(shift(item.position))),
+        DragMode::TrimEnd => next = edge_moved(s, d.act, false, item, snap(shift(item.end()))),
         DragMode::FadeIn => next.fade_in = (item.fade_in + shift(item.position) - item.position).clamp(0.0, item.length - item.fade_out),
         DragMode::FadeOut => next.fade_out = (item.fade_out - (shift(item.end()) - item.end())).clamp(0.0, item.length - item.fade_in),
         DragMode::Marker(k) => {
@@ -1527,7 +1544,7 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
             let factor = (-d.dy as f64 * 0.006).exp();
             if let Some((markers, moved)) = daw_core::stretch::edit_rate_within(&item.stretch, k, factor, d.act.rate_edit()) {
                 next.stretch = markers;
-                next.length = (item.length + moved).max(min);
+                next.length = (item.length + moved).max(t.qn_secs(item.position, 1.0) / 16.0);
             }
         }
     }
@@ -1545,6 +1562,33 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
         next.lane = (item.lane as i32 + (d.dy / layout.fixed_h).round() as i32).clamp(0, layout.fixed as i32 - 1) as u16;
     }
     (rows.get(to).copied().unwrap_or(d.item.track), next)
+}
+
+/// Item `item` with its start (or its end) dragged to `to`, as REAPER's edge drag: trimmed,
+/// looping or growing its source as it does, or stretched to fit by its rate. With "Limit
+/// item edge edits" on, an unlooped item stops at its source's start and end.
+pub fn edge_moved(s: &State, act: Act, start: bool, item: &Item, to: f64) -> Item {
+    let t = &s.project.tempo;
+    let min = t.qn_secs(item.position, 1.0) / 16.0;
+    let secs = item.source_key().and_then(|p| s.media.get(&p)).map(|c| c.secs());
+    let limit = (s.settings.limit_edges && !item.looped && !act.stretches()).then(|| item.source_span(t, secs)).flatten();
+    let mut next = item.clone();
+    if start {
+        let to = limit.map_or(to, |(a, _)| to.max(a)).clamp(0.0, (item.end() - min).max(0.0));
+        if act.stretches() {
+            next.stretch_to(true, to);
+        } else {
+            next.trim_start(to, t, secs);
+        }
+    } else {
+        let to = limit.map_or(to, |(_, b)| to.min(b)).max(item.position + min);
+        if act.stretches() {
+            next.stretch_to(false, to);
+        } else {
+            next.trim_end(to, t);
+        }
+    }
+    next
 }
 
 const COLOUR_NAMES: [&str; 8] = ["Orange", "Pink", "Yellow", "Violet", "Blue", "Teal", "Lime", "Cyan"];
@@ -1588,7 +1632,8 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .item(PopupItem::new("edit-inline", "Edit notes in place    E").checked(s.piano.inline == Some(item.id)).enabled(item.notes().is_some()))
         .item(PopupItem::new("split", "Split at edit cursor"))
         .item(PopupItem::new("mute", "Mute").checked(item.muted))
-        .item(PopupItem::new("loop-source", "Loop source").checked(item.looped).enabled(item.audio_path().is_some()))
+        .item(PopupItem::new("loop-source", "Loop source").checked(item.looped).enabled(item.audio_path().is_some() || item.notes().is_some() || item.click_source().is_some()))
+        .item(PopupItem::new("loop-section", "Loop section of source").checked(item.section().is_some()).enabled(item.audio_path().is_some()))
         .item(PopupItem::new("item-reverse", "Reverse").checked(item.reversed.is_some()).enabled(item.audio_path().is_some()))
         .item(PopupItem::new("item-lock", "Lock").checked(item.locked))
         .item(PopupItem::new("item-take-fx", format!("Take FX… ({})", item.take().map_or(0, |t| t.fx.len()))))
@@ -1619,6 +1664,10 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         }
         Some("mute") => s.toggle_item_mute(r),
         Some("loop-source") => s.toggle_item_loop(r),
+        Some("loop-section") => {
+            s.item = Some(r);
+            s.loop_item_sections();
+        }
         Some("explode") => s.explode_or_say(r),
         Some("duplicate") => s.duplicate_item(r, false),
         Some("duplicate-pooled") => s.duplicate_item(r, true),

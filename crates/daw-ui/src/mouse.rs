@@ -14,6 +14,12 @@ pub enum Act {
     TrackOnly,
     Trim,
     TrimFree,
+    TrimAlone,
+    TrimAloneFree,
+    Stretch,
+    StretchFree,
+    StretchAlone,
+    StretchAloneFree,
     Marker,
     MarkerFree,
     Contents,
@@ -31,10 +37,14 @@ pub enum Act {
     DrawMidiFree,
     Razor,
     RazorAdd,
+    EditLoop,
+    EditLoopFree,
+    StretchLoop,
+    StretchLoopFree,
 }
 
 impl Act {
-    pub const ALL: [Act; 25] = [
+    pub const ALL: [Act; 35] = [
         Act::Move,
         Act::MoveFree,
         Act::Copy,
@@ -43,6 +53,12 @@ impl Act {
         Act::TrackOnly,
         Act::Trim,
         Act::TrimFree,
+        Act::TrimAlone,
+        Act::TrimAloneFree,
+        Act::Stretch,
+        Act::StretchFree,
+        Act::StretchAlone,
+        Act::StretchAloneFree,
         Act::Marker,
         Act::MarkerFree,
         Act::Contents,
@@ -60,6 +76,10 @@ impl Act {
         Act::DrawMidiFree,
         Act::Razor,
         Act::RazorAdd,
+        Act::EditLoop,
+        Act::EditLoopFree,
+        Act::StretchLoop,
+        Act::StretchLoopFree,
     ];
 
     pub fn id(self) -> &'static str {
@@ -72,6 +92,12 @@ impl Act {
             Act::TrackOnly => "track-only",
             Act::Trim => "trim",
             Act::TrimFree => "trim-free",
+            Act::TrimAlone => "trim-alone",
+            Act::TrimAloneFree => "trim-alone-free",
+            Act::Stretch => "stretch",
+            Act::StretchFree => "stretch-free",
+            Act::StretchAlone => "stretch-alone",
+            Act::StretchAloneFree => "stretch-alone-free",
             Act::Marker => "marker",
             Act::MarkerFree => "marker-free",
             Act::Contents => "contents",
@@ -89,6 +115,10 @@ impl Act {
             Act::DrawMidiFree => "draw-midi-free",
             Act::Razor => "razor",
             Act::RazorAdd => "razor-add",
+            Act::EditLoop => "edit-loop",
+            Act::EditLoopFree => "edit-loop-free",
+            Act::StretchLoop => "stretch-loop",
+            Act::StretchLoopFree => "stretch-loop-free",
         }
     }
 
@@ -100,8 +130,14 @@ impl Act {
             Act::CopyFree => "Copy, ignoring snap",
             Act::TimeOnly => "Move in time only",
             Act::TrackOnly => "Move to another track only",
-            Act::Trim => "Trim",
-            Act::TrimFree => "Trim, ignoring snap",
+            Act::Trim => "Move edge",
+            Act::TrimFree => "Move edge, ignoring snap",
+            Act::TrimAlone => "Move edge, ignoring selection and grouping",
+            Act::TrimAloneFree => "Move edge, ignoring snap, selection and grouping",
+            Act::Stretch => "Stretch item",
+            Act::StretchFree => "Stretch item, ignoring snap",
+            Act::StretchAlone => "Stretch item, ignoring selection and grouping",
+            Act::StretchAloneFree => "Stretch item, ignoring snap, selection and grouping",
             Act::Marker => "Move stretch marker",
             Act::MarkerFree => "Move stretch marker, ignoring snap",
             Act::Contents => "Move the contents under the marker",
@@ -119,6 +155,10 @@ impl Act {
             Act::DrawMidiFree => "Draw a new MIDI item, ignoring snap",
             Act::Razor => "Draw a razor edit area",
             Act::RazorAdd => "Add a razor edit area",
+            Act::EditLoop => "Edit MIDI source loop length",
+            Act::EditLoopFree => "Edit MIDI source loop length, ignoring snap",
+            Act::StretchLoop => "Stretch MIDI source loop length",
+            Act::StretchLoopFree => "Stretch MIDI source loop length, ignoring snap",
         }
     }
 
@@ -127,7 +167,17 @@ impl Act {
     }
 
     pub fn free(self) -> bool {
-        matches!(self, Act::MoveFree | Act::CopyFree | Act::TrimFree | Act::MarkerFree | Act::PairFree | Act::DrawMidiFree)
+        matches!(self, Act::MoveFree | Act::CopyFree | Act::TrimFree | Act::TrimAloneFree | Act::StretchFree | Act::StretchAloneFree | Act::MarkerFree | Act::PairFree | Act::DrawMidiFree | Act::EditLoopFree | Act::StretchLoopFree)
+    }
+
+    /// An edge drag that changes the item's rate to fit, rather than trimming it.
+    pub fn stretches(self) -> bool {
+        matches!(self, Act::Stretch | Act::StretchFree | Act::StretchAlone | Act::StretchAloneFree)
+    }
+
+    /// An edge drag that leaves the other selected and grouped items as they are.
+    pub fn alone(self) -> bool {
+        matches!(self, Act::TrimAlone | Act::TrimAloneFree | Act::StretchAlone | Act::StretchAloneFree)
     }
 
     /// How dragging a stretch marker's rate changes the markers.
@@ -150,13 +200,14 @@ impl Act {
 }
 
 /// The places a drag can start: id, name, and what it can do there.
-pub const PLACES: [(&str, &str, &[Act]); 6] = [
+pub const PLACES: [(&str, &str, &[Act]); 7] = [
     ("empty", "Dragging in a track's empty space", &[Act::SelectTime, Act::DrawMidi, Act::DrawMidiFree, Act::Razor, Act::RazorAdd]),
     ("item", "Dragging an item", &[Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree, Act::TimeOnly, Act::TrackOnly]),
-    ("edge", "Dragging an item's edge", &[Act::Trim, Act::TrimFree]),
+    ("edge", "Dragging an item's edge", &[Act::Trim, Act::TrimFree, Act::TrimAlone, Act::TrimAloneFree, Act::Stretch, Act::StretchFree, Act::StretchAlone, Act::StretchAloneFree]),
     ("stretch", "Dragging a stretch marker", &[Act::Marker, Act::MarkerFree, Act::Contents, Act::Pair, Act::PairFree]),
     ("stretch-rate", "Dragging a stretch marker's rate, at its top", &[Act::RateRipple, Act::Rate, Act::RateContents, Act::RateContentsRipple, Act::RateBothRipple, Act::RateBoth, Act::RateBothContents]),
     ("razor", "Dragging inside razor edit areas", &[Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree]),
+    ("midi-loop", "Dragging a MIDI source loop end marker", &[Act::EditLoop, Act::EditLoopFree, Act::StretchLoop, Act::StretchLoopFree]),
 ];
 
 /// The sets of keys that can change a drag, by id.
@@ -189,7 +240,16 @@ fn default(place: &str, combo: &str) -> Act {
         ("stretch-rate", "alt+shift") => Act::RateBoth,
         ("stretch-rate", "mod+alt") => Act::RateBothContents,
         ("stretch-rate", _) => Act::RateRipple,
+        ("midi-loop", "shift" | "mod+shift") => Act::EditLoopFree,
+        ("midi-loop", "alt") => Act::StretchLoop,
+        ("midi-loop", "alt+shift") => Act::StretchLoopFree,
+        ("midi-loop", _) => Act::EditLoop,
         (_, "shift") => Act::TrimFree,
+        (_, "mod") => Act::TrimAlone,
+        (_, "mod+shift") => Act::TrimAloneFree,
+        (_, "alt") => Act::Stretch,
+        (_, "alt+shift") => Act::StretchFree,
+        (_, "mod+alt") => Act::StretchAlone,
         _ => Act::Trim,
     }
 }
@@ -263,6 +323,7 @@ mod tests {
         let mut s = Settings::default();
         assert_eq!(act(&s, "item", "mod"), Act::Copy);
         assert_eq!(act(&s, "edge", "shift"), Act::TrimFree);
+        assert_eq!((act(&s, "edge", "mod"), act(&s, "edge", "alt"), act(&s, "edge", "alt+shift"), act(&s, "edge", "mod+alt")), (Act::TrimAlone, Act::Stretch, Act::StretchFree, Act::StretchAlone), "REAPER's media item edge defaults");
         set(&mut s, "item", "alt", Act::CopyFree);
         assert_eq!(act(&s, "item", "alt"), Act::CopyFree);
         set(&mut s, "item", "alt", Act::TimeOnly);

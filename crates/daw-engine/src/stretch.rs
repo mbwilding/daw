@@ -155,7 +155,7 @@ impl Map {
     fn take(&self, t: f64, (start, offset): (i64, i64)) -> f64 {
         let p = offset as f64 + t - start as f64;
         match self.period {
-            Some(per) if p >= 0.0 && per > 0.0 => p.rem_euclid(per),
+            Some(per) if per > 0.0 => p.rem_euclid(per),
             _ => p,
         }
     }

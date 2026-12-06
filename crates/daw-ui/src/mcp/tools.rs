@@ -96,6 +96,7 @@ fn make() -> Vec<Tool> {
         tool("import_audio", "Add audio, video, image or MIDI files to the project, on a track or on new tracks. A video's sound plays and its picture shows; an image shows for 5 seconds. A MIDI file's notes keep their beats; as REAPER asks, `midi` says whether to take its tempo map and markers and whether each of its tracks goes on a track of its own (all yes when left out).", import_audio),
         tool("view", "Change what the window shows: docked panel, selected track, focused effect, edit cursor and time selection.", view),
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
+        tool("loop_defaults", "Read or change REAPER's item loop defaults, kept for every project: whether new imported, MIDI, recorded and glued items loop their source, whether a time selection auto punch recording makes a loopable section, and whether edge drags of unlooped items stop at their source's start and end. Give only the fields to change.", loop_defaults),
         tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
@@ -2139,6 +2140,40 @@ pub struct ClickArgs {
     pitch_hz: Option<f32>,
     #[serde(default)]
     sample: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct LoopDefaultsArgs {
+    #[serde(default)]
+    imported: Option<bool>,
+    #[serde(default)]
+    midi: Option<bool>,
+    #[serde(default)]
+    recorded: Option<bool>,
+    #[serde(default)]
+    glued: Option<bool>,
+    #[serde(default)]
+    punch_section: Option<bool>,
+    #[serde(default)]
+    limit_edges: Option<bool>,
+    /// Go back to REAPER's defaults first.
+    #[serde(default)]
+    reset: bool,
+}
+
+fn loop_defaults(s: &mut State, a: LoopDefaultsArgs, _: &mut Ctx) -> Result<Value, String> {
+    let mut d = if a.reset { daw_core::settings::LoopDefaults::default() } else { s.settings.loop_defaults };
+    d.imported = a.imported.unwrap_or(d.imported);
+    d.midi = a.midi.unwrap_or(d.midi);
+    d.recorded = a.recorded.unwrap_or(d.recorded);
+    d.glued = a.glued.unwrap_or(d.glued);
+    d.punch_section = a.punch_section.unwrap_or(d.punch_section);
+    let limit = a.limit_edges.unwrap_or(if a.reset { false } else { s.settings.limit_edges });
+    s.settings.limit_edges = limit;
+    s.set_loop_defaults(d);
+    let mut out = serde_json::to_value(d).map_err(|e| e.to_string())?;
+    out["limit_edges"] = json!(limit);
+    Ok(out)
 }
 
 #[derive(Deserialize, JsonSchema)]

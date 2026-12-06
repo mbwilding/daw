@@ -130,7 +130,7 @@ impl State {
             s.media.request(&path);
             s.change_props("Replace source", Gesture::Step, |i| {
                 if let Some(t) = i.takes.get_mut(i.active_take) {
-                    t.source = Source::Audio { path };
+                    t.source = Source::Audio { path, section: None };
                 }
             });
         });
@@ -196,7 +196,12 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         .gap(16.0)
         .child(tick("props-mute", item.muted, "Mute", |s| s.change_props("Mute item", Gesture::Step, |i| i.muted = !i.muted)))
         .child(tick("props-lock", item.locked, "Lock", |s| s.change_props("Lock item", Gesture::Step, |i| i.locked = !i.locked)))
-        .children((audio || click.is_some()).then(|| tick("props-loop", item.looped, "Loop source", |s| s.change_props("Loop item source", Gesture::Step, |i| i.looped = !i.looped))))
+        .children((audio || click.is_some() || item.notes().is_some()).then(|| {
+            tick("props-loop", item.looped, "Loop source", |s| {
+                let tempo = s.project.tempo.clone();
+                s.change_props("Loop item source", Gesture::Step, |i| i.set_looped(!i.looped, &tempo))
+            })
+        }))
         .children(audio.then(|| tick("props-reverse", item.reversed.is_some(), "Reverse", move |s| s.reverse_item(r))));
     let (semis, cents) = split_pitch(item.pitch);
     let keeps = props.rate_sets_length;
@@ -266,6 +271,29 @@ pub fn view(s: &State, props: &ItemProps) -> El {
                     .child(kit::text_button("props-replace", "Replace…", None).help("Play another file in place of this one").on_press_tx(|s: &mut State, tx: &mut Tx| s.replace_source(tx))),
             )
     });
+    let source_secs = item.source_key().and_then(|k| s.media.get(&k)).map(|c| c.secs());
+    let cut = item.section();
+    let section_row = (audio && item.reversed.is_none()).then(|| {
+        let on = tick("props-section", cut.is_some(), "Section", move |s| {
+            s.change_props("Loop section of item source", Gesture::Step, |i| match i.section() {
+                Some(c) => {
+                    i.set_section(None);
+                    i.offset += c.start;
+                }
+                None => {
+                    i.loop_section(source_secs.unwrap_or(f64::INFINITY));
+                }
+            })
+        });
+        let values = cut.map(|c| {
+            fields([
+                number("props-section-start", "Section start", c.start, secs("Section start"), (0.01, 0.0), move |s, v, g| s.change_props("Item section", g, |i| i.set_section(Some(daw_core::Section { start: v.max(0.0), ..c })))),
+                number("props-section-length", "Section length", c.length, param("Section length", 0.001, 1e6, Unit::Secs), (0.01, c.length), move |s, v, g| s.change_props("Item section", g, |i| i.set_section(Some(daw_core::Section { length: v.max(0.001), ..c })))),
+                number("props-section-fade", "Fade", c.fade * 1000.0, param("Fade", 0.0, 10_000.0, Unit::Ms), (0.5, daw_core::Section::FADE * 1000.0), move |s, v, g| s.change_props("Item section", g, |i| i.set_section(Some(daw_core::Section { fade: v.max(0.0) / 1000.0, ..c })))),
+            ])
+        });
+        col().gap(8.0).child(on).children(values)
+    });
     let midi = item.notes().is_some().then(|| {
         let chan = item.midi_channel;
         let chan_picker = kit::picker("props-midi-channel", &chan.label(), 220.0, move |_: &State| PopupMenu::picker(daw_core::MidiChannel::choices().map(|c| (format!("{c:?}"), c.label())), &format!("{chan:?}")), |s: &mut State, id| {
@@ -287,12 +315,16 @@ pub fn view(s: &State, props: &ItemProps) -> El {
                 number("props-source-den", "Beat note", t.den as f64, param("Beat note", 1.0, 32.0, Unit::Plain), (0.1, 4.0), move |s, v, g| s.change_props("Item tempo", g, |i| i.set_source_tempo(Some(daw_core::SourceTempo { den: (v.round().clamp(1.0, 32.0) as u32).next_power_of_two(), ..t })))),
             ])
         });
-        col().gap(8.0).child(row().gap(8.0).center_y().child(text("Channel").font(BODY).color(TEXT_2()).w(60.0)).child(chan_picker)).child(ignore).children(fixed)
+        let source_length = item.midi_loop().map(|beats| {
+            number("props-midi-length", "Loop length", beats, param("Loop length", 1.0 / 64.0, 1e5, Unit::Plain), (0.01, beats), |s, v, g| s.change_props("MIDI source loop length", g, |i| i.set_midi_length(v.max(1.0 / 64.0))))
+        });
+        col().gap(8.0).child(row().gap(8.0).center_y().child(text("Channel").font(BODY).color(TEXT_2()).w(60.0)).child(chan_picker)).child(ignore).children(fixed).children(source_length)
     });
     let take_rows = col()
         .gap(8.0)
         .child(row().gap(8.0).center_y().child(text("Take").font(BODY).color(TEXT_2()).w(60.0)).child(take_picker).child(name_field))
         .children(audio.then(|| row().gap(8.0).center_y().child(text("Channels").font(BODY).color(TEXT_2()).w(60.0)).child(channel_picker)))
+        .children(section_row)
         .children(source);
     let card = kit::dialog::<State>("item-props", "Item properties", 480.0, 18.0)
         .gap(14.0)

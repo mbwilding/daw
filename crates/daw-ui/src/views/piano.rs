@@ -164,11 +164,13 @@ pub struct Piano {
     pub cc_marquee: Option<([f32; 4], bool)>,
     /// The note of a row being dragged to a new place in the custom note order.
     pub row_drag: Option<u8>,
+    /// The length a looped item's source is being dragged to by its loop end marker.
+    pub loop_drag: Option<(ItemRef, f64)>,
 }
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None }
+        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -193,6 +195,8 @@ struct Frame {
     /// Timeline beats at the source's start, for snapping to the arrange grid.
     anchor: f64,
     row: f32,
+    /// The beats a pass of a looped source lasts: the roll shows every pass, each edits it.
+    period: Option<f64>,
 }
 
 fn frame(s: &State, item: &Item, size: [f32; 2]) -> Frame {
@@ -220,7 +224,11 @@ fn frame_in(s: &State, item: &Item, [w, h]: [f32; 2], roll: Roll) -> Frame {
     } else {
         (listed, s.piano.first.min(listed.saturating_sub(rows)))
     };
-    Frame { origin, beats, per_beat: w / beats as f32, order, count, first, all: listed == 0, rows, anchor: t.qn_at(item.position - item.offset), row }
+    let period = match &s.piano.loop_drag {
+        Some((r, len)) if s.item(*r).is_some_and(|i| i.id == item.id) => Some(*len),
+        _ => item.midi_loop(),
+    };
+    Frame { origin, beats, per_beat: w / beats as f32, order, count, first, all: listed == 0, rows, anchor: t.qn_at(item.position - item.offset), row, period }
 }
 
 /// The rows a note row view shows, top down, written into `out`: how many. None means every row,
@@ -272,6 +280,34 @@ impl Frame {
 
     fn beat_at(&self, x: f32) -> f64 {
         self.origin + (x / self.per_beat) as f64
+    }
+
+    /// The pass of a looped source in view at `beat` and how far along it's moved, first to
+    /// last; one pass, unmoved, when it doesn't loop.
+    fn shifts(&self) -> impl Iterator<Item = (i64, f64)> + use<> {
+        let (ks, len) = match self.period {
+            Some(len) => {
+                let k0 = (self.origin / len + 1e-9).floor() as i64;
+                (k0..((self.origin + self.beats) / len - 1e-9).ceil().max(k0 as f64 + 1.0).min(k0 as f64 + 4096.0) as i64, len)
+            }
+            None => (0..1, 0.0),
+        };
+        ks.map(move |k| (k, k as f64 * len))
+    }
+
+    /// Where note `n` sounds in each pass, from its start to its end, cut at the pass's end;
+    /// none when it starts outside the source a looped item plays.
+    fn span(&self, n: &Note) -> Option<(f64, f64)> {
+        match self.period {
+            Some(len) if !(0.0..len).contains(&n.start) => None,
+            Some(len) => Some((n.start, (n.start + n.length).min(len))),
+            None => Some((n.start, n.start + n.length)),
+        }
+    }
+
+    /// A beat in view as a beat of the source, folded back into its first pass when it loops.
+    fn fold(&self, beat: f64) -> f64 {
+        self.period.map_or(beat, |len| beat - (beat / len + 1e-9).floor() * len)
     }
 
     /// The place among all the view's rows of the one at `y`, the nearest end past either.
@@ -332,11 +368,16 @@ fn in_key(s: &State, pitch: u8) -> u8 {
     }
 }
 
+/// The note under `x` and `y` in whichever pass of a looped source it falls, and whether it's
+/// at the note's end.
 fn hit(f: &Frame, notes: &[Note], x: f32, y: f32) -> Option<(usize, bool)> {
     let pitch = f.pitch_at(y);
-    notes.iter().enumerate().rev().find_map(|(i, n)| {
-        let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
-        (n.pitch == pitch && x >= x0 && x <= x1.max(x0 + 3.0)).then_some((i, x >= x1 - EDGE.min((x1 - x0) / 3.0)))
+    f.shifts().find_map(|(_, shift)| {
+        notes.iter().enumerate().rev().find_map(|(i, n)| {
+            let (a, b) = f.span(n)?;
+            let (x0, x1) = (f.x(a + shift), f.x(b + shift));
+            (n.pitch == pitch && x >= x0 && x <= x1.max(x0 + 3.0)).then_some((i, x >= x1 - EDGE.min((x1 - x0) / 3.0)))
+        })
     })
 }
 
@@ -410,7 +451,11 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     return;
                 }
                 None => {
-                    let start = snap_down(s, &f, f.beat_at(x)).max(0.0);
+                    let beat = f.beat_at(x);
+                    let start = match f.period {
+                        Some(len) => (snap_down(s, &f, beat) - (beat / len).floor() * len).clamp(0.0, (len - 1e-6).max(0.0)),
+                        None => snap_down(s, &f, beat).max(0.0),
+                    };
                     let pitches = daw_midi::chord(in_key(s, f.pitch_at(y)), s.piano.chord, s.project.key);
                     let mut notes = list.clone();
                     let first = notes.len();
@@ -441,6 +486,8 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     let shift = snap(s, &f, lead.start + moved).max(0.0) - lead.start;
                     let earliest = drag.group.iter().map(|&i| drag.original[i].start).fold(f64::MAX, f64::min);
                     let shift = shift.max(-earliest);
+                    let latest = drag.group.iter().map(|&i| drag.original[i].start).fold(f64::MIN, f64::max);
+                    let shift = f.period.map_or(shift, |len| shift.min(len - 1e-6 - latest));
                     let places = drag.group.iter().filter_map(|&i| f.index_of(drag.original[i].pitch));
                     let (top, bottom) = places.fold((f.count as i64, 0i64), |(t, b), k| (t.min(k as i64), b.max(k as i64)));
                     let rows = (-(d.dy / f.row).round() as i64).clamp(bottom - (f.count as i64 - 1), top.max(0));
@@ -474,7 +521,8 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             let rows = f.index_at(y0.min(y1))..=f.index_at(y0.max(y1));
             let notes = item.notes().unwrap_or(&[]);
             let mut picked = marks(&s.piano.selected, notes.len());
-            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(i, n)| n.start < b && n.start + n.length > a && f.index_of(n.pitch).is_some_and(|k| rows.contains(&k)) && !picked[*i]).map(|(i, _)| i).collect();
+            let inside = |n: &Note| f.span(n).is_some_and(|(x, y)| f.shifts().any(|(_, k)| x + k < b && y + k > a));
+            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(i, n)| inside(n) && f.index_of(n.pitch).is_some_and(|k| rows.contains(&k)) && !picked[*i]).map(|(i, _)| i).collect();
             s.piano.marquee = None;
             for i in boxed {
                 if !std::mem::replace(&mut picked[i], true) {
@@ -664,7 +712,8 @@ fn velocity_drag(s: &mut State, d: &mut Drag) {
         Phase::Down => {
             let list = item.notes().unwrap_or(&[]).to_vec();
             let x = d.start_x;
-            let Some(index) = list.iter().enumerate().filter(|(_, n)| f.x(n.start) <= x + 4.0).max_by(|a, b| a.1.start.total_cmp(&b.1.start)).map(|(i, _)| i) else { return };
+            let shown = f.shifts().flat_map(|(_, k)| list.iter().enumerate().filter(|(_, n)| f.span(n).is_some()).map(move |(i, n)| (i, n.start + k)));
+            let Some(index) = shown.filter(|(_, b)| f.x(*b) <= x + 4.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i) else { return };
             let group = if s.piano.selected.contains(&index) { s.piano.selected.clone() } else { vec![index] };
             let mut notes = list.clone();
             for &i in &group {
@@ -899,7 +948,7 @@ fn expr_value((lo, hi): (f32, f32), y: f32, h: f32) -> f32 {
 
 /// The note sounding at `x`: a selected one first, then the latest to start.
 fn note_at(s: &State, notes: &[Note], f: &Frame, x: f32) -> Option<usize> {
-    let b = f.beat_at(x);
+    let b = f.fold(f.beat_at(x));
     let under = |i: &usize| notes[*i].start <= b && b < notes[*i].start + notes[*i].length;
     s.piano.selected.iter().copied().filter(|&i| i < notes.len()).find(under).or_else(|| (0..notes.len()).filter(under).max_by(|a, b| notes[*a].start.total_cmp(&notes[*b].start)))
 }
@@ -1075,11 +1124,12 @@ fn ghosts(s: &State, r: ItemRef, item: &Item, f: &Frame) -> Vec<Note> {
             let shift = tempo.qn_at(other.position - other.offset) - f.anchor;
             let clock = other.note_clock(tempo);
             let (a, b) = (clock.qn(other.position), clock.qn(other.end()));
-            other.notes().unwrap_or(&[]).iter().filter(move |n| n.start < b && n.start + n.length > a).map(move |n| {
+            let played: Vec<Note> = other.played_notes(tempo).iter().filter(|n| n.start < b && n.start + n.length > a).map(|n| {
                 let start = n.start.max(a);
                 let end = (n.start + n.length).min(b);
                 Note { start: start + shift, length: end - start, ..*n }
-            })
+            }).collect();
+            played
         })
         .filter(|n| n.start < hi && n.start + n.length > lo)
         .collect()
@@ -1126,11 +1176,24 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
         let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
         sh = sh.rounded_rect([x0 + 0.5, f.y(n.pitch) + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0], 3.0, fg(0.07));
     }
+    if let Some(len) = f.period {
+        for (k, shift) in f.shifts() {
+            let x = f.x(shift).round();
+            sh = sh.rect([x - 0.5, 0.0, 1.0, h], if k == 0 { CYAN().alpha(0.5) } else { fg(0.16) });
+            sh = sh.rect([f.x(shift + len).round() - 0.5, 0.0, 1.0, h], fg(0.16));
+        }
+    }
+    for (pass, shift) in f.shifts() {
+    let ghost = if pass == 0 { 1.0 } else { 0.45 };
     for (i, n) in notes.iter().enumerate().filter(|(_, n)| visible(n)) {
-        let (x0, x1) = (f.x(n.start), f.x(n.start + n.length));
+        let Some((a, b)) = f.span(n) else { continue };
+        let (x0, x1) = (f.x(a + shift), f.x(b + shift));
+        if x1 < 0.0 || x0 > w {
+            continue;
+        }
         let y = f.y(n.pitch);
         let picked = selected.get(i).copied().unwrap_or(false);
-        let a = if n.muted { 0.2 } else { 0.45 + 0.55 * n.velocity as f32 / 127.0 };
+        let a = ghost * if n.muted { 0.2 } else { 0.45 + 0.55 * n.velocity as f32 / 127.0 };
         let rect = [x0 + 0.5, y + 1.0, (x1 - x0 - 1.0).max(2.0), row - 2.0];
         if picked {
             sh = sh.rounded_rect([rect[0] - 1.0, rect[1] - 1.0, rect[2] + 2.0, rect[3] + 2.0], 4.0, fg(0.9));
@@ -1140,9 +1203,10 @@ fn roll(s: &State, item: &Item, notes: &[Note], ghosts: &[Note], selected: &[boo
         sh = sh.rect([x0 + 0.5, y + 1.0, 2.0, row - 2.0], fg(if n.muted { 0.25 } else { 0.6 }));
         if let Some(bend) = curve(item, n, Expr::Pitch).filter(|_| x1 > 0.0 && x0 < w) {
             let (a, b) = (x0.max(0.0), x1.min(w));
-            let path: Vec<[f32; 2]> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).chain([b]).map(|x| [x, y + row * 0.5 - bend.value_at(f.beat_at(x) - n.start) * row]).collect();
-            sh = sh.stroke(path, 1.5, fg(0.85));
+            let path: Vec<[f32; 2]> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).chain([b]).map(|x| [x, y + row * 0.5 - bend.value_at(f.beat_at(x) - shift - n.start) * row]).collect();
+            sh = sh.stroke(path, 1.5, fg(0.85 * ghost));
         }
+    }
     }
     if let Some([x0, y0, x1, y1]) = s.piano.marquee.filter(|_| s.piano.marquee_roll == view) {
         let rect = [x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs()];
@@ -1168,7 +1232,7 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
         e.points.iter().for_each(|p| (p.at.to_bits(), p.value.to_bits()).hash(&mut k));
     }
     (notes.len(), ghosts.len(), selected, [w, h, color.r, color.g, color.b, color.a].map(f32::to_bits)).hash(&mut k);
-    (f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), &f.order[f.first..f.count], f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock).hash(&mut k);
+    (f.origin.to_bits(), f.beats.to_bits(), f.anchor.to_bits(), &f.order[f.first..f.count], f.rows, f.row.to_bits(), step(s).to_bits(), s.project.key, view == Roll::Dock, f.period.map(f64::to_bits)).hash(&mut k);
     super::arrange::tempo_key(&s.project.tempo).hash(&mut k);
     s.piano.marquee.filter(|_| s.piano.marquee_roll == view).map(|m| m.map(f32::to_bits)).hash(&mut k);
     memo(id, k.finish(), || canvas(roll(s, item, notes, &ghosts, selected, color, [w, h], view)).absolute(0.0, 0.0).size(w, h))
@@ -1177,12 +1241,18 @@ fn roll_canvas(s: &State, id: String, r: ItemRef, item: &Item, notes: &[Note], s
 fn velocities(s: &State, item: &Item, notes: &[Note], selected: &[bool], color: rune_ui::Color, w: f32) -> Shape {
     let f = frame(s, item, [w, 1.0]);
     let mut sh = Shape::new().rect([0.0, 0.0, w, 1.0], fg(0.06));
-    for (i, n) in notes.iter().enumerate() {
-        let x = f.x(n.start);
+    for (pass, shift) in f.shifts() {
+    for (i, n) in notes.iter().enumerate().filter(|(_, n)| f.span(n).is_some()) {
+        let x = f.x(n.start + shift);
+        if !(-8.0..=w + 8.0).contains(&x) {
+            continue;
+        }
         let hgt = (LANE_H - 8.0) * n.velocity as f32 / 127.0;
-        let tone = if selected.get(i).copied().unwrap_or(false) { color.mix(fg(1.0), 0.45) } else { color.alpha(0.85) };
+        let ghost = if pass == 0 { 0.85 } else { 0.4 };
+        let tone = if selected.get(i).copied().unwrap_or(false) { color.mix(fg(1.0), 0.45) } else { color.alpha(ghost) };
         sh = sh.rect([x, LANE_H - 4.0 - hgt, 3.0, hgt], tone);
         sh = sh.rect([x - 2.0, LANE_H - 4.0 - hgt, 7.0, 2.0], fg(0.7));
+    }
     }
     sh.view_box(w, LANE_H)
 }
@@ -1423,6 +1493,7 @@ pub fn view(s: &State) -> El {
         .min_w(0.0)
         .cursor(drag_cursor(s, r).or(s.hovered("piano-grid")).unwrap_or(Cursor::Crosshair))
         .child(roll_canvas(s, "piano-roll".into(), r, item, shown, selected, color, [w, h], Roll::Dock))
+        .children(loop_marker(&f))
         .on_drag(grid_drag)
         .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| note_menu_at(s, at, Roll::Dock, tx))
         .on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e));
@@ -1471,6 +1542,62 @@ pub fn view(s: &State) -> El {
         .on_press_tx(|s: &mut State, tx: &mut Tx| lane_menu(s, tx));
     let vel = row().h(LANE_H).child(picker).child(strip);
     col().grow(1.0).min_h(0.0).child(header).child(lane).child(vel)
+}
+
+/// REAPER's MIDI source loop end marker: a handle at the end of the first pass of a looped
+/// source in view, dragged to change how long the source is.
+fn loop_marker(f: &Frame) -> Option<El> {
+    let len = f.period?;
+    let (k, shift) = f.shifts().next()?;
+    let x = f.x(shift + len);
+    Some(
+        el().key("midi-loop-end")
+            .absolute(x - 5.0, 0.0)
+            .size(10.0, 14.0)
+            .radius(3.0)
+            .fill(CYAN().alpha(0.8))
+            .cursor(Cursor::ResizeEw)
+            .role("slider")
+            .label("MIDI source loop end: drag to change how long the looped source is")
+            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| loop_drag(s, d, tx, (k + 1) as f64)),
+    )
+}
+
+/// Dragging the loop end marker of the first pass in view, which ends `passes` lengths into the
+/// source: as REAPER's mouse modifiers say, it edits the length (snapping unless asked not to)
+/// or stretches the source's events to fill it.
+fn loop_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, passes: f64) {
+    use crate::mouse::{self, Act};
+    let Some((r, item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
+    let Some(len) = item.midi_loop() else { return };
+    let act = mouse::act(&s.settings, "midi-loop", mouse::combo(tx.mods()));
+    let f = frame_in(s, &Item { looped: false, ..item.clone() }, [d.w, d.h], Roll::Dock);
+    let end = f.beat_at(f.x(passes * len) + d.dx);
+    let end = if act.free() { end } else { snap(s, &f, end) };
+    let to = (end / passes).max(1.0 / 64.0);
+    match d.phase {
+        Phase::Down => s.piano.loop_drag = Some((r, len)),
+        Phase::Move => s.piano.loop_drag = Some((r, to)),
+        Phase::Up => {
+            s.piano.loop_drag = None;
+            if d.cancelled() || (to - len).abs() < 1e-9 {
+                return;
+            }
+            let mut next = item.clone();
+            if matches!(act, Act::StretchLoop | Act::StretchLoopFree) {
+                let k = to / len;
+                if let Some((notes, cc)) = next.midi_mut() {
+                    notes.iter_mut().for_each(|n| (n.start, n.length) = (n.start * k, n.length * k));
+                    cc.iter_mut().for_each(|c| c.beat *= k);
+                }
+                if let Some(text) = next.text_mut() {
+                    text.iter_mut().for_each(|e| e.beat *= k);
+                }
+            }
+            next.set_midi_length(to);
+            s.set_item(if matches!(act, Act::StretchLoop | Act::StretchLoopFree) { "Stretch MIDI source loop length" } else { "Edit MIDI source loop length" }, r, next);
+        }
+    }
 }
 
 /// The selected MIDI item's notes, edited inside the item in the arrange view with the MIDI
@@ -1577,7 +1704,11 @@ impl State {
         }
         let index = self.project.track(id).map_or(0, |t| t.items.len());
         let gap = (id, None, daw_core::ripple::Gap::Shift { at, by: length });
-        self.ripple_edit("New MIDI item", daw_core::Edit::InsertItem { track: id, index, item: Box::new(Item::midi(at, length, Vec::new())) }, &[gap], &[]);
+        let mut item = Item::midi(at, length, Vec::new());
+        let beats = item.midi_extent(&self.project.tempo);
+        item.set_midi_length(beats);
+        item.looped = self.settings.loop_defaults.midi;
+        self.ripple_edit("New MIDI item", daw_core::Edit::InsertItem { track: id, index, item: Box::new(item) }, &[gap], &[]);
         self.selected = Some(id);
         self.item = Some(ItemRef { track: id, index });
         self.show_dock(Dock::Midi);
@@ -1791,6 +1922,29 @@ mod tests {
         let low = read(&mut rt, |s| s.piano.low);
         let top = low as f32 + (g[3] / ROW).floor() - 1.0;
         assert!(top >= 67.0 && (low as f32) <= 64.0, "every row shows again around the notes");
+    }
+
+    #[test]
+    fn a_looped_items_passes_show_its_notes_and_editing_any_pass_edits_its_source() {
+        let mut s = with_item(vec![note(0.0, 60, 0), note(1.0, 64, 0)], Vec::new());
+        let r = s.item.unwrap();
+        let mut item = s.item(r).unwrap().clone();
+        assert!(item.looped, "a new MIDI item loops");
+        item.set_midi_length(4.0);
+        s.set_item("Loop", r, item);
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::NoteRows(RowView::Used));
+        let mut rt = window(s);
+        let g = rect(&rt, "piano-grid");
+        let y = |row: usize| g[1] + row as f32 * ROW + ROW / 2.0;
+        let x = |beat: f64| g[0] + (beat / 8.0) as f32 * g[2];
+
+        drag(&mut rt, [x(4.5), y(1)], [x(6.5), y(1)], mods(false, false), 0.1);
+        assert_eq!(read(&mut rt, pitches), [(1.0, 64), (2.0, 60)], "the note dragged in the second pass moves in the source");
+
+        click(&mut rt, [x(7.25), y(0)], mods(false, false), 1.0);
+        let notes = read(&mut rt, pitches);
+        assert!(notes.len() == 3 && notes.iter().any(|&(start, p)| p == 64 && (3.0..4.0).contains(&start)), "a note added in the second pass goes into the source: {notes:?}");
+        assert_eq!(read(&mut rt, |s| target(s).unwrap().1.midi_length()), Some(4.0));
     }
 
     #[test]

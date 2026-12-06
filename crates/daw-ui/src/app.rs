@@ -342,6 +342,8 @@ pub struct State {
     pub transient_dialog: bool,
     /// The dynamic split dialog is open.
     pub split_dialog: bool,
+    /// The item loop defaults dialog is open.
+    pub loop_defaults_dialog: bool,
     /// The item properties window, while open.
     pub item_props: Option<views::itemprops::ItemProps>,
     /// The routing window, open for a track or the master with `None`.
@@ -702,6 +704,7 @@ impl State {
             metronome_open: false,
             transient_dialog: false,
             split_dialog: false,
+            loop_defaults_dialog: false,
             item_props: None,
             io_window: None,
             about: None,

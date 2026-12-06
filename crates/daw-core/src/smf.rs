@@ -313,7 +313,10 @@ fn track_events(track: &crate::Track, map: &crate::TempoMap, ticks: &dyn Fn(f64)
         out.extend(track.note_names.iter().map(|n| (0, 3, meta(0x01, n.event_text().as_bytes()))));
     }
     for item in track.items.iter().filter(|i| !i.muted && track.plays(i)) {
-        let Some(notes) = item.notes() else { continue };
+        if item.notes().is_none() {
+            continue;
+        }
+        let notes = item.played_notes(map);
         let clock = item.note_clock(map);
         let inside = |secs: f64| secs >= item.position - 1e-9 && secs < item.end();
         for n in notes.iter().filter(|n| !n.muted) {
@@ -324,7 +327,8 @@ fn track_events(track: &crate::Track, map: &crate::TempoMap, ticks: &dyn Fn(f64)
             out.push((on, 6, vec![0x90 | ch, n.pitch & 0x7F, n.velocity.clamp(1, 127)]));
             out.push((off, 4, vec![0x80 | ch, n.pitch & 0x7F, 0]));
         }
-        let cc = item.cc();
+        let cc = item.played_cc(map);
+        let cc = cc.as_ref();
         for (k, c) in cc.iter().enumerate() {
             let Some(ch) = item.midi_channel.map(c.channel) else { continue };
             for (beat, value) in std::iter::once((c.beat, c.value)).chain(Cc::glide(cc, k)) {
@@ -334,7 +338,7 @@ fn track_events(track: &crate::Track, map: &crate::TempoMap, ticks: &dyn Fn(f64)
                 }
             }
         }
-        for e in item.text() {
+        for e in item.played_text(map).iter() {
             let secs = clock.secs(e.beat);
             if let Some(t) = ticks(secs).filter(|_| inside(secs)) {
                 out.push((t, 3, meta(e.kind.meta(), e.bytes())));
@@ -387,7 +391,8 @@ pub fn export(project: &crate::Project, opts: &Export) -> Result<Vec<u8>, String
 /// and text from its start, in its own beats, with the tempo and time signature where it
 /// starts (or its own, when it ignores the project's), named after its take.
 pub fn export_item(item: &crate::Item, project: &crate::Project) -> Result<Vec<u8>, String> {
-    let notes = item.notes().ok_or("the item isn't MIDI")?;
+    item.notes().ok_or("the item isn't MIDI")?;
+    let notes = item.played_notes(&project.tempo);
     let clock = item.note_clock(&project.tempo);
     let origin = clock.qn(item.position);
     let length = clock.qn(item.end()) - origin;
@@ -412,14 +417,15 @@ pub fn export_item(item: &crate::Item, project: &crate::Project) -> Result<Vec<u
         ev.push((on, 6, vec![0x90 | ch, n.pitch & 0x7F, n.velocity.clamp(1, 127)]));
         ev.push((off.max(on), 4, vec![0x80 | ch, n.pitch & 0x7F, 0]));
     }
-    let cc = item.cc();
+    let cc = item.played_cc(&project.tempo);
+    let cc = cc.as_ref();
     for (k, c) in cc.iter().enumerate() {
         let Some(ch) = item.midi_channel.map(c.channel) else { continue };
         for (beat, value) in std::iter::once((c.beat, c.value)).chain(Cc::glide(cc, k)).filter(|(b, _)| inside(*b)) {
             ev.push((tick(beat), 5, Cc::message_of(c.controller, value, ch).to_vec()));
         }
     }
-    for e in item.text().iter().filter(|e| inside(e.beat)) {
+    for e in item.played_text(&project.tempo).iter().filter(|e| inside(e.beat)) {
         ev.push((tick(e.beat), 3, meta(e.kind.meta(), e.bytes())));
     }
     Ok(file(vec![ev]))

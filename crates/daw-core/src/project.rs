@@ -593,6 +593,10 @@ pub fn is_image(path: &Path) -> bool {
 pub enum Source {
     Audio {
         path: PathBuf,
+        /// Plays only this stretch of the file, as REAPER's section source: looping repeats
+        /// just this, and the item's offset counts from its start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<Section>,
     },
     Midi {
         notes: Vec<Note>,
@@ -611,6 +615,10 @@ pub enum Source {
         /// project tempo": its beats then pass at this tempo wherever it's placed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tempo: Option<SourceTempo>,
+        /// How many beats long the source is, as REAPER's MIDI source length: a looped item
+        /// repeats it this often. 0 until set, when it reaches the item's end.
+        #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+        length: f64,
     },
     /// A still picture: it shows in the Video panel and renders, and makes no sound.
     Image {
@@ -722,11 +730,11 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new() }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new() }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
-        Self::named(path.into(), |path| Source::Audio { path })
+        Self::named(path.into(), |path| Source::Audio { path, section: None })
     }
 
     pub fn image(path: impl Into<PathBuf>) -> Self {
@@ -792,7 +800,8 @@ pub struct Item {
     /// Which MIDI channel its notes and controllers play on.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub midi_channel: MidiChannel,
-    /// Plays its audio source over again to the item's end, rather than stopping where it ends.
+    /// Plays its source over again to the item's end, rather than stopping where it ends: an
+    /// audio file (or its section), or a MIDI source every `length` beats.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub looped: bool,
     /// Which of its track's fixed lanes it sits in, when the track has them.
@@ -822,6 +831,45 @@ pub fn channel_key(path: &std::path::Path, [a, b]: [usize; 2]) -> PathBuf {
     PathBuf::from(format!("{}#ch-{a}-{b}", path.display()))
 }
 
+/// A stretch of an audio file an item plays in place of all of it, as REAPER's section source.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct Section {
+    /// Seconds into the file where it starts.
+    pub start: f64,
+    /// How many seconds of the file it lasts.
+    pub length: f64,
+    /// Seconds over which its end crossfades into what comes before its start, so it repeats
+    /// without a click.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub fade: f64,
+}
+
+impl Section {
+    /// The crossfade REAPER gives a new section, 10 ms.
+    pub const FADE: f64 = 0.01;
+}
+
+/// The media pool's name for `section` of `path`.
+pub fn section_key(path: &std::path::Path, s: Section) -> PathBuf {
+    PathBuf::from(format!("{}#sec-{}-{}-{}", path.display(), s.start, s.length, s.fade))
+}
+
+/// The name a media pool name takes a section of, and the section, if it's one.
+pub fn split_section_key(key: &std::path::Path) -> (Cow<'_, Path>, Option<Section>) {
+    let s = key.to_string_lossy();
+    if let Some((path, rest)) = s.rsplit_once("#sec-") {
+        let mut v = rest.splitn(3, '-').map(str::parse::<f64>);
+        if let (Some(Ok(start)), Some(Ok(length)), Some(Ok(fade))) = (v.next(), v.next(), v.next()) {
+            return (Cow::Owned(PathBuf::from(path)), Some(Section { start, length, fade }));
+        }
+    }
+    (Cow::Borrowed(key), None)
+}
+
+/// The most passes of a looped source worked out, and the most events they make.
+const MAX_PASSES: i64 = 4096;
+const MAX_PASS_EVENTS: usize = 1_000_000;
+
 /// The media pool's name for `path` read backwards from `end` seconds into it.
 pub fn reverse_key(path: &std::path::Path, end: f64) -> PathBuf {
     PathBuf::from(format!("{}#rev-{end}", path.display()))
@@ -841,6 +889,7 @@ pub fn split_reverse_key(key: &std::path::Path) -> (Cow<'_, Path>, Option<f64>) 
 /// The file a media pool name reads, and the channels it picks, if it picks them.
 pub fn split_channel_key(key: &std::path::Path) -> (PathBuf, Option<[usize; 2]>) {
     let key = split_reverse_key(key).0;
+    let key = split_section_key(&key).0.into_owned();
     let s = key.to_string_lossy();
     if let Some((path, rest)) = s.rsplit_once("#ch-")
         && let Some((a, b)) = rest.split_once('-')
@@ -995,6 +1044,10 @@ impl Item {
         let picked = match self.channels.picks() {
             Some(p) => Cow::Owned(channel_key(path, p)),
             None => Cow::Borrowed(path),
+        };
+        let picked = match self.section() {
+            Some(s) => Cow::Owned(section_key(&picked, s)),
+            None => picked,
         };
         Some(match self.reversed {
             Some(end) => Cow::Owned(reverse_key(&picked, end)),
@@ -1226,13 +1279,226 @@ impl Item {
         self.looped.then(|| self.take_secs(source_secs)).filter(|p| *p > 1e-6)
     }
 
+    /// How many beats long its MIDI source is, once that's been set.
+    pub fn midi_length(&self) -> Option<f64> {
+        match &self.take()?.source {
+            Source::Midi { length, .. } => (*length > 1e-9).then_some(*length),
+            _ => None,
+        }
+    }
+
+    /// Set how many beats long its playing take's MIDI source is.
+    pub fn set_midi_length(&mut self, beats: f64) {
+        if let Some(Source::Midi { length, .. }) = self.takes.get_mut(self.active_take).map(|t| &mut t.source) {
+            *length = beats.max(0.0);
+        }
+    }
+
+    /// How many beats long its MIDI source is: as set, or out to the item's end until then.
+    pub fn midi_extent<T: crate::Timing>(&self, tempo: &T) -> f64 {
+        self.midi_length().unwrap_or_else(|| self.note_clock(tempo).qn(self.end()).max(0.0))
+    }
+
+    /// The beats a pass of its MIDI lasts, when it loops its source.
+    pub fn midi_loop(&self) -> Option<f64> {
+        self.midi_length().filter(|_| self.looped)
+    }
+
+    /// Loop its source, or stop. A MIDI source without a length of its own takes the beats out
+    /// to the item's end, so drawing the item longer repeats what it has, as in REAPER.
+    pub fn set_looped<T: crate::Timing>(&mut self, on: bool, tempo: &T) {
+        self.looped = on;
+        self.settle_midi_length(tempo);
+    }
+
+    /// Give a looped MIDI source the length it plays at, if it hasn't one.
+    fn settle_midi_length<T: crate::Timing>(&mut self, tempo: &T) {
+        if self.looped && self.notes().is_some() && self.midi_length().is_none() {
+            let beats = self.midi_extent(tempo);
+            self.set_midi_length(beats);
+        }
+    }
+
+    /// Each pass of its MIDI heard in it, as how many beats it's moved along from its source's
+    /// start and how many it lasts: one pass, unmoved and endless, when it doesn't loop.
+    pub fn midi_passes<T: crate::Timing>(&self, tempo: &T) -> impl Iterator<Item = (f64, f64)> + use<T> {
+        let (ks, len) = match self.midi_loop() {
+            Some(len) => {
+                let clock = self.note_clock(tempo);
+                let (a, b) = (clock.qn(self.position), clock.qn(self.end()));
+                let first = (a / len + 1e-9).floor() as i64;
+                (first..((b / len - 1e-9).ceil() as i64).clamp(first + 1, first + MAX_PASSES), len)
+            }
+            None => (0..1, f64::INFINITY),
+        };
+        ks.map(move |k| if len.is_finite() { (k as f64 * len, len) } else { (0.0, len) })
+    }
+
+    /// `list` as it sounds: each pass of a looped MIDI source gets those of its events in the
+    /// source's length, moved along to it by `place`; otherwise it's as it is.
+    fn passes_of<'a, E: Clone, T: crate::Timing>(&self, tempo: &T, list: &'a [E], beat: impl Fn(&E) -> f64, place: impl Fn(&E, f64, f64) -> E) -> Cow<'a, [E]> {
+        if self.midi_loop().is_none() {
+            return Cow::Borrowed(list);
+        }
+        let mut out = Vec::new();
+        for (shift, len) in self.midi_passes(tempo).take(MAX_PASS_EVENTS / list.len().max(1)) {
+            out.extend(list.iter().filter(|e| (0.0..len).contains(&beat(e))).map(|e| place(e, shift, len)));
+        }
+        Cow::Owned(out)
+    }
+
+    /// Its notes as they sound: a looped source's in every pass, each ended where its pass
+    /// ends, as REAPER plays a looped MIDI item.
+    pub fn played_notes<T: crate::Timing>(&self, tempo: &T) -> Cow<'_, [Note]> {
+        self.passes_of(tempo, self.notes().unwrap_or(&[]), |n| n.start, |n, shift, len| Note { start: n.start + shift, length: n.length.min(len - n.start), ..*n })
+    }
+
+    /// Its controllers as they sound, every pass of a looped source.
+    pub fn played_cc<T: crate::Timing>(&self, tempo: &T) -> Cow<'_, [Cc]> {
+        self.passes_of(tempo, self.cc(), |c| c.beat, |c, shift, _| Cc { beat: c.beat + shift, ..*c })
+    }
+
+    /// Its text events as they sound, every pass of a looped source.
+    pub fn played_text<T: crate::Timing>(&self, tempo: &T) -> Cow<'_, [crate::miditext::TextEvent]> {
+        self.passes_of(tempo, self.text(), |e| e.beat, |e, shift, _| crate::miditext::TextEvent { beat: e.beat + shift, ..e.clone() })
+    }
+
+    /// Where on the timeline each repeat of its looped source starts inside it, where REAPER
+    /// draws a notch: every `source_secs` along an audio take, every pass of MIDI.
+    pub fn loop_points<T: crate::Timing>(&self, tempo: &T, source_secs: Option<f64>) -> Vec<f64> {
+        let inside = |t: &f64| *t > self.position + 1e-6 && *t < self.end() - 1e-6;
+        if self.notes().is_some() {
+            if self.midi_loop().is_none() {
+                return Vec::new();
+            }
+            let clock = self.note_clock(tempo);
+            return self.midi_passes(tempo).map(|(shift, _)| clock.secs(shift)).filter(inside).collect();
+        }
+        let Some(p) = source_secs.and_then(|s| self.loop_period(s)) else { return Vec::new() };
+        let start = self.position - self.offset;
+        let first = (self.offset / p).floor() as i64 + 1;
+        (first..first + MAX_PASSES).map(|k| start + k as f64 * p).take_while(|t| *t < self.end() - 1e-6).filter(inside).collect()
+    }
+
+    /// Where its source's content lies on the timeline when it doesn't loop: from the source's
+    /// start to its end, `source_secs` along the take for audio, or its MIDI's length.
+    pub fn source_span<T: crate::Timing>(&self, tempo: &T, source_secs: Option<f64>) -> Option<(f64, f64)> {
+        let start = self.position - self.offset;
+        if self.notes().is_some() {
+            return Some((start, self.note_clock(tempo).secs(self.midi_extent(tempo))));
+        }
+        source_secs.map(|s| (start, start + self.take_secs(s)))
+    }
+
+    /// Move its start to `at`, keeping its end, as REAPER's edge drag does: a looped source's
+    /// offset wraps back into its first pass, unlooped MIDI grows its source at the start to
+    /// reach it (a pooled one starts later instead), and unlooped audio is silent before its
+    /// source starts. `source_secs` is how long an audio source is.
+    pub fn trim_start<T: crate::Timing>(&mut self, at: f64, tempo: &T, source_secs: Option<f64>) {
+        self.settle_midi_length(tempo);
+        let before = self.note_clock(tempo);
+        let extent = self.notes().map(|_| self.midi_extent(tempo));
+        let end = self.end();
+        self.offset += at - self.position;
+        self.position = at;
+        self.length = (end - at).max(0.0);
+        if let Some(mut extent) = extent {
+            if let Some(len) = self.midi_loop() {
+                let clock = self.note_clock(tempo);
+                let passes = (clock.qn(self.position) / len + 1e-9).floor();
+                if passes != 0.0 {
+                    self.offset = self.position - clock.secs(passes * len);
+                }
+                return;
+            }
+            if self.offset < 0.0 && self.pool().is_none() {
+                let grow = -before.qn(at);
+                self.shift_midi(grow);
+                self.offset = 0.0;
+                extent += grow;
+            }
+            let reach = self.note_clock(tempo).qn(self.end());
+            self.set_midi_length(extent.max(reach));
+        } else if let Some(p) = source_secs.and_then(|s| self.loop_period(s)) {
+            self.offset = self.offset.rem_euclid(p);
+        }
+    }
+
+    /// Move its end to `at`, as REAPER's edge drag does: unlooped MIDI grows its source to
+    /// reach it, and never shrinks it.
+    pub fn trim_end<T: crate::Timing>(&mut self, at: f64, tempo: &T) {
+        self.settle_midi_length(tempo);
+        let extent = self.notes().map(|_| self.midi_extent(tempo));
+        self.length = (at - self.position).max(0.0);
+        if let Some(extent) = extent.filter(|_| !self.looped) {
+            let reach = self.note_clock(tempo).qn(self.end());
+            self.set_midi_length(extent.max(reach));
+        }
+    }
+
+    /// Stretch it so the same stretch of its source fills it to `at`, from its start (or from
+    /// its end, with `start`), by changing its rate: REAPER's stretch item edge drag.
+    pub fn stretch_to(&mut self, start: bool, at: f64) {
+        let end = self.end();
+        let span = if start { end - at } else { at - self.position };
+        if span <= 1e-6 || self.length <= 1e-9 || self.audio_path().is_none() {
+            return;
+        }
+        self.set_rate(self.rate * self.length / span);
+        if start {
+            self.position = end - self.length;
+        }
+    }
+
+    /// Move its playing take's MIDI events `beats` later in their source.
+    fn shift_midi(&mut self, beats: f64) {
+        if let Some(Source::Midi { notes, cc, text, .. }) = self.takes.get_mut(self.active_take).map(|t| &mut t.source) {
+            notes.iter_mut().for_each(|n| n.start += beats);
+            cc.iter_mut().for_each(|c| c.beat += beats);
+            text.iter_mut().for_each(|e| e.beat += beats);
+        }
+    }
+
     pub fn take(&self) -> Option<&Take> {
         self.takes.get(self.active_take)
     }
 
+    /// The stretch of its audio file its playing take plays, when it plays only a section.
+    pub fn section(&self) -> Option<Section> {
+        match &self.take()?.source {
+            Source::Audio { section, .. } => *section,
+            _ => None,
+        }
+    }
+
+    /// Play only `to` of its playing take's audio file, or all of it.
+    pub fn set_section(&mut self, to: Option<Section>) {
+        if let Some(Source::Audio { section, .. }) = self.takes.get_mut(self.active_take).map(|t| &mut t.source) {
+            *section = to.filter(|s| s.length > 1e-9).map(|s| Section { start: s.start.max(0.0), fade: s.fade.clamp(0.0, s.length), ..s });
+        }
+    }
+
+    /// REAPER's "Loop section of audio item source": what it plays of its audio, `source_secs`
+    /// long, becomes a section with REAPER's 10 ms crossfade, which its offset then starts at
+    /// the beginning of. A stretched or reversed item is left as it is.
+    pub fn loop_section(&mut self, source_secs: f64) -> bool {
+        if self.audio_path().is_none() || self.warp().is_some() || self.reversed.is_some() {
+            return false;
+        }
+        let base = self.section().map_or(0.0, |s| s.start);
+        let start = self.offset.clamp(0.0, source_secs);
+        let length = self.length.min(source_secs - start);
+        if length <= 1e-6 {
+            return false;
+        }
+        self.set_section(Some(Section { start: base + start, length, fade: Section::FADE.min(length) }));
+        self.offset = 0.0;
+        true
+    }
+
     pub fn audio_path(&self) -> Option<&std::path::Path> {
         match &self.take()?.source {
-            Source::Audio { path } => Some(path),
+            Source::Audio { path, .. } => Some(path),
             _ => None,
         }
     }
@@ -2625,5 +2891,130 @@ impl<'a> Routing<'a> {
         }
         order.extend((0..n).filter(|&i| !placed[i]));
         order
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+    use crate::Tempo;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    fn note(start: f64, length: f64) -> Note {
+        Note { start, length, pitch: 60, velocity: 100, id: 0, muted: false, channel: 0 }
+    }
+
+    /// A two second file at one second, as dragged in REAPER 7.86.
+    fn wav(looped: bool) -> Item {
+        Item { looped, ..Item::audio("a.wav", 1.0, 2.0) }
+    }
+
+    /// A MIDI item from one to three seconds at 120 bpm, its source four beats long.
+    fn clip(looped: bool) -> Item {
+        let mut item = Item::midi(1.0, 2.0, vec![note(0.0, 1.0), note(3.5, 2.0)]);
+        item.set_looped(looped, &Tempo::default());
+        item.set_midi_length(4.0);
+        item
+    }
+
+    #[test]
+    fn looped_audio_repeats_past_either_edge_its_offset_wrapping() {
+        let t = Tempo::default();
+        let mut i = wav(true);
+        i.trim_end(6.0, &t);
+        assert!(close(i.length, 5.0));
+        assert_eq!(i.loop_points(&t, Some(2.0)), vec![3.0, 5.0]);
+        i.trim_start(0.28, &t, Some(2.0));
+        assert!(close(i.position, 0.28) && close(i.offset, 1.28) && close(i.end(), 6.0), "REAPER wraps the offset to 1.28: {i:?}");
+        assert!(close(i.loop_points(&t, Some(2.0))[0], 1.0));
+    }
+
+    #[test]
+    fn unlooped_audio_grows_with_silence_at_either_edge() {
+        let t = Tempo::default();
+        let mut i = wav(false);
+        i.trim_end(6.0, &t);
+        i.trim_start(0.28, &t, Some(2.0));
+        assert!(close(i.length, 5.72) && close(i.offset, -0.72), "REAPER leaves a negative offset: {i:?}");
+        assert!(i.loop_points(&t, Some(2.0)).is_empty());
+        assert_eq!(i.source_span(&t, Some(2.0)), Some((1.0, 3.0)));
+    }
+
+    #[test]
+    fn looped_midi_keeps_its_source_and_repeats_it() {
+        let t = Tempo::default();
+        let mut i = clip(true);
+        i.trim_end(6.0, &t);
+        assert_eq!(i.midi_length(), Some(4.0));
+        assert_eq!(i.loop_points(&t, None), vec![3.0, 5.0]);
+        let played = i.played_notes(&t);
+        let starts: Vec<(f64, f64)> = played.iter().map(|n| (n.start, n.length)).collect();
+        assert_eq!(starts, vec![(0.0, 1.0), (3.5, 0.5), (4.0, 1.0), (7.5, 0.5), (8.0, 1.0), (11.5, 0.5)], "each pass's notes end where it does");
+        i.trim_start(0.38, &t, None);
+        assert!(close(i.offset, 1.38) && i.midi_length() == Some(4.0), "REAPER wraps the offset to 1.38: {i:?}");
+        assert!(close(i.loop_points(&t, None)[0], 1.0));
+    }
+
+    #[test]
+    fn unlooped_midi_grows_its_source_to_either_edge_and_never_shrinks_it() {
+        let t = Tempo::default();
+        let mut i = clip(false);
+        i.trim_end(6.02, &t);
+        assert!(close(i.midi_length().unwrap(), 10.04), "REAPER grows the source to 10.04 beats");
+        i.trim_end(2.0, &t);
+        assert!(close(i.midi_length().unwrap(), 10.04));
+        let mut i = clip(false);
+        i.trim_start(0.38, &t, None);
+        assert!(close(i.offset, 0.0) && close(i.midi_length().unwrap(), 5.24), "REAPER grows the source at its start to 5.24 beats: {i:?}");
+        let clock = i.note_clock(&t);
+        assert!(close(clock.secs(i.notes().unwrap()[0].start), 1.0), "the notes keep their places");
+        assert!(i.loop_points(&t, None).is_empty());
+    }
+
+    #[test]
+    fn a_pooled_midi_item_starts_later_in_its_source_rather_than_moving_its_notes() {
+        let t = Tempo::default();
+        let mut i = clip(false);
+        if let Source::Midi { pool, .. } = &mut i.takes[0].source {
+            *pool = Some(7);
+        }
+        i.trim_start(0.5, &t, None);
+        assert!(close(i.offset, -0.5) && i.notes().unwrap()[0].start == 0.0);
+    }
+
+    #[test]
+    fn a_new_midi_source_takes_the_items_length_when_it_starts_looping() {
+        let t = Tempo::default();
+        let mut i = Item::midi(1.0, 2.0, vec![note(0.0, 1.0)]);
+        assert_eq!(i.midi_length(), None);
+        i.set_looped(true, &t);
+        assert_eq!(i.midi_length(), Some(4.0));
+        i.trim_end(5.0, &t);
+        assert_eq!(i.played_notes(&t).len(), 2);
+    }
+
+    #[test]
+    fn looping_a_section_starts_it_at_the_offset_with_reapers_crossfade() {
+        let t = Tempo::default();
+        let mut i = Item { offset: 0.5, length: 1.0, ..wav(false) };
+        assert!(i.loop_section(2.0));
+        assert_eq!(i.section(), Some(Section { start: 0.5, length: 1.0, fade: Section::FADE }));
+        assert_eq!(i.offset, 0.0);
+        assert_eq!(i.source_key().unwrap(), Path::new("a.wav#sec-0.5-1-0.01"));
+        i.looped = true;
+        i.trim_end(4.0, &t);
+        assert_eq!(i.loop_points(&t, Some(1.0)), vec![2.0, 3.0]);
+    }
+
+    #[test]
+    fn stretching_an_edge_changes_the_rate_to_fit() {
+        let mut i = wav(false);
+        i.stretch_to(false, 5.0);
+        assert!(close(i.length, 4.0) && close(i.rate, 0.5));
+        i.stretch_to(true, 3.0);
+        assert!(close(i.position, 3.0) && close(i.end(), 5.0) && close(i.rate, 1.0));
     }
 }

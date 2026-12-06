@@ -34,6 +34,7 @@ pub mod itemprops;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;
+pub mod loopdefaults;
 pub mod transients;
 pub mod midiextras;
 pub mod midiimport;
@@ -210,6 +211,7 @@ impl State {
     pub fn dialog_open(&self) -> bool {
         self.metronome_open
             || self.transient_dialog
+            || self.loop_defaults_dialog
             || self.split_dialog
             || self.item_props.is_some()
             || self.io_window.is_some()
@@ -383,6 +385,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if s.split_dialog {
         root = root.child(transients::split_view(s));
+    }
+    if s.loop_defaults_dialog {
+        root = root.child(loopdefaults::view(s));
     }
     if let Some(p) = &s.item_props {
         root = root.child(itemprops::view(s, p));

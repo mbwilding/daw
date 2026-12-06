@@ -134,6 +134,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
     let track = s.selected.and_then(|id| s.project.track(id));
     let has = track.is_some();
     let audio_item = s.item.and_then(|r| s.item(r)).is_some_and(|i| i.audio_path().is_some());
+    let loopable = s.item.and_then(|r| s.item(r)).is_some_and(|i| i.audio_path().is_some() || i.notes().is_some() || i.click_source().is_some());
     let on_lanes = s.item.is_some_and(|r| s.project.track(r.track).is_some_and(|t| t.fixed_lanes.is_some()));
     match name {
         "File" => PopupMenu::new()
@@ -195,7 +196,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .submenu_enabled("Item pitch", pitch_menu(), audio_item)
             .separator()
             .submenu_enabled("Take envelopes", take_envelopes_menu(s.item.and_then(|r| s.item(r))), audio_item)
-            .item(item("item-loop", "Loop item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
+            .item(item("item-loop", "Loop item source").enabled(loopable).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
+            .item(item("item-loop-section", "Loop section of audio item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.section().is_some())))
             .item(item("item-reverse", "Reverse item").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.reversed.is_some())))
             .item(item("item-lock", "Lock item").enabled(s.item.is_some()).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.locked)))
             .item(item("item-take-fx", "Take FX…").enabled(s.item.is_some()))
@@ -346,6 +348,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .submenu("Timebase for regions", anchor_menu(s, "region", s.project.region_timebase))
             .item(item("follow-tempo", "Edit cursor follows the tempo").checked(s.project.follows_tempo()))
             .item(item("auto-crossfade", "Crossfade overlapping items").checked(s.project.auto_crossfade))
+            .item(item("loop-defaults", "Item loop defaults…"))
+            .item(item("limit-edges", "Limit item edge edits to source media for unlooped items").checked(s.settings.limit_edges))
             .submenu("Ripple editing", ripple_menu(s))
             .submenu(
                 "Project sample rate",
@@ -523,6 +527,12 @@ pub enum Cmd {
     Stretch(String),
     /// REAPER's transient detection settings.
     TransientSettings,
+    /// REAPER's item loop defaults: which new items loop their source.
+    LoopDefaults,
+    /// Stop unlooped items' edges at their source's start and end, or let them pass.
+    LimitEdges,
+    /// REAPER's "Loop section of audio item source" for the selected items.
+    ItemLoopSection,
     /// The dynamic split dialog.
     DynamicSplit,
     /// Move the edit cursor to the next transient in the items, or with false the one before.
@@ -869,6 +879,9 @@ impl Cmd {
             w if w.starts_with("stretch-") => Cmd::Stretch(w[8..].to_string()),
             "metronome-settings" => Cmd::MetronomeSettings,
             "transient-settings" => Cmd::TransientSettings,
+            "loop-defaults" => Cmd::LoopDefaults,
+            "limit-edges" => Cmd::LimitEdges,
+            "item-loop-section" => Cmd::ItemLoopSection,
             "dynamic-split" => Cmd::DynamicSplit,
             "transient-next" => Cmd::TabTransient(true),
             "transient-prev" => Cmd::TabTransient(false),
@@ -1296,6 +1309,12 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.split_dialog = false;
             s.transient_dialog = true;
         }
+        Cmd::LoopDefaults => s.loop_defaults_dialog = true,
+        Cmd::LimitEdges => {
+            s.settings.limit_edges = !s.settings.limit_edges;
+            s.save_settings();
+        }
+        Cmd::ItemLoopSection => s.loop_item_sections(),
         Cmd::DynamicSplit => {
             s.transient_dialog = false;
             s.split_dialog = true;

@@ -103,7 +103,7 @@ impl Walk<'_> {
 /// (2 to 16, reused once free), its expression as that channel's pitch bend, pressure and
 /// CC 74, set before the note starts and sent along it.
 fn mpe(item: &daw_core::Item, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
-    let (Some(notes), expr) = (item.notes(), item.expression()) else { return };
+    let (notes, expr) = (item.played_notes(tempo), item.expression());
     let mut curves: HashMap<_, [Option<&daw_core::expression::NoteExpression>; 3]> = HashMap::new();
     for e in expr {
         curves.entry(e.note).or_default()[e.kind as usize].get_or_insert(e);
@@ -142,11 +142,13 @@ fn mpe(item: &daw_core::Item, tempo: &daw_core::TempoMap, frames: &dyn Fn(f64) -
     }
 }
 
-/// How finely a shaped controller is sent between its points, in beats.
 /// An item's controllers on the channels it plays, each glide between points that aren't
-/// square sent as the value changes along its shape, as REAPER plays CC shapes.
-fn controllers<T: daw_core::Timing>(item: &daw_core::Item, clock: &daw_core::project::NoteClock<T>, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
-    let cc = item.cc();
+/// square sent as the value changes along its shape, as REAPER plays CC shapes. A looped
+/// source's play every pass.
+fn controllers<T: daw_core::Timing>(item: &daw_core::Item, tempo: &T, frames: &dyn Fn(f64) -> i64, midi: &mut Vec<MidiEvent>) {
+    let clock = item.note_clock(tempo);
+    let cc = item.played_cc(tempo);
+    let cc = cc.as_ref();
     let (from, to) = (item.position - 1e-9, item.end());
     for (k, c) in cc.iter().enumerate() {
         let Some(ch) = item.midi_channel.map(c.channel) else { continue };
@@ -1418,7 +1420,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let i = h.item.as_ref();
                     let clip = clips(&i.source_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = h.fades;
-                    let (start, offset) = (frames(i.position), frames(i.offset).max(0));
+                    let (start, offset) = (frames(i.position), frames(i.offset));
                     let warp = i.warp();
                     let period = i.looped.then(|| warp.as_ref().map_or(clip.frames() as f64, |w| w.pos_at(clip.secs()) * sample_rate));
                     let live = crate::stretch::Live::new(i.id, warp, sample_rate, period, (start, offset), &clip);
@@ -1432,12 +1434,15 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
             let plays = t.fx.iter().any(|s| !s.bypass && s.plays_notes());
             if plays || t.midi_out.is_some() || has_plugins || sends_midi {
                 for i in heard.iter().map(|h| h.item.as_ref()) {
-                    let Some(notes) = i.notes() else { continue };
+                    if i.notes().is_none() {
+                        continue;
+                    }
                     if !i.expression().is_empty() {
                         mpe(i, &tempo, &frames, &mut midi);
                     }
                     let clock = i.note_clock(&tempo);
-                    for n in notes.iter().filter(|n| !n.muted && i.expression().is_empty()) {
+                    let notes = if i.expression().is_empty() { i.played_notes(&tempo) } else { std::borrow::Cow::Borrowed(&[][..]) };
+                    for n in notes.iter().filter(|n| !n.muted) {
                         let Some(ch) = i.midi_channel.map(n.channel) else { continue };
                         let start = clock.secs(n.start).max(i.position);
                         let end = clock.secs(n.start + n.length).min(i.end());
@@ -1447,7 +1452,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                         midi.push(MidiEvent::note_on(frames(start), ch, n.pitch, n.velocity.max(1)));
                         midi.push(MidiEvent::note_on(frames(end), ch, n.pitch, 0));
                     }
-                    controllers(i, &clock, &frames, &mut midi);
+                    controllers(i, &tempo, &frames, &mut midi);
                 }
                 midi.sort_by_key(MidiEvent::order);
             }
@@ -1722,5 +1727,34 @@ mod tests {
         let on = midi.iter().position(|e| e.message[0] == 0x90 | ch).unwrap();
         let first = midi.iter().position(|e| e.message[0] == 0xE0 | ch).unwrap();
         assert!(first < on, "the starting bend is set before the note sounds");
+    }
+
+    #[test]
+    fn a_looped_midi_item_plays_its_source_again_each_pass_ending_its_notes_at_each_pass() {
+        use daw_core::{Item, Note, Source};
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.midi_out = Some(daw_core::MidiOut { port: "out".into(), channel: 0 });
+        let n = |start, length, pitch| Note { start, length, pitch, velocity: 100, id: 0, muted: false, channel: 0 };
+        let mut item = Item::midi(0.0, 6.0, vec![n(0.0, 1.0, 60), n(3.5, 2.0, 64)]);
+        item.looped = true;
+        item.set_midi_length(4.0);
+        if let Source::Midi { pool, .. } = &mut item.takes[0].source {
+            *pool = Some(1);
+        }
+        let copy = Item { position: 8.0, length: 3.0, ..item.clone() };
+        t.items.extend([item, copy]);
+        p.tracks.push(t);
+        let g = compile(&p, 48_000.0, 1, &|_| None, &mut |_, _, _| None);
+        let at = |secs: f64| (secs * 48_000.0).round() as i64;
+        let on = |pitch: u8| g.nodes[0].midi.iter().filter(|e| e.message[0] == 0x90 && e.message[1] == pitch && e.message[2] > 0).map(|e| e.frame).collect::<Vec<_>>();
+        let off = |pitch: u8| g.nodes[0].midi.iter().filter(|e| e.message[1] == pitch && (e.message[0] == 0x80 || (e.message[0] == 0x90 && e.message[2] == 0))).map(|e| e.frame).collect::<Vec<_>>();
+        assert_eq!(on(60), [0.0, 2.0, 4.0, 8.0, 10.0].map(at), "every pass of both pooled items");
+        assert_eq!(on(64), [1.75, 3.75, 5.75, 9.75].map(at));
+        assert_eq!(off(64), [2.0, 4.0, 6.0, 10.0].map(at), "a note past its pass's end stops there");
+        let midi = &g.nodes[0].midi;
+        let k = midi.iter().position(|e| e.frame == at(2.0) && e.message[1] == 64).unwrap();
+        let next = midi.iter().position(|e| e.frame == at(2.0) && e.message[0] == 0x90 && e.message[1] == 60).unwrap();
+        assert!(k < next, "the last pass's note off comes before the next pass starts");
     }
 }
