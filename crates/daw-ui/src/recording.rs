@@ -177,7 +177,7 @@ impl State {
         }
         self.playing = false;
         self.cursor = cursor;
-        self.lives.place_playhead(&self.project, cursor, self.bars);
+        self.lives.place_playhead(&self.project, self.clock_shown(), cursor, self.bars);
     }
 
     pub fn record_poll(&mut self) -> bool {

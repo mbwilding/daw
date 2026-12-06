@@ -148,7 +148,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("render", "Render…").enabled(s.project.end() > 0.0))
             .item(item("render-queue", &format!("Render queue ({})", s.render_queue.len())).enabled(!s.render_queue.is_empty() && !s.render_queue_running))
             .item(item("render-queue-clear", "Clear the render queue").enabled(!s.render_queue.is_empty()))
-            .item(item("render-matrix", "Region render matrix…").enabled(!s.project.regions.is_empty()))
+            .item(item("render-matrix", "Region render matrix…").enabled(!s.project.regions.is_empty() || s.project.end() > 0.0))
             .separator()
             .item(item("midi-export", "Export project MIDI…").enabled(s.project.tracks.iter().any(|t| t.items.iter().any(|i| i.notes().is_some()))))
             .separator()
@@ -217,6 +217,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("toggle-master-track", "Master track").checked(s.settings.show_master))
             .submenu("Master automation", master_automation(s))
             .submenu("MIDI editor note rows", rows_menu(s))
+            .submenu("Transport time display", clock_menu(s))
             .item(item("fx-full", "Full screen effect editor").checked(s.fx_full))
             .item(item("reset-peaks", "Reset meter peaks"))
             .item(item("limiter-compact", "Compact limiter editor").checked(s.limiter_compact))
@@ -347,6 +348,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     &s.project.sample_rate.map_or("project-rate-device".to_string(), |r| format!("project-rate-{r}")),
                 ),
             )
+            .submenu("Project frame rate", frame_rate_menu(s))
             .submenu("Default pan law", PopupMenu::picker(daw_core::strip::PanLaw::ALL.map(|l| (format!("default-pan-law-{}", format!("{l:?}").to_lowercase()), l.label().to_string())), &format!("default-pan-law-{}", format!("{:?}", s.project.pan_law).to_lowercase())))
             .item(item("master-io", "Master output levels…"))
             .item(item("file-type", "Open .daw files with this app").checked(!s.settings.leave_daw_files && crate::filetype::registered()))
@@ -420,6 +422,28 @@ fn midi_out_menu(track: Option<&daw_core::Track>) -> PopupMenu {
     let channel = current.map_or(0, |o| o.channel);
     let channels = PopupMenu::picker((0..16u8).map(|c| (format!("ch:{c}"), format!("Channel {}", c + 1))), &format!("ch:{channel}"));
     PopupMenu::picker(options, &selected).separator().submenu_enabled("Channel", channels, current.is_some())
+}
+
+/// The project frame rates REAPER offers, with the project's own when it's another.
+fn frame_rate_menu(s: &State) -> PopupMenu {
+    let now = s.project.frame_rate;
+    let extra = (!daw_core::timecode::RATES.contains(&now)).then_some(now);
+    PopupMenu::picker(daw_core::timecode::RATES.into_iter().chain(extra).map(|r| (format!("frame-rate-{}", r.key()), r.label())), &format!("frame-rate-{}", now.key()))
+}
+
+/// The units the transport's second clock can show, as REAPER's time units.
+pub fn clock_menu(s: &State) -> PopupMenu {
+    let rate = s.project.frame_rate.label();
+    PopupMenu::picker(
+        daw_core::timecode::TimeUnit::ALL.map(|u| {
+            let label = match u {
+                daw_core::timecode::TimeUnit::Hmsf | daw_core::timecode::TimeUnit::Frames => format!("{} ({rate} fps)", u.label()),
+                _ => u.label().to_string(),
+            };
+            (format!("clock-{}", u.key()), label)
+        }),
+        &format!("clock-{}", s.settings.clock.key()),
+    )
 }
 
 /// Sample rates a project can ask for.
@@ -638,6 +662,10 @@ pub enum Cmd {
     Spacer(crate::spacers::Spacers),
     /// The rate the project renders at, or the audio device's.
     ProjectRate(Option<u32>),
+    /// The project's video frame rate, for timecode and frame counts.
+    FrameRate(daw_core::FrameRate),
+    /// What the transport's second clock shows.
+    ClockUnit(daw_core::timecode::TimeUnit),
     Explode,
     RenameItem,
     /// Open the selected item's properties.
@@ -929,6 +957,8 @@ impl Cmd {
             "playrate-lane" => Cmd::PlayRateLane,
             r if r.starts_with("spacer") => Cmd::Spacer(crate::spacers::Spacers::parse(r)?),
             "project-rate-device" => Cmd::ProjectRate(None),
+            f if f.starts_with("frame-rate-") => Cmd::FrameRate(daw_core::FrameRate::parse(&f[11..])?),
+            c if c.starts_with("clock-") => Cmd::ClockUnit(daw_core::timecode::TimeUnit::parse(&c[6..])?),
             r if r.starts_with("project-rate-") => Cmd::ProjectRate(Some(r[13..].parse().ok().filter(|r| PROJECT_RATES.contains(r))?)),
             "explode" => Cmd::Explode,
             "item-rename" => Cmd::RenameItem,
@@ -1425,6 +1455,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::PlayRateLane => s.toggle_rate_lane(),
         Cmd::Spacer(what) => s.spacers(what),
         Cmd::ProjectRate(rate) => s.edit("Project sample rate", Edit::ProjectRate { rate }),
+        Cmd::FrameRate(rate) => {
+            s.edit("Project frame rate", Edit::FrameRate { rate });
+            s.lives.place_playhead(&s.project, s.clock_shown(), s.cursor, s.bars);
+        }
+        Cmd::ClockUnit(unit) => s.set_clock_unit(unit),
         Cmd::ItemLane(by) => {
             if let Some(r) = s.item {
                 s.move_item_lane(r, by);
@@ -1876,6 +1911,23 @@ mod tests {
         assert!(all(&s).iter().any(|(_, i)| i.id() == "macro:Custom action 1"), "it's in the menus, so the action list and MCP have it");
         run(&mut s, Cmd::parse("macro-remove:Custom action 1").unwrap());
         assert!(s.settings.macros.is_empty());
+    }
+
+    #[test]
+    fn the_frame_rate_is_a_project_setting_the_time_display_follows() {
+        let mut s = State::new();
+        s.seek(61.5);
+        run(&mut s, Cmd::parse("clock-hmsf").unwrap());
+        assert_eq!(&*s.lives.clock.get(), "00:01:01:15", "30 fps until the project says otherwise");
+        run(&mut s, Cmd::parse("frame-rate-29.97df").unwrap());
+        assert_eq!(s.project.frame_rate, daw_core::FrameRate { base: 30, pulldown: daw_core::Pulldown::Drop });
+        assert_eq!(&*s.lives.clock.get(), "0:01:01:15");
+        run(&mut s, Cmd::parse("clock-frames").unwrap());
+        assert_eq!(&*s.lives.clock.get(), "1843");
+        s.undo();
+        assert_eq!(s.project.frame_rate, daw_core::FrameRate::default(), "one undo step");
+        run(&mut s, Cmd::ClockUnit(daw_core::timecode::TimeUnit::MinSec));
+        assert_eq!(&*s.lives.clock.get(), "01:01.500");
     }
 
     #[test]

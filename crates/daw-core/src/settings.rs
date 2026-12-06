@@ -150,6 +150,9 @@ pub struct Settings {
     /// Which of a following track's items a media edit on its lead reaches.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub media_match: crate::group::MediaMatch,
+    /// What the transport's second clock shows under the bars and beats.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub clock: crate::timecode::TimeUnit,
 }
 
 /// How much blur and glow the window draws.

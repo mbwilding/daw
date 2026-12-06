@@ -4,7 +4,7 @@ use crate::app::State;
 use crate::kit::{self, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::fx::Shaping;
-use daw_core::project::RenderTarget;
+use daw_core::project::{RenderRow, RenderTarget};
 use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, RenderSpeed, Resample, Secondary, StemSound, WILDCARDS};
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
@@ -44,6 +44,13 @@ impl Source {
     fn stems(self) -> bool {
         matches!(self, Source::MasterAndStems | Source::Stems)
     }
+}
+
+/// A row of the region render matrix: the entire project's, or a region's by its index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatrixRow {
+    Whole,
+    Region(usize),
 }
 
 pub struct RenderDialog {
@@ -99,8 +106,8 @@ impl State {
 
     /// Open the render dialog on the region render matrix.
     pub fn open_render_matrix(&mut self, tx: &mut Tx) {
-        if self.project.regions.is_empty() {
-            self.notice = Some("Add a region first: the matrix picks what renders for each region".into());
+        if self.project.regions.is_empty() && self.project.end() <= 0.0 {
+            self.notice = Some("Add something to render first: the matrix picks what renders for the whole project and each region".into());
             return;
         }
         self.open_render_dialog(tx);
@@ -109,33 +116,45 @@ impl State {
         }
     }
 
-    /// Tick or untick what the region render matrix renders for region `k`.
-    pub fn toggle_region_render(&mut self, k: usize, target: RenderTarget) {
-        let mut regions = self.project.regions.clone();
-        let Some(r) = regions.get_mut(k) else { return };
-        match r.render.iter().position(|t| *t == target) {
-            Some(i) => {
-                r.render.remove(i);
+    /// Change a row of the region render matrix with `change`, as one undo step named `what`.
+    fn change_matrix(&mut self, row: MatrixRow, what: &str, change: impl FnOnce(&mut RenderRow)) {
+        match row {
+            MatrixRow::Whole => {
+                let mut whole = self.project.whole_matrix.clone();
+                change(&mut whole);
+                self.edit(what, daw_core::Edit::WholeMatrix { row: whole });
             }
-            None => {
-                r.render.push(target);
-                r.render.sort();
+            MatrixRow::Region(k) => {
+                let mut regions = self.project.regions.clone();
+                let Some(r) = regions.get_mut(k) else { return };
+                change(&mut r.matrix);
+                self.edit(what, daw_core::Edit::SetRegions { regions });
             }
         }
-        self.edit("Region render matrix", daw_core::Edit::SetRegions { regions });
     }
 
-    /// Force the channels region `k`'s file of `target` is rendered with (`None` for the
+    /// Tick or untick what a row of the region render matrix renders.
+    pub fn toggle_matrix(&mut self, row: MatrixRow, target: RenderTarget) {
+        self.change_matrix(row, "Region render matrix", |r| r.toggle(target));
+    }
+
+    /// Force the channels a matrix row's file of `target` is rendered with (`None` for the
     /// render's own), ticking it.
-    pub fn set_region_render_channels(&mut self, k: usize, target: RenderTarget, channels: Option<u16>) {
-        let mut regions = self.project.regions.clone();
-        let Some(r) = regions.get_mut(k) else { return };
-        if !r.render.contains(&target) {
-            r.render.push(target);
-            r.render.sort();
+    pub fn set_matrix_channels(&mut self, row: MatrixRow, target: RenderTarget, channels: Option<u16>) {
+        self.change_matrix(row, "Region render channels", |r| {
+            if !r.render.contains(&target) {
+                r.toggle(target);
+            }
+            r.set_channels(target, channels);
+        });
+    }
+
+    /// A row of the region render matrix.
+    pub fn matrix_row(&self, row: MatrixRow) -> Option<&RenderRow> {
+        match row {
+            MatrixRow::Whole => Some(&self.project.whole_matrix),
+            MatrixRow::Region(k) => self.project.regions.get(k).map(|r| &r.matrix),
         }
-        r.set_channels(target, channels);
-        self.edit("Region render channels", daw_core::Edit::SetRegions { regions });
     }
 
     /// The settings the dialog shows, with its stems turned into tracks.
@@ -498,45 +517,54 @@ fn pad_picker(key: &str, v: f64, pick: fn(&mut RenderDialog, &str)) -> El {
     picker(key, &secs(v), v.to_string(), |_, _| PADS.iter().map(|&v| (v.to_string(), secs(v))).collect(), pick)
 }
 
-/// The region render matrix: a row for each region, a column for the master mix and each
-/// track, and a tick where the region renders it.
+/// The region render matrix: the entire project's row then one for each region, a column for
+/// the master mix and each track, and a tick where the row renders it.
 fn matrix(s: &State) -> El {
     let p = &s.project;
     const NAME_W: f32 = 140.0;
     const COL: f32 = 64.0;
     let columns: Vec<(RenderTarget, String, rune_ui::Color)> = std::iter::once((RenderTarget::Master, "Master".to_string(), CYAN())).chain(p.tracks.iter().map(|t| (RenderTarget::Track(t.id), t.name.clone(), rgb(t.color)))).collect();
     let head = row().gap(2.0).child(el().w(NAME_W)).children(columns.iter().map(|(_, name, color)| col().w(COL).gap(3.0).items_center().child(text(name.clone()).font(SMALL).color(DIM()).w(COL - 4.0).truncate().align(rune_ui::Align::Center)).child(el().size(COL - 24.0, 3.0).radius(1.5).fill(*color))));
-    let rows = p.regions.iter().enumerate().map(|(k, r)| {
-        let name = if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { format!("{}. {}", k + 1, r.name) };
+    let line = |which: MatrixRow, r: &RenderRow, name: String, of: &str| {
+        let slug = match which {
+            MatrixRow::Whole => "whole".to_string(),
+            MatrixRow::Region(k) => k.to_string(),
+        };
         row().gap(2.0).center_y().child(text(name).font(BODY).color(TEXT()).w(NAME_W).truncate()).children(columns.iter().map(|&(target, ref tname, color)| {
             let on = r.render.contains(&target);
             let key = match target {
-                RenderTarget::Master => format!("render-matrix-{k}-master"),
-                RenderTarget::Track(id) => format!("render-matrix-{k}-{}", id.0),
+                RenderTarget::Master => format!("render-matrix-{slug}-master"),
+                RenderTarget::Track(id) => format!("render-matrix-{slug}-{}", id.0),
             };
             let forced = r.channels(target);
-            let cell = row().key(key).size(26.0, 22.0).radius(6.0).center().role("switch").checked(on).label(format!("Render {tname} for {}", r.name)).help("Right click to force its channels");
+            let cell = row().key(key).size(26.0, 22.0).radius(6.0).center().role("switch").checked(on).label(format!("Render {tname} for {of}")).help("Right click to force its channels");
             let cell = if on { cell.fill(color.alpha(0.85)).border(1.0, color).hover_fill(color) } else { cell.fill(fg(0.03)).border(1.0, fg(0.08)).hover_fill(fg(0.1)) };
             let cell = cell.children(forced.filter(|_| on).map(|n| text(n.to_string()).font(SMALL).color(TEXT())));
-            let cell = cell.on_press(move |s: &mut State| s.toggle_region_render(k, target)).on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
-                let current = s.project.regions.get(k).and_then(|r| r.channels(target)).map_or("auto".to_string(), |n| n.to_string());
+            let cell = cell.on_press(move |s: &mut State| s.toggle_matrix(which, target)).on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
+                let current = s.matrix_row(which).and_then(|r| r.channels(target)).map_or("auto".to_string(), |n| n.to_string());
                 let options = std::iter::once(("auto".to_string(), "The render's channels".to_string())).chain(MATRIX_CHANNELS.iter().map(|&(n, name)| (n.to_string(), name.to_string())));
                 tx.popup_menu(crate::keys::hint(&s.settings, PopupMenu::picker(options, &current)), at, move |s: &mut State, picked, _| {
                     if let Some(id) = picked {
-                        s.set_region_render_channels(k, target, id.parse().ok());
+                        s.set_matrix_channels(which, target, id.parse().ok());
                     }
                 });
             });
             row().w(COL).h(26.0).center().child(cell)
         }))
+    };
+    let whole = line(MatrixRow::Whole, &p.whole_matrix, "<entire project>".to_string(), "the entire project");
+    let rows = p.regions.iter().enumerate().map(|(k, r)| {
+        let name = if r.name.trim().is_empty() { format!("Region {}", k + 1) } else { format!("{}. {}", k + 1, r.name) };
+        line(MatrixRow::Region(k), &r.matrix, name, &r.name)
     });
-    let ticked = p.regions.iter().map(|r| r.render.len()).sum::<usize>();
+    let ticked = p.whole_matrix.render.len() + p.regions.iter().map(|r| r.matrix.render.len()).sum::<usize>();
+    let rows_ticked = usize::from(!p.whole_matrix.render.is_empty()) + p.regions.iter().filter(|r| !r.matrix.render.is_empty()).count();
     col()
         .w_full()
         .gap(4.0)
         .child(section("Region render matrix"))
-        .child(text(if ticked == 0 { "Tick what each region renders: the master mix, tracks, or both. Regions with nothing ticked aren't rendered.".to_string() } else { format!("{ticked} files from {} regions", p.regions.iter().filter(|r| !r.render.is_empty()).count()) }).font(SMALL).color(DIM()).wrap())
-        .child(col().key("render-matrix-scroll").w_full().gap(2.0).max_h(220.0).scroll_xy().child(head).children(rows))
+        .child(text(if ticked == 0 { "Tick what each region renders: the master mix, tracks, or both. Regions with nothing ticked aren't rendered; the entire project row renders across the whole project.".to_string() } else { format!("{ticked} files from {rows_ticked} rows") }).font(SMALL).color(DIM()).wrap())
+        .child(col().key("render-matrix-scroll").w_full().gap(2.0).max_h(220.0).scroll_xy().child(head).child(whole).children(rows))
 }
 
 pub fn view(s: &State, d: &RenderDialog) -> El {
@@ -792,13 +820,18 @@ mod tests {
         let mut s = State::new();
         s.add_track();
         let id = s.project.tracks[0].id;
-        s.project.regions.push(daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 4.0, color: daw_core::PALETTE[0], render: Vec::new(), render_channels: Vec::new() });
-        s.toggle_region_render(0, RenderTarget::Master);
-        s.toggle_region_render(0, RenderTarget::Track(id));
-        assert_eq!(s.project.regions[0].render, [RenderTarget::Master, RenderTarget::Track(id)]);
-        s.toggle_region_render(0, RenderTarget::Master);
-        assert_eq!(s.project.regions[0].render, [RenderTarget::Track(id)]);
+        s.project.regions.push(daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 4.0, color: daw_core::PALETTE[0], matrix: Default::default() });
+        let verse = super::MatrixRow::Region(0);
+        s.toggle_matrix(verse, RenderTarget::Master);
+        s.toggle_matrix(verse, RenderTarget::Track(id));
+        assert_eq!(s.project.regions[0].matrix.render, [RenderTarget::Master, RenderTarget::Track(id)]);
+        s.toggle_matrix(verse, RenderTarget::Master);
+        assert_eq!(s.project.regions[0].matrix.render, [RenderTarget::Track(id)]);
         s.undo();
-        assert_eq!(s.project.regions[0].render.len(), 2);
+        assert_eq!(s.project.regions[0].matrix.render.len(), 2);
+        s.set_matrix_channels(super::MatrixRow::Whole, RenderTarget::Track(id), Some(1));
+        assert_eq!((s.project.whole_matrix.render.as_slice(), s.project.whole_matrix.channels(RenderTarget::Track(id))), (&[RenderTarget::Track(id)][..], Some(1)), "forcing a cell of the entire project row ticks it");
+        s.undo();
+        assert!(s.project.whole_matrix.render.is_empty());
     }
 }

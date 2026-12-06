@@ -74,6 +74,7 @@ pub mod render;
 pub mod wildcard;
 pub mod tempo;
 pub mod timebase;
+pub mod timecode;
 pub mod yaml;
 pub mod chans;
 
@@ -98,3 +99,4 @@ pub use curve::{Curve, Point, Shape};
 pub use stretch::{RateEdit, StretchMarker, Warp};
 pub use tempo::{Signature, Tempo, TempoMap, Timing, clock};
 pub use timebase::{Anchor, Timebase};
+pub use timecode::{FrameRate, Pulldown};

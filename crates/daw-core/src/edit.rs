@@ -193,6 +193,13 @@ pub enum Edit {
     GroupItems { ids: Vec<ItemId>, group: u64 },
     /// Whether the play rate, the transport's and the master's play rate lane, keeps the pitch.
     PreservePitch { on: bool },
+    /// The project's video frame rate, which timecode and frame counts use: `base` frames a
+    /// second, with `pulldown` "drop" for drop frame or "non_drop" for non drop at 1000/1001
+    /// (29.97DF, 29.97ND, 23.976).
+    FrameRate { rate: crate::FrameRate },
+    /// The region render matrix's entire project row: what it renders across the whole
+    /// project, and the channels any of them is forced to.
+    WholeMatrix { row: crate::project::RenderRow },
     /// Your ripple editing: its mode and what it moves.
     Ripple { ripple: crate::ripple::Ripple },
     /// Put a visual spacer this many points tall above a track, or take it away with `None`.
@@ -293,7 +300,7 @@ impl Edit {
             | Edit::AutoCrossfade { .. }
             | Edit::GroupItems { .. } => Scope::Shared,
             Edit::MasterShowAutomation { .. } | Edit::Ripple { .. } => Scope::Personal,
-            Edit::PreservePitch { .. } | Edit::Spacer { .. } => Scope::Shared,
+            Edit::PreservePitch { .. } | Edit::FrameRate { .. } | Edit::WholeMatrix { .. } | Edit::Spacer { .. } => Scope::Shared,
             Edit::Batch(steps) => {
                 let rank = |s: &Scope| match s {
                     Scope::Machine => 0,
@@ -994,6 +1001,19 @@ impl Edit {
             }
             Edit::AutoCrossfade { on } => Edit::AutoCrossfade { on: std::mem::replace(&mut p.auto_crossfade, on) },
             Edit::PreservePitch { on } => Edit::PreservePitch { on: std::mem::replace(&mut p.preserve_pitch, on) },
+            Edit::FrameRate { rate } => {
+                if rate.base == 0 || rate.base > crate::FrameRate::MAX {
+                    return Err(EditError::Invalid(format!("the frame rate must be from 1 to {} frames a second", crate::FrameRate::MAX)));
+                }
+                Edit::FrameRate { rate: std::mem::replace(&mut p.frame_rate, rate) }
+            }
+            Edit::WholeMatrix { mut row } => {
+                row.render.sort();
+                row.render.dedup();
+                row.render_channels.retain(|(t, c)| *c > 0 && row.render.contains(t));
+                row.render_channels.sort();
+                Edit::WholeMatrix { row: std::mem::replace(&mut p.whole_matrix, row) }
+            }
             Edit::Ripple { ripple } => Edit::Ripple { ripple: std::mem::replace(&mut p.ripple, ripple) },
             Edit::Spacer { id, height } => {
                 let height = height.filter(|h| h.is_finite()).map(|h| h.clamp(crate::project::MIN_SPACER_H, crate::project::MAX_SPACER_H));

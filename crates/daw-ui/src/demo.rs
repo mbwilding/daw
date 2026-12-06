@@ -252,8 +252,8 @@ pub fn render(s: &mut State) {
     items(s);
     let c = |k: usize| daw_core::PALETTE[k % daw_core::PALETTE.len()];
     let regions = vec![
-        daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 8.0, color: c(2), render: Vec::new(), render_channels: Vec::new() },
-        daw_core::project::Region { name: "Chorus".into(), start: 8.0, end: 16.0, color: c(5), render: Vec::new(), render_channels: Vec::new() },
+        daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 8.0, color: c(2), matrix: Default::default() },
+        daw_core::project::Region { name: "Chorus".into(), start: 8.0, end: 16.0, color: c(5), matrix: Default::default() },
     ];
     s.edit("Regions", daw_core::Edit::SetRegions { regions });
     s.selection = Some((4.0, 12.0));

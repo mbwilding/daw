@@ -116,6 +116,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, 64) as u8),
         "MARKER" => marker(v, &cx, &mut p, &mut open),
         "MASTERHWOUT" => master_outs.extend(hw_out(v)),
+        "TIMEMODE" if v.len() > 4 => p.frame_rate = crate::FrameRate::from_rpp(int(v, 4).unwrap_or(30), int(v, 5).unwrap_or(0)),
         "AUTOXFADE" => p.auto_crossfade = int(v, 1).unwrap_or(1) & 1 != 0,
         "PLAYRATE" => {
             opened.rate = num(v, 1).filter(|r| (crate::automation::RATE_MIN..=crate::automation::RATE_MAX).contains(r) && (r - 1.0).abs() > 1e-9);
@@ -144,7 +145,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         "RENDER_STEMS" => render.stems = int(v, 1).unwrap_or(0),
         "RENDER_DITHER" => render.dither = int(v, 1).unwrap_or(0),
         "RENDER_ADDTOPROJ" => render.add = int(v, 1).unwrap_or(0),
-        "RENDER_1X" => render.speed = int(v, 1),
+        "RENDER_1X" => render.speed = int(v, 1).map(|k| (k, int(v, 2).unwrap_or(0))),
         "RENDER_RESAMPLE" => render.resample = int(v, 1),
         "RENDER_TRIM" => render.trim = Some((num(v, 1).unwrap_or(0.0), num(v, 2).unwrap_or(0.0), num(v, 3).unwrap_or(0.0), num(v, 4).unwrap_or(0.0))),
         "RENDER_NORMALIZE" => render.normalise = int(v, 1).map(|f| (f, num(v, 2).unwrap_or(1.0), num(v, 3).unwrap_or(1.0), num(v, 4).unwrap_or(0.0), num(v, 5).unwrap_or(0.0))),
@@ -567,16 +568,17 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
         p.regions.push(r);
     } else {
         let color = colour(v.get(5).copied(), cx.bgr).unwrap_or(PALETTE[(p.regions.len() + open.len()) % PALETTE.len()]);
-        open.push((idx, Region { name, start: at, end: at, color, render: Vec::new(), render_channels: Vec::new() }));
+        open.push((idx, Region { name, start: at, end: at, color, matrix: Default::default() }));
     }
 }
 
 /// The region render matrix: each region's `REGIONRENDER` block after its start, the tracks
 /// it renders by GUID with the channel count each file is forced to (0 for the render's own),
 /// the master by its `MASTER_TRACKID` GUID, and the master mix (4) or every track (2) in its
-/// marker flags.
+/// marker flags. The entire project row is `ENTPROJREGION` with the same flags and its
+/// `ENTPROJRENDER` block of tracks, as REAPER 7 writes them.
 fn region_matrix(proj: &Chunk, p: &mut Project) {
-    use crate::project::RenderTarget;
+    use crate::project::{RenderRow, RenderTarget};
     let mut guids: HashMap<&str, RenderTarget> = proj
         .chunks("TRACK")
         .zip(&p.tracks)
@@ -586,9 +588,37 @@ fn region_matrix(proj: &Chunk, p: &mut Project) {
         guids.insert(g.trim(), RenderTarget::Master);
     }
     let all: Vec<RenderTarget> = p.tracks.iter().map(|t| RenderTarget::Track(t.id)).collect();
+    let flagged = |flags: i64| {
+        let mut row = RenderRow::default();
+        if flags & 4 != 0 {
+            row.render.push(RenderTarget::Master);
+        }
+        if flags & 2 != 0 {
+            row.render.extend(all.iter().copied());
+        }
+        row
+    };
+    let cells = |c: &Chunk, row: &mut RenderRow| {
+        for line in c.lines() {
+            let Some(rest) = line.strip_prefix("TRACK ") else { continue };
+            let mut v = rest.split_whitespace();
+            let Some(&target) = v.next().and_then(|g| guids.get(g)) else { continue };
+            row.render.push(target);
+            if let Some(n) = v.next().and_then(|n| n.parse::<u16>().ok()).filter(|&n| n > 0) {
+                row.render_channels.push((target, n.min(64)));
+            }
+        }
+    };
+    let tidy = |mut row: RenderRow| {
+        row.render.sort();
+        row.render.dedup();
+        row.render_channels.sort();
+        row.render_channels.dedup_by_key(|c| c.0);
+        row
+    };
     let mut seen: HashMap<String, (f64, String)> = HashMap::new();
-    type Cells = (Vec<RenderTarget>, Vec<(RenderTarget, u16)>);
-    let mut picks: Vec<((f64, String), Cells)> = Vec::new();
+    let mut picks: Vec<((f64, String), RenderRow)> = Vec::new();
+    let mut whole = flagged(proj.lines().find_map(|l| l.strip_prefix("ENTPROJREGION ")).and_then(|v| v.split_whitespace().next()?.parse().ok()).unwrap_or(0));
     let mut buf = Vec::new();
     for n in &proj.nodes {
         match n {
@@ -602,39 +632,21 @@ fn region_matrix(proj: &Chunk, p: &mut Project) {
                 }
                 let key = (at, buf.get(3).copied().unwrap_or("").to_string());
                 seen.insert(idx.to_string(), key.clone());
-                let mut targets = Vec::new();
-                if flags & 4 != 0 {
-                    targets.push(RenderTarget::Master);
-                }
-                if flags & 2 != 0 {
-                    targets.extend(all.iter().copied());
-                }
-                picks.push((key, (targets, Vec::new())));
+                picks.push((key, flagged(flags)));
             }
             Node::Chunk(c) if c.name() == "REGIONRENDER" => {
                 let Some(key) = c.arg(0).and_then(|i| seen.get(i)) else { continue };
-                let Some((_, (targets, channels))) = picks.iter_mut().find(|(k, _)| k == key) else { continue };
-                for line in c.lines() {
-                    let Some(rest) = line.strip_prefix("TRACK ") else { continue };
-                    let mut v = rest.split_whitespace();
-                    let Some(&target) = v.next().and_then(|g| guids.get(g)) else { continue };
-                    targets.push(target);
-                    if let Some(n) = v.next().and_then(|n| n.parse::<u16>().ok()).filter(|&n| n > 0) {
-                        channels.push((target, n.min(64)));
-                    }
-                }
+                let Some((_, row)) = picks.iter_mut().find(|(k, _)| k == key) else { continue };
+                cells(c, row);
             }
+            Node::Chunk(c) if c.name() == "ENTPROJRENDER" => cells(c, &mut whole),
             _ => {}
         }
     }
-    for ((start, name), (mut targets, mut channels)) in picks.into_iter().filter(|(_, t)| !t.0.is_empty()) {
-        targets.sort();
-        targets.dedup();
-        channels.sort();
-        channels.dedup_by_key(|c| c.0);
-        if let Some(r) = p.regions.iter_mut().find(|r| r.start == start && r.name == name && r.render.is_empty()) {
-            r.render = targets;
-            r.render_channels = channels;
+    p.whole_matrix = tidy(whole);
+    for ((start, name), row) in picks.into_iter().filter(|(_, r)| !r.render.is_empty()) {
+        if let Some(r) = p.regions.iter_mut().find(|r| r.start == start && r.name == name && r.matrix.render.is_empty()) {
+            r.matrix = tidy(row);
         }
     }
 }
@@ -1028,8 +1040,8 @@ struct RenderLines {
     /// `RENDER_NORMALIZE`: flags, the target and brickwall as gains, then the fade in and out
     /// in seconds.
     normalise: Option<(i64, f64, f64, f64, f64)>,
-    /// `RENDER_1X`: the render speed.
-    speed: Option<i64>,
+    /// `RENDER_1X`: the render speed and its limit.
+    speed: Option<(i64, i64)>,
     /// `RENDER_RESAMPLE`: the resample mode (then the playback mode and whether FX run at
     /// the project's rate, not used).
     resample: Option<i64>,
@@ -1104,8 +1116,8 @@ fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u
         (spec.format, spec.bitrate, spec.cues) = (format, bitrate, cues);
     }
     spec.secondary = cfg2.as_deref().and_then(render_format).map(|(format, bitrate, _)| crate::render::Secondary { format, bitrate });
-    if let Some(k) = r.speed {
-        spec.speed = crate::render::RenderSpeed::from_rpp(k);
+    if let Some((k, cap)) = r.speed {
+        spec.speed = crate::render::RenderSpeed::from_rpp(k, cap);
     }
     if let Some(k) = r.resample {
         spec.resample = crate::render::Resample::from_rpp(k);
@@ -2671,13 +2683,65 @@ mod tests {
         assert_eq!((n.measure, n.target.round(), r.fade_in, r.fade_out), (Measure::Lufs, -18.0, 0.5, 1.0));
         assert_eq!((r.metadata.title.as_str(), r.metadata.artist.as_str()), ("Night drive", "Someone"));
         use crate::project::RenderTarget;
-        assert_eq!(p.regions[0].render, [RenderTarget::Master, RenderTarget::Track(p.tracks[1].id)]);
-        assert_eq!((p.regions[0].channels(RenderTarget::Master), p.regions[0].channels(RenderTarget::Track(p.tracks[1].id))), (Some(6), Some(1)), "the number after each track forces its channels");
-        assert!(p.regions[1].render.is_empty());
+        assert_eq!(p.regions[0].matrix.render, [RenderTarget::Master, RenderTarget::Track(p.tracks[1].id)]);
+        assert_eq!((p.regions[0].matrix.channels(RenderTarget::Master), p.regions[0].matrix.channels(RenderTarget::Track(p.tracks[1].id))), (Some(6), Some(1)), "the number after each track forces its channels");
+        assert!(p.regions[1].matrix.render.is_empty());
         use crate::render::{RenderSpeed, Resample, Secondary};
         assert_eq!((r.speed, r.resample), (RenderSpeed::Idle1x, Resample::Sinc192));
         assert_eq!((r.trim_start.map(f32::round), r.trim_end.map(f32::round), r.pad_start, r.pad_end), (Some(-60.0), Some(-40.0), 0.25, 0.5));
         assert_eq!(r.secondary, Some(Secondary { format: RenderFormat::Wav16, bitrate: None }));
+    }
+
+    #[test]
+    fn render_speed_comes_in_as_reaper_7_86_reads_it() {
+        use crate::render::RenderSpeed::*;
+        let table = [("0 0", Full), ("1 0", Limit1x), ("1 1", Limit1x), ("1 2", Limit2x), ("1 3", Limit2x), ("2 0", Online), ("3 0", IdleFull), ("3 2", IdleFull), ("4 0", Idle1x), ("4 2", Idle2x), ("5 0", Online), ("9 0", Online), ("1", Limit1x)];
+        for (fields, want) in table {
+            let p = project(&format!("RENDER_FMT 0 2 0
+RENDER_1X {fields}"));
+            assert_eq!(p.opened.as_deref().and_then(|o| o.render.as_ref()).map(|r| r.speed), Some(want), "RENDER_1X {fields}");
+        }
+    }
+
+    #[test]
+    fn the_frame_rate_comes_from_timemode() {
+        use crate::{FrameRate, Pulldown};
+        let table = [("TIMEMODE 1 5 -1 30 0 0 -1 0", FrameRate { base: 30, pulldown: Pulldown::None }), ("TIMEMODE 1 0 -1 24 2", FrameRate { base: 24, pulldown: Pulldown::NonDrop }), ("TIMEMODE 1 9 -1 30 1 0 -1", FrameRate { base: 30, pulldown: Pulldown::Drop }), ("TIMEMODE 1 9 -1 60 0 0 -1", FrameRate { base: 60, pulldown: Pulldown::None }), ("TIMEMODE 1 5", FrameRate::default())];
+        for (line, want) in table {
+            assert_eq!(project(line).frame_rate, want, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_matrix_entire_project_row_comes_in() {
+        let p = project(
+            "MASTER_TRACKID {M}
+            ENTPROJREGION 4 0
+            <ENTPROJRENDER
+              TRACK {T2} 1
+              TRACK {X} 0
+            >
+            MARKER 1 2 One 1 0 1 R {A} 0
+            MARKER 1 4 \"\" 1
+            <TRACK {T1}
+              TRACKID {T1}
+            >
+            <TRACK {T2}
+              TRACKID {T2}
+            >",
+        );
+        use crate::project::RenderTarget;
+        let t2 = p.tracks[1].id;
+        assert_eq!(p.whole_matrix.render, [RenderTarget::Master, RenderTarget::Track(t2)], "the master by its flag, a track by its GUID, and an unknown GUID dropped");
+        assert_eq!(p.whole_matrix.channels(RenderTarget::Track(t2)), Some(1));
+        assert!(p.regions[0].matrix.render.is_empty());
+        let all = project("ENTPROJREGION 2 0
+<TRACK {T1}
+>
+<TRACK {T2}
+>");
+        assert_eq!(all.whole_matrix.render, [RenderTarget::Track(all.tracks[0].id), RenderTarget::Track(all.tracks[1].id)], "flag 2 is every track");
+        assert!(project("ENTPROJREGION 1 0").whole_matrix.render.is_empty(), "REAPER's default row renders nothing");
     }
 
     #[test]
@@ -2812,7 +2876,7 @@ mod tests {
             ",
         );
         assert_eq!(p.markers, [Marker { position: 1.5, name: "Verse one".into() }, Marker { position: 3.0, name: "Chorus".into() }]);
-        assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Rgb(0xFF0000), render: Vec::new(), render_channels: Vec::new() }]);
+        assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Rgb(0xFF0000), matrix: Default::default() }]);
         assert!(p.looping);
         assert_eq!(p.loop_range, (4.0, 8.0));
     }

@@ -1852,7 +1852,15 @@ pub struct Region {
     pub start: f64,
     pub end: f64,
     pub color: Rgb,
-    /// What the region render matrix renders for it: the master mix, tracks, or both.
+    /// Its row of the region render matrix.
+    #[serde(flatten)]
+    pub matrix: RenderRow,
+}
+
+/// A row of the region render matrix: a region's, or the entire project's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RenderRow {
+    /// What it renders: the master mix, tracks, or both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub render: Vec<RenderTarget>,
     /// The channel count a matrix cell forces its file to, as REAPER's number in a cell: 1 for
@@ -1861,7 +1869,20 @@ pub struct Region {
     pub render_channels: Vec<(RenderTarget, u16)>,
 }
 
-impl Region {
+impl RenderRow {
+    /// Tick or untick `target`.
+    pub fn toggle(&mut self, target: RenderTarget) {
+        match self.render.iter().position(|t| *t == target) {
+            Some(i) => {
+                self.render.remove(i);
+            }
+            None => {
+                self.render.push(target);
+                self.render.sort();
+            }
+        }
+    }
+
     /// The channels the matrix forces `target`'s file to here, if it does.
     pub fn channels(&self, target: RenderTarget) -> Option<u16> {
         self.render_channels.iter().find(|(t, _)| *t == target).map(|&(_, c)| c).filter(|&c| c > 0)
@@ -1966,6 +1987,13 @@ pub struct Project {
     /// and the master's play rate lane, in playback and renders.
     #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
     pub preserve_pitch: bool,
+    /// The video frame rate timecode and frame counts use, as REAPER's project frame rate.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub frame_rate: crate::FrameRate,
+    /// The region render matrix's entire project row: what renders across the whole project
+    /// when the matrix renders all regions.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub whole_matrix: RenderRow,
     /// This person's ripple editing: whether edits shift what comes after, and how far.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub ripple: crate::ripple::Ripple,
@@ -2022,6 +2050,8 @@ impl Default for Project {
             sample_rate: None,
             auto_crossfade: true,
             preserve_pitch: true,
+            frame_rate: Default::default(),
+            whole_matrix: RenderRow::default(),
             ripple: Default::default(),
             opened: None,
         }
@@ -2154,7 +2184,7 @@ impl Project {
     /// A copy with `tracks` and `master` in place of its own, which are never cloned, to play or
     /// render: it leaves out the MIDI mappings.
     pub fn with(&self, tracks: Vec<Track>, master: Master) -> Project {
-        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, ripple, opened: _ } = self;
+        let Project { name, tempo, tracks: _, master: _, regions, markers, loop_range, looping, metronome, key, key_snap, next_id, midi_maps: _, groups, pan_law, solo_cuts_parent, timebase, tempo_timebase, marker_timebase, region_timebase, follow_tempo, notes: _, sample_rate, auto_crossfade, preserve_pitch, frame_rate, whole_matrix, ripple, opened: _ } = self;
         Project {
             name: name.clone(),
             tempo: tempo.clone(),
@@ -2181,6 +2211,8 @@ impl Project {
             sample_rate: *sample_rate,
             auto_crossfade: *auto_crossfade,
             preserve_pitch: *preserve_pitch,
+            frame_rate: *frame_rate,
+            whole_matrix: whole_matrix.clone(),
             ripple: *ripple,
             opened: None,
         }

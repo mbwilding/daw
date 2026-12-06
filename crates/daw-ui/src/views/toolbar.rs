@@ -108,7 +108,7 @@ fn time(s: &State) -> El {
         .fill(WELL())
         .border(1.0, fg(0.07))
         .center_y()
-        .child(col().gap(4.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT()).live_text(&s.lives.bbt)).child(text("00:00.000").key("clock").font(MONO).color(FAINT()).live_text(&s.lives.clock)))
+        .child(col().gap(4.0).w(128.0).child(text("1.1.000").key("bbt").font(MONO_BIG).color(CYAN_TEXT()).live_text(&s.lives.bbt)).child(clock(s)))
         .child(vrule(34.0))
         .child(kit::drag_number("tempo", bpm, kit::NumberRange { per_point: 0.25, min: tempo::MIN_BPM, max: tempo::MAX_BPM, reset: 120.0 }, tempo_face, "Tempo", move |s: &mut State, bpm, g| {
             let edit = s.tempo_here(bpm);
@@ -117,6 +117,26 @@ fn time(s: &State) -> El {
         .child(tap)
         .child(vrule(34.0))
         .child(rate(s))
+}
+
+/// The transport's second clock, in the unit chosen by right clicking it, as REAPER's time
+/// display.
+fn clock(s: &State) -> El {
+    text("00:00.000")
+        .key("clock")
+        .font(MONO)
+        .color(FAINT())
+        .live_text(&s.lives.clock)
+        .role("button")
+        .label("Time display")
+        .help("Right click to show minutes and seconds, seconds, samples, timecode or frames")
+        .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
+            tx.popup_menu(crate::keys::hint(&s.settings, menus::clock_menu(s)), at, |s: &mut State, picked, _| {
+                if let Some(cmd) = picked.as_deref().and_then(menus::Cmd::parse) {
+                    menus::run(s, cmd);
+                }
+            });
+        })
 }
 
 /// The play rate, as Reaper's: drag it, double click for 1.0, right click to keep the pitch or not.
