@@ -39,21 +39,22 @@ pub enum Lane {
     Text,
 }
 
-const LANES: [(Lane, &str); 9] = [
-    (Lane::Velocity, "Velocity"),
-    (Lane::Cc(Cc::MOD), "Mod wheel"),
-    (Lane::Cc(Cc::EXPRESSION), "Expression"),
-    (Lane::Cc(Cc::VOLUME), "Volume"),
-    (Lane::Cc(Cc::SUSTAIN), "Sustain"),
-    (Lane::Cc(Cc::PITCH_BEND), "Pitch bend"),
-    (Lane::Note(Expr::Pressure), "Note pressure"),
-    (Lane::Note(Expr::Timbre), "Note timbre"),
-    (Lane::Text, "Text events"),
+/// The lanes under the piano roll, with their names and commands.
+pub const LANES: [(Lane, &str, &str); 9] = [
+    (Lane::Velocity, "Velocity", "midi-lane-velocity"),
+    (Lane::Cc(Cc::MOD), "Mod wheel", "midi-lane-mod"),
+    (Lane::Cc(Cc::EXPRESSION), "Expression", "midi-lane-expression"),
+    (Lane::Cc(Cc::VOLUME), "Volume", "midi-lane-volume"),
+    (Lane::Cc(Cc::SUSTAIN), "Sustain", "midi-lane-sustain"),
+    (Lane::Cc(Cc::PITCH_BEND), "Pitch bend", "midi-lane-pitch-bend"),
+    (Lane::Note(Expr::Pressure), "Note pressure", "midi-lane-pressure"),
+    (Lane::Note(Expr::Timbre), "Note timbre", "midi-lane-timbre"),
+    (Lane::Text, "Text events", "midi-lane-text"),
 ];
 
 impl Lane {
     fn name(self) -> &'static str {
-        LANES.iter().find(|(l, _)| *l == self).map_or("CC", |(_, n)| n)
+        LANES.iter().find(|(l, ..)| *l == self).map_or("CC", |(_, n, _)| n)
     }
 }
 
@@ -92,14 +93,68 @@ pub struct ExprDrag {
     pub inline: bool,
 }
 
+/// What a drag in a CC lane does, from REAPER's CC mouse modifiers.
+#[derive(Clone, Debug)]
+pub enum CcMode {
+    /// Values painted along the drag, a point each grid step, or each quarter step when free.
+    Paint { free: bool },
+    /// The picked points moved, or copied, with `lead` under the pointer, from where they were.
+    Move { original: Vec<Cc>, lead: usize, act: crate::mouse::Act },
+    /// The points the drag passes over taken away.
+    Erase,
+    /// A straight line from where the drag began: new points along it, or the picked points'
+    /// values set on it.
+    Ramp { original: Vec<Cc>, from: (f64, u8), picked: bool },
+    /// The values of the points the drag passes over set to it, nothing added; only the picked
+    /// ones when `picked`.
+    Edit { picked: bool },
+    /// Points moved up and down together: a segment's ends, or every point in the time selection.
+    Segment { original: Vec<Cc>, points: Vec<usize> },
+    /// The curvature of the segment that starts at point `index`.
+    Curve { original: Vec<Cc>, index: usize },
+}
+
 #[derive(Clone, Debug)]
 pub struct CcDrag {
     pub item: ItemRef,
     pub cc: Vec<Cc>,
+    /// Where the drag last was, as a beat and a value.
     pub last: Option<(f64, u8)>,
-    /// The points as they were when picked points are being moved rather than drawn, and the
-    /// one under the pointer, which the others follow.
-    pub moving: Option<(Vec<Cc>, usize)>,
+    pub mode: CcMode,
+}
+
+/// How a box dragged out picks what's inside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pick {
+    #[default]
+    Replace,
+    Add,
+    Toggle,
+}
+
+/// A right button press in the MIDI editor, waiting to become a drag.
+#[derive(Clone, Copy, Debug)]
+pub struct RightPress {
+    pub act: crate::mouse::Act,
+    pub at: [f32; 2],
+    /// In the CC lane showing this controller, rather than the notes.
+    pub lane: Option<u8>,
+    pub roll: Roll,
+}
+
+/// Notes being painted along a drag, one a step from where it began.
+#[derive(Clone, Debug)]
+pub struct Paint {
+    pub act: crate::mouse::Act,
+    /// The beat the first step starts at, and how long each step and note is.
+    pub origin: f64,
+    pub length: f64,
+    /// Where among the view's rows the drag began.
+    pub row: usize,
+    /// The step and row the drag was last at.
+    pub last: (i64, usize),
+    /// Each note painted, as its step and pitch.
+    pub cells: Vec<(i64, u8)>,
 }
 
 /// Which note rows the MIDI editor shows, as REAPER's note row views.
@@ -139,6 +194,13 @@ pub struct Piano {
     /// A box being dragged out to select notes: grid points `[x0, y0, x1, y1]`.
     pub marquee: Option<[f32; 4]>,
     pub marquee_roll: Roll,
+    /// How the box picks notes, and whether it sets the time selection too (ignoring snap).
+    pub marquee_pick: Pick,
+    pub marquee_time: Option<bool>,
+    /// The notes the drag has touched, picking them or with `true` turning their pick over.
+    pub touching: Option<(bool, Vec<usize>)>,
+    pub paint: Option<Paint>,
+    pub right: Option<RightPress>,
     /// The MIDI item whose notes are edited in the arrange view, and its lowest pitch shown.
     pub inline: Option<daw_core::ItemId>,
     pub inline_low: u8,
@@ -167,8 +229,8 @@ pub struct Piano {
     pub channel: u8,
     /// The controller points picked in the CC lane, by their index among the item's controllers.
     pub cc_selected: Vec<usize>,
-    /// A box being dragged out in the CC lane to pick points, and whether it adds to them.
-    pub cc_marquee: Option<([f32; 4], bool)>,
+    /// A box being dragged out in the CC lane to pick points, and how it picks them.
+    pub cc_marquee: Option<([f32; 4], Pick)>,
     /// The note of a row being dragged to a new place in the custom note order.
     pub row_drag: Option<u8>,
     /// The length a looped item's source is being dragged to by its loop end marker.
@@ -177,7 +239,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
+        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, marquee: None, marquee_roll: Roll::Dock, marquee_pick: Pick::Add, marquee_time: None, touching: None, paint: None, right: None, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -434,6 +496,11 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             let (x, y) = (d.start_x, d.start_y);
             let mods = tx.mods();
             s.piano.erasing = false;
+            s.piano.paint = None;
+            if tx.button() == rune_ui::PointerButton::Secondary {
+                s.piano.right = Some(RightPress { act: act_for(&s.settings, "midi-right", mods), at: [x, y], lane: None, roll });
+                return;
+            }
             if crate::kit::double(d.clicks) {
                 match hit(&f, &list, x, y) {
                     Some((index, _)) => {
@@ -489,7 +556,15 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     Act::Marquee => {
                         s.piano.marquee = Some([x, y, x, y]);
                         s.piano.marquee_roll = roll;
+                        (s.piano.marquee_pick, s.piano.marquee_time) = (Pick::Replace, None);
                         return;
+                    }
+                    act @ (Act::PaintNotes | Act::PaintNotesFree | Act::PaintLine | Act::PaintLineFree | Act::PaintChords | Act::PaintRow | Act::PaintStack) => {
+                        return paint_start(s, &f, r, list, act, x, y);
+                    }
+                    act @ (Act::Touch | Act::TouchToggle) => {
+                        s.piano.touching = Some((act == Act::TouchToggle, Vec::new()));
+                        return touch_at(s, &list, &f, x, y);
                     }
                     Act::Erase => {
                         s.piano.erasing = true;
@@ -524,6 +599,12 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
         }
         Phase::Move => {
             use crate::mouse::Act;
+            if s.piano.right.is_some() || s.piano.touching.is_some() {
+                return right_drag(s, d, roll);
+            }
+            if s.piano.paint.is_some() {
+                return paint_at(s, &f, d.x, d.y);
+            }
             if let Some(n) = s.piano.expr_drag.as_ref().filter(|e| e.inline).and_then(|e| item.notes()?.get(e.note).copied()) {
                 expr_paint(s, &f, n, d.x, bend_at(&f, &n, d.y, tx.mods().shift));
                 return;
@@ -596,6 +677,13 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             s.piano.drag = Some(drag);
         }
         Phase::Up => {
+            if s.piano.right.is_some() || s.piano.touching.is_some() {
+                return right_drag(s, d, roll);
+            }
+            if s.piano.paint.is_some() {
+                s.piano.paint = None;
+                return finish(s, d.cancelled());
+            }
             if s.piano.expr_drag.as_ref().is_some_and(|e| e.inline) {
                 return expr_commit(s, r, Expr::Pitch, d.cancelled());
             }
@@ -623,14 +711,17 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             let (a, b) = (f.beat_at(x0.min(x1)), f.beat_at(x0.max(x1)));
             let rows = f.index_at(y0.min(y1))..=f.index_at(y0.max(y1));
             let notes = item.notes().unwrap_or(&[]);
-            let mut picked = marks(&s.piano.selected, notes.len());
             let inside = |n: &Note| f.span(n).is_some_and(|(x, y)| f.shifts().any(|(_, k)| x + k < b && y + k > a));
-            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(i, n)| inside(n) && f.index_of(n.pitch).is_some_and(|k| rows.contains(&k)) && !picked[*i]).map(|(i, _)| i).collect();
+            let boxed: Vec<usize> = notes.iter().enumerate().filter(|(_, n)| inside(n) && f.index_of(n.pitch).is_some_and(|k| rows.contains(&k))).map(|(i, _)| i).collect();
             s.piano.marquee = None;
-            for i in boxed {
-                if !std::mem::replace(&mut picked[i], true) {
-                    s.piano.selected.push(i);
-                }
+            pick_boxed(&mut s.piano.selected, boxed, s.piano.marquee_pick);
+            if let Some(free) = s.piano.marquee_time.take() {
+                let at = |s: &State, beat: f64| {
+                    let beat = if free { beat } else { snap(s, &f, beat) };
+                    s.project.tempo.secs_at(f.anchor + beat.max(0.0))
+                };
+                let range = (at(s, a), at(s, b));
+                s.set_selection(Some(range));
             }
         }
     }
@@ -666,6 +757,66 @@ fn insert_drag(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, x: f32, y:
     s.piano.selected = group.clone();
     let act = if free { crate::mouse::Act::MoveFree } else { crate::mouse::Act::Move };
     NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" }, act, click: None }
+}
+
+/// Notes painted from a press in empty space at `x`, `y`, as REAPER's paint actions.
+fn paint_start(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, act: crate::mouse::Act, x: f32, y: f32) {
+    let length = s.piano.length.unwrap_or_else(|| step(s));
+    let beat = f.beat_at(x);
+    let origin = if act.free() { beat } else { snap_down(s, f, beat) };
+    let row = f.index_at(y);
+    s.piano.selected.clear();
+    let lead = list.len();
+    s.piano.drag = Some(NoteDrag { item: r, lead, group: Vec::new(), mode: NoteMode::Move, original: list.clone(), notes: list, sounding: Vec::new(), label: "Paint notes", act: crate::mouse::Act::Move, click: None });
+    s.piano.paint = Some(Paint { act, origin, length, row, last: (0, row), cells: Vec::new() });
+    paint_at(s, f, x, y);
+}
+
+/// A paint drag going on to `x`, `y`.
+fn paint_at(s: &mut State, f: &Frame, x: f32, y: f32) {
+    use crate::mouse::Act;
+    let (Some(mut p), Some(mut drag)) = (s.piano.paint.take(), s.piano.drag.take()) else { return };
+    let k = ((f.beat_at(x) - p.origin) / p.length).floor() as i64;
+    let row = f.index_at(y);
+    let pitch = |s: &State, row: usize| in_key(s, f.order[row.min(f.count.saturating_sub(1))]);
+    let first = p.cells.is_empty();
+    match p.act {
+        Act::PaintLine | Act::PaintLineFree => {
+            p.cells = (0..=k.abs())
+                .map(|i| {
+                    let t = if k == 0 { 0.0 } else { i as f64 / k.abs() as f64 };
+                    let at = (p.row as f64 + (row as f64 - p.row as f64) * t).round() as usize;
+                    (i * k.signum(), pitch(s, at))
+                })
+                .collect();
+        }
+        Act::PaintRow => p.cells = (0..=k.abs()).map(|i| (i * k.signum(), pitch(s, p.row))).collect(),
+        Act::PaintStack => p.cells = (p.row.min(row)..=p.row.max(row)).map(|at| (0, pitch(s, at))).collect(),
+        _ => {
+            let (from, _) = p.last;
+            let steps: Vec<i64> = if first || from == k { vec![k] } else if k > from { (from + 1..=k).collect() } else { (k..from).rev().collect() };
+            let note = pitch(s, row);
+            for at in steps {
+                if p.act != Act::PaintChords || at != from || first {
+                    p.cells.retain(|c| c.0 != at);
+                }
+                if !p.cells.contains(&(at, note)) {
+                    p.cells.push((at, note));
+                }
+            }
+        }
+    }
+    p.last = (k, row);
+    let shape = |&(at, pitch): &(i64, u8)| {
+        let start = p.origin + at as f64 * p.length;
+        (start >= 0.0).then_some(Note { start, length: p.length, pitch, velocity: s.piano.velocity, id: 0, muted: false, channel: s.piano.channel })
+    };
+    drag.notes.clone_from(&drag.original);
+    drag.notes.extend(p.cells.iter().filter_map(shape));
+    drag.group = (drag.original.len()..drag.notes.len()).collect();
+    s.piano.selected.clone_from(&drag.group);
+    s.piano.drag = Some(drag);
+    s.piano.paint = Some(p);
 }
 
 /// Select note `index` of `list` as REAPER's MIDI note left click `act` picks it.
@@ -765,6 +916,19 @@ fn finish(s: &mut State, cancelled: bool) {
         return store(s, drag.item, drag.label, notes, (from..from + drag.group.len()).collect());
     }
     store(s, drag.item, drag.label, drag.notes, selected);
+}
+
+/// A right click in a CC lane: the point under it is picked, unless it already is, and the CC
+/// lane's menu opens.
+fn cc_menu_at(s: &mut State, at: rune_ui::PointerEvent, controller: u8, tx: &mut Tx) {
+    let Some((_, item)) = target(s) else { return };
+    let f = frame(s, item, [at.w, 1.0]);
+    if let Some(i) = cc_hit(&f, item.cc(), controller, [at.x, at.y, at.h])
+        && !s.piano.cc_selected.contains(&i)
+    {
+        s.piano.cc_selected = vec![i];
+    }
+    super::menus::cc_context(s, at.window(), tx);
 }
 
 /// A right click in the notes: the note under it is selected, unless it already is, and the
@@ -969,6 +1133,34 @@ fn cc_hit(f: &Frame, cc: &[Cc], number: u8, [x, y, h]: [f32; 3]) -> Option<usize
     near.filter(|(_, d)| *d <= CC_REACH).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
 }
 
+/// The value drawn between point `c` and the next, `next`, at `beat`, along `c`'s shape.
+fn cc_line(c: &Cc, next: Option<&Cc>, beat: f64) -> f64 {
+    match next.filter(|_| c.shape != daw_core::Shape::Square) {
+        Some(n) => {
+            let u = ((beat - c.beat) / (n.beat - c.beat).max(1e-9)).clamp(0.0, 1.0);
+            c.value as f64 + (n.value as f64 - c.value as f64) * c.shape.ease(c.tension as f64, u)
+        }
+        None => c.value as f64,
+    }
+}
+
+/// The segment of controller `number` drawn within reach of `x, y`: the index of the point it
+/// starts at and of the next, if one follows.
+fn cc_segment(f: &Frame, cc: &[Cc], number: u8, [x, y, h]: [f32; 3]) -> Option<(usize, Option<usize>)> {
+    let beat = f.beat_at(x);
+    let points: Vec<usize> = cc.iter().enumerate().filter(|(_, c)| c.controller == number).map(|(i, _)| i).collect();
+    let k = points.partition_point(|&i| cc[i].beat <= beat).checked_sub(1)?;
+    let (a, b) = (points[k], points.get(k + 1).copied());
+    let v = cc_line(&cc[a], b.map(|i| &cc[i]), beat);
+    let drawn = h - 4.0 - (h - 8.0) * v as f32 / 127.0;
+    ((drawn - y).abs() <= CC_REACH).then_some((a, b))
+}
+
+/// The value a CC lane's points reset to: the middle for pitch bend and pan, else nothing.
+fn cc_default(controller: u8) -> u8 {
+    if controller == Cc::PITCH_BEND || controller == 10 { 64 } else { 0 }
+}
+
 /// Controllers back in time order, with `picked` following the points they named.
 fn sort_cc(cc: Vec<Cc>, picked: &mut [usize]) -> Vec<Cc> {
     let mut order: Vec<usize> = (0..cc.len()).collect();
@@ -983,124 +1175,350 @@ fn sort_cc(cc: Vec<Cc>, picked: &mut [usize]) -> Vec<Cc> {
     order.into_iter().map(|i| cc[i]).collect()
 }
 
-/// A drag in a CC lane, as REAPER's: on a point it picks it (Ctrl adds or takes away, Shift
-/// takes the run from the last picked) and moves every picked point in time and value, keeping
-/// their shapes; Ctrl or Shift on empty space drags a box to pick points; anywhere else it
-/// paints values along the drag, one per grid step, filling the steps a fast drag skips over.
-fn cc_drag(s: &mut State, d: &mut Drag, controller: u8) {
+/// A drag in a CC lane, as REAPER's CC mouse modifiers say: on a point (`midi-cc`), on the
+/// line between two (`midi-cc-segment`) or on empty space (`midi-cc-lane`), a double click on
+/// each, and a right drag (`midi-right`) to pick points with a box.
+fn cc_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, controller: u8) {
+    use crate::mouse::{Act, act_for};
     let Some((r, item)) = target(s) else { return };
     let f = frame(s, item, [d.w, 1.0]);
-    let wanted = d.phase == Phase::Down || (d.phase == Phase::Up && s.piano.cc_marquee.is_some());
-    let cc = if wanted { item.cc().to_vec() } else { Vec::new() };
-    let step = step(s);
-    let shape = s.piano.cc_shape;
     let (x, y) = if d.phase == Phase::Down { (d.start_x, d.start_y) } else { (d.x, d.y) };
     if d.phase == Phase::Down {
         let mods = d.press_mods();
-        if let Some(i) = cc_hit(&f, &cc, controller, [x, y, d.h]) {
+        let cc = item.cc().to_vec();
+        s.piano.cc_drag = None;
+        if tx.button() == rune_ui::PointerButton::Secondary {
+            s.piano.right = Some(RightPress { act: act_for(&s.settings, "midi-right", mods), at: [x, y], lane: Some(controller), roll: Roll::Dock });
+            return;
+        }
+        let point = cc_hit(&f, &cc, controller, [x, y, d.h]);
+        let segment = if point.is_none() { cc_segment(&f, &cc, controller, [x, y, d.h]) } else { None };
+        let place = match (point, segment) {
+            (Some(_), _) => "midi-cc",
+            (None, Some(_)) => "midi-cc-segment",
+            _ => "midi-cc-lane",
+        };
+        if crate::kit::double(d.clicks) {
+            let act = act_for(&s.settings, &format!("{place}-double"), mods);
+            return cc_double(s, r, &f, cc, controller, act, (point, segment), [x, y, d.h]);
+        }
+        let act = act_for(&s.settings, place, mods);
+        return cc_start(s, r, &f, cc, controller, act, (point, segment), [x, y, d.h]);
+    }
+    if s.piano.right.is_some() || s.piano.touching.is_some() {
+        return right_drag(s, d, Roll::Dock);
+    }
+    if s.piano.cc_marquee.is_some() {
+        if d.phase == Phase::Move {
+            if let Some((m, _)) = s.piano.cc_marquee.as_mut() {
+                (m[2], m[3]) = (x, y);
+            }
+            return;
+        }
+        let cc = item.cc().to_vec();
+        return cc_marquee_up(s, &f, &cc, controller, d.h, d.cancelled());
+    }
+    if d.phase == Phase::Up {
+        let same = s.piano.cc_drag.as_ref().is_none_or(|g| g.cc.as_slice() == item.cc());
+        let Some(mut drag) = s.piano.cc_drag.take() else { return };
+        if d.cancelled() || same {
+            return;
+        }
+        if let CcMode::Move { original, act: Act::Copy | Act::CopyFree, .. } = &drag.mode {
+            s.piano.cc_selected = (original.len()..drag.cc.len()).collect();
+        }
+        let label = match &drag.mode {
+            CcMode::Paint { .. } => "Draw controller",
+            CcMode::Move { act: Act::Copy | Act::CopyFree, .. } => "Copy CC points",
+            CcMode::Move { .. } => "Move CC points",
+            CcMode::Erase => "Delete CC points",
+            CcMode::Ramp { .. } => "Linear ramp CC points",
+            CcMode::Edit { .. } => "Edit CC points",
+            CcMode::Segment { .. } => "Move CC segment",
+            CcMode::Curve { .. } => "CC segment curvature",
+        };
+        let cc = sort_cc(std::mem::take(&mut drag.cc), &mut s.piano.cc_selected);
+        return s.set_cc(drag.item, label, cc);
+    }
+    let Some(mut drag) = s.piano.cc_drag.take() else { return };
+    cc_move(s, &f, controller, &mut drag, [x, y, d.h], d.dx, d.dy);
+    s.piano.cc_drag = Some(drag);
+}
+
+/// A press in a CC lane starting what `act` does there.
+#[allow(clippy::too_many_arguments)]
+fn cc_start(s: &mut State, r: ItemRef, f: &Frame, mut cc: Vec<Cc>, controller: u8, act: crate::mouse::Act, (point, segment): (Option<usize>, Option<(usize, Option<usize>)>), [x, y, h]: [f32; 3]) {
+    use crate::mouse::Act;
+    let beat = f.beat_at(x).clamp(f.origin.max(0.0), f.origin + f.beats);
+    let value = cc_value(y, h);
+    let mode = match act {
+        Act::Move | Act::MoveFree | Act::OneAxis | Act::Copy | Act::CopyFree | Act::PickToggle | Act::PickRange if point.is_some() => {
+            let i = point.unwrap_or(0);
+            let plain = rune_ui::Mods::default();
+            let m = match act {
+                Act::PickToggle => rune_ui::Mods { cmd: true, ctrl: true, ..plain },
+                Act::PickRange => rune_ui::Mods { shift: true, ..plain },
+                _ => plain,
+            };
             let between = |a: usize, b: usize| {
                 let (Some(p), Some(q)) = (cc.get(a), cc.get(b)) else { return Vec::new() };
                 let (t0, t1) = (p.beat.min(q.beat), p.beat.max(q.beat));
                 cc.iter().enumerate().filter(|(_, c)| c.controller == controller && c.beat >= t0 - 1e-9 && c.beat <= t1 + 1e-9).map(|(k, _)| k).collect()
             };
-            if crate::kit::pick(&mut s.piano.cc_selected, i, mods, between) {
-                s.piano.cc_drag = Some(CcDrag { item: r, cc: cc.clone(), last: None, moving: Some((cc, i)) });
-            }
-            return;
-        }
-        if mods.shift || mods.cmd {
-            s.piano.cc_marquee = Some(([x, y, x, y], true));
-            return;
-        }
-        s.piano.cc_selected.clear();
-    }
-    if let Some((m, _)) = s.piano.cc_marquee.as_mut() {
-        if d.phase == Phase::Move {
-            (m[2], m[3]) = (x, y);
-            return;
-        }
-        if d.phase == Phase::Up {
-            let ([x0, y0, x1, y1], add) = s.piano.cc_marquee.take().unwrap_or_default();
-            if !add {
-                s.piano.cc_selected.clear();
-            }
-            let (xs, ys) = (x0.min(x1)..=x0.max(x1), y0.min(y1)..=y0.max(y1));
-            for (i, c) in cc.iter().enumerate().filter(|(_, c)| c.controller == controller) {
-                if xs.contains(&f.x(c.beat)) && ys.contains(&cc_y(c.value, d.h)) && !s.piano.cc_selected.contains(&i) {
-                    s.piano.cc_selected.push(i);
-                }
-            }
-        }
-        return;
-    }
-    if s.piano.cc_drag.as_ref().is_some_and(|c| c.moving.is_some()) {
-        return cc_move(s, d, &f);
-    }
-    match d.phase {
-        Phase::Down | Phase::Move => {
-            if d.phase == Phase::Down {
-                s.piano.cc_drag = Some(CcDrag { item: r, cc, last: None, moving: None });
-            }
-            let beat = snap_down(s, &f, f.beat_at(x)).clamp(f.origin.max(0.0), f.origin + f.beats);
-            let value = cc_value(y, d.h);
-            let Some(drag) = s.piano.cc_drag.as_mut() else { return };
-            let (from, from_value) = drag.last.unwrap_or((beat, value));
-            let count = ((beat - from).abs() / step).round() as i64;
-            for k in 0..=count {
-                let t = if count == 0 { 1.0 } else { k as f64 / count as f64 };
-                let b = from + (beat - from) * t;
-                let v = (from_value as f64 + (value as f64 - from_value as f64) * t).round() as u8;
-                drag.cc.retain(|c| c.controller != controller || (c.beat - b).abs() > step * 0.5 - 1e-9);
-                drag.cc.push(Cc { shape: shape.0, tension: shape.1, ..Cc::new(b, controller, v) });
-            }
-            drag.last = Some((beat, value));
-        }
-        Phase::Up => {
-            let Some(mut drag) = s.piano.cc_drag.take() else { return };
-            if d.cancelled() {
+            let toggles = matches!(act, Act::PickToggle | Act::PickRange);
+            if (toggles || !s.piano.cc_selected.contains(&i)) && !crate::kit::pick(&mut s.piano.cc_selected, i, m, between) {
                 return;
             }
-            drag.cc.sort_by(|a, b| a.beat.total_cmp(&b.beat).then(a.controller.cmp(&b.controller)));
-            s.set_cc(drag.item, "Draw controller", drag.cc);
+            let act = if toggles { Act::Move } else { act };
+            CcMode::Move { original: cc.clone(), lead: i, act }
+        }
+        Act::InsertCc | Act::InsertCcFree => {
+            let at = if act.free() { beat } else { snap(s, f, beat).clamp(f.origin.max(0.0), f.origin + f.beats) };
+            cc.retain(|c| c.controller != controller || (c.beat - at).abs() > 1e-9);
+            cc.push(Cc { shape: s.piano.cc_shape.0, tension: s.piano.cc_shape.1, ..Cc::new(at, controller, value) });
+            s.piano.cc_selected.clear();
+            let mut picked = vec![cc.len() - 1];
+            cc = sort_cc(cc, &mut picked);
+            s.piano.cc_selected = picked.clone();
+            let mv = if act.free() { Act::MoveFree } else { Act::Move };
+            CcMode::Move { original: cc.clone(), lead: picked[0], act: mv }
+        }
+        Act::DrawSelected if !s.piano.cc_selected.is_empty() => CcMode::Edit { picked: true },
+        Act::DrawSelected | Act::DrawAlone | Act::DrawAloneFree => {
+            s.piano.cc_selected.clear();
+            CcMode::Paint { free: act == Act::DrawAloneFree }
+        }
+        Act::Delete => {
+            if let Some(i) = point {
+                cc.remove(i);
+            }
+            s.piano.cc_selected.clear();
+            CcMode::Erase
+        }
+        Act::Ramp | Act::RampAlone => CcMode::Ramp { original: cc.clone(), from: (snap(s, f, beat), value), picked: act == Act::Ramp && !s.piano.cc_selected.is_empty() },
+        Act::EditCc | Act::EditCcAlone => CcMode::Edit { picked: act == Act::EditCc && !s.piano.cc_selected.is_empty() },
+        Act::Marquee | Act::MarqueeAdd | Act::MarqueeToggle => {
+            s.piano.cc_marquee = Some(([x, y, x, y], marquee_pick(act)));
+            return;
+        }
+        Act::Deselect => {
+            s.piano.cc_selected.clear();
+            return;
+        }
+        Act::MoveSegment | Act::MoveSegmentAlone if segment.is_some() => {
+            let (a, b) = segment.unwrap_or((0, None));
+            let mut points: Vec<usize> = std::iter::once(a).chain(b).collect();
+            if act == Act::MoveSegment
+                && let Some((t0, t1)) = s.selection
+            {
+                let clock = s.item(r).map(|i| i.note_clock(&s.project.tempo));
+                let inside = |c: &Cc| clock.as_ref().is_some_and(|k| (t0..=t1).contains(&k.secs(c.beat)));
+                if points.iter().all(|&i| inside(&cc[i])) {
+                    points = cc.iter().enumerate().filter(|(_, c)| c.controller == controller && inside(c)).map(|(i, _)| i).collect();
+                }
+            }
+            CcMode::Segment { original: cc.clone(), points }
+        }
+        Act::Curve if segment.is_some_and(|(_, b)| b.is_some()) => CcMode::Curve { original: cc.clone(), index: segment.map_or(0, |(a, _)| a) },
+        _ => return,
+    };
+    let mut drag = CcDrag { item: r, cc, last: None, mode };
+    cc_move(s, f, controller, &mut drag, [x, y, h], 0.0, 0.0);
+    s.piano.cc_drag = Some(drag);
+}
+
+/// How a box picks, by the action that dragged it out.
+fn marquee_pick(act: crate::mouse::Act) -> Pick {
+    use crate::mouse::Act;
+    match act {
+        Act::MarqueeAdd => Pick::Add,
+        Act::MarqueeToggle => Pick::Toggle,
+        _ => Pick::Replace,
+    }
+}
+
+/// `picked` with `boxed` picked as `how` says.
+fn pick_boxed(picked: &mut Vec<usize>, boxed: impl IntoIterator<Item = usize>, how: Pick) {
+    if how == Pick::Replace {
+        picked.clear();
+    }
+    for i in boxed {
+        match picked.iter().position(|&p| p == i) {
+            Some(k) if how == Pick::Toggle => {
+                picked.remove(k);
+            }
+            Some(_) => {}
+            None => picked.push(i),
         }
     }
 }
 
-/// Move the picked points as far in time (snapped) and value as the pointer went, all of them
-/// kept inside the item and the value range.
-fn cc_move(s: &mut State, d: &mut Drag, f: &Frame) {
-    let Some(mut drag) = s.piano.cc_drag.take() else { return };
-    let Some((original, lead)) = drag.moving.take() else { return };
+fn cc_marquee_up(s: &mut State, f: &Frame, cc: &[Cc], controller: u8, h: f32, cancelled: bool) {
+    let Some(([x0, y0, x1, y1], how)) = s.piano.cc_marquee.take() else { return };
+    if cancelled {
+        return;
+    }
+    let (xs, ys) = (x0.min(x1)..=x0.max(x1), y0.min(y1)..=y0.max(y1));
+    let boxed = cc.iter().enumerate().filter(|(_, c)| c.controller == controller && xs.contains(&f.x(c.beat)) && ys.contains(&cc_y(c.value, h))).map(|(i, _)| i);
+    pick_boxed(&mut s.piano.cc_selected, boxed, how);
+}
+
+/// A drag in a CC lane going on to `x, y`, the pointer having moved `dx, dy` since the press.
+#[allow(clippy::too_many_arguments)]
+fn cc_move(s: &State, f: &Frame, controller: u8, drag: &mut CcDrag, [x, y, h]: [f32; 3], dx: f32, dy: f32) {
+    use crate::mouse::Act;
+    let step = step(s);
+    let shape = s.piano.cc_shape;
+    let (lo_beat, hi_beat) = (f.origin.max(0.0), f.origin + f.beats);
+    let value = cc_value(y, h);
+    let raw = f.beat_at(x).clamp(lo_beat, hi_beat);
     let picked = s.piano.cc_selected.clone();
-    match d.phase {
-        Phase::Down => {}
-        Phase::Move => {
-            let Some(l) = original.get(lead) else { return };
+    match &mut drag.mode {
+        CcMode::Paint { free } => {
+            let (beat, gap) = if *free { (raw, step / 4.0) } else { (snap_down(s, f, raw).clamp(lo_beat, hi_beat), step) };
+            let (from, from_value) = drag.last.unwrap_or((beat, value));
+            let count = ((beat - from).abs() / gap).round() as i64;
+            for k in 0..=count {
+                let t = if count == 0 { 1.0 } else { k as f64 / count as f64 };
+                let b = from + (beat - from) * t;
+                let v = (from_value as f64 + (value as f64 - from_value as f64) * t).round() as u8;
+                drag.cc.retain(|c| c.controller != controller || (c.beat - b).abs() > gap * 0.5 - 1e-9);
+                drag.cc.push(Cc { shape: shape.0, tension: shape.1, ..Cc::new(b, controller, v) });
+            }
+            drag.last = Some((beat, value));
+        }
+        CcMode::Move { original, lead, act } => {
+            let (mut dx, mut dy) = (dx, dy);
+            if *act == Act::OneAxis {
+                if dx.abs() > dy.abs() { dy = 0.0 } else { dx = 0.0 }
+            }
+            let Some(l) = original.get(*lead) else { return };
             let chosen = || picked.iter().filter_map(|&i| original.get(i));
             let (earliest, latest) = chosen().fold((f64::MAX, f64::MIN), |(a, b), c| (a.min(c.beat), b.max(c.beat)));
             let (lo, hi) = chosen().fold((127i32, 0i32), |(a, b), c| (a.min(c.value as i32), b.max(c.value as i32)));
-            let by = (snap(s, f, l.beat + (d.dx / f.per_beat) as f64) - l.beat).clamp(f.origin.max(0.0) - earliest, f.origin + f.beats - latest);
-            let up = ((-d.dy / (d.h - 8.0)) * 127.0).round() as i32;
-            let up = up.clamp(-lo, 127 - hi);
-            drag.cc.clone_from(&original);
+            let to = l.beat + (dx / f.per_beat) as f64;
+            let to = if act.free() || *act == Act::CopyFree { to } else { snap(s, f, to) };
+            let by = (to - l.beat).clamp(lo_beat - earliest, hi_beat - latest);
+            let up = (((-dy / (h - 8.0)) * 127.0).round() as i32).clamp(-lo, 127 - hi);
+            drag.cc.clone_from(original);
+            let copies = matches!(act, Act::Copy | Act::CopyFree);
             for &i in &picked {
+                let Some(o) = original.get(i).copied() else { continue };
+                let moved = Cc { beat: o.beat + by, value: (o.value as i32 + up) as u8, ..o };
+                if copies {
+                    if by != 0.0 || up != 0 {
+                        drag.cc.push(moved);
+                    }
+                } else if let Some(c) = drag.cc.get_mut(i) {
+                    *c = moved;
+                }
+            }
+        }
+        CcMode::Erase => {
+            let from = drag.last.map_or(x, |(b, _)| f.x(b));
+            let (a, b) = (from.min(x) - 3.0, from.max(x) + 3.0);
+            drag.cc.retain(|c| c.controller != controller || !(a..=b).contains(&f.x(c.beat)));
+            drag.last = Some((raw, value));
+        }
+        CcMode::Ramp { original, from, picked: only_picked } => {
+            let (b0, v0) = *from;
+            let b1 = snap(s, f, raw).clamp(lo_beat, hi_beat);
+            let (a, b) = (b0.min(b1), b0.max(b1));
+            let at = |beat: f64| {
+                let t = if (b1 - b0).abs() < 1e-9 { 1.0 } else { (beat - b0) / (b1 - b0) };
+                (v0 as f64 + (value as f64 - v0 as f64) * t).round().clamp(0.0, 127.0) as u8
+            };
+            drag.cc.clone_from(original);
+            if *only_picked {
+                for &i in &picked {
+                    if let Some(c) = drag.cc.get_mut(i).filter(|c| c.beat >= a - 1e-9 && c.beat <= b + 1e-9) {
+                        c.value = at(c.beat);
+                    }
+                }
+            } else {
+                drag.cc.retain(|c| c.controller != controller || c.beat < a - 1e-9 || c.beat > b + 1e-9);
+                let n = ((b - a) / step).round().max(0.0) as i64;
+                for k in 0..=n {
+                    let beat = if n == 0 { b1 } else { a + (b - a) * k as f64 / n as f64 };
+                    drag.cc.push(Cc { shape: daw_core::Shape::Linear, ..Cc::new(beat, controller, at(beat)) });
+                }
+            }
+        }
+        CcMode::Edit { picked: only_picked } => {
+            let (from, from_value) = drag.last.unwrap_or((raw, value));
+            let (a, b) = (from.min(raw), from.max(raw));
+            let reach = (CC_REACH / f.per_beat) as f64;
+            for (i, c) in drag.cc.iter_mut().enumerate() {
+                if c.controller != controller || c.beat < a - reach || c.beat > b + reach || (*only_picked && !picked.contains(&i)) {
+                    continue;
+                }
+                let t = if (raw - from).abs() < 1e-9 { 1.0 } else { ((c.beat - from) / (raw - from)).clamp(0.0, 1.0) };
+                c.value = (from_value as f64 + (value as f64 - from_value as f64) * t).round().clamp(0.0, 127.0) as u8;
+            }
+            drag.last = Some((raw, value));
+        }
+        CcMode::Segment { original, points } => {
+            let (lo, hi) = points.iter().filter_map(|&i| original.get(i)).fold((127i32, 0i32), |(a, b), c| (a.min(c.value as i32), b.max(c.value as i32)));
+            let up = (((-dy / (h - 8.0)) * 127.0).round() as i32).clamp(-lo, 127 - hi);
+            drag.cc.clone_from(original);
+            for &i in points.iter() {
                 if let Some(c) = drag.cc.get_mut(i) {
-                    c.beat = original[i].beat + by;
                     c.value = (original[i].value as i32 + up) as u8;
                 }
             }
         }
-        Phase::Up => {
-            if d.cancelled() || drag.cc == original {
+        CcMode::Curve { original, index } => {
+            drag.cc.clone_from(original);
+            if dy == 0.0 {
                 return;
             }
-            let cc = sort_cc(std::mem::take(&mut drag.cc), &mut s.piano.cc_selected);
-            s.set_cc(drag.item, "Move CC points", cc);
-            return;
+            let next = original.iter().enumerate().skip(*index + 1).find(|(_, c)| c.controller == controller).map(|(_, c)| *c);
+            if let (Some(c), Some(n)) = (drag.cc.get_mut(*index), next) {
+                let sign = if n.value >= c.value { 1.0 } else { -1.0 };
+                let tension = if c.shape == daw_core::Shape::Bezier { c.tension } else { 0.0 };
+                c.shape = daw_core::Shape::Bezier;
+                c.tension = (tension + sign * dy / 60.0).clamp(-1.0, 1.0);
+            }
         }
     }
-    drag.moving = Some((original, lead));
-    s.piano.cc_drag = Some(drag);
+}
+
+/// A double click in a CC lane, as REAPER's: on a point it goes back to its default or asks for
+/// its value, on a segment its curvature resets, on empty space a point goes in.
+#[allow(clippy::too_many_arguments)]
+fn cc_double(s: &mut State, r: ItemRef, f: &Frame, mut cc: Vec<Cc>, controller: u8, act: crate::mouse::Act, (point, segment): (Option<usize>, Option<(usize, Option<usize>)>), [x, y, h]: [f32; 3]) {
+    use crate::mouse::Act;
+    match act {
+        Act::Reset => {
+            let Some(i) = point else { return };
+            cc[i].value = cc_default(controller);
+            s.set_cc(r, "Reset CC point", cc);
+        }
+        Act::Properties => {
+            let Some(i) = point else { return };
+            s.piano.cc_selected = vec![i];
+            s.ask_cc_properties();
+        }
+        Act::ResetCurve => {
+            let Some((i, _)) = segment else { return };
+            cc[i].tension = 0.0;
+            if cc[i].shape == daw_core::Shape::Bezier {
+                cc[i].shape = daw_core::Shape::Linear;
+            }
+            s.set_cc(r, "Reset CC segment curvature", cc);
+        }
+        Act::InsertCc | Act::InsertCcFree => {
+            let beat = f.beat_at(x).clamp(f.origin.max(0.0), f.origin + f.beats);
+            let at = if act.free() { beat } else { snap(s, f, beat) };
+            cc.retain(|c| c.controller != controller || (c.beat - at).abs() > 1e-9);
+            cc.push(Cc { shape: s.piano.cc_shape.0, tension: s.piano.cc_shape.1, ..Cc::new(at, controller, cc_value(y, h)) });
+            let mut picked = vec![cc.len() - 1];
+            let cc = sort_cc(cc, &mut picked);
+            s.piano.cc_selected = picked;
+            s.set_cc(r, "Insert CC point", cc);
+        }
+        _ => {}
+    }
 }
 
 impl State {
@@ -1111,6 +1529,21 @@ impl State {
             *cc = list;
         }
         self.set_item(label, r, item);
+    }
+
+    /// Set the value of an item's controller point, as its properties do.
+    pub fn set_cc_value(&mut self, r: ItemRef, index: usize, value: u8) {
+        let Some(mut cc) = self.item(r).map(|i| i.cc().to_vec()) else { return };
+        let Some(c) = cc.get_mut(index) else { return };
+        c.value = value.min(127);
+        self.set_cc(r, "CC point value", cc);
+    }
+
+    /// Ask for the value of the one picked CC point, as REAPER's Event properties.
+    pub fn ask_cc_properties(&mut self) {
+        let (Some((r, item)), &[index]) = (target(self), self.piano.cc_selected.as_slice()) else { return };
+        let Some(value) = item.cc().get(index).map(|c| c.value) else { return };
+        self.ask("CC point value, 0 to 127", &value.to_string(), super::midi_extras::AskFor::CcValue { item: r, index }, None);
     }
 
     /// Pick every point in the CC lane shown.
@@ -1130,20 +1563,95 @@ impl State {
         self.piano.cc_selected.clear();
         self.set_cc(r, "Delete CC points", kept);
     }
-}
 
-fn cc_erase(s: &mut State, x: f32, w: f32, controller: u8) {
-    let Some((r, mut item)) = target(s).map(|(r, i)| (r, i.clone())) else { return };
-    s.piano.cc_selected.clear();
-    let f = frame(s, &item, [w, 1.0]);
-    let step = step(s);
-    let at = snap_down(s, &f, f.beat_at(x));
-    if let Some((_, cc)) = item.midi_mut() {
-        cc.retain(|c| c.controller != controller || c.beat < at - 1e-9 || c.beat >= at + step - 1e-9);
+    /// Show this lane under the piano roll.
+    pub fn set_piano_lane(&mut self, lane: Lane) {
+        if self.piano.lane != lane {
+            self.piano.lane = lane;
+            self.piano.cc_selected.clear();
+        }
     }
-    s.set_item("Erase controller", r, item);
+
+    /// The shape new controller points take, given to the picked points, or those in the time
+    /// selection, or all of them in the lane shown.
+    pub fn set_piano_cc_shape(&mut self, shape: daw_core::Shape) {
+        let tension = if shape == daw_core::Shape::Bezier { 0.5 } else { 0.0 };
+        self.piano.cc_shape = (shape, tension);
+        if let (Some((r, _)), Lane::Cc(n)) = (target(self), self.piano.lane) {
+            self.set_cc_shape(r, n, shape, tension);
+        }
+    }
 }
 
+/// A right drag in the MIDI editor going on, once it's moved far enough from its press to be one.
+fn right_drag(s: &mut State, d: &mut Drag, roll: Roll) {
+    use crate::mouse::Act;
+    let Some((r, item)) = target(s) else { return };
+    let (x, y) = (d.x, d.y);
+    let pending = s.piano.right;
+    let roll = pending.map_or(roll, |p| p.roll);
+    let f = frame_in(s, item, [d.w, d.h], roll);
+    let lane = frame(s, item, [d.w, 1.0]);
+    let touches = s.piano.touching.is_some() || pending.is_some_and(|p| p.lane.is_none() && matches!(p.act, Act::Touch | Act::TouchToggle));
+    let notes = if touches { item.notes().unwrap_or(&[]).to_vec() } else { Vec::new() };
+    let cc = if pending.is_some_and(|p| p.lane.is_some() && p.act == Act::Erase) { item.cc().to_vec() } else { Vec::new() };
+    let Some(p) = pending else {
+        if d.phase == Phase::Up {
+            s.piano.touching = None;
+        } else {
+            touch_at(s, &notes, &f, x, y);
+        }
+        return;
+    };
+    if d.phase == Phase::Up || d.cancelled() {
+        s.piano.right = None;
+        return;
+    }
+    if (x - p.at[0]).hypot(y - p.at[1]) < 4.0 {
+        return;
+    }
+    s.piano.right = None;
+    let [x0, y0] = p.at;
+    let marquee = matches!(p.act, Act::Marquee | Act::MarqueeAdd | Act::MarqueeToggle | Act::MarqueeTime | Act::MarqueeTimeFree);
+    match (p.lane, p.act) {
+        (Some(_), _) if marquee => s.piano.cc_marquee = Some(([x0, y0, x, y], marquee_pick(p.act))),
+        (Some(n), Act::Erase) => {
+            s.piano.cc_selected.clear();
+            let mut drag = CcDrag { item: r, cc, last: Some((lane.beat_at(x0), 0)), mode: CcMode::Erase };
+            cc_move(s, &lane, n, &mut drag, [x, y, d.h], 0.0, 0.0);
+            s.piano.cc_drag = Some(drag);
+        }
+        (None, _) if marquee => {
+            s.piano.marquee = Some([x0, y0, x, y]);
+            s.piano.marquee_roll = p.roll;
+            s.piano.marquee_pick = marquee_pick(p.act);
+            s.piano.marquee_time = matches!(p.act, Act::MarqueeTime | Act::MarqueeTimeFree).then_some(p.act.free());
+        }
+        (None, Act::Erase) => {
+            s.piano.erasing = true;
+            erase_at(s, &f, r, x0, y0, "Erase notes", Gesture::Begin);
+            erase_at(s, &f, r, x, y, "Erase notes", Gesture::Update);
+        }
+        (None, Act::Touch | Act::TouchToggle) => {
+            s.piano.touching = Some((p.act == Act::TouchToggle, Vec::new()));
+            touch_at(s, &notes, &f, x0, y0);
+            touch_at(s, &notes, &f, x, y);
+        }
+        _ => {}
+    }
+}
+
+/// Pick the note under `x, y` the first time a touching drag passes it, or turn its pick over.
+fn touch_at(s: &mut State, notes: &[Note], f: &Frame, x: f32, y: f32) {
+    let Some((index, _)) = hit(f, notes, x, y) else { return };
+    let Some((toggle, seen)) = s.piano.touching.as_mut() else { return };
+    if seen.contains(&index) {
+        return;
+    }
+    seen.push(index);
+    let toggle = *toggle;
+    pick_boxed(&mut s.piano.selected, [index], if toggle { Pick::Toggle } else { Pick::Add });
+}
 
 /// The values an expression lane shows top to bottom. For pitch, the chosen bend range, or
 /// the next one up that fits the item's curves.
@@ -1666,24 +2174,7 @@ fn scale_menu(s: &mut State, tx: &mut Tx) {
 }
 
 fn lane_menu(s: &mut State, tx: &mut Tx) {
-    let current = format!("{:?}", s.piano.lane);
-    let mut menu = LANES.iter().fold(PopupMenu::new(), |m, (lane, name)| m.item(PopupItem::new(format!("{lane:?}"), *name).checked(format!("{lane:?}") == current)));
-    if let Lane::Cc(_) = s.piano.lane {
-        let shapes = daw_core::Shape::ALL.iter().fold(PopupMenu::new(), |m, sh| m.item(PopupItem::new(format!("shape-{sh:?}"), sh.label()).checked(s.piano.cc_shape.0 == *sh)));
-        menu = menu.separator().submenu("Shape of points drawn, and of those in the time selection (or all)", shapes);
-    }
-    tx.popup_menu(crate::keys::hint(&s.settings, menu), "piano-lane", |s: &mut State, picked, _| {
-        if let Some(shape) = picked.and_then(|id| id.strip_prefix("shape-")).and_then(|k| daw_core::Shape::ALL.into_iter().find(|sh| format!("{sh:?}") == k)) {
-            let tension = if shape == daw_core::Shape::Bezier { 0.5 } else { 0.0 };
-            s.piano.cc_shape = (shape, tension);
-            if let (Some((r, _)), Lane::Cc(n)) = (target(s), s.piano.lane) {
-                s.set_cc_shape(r, n, shape, tension);
-            }
-        } else if let Some(lane) = picked.and_then(|id| LANES.iter().find(|(l, _)| format!("{l:?}") == id)) {
-            s.piano.lane = lane.0;
-            s.piano.cc_selected.clear();
-        }
-    });
+    super::menus::drop_down(s, super::menus::piano_lane_menu(s), "piano-lane", tx);
 }
 
 /// A menu of commands under the toolbar button `anchor`.
@@ -1763,6 +2254,7 @@ pub fn view(s: &State) -> El {
         .child(roll_canvas(s, "piano-roll".into(), r, item, shown, selected, color, [w, h], Roll::Dock))
         .children(bend_labels(s, r, item, shown, [w, h], Roll::Dock))
         .children(loop_marker(&f))
+        .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
         .on_drag(grid_drag)
         .on_secondary_press_local(|s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| note_menu_at(s, at, Roll::Dock, tx))
         .on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e));
@@ -1785,8 +2277,9 @@ pub fn view(s: &State) -> El {
                 .min_w(0.0)
                 .cursor(Cursor::Crosshair)
                 .child(canvas(controller(s, item, cc, n, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
-                .on_drag(move |s: &mut State, d: &mut Drag, _| cc_drag(s, d, n))
-                .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| cc_erase(s, at.x, at.w, n))
+                .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| cc_drag(s, d, tx, n))
+                .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, tx: &mut Tx| cc_menu_at(s, at, n, tx))
         }
         Lane::Note(kind) => el()
             .key("piano-expr")
@@ -1888,6 +2381,7 @@ pub fn inline_view(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, color: ru
         .child(roll_canvas(s, format!("inline-roll-{}", item.id.0), r, item, shown, &selected, color, [w, h], Roll::Inline))
         .children(bend_labels(s, r, item, shown, [w, h], Roll::Inline))
         .children(labels)
+        .pointer_buttons([rune_ui::PointerButton::Primary, rune_ui::PointerButton::Secondary])
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
             if d.phase == Phase::Down && s.item != Some(r) {
                 s.item = Some(r);
@@ -2313,52 +2807,188 @@ mod tests {
         assert_eq!(shown(&mut rt, 0), vec![(0, "Snare".to_string())]);
     }
 
+    fn right_button_drag(rt: &mut rune_ui::Runtime<State>, [ax, ay]: [f32; 2], [bx, by]: [f32; 2], m: rune_ui::Mods, at: f64) {
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(m));
+        rt.pointer_move(ax, ay);
+        rt.frame(at);
+        rt.secondary_down(ax, ay);
+        rt.frame(at + 0.02);
+        for k in 1..=4 {
+            let t = k as f32 / 4.0;
+            rt.pointer_move(ax + (bx - ax) * t, ay + (by - ay) * t);
+            rt.frame(at + 0.02 + 0.02 * k as f64);
+        }
+        rt.secondary_up(bx, by);
+        rt.frame(at + 0.2);
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+        rt.frame(at + 0.22);
+    }
+    fn double(rt: &mut rune_ui::Runtime<State>, [x, y]: [f32; 2], at: f64) {
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+        rt.pointer_move(x, y);
+        rt.frame(at);
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        }
+        rt.frame(at + 0.1);
+    }
+
     #[test]
-    fn cc_points_are_picked_moved_with_their_shapes_and_deleted() {
+    fn cc_lanes_take_reapers_mouse_modifiers() {
         use daw_core::curve::Shape as Curve;
         let point = |beat: f64, value: u8, shape: Curve| Cc { beat, controller: 1, value, shape, ..Cc::default() };
         let cc = vec![point(0.0, 20, Curve::Linear), point(2.0, 40, Curve::Square), point(4.0, 60, Curve::Slow), point(6.0, 80, Curve::FastEnd)];
         let mut s = with_item(vec![note(0.0, 60, 0)], cc);
         s.piano.lane = Lane::Cc(1);
+        s.grid.div = 4;
         let mut rt = window(s);
         let c = rect(&rt, "piano-cc");
         let at = |beat: f64, value: u8| [c[0] + (beat / 8.0) as f32 * c[2], c[1] + cc_y(value, c[3])];
-        let picked = |rt: &mut rune_ui::Runtime<State>| read(rt, |s| s.piano.cc_selected.clone());
+        let (top, bottom) = (c[1] + 2.0, c[1] + c[3] - 2.0);
+        let picked = |rt: &mut rune_ui::Runtime<State>| {
+            let mut p = read(rt, |s| s.piano.cc_selected.clone());
+            p.sort();
+            p
+        };
+        let points = |rt: &mut rune_ui::Runtime<State>| read(rt, |s| target(s).unwrap().1.cc().to_vec());
+        let plain = rune_ui::Mods::default();
+        let alt = rune_ui::Mods { alt: true, ..plain };
 
-        click(&mut rt, at(2.0, 40), mods(false, false), 0.1);
+        click(&mut rt, at(2.0, 40), plain, 0.1);
         assert_eq!(picked(&mut rt), vec![1]);
-        click(&mut rt, at(6.0, 80), mods(true, false), 0.5);
-        assert_eq!(picked(&mut rt), vec![1, 3], "Ctrl adds a point");
-        click(&mut rt, at(2.0, 40), mods(true, false), 0.9);
-        assert_eq!(picked(&mut rt), vec![3], "Ctrl on a picked point takes it away");
-        drag(&mut rt, [at(1.0, 0)[0], c[1] + 2.0], [at(5.0, 0)[0], c[1] + c[3] - 2.0], mods(false, true), 1.3);
-        let mut box_picked = picked(&mut rt);
-        box_picked.sort();
-        assert_eq!(box_picked, vec![1, 2, 3], "a box adds the points inside it");
-        let untouched = read(&mut rt, |s| target(s).unwrap().1.cc().to_vec());
-        assert_eq!(untouched.len(), 4, "picking draws nothing");
+        right_button_drag(&mut rt, [at(1.0, 0)[0], top], [at(5.0, 0)[0], bottom], plain, 0.5);
+        assert_eq!(picked(&mut rt), vec![1, 2], "a right drag picks the points in its box");
+        right_button_drag(&mut rt, [at(5.0, 0)[0], top], [at(7.0, 0)[0], bottom], mods(false, true), 1.0);
+        assert_eq!(picked(&mut rt), vec![1, 2, 3], "Shift adds them");
+        right_button_drag(&mut rt, [at(1.5, 0)[0], top], [at(2.5, 0)[0], bottom], mods(true, false), 1.5);
+        assert_eq!(picked(&mut rt), vec![2, 3], "Ctrl turns them over");
+        right_button_drag(&mut rt, [at(1.5, 0)[0], top], [at(2.5, 0)[0], bottom], mods(true, false), 2.0);
+        assert_eq!(points(&mut rt).len(), 4, "picking draws nothing");
 
         let [x, y] = at(4.0, 60);
         let up = (c[3] - 8.0) * 10.0 / 127.0;
-        drag(&mut rt, [x, y], [x + c[2] / 8.0, y - up], mods(false, false), 2.0);
-        let moved: Vec<(f64, u8, Curve)> = read(&mut rt, |s| target(s).unwrap().1.cc().iter().map(|c| (c.beat, c.value, c.shape)).collect());
+        drag(&mut rt, [x, y], [x + c[2] / 8.0, y - up], plain, 2.5);
+        let moved: Vec<(f64, u8, Curve)> = points(&mut rt).iter().map(|c| (c.beat, c.value, c.shape)).collect();
         assert_eq!(moved, vec![(0.0, 20, Curve::Linear), (3.0, 50, Curve::Square), (5.0, 70, Curve::Slow), (7.0, 90, Curve::FastEnd)], "the picked points move a beat later and ten higher, shapes and all");
         assert_eq!(picked(&mut rt).len(), 3, "they stay picked");
+        rt.update(|s, _| s.undo());
 
         rt.update(|s, _| {
             crate::views::menus::run(s, crate::views::menus::Cmd::CcDelete);
         });
-        assert_eq!(read(&mut rt, |s| target(s).unwrap().1.cc().iter().map(|c| c.beat).collect::<Vec<_>>()), vec![0.0]);
+        assert_eq!(points(&mut rt).iter().map(|c| c.beat).collect::<Vec<_>>(), vec![0.0]);
         rt.update(|s, _| s.undo());
-        assert_eq!(read(&mut rt, |s| target(s).unwrap().1.cc().len()), 4);
         rt.update(|s, _| {
             crate::views::menus::run(s, crate::views::menus::Cmd::CcSelectAll);
         });
         assert_eq!(picked(&mut rt), vec![0, 1, 2, 3]);
+        click(&mut rt, [at(7.5, 0)[0], top], plain, 3.0);
+        assert_eq!(points(&mut rt).len(), 4, "a press on empty space edits the picked points rather than drawing");
 
-        click(&mut rt, [at(7.5, 0)[0], c[1] + 4.0], mods(false, false), 3.0);
-        assert!(picked(&mut rt).is_empty(), "a press on empty space lets go of them and draws");
-        assert!(read(&mut rt, |s| target(s).unwrap().1.cc().len()) > 4);
+        click(&mut rt, at(6.0, 80), alt, 3.5);
+        assert_eq!(points(&mut rt).len(), 3, "Alt click deletes a point");
+        rt.update(|s, _| s.undo());
+
+        double(&mut rt, at(4.0, 60), 4.0);
+        assert_eq!(points(&mut rt)[2].value, 0, "a double click resets a point");
+        rt.update(|s, _| s.undo());
+
+        click(&mut rt, at(5.0, 100), mods(false, true), 4.5);
+        assert!(points(&mut rt).iter().any(|c| c.beat == 5.0 && c.value > 90), "Shift click inserts a point on the grid");
+        rt.update(|s, _| s.undo());
+
+        let [x, y] = at(1.0, 30);
+        drag(&mut rt, [x, y], [x, y - up], plain, 5.0);
+        let values: Vec<u8> = points(&mut rt).iter().map(|c| c.value).collect();
+        assert_eq!(values, vec![30, 50, 60, 80], "dragging a segment moves both its ends");
+        rt.update(|s, _| s.undo());
+
+        let [x, y] = at(5.0, 70);
+        drag(&mut rt, [x, y], [x, y + 20.0], alt, 5.5);
+        let p = points(&mut rt)[2];
+        assert!(p.shape == Curve::Bezier && p.tension != 0.0, "Alt drag on a segment bends it: {p:?}");
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(alt));
+        rt.frame(6.2);
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        }
+        rt.frame(6.3);
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(plain));
+        rt.frame(6.4);
+        assert_eq!(points(&mut rt)[2].tension, 0.0, "Alt double click resets its curvature");
+        rt.update(|s, _| {
+            s.undo();
+            s.undo();
+        });
+
+        drag(&mut rt, at(0.5, 100), at(3.5, 100), mods(true, false), 7.0);
+        let drawn = points(&mut rt);
+        assert!(picked(&mut rt).is_empty() && drawn.iter().any(|c| c.beat == 1.0 && c.value > 90), "Ctrl drag draws, ignoring the pick: {drawn:?}");
+        rt.update(|s, _| s.undo());
+
+        drag(&mut rt, at(1.0, 0), at(3.0, 127), mods(true, true), 7.5);
+        let ramp: Vec<(f64, u8)> = points(&mut rt).iter().filter(|c| (1.0..=3.0).contains(&c.beat)).map(|c| (c.beat, c.value)).collect();
+        assert!(ramp.len() == 3 && (55..=72).contains(&ramp[1].1), "Ctrl Shift drag ramps a line: {ramp:?}");
+    }
+
+    #[test]
+    fn notes_paint_and_right_drags_take_reapers_mouse_modifiers() {
+        let mut s = with_item(vec![note(0.0, 60, 0), note(2.0, 64, 0), note(4.0, 67, 0)], Vec::new());
+        s.grid.div = 4;
+        let mut rt = window(s);
+        let g = rect(&rt, "piano-grid");
+        let p = |rt: &mut rune_ui::Runtime<State>, beat: f64, pitch: u8| {
+            read(rt, |s| {
+                let f = frame_in(s, target(s).unwrap().1, [g[2], g[3]], Roll::Dock);
+                [g[0] + f.x(beat), g[1] + f.y(pitch) + f.row / 2.0]
+            })
+        };
+        let all = |rt: &mut rune_ui::Runtime<State>| read(rt, |s| target(s).unwrap().1.notes().unwrap().iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>());
+        let added = |rt: &mut rune_ui::Runtime<State>| {
+            let mut n: Vec<(f64, u8)> = all(rt).into_iter().filter(|n| ![(0.0, 60), (2.0, 64), (4.0, 67)].contains(n)).collect();
+            n.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            n
+        };
+        let plain = rune_ui::Mods::default();
+        let ctrl_alt = rune_ui::Mods { alt: true, ..mods(true, false) };
+
+        let (a, b) = (p(&mut rt, 0.5, 61), p(&mut rt, 3.5, 64));
+        drag(&mut rt, a, b, ctrl_alt, 0.1);
+        assert_eq!(added(&mut rt), vec![(0.0, 61), (1.0, 62), (2.0, 63), (3.0, 64)], "Ctrl Alt drag paints a straight line of notes");
+        assert_eq!(read(&mut rt, |s| s.piano.selected.len()), 4, "and selects them");
+        rt.update(|s, _| s.undo());
+        assert!(added(&mut rt).is_empty(), "in one step");
+
+        let (a, b) = (p(&mut rt, 0.5, 66), p(&mut rt, 2.6, 66));
+        drag(&mut rt, a, b, rune_ui::Mods { alt: true, shift: true, ..plain }, 0.5);
+        assert_eq!(added(&mut rt), vec![(0.5, 66), (1.5, 66), (2.5, 66)], "Alt Shift paints from where it's pressed, ignoring snap");
+        rt.update(|s, _| s.undo());
+
+        let (a, b) = (p(&mut rt, 1.5, 62), p(&mut rt, 1.5, 65));
+        drag(&mut rt, a, b, rune_ui::Mods { shift: true, ..ctrl_alt }, 1.0);
+        let chord = added(&mut rt);
+        assert!(chord.len() >= 2 && chord.iter().all(|n| n.0 == 1.0), "Ctrl Alt Shift paints chords: {chord:?}");
+        rt.update(|s, _| s.undo());
+
+        let a = p(&mut rt, 0.5, 60);
+        click(&mut rt, a, plain, 1.5);
+        assert_eq!(read(&mut rt, |s| s.piano.selected.len()), 1);
+        let (a, b) = (p(&mut rt, 1.5, 68), p(&mut rt, 4.5, 63));
+        right_button_drag(&mut rt, a, b, plain, 2.0);
+        assert_eq!(read(&mut rt, |s| s.piano.selected.len()), 2, "a right drag selects the notes in its box instead");
+        let (a, b) = (p(&mut rt, 0.2, 61), p(&mut rt, 0.8, 59));
+        right_button_drag(&mut rt, a, b, mods(false, true), 2.5);
+        assert_eq!(read(&mut rt, |s| s.piano.selected.len()), 3, "Shift adds to them");
+        right_button_drag(&mut rt, a, b, mods(true, false), 3.0);
+        assert_eq!(read(&mut rt, |s| s.piano.selected.len()), 2, "Ctrl turns them over");
+        right_button_drag(&mut rt, a, b, rune_ui::Mods { alt: true, ..plain }, 3.5);
+        assert!(read(&mut rt, |s| s.selection.is_some() && s.piano.selected.len() == 1), "Alt sets the time selection too");
+        let (a, b) = (p(&mut rt, 2.5, 64), p(&mut rt, 4.5, 67));
+        right_button_drag(&mut rt, a, b, ctrl_alt, 4.0);
+        assert_eq!(read(&mut rt, |s| s.piano.selected.len()), 3, "Ctrl Alt selects the notes it touches");
+        assert_eq!(all(&mut rt).len(), 3, "and none of it edits the notes");
     }
 
     #[test]

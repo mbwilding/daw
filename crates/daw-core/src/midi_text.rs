@@ -282,9 +282,173 @@ pub fn put_measure_lyrics(items: &mut [Item], tempo: &Tempo, text: &str) -> (Pla
     (placed, changed)
 }
 
+/// How REAPER's Import track lyrics splits a measure's line into lyrics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LyricSplit {
+    /// At tabs: an empty piece between two tabs keeps its slot.
+    Tabs,
+    /// At any run of spaces or tabs: each word takes the next slot.
+    #[default]
+    Whitespace,
+}
+
+/// The slot lengths in beats REAPER's track lyrics dialogs offer; 1 is the default.
+pub const LYRIC_BEATS: [f64; 5] = [4.0, 2.0, 1.0, 0.5, 0.25];
+
+/// The quarter notes a slot of `beats` beats lasts in bar `bar`, by its time signature's beat.
+fn slot_qn(tempo: &Tempo, bar: f64, beats: f64) -> f64 {
+    let (_, den) = tempo.signature(bar);
+    4.0 / den.max(1) as f64 * beats.max(1.0 / 64.0)
+}
+
+/// A track's lyrics as REAPER's Export track lyrics writes its file: a line for each measure
+/// from the first through the last with a lyric, empty where a measure has none. With `tabs`
+/// each measure is cut into slots that many beats long with a tab between them, trailing empty
+/// slots dropped; without, its lyrics are parted by spaces. Lyrics sharing a slot are joined by
+/// a space. Lines end CR LF, as REAPER writes them.
+pub fn track_lyrics(items: &[Item], tempo: &Tempo, tabs: Option<f64>) -> String {
+    let lyrics = marks(items, tempo, false);
+    let Some(last) = lyrics.iter().map(|m| measure(tempo, m.secs)).max() else { return String::new() };
+    let mut lines: Vec<Vec<String>> = vec![Vec::new(); last + 1];
+    for m in &lyrics {
+        let bar = measure(tempo, m.secs);
+        let slots = &mut lines[bar];
+        let slot = match tabs {
+            Some(beats) => {
+                let into = tempo.qn_at(m.secs) - tempo.qn_at_bar(bar as f64);
+                ((into / slot_qn(tempo, bar as f64, beats)) + 1e-6).floor().max(0.0) as usize
+            }
+            None => slots.len(),
+        };
+        if slots.len() <= slot {
+            slots.resize(slot + 1, String::new());
+        }
+        if !slots[slot].is_empty() {
+            slots[slot].push(' ');
+        }
+        slots[slot].push_str(m.text.trim());
+    }
+    let sep = if tabs.is_some() { "\t" } else { " " };
+    let mut out = String::new();
+    for slots in lines {
+        out.push_str(&slots.join(sep));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Lyrics laid out as REAPER's Import track lyrics reads a file: line `k` is measure `k + 1`,
+/// split as `split` says into slots `beats` beats long from the measure's start. Answers each
+/// lyric's time in seconds and its text.
+pub fn read_track_lyrics(tempo: &Tempo, text: &str, split: LyricSplit, beats: f64) -> Vec<(f64, String)> {
+    let mut out = Vec::new();
+    for (bar, line) in text.lines().enumerate() {
+        let (start, step) = (tempo.qn_at_bar(bar as f64), slot_qn(tempo, bar as f64, beats));
+        let mut place = |k: usize, word: &str| {
+            if !word.is_empty() {
+                out.push((tempo.secs_at(start + k as f64 * step), word.to_string()));
+            }
+        };
+        match split {
+            LyricSplit::Tabs => line.split('\t').enumerate().for_each(|(k, w)| place(k, w.trim())),
+            LyricSplit::Whitespace => line.split_whitespace().enumerate().for_each(|(k, w)| place(k, w)),
+        }
+    }
+    out
+}
+
+/// What putting lyrics read from a file on a track did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackLyrics {
+    pub placed: usize,
+    /// A new MIDI item for the lyrics no MIDI item showed, from the start of the first one's
+    /// measure to the end of the last one's, when nothing on the track was there.
+    pub new_item: Option<Item>,
+    /// Lyrics no MIDI item showed and a new one couldn't hold, as something else was there.
+    pub dropped: usize,
+    pub changed: bool,
+}
+
+/// Put `lyrics`, times in seconds, on a track's items as REAPER's Import track lyrics does:
+/// every lyric the MIDI items show goes, each new one lands in the MIDI item that shows its
+/// time, and those none shows go in a new MIDI item made for them.
+pub fn put_track_lyrics(items: &mut [Item], tempo: &Tempo, lyrics: &[(f64, String)]) -> TrackLyrics {
+    let mut done = TrackLyrics::default();
+    let shows = |item: &Item, secs: f64| item.notes().is_some() && secs >= item.position - 1e-9 && secs < item.end() - 1e-9;
+    for item in items.iter_mut() {
+        let (clock, from, to) = (item.note_clock(tempo), item.position, item.end());
+        let Some(list) = item.text_mut() else { continue };
+        let before = list.len();
+        list.retain(|e| e.kind != TextKind::Lyric || !(clock.secs(e.beat) >= from - 1e-9 && clock.secs(e.beat) < to - 1e-9));
+        done.changed |= list.len() != before;
+    }
+    let mut stray = Vec::new();
+    for (secs, word) in lyrics {
+        match items.iter_mut().find(|i| shows(i, *secs)) {
+            Some(item) => {
+                let beat = item.note_clock(tempo).qn(*secs);
+                if let Some(list) = item.text_mut() {
+                    list.push(TextEvent::new(beat, TextKind::Lyric, word.clone()));
+                    done.placed += 1;
+                    done.changed = true;
+                }
+            }
+            None => stray.push((*secs, word)),
+        }
+    }
+    for item in items.iter_mut() {
+        if let Some(list) = item.text_mut() {
+            sort(list);
+        }
+    }
+    let (Some(first), Some(last)) = (stray.first(), stray.last()) else { return done };
+    let start = tempo.bar_start(measure(tempo, first.0) as f64);
+    let end = tempo.bar_start(measure(tempo, last.0) as f64 + 1.0);
+    if items.iter().any(|i| i.position < end - 1e-9 && i.end() > start + 1e-9) {
+        done.dropped = stray.len();
+        return done;
+    }
+    let mut item = Item::midi(start, end - start, Vec::new());
+    let beats = item.midi_extent(tempo);
+    item.set_midi_length(beats);
+    let clock = item.note_clock(tempo);
+    if let Some(list) = item.text_mut() {
+        list.extend(stray.iter().map(|(secs, w)| TextEvent::new(clock.qn(*secs), TextKind::Lyric, (*w).clone())));
+        sort(list);
+    }
+    done.placed += stray.len();
+    done.new_item = Some(item);
+    done.changed = true;
+    done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_lyrics_files_read_and_write_as_reapers_do() {
+        let tempo = Tempo::default();
+        let secs = |qn: f64| tempo.secs_at(qn);
+        let mut items = vec![Item::midi(0.0, secs(8.0), vec![note(0.0, 60)])];
+        let file = "A\t\tC\r\n\r\nD E\tF\r\nG\r\n";
+        let tabs = read_track_lyrics(&tempo, file, LyricSplit::Tabs, 1.0);
+        let at: Vec<(f64, &str)> = tabs.iter().map(|(t, w)| (tempo.qn_at(*t), w.as_str())).collect();
+        assert_eq!(at, [(0.0, "A"), (2.0, "C"), (8.0, "D E"), (9.0, "F"), (12.0, "G")], "REAPER 7.86 put these where its Import track lyrics did, tabs every beat");
+        let words = read_track_lyrics(&tempo, file, LyricSplit::Whitespace, 1.0);
+        let at: Vec<f64> = words.iter().map(|(t, _)| tempo.qn_at(*t)).collect();
+        assert_eq!(at, [0.0, 1.0, 8.0, 9.0, 10.0, 12.0], "any whitespace, the default, packs each word on the next beat");
+        items[0].text_mut().unwrap().push(TextEvent::new(1.0, TextKind::Lyric, "old"));
+        let done = put_track_lyrics(&mut items, &tempo, &tabs);
+        assert_eq!((done.placed, done.dropped), (5, 0));
+        assert!(done.new_item.as_ref().is_some_and(|i| (i.position, i.end()) == (secs(8.0), secs(16.0))), "measures 3 and 4 get a new item: {:?}", done.new_item.as_ref().map(|i| (i.position, i.end())));
+        let mut all = items.clone();
+        all.extend(done.new_item);
+        assert_eq!(track_lyrics(&all, &tempo, Some(1.0)), file, "it writes back what REAPER wrote, old lyrics gone");
+        assert_eq!(track_lyrics(&all, &tempo, None), "A C\r\n\r\nD E F\r\nG\r\n", "without tabs, spaces part them");
+        assert_eq!(track_lyrics(&all, &tempo, Some(2.0)), "A\tC\r\n\r\nD E F\r\nG\r\n", "slots two beats long share a space");
+    }
 
     fn note(start: f64, pitch: u8) -> Note {
         Note { start, length: 0.5, pitch, velocity: 100, ..Note::default() }

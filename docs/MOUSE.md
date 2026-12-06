@@ -168,15 +168,37 @@ A time signature change without a tempo point beside it drags by bars. A combine
 | | Shift drag | The same ignoring snap | Same | same (was: marquee) |
 | | Ctrl drag | Copy the selected notes to where it starts | Same | same (new) |
 | | Alt drag | Erase notes | Same, one undo step | same (new) |
-| | Ctrl+Shift drag | (unbound) | Marquee (REAPER: right drag) | differs: rune has no right drag |
-| | Shift+Alt, Ctrl+Alt, Ctrl+Alt+Shift drag | Paint notes, a line, chords | Nothing | missing |
+| | Ctrl+Shift drag | (unbound) | Marquee, as the right drag does | differs: kept as a left button way to the box |
+| | Shift+Alt drag | Paint notes ignoring snap | Same: a note a step (the length of the last note, or the grid) from where it's pressed, at the pitch under the pointer | same (new) |
+| | Ctrl+Alt drag | Paint a straight line of notes | Same | same (new) |
+| | Ctrl+Alt+Shift drag | Paint notes and chords | Same: moving up or down within a step stacks a chord | same (new) |
+| | (other choices) | Paint notes, a line ignoring snap, a row of one pitch, a stack at one time, select notes touched | Same | same (new) |
 | Piano roll (`midi-roll-click`) | click | Deselect and move edit cursor | A note goes in on the press, as the drag does, and the rest stays as REAPER's | differs: a click adds a note, as it always has here |
 | | Ctrl click | Move edit cursor ignoring snap | Same | same (new) |
 | | Alt click | Deselect all | Same | same (new) |
 | | Shift+Alt / Ctrl+Alt+Shift click | Insert note ignoring snap / insert note | Same | same (new) |
 | Piano roll (`midi-roll-double`) | double click / Shift double click | Insert note / ignoring snap | Same | same |
 | MIDI loop end (`midi-loop`) | every combination | REAPER's | Same | same |
-| Controller lanes | every combination | REAPER's long list | Ctrl and Shift pick, drag moves | missing: not yet in the mouse modifiers |
+| MIDI editor right drag (`midi-right`) | right drag | Marquee select notes or CC | Same, in the notes and the CC lane; a right click without moving opens the menu | same (new) |
+| | Shift / Ctrl right drag | Marquee add / toggle | Same | same (new) |
+| | Alt / Shift+Alt right drag | Marquee and time selection / ignoring snap | Same | same (new) |
+| | Ctrl+Alt right drag | Select notes touched while dragging | Same | same (new) |
+| CC point (`midi-cc`) | drag / Shift drag | Move CC events / ignoring snap | Same, with the other picked points | same (new) |
+| | Ctrl drag | Draw/edit CC events ignoring selection | Same | same (new) |
+| | Alt drag | Delete CC events | Same: the point and what the drag passes | same (new) |
+| | Ctrl+Shift drag | Move on one axis only | Same | same (new) |
+| CC point (`midi-cc-double`) | double click / Shift double click | Reset to default / event properties | Same: 64 for pitch bend and pan, else 0; properties ask for the value | same (new) |
+| CC lane (`midi-cc-lane`) | drag | Edit the picked CC events if any, else draw | Same | same (new) |
+| | Shift drag | Insert CC event | Same, then drags it | same (new) |
+| | Ctrl drag | Draw/edit ignoring selection | Same | same (new) |
+| | Alt drag | Delete CC events | Same | same (new) |
+| | Ctrl+Shift drag | Linear ramp ignoring selection | Same | same (new) |
+| CC lane (`midi-cc-lane-double`) | double click / Shift double click | Insert CC event / ignoring snap | Same | same (new) |
+| CC segment (`midi-cc-segment`) | drag | Move CC segment ignoring time selection | Same: both ends move up or down | same (new) |
+| | Shift / Ctrl drag | Insert CC event / draw ignoring selection | Same | same (new) |
+| | Alt drag | Edit CC segment curvature | Same: the segment turns Bezier | same (new) |
+| | Ctrl+Shift drag | Move CC segment | Same: every point in the time selection when the segment is inside it | same (new) |
+| CC segment (`midi-cc-segment-double`) | Alt double click | Reset CC segment curvature | Same | same (new) |
 
 ## Faders and knobs
 

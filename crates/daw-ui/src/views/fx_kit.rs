@@ -381,7 +381,7 @@ pub fn bar(left: impl IntoIterator<Item = El>, right: impl IntoIterator<Item = E
 
 /// A card of controls, titled.
 pub fn group(title: &str, children: impl IntoIterator<Item = El>) -> El {
-    card(text(title.to_uppercase()).font(TINY).color(FAINT()), children)
+    card(text(title.to_uppercase()).font(TINY).color(FAINT()), children).key(format!("fx-card-{}", title.to_lowercase().replace(' ', "-")))
 }
 
 /// A card of controls under any title, for titles that do something.

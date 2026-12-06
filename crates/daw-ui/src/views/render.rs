@@ -374,7 +374,7 @@ fn queue(s: &State) -> Option<El> {
 }
 
 fn field(name: &str, control: El) -> El {
-    kit::field::labelled(name, 12.0, control)
+    kit::field::labelled(name, 12.0, control).key(format!("render-field-{}", name.to_lowercase().replace(' ', "-")))
 }
 
 fn field_if(name: &str, enabled: bool, control: El) -> El {
@@ -860,12 +860,12 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .child(label("Location"))
         .child(location)
         .child(row().w_full().gap(24.0).items_start().pt(4.0).child(source_column(s, d)).child(bounds_column(s, d)))
-        .children((d.source == Source::Matrix).then(|| matrix(s)))
+        .children((d.source == Source::Matrix).then(|| matrix(s).key("render-matrix-section")))
         .child(section("Output"))
         .child(output)
-        .children(rate_note.map(|n| text(n).font(SMALL).color(DIM())))
-        .children(format.is_video().then(|| section("Video")))
-        .children(format.is_video().then(|| video_section(s, spec)))
+        .children(rate_note.map(|n| text(n).key("render-rate-note").font(SMALL).color(DIM())))
+        .children(format.is_video().then(|| section("Video").key("render-video-title")))
+        .children(format.is_video().then(|| video_section(s, spec).key("render-video-section")))
         .child(section("Level"))
         .child(levels)
         .child(section("Processing"))
@@ -875,9 +875,9 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .child(section("Options"))
         .child(options)
         .child(col().w_full().gap(3.0).pt(6.0).children(names))
-        .children((replaces > 0).then(|| text(if replaces == 1 { "One file is already there and will be replaced.".to_string() } else { format!("{replaces} files are already there and will be replaced.") }).font(SMALL).color(AMBER_TEXT())))
-        .children(stats(s))
-        .children(queue(s));
+        .children((replaces > 0).then(|| text(if replaces == 1 { "One file is already there and will be replaced.".to_string() } else { format!("{replaces} files are already there and will be replaced.") }).key("render-replaces").font(SMALL).color(AMBER_TEXT())))
+        .children(stats(s).map(|e| e.key("render-stats")))
+        .children(queue(s).map(|e| e.key("render-queue-list")));
     let card = kit::dialog::<State>("render-dialog", "Render", 720.0, 20.0)
         .max_h(tall)
         .gap(10.0)

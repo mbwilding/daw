@@ -240,7 +240,7 @@ pub fn view(s: &State) -> El {
         .child(text_button("code-new", "New", None).help("A new JS effect from a template in the app's Effects folder").on_press(|s: &mut State| report(s, State::new_js_effect)))
         .child(save)
         .child(text_button("code-close", "Close", None).on_press(|s: &mut State| s.close_code()));
-    let failed = d.failed.as_ref().map(|e| text(format!("The last save didn't compile, so its slots still run the code before it: {e}")).font(SMALL).color(REC()).wrap().w_full().px(10.0).py(4.0));
+    let failed = d.failed.as_ref().map(|e| text(format!("The last save didn't compile, so its slots still run the code before it: {e}")).key("code-failed").font(SMALL).color(REC()).wrap().w_full().px(10.0).py(4.0));
     let code = col().key(SCROLL).grow(1.0).min_w(0.0).h_full().scroll_xy().child(editor(s, d));
     col().w_full().h_full().min_h(0.0).child(bar).child(kit::hairline()).children(failed).child(row().grow(1.0).min_h(0.0).child(code).child(problems(d)))
 }

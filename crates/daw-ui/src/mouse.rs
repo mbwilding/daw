@@ -167,6 +167,29 @@ acts! {
     Adjust "adjust" "Adjust",
     AdjustFine "adjust-fine" "Adjust fine",
     ZoomTrack "zoom-track" "Zoom view to track",
+    PaintNotes "paint" "Paint notes",
+    PaintNotesFree "paint-free" "Paint notes ignoring snap",
+    PaintLine "paint-line" "Paint a straight line of notes",
+    PaintLineFree "paint-line-free" "Paint a straight line of notes ignoring snap",
+    PaintChords "paint-chords" "Paint notes and chords",
+    PaintRow "paint-row" "Paint a row of notes of the same pitch",
+    PaintStack "paint-stack" "Paint a stack of notes of the same time position",
+    DrawSelected "draw-selected" "Edit selected CC events if any, otherwise draw/edit",
+    DrawAlone "draw-alone" "Draw/edit CC events ignoring selection",
+    DrawAloneFree "draw-alone-free" "Draw/edit CC events ignoring snap and selection",
+    InsertCc "insert-cc" "Insert CC event",
+    InsertCcFree "insert-cc-free" "Insert CC event ignoring snap",
+    Ramp "ramp" "Linear ramp CC events",
+    RampAlone "ramp-alone" "Linear ramp CC events ignoring selection",
+    EditCc "edit-cc" "Edit CC events",
+    EditCcAlone "edit-cc-alone" "Edit CC events ignoring selection",
+    MoveSegmentAlone "move-segment-alone" "Move CC segment ignoring time selection",
+    Properties "properties" "Event properties",
+    MarqueeToggle "marquee-toggle" "Marquee toggle selection",
+    MarqueeTime "marquee-time" "Marquee select and set the time selection",
+    MarqueeTimeFree "marquee-time-free" "Marquee select and set the time selection, ignoring snap",
+    Touch "touch" "Select notes touched while dragging",
+    TouchToggle "touch-toggle" "Toggle selection for notes touched while dragging",
 }
 
 impl Act {
@@ -209,6 +232,11 @@ impl Act {
                 | Act::XfadeStretchFree
                 | Act::XfadeStretchAloneFree
                 | Act::XfadeLengthsFree
+                | Act::PaintNotesFree
+                | Act::PaintLineFree
+                | Act::DrawAloneFree
+                | Act::InsertCcFree
+                | Act::MarqueeTimeFree
         )
     }
 
@@ -316,9 +344,16 @@ mod table {
         place("midi-note-click", "MIDI note left click", &[Pick, PickRange, PickToggle, SelectCursor, SelectCursorFree, SelectMeasure, SelectLater], [Pick, PickRange, PickToggle, SelectCursor, SelectCursorFree, SelectMeasure, SelectLater, None]),
         place("midi-note-double", "MIDI note double click", &[Delete], [Delete, None, None, None, None, None, None, None]),
         place("midi-note-edge", "MIDI note edge left drag", &[Trim, TrimFree, TrimAlone, TrimAloneFree, Stretch, StretchFree], [Trim, TrimFree, TrimAlone, Stretch, TrimAloneFree, StretchFree, None, None]),
-        place("midi-roll", "MIDI piano roll left drag", &[InsertNote, InsertNoteFree, CopySelected, Erase, Marquee], [InsertNote, InsertNoteFree, CopySelected, Erase, Marquee, None, None, None]),
+        place("midi-roll", "MIDI piano roll left drag", &[InsertNote, InsertNoteFree, CopySelected, Erase, Marquee, PaintNotes, PaintNotesFree, PaintLine, PaintLineFree, PaintChords, PaintRow, PaintStack, Touch, TouchToggle], [InsertNote, InsertNoteFree, CopySelected, Erase, Marquee, PaintNotesFree, PaintLine, PaintChords]),
         place("midi-roll-click", "MIDI piano roll left click", &[CursorDeselect, CursorDeselectFree, Deselect, InsertNote, InsertNoteFree], [CursorDeselect, None, CursorDeselectFree, Deselect, None, InsertNoteFree, None, InsertNote]),
         place("midi-roll-double", "MIDI piano roll double click", &[InsertNote, InsertNoteFree], [InsertNote, InsertNoteFree, None, None, None, None, None, None]),
+        place("midi-right", "MIDI editor right drag", &[Marquee, MarqueeAdd, MarqueeToggle, MarqueeTime, MarqueeTimeFree, Touch, TouchToggle, Erase], [Marquee, MarqueeAdd, MarqueeToggle, MarqueeTime, None, MarqueeTimeFree, Touch, None]),
+        place("midi-cc", "MIDI CC event left click/drag", &[Move, MoveFree, DrawAlone, Delete, OneAxis, Copy, CopyFree, PickToggle, PickRange], [Move, MoveFree, DrawAlone, Delete, OneAxis, None, None, None]),
+        place("midi-cc-double", "MIDI CC event double click", &[Reset, Properties], [Reset, Properties, None, None, None, None, None, None]),
+        place("midi-cc-lane", "MIDI CC lane left drag", &[DrawSelected, InsertCc, InsertCcFree, DrawAlone, DrawAloneFree, Delete, Ramp, RampAlone, EditCc, EditCcAlone, Marquee, MarqueeAdd, MarqueeToggle, Deselect], [DrawSelected, InsertCc, DrawAlone, Delete, RampAlone, None, None, None]),
+        place("midi-cc-lane-double", "MIDI CC lane double click", &[InsertCc, InsertCcFree], [InsertCc, InsertCcFree, None, None, None, None, None, None]),
+        place("midi-cc-segment", "MIDI CC segment left drag", &[MoveSegmentAlone, MoveSegment, InsertCc, InsertCcFree, DrawAlone, DrawAloneFree, Curve], [MoveSegmentAlone, InsertCc, DrawAlone, Curve, MoveSegment, None, None, None]),
+        place("midi-cc-segment-double", "MIDI CC segment double click", &[ResetCurve, InsertCc, InsertCcFree], [None, None, None, ResetCurve, None, None, None, None]),
     ];
 }
 
@@ -465,6 +500,15 @@ mod tests {
         assert_eq!(row("fader-wheel-tcp")[..3], [Adjust, None, AdjustFine]);
         assert_eq!(row("fader-wheel-mcp")[..3], [Adjust, None, AdjustFine]);
         assert_eq!(row("mcp-double")[0], ZoomTrack);
+        assert_eq!(row("midi-roll")[5..], [PaintNotesFree, PaintLine, PaintChords]);
+        assert_eq!(row("midi-right")[..4], [Marquee, MarqueeAdd, MarqueeToggle, MarqueeTime]);
+        assert_eq!(row("midi-right")[5..7], [MarqueeTimeFree, Touch]);
+        assert_eq!(row("midi-cc")[..5], [Move, MoveFree, DrawAlone, Delete, OneAxis]);
+        assert_eq!(row("midi-cc-double")[..2], [Reset, Properties]);
+        assert_eq!(row("midi-cc-lane")[..5], [DrawSelected, InsertCc, DrawAlone, Delete, RampAlone]);
+        assert_eq!(row("midi-cc-lane-double")[..2], [InsertCc, InsertCcFree]);
+        assert_eq!(row("midi-cc-segment")[..5], [MoveSegmentAlone, InsertCc, DrawAlone, Curve, MoveSegment]);
+        assert_eq!(row("midi-cc-segment-double")[3], ResetCurve);
         for p in PLACES {
             assert!(p.defaults.iter().all(|a| *a == None || p.acts.contains(a)), "{}'s defaults are among its choices", p.id);
             let ids: std::collections::HashSet<&str> = PLACES.iter().map(|p| p.id).collect();

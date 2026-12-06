@@ -24,6 +24,10 @@ pub enum AskFor {
     Region(usize),
     /// The tempo and time signature of the tempo marker at this many quarter notes.
     Tempo(f64),
+    /// A MIDI CC point's value, by its item and place among the item's controllers.
+    CcValue { item: ItemRef, index: usize },
+    /// An effect's name in its chain, as REAPER's Rename FX instance.
+    FxName { owner: Option<TrackId>, slot: usize },
 }
 
 /// A question asked in a small dialog, answered with a line of text.
@@ -49,6 +53,19 @@ pub struct MidiExportDialog {
 pub struct LyricsEditor {
     pub track: TrackId,
     pub edit: rune_ui::TextEdit,
+}
+
+/// REAPER's Import and Export track lyrics: a file of a measure a line, its choices shown
+/// before the file is picked, as REAPER shows them in its file dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackLyricsDialog {
+    pub track: TrackId,
+    pub import: bool,
+    /// Import: how a line splits into lyrics.
+    pub split: daw_core::midi_text::LyricSplit,
+    /// Export: a tab between slots this many beats long, rather than spaces between lyrics.
+    pub tabs: bool,
+    pub beats: f64,
 }
 
 const MIDI_FILTER: (&str, &str) = ("MIDI", "mid");
@@ -181,6 +198,73 @@ impl State {
         Ok(placed)
     }
 
+    /// A track's lyrics as REAPER's Export track lyrics writes them, with a tab between slots
+    /// `tabs` beats long or spaces between lyrics.
+    pub fn track_lyrics(&self, id: TrackId, tabs: Option<f64>) -> Option<String> {
+        self.project.track(id).map(|t| daw_core::midi_text::track_lyrics(&t.items, &self.project.tempo, tabs))
+    }
+
+    /// Put lyrics from a REAPER track lyrics file on a track, as its Import track lyrics does:
+    /// the track's lyrics replaced, each landing on its measure's slot in the MIDI item there,
+    /// a new MIDI item made for those no item shows. One undo step.
+    pub fn import_track_lyrics(&mut self, id: TrackId, text: &str, split: daw_core::midi_text::LyricSplit, beats: f64) -> Result<daw_core::midi_text::TrackLyrics, String> {
+        let t = self.project.track(id).ok_or("no such track")?;
+        let lyrics = daw_core::midi_text::read_track_lyrics(&self.project.tempo, text, split, beats);
+        if lyrics.is_empty() {
+            return Err("There are no lyrics in that".into());
+        }
+        let mut items = t.items.clone();
+        let done = daw_core::midi_text::put_track_lyrics(&mut items, &self.project.tempo, &lyrics);
+        if done.changed {
+            let mut edits: Vec<Edit> = t.items.iter().zip(items).enumerate().filter(|(_, (a, b))| *a != b).filter_map(|(k, (_, b))| Edit::set_item(&self.project, id, k, b)).collect();
+            if let Some(item) = done.new_item.clone() {
+                edits.push(Edit::InsertItem { track: id, index: t.items.len(), item: Box::new(item) });
+            }
+            let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch(edits) };
+            self.edit("Import track lyrics", edit);
+        }
+        Ok(done)
+    }
+
+    /// Open REAPER's Import or Export track lyrics on the open MIDI item's track, or the
+    /// selected one, with its defaults: import splits at any whitespace, export puts a tab
+    /// between beats.
+    pub fn open_track_lyrics(&mut self, import: bool) {
+        let Some(track) = self.midi_item().map(|r| r.track).or(self.note_names_track()) else {
+            self.notice = Some(if import { "Select a track to import lyrics to" } else { "Select a track to export its lyrics" }.into());
+            return;
+        };
+        self.track_lyrics = Some(TrackLyricsDialog { track, import, split: daw_core::midi_text::LyricSplit::Whitespace, tabs: true, beats: 1.0 });
+    }
+
+    fn confirm_track_lyrics(&mut self, tx: &mut Tx) {
+        let Some(d) = self.track_lyrics.clone() else { return };
+        if d.import {
+            open_then(self, tx, "Import track lyrics", TEXT_FILTER, move |s, path| {
+                let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+                let done = s.import_track_lyrics(d.track, &text, d.split, d.beats)?;
+                s.track_lyrics = None;
+                s.notice = Some(match done.dropped {
+                    0 => format!("Imported {} lyrics", done.placed),
+                    n => format!("Imported {} lyrics; {n} fell where items other than MIDI are, with no room for a new MIDI item", done.placed),
+                });
+                Ok(())
+            });
+        } else {
+            let text = self.track_lyrics(d.track, d.tabs.then_some(d.beats)).unwrap_or_default();
+            if text.trim().is_empty() {
+                self.notice = Some("No lyrics found on track".into());
+                return;
+            }
+            let name = self.project.track(d.track).map_or("Lyrics.txt".to_string(), |t| format!("{} lyrics.txt", if t.name.is_empty() { "Track" } else { t.name.as_str() }));
+            save_as(self, tx, "Export track lyrics", TEXT_FILTER, &name, move |s, path| {
+                std::fs::write(path, &text).map_err(|e| format!("Couldn't write {}: {e}", path.display()))?;
+                s.track_lyrics = None;
+                Ok(())
+            });
+        }
+    }
+
     /// Open the lyrics window on the open MIDI item's track, or the selected track's.
     pub fn open_lyrics_editor(&mut self) {
         let Some(id) = self.midi_item().map(|r| r.track).or(self.note_names_track()).filter(|&id| self.project.track(id).is_some_and(|t| t.items.iter().any(|i| i.notes().is_some()))) else {
@@ -301,6 +385,16 @@ impl State {
             AskFor::Marker(i) => self.rename_marker(i, &answer),
             AskFor::Region(i) => self.rename_region(i, &answer),
             AskFor::Tempo(qn) => self.set_tempo_marker(qn, &answer),
+            AskFor::CcValue { item, index } => match answer.parse::<u8>() {
+                Ok(v) if v <= 127 => self.set_cc_value(item, index, v),
+                _ => self.notice = Some(format!("{answer} isn't a value from 0 to 127")),
+            },
+            AskFor::FxName { owner, slot } if !answer.is_empty() => self.change_chain(owner, "Rename effect", crate::kit::Gesture::Step, |fx| {
+                if let Some(f) = fx.get_mut(slot) {
+                    f.name = answer;
+                }
+            }),
+            AskFor::FxName { .. } => {}
         }
     }
 
@@ -418,6 +512,44 @@ pub fn lyrics_view(s: &State, d: &LyricsEditor) -> El {
     kit::scrim("lyrics-scrim", card, close)
 }
 
+/// REAPER's Import or Export track lyrics choices, then the file.
+pub fn track_lyrics_view(s: &State, d: &TrackLyricsDialog) -> El {
+    use daw_core::midi_text::{LYRIC_BEATS, LyricSplit};
+    let close = |s: &mut State| s.track_lyrics = None;
+    let name = s.project.track(d.track).map_or("", |t| t.name.as_str());
+    let beats = LYRIC_BEATS.iter().fold(PopupMenu::new(), |m, b| m.item(PopupItem::new(b.to_string(), b.to_string()).checked(*b == d.beats)));
+    let beats = kit::picker::<State>("track-lyrics-beats", &d.beats.to_string(), 64.0, move |_| beats.clone(), |s, id| {
+        if let (Some(d), Ok(b)) = (s.track_lyrics.as_mut(), id.parse()) {
+            d.beats = b;
+        }
+    });
+    let every = rune_ui::row().gap(8.0).center_y();
+    let (title, lines, choice, go) = if d.import {
+        let split = kit::segmented::<State, LyricSplit>(&[(LyricSplit::Tabs, "Tabs"), (LyricSplit::Whitespace, "Any whitespace")], d.split, |s, v| {
+            if let Some(d) = s.track_lyrics.as_mut() {
+                d.split = v;
+            }
+        });
+        let choice = every.child(text("Divide lyrics on").font(SMALL).color(TEXT_2())).child(split).child(text("every").font(SMALL).color(TEXT_2())).child(beats).child(text("beats").font(SMALL).color(TEXT_2()));
+        ("Import track lyrics", ["Lyrics should be in a text file, one measure per line, separated by spaces or tabs.", "They replace the track's lyrics, as MIDI lyric events; a new MIDI item is made where none is."], choice, "Import…")
+    } else {
+        let tick = kit::field::tick("track-lyrics-tabs", d.tabs, false, "Divide lyrics with tabs every", true, |s: &mut State| {
+            if let Some(d) = s.track_lyrics.as_mut() {
+                d.tabs = !d.tabs;
+            }
+        });
+        let choice = every.child(tick).child(beats).child(text("beats").font(SMALL).color(TEXT_2()));
+        ("Export track lyrics", ["Lyrics will be exported to a text file, one measure per line, separated by spaces or tabs.", "They come from the MIDI lyric events on the track."], choice, "Export…")
+    };
+    let card = kit::dialog::<State>("track-lyrics-dialog", title, 520.0, 20.0)
+        .gap(10.0)
+        .child(text(format!("{title}: {name}")).font(TITLE).color(TEXT()))
+        .children(lines.map(|l| text(l).font(SMALL).color(TEXT_2()).wrap()))
+        .child(choice)
+        .child(kit::dialog_actions([kit::cancel("track-lyrics-cancel", close), kit::text_button("track-lyrics-confirm", go, Some(CYAN())).on_press_tx(|s: &mut State, tx: &mut Tx| s.confirm_track_lyrics(tx))]));
+    kit::scrim("track-lyrics-scrim", card, close)
+}
+
 pub fn export_view(s: &State, d: &MidiExportDialog) -> El {
     fn set(f: fn(&mut MidiExportDialog)) -> impl Fn(&mut State) + 'static {
         move |s: &mut State| {
@@ -517,7 +649,10 @@ pub fn menu(s: &State) -> PopupMenu {
                 .item(PopupItem::new("lyrics-paste", "Import lyrics from the clipboard").enabled(item))
                 .item(PopupItem::new("lyrics-load", "Import lyrics from file…").enabled(item))
                 .item(PopupItem::new("lyrics-copy", "Copy lyrics").enabled(lyrics))
-                .item(PopupItem::new("lyrics-save", "Export lyrics to file…").enabled(lyrics)),
+                .item(PopupItem::new("lyrics-save", "Export lyrics to file…").enabled(lyrics))
+                .separator()
+                .item(PopupItem::new("lyrics-import-track", "Import track lyrics…").enabled(s.note_names_track().is_some()))
+                .item(PopupItem::new("lyrics-export-track", "Export track lyrics…").enabled(s.note_names_track().is_some())),
         )
         .submenu("Insert text event at edit cursor", kinds)
         .item(PopupItem::new("midi-export-item", "Export item to MIDI file…").enabled(item))

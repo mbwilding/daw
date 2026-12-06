@@ -57,6 +57,7 @@ pub fn layers(s: &State) -> Vec<El> {
             .h_full()
             .children(inner.into_iter().map(|e| e.hit().on_press_tx_any(|tx| tx.live_only()).preserve_focus_on_press(true)))
             .on_escape(close)
+            .on_key(step_menu_bar)
             .on_any_press(move |_: &mut State, _, p, tx| {
                 let trigger = trigger.clone();
                 tx.elements_at(p.window_x, p.window_y, move |s: &mut State, stack: Vec<rune_ui::Picked>, tx| {
@@ -68,6 +69,21 @@ pub fn layers(s: &State) -> Vec<El> {
                 });
             }),
     ]
+}
+
+/// Left and Right move to the menu bar's next menu while one of its menus is open, as Windows
+/// does, once the open menu hasn't used the key for a submenu.
+fn step_menu_bar(s: &mut State, e: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
+    use crate::views::menus::{self, MENUS};
+    let by = match e.key {
+        rune_ui::Key::Left => MENUS.len() - 1,
+        rune_ui::Key::Right => 1,
+        _ => return false,
+    };
+    let Some(i) = anchor(s).and_then(|a| a.strip_prefix("menu-")).and_then(|name| MENUS.iter().position(|m| *m == name)) else { return false };
+    let next = MENUS[(i + by) % MENUS.len()];
+    menus::open(s, next, format!("menu-{next}"), tx);
+    true
 }
 
 fn menu(req: &PopupMenuRequest) -> Menu {
@@ -221,6 +237,23 @@ mod tests {
         settle(&mut rt, &mut t);
         assert!(rt.state.popup.is_none(), "the menu closed");
         assert_ne!(rt.state.project.metronome, before, "and the metronome button took the click");
+    }
+
+    #[test]
+    fn left_and_right_move_between_the_menu_bars_menus() {
+        let mut rt = runtime(2400.0);
+        let mut t = 0.0;
+        press(&mut rt, "menu-File", &mut t);
+        let key = |rt: &mut rune_ui::Runtime<State>, key: rune_ui::Key, t: &mut f64| {
+            rt.key(rune_ui::KeyEvent { key, mods: rune_ui::Mods::default() });
+            settle(rt, t);
+        };
+        key(&mut rt, rune_ui::Key::Right, &mut t);
+        assert_eq!(super::anchor(&rt.state), Some("menu-Edit"), "Right opens the next menu");
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("popup-item-undo")), "Edit's items show");
+        key(&mut rt, rune_ui::Key::Left, &mut t);
+        key(&mut rt, rune_ui::Key::Left, &mut t);
+        assert_eq!(super::anchor(&rt.state), Some("menu-Help"), "Left goes back, round from the first to the last");
     }
 
     #[test]

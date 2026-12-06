@@ -24,6 +24,8 @@ pub enum Kind {
     Picture,
     /// A neural capture.
     Model,
+    /// A sample an instrument plays, often one of a library other projects share.
+    Sample,
 }
 
 /// Writes the walkers once and makes them twice: reading and changing.
@@ -89,18 +91,18 @@ macro_rules! walkers {
                     let Synthesiser { oscs, noise_audio, sub: _, noise: _, filters: _, envs: _, lfos: _, macros: _, matrix: _, voicing: _, glide: _, gain_db: _, effects: _, arp: _, keyboard: _, sequencer: _, velocity_curve: _, note_curve: _, voice_control: _, quality: _, tuning: _, pan_law: _ } = & $($m)? **synth;
                     let Oscs { audio, regions, used: _, osc: _, remaps: _, slices: _, masks: _ } = oscs;
                     for path in audio.into_iter().flatten() {
-                        f(Kind::Sound, path);
+                        f(Kind::Sample, path);
                     }
                     if let Some(path) = noise_audio {
-                        f(Kind::Sound, path);
+                        f(Kind::Sample, path);
                     }
                     for Region { path, root: _, keys: _, velocities: _, tune: _, gain_db: _, looped: _, loop_frames: _ } in regions.into_iter().flatten() {
-                        f(Kind::Sound, path);
+                        f(Kind::Sample, path);
                     }
                 }
                 Some(Instrument::Sampler(Sampler { zones, one_shot: _, attack: _, release: _, gain_db: _ })) => {
                     for Zone { path, root: _, low: _, high: _ } in zones {
-                        f(Kind::Sound, path);
+                        f(Kind::Sample, path);
                     }
                 }
                 None => {}
@@ -116,6 +118,15 @@ walkers!(each_mut, each_in_track_mut, each_in_item_mut, each_in_slot_mut, mut);
 /// it's left out.
 pub fn files_mut<'a>(p: &'a mut Project, f: &mut dyn FnMut(&'a mut PathBuf)) {
     each_mut(p, &mut |_, path| only_files(path, f));
+}
+
+/// Every file the project names and what it is, built-in media left out.
+pub fn kinds_mut<'a>(p: &'a mut Project, f: &mut dyn FnMut(Kind, &'a mut PathBuf)) {
+    each_mut(p, &mut |kind, path| {
+        if !is_builtin(path) {
+            f(kind, path);
+        }
+    });
 }
 
 pub fn track_files_mut<'a>(t: &'a mut Track, f: &mut dyn FnMut(&'a mut PathBuf)) {

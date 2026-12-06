@@ -215,6 +215,8 @@ pub struct State {
     pub midi_export: Option<views::midi_extras::MidiExportDialog>,
     /// The lyrics window, a measure a line, while it's open.
     pub lyrics_editor: Option<views::midi_extras::LyricsEditor>,
+    pub track_lyrics: Option<views::midi_extras::TrackLyricsDialog>,
+    pub notes_editor: Option<views::notes::NotesEditor>,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     /// The pop-up menu open in the main window, drawn there.
@@ -675,6 +677,8 @@ impl State {
             ask: None,
             midi_export: None,
             lyrics_editor: None,
+            track_lyrics: None,
+            notes_editor: None,
             windows: Vec::new(),
             popup: None,
             windows_opened: false,

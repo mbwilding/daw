@@ -226,6 +226,8 @@ pub fn view(s: &State, mixer_geo: mixer::Geo) -> El {
         .key("docker")
         .w_full()
         .h(s.settings.sizes.dock().min((s.lives.work_h.get() - super::arrange::LEAST_H).max(daw_core::layout::DOCK_MIN)))
+        .min_h(0.0)
+        .shrink()
         .fill(SIDE().alpha(0.84))
         .backdrop_blur(crate::theme::blur(20.0))
         .shadow(-18.0, 40.0, SHADOW())
