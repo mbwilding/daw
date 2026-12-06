@@ -106,7 +106,7 @@ pub(crate) fn add_send_menu(s: &State, id: daw_core::TrackId, anchor: &str, tx: 
     } else {
         open.iter().fold(PopupMenu::new(), |m, x| m.item(PopupItem::new(format!("{}", x.id.0), x.name.clone())))
     };
-    tx.popup_menu(menu, anchor.to_string(), move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor.to_string(), move |s: &mut State, picked, _| {
         if let Some(to) = picked.and_then(|p| p.parse().ok()).map(daw_core::TrackId) {
             s.add_send(id, to);
         }

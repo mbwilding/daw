@@ -104,7 +104,7 @@ pub fn naming_menu(s: &State, owner: Option<TrackId>, slot: usize, anchor: &str,
     let Some(about) = super::amp::about_slot(s, owner, slot) else { return };
     let menu = about.knobs.iter().enumerate().fold(PopupMenu::new().item(PopupItem::new("model", "The model")).separator(), |m, (k, knob)| m.item(PopupItem::new(k.to_string(), knob.name.clone())));
     let model = about.name.clone().unwrap_or_default();
-    tx.popup_menu(menu, anchor, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         let (what, now) = match picked.parse::<usize>() {
             Ok(k) => (Naming::Knob(k), super::amp::about_slot(s, owner, slot).and_then(|a| a.knobs.get(k).map(|k| k.name.clone())).unwrap_or_default()),

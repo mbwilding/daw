@@ -221,7 +221,7 @@ pub fn pick(s: &mut State, target: MidiTarget, id: &str) {
 pub fn on_dial(el: El, owner: Option<TrackId>, slot: usize, param: usize) -> El {
     el.on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
         let Some(target) = s.midi_target(owner, slot, param) else { return };
-        tx.popup_menu(menu(s, target), at, move |s: &mut State, picked, _| {
+        tx.popup_menu(crate::keys::hint(&s.settings, menu(s, target)), at, move |s: &mut State, picked, _| {
             if let Some(id) = picked {
                 pick(s, target, id);
             }

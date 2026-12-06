@@ -226,7 +226,7 @@ fn menu(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Option<Tra
         (DecayShape::ALL.iter().enumerate().fold(PopupMenu::new(), |m, (k, sh)| m.item(PopupItem::new(format!("shape:{k}"), sh.name()).checked(b.shape == *sh))), b.on)
     };
     let menu = PopupMenu::new().submenu("Shape", shapes).separator().item(PopupItem::new("toggle", if on { "Disable band" } else { "Enable band" })).item(PopupItem::new("delete", "Delete band"));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
         let Some(id) = picked else { return };
         if let Some(k) = id.strip_prefix("shape:").and_then(|k| k.parse::<usize>().ok()) {
             return change::<Reverb>(s, owner, slot, "Band shape", Gesture::Step, |r| {

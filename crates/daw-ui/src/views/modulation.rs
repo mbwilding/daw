@@ -106,7 +106,7 @@ pub fn tabs(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     let add = text_button("mod-add", "+ Modulation", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
         let full = modulation(s, owner, slot).sources.len() >= SOURCES;
         let menu = SourceKind::KINDS.iter().fold(PopupMenu::new(), |menu, k| menu.item(PopupItem::new(*k, *k).enabled(!full)));
-        tx.popup_menu(super::modflow::menu(s, menu.separator()), "mod-add", move |s: &mut State, picked, _| {
+        tx.popup_menu(crate::keys::hint(&s.settings, super::modflow::menu(s, menu.separator())), "mod-add", move |s: &mut State, picked, _| {
             if let Some(p) = picked.and_then(super::modflow::Pref::parse) {
                 return super::modflow::toggle(s, p);
             }

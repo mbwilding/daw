@@ -566,7 +566,7 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
         menu = menu.separator().item(PopupItem::new("auto-item-insert", label));
     }
     let shaped = picked;
-    tx.popup_menu(menu, e.window(), move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), e.window(), move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         let mut pts = s.lane_points(lane).into_owned();
         if picked == "delete" {
@@ -797,7 +797,7 @@ fn item_menu(s: &mut State, lane: LaneId, at: rune_ui::PointerPress, tx: &mut Tx
         .separator()
         .item(PopupItem::new("glue", "Glue into the lane"))
         .item(PopupItem::new("remove", "Remove"));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         let Some(mut lanes) = s.project.lanes(id).map(<[_]>::to_vec) else { return };
         let Some(l) = lanes.get_mut(i).filter(|l| k < l.items.len()) else { return };

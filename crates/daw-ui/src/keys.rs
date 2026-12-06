@@ -3,7 +3,7 @@
 //! elsewhere).
 
 use daw_core::Settings;
-use rune_ui::{Chord, Key, KeyEvent, Tx};
+use rune_ui::{Chord, Key, KeyEvent, PopupEntry, PopupMenu, Tx};
 
 pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("new", &["mod+n"]),
@@ -73,6 +73,28 @@ fn chords(settings: &Settings, id: &str) -> Vec<Chord> {
 /// The first key bound to `id`, as a menu shows it.
 pub fn shortcut(settings: &Settings, id: &str) -> Option<rune_ui::Shortcut> {
     bound(settings, id).into_iter().find_map(|k| k.parse().ok())
+}
+
+/// `menu` with each command's first key beside it, as REAPER's menus show them, read from the
+/// bindings as they are now so remapped keys show their new chord.
+pub fn hint(settings: &Settings, menu: PopupMenu) -> PopupMenu {
+    let mut out = menu.entries().iter().fold(PopupMenu::new(), |out, e| match e {
+        PopupEntry::Item(i) if i.key_equivalent_shortcut().is_none() && crate::views::menus::Cmd::parse(i.id()).is_some() => match shortcut(settings, i.id()) {
+            Some(k) => out.item(i.clone().key_equivalent(k)),
+            None => out.item(i.clone()),
+        },
+        PopupEntry::Item(i) => out.item(i.clone()),
+        PopupEntry::Separator => out.separator(),
+        PopupEntry::Submenu { title, menu, enabled } => out.submenu_enabled(title.clone(), hint(settings, menu.clone()), *enabled),
+        _ => out,
+    });
+    if let Some(id) = menu.selected_id() {
+        out = out.selected(id);
+    }
+    if let Some(style) = menu.menu_style() {
+        out = out.style(style.clone());
+    }
+    out
 }
 
 /// The keys bound to `id` as the platform writes them, such as "Ctrl+Shift+S".
@@ -194,6 +216,34 @@ mod tests {
 
     fn press(key: Key, mods: Mods) -> KeyEvent {
         KeyEvent { key, mods }
+    }
+
+    fn shown(menu: &PopupMenu, id: &str) -> Option<String> {
+        menu.entries().iter().find_map(|e| match e {
+            PopupEntry::Item(i) if i.id() == id => Some(i.key_equivalent_shortcut().map(|k| k.to_string()).unwrap_or_default()),
+            PopupEntry::Submenu { menu, .. } => shown(menu, id),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn menus_show_each_commands_key_as_bound_now() {
+        let mut s = crate::app::State::new();
+        let menu = |s: &crate::app::State| crate::views::menus::MENUS.iter().fold(PopupMenu::new(), |m, n| m.submenu(*n, hint(&s.settings, crate::views::menus::build(s, n))));
+        let all = menu(&s);
+        let mut checked = 0;
+        for (id, keys) in DEFAULTS {
+            if let Some(k) = shown(&all, id) {
+                assert_eq!(k, keys[0].parse::<rune_ui::Shortcut>().unwrap().to_string(), "{id} shows its first default key");
+                checked += 1;
+            }
+        }
+        assert!(checked > 40, "most bound commands are in a menu: {checked}");
+        let ctrl_u = "mod+u".parse::<Chord>().unwrap();
+        bind(&mut s.settings, "undo", Some(ctrl_u));
+        assert_eq!(shown(&menu(&s), "undo").unwrap(), "mod+u".parse::<rune_ui::Shortcut>().unwrap().to_string(), "a remapped key shows its new chord");
+        s.settings.keys.insert("undo".into(), Vec::new());
+        assert_eq!(shown(&menu(&s), "undo").unwrap(), "", "an action with no key shows none");
     }
 
     #[test]

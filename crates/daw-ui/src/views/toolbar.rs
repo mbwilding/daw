@@ -23,7 +23,7 @@ fn menu_bar(full: bool) -> El {
             .label("Menu")
             .on_press_tx(|s: &mut State, tx: &mut Tx| {
                 let menu = menus::MENUS.iter().fold(PopupMenu::new(), |m, name| m.submenu(*name, menus::build(s, name)));
-                tx.popup_menu(menu, "menu-all", |s: &mut State, picked, tx| {
+                tx.popup_menu(crate::keys::hint(&s.settings, menu), "menu-all", |s: &mut State, picked, tx| {
                     if let Some(id) = picked {
                         menus::pick(s, id, tx);
                     }
@@ -74,7 +74,7 @@ fn ripple_button(s: &State) -> El {
         .help(format!("{}: click to change (Alt+P), right click for options", mode.label()))
         .on_press(|s: &mut State| s.set_ripple(None))
         .on_secondary_press(|s: &mut State, at, tx: &mut Tx| {
-            tx.popup_menu(menus::ripple_menu(s), at, |s: &mut State, picked, tx| {
+            tx.popup_menu(crate::keys::hint(&s.settings, menus::ripple_menu(s)), at, |s: &mut State, picked, tx| {
                 if let Some(id) = picked {
                     menus::pick(s, id, tx);
                 }

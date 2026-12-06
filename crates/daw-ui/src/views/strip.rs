@@ -40,7 +40,7 @@ fn pan_menu(s: &mut State, id: TrackId, at: PointerPress, tx: &mut Tx) {
     let laws = std::iter::once(("law-project".to_string(), project)).chain(PanLaw::ALL.map(|l| (format!("law-{l:?}"), l.label().to_string())));
     let current = t.pan_law.map_or("law-project".to_string(), |l| format!("law-{l:?}"));
     let menu = modes.separator().submenu("Pan law", PopupMenu::picker(laws, &current));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
         let Some(p) = picked else { return };
         if let Some(mode) = PanMode::ALL.into_iter().find(|m| p == format!("mode-{m:?}")) {
             s.edit("Pan mode", Edit::PanMode { id, mode });
@@ -63,7 +63,7 @@ pub fn meter_menu(s: &mut State, id: TrackId, at: PointerPress, tx: &mut Tx) {
         .item(PopupItem::new("rms", "RMS").checked(m.rms))
         .separator()
         .item(PopupItem::new("reset", "Reset peaks"));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
         let meter = match picked {
             Some("post") => Metering { pre_fader: false, ..m },
             Some("pre") => Metering { pre_fader: true, ..m },

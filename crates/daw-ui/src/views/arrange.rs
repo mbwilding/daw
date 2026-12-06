@@ -218,7 +218,7 @@ fn marker_flag(s: &State, index: usize) -> El {
                 .submenu("Marker timebase", super::menus::anchor_menu(s, "marker", s.project.marker_timebase))
                 .separator()
                 .item(PopupItem::new("delete", "Delete marker"));
-            tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
+            tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| match picked {
                 Some("go") => s.goto_marker(index),
                 Some("delete") => s.delete_marker(index),
                 Some(id) => run_id(s, id),
@@ -344,7 +344,7 @@ fn ruler(s: &State, lane: f32) -> El {
                 .separator()
                 .item(PopupItem::new("clear", "Remove loop points").enabled(has))
                 .item(PopupItem::new("select", "Select loop").enabled(has));
-            tx.popup_menu(menu, at, |s: &mut State, picked, _| match picked {
+            tx.popup_menu(crate::keys::hint(&s.settings, menu), at, |s: &mut State, picked, _| match picked {
                 Some("loop") => s.toggle_loop(),
                 Some("clear") => s.set_loop(None),
                 Some("select") => s.selection = Some(s.project.loop_range),
@@ -381,7 +381,7 @@ fn region_menu(s: &mut State, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) 
         .submenu("Region timebase", super::menus::anchor_menu(s, "region", s.project.region_timebase))
         .separator()
         .item(PopupItem::new("remove", "Remove region"));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, tx| match picked {
         Some("select") => s.selection = Some((g.start, g.end)),
         Some("loop") => s.set_loop(Some((g.start, g.end))),
         Some("render") => {
@@ -533,7 +533,7 @@ pub(super) fn auto_chip_for(owner: daw_core::Owner, name: &str, mode: daw_core::
     c.on_press(move |s: &mut State| s.toggle_automation(owner)).on_secondary_press(move |s: &mut State, at, tx| {
         let Some(mode) = s.project.auto_mode(owner) else { return };
         let menu = PopupMenu::picker(Mode::ALL.map(|m| (m.label().to_string(), m.label().to_string())), mode.label());
-        tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+        tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
             if let Some(m) = picked.and_then(|p| Mode::ALL.into_iter().find(|m| m.label() == p)) {
                 s.set_owner_auto_mode(owner, m);
             }
@@ -721,7 +721,7 @@ fn input_menu(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerPress, t
         .item(PopupItem::new("monitor", "Monitor input").checked(monitor))
         .separator()
         .submenu("Input", PopupMenu::picker(picks, &current));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| match picked {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| match picked {
         Some("arm") => toggle(s, id, "Arm"),
         Some("monitor") => toggle(s, id, "Monitor"),
         Some(p) => {
@@ -1257,7 +1257,7 @@ fn fade_menu(s: &mut State, r: ItemRef, out: bool, at: rune_ui::PointerPress, tx
     let Some(item) = s.item(r) else { return };
     let current = if out { item.fade_out_shape } else { item.fade_in_shape };
     let menu = PopupMenu::picker(daw_core::FadeShape::ALL.map(|f| (f.id().to_string(), f.label().to_string())), current.id());
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
         if let Some(shape) = picked.and_then(|p| daw_core::FadeShape::ALL.into_iter().find(|f| f.id() == p)) {
             s.set_fade_shape(r, out, shape);
         }
@@ -1558,7 +1558,7 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .separator()
         .submenu(format!("Rate ({}×)", item.rate), rates)
         .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)
-        .submenu_enabled("Nudge pitch", super::menus::pitch_menu(s), audio)
+        .submenu_enabled("Nudge pitch", super::menus::pitch_menu(), audio)
         .item(PopupItem::new("stretch-preserve", "Preserve pitch when the rate changes").checked(item.preserve_pitch).enabled(audio))
 }
 
@@ -1596,7 +1596,7 @@ fn item_menu(s: &mut State, r: ItemRef, at: rune_ui::PointerPress, tx: &mut Tx) 
         .submenu("Colour", colours)
         .separator()
         .item(PopupItem::new("delete", "Delete"));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, ptx| match picked {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, ptx| match picked {
         Some("edit-inline") => {
             s.item = Some(r);
             s.toggle_inline();

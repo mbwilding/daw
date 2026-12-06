@@ -1297,7 +1297,7 @@ impl State {
 fn root_menu(s: &mut State, tx: &mut Tx) {
     let current = s.project.key.map(|k| k.root % 12);
     let menu = (0..12u8).fold(PopupMenu::new(), |m, root| m.item(PopupItem::new(root.to_string(), daw_midi::PITCH_CLASSES[root as usize]).checked(current == Some(root))));
-    tx.popup_menu(menu, "piano-root", |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), "piano-root", |s: &mut State, picked, _| {
         let Some(root) = picked.and_then(|id| id.parse::<u8>().ok()) else { return };
         let scale = s.project.key.map_or(Scale::Major, |k| k.scale);
         s.set_key(Some(MusicKey { root, scale }), s.project.key_snap);
@@ -1315,7 +1315,7 @@ fn scale_menu(s: &mut State, tx: &mut Tx) {
             menu = menu.submenu(*group, scales.iter().fold(PopupMenu::new(), |m, &sc| m.item(item(sc))));
         }
     }
-    tx.popup_menu(menu, "piano-scale", |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), "piano-scale", |s: &mut State, picked, _| {
         let Some(id) = picked else { return };
         let key = Scale::ALL.iter().find(|sc| sc.name() == id).map(|&scale| MusicKey { root: s.project.key.map_or(0, |k| k.root), scale });
         s.set_key(key, s.project.key_snap);
@@ -1332,7 +1332,7 @@ fn lane_menu(s: &mut State, tx: &mut Tx) {
     if s.piano.lane == Lane::Note(Expr::Pitch) {
         menu = BEND_RANGES.iter().fold(menu.separator(), |m, r| m.item(PopupItem::new(format!("bend-{r}"), format!("Show ±{r} semitones")).checked(s.piano.bend_range == *r)));
     }
-    tx.popup_menu(menu, "piano-lane", |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), "piano-lane", |s: &mut State, picked, _| {
         if let Some(shape) = picked.and_then(|id| id.strip_prefix("shape-")).and_then(|k| daw_core::Shape::ALL.into_iter().find(|sh| format!("{sh:?}") == k)) {
             let tension = if shape == daw_core::Shape::Bezier { 0.5 } else { 0.0 };
             s.piano.cc_shape = (shape, tension);

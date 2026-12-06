@@ -575,7 +575,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
             plug
         } else {
             plug.on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
-                tx.popup_menu(super::chans::route_menu(s, id), at, move |s: &mut State, picked, _| {
+                tx.popup_menu(crate::keys::hint(&s.settings, super::chans::route_menu(s, id)), at, move |s: &mut State, picked, _| {
                     if let Some(p) = picked {
                         super::chans::pick_route(s, id, p);
                     }
@@ -720,7 +720,7 @@ fn send_list(s: &State, t: Option<&Track>, color: Color, base: &str) -> El {
 
 fn send_menu(s: &mut State, id: TrackId, k: SendId, at: rune_ui::PointerPress, tx: &mut Tx) {
     let Some(menu) = s.project.track(id).and_then(|t| t.send(k)).map(super::trackio::send_menu) else { return };
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| super::trackio::pick_send(s, id, k, picked));
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| super::trackio::pick_send(s, id, k, picked));
 }
 
 /// A folder strip's switch to fold its tracks away in the mixer only.

@@ -57,7 +57,7 @@ fn knob_menu(s: &mut State, i: usize, anchor: String, tx: &mut Tx) {
         return;
     };
     let menu = b.params().iter().enumerate().fold(PopupMenu::new().item(PopupItem::new("none", "No knob")).separator(), |m, (k, p)| m.item(PopupItem::new(k.to_string(), p.name)));
-    tx.popup_menu(menu, &anchor, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), &anchor, move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         let Some(setup) = s.capture_setup.as_mut() else { return };
         let sweep = picked.parse::<usize>().ok().and_then(|k| sweep_of(&b, k));

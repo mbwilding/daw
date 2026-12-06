@@ -195,7 +195,7 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
         .item(PopupItem::new("audition", "Audition").checked(b.audition))
         .item(PopupItem::new("split", "Split with the band above").enabled(snapped && m.bands.iter().any(|b| !b.used)))
         .item(PopupItem::new("unsnap", "Unsnap from the band above").enabled(snapped));
-    tx.popup_menu(band_menu(menu, b), at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, band_menu(menu, b)), at, move |s: &mut State, picked, _| {
         if let Some(id) = picked {
             act(s, owner, slot, i, id);
         }

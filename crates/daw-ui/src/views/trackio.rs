@@ -217,7 +217,7 @@ fn tracks_menu(tracks: &[&Track], prefix: &str) -> PopupMenu {
 
 /// Pick a track to send to `id`.
 fn add_receive_menu(s: &State, id: TrackId, anchor: &str, tx: &mut Tx) {
-    tx.popup_menu(tracks_menu(&sources(s, id), ""), anchor.to_string(), move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, tracks_menu(&sources(s, id), "")), anchor.to_string(), move |s: &mut State, picked, _| {
         if let Some(from) = picked.and_then(|p| p.parse().ok()).map(TrackId) {
             s.add_send(from, id);
         }
@@ -240,7 +240,7 @@ pub fn add_menu(s: &mut State, owner: Option<TrackId>, at: PointerPress, tx: &mu
         }
         None => s.free_pairs_menu(&s.project.master.outputs, "out-").separator().item(PopupItem::new("open", "Master outputs…")),
     };
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
         let Some(p) = picked else { return };
         let number = |prefix: &str| p.strip_prefix(prefix).and_then(|n| n.parse::<u64>().ok());
         match (owner, p) {
@@ -272,7 +272,7 @@ fn outputs(s: &State, owner: Option<TrackId>, outs: &[HwOut], base: &str) -> El 
                 Some(id) => s.project.track(id).map(|t| t.output.pairs.as_slice()).unwrap_or(&[]),
                 None => &s.project.master.outputs,
             };
-            tx.popup_menu(s.free_pairs_menu(outs, ""), anchor.clone(), move |s: &mut State, picked, _| {
+            tx.popup_menu(crate::keys::hint(&s.settings, s.free_pairs_menu(outs, "")), anchor.clone(), move |s: &mut State, picked, _| {
                 if let Some(k) = picked.and_then(|p| p.parse().ok()) {
                     s.toggle_pair(owner, k);
                 }

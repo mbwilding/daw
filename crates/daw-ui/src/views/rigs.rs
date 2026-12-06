@@ -52,7 +52,7 @@ pub fn menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
         menu = menu.separator().items(own.iter().map(|n| PopupItem::new(format!("o|{n}"), n.clone())));
     }
     menu = menu.separator().item(PopupItem::new("save", "Keep this chain as a rig…").enabled(!s.chain(owner).is_empty()));
-    tx.popup_menu(menu, anchor, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         if picked == "save" {
             let name = owner.and_then(|id| s.project.track(id)).map_or("Master".to_string(), |t| t.name.clone());

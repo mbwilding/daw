@@ -407,7 +407,7 @@ fn add_row(owner: Owner, panel: f32) -> El {
                 },
                 None => plain_menu(&s.project.master.automation, true),
             };
-            tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| {
+            tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor.clone(), move |s: &mut State, picked, _| {
                 if let Some(target) = picked.and_then(parse_pick) {
                     s.add_lane(owner, target);
                 }

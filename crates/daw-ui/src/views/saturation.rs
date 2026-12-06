@@ -132,7 +132,7 @@ fn menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Option<
         });
         menu.submenu(f.name(), inner)
     });
-    tx.popup_menu(band_menu(styles.separator(), b), at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, band_menu(styles.separator(), b)), at, move |s: &mut State, picked, _| {
         if let Some(id) = picked {
             act(s, owner, slot, i, id);
         }

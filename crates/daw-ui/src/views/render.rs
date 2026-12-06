@@ -521,7 +521,7 @@ fn matrix(s: &State) -> El {
             let cell = cell.on_press(move |s: &mut State| s.toggle_region_render(k, target)).on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
                 let current = s.project.regions.get(k).and_then(|r| r.channels(target)).map_or("auto".to_string(), |n| n.to_string());
                 let options = std::iter::once(("auto".to_string(), "The render's channels".to_string())).chain(MATRIX_CHANNELS.iter().map(|&(n, name)| (n.to_string(), name.to_string())));
-                tx.popup_menu(PopupMenu::picker(options, &current), at, move |s: &mut State, picked, _| {
+                tx.popup_menu(crate::keys::hint(&s.settings, PopupMenu::picker(options, &current)), at, move |s: &mut State, picked, _| {
                     if let Some(id) = picked {
                         s.set_region_render_channels(k, target, id.parse().ok());
                     }

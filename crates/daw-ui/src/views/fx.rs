@@ -258,7 +258,7 @@ impl State {
 pub fn instrument_menu(s: &State, id: TrackId, anchor: &str, tx: &mut Tx) {
     let list: Vec<&PluginInfo> = s.catalog.plugins.iter().filter(|p| p.instrument && daw_host::supports(p.format)).collect();
     let menu = if list.is_empty() { PopupMenu::new().item(PopupItem::new("none", "No instrument plugins found").enabled(false)) } else { plugin_menu(&list) };
-    tx.popup_menu(menu, anchor, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, move |s: &mut State, picked, _| {
         let Some(Some((format, plugin))) = picked.and_then(|p| p.split_once('|')).map(|(_, rest)| rest.split_once('|')) else { return };
         if let Some(f) = PluginFormat::ALL.into_iter().find(|f| format!("{f:?}") == format) {
             s.add_plugin(Some(id), f, plugin);
@@ -315,7 +315,7 @@ pub fn add_menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
     }
     let scanning = s.plugin_scan.is_some();
     menu = menu.separator().item(PopupItem::new("rescan", if scanning { "Looking for plugins…" } else { "Rescan plugins" }).enabled(!scanning));
-    tx.popup_menu(menu, anchor, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), anchor, move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         if picked == "rescan" {
             return s.rescan_plugins();

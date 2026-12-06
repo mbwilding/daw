@@ -323,7 +323,7 @@ fn block_menu(s: &mut State, owner: Option<TrackId>, k: usize, tx: &mut Tx) {
         .children_if(merges, |m| m.item(PopupItem::new("unmerge", "Hear only the first cable")))
         .separator()
         .item(PopupItem::new("remove", "Remove"));
-    tx.popup_menu(menu, format!("block-{k}"), move |s: &mut State, picked, _| match picked {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), format!("block-{k}"), move |s: &mut State, picked, _| match picked {
         Some("bypass") => s.change_chain(owner, "Bypass", Gesture::Step, |fx| {
             if let Some(x) = fx.get_mut(k) {
                 x.bypass = !x.bypass;

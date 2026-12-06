@@ -306,7 +306,7 @@ fn band_menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Op
         .separator()
         .item(PopupItem::new("copy", "Copy band"))
         .item(PopupItem::new("paste", "Paste band").enabled(s.eq_clipboard.is_some()));
-    tx.popup_menu(band_menu(menu, b), at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, band_menu(menu, b)), at, move |s: &mut State, picked, _| {
         let Some(id) = picked else { return };
         act(s, owner, slot, i, id);
     });
@@ -495,7 +495,7 @@ fn match_button(id: TrackId, slot: usize, busy: bool) -> El {
         let detail = DETAIL.iter().fold(PopupMenu::new(), |m, &n| m.item(PopupItem::new(format!("detail:{n}"), format!("{n} bands")).checked(bands == n)));
         let menu = s.project.tracks.iter().filter(|t| t.id != id && !t.items.is_empty()).fold(PopupMenu::new(), |m, t| m.item(PopupItem::new(format!("track:{}", t.id.0), t.name.clone())));
         let menu = menu.separator().item(PopupItem::new("file", "Audio file…")).submenu("Detail", detail);
-        tx.popup_menu(menu, "eq-match", move |s: &mut State, picked, tx| {
+        tx.popup_menu(crate::keys::hint(&s.settings, menu), "eq-match", move |s: &mut State, picked, tx| {
             let Some((what, n)) = picked.map(|p| p.split_once(':').unwrap_or((p, ""))) else { return };
             let reference = match what {
                 "detail" => {

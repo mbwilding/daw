@@ -377,7 +377,7 @@ fn filter_menu(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Opt
         menu = menu.submenu("Slope", slopes);
     }
     let menu = menu.separator().item(PopupItem::new("toggle", if f.on { "Disable filter" } else { "Enable filter" })).item(PopupItem::new("delete", "Delete filter"));
-    tx.popup_menu(menu, at, move |s: &mut State, picked, _| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
         let Some(id) = picked else { return };
         filter_act(s, owner, slot, i, id);
     });

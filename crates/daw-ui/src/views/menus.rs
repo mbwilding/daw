@@ -15,8 +15,8 @@ fn ui_scale_menu(s: &State) -> PopupMenu {
     let now = format!("ui-scale-{}", s.settings.ui_scale.unwrap_or(100));
     PopupMenu::picker(daw_core::settings::UI_SCALES.map(|p| (format!("ui-scale-{p}"), format!("{p}%"))), &now)
         .separator()
-        .item(keyed(s, item("ui-scale-larger", "Larger")))
-        .item(keyed(s, item("ui-scale-smaller", "Smaller")))
+        .item(item("ui-scale-larger", "Larger"))
+        .item(item("ui-scale-smaller", "Smaller"))
 }
 
 fn colours_menu(s: &State) -> PopupMenu {
@@ -46,10 +46,10 @@ fn mouse_menu(s: &State) -> PopupMenu {
 }
 
 /// Each script to run, and ways to make and find them.
-fn scripts_menu(s: &State) -> PopupMenu {
+fn scripts_menu() -> PopupMenu {
     crate::scripts::names()
         .into_iter()
-        .fold(PopupMenu::new(), |m, n| m.item(keyed(s, item(&format!("script:{n}"), &n))))
+        .fold(PopupMenu::new(), |m, n| m.item(item(&format!("script:{n}"), &n)))
         .separator()
         .item(item("script-new", "New script…"))
         .item(item("script-panel-new", "New panel script…"))
@@ -67,9 +67,9 @@ fn actions_menu(s: &State) -> PopupMenu {
     };
     let edit = list.iter().fold(PopupMenu::new(), |m, x| m.item(item(&format!("macro-edit:{}", x.name), &x.name)));
     let remove = list.iter().fold(PopupMenu::new(), |m, x| m.item(item(&format!("macro-remove:{}", x.name), &x.name)));
-    let menu = PopupMenu::new().item(keyed(s, item("actions", "Action list…"))).item(item("custom-new", "New custom action…")).item(record).separator();
+    let menu = PopupMenu::new().item(item("actions", "Action list…")).item(item("custom-new", "New custom action…")).item(record).separator();
     list.iter()
-        .fold(menu, |m, x| m.item(keyed(s, item(&format!("macro:{}", x.name), &x.name))))
+        .fold(menu, |m, x| m.item(item(&format!("macro:{}", x.name), &x.name)))
         .separator()
         .submenu_enabled("Change custom action", edit, !list.is_empty())
         .submenu_enabled("Remove custom action", remove, !list.is_empty())
@@ -94,36 +94,28 @@ fn collaborate_menu(s: &State) -> PopupMenu {
 fn transport_menu(s: &State) -> PopupMenu {
     let markers = (1..=9).fold(PopupMenu::new(), |m, k| {
         let name = s.project.markers.get(k - 1).map_or(format!("Marker {k}"), |x| if x.name.is_empty() { format!("Marker {k}") } else { format!("{k}: {}", x.name) });
-        m.item(keyed(s, item(&format!("goto-marker-{k}"), &name)).enabled(k <= s.project.markers.len()))
+        m.item(item(&format!("goto-marker-{k}"), &name).enabled(k <= s.project.markers.len()))
     });
     PopupMenu::new()
-        .item(keyed(s, item("play-stop", if s.playing { "Stop" } else { "Play" })))
-        .item(keyed(s, item("play-pause", if s.playing { "Pause" } else { "Play" })))
-        .item(keyed(s, item("stop", "Stop")))
-        .item(keyed(s, item("record", "Record")))
+        .item(item("play-stop", if s.playing { "Stop" } else { "Play" }))
+        .item(item("play-pause", if s.playing { "Pause" } else { "Play" }))
+        .item(item("stop", "Stop"))
+        .item(item("record", "Record"))
         .separator()
-        .item(keyed(s, item("go-start", "Go to start")))
-        .item(keyed(s, item("go-end", "Go to end of project")))
+        .item(item("go-start", "Go to start"))
+        .item(item("go-end", "Go to end of project"))
         .submenu("Go to marker", markers)
         .separator()
-        .item(keyed(s, item("tap-tempo", "Tap tempo")))
+        .item(item("tap-tempo", "Tap tempo"))
         .submenu(
             "Play rate",
             PopupMenu::new()
-                .item(keyed(s, item("rate-reset", "Reset play rate to 1.0")))
-                .item(keyed(s, item("rate-up", "Faster by a semitone")))
-                .item(keyed(s, item("rate-down", "Slower by a semitone")))
+                .item(item("rate-reset", "Reset play rate to 1.0"))
+                .item(item("rate-up", "Faster by a semitone"))
+                .item(item("rate-down", "Slower by a semitone"))
                 .separator()
-                .item(keyed(s, item("keep-pitch", "Preserve pitch when changing play rate")).checked(s.project.preserve_pitch)),
+                .item(item("keep-pitch", "Preserve pitch when changing play rate").checked(s.project.preserve_pitch)),
         )
-}
-
-/// The item with the first key bound to it.
-fn keyed(s: &State, i: PopupItem) -> PopupItem {
-    match crate::keys::shortcut(&s.settings, i.id()) {
-        Some(k) => i.key_equivalent(k),
-        None => i,
-    }
 }
 
 fn code_menu(s: &State) -> PopupMenu {
@@ -145,15 +137,15 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
     let on_lanes = s.item.is_some_and(|r| s.project.track(r.track).is_some_and(|t| t.fixed_lanes.is_some()));
     match name {
         "File" => PopupMenu::new()
-            .item(keyed(s, item("new", "New project")))
+            .item(item("new", "New project"))
             .item(item("example", "Open the example song"))
-            .item(keyed(s, item("open", "Open…")))
+            .item(item("open", "Open…"))
             .submenu("Open recent", recent_menu(s))
             .separator()
-            .item(keyed(s, item("save", "Save")))
-            .item(keyed(s, item("save-as", "Save as…")))
+            .item(item("save", "Save"))
+            .item(item("save-as", "Save as…"))
             .separator()
-            .item(keyed(s, item("render", "Render…")).enabled(s.project.end() > 0.0))
+            .item(item("render", "Render…").enabled(s.project.end() > 0.0))
             .item(item("render-queue", &format!("Render queue ({})", s.render_queue.len())).enabled(!s.render_queue.is_empty() && !s.render_queue_running))
             .item(item("render-queue-clear", "Clear the render queue").enabled(!s.render_queue.is_empty()))
             .item(item("render-matrix", "Region render matrix…").enabled(!s.project.regions.is_empty()))
@@ -164,18 +156,18 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .separator()
             .item(item("quit", "Quit")),
         "Edit" => PopupMenu::new()
-            .item(keyed(s, item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into()))).enabled(s.history.undo_label().is_some()))
-            .item(keyed(s, item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into()))).enabled(s.history.redo_label().is_some()))
+            .item(item("undo", &s.history.undo_label().map(|l| format!("Undo {l}")).unwrap_or("Undo".into())).enabled(s.history.undo_label().is_some()))
+            .item(item("redo", &s.history.redo_label().map(|l| format!("Redo {l}")).unwrap_or("Redo".into())).enabled(s.history.redo_label().is_some()))
             .separator()
-            .item(keyed(s, item("split", if !s.razor.is_empty() { "Split at razor edit areas" } else if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" })))
-            .item(keyed(s, item("clear-selection", "Clear time selection")).enabled(s.selection.is_some()))
-            .item(keyed(s, item("delete-selected", "Delete selected item or track")).enabled(s.item.is_some() || has))
-            .item(keyed(s, item("item-properties", "Item properties…")).enabled(s.item.is_some()))
-            .item(keyed(s, item("item-rename", "Rename item…")).enabled(s.item.is_some()))
-            .item(keyed(s, item("item-duplicate", "Duplicate item")).enabled(s.item.is_some()))
-            .item(keyed(s, item("item-duplicate-pooled", "Duplicate item, pooled")).enabled(s.item.is_some()))
-            .item(keyed(s, item("item-group", "Group items")).enabled(s.selected_items().len() > 1))
-            .item(keyed(s, item("item-ungroup", "Remove items from group")).enabled(s.selected_items().iter().any(|&r| s.item(r).is_some_and(|i| i.group != 0))))
+            .item(item("split", if !s.razor.is_empty() { "Split at razor edit areas" } else if s.selection.is_some() { "Split at time selection" } else { "Split at edit cursor" }))
+            .item(item("clear-selection", "Clear time selection").enabled(s.selection.is_some()))
+            .item(item("delete-selected", "Delete selected item or track").enabled(s.item.is_some() || has))
+            .item(item("item-properties", "Item properties…").enabled(s.item.is_some()))
+            .item(item("item-rename", "Rename item…").enabled(s.item.is_some()))
+            .item(item("item-duplicate", "Duplicate item").enabled(s.item.is_some()))
+            .item(item("item-duplicate-pooled", "Duplicate item, pooled").enabled(s.item.is_some()))
+            .item(item("item-group", "Group items").enabled(s.selected_items().len() > 1))
+            .item(item("item-ungroup", "Remove items from group").enabled(s.selected_items().iter().any(|&r| s.item(r).is_some_and(|i| i.group != 0))))
             .item(item("item-group-select", "Select all items in groups").enabled(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.group != 0)))
             .submenu_enabled(
                 "Razor edits",
@@ -185,10 +177,10 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
                     .item(item("razor-clear", "Clear razor edit areas")),
                 !s.razor.is_empty(),
             )
-            .item(keyed(s, item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" })).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
+            .item(item("item-glue", if s.gluing.is_some() { "Gluing items…" } else { "Glue items" }).enabled(s.gluing.is_none() && !daw_core::glue::groups(&s.project, &s.picked_items).is_empty()))
             .submenu_enabled("Item timebase", item_timebase_menu(s), s.item.is_some())
             .separator()
-            .item(keyed(s, item("edit-inline", "Edit MIDI notes in place")).checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
+            .item(item("edit-inline", "Edit MIDI notes in place").checked(s.piano.inline.is_some()).enabled(s.piano.inline.is_some() || crate::views::piano::target(s).is_some()))
             .submenu_enabled("MIDI notes", notes_menu(s), crate::views::piano::target(s).is_some())
             .submenu("MIDI names, text and lyrics", super::midiextras::menu(s))
             .separator()
@@ -196,7 +188,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("stretch-transients", "Add stretch markers at transients").enabled(audio_item))
             .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio_item))
             .item(item("stretch-clear", "Remove stretch markers").enabled(audio_item))
-            .submenu_enabled("Item pitch", pitch_menu(s), audio_item)
+            .submenu_enabled("Item pitch", pitch_menu(), audio_item)
             .separator()
             .submenu_enabled("Take envelopes", take_envelopes_menu(s.item.and_then(|r| s.item(r))), audio_item)
             .item(item("item-loop", "Loop item source").enabled(audio_item).checked(s.item.and_then(|r| s.item(r)).is_some_and(|i| i.looped)))
@@ -207,7 +199,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("item-lane-down", "Move item to lane below").enabled(on_lanes))
             .item(item("comp-lane", "Comp time selection onto the comp lane").enabled(on_lanes && s.selection.is_some()))
             .item(item("explode", "Explode multichannel audio to new one-channel items").enabled(s.item.is_some_and(|r| s.source_channels(r) > 1)))
-            .submenu("Scripts", scripts_menu(s)),
+            .submenu("Scripts", scripts_menu()),
         "View" => {
             let m = PopupMenu::new()
                 .item(item("dock-mixer", "Docked mixer").checked(s.dock == Dock::Mixer))
@@ -219,8 +211,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             if cfg!(debug_assertions) { m.item(item("dock-console", "Console").checked(s.dock == Dock::Console)) } else { m }
         }
             .separator()
-            .item(keyed(s, item("toggle-browser", "Browser")).checked(!s.settings.hide_browser))
-            .item(keyed(s, item("toggle-dock", "Bottom panel")).checked(!s.settings.hide_dock))
+            .item(item("toggle-browser", "Browser").checked(!s.settings.hide_browser))
+            .item(item("toggle-dock", "Bottom panel").checked(!s.settings.hide_dock))
             .item(item("toggle-tempo", "Tempo track").checked(s.settings.show_tempo))
             .item(item("toggle-master-track", "Master track").checked(s.settings.show_master))
             .submenu("Master automation", master_automation(s))
@@ -240,15 +232,15 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .submenu("Panels in windows", crate::windows::float_menu(s))
             .submenu("Layouts", crate::windows::menu(s))
             .separator()
-            .item(keyed(s, item("zoom-in", "Zoom in")))
-            .item(keyed(s, item("zoom-out", "Zoom out")))
-            .item(keyed(s, item("zoom-fit", "Zoom to project"))),
-        "Insert" => PopupMenu::new().item(keyed(s, item("insert-media", "Media file…"))).item(keyed(s, item("add-track", "New track"))).item(keyed(s, item("add-marker", "Marker at playhead"))).item(keyed(s, item("add-region", "Region from time selection")).enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
+            .item(item("zoom-in", "Zoom in"))
+            .item(item("zoom-out", "Zoom out"))
+            .item(item("zoom-fit", "Zoom to project")),
+        "Insert" => PopupMenu::new().item(item("insert-media", "Media file…")).item(item("add-track", "New track")).item(item("add-marker", "Marker at playhead")).item(item("add-region", "Region from time selection").enabled(s.selection.is_some_and(|(a, b)| b > a) || s.project.has_loop()))
             .item(item("new-midi", "MIDI item")),
         "Track" => PopupMenu::new()
             .item(item("track-new-midi", if s.context_at.is_some() { "Insert MIDI item here" } else { "Insert MIDI item" }).enabled(has))
             .separator()
-            .item(keyed(s, item("track-add", "New track")))
+            .item(item("track-add", "New track"))
             .item(item("track-duplicate", "Duplicate").enabled(has))
             .submenu_enabled(
                 "Visual spacer",
@@ -327,8 +319,8 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("mixer-collapse", "Fold in mixer").enabled(track.is_some_and(|t| s.project.is_folder(t.id))).checked(track.is_some_and(|t| t.mixer_collapsed)))
             .item(item("group-new", "New group from selected tracks").enabled(has)),
         "Options" => PopupMenu::new()
-            .item(keyed(s, item("loop", "Loop")).checked(s.project.looping))
-            .item(keyed(s, item("metronome", "Metronome")).checked(s.project.metronome))
+            .item(item("loop", "Loop").checked(s.project.looping))
+            .item(item("metronome", "Metronome").checked(s.project.metronome))
             .item(item("metronome-settings", "Metronome sound…"))
             .separator()
             .item(item("count-in", "Count in before recording").checked(s.settings.metronome.count_in.record))
@@ -338,7 +330,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("item-grouping", "Item grouping and track media and razor edit grouping").checked(!s.settings.no_item_grouping))
             .submenu("Track media and razor edit grouping affects", PopupMenu::picker(daw_core::group::MediaMatch::ALL.map(|m| (format!("media-match-{}", m.key()), m.label().to_string())), &format!("media-match-{}", s.settings.media_match.key())))
             .separator()
-            .item(keyed(s, item("audio-settings", "Audio device…")))
+            .item(item("audio-settings", "Audio device…"))
             .item(item("driver-panel", "Audio driver settings…").enabled(s.engine.as_ref().is_some_and(|e| e.has_driver_panel())))
             .submenu("Master outputs", s.master_output_menu())
             .submenu("Timebase for items, automation and markers", PopupMenu::picker(Timebase::ALL.map(|t| (format!("timebase-{}", t.key()), t.label().to_string())), &format!("timebase-{}", s.project.timebase.key())))
@@ -364,7 +356,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("rescan-plugins", if s.plugin_scan.is_some() { "Looking for plugins…" } else { "Rescan plugins" }).enabled(s.plugin_scan.is_none()))
             .item(item("plugin-pictures", if s.picture_run.is_some() { "Taking plugin pictures…" } else { "Take plugin pictures" }).enabled(s.picture_run.is_none()))
             .separator()
-            .item(keyed(s, item("snap", "Snap to grid")).checked(s.snap))
+            .item(item("snap", "Snap to grid").checked(s.snap))
             .submenu("Grid", crate::grid::menu(s.grid))
             .submenu(
                 "Theme",
@@ -398,10 +390,10 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
 pub fn ripple_menu(s: &State) -> PopupMenu {
     use daw_core::ripple::Mode;
     let r = s.project.ripple;
-    let modes = Mode::ALL.into_iter().fold(PopupMenu::new(), |m, mode| m.item(keyed(s, item(&format!("ripple-{}", mode.key()), mode.label())).checked(r.mode == mode)));
+    let modes = Mode::ALL.into_iter().fold(PopupMenu::new(), |m, mode| m.item(item(&format!("ripple-{}", mode.key()), mode.label()).checked(r.mode == mode)));
     crate::ripple::Opt::ALL
         .into_iter()
-        .fold(modes.item(keyed(s, item("ripple-cycle", "Cycle ripple editing mode"))).separator(), |m, o| m.item(item(&format!("ripple-option-{}", o.key()), o.label()).checked(o.get(r))))
+        .fold(modes.item(item("ripple-cycle", "Cycle ripple editing mode")).separator(), |m, o| m.item(item(&format!("ripple-option-{}", o.key()), o.label()).checked(o.get(r))))
 }
 
 /// A fixed lane track's options: masking, where recording goes and what it does.
@@ -1707,7 +1699,7 @@ pub fn all(s: &State) -> Vec<(String, PopupItem)> {
 }
 
 pub fn open(s: &State, name: &'static str, anchor: String, tx: &mut Tx) {
-    tx.popup_menu(build(s, name), anchor, |s: &mut State, picked, tx| {
+    tx.popup_menu(crate::keys::hint(&s.settings, build(s, name)), anchor, |s: &mut State, picked, tx| {
         if let Some(id) = picked {
             pick(s, id, tx);
         }
@@ -1728,7 +1720,7 @@ fn master_automation(s: &State) -> PopupMenu {
 /// The master row's right click menu in the arrange view.
 pub fn master_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
     let menu = master_automation(s).separator().item(PopupItem::new("master-io", "Master output levels…")).item(PopupItem::new("toggle-master-track", "Hide master track"));
-    tx.popup_menu(menu, at, |s: &mut State, picked, tx| {
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, |s: &mut State, picked, tx| {
         if let Some(id) = picked {
             pick(s, id, tx);
         }
@@ -1756,13 +1748,13 @@ pub fn item_timebase_menu(s: &State) -> PopupMenu {
 }
 
 /// Moving the selected audio items' pitch up or down, as it plays.
-pub fn pitch_menu(s: &State) -> PopupMenu {
+pub fn pitch_menu() -> PopupMenu {
     PopupMenu::new()
-        .item(keyed(s, item("item-pitch-up", "Pitch up a semitone")))
-        .item(keyed(s, item("item-pitch-down", "Pitch down a semitone")))
-        .item(keyed(s, item("item-pitch-up-cent", "Pitch up a cent")))
-        .item(keyed(s, item("item-pitch-down-cent", "Pitch down a cent")))
-        .item(keyed(s, item("item-pitch-reset", "Reset pitch")))
+        .item(item("item-pitch-up", "Pitch up a semitone"))
+        .item(item("item-pitch-down", "Pitch down a semitone"))
+        .item(item("item-pitch-up-cent", "Pitch up a cent"))
+        .item(item("item-pitch-down-cent", "Pitch down a cent"))
+        .item(item("item-pitch-reset", "Reset pitch"))
 }
 
 /// The selected item's take envelopes, those it has ticked.
@@ -1825,7 +1817,7 @@ pub fn rows_menu(s: &State) -> PopupMenu {
 }
 
 pub fn notes_context(s: &mut State, at: rune_ui::PointerPress, tx: &mut Tx) {
-    tx.popup_menu(notes_menu(s), at, |s: &mut State, picked, tx| {
+    tx.popup_menu(crate::keys::hint(&s.settings, notes_menu(s)), at, |s: &mut State, picked, tx| {
         if let Some(id) = picked {
             pick(s, id, tx);
         }
@@ -1841,7 +1833,7 @@ pub fn track_context(s: &mut State, id: daw_core::TrackId, at: rune_ui::PointerP
 pub fn lane_context(s: &mut State, id: daw_core::TrackId, secs: Option<f64>, at: rune_ui::PointerPress, tx: &mut Tx) {
     s.context_at = secs;
     s.selected = Some(id);
-    tx.popup_menu(build(s, "Track"), at, |s: &mut State, picked, tx| {
+    tx.popup_menu(crate::keys::hint(&s.settings, build(s, "Track")), at, |s: &mut State, picked, tx| {
         if let Some(id) = picked {
             pick(s, id, tx);
         }
