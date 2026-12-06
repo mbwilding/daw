@@ -53,7 +53,7 @@ impl RowLayout {
     fn of(s: &State, t: &Track) -> Self {
         if let Some(f) = &t.fixed_lanes {
             let fixed = f.lanes.len().max(1);
-            let fixed_h = ((base_h(t) - 10.0) / fixed as f32).max(FIXED_H);
+            let fixed_h = if f.big { (base_h(t) - 10.0).max(FIXED_H) } else { ((base_h(t) - 10.0) / fixed as f32).max(FIXED_H) };
             let row_h = base_h(t).max(fixed as f32 * fixed_h + 10.0);
             return Self { wave_h: fixed_h - 4.0 - 18.0, takes: 0, lane_h: 0.0, row_h, track_h: spacer_h(t) + row_h + super::automation::height(t), fixed, fixed_h };
         }
@@ -2197,7 +2197,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
             l = l.child(item_el(s, t, index, info, rows, fades[index], dragged));
         }
     }
-    if let Some(f) = &t.fixed_lanes {
+    if let Some(f) = t.fixed_lanes.as_ref().filter(|f| !f.hide_buttons) {
         for (k, lane) in f.lanes.iter().enumerate() {
             let name = f.name(k);
             l = l.child(

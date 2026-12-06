@@ -880,7 +880,13 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         }
         let n = lanes.lanes.len();
         let lane = |k: i64| u16::try_from(k).ok().filter(|&k| (k as usize) < n);
-        lanes.at_bottom = lane_flags.0 & 16 != 0;
+        let flags = lane_flags.0;
+        lanes.auto_remove = flags & 1 != 0;
+        lanes.auto_comp = flags & 2 == 0;
+        lanes.record = if flags & 4 != 0 { crate::project::LaneRecord::Lanes } else { crate::project::LaneRecord::Layers };
+        lanes.big = flags & 8 != 0;
+        lanes.at_bottom = flags & 16 != 0;
+        lanes.hide_buttons = flags & 32 != 0;
         lanes.mask = lane_flags.1 != 0;
         lanes.record_into = lane(lane_rec.0);
         lanes.comp_lane = lane(lane_rec.1);
@@ -3735,6 +3741,20 @@ GROUP_FLAGS {}
     }
 
     #[test]
+    fn reapers_other_lane_settings_come_in() {
+        let p = project(
+            "<TRACK
+              FREEMODE 2
+              FIXEDLANES 38 0 0 0 0
+              ITEMLANES 2
+            >",
+        );
+        let f = p.tracks[0].fixed_lanes.as_ref().unwrap();
+        assert!(!f.auto_remove && !f.auto_comp && !f.big && f.hide_buttons && !f.at_bottom);
+        assert_eq!(f.record, crate::project::LaneRecord::Lanes, "4: new lanes play alone");
+    }
+
+    #[test]
     fn fixed_lane_options_and_comp_areas_come_in() {
         let p = project(
             "<TRACK
@@ -3749,6 +3769,8 @@ GROUP_FLAGS {}
         );
         let f = p.tracks[0].fixed_lanes.as_ref().unwrap();
         assert!(f.mask && f.at_bottom);
+        assert!(f.auto_remove && f.auto_comp && f.big && !f.hide_buttons, "REAPER's lane settings 25: auto remove, big lanes, at the bottom");
+        assert_eq!(f.record, crate::project::LaneRecord::Layers, "without 4, new lanes play along");
         assert_eq!((f.record_into, f.comp_lane), (Some(2), Some(0)));
         assert_eq!(f.comp.iter().map(|c| (c.start, c.end, c.lane)).collect::<Vec<_>>(), [(0.0, 1.5, 1), (1.5, 3.0, 2)]);
     }

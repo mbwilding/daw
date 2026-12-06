@@ -456,10 +456,12 @@ fn lanes_menu(m: PopupMenu, f: Option<&daw_core::project::FixedLanes>) -> PopupM
     use daw_core::project::LaneRecord;
     let Some(f) = f else { return m };
     let into = std::iter::once(("lane-record-into-any".to_string(), "Any lane, as recording says".to_string())).chain((0..f.lanes.len()).map(|k| (format!("lane-record-into-{k}"), format!("Lane {}", f.name(k)))));
-    m.item(item("lanes-mask", "Media items in later lanes mask earlier lanes").checked(f.mask))
+    let m = m.item(item("lanes-mask", "Media items in later lanes mask earlier lanes").checked(f.mask))
         .item(item("lanes-at-bottom", "Add new recording lanes at the bottom").checked(f.at_bottom))
         .submenu("Recording over items that play", PopupMenu::picker(LaneRecord::ALL.map(|r| (format!("lane-record-{}", format!("{r:?}").to_lowercase()), r.label().to_string())), &format!("lane-record-{}", format!("{:?}", f.record).to_lowercase())))
         .submenu("Record into lane", PopupMenu::picker(into, &f.record_into.map_or("lane-record-into-any".to_string(), |k| format!("lane-record-into-{k}"))))
+        .separator();
+    crate::lanes::LaneOption::ALL.into_iter().fold(m, |m, o| m.item(item(&format!("lane-option-{}", o.key()), o.label()).checked(o.get(f))))
 }
 
 /// Ports the track's MIDI can go to, and its channel.
@@ -595,6 +597,7 @@ pub enum Cmd {
     LaneMask,
     /// New recording lanes go at the bottom of the selected track, or in the first with room.
     LanesAtBottom,
+    LaneOption(crate::lanes::LaneOption),
     /// What recording over items that play does on the selected track.
     LaneRecord(daw_core::project::LaneRecord),
     /// Record into this lane of the selected track, or as its recording mode says.
@@ -959,6 +962,7 @@ impl Cmd {
             "comp-lane" => Cmd::CompLane,
             "lanes-mask" => Cmd::LaneMask,
             "lanes-at-bottom" => Cmd::LanesAtBottom,
+            m if m.starts_with("lane-option-") => Cmd::LaneOption(crate::lanes::LaneOption::ALL.into_iter().find(|o| o.key() == &m[12..])?),
             "lane-record-into-any" => Cmd::LaneRecordInto(None),
             m if m.starts_with("lane-record-into-") => Cmd::LaneRecordInto(Some(m[17..].parse().ok()?)),
             m if m.starts_with("lane-record-") => Cmd::LaneRecord(daw_core::project::LaneRecord::ALL.into_iter().find(|r| format!("{r:?}").eq_ignore_ascii_case(&m[12..]))?),
@@ -1638,6 +1642,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::LaneMask => {
             if let Some(id) = s.selected {
                 s.toggle_lane_mask(id);
+            }
+        }
+        Cmd::LaneOption(o) => {
+            if let Some(id) = s.selected {
+                s.toggle_lane_option(id, o);
             }
         }
         Cmd::LanesAtBottom => {

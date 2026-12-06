@@ -857,7 +857,13 @@ impl State {
     pub fn try_edit(&mut self, label: &str, edit: Edit) -> Result<(), daw_core::EditError> {
         self.capture_plugins();
         self.automate(&edit, false);
+        let filled = self.lanes_filled();
+        let depth = self.history.depth();
         self.history.apply(&mut self.project, label, edit)?;
+        let emptied = self.emptied_lanes(&filled);
+        if !emptied.is_empty() && self.history.apply(&mut self.project, label, Edit::Batch(emptied)).is_ok() {
+            self.history.squash(depth, label);
+        }
         self.sync();
         Ok(())
     }

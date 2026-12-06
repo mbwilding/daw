@@ -1804,7 +1804,7 @@ pub const MAX_SPACER_H: f32 = 200.0;
 
 /// A track's fixed lanes, top first. Each item sits in one by its `lane`; lanes hold takes or
 /// alternatives to comp between, and only those that play are heard.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FixedLanes {
     pub lanes: Vec<FixedLane>,
     /// While several lanes play, an item on a later lane silences what earlier lanes hold
@@ -1828,6 +1828,27 @@ pub struct FixedLanes {
     /// The comp lane's areas, in time order: which lane each span of it came from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comp: Vec<CompArea>,
+    /// Lanes at the bottom left empty by an edit go, as REAPER's "auto-remove empty lanes at
+    /// bottom".
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub auto_remove: bool,
+    /// A new recording is comped onto the comp lane while there is one, unless REAPER's "do
+    /// not auto-comp new recording" turns this off.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub auto_comp: bool,
+    /// Each lane is as tall as the track would be (REAPER's big lanes), rather than the lanes
+    /// sharing its height.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub big: bool,
+    /// The lanes' play buttons are hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_buttons: bool,
+}
+
+impl Default for FixedLanes {
+    fn default() -> Self {
+        FixedLanes { lanes: Vec::new(), mask: false, record: LaneRecord::default(), record_into: None, at_bottom: false, comp_lane: None, comp: Vec::new(), auto_remove: true, auto_comp: true, big: true, hide_buttons: false }
+    }
 }
 
 /// What recording over items already on a fixed lane track does, as REAPER's "new recording
@@ -1921,24 +1942,30 @@ impl Track {
 
     /// Its items once the span `a..b` of lane `from` is copied onto lane `to`, over what that
     /// lane held there: how a comp is made from takes on fixed lanes.
-    pub fn comped(&self, from: u16, to: u16, (a, b): (f64, f64)) -> Vec<Item> {
-        let mut out = Vec::with_capacity(self.items.len() + 2);
-        for i in &self.items {
-            if i.lane == to {
-                out.extend(i.cut(a, b).0);
-                continue;
-            }
-            out.push(i.clone());
-            if i.lane == from
-                && let Some(mut c) = i.cut(a, b).1
-            {
-                c.id = ItemId(0);
-                c.lane = to;
-                out.push(c);
-            }
-        }
-        out
+    pub fn comped(&self, from: u16, to: u16, span: (f64, f64)) -> Vec<Item> {
+        comped(&self.items, from, to, span)
     }
+}
+
+/// `items` once the span `a..b` of lane `from` is copied onto lane `to`, over what that lane
+/// held there.
+pub fn comped(items: &[Item], from: u16, to: u16, (a, b): (f64, f64)) -> Vec<Item> {
+    let mut out = Vec::with_capacity(items.len() + 2);
+    for i in items {
+        if i.lane == to {
+            out.extend(i.cut(a, b).0);
+            continue;
+        }
+        out.push(i.clone());
+        if i.lane == from
+            && let Some(mut c) = i.cut(a, b).1
+        {
+            c.id = ItemId(0);
+            c.lane = to;
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn full_spread() -> [f32; 2] {
