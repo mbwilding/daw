@@ -524,7 +524,7 @@ impl Lives {
         let (spectrum, changes, input) = watch.unwrap_or((&[], &[], 0.0));
         self.follow_dynamics(input, changes.first().copied().unwrap_or(0.0));
         follow_curve(&mut self.fx_held.borrow_mut(), spectrum, &self.fx_curve, self.fx_span.get());
-        let full = crate::views::fxkit::CHANGE_DB;
+        let full = crate::views::fx_kit::CHANGE_DB;
         for (k, (down, up)) in self.fx_down.iter().zip(&self.fx_up).enumerate() {
             let c = changes.get(k).copied().unwrap_or(0.0);
             down.set((-c).max(0.0) / full);

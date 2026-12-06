@@ -2,7 +2,7 @@
 //! for its frequency and gain, double click to add a band or turn one on and off, and scroll
 //! over a dot for its Q. Each change is one undo step.
 
-use super::fxkit::{self, FreqView, band_color, change, circle, read};
+use super::fx_kit::{self, FreqView, band_color, change, circle, read};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -16,7 +16,7 @@ const POINTS: usize = 120;
 const HIT: f32 = 9.0;
 
 fn dot(b: &EqBand, size: [f32; 2]) -> [f32; 2] {
-    super::eqpick::dot(b, FreqView::FULL, size, DB)
+    super::eq_pick::dot(b, FreqView::FULL, size, DB)
 }
 
 /// The EQ's curve and its bands' dots, `size` big, the curve in `color`.
@@ -77,7 +77,7 @@ pub fn drag(s: &mut State, d: &Drag, tx: &Tx, owner: Option<TrackId>, slot: usiz
         }
         return;
     }
-    fxkit::grab(s, d, tx, owner, slot, "Move band", hit, apply);
+    fx_kit::grab(s, d, tx, owner, slot, "Move band", hit, apply);
 }
 
 fn wheel(s: &mut State, ev: &WheelEvent, size: [f32; 2], owner: Option<TrackId>, slot: usize) -> bool {

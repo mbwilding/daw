@@ -114,7 +114,7 @@ fn a_plugin_that_isnt_installed_passes_audio_through_and_says_why() {
 
 #[test]
 fn parameter_modulation_moves_a_plugins_parameter_from_its_base() {
-    use daw_core::parammod::{Direction, LfoShape, ModLfo, ParamMod};
+    use daw_core::param_mod::{Direction, LfoShape, ModLfo, ParamMod};
     let path = installed();
     let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
     let mut project = Project { metronome: false, ..Default::default() };
@@ -491,7 +491,7 @@ fn a_plugins_note_names_are_found_on_its_chain_and_followed_as_they_change() {
     engine.sync(&project, |_| None);
     engine.poll();
     assert!(engine.note_names_changed(), "a plugin with names loading counts as a change");
-    let name = |e: &Engine| e.plugin_note_names(&project.tracks[0].fx).and_then(|n| daw_core::notenames::name_of(n, 0, 36)).map(str::to_string);
+    let name = |e: &Engine| e.plugin_note_names(&project.tracks[0].fx).and_then(|n| daw_core::note_names::name_of(n, 0, 36)).map(str::to_string);
     assert_eq!(name(&engine).as_deref(), Some("Kick Clean"));
     engine.plugin(key).unwrap().set(1, 2.0);
     engine.poll();

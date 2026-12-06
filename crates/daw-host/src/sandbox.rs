@@ -536,7 +536,7 @@ fn read_params(b: &[u8]) -> Result<Vec<ParamInfo>> {
 
 /// Note names as the pipe carries them: a count, then each one's channel (16 for every
 /// channel), number and name.
-fn write_names(mut w: W, names: &[daw_core::notenames::NoteName]) -> W {
+fn write_names(mut w: W, names: &[daw_core::note_names::NoteName]) -> W {
     w = w.u32(names.len() as u32);
     for n in names {
         w = w.u8(n.channel.unwrap_or(16)).u8(n.number).str(&n.name);
@@ -544,10 +544,10 @@ fn write_names(mut w: W, names: &[daw_core::notenames::NoteName]) -> W {
     w
 }
 
-fn read_names(b: &[u8]) -> Result<Vec<daw_core::notenames::NoteName>> {
+fn read_names(b: &[u8]) -> Result<Vec<daw_core::note_names::NoteName>> {
     let mut r = R(b);
     let n = r.u32()?;
-    (0..n).map(|_| Ok(daw_core::notenames::NoteName::note(Some(r.u8()?).filter(|c| *c < 16), r.u8()?, r.str()?))).collect()
+    (0..n).map(|_| Ok(daw_core::note_names::NoteName::note(Some(r.u8()?).filter(|c| *c < 16), r.u8()?, r.str()?))).collect()
 }
 
 fn write_parts(mut w: W, parts: &[(String, Vec<u8>)]) -> W {
@@ -591,7 +591,7 @@ impl Driver for Remote {
         if r.bool().ok()? { r.str().ok() } else { None }
     }
 
-    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+    fn note_names(&mut self) -> Vec<daw_core::note_names::NoteName> {
         self.call(W::new(op::NOTE_NAMES)).and_then(|b| read_names(&b)).unwrap_or_default()
     }
 
@@ -1056,7 +1056,7 @@ impl Host {
     /// Keep the plugin's windows and callbacks going between calls.
     fn tick(&mut self) {
         crate::editor::pump();
-        crate::runloop::run(Instant::now());
+        crate::run_loop::run(Instant::now());
         if self.window.as_ref().is_some_and(|w| w.closed()) {
             self.close_editor();
         }

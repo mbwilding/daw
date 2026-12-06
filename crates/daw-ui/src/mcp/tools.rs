@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-mod fxchrome;
+mod fx_chrome;
 mod jsfx;
 mod midi;
 
@@ -68,12 +68,12 @@ fn make() -> Vec<Tool> {
         tool("panel", "List the controls scripts lay out in the Scripts panel (each script defining fn panel()), or use one: press a button, set a slider, or set a toggle. A control's index counts from 0 in its script's list. Its edits undo as one step.", panel),
         tool("reverb_match", "Set a built-in reverb to sound like an impulse response file: its predelay, decay time, decay per frequency (as decay EQ bands) and tone (as post EQ bands), in the Modern style, keeping its mix. One undo step.", reverb_match),
         tool("synth_sfz", "Load an SFZ instrument into one of a track's Synthesiser oscillators, making it a multisample: each region's sample plays across its keys and velocities at its root, tune and volume, looped as the file says. One undo step. The regions then show in get_state and can be changed with the edit tool's SetInstrument.", synth_sfz),
-        tool("synth_wavetable", format!("Edit one of a track's Synthesiser oscillator tables as the table editor does, then have the oscillator play it (saved as a WAV beside the project, sent to collaborators by content). Starts from the frames it plays now. Steps run in order. Formulas read w (0 to 1 across the cycle) or x (-1 to 1), y (0 to 1 through the frames) or z (-1 to 1), in (the frame as it was), sel (the selected frame), rand (fixed noise) and q (the harmonic number, which makes the formula write harmonics: a value v is an amplitude of v squared, negative turning its phase), the constants pi and e, the functions sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh log2 log10 log ln exp sqrt sign rint abs and min max sum avg of several, and the operators + - * / % ^ < > <= >= == != && || and a ? b : c. A formula reading y or z writes every frame (a single frame becomes 256). Menu item ids, by menu: {}. Answers the frame count and the saved file.", crate::views::wtedit::menu_ids()), synth_wavetable),
+        tool("synth_wavetable", format!("Edit one of a track's Synthesiser oscillator tables as the table editor does, then have the oscillator play it (saved as a WAV beside the project, sent to collaborators by content). Starts from the frames it plays now. Steps run in order. Formulas read w (0 to 1 across the cycle) or x (-1 to 1), y (0 to 1 through the frames) or z (-1 to 1), in (the frame as it was), sel (the selected frame), rand (fixed noise) and q (the harmonic number, which makes the formula write harmonics: a value v is an amplitude of v squared, negative turning its phase), the constants pi and e, the functions sin cos tan asin acos atan sinh cosh tanh asinh acosh atanh log2 log10 log ln exp sqrt sign rint abs and min max sum avg of several, and the operators + - * / % ^ < > <= >= == != && || and a ? b : c. A formula reading y or z writes every frame (a single frame becomes 256). Menu item ids, by menu: {}. Answers the frame count and the saved file.", crate::views::wavetable_edit::menu_ids()), synth_wavetable),
         tool("synth_clip_record", "Record notes played on MIDI inputs into one of a Synthesiser's clips, as its clip editor's Record does: start plays the clip from its start (arming the track if needed) and records; overdub goes round the clip's loop adding notes each pass, extend runs on past its end and lengthens it; keep puts what's recorded into the clip (one undo step), undo throws away what's recorded since the last keep, stop keeps it all and stops recording while the clip plays on. Answers the notes waiting or kept.", synth_clip_record),
         tool("eq_sketch", "Add bands to an EQ so its curve follows the points given, each [frequency in Hz, gain in dB], as if drawn across its display: bells between the lowest and highest frequency, and a shelf (or a cut, falling more than 18 dB) where the curve runs off below 40 Hz or above 12 kHz away from 0 dB. One undo step. Answers how many bands it added.", eq_sketch),
         tool("analyser", "See or change the effect editors' spectrum analyser, this person's own and not part of the project: whether it shows the open effect's input, output and side chain key, its range below 0 dB, resolution, how fast it falls, its tilt and freezing it (building up the most each band reaches). Set only what changes; answers every setting.", analyser),
-        tool("fx_display", "See or change how an effect's frequency display is zoomed (personal, not part of the project): show only a range of frequencies or all of them again, and how far the EQ, filter or multiband display shows either side of 0 dB. Answers the zoom and range.", fxdisplay::fx_display),
-        tool("spectra", "See or change what the open EQ compares its sound with (personal, not part of the project): another track's or effect's spectrum behind the curve, where the two collide, Spectrum Grab after hovering, and saved reference spectra (save the spectrum now under a name, show, hide or delete one). Answers each setting, the saved spectra and what can be compared.", fxdisplay::spectra),
+        tool("fx_display", "See or change how an effect's frequency display is zoomed (personal, not part of the project): show only a range of frequencies or all of them again, and how far the EQ, filter or multiband display shows either side of 0 dB. Answers the zoom and range.", fx_display::fx_display),
+        tool("spectra", "See or change what the open EQ compares its sound with (personal, not part of the project): another track's or effect's spectrum behind the curve, where the two collide, Spectrum Grab after hovering, and saved reference spectra (save the spectrum now under a name, show, hide or delete one). Answers each setting, the saved spectra and what can be compared.", fx_display::spectra),
         tool("eq_match", "Shape a track like another, or like an audio file: render the track's sound up to an EQ in its chain and the reference track's sound (or decode the file), compare their average spectra, and add bells to that EQ that make up the difference in shape (not level), up to `bands` of them (8 when not given; fewer follow only the main shape, more the smallest differences). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("razor", "Razor edits, as REAPER's: areas of time on tracks (or, on a track with fixed lanes, on some of its lanes) whose items and automation change together. set the areas (each person's own, never shared), add to them, or clear them; then delete what they hold, split the items they cross at their edges, or move or copy what they hold by `secs` and `rows` down the shown tracks (automation lines come along; the areas follow). With item grouping on, an area on a track that leads a group's media edits reaches the same time on its followers. Each change is one undo step. Answers the areas.", razor),
@@ -108,7 +108,7 @@ fn make() -> Vec<Tool> {
         tool("midi_learn", "This machine's MIDI controllers mapped to built-in effect and instrument parameters, as right-clicking a dial and choosing Learn MIDI does: list them, set one (a controller to a parameter, each kept to one mapping, with the part of the parameter's range it covers and whether it's inverted), remove one, or learn (the next controller moved maps to the parameter). Mapped controllers move their parameters as dragging the dial does: shared with collaborators and written by automation, one undo step per movement. The mappings stay on this machine.", midi_learn),
     ]
     .into_iter()
-    .chain(fxchrome::tools())
+    .chain(fx_chrome::tools())
     .chain(jsfx::tools())
     .chain(midi::tools())
     .collect()
@@ -122,7 +122,7 @@ pub fn call(s: &mut State, name: &str, args: Value, cx: &mut Ctx) -> Option<Resu
 #[derive(Deserialize, JsonSchema, Default)]
 pub struct Nothing {}
 
-mod fxdisplay;
+mod fx_display;
 
 fn track(s: &State, id: Option<u64>) -> Result<Option<TrackId>, String> {
     id.map(|id| one_track(s, id)).transpose()
@@ -845,7 +845,7 @@ pub struct EqSketchArgs {
 
 fn eq_sketch(s: &mut State, a: EqSketchArgs, _: &mut Ctx) -> Result<Value, String> {
     let owner = track(s, a.track)?;
-    if crate::views::fxkit::read::<daw_core::fx::Eq>(s, owner, a.slot).is_none() {
+    if crate::views::fx_kit::read::<daw_core::fx::Eq>(s, owner, a.slot).is_none() {
         return Err(format!("no EQ at slot {}", a.slot));
     }
     let added = s.eq_sketch_apply(owner, a.slot, &a.points);
@@ -855,8 +855,8 @@ fn eq_sketch(s: &mut State, a: EqSketchArgs, _: &mut Ctx) -> Result<Value, Strin
 fn eq_match(s: &mut State, a: EqMatchArgs, _: &mut Ctx) -> Result<Value, String> {
     let id = one_track(s, a.track)?;
     let reference = match (a.reference, a.file) {
-        (Some(r), None) => crate::eqmatch::MatchReference::Track(one_track(s, r)?),
-        (None, Some(f)) => crate::eqmatch::MatchReference::File(f),
+        (Some(r), None) => crate::eq_match::MatchReference::Track(one_track(s, r)?),
+        (None, Some(f)) => crate::eq_match::MatchReference::File(f),
         _ => return Err("give one of reference (a track) or file".into()),
     };
     s.eq_match(id, a.slot, reference, a.bands)?;
@@ -895,7 +895,7 @@ pub struct SynthWavetableArgs {
     slot: Option<usize>,
     /// The oscillator, from 0 (A) to 2 (C).
     osc: usize,
-    steps: Vec<crate::views::wtedit::TableStep>,
+    steps: Vec<crate::views::wavetable_edit::TableStep>,
     /// Leave the editor open in the window instead of saving and closing it.
     #[serde(default)]
     keep_open: bool,
@@ -931,7 +931,7 @@ pub struct SynthClipRecordArgs {
     action: ClipRecordAction,
     /// How it moves through the clip; changes it while recording too.
     #[serde(default)]
-    mode: Option<crate::views::cliprec::RecordMode>,
+    mode: Option<crate::views::clip_record::RecordMode>,
 }
 
 fn synth_clip_record(s: &mut State, a: SynthClipRecordArgs, _: &mut Ctx) -> Result<Value, String> {
@@ -1450,7 +1450,7 @@ fn models(s: &mut State, a: ModelsArgs, _: &mut Ctx) -> Result<Value, String> {
         }
     }
     let found = s.library_models(a.query.as_deref().unwrap_or(""));
-    let groups: serde_json::Map<String, Value> = crate::views::modellib::Group::ALL
+    let groups: serde_json::Map<String, Value> = crate::views::model_library::Group::ALL
         .into_iter()
         .filter_map(|g| {
             let list: Vec<Value> = found.iter().filter(|m| m.group == g).map(|m| json!({ "name": m.name, "path": m.path, "gear": m.gear, "built_in": m.built_in })).collect();
@@ -1577,9 +1577,9 @@ fn capture(s: &mut State, a: CaptureArgs, _: &mut Ctx) -> Result<Value, String> 
                 let sweep = match (&f.builtin, knob.name.as_deref(), knob.param) {
                     (Some(b), Some(n), _) => {
                         let i = b.params().iter().position(|p| p.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("{} has no {n:?}", f.name))?;
-                        crate::views::capturebar::sweep_of(b, i)
+                        crate::views::capture_bar::sweep_of(b, i)
                     }
-                    (Some(b), None, Some(i)) => crate::views::capturebar::sweep_of(b, i as usize),
+                    (Some(b), None, Some(i)) => crate::views::capture_bar::sweep_of(b, i as usize),
                     (None, n, id) if n.is_some() || id.is_some() => Some(plugin_sweep(s, &f, n, id)?),
                     _ => None,
                 };
@@ -1669,7 +1669,7 @@ pub struct ModelArgs {
 }
 
 fn model(s: &mut State, a: ModelArgs, _: &mut Ctx) -> Result<Value, String> {
-    use crate::views::ampmodel::{Naming, fill_knobs};
+    use crate::views::amp_model::{Naming, fill_knobs};
     let owner = track(s, a.track)?;
     match a.action {
         ModelAction::Info => {}
@@ -2694,7 +2694,7 @@ pub struct MidiLearnArgs {
     param: Option<ParamRef>,
     /// The controller, channels from 0. Leave out to keep a mapping's controller.
     #[serde(default)]
-    control: Option<daw_core::midimap::Control>,
+    control: Option<daw_core::midi_map::Control>,
     /// Where the controller at its lowest puts the parameter, 0 to 1 of its range.
     #[serde(default)]
     min: Option<f32>,
@@ -2706,7 +2706,7 @@ pub struct MidiLearnArgs {
     invert: Option<bool>,
 }
 
-fn midi_target(s: &State, a: &MidiLearnArgs) -> Result<daw_core::midimap::MidiTarget, String> {
+fn midi_target(s: &State, a: &MidiLearnArgs) -> Result<daw_core::midi_map::MidiTarget, String> {
     let owner = track(s, a.track)?;
     let slot = a.slot.ok_or("give the effect's slot")?;
     let f = s.chain(owner).get(slot).ok_or(format!("no effect in slot {slot}"))?;
@@ -2718,11 +2718,11 @@ fn midi_target(s: &State, a: &MidiLearnArgs) -> Result<daw_core::midimap::MidiTa
         ParamRef::Index(i) => (*i < params.len()).then_some(*i).ok_or(format!("{} has no parameter {i}", f.name))?,
         ParamRef::Name(n) => params.iter().position(|p| p.name.eq_ignore_ascii_case(n)).ok_or(format!("{} has no parameter called {n}", f.name))?,
     };
-    Ok(daw_core::midimap::MidiTarget { owner, fx: f.id, param: param as u16 })
+    Ok(daw_core::midi_map::MidiTarget { owner, fx: f.id, param: param as u16 })
 }
 
 fn midi_learn(s: &mut State, a: MidiLearnArgs, _: &mut Ctx) -> Result<Value, String> {
-    use daw_core::midimap::MidiMap;
+    use daw_core::midi_map::MidiMap;
     match a.action {
         MidiLearnAction::List => {}
         MidiLearnAction::Cancel => s.start_learning(None),

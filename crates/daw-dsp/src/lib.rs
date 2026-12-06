@@ -7,17 +7,17 @@ mod biquad;
 mod cab;
 pub mod capture;
 mod convolve;
-mod deesser;
+mod de_esser;
 pub mod detect;
-pub mod eqmatch;
+pub mod eq_match;
 mod dynamics;
 mod echo;
-mod eqphase;
-mod filterfx;
+mod eq_phase;
+mod filter_fx;
 mod fir;
 mod limiter;
 pub mod loudness;
-mod mbphase;
+mod multiband_phase;
 pub mod modulate;
 mod motion;
 mod multiband;
@@ -25,7 +25,7 @@ pub mod nam;
 pub mod onset;
 pub mod oversample;
 mod saturate;
-mod satvoice;
+mod saturation_voice;
 pub mod resample;
 pub mod speakers;
 mod reverb;
@@ -46,7 +46,7 @@ pub use limiter::{Ditherer, Limiter, noise_shape};
 pub use detect::TruePeak;
 pub use echo::{echo_response, filter_response as echo_filter_response};
 pub use echo::{echo_side_response, filter_side_response as echo_filter_side_response};
-pub use filterfx::{filter_fx_band_response, filter_fx_response};
+pub use filter_fx::{filter_fx_band_response, filter_fx_response};
 pub use reverb::{reverb_decay_curve, reverb_fit, reverb_post_response};
 pub use spectral::hann;
 pub use sweep::{SWEEP_READINGS, flanger_response, phaser_notches, phaser_response};
@@ -128,9 +128,9 @@ enum Kind {
     Convolution(Box<convolve::ConvolutionFx>),
     Limiter(Box<limiter::Limiter>),
     Saturation(Box<saturate::SaturationFx>),
-    DeEsser(Box<deesser::DeEsserFx>),
+    DeEsser(Box<de_esser::DeEsserFx>),
     Motion(Box<motion::Motion>),
-    Filter(Box<filterfx::FilterDsp>),
+    Filter(Box<filter_fx::FilterDsp>),
     Cab(Box<cab::CabFx>),
     Amp(Box<amp::AmpFx>),
 }
@@ -147,8 +147,8 @@ impl Fx {
             Builtin::Convolution(_) => Kind::Convolution(Box::new(convolve::ConvolutionFx::new(rate))),
             Builtin::Limiter(l) => Kind::Limiter(Box::new(limiter::Limiter::new(rate, l.oversampling))),
             Builtin::Saturation(s) => Kind::Saturation(Box::new(saturate::SaturationFx::new(s, rate))),
-            Builtin::DeEsser(_) => Kind::DeEsser(Box::new(deesser::DeEsserFx::new(rate))),
-            Builtin::Filter(f) => Kind::Filter(Box::new(filterfx::FilterDsp::new(f, rate))),
+            Builtin::DeEsser(_) => Kind::DeEsser(Box::new(de_esser::DeEsserFx::new(rate))),
+            Builtin::Filter(f) => Kind::Filter(Box::new(filter_fx::FilterDsp::new(f, rate))),
             Builtin::Cab(c) => Kind::Cab(Box::new(cab::CabFx::new(c, rate))),
             Builtin::Amp(a) => Kind::Amp(Box::new(amp::AmpFx::new(a, rate))),
             b => Kind::Motion(Box::new(motion::Motion::new(b, rate).expect("a motion effect"))),

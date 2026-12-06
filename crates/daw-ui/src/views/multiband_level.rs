@@ -1,8 +1,8 @@
 //! The multiband's display range, and its bands' output level dial, which with Alt held keeps
 //! the side where it is while the level moves the mid.
 
-use super::fxkit;
-use super::fxview::MB_RANGES;
+use super::fx_kit;
+use super::fx_view::MB_RANGES;
 use crate::app::State;
 use crate::kit::Gesture;
 use daw_core::TrackId;
@@ -11,7 +11,7 @@ use rune_ui::{Color, Drag, El, Phase, Tx, WheelEvent};
 
 /// Picks how far either side of 0 dB the display shows.
 pub fn range_picker(s: &State) -> El {
-    fxkit::range_picker("mb-range", &MB_RANGES, s.fx_view.mb_range, |s: &mut State, r| s.fx_view.mb_range = r)
+    fx_kit::range_picker("mb-range", &MB_RANGES, s.fx_view.mb_range, |s: &mut State, r| s.fx_view.mb_range = r)
 }
 
 fn db(v: f32) -> f32 {
@@ -36,7 +36,7 @@ pub fn level_dial(owner: Option<TrackId>, slot: usize, b: &Builtin, band: usize,
     let p = b.params()[index];
     let value = b.get(index).unwrap_or(p.default);
     let norm = p.normalise(value);
-    let face = crate::kit::dial_face("Gain", fxkit::arc_in(norm, true, color, 13.0), p.format(value)).w(60.0);
+    let face = crate::kit::dial_face("Gain", fx_kit::arc_in(norm, true, color, 13.0), p.format(value)).w(60.0);
     let set = move |s: &mut State, g: Gesture, to: f32, keep: bool| {
         let Some(Builtin::Multiband(m)) = s.chain(owner).get(slot).and_then(|f| f.builtin) else { return };
         let (g0, p0) = s.fx_view.mb_level_from.unwrap_or((m.bands[band].gain_db, m.bands[band].pan));

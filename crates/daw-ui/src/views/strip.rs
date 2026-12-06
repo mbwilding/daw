@@ -5,7 +5,7 @@
 use crate::app::State;
 use crate::kit::{self, Bipolar, Gesture, Meter};
 use crate::theme::*;
-use crate::tracksel::Control;
+use crate::track_selection::Control;
 use daw_core::strip::{Metering, MonoMode, PanLaw, PanMode};
 use daw_core::{Edit, Track, TrackId};
 use rune_ui::{El, PointerPress, PopupItem, PopupMenu, Tx, el, row};

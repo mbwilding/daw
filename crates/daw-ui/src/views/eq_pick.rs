@@ -1,7 +1,7 @@
 //! Several EQ bands worked on together: picked with Ctrl-click or by dragging a rectangle round
 //! their dots, then moved, their gains scaled or deleted as one step.
 
-use super::fxkit::FreqView;
+use super::fx_kit::FreqView;
 use daw_core::fx::{EQ_BANDS, Eq, EqBand};
 
 pub fn bit(i: usize) -> u32 {
@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn bands_boxed_on_the_display_move_together_as_one_step() {
-        use super::super::fxkit::{change, read};
+        use super::super::fx_kit::{change, read};
         use crate::app::State;
         use crate::kit::Gesture;
         let mut s = State::new();

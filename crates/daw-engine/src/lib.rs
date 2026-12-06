@@ -682,7 +682,7 @@ impl Engine {
 
     /// The names the first plugin on `chain` that names its notes gives them, as an instrument
     /// or a MIDI effect would.
-    pub fn plugin_note_names(&self, chain: &[daw_core::FxSlot]) -> Option<&[daw_core::notenames::NoteName]> {
+    pub fn plugin_note_names(&self, chain: &[daw_core::FxSlot]) -> Option<&[daw_core::note_names::NoteName]> {
         chain.iter().filter(|s| !s.bypass).filter_map(|s| self.plugins.get(&s.plugin.as_ref()?.instance)).map(|p| p.note_names()).find(|n| !n.is_empty())
     }
 

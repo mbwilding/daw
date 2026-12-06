@@ -320,7 +320,7 @@ fn clap_notes_and_expression_go_natively_to_its_own_process() {
 /// The names a plugin gives its notes come through, per channel where the format has them,
 /// and change when the plugin says they did.
 fn note_names(format: Format, apart: bool) {
-    use daw_core::notenames::name_of;
+    use daw_core::note_names::name_of;
     let (_, mode, _) = scale(format);
     let path = installed(format, if apart { "-names-apart" } else { "-names" });
     let info = daw_host::describe(format, &path).unwrap().remove(0);

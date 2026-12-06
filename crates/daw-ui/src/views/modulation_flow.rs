@@ -2,7 +2,7 @@
 //! moves, sources hidden from the row, and whether opening one closes the others. These are
 //! this person's settings, not the project's.
 
-use super::fxkit::{GAP, drawn_key};
+use super::fx_kit::{GAP, drawn_key};
 use super::modulation::{color, modulation, panel, selected};
 use crate::app::State;
 use crate::theme::*;

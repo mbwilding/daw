@@ -252,7 +252,7 @@ impl State {
         if setup.chain && !setup.gear.has_cab() && blocks.iter().any(|f| !f.bypass && matches!(f.builtin, Some(Builtin::Cab(_)))) {
             setup.gear = if blocks.iter().filter(|f| !f.bypass).count() > 2 { Gear::AmpPedalCab } else { Gear::AmpCab };
         }
-        let dir = crate::views::ampmodel::library().ok_or("there's nowhere to keep captures")?;
+        let dir = crate::views::amp_model::library().ok_or("there's nowhere to keep captures")?;
         let rate = self.engine.as_ref().map_or(48_000, |e| e.info().sample_rate).clamp(44_100, 48_000);
         let catalog = self.catalog.clone();
         let (tx, rx) = channel();
@@ -364,7 +364,7 @@ fn capture(setup: &Setup, blocks: &[FxSlot], rate: u32, catalog: &daw_engine::da
 /// Write a trained model's text into `dir` under `name`, answering where it went and its error.
 pub(crate) fn keep(dir: &std::path::Path, name: &str, (text, esr): (String, f32)) -> Result<(PathBuf, f32), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let path = crate::views::ampmodel::unused(dir, name);
+    let path = crate::views::amp_model::unused(dir, name);
     std::fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))?;
     Ok((path, esr))
 }
@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(readings(points(&["0", "5", "10"])), Some((None, vec![(0.0, 0.0), (0.5, 5.0), (1.0, 10.0)])), "numbers with no unit still read as the gear did");
         assert_eq!(readings(points(&["0 dB", "Off"])), None);
         assert_eq!(readings(points(&["0 dB", "5 ms"])), None, "readings that disagree say nothing");
-        let drive = crate::views::capturebar::sweep_of(&Builtin::new("Saturation").unwrap(), 0).unwrap();
+        let drive = crate::views::capture_bar::sweep_of(&Builtin::new("Saturation").unwrap(), 0).unwrap();
         assert_eq!(drive.unit.as_deref(), Some("dB"), "a built-in's knob keeps its unit");
     }
 
@@ -485,7 +485,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let block = FxSlot::builtin(Builtin::new("Saturation").unwrap());
         let b = block.builtin.unwrap();
-        let drive = crate::views::capturebar::sweep_of(&b, 0).map(|w| Sweep { values: vec![w.values[0], w.values[4]], ..w }).unwrap();
+        let drive = crate::views::capture_bar::sweep_of(&b, 0).map(|w| Sweep { values: vec![w.values[0], w.values[4]], ..w }).unwrap();
         let setup = Setup { gear: Gear::Pedal, size: Size::Nano, secs: 20.0, epochs: 2, knobs: vec![drive], ..Setup::new(None, 1, "Sat/test".into()) };
         let (tx, rx) = channel();
         let block = FxSlot { id: 1, ..block };

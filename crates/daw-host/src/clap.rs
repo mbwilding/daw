@@ -245,7 +245,7 @@ unsafe extern "C" fn register_timer(h: *const clap_host, period_ms: u32, timer_i
     let plugin = r.plugin.load(Ordering::Acquire) as *const clap_plugin;
     let slot = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let id = slot.clone();
-    let rid = crate::runloop::timer(r.owner(), period_ms as u64, move || unsafe {
+    let rid = crate::run_loop::timer(r.owner(), period_ms as u64, move || unsafe {
         let ext: *const clap_plugin_timer_support = Instance::ext(plugin, CLAP_EXT_TIMER_SUPPORT);
         if let Some(on) = ext.as_ref().and_then(|e| e.on_timer) {
             on(plugin, id.get());
@@ -256,14 +256,14 @@ unsafe extern "C" fn register_timer(h: *const clap_host, period_ms: u32, timer_i
     true
 }
 unsafe extern "C" fn unregister_timer(h: *const clap_host, timer_id: clap_id) -> bool {
-    requests(h).is_some() && crate::runloop::remove(timer_id as u64)
+    requests(h).is_some() && crate::run_loop::remove(timer_id as u64)
 }
 static TIMERS: clap_host_timer_support = clap_host_timer_support { register_timer: Some(register_timer), unregister_timer: Some(unregister_timer) };
 
 unsafe extern "C" fn register_fd(h: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
     let Some(r) = requests(h).filter(|_| threads::is_main()) else { return false };
     let plugin = r.plugin.load(Ordering::Acquire) as *const clap_plugin;
-    crate::runloop::fd(r.owner(), fd, flags, move |got| unsafe {
+    crate::run_loop::fd(r.owner(), fd, flags, move |got| unsafe {
         let ext: *const clap_plugin_posix_fd_support = Instance::ext(plugin, CLAP_EXT_POSIX_FD_SUPPORT);
         if let Some(on) = ext.as_ref().and_then(|e| e.on_fd) {
             on(plugin, fd, got);
@@ -272,10 +272,10 @@ unsafe extern "C" fn register_fd(h: *const clap_host, fd: i32, flags: clap_posix
     true
 }
 unsafe extern "C" fn modify_fd(h: *const clap_host, fd: i32, flags: clap_posix_fd_flags) -> bool {
-    requests(h).is_some_and(|r| crate::runloop::set_fd_flags(r.owner(), fd, flags))
+    requests(h).is_some_and(|r| crate::run_loop::set_fd_flags(r.owner(), fd, flags))
 }
 unsafe extern "C" fn unregister_fd(h: *const clap_host, fd: i32) -> bool {
-    requests(h).is_some_and(|r| crate::runloop::remove_fd(r.owner(), fd))
+    requests(h).is_some_and(|r| crate::run_loop::remove_fd(r.owner(), fd))
 }
 static FDS: clap_host_posix_fd_support = clap_host_posix_fd_support { register_fd: Some(register_fd), modify_fd: Some(modify_fd), unregister_fd: Some(unregister_fd) };
 
@@ -309,7 +309,7 @@ impl Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        crate::runloop::remove_owner(self.host.requests.owner());
+        crate::run_loop::remove_owner(self.host.requests.owner());
         unsafe {
             if self.gui_open.load(Ordering::Acquire)
                 && let Some(destroy) = self.gui.as_ref().and_then(|g| g.destroy)
@@ -428,7 +428,7 @@ impl Driver {
         }
         host.requests.plugin.store(plugin as usize, Ordering::Release);
         if !unsafe { (*plugin).init.is_some_and(|i| i(plugin)) } {
-            crate::runloop::remove_owner(host.requests.owner());
+            crate::run_loop::remove_owner(host.requests.owner());
             unsafe {
                 if let Some(d) = (*plugin).destroy {
                     d(plugin);
@@ -563,7 +563,7 @@ impl crate::Driver for Driver {
         unsafe { f(self.inst.plugin, id, value, buf.as_mut_ptr(), buf.len() as u32) }.then(|| field(&buf))
     }
 
-    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+    fn note_names(&mut self) -> Vec<daw_core::note_names::NoteName> {
         let plugin = self.inst.plugin;
         let ext: *const clap_plugin_note_name = unsafe { Instance::ext(plugin, CLAP_EXT_NOTE_NAME) };
         let Some((count, get)) = (unsafe { ext.as_ref() }).and_then(|e| Some((e.count?, e.get?))) else { return Vec::new() };
@@ -580,7 +580,7 @@ impl crate::Driver for Driver {
                     Ok(_) => return None,
                     Err(_) => 0..=127,
                 };
-                (!name.is_empty()).then(|| keys.map(move |k| daw_core::notenames::NoteName::note(channel, k, name.clone())).collect::<Vec<_>>())
+                (!name.is_empty()).then(|| keys.map(move |k| daw_core::note_names::NoteName::note(channel, k, name.clone())).collect::<Vec<_>>())
             })
             .flatten()
             .collect()

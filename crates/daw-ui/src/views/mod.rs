@@ -1,17 +1,17 @@
 pub mod about;
-pub mod cliprec;
+pub mod clip_record;
 pub mod actions;
 pub mod arrange;
 pub mod amp;
 pub mod audio;
-pub mod ampmodel;
-pub mod modellib;
+pub mod amp_model;
+pub mod model_library;
 pub mod blocks;
-pub mod capturebar;
+pub mod capture_bar;
 pub mod automation;
 pub mod convolution;
 pub mod curve;
-pub mod deesser;
+pub mod de_esser;
 pub mod delay;
 pub mod browser;
 pub mod collab;
@@ -20,37 +20,37 @@ pub mod code;
 pub mod dock;
 pub mod dynamics;
 pub mod eq;
-pub mod eqcompare;
-pub mod eqpick;
-pub mod eqthumb;
+pub mod eq_compare;
+pub mod eq_pick;
+pub mod eq_thumb;
 pub mod fx;
-pub mod fxchrome;
-pub mod fxkit;
-pub mod fxview;
+pub mod fx_chrome;
+pub mod fx_kit;
+pub mod fx_view;
 pub mod filter;
 pub mod groups;
 pub mod instances;
-pub mod itemprops;
+pub mod item_props;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;
-pub mod loopdefaults;
+pub mod loop_defaults;
 pub mod prefs;
 pub mod transients;
-pub mod midiextras;
-pub mod midiimport;
+pub mod midi_extras;
+pub mod midi_import;
 pub mod instrument;
-pub mod jsgfx;
+pub mod js_gfx;
 pub mod limiter;
 pub mod matrix;
-pub mod mblevel;
+pub mod multiband_level;
 pub mod mixer;
 pub mod panels;
 pub mod performance;
 pub mod piano;
 pub mod pins;
 pub mod render;
-pub mod modflow;
+pub mod modulation_flow;
 pub mod modulation;
 pub mod motion;
 pub mod sweep;
@@ -61,11 +61,11 @@ pub mod saturation;
 pub mod strip;
 pub mod save;
 pub mod toolbar;
-pub mod wtedit;
-pub mod trackio;
-pub mod masterrow;
+pub mod wavetable_edit;
+pub mod track_io;
+pub mod master_row;
 pub mod chans;
-pub mod synthmixer;
+pub mod synth_mixer;
 pub mod typing;
 
 use crate::app::State;
@@ -185,7 +185,7 @@ pub fn drop_depth(s: &State, r: &Routing, d: &TrackDrag) -> usize {
 /// A track's mute chip: a right click mutes it for you only.
 pub fn mute_chip(key: &str, t: &daw_core::Track, w: f32) -> El {
     let id = t.id;
-    crate::kit::chip(key, "M", t.mute || t.listen_mute, if t.mute { MUTE() } else { MUTE().alpha(0.5) }, crate::tracksel::mute_label(t), w)
+    crate::kit::chip(key, "M", t.mute || t.listen_mute, if t.mute { MUTE() } else { MUTE().alpha(0.5) }, crate::track_selection::mute_label(t), w)
         .on_press(move |s: &mut State| s.toggle_track(id, "Mute"))
         .on_secondary_press(move |s: &mut State, _, _| s.toggle_track(id, "Listen"))
 }
@@ -388,10 +388,10 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(transients::split_view(s));
     }
     if let Some(p) = &s.item_props {
-        root = root.child(itemprops::view(s, p));
+        root = root.child(item_props::view(s, p));
     }
     if let Some(owner) = s.io_window {
-        root = root.child(trackio::view(s, owner));
+        root = root.child(track_io::view(s, owner));
     }
     if let Some(d) = &s.audio_dialog {
         root = root.child(audio::view(s, d));
@@ -406,13 +406,13 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(render::view(s, d));
     }
     if let Some(d) = &s.midi_export {
-        root = root.child(midiextras::export_view(s, d));
+        root = root.child(midi_extras::export_view(s, d));
     }
     if let Some(a) = &s.ask {
-        root = root.child(midiextras::ask_view(a));
+        root = root.child(midi_extras::ask_view(a));
     }
     if let Some(d) = &s.lyrics_editor {
-        root = root.child(midiextras::lyrics_view(s, d));
+        root = root.child(midi_extras::lyrics_view(s, d));
     }
     if let Some(name) = &s.layout_name {
         root = root.child(crate::windows::name_dialog(s, name));
@@ -427,7 +427,7 @@ pub fn root(s: &State, z: Sizes) -> El {
         root = root.child(collab::view(s, d));
     }
     if let Some(m) = s.midi_imports.front() {
-        root = root.child(midiimport::view(m));
+        root = root.child(midi_import::view(m));
     }
     if let Some(notice) = &s.notice {
         let bar = el().key(format!("notice-bar-{}", s.notice_id)).h(2.0).radius(1.0).fill(CYAN().alpha(0.75));

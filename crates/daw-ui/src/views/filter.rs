@@ -2,7 +2,7 @@
 //! channel's when they differ, the curve modulation makes, and cards for the routing, the
 //! selected filter and the output; or the compact view of one or two filters with big dials.
 
-use super::fxkit::{self, FreqView, ModDrops, change, circle, controls, display_h, display_in, editor, group, knobs_in, picker, read, ring, toggle, under};
+use super::fx_kit::{self, FreqView, ModDrops, change, circle, controls, display_h, display_in, editor, group, knobs_in, picker, read, ring, toggle, under};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -46,7 +46,7 @@ struct Area {
 
 impl Area {
     fn of(s: &State, owner: Option<TrackId>, slot: usize, [w, h]: [f32; 2]) -> Area {
-        Area { w, h, v: super::fxview::view_at(s, owner, slot), db: s.filter_range }
+        Area { w, h, v: super::fx_view::view_at(s, owner, slot), db: s.filter_range }
     }
 
     fn x(self, f: f32) -> f32 {
@@ -102,7 +102,7 @@ fn modulated(f: &FilterFx, owner: Option<TrackId>, slot: usize) -> Option<Filter
     let params: &[Param] = b.params();
     let mut moved = false;
     for (i, p) in params.iter().enumerate() {
-        let by: f32 = fxkit::rings(owner, slot, ModTarget::Param(i as u16)).iter().map(|r| r.2).sum();
+        let by: f32 = fx_kit::rings(owner, slot, ModTarget::Param(i as u16)).iter().map(|r| r.2).sum();
         if by != 0.0
             && let Some(v) = b.get(i)
         {
@@ -120,7 +120,7 @@ fn shape(f: &FilterFx, live: Option<&FilterFx>, picked: u8, piano: bool, a: Area
     let freqs = freqs(a);
     let mut sh = Shape::new();
     for (i, b) in f.used().filter(|(_, b)| b.on) {
-        let c = fxkit::band_color(i);
+        let c = fx_kit::band_color(i);
         let ch = if f.mode.split() { FilterFx::channel(i) } else { 0 };
         let pts = line(&daw_dsp::filter_fx_band_response(f, i, RATE, &freqs, ch), &freqs, a);
         if picked & bit(i) != 0 {
@@ -140,11 +140,11 @@ fn shape(f: &FilterFx, live: Option<&FilterFx>, picked: u8, piano: bool, a: Area
         sh = sh.stroke(line(&overall(m, &freqs), &freqs, a), 1.0, AMBER().alpha(0.9));
     }
     if piano {
-        sh = fxkit::piano(sh, a.v, [a.w, a.h]);
+        sh = fx_kit::piano(sh, a.v, [a.w, a.h]);
     }
     for (i, b) in f.used() {
         let p = dot(b, a);
-        sh = circle(sh, p, 6.0, if b.on { fxkit::band_color(i) } else { fg(0.3) });
+        sh = circle(sh, p, 6.0, if b.on { fx_kit::band_color(i) } else { fg(0.3) });
         if picked & bit(i) != 0 {
             sh = ring(sh, p, 9.5, 2.0, TEXT().alpha(0.9));
         }
@@ -159,7 +159,7 @@ fn reach(f: &FilterFx, owner: Option<TrackId>, slot: usize, a: Area) -> Shape {
     for (i, b) in f.used() {
         let y = dot(b, a)[1];
         let norm = p.normalise(b.freq);
-        for (j, (c, amount, live, bipolar)) in fxkit::rings(owner, slot, ModTarget::Param(param(i, k::FREQ) as u16)).into_iter().enumerate() {
+        for (j, (c, amount, live, bipolar)) in fx_kit::rings(owner, slot, ModTarget::Param(param(i, k::FREQ) as u16)).into_iter().enumerate() {
             let at = |n: f32| a.x(p.denormalise(n));
             let (lo, hi) = if bipolar { (norm - amount.abs(), norm + amount.abs()) } else { (norm.min(norm + amount), norm.max(norm + amount)) };
             let yy = y + 12.0 + 6.0 * j as f32;
@@ -186,7 +186,7 @@ fn readout(f: &FilterFx, i: usize, a: Area) -> El {
     }
     let left = if x > w * 0.6 { (x - 16.0 - s.len() as f32 * 6.0).max(4.0) } else { x + 14.0 };
     let top = if y < h / 2.0 { y + 22.0 } else { y - 26.0 };
-    fxkit::tag(s, fxkit::band_color(i), left, top.clamp(4.0, h - 24.0))
+    fx_kit::tag(s, fx_kit::band_color(i), left, top.clamp(4.0, h - 24.0))
 }
 
 /// The shape a filter added at `at` takes: a notch low down, a high pass on the left, a low
@@ -207,7 +207,7 @@ fn shape_at(at: [f32; 2], Area { w, h, .. }: Area) -> FilterFxShape {
 fn add_at(s: &mut State, owner: Option<TrackId>, slot: usize, at: [f32; 2], a: Area) -> Option<usize> {
     let mut next = read::<FilterFx>(s, owner, slot)?;
     let shape = shape_at(at, a);
-    let freq = fxkit::snap(a.freq(at[0]), s.filter_piano);
+    let freq = fx_kit::snap(a.freq(at[0]), s.filter_piano);
     let i = next.add(shape, freq)?;
     if shape == FilterFxShape::Bell {
         next.filters[i].gain_db = a.gain(at[1]).clamp(-GAIN, GAIN);
@@ -268,7 +268,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             s.filter_grab = None;
             let at = [d.x, d.y];
             match hit(&f, at, size) {
-                Some(i) if m.alt && fxkit::second(m) => act(s, owner, slot, i, "next-shape"),
+                Some(i) if m.alt && fx_kit::second(m) => act(s, owner, slot, i, "next-shape"),
                 Some(i) if m.alt && m.shift => act(s, owner, slot, i, "next-slope"),
                 Some(i) if m.alt => act(s, owner, slot, i, "toggle"),
                 Some(i) if m.shift => {
@@ -277,7 +277,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
                     s.filter_picked = (a..=b).filter(|&k| f.filters[k].used).fold(0, |m, k| m | bit(k));
                     s.filter_sel = Some(i);
                 }
-                Some(i) if fxkit::second(m) => {
+                Some(i) if fx_kit::second(m) => {
                     s.filter_grab = Some(FilterGrab { band: i, start: f, second: true });
                     change::<FilterFx>(s, owner, slot, "Filter slope and pan", Gesture::Begin, |_| {});
                 }
@@ -316,7 +316,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             let lead = start.filters[g.band];
             change::<FilterFx>(s, owner, slot, if g.second { "Filter pan" } else { "Move filter" }, Gesture::Update, |f| {
                 *f = start;
-                let ratio = fxkit::snap(v.shift(lead.freq, dx, w), piano) / lead.freq.max(1.0);
+                let ratio = fx_kit::snap(v.shift(lead.freq, dx, w), piano) / lead.freq.max(1.0);
                 let by = -dy / (h / 2.0);
                 for (i, b) in f.filters.iter_mut().enumerate().filter(|(i, b)| group & bit(*i) != 0 && b.used) {
                     let from = start.filters[i];
@@ -350,7 +350,7 @@ fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> 
     let group = group_of(s, i);
     s.filter_sel = Some(i);
     s.filter_picked = group;
-    if fxkit::second(e.mods) {
+    if fx_kit::second(e.mods) {
         let by = e.dy * if e.mods.shift { 0.0005 } else { 0.003 };
         change::<FilterFx>(s, owner, slot, "Filter peak", Gesture::Step, |f| {
             for k in (0..FILTERS).filter(|&k| group & bit(k) != 0) {
@@ -505,7 +505,7 @@ fn diagram(f: &FilterFx) -> El {
         for (j, &size) in groups[..k].iter().enumerate() {
             for (r, &i) in order[at..at + size].iter().enumerate() {
                 let [x, y] = if series { place(j, r, size, k) } else { place(r, j, k, most) };
-                let color = if f.filters[i].on { fxkit::band_color(i) } else { fg(0.3) };
+                let color = if f.filters[i].on { fx_kit::band_color(i) } else { fg(0.3) };
                 sh = sh.rounded_rect([x - BW / 2.0, y - BH / 2.0, BW, BH], 3.0, color.alpha(0.85));
                 labels.push(text(format!("{}", i + 1)).font(TINY).color(WELL()).absolute(x - 3.0, y - 7.0));
             }
@@ -527,7 +527,7 @@ fn diagram(f: &FilterFx) -> El {
 fn routing_card(owner: Option<TrackId>, slot: usize, f: &FilterFx) -> El {
     let choices = FilterRouting::choices(f.count(), f.mode.split());
     let current = if choices.contains(&f.routing) { f.routing } else { FilterRouting::Serial };
-    let routing = fxkit::choices(&format!("filter-routing-{slot}"), routing_names(choices), choices.iter().position(|r| *r == current).unwrap_or(0), None, move |s: &mut State, n| {
+    let routing = fx_kit::choices(&format!("filter-routing-{slot}"), routing_names(choices), choices.iter().position(|r| *r == current).unwrap_or(0), None, move |s: &mut State, n| {
         let Some(f) = read::<FilterFx>(s, owner, slot) else { return };
         let choices = FilterRouting::choices(f.count(), f.mode.split());
         if let Some(&r) = choices.get(n) {
@@ -546,9 +546,9 @@ fn routing_names(choices: &[FilterRouting]) -> &'static [&'static str] {
 
 /// The pickers and switches for filter `i`.
 fn band_controls(owner: Option<TrackId>, slot: usize, i: usize, b: &FilterBand) -> El {
-    let c = fxkit::band_color(i);
+    let c = fx_kit::band_color(i);
     let pick = move |what: &'static str| move |s: &mut State, n: usize| act_one(s, owner, slot, i, what, n);
-    let shape = fxkit::choices(&format!("filter-shape-{slot}-{i}"), &SHAPE_NAMES, FilterFxShape::ALL.iter().position(|x| *x == b.shape).unwrap_or(0), Some(c), pick("shape"));
+    let shape = fx_kit::choices(&format!("filter-shape-{slot}-{i}"), &SHAPE_NAMES, FilterFxShape::ALL.iter().position(|x| *x == b.shape).unwrap_or(0), Some(c), pick("shape"));
     let mut pickers = col().gap(5.0).child(shape);
     if b.shape == FilterFxShape::Synth {
         pickers = pickers.child(picker(&format!("filter-kind-{slot}-{i}"), &FilterKind::ALL, FilterKind::name, b.kind, Some(c), move |s: &mut State, v| change::<FilterFx>(s, owner, slot, "Filter type", Gesture::Step, |f| f.filters[i].kind = v)));
@@ -556,7 +556,7 @@ fn band_controls(owner: Option<TrackId>, slot: usize, i: usize, b: &FilterBand) 
         pickers = pickers.child(picker(&format!("filter-style-{slot}-{i}"), &FilterStyle::ALL, FilterStyle::name, b.style, Some(c), move |s: &mut State, v| change::<FilterFx>(s, owner, slot, "Filter style", Gesture::Step, |f| f.filters[i].style = v)));
         let slopes = b.shape.slopes();
         let at = slopes.iter().position(|x| *x == b.shape.slope(b.slope)).unwrap_or(0);
-        pickers = pickers.child(fxkit::choices(&format!("filter-slope-{slot}-{i}"), &SLOPE_NAMES[4 - slopes.len()..], at, None, move |s: &mut State, n| {
+        pickers = pickers.child(fx_kit::choices(&format!("filter-slope-{slot}-{i}"), &SLOPE_NAMES[4 - slopes.len()..], at, None, move |s: &mut State, n| {
             change::<FilterFx>(s, owner, slot, "Filter slope", Gesture::Step, |f| {
                 let all = f.filters[i].shape.slopes();
                 if let Some(&sl) = all.get(n) {
@@ -600,18 +600,18 @@ fn band_dials(f: &FilterFx, i: usize) -> Vec<usize> {
 
 fn band_card(owner: Option<TrackId>, slot: usize, b: &Builtin, f: &FilterFx, i: usize) -> El {
     let band = f.filters[i];
-    let c = fxkit::band_color(i);
+    let c = fx_kit::band_color(i);
     let on = toggle(&format!("filter-on-{slot}"), "On", band.on, c, "Turn this filter on or off (Alt-click its dot)", move |s: &mut State| act_one(s, owner, slot, i, "toggle", 0));
     let step = |by: i32, label: &str, help: &str| {
         let used: Vec<usize> = f.used().map(|(k, _)| k).collect();
         let at = used.iter().position(|&k| k == i).unwrap_or(0) as i32;
         let to = used[(at + by).rem_euclid(used.len() as i32) as usize];
-        fxkit::action(&format!("filter-step-{by}-{slot}"), label, help, 44.0).on_press(move |s: &mut State| {
+        fx_kit::action(&format!("filter-step-{by}-{slot}"), label, help, 44.0).on_press(move |s: &mut State| {
             s.filter_sel = Some(to);
             s.filter_picked = bit(to);
         })
     };
-    let remove = fxkit::action(&format!("filter-remove-{slot}"), "Remove", "Remove this filter (Delete)", 92.0).on_press(move |s: &mut State| act_one(s, owner, slot, i, "delete", 0));
+    let remove = fx_kit::action(&format!("filter-remove-{slot}"), "Remove", "Remove this filter (Delete)", 92.0).on_press(move |s: &mut State| act_one(s, owner, slot, i, "delete", 0));
     let nav = col().gap(5.0).child(on).child(row().gap(4.0).child(step(-1, "‹", "The filter before")).child(step(1, "›", "The next filter"))).child(remove);
     group(&format!("Filter {}", i + 1), [band_controls(owner, slot, i, &band), nav].into_iter().chain(knobs_in(owner, slot, b, band_dials(f, i), c)))
 }
@@ -627,8 +627,8 @@ fn filter_bar(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> E
         picker(&format!("filter-quality-{slot}"), &FILTER_QUALITIES, quality_name, f.quality, None, move |s: &mut State, q| change::<FilterFx>(s, owner, slot, "Quality", Gesture::Step, |f| f.quality = q))
             .help("How many times the rate high quality runs the filters at: more is cleaner when driven hard, and costs more and delays the sound longer")
     });
-    let range = fxkit::range_picker("filter-range", &RANGES, s.filter_range, |s: &mut State, r| s.filter_range = r);
-    fxkit::bar(
+    let range = fx_kit::range_picker("filter-range", &RANGES, s.filter_range, |s: &mut State, r| s.filter_range = r);
+    fx_kit::bar(
         [
             flip("compact", "Compact", f.compact, "One or two filters with big dials", |f| f.set_compact(!f.compact)),
             flip("hq", "High quality", f.high_quality, "Run the filters at a higher rate, for less aliasing as they're driven", |f| f.high_quality = !f.high_quality),
@@ -636,14 +636,14 @@ fn filter_bar(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> E
         .into_iter()
         .chain(quality)
         .chain([flip("mute", "Auto mute", f.auto_mute, "Quieten filters singing by themselves once the input has been silent a moment", |f| f.auto_mute = !f.auto_mute), range, piano]),
-        [fxkit::analyser_menu(s, false)],
+        [fx_kit::analyser_menu(s, false)],
     )
 }
 
 /// The compact view's card for filter `i`, or a button adding the second filter.
 fn compact_card(owner: Option<TrackId>, slot: usize, b: &Builtin, f: &FilterFx, i: Option<usize>) -> El {
     let Some(i) = i else {
-        let add = fxkit::action(&format!("filter-add-{slot}"), "Add a filter", "A second filter, after the first or beside it", 120.0).on_press(move |s: &mut State| {
+        let add = fx_kit::action(&format!("filter-add-{slot}"), "Add a filter", "A second filter, after the first or beside it", 120.0).on_press(move |s: &mut State| {
             let Some(mut f) = read::<FilterFx>(s, owner, slot) else { return };
             if let Some(i) = f.add(FilterFxShape::HighPass, 120.0) {
                 change::<FilterFx>(s, owner, slot, "Add filter", Gesture::Step, |x| *x = f);
@@ -654,11 +654,11 @@ fn compact_card(owner: Option<TrackId>, slot: usize, b: &Builtin, f: &FilterFx, 
         return group("Filter 2", [add]);
     };
     let band = f.filters[i];
-    let c = fxkit::band_color(i);
+    let c = fx_kit::band_color(i);
     let on = toggle(&format!("filter-on-{slot}-{i}"), "On", band.on, c, "Turn this filter on or off", move |s: &mut State| act_one(s, owner, slot, i, "toggle", 0));
     let mut side = col().gap(5.0).child(on);
     if f.count() > 1 {
-        side = side.child(fxkit::action(&format!("filter-remove-{slot}-{i}"), "Remove", "Remove this filter", 92.0).on_press(move |s: &mut State| act_one(s, owner, slot, i, "delete", 0)));
+        side = side.child(fx_kit::action(&format!("filter-remove-{slot}-{i}"), "Remove", "Remove this filter", 92.0).on_press(move |s: &mut State| act_one(s, owner, slot, i, "delete", 0)));
     }
     let mut dials = vec![param(i, k::FREQ), param(i, k::PEAK)];
     if band.shape.has_gain() {
@@ -675,7 +675,7 @@ fn compact_cards(owner: Option<TrackId>, slot: usize, b: &Builtin, f: &FilterFx)
     if used.len() > 1 {
         let serial = f.routing != FilterRouting::Parallel;
         let pick = crate::kit::segmented(&[(true, "Serial"), (false, "Parallel")], serial, |s: &mut State, serial| {
-            if let Some((owner, slot, _)) = super::fxview::focused(s) {
+            if let Some((owner, slot, _)) = super::fx_view::focused(s) {
                 change::<FilterFx>(s, owner, slot, "Filter routing", Gesture::Step, |f| f.routing = if serial { FilterRouting::Serial } else { FilterRouting::Parallel });
             }
         });
@@ -703,7 +703,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> El 
     ];
     layers.extend(sel.map(|i| readout(f, i, a)));
     layers.extend(rect);
-    layers.push(fxkit::zoom_strip(owner, slot, [w, h - fxkit::ZOOM_H - if s.filter_piano { fxkit::PIANO_H } else { 0.0 }]));
+    layers.push(fx_kit::zoom_strip(owner, slot, [w, h - fx_kit::ZOOM_H - if s.filter_piano { fx_kit::PIANO_H } else { 0.0 }]));
     let shown = display_in(s, "fx-display", [w, h], a.v, a.db, (a.db / 2.0).min(12.0), layers)
         .help(HINT)
         .focusable(true)
@@ -727,7 +727,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, f: &FilterFx) -> El 
     } else {
         let band = match sel {
             Some(i) => band_card(owner, slot, &b, f, i),
-            None => fxkit::no_band("Double-click the display to add a filter, or click a dot to pick one"),
+            None => fx_kit::no_band("Double-click the display to add a filter, or click a dot to pick one"),
         };
         controls([routing_card(owner, slot, f), band, output_card(owner, slot, &b)])
     };

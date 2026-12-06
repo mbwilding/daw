@@ -3,7 +3,7 @@
 //! them. Double-click to split a band, drag a crossover to move it, right-click for a style,
 //! scroll for drive and hold Alt to listen to one band.
 
-use super::fxkit::{self, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, group, knob_group, listen, listening, picker, read, ring, second, toggle, unlisten, well};
+use super::fx_kit::{self, band_color, band_head, band_menu, bar, change, circle, controls, display, editor, group, knob_group, listen, listening, picker, read, ring, second, toggle, unlisten, well};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -36,10 +36,10 @@ fn drive_y(d: f32, h: f32) -> f32 {
 /// The band under `x`, and whether it's on the crossover at its low edge.
 fn hit(m: &Saturation, x: f32, w: f32) -> Option<(usize, bool)> {
     let (spans, n) = m.spans();
-    if let Some(&(i, _, _)) = spans[1..n].iter().find(|s| (fxkit::freq_x(s.1, w) - x).abs() <= EDGE) {
+    if let Some(&(i, _, _)) = spans[1..n].iter().find(|s| (fx_kit::freq_x(s.1, w) - x).abs() <= EDGE) {
         return Some((i, true));
     }
-    m.band_at(fxkit::x_freq(x, w)).map(|i| (i, false))
+    m.band_at(fx_kit::x_freq(x, w)).map(|i| (i, false))
 }
 
 /// Where the crossover at band `i`'s low edge may go, keeping clear of its neighbours.
@@ -56,7 +56,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
     let (w, h) = (d.w, d.h);
     match d.phase {
         Phase::Down if tx.mods().alt => {
-            let Some(band) = m.band_at(fxkit::x_freq(d.x, w)) else { return };
+            let Some(band) = m.band_at(fx_kit::x_freq(d.x, w)) else { return };
             s.sat_band = Some(band);
             listen(s, owner, slot, |b| {
                 if let Builtin::Saturation(m) = b {
@@ -68,7 +68,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
         Phase::Down if crate::kit::double(d.clicks) => {
             s.sat_grab = None;
             let mut next = m;
-            let Some(i) = next.add(fxkit::x_freq(d.x, w)) else { return };
+            let Some(i) = next.add(fx_kit::x_freq(d.x, w)) else { return };
             s.sat_band = Some(i);
             change::<Saturation>(s, owner, slot, "Add band", Gesture::Step, |m| *m = next);
         }
@@ -87,7 +87,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
             let fine = if tx.mods().shift { 0.2 } else { 1.0 };
             if g.edge {
                 let (lo, hi) = edge_room(&m, g.band);
-                let to = fxkit::x_freq(d.x, w).clamp(lo, hi);
+                let to = fx_kit::x_freq(d.x, w).clamp(lo, hi);
                 change::<Saturation>(s, owner, slot, "Move crossover", Gesture::Update, |m| m.bands[g.band].low = to);
             } else {
                 let to = (g.start - d.dy / (h - 44.0) * (HIGHEST - LOWEST) * fine).clamp(LOWEST, HIGHEST);
@@ -119,7 +119,7 @@ fn act(s: &mut State, owner: Option<TrackId>, slot: usize, i: usize, id: &str) {
         s.sat_band = None;
         return;
     }
-    change::<Saturation>(s, owner, slot, fxkit::band_act_label(id).unwrap_or("Band"), Gesture::Step, |m| fxkit::band_act(&mut m.bands, i, id));
+    change::<Saturation>(s, owner, slot, fx_kit::band_act_label(id).unwrap_or("Band"), Gesture::Step, |m| fx_kit::band_act(&mut m.bands, i, id));
 }
 
 fn menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Option<TrackId>, slot: usize, i: usize) {
@@ -141,7 +141,7 @@ fn menu_at(s: &mut State, tx: &mut Tx, at: rune_ui::PointerPress, owner: Option<
 
 fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> bool {
     let Some(m) = read::<Saturation>(s, owner, slot) else { return false };
-    let Some(i) = m.band_at(fxkit::x_freq(e.x, s.lives.fx_size.get()[0])) else { return false };
+    let Some(i) = m.band_at(fx_kit::x_freq(e.x, s.lives.fx_size.get()[0])) else { return false };
     s.sat_band = Some(i);
     let fine = if e.mods.shift { 0.2 } else { 1.0 };
     if second(e.mods) {
@@ -180,7 +180,7 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
         Key::Delete | Key::Backspace => act(s, owner, slot, i, "delete"),
         Key::Left | Key::Right if order[0] != i => {
             let (lo, hi) = edge_room(&m, i);
-            let to = fxkit::nudge_freq(m.bands[i].low, if k.key == Key::Left { -1.0 } else { 1.0 }, fine).clamp(lo, hi);
+            let to = fx_kit::nudge_freq(m.bands[i].low, if k.key == Key::Left { -1.0 } else { 1.0 }, fine).clamp(lo, hi);
             change::<Saturation>(s, owner, slot, "Move crossover", Gesture::Step, |m| m.bands[i].low = to);
         }
         Key::Up | Key::Down => {
@@ -206,8 +206,8 @@ fn bands_shape(m: &Saturation, selected: Option<usize>, w: f32, h: f32) -> Shape
     }
     for (k, &(i, lo, hi)) in spans[..n].iter().enumerate() {
         let b = m.bands[i];
-        let x0 = if k == 0 { 0.0 } else { fxkit::freq_x(lo, w) };
-        let x1 = if k + 1 == n { w } else { fxkit::freq_x(hi, w) };
+        let x0 = if k == 0 { 0.0 } else { fx_kit::freq_x(lo, w) };
+        let x1 = if k + 1 == n { w } else { fx_kit::freq_x(hi, w) };
         let c = if b.on { band_color(i) } else { GHOST() };
         let chosen = selected == Some(i);
         let y = drive_y(b.drive_db, h);
@@ -232,10 +232,10 @@ fn moving(m: &Saturation, owner: Option<TrackId>, slot: usize, w: f32, h: f32) -
     let reach = drive_param.max - drive_param.min;
     let mut sh = Shape::new();
     for (k, &(i, lo, hi)) in spans[..n].iter().enumerate() {
-        let x0 = if k == 0 { 0.0 } else { fxkit::freq_x(lo, w) };
-        let x1 = if k + 1 == n { w } else { fxkit::freq_x(hi, w) };
+        let x0 = if k == 0 { 0.0 } else { fx_kit::freq_x(lo, w) };
+        let x1 = if k + 1 == n { w } else { fx_kit::freq_x(hi, w) };
         let drive = m.bands[i].drive_db;
-        for (j, (c, amount, live, bipolar)) in fxkit::rings(owner, slot, drive_target(i)).into_iter().enumerate() {
+        for (j, (c, amount, live, bipolar)) in fx_kit::rings(owner, slot, drive_target(i)).into_iter().enumerate() {
             let x = (x0 + x1) / 2.0 + 14.0 + 7.0 * j as f32;
             let from = if bipolar { drive - amount * reach } else { drive };
             let (a, b) = (drive_y(drive + amount * reach, h), drive_y(from, h));
@@ -253,7 +253,7 @@ fn labels(m: &Saturation, w: f32, h: f32) -> Vec<El> {
         .iter()
         .enumerate()
         .map(|(k, &(i, lo, _))| {
-            let x0 = if k == 0 { 0.0 } else { fxkit::freq_x(lo, w) };
+            let x0 = if k == 0 { 0.0 } else { fx_kit::freq_x(lo, w) };
             let b = m.bands[i];
             text(b.style.name().to_uppercase()).font(TINY).color(if b.on { band_color(i) } else { GHOST() }).absolute(x0 + 8.0, 8.0)
         }))
@@ -356,7 +356,7 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) ->
     let global = knob_group("Global", owner, slot, &b, [4, SAT_PANS_START, 0, 1, BALANCE, 2, 3, SAT_PANS_START + 1]);
     let filter = (m.filter != SatFilter::Off).then(|| knob_group("Filter", owner, slot, &b, SAT_FILTER_START..SAT_FILTER_START + 4));
     let Some(i) = s.sat_band.filter(|&i| m.bands[i].used) else {
-        return controls([fxkit::no_band(HINT), global].into_iter().chain(filter));
+        return controls([fx_kit::no_band(HINT), global].into_iter().chain(filter));
     };
     let band = m.bands[i];
     let c = band_color(i);
@@ -372,9 +372,9 @@ fn band_panel(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) ->
     let mute = toggle("sat-band-mute", "Mute", band.mute, AMBER(), "Silence this band (M)", move |s: &mut State| act(s, owner, slot, i, "mute"));
     let head = band_head("sat", i, band, move |s: &mut State, id: &str| act(s, owner, slot, i, id), [family, style, mute], []);
     let more = SAT_MORE_START + SAT_MORE_PARAMS * i;
-    let dials = fxkit::knobs_in(owner, slot, &b, [0, 1, 2, 3, 4].map(|k| GLOBALS + PER * i + k).into_iter().chain([more + 4, more + 5]), c);
-    let tone = fxkit::knobs_in(owner, slot, &b, more..more + 4, c);
-    let ring = fxkit::knobs_in(owner, slot, &b, (6..8).map(|k| GLOBALS + PER * i + k), c);
+    let dials = fx_kit::knobs_in(owner, slot, &b, [0, 1, 2, 3, 4].map(|k| GLOBALS + PER * i + k).into_iter().chain([more + 4, more + 5]), c);
+    let tone = fx_kit::knobs_in(owner, slot, &b, more..more + 4, c);
+    let ring = fx_kit::knobs_in(owner, slot, &b, (6..8).map(|k| GLOBALS + PER * i + k), c);
     let curves = band.style.drawn().then(|| group("Curve", [crate::kit::segmented(&[(0usize, "A"), (1, "B")], s.sat_curve, |s: &mut State, c| s.sat_curve = c)]));
     controls([head, group("Band", dials), group("Tone", tone)].into_iter().chain(curves).chain([group("Feedback", ring), global]).chain(filter))
 }
@@ -388,7 +388,7 @@ const HINT: &str = "Drop a modulation source on a band to move its drive · Doub
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> El {
     let [w, _] = s.lives.fx_size.get();
-    let h = fxkit::display_h(s);
+    let h = fx_kit::display_h(s);
     let selected = s.sat_band.filter(|&i| i < SAT_BANDS && m.bands[i].used);
     let shown_band = selected.unwrap_or_else(|| m.spans().0[0].0);
     let mut layers = vec![
@@ -398,7 +398,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> E
     layers.extend(labels(m, w, h));
     let shown = display(s, "fx-display", [w, h], 18.0, f32::INFINITY, layers)
         .on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: PointerEvent, _: &mut Tx| {
-            let Some(i) = read::<Saturation>(s, owner, slot).and_then(|m| m.band_at(fxkit::x_freq(p.x, p.w))) else { return };
+            let Some(i) = read::<Saturation>(s, owner, slot).and_then(|m| m.band_at(fx_kit::x_freq(p.x, p.w))) else { return };
             s.sat_band = Some(i);
             super::modulation::connect(s, owner, slot, *d, drive_target(i));
         })
@@ -409,7 +409,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, m: &Saturation) -> E
         .help(HINT)
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let Some(m) = read::<Saturation>(s, owner, slot) else { return };
-            if let Some(i) = m.band_at(fxkit::x_freq(p.x, p.w)) {
+            if let Some(i) = m.band_at(fx_kit::x_freq(p.x, p.w)) {
                 s.sat_band = Some(i);
                 menu_at(s, tx, p.window(), owner, slot, i);
             }

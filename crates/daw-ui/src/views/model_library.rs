@@ -3,7 +3,7 @@
 //! folders are read on a thread of their own, each file's metadata only, and kept until the
 //! library is opened again.
 
-use super::fxkit;
+use super::fx_kit;
 use crate::app::State;
 use crate::kit::{self, icon};
 use crate::theme::*;
@@ -172,7 +172,7 @@ pub fn matches(m: &Model, words: &[String]) -> bool {
 impl State {
     /// The folders the library reads: this person's captures, then the ones they've named.
     pub fn model_folders(&self) -> Vec<PathBuf> {
-        super::ampmodel::library().into_iter().chain(self.settings.model_folders.iter().cloned()).collect()
+        super::amp_model::library().into_iter().chain(self.settings.model_folders.iter().cloned()).collect()
     }
 
     /// Read the folders again, on a thread of its own.
@@ -281,8 +281,8 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, h: f32) -> Option<El
     };
     let search = kit::field::search("model-search", &lib.search, "Search models", |s: &mut State| &mut s.models.search).grow(1.0);
     let reading = lib.scan.is_some().then(|| text("Reading your folders…").font(SMALL).color(FAINT()));
-    let folder = fxkit::action("model-folder", "Add folder…", "Add a folder of NAM models to the library", 100.0).on_press_tx(add_folder);
-    let close = fxkit::action("model-close", "\u{2715}", "Close the library", 30.0).on_press(move |s: &mut State| s.toggle_library(owner, slot));
+    let folder = fx_kit::action("model-folder", "Add folder…", "Add a folder of NAM models to the library", 100.0).on_press_tx(add_folder);
+    let close = fx_kit::action("model-close", "\u{2715}", "Close the library", 30.0).on_press(move |s: &mut State| s.toggle_library(owner, slot));
     Some(
         col()
             .key("model-library")

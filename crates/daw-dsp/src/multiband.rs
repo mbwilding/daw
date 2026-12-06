@@ -5,7 +5,7 @@
 use crate::biquad::{Biquad, Shape};
 use crate::db;
 use crate::detect::{Ballistics, Curve, Lookahead, split, to_db};
-use crate::mbphase::{Parallel, Split};
+use crate::multiband_phase::{Parallel, Split};
 use crate::oversample::GainStage;
 use daw_core::fx::{DynBand, MB_BANDS, MbPhase, Multiband, Placement};
 use std::f32::consts::FRAC_1_SQRT_2;

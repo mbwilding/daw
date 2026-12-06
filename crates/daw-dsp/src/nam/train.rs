@@ -4,7 +4,7 @@
 //! in the order `wavenet.rs` loads them, so the file is the vector plus the config.
 
 use super::{Knob, Metadata, kernel, stft};
-use crate::synth::wtedit::Rng;
+use crate::synth::wavetable_edit::Rng;
 use serde_json::{Map, Value, json};
 use std::iter;
 use std::ops::Range;

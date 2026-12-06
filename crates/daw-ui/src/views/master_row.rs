@@ -61,7 +61,7 @@ fn header(s: &State) -> El {
         .child(
             chip("io-master-row", "I/O", !m.outputs.is_empty(), TEAL(), "Master outputs; right click to add one", 34.0)
                 .on_press(|s: &mut State| s.io_window = Some(None))
-                .on_secondary_press(|s: &mut State, at, tx| super::trackio::add_menu(s, None, at, tx)),
+                .on_secondary_press(|s: &mut State, at, tx| super::track_io::add_menu(s, None, at, tx)),
         );
     let readout = text("−∞")
         .key("db-master")

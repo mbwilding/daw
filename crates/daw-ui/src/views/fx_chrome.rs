@@ -3,7 +3,7 @@
 //! A/B compare and the instance list; and the smaller preset button a band, a modulation source
 //! or the delay's taps has for presets of that part alone.
 
-use super::fxkit::{self, action};
+use super::fx_kit::{self, action};
 use crate::app::State;
 use crate::presets::Naming;
 use crate::theme::*;
@@ -168,7 +168,7 @@ fn browser(s: &State, owner: Option<TrackId>, slot: usize) -> El {
 /// A/B: which state shows, pressed to switch, and copying either over the other.
 fn ab(s: &State, owner: Option<TrackId>, slot: usize) -> El {
     let (b, same) = s.ab_state(owner, slot);
-    let switch = fxkit::toggle("fx-ab", if b { "B" } else { "A" }, b, VIOLET(), "Switch between two states to compare them", move |s: &mut State| {
+    let switch = fx_kit::toggle("fx-ab", if b { "B" } else { "A" }, b, VIOLET(), "Switch between two states to compare them", move |s: &mut State| {
         let done = s.ab_switch(owner, slot).map(drop);
         report(s, done)
     });

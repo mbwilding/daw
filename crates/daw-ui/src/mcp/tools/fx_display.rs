@@ -3,8 +3,8 @@
 
 use super::{Ctx, one_track, track};
 use crate::app::State;
-use crate::views::fxkit::FreqView;
-use crate::views::fxview::{self, External, MB_RANGES};
+use crate::views::fx_kit::FreqView;
+use crate::views::fx_view::{self, External, MB_RANGES};
 use crate::views::{eq, filter};
 use daw_core::fx::Builtin;
 use schemars::JsonSchema;
@@ -112,7 +112,7 @@ pub fn spectra(s: &mut State, a: SpectraArgs, _: &mut Ctx) -> Result<Value, Stri
     s.fx_view.collide = a.collisions.unwrap_or(s.fx_view.collide);
     s.fx_view.grab_on_hover = a.grab_on_hover.unwrap_or(s.fx_view.grab_on_hover);
     if let Some(name) = a.save.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
-        fxview::keep_reference(s, name);
+        fx_view::keep_reference(s, name);
     }
     let named = |s: &State, n: &str| s.fx_view.refs.iter().position(|r| r.name.eq_ignore_ascii_case(n)).ok_or(format!("no saved spectrum {n:?}"));
     for (name, shown) in [(a.show, true), (a.hide, false)] {
@@ -128,10 +128,10 @@ pub fn spectra(s: &mut State, a: SpectraArgs, _: &mut Ctx) -> Result<Value, Stri
         s.fx_view.save_refs(s.settings_loaded);
     }
     Ok(json!({
-        "compare": s.fx_view.external.map(|e| fxview::external_name(s, e)),
+        "compare": s.fx_view.external.map(|e| fx_view::external_name(s, e)),
         "collisions": s.fx_view.collide,
         "grab_on_hover": s.fx_view.grab_on_hover,
         "saved": s.fx_view.refs.iter().map(|r| json!({ "name": r.name, "shown": r.shown })).collect::<Vec<_>>(),
-        "can_compare": fxview::externals(s).into_iter().map(|e| fxview::external_name(s, e)).collect::<Vec<_>>(),
+        "can_compare": fx_view::externals(s).into_iter().map(|e| fx_view::external_name(s, e)).collect::<Vec<_>>(),
     }))
 }

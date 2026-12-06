@@ -724,7 +724,7 @@ fn tracks(proj: &Chunk, cx: &Cx, p: &mut Project) -> Vec<GroupFlags> {
 
 /// Fill `t` from its chunk. Returns its folder state (1 starts a folder, 2 ends as many as the
 /// second number says) and its group flags.
-fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>, maps: &mut Vec<crate::midimap::MidiMap>) -> (i64, i64, GroupFlags) {
+fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>, maps: &mut Vec<crate::midi_map::MidiMap>) -> (i64, i64, GroupFlags) {
     let mut bus = (0, 0);
     let mut fx_on = true;
     let mut flags = [0u64; GROUP_FIELDS];
@@ -822,7 +822,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         "PLAYOFFS" => t.play_offset = play_offset(v, cx.rate),
         "TRACKHEIGHT" => t.height = num(v, 1).filter(|h| *h > 0.0).map(|h| h as f32),
         "SPACER" => t.spacer = (int(v, 1).unwrap_or(0) != 0).then_some(crate::project::SPACER_H),
-        "CUSTOM_NOTE_ORDER" => t.note_order = crate::notenames::tidy_order((1..v.len()).filter_map(|k| u8::try_from(int(v, k)?).ok()).collect()),
+        "CUSTOM_NOTE_ORDER" => t.note_order = crate::note_names::tidy_order((1..v.len()).filter_map(|k| u8::try_from(int(v, k)?).ok()).collect()),
         "HWOUT" => {
             if let Some(o) = hw_out(v) {
                 t.output.pairs.push(o);
@@ -850,7 +850,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
         t.channels = crate::chans::clamp_channels(chain.width as u8);
         (t.fx, t.fx_oversample) = (chain.slots, chain.oversample);
         t.automation.extend(chain.lanes);
-        maps.extend(chain.learned.into_iter().map(|(fx, param, control)| crate::midimap::MidiMap::new(crate::midimap::MidiTarget { owner: Some(t.id), fx, param }, control)));
+        maps.extend(chain.learned.into_iter().map(|(fx, param, control)| crate::midi_map::MidiMap::new(crate::midi_map::MidiTarget { owner: Some(t.id), fx, param }, control)));
     }
     if let Some(fx) = c.chunk("FXCHAIN_REC") {
         let chain = fx_chain(fx, true, t.channels as usize, &cx.auto_pools);
@@ -1226,8 +1226,8 @@ fn render_metadata(c: &Chunk) -> crate::render::Metadata {
 /// A track's note names from its `MIDINOTENAMES` block: a line for each, its channel (-1 for
 /// every channel), note number (128 and up name controllers) and name. Unnamed notes are
 /// saved as `-`.
-fn note_names(c: &Chunk) -> Vec<crate::notenames::NoteName> {
-    let mut names: Vec<crate::notenames::NoteName> = c
+fn note_names(c: &Chunk) -> Vec<crate::note_names::NoteName> {
+    let mut names: Vec<crate::note_names::NoteName> = c
         .lines()
         .filter_map(|l| {
             let v: Vec<&str> = tokens(l).collect();
@@ -1235,10 +1235,10 @@ fn note_names(c: &Chunk) -> Vec<crate::notenames::NoteName> {
             let number = u8::try_from(int(&v, 1)?).ok()?;
             let name = v.get(2).filter(|n| !n.is_empty() && **n != "-")?;
             let channel = u8::try_from(channel).ok().filter(|c| *c < 16);
-            Some(if number < 128 { crate::notenames::NoteName::note(channel, number, *name) } else { crate::notenames::NoteName::cc(channel, number - 128, *name) })
+            Some(if number < 128 { crate::note_names::NoteName::note(channel, number, *name) } else { crate::note_names::NoteName::cc(channel, number - 128, *name) })
         })
         .collect();
-    crate::notenames::tidy(&mut names);
+    crate::note_names::tidy(&mut names);
     names
 }
 
@@ -1339,7 +1339,7 @@ fn gain_points(raw: &[Point], fader: bool) -> Vec<Point> {
 struct Chain {
     slots: Vec<FxSlot>,
     lanes: Vec<Lane>,
-    learned: Vec<(u32, u16, crate::midimap::Control)>,
+    learned: Vec<(u32, u16, crate::midi_map::Control)>,
     /// How many channels it needs: more than the track's when a container has more.
     width: usize,
     /// The whole chain's oversampling.
@@ -1377,27 +1377,27 @@ fn fx_chain(c: &Chunk, on: bool, channels: usize, pools: &AutoPools) -> Chain {
 
 /// MIDI controls learned to plugin parameters, as this machine's mappings for the chain of
 /// `owner`.
-fn learned(p: &mut Project, owner: Option<TrackId>, learned: Vec<(u32, u16, crate::midimap::Control)>) {
+fn learned(p: &mut Project, owner: Option<TrackId>, learned: Vec<(u32, u16, crate::midi_map::Control)>) {
     for (fx, param, control) in learned {
-        p.midi_maps.push(crate::midimap::MidiMap::new(crate::midimap::MidiTarget { owner, fx, param }, control));
+        p.midi_maps.push(crate::midi_map::MidiMap::new(crate::midi_map::MidiTarget { owner, fx, param }, control));
     }
 }
 
 /// A `PARMLEARN` line: the parameter, then the MIDI message as its status byte with its first
 /// data byte above it. Only continuous controls are kept.
-fn parm_learn(v: &[&str]) -> Option<(u16, crate::midimap::Control)> {
+fn parm_learn(v: &[&str]) -> Option<(u16, crate::midi_map::Control)> {
     let param: u16 = v.get(1)?.split(':').next()?.parse().ok()?;
     let msg = int(v, 2)?;
     let (status, data) = ((msg & 0xFF) as u8, ((msg >> 8) & 0x7F) as u8);
-    let (control, _) = crate::midimap::Control::read([status, data, 0])?;
+    let (control, _) = crate::midi_map::Control::read([status, data, 0])?;
     Some((param, control))
 }
 
 /// A `PROGRAMENV` chunk: a parameter's modulation, from its base value, LFO, audio control
 /// signal and link to another parameter. Links name effects by their place in the chain, which
 /// is one less than the id the slot is given.
-fn program_env(c: &Chunk) -> Option<crate::parammod::ParamMod> {
-    use crate::parammod::{Direction, LfoShape, ModAudio, ModLfo, ModLink, ParamMod};
+fn program_env(c: &Chunk) -> Option<crate::param_mod::ParamMod> {
+    use crate::param_mod::{Direction, LfoShape, ModAudio, ModLfo, ModLink, ParamMod};
     let param: u32 = c.arg(0)?.split(':').next()?.parse().ok()?;
     let mut m = ParamMod::new(param, 0.0);
     m.on = int(&c.head, 2).unwrap_or(0) & 1 == 0;
@@ -1927,7 +1927,7 @@ enum Src {
 struct Midi {
     notes: Vec<Note>,
     cc: Vec<Cc>,
-    text: Vec<crate::miditext::TextEvent>,
+    text: Vec<crate::midi_text::TextEvent>,
     len: f64,
     fixed: Option<crate::SourceTempo>,
     /// Its REAPER pool, as [`pool_key`] gives it.
@@ -2404,7 +2404,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-    crate::miditext::sort(&mut text);
+    crate::midi_text::sort(&mut text);
     Some(Midi { notes, cc, text, len: tick as f64 / per_qn, fixed, pool: pool.map(pool_key) })
 }
 
@@ -2425,10 +2425,10 @@ fn cc_shape(c: Cc, shape: Option<i64>, tension: Option<f64>) -> Cc {
 }
 
 /// A text event from a long event's bytes: a meta event's type and text after `FF`.
-fn meta_text(bytes: &[u8], beat: f64) -> Option<crate::miditext::TextEvent> {
+fn meta_text(bytes: &[u8], beat: f64) -> Option<crate::midi_text::TextEvent> {
     let [0xFF, kind, rest @ ..] = bytes else { return None };
-    let kind = crate::miditext::TextKind::from_meta(*kind)?;
-    Some(crate::miditext::TextEvent::new(beat, kind, String::from_utf8_lossy(rest).trim_end_matches('\0').to_string()))
+    let kind = crate::midi_text::TextKind::from_meta(*kind)?;
+    Some(crate::midi_text::TextEvent::new(beat, kind, String::from_utf8_lossy(rest).trim_end_matches('\0').to_string()))
 }
 
 /// A pool id as a number, to know which takes share it until they're given a pool of ours.
@@ -2452,7 +2452,7 @@ fn midi_file(path: &Path, fixed: Option<crate::SourceTempo>) -> Option<Midi> {
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
-    crate::miditext::sort(&mut text);
+    crate::midi_text::sort(&mut text);
     Some(Midi { notes, cc, text, len: smf.length, fixed, pool: None })
 }
 
@@ -2470,7 +2470,7 @@ fn midi_source(m: Midi, origin_secs: f64, origin: f64, start_secs: f64, tempo: &
         Note { start, length: (at(n.start + n.length) - start).max(0.0), ..*n }
     });
     let cc = m.cc.iter().map(|c| Cc { beat: at(c.beat), ..*c });
-    let text = m.text.iter().map(|e| crate::miditext::TextEvent { beat: at(e.beat), ..e.clone() });
+    let text = m.text.iter().map(|e| crate::midi_text::TextEvent { beat: at(e.beat), ..e.clone() });
     Source::Midi { notes: notes.collect(), cc: cc.collect(), pool: m.pool, expression: Vec::new(), text: text.collect(), tempo: m.fixed, length: m.len.max(0.0) }
 }
 
@@ -2754,7 +2754,7 @@ mod tests {
             >",
         );
         let t = &p.tracks[0];
-        use crate::notenames::NoteName;
+        use crate::note_names::NoteName;
         assert_eq!(t.note_names, [NoteName::note(None, 36, "Kick"), NoteName::cc(None, 74, "Cutoff"), NoteName::note(Some(9), 38, "Snare 10")]);
         assert_eq!(t.note_order, [36, 38, 42], "the custom note order, each note once");
         let i = &t.items[0];
@@ -2765,7 +2765,7 @@ mod tests {
         let cc = i.cc();
         assert_eq!((cc[0].channel, cc[0].controller, cc[0].shape, cc[0].tension), (2, 74, crate::curve::Shape::Bezier, 0.5));
         assert_eq!(cc[1].shape, crate::curve::Shape::Square);
-        assert_eq!(i.text(), [crate::miditext::TextEvent::new(0.0, crate::miditext::TextKind::Lyric, "Hel")]);
+        assert_eq!(i.text(), [crate::midi_text::TextEvent::new(0.0, crate::midi_text::TextKind::Lyric, "Hel")]);
     }
 
     #[test]
@@ -4199,11 +4199,11 @@ GROUP_FLAGS {}
         let m = &t.fx[0].mods[0];
         assert_eq!((m.param, m.base), (2, 0.25));
         let lfo = m.lfo.unwrap();
-        assert_eq!((lfo.speed, lfo.phase, lfo.strength, lfo.shape), (2.0, 0.5, 0.5, crate::parammod::LfoShape::from_reaper(3)));
+        assert_eq!((lfo.speed, lfo.phase, lfo.strength, lfo.shape), (2.0, 0.5, 0.5, crate::param_mod::LfoShape::from_reaper(3)));
         let link = m.link.unwrap();
         assert_eq!((link.fx, link.param, link.offset, link.scale), (t.fx[1].id, 4, 0.1, 1.0));
         let map = p.midi_maps[0];
-        assert_eq!((map.target.owner, map.target.fx, map.target.param, map.control), (Some(t.id), t.fx[0].id, 3, crate::midimap::Control::Cc { channel: 0, number: 11 }));
+        assert_eq!((map.target.owner, map.target.fx, map.target.param, map.control), (Some(t.id), t.fx[0].id, 3, crate::midi_map::Control::Cc { channel: 0, number: 11 }));
         assert_eq!(t.input_fx.len(), 1);
         let i = &t.items[0];
         assert_eq!((i.locked, i.snap_offset, i.notes.as_str()), (true, 0.5, "first\nsecond"));

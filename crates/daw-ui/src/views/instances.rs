@@ -2,7 +2,7 @@
 //! one in the editor or, for the effects with a curve (the EQ and the multiband), lay its curve
 //! over the open one's to compare them.
 
-use super::fxkit::{self, CHANGE_DB, FreqView, band_color, change_y, controls};
+use super::fx_kit::{self, CHANGE_DB, FreqView, band_color, change_y, controls};
 use crate::app::State;
 use crate::presets::SlotKey;
 use crate::theme::*;
@@ -96,7 +96,7 @@ pub fn panel(s: &State, open: (Option<TrackId>, usize)) -> El {
         let c = if here { TEXT() } else { band_color(k) };
         let fx = f.builtin.unwrap_or(b);
         let face = if let (Builtin::Eq(e), false) = (&fx, here) {
-            super::eqthumb::thumb(owner, slot, e, THUMB, c)
+            super::eq_thumb::thumb(owner, slot, e, THUMB, c)
         } else if has_curve(&fx) {
             canvas(curve(Shape::new().stroke(vec![[0.0, h / 2.0], [w, h / 2.0]], 1.0, fg(0.08)), &fx, FreqView::FULL, w, h, range, c).view_box(w, h)).size(w, h)
         } else {
@@ -108,11 +108,11 @@ pub fn panel(s: &State, open: (Option<TrackId>, usize)) -> El {
             let id = format!("fx-instance-{}-{slot}", owner.map_or(0, |t| t.0 + 1));
             row()
                 .gap(6.0)
-                .child(fxkit::action(&format!("{id}-open"), "Open", "Edit this one", 64.0).on_press(move |s: &mut State| s.show_fx(owner, slot)))
-                .children(has_curve(&fx).then(|| fxkit::toggle(&format!("{id}-compare"), "Compare", compared, c, "Lay its curve over this one's", move |s: &mut State| toggle_overlay(s, key))))
+                .child(fx_kit::action(&format!("{id}-open"), "Open", "Edit this one", 64.0).on_press(move |s: &mut State| s.show_fx(owner, slot)))
+                .children(has_curve(&fx).then(|| fx_kit::toggle(&format!("{id}-compare"), "Compare", compared, c, "Lay its curve over this one's", move |s: &mut State| toggle_overlay(s, key))))
         });
         let title = format!("{chain} · {}{}", slot + 1, if f.bypass { " · off" } else { "" });
-        fxkit::card(text(title).font(SMALL).color(if here { TEXT() } else { TEXT_2() }), [col().gap(6.0).child(el().child(face)).children(buttons)])
+        fx_kit::card(text(title).font(SMALL).color(if here { TEXT() } else { TEXT_2() }), [col().gap(6.0).child(el().child(face)).children(buttons)])
     });
     controls(cards)
 }

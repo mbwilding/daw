@@ -66,7 +66,7 @@ impl State {
         let lp = setup.hardware.clone().ok_or("no loop to capture through")?;
         let engine = self.engine.as_mut().ok_or("there's no audio engine")?;
         let rate = engine.info().sample_rate;
-        let dir = if lp.only_level { None } else { Some(crate::views::ampmodel::library().ok_or("there's nowhere to keep captures")?) };
+        let dir = if lp.only_level { None } else { Some(crate::views::amp_model::library().ok_or("there's nowhere to keep captures")?) };
         let tone = cap::test_tone(rate as f32, lp.level_db);
         let takes = Duration::from_secs_f32(tone.len() as f32 / rate as f32);
         engine.reamp(tone, lp.output, lp.input, tail(rate, 0))?;
@@ -172,7 +172,7 @@ impl State {
                 let (setup, stop) = (job.setup.clone(), job.cancel.clone());
                 let rec = daw_engine::capture::Recording { output, passes: vec![Vec::new()], lag: lag as isize };
                 let spawned = std::thread::Builder::new().name("capture".into()).spawn(move || {
-                    let done = crate::views::ampmodel::library().ok_or_else(|| "there's nowhere to keep captures".to_string()).and_then(|dir| {
+                    let done = crate::views::amp_model::library().ok_or_else(|| "there's nowhere to keep captures".to_string()).and_then(|dir| {
                         let json = crate::capture::learn(&setup, |_| signal.clone(), &rec, rate, &tx, &stop)?;
                         crate::capture::keep(&dir, &setup.name, json)
                     });

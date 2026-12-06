@@ -8,7 +8,7 @@ mod editor;
 mod library;
 mod plugin;
 mod queue;
-mod runloop;
+mod run_loop;
 pub mod sandbox;
 mod threads;
 
@@ -145,7 +145,7 @@ pub(crate) trait Driver {
     fn text(&mut self, id: u32, value: f64) -> Option<String>;
     /// The names it gives its notes, as CLAP's note name extension, VST3's program pitch names
     /// and VST2's MIDI key names report them.
-    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+    fn note_names(&mut self) -> Vec<daw_core::note_names::NoteName> {
         Vec::new()
     }
     fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>>;

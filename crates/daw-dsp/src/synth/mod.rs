@@ -7,7 +7,7 @@ pub mod mixer;
 pub mod sequence;
 pub mod tables;
 mod warp;
-pub mod wtedit;
+pub mod wavetable_edit;
 
 pub use audio::{SourceAudio, Spectra};
 pub use filter::response as filter_response;
@@ -855,8 +855,8 @@ fn audio_buf(v: &Voice, s: ModSource) -> &[f32; CTRL] {
 /// passed through the upper crossover's allpass so the three line up, or mid and side.
 struct Splitter {
     split: Split,
-    cross: [crate::deesser::Crossover; 2],
-    align: crate::deesser::Crossover,
+    cross: [crate::de_esser::Crossover; 2],
+    align: crate::de_esser::Crossover,
     lanes: [Vec<f32>; 3],
 }
 
@@ -865,10 +865,10 @@ impl Splitter {
         let nyquist = rate * 0.45;
         let (a, b) = (freqs[0].clamp(20.0, nyquist), freqs[1].clamp(20.0, nyquist));
         let (a, b) = (a.min(b), a.max(b));
-        let mut cross = [crate::deesser::Crossover::default(); 2];
+        let mut cross = [crate::de_esser::Crossover::default(); 2];
         cross[0].set(a, rate);
         cross[1].set(b, rate);
-        let mut align = crate::deesser::Crossover::default();
+        let mut align = crate::de_esser::Crossover::default();
         align.set(b, rate);
         Splitter { split, cross, align, lanes: std::array::from_fn(|_| vec![0.0; CTRL * 2]) }
     }

@@ -1,8 +1,8 @@
 //! What an EQ's display compares its sound with: another track's or EQ's spectrum behind the
 //! curve, where the two crowd the same frequencies, and reference spectra kept to look back at.
 
-use super::fxkit::{self, FreqView, Tint, spectrum_layer};
-use super::fxview::{self, External};
+use super::fx_kit::{self, FreqView, Tint, spectrum_layer};
+use super::fx_view::{self, External};
 use crate::app::State;
 use daw_core::TrackId;
 use rune_ui::{El, PopupItem, PopupMenu, Shape, canvas, el, row};
@@ -12,13 +12,13 @@ use rune_ui::{El, PopupItem, PopupMenu, Shape, canvas, el, row};
 pub fn layers(s: &State, v: FreqView, size: [f32; 2]) -> Vec<El> {
     let [w, h] = size;
     let mut out = Vec::new();
-    if fxview::other_target(s).is_some() {
+    if fx_view::other_target(s).is_some() {
         out.push(spectrum_layer(&s.lives.fx_other, Tint::Other, size));
         if s.fx_view.collide {
             out.push(spectrum_layer(&s.lives.fx_collide, Tint::Collide, size));
         }
     }
-    let shown: Vec<(usize, &fxview::Reference)> = s.fx_view.refs.iter().enumerate().filter(|(_, r)| r.shown).collect();
+    let shown: Vec<(usize, &fx_view::Reference)> = s.fx_view.refs.iter().enumerate().filter(|(_, r)| r.shown).collect();
     if shown.is_empty() {
         return out;
     }
@@ -28,7 +28,7 @@ pub fn layers(s: &State, v: FreqView, size: [f32; 2]) -> Vec<El> {
         let c = ref_color(k);
         let line: Vec<[f32; 2]> = r.levels(s.analyser).filter(|(f, _)| (v.lo..=v.hi).contains(f)).map(|(f, l)| [v.x(f, w), h * (1.0 - l)]).collect();
         if let Some(&[x, y]) = line.iter().max_by(|a, b| b[1].total_cmp(&a[1])) {
-            tags.push(fxkit::tag(r.name.clone(), c, (x + 6.0).min(w - 90.0), (y - 18.0).max(0.0)));
+            tags.push(fx_kit::tag(r.name.clone(), c, (x + 6.0).min(w - 90.0), (y - 18.0).max(0.0)));
         }
         sh = sh.stroke(line, 1.5, c.alpha(0.75));
     }
@@ -61,16 +61,16 @@ fn parse_ext(id: &str) -> Option<External> {
 /// it, Spectrum Grab on hover, and saving, showing and deleting reference spectra.
 pub fn menu_button(s: &State) -> El {
     let label = match s.fx_view.external {
-        Some(e) => format!("Compare: {}", fxview::external_name(s, e)),
+        Some(e) => format!("Compare: {}", fx_view::external_name(s, e)),
         None => "Compare".to_string(),
     };
-    let face = fxkit::action("eq-compare", &label, "Show another sound behind the curve, its collisions with this one, and saved spectra", 110.0_f32.max(14.0 + 6.5 * label.chars().count() as f32).min(240.0));
+    let face = fx_kit::action("eq-compare", &label, "Show another sound behind the curve, its collisions with this one, and saved spectra", 110.0_f32.max(14.0 + 6.5 * label.chars().count() as f32).min(240.0));
     crate::kit::on_menu(face, "eq-compare", menu, |s: &mut State, id: &str| act(s, id))
 }
 
 fn menu(s: &State) -> PopupMenu {
     let v = &s.fx_view;
-    let sources = fxview::externals(s).into_iter().fold(PopupMenu::new().item(PopupItem::new("ext:none", "Nothing").checked(v.external.is_none())), |m, e| m.item(PopupItem::new(ext_id(e), fxview::external_name(s, e)).checked(v.external == Some(e))));
+    let sources = fx_view::externals(s).into_iter().fold(PopupMenu::new().item(PopupItem::new("ext:none", "Nothing").checked(v.external.is_none())), |m, e| m.item(PopupItem::new(ext_id(e), fx_view::external_name(s, e)).checked(v.external == Some(e))));
     let mut m = PopupMenu::new()
         .submenu("Compare with", sources)
         .item(PopupItem::new("collide", "Show collisions").checked(v.collide).enabled(v.external.is_some()))
@@ -120,14 +120,14 @@ pub fn naming(s: &State) -> Option<El> {
             .gap(6.0)
             .center_y()
             .child(field)
-            .child(fxkit::action("eq-spectrum-keep", "Keep", "Keep the spectrum shown now under this name", 56.0).on_press(confirm))
-            .child(fxkit::action("eq-spectrum-cancel", "✕", "Don't keep it", 30.0).on_press(|s: &mut State| s.fx_view.naming = None)),
+            .child(fx_kit::action("eq-spectrum-keep", "Keep", "Keep the spectrum shown now under this name", 56.0).on_press(confirm))
+            .child(fx_kit::action("eq-spectrum-cancel", "✕", "Don't keep it", 30.0).on_press(|s: &mut State| s.fx_view.naming = None)),
     )
 }
 
 fn confirm(s: &mut State) {
     let Some(name) = s.fx_view.naming.take().map(|n| n.text.trim().to_string()).filter(|n| !n.is_empty()) else { return };
-    fxview::keep_reference(s, name);
+    fx_view::keep_reference(s, name);
 }
 
 #[cfg(test)]

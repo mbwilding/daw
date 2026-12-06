@@ -1,8 +1,8 @@
 //! Graphical editors for the compressor, gate, limiter and saturation: a transfer curve to
 //! drag, a scrolling history of level and gain reduction (or the shaped wave), and knobs.
 
-use super::fxkit::{bar, card, change, circle, controls, editor, group, grab, knob_group, knob_row, knobs, picker, ring, toggle, under, well};
-use super::fxkit::ModDrops;
+use super::fx_kit::{bar, card, change, circle, controls, editor, group, grab, knob_group, knob_row, knobs, picker, ring, toggle, under, well};
+use super::fx_kit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::lives::{HISTORY_DB, REDUCTION_DB};
@@ -175,7 +175,7 @@ fn history(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> El {
 
 /// The input level and gain reduction scrolling past, `w` wide, with the threshold to drag.
 pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, key: &str, w: f32) -> El {
-    let h = super::fxkit::display_h(s);
+    let h = super::fx_kit::display_h(s);
     s.lives.fx_scroll.set(match b {
         Builtin::Limiter(l) => Some(l.meter.display),
         _ => None,
@@ -193,8 +193,8 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
     grid = grid.rect([0.0, line, w, 1.5], AMBER().alpha(0.8));
     let name = if matches!(b, Builtin::Limiter(_)) { "Limits from" } else { "Threshold" };
     let at = if line < 20.0 { line + 5.0 } else { line - 19.0 };
-    labels.push(super::fxkit::tag(format!("{name} {:.1} dB", corner(b)).replace('-', "−"), AMBER_TEXT(), 6.0, at));
-    labels.push(super::fxkit::tag(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB"), GHOST(), 6.0, h - 19.0));
+    labels.push(super::fx_kit::tag(format!("{name} {:.1} dB", corner(b)).replace('-', "−"), AMBER_TEXT(), 6.0, at));
+    labels.push(super::fx_kit::tag(format!("Reduction from the top, to −{REDUCTION_DB:.0} dB"), GHOST(), 6.0, h - 19.0));
     let layer = |spec: &'static std::thread::LocalKey<ShaderSpec>, u: ShaderUniforms| el().absolute(0.0, 0.0).size(w, h).fill(fg(0.0).alpha(0.001)).shader(ElementShader::new(spec.with(|s| s.clone())).uniforms(u));
     let output = match b {
         Builtin::Limiter(l) => {
@@ -224,7 +224,7 @@ pub(super) fn history_in(s: &State, b: &Builtin, owner: Option<TrackId>, slot: u
 /// What a modulation source dropped on the graphs moves: the threshold, or the limiter's gain.
 fn level_target(b: &Builtin, _: [f32; 2], _: [f32; 2]) -> Option<usize> {
     let threshold = if matches!(b, Builtin::Gate(g) if g.style == GateStyle::Upward) { "Up threshold" } else { "Threshold" };
-    super::fxkit::param_named(b, threshold).or_else(|| super::fxkit::param_named(b, "Gain"))
+    super::fx_kit::param_named(b, threshold).or_else(|| super::fx_kit::param_named(b, "Gain"))
 }
 
 fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, h: f32) -> El {
@@ -241,7 +241,7 @@ fn transfer_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize, h:
 
 /// The sidechain key on the bar's right, when the effect sits on a track.
 pub(super) fn key_bar(s: &State, owner: Option<TrackId>, slot: usize) -> Vec<El> {
-    owner.map(|id| super::fxkit::key_inline(s, id, slot)).into_iter().collect()
+    owner.map(|id| super::fx_kit::key_inline(s, id, slot)).into_iter().collect()
 }
 
 
@@ -266,9 +266,9 @@ fn compressor_controls(s: &State, b: &Builtin, c: &Compressor, owner: Option<Tra
     let on = c.character != CompCharacter::Off;
     let after = on.then(|| toggle("comp-after", "After", c.character_after, CYAN(), "Colour after compressing rather than before", set("Character after", |c| c.character_after = !c.character_after)));
     let pickers = rune_ui::col().gap(6.0).w(170.0).child(character).child(oversampling).children(after);
-    let colour = group("Character", std::iter::once(pickers).chain(on.then(|| super::fxkit::knobs(owner, slot, b, [14])).into_iter().flatten()));
+    let colour = group("Character", std::iter::once(pickers).chain(on.then(|| super::fx_kit::knobs(owner, slot, b, [14])).into_iter().flatten()));
     let limit = c.limits().then(|| rune_ui::text("LIMIT").font(TINY).color(AMBER()).help("The ratio at its top limits: nothing passes the threshold"));
-    let curve = group("Curve", super::fxkit::knobs(owner, slot, b, [0, 1, 4, 6]).into_iter().chain(limit));
+    let curve = group("Curve", super::fx_kit::knobs(owner, slot, b, [0, 1, 4, 6]).into_iter().chain(limit));
     let max = (c.style == CompressorStyle::ToTheMax).then(|| {
         [
             knob_group("Bands", owner, slot, b, [COMPRESSOR_BANDS, COMPRESSOR_BANDS + 1, COMPRESSOR_BANDS + 2]),
@@ -329,7 +329,7 @@ fn side_bands(b: &Builtin, owner: Option<TrackId>, slot: usize) -> Vec<El> {
         .enumerate()
         .filter(|(_, band)| band.used)
         .map(|(k, band)| {
-            let c = super::fxkit::band_color(k);
+            let c = super::fx_kit::band_color(k);
             let title = rune_ui::row()
                 .w_full()
                 .gap(6.0)
@@ -372,23 +372,23 @@ fn side_y(db: f32, h: f32) -> f32 {
 
 /// Where a side chain band's dot sits: at its frequency, and its gain when it has one.
 fn side_dot(band: &daw_core::fx::SideBand, [w, h]: [f32; 2]) -> [f32; 2] {
-    [super::fxkit::freq_x(band.freq, w), if band.shape.has_gain() { side_y(band.gain_db, h) } else { h / 2.0 }]
+    [super::fx_kit::freq_x(band.freq, w), if band.shape.has_gain() { side_y(band.gain_db, h) } else { h / 2.0 }]
 }
 
 /// The side chain EQ's summed curve and each band's dot.
 fn side_shape(side: &SideChain, [w, h]: [f32; 2]) -> Shape {
     let n = 160;
-    let freqs: Vec<f32> = (0..=n).map(|i| super::fxkit::x_freq(w * i as f32 / n as f32, w)).collect();
+    let freqs: Vec<f32> = (0..=n).map(|i| super::fx_kit::x_freq(w * i as f32 / n as f32, w)).collect();
     let mut sum = vec![0.0f32; freqs.len()];
     for band in side.eq.iter().filter(|b| b.active()) {
         for (s, g) in sum.iter_mut().zip(daw_dsp::band_response(&band.eq(), daw_core::fx::EqPhase::ZeroLatency, super::eq::RATE, &freqs)) {
             *s += g;
         }
     }
-    let line: Vec<[f32; 2]> = freqs.iter().zip(&sum).map(|(f, g)| [super::fxkit::freq_x(*f, w), side_y(*g, h)]).collect();
+    let line: Vec<[f32; 2]> = freqs.iter().zip(&sum).map(|(f, g)| [super::fx_kit::freq_x(*f, w), side_y(*g, h)]).collect();
     let mut sh = under(Shape::new(), &line, h / 2.0, AMBER().alpha(0.12)).stroke(line, 2.0, AMBER().alpha(0.9));
     for (k, band) in side.eq.iter().enumerate().filter(|(_, b)| b.used) {
-        let c = super::fxkit::band_color(k);
+        let c = super::fx_kit::band_color(k);
         let at = side_dot(band, [w, h]);
         sh = circle(sh, at, 6.0, if band.on { c } else { GHOST() });
         sh = ring(sh, at, 8.0, 1.2, TEXT().alpha(0.6));
@@ -415,7 +415,7 @@ fn side_hit(b: &Builtin, p: [f32; 2], size: [f32; 2]) -> Option<u8> {
 /// Drag a side chain band: across for its frequency, up and down for its gain.
 fn side_apply(b: &mut Builtin, k: u8, _: [f32; 2], [dx, dy]: [f32; 2], [w, h]: [f32; 2], _: bool) {
     let Some(band) = b.side_mut().and_then(|s| s.eq.get_mut(k as usize)) else { return };
-    band.freq = super::fxkit::x_freq(super::fxkit::freq_x(band.freq, w) + dx, w).clamp(10.0, 30_000.0);
+    band.freq = super::fx_kit::x_freq(super::fx_kit::freq_x(band.freq, w) + dx, w).clamp(10.0, 30_000.0);
     if band.shape.has_gain() {
         band.gain_db = (band.gain_db - dy / (h / 2.0).max(1.0) * SIDE_DB).clamp(-30.0, 30.0);
     }
@@ -423,7 +423,7 @@ fn side_apply(b: &mut Builtin, k: u8, _: [f32; 2], [dx, dy]: [f32; 2], [w, h]: [
 
 fn side_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: usize) {
     if d.phase == rune_ui::Phase::Down && crate::kit::double(d.clicks) {
-        let (freq, gain) = (super::fxkit::x_freq(d.x, d.w), (d.h / 2.0 - d.y) / (d.h / 2.0).max(1.0) * SIDE_DB);
+        let (freq, gain) = (super::fx_kit::x_freq(d.x, d.w), (d.h / 2.0 - d.y) / (d.h / 2.0).max(1.0) * SIDE_DB);
         side_change(s, owner, slot, "Side chain band", move |c| {
             c.add_at(freq, gain);
         });
@@ -437,11 +437,11 @@ const SIDE_HINT: &str = "The EQ on what the detector hears · drag a band across
 /// The side chain EQ over the live spectrum, while it has bands and listens to the sound.
 fn side_view(s: &State, b: &Builtin, owner: Option<TrackId>, slot: usize) -> Option<El> {
     let side = b.side().filter(|side| side.trigger == Trigger::Sound && side.eq.iter().any(|band| band.used))?;
-    let h = super::fxkit::display_h(s);
+    let h = super::fx_kit::display_h(s);
     let w = (h * 1.8).floor();
     let layers = vec![canvas(side_shape(side, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
     Some(
-        super::fxkit::display_key(s, "side-eq", [w, h], SIDE_DB, 12.0, s.chain(owner).get(slot).is_some_and(|f| f.sidechain.is_some()), layers)
+        super::fx_kit::display_key(s, "side-eq", [w, h], SIDE_DB, 12.0, s.chain(owner).get(slot).is_some_and(|f| f.sidechain.is_some()), layers)
             .w(w)
             .help(SIDE_HINT)
             .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
@@ -482,9 +482,9 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         _ => "Drag the curve across for gain, up and down for the ceiling · scroll for gain, Ctrl for the ceiling",
     };
     let compact = matches!(b, Builtin::Limiter(_)) && s.limiter_compact;
-    let h = if compact { super::fxkit::display_h(s).min(super::limiter::COMPACT_H) } else { super::fxkit::display_h(s) };
+    let h = if compact { super::fx_kit::display_h(s).min(super::limiter::COMPACT_H) } else { super::fx_kit::display_h(s) };
     let curve = transfer_view(s, b, owner, slot, h).help(tip).on_wheel(move |s: &mut State, e: WheelEvent, _| {
-        super::fxkit::wheel_param(s, owner, slot, if super::fxkit::second(e.mods) { second_param } else { 0 }, &e);
+        super::fx_kit::wheel_param(s, owner, slot, if super::fx_kit::second(e.mods) { second_param } else { 0 }, &e);
         true
     });
     let top = row().gap(12.0).child(curve).children((!compact).then(|| history(s, b, owner, slot))).children(side_view(s, b, owner, slot));
@@ -515,10 +515,10 @@ mod tests {
         m.bands[1] = daw_core::fx::DynBand { used: true, low: 1000.0, high: 30_000.0, ..m.bands[1] };
         let b = Builtin::Multiband(m);
         let at = |v| super::super::multiband::threshold_target(&b, v, [10.0, 0.0], [1000.0, 300.0]).map(|i| b.params()[i].name);
-        assert_eq!(at(crate::views::fxkit::FreqView::FULL), Some("Band 1 Threshold"));
-        assert_eq!(at(crate::views::fxkit::FreqView { lo: 2000.0, hi: 20_000.0 }), Some("Band 2 Threshold"), "a zoomed display finds the band under the drop");
+        assert_eq!(at(crate::views::fx_kit::FreqView::FULL), Some("Band 1 Threshold"));
+        assert_eq!(at(crate::views::fx_kit::FreqView { lo: 2000.0, hi: 20_000.0 }), Some("Band 2 Threshold"), "a zoomed display finds the band under the drop");
     }
-    use crate::views::fxkit::H;
+    use crate::views::fx_kit::H;
 
     #[test]
     fn dragging_a_side_chain_band_moves_its_frequency_and_gain() {

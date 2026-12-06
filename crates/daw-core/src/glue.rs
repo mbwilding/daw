@@ -99,11 +99,11 @@ pub fn merge_midi(p: &Project, g: &Group) -> Option<Item> {
         }
         cc.extend(i.played_cc(&map).iter().filter(|c| (from - TOUCH..to).contains(&qn(c.beat))).filter_map(|c| Some(crate::Cc { beat: qn(c.beat) - base, channel: i.midi_channel.map(c.channel)?, ..*c })));
         expression.extend(i.expression().iter().filter_map(|e| Some(NoteExpression { note: *ids.get(&e.note)?, ..e.clone() })));
-        text.extend(i.played_text(&map).iter().filter(|t| (from - TOUCH..to).contains(&qn(t.beat))).map(|t| crate::miditext::TextEvent { beat: qn(t.beat) - base, ..t.clone() }));
+        text.extend(i.played_text(&map).iter().filter(|t| (from - TOUCH..to).contains(&qn(t.beat))).map(|t| crate::midi_text::TextEvent { beat: qn(t.beat) - base, ..t.clone() }));
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start));
     cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
-    crate::miditext::sort(&mut text);
+    crate::midi_text::sort(&mut text);
     let mut item = Item::midi(g.start, g.end - g.start, notes);
     item.color = first.color;
     item.timebase = first.timebase;

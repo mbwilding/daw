@@ -1,7 +1,7 @@
 //! Rigs: whole chains, graph and all, kept by name and loaded onto any track or the master in
 //! one step. Starter rigs come built in; a person's own sit beside their presets.
 
-use super::fxkit;
+use super::fx_kit;
 use crate::app::State;
 use crate::kit::Gesture;
 use daw_core::preset::{RIGS, factory_rigs};
@@ -74,7 +74,7 @@ pub fn menu(s: &State, owner: Option<TrackId>, anchor: &str, tx: &mut Tx) {
 pub fn naming(s: &State) -> Option<El> {
     let (_, name) = s.rig_naming.as_ref()?;
     let field = crate::kit::field::plain("rig-name", name, "Rig name", |s: &mut State| &mut s.rig_naming.get_or_insert_with(|| (None, TextEdit::new(""))).1).on_submit(|s: &mut State, _| confirm(s)).on_escape(|s: &mut State, _| s.rig_naming = None).w(180.0);
-    Some(row().gap(6.0).center_y().child(field).child(fxkit::action("rig-keep", "Keep", "Keep the chain as a rig under this name", 56.0).on_press(confirm)).child(fxkit::action("rig-cancel", "✕", "Don't keep it", 30.0).on_press(|s: &mut State| s.rig_naming = None)))
+    Some(row().gap(6.0).center_y().child(field).child(fx_kit::action("rig-keep", "Keep", "Keep the chain as a rig under this name", 56.0).on_press(confirm)).child(fx_kit::action("rig-cancel", "✕", "Don't keep it", 30.0).on_press(|s: &mut State| s.rig_naming = None)))
 }
 
 fn confirm(s: &mut State) {

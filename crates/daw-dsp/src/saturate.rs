@@ -10,7 +10,7 @@ use crate::dynamics::tanh;
 use crate::fir;
 use crate::multiband::{SEGMENTS, Splitter};
 use crate::oversample::Oversampler;
-use crate::satvoice::{Amp, Fade, Octave, Tone, makeup};
+use crate::saturation_voice::{Amp, Fade, Octave, Tone, makeup};
 use daw_core::fx::{Oversampling, Placement, Resolution, SAT_BANDS, SatBand, SatChannels, SatFilter, SatStyle, Saturation, XCurve};
 
 /// The bits a bit crushed band keeps, as a step size, for a drive in dB.

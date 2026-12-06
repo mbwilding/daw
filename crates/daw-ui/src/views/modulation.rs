@@ -1,7 +1,7 @@
 //! An effect's modulation: a row of its sources under the display, each dragged onto a dial to
 //! move it, and the selected source's settings and targets in place of the effect's cards.
 
-use super::fxkit::{self, CARD_H, circle, controls, group, mod_dial, picker, toggle};
+use super::fx_kit::{self, CARD_H, circle, controls, group, mod_dial, picker, toggle};
 use crate::app::State;
 use crate::kit::{Gesture, text_button};
 use crate::theme::*;
@@ -60,7 +60,7 @@ pub fn connect(s: &mut State, owner: Option<TrackId>, slot: usize, d: ModDrag, t
 
 /// The selected source, if it still exists and isn't hidden.
 pub fn selected(s: &State, m: &Modulation) -> Option<usize> {
-    s.mod_tab.filter(|&i| m.sources.get(i).is_some_and(|src| !super::modflow::hidden(s, src)))
+    s.mod_tab.filter(|&i| m.sources.get(i).is_some_and(|src| !super::modulation_flow::hidden(s, src)))
 }
 
 /// The row of tabs under the display: the effect's controls, then each source.
@@ -80,17 +80,17 @@ pub fn tabs(s: &State, owner: Option<TrackId>, slot: usize) -> El {
             .hover_fill(c.alpha(0.12))
             .child(label)
     };
-    let controls = tab("mod-controls".into(), text("Controls").font(SMALL).color(if chosen.is_none() { TEXT() } else { TEXT_2() }), chosen.is_none(), TEAL()).on_press(super::modflow::close_all);
-    let shown = |src: &&Source| !super::modflow::hidden(s, src);
+    let controls = tab("mod-controls".into(), text("Controls").font(SMALL).color(if chosen.is_none() { TEXT() } else { TEXT_2() }), chosen.is_none(), TEAL()).on_press(super::modulation_flow::close_all);
+    let shown = |src: &&Source| !super::modulation_flow::hidden(s, src);
     let sources = m.sources.iter().enumerate().filter(|(_, src)| shown(src)).map(|(i, src)| {
         let c = color(&src.kind);
         let live = s.mod_out[i * 2];
-        let open = super::modflow::is_open(s, m, i);
+        let open = super::modulation_flow::is_open(s, m, i);
         let dot = el().size(8.0, 8.0).radius(4.0).fill(c.alpha(0.35 + 0.65 * live.abs().min(1.0)));
         let label = row().gap(6.0).center_y().child(dot).child(text(src.name.clone()).font(SMALL).color(if open { TEXT() } else { TEXT_2() }));
         tab(format!("mod-tab-{i}"), label, open, c)
             .help("Drag onto a dial to modulate it")
-            .on_press(move |s: &mut State| super::modflow::press(s, i))
+            .on_press(move |s: &mut State| super::modulation_flow::press(s, i))
             .on_hover_change(move |s: &mut State, inside, _| {
                 if inside {
                     s.mod_hover = Some(i);
@@ -102,18 +102,18 @@ pub fn tabs(s: &State, owner: Option<TrackId>, slot: usize) -> El {
             .drag_preview_label(src.name.clone())
     });
     let hid = m.sources.iter().filter(|src| !shown(src)).count();
-    let more = (hid > 0).then(|| text_button("mod-hidden", &format!("{hid} hidden"), None).help("Show every modulation source").on_press(|s: &mut State| super::modflow::toggle(s, super::modflow::Pref::Hide)));
+    let more = (hid > 0).then(|| text_button("mod-hidden", &format!("{hid} hidden"), None).help("Show every modulation source").on_press(|s: &mut State| super::modulation_flow::toggle(s, super::modulation_flow::Pref::Hide)));
     let add = text_button("mod-add", "+ Modulation", None).on_press_tx(move |s: &mut State, tx: &mut Tx| {
         let full = modulation(s, owner, slot).sources.len() >= SOURCES;
         let menu = SourceKind::KINDS.iter().fold(PopupMenu::new(), |menu, k| menu.item(PopupItem::new(*k, *k).enabled(!full)));
-        tx.popup_menu(crate::keys::hint(&s.settings, super::modflow::menu(s, menu.separator())), "mod-add", move |s: &mut State, picked, _| {
-            if let Some(p) = picked.and_then(super::modflow::Pref::parse) {
-                return super::modflow::toggle(s, p);
+        tx.popup_menu(crate::keys::hint(&s.settings, super::modulation_flow::menu(s, menu.separator())), "mod-add", move |s: &mut State, picked, _| {
+            if let Some(p) = picked.and_then(super::modulation_flow::Pref::parse) {
+                return super::modulation_flow::toggle(s, p);
             }
             let Some(kind) = picked.and_then(SourceKind::new) else { return };
             let mut at = None;
             change(s, owner, slot, "Add modulation", Gesture::Step, |m| at = m.add(kind));
-            super::modflow::show(s, at);
+            super::modulation_flow::show(s, at);
         });
     });
     row().key("mod-tabs").w_full().h(TABS_H).gap(6.0).center_y().child(controls).children(sources).children(more).child(add)
@@ -196,9 +196,9 @@ fn head(s: &State, owner: Option<TrackId>, slot: usize, i: usize, src: &Source, 
     let handles: Vec<El> = if src.kind.outputs() == 2 { vec![handle(0, "X"), handle(1, "Y")] } else { vec![handle(0, "Drag")] };
     let remove = text_button(&format!("mod-remove-{i}"), "Remove", None).on_press(move |s: &mut State| {
         change(s, owner, slot, "Remove modulation", Gesture::Step, |m| m.remove(i));
-        super::modflow::close_all(s);
+        super::modulation_flow::close_all(s);
     });
-    group(&src.name, [col().gap(6.0).children(handles).child(row().gap(4.0).child(name_field(s, owner, slot, i, &src.name)).child(remove).child(super::fxchrome::part_button(owner, slot, daw_core::preset::Part::ModSource, i)))])
+    group(&src.name, [col().gap(6.0).children(handles).child(row().gap(4.0).child(name_field(s, owner, slot, i, &src.name)).child(remove).child(super::fx_chrome::part_button(owner, slot, daw_core::preset::Part::ModSource, i)))])
 }
 
 /// A dial for one of a source's own parameters, which other sources can move.
@@ -372,7 +372,7 @@ fn envelope_shape(e: &Envelope, w: f32, h: f32, c: Color) -> Shape {
     pts.push([x(at + hold), y(e.sustain)]);
     at += hold;
     seg(&mut pts, at, e.release_ms, e.sustain, 0.0, e.release_curve);
-    let fill = fxkit::under(Shape::new(), &pts, h, c.alpha(0.12));
+    let fill = fx_kit::under(Shape::new(), &pts, h, c.alpha(0.12));
     fill.stroke(pts, 2.0, c)
 }
 
@@ -388,7 +388,7 @@ fn heard_meter(heard: f32, threshold_db: Option<f32>, c: Color) -> El {
 
 /// The side chain a source listening to the key hears, which only a track's effect has.
 fn side_chain(s: &State, owner: Option<TrackId>, slot: usize, key: bool) -> Option<El> {
-    owner.filter(|_| key).map(|id| fxkit::key_inline(s, id, slot))
+    owner.filter(|_| key).map(|id| fx_kit::key_inline(s, id, slot))
 }
 
 /// Picks the band a source hears, the side chain when it listens to the key, and whether it
@@ -559,7 +559,7 @@ fn targets(s: &State, owner: Option<TrackId>, slot: usize, m: &Modulation, i: us
         })
         .collect();
     if rows.is_empty() {
-        return group("Targets", [fxkit::hint("Drag the handle onto any dial to modulate it").max_w(220.0)]);
+        return group("Targets", [fx_kit::hint("Drag the handle onto any dial to modulate it").max_w(220.0)]);
     }
     let all = col()
         .gap(4.0)

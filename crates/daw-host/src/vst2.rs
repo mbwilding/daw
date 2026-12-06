@@ -264,7 +264,7 @@ impl crate::Driver for Driver {
         Some(if label.is_empty() { display } else { format!("{display} {label}") })
     }
 
-    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+    fn note_names(&mut self) -> Vec<daw_core::note_names::NoteName> {
         let program = self.inst.call(op::GET_PROGRAM, 0, 0, std::ptr::null_mut(), 0.0) as i32;
         let mut out = Vec::new();
         for channel in 0..16u8 {
@@ -275,11 +275,11 @@ impl crate::Driver for Driver {
                 }
                 let name = library::field(&k.name);
                 if !name.is_empty() {
-                    out.push(daw_core::notenames::NoteName::note(Some(channel), key, name));
+                    out.push(daw_core::note_names::NoteName::note(Some(channel), key, name));
                 }
             }
         }
-        daw_core::notenames::merge_channels(out)
+        daw_core::note_names::merge_channels(out)
     }
 
     fn save(&mut self) -> Result<Vec<(String, Vec<u8>)>> {

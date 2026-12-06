@@ -3,7 +3,7 @@
 //! open effect's and where the two collide, saved reference spectra, Spectrum Grab after
 //! hovering, and the multiband's display range.
 
-use super::fxkit::FreqView;
+use super::fx_kit::FreqView;
 use crate::app::State;
 use daw_core::TrackId;
 use daw_core::fx::{Builtin, Eq, Trigger};

@@ -4,7 +4,7 @@
 //! named here plays anywhere. A model from elsewhere is copied into the library the first time
 //! it's changed, leaving the original as it was.
 
-use super::fxkit;
+use super::fx_kit;
 use crate::app::State;
 use daw_core::TrackId;
 use daw_dsp::nam::Metadata;
@@ -125,7 +125,7 @@ pub fn naming(s: &State, owner: Option<TrackId>, slot: usize) -> Option<El> {
         Naming::Knob(_) => "Knob name",
     };
     let field = crate::kit::field::plain("model-name", name, label, |s: &mut State| &mut s.model_naming.get_or_insert_with(|| (None, 0, Naming::Model, TextEdit::new(""))).3).on_submit(|s: &mut State, _| confirm(s)).on_escape(|s: &mut State, _| s.model_naming = None).w(180.0);
-    Some(row().gap(6.0).center_y().child(field).child(fxkit::action("model-name-keep", "Name", "Keep this name in the model's file", 60.0).on_press(confirm)).child(fxkit::action("model-name-cancel", "✕", "Leave it", 30.0).on_press(|s: &mut State| s.model_naming = None)))
+    Some(row().gap(6.0).center_y().child(field).child(fx_kit::action("model-name-keep", "Name", "Keep this name in the model's file", 60.0).on_press(confirm)).child(fx_kit::action("model-name-cancel", "✕", "Leave it", 30.0).on_press(|s: &mut State| s.model_naming = None)))
 }
 
 fn confirm(s: &mut State) {

@@ -1,7 +1,7 @@
 //! The Synthesiser's mixer: a strip for each source, filter and bus with its meter, level, pan,
 //! width, sends, mute, solo and polarity, and the routing between them drawn as cables.
 
-use super::fxkit::{self, picker};
+use super::fx_kit::{self, picker};
 use super::instrument::Inst;
 use super::synthesiser::{SourceDrag, dial, dials};
 use crate::app::State;
@@ -22,7 +22,7 @@ const NODE_H: f32 = 18.0;
 
 fn color(strip: usize) -> Color {
     match strip {
-        o if o < OSCS => fxkit::band_color(o),
+        o if o < OSCS => fx_kit::band_color(o),
         SUB_STRIP => CYAN(),
         NOISE_STRIP => TEAL(),
         OUT => TEXT_2(),
@@ -45,7 +45,7 @@ fn switch(syn: &Synthesiser, id: Inst, strip: usize, which: usize) -> El {
         .on_press(move |s: &mut State| s.change_synth(id, undo, Gesture::Step, |x| x.set(i, if lit { 0.0 } else { 1.0 })))
         .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, i as u16));
     let chip = if linked && !lit { chip.border(1.0, c.alpha(0.6)) } else { chip };
-    crate::midilearn::on_dial(chip, Some(id.track), id.slot, i)
+    crate::midi_learn::on_dial(chip, Some(id.track), id.slot, i)
 }
 
 /// A note under a route the engine had to settle because it points back where it came from.

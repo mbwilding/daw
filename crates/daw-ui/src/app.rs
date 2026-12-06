@@ -60,9 +60,9 @@ pub struct State {
     pub capture_level: Option<daw_dsp::capture::Level>,
     pub capture_trip: Option<usize>,
     /// The model library beside an Amp.
-    pub models: crate::views::modellib::Library,
+    pub models: crate::views::model_library::Library,
     /// A model or one of its knobs being named, on the amp in a slot.
-    pub model_naming: Option<(Option<TrackId>, usize, crate::views::ampmodel::Naming, rune_ui::TextEdit)>,
+    pub model_naming: Option<(Option<TrackId>, usize, crate::views::amp_model::Naming, rune_ui::TextEdit)>,
     pub eq_band: Option<usize>,
     pub eq_range: f32,
     pub eq_grab: Option<crate::views::eq::EqGrab>,
@@ -83,7 +83,7 @@ pub struct State {
     /// What the effect editors' analyser shows and how it measures: this person's own.
     pub analyser: daw_engine::AnalyserSettings,
     /// What this person sees of the effect displays: zoom, picked EQ bands, comparisons.
-    pub fx_view: crate::views::fxview::FxView,
+    pub fx_view: crate::views::fx_view::FxView,
     /// The effect editor fills the screen.
     pub fx_full: bool,
     /// A MIDI item being drawn in a track's empty space: its track, and where the drag began
@@ -108,7 +108,7 @@ pub struct State {
     /// The modulation source under the pointer, whose flow to its targets shows.
     pub mod_hover: Option<usize>,
     /// MIDI controllers being learned and moving parameters.
-    pub midi: crate::midilearn::MidiLearn,
+    pub midi: crate::midi_learn::MidiLearn,
     pub mb_band: Option<usize>,
     pub mb_grab: Option<crate::views::multiband::MbGrab>,
     pub sat_band: Option<usize>,
@@ -135,9 +135,9 @@ pub struct State {
     pub synth_fold: bool,
     /// How far notes being dragged have moved so far, in ticks and semitones.
     pub synth_drag: (i32, i32),
-    pub wt_editor: Option<Box<crate::views::wtedit::WtEditor>>,
-    pub clip_record: Option<Box<crate::views::cliprec::ClipRecording>>,
-    pub synth_record_mode: crate::views::cliprec::RecordMode,
+    pub wt_editor: Option<Box<crate::views::wavetable_edit::WtEditor>>,
+    pub clip_record: Option<Box<crate::views::clip_record::ClipRecording>>,
+    pub synth_record_mode: crate::views::clip_record::RecordMode,
     pub synth_arp_all: bool,
     pub wt_formula: TextEdit,
     /// The Synthesiser source shown under its sound.
@@ -199,11 +199,11 @@ pub struct State {
     pub render_folder: Option<std::path::PathBuf>,
     pub render_pattern: Option<String>,
     /// A one line question open, such as a note's new name.
-    pub ask: Option<views::midiextras::Ask>,
+    pub ask: Option<views::midi_extras::Ask>,
     /// File > Export project MIDI's dialog, while it's open.
-    pub midi_export: Option<views::midiextras::MidiExportDialog>,
+    pub midi_export: Option<views::midi_extras::MidiExportDialog>,
     /// The lyrics window, a measure a line, while it's open.
-    pub lyrics_editor: Option<views::midiextras::LyricsEditor>,
+    pub lyrics_editor: Option<views::midi_extras::LyricsEditor>,
     /// Panels open in windows of their own.
     pub windows: Vec<(Dock, rune_ui::WindowHandle)>,
     /// The pop-up menu open in the main window, drawn there.
@@ -332,7 +332,7 @@ pub struct State {
     pub transients: crate::transients::Transients,
     /// REAPER sub-projects rendering, by the path of the render they stand for.
     pub subprojects: std::collections::HashMap<PathBuf, std::sync::mpsc::Receiver<Result<std::sync::Arc<daw_media::Clip>, String>>>,
-    pub matching: Option<crate::eqmatch::Matching>,
+    pub matching: Option<crate::eq_match::Matching>,
     pub settings: Settings,
     /// The settings came from the settings file, so saving them won't put defaults over it, as
     /// tests and snapshots would.
@@ -349,7 +349,7 @@ pub struct State {
     /// The page each of those windows was last left at.
     pub prefs_page: [usize; 2],
     /// The item properties window, while open.
-    pub item_props: Option<views::itemprops::ItemProps>,
+    pub item_props: Option<views::item_props::ItemProps>,
     /// The routing window, open for a track or the master with `None`.
     pub io_window: Option<Option<daw_core::TrackId>>,
     /// Help > About, open at this part.
@@ -368,7 +368,7 @@ pub struct State {
     pub plugin_scan_quiet: bool,
     pub plugin_panel: Option<views::fx::PluginPanel>,
     /// The focused JS effect's own drawing.
-    pub js_gfx: views::jsgfx::JsGfx,
+    pub js_gfx: views::js_gfx::JsGfx,
     /// The JS effect files open in the code editor.
     pub code: crate::code::Code,
     /// Requests from MCP clients, while the window listens for them.
@@ -379,7 +379,7 @@ pub struct State {
     /// The tempo map as last seen, so the edit cursor can follow a change to it.
     tempo_seen: daw_core::Tempo,
     /// Automation being written from the controls while playing.
-    pub autorec: crate::autorec::Recorder,
+    pub autorec: crate::auto_record::Recorder,
     last_t: f64,
     lane_seen: f32,
     /// The device's frames per callback as last shown.
@@ -544,7 +544,7 @@ impl State {
             eq_clipboard: None,
             analyser: Default::default(),
             fx_view: Default::default(),
-            eq_match_bands: crate::eqmatch::MOST,
+            eq_match_bands: crate::eq_match::MOST,
             grab_peaks: Vec::new(),
             fx_chrome: Default::default(),
             eq_piano: false,
@@ -585,7 +585,7 @@ impl State {
             synth_drag: (0, 0),
             wt_editor: None,
             clip_record: None,
-            synth_record_mode: crate::views::cliprec::RecordMode::Overdub,
+            synth_record_mode: crate::views::clip_record::RecordMode::Overdub,
             synth_arp_all: false,
             wt_formula: TextEdit::new(""),
             synth_source: daw_core::synthesiser::ModSource::Env(1),
@@ -1604,8 +1604,8 @@ impl State {
 
     /// Make this app open .daw files, or stop it, and remember the choice.
     pub fn toggle_file_type(&mut self) {
-        let on = !self.settings.leave_daw_files && crate::filetype::registered();
-        let done = if on { crate::filetype::unregister().map(|_| ".daw files no longer open with daw".to_string()) } else { crate::filetype::register().map(|_| ".daw files now open with daw".to_string()) };
+        let on = !self.settings.leave_daw_files && crate::file_type::registered();
+        let done = if on { crate::file_type::unregister().map(|_| ".daw files no longer open with daw".to_string()) } else { crate::file_type::register().map(|_| ".daw files now open with daw".to_string()) };
         match done {
             Ok(note) => {
                 self.settings.leave_daw_files = on;
@@ -1837,7 +1837,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         rebuild = true;
     }
     let watch = s.watch_target();
-    let (wanted, other) = (views::fxview::analyser_wanted(s), views::fxview::other_target(s));
+    let (wanted, other) = (views::fx_view::analyser_wanted(s), views::fx_view::other_target(s));
     let Some(engine) = s.engine.as_mut() else {
         s.lane_seen = lane;
         s.lives.place_playhead(&s.project, s.clock_shown(), s.cursor, s.bars);
@@ -1972,7 +1972,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
         Some(_) => s.lives.apply_watch_more(&analysis.watch_pre, &analysis.watch_key),
         None => s.lives.apply_watch_more(&[], &[]),
     }
-    rebuild |= views::fxview::tick(s, &analysis, other.is_some(), dt);
+    rebuild |= views::fx_view::tick(s, &analysis, other.is_some(), dt);
     let grabbing = (s.analyser.freeze || s.fx_view.hover_grab) && s.analyser.post && watch.is_some();
     if grabbing || !s.grab_peaks.is_empty() {
         let peaks = if grabbing { crate::views::eq::peaks(&analysis.watch) } else { Vec::new() };
@@ -2115,7 +2115,7 @@ const HEADLESS_FLAGS: [&str; 8] = ["--snap", "--trace", "--tree", "--frames", "-
 fn reverb_bands(s: &mut State) {
     use daw_core::fx::{DecayShape, FilterShape, Reverb};
     let id = Some(s.project.tracks[1].id);
-    crate::views::fxkit::change::<Reverb>(s, id, 0, "Reverb", crate::kit::Gesture::Step, |r| {
+    crate::views::fx_kit::change::<Reverb>(s, id, 0, "Reverb", crate::kit::Gesture::Step, |r| {
         r.space = 3.2;
         let low = r.add_decay(DecayShape::LowShelf, 180.0).unwrap();
         r.decay[low].ratio = 1.6;
@@ -2249,7 +2249,7 @@ fn filter_scene(s: &mut State, shape: fn(&mut daw_core::fx::FilterFx) -> usize) 
     builtin_scene(s, "Filter");
     let id = Some(s.project.tracks[1].id);
     let mut sel = 0;
-    crate::views::fxkit::change::<daw_core::fx::FilterFx>(s, id, 0, "Filter", crate::kit::Gesture::Step, |f| sel = shape(f));
+    crate::views::fx_kit::change::<daw_core::fx::FilterFx>(s, id, 0, "Filter", crate::kit::Gesture::Step, |f| sel = shape(f));
     crate::views::modulation::change(s, id, 0, "Modulate", crate::kit::Gesture::Step, |m| {
         let lfo = m.add(SourceKind::new("LFO").unwrap()).unwrap();
         if let Some(k) = m.connect(lfo, 0, ModTarget::Param(daw_core::fx::filter_param(sel, daw_core::fx::filter_band::FREQ) as u16)) {
@@ -2780,7 +2780,7 @@ pub fn run(options: Options) {
                 rig_scene(s);
                 s.fx_focus = Some(1);
                 s.setup_capture(s.selected, 1);
-                let sweep = s.chain(s.selected).get(1).and_then(|f| f.builtin).and_then(|b| crate::views::capturebar::sweep_of(&b, 0));
+                let sweep = s.chain(s.selected).get(1).and_then(|f| f.builtin).and_then(|b| crate::views::capture_bar::sweep_of(&b, 0));
                 if let Some(c) = s.capture_setup.as_mut() {
                     c.knobs.extend(sweep);
                 }
@@ -2872,7 +2872,7 @@ pub fn run(options: Options) {
             ("fx-delay-taps", |s| {
                 builtin_scene(s, "Delay");
                 let id = Some(s.project.tracks[1].id);
-                crate::views::fxkit::change::<daw_core::fx::Delay>(s, id, 0, "Delay", crate::kit::Gesture::Step, |d| {
+                crate::views::fx_kit::change::<daw_core::fx::Delay>(s, id, 0, "Delay", crate::kit::Gesture::Step, |d| {
                     use daw_core::fx::EchoShape;
                     d.ping_pong = true;
                     d.spread = 1.5;

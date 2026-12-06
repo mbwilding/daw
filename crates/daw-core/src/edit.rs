@@ -111,11 +111,11 @@ pub enum Edit {
     SetLoop { range: (f64, f64) },
     /// Map a MIDI controller on this machine to a parameter, replacing the parameter's mapping
     /// and the controller's.
-    MapMidi { map: crate::midimap::MidiMap },
+    MapMidi { map: crate::midi_map::MidiMap },
     /// Forget the MIDI mapping of a parameter.
-    UnmapMidi { target: crate::midimap::MidiTarget },
+    UnmapMidi { target: crate::midi_map::MidiTarget },
     /// Replace every MIDI mapping on this machine.
-    SetMidiMaps { maps: Vec<crate::midimap::MidiMap> },
+    SetMidiMaps { maps: Vec<crate::midi_map::MidiMap> },
     /// Solo a track alone when soloed, without its sends or what sends to it, or in place.
     SoloPlain { id: TrackId, on: bool },
     /// Keep a track heard as if soloed whenever another track is soloed.
@@ -181,7 +181,7 @@ pub enum Edit {
     /// The notes kept with a track.
     TrackNotes { id: TrackId, notes: String },
     /// Replace the names a track gives its MIDI notes.
-    NoteNames { id: TrackId, names: Vec<crate::notenames::NoteName> },
+    NoteNames { id: TrackId, names: Vec<crate::note_names::NoteName> },
     /// The rows of a track's custom note row view in the MIDI editor, note numbers bottom up,
     /// as REAPER's custom note order. Empty shows every row.
     NoteOrder { id: TrackId, order: Vec<u8> },
@@ -1003,10 +1003,10 @@ impl Edit {
             }
             Edit::TrackNotes { id, notes } => swap(p, id, |t| &mut t.notes, notes, |id, notes| Edit::TrackNotes { id, notes })?,
             Edit::NoteNames { id, mut names } => {
-                crate::notenames::tidy(&mut names);
+                crate::note_names::tidy(&mut names);
                 swap(p, id, |t| &mut t.note_names, names, |id, names| Edit::NoteNames { id, names })?
             }
-            Edit::NoteOrder { id, order } => swap(p, id, |t| &mut t.note_order, crate::notenames::tidy_order(order), |id, order| Edit::NoteOrder { id, order })?,
+            Edit::NoteOrder { id, order } => swap(p, id, |t| &mut t.note_order, crate::note_names::tidy_order(order), |id, order| Edit::NoteOrder { id, order })?,
             Edit::ProjectNotes { notes } => Edit::ProjectNotes { notes: std::mem::replace(&mut p.notes, notes) },
             Edit::ProjectRate { rate } => {
                 if rate.is_some_and(|r| !(8_000..=384_000).contains(&r)) {
@@ -1216,7 +1216,7 @@ impl Edit {
                 if p.target_param(map.target).is_none() {
                     return Err(EditError::Invalid("no built-in effect or instrument parameter there to map".into()));
                 }
-                let maps = crate::midimap::mapped(&p.midi_maps, map);
+                let maps = crate::midi_map::mapped(&p.midi_maps, map);
                 Edit::SetMidiMaps { maps: std::mem::replace(&mut p.midi_maps, maps) }
             }
             Edit::UnmapMidi { target } => {

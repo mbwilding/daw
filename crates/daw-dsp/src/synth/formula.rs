@@ -3,7 +3,7 @@
 //! (or per FFT bin when it uses `q`).
 
 use super::tables::CYCLE;
-use super::wtedit::{BINS, Fourier, Frame, MAX_FRAMES, Rng};
+use super::wavetable_edit::{BINS, Fourier, Frame, MAX_FRAMES, Rng};
 use std::fmt;
 
 const MAX_DEPTH: usize = 64;
@@ -583,7 +583,7 @@ pub fn apply(table: &mut Vec<Frame>, selected: usize, text: &str) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::synth::wtedit::{saw, spectrum};
+    use crate::synth::wavetable_edit::{saw, spectrum};
 
     fn eval(text: &str) -> f64 {
         Formula::compile(text).unwrap().eval(&Vars::default())

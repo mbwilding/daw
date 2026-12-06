@@ -136,7 +136,7 @@ pub fn table_cycles(a: &Arc<SourceAudio>, n: usize) -> Arc<Wavetable> {
     keyed(&CACHE, a, n, || {
         let n = n.max(2);
         let mono = a.mono(a.len());
-        let frames = (mono.len() / n).clamp(1, super::wtedit::MAX_FRAMES);
+        let frames = (mono.len() / n).clamp(1, super::wavetable_edit::MAX_FRAMES);
         let cycles: Vec<Vec<f32>> = (0..frames)
             .map(|f| {
                 let src = &mono[(f * n).min(mono.len())..((f + 1) * n).min(mono.len())];

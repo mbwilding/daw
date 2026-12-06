@@ -2,7 +2,7 @@
 //! effect's editor beside it.
 
 use crate::app::State;
-use super::fxkit::sidechain;
+use super::fx_kit::sidechain;
 use crate::kit::{Gesture, NumberRange, chip, text_button};
 use crate::theme::*;
 use daw_core::fx::Builtin;
@@ -41,7 +41,7 @@ pub struct PanelParam {
 
 impl PluginPanel {
     fn read(key: u64, p: &mut daw_host::Plugin, old: Option<&PluginPanel>) -> PluginPanel {
-        let (has_editor, editor_open, keyed, extra_pairs, gfx) = (p.has_editor(), p.editor_open(), p.keyed(), p.extra_pairs(), super::jsgfx::size_of(p));
+        let (has_editor, editor_open, keyed, extra_pairs, gfx) = (p.has_editor(), p.editor_open(), p.keyed(), p.extra_pairs(), super::js_gfx::size_of(p));
         let values = p.values().to_vec();
         if let Some(o) = old.filter(|o| o.key == key && o.values == values) {
             return PluginPanel { has_editor, editor_open, keyed, extra_pairs, gfx, ..o.clone() };
@@ -415,7 +415,7 @@ fn plugin_body(s: &State, owner: Option<TrackId>, slot: usize, f: &FxSlot) -> El
     let params = if panel.params.is_empty() { text("No parameters to show.").font(SMALL).color(FAINT()) } else { col().key("plugin-params").grow(1.0).min_h(0.0).gap(6.0).scroll(rune_ui::ScrollSpec::default()).children(rows) };
     let sliders = panel.gfx.is_none() || s.js_gfx.sliders(key);
     let toggle = panel.gfx.map(|_| text_button("fx-js-sliders", "Sliders", sliders.then(TEAL)).help("Show its sliders beside its drawing").on_press(move |s: &mut State| s.toggle_js_sliders(key)));
-    let drawing = panel.gfx.map(|size| super::jsgfx::surface(s, key, size));
+    let drawing = panel.gfx.map(|size| super::js_gfx::surface(s, key, size));
     col().grow(1.0).min_h(0.0).gap(10.0).child(row().gap(16.0).items_end().child(about).children(key_picker).children(outs).children(code).children(toggle).child(apart).children(window)).children(drawing).children(sliders.then_some(params))
 }
 
@@ -433,8 +433,8 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
     }
     s.lives.fx_graph.set([0.0, -60.0, 0.0]);
     let learning = s.midi.learning.filter(|t| t.owner == owner && t.fx == f.id).map(|t| t.param);
-    let view = super::fxkit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out, midi: s.midi_maps_of(owner, f.id), learning, drawn: Vec::new() };
-    let body = super::fxkit::with_modulation(view, || match &f.builtin {
+    let view = super::fx_kit::ModView { owner, slot: k, m: f.modulation.clone(), live: s.mod_out, midi: s.midi_maps_of(owner, f.id), learning, drawn: Vec::new() };
+    let body = super::fx_kit::with_modulation(view, || match &f.builtin {
         None => {
             let title = row()
                 .gap(8.0)
@@ -443,7 +443,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
                 .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
                 .children(super::blocks::oversample_badge(f))
                 .child(el().grow(1.0))
-                .child(super::fxkit::full_screen_button(s.fx_full));
+                .child(super::fx_kit::full_screen_button(s.fx_full));
             col().gap(8.0).child(title).child(plugin_body(s, owner, k, f))
         }
         Some(Builtin::Eq(e)) => super::eq::view(s, owner, k, e),
@@ -453,7 +453,7 @@ fn editor(s: &State, owner: Option<TrackId>, focus: Option<usize>) -> El {
         Some(Builtin::Delay(d)) => super::delay::view(s, owner, k, d),
         Some(Builtin::Reverb(r)) => super::reverb::view(s, owner, k, r),
         Some(Builtin::Convolution(c)) => super::convolution::view(s, owner, k, c),
-        Some(Builtin::DeEsser(d)) => super::deesser::view(s, owner, k, d),
+        Some(Builtin::DeEsser(d)) => super::de_esser::view(s, owner, k, d),
         Some(Builtin::Filter(f)) => super::filter::view(s, owner, k, f),
         Some(b @ (Builtin::Chorus(_) | Builtin::Flanger(_) | Builtin::Phaser(_))) => super::sweep::view(s, owner, k, b),
         Some(Builtin::Amp(a)) => super::amp::amp_view(s, owner, k, a),
@@ -502,7 +502,7 @@ pub fn panel(s: &State) -> El {
     let board = row().key("fx-blocks").w_full().min_w(0.0).max_h(220.0).scroll(rune_ui::ScrollSpec::default()).child(super::blocks::view(s, owner, focus, tall));
     let board = col().gap(8.0).child(header).child(board);
     let board = if s.device_hover == Some(target) { board.radius(10.0).fill(CYAN().alpha(0.05)).border(1.5, CYAN().alpha(0.6)) } else { board };
-    col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capturebar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))
+    col().key("fx-panel").grow(1.0).min_h(0.0).gap(8.0).padding(12.0).child(super::devices::target(board, target)).children(super::capture_bar::bar(s)).children(super::pins::view(s, owner)).child(editor(s, owner, focus))
 }
 
 #[cfg(test)]

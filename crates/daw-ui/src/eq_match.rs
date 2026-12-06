@@ -58,7 +58,7 @@ impl State {
         let clips = self.clips_for(std::iter::once(&mine.0).chain(theirs.as_ref().map(|t| &t.0))).map_err(|p| format!("{} is still loading; match again once it's ready", p[0].display()))?;
         let (catalog, rate) = (self.catalog.clone(), self.media.rate());
         let done = self.on_thread("eq-match", move || {
-            let freqs = daw_dsp::eqmatch::freqs();
+            let freqs = daw_dsp::eq_match::freqs();
             let spectrum = |(p, start, end): &(Project, f64, f64)| {
                 let out = daw_engine::render_range(p, rate, &catalog, |path| clips.get(path).cloned(), (*start, end.min(start + LISTEN_SECS)), 0.0, |_| {});
                 daw_engine::average_spectrum(&out, rate, &freqs)
@@ -77,7 +77,7 @@ impl State {
             if from.iter().chain(&to).all(|v| *v < -150.0) {
                 Err("There's no sound to match".to_string())
             } else {
-                Ok(daw_dsp::eqmatch::fit(&eq, &from, &to, rate as f32, free))
+                Ok(daw_dsp::eq_match::fit(&eq, &from, &to, rate as f32, free))
             }
         })?;
         self.matching = Some(Matching { track: id, slot, reference: name, done });
@@ -88,12 +88,12 @@ impl State {
     /// Add bands to the EQ at `slot` of `owner`'s chain that follow `points`, (frequency, dB)
     /// pairs, in one undo step. Returns how many.
     pub fn eq_sketch_apply(&mut self, owner: Option<daw_core::TrackId>, slot: usize, points: &[[f32; 2]]) -> usize {
-        let Some(eq) = crate::views::fxkit::read::<Eq>(self, owner, slot) else { return 0 };
+        let Some(eq) = crate::views::fx_kit::read::<Eq>(self, owner, slot) else { return 0 };
         let free = eq.bands.iter().filter(|b| !b.used).count();
-        let bands = daw_dsp::eqmatch::fit_curve(&eq, points, self.media.rate() as f32, free.min(8));
+        let bands = daw_dsp::eq_match::fit_curve(&eq, points, self.media.rate() as f32, free.min(8));
         let n = bands.len();
         if n > 0 {
-            crate::views::fxkit::change::<Eq>(self, owner, slot, "Sketch", Gesture::Step, |e| {
+            crate::views::fx_kit::change::<Eq>(self, owner, slot, "Sketch", Gesture::Step, |e| {
                 for b in bands {
                     e.add(b);
                 }
@@ -112,7 +112,7 @@ impl State {
             Ok(bands) if bands.is_empty() => self.notice = Some(format!("Already sounds like {reference}")),
             Ok(bands) => {
                 let n = bands.len();
-                crate::views::fxkit::change::<Eq>(self, Some(id), slot, "EQ match", Gesture::Step, |e| {
+                crate::views::fx_kit::change::<Eq>(self, Some(id), slot, "EQ match", Gesture::Step, |e| {
                     for b in bands {
                         e.add(b);
                     }

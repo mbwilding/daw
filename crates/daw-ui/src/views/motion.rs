@@ -2,8 +2,8 @@
 //! sound, and dragging across its display sets the two settings it draws most plainly. The
 //! chorus, flanger and phaser have their own in [`super::sweep`], sharing the tempo sync here.
 
-use super::fxkit::{bar, change, circle, controls, display_h, editor, freq_x, grab, knob_group, toggle, x_freq};
-use super::fxkit::ModDrops;
+use super::fx_kit::{bar, change, circle, controls, display_h, editor, freq_x, grab, knob_group, toggle, x_freq};
+use super::fx_kit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;

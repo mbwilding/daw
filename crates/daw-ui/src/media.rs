@@ -272,8 +272,8 @@ impl State {
             }
             all.notes.sort_by(|a, b| a.start.total_cmp(&b.start));
             all.cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
-            daw_core::miditext::sort(&mut all.text);
-            daw_core::notenames::tidy(&mut all.names);
+            daw_core::midi_text::sort(&mut all.text);
+            daw_core::note_names::tidy(&mut all.names);
             all.name = stem(&p.path);
             parts.push(all);
         }
@@ -298,7 +298,7 @@ impl State {
     /// Put `items` in as one undo step after `steps`: the first on `track` if it's there, each
     /// other on a new track with its name and note names, after the selected track. Selects
     /// the last.
-    fn insert_items(&mut self, label: &str, track: Option<TrackId>, items: Vec<(String, Vec<daw_core::notenames::NoteName>, Item)>, mut steps: Vec<Edit>) {
+    fn insert_items(&mut self, label: &str, track: Option<TrackId>, items: Vec<(String, Vec<daw_core::note_names::NoteName>, Item)>, mut steps: Vec<Edit>) {
         let mut at = self.selected.and_then(|id| self.project.index_of(id)).map_or(self.project.tracks.len(), |i| i + 1);
         let mut on = track.filter(|&id| self.project.track(id).is_some());
         let mut last = None;

@@ -154,6 +154,6 @@ pub fn view(s: &State, at: Inst, f: &FxSlot, i: &Instrument) -> El {
         .child(text(f.name.clone()).font(NAME).color(if f.bypass { FAINT() } else { TEXT() }))
         .children(f.bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
         .child(el().grow(1.0))
-        .child(super::fxkit::full_screen_button(s.fx_full));
+        .child(super::fx_kit::full_screen_button(s.fx_full));
     col().gap(8.0).min_w(0.0).child(head).child(body)
 }

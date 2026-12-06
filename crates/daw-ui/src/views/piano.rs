@@ -1048,7 +1048,7 @@ fn expressions(s: &State, item: &Item, notes: &[Note], selected: &[bool], kind: 
         let mut xs: Vec<f32> = (0..=((b - a) / 2.0) as usize).map(|k| a + k as f32 * 2.0).collect();
         xs.push(b);
         let path: Vec<[f32; 2]> = xs.iter().map(|&x| [x, expr_y(range, line.value_at(f.beat_at(x) - n.start))]).collect();
-        sh = super::fxkit::under(sh, &path, base, tone.alpha(0.18)).stroke(path, 1.5, tone);
+        sh = super::fx_kit::under(sh, &path, base, tone.alpha(0.18)).stroke(path, 1.5, tone);
         let spaced = line.points.windows(2).all(|w| f.x(w[1].at) - f.x(w[0].at) >= 10.0);
         for p in line.points.iter().filter(|_| spaced) {
             let x = f.x(n.start + p.at);
@@ -1501,7 +1501,7 @@ pub fn view(s: &State) -> El {
     let lane = row()
         .grow(1.0)
         .min_h(0.0)
-        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midiextras::row_names(s, r.track, f.shown())).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
+        .child(keyboard(&f, h, s.piano.key, s.project.key, &super::midi_extras::row_names(s, r.track, f.shown())).cursor(Cursor::Pointer).on_drag(|s: &mut State, d: &mut Drag, _| keys_drag(s, d)).on_wheel(|s: &mut State, e: WheelEvent, _| scroll(s, e)))
         .child(grid);
     let strip = match s.piano.lane {
         Lane::Velocity => el().key("piano-vel").grow(1.0).h_full().min_w(0.0).cursor(Cursor::ResizeNs).child(canvas(velocities(s, item, shown, selected, color, w)).absolute(0.0, 0.0).size(w, LANE_H)).on_drag(|s: &mut State, d: &mut Drag, _| velocity_drag(s, d)),
@@ -1528,7 +1528,7 @@ pub fn view(s: &State) -> El {
             .child(canvas(expressions(s, item, shown, selected, kind, color, w)).absolute(0.0, 0.0).size(w, LANE_H))
             .on_drag(move |s: &mut State, d: &mut Drag, _| expr_drag(s, d, kind))
             .on_secondary_press_local(move |s: &mut State, at: rune_ui::PointerEvent, _| expr_erase(s, at.x, at.w, kind)),
-        Lane::Text => super::midiextras::text_lane(r, item, w, |b| f.x(b)).help("Double click to add a text event at the edit cursor; click one to edit it, right click to delete it").on_double_press_tx(|s: &mut State, tx: &mut Tx| s.ask_text_event(daw_core::miditext::TextKind::Text, Some(tx))),
+        Lane::Text => super::midi_extras::text_lane(r, item, w, |b| f.x(b)).help("Double click to add a text event at the edit cursor; click one to edit it, right click to delete it").on_double_press_tx(|s: &mut State, tx: &mut Tx| s.ask_text_event(daw_core::midi_text::TextKind::Text, Some(tx))),
     };
     let picker = col()
         .key("piano-lane")
@@ -1986,12 +1986,12 @@ mod tests {
         };
         ask(&mut rt, crate::views::menus::Cmd::NoteRenameChannel, "Snare 10");
         let names = read(&mut rt, |s| s.project.tracks[0].note_names.clone());
-        use daw_core::notenames::name_of;
+        use daw_core::note_names::name_of;
         assert_eq!((name_of(&names, 9, 38), name_of(&names, 0, 38)), (Some("Snare 10"), None));
         ask(&mut rt, crate::views::menus::Cmd::NoteRename, "Snare");
         let shown = |rt: &mut rune_ui::Runtime<State>, ch: u8| {
             rt.update(|s, _| s.piano.channel = ch);
-            read(rt, |s| super::super::midiextras::row_names(s, id, [(0usize, 38u8)].into_iter()))
+            read(rt, |s| super::super::midi_extras::row_names(s, id, [(0usize, 38u8)].into_iter()))
         };
         assert_eq!(shown(&mut rt, 9), vec![(0, "10:Snare 10".to_string())], "where a channel's name differs it says which channel");
         assert_eq!(shown(&mut rt, 0), vec![(0, "Snare".to_string())]);

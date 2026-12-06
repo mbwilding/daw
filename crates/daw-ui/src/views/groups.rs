@@ -268,7 +268,7 @@ mod tests {
         assert!(s.project.tracks[..2].iter().all(|t| t.auto_mode == daw_core::Mode::Latch));
         s.toggle_track(ids[0], "Polarity");
         assert!(s.project.tracks[0].polarity && s.project.tracks[1].polarity && !s.project.tracks[2].polarity);
-        s.control_gesture(ids[1], crate::tracksel::Control::Width, 0.4, Gesture::Step);
+        s.control_gesture(ids[1], crate::track_selection::Control::Width, 0.4, Gesture::Step);
         let w: Vec<f32> = s.project.tracks.iter().map(|t| t.width).collect();
         assert!((w[0] - 0.4).abs() < 1e-5 && (w[1] - 0.4).abs() < 1e-5 && w[2] == 1.0, "{w:?}");
         crate::kit::control::hold_alone(true);

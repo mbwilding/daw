@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn its_gradient_matches_finite_differences() {
         let sp = Spectral::new(&[(64, 8, 40), (32, 5, 24)]);
-        let mut rng = crate::synth::wtedit::Rng::new(5);
+        let mut rng = crate::synth::wavetable_edit::Rng::new(5);
         let t: Vec<f32> = tone(200, 900.0, 0.0).iter().map(|v| v + 0.1 * rng.bipolar()).collect();
         let mut y: Vec<f32> = tone(200, 1100.0, 0.4).iter().map(|v| 2.0 * (v + 0.1 * rng.bipolar())).collect();
         let mut dy = vec![0.0; y.len()];

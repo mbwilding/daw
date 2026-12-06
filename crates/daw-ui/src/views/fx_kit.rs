@@ -407,7 +407,7 @@ impl ModDrops for El {
     fn mod_drops_in(self, owner: Option<TrackId>, slot: usize, target: fn(&Builtin, FreqView, [f32; 2], [f32; 2]) -> Option<usize>) -> El {
         self.on_payload_drop_as(move |s: &mut State, d: &super::modulation::ModDrag, p: rune_ui::PointerEvent, _: &mut Tx| {
             let Some(b) = s.chain(owner).get(slot).and_then(|f| f.builtin) else { return };
-            if let Some(i) = target(&b, super::fxview::view_at(s, owner, slot), [p.x, p.y], [p.w, p.h]) {
+            if let Some(i) = target(&b, super::fx_view::view_at(s, owner, slot), [p.x, p.y], [p.w, p.h]) {
                 super::modulation::connect(s, owner, slot, *d, daw_core::modulation::ModTarget::Param(i as u16));
             }
         })
@@ -448,17 +448,17 @@ pub fn editor(s: &State, owner: Option<TrackId>, slot: usize, display: El, bar: 
         .center_y()
         .child(text(name).font(NAME).color(if bypass { FAINT() } else { TEXT() }))
         .children(bypass.then(|| text("Bypassed").font(TINY).color(AMBER_TEXT())))
-        .child(super::fxchrome::head(s, owner, slot))
+        .child(super::fx_chrome::head(s, owner, slot))
         .child(bar)
         .child(full_screen_button(s.fx_full));
     let m = super::modulation::modulation(s, owner, slot);
     let cards = match super::modulation::selected(s, m) {
         _ if s.fx_chrome.instances => super::instances::panel(s, (owner, slot)),
-        Some(i) => super::modflow::panels(s, owner, slot, i),
+        Some(i) => super::modulation_flow::panels(s, owner, slot, i),
         None => cards,
     };
-    let flow = super::modflow::overlay(s, owner, slot);
-    col().key(super::modflow::HOST).grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(super::modulation::tabs(s, owner, slot)).child(cards).children(flow)
+    let flow = super::modulation_flow::overlay(s, owner, slot);
+    col().key(super::modulation_flow::HOST).grow(1.0).min_w(0.0).gap(GAP).child(head).child(display).child(super::modulation::tabs(s, owner, slot)).child(cards).children(flow)
 }
 
 /// The modulation of the effect being drawn, so its dials can show what moves them.
@@ -468,7 +468,7 @@ pub struct ModView {
     pub m: daw_core::modulation::Modulation,
     pub live: [f32; 2 * daw_core::modulation::SOURCES],
     /// The parameters MIDI controllers move, and the one waiting for a controller.
-    pub midi: Vec<(u16, daw_core::midimap::Control)>,
+    pub midi: Vec<(u16, daw_core::midi_map::Control)>,
     pub learning: Option<u16>,
     /// Each modulation target drawn so far as a dial, and its dial's key.
     pub drawn: Vec<(daw_core::modulation::ModTarget, String)>,
@@ -690,7 +690,7 @@ pub fn band_head<B: Banded>(prefix: &str, i: usize, band: B, act: impl Fn(&mut S
         .child(crate::kit::dot(if on { c } else { GHOST() }, 7.0))
         .child(text(format!("BAND {}", i + 1)).font(TINY).color(if on { c } else { FAINT() }).px(2.0))
         .child(el().grow(1.0))
-        .children(drawn().map(|(owner, slot)| super::fxchrome::part_button(owner, slot, B::PART, i)))
+        .children(drawn().map(|(owner, slot)| super::fx_chrome::part_button(owner, slot, B::PART, i)))
         .child(small(switch(&format!("{prefix}-band-on"), if on { "On" } else { "Off" }, on, c, "Enable band (E)", 50.0)).on_press(move |s: &mut State| a(s, "toggle")))
         .child(small(switch(&format!("{prefix}-band-solo"), "S", solo, AMBER(), "Solo: hear only this band (S)", 38.0)).on_press(move |s: &mut State| b(s, "solo")))
         .child(small(action(&format!("{prefix}-band-del"), "✕", "Delete band (Delete)", 24.0)).on_press(move |s: &mut State| d(s, "delete")));
@@ -1189,7 +1189,7 @@ fn dial_reading(key: String, p: Param, value: f32, label: &'static str, color: C
     });
     let dial = super::typing::typable(dial, &key, p, value, set);
     let dial = match param {
-        Some((o, sl, i)) => crate::midilearn::on_dial(dial, o, sl, i as usize),
+        Some((o, sl, i)) => crate::midi_learn::on_dial(dial, o, sl, i as usize),
         None => dial,
     };
     match target {

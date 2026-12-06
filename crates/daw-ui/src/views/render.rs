@@ -543,7 +543,7 @@ fn bounds_column(s: &State, d: &RenderDialog) -> El {
         _ => selection.unwrap_or((0.0, p.end())),
     };
     let custom_field = |key: &'static str, name: &'static str, v: f64, end: bool| {
-        super::itemprops::number(key, name, v, super::itemprops::param(name, 0.0, 1e6, daw_core::fx::Unit::Secs), (0.01, v), move |s: &mut State, v, _| {
+        super::item_props::number(key, name, v, super::item_props::param(name, 0.0, 1e6, daw_core::fx::Unit::Secs), (0.01, v), move |s: &mut State, v, _| {
             if let Some(d) = dialog(s) {
                 let (a, b) = match d.spec.bounds {
                     Bounds::Custom { start, end } => (start, end),

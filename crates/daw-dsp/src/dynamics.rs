@@ -1,7 +1,7 @@
 //! Compressor, gate, limiter and saturation, built from the parts in [`crate::detect`].
 
 use crate::biquad::BandFilter;
-use crate::deesser::Crossover;
+use crate::de_esser::Crossover;
 use crate::detect::{Ballistics, Curve, Detector, KeyFilter, Lookahead, SteepKey, db_fast, split};
 use crate::oversample::{GainStage, Oversampler};
 use crate::{coeff, db};

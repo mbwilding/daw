@@ -1,7 +1,7 @@
 //! The Synthesiser's editor: three oscillators, the sub and noise, two filters, then envelopes,
 //! LFOs and macros to drag onto any dial, the matrix of every link, and the voicing.
 
-use super::fxkit::{self, arc_in, circle, mod_ring, picker, toggle};
+use super::fx_kit::{self, arc_in, circle, mod_ring, picker, toggle};
 use super::modulation::{lfo_shape, plain_dial, sync_picker};
 use crate::app::State;
 use crate::kit::{Gesture, NumberRange, chip, on_menu, text_button};
@@ -11,7 +11,7 @@ use daw_core::modulation::STEPS;
 use daw_core::curve::Curve;
 use daw_core::synthesiser::*;
 use super::instrument::Inst;
-use super::cliprec::RecordMode;
+use super::clip_record::RecordMode;
 use daw_core::Instrument;
 use rune_ui::{Color, Drag, El, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 
@@ -120,7 +120,7 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
     let dot = param.and_then(|i| {
         MIDI.with(|m| {
             let (maps, learning) = &*m.borrow();
-            fxkit::midi_dot(*learning == Some(i as u16), maps.iter().find(|(p, _)| *p == i as u16).map(|(_, c)| c.label()), 58.0)
+            fx_kit::midi_dot(*learning == Some(i as u16), maps.iter().find(|(p, _)| *p == i as u16).map(|(_, c)| c.label()), 58.0)
         })
     });
     let key = format!("syn-{}-{target}", id.key());
@@ -137,13 +137,13 @@ fn link_dial(syn: &Synthesiser, id: Inst, target: u16, p: Param, value: f32, lab
         .on_payload_drop_as(move |s: &mut State, d: &SourceDrag, _, _| s.synth_connect(id, d.0, target));
     let dial = super::typing::typable(dial, &key, p, value, typed);
     match param {
-        Some(i) => crate::midilearn::on_dial(dial, Some(id.track), id.slot, i),
+        Some(i) => crate::midi_learn::on_dial(dial, Some(id.track), id.slot, i),
         None => dial,
     }
 }
 
 /// The open synthesiser's parameters that controllers move, and the one learning.
-type Mapped = (Vec<(u16, daw_core::midimap::Control)>, Option<u16>);
+type Mapped = (Vec<(u16, daw_core::midi_map::Control)>, Option<u16>);
 
 thread_local! {
     /// What the synthesiser's editor being drawn has mapped.
@@ -376,7 +376,7 @@ fn out_row(syn: &Synthesiser, id: Inst, key: &str, out: Out, env: bool, [balance
 
 fn osc_card(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
     let osc = syn.oscs[o];
-    let c = fxkit::band_color(o);
+    let c = fx_kit::band_color(o);
     let b = OSC_START + o * OSC_PARAMS;
     let set = move |s: &mut State, label: &str, f: Box<dyn FnOnce(&mut Osc)>| s.change_synth(id, label, Gesture::Step, |x| f(&mut x.oscs[o]));
     let key = |k: &str| format!("syn-{k}-{o}");
@@ -387,15 +387,15 @@ fn osc_card(s: &State, syn: &Synthesiser, id: Inst, o: usize) -> El {
     let file = syn.audio[o].as_ref().map(|p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()));
     let regions = syn.regions[o].len();
     let source = match (&file, osc.mode) {
-        (_, OscMode::Multisample) if regions == 0 => row().gap(6.0).center_y().child(fxkit::action(&key("load"), "Load SFZ…", "Choose an SFZ instrument for this oscillator to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o))).child(text("No instrument").font(SMALL).color(FAINT())),
+        (_, OscMode::Multisample) if regions == 0 => row().gap(6.0).center_y().child(fx_kit::action(&key("load"), "Load SFZ…", "Choose an SFZ instrument for this oscillator to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o))).child(text("No instrument").font(SMALL).color(FAINT())),
         (_, OscMode::Multisample) => row()
             .gap(6.0)
             .center_y()
             .child(text(format!("{regions} {}", if regions == 1 { "region" } else { "regions" })).font(SMALL).color(TEXT_2()).grow(1.0).min_w(0.0))
             .child(text_button(&key("load"), "Change…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_sfz(s, tx, id, o)))
             .child(text_button(&key("unload"), "✕", None).on_press(move |s: &mut State| s.change_synth(id, "Multisample", Gesture::Step, |x| x.regions[o].clear()))),
-        (None, OscMode::Wavetable) => row().gap(6.0).center_y().child(picker(&key("table"), &Table::ALL, Table::name, osc.table, None, move |s: &mut State, t| set(s, "Wavetable", Box::new(move |x| x.table = t)))).child(fxkit::action(&key("load"), "Audio…", "Cut a wavetable from an audio file by its pitch", 76.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(fxkit::action(&key("edit"), "Edit…", "Draw, reshape and import this table's frames", 60.0).on_press(move |s: &mut State| s.open_table_editor(id, o))),
-        (None, _) => row().gap(6.0).center_y().child(fxkit::action(&key("load"), "Load audio…", "Choose the audio this oscillator plays", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(text("No file").font(SMALL).color(FAINT())),
+        (None, OscMode::Wavetable) => row().gap(6.0).center_y().child(picker(&key("table"), &Table::ALL, Table::name, osc.table, None, move |s: &mut State, t| set(s, "Wavetable", Box::new(move |x| x.table = t)))).child(fx_kit::action(&key("load"), "Audio…", "Cut a wavetable from an audio file by its pitch", 76.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(fx_kit::action(&key("edit"), "Edit…", "Draw, reshape and import this table's frames", 60.0).on_press(move |s: &mut State| s.open_table_editor(id, o))),
+        (None, _) => row().gap(6.0).center_y().child(fx_kit::action(&key("load"), "Load audio…", "Choose the audio this oscillator plays", 130.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_audio(s, tx, id, o))).child(text("No file").font(SMALL).color(FAINT())),
         (Some(name), _) => row()
             .gap(6.0)
             .center_y()
@@ -668,7 +668,7 @@ fn noise_card(syn: &Synthesiser, id: Inst) -> El {
             .gap(6.0)
             .center_y()
             .child(picker("syn-noise-colour", &NoiseColour::ALL, NoiseColour::name, nz.colour, Some(c), move |s: &mut State, v| s.change_synth(id, "Noise", Gesture::Step, |x| x.noise.colour = v)))
-            .child(fxkit::action("syn-noise-load", "Load audio…", "Play a file as the noise", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id))),
+            .child(fx_kit::action("syn-noise-load", "Load audio…", "Play a file as the noise", 110.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_noise(s, tx, id))),
     };
     let b = NOISE_START;
     card(
@@ -686,16 +686,16 @@ fn noise_card(syn: &Synthesiser, id: Inst) -> El {
 
 fn response_shape(f: &Filter, c: Color) -> Shape {
     let (w, h) = (SHOW_W, SHOW_H);
-    let freqs: Vec<f32> = (0..=120).map(|i| fxkit::x_freq(i as f32 / 120.0 * w, w)).collect();
+    let freqs: Vec<f32> = (0..=120).map(|i| fx_kit::x_freq(i as f32 / 120.0 * w, w)).collect();
     let gains = daw_dsp::synth::filter_response(f, &freqs);
     let y = |g: f32| (h * 0.55 - 20.0 * g.max(1e-6).log10() / 24.0 * h * 0.5).clamp(2.0, h - 2.0);
     let mut sh = Shape::new().rect([0.0, h * 0.55, w, 1.0], fg(0.06));
     for f in [100.0, 1000.0, 10_000.0] {
-        sh = sh.rect([fxkit::freq_x(f, w), 0.0, 1.0, h], fg(0.05));
+        sh = sh.rect([fx_kit::freq_x(f, w), 0.0, 1.0, h], fg(0.05));
     }
-    let line: Vec<[f32; 2]> = freqs.iter().zip(&gains).map(|(fr, g)| [fxkit::freq_x(*fr, w), y(*g)]).collect();
-    let sh = fxkit::under(sh, &line, h, c.alpha(if f.on { 0.12 } else { 0.03 }));
-    let x = fxkit::freq_x(f.cutoff, w);
+    let line: Vec<[f32; 2]> = freqs.iter().zip(&gains).map(|(fr, g)| [fx_kit::freq_x(*fr, w), y(*g)]).collect();
+    let sh = fx_kit::under(sh, &line, h, c.alpha(if f.on { 0.12 } else { 0.03 }));
+    let x = fx_kit::freq_x(f.cutoff, w);
     circle(sh.stroke(line, 2.0, if f.on { c } else { fg(0.3) }), [x, y(daw_dsp::synth::filter_response(f, &[f.cutoff])[0])], 4.0, if f.on { TEXT() } else { fg(0.3) })
 }
 
@@ -721,7 +721,7 @@ fn filter_card(syn: &Synthesiser, id: Inst, k: usize) -> El {
     });
     let show = well(response_shape(&f, c)).on_drag(move |s: &mut State, d: &mut Drag, _: &mut Tx| {
         let g = gesture(d);
-        let fc = fxkit::x_freq(d.x.clamp(0.0, SHOW_W), SHOW_W);
+        let fc = fx_kit::x_freq(d.x.clamp(0.0, SHOW_W), SHOW_W);
         let res = (1.0 - d.y / SHOW_H).clamp(0.0, 1.0);
         s.change_synth(id, "Cutoff", g, |x| {
             x.set(b + FILTER_CUTOFF, fc);
@@ -779,7 +779,7 @@ fn env_shape(e: &Env, c: Color) -> Shape {
     seg(at, hold_s, e.sustain, e.sustain, 0.0);
     at += hold_s;
     seg(at, e.release, e.sustain, 0.0, e.release_curve);
-    fxkit::under(Shape::new(), &pts, h, c.alpha(0.12)).stroke(pts, 2.0, c)
+    fx_kit::under(Shape::new(), &pts, h, c.alpha(0.12)).stroke(pts, 2.0, c)
 }
 
 fn env_panel(syn: &Synthesiser, id: Inst, i: usize) -> Vec<El> {
@@ -1767,7 +1767,7 @@ fn band_label(name: &'static str) -> (Option<&'static str>, &'static str) {
     {
         return (Some(&name[..a.len() + 1 + n.len()]), rest);
     }
-    (None, fxkit::short_label(name))
+    (None, fx_kit::short_label(name))
 }
 
 /// Which parameters of a built-in have dials here: the bands not in use are left out.
@@ -1945,7 +1945,7 @@ fn effects(s: &State, syn: &Synthesiser, id: Inst) -> El {
                     let at = st.at;
                     toggle(&key, st.name, at == 1, c, st.name, move |s: &mut State| put(s, 1 - at))
                 } else {
-                    row().gap(6.0).center_y().child(text(st.name).font(SMALL).color(TEXT_2())).child(fxkit::choices(&key, st.options, st.at, None, put))
+                    row().gap(6.0).center_y().child(text(st.name).font(SMALL).color(TEXT_2())).child(fx_kit::choices(&key, st.options, st.at, None, put))
                 }
             });
         }
@@ -1990,13 +1990,13 @@ pub fn view(s: &State, id: Inst, syn: &Synthesiser) -> El {
         SynthTab::Sound => col()
             .gap(10.0)
             .child(row().gap(10.0).flex_wrap().children((0..OSCS).map(|o| osc_card(s, syn, id, o))))
-            .children(s.wt_editor.as_ref().filter(|e| e.at == id).map(|e| super::wtedit::panel(s, e, fxkit::band_color(e.osc))))
+            .children(s.wt_editor.as_ref().filter(|e| e.at == id).map(|e| super::wavetable_edit::panel(s, e, fx_kit::band_color(e.osc))))
             .child(row().gap(10.0).flex_wrap().child(sub_card(syn, id)).child(noise_card(syn, id)).children((0..FILTERS).map(|k| filter_card(syn, id, k))))
             .child(modulation(s, syn, id)),
         SynthTab::Matrix => col().gap(10.0).child(matrix(syn, id)).child(modulation(s, syn, id)),
         SynthTab::Effects => col().gap(10.0).child(effects(s, syn, id)).child(modulation(s, syn, id)),
         SynthTab::Voicing => voicing(s, syn, id),
-        SynthTab::Mixer => col().gap(10.0).child(super::synthmixer::view(s, syn, id)).child(modulation(s, syn, id)),
+        SynthTab::Mixer => col().gap(10.0).child(super::synth_mixer::view(s, syn, id)).child(modulation(s, syn, id)),
     };
     col().gap(10.0).min_w(0.0).child(tabs).child(body)
 }

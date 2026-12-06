@@ -4,7 +4,7 @@
 //! what's drawn: the delays, depth and width; the comb's place and feedback; the notches'
 //! centre, range and feedback; and the LFO's rate and depth.
 
-use super::fxkit::{self, FreqView, ModDrops, change, circle, controls, display, display_h, editor, grab, group, knobs, picker, ring, toggle, under};
+use super::fx_kit::{self, FreqView, ModDrops, change, circle, controls, display, display_h, editor, grab, group, knobs, picker, ring, toggle, under};
 use super::motion::{flip_sync, rate_text, sync, synced};
 use crate::app::State;
 use crate::kit::Gesture;
@@ -109,18 +109,18 @@ fn feedback_y(fb: f32, h: f32) -> f32 {
 }
 
 fn freqs(w: f32) -> Vec<f32> {
-    (0..=N).map(|i| fxkit::x_freq(i as f32 / N as f32 * w, w)).collect()
+    (0..=N).map(|i| fx_kit::x_freq(i as f32 / N as f32 * w, w)).collect()
 }
 
 fn line(gains: &[f32], freqs: &[f32], [w, h]: [f32; 2]) -> Vec<[f32; 2]> {
-    gains.iter().zip(freqs).map(|(g, &f)| [fxkit::freq_x(f, w), gain_y(*g, h)]).collect()
+    gains.iter().zip(freqs).map(|(g, &f)| [fx_kit::freq_x(f, w), gain_y(*g, h)]).collect()
 }
 
 /// The comb's first peak, where the dot sits: one over the delay at the manual position. Through
 /// zero the dot sits across the display by the manual position instead, as the comb passes
 /// through the top on its way from ahead to behind.
 fn comb_hz(f: &Flanger, pos: f32) -> f32 {
-    (1000.0 / f.offset_ms(pos).abs().max(1e-3)).clamp(fxkit::FreqView::FULL.lo, fxkit::FreqView::FULL.hi)
+    (1000.0 / f.offset_ms(pos).abs().max(1e-3)).clamp(fx_kit::FreqView::FULL.lo, fx_kit::FreqView::FULL.hi)
 }
 
 fn chorus_x(ms: f32, w: f32) -> f32 {
@@ -146,7 +146,7 @@ fn chorus_shape(c: &Chorus, n: &Now, [w, h]: [f32; 2]) -> Shape {
     let fast = (n.lfo * CHORUS_FAST).fract();
     let fast = (fast * std::f32::consts::TAU).sin();
     for (v, voice) in c.voices().iter().take(c.voice_count()).enumerate() {
-        let color = fxkit::band_color(v);
+        let color = fx_kit::band_color(v);
         let y = chorus_y(voice.pan, h);
         let (lo, hi) = (chorus_x(c.voice_delay(voice, -1.0, -1.0), w), chorus_x(c.voice_delay(voice, 1.0, 1.0), w));
         sh = sh.rounded_rect([lo, y - 3.0, (hi - lo).max(2.0), 6.0], 3.0, color.alpha(0.22));
@@ -170,9 +170,9 @@ fn flanger_shape(f: &Flanger, n: &Now, piano: bool, [w, h]: [f32; 2]) -> Shape {
     }
     sh = sh.stroke(left, 2.0, CYAN());
     if piano {
-        sh = fxkit::piano(sh, FreqView::FULL, [w, h]);
+        sh = fx_kit::piano(sh, FreqView::FULL, [w, h]);
     }
-    let x = if f.through_zero { f.manual * w } else { fxkit::freq_x(comb_hz(f, f.manual), w) };
+    let x = if f.through_zero { f.manual * w } else { fx_kit::freq_x(comb_hz(f, f.manual), w) };
     let dot = [x, feedback_y(f.feedback, h)];
     sh = ring(circle(sh, dot, 6.5, TEAL()), dot, 9.5, 1.5, TEXT().alpha(0.7));
     sh
@@ -186,7 +186,7 @@ fn phaser_shape(p: &Phaser, n: &Now, piano: bool, [w, h]: [f32; 2]) -> Shape {
     let fs = freqs(w);
     let (lo, hi) = phaser_range(p);
     let mut sh = Shape::new();
-    let (a, b) = (fxkit::freq_x(lo, w), fxkit::freq_x(hi, w));
+    let (a, b) = (fx_kit::freq_x(lo, w), fx_kit::freq_x(hi, w));
     sh = sh.rect([a, 0.0, (b - a).max(1.0), h], VIOLET().alpha(0.05)).rect([a - 1.0, 0.0, 2.0, h], VIOLET().alpha(0.5)).rect([b - 1.0, 0.0, 2.0, h], VIOLET().alpha(0.5));
     let left = line(&daw_dsp::phaser_response(p, n.at[0], RATE, &fs), &fs, [w, h]);
     sh = under(sh, &left, h / 2.0, VIOLET().alpha(0.1));
@@ -195,13 +195,13 @@ fn phaser_shape(p: &Phaser, n: &Now, piano: bool, [w, h]: [f32; 2]) -> Shape {
     }
     sh = sh.stroke(left, 2.0, VIOLET());
     for hz in daw_dsp::phaser_notches(p, n.at[0], RATE) {
-        let x = fxkit::freq_x(hz, w);
+        let x = fx_kit::freq_x(hz, w);
         sh = sh.fill(vec![[x - 4.0, h - 8.0], [x + 4.0, h - 8.0], [x, h - 2.0]], VIOLET().alpha(0.9));
     }
     if piano {
-        sh = fxkit::piano(sh, FreqView::FULL, [w, h]);
+        sh = fx_kit::piano(sh, FreqView::FULL, [w, h]);
     }
-    let dot = [fxkit::freq_x(p.freq, w), feedback_y(p.feedback, h)];
+    let dot = [fx_kit::freq_x(p.freq, w), feedback_y(p.feedback, h)];
     ring(circle(sh, dot, 6.5, TEAL()), dot, 9.5, 1.5, TEXT().alpha(0.7))
 }
 
@@ -220,7 +220,7 @@ fn lfo_curves(b: &Builtin, n: &Now) -> Vec<(Vec<f32>, Color)> {
                     let m = c.shape.at(from + t * voice.rate) * (1.0 - voice.fast) + ((n.lfo + t) * CHORUS_FAST * std::f32::consts::TAU).sin() * voice.fast;
                     0.5 + 0.5 * m
                 });
-                (curve.collect(), fxkit::band_color(v))
+                (curve.collect(), fx_kit::band_color(v))
             })
             .collect(),
         Builtin::Flanger(f) => [CYAN(), VIOLET()].into_iter().enumerate().map(|(c, color)| (ts(n.lfo + c as f32 * f.spread * 0.5).map(|t| f.sweep(f.shape.at(t), n.env)).collect(), color)).collect(),
@@ -273,9 +273,9 @@ fn hit(b: &Builtin, [x, _]: [f32; 2], [w, _]: [f32; 2]) -> Option<u8> {
         }
         Builtin::Phaser(p) => {
             let (lo, hi) = phaser_range(p);
-            Some(match fxkit::region_hit(lo, hi, x, w) {
-                Some(fxkit::Part::Low) => LOW,
-                Some(fxkit::Part::High) => HIGH,
+            Some(match fx_kit::region_hit(lo, hi, x, w) {
+                Some(fx_kit::Part::Low) => LOW,
+                Some(fx_kit::Part::High) => HIGH,
                 _ => BODY,
             })
         }
@@ -398,7 +398,7 @@ fn top_bar(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         _ => {}
     }
     left.extend([sync, shape]);
-    fxkit::bar(left, [])
+    fx_kit::bar(left, [])
 }
 
 fn cards(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
@@ -433,7 +433,7 @@ fn cards(owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
     let [w, _] = s.lives.fx_size.get();
     let w = w.max(200.0);
-    let h = (display_h(s) - STRIP - fxkit::GAP).max(80.0);
+    let h = (display_h(s) - STRIP - fx_kit::GAP).max(80.0);
     let n = now(s, b);
     let kind = match b {
         Builtin::Chorus(_) => 0,
@@ -449,7 +449,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
             for ms in (10..MAX_MS as usize).step_by(10) {
                 layers.push(text(format!("{ms} ms")).font(SCALE).color(GHOST()).absolute(chorus_x(ms as f32, w) + 3.0, h - 16.0));
             }
-            fxkit::well("fx-display", h).w_full()
+            fx_kit::well("fx-display", h).w_full()
         }
         Builtin::Flanger(f) => {
             layers.push(canvas(flanger_shape(f, &n, s.filter_piano, [w, h]).view_box(w, h)).absolute(0.0, 0.0).size(w, h));
@@ -461,27 +461,27 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin) -> El {
         }
         _ => el(),
     };
-    layers.push(fxkit::tag(caption(b, &n), TEXT_2(), 8.0, 5.0));
+    layers.push(fx_kit::tag(caption(b, &n), TEXT_2(), 8.0, 5.0));
     let wheel = wheeled(b);
     let main = main
         .children(layers)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drag", hit, apply))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| {
-            fxkit::wheel_param(s, owner, slot, wheel, &e);
+            fx_kit::wheel_param(s, owner, slot, wheel, &e);
             true
         })
         .mod_drops(owner, slot, drop_target)
         .help(HINTS[kind])
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Crosshair });
-    let strip = fxkit::well("fx-lfo", STRIP)
+    let strip = fx_kit::well("fx-lfo", STRIP)
         .w_full()
         .child(canvas(strip_shape(b, &n, [w, STRIP]).view_box(w, STRIP)).absolute(0.0, 0.0).size(w, STRIP))
-        .child(fxkit::tag(format!("LFO · {}", rate_text(b)), TEXT_2(), 6.0, 3.0))
+        .child(fx_kit::tag(format!("LFO · {}", rate_text(b)), TEXT_2(), 6.0, 3.0))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "LFO", strip_hit, strip_apply))
         .mod_drops(owner, slot, strip_drop)
         .help("Drag across for the LFO's rate, up and down for its depth · drop a modulation source here to move the rate")
         .cursor(Cursor::ResizeEw);
-    let shown = col().w_full().gap(fxkit::GAP).child(main).child(strip);
+    let shown = col().w_full().gap(fx_kit::GAP).child(main).child(strip);
     editor(s, owner, slot, shown, top_bar(owner, slot, b), cards(owner, slot, b))
 }
 
@@ -541,7 +541,7 @@ mod tests {
         let mut p = Builtin::new("Phaser").unwrap();
         let Builtin::Phaser(start) = p else { panic!() };
         let (_, hi) = phaser_range(&start);
-        assert_eq!(hit(&p, [fxkit::freq_x(hi, size[0]), 100.0], size), Some(HIGH));
+        assert_eq!(hit(&p, [fx_kit::freq_x(hi, size[0]), 100.0], size), Some(HIGH));
         apply(&mut p, HIGH, [0.0; 2], [50.0, 0.0], size, false);
         let Builtin::Phaser(wider) = p else { panic!() };
         assert!(wider.depth > start.depth + 0.3);

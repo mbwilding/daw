@@ -626,7 +626,7 @@ fn header(s: &State, t: &Track, info: RowInfo) -> El {
         .child(
             chip(&format!("io-{}", id.0), "I/O", !t.sends.is_empty() || !t.output.pairs.is_empty(), TEAL(), format!("{} routing; right click to add a send, receive or output", t.name), 34.0)
                 .on_press(move |s: &mut State| s.io_window = Some(Some(id)))
-                .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| super::trackio::add_menu(s, Some(id), at, tx)),
+                .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| super::track_io::add_menu(s, Some(id), at, tx)),
         );
 
     let lead: El = if folder {
@@ -1200,7 +1200,7 @@ pub fn tempo_key(t: &daw_core::Tempo) -> u64 {
 
 /// A MIDI item's lyrics along its bottom, each where it's sung, those in view.
 fn lyrics(item: &Item, tempo: &daw_core::Tempo, w: f32, h: f32, (a, b): (f32, f32)) -> Vec<El> {
-    let words = item.text().iter().filter(|e| e.kind == daw_core::miditext::TextKind::Lyric);
+    let words = item.text().iter().filter(|e| e.kind == daw_core::midi_text::TextKind::Lyric);
     if h < 24.0 || words.clone().next().is_none() {
         return Vec::new();
     }
@@ -2526,8 +2526,8 @@ pub fn view(s: &State, height: f32) -> El {
 
     let tempo_lane = s.settings.show_tempo.then(|| tempo_track(s, width));
     let tempo_h = if tempo_lane.is_some() { TEMPO_H + 1.0 } else { 0.0 };
-    let master_row = s.settings.show_master.then(|| super::masterrow::view(s, ROW_H, width));
-    let master_h = if master_row.is_some() { super::masterrow::height(s, ROW_H) } else { 0.0 };
+    let master_row = s.settings.show_master.then(|| super::master_row::view(s, ROW_H, width));
+    let master_h = if master_row.is_some() { super::master_row::height(s, ROW_H) } else { 0.0 };
     let grid_h = (height - HEADER_H - 1.0).max(rows_h + tempo_h + master_h);
     let bars = s.bars;
     let step = step_of(p, s.grid, width, bars, s.view);

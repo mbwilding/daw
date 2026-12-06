@@ -1,8 +1,8 @@
 //! The delay's editor: the echoes of both lines laid out in time with their taps, beside the
 //! loop's filters over the spectrum, and cards for the time, feedback, loop effects and taps.
 
-use super::fxkit::{self, change, circle, controls, display_h, editor, group, knobs_in, picker, read, ring, toggle, under};
-use super::fxkit::ModDrops;
+use super::fx_kit::{self, change, circle, controls, display_h, editor, group, knobs_in, picker, read, ring, toggle, under};
+use super::fx_kit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -193,7 +193,7 @@ fn gain_y(g: f32, h: f32) -> f32 {
 /// Where a filter's dot sits: gain for the shapes with gain, resonance for the others.
 fn filter_dot(f: &daw_core::fx::EchoFilter, [w, h]: [f32; 2]) -> [f32; 2] {
     let y = if f.shape.has_gain() { f.gain_db } else { (20.0 * (f.q / 0.707).log10()).clamp(-DB, DB) };
-    [fxkit::freq_x(f.freq, w), gain_y(y, h)]
+    [fx_kit::freq_x(f.freq, w), gain_y(y, h)]
 }
 
 fn filter_hit(d: &Delay, at: [f32; 2], size: [f32; 2]) -> Option<usize> {
@@ -201,17 +201,17 @@ fn filter_hit(d: &Delay, at: [f32; 2], size: [f32; 2]) -> Option<usize> {
 }
 
 fn filter_shape(d: &Delay, rate: f32, chosen: Option<usize>, [w, h]: [f32; 2]) -> Shape {
-    let freqs: Vec<f32> = (0..=160).map(|k| fxkit::x_freq(k as f32 / 160.0 * w, w)).collect();
+    let freqs: Vec<f32> = (0..=160).map(|k| fx_kit::x_freq(k as f32 / 160.0 * w, w)).collect();
     let mut sh = Shape::new();
     for (i, f) in d.filters.iter().enumerate().filter(|(_, f)| f.used && f.on) {
-        let line: Vec<[f32; 2]> = daw_dsp::echo_filter_response(f, rate, &freqs).iter().zip(&freqs).map(|(g, &fr)| [fxkit::freq_x(fr, w), gain_y(g.clamp(-DB * 1.5, DB), h)]).collect();
-        let c = fxkit::band_color(i);
+        let line: Vec<[f32; 2]> = daw_dsp::echo_filter_response(f, rate, &freqs).iter().zip(&freqs).map(|(g, &fr)| [fx_kit::freq_x(fr, w), gain_y(g.clamp(-DB * 1.5, DB), h)]).collect();
+        let c = fx_kit::band_color(i);
         if chosen == Some(i) {
             sh = under(sh, &line, h / 2.0, c.alpha(0.12));
         }
         sh = sh.stroke(line, 1.0, c.alpha(0.5));
     }
-    let line = |g: Vec<f32>| -> Vec<[f32; 2]> { g.iter().zip(&freqs).map(|(g, &fr)| [fxkit::freq_x(fr, w), gain_y(g.clamp(-DB * 1.5, DB), h)]).collect() };
+    let line = |g: Vec<f32>| -> Vec<[f32; 2]> { g.iter().zip(&freqs).map(|(g, &fr)| [fx_kit::freq_x(fr, w), gain_y(g.clamp(-DB * 1.5, DB), h)]).collect() };
     let split = d.routing == Routing::PerChannel || d.filters.iter().any(|f| f.used && f.on && f.pan.abs() > 1e-3);
     if split {
         let colors = if d.mid_side { [TEAL(), AMBER()] } else { [CYAN(), VIOLET()] };
@@ -222,7 +222,7 @@ fn filter_shape(d: &Delay, rate: f32, chosen: Option<usize>, [w, h]: [f32; 2]) -
     sh = sh.stroke(line(daw_dsp::echo_response(d, rate, &freqs)), 2.0, TEXT());
     for (i, f) in d.filters.iter().enumerate().filter(|(_, f)| f.used) {
         let p = filter_dot(f, [w, h]);
-        let c = if f.on { fxkit::band_color(i) } else { fg(0.3) };
+        let c = if f.on { fx_kit::band_color(i) } else { fg(0.3) };
         sh = circle(sh, p, 6.0, c);
         if chosen == Some(i) {
             sh = ring(sh, p, 9.5, 2.0, TEXT().alpha(0.9));
@@ -316,7 +316,7 @@ fn filter_drag(s: &mut State, dr: &mut Drag, tx: &mut Tx, owner: Option<TrackId>
     match dr.phase {
         Phase::Down if crate::kit::double(dr.clicks) => {
             s.delay_grab = None;
-            let freq = fxkit::x_freq(dr.x, dr.w);
+            let freq = fx_kit::x_freq(dr.x, dr.w);
             let shape = if freq < 300.0 {
                 EchoShape::HighPass
             } else if freq > 3000.0 {
@@ -347,7 +347,7 @@ fn filter_drag(s: &mut State, dr: &mut Drag, tx: &mut Tx, owner: Option<TrackId>
             change::<Delay>(s, owner, slot, "Delay filter", Gesture::Update, |d| {
                 *d = start;
                 let f = &mut d.filters[i];
-                f.freq = fxkit::x_freq(x, dr.w).clamp(20.0, 20_000.0);
+                f.freq = fx_kit::x_freq(x, dr.w).clamp(20.0, 20_000.0);
                 if f.shape.has_gain() {
                     f.gain_db = v;
                 } else if f.shape != EchoShape::Notch {
@@ -501,7 +501,7 @@ fn set_taps(s: &mut State, owner: Option<TrackId>, slot: usize, how: &str) {
 fn time_card(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin, d: &Delay) -> El {
     let sync = toggle(&format!("delay-sync-{slot}"), "Sync", d.sync, CYAN(), "Follow the tempo", move |s: &mut State| change::<Delay>(s, owner, slot, "Delay sync", Gesture::Step, |d| d.sync = !d.sync));
     let reading = picker(&format!("delay-reading-{slot}"), &Reading::ALL, Reading::name, d.reading, None, move |s: &mut State, v| change::<Delay>(s, owner, slot, "Delay reading", Gesture::Step, |d| d.reading = v));
-    let tap = fxkit::action(&format!("delay-tap-{slot}"), "Tap", "Press in time to set the delay", 92.0).on_press(move |s: &mut State| tap_tempo(s, owner, slot));
+    let tap = fx_kit::action(&format!("delay-tap-{slot}"), "Tap", "Press in time to set the delay", 92.0).on_press(move |s: &mut State| tap_tempo(s, owner, slot));
     let link = toggle(&format!("delay-link-{slot}"), "Link", d.link, CYAN(), "The right side follows the left by the spread, or keeps its own time", move |s: &mut State| change::<Delay>(s, owner, slot, "Delay link", Gesture::Step, |d| d.link = !d.link));
     let _ = s;
     let dials: &[usize] = match (d.sync, d.link) {
@@ -516,7 +516,7 @@ fn time_card(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin, d: &De
 
 fn delay_bar(owner: Option<TrackId>, slot: usize, d: &Delay) -> El {
     let flip = |key: &str, label: &'static str, on: bool, help: &str, f: fn(&mut Delay)| toggle(&format!("delay-{key}-{slot}"), label, on, TEAL(), help, move |s: &mut State| change::<Delay>(s, owner, slot, label, Gesture::Step, f));
-    fxkit::bar(
+    fx_kit::bar(
         [
             flip("tapdelay", "Tap then delay", d.tap_delay, "The taps play first and feed the delay, which echoes them", |d| d.tap_delay = !d.tap_delay),
             flip("hq", "High quality", d.high_quality, "Read between samples smoothly; off reads them straight for a grainier sound", |d| d.high_quality = !d.high_quality),
@@ -533,7 +533,7 @@ fn feedback_card(owner: Option<TrackId>, slot: usize, b: &Builtin, d: &Delay) ->
         .gap(5.0)
         .child(flip("ping", "Ping pong", d.ping_pong, "Echoes go left and right in turn", |d| d.ping_pong = !d.ping_pong))
         .child(flip("start", "Start right", d.start_right, "Ping pong starts on the right", |d| d.start_right = !d.start_right))
-        .child(flip("freeze", "Freeze", d.frozen(), "Hold what's in the loop and take nothing new · drop a modulation source here to move it", |d| d.freeze = if d.frozen() { 0.0 } else { 1.0 }).mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Freeze")));
+        .child(flip("freeze", "Freeze", d.frozen(), "Hold what's in the loop and take nothing new · drop a modulation source here to move it", |d| d.freeze = if d.frozen() { 0.0 } else { 1.0 }).mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Freeze")));
     let right = col()
         .gap(5.0)
         .child(flip("inv-l", "Invert L", d.invert_left, "Flip the left feedback's polarity", |d| d.invert_left = !d.invert_left))
@@ -559,20 +559,20 @@ fn pitch_card(owner: Option<TrackId>, slot: usize, b: &Builtin, d: &Delay) -> El
 }
 
 fn taps_card(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin, d: &Delay) -> El {
-    let act = |how: &'static str, label: &str, help: &str| fxkit::action(&format!("delay-taps-{how}-{slot}"), label, help, 72.0).on_press(move |s: &mut State| set_taps(s, owner, slot, how));
+    let act = |how: &'static str, label: &str, help: &str| fx_kit::action(&format!("delay-taps-{how}-{slot}"), label, help, 72.0).on_press(move |s: &mut State| set_taps(s, owner, slot, how));
     let actions = col()
         .gap(5.0)
         .child(row().gap(5.0).child(act("even", "Even", "Space the taps evenly")).child(act("ramp", "Ramp up", "Even taps rising to the echo")).child(act("fall", "Ramp down", "Even taps falling to the echo")))
         .child(row().gap(5.0).child(act("random", "Random", "Scatter the taps")).child(act("centre", "Centre", "Put every tap in the middle")).child(act("clear", "Clear", "Remove every tap")))
-        .child(row().gap(5.0).center_y().child(fxkit::hint("Tap patterns")).child(super::fxchrome::part_button(owner, slot, daw_core::preset::Part::DelayTaps, 0)));
+        .child(row().gap(5.0).center_y().child(fx_kit::hint("Tap patterns")).child(super::fx_chrome::part_button(owner, slot, daw_core::preset::Part::DelayTaps, 0)));
     let chosen = s.delay_tap.filter(|&i| i < TAPS && d.taps[i].used);
     let Some(i) = chosen else {
         let main = toggle(&format!("delay-main-on-{slot}"), "Main echo", d.main_on, CYAN(), "Play the main echo at the delay time, beside the taps", move |s: &mut State| change::<Delay>(s, owner, slot, "Main echo", Gesture::Step, |d| d.main_on = !d.main_on));
-        return group("Taps", [actions, col().gap(5.0).child(main).child(fxkit::hint("Double-click the echoes to add a tap").max_w(150.0))].into_iter().chain(knobs_in(owner, slot, b, [22, 23], CYAN())));
+        return group("Taps", [actions, col().gap(5.0).child(main).child(fx_kit::hint("Double-click the echoes to add a tap").max_w(150.0))].into_iter().chain(knobs_in(owner, slot, b, [22, 23], CYAN())));
     };
     let tap = d.taps[i];
     let on = toggle(&format!("delay-tap-on-{slot}"), "On", tap.on, AMBER(), "Turn this tap on or off", move |s: &mut State| change::<Delay>(s, owner, slot, "Tap on", Gesture::Step, |d| d.taps[i].on = !d.taps[i].on));
-    let remove = fxkit::action(&format!("delay-tap-remove-{slot}"), "Remove", "Remove this tap", 92.0).on_press(move |s: &mut State| {
+    let remove = fx_kit::action(&format!("delay-tap-remove-{slot}"), "Remove", "Remove this tap", 92.0).on_press(move |s: &mut State| {
         change::<Delay>(s, owner, slot, "Delete tap", Gesture::Step, |d| d.taps[i] = Default::default());
         s.delay_tap = None;
     });
@@ -583,10 +583,10 @@ fn filter_card(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin, d: &
     let routing = picker(&format!("delay-routing-{slot}"), &Routing::ALL, Routing::name, d.routing, None, move |s: &mut State, v| change::<Delay>(s, owner, slot, "Filter routing", Gesture::Step, |d| d.routing = v));
     let chosen = s.delay_filter.filter(|&i| i < DELAY_FILTERS && d.filters[i].used);
     let Some(i) = chosen else {
-        return group("Filters", [routing, fxkit::hint("Double-click the filters to add one").max_w(180.0)]);
+        return group("Filters", [routing, fx_kit::hint("Double-click the filters to add one").max_w(180.0)]);
     };
     let f = d.filters[i];
-    let c = fxkit::band_color(i);
+    let c = fx_kit::band_color(i);
     let shape = picker(&format!("delay-shape-{slot}"), &EchoShape::ALL, EchoShape::name, f.shape, Some(c), move |s: &mut State, v| change::<Delay>(s, owner, slot, "Filter shape", Gesture::Step, |d| d.filters[i].shape = v));
     let mut pick = col().gap(5.0).child(shape);
     if f.shape.styled() {
@@ -597,7 +597,7 @@ fn filter_card(s: &State, owner: Option<TrackId>, slot: usize, b: &Builtin, d: &
     }
     let pick = pick.child(routing);
     let on = toggle(&format!("delay-filter-on-{slot}"), "On", f.on, c, "Turn this filter on or off", move |s: &mut State| change::<Delay>(s, owner, slot, "Filter on", Gesture::Step, |d| d.filters[i].on = !d.filters[i].on));
-    let remove = fxkit::action(&format!("delay-filter-remove-{slot}"), "Remove", "Remove this filter", 92.0).on_press(move |s: &mut State| {
+    let remove = fx_kit::action(&format!("delay-filter-remove-{slot}"), "Remove", "Remove this filter", 92.0).on_press(move |s: &mut State| {
         change::<Delay>(s, owner, slot, "Delete filter", Gesture::Step, |d| d.filters[i] = Default::default());
         s.delay_filter = None;
     });
@@ -640,9 +640,9 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &Delay) -> El {
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .on_drag(move |s: &mut State, dr: &mut Drag, tx: &mut Tx| echo_drag(s, dr, tx, owner, slot))
-        .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Time"));
+        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Time"));
     let rate = super::eq::RATE;
-    let filters = fxkit::display(s, "delay-filters", [fw, h], DB, 12.0, vec![canvas(filter_shape(d, rate, chosen_filter, [fw, h]).view_box(fw, h)).absolute(0.0, 0.0).size(fw, h)])
+    let filters = fx_kit::display(s, "delay-filters", [fw, h], DB, 12.0, vec![canvas(filter_shape(d, rate, chosen_filter, [fw, h]).view_box(fw, h)).absolute(0.0, 0.0).size(fw, h)])
         .w(fw)
         .help(FILTER_HINT)
         .focusable(true)

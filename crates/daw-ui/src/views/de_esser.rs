@@ -2,8 +2,8 @@
 //! and its gain change as it happens. Drag the band to move it and set the range, or its edges to
 //! resize it; scroll to widen it; hold Alt to hear what it takes out.
 
-use super::fxkit::{self, CHANGE_DB, Part, bar, change, change_bars, change_y, controls, display, editor, freq_x, grab, knob_group, listen, listening, picker, read, region_drag, region_hit, region_shape, second, toggle, unlisten};
-use super::fxkit::ModDrops;
+use super::fx_kit::{self, CHANGE_DB, Part, bar, change, change_bars, change_y, controls, display, editor, freq_x, grab, knob_group, listen, listening, picker, read, region_drag, region_hit, region_shape, second, toggle, unlisten};
+use super::fx_kit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -69,7 +69,7 @@ fn wheel(s: &mut State, e: &WheelEvent, owner: Option<TrackId>, slot: usize) -> 
         change::<DeEsser>(s, owner, slot, "Range", Gesture::Step, |d| d.range_db = (d.range_db + e.dy * k).clamp(0.0, 24.0));
     } else {
         change::<DeEsser>(s, owner, slot, "De-esser band", Gesture::Step, |d| {
-            let (lo, hi) = fxkit::widen(d.low_hz, d.high_hz, e.dy, e.mods.shift);
+            let (lo, hi) = fx_kit::widen(d.low_hz, d.high_hz, e.dy, e.mods.shift);
             d.low_hz = lo.clamp(1000.0, 20_000.0);
             d.high_hz = hi.clamp(1000.0, 30_000.0).max(d.low_hz * 1.05);
         });
@@ -85,7 +85,7 @@ fn key(s: &mut State, k: &KeyEvent, owner: Option<TrackId>, slot: usize) -> bool
         Key::Left | Key::Right => {
             let steps = if k.key == Key::Left { -1.0 } else { 1.0 };
             change::<DeEsser>(s, owner, slot, "De-esser band", Gesture::Step, |d| {
-                let (lo, hi) = fxkit::slide(d.low_hz, d.high_hz, steps, fine);
+                let (lo, hi) = fx_kit::slide(d.low_hz, d.high_hz, steps, fine);
                 if lo >= 1000.0 && hi <= 30_000.0 {
                     (d.low_hz, d.high_hz) = (lo, hi);
                 }
@@ -106,7 +106,7 @@ const GAP: f32 = 8.0;
 
 pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let [full, _] = s.lives.fx_size.get();
-    let h = fxkit::display_h(s);
+    let h = fx_kit::display_h(s);
     let hw = (h * 1.6).floor().min(full * 0.4);
     let w = (full - hw - GAP).max(120.0);
     let (lo, hi) = (freq_x(d.low_hz, w), freq_x(d.high_hz, w));
@@ -116,7 +116,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
     let shown = display(s, "deess-band", [w, h], CHANGE_DB, 6.0, layers)
         .w(w)
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
-        .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Threshold"))
+        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Threshold"))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
@@ -133,7 +133,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, d: &DeEsser) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::fxkit::H;
+    use crate::views::fx_kit::H;
 
     #[test]
     fn dragging_the_band_moves_it_and_sets_its_range() {

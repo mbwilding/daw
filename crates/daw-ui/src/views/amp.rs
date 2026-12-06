@@ -2,7 +2,7 @@
 //! up and down to drive it. The cab shows its response with the mic over it: drag the mic
 //! across the speaker and back from it.
 
-use super::fxkit::{self, ModDrops, bar, change, controls, editor, grab, knob_group, picker, read, toggle, well};
+use super::fx_kit::{self, ModDrops, bar, change, controls, editor, grab, knob_group, picker, read, toggle, well};
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -128,7 +128,7 @@ impl State {
 
 /// A menu of files built into the app, showing `label`, ticking `chosen` and playing the one picked.
 fn built_ins(key: &str, label: &'static str, chosen: Option<&'static str>, color: rune_ui::Color, names: fn() -> Vec<&'static str>, play: impl Fn(&mut State, &str) -> Result<(), String> + 'static) -> El {
-    fxkit::dropdown(key, label, Some(color), move |_| rune_ui::PopupMenu::picker(names().into_iter().map(|n| (n.to_string(), n.to_string())), chosen.unwrap_or("")), move |s: &mut State, name| {
+    fx_kit::dropdown(key, label, Some(color), move |_| rune_ui::PopupMenu::picker(names().into_iter().map(|n| (n.to_string(), n.to_string())), chosen.unwrap_or("")), move |s: &mut State, name| {
         if let Err(e) = play(s, name) {
             s.notice = Some(e);
         }
@@ -171,7 +171,7 @@ const AMP_HINT: &str = "Drag up and down to drive the capture · load any NAM mo
 
 pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     let [w, _] = s.lives.fx_size.get();
-    let h = fxkit::display_h(s);
+    let h = fx_kit::display_h(s);
     let path = s.chain(owner).get(slot).and_then(|f| f.model.clone());
     let info = path.as_deref().map(about);
     let shape = memo("amp-curve", (w as i32, h as i32, a.depth_db.to_bits(), a.bass_db.to_bits(), a.mid_db.to_bits(), a.treble_db.to_bits(), a.presence_db.to_bits()), || canvas(curve(|f| daw_dsp::amp_tone(a, f), [w, h], 15.0, AMBER())).absolute(0.0, 0.0).size(w, h));
@@ -206,8 +206,8 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
         (Some(p), None) => vec![(file_name(p), TEXT_2())],
     };
     let face = col().absolute(16.0, 14.0).gap(3.0).children(lines.into_iter().enumerate().map(|(k, (t, c))| text(t).font(if k == 0 { NAME } else { SMALL }).color(c)));
-    let drive_tag = fxkit::tag(format!("Drive {:+.0} dB", a.input_db), AMBER_TEXT(), w - 120.0, 8.0);
-    let library = super::modellib::view(s, owner, slot, h);
+    let drive_tag = fx_kit::tag(format!("Drive {:+.0} dB", a.input_db), AMBER_TEXT(), w - 120.0, 8.0);
+    let library = super::model_library::view(s, owner, slot, h);
     let shown = well("fx-display", h)
         .grow(1.0)
         .min_w(0.0)
@@ -217,19 +217,19 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
         .help(AMP_HINT)
         .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::ResizeNs })
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| grab(s, d, tx, owner, slot, "Drive", hit_amp, drive))
-        .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Input"));
+        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Input"));
     let shown = library.unwrap_or(shown);
     let open = s.models.open == Some((owner, slot));
     let browse = toggle(&format!("amp-library-{slot}"), "Library", open, AMBER(), "Browse the captures built in, your own and the NAM files in your folders, by gear, with search", move |s: &mut State| s.toggle_library(owner, slot));
-    let load = fxkit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_model(s, tx, owner, slot));
+    let load = fx_kit::action(&format!("amp-load-{slot}"), "Load capture…", "Choose a NAM model (.nam) to play", 120.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_model(s, tx, owner, slot));
     let norm = toggle(&format!("amp-norm-{slot}"), "Normalise", a.normalise, AMBER(), "Bring the capture to a common loudness, from what its file says it plays at", move |s: &mut State| change::<Amp>(s, owner, slot, "Normalise", Gesture::Step, |a| a.normalise = !a.normalise));
     let b = Builtin::Amp(*a);
     let ok = info.as_ref().and_then(|i| i.as_ref().ok());
     let slim = ok.is_some_and(|i| i.slimmable);
     let mut cards = vec![knob_group("Drive", owner, slot, &b, [0, 7]), knob_group("Tone", owner, slot, &b, [6, 2, 3, 4, 5])];
     if let Some(i) = ok.filter(|i| !i.knobs.is_empty()) {
-        let dials = i.knobs.iter().take(daw_core::fx::AMP_KNOBS).enumerate().map(|(k, knob)| fxkit::shown_dial(owner, slot, &b, KNOB_PARAM + k, TEAL(), fxkit::intern(&knob.name), Some(&|v| knob.text(v))));
-        cards.push(fxkit::group("Capture", dials.collect::<Vec<_>>()));
+        let dials = i.knobs.iter().take(daw_core::fx::AMP_KNOBS).enumerate().map(|(k, knob)| fx_kit::shown_dial(owner, slot, &b, KNOB_PARAM + k, TEAL(), fx_kit::intern(&knob.name), Some(&|v| knob.text(v))));
+        cards.push(fx_kit::group("Capture", dials.collect::<Vec<_>>()));
     }
     if slim {
         cards.push(knob_group("Model", owner, slot, &b, [8]));
@@ -238,13 +238,13 @@ pub fn amp_view(s: &State, owner: Option<TrackId>, slot: usize, a: &Amp) -> El {
     let name = path.is_some().then(|| {
         let key = format!("amp-name-{slot}");
         let anchor = key.clone();
-        fxkit::action(&key, "Name…", "Name the model or its knobs, kept in its file (a copy in your library if it came from elsewhere)", 70.0).on_press_tx(move |s: &mut State, tx: &mut Tx| super::ampmodel::naming_menu(s, owner, slot, &anchor, tx))
+        fx_kit::action(&key, "Name…", "Name the model or its knobs, kept in its file (a copy in your library if it came from elsewhere)", 70.0).on_press_tx(move |s: &mut State, tx: &mut Tx| super::amp_model::naming_menu(s, owner, slot, &anchor, tx))
     });
     let chosen = path.as_deref().and_then(daw_media::models::name);
     let label = chosen.unwrap_or(if path.is_some() { "Your capture" } else { "Built-in captures" });
     let models = built_ins(&format!("amp-model-{slot}"), label, chosen, AMBER(), || daw_media::models::names().collect(), move |s, name| s.set_amp_model(owner, slot, &daw_media::models::key(name))).help("Play one of the captures built into the app");
-    let capture = fxkit::action(&format!("amp-gear-{slot}"), "Capture gear…", "Capture real gear patched between an output and an input of the audio device, to play here", 120.0).on_press(move |s: &mut State| s.setup_gear_capture(owner, slot));
-    let left = [models, browse, load, norm].into_iter().chain(name).chain(super::ampmodel::naming(s, owner, slot)).chain([capture]);
+    let capture = fx_kit::action(&format!("amp-gear-{slot}"), "Capture gear…", "Capture real gear patched between an output and an input of the audio device, to play here", 120.0).on_press(move |s: &mut State| s.setup_gear_capture(owner, slot));
+    let left = [models, browse, load, norm].into_iter().chain(name).chain(super::amp_model::naming(s, owner, slot)).chain([capture]);
     editor(s, owner, slot, shown, bar(left, []), controls(cards))
 }
 
@@ -286,7 +286,7 @@ const CAB_HINT: &str = "Drag the mic from the dust cap to the cone's edge, and d
 
 pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
     let [w, _] = s.lives.fx_size.get();
-    let h = fxkit::display_h(s);
+    let h = fx_kit::display_h(s);
     let file = s.chain(owner).get(slot).and_then(|f| f.impulse.clone());
     let made = file.is_none();
     let side = h;
@@ -302,7 +302,7 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
             .absolute(0.0, 0.0)
             .size(side, side)
             .child(face)
-            .child(fxkit::tag(format!("{:.0} cm · {:.0}°", c.distance, c.angle), TEAL(), 6.0, side - 22.0))
+            .child(fx_kit::tag(format!("{:.0} cm · {:.0}°", c.distance, c.angle), TEAL(), 6.0, side - 22.0))
             .help(CAB_HINT)
             .cursor(if s.fx_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
@@ -320,17 +320,17 @@ pub fn cab_view(s: &State, owner: Option<TrackId>, slot: usize, c: &Cab) -> El {
         .min_w(0.0)
         .children(shape)
         .children(face)
-        .child(fxkit::tag(caption, TEXT_2(), if made { side + 6.0 } else { 6.0 }, 5.0))
-        .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Position"));
+        .child(fx_kit::tag(caption, TEXT_2(), if made { side + 6.0 } else { 6.0 }, 5.0))
+        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Position"));
     let speaker = picker(&format!("cab-speaker-{slot}"), &Speaker::ALL, Speaker::name, c.speaker, Some(TEAL()), move |s: &mut State, v| change::<Cab>(s, owner, slot, "Speaker", Gesture::Step, |c| c.speaker = v));
     let mic_pick = picker(&format!("cab-mic-{slot}"), &Mic::ALL, Mic::name, c.mic, None, move |s: &mut State, v| change::<Cab>(s, owner, slot, "Mic", Gesture::Step, |c| c.mic = v));
     let closed = toggle(&format!("cab-closed-{slot}"), "Closed back", c.closed, TEAL(), "A closed back: tighter lows with a thump; open, looser and airier", move |s: &mut State| change::<Cab>(s, owner, slot, "Closed back", Gesture::Step, |c| c.closed = !c.closed));
-    let load = fxkit::action(&format!("cab-load-{slot}"), "Load IR…", "Play an impulse response file in place of the cab made here", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_ir(s, tx, owner, slot));
+    let load = fx_kit::action(&format!("cab-load-{slot}"), "Load IR…", "Play an impulse response file in place of the cab made here", 96.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_ir(s, tx, owner, slot));
     let ir = file.as_deref().and_then(daw_media::impulses::name);
     let label = ir.unwrap_or(if file.is_some() { "Your IR" } else { "Built-in IRs" });
     let irs = built_ins(&format!("cab-ir-{slot}"), label, ir, TEAL(), || daw_media::impulses::names().collect(), move |s, name| s.set_cab_impulse(owner, slot, Some(&daw_media::impulses::key(name)))).help("Play one of the impulse responses built into the app");
     let built_in = (!made).then(|| {
-        fxkit::action(&format!("cab-made-{slot}"), "Make it here", "Drop the file and make the cab from its speaker, back and mic", 110.0).on_press(move |s: &mut State| {
+        fx_kit::action(&format!("cab-made-{slot}"), "Make it here", "Drop the file and make the cab from its speaker, back and mic", 110.0).on_press(move |s: &mut State| {
             if let Err(e) = s.set_cab_impulse(owner, slot, None) {
                 s.notice = Some(e);
             }

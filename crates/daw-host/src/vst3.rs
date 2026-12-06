@@ -459,7 +459,7 @@ impl Default for Frame {
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        crate::runloop::remove_owner(self.owner);
+        crate::run_loop::remove_owner(self.owner);
     }
 }
 
@@ -485,7 +485,7 @@ impl Frame {
         w.retain(|&(h, id)| {
             let gone = h == handler;
             if gone {
-                found |= crate::runloop::remove(id);
+                found |= crate::run_loop::remove(id);
             }
             !gone
         });
@@ -498,7 +498,7 @@ impl Linux::IRunLoopTrait for Frame {
     unsafe fn registerEventHandler(&self, handler: *mut Linux::IEventHandler, fd: Linux::FileDescriptor) -> tresult {
         use Linux::IEventHandlerTrait;
         let Some(h) = (unsafe { ComRef::from_raw(handler) }).map(|r| r.to_com_ptr()) else { return kInvalidArgument };
-        let id = crate::runloop::fd(self.owner, fd, crate::runloop::READ, move |_| unsafe { h.onFDIsSet(fd) });
+        let id = crate::run_loop::fd(self.owner, fd, crate::run_loop::READ, move |_| unsafe { h.onFDIsSet(fd) });
         self.watch(handler as usize, id);
         kResultOk
     }
@@ -510,7 +510,7 @@ impl Linux::IRunLoopTrait for Frame {
     unsafe fn registerTimer(&self, handler: *mut Linux::ITimerHandler, milliseconds: Linux::TimerInterval) -> tresult {
         use Linux::ITimerHandlerTrait;
         let Some(h) = (unsafe { ComRef::from_raw(handler) }).map(|r| r.to_com_ptr()) else { return kInvalidArgument };
-        let id = crate::runloop::timer(self.owner, milliseconds, move || unsafe { h.onTimer() });
+        let id = crate::run_loop::timer(self.owner, milliseconds, move || unsafe { h.onTimer() });
         self.watch(handler as usize, id);
         kResultOk
     }
@@ -685,7 +685,7 @@ impl crate::Driver for Driver {
 
     /// The pitch names of the root unit's program list (or the first list) for the program
     /// its program change parameter has chosen.
-    fn note_names(&mut self) -> Vec<daw_core::notenames::NoteName> {
+    fn note_names(&mut self) -> Vec<daw_core::note_names::NoteName> {
         let Some(c) = self.controller() else { return Vec::new() };
         let Some(units) = c.cast::<IUnitInfo>() else { return Vec::new() };
         let root = (0..unsafe { units.getUnitCount() }).find_map(|i| {
@@ -710,7 +710,7 @@ impl crate::Driver for Driver {
         (0..128u8)
             .filter_map(|pitch| {
                 let mut name: String128 = [0; 128];
-                ok(unsafe { units.getProgramPitchName(list, program, pitch as i16, &mut name) }).then(|| from_wide(&name)).filter(|n| !n.is_empty()).map(|n| daw_core::notenames::NoteName::note(None, pitch, n))
+                ok(unsafe { units.getProgramPitchName(list, program, pitch as i16, &mut name) }).then(|| from_wide(&name)).filter(|n| !n.is_empty()).map(|n| daw_core::note_names::NoteName::note(None, pitch, n))
             })
             .collect()
     }

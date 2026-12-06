@@ -2,7 +2,7 @@
 //! with the file's tempo map and markers.
 
 use crate::curve::{Point, Shape};
-use crate::miditext::{TextEvent, TextKind};
+use crate::midi_text::{TextEvent, TextKind};
 use crate::{Cc, Note, Tempo};
 use midly::{MetaMessage, MidiMessage, Timing, TrackEventKind};
 use std::collections::{BTreeMap, VecDeque};
@@ -23,7 +23,7 @@ pub struct Part {
     pub notes: Vec<Note>,
     pub cc: Vec<Cc>,
     pub text: Vec<TextEvent>,
-    pub names: Vec<crate::notenames::NoteName>,
+    pub names: Vec<crate::note_names::NoteName>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +69,7 @@ pub fn read(bytes: &[u8], stem: &str) -> Result<Smf, String> {
                 TrackEventKind::Meta(MetaMessage::Tempo(us)) if us.as_int() > 0 => tempos.push((tick, 60e6 / us.as_int() as f64)),
                 TrackEventKind::Meta(MetaMessage::TimeSignature(num, pow, ..)) if num > 0 && pow < 8 => sigs.push((tick, num as u32, 1 << pow)),
                 TrackEventKind::Meta(MetaMessage::Marker(m)) => track_markers.push((beat(tick), String::from_utf8_lossy(m).trim().to_string())),
-                TrackEventKind::Meta(MetaMessage::Text(t)) if crate::notenames::from_event(&String::from_utf8_lossy(t)).is_some() => names.extend(crate::notenames::from_event(&String::from_utf8_lossy(t))),
+                TrackEventKind::Meta(MetaMessage::Text(t)) if crate::note_names::from_event(&String::from_utf8_lossy(t)).is_some() => names.extend(crate::note_names::from_event(&String::from_utf8_lossy(t))),
                 TrackEventKind::Meta(m) => {
                     let (kind, bytes) = match m {
                         MetaMessage::Text(t) => (TextKind::Text, t),
@@ -115,8 +115,8 @@ pub fn read(bytes: &[u8], stem: &str) -> Result<Smf, String> {
         match parts.get_mut(first) {
             Some(p) => {
                 text.extend(track_markers.into_iter().map(|(b, m)| TextEvent::new(b, TextKind::Marker, m)));
-                crate::miditext::sort(&mut text);
-                crate::notenames::tidy(&mut names);
+                crate::midi_text::sort(&mut text);
+                crate::note_names::tidy(&mut names);
                 (p.text, p.names) = (text, names);
             }
             None => markers.extend(track_markers),
@@ -470,7 +470,7 @@ mod tests {
         p.tempo = Tempo::new(120.0, 3, 4);
         let mut t = p.new_track();
         t.name = "Lead".into();
-        t.note_names = vec![crate::notenames::NoteName::note(None, 60, "Middle"), crate::notenames::NoteName::cc(Some(1), 74, "Cutoff")];
+        t.note_names = vec![crate::note_names::NoteName::note(None, 60, "Middle"), crate::note_names::NoteName::cc(Some(1), 74, "Cutoff")];
         let notes = vec![Note { start: 0.0, length: 1.0, pitch: 60, velocity: 100, id: 0, muted: false, channel: 1 }, Note { start: 1.0, length: 1.0, pitch: 62, velocity: 90, id: 0, muted: false, channel: 1 }];
         let mut item = crate::Item::midi(0.0, 2.0, notes);
         if let Some(crate::Source::Midi { text, cc, .. }) = item.takes.first_mut().map(|t| &mut t.source) {

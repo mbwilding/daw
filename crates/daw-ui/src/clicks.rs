@@ -7,7 +7,7 @@ use crate::app::State;
 use crate::kit::{self, Gesture};
 use crate::media::ItemRef;
 use crate::theme::*;
-use crate::views::itemprops::{number, param};
+use crate::views::item_props::{number, param};
 use daw_core::click::{ClickFollow, ClickShape, ClickSource, ClickSpeed};
 use daw_core::fx::Unit;
 use daw_core::ripple::Gap;

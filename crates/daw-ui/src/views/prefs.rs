@@ -119,7 +119,7 @@ fn general(s: &State) -> Vec<Row> {
     let keep = PopupMenu::picker(RECENT_KEEP.map(|n| (format!("recent-max-{n}"), if n == 0 { "None".to_string() } else { n.to_string() })), &format!("recent-max-{}", s.settings.recent_max()));
     vec![
         Row::Group("Files"),
-        toggle("file-type", "Open .daw files with this app", !s.settings.leave_daw_files && crate::filetype::registered()),
+        toggle("file-type", "Open .daw files with this app", !s.settings.leave_daw_files && crate::file_type::registered()),
         choice("Recent projects to keep", keep),
         Row::Group("Keys and actions"),
         button("actions", "Action list and keys…"),
@@ -233,7 +233,7 @@ fn plugins(s: &State) -> Vec<Row> {
         button("plugin-pictures", if s.picture_run.is_some() { "Taking plug-in pictures…" } else { "Take plug-in pictures" }).enabled(s.picture_run.is_none()),
         Row::Group("Effect editors"),
     ];
-    rows.extend(super::modflow::Pref::ALL.into_iter().map(|p| toggle(p.id(), p.label(), p.on(s))));
+    rows.extend(super::modulation_flow::Pref::ALL.into_iter().map(|p| toggle(p.id(), p.label(), p.on(s))));
     rows
 }
 

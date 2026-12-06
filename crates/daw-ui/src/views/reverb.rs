@@ -1,9 +1,9 @@
 //! The reverb's editor: the tail's decay time across the spectrum, shaped by the decay EQ, and
 //! the EQ after it, over the live spectrum, with cards for the space, character and dynamics.
 
-use super::fxkit::{FreqView, PIANO_H, piano, snap};
-use super::fxkit::{self, bar, change, circle, controls, display_h, editor, group, knobs_in, picker, read, ring, toggle, under};
-use super::fxkit::ModDrops;
+use super::fx_kit::{FreqView, PIANO_H, piano, snap};
+use super::fx_kit::{self, bar, change, circle, controls, display_h, editor, group, knobs_in, picker, read, ring, toggle, under};
+use super::fx_kit::ModDrops;
 use crate::app::State;
 use crate::kit::Gesture;
 use crate::theme::*;
@@ -97,7 +97,7 @@ fn shape(r: &Reverb, v: FreqView, post: bool, chosen: Option<usize>, [w, h]: [f3
     }
     for (i, p) in dots(r, v, post, [w, h], db) {
         let on = if post { r.post[i].on } else { r.decay[i].on };
-        sh = circle(sh, p, 6.0, if on { fxkit::band_color(i) } else { fg(0.3) });
+        sh = circle(sh, p, 6.0, if on { fx_kit::band_color(i) } else { fg(0.3) });
         if chosen == Some(i) {
             sh = ring(sh, p, 9.5, 2.0, TEXT().alpha(0.9));
         }
@@ -110,7 +110,7 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, owner: Option<TrackId>, slot: 
     let post = s.reverb_post;
     let size = [d.w, d.h];
     let (db, keys) = (range(s), s.reverb_piano);
-    let v = super::fxview::view_at(s, owner, slot);
+    let v = super::fx_view::view_at(s, owner, slot);
     match d.phase {
         Phase::Down if crate::kit::double(d.clicks) => {
             s.reverb_grab = None;
@@ -275,11 +275,11 @@ fn band_card(s: &State, owner: Option<TrackId>, slot: usize, b: &daw_core::fx::B
     let Some(i) = chosen else {
         let auto = post.then(|| toggle(&format!("reverb-auto-{slot}"), "Auto gain", r.auto_gain, TEAL(), "Make up the EQ's change in level", move |s: &mut State| change::<Reverb>(s, owner, slot, "Auto gain", Gesture::Step, |r| r.auto_gain = !r.auto_gain)));
         let hint = if post { "Double-click to add an EQ band" } else { "Double-click to add a decay band · drag up and down for the space" };
-        return group(if post { "EQ" } else { "Decay EQ" }, auto.into_iter().chain([fxkit::hint(hint).max_w(200.0)]));
+        return group(if post { "EQ" } else { "Decay EQ" }, auto.into_iter().chain([fx_kit::hint(hint).max_w(200.0)]));
     };
-    let c = fxkit::band_color(i);
+    let c = fx_kit::band_color(i);
     let on = toggle(&format!("reverb-band-on-{slot}"), "On", if post { r.post[i].on } else { r.decay[i].on }, c, "Turn this band on or off", move |s: &mut State| toggle_band(s, owner, slot, i));
-    let drop = fxkit::action(&format!("reverb-band-remove-{slot}"), "Remove", "Remove this band", 92.0).on_press(move |s: &mut State| remove(s, owner, slot, i));
+    let drop = fx_kit::action(&format!("reverb-band-remove-{slot}"), "Remove", "Remove this band", 92.0).on_press(move |s: &mut State| remove(s, owner, slot, i));
     if !post {
         let band = r.decay[i];
         let pick = picker(&format!("reverb-decay-shape-{slot}"), &DecayShape::ALL, DecayShape::name, band.shape, Some(c), move |s: &mut State, v| change::<Reverb>(s, owner, slot, "Band shape", Gesture::Step, |r| r.decay[i].shape = v));
@@ -336,7 +336,7 @@ fn freeze_drag(s: &mut State, phase: Phase, cancelled: bool, owner: Option<Track
         Phase::Down => {
             s.reverb_freeze_held = Some((Instant::now(), false));
             if read::<Reverb>(s, owner, slot).is_some_and(|r| !r.freeze) {
-                fxkit::listen(s, owner, slot, |b| {
+                fx_kit::listen(s, owner, slot, |b| {
                     if let daw_core::Builtin::Reverb(r) = b {
                         r.freeze = true;
                     }
@@ -345,7 +345,7 @@ fn freeze_drag(s: &mut State, phase: Phase, cancelled: bool, owner: Option<Track
         }
         Phase::Move => {}
         Phase::Up => {
-            fxkit::unlisten(s);
+            fx_kit::unlisten(s);
             let long = s.reverb_freeze_held.is_some_and(|(at, _)| at.elapsed().as_secs_f32() >= HOLD_SECS);
             s.reverb_freeze_held = (!cancelled).then(|| (Instant::now(), long));
         }
@@ -384,7 +384,7 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         caption.push_str(" · frozen");
     }
     let db = range(s);
-    let v = super::fxview::view_at(s, owner, slot);
+    let v = super::fx_view::view_at(s, owner, slot);
     let mut layers = vec![canvas(shape(r, v, post, chosen, [w, h], db, s.reverb_piano).view_box(w, h)).absolute(0.0, 0.0).size(w, h)];
     if !post {
         let mut last = f32::INFINITY;
@@ -396,25 +396,25 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
             }
         }
     }
-    layers.push(fxkit::tag(caption, TEXT_2(), 6.0, 5.0));
+    layers.push(fx_kit::tag(caption, TEXT_2(), 6.0, 5.0));
     layers.push(output_meter(s, [w, h]));
-    layers.push(fxkit::zoom_strip(owner, slot, [w, h - fxkit::ZOOM_H - if s.reverb_piano { PIANO_H } else { 0.0 }]));
-    let shown = fxkit::display_in(s, "fx-display", [w, h], v, db, if post { db / 3.0 } else { f32::INFINITY }, layers)
+    layers.push(fx_kit::zoom_strip(owner, slot, [w, h - fx_kit::ZOOM_H - if s.reverb_piano { PIANO_H } else { 0.0 }]));
+    let shown = fx_kit::display_in(s, "fx-display", [w, h], v, db, if post { db / 3.0 } else { f32::INFINITY }, layers)
         .help(if post { POST_HINT } else { HINT })
         .cursor(if s.reverb_grab.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .focusable(true)
         .on_key(move |s: &mut State, k: &KeyEvent, _: &mut Tx| key(s, k, owner, slot))
         .on_wheel(move |s: &mut State, e: WheelEvent, _| wheel(s, &e, owner, slot))
         .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| drag(s, d, tx, owner, slot))
-        .mod_drops(owner, slot, |b, _, _| fxkit::param_named(b, "Space"))
+        .mod_drops(owner, slot, |b, _, _| fx_kit::param_named(b, "Space"))
         .on_secondary_press_local(move |s: &mut State, p: PointerEvent, tx: &mut Tx| {
             let Some(r) = read::<Reverb>(s, owner, slot) else { return };
-            if let Some(i) = hit(&r, super::fxview::view_at(s, owner, slot), s.reverb_post, [p.x, p.y], [p.w, p.h], range(s)) {
+            if let Some(i) = hit(&r, super::fx_view::view_at(s, owner, slot), s.reverb_post, [p.x, p.y], [p.w, p.h], range(s)) {
                 s.reverb_band = Some(i);
                 menu(s, tx, p.window(), owner, slot, i);
             }
         });
-    let layer = fxkit::toggle(&format!("reverb-layer-{slot}"), "Post EQ", post, TEAL(), "Edit the EQ after the reverb instead of the decay EQ", |s: &mut State| {
+    let layer = fx_kit::toggle(&format!("reverb-layer-{slot}"), "Post EQ", post, TEAL(), "Edit the EQ after the reverb instead of the decay EQ", |s: &mut State| {
         s.reverb_post = !s.reverb_post;
         s.reverb_band = None;
     });
@@ -442,9 +442,9 @@ pub fn view(s: &State, owner: Option<TrackId>, slot: usize, r: &Reverb) -> El {
         band_card(s, owner, slot, &b, r),
         group("Output", knobs_in(owner, slot, &b, [12, 13, 14], TEAL())),
     ]));
-    let matching = fxkit::action(&format!("reverb-match-{slot}"), "Match IR…", "Set the reverb to sound like an impulse response file", 104.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_impulse(s, tx, owner, slot));
-    let keys = fxkit::toggle(&format!("reverb-piano-{slot}"), "Piano", s.reverb_piano, TEAL(), "Show a keyboard along the display, and move bands from note to note", |s: &mut State| s.reverb_piano = !s.reverb_piano);
-    let ranges = post.then(|| fxkit::choices(&format!("reverb-range-{slot}"), &["±30 dB", "±18 dB", "±9 dB"], s.reverb_range.min(RANGES.len() - 1), None, |s: &mut State, k| s.reverb_range = k));
+    let matching = fx_kit::action(&format!("reverb-match-{slot}"), "Match IR…", "Set the reverb to sound like an impulse response file", 104.0).on_press_tx(move |s: &mut State, tx: &mut Tx| pick_impulse(s, tx, owner, slot));
+    let keys = fx_kit::toggle(&format!("reverb-piano-{slot}"), "Piano", s.reverb_piano, TEAL(), "Show a keyboard along the display, and move bands from note to note", |s: &mut State| s.reverb_piano = !s.reverb_piano);
+    let ranges = post.then(|| fx_kit::choices(&format!("reverb-range-{slot}"), &["±30 dB", "±18 dB", "±9 dB"], s.reverb_range.min(RANGES.len() - 1), None, |s: &mut State, k| s.reverb_range = k));
     editor(s, owner, slot, shown, bar([layer, keys].into_iter().chain(ranges), [matching]), cards)
 }
 

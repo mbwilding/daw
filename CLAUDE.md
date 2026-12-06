@@ -15,6 +15,7 @@
   - pick the data structure for how it's used: `VecDeque` for queues and rolling windows, `rtrb` ring buffers or channels between threads, a map, set or kept index for lookups by key, fixed arrays or boxed slices for sizes known up front, `partition_point` on sorted data instead of scanning;
   - don't allocate or clone where a borrow, slice, `&str`, `Cow`, `mem::take`/`mem::replace` or a reused buffer does. Take `&T`/`&[T]`/`&str` when a function only reads, and return an iterator when the caller only walks it;
   - never allocate, lock or format on the audio thread (`assert_no_alloc` guards it); view builders run on every rebuild, so keep cloning and lookups in loops out of them;
+  - name modules and their files in snake_case with whole words (`midi_learn.rs`, `item_selection.rs`), never run together (`midilearn.rs`);
   - before writing something, look for the function or `kit` component that already does it. When the same shape appears a second time, make it one function or component and use it in both places.
 - Host CLAP, VST3, AU and VST2 plugins.
 - **Collaborate.** Others can join a session over the network (no server: the host is the authority, guests send it `Edit`s). Every feature must work while collaborating:

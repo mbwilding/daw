@@ -1,7 +1,7 @@
 //! The limiter's controls, and its loudness and output meters.
 
 use super::dynamics::key_bar;
-use super::fxkit::{action, bar, change, controls, dial, grab, group, knob_group, knobs, picker, toggle};
+use super::fx_kit::{action, bar, change, controls, dial, grab, group, knob_group, knobs, picker, toggle};
 use crate::app::State;
 use crate::kit::{Axis, Gesture, Level, stat};
 use crate::lives::{FxMeters, LABEL_W};
@@ -186,7 +186,7 @@ pub fn editor_controls(s: &State, b: &Builtin, l: &Limiter, owner: Option<TrackI
         "Output",
         [output_meter(s, l), col().gap(6.0).w(200.0).child(dither).children((l.dither != Dither::Off).then_some(shaping)).child(target)]
             .into_iter()
-            .chain(if l.target == LoudnessTarget::Custom { super::fxkit::knobs(owner, slot, b, [7]) } else { Vec::new() }),
+            .chain(if l.target == LoudnessTarget::Custom { super::fx_kit::knobs(owner, slot, b, [7]) } else { Vec::new() }),
     );
     let top = bar([style, oversampling, true_peak, dc, unity, audition, display], key_bar(s, owner, slot));
     let level = group("Level", std::iter::once(gain_dial(owner, slot, b)).chain(knobs(owner, slot, b, [1])));

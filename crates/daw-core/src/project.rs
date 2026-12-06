@@ -129,7 +129,7 @@ pub struct FxSlot {
     /// Its parameters moved by LFOs, the track's level and other parameters, as REAPER's
     /// parameter modulation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mods: Vec<crate::parammod::ParamMod>,
+    pub mods: Vec<crate::param_mod::ParamMod>,
     /// When it plays at the output, the channels of its own feeding each of the output's. With
     /// none each feeds its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -610,7 +610,7 @@ pub enum Source {
         expression: Vec<crate::NoteExpression>,
         /// Lyrics, markers, cue points and other text events, in time order.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        text: Vec<crate::miditext::TextEvent>,
+        text: Vec<crate::midi_text::TextEvent>,
         /// Its own tempo and time signature when it ignores the project's, as REAPER's "ignore
         /// project tempo": its beats then pass at this tempo wherever it's placed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1185,14 +1185,14 @@ impl Item {
     }
 
     /// The active take's text events: lyrics, markers and the rest.
-    pub fn text(&self) -> &[crate::miditext::TextEvent] {
+    pub fn text(&self) -> &[crate::midi_text::TextEvent] {
         match self.take().map(|t| &t.source) {
             Some(Source::Midi { text, .. }) => text,
             _ => &[],
         }
     }
 
-    pub fn text_mut(&mut self) -> Option<&mut Vec<crate::miditext::TextEvent>> {
+    pub fn text_mut(&mut self) -> Option<&mut Vec<crate::midi_text::TextEvent>> {
         match &mut self.takes.get_mut(self.active_take)?.source {
             Source::Midi { text, .. } => Some(text),
             _ => None,
@@ -1359,8 +1359,8 @@ impl Item {
     }
 
     /// Its text events as they sound, every pass of a looped source.
-    pub fn played_text<T: crate::Timing>(&self, tempo: &T) -> Cow<'_, [crate::miditext::TextEvent]> {
-        self.passes_of(tempo, self.text(), |e| e.beat, |e, shift, _| crate::miditext::TextEvent { beat: e.beat + shift, ..e.clone() })
+    pub fn played_text<T: crate::Timing>(&self, tempo: &T) -> Cow<'_, [crate::midi_text::TextEvent]> {
+        self.passes_of(tempo, self.text(), |e| e.beat, |e, shift, _| crate::midi_text::TextEvent { beat: e.beat + shift, ..e.clone() })
     }
 
     /// Where on the timeline each repeat of its looped source starts inside it, where REAPER
@@ -1754,7 +1754,7 @@ pub struct Track {
     pub spacer: Option<f32>,
     /// Names for its MIDI notes, shown on the piano roll's keys, as REAPER's note names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub note_names: Vec<crate::notenames::NoteName>,
+    pub note_names: Vec<crate::note_names::NoteName>,
     /// The MIDI editor's rows in its custom note row view, bottom up, as REAPER's
     /// `CUSTOM_NOTE_ORDER`. Empty, the view shows every row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2265,7 +2265,7 @@ pub struct Project {
     pub next_id: u64,
     /// This machine's MIDI controllers mapped to effect and instrument parameters.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub midi_maps: Vec<crate::midimap::MidiMap>,
+    pub midi_maps: Vec<crate::midi_map::MidiMap>,
     /// Track groups, in the order they're listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<crate::group::Group>,

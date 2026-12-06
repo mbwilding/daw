@@ -159,7 +159,7 @@ const BUILD: daw_ui::about::Build = daw_ui::about::Build {
 fn main() -> ExitCode {
     daw_ui::about::set_build(BUILD);
     set_icon();
-    daw_ui::filetype::set_icon_png(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")));
+    daw_ui::file_type::set_icon_png(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")));
     daw_ui::console::init();
     daw_ui::crash::install();
     let mut argv: Vec<String> = std::env::args().collect();
@@ -192,7 +192,7 @@ fn main() -> ExitCode {
         Some(Command::PluginHost) => ExitCode::from(daw_engine::daw_host::sandbox::serve().clamp(0, 255) as u8),
         None => {
             if rune.is_empty() {
-                daw_ui::filetype::auto();
+                daw_ui::file_type::auto();
             }
             daw_ui::run(daw_ui::Options { project: cli.project, rune });
             ExitCode::SUCCESS

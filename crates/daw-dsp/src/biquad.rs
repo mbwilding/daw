@@ -1,6 +1,6 @@
 //! Biquad filters from the RBJ cookbook, and the EQ built from them.
 
-use crate::eqphase::FirEq;
+use crate::eq_phase::FirEq;
 use crate::spectral::Spectral;
 use daw_core::fx::{Character, DynamicsMode, EQ_BANDS, Eq, EqBand, EqPhase, FilterShape, PanMode, Placement};
 use std::f32::consts::{FRAC_1_SQRT_2, PI};

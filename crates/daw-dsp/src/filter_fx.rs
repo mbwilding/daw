@@ -560,5 +560,5 @@ pub fn filter_fx_response(f: &FilterFx, rate: f32, freqs: &[f32], c: usize) -> V
 }
 
 #[cfg(test)]
-#[path = "filterfx_tests.rs"]
+#[path = "filter_fx_tests.rs"]
 mod tests;

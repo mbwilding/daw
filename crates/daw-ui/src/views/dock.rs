@@ -91,7 +91,7 @@ fn routing(s: &State) -> El {
     let Some(t) = s.selected.and_then(|id| s.project.track(id)) else {
         return empty_state(icon::ROUTE, "No track selected", "Select a track to see where its signal goes.");
     };
-    col().key("routing-scroll").grow(1.0).min_h(0.0).padding(18.0).scroll(rune_ui::ScrollSpec::default()).child(super::trackio::body(s, Some(t.id), "routing"))
+    col().key("routing-scroll").grow(1.0).min_h(0.0).padding(18.0).scroll(rune_ui::ScrollSpec::default()).child(super::track_io::body(s, Some(t.id), "routing"))
 }
 
 /// Pick a track for `id` to send to, leaving out ones that would feed back.

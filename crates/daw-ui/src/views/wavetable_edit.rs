@@ -1,7 +1,7 @@
 //! The wavetable editor: an oscillator's frames drawn, reshaped, reordered, imported and
 //! written by formula, then saved as a table file the oscillator plays.
 
-use super::fxkit::{circle, picker, toggle};
+use super::fx_kit::{circle, picker, toggle};
 use super::instrument::Inst;
 use crate::app::State;
 use crate::kit::{Gesture, on_menu, text_button};
@@ -9,7 +9,7 @@ use crate::theme::*;
 use daw_core::synthesiser::{OscMode, Synthesiser};
 use daw_dsp::synth::formula;
 use daw_dsp::synth::tables::CYCLE;
-use daw_dsp::synth::wtedit::{self, BinDraw, Frame, Import, MAX_FRAMES, Morph, Part, Process, SortBy, SpectrumOp, Tool};
+use daw_dsp::synth::wavetable_edit::{self, BinDraw, Frame, Import, MAX_FRAMES, Morph, Part, Process, SortBy, SpectrumOp, Tool};
 use rune_ui::{Color, Drag, El, Phase, PopupItem, PopupMenu, Shape, Tx, canvas, col, row, text};
 use rune_ui::TextEdit;
 use schemars::JsonSchema;
@@ -112,7 +112,7 @@ impl WtEditor {
     }
 
     fn cell(&self) -> usize {
-        if self.grid == 0 { 1 } else { wtedit::cell(self.grid) }
+        if self.grid == 0 { 1 } else { wavetable_edit::cell(self.grid) }
     }
 
     fn seed(&mut self) -> u64 {
@@ -168,7 +168,7 @@ impl State {
         e.error = None;
         f(e);
         if e.frames.is_empty() {
-            e.frames.push(wtedit::saw());
+            e.frames.push(wavetable_edit::saw());
         }
         e.frames.truncate(MAX_FRAMES);
         e.selected = e.selected.min(e.frames.len() - 1);
@@ -178,7 +178,7 @@ impl State {
     pub fn save_table(&mut self) -> Result<PathBuf, String> {
         let Some(e) = self.wt_editor.as_ref() else { return Err("no table is open".into()) };
         let (at, o) = (e.at, e.osc);
-        let samples = wtedit::export(&e.frames);
+        let samples = wavetable_edit::export(&e.frames);
         let hash = samples.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100_0000_01b3));
         let dir = match self.path.as_ref().and_then(|p| p.parent()) {
             Some(dir) => dir.join("Wavetables"),
@@ -310,8 +310,8 @@ pub fn menu_ids() -> String {
 impl State {
     fn import_frames(&mut self, path: &Path, method: Import, split: Option<&str>) -> Result<(), String> {
         let mono = mono_of(path)?;
-        let method = split.and_then(wtedit::parse_split).map_or(method, Import::Samples);
-        let frames = wtedit::import_audio(&mono, 44_100.0, method).ok_or("No pitch shows in that audio")?;
+        let method = split.and_then(wavetable_edit::parse_split).map_or(method, Import::Samples);
+        let frames = wavetable_edit::import_audio(&mono, 44_100.0, method).ok_or("No pitch shows in that audio")?;
         self.table_edit(|e| {
             e.frames = frames;
             e.selected = 0;
@@ -321,7 +321,7 @@ impl State {
     }
 
     fn import_cycle(&mut self, path: &Path) -> Result<(), String> {
-        let frame = wtedit::single_cycle(&mono_of(path)?);
+        let frame = wavetable_edit::single_cycle(&mono_of(path)?);
         self.table_edit(|e| {
             let at = (e.selected + 1).min(e.frames.len());
             e.frames.insert(at, frame);
@@ -332,7 +332,7 @@ impl State {
 
     fn import_picture(&mut self, path: &Path) -> Result<(), String> {
         let (lum, w, h) = png_luminance(path)?;
-        let frames = wtedit::import_image(&lum, w, h).ok_or("That picture is empty")?;
+        let frames = wavetable_edit::import_image(&lum, w, h).ok_or("That picture is empty")?;
         self.table_edit(|e| {
             e.frames = frames;
             e.selected = 0;
@@ -343,7 +343,7 @@ impl State {
 
     fn export_table(&self, path: &Path) -> Result<(), String> {
         let e = self.wt_editor.as_ref().ok_or("no table is open")?;
-        write_table(path, wtedit::export(&e.frames))
+        write_table(path, wavetable_edit::export(&e.frames))
     }
 
     /// Do `step` to the open table.
@@ -443,7 +443,7 @@ fn wave_shape(e: &WtEditor, c: Color) -> Shape {
 }
 
 fn spectrum_shape(e: &WtEditor, c: Color) -> Shape {
-    let spec = wtedit::spectrum(e.frame());
+    let spec = wavetable_edit::spectrum(e.frame());
     let bw = W / SHOWN_BINS as f32;
     (0..SHOWN_BINS).fold(Shape::new(), |sh, b| {
         let v = if e.phase { spec.phase[b] } else { spec.height(b, e.bins).min(1.0) };
@@ -492,7 +492,7 @@ fn draw_at(e: &mut WtEditor, x: f32, y: f32) {
         Tool::Noise { .. } => Tool::Noise { seed: e.seed() },
         t => t,
     };
-    wtedit::draw(&mut e.frames[sel], start..start + cell, tool, v);
+    wavetable_edit::draw(&mut e.frames[sel], start..start + cell, tool, v);
 }
 
 pub const PROCESSES: [(&str, &str); 10] = [
@@ -591,7 +591,7 @@ fn run_single(s: &mut State, id: &str) {
     s.table_edit(|e| {
         let (cell, grid, sel) = (e.cell(), e.grid.max(1), e.selected);
         if let Some(p) = process_of(id, cell, grid) {
-            wtedit::process(&mut e.frames[sel], p);
+            wavetable_edit::process(&mut e.frames[sel], p);
         }
     })
 }
@@ -602,7 +602,7 @@ fn run_all(s: &mut State, id: &str) {
         let seed = e.seed();
         let t = &mut e.frames;
         if let Some(p) = process_of(id, cell, grid) {
-            return wtedit::process_all(t, p);
+            return wavetable_edit::process_all(t, p);
         }
         let by = match id {
             "s-peak" => Some(SortBy::PeakBin),
@@ -616,7 +616,7 @@ fn run_all(s: &mut State, id: &str) {
             _ => None,
         };
         if let Some(by) = by {
-            return wtedit::sort(t, by);
+            return wavetable_edit::sort(t, by);
         }
         let morph = match id {
             "m-cross" => Some(Morph::Crossfade),
@@ -626,27 +626,27 @@ fn run_all(s: &mut State, id: &str) {
             _ => None,
         };
         if let Some(m) = morph {
-            e.keys = wtedit::morph(t, m);
+            e.keys = wavetable_edit::morph(t, m);
             return;
         }
         match id {
             "m-undo" => {
                 if let Some(keys) = e.keys.take() {
-                    wtedit::remove_morph(t, &keys);
+                    wavetable_edit::remove_morph(t, &keys);
                 }
             }
-            "same" => wtedit::normalise_same(t),
-            "nofund" => wtedit::remove_fundamental(t),
-            "nolow" => wtedit::remove_low_spectra(t, grid),
-            "nudge" => wtedit::nudge_fundamental(t),
-            "spectra" => wtedit::copy_part(t, sel, Part::Spectra),
-            "phases" => wtedit::copy_part(t, sel, Part::Phases),
-            "blur-bins" => wtedit::blur_bins(t, grid, Part::Spectra),
-            "blur-frames" => wtedit::blur_frames(t, grid, Part::Spectra),
-            "half" => wtedit::resize_half(t),
-            "double" => wtedit::resize_double(t),
-            "pwm" => wtedit::pwm(t, sel),
-            "init" => wtedit::init_all(t),
+            "same" => wavetable_edit::normalise_same(t),
+            "nofund" => wavetable_edit::remove_fundamental(t),
+            "nolow" => wavetable_edit::remove_low_spectra(t, grid),
+            "nudge" => wavetable_edit::nudge_fundamental(t),
+            "spectra" => wavetable_edit::copy_part(t, sel, Part::Spectra),
+            "phases" => wavetable_edit::copy_part(t, sel, Part::Phases),
+            "blur-bins" => wavetable_edit::blur_bins(t, grid, Part::Spectra),
+            "blur-frames" => wavetable_edit::blur_frames(t, grid, Part::Spectra),
+            "half" => wavetable_edit::resize_half(t),
+            "double" => wavetable_edit::resize_double(t),
+            "pwm" => wavetable_edit::pwm(t, sel),
+            "init" => wavetable_edit::init_all(t),
             _ => {}
         }
     });
@@ -658,33 +658,33 @@ fn run_frames(s: &mut State, id: &str) {
         let t = &mut e.frames;
         match id {
             "insert" => {
-                wtedit::insert(t, sel + 1);
+                wavetable_edit::insert(t, sel + 1);
                 e.selected = sel + 1;
             }
             "remove" => {
-                wtedit::remove(t, sel..sel + 1);
+                wavetable_edit::remove(t, sel..sel + 1);
             }
-            "copy" => e.board = wtedit::copy(t, sel..sel + 1),
+            "copy" => e.board = wavetable_edit::copy(t, sel..sel + 1),
             "paste" => {
                 let board = e.board.clone();
-                wtedit::paste(t, sel + 1, &board);
+                wavetable_edit::paste(t, sel + 1, &board);
             }
             "left" if sel > 0 => {
-                wtedit::move_frame(t, sel, sel - 1);
+                wavetable_edit::move_frame(t, sel, sel - 1);
                 e.selected = sel - 1;
             }
             "right" if sel + 1 < t.len() => {
-                wtedit::move_frame(t, sel, sel + 1);
+                wavetable_edit::move_frame(t, sel, sel + 1);
                 e.selected = sel + 1;
             }
             "to" => {
-                wtedit::remove_to(t, sel);
+                wavetable_edit::remove_to(t, sel);
                 e.selected = 0;
             }
             "from" => {
-                wtedit::remove_from(t, sel);
+                wavetable_edit::remove_from(t, sel);
             }
-            "reduce" => wtedit::reduce(t, 2),
+            "reduce" => wavetable_edit::reduce(t, 2),
             _ => {}
         }
         e.keys = None;
@@ -710,7 +710,7 @@ fn run_spectrum(s: &mut State, id: &str) {
             _ => return,
         };
         let sel = e.selected;
-        wtedit::spectrum_op(&mut e.frames[sel], op);
+        wavetable_edit::spectrum_op(&mut e.frames[sel], op);
     });
 }
 
@@ -755,10 +755,10 @@ pub fn panel(s: &State, e: &WtEditor, c: Color) -> El {
                 let bin = ((x / W) * SHOWN_BINS as f32).clamp(0.0, (SHOWN_BINS - 1) as f32) as usize;
                 let v = (1.0 - y / H).clamp(0.0, 1.0);
                 let (phase, bins, sel) = (e.phase, e.bins, e.selected);
-                let mut spec = wtedit::spectrum(&e.frames[sel]);
+                let mut spec = wavetable_edit::spectrum(&e.frames[sel]);
                 let changed = if phase { spec.draw_phase(bin, v, bins) } else { spec.draw(bin, v, bins) };
                 if changed {
-                    wtedit::set_spectrum(&mut e.frames[sel], &spec);
+                    wavetable_edit::set_spectrum(&mut e.frames[sel], &spec);
                 }
             } else {
                 draw_at(e, x, y);

@@ -300,7 +300,7 @@ mod tests {
         let id = Some(s.project.tracks[0].id);
         s.add_fx(id, "Reverb");
         let made = reverb(&s, id);
-        crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.15);
+        crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.15);
         assert_eq!(s.set_default_preset(id, 0, false), Ok("Reverb"));
         assert!(s.has_default_preset("Reverb") && !s.has_default_preset("EQ"));
         assert!(!s.preset_entries("Reverb").iter().any(|e| !e.factory), "a default isn't one of the presets");
@@ -331,7 +331,7 @@ mod tests {
         assert_eq!(s.history.undo_label(), Some("Load preset"));
         let (l, changed) = s.preset_shown(id, 0, Part::Whole, 0).unwrap();
         assert_eq!((l.name.as_str(), changed), ("Concert hall", false));
-        crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.9);
+        crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.9);
         assert!(s.preset_shown(id, 0, Part::Whole, 0).unwrap().1, "dims once changed");
         s.step_preset(id, 0, Part::Whole, 0, 1).unwrap();
         assert_eq!(s.preset_shown(id, 0, Part::Whole, 0).unwrap().0.name, "Huge space", "next in the menu");
@@ -348,7 +348,7 @@ mod tests {
         crate::demo::items(&mut s);
         let id = Some(s.project.tracks[0].id);
         s.add_fx(id, "Reverb");
-        crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 1.0);
+        crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 1.0);
         s.settings.fx_locks.mix = true;
         s.load_preset(id, 0, Part::Whole, 0, "Small room", true).unwrap();
         assert_eq!(reverb(&s, id).mix, 1.0);
@@ -390,7 +390,7 @@ mod tests {
         let a = reverb(&s, id);
         assert!(s.ab_switch(id, 0).unwrap());
         assert_eq!(reverb(&s, id), a, "B starts as A");
-        crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.8);
+        crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.8);
         assert_eq!(s.ab_state(id, 0), (true, false));
         assert!(!s.ab_switch(id, 0).unwrap());
         assert_eq!(reverb(&s, id), a);
@@ -399,7 +399,7 @@ mod tests {
         s.ab_copy(id, 0, true).unwrap();
         assert_eq!(s.ab_state(id, 0), (false, true), "A copied over B");
         assert!(s.project == shared && s.history.undo_label() == Some("Switch to A"), "the hidden state is this person's own");
-        crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.3);
+        crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.3);
         assert!(s.ab_switch(id, 0).unwrap());
         let on_b = reverb(&s, id);
         s.undo();
@@ -408,7 +408,7 @@ mod tests {
         s.redo();
         assert_eq!((s.ab_state(id, 0).0, reverb(&s, id)), (true, on_b), "and redoing it shows B");
         assert!(!s.ab_switch(id, 0).unwrap(), "the hidden state followed, so switching back works");
-        crate::views::fxkit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.1);
+        crate::views::fx_kit::change::<daw_core::fx::Reverb>(&mut s, id, 0, "Mix", Gesture::Step, |r| r.mix = 0.1);
         s.ab_switch(id, 0).unwrap();
         assert_eq!(reverb(&s, id), a);
         s.ab_copy(id, 0, false).unwrap();

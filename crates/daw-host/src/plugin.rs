@@ -35,7 +35,7 @@ pub struct Plugin {
     /// Alive while its processor is, which must be gone before it stops.
     running: std::sync::Weak<()>,
     /// The names it gives its notes, as it last said, and whether they changed since asked.
-    note_names: Vec<daw_core::notenames::NoteName>,
+    note_names: Vec<daw_core::note_names::NoteName>,
     names_changed: bool,
 }
 
@@ -123,7 +123,7 @@ impl Plugin {
     }
 
     /// The names the plugin gives its notes, as it last said.
-    pub fn note_names(&self) -> &[daw_core::notenames::NoteName] {
+    pub fn note_names(&self) -> &[daw_core::note_names::NoteName] {
         &self.note_names
     }
 
@@ -134,7 +134,7 @@ impl Plugin {
 
     fn refresh_names(&mut self) {
         let mut names = self.driver.note_names();
-        daw_core::notenames::tidy(&mut names);
+        daw_core::note_names::tidy(&mut names);
         if names != self.note_names {
             self.note_names = names;
             self.names_changed = true;
@@ -338,7 +338,7 @@ impl Plugin {
     pub fn idle(&mut self) -> bool {
         #[cfg(all(unix, not(target_os = "macos")))]
         crate::editor::pump();
-        crate::runloop::run(std::time::Instant::now());
+        crate::run_loop::run(std::time::Instant::now());
         let idle = self.driver.idle();
         if idle.rescan {
             self.refresh();

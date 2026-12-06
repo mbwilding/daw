@@ -270,7 +270,7 @@ fn io_handle(id: Option<TrackId>, name: &str, key: String) -> El {
         .help(if id.is_some() { "Click for routing, right click to add a send, receive or output, or drag onto another strip to send there" } else { "Click for the master's outputs, right click to add one" })
         .child(text("I/O").font(SCALE).color(DIM()))
         .on_press(move |s: &mut State| s.io_window = Some(id))
-        .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| super::trackio::add_menu(s, id, at, tx));
+        .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| super::track_io::add_menu(s, id, at, tx));
     match id {
         Some(id) => cable(face, RouteDrag { from: id, wire: RouteWire::New }, format!("Send from {name}")),
         None => face,
@@ -590,7 +590,7 @@ fn routing(s: &State, shown: &[&Track], g: Geo) -> El {
         if let Some(land) = &w.land {
             let y = band_h - 12.0;
             let up = 20.0 * stack[k].saturating_sub(1) as f32;
-            band = band.child(el().absolute(x1 - 4.0, y - 4.0).size(8.0, 8.0).radius(4.0).fill(BG()).border(1.5, w.color)).child(super::fxkit::tag(land.clone(), w.color, pill_x(land, x1, width), y - 26.0 - up));
+            band = band.child(el().absolute(x1 - 4.0, y - 4.0).size(8.0, 8.0).radius(4.0).fill(BG()).border(1.5, w.color)).child(super::fx_kit::tag(land.clone(), w.color, pill_x(land, x1, width), y - 26.0 - up));
         }
     }
     let node_key = shown.iter().enumerate().fold((width.to_bits(), band_h.to_bits(), centre(None).to_bits(), 0u64), |(w, h, m, k), (i, t)| (w, h, m, k.rotate_left(7) ^ (centre(Some(i)).to_bits() as u64) << 24 ^ t.color.0 as u64));
@@ -719,8 +719,8 @@ fn send_list(s: &State, t: Option<&Track>, color: Color, base: &str) -> El {
 }
 
 fn send_menu(s: &mut State, id: TrackId, k: SendId, at: rune_ui::PointerPress, tx: &mut Tx) {
-    let Some(menu) = s.project.track(id).and_then(|t| t.send(k)).map(super::trackio::send_menu) else { return };
-    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| super::trackio::pick_send(s, id, k, picked));
+    let Some(menu) = s.project.track(id).and_then(|t| t.send(k)).map(super::track_io::send_menu) else { return };
+    tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| super::track_io::pick_send(s, id, k, picked));
 }
 
 /// A folder strip's switch to fold its tracks away in the mixer only.

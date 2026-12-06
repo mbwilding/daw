@@ -3,7 +3,7 @@
 use super::{Ctx, one_track, tool};
 use crate::app::State;
 use crate::media::ItemRef;
-use daw_core::notenames::NoteName;
+use daw_core::note_names::NoteName;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -76,7 +76,7 @@ fn note_names(s: &mut State, a: NoteNamesArgs, _: &mut Ctx) -> Result<Value, Str
         NamesAction::Save => s.save_note_names(id, &path()?)?,
         NamesAction::Clear => s.set_note_names("Clear note names", id, Vec::new()),
         NamesAction::Rename => s.rename_note_on(id, a.pitch.filter(|p| *p < 128).ok_or("give pitch, 0 to 127")?, a.channel.filter(|c| *c < 16), a.name.as_deref().unwrap_or("")),
-        NamesAction::Order => s.set_note_order(id, daw_core::notenames::tidy_order(a.order)),
+        NamesAction::Order => s.set_note_order(id, daw_core::note_names::tidy_order(a.order)),
     }
     let t = s.project.track(id);
     let plugin = t.and_then(|t| s.engine.as_ref()?.plugin_note_names(&t.fx)).unwrap_or(&[]);
@@ -181,9 +181,9 @@ mod tests {
         let got = call(&mut s, "note_names", json!({ "track": id.0, "action": "load", "path": file })).unwrap();
         assert_eq!(got["names"].as_array().unwrap().len(), 2);
         call(&mut s, "note_names", json!({ "track": id.0, "action": "rename", "pitch": 60, "name": "Middle" })).unwrap();
-        assert_eq!(daw_core::notenames::name_of(&s.project.tracks[0].note_names, 0, 60), Some("Middle"));
+        assert_eq!(daw_core::note_names::name_of(&s.project.tracks[0].note_names, 0, 60), Some("Middle"));
         s.undo();
-        assert_eq!(daw_core::notenames::name_of(&s.project.tracks[0].note_names, 0, 60), None, "each change is an undo step");
+        assert_eq!(daw_core::note_names::name_of(&s.project.tracks[0].note_names, 0, 60), None, "each change is an undo step");
         let got = call(&mut s, "lyrics", json!({ "track": id.0, "item": 0, "action": "import", "text": "Twin-kle twin-kle" })).unwrap();
         assert_eq!((got["placed"].as_u64(), got["lyrics"].as_str()), (Some(4), Some("Twin-kle twin-kle")));
         let mid = dir.join("song.mid");
@@ -191,7 +191,7 @@ mod tests {
         let smf = daw_core::smf::read(&std::fs::read(&mid).unwrap(), "x").unwrap();
         assert_eq!(smf.parts[0].notes.len(), 4);
         assert_eq!(smf.parts[0].names.len(), 2);
-        assert_eq!(smf.parts[0].text.iter().filter(|e| e.kind == daw_core::miditext::TextKind::Lyric).count(), 4);
+        assert_eq!(smf.parts[0].text.iter().filter(|e| e.kind == daw_core::midi_text::TextKind::Lyric).count(), 4);
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -205,7 +205,7 @@ mod tests {
         s.edit("Add", daw_core::Edit::InsertItem { track: id, index: 0, item: Box::new(daw_core::Item::midi(0.0, length, notes)) });
         call(&mut s, "note_names", json!({ "track": id.0, "action": "rename", "pitch": 38, "name": "Snare 10", "channel": 9 })).unwrap();
         let names = &s.project.tracks[0].note_names;
-        assert_eq!((daw_core::notenames::name_of(names, 9, 38), daw_core::notenames::name_of(names, 0, 38)), (Some("Snare 10"), None));
+        assert_eq!((daw_core::note_names::name_of(names, 9, 38), daw_core::note_names::name_of(names, 0, 38)), (Some("Snare 10"), None));
         let got = call(&mut s, "note_names", json!({ "track": id.0, "action": "order", "order": [36, 38, 36, 42] })).unwrap();
         assert_eq!(got["order"], json!([36, 38, 42]));
         let got = call(&mut s, "lyrics", json!({ "track": id.0, "action": "set_measures", "text": "Ma-ry had a\nlit-tle lamb lamb" })).unwrap();

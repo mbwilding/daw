@@ -5,8 +5,8 @@ use crate::app::State;
 use crate::kit;
 use crate::media::ItemRef;
 use crate::theme::*;
-use daw_core::miditext::{TextEvent, TextKind};
-use daw_core::notenames::{self, NoteName};
+use daw_core::midi_text::{TextEvent, TextKind};
+use daw_core::note_names::{self, NoteName};
 use daw_core::{Edit, TrackId};
 use rune_ui::{El, PopupItem, PopupMenu, Tx, text};
 use std::path::Path;
@@ -100,7 +100,7 @@ impl State {
     /// Replace a track's note names with those in a REAPER note name file. Answers how many.
     pub fn load_note_names(&mut self, id: TrackId, path: &Path) -> Result<usize, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-        let names = notenames::parse(&text);
+        let names = note_names::parse(&text);
         if names.is_empty() {
             return Err(format!("{} names no notes", path.display()));
         }
@@ -111,7 +111,7 @@ impl State {
 
     pub fn save_note_names(&self, id: TrackId, path: &Path) -> Result<(), String> {
         let t = self.project.track(id).ok_or("no such track")?;
-        std::fs::write(path, notenames::write(&t.note_names, None)).map_err(|e| format!("Couldn't write {}: {e}", path.display()))
+        std::fs::write(path, note_names::write(&t.note_names, None)).map_err(|e| format!("Couldn't write {}: {e}", path.display()))
     }
 
     /// Name a note on a track for every channel, or take its name away with an empty one.
@@ -124,7 +124,7 @@ impl State {
     pub fn rename_note_on(&mut self, id: TrackId, pitch: u8, channel: Option<u8>, name: &str) {
         let Some(t) = self.project.track(id) else { return };
         let mut names = t.note_names.clone();
-        notenames::set(&mut names, channel.map(|c| c & 0x0F), pitch, name);
+        note_names::set(&mut names, channel.map(|c| c & 0x0F), pitch, name);
         self.set_note_names("Rename note", id, names);
     }
 
@@ -140,7 +140,7 @@ impl State {
         let notes = item.notes().map(<[_]>::to_vec).unwrap_or_default();
         let from = notes.first().map_or(0.0, |n| n.start);
         let Some(text) = item.text_mut() else { return Err("That isn't a MIDI item".into()) };
-        let placed = daw_core::miditext::put_lyrics(text, &notes, from, lyrics);
+        let placed = daw_core::midi_text::put_lyrics(text, &notes, from, lyrics);
         if placed.1 == 0 {
             return Err("There are no lyrics in that".into());
         }
@@ -150,23 +150,23 @@ impl State {
 
     /// An item's lyrics as text, a line for each line the lyrics mark.
     pub fn lyrics_of(&self, r: ItemRef) -> Option<String> {
-        self.item(r).map(|i| daw_core::miditext::lyrics_text(i.text())).filter(|t| !t.is_empty())
+        self.item(r).map(|i| daw_core::midi_text::lyrics_text(i.text())).filter(|t| !t.is_empty())
     }
 
     /// A track's lyrics a measure a line from the first, as REAPER's lyrics window shows them.
     pub fn measure_lyrics(&self, id: TrackId) -> Option<String> {
-        self.project.track(id).map(|t| daw_core::miditext::measure_lyrics(&t.items, &self.project.tempo))
+        self.project.track(id).map(|t| daw_core::midi_text::measure_lyrics(&t.items, &self.project.tempo))
     }
 
     /// Put lyrics laid out a measure a line on a track's notes, line `k` on measure `k + 1`'s,
     /// replacing the lyrics there, as one undo step.
-    pub fn put_measure_lyrics(&mut self, id: TrackId, text: &str) -> Result<daw_core::miditext::Placed, String> {
+    pub fn put_measure_lyrics(&mut self, id: TrackId, text: &str) -> Result<daw_core::midi_text::Placed, String> {
         let t = self.project.track(id).ok_or("no such track")?;
         if !t.items.iter().any(|i| i.notes().is_some()) {
             return Err("The track has no MIDI items".into());
         }
         let mut items = t.items.clone();
-        let (placed, changed) = daw_core::miditext::put_measure_lyrics(&mut items, &self.project.tempo, text);
+        let (placed, changed) = daw_core::midi_text::put_measure_lyrics(&mut items, &self.project.tempo, text);
         if changed {
             let mut edits: Vec<Edit> = t.items.iter().zip(items).enumerate().filter(|(_, (a, b))| *a != b).filter_map(|(k, (_, b))| Edit::set_item(&self.project, id, k, b)).collect();
             let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch(edits) };
@@ -216,7 +216,7 @@ impl State {
                 "Add text event"
             }
         };
-        daw_core::miditext::sort(list);
+        daw_core::midi_text::sort(list);
         self.set_item(label, r, item);
     }
 
@@ -265,7 +265,7 @@ impl State {
             return;
         };
         let channel = channel.then_some(self.piano.channel);
-        let current = self.project.track(id).and_then(|t| notenames::name_of(&t.note_names, channel.unwrap_or(0), pitch)).unwrap_or("").to_string();
+        let current = self.project.track(id).and_then(|t| note_names::name_of(&t.note_names, channel.unwrap_or(0), pitch)).unwrap_or("").to_string();
         let title = match channel {
             Some(c) => format!("Name {} on channel {}", daw_core::instrument::note_name(pitch), c + 1),
             None => format!("Name {}", daw_core::instrument::note_name(pitch)),
@@ -321,7 +321,7 @@ impl State {
 
 /// Choose a file to read, then do `then` with it.
 pub fn open_then(s: &mut State, tx: &mut Tx, title: &str, kind: (&str, &str), then: impl FnOnce(&mut State, &Path) -> Result<(), String> + 'static) {
-    super::wtedit::pick(s, tx, title, filter(kind), then);
+    super::wavetable_edit::pick(s, tx, title, filter(kind), then);
 }
 
 /// Choose where to write a file, then do `then` with it.
@@ -444,8 +444,8 @@ pub fn row_names(s: &State, track: TrackId, rows: impl Iterator<Item = (usize, u
     }
     let ch = s.piano.channel;
     rows.filter_map(|(k, p)| {
-        let name = notenames::name_of(names, ch, p)?;
-        Some((k, if notenames::differs(names, ch, p) { format!("{}:{name}", ch + 1) } else { name.to_string() }))
+        let name = note_names::name_of(names, ch, p)?;
+        Some((k, if note_names::differs(names, ch, p) { format!("{}:{name}", ch + 1) } else { name.to_string() }))
     })
     .collect()
 }

@@ -9,7 +9,7 @@
 //! machine's audio thread: nobody else would hear it and nothing would record it.
 
 use crate::app::State;
-use daw_core::midimap::{Control, MidiMap, MidiTarget};
+use daw_core::midi_map::{Control, MidiMap, MidiTarget};
 use daw_core::{Edit, FxSlot, Target, TrackId};
 use rune_ui::{El, PointerPress, PopupItem, PopupMenu, Tx};
 

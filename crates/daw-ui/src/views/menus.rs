@@ -174,7 +174,7 @@ fn edit_menu(s: &State) -> PopupMenu {
         )
         .separator()
         .submenu_enabled("MIDI notes", notes_menu(s), crate::views::piano::target(s).is_some())
-        .submenu("MIDI names, text and lyrics", super::midiextras::menu(s))
+        .submenu("MIDI names, text and lyrics", super::midi_extras::menu(s))
 }
 
 fn view_menu(s: &State) -> PopupMenu {
@@ -531,7 +531,7 @@ pub enum Cmd {
     /// window's Project page.
     LoopDefaults,
     /// Turn one of the item loop defaults over.
-    LoopDefault(super::loopdefaults::LoopDefault),
+    LoopDefault(super::loop_defaults::LoopDefault),
     LoopDefaultsReset,
     /// Open Preferences or Project settings, at a page or where it was left.
     Prefs(super::prefs::Window, Option<&'static str>),
@@ -677,7 +677,7 @@ pub enum Cmd {
     LyricsCopy,
     LyricsSave,
     /// Add a text event of this kind at the edit cursor in the open item.
-    MidiText(daw_core::miditext::TextKind),
+    MidiText(daw_core::midi_text::TextKind),
     MidiExportItem,
     /// File > Export project MIDI.
     MidiExport,
@@ -690,7 +690,7 @@ pub enum Cmd {
     /// Show the limiter's editor without its scrolling display, or with it again.
     LimiterCompact,
     /// Turn a way of showing effects' modulation on or off.
-    ModView(super::modflow::Pref),
+    ModView(super::modulation_flow::Pref),
     Mouse(&'static str, &'static str, crate::mouse::Act),
     ScriptNew,
     ScriptPanelNew,
@@ -894,7 +894,7 @@ impl Cmd {
             "transient-settings" => Cmd::TransientSettings,
             "loop-defaults" => Cmd::LoopDefaults,
             "loop-defaults-reset" => Cmd::LoopDefaultsReset,
-            l if l.starts_with("loop-default-") => Cmd::LoopDefault(super::loopdefaults::LoopDefault::parse(&l[13..])?),
+            l if l.starts_with("loop-default-") => Cmd::LoopDefault(super::loop_defaults::LoopDefault::parse(&l[13..])?),
             "preferences" => Cmd::Prefs(super::prefs::Window::Preferences, None),
             "project-settings" => Cmd::Prefs(super::prefs::Window::Project, None),
             "about-copy" => Cmd::CopyBuild,
@@ -913,7 +913,7 @@ impl Cmd {
             "ambient" => Cmd::Ambient,
             "fx-full" => Cmd::FxFull,
             "limiter-compact" => Cmd::LimiterCompact,
-            m if super::modflow::Pref::parse(m).is_some() => Cmd::ModView(super::modflow::Pref::parse(m)?),
+            m if super::modulation_flow::Pref::parse(m).is_some() => Cmd::ModView(super::modulation_flow::Pref::parse(m)?),
             "effects-auto" => Cmd::Effects(daw_core::settings::Effects::Auto),
             "effects-full" => Cmd::Effects(daw_core::settings::Effects::Full),
             "effects-low" => Cmd::Effects(daw_core::settings::Effects::Low),
@@ -1008,7 +1008,7 @@ impl Cmd {
             "lyrics-load" => Cmd::LyricsLoad,
             "lyrics-copy" => Cmd::LyricsCopy,
             "lyrics-save" => Cmd::LyricsSave,
-            m if m.starts_with("midi-text-") => Cmd::MidiText(daw_core::miditext::TextKind::ALL.into_iter().find(|k| k.key() == &m[10..])?),
+            m if m.starts_with("midi-text-") => Cmd::MidiText(daw_core::midi_text::TextKind::ALL.into_iter().find(|k| k.key() == &m[10..])?),
             "midi-export-item" => Cmd::MidiExportItem,
             "midi-export" => Cmd::MidiExport,
             "render-matrix" => Cmd::RenderMatrix,
@@ -1213,7 +1213,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             return Ran::Ui(Ui::FullScreen(s.fx_full));
         }
         Cmd::LimiterCompact => s.limiter_compact = !s.limiter_compact,
-        Cmd::ModView(p) => super::modflow::toggle(s, p),
+        Cmd::ModView(p) => super::modulation_flow::toggle(s, p),
         Cmd::Layout(i) => return Ran::Ui(Ui::Layout(i)),
         Cmd::LayoutSave => return Ran::Ui(Ui::LayoutSave),
         Cmd::LayoutReset => return Ran::Ui(Ui::LayoutReset),
@@ -1817,7 +1817,7 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::InsertMedia => s.insert_media(tx),
         Ui::Collaborate(join) => s.open_collab(join, tx),
         Ui::CopyText(text) => tx.copy(text),
-        Ui::Midi(m) => super::midiextras::finish(s, m, tx),
+        Ui::Midi(m) => super::midi_extras::finish(s, m, tx),
         Ui::RenderMatrix => s.open_render_matrix(tx),
         Ui::PaletteFile => {
             if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {
@@ -2297,7 +2297,7 @@ mod tests {
             ("Region", super::super::arrange::region_context_menu(s, "Verse")),
             ("Automation lane head", super::super::automation::lane_menu(lane, true, true)),
             ("Envelope point", append(super::super::curve::shape_menu(lane.curve.points.first().copied(), true, 1).separator(), &super::super::automation::lane_menu(lane, false, false))),
-            ("Send", super::super::trackio::send_menu(send)),
+            ("Send", super::super::track_io::send_menu(send)),
             ("MIDI notes", notes_menu(s)),
         ]
     }
