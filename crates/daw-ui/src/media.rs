@@ -606,6 +606,11 @@ impl State {
                 }
             }
             "quantise" => self.quantise_stretch(r),
+            "guides" | "clear-guides" => {
+                if let Err(e) = self.transient_guides(r, what == "guides") {
+                    self.notice = Some(e);
+                }
+            }
             "clear" => self.change_item("Remove stretch markers", r, |i| i.stretch.clear()),
             "preserve" => self.change_item("Preserve pitch", r, |i| i.preserve_pitch = !i.preserve_pitch),
             w => {

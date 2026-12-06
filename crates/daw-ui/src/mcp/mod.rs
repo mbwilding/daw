@@ -624,6 +624,49 @@ mod tests {
         assert_eq!(kept.len(), 2, "the gate keeps the two loud hits and drops the rest: {kept:?}");
         assert!(kept.iter().zip([0.3, 0.8]).all(|((a, b), hit)| a <= &hit && hit - a < 0.01 && b - hit > 0.03 && b - hit < 0.3), "{kept:?}");
         assert!(s.settings.dynamic_split.remove_silence, "the settings given are kept");
+
+        assert!(!call(&mut s, "command", json!({ "id": "undo" })).0);
+        let (err, text) = call(&mut s, "dynamic_split", json!({ "track": id, "item": 0, "settings": { "chromatic_midi": true, "slice_sampler": true } }));
+        assert!(!err, "{text}");
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["sampler"], true, "{text}");
+        assert_eq!(s.project.tracks.len(), 2);
+        let slices = &s.project.tracks[1];
+        assert_eq!((slices.name.as_str(), s.project.tracks[0].items.len()), ("Slices", 4));
+        let notes = slices.items[0].notes().unwrap();
+        assert_eq!(notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [36, 37, 38, 39], "up the chromatic scale from C1");
+        let at = |k: usize| slices.items[0].note_secs(&s.project.tempo, notes[k].start);
+        assert!((at(1) - 0.3).abs() < 0.005 && (at(2) - 0.8).abs() < 0.005, "{} {}", at(1), at(2));
+        assert!(notes[0].velocity < notes[3].velocity && notes[3].velocity < notes[1].velocity, "velocity follows each slice's peak: {notes:?}");
+        let Some(daw_core::instrument::Instrument::Synthesiser(synth)) = &slices.fx[0].instrument else { panic!("a sampler on the slices track") };
+        assert_eq!((synth.audio[0].as_deref(), synth.slices[0].len()), (Some(wav.as_path()), 4));
+        assert!(!call(&mut s, "edit", json!({ "edit": { "Mute": { "id": id, "on": true } } })).0);
+        let heard = daw_engine::render_range(&s.project, rate, &s.catalog, |p| s.media.get(p), (0.0, 1.0), 0.0, |_| {});
+        let loud = heard.as_chunks::<2>().0.iter().position(|f| f[0].abs() > 0.05).map(|i| i as f64 / rate as f64);
+        assert!(loud.is_some_and(|t| (t - 0.3).abs() < 0.02), "the second note plays the first hit's slice: {loud:?}");
+        for _ in 0..2 {
+            assert!(!call(&mut s, "command", json!({ "id": "undo" })).0);
+        }
+        assert_eq!((s.project.tracks.len(), s.project.tracks[0].items.len()), (1, 1), "the split and the slices track are one undo step");
+
+        s.item = Some(crate::media::ItemRef { track: s.project.tracks[0].id, index: 0 });
+        s.set_dynamic_split(daw_core::settings::DynamicSplit::default());
+        s.split_dialog = true;
+        assert!(s.split_preview_tick());
+        let item_id = s.project.tracks[0].items[0].id;
+        assert_eq!(s.split_preview(item_id).map(|(at, _)| at.len()), Some(3), "the dialog shows where it would cut");
+        assert!(!s.split_preview_tick(), "and works it out again only when something changes");
+        s.split_dialog = false;
+        assert!(s.split_preview_tick() && s.split_preview(item_id).is_none());
+
+        let (err, text) = call(&mut s, "dynamic_split", json!({ "track": id, "item": 0, "settings": { "action": "transient_guides" } }));
+        assert!(!err, "{text}");
+        let item = &s.project.tracks[0].items[0];
+        assert_eq!((s.project.tracks[0].items.len(), item.takes[0].guides.len()), (1, 3), "guides leave the item whole");
+        assert!(!call(&mut s, "command", json!({ "id": "stretch-clear-guides" })).0);
+        assert!(s.project.tracks[0].items[0].takes[0].guides.is_empty());
+        assert!(!call(&mut s, "command", json!({ "id": "stretch-guides" })).0);
+        assert_eq!(s.project.tracks[0].items[0].takes[0].guides.len(), 3, "Calculate transient guides");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

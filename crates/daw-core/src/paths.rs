@@ -57,7 +57,7 @@ macro_rules! walkers {
 
         pub fn $item<'a>(i: &'a $($m)? Item, f: &mut dyn FnMut(Kind, &'a $($m)? PathBuf)) {
             let Item { takes, id: _, position: _, length: _, offset: _, gain_db: _, fade_in: _, fade_out: _, fade_in_shape: _, fade_out_shape: _, active_take: _, muted: _, color: _, timebase: _, rate: _, pitch: _, preserve_pitch: _, stretch: _, channels: _, midi_channel: _, looped: _, lane: _, reversed: _, locked: _, snap_offset: _, notes: _, group: _ } = i;
-            for Take { source, fx, name: _, volume: _, pan: _, mute: _, pitch: _, fx_oversample: _, markers: _, gain_db: _, balance: _, polarity: _ } in takes {
+            for Take { source, fx, name: _, volume: _, pan: _, mute: _, pitch: _, fx_oversample: _, markers: _, gain_db: _, balance: _, polarity: _, guides: _ } in takes {
                 match source {
                     Source::Audio { path, section: _ } => f(Kind::Sound, path),
                     Source::Image { path } => f(Kind::Picture, path),

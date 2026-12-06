@@ -1268,6 +1268,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .children(stretch_markers(s, r, item, w, body_h, rows))
         .children(take_markers(s, r, item, w, h, rows))
         .children(snap_offset_mark(s, item, w, h))
+        .children(transient_marks(s, item, w, h))
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
@@ -1687,6 +1688,41 @@ fn take_marker_menu(_: &mut State, r: ItemRef, k: usize, at: rune_ui::PointerPre
     });
 }
 
+/// The item's transient guides as broken lines, as REAPER draws them, and while the dynamic split
+/// dialog is open, where it would cut, with the closed gate dimmed when it removes silence.
+fn transient_marks(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
+    let guides = item.take().map_or(&[][..], |t| t.guides.as_slice());
+    let preview = s.split_preview(item.id);
+    if guides.is_empty() && preview.is_none() {
+        return None;
+    }
+    let x = |t: f64| len_w(s, t - item.position);
+    let mut sh = Shape::new();
+    for t in crate::transients::timeline(item, guides) {
+        let x = x(t);
+        let mut y = BAR_H;
+        while y < h {
+            sh = sh.rect([x - 0.5, y, 1.0, (h - y).min(4.0)], fg(0.55));
+            y += 7.0;
+        }
+    }
+    if let Some((cuts, spans)) = preview {
+        if !spans.is_empty() {
+            let mut from = item.position;
+            for &(a, b) in spans.iter().chain([&(item.end(), item.end())]) {
+                if a > from {
+                    sh = sh.rect([x(from), BAR_H, x(a) - x(from), h - BAR_H], SHADOW());
+                }
+                from = from.max(b);
+            }
+        }
+        for &t in cuts {
+            sh = sh.rect([x(t) - 1.0, BAR_H, 2.0, h - BAR_H], AMBER().alpha(0.9));
+        }
+    }
+    Some(canvas(sh.view_box(w, h)).absolute(0.0, 0.0).size(w, h).key(format!("transient-marks-{}", item.id.0)))
+}
+
 /// The item's snap offset, the point that lands on the grid when it moves, as a faint line.
 fn snap_offset_mark(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
     let x = len_w(s, item.snap_offset);
@@ -2022,6 +2058,8 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .item(PopupItem::new("stretch-transients", "Add stretch markers at transients").enabled(audio))
         .item(PopupItem::new("stretch-quantise", "Quantise stretch markers to grid").enabled(markers))
         .item(PopupItem::new("stretch-clear", "Remove stretch markers").enabled(markers))
+        .item(PopupItem::new("stretch-guides", "Calculate transient guides").enabled(audio))
+        .item(PopupItem::new("stretch-clear-guides", "Clear transient guides").enabled(item.take().is_some_and(|t| !t.guides.is_empty())))
         .separator()
         .submenu(format!("Rate ({}×)", item.rate), rates)
         .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)

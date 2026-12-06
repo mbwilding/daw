@@ -358,6 +358,8 @@ pub struct State {
     pub transient_dialog: bool,
     /// The dynamic split dialog is open.
     pub split_dialog: bool,
+    /// Where dynamic split would cut while its dialog is open.
+    pub split_preview: Option<crate::transients::SplitPreview>,
     /// Preferences or Project settings, while open.
     pub prefs: Option<views::prefs::Prefs>,
     /// The page each of those windows was last left at.
@@ -749,6 +751,7 @@ impl State {
             metronome_open: false,
             transient_dialog: false,
             split_dialog: false,
+            split_preview: None,
             prefs: None,
             prefs_page: [0; 2],
             item_props: None,
@@ -1867,7 +1870,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {

@@ -275,6 +275,9 @@ fn item_menu(s: &State) -> PopupMenu {
         .item(item("stretch-quantise", "Quantise stretch markers to grid").enabled(audio))
         .item(item("stretch-clear", "Remove stretch markers").enabled(audio))
         .separator()
+        .item(item("stretch-guides", "Calculate transient guides").enabled(audio))
+        .item(item("stretch-clear-guides", "Clear transient guides").enabled(audio))
+        .separator()
         .item(item("transient-next", "Move edit cursor to next transient"))
         .item(item("transient-prev", "Move edit cursor to previous transient"));
     let lanes = PopupMenu::new()

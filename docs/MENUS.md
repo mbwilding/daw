@@ -205,6 +205,8 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Stretch markers > Add stretch markers at transients | `stretch-transients` |
 | Stretch markers > Quantise stretch markers to grid | `stretch-quantise` |
 | Stretch markers > Remove stretch markers | `stretch-clear` |
+| Stretch markers > Calculate transient guides | `stretch-guides` |
+| Stretch markers > Clear transient guides | `stretch-clear-guides` |
 | Stretch markers > Move edit cursor to next transient | `transient-next` |
 | Stretch markers > Move edit cursor to previous transient | `transient-prev` |
 | Pitch > Pitch up a semitone | `item-pitch-up` |
@@ -763,6 +765,8 @@ The Track menu, then:
 | Stretch markers, rate and pitch > Add stretch markers at transients | `stretch-transients` (local) |
 | Stretch markers, rate and pitch > Quantise stretch markers to grid | `stretch-quantise` (local) |
 | Stretch markers, rate and pitch > Remove stretch markers | `stretch-clear` (local) |
+| Stretch markers, rate and pitch > Calculate transient guides | `stretch-guides` (local) |
+| Stretch markers, rate and pitch > Clear transient guides | `stretch-clear-guides` (local) |
 | Stretch markers, rate and pitch > Rate (1×) > 0.25× | `stretch-rate-0.25` (local) |
 | Stretch markers, rate and pitch > Rate (1×) > 0.5× | `stretch-rate-0.5` (local) |
 | Stretch markers, rate and pitch > Rate (1×) > 0.75× | `stretch-rate-0.75` (local) |

@@ -5,6 +5,7 @@ use crate::app::State;
 use crate::kit::{self, Gesture, NumberRange, label};
 use crate::theme::*;
 use daw_core::settings::{DynamicSplit, Material, SplitAction, Transients};
+use crate::transients::SplitDone;
 use rune_ui::{El, col, row, text};
 
 impl State {
@@ -31,10 +32,24 @@ impl State {
 
     /// Run dynamic split as the dialog is set, and close it once it has split.
     pub(crate) fn run_dynamic_split(&mut self) {
+        let ds = self.settings.dynamic_split;
         match self.dynamic_split() {
-            Ok(0) => {}
-            Ok(n) => {
-                self.notice = Some(format!("Dynamic split made {n} cut{}", if n == 1 { "" } else { "s" }));
+            Ok(SplitDone { cuts: 0, track: None, .. }) => {}
+            Ok(done) => {
+                let n = done.cuts;
+                let what = match ds.action {
+                    SplitAction::Split => "cut",
+                    SplitAction::StretchMarkers => "stretch marker",
+                    SplitAction::TransientGuides => "transient guide",
+                };
+                let mut said = format!("Dynamic split made {n} {what}{}", if n == 1 { "" } else { "s" });
+                if done.track.is_some() {
+                    said.push_str(if done.sampler { ", and a MIDI item of the slices with a sampler playing them" } else { " and a MIDI item of the slices" });
+                    if ds.slice_sampler && !done.sampler {
+                        said.push_str(" (no sampler: the slices play more than one file)");
+                    }
+                }
+                self.notice = Some(said);
                 self.split_dialog = false;
             }
             Err(e) => self.notice = Some(e),
@@ -82,6 +97,17 @@ pub fn settings_view(s: &State) -> El {
     kit::scrim("transient-scrim", card, |s: &mut State| s.transient_dialog = false)
 }
 
+/// What the split points drawn over the picked items come to.
+fn preview_note(s: &State) -> String {
+    let Some(p) = s.split_preview.as_ref() else { return String::new() };
+    let n: usize = p.cuts();
+    match (p.items(), s.transients.busy()) {
+        (_, true) => "Finding transients…".into(),
+        (0, _) => "Select audio items to see where they'd split.".into(),
+        _ => format!("{n} point{} shown on the selected items.", if n == 1 { "" } else { "s" }),
+    }
+}
+
 fn split_tick(key: &str, on: bool, name: &str, flip: fn(&mut DynamicSplit)) -> El {
     kit::field::tick(key, on, false, name, true, move |s: &mut State| {
         let mut d = s.settings.dynamic_split;
@@ -97,7 +123,7 @@ fn ms(key: &str, name: &str, value: f32, reset: f32, set: fn(&mut DynamicSplit, 
 pub fn split_view(s: &State) -> El {
     let d = s.settings.dynamic_split;
     let z = DynamicSplit::default();
-    let action = kit::segmented(&[(SplitAction::Split, "Split items"), (SplitAction::StretchMarkers, "Add stretch markers")], d.action, |s: &mut State, a| s.set_dynamic_split(DynamicSplit { action: a, ..s.settings.dynamic_split }));
+    let action = kit::segmented(&[(SplitAction::Split, "Split items"), (SplitAction::StretchMarkers, "Add stretch markers"), (SplitAction::TransientGuides, "Add transient guides")], d.action, |s: &mut State, a| s.set_dynamic_split(DynamicSplit { action: a, ..s.settings.dynamic_split }));
     let gate = row()
         .gap(10.0)
         .flex_wrap()
@@ -120,6 +146,18 @@ pub fn split_view(s: &State) -> El {
                 .child(split_tick("split-remove", d.remove_silence, "Remove silent areas (split items only)", |d| d.remove_silence = !d.remove_silence)),
         )
         .child(col().gap(8.0).child(label("Gate")).child(gate))
+        .child(
+            col()
+                .gap(2.0)
+                .child(label("Also"))
+                .child(split_tick("split-midi", d.chromatic_midi, "Create chromatic MIDI item from slices", |d| d.chromatic_midi = !d.chromatic_midi))
+                .child(kit::field::tick("split-sampler", d.slice_sampler, false, "Play the slices from a sampler on its track", d.chromatic_midi, |s: &mut State| {
+                    let mut d = s.settings.dynamic_split;
+                    d.slice_sampler = !d.slice_sampler;
+                    s.set_dynamic_split(d);
+                })),
+        )
+        .child(text(preview_note(s)).font(SMALL).color(GHOST()).wrap().max_w(484.0))
         .child(row().gap(10.0).child(ms("split-length", "Least length", d.min_length_ms, z.min_length_ms, |d, v| d.min_length_ms = v)).child(ms("split-fade", "Fades", d.fade_ms, z.fade_ms, |d, v| d.fade_ms = v)))
         .child(kit::dialog_footer(
             [kit::text_button("split-transient-settings", "Transient settings…", None).on_press(|s: &mut State| {
