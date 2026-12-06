@@ -6,7 +6,7 @@
 use crate::automation::Lane;
 use crate::curve::{Curve, Point};
 use crate::edit::Edit;
-use crate::project::{ItemId, Project, TrackId};
+use crate::project::{Item, ItemId, Project, TrackId};
 use serde::{Deserialize, Serialize};
 
 /// Whether edits ripple, and how far.
@@ -207,6 +207,19 @@ pub fn cuts(p: &Project, ids: &[ItemId]) -> Vec<(TrackId, Option<u16>, Gap)> {
         }
     }
     out
+}
+
+/// A trim of `old` into `new` on `track` as ripple editing makes it, when it follows item
+/// edges: a trimmed start keeps the item where it was, its sound sliding under it, and what
+/// follows the old end moves by as much as the item got longer or shorter, as REAPER's.
+/// Returns the gap for [`ripple`], if anything moves.
+pub fn trim(r: &Ripple, track: TrackId, old: &Item, new: &mut Item) -> Option<(TrackId, Option<u16>, Gap)> {
+    if !r.is_on() || !r.edges {
+        return None;
+    }
+    new.position = old.position;
+    let by = new.end() - old.end();
+    (by.abs() > EPS).then_some((track, Some(old.lane), Gap::Shift { at: old.end(), by }))
 }
 
 /// `base` with the ripple `r` adds to it: what follows each of `changes` on its track (or
@@ -443,6 +456,25 @@ mod tests {
         assert!((c.value_at(5.5).unwrap() - v).abs() < 1e-6, "the line holds its value across the new time");
         assert_eq!(q.markers[0].position, 8.0);
         assert_eq!(q.markers[1].position, 12.0);
+    }
+
+    #[test]
+    fn trimming_the_start_keeps_the_item_in_place_and_closes_up_after_it() {
+        let p = project();
+        let old = p.tracks[0].items[1].clone();
+        let mut new = old.clone();
+        new.position += 0.5;
+        new.length -= 0.5;
+        new.offset += 0.5;
+        assert_eq!(trim(&Ripple::default(), TrackId(10), &old, &mut new.clone()), None, "off, nothing ripples");
+        let r = Ripple { mode: Mode::PerTrack, edges: true, ..Ripple::default() };
+        let gap = trim(&r, TrackId(10), &old, &mut new).unwrap();
+        assert_eq!((new.position, new.length), (4.0, 1.5), "the start stays put and the sound slides under it");
+        let base = Edit::set_item(&p, TrackId(10), 1, new).unwrap();
+        let q = run(&p, ripple(&p, &r, base, &[gap], &[ItemId(101)]));
+        assert_eq!(positions(&q, 0), [0.0, 4.0, 7.5], "what follows moves by the change");
+        assert_eq!(q.tracks[0].items[1].offset, 0.5);
+        assert_eq!(positions(&q, 1), positions(&p, 1));
     }
 
     #[test]

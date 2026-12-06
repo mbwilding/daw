@@ -113,7 +113,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         }
         "MASTERMUTESOLO" => p.master.mute = int(v, 1).unwrap_or(0) & 1 != 0,
         "MASTER_FX" => master_fx = flag(v, 1),
-        "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, 64) as u8),
+        "MASTER_NCH" => p.master.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
         "MARKER" => marker(v, &cx, &mut p, &mut open),
         "MASTERHWOUT" => master_outs.extend(hw_out(v)),
         "AUTOXFADE" => p.auto_crossfade = int(v, 1).unwrap_or(1) & 1 != 0,
@@ -175,7 +175,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     p.master.automation.retain(|l| l.target != Target::PlayRate || !(l.off && l.items.is_empty() && l.curve.points.iter().all(|q| (q.value - 1.0).abs() < 1e-9)));
     if let Some(c) = proj.chunk("MASTERFXLIST") {
         let chain = fx_chain(c, master_fx, p.master.channels as usize, &cx.auto_pools);
-        p.master.fx = chain.slots;
+        (p.master.fx, p.master.fx_oversample) = (chain.slots, chain.oversample);
         p.master.automation.extend(chain.lanes);
         learned(&mut p, None, chain.learned);
     }
@@ -794,7 +794,7 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
             t.parent_send = flag(v, 1);
             t.parent_chans.to = (int(v, 2).unwrap_or(0).max(0) / 2).min(crate::chans::MAX_PAIRS as i64 - 1) as u8;
         }
-        "NCHAN" => t.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, 64) as u8),
+        "NCHAN" => t.channels = crate::chans::clamp_channels(int(v, 1).unwrap_or(2).clamp(2, crate::chans::MAX_CHANNELS as i64) as u8),
         "FX" => fx_on = flag(v, 1),
         "BEAT" => t.timebase = timebase(num(v, 1)),
         "AUTOMODE" => {
@@ -838,12 +838,13 @@ fn track(c: &Chunk, t: &mut Track, cx: &Cx, index: usize, recvs: &mut Vec<Recv>,
     if let Some(fx) = freeze.and_then(|f| f.chunk("FXCHAIN")).or(c.chunk("FXCHAIN")) {
         let chain = fx_chain(fx, fx_on, t.channels as usize, &cx.auto_pools);
         t.channels = crate::chans::clamp_channels(chain.width as u8);
-        t.fx = chain.slots;
+        (t.fx, t.fx_oversample) = (chain.slots, chain.oversample);
         t.automation.extend(chain.lanes);
         maps.extend(chain.learned.into_iter().map(|(fx, param, control)| crate::midimap::MidiMap::new(crate::midimap::MidiTarget { owner: Some(t.id), fx, param }, control)));
     }
     if let Some(fx) = c.chunk("FXCHAIN_REC") {
-        t.input_fx = fx_chain(fx, true, t.channels as usize, &cx.auto_pools).slots;
+        let chain = fx_chain(fx, true, t.channels as usize, &cx.auto_pools);
+        (t.input_fx, t.input_fx_oversample) = (chain.slots, chain.oversample);
     }
     t.items = c.chunks("ITEM").filter_map(|i| item(i, cx)).collect();
     if let Some(n) = c.chunk("MIDINOTENAMES") {
@@ -1303,6 +1304,8 @@ struct Chain {
     learned: Vec<(u32, u16, crate::midimap::Control)>,
     /// How many channels it needs: more than the track's when a container has more.
     width: usize,
+    /// The whole chain's oversampling.
+    oversample: Oversampling,
 }
 
 /// A chain's plugins in order, each bypassed as the `BYPASS` line before it says, and all of
@@ -1312,7 +1315,7 @@ struct Chain {
 fn fx_chain(c: &Chunk, on: bool, channels: usize, pools: &AutoPools) -> Chain {
     let width = container_width(c, 0).max(channels).min(crate::chans::MAX_CHANNELS as usize);
     let mut chain = Chain { width, ..Chain::default() };
-    let ends = chain_into(c, on, vec![Link::new(INPUT)], &mut chain, Reach { width, depth: 0, pools, oversample: Oversampling::Off });
+    let ends = chain_into(c, on, vec![Link::new(INPUT)], &mut chain, Reach { width, depth: 0, pools, container: Oversampling::Off });
     let slots = &mut chain.slots;
     for end in ends.iter().filter(|l| l.from != INPUT && l.chans.is_some()) {
         let heard = slots.iter().any(|s| s.inputs.iter().any(|l| l.from == end.from));
@@ -1410,14 +1413,14 @@ fn container_width(c: &Chunk, depth: usize) -> usize {
 }
 
 /// How a chain is read: how many channels it runs on, how deep in containers, the pooled
-/// automation its envelopes place, and the oversampling of what it's in (the containers around
-/// it and their chains), which every effect in it runs at least at.
+/// automation its envelopes place, and the oversampling of the containers around it, the
+/// highest.
 #[derive(Clone, Copy)]
 struct Reach<'p> {
     width: usize,
     depth: usize,
     pools: &'p AutoPools<'p>,
-    oversample: Oversampling,
+    container: Oversampling,
 }
 
 /// Two channel maps of one link together, `None` being each of `width` channels to its own.
@@ -1448,7 +1451,9 @@ fn through(links: &[Link], map: Option<ChanMap>) -> Vec<Link> {
 ///
 /// REAPER 7 saves an effect's instance oversampling as `NEXT_FX_OVERSAMPLE` before it, a
 /// doubling count, and the oversampling of a whole chain as `FX_OVERSAMPLE` ahead of its
-/// effects; with both, the higher is used. A container's runs every effect in it.
+/// effects, which goes to the chain. A container's (`NEXT_FX_OVERSAMPLE` before it, or
+/// `FX_OVERSAMPLE` inside) goes to each of its slots' container oversampling, so they run as
+/// one at that rate.
 fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, mut at: Reach) -> Vec<Link> {
     let (mut bypass, mut parallel) = (false, false);
     let mut next = Oversampling::Off;
@@ -1462,7 +1467,13 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, mut at: 
                 match v.first() {
                     Some(&"BYPASS") => bypass = flag(&v, 1) || flag(&v, 2),
                     Some(&"PARALLEL") => parallel = flag(&v, 1),
-                    Some(&"FX_OVERSAMPLE") => at.oversample = at.oversample.max(Oversampling::from_shift(int(&v, 1).unwrap_or(0))),
+                    Some(&"FX_OVERSAMPLE") => {
+                        let os = Oversampling::from_shift(int(&v, 1).unwrap_or(0)).min(Oversampling::X16);
+                        match at.depth {
+                            0 => chain.oversample = os,
+                            _ => at.container = at.container.max(os),
+                        }
+                    }
                     Some(&"NEXT_FX_OVERSAMPLE") => next = Oversampling::from_shift(int(&v, 1).unwrap_or(0)),
                     Some(&"WET") => {
                         if let Some(s) = last.and_then(|k| chain.slots.get_mut(k)) {
@@ -1506,13 +1517,13 @@ fn chain_into(c: &Chunk, on: bool, input: Vec<Link>, chain: &mut Chain, mut at: 
                 last = None;
                 let plays = if x.name() == "CONTAINER" {
                     if at.depth < MAX_DEPTH {
-                        container(x, on && !bypass, &heard, chain, Reach { oversample: at.oversample.max(next), ..at })
+                        container(x, on && !bypass, &heard, chain, Reach { container: at.container.max(next).min(Oversampling::X16), ..at })
                     } else {
                         heard.clone()
                     }
                 } else if let Some(mut slot) = plugin(x) {
                     slot.bypass = bypass || !on;
-                    slot.oversample = at.oversample.max(next).min(Oversampling::X16);
+                    (slot.oversample, slot.container_oversample) = (next.min(Oversampling::X16), at.container);
                     slot.id = chain.slots.len() as u32 + 1;
                     slot.inputs = heard.clone();
                     last = Some(chain.slots.len());
@@ -1576,7 +1587,7 @@ fn text_pins(c: Option<&Chunk>, pins: usize) -> ChanMap {
     if let Some(c) = c {
         each_line(c, |v| {
             if v[0] == "PIN"
-                && let Some(i) = int(v, 1).filter(|i| (0..crate::chans::MAX_CHANNELS as i64).contains(i))
+                && let Some(i) = int(v, 1).filter(|i| (0..crate::chans::PIN_CHANNELS as i64).contains(i))
             {
                 m.0[i as usize] = (2..v.len()).filter_map(|k| int(v, k)).filter(|c| (0..16).contains(c)).fold(0, |m, c| m | (1 << c));
             }
@@ -1733,7 +1744,7 @@ fn clap_pins(c: &Chunk) -> Option<Pins> {
     if ins.into_iter().chain(outs).all(|x| x.lines().next().is_none()) {
         return None;
     }
-    let all = crate::chans::MAX_CHANNELS as usize;
+    let all = crate::chans::PIN_CHANNELS;
     Some(Pins { ins: text_pins(ins, all), outs: text_pins(outs, all) })
 }
 
@@ -1902,12 +1913,13 @@ struct TakeInfo {
     /// Its envelopes, by seconds from the item's start at its own rate.
     envelopes: Vec<(TakeEnv, Curve)>,
     fx: Vec<FxSlot>,
+    fx_oversample: Oversampling,
     markers: Vec<crate::project::TakeMarker>,
 }
 
 impl TakeInfo {
     fn new(selected: bool) -> Self {
-        TakeInfo { name: None, source: None, reversed: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), markers: Vec::new() }
+        TakeInfo { name: None, source: None, reversed: None, offset: 0.0, rate: 1.0, pitch: 0.0, preserve: true, gain: 1.0, channels: ChannelMode::Normal, stretch: Vec::new(), selected, color: None, envelopes: Vec::new(), fx: Vec::new(), fx_oversample: Oversampling::Off, markers: Vec::new() }
     }
 }
 
@@ -1958,7 +1970,8 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                     t.source = source(s, cx);
                     t.reversed = t.source.as_ref().and_then(|(_, start)| reversed_end(s, *start));
                 } else if s.name() == "TAKEFX" {
-                    t.fx = fx_chain(s, true, 2, &cx.auto_pools).slots;
+                    let chain = fx_chain(s, true, 2, &cx.auto_pools);
+                    (t.fx, t.fx_oversample) = (chain.slots, chain.oversample);
                 } else if s.name() == "NOTES" {
                     item_notes = notes(s);
                 } else if let Some((kind, scale)) = take_envelope(s.name())
@@ -2070,7 +2083,7 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
                     *kind.of_mut(&mut take) = Some(Curve { points: curve.points.into_iter().map(|p| Point { at: item_offset + p.at * scale, ..p }).collect() });
                 }
             }
-            take.fx = t.fx;
+            (take.fx, take.fx_oversample) = (t.fx, t.fx_oversample);
             take.markers = t.markers;
             Some(match t.name {
                 Some(name) => Take { name, ..take },
@@ -3059,8 +3072,13 @@ mod tests {
             c = vst("C")
         ));
         let os = |t: usize| p.tracks[t].fx.iter().map(|s| s.oversample).collect::<Vec<_>>();
+        let held = |t: usize| p.tracks[t].fx.iter().map(|s| s.container_oversample).collect::<Vec<_>>();
         assert_eq!(os(0), [Oversampling::X2, Oversampling::Off, Oversampling::X16], "each effect's own, read before it, not carried on and 16 times at most");
-        assert_eq!(os(1), [Oversampling::X8, Oversampling::X16, Oversampling::X4], "the chain's and its container's, the higher kept");
+        assert_eq!((p.tracks[0].fx_oversample, held(0)), (Oversampling::Off, vec![Oversampling::Off; 3]));
+        assert_eq!(p.tracks[1].fx_oversample, Oversampling::X4, "the chain's goes to the chain, not each effect");
+        assert_eq!(os(1), [Oversampling::Off, Oversampling::X16, Oversampling::X2], "each effect keeps only its own");
+        assert_eq!(held(1), [Oversampling::X8, Oversampling::X8, Oversampling::Off], "the container's goes to the slots in it");
+        assert_eq!(p.tracks[1].fx.iter().map(|s| s.rate_factor(p.tracks[1].fx_oversample)).collect::<Vec<_>>(), [8, 16, 4], "each runs at the highest of the three");
     }
 
     #[test]
@@ -3082,7 +3100,8 @@ mod tests {
         assert_eq!(p.tracks[1].parent_chans.to, 0);
         let r = p.opened.as_deref().unwrap().render.as_ref().unwrap();
         assert!(r.all_channels && !r.mono, "six channels to render renders every one");
-        assert_eq!(project("MASTER_NCH 64 2").master.channels, crate::chans::MAX_CHANNELS, "past what tracks have, the widest they have");
+        assert_eq!(project("MASTER_NCH 64 2").master.channels, 64, "every channel REAPER's master carries");
+        assert_eq!(project("MASTER_NCH 128 2").master.channels, 128);
     }
 
     fn bits(m: &ChanMap) -> Vec<u16> {

@@ -3,7 +3,7 @@
 //! paths with different latency, and each stage's pin connector.
 
 use crate::graph::{Buffer, Delay, MAX_BLOCK, Stage};
-use daw_core::chans::{ChanMap, Pins};
+use daw_core::chans::{ChanMap, PIN_CHANNELS, Pins};
 use daw_core::flow::{From, outputs, sources};
 
 /// One sound a stage hears: a stage's output, or the chain's input at `from == stages`.
@@ -181,7 +181,7 @@ fn mix_chan(dst: &mut [f32], d: usize, src: &[f32], c: usize, gain: f32) {
 
 /// The channels set in `bits` below `width`.
 fn bits(bits: u16, width: usize) -> impl Iterator<Item = usize> {
-    (0..width.min(16)).filter(move |c| bits & (1 << c) != 0)
+    (0..width.min(PIN_CHANNELS)).filter(move |c| bits & (1 << c) != 0)
 }
 
 impl Flow {
@@ -256,6 +256,10 @@ impl Flow {
                 Some(m) => {
                     for d in 0..pairs * 2 {
                         let Some(dst) = pair_mut(buf, own, d / 2) else { continue };
+                        if d >= PIN_CHANNELS {
+                            mix_chan(dst, d, &src[d / 2][..len], d, t.gain);
+                            continue;
+                        }
                         for c in bits(m.get(d), pairs * 2) {
                             mix_chan(dst, d, &src[c / 2][..len], c, t.gain);
                         }
@@ -308,6 +312,10 @@ impl Flow {
             if p >= sp.ins {
                 continue;
             }
+            if p >= PIN_CHANNELS {
+                mix_chan(dst, p, &self.held[p / 2][..len], p, 1.0);
+                continue;
+            }
             for c in bits(sp.pins.ins.get(p), width) {
                 mix_chan(dst, p, &self.held[c / 2][..len], c, 1.0);
             }
@@ -322,13 +330,20 @@ impl Flow {
         let width = self.pairs * 2;
         let outs = sp.pins.outs.flipped();
         for c in 0..width {
-            let from = outs.get(c) & if sp.outs >= 16 { u16::MAX } else { (1u16 << sp.outs) - 1 };
+            let past = c >= PIN_CHANNELS;
+            let from = if past { (c < sp.outs) as u16 } else { outs.get(c) & if sp.outs >= PIN_CHANNELS { u16::MAX } else { (1u16 << sp.outs) - 1 } };
             if from == 0 {
                 continue;
             }
             let h = &mut self.held[c / 2][..len];
             for f in h.as_chunks_mut::<2>().0 {
                 f[c & 1] = 0.0;
+            }
+            if past {
+                if let Some(src) = pair(buf, own, c / 2) {
+                    mix_chan(h, c, src, c, 1.0);
+                }
+                continue;
             }
             for q in bits(from, width) {
                 if let Some(src) = pair(buf, own, q / 2) {

@@ -221,9 +221,9 @@ fn the_master_fader_takes_every_channel_and_its_outputs_pick_pairs() {
     let got = levels(&all, 6);
     let alone = 0.3 / std::f32::consts::SQRT_2;
     let db = |d: f32| alone * 10f32.powf(d / 20.0);
-    assert!((got[0] - db(-12.0)).abs() < 0.01, "1/2 through the fader and the stereo Utility, which takes the first pair: {got:?}");
-    assert!((got[2] - db(-18.0)).abs() < 0.01, "outputs 3/4 play the master's 5/6: {got:?}");
-    assert!((got[4] - db(-12.0)).abs() < 0.01, "outputs 5/6 play the master's 3/4: {got:?}");
+    assert!((got[0] - db(-12.0)).abs() < 0.01, "1/2 through the fader and the Utility: {got:?}");
+    assert!((got[2] - db(-24.0)).abs() < 0.01, "outputs 3/4 play the master's 5/6, the built-in Utility running on every pair: {got:?}");
+    assert!((got[4] - db(-18.0)).abs() < 0.01, "outputs 5/6 play the master's 3/4: {got:?}");
     let feed = engine.feed();
     assert_eq!(feed.master_channels, 6);
     assert!(feed.master_wide[..6].iter().all(|&m| m > 0.01), "a meter for every channel: {:?}", &feed.master_wide[..6]);
@@ -250,4 +250,94 @@ fn a_six_channel_master_renders_to_a_six_channel_file() {
     assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 6, "six channels");
     assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 44_100);
     assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 0x3F, "named as 5.1");
+}
+
+/// A six channel master whose pairs hear the tone at 0, -6 and -12 dB, through `fx`: each
+/// channel's level.
+fn wide_through(fx: Builtin) -> Vec<f32> {
+    let mut p = surround();
+    p.master.fx.push(FxSlot::builtin(fx));
+    let tone = sine("tone.wav", 220.0, 0.3);
+    let (mut engine, mut proc) = daw_engine::Engine::offline(&p, RATE);
+    engine.sync(&p, |_| Some(tone.clone()));
+    engine.play();
+    let mut out = vec![0.0f32; 6 * 512];
+    for _ in 0..4 {
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 6));
+    }
+    levels(&daw_engine::render_master(&p, RATE, &Default::default(), |_| Some(tone.clone()), (0.0, 1.0), 0.0, |_| {}), 6)
+}
+
+#[test]
+fn built_ins_run_on_every_pair_of_six_channels_with_their_detectors_linked() {
+    let db = |a: f32, b: f32| 20.0 * (a / b).log10();
+    let alone = 0.3 / std::f32::consts::SQRT_2;
+    let mut gain = Builtin::new("Utility").unwrap();
+    if let Builtin::Utility(u) = &mut gain {
+        u.gain_db = 6.0;
+    }
+    let got = wide_through(gain);
+    for (c, level) in got.iter().enumerate() {
+        let want = alone * 10f32.powf((6.0 - 6.0 * (c / 2) as f32) / 20.0);
+        assert!((level - want).abs() < 0.01, "a built-in without a detector runs on each pair: channel {} {got:?}", c + 1);
+    }
+    let mut limiter = Builtin::new("Limiter").unwrap();
+    if let Builtin::Limiter(l) = &mut limiter {
+        (l.gain_db, l.ceiling_db) = (12.0, -1.0);
+    }
+    let got = wide_through(limiter);
+    assert!(got[0] < alone * 4.0 * 0.85, "the loud pair is limited: {got:?}");
+    for c in 1..6 {
+        let want = -6.0 * (c / 2) as f32;
+        assert!((db(got[c], got[0]) - want).abs() < 0.5, "every channel moves with the loudest, keeping its place: channel {} {got:?}", c + 1);
+    }
+    let mut comp = Builtin::new("Compressor").unwrap();
+    if let Builtin::Compressor(c) = &mut comp {
+        (c.threshold_db, c.ratio, c.attack_ms, c.release_ms, c.knee_db) = (-30.0, 10.0, 1.0, 50.0, 0.0);
+    }
+    let got = wide_through(comp);
+    assert!(got[0] < alone * 0.5, "pair 1/2 is compressed: {got:?}");
+    assert!((db(got[4], got[0]) + 12.0).abs() < 0.5, "pair 5/6, below the threshold on its own, takes the same gain as 1/2: {got:?}");
+}
+
+#[test]
+fn a_hundred_and_twenty_eight_channel_master_takes_routes_to_its_high_pairs() {
+    let mut p = Project { metronome: false, ..Default::default() };
+    p.master.channels = 128;
+    let folder = track(&mut p, None);
+    let child = track(&mut p, Some("tone.wav"));
+    let sender = track(&mut p, Some("tone.wav"));
+    let c = p.track_mut(child).unwrap();
+    (c.parent, c.parent_chans) = (Some(folder), Chans { from: 0, to: 20 });
+    let mut gain = Builtin::new("Utility").unwrap();
+    if let Builtin::Utility(u) = &mut gain {
+        u.gain_db = -6.0;
+    }
+    let f = p.track_mut(folder).unwrap();
+    (f.channels, f.parent_chans) = (64, Chans { from: 20, to: 50 });
+    f.fx.push(FxSlot::builtin(gain));
+    let s = p.track_mut(sender).unwrap();
+    (s.parent_send, s.volume_db) = (false, -12.0);
+    send(&mut p, sender, TrackSend { chans: Chans { from: 0, to: 31 }, ..TrackSend::new(folder) });
+    p.track_mut(folder).unwrap().output.pairs = vec![HwOut { from: 31, ..HwOut::new(1) }];
+    let tone = sine("tone.wav", 220.0, 0.3);
+    let (mut engine, mut proc) = daw_engine::Engine::offline(&p, RATE);
+    engine.sync(&p, |_| Some(tone.clone()));
+    engine.play();
+    let mut out = vec![0.0f32; 4 * 512];
+    let mut all = Vec::new();
+    for _ in 0..40 {
+        assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 4));
+        all.extend_from_slice(&out);
+    }
+    let alone = 0.3 / std::f32::consts::SQRT_2;
+    let db = |d: f32| alone * 10f32.powf(d / 20.0);
+    let outs = levels(&all, 4);
+    assert!((outs[2] - db(-18.0)).abs() < 0.01, "outputs 3/4 play the folder's 63/64, the send through the Utility: {outs:?}");
+    assert_eq!(engine.feed().master_channels, 128);
+    let wide = daw_engine::render_master(&p, RATE, &Default::default(), |_| Some(tone.clone()), (0.0, 1.0), 0.0, |_| {});
+    assert_eq!(wide.len(), 128 * RATE as usize, "128 channels for a second");
+    let got = levels(&wide, 128);
+    assert!((got[100] - db(-6.0)).abs() < 0.01 && (got[101] - db(-6.0)).abs() < 0.01, "the child lands on the folder's 41/42 and the folder plays it to the master's 101/102: {:?}", &got[96..104]);
+    assert!(got.iter().enumerate().filter(|&(c, _)| c != 100 && c != 101).all(|(_, &l)| l < 1e-6), "nothing else is heard");
 }

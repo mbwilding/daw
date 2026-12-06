@@ -313,7 +313,7 @@ impl Lives {
             cpu: LiveText::new("0%".to_string()),
             cpu_bar: Level::default(),
             master: Meter::default(),
-            master_pairs: Default::default(),
+            master_pairs: std::array::from_fn(|_| Meter::default()),
             spectrum: (0..BANDS).map(|_| Level::default()).collect(),
             momentary: LiveText::new("−∞".to_string()),
             short_term: LiveText::new("−∞".to_string()),

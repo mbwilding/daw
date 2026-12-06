@@ -175,6 +175,19 @@ impl State {
         }
     }
 
+    /// Oversample the chain of `owner` as a whole, as REAPER 7's chain oversampling; for a
+    /// track, every selected track with it too.
+    pub fn set_chain_oversample(&mut self, owner: Option<TrackId>, oversample: daw_core::fx::Oversampling) {
+        let owners: Vec<Option<TrackId>> = match owner.filter(|&id| self.project.track(id).is_some()) {
+            Some(id) => self.group_of(id).into_iter().map(Some).collect(),
+            None => vec![owner],
+        };
+        let edits: Vec<Edit> = owners.into_iter().filter(|&o| self.project.chain_oversample(o).is_some_and(|now| now != oversample)).map(|owner| Edit::ChainOversample { owner, oversample }).collect();
+        if !edits.is_empty() {
+            self.edit(if oversample == daw_core::fx::Oversampling::Off { "Chain oversampling off" } else { "Oversample chain" }, one_or_batch(edits));
+        }
+    }
+
     /// Bypass every effect on `id`, or bring them all back when they all are, and the same on
     /// every selected track with it.
     pub fn toggle_chain_bypass(&mut self, id: TrackId) {

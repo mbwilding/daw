@@ -47,6 +47,18 @@ impl State {
         self.spacer_tracks().1.filter(|&id| self.project.track(id).is_some_and(|t| t.spacer.is_some()))
     }
 
+    /// Move the spacer above `from` to above `to` on its own, as dragging one between other
+    /// tracks does in REAPER 7. A track holds one spacer, so it won't land on one that has one.
+    pub fn move_spacer(&mut self, from: TrackId, to: TrackId) {
+        let Some(h) = self.project.track(from).and_then(|t| t.spacer) else { return };
+        match self.project.track(to).map(|t| t.spacer) {
+            _ if from == to => {}
+            Some(None) => self.edit("Move spacer", Edit::Batch(vec![Edit::Spacer { id: from, height: None }, Edit::Spacer { id: to, height: Some(h) }])),
+            Some(Some(_)) => self.notice = Some("That track already has a spacer above it".into()),
+            None => {}
+        }
+    }
+
     pub fn spacers(&mut self, what: Spacers) {
         let (first, after) = self.spacer_tracks();
         let put = |id: Option<TrackId>, height: Option<f32>| id.map(|id| Edit::Spacer { id, height });
@@ -125,5 +137,43 @@ mod tests {
         let edit: daw_core::Edit = serde_json::from_value(serde_json::json!({ "Spacer": { "id": moved.0, "height": 30.0 } })).unwrap();
         s.edit("MCP", edit);
         assert_eq!(s.project.track(moved).unwrap().spacer, Some(30.0), "MCP's edit tool reaches it");
+    }
+
+    #[test]
+    fn a_spacer_drags_between_other_tracks_on_its_own() {
+        let mut rt = crate::cursor::window(State::new());
+        rt.update(|s, _| {
+            for _ in 0..4 {
+                s.add_track();
+            }
+            let id = s.project.tracks[1].id;
+            s.edit("Spacer", Edit::Spacer { id, height: Some(24.0) });
+        });
+        rt.frame(0.1);
+        let ids: Vec<TrackId> = rt.state.project.tracks.iter().map(|t| t.id).collect();
+        let gap = crate::cursor::rect(&rt, &format!("spacer-{}", ids[1].0));
+        let above = crate::cursor::rect(&rt, &format!("track-resize-{}", ids[2].0));
+        let (x, y) = (gap[0] + 400.0, gap[1] + 8.0);
+        let to = above[1] + 14.0;
+        rt.pointer_move(x, y);
+        rt.frame(0.2);
+        rt.pointer_down(x, y);
+        rt.frame(0.25);
+        rt.pointer_move(x, (y + to) / 2.0);
+        rt.frame(0.3);
+        rt.pointer_move(x, to);
+        rt.frame(0.35);
+        assert_eq!(rt.state.spacer_move, Some((ids[1], Some(ids[3]))), "it shows where it will land");
+        crate::cursor::rect(&rt, &format!("spacer-drop-{}", ids[3].0));
+        rt.pointer_up(x, to);
+        rt.frame(0.4);
+        let s = &mut rt.state;
+        assert_eq!(s.project.tracks.iter().map(|t| t.spacer).collect::<Vec<_>>(), [None, None, None, Some(24.0)], "it moved on its own, keeping its height");
+        assert_eq!(s.project.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), ids, "the tracks stay where they are");
+        s.undo();
+        assert_eq!(s.project.tracks[1].spacer, Some(24.0), "one undo step");
+        s.edit("Spacer", Edit::Spacer { id: ids[2], height: Some(10.0) });
+        s.move_spacer(ids[1], ids[2]);
+        assert_eq!((s.project.tracks[1].spacer, s.project.tracks[2].spacer), (Some(24.0), Some(10.0)), "it won't land on another spacer");
     }
 }

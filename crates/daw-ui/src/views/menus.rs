@@ -273,6 +273,7 @@ pub fn build(s: &State, name: &str) -> PopupMenu {
             .item(item("track-io", "Routing…").enabled(has))
             .item(item("fx-bypass-all", "Bypass all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())).checked(track.is_some_and(|t| !t.fx.is_empty() && t.fx.iter().all(|f| f.bypass))))
             .item(item("fx-clear", "Remove all FX").enabled(track.is_some_and(|t| !t.fx.is_empty())))
+            .submenu_enabled("FX chain oversampling", super::blocks::chain_oversample_menu(track.map_or(Default::default(), |t| t.fx_oversample)), has)
             .item(item("track-input-fx", "Input FX…").enabled(has).checked(track.is_some_and(|t| !t.input_fx.is_empty())))
             .item(item("freeze", "Freeze").enabled(has && s.freezing.is_none()).checked(track.is_some_and(|t| t.frozen.is_some())))
             .item(item("delete", "Delete").enabled(has))
@@ -561,6 +562,8 @@ pub enum Cmd {
     FxBypassAll,
     /// Take every effect off the selected tracks.
     FxClear,
+    /// Oversample the selected tracks' whole FX chains, as REAPER 7's chain oversampling.
+    ChainOversample(daw_core::fx::Oversampling),
     /// Delete the selected MIDI notes.
     NotesDelete,
     /// Quantise the selected MIDI notes, or every note when none are.
@@ -873,6 +876,7 @@ impl Cmd {
             "track-duplicate" => Cmd::DuplicateTracks,
             "fx-bypass-all" => Cmd::FxBypassAll,
             "fx-clear" => Cmd::FxClear,
+            o if o.starts_with("fx-oversample-") => Cmd::ChainOversample(super::blocks::parse_chain_oversample(o)?),
             "notes-delete" => Cmd::NotesDelete,
             "notes-quantise" => Cmd::NotesQuantise,
             "notes-legato" => Cmd::NotesLegato,
@@ -1303,6 +1307,11 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::FxClear => {
             if let Some(id) = s.selected {
                 s.clear_chain(id);
+            }
+        }
+        Cmd::ChainOversample(os) => {
+            if let Some(id) = s.selected {
+                s.set_chain_oversample(Some(id), os);
             }
         }
         Cmd::NotesDelete => s.delete_notes(),
@@ -1932,6 +1941,23 @@ mod tests {
         run(&mut s, Cmd::parse("item-timebase-time").unwrap());
         faster(&mut s);
         assert_eq!(at(&s).0, before.0, "the item's own timebase wins");
+    }
+
+    #[test]
+    fn the_track_menu_oversamples_a_whole_chain() {
+        use daw_core::fx::Oversampling;
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.selected = Some(id);
+        run(&mut s, Cmd::parse("fx-oversample-4x").unwrap());
+        assert_eq!(s.project.tracks[0].fx_oversample, Oversampling::X4);
+        assert_eq!(s.project.tracks[1].fx_oversample, Oversampling::Off);
+        assert!(s.project.tracks[0].fx.iter().all(|f| f.oversample == Oversampling::Off), "the effects keep their own setting");
+        s.undo();
+        assert_eq!(s.project.tracks[0].fx_oversample, Oversampling::Off);
+        s.set_chain_oversample(None, Oversampling::X2);
+        assert_eq!(s.project.master.fx_oversample, Oversampling::X2);
     }
 
     #[test]

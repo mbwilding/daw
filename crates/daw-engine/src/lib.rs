@@ -127,8 +127,8 @@ fn found(project: &Project, metronome: &daw_core::settings::Metronome, clips: &d
 const CRASHED: &str = "It stopped in its own process; its sound is passed by until it starts again.";
 
 /// Load a slot's plugin, bring back its saved settings and start it for a track of `channels`,
-/// at the multiple of `rate` the slot oversamples by.
-fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, channels): (f64, usize), offline: bool) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
+/// at `factor` times `rate`, as the slot and its chain oversample.
+fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, channels, factor): (f64, usize, usize), offline: bool) -> Result<(daw_host::Plugin, daw_host::Processor), String> {
     let r = slot.plugin.as_ref().ok_or("not a plugin")?;
     if !daw_host::supports(slot.format) {
         return Err(format!("{} plugins can't be hosted here", slot.format.label()));
@@ -136,7 +136,7 @@ fn start_plugin(catalog: &daw_host::Catalog, slot: &daw_core::FxSlot, (rate, cha
     let info = catalog.resolve(slot.format, r).ok_or_else(|| format!("{} isn't installed", slot.name))?;
     let mut p = if r.sandboxed { daw_host::load_sandboxed(&info) } else { daw_host::load(&info) }.map_err(|e| e.0)?;
     p.restore(r).map_err(|e| e.0)?;
-    let run = restart(&mut p, (rate, channels, slot.oversample_factor()), offline)?;
+    let run = restart(&mut p, (rate, channels, factor), offline)?;
     Ok((p, run))
 }
 
@@ -171,7 +171,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
     let ring = info.sample_rate as usize * record::MAX_INPUTS;
     let (disk_tx, disk_rx) = rtrb::RingBuffer::new(ring * 2);
     let (mix_tx, mix_rx) = rtrb::RingBuffer::new(ring / 4);
-    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None, &mut |_, _| None));
+    let graph = Box::new(graph::compile(project, info.sample_rate as f64, 1, &|_| None, &mut |_, _, _| None));
     let places = graph::Places::of(&graph);
     let (midi_tx, midi_in) = rtrb::RingBuffer::new(1024);
     let (rec_tx, midi_rec) = rtrb::RingBuffer::new(8192);
@@ -383,7 +383,7 @@ impl Engine {
         let offline = self.info.host == "Offline";
         let (hosted, failed, catalog, stale, renegotiate) = (&mut self.plugins, &mut self.failed, &self.catalog, &self.stale, &mut self.renegotiate);
         let mut seen = HashSet::new();
-        let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot, channels| {
+        let mut g = graph::compile(project, rate, self.generation, &clips, &mut |slot, channels, factor| {
             let key = slot.plugin.as_ref()?.instance;
             if !seen.insert(key) || failed.contains_key(&key) {
                 return None;
@@ -394,14 +394,14 @@ impl Engine {
                 {
                     p.follow(r);
                 }
-                let want = (channels, slot.oversample_factor());
+                let want = (channels, factor);
                 let running = (p.channels(), (p.rate() / rate).round() as usize);
                 if renegotiate.get(&key).copied().unwrap_or(running) != want {
                     renegotiate.insert(key, want);
                 }
                 return Some(None);
             }
-            match start_plugin(catalog, slot, (rate, channels), offline) {
+            match start_plugin(catalog, slot, (rate, channels, factor), offline) {
                 Ok((plugin, run)) => {
                     hosted.insert(key, plugin);
                     Some(Some(run))
@@ -1483,6 +1483,92 @@ mod tests {
             let level = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
             let db = 20.0 * (level(&left[rate / 8..rate * 3 / 8]) / level(&wave[rate / 8..rate * 3 / 8])).log10();
             assert!((db + 6.0).abs() < 0.05, "{os:?}: {db}");
+        }
+    }
+
+    /// A tone for half a second, then a click at three quarters, as both channels of a clip.
+    fn tone_and_click(rate: usize) -> (Vec<f32>, Arc<Clip>) {
+        let mut wave: Vec<f32> = (0..rate).map(|i| if i < rate / 2 { 0.25 * (i as f32 * 3000.0 * std::f32::consts::TAU / rate as f32).sin() } else { 0.0 }).collect();
+        wave[rate * 3 / 4] = 0.8;
+        let clip = Arc::new(Clip::from_planes("tone.wav", rate as u32, [wave.clone(), wave.clone()]));
+        (wave, clip)
+    }
+
+    /// `p`'s delay, where its click lands, and the tone's level against the clip's in dB, the
+    /// audio thread run first to see it doesn't allocate.
+    fn heard(p: &Project, rate: usize) -> (usize, usize, f32) {
+        let (wave, clip) = tone_and_click(rate);
+        let (mut engine, mut proc) = Engine::offline(p, rate as u32);
+        engine.sync(p, |_| Some(clip.clone()));
+        engine.play();
+        let mut out = vec![0.0f32; 512];
+        for _ in 0..4 {
+            assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+        }
+        let left: Vec<f32> = render_range(p, rate as u32, &Default::default(), |_| Some(clip.clone()), (0.0, 1.0), 0.0, |_| {}).into_iter().step_by(2).collect();
+        let peak = (rate * 5 / 8..rate * 7 / 8).max_by(|&a, &b| left[a].abs().total_cmp(&left[b].abs())).unwrap();
+        let level = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
+        (engine.latency(), peak, 20.0 * (level(&left[rate / 8..rate * 3 / 8]) / level(&wave[rate / 8..rate * 3 / 8])).log10())
+    }
+
+    fn utility(db: f32) -> daw_core::FxSlot {
+        let mut b = daw_core::Builtin::new("Utility").unwrap();
+        b.set(0, db);
+        daw_core::FxSlot::builtin(b)
+    }
+
+    #[test]
+    fn a_whole_chain_or_container_goes_up_once_and_down_once_around_its_effects() {
+        use daw_core::fx::Oversampling::{Off, X2, X4, X8};
+        let rate = 48_000;
+        let filters = |f: usize| daw_dsp::oversample::Oversampler::new(f).latency();
+        let project = |chain: daw_core::fx::Oversampling, each: [(daw_core::fx::Oversampling, daw_core::fx::Oversampling); 3]| {
+            let mut p = Project { metronome: false, ..Default::default() };
+            let mut t = p.new_track();
+            t.items.push(daw_core::Item::audio("tone.wav", 0.0, 1.0));
+            t.fx = each.iter().map(|&(own, container)| daw_core::FxSlot { oversample: own, container_oversample: container, ..utility(-2.0) }).collect();
+            t.fx_oversample = chain;
+            p.tracks.push(t);
+            p
+        };
+        let once = heard(&project(X4, [(Off, Off); 3]), rate);
+        assert_eq!(once, (filters(4), rate * 3 / 4, once.2), "the chain goes up and down once, its delay made up for");
+        assert!((once.2 + 6.0).abs() < 0.05, "every effect in it runs: {}", once.2);
+        let contained = heard(&project(Off, [(Off, X4); 3]), rate);
+        assert_eq!((contained.0, contained.1), (filters(4), rate * 3 / 4), "a container's the same");
+        assert!((contained.2 + 6.0).abs() < 0.05);
+        let each = heard(&project(Off, [(X4, Off); 3]), rate);
+        assert_eq!((each.0, each.1), (3 * filters(4), rate * 3 / 4), "each effect on its own goes up and down three times");
+        assert!((each.2 + 6.0).abs() < 0.05);
+        let deeper = heard(&project(X2, [(Off, Off), (X8, Off), (Off, Off)]), rate);
+        assert!(deeper.0 > filters(2) && deeper.0 < filters(2) + filters(8), "an effect asking more goes the rest of the way inside: {}", deeper.0);
+        assert_eq!(deeper.1, rate * 3 / 4, "and its delay is still made up for");
+        assert!((deeper.2 + 6.0).abs() < 0.05, "{}", deeper.2);
+    }
+
+    #[test]
+    fn the_dry_part_of_a_mix_waits_for_a_latent_or_oversampled_stage() {
+        use daw_core::fx::Oversampling::{Off, X4};
+        let rate = 48_000;
+        let mut look = daw_core::Builtin::new("Limiter").unwrap();
+        if let daw_core::Builtin::Limiter(l) = &mut look {
+            (l.ceiling_db, l.lookahead_ms) = (0.0, 2.1);
+        }
+        for (chain, own) in [(Off, Off), (Off, X4), (X4, Off)] {
+            let project = |wet: f32| {
+                let mut p = Project { metronome: false, ..Default::default() };
+                let mut t = p.new_track();
+                t.items.push(daw_core::Item::audio("tone.wav", 0.0, 1.0));
+                t.fx = vec![daw_core::FxSlot { wet, oversample: own, ..daw_core::FxSlot::builtin(look) }, utility(0.0)];
+                t.fx_oversample = chain;
+                p.tracks.push(t);
+                p
+            };
+            let (latency, _, full) = heard(&project(1.0), rate);
+            assert!(latency > 50, "the limiter looks ahead: {latency}");
+            let (_, peak, half) = heard(&project(0.5), rate);
+            assert!((half - full).abs() < 0.1, "{chain:?} {own:?}: half wet keeps the level, not comb filtered: {half} against {full}");
+            assert_eq!(peak, rate * 3 / 4, "{chain:?} {own:?}: dry and wet land together on the timeline");
         }
     }
 

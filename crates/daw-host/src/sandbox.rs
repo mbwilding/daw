@@ -217,19 +217,31 @@ struct Header {
 }
 
 const WIDE: usize = crate::audio::MAX_WIDTH;
-/// Where each part's channels start after the header: the main input as wide as a track can
-/// be, the key's two, the main output and two for each extra pair.
-const KEY: usize = WIDE;
-const OUT: usize = WIDE + 2;
-const EXTRA: usize = 2 * WIDE + 2;
-const CHANNELS: usize = EXTRA + 2 * MAX_PAIRS;
+/// Where each part's channels start after the header, for a track of `wide` channels: the
+/// main input as wide as the track, the key's two, the main output and two for each extra pair.
+const fn key_at(wide: usize) -> usize {
+    wide
+}
+
+const fn out_at(wide: usize) -> usize {
+    wide + 2
+}
+
+const fn extra_at(wide: usize) -> usize {
+    2 * wide + 2
+}
+
+/// How wide a plugin's main bus can be on a track of `channels`, and so its shared memory.
+fn wide_for(channels: usize) -> usize {
+    channels.clamp(2, WIDE)
+}
 
 fn data_offset() -> usize {
     size_of::<Header>().next_multiple_of(64)
 }
 
-fn shm_len(max: usize) -> usize {
-    data_offset() + CHANNELS * max * 4
+fn shm_len(max: usize, wide: usize) -> usize {
+    data_offset() + (extra_at(wide) + 2 * MAX_PAIRS) * max * 4
 }
 
 struct Shm {
@@ -595,7 +607,8 @@ impl Driver for Remote {
     fn activate(&mut self, rate: f64, max_frames: u32, channels: usize, queue: AudioEnd) -> Result<Box<dyn Audio>> {
         let name = unique();
         let max = max_frames.max(1) as usize;
-        let mut shm = Shm::create(&name, shm_len(max))?;
+        let wide = wide_for(channels);
+        let mut shm = Shm::create(&name, shm_len(max, wide))?;
         unsafe { std::ptr::write_bytes(shm.ptr, 0, size_of::<Header>()) };
         let mut signal = Signal::create(&name)?;
         let reply = self.call(W::new(op::ACTIVATE).f64(rate).u32(max as u32).str(&name).u32(channels as u32));
@@ -603,10 +616,10 @@ impl Driver for Remote {
         signal.unlink();
         let b = reply?;
         let mut r = R(&b);
-        let (keyed, pairs, width) = (r.bool()?, (r.u32()? as usize).min(MAX_PAIRS), (r.u32()? as usize).clamp(2, WIDE));
+        let (keyed, pairs, width) = (r.bool()?, (r.u32()? as usize).min(MAX_PAIRS), (r.u32()? as usize).clamp(2, wide));
         let buf = || vec![0.0f32; max].into_boxed_slice();
         let patience = Duration::from_secs_f64((max as f64 / rate.max(1.0) * 1.5).max(0.005));
-        Ok(Box::new(RemoteAudio { shm, signal, queue, max, keyed, width, extra: (0..pairs).map(|_| [buf(), buf()]).collect(), posted: 0, behind: false, dead: self.dead.clone(), patience }))
+        Ok(Box::new(RemoteAudio { shm, signal, queue, max, keyed, width, wide, extra: (0..pairs).map(|_| [buf(), buf()]).collect(), posted: 0, behind: false, dead: self.dead.clone(), patience }))
     }
 
     fn deactivate(&mut self) {
@@ -683,6 +696,7 @@ struct RemoteAudio {
     max: usize,
     keyed: bool,
     width: usize,
+    wide: usize,
     extra: Vec<[Box<[f32]>; 2]>,
     posted: u64,
     /// A block went over its time and the child hasn't finished it yet.
@@ -715,13 +729,13 @@ impl Audio for RemoteAudio {
         unsafe {
             let hd = &mut *h;
             hd.frames = frames as u32;
-            for (c, i) in input.iter().enumerate().take(WIDE) {
+            for (c, i) in input.iter().enumerate().take(self.wide) {
                 std::ptr::copy_nonoverlapping(i.as_ptr(), self.shm.channel(c, self.max), frames);
             }
             hd.keyed = key.is_some() as u32;
             if let Some([l, r]) = key {
-                std::ptr::copy_nonoverlapping(l.as_ptr(), self.shm.channel(KEY, self.max), frames);
-                std::ptr::copy_nonoverlapping(r.as_ptr(), self.shm.channel(KEY + 1, self.max), frames);
+                std::ptr::copy_nonoverlapping(l.as_ptr(), self.shm.channel(key_at(self.wide), self.max), frames);
+                std::ptr::copy_nonoverlapping(r.as_ptr(), self.shm.channel(key_at(self.wide) + 1, self.max), frames);
             }
             let n = events.len().min(MAX_EVENTS);
             for (slot, e) in hd.event.iter_mut().zip(&events[..n]) {
@@ -750,12 +764,12 @@ impl Audio for RemoteAudio {
             if spins < 64 { std::hint::spin_loop() } else { std::thread::yield_now() }
         }
         unsafe {
-            for (c, o) in output.iter_mut().enumerate().take(WIDE) {
-                o.copy_from_slice(std::slice::from_raw_parts(self.shm.channel(OUT + c, self.max), frames));
+            for (c, o) in output.iter_mut().enumerate().take(self.wide) {
+                o.copy_from_slice(std::slice::from_raw_parts(self.shm.channel(out_at(self.wide) + c, self.max), frames));
             }
             for (k, [l, r]) in self.extra.iter_mut().enumerate() {
-                l[..frames].copy_from_slice(std::slice::from_raw_parts(self.shm.channel(EXTRA + 2 * k, self.max), frames));
-                r[..frames].copy_from_slice(std::slice::from_raw_parts(self.shm.channel(EXTRA + 1 + 2 * k, self.max), frames));
+                l[..frames].copy_from_slice(std::slice::from_raw_parts(self.shm.channel(extra_at(self.wide) + 2 * k, self.max), frames));
+                r[..frames].copy_from_slice(std::slice::from_raw_parts(self.shm.channel(extra_at(self.wide) + 1 + 2 * k, self.max), frames));
             }
             let hd = &*h;
             for pv in &hd.param_out[..(hd.params_out as usize).min(MAX_PARAMS)] {
@@ -958,12 +972,13 @@ impl Host {
             self.stop_worker();
             self.driver()?.deactivate();
         }
-        let shm = Arc::new(Shm::open(name, shm_len(max))?);
+        let wide = wide_for(channels);
+        let shm = Arc::new(Shm::open(name, shm_len(max, wide))?);
         let signal = Arc::new(Signal::open(name)?);
         let (mut main, audio_end) = queue::pair();
         let (nudges, mut nudged) = rtrb::RingBuffer::new(1024);
         let mut audio = self.driver()?.activate(rate, max as u32, channels, audio_end)?;
-        let (keyed, pairs, width) = (audio.keyed(), audio.extra_pairs().min(MAX_PAIRS), audio.width().clamp(2, WIDE));
+        let (keyed, pairs, width) = (audio.keyed(), audio.extra_pairs().min(MAX_PAIRS), audio.width().clamp(2, wide));
         let (s, g) = (shm.clone(), signal.clone());
         let thread = std::thread::Builder::new()
             .name("sandbox-audio".into())
@@ -992,14 +1007,14 @@ impl Host {
                     events.clear();
                     events.extend(hd.event[..(hd.events as usize).min(MAX_EVENTS)].iter().map(|e| Event { frame: e.frame, data: [e.data[0], e.data[1], e.data[2]] }));
                     let ch = |k: usize| unsafe { std::slice::from_raw_parts_mut(s.channel(k, max), frames) };
-                    let ins: [&[f32]; WIDE] = std::array::from_fn(|c| &*ch(c));
-                    let mut outs: [&mut [f32]; WIDE] = std::array::from_fn(|c| ch(OUT + c));
-                    let io = Io { input: &ins[..width], output: &mut outs[..width], key: (hd.keyed != 0).then(|| [&*ch(KEY), &*ch(KEY + 1)]), frames };
+                    let ins: [&[f32]; WIDE] = std::array::from_fn(|c| if c < width { &*ch(c) } else { &[] });
+                    let mut outs: [&mut [f32]; WIDE] = std::array::from_fn(|c| if c < width { ch(out_at(wide) + c) } else { Default::default() });
+                    let io = Io { input: &ins[..width], output: &mut outs[..width], key: (hd.keyed != 0).then(|| [&*ch(key_at(wide)), &*ch(key_at(wide) + 1)]), frames };
                     audio.process(io, &events);
                     for k in 0..pairs {
                         for c in 0..2 {
                             if let Some(src) = audio.extra_out(k, c) {
-                                ch(EXTRA + 2 * k + c).copy_from_slice(&src[..frames]);
+                                ch(extra_at(wide) + 2 * k + c).copy_from_slice(&src[..frames]);
                             }
                         }
                     }

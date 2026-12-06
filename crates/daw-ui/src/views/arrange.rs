@@ -2110,17 +2110,30 @@ fn track_row(s: &State, t: &Track, rows: &Rc<[TrackId]>, info: &RowInfo, dragged
         .child(if t.frozen.is_some() { lane(s, t, info, rows, dragged).opacity(0.55) } else { lane(s, t, info, rows, dragged) })
         .child(el().absolute(0.0, row_h - 1.0).w_full().h(1.0).fill(fg(0.05)))
         .child(resize_handle(s, t, row_h))
+        .children(s.spacer_move.is_some_and(|(from, to)| to == Some(id) && from != id).then(|| el().key(format!("spacer-drop-{}", id.0)).absolute(0.0, 0.0).w_full().h(3.0).fill(CYAN())))
         .children((s.device_hover == Some(Target::Track(id))).then(|| exact(el().absolute(0.0, 0.0).w_full().h(row_h).fill(CYAN().alpha(0.06)).border(1.5, CYAN().alpha(0.6)))));
     let row = super::devices::target(row, Target::Track(id));
     let autos = super::automation::rows(s, t, PANEL_W, s.lives.lane_width.get());
-    let row = if autos.is_empty() && t.spacer.is_none() { row } else { col().key(format!("track-box-{}", id.0)).w_full().children(t.spacer.map(|h| spacer(s, t, h))).child(row).children(autos) };
+    let row = if autos.is_empty() && t.spacer.is_none() { row } else { col().key(format!("track-box-{}", id.0)).w_full().children(t.spacer.map(|h| spacer(s, t, h, rows))).child(row).children(autos) };
     super::hide(s, row, id, super::DragFrom::Arrange)
 }
 
-/// The visual spacer above a track: drag its lower edge to resize it, double click it for the
-/// default height, right click it to take it away.
-fn spacer(s: &State, t: &Track, h: f32) -> El {
+/// Where a spacer dragged to `y` points below the top of track `from`'s spacer would land:
+/// above the track whose upper half is under the pointer, or above the one after it.
+fn spacer_target(s: &State, rows: &[TrackId], from: TrackId, y: f32) -> Option<TrackId> {
+    let gap = s.project.track(from).map_or(0.0, spacer_h);
+    let (t, into) = track_at(s, rows, from, y - gap);
+    let k = rows.iter().position(|&r| r == t)?;
+    let h = s.project.track(t).map_or(ROW_H, |t| RowLayout::of(s, t).row_h);
+    if into < h / 2.0 { Some(t) } else { rows.get(k + 1).copied() }
+}
+
+/// The visual spacer above a track: drag it to move it between other tracks, drag its lower
+/// edge to resize it, double click it for the default height, right click it to take it away.
+fn spacer(s: &State, t: &Track, h: f32, rows: &Rc<[TrackId]>) -> El {
     let id = t.id;
+    let rows = rows.clone();
+    let moving = s.spacer_move.is_some_and(|(from, _)| from == id);
     let active = s.spacer_resize.is_some_and(|(r, _)| r == id);
     let handle = el()
         .key(format!("spacer-resize-{}", id.0))
@@ -2152,9 +2165,20 @@ fn spacer(s: &State, t: &Track, h: f32) -> El {
     el().key(format!("spacer-{}", id.0))
         .w_full()
         .h(h)
-        .fill(fg(0.015))
+        .fill(if moving { CYAN().alpha(0.25) } else { fg(0.015) })
+        .cursor(if moving { Cursor::Grabbing } else { Cursor::Grab })
         .role("separator")
-        .label("Track spacer: drag its lower edge to resize, double click for the default height, right click to remove")
+        .label("Track spacer: drag it between other tracks to move it, drag its lower edge to resize, double click for the default height, right click to remove")
+        .on_drag(move |s: &mut State, d: &mut Drag, _| match d.phase {
+            Phase::Down => s.spacer_move = Some((id, None)),
+            Phase::Move => s.spacer_move = Some((id, spacer_target(s, &rows, id, d.start_y + d.dy).filter(|&to| to != id))),
+            Phase::Up => {
+                let to = s.spacer_move.take().and_then(|(_, to)| to);
+                if let (Some(to), false) = (to, d.cancelled()) {
+                    s.move_spacer(id, to);
+                }
+            }
+        })
         .on_double_press(move |s: &mut State| s.edit("Spacer height", Edit::Spacer { id, height: Some(daw_core::project::SPACER_H) }))
         .on_secondary_press(move |_: &mut State, at, tx| {
             let menu = PopupMenu::new().item(PopupItem::new("remove", "Remove spacer")).item(PopupItem::new("default", "Default height"));

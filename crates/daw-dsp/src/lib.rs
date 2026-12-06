@@ -69,6 +69,15 @@ pub struct Fx {
     output: [f32; 2],
     /// Which impulse response a convolution plays, so a new one isn't swapped for the old.
     impulse: u64,
+    /// An instance for each channel pair past 1/2 on a track wider than stereo.
+    more: Box<[Pair]>,
+}
+
+/// The effect running on one more channel pair, with the host's gains around it.
+struct Pair {
+    kind: Kind,
+    input: [f32; 2],
+    output: [f32; 2],
 }
 
 /// Scale `buf` by a gain moving from `from` to `to` across it, so a change doesn't click.
@@ -144,7 +153,7 @@ impl Fx {
             b => Kind::Motion(Box::new(motion::Motion::new(b, rate).expect("a motion effect"))),
         };
         let (input, output) = host_gains(settings);
-        let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input, output, impulse: 0 };
+        let mut fx = Fx { running: *settings, base: *settings, mods: None, rate, bpm, kind, input, output, impulse: 0, more: Box::new([]) };
         fx.configure(settings);
         if let Builtin::Convolution(c) = settings {
             let ir = convolve::synthetic(c.impulse, rate);
@@ -160,10 +169,21 @@ impl Fx {
             (Kind::Convolution(k), Builtin::Convolution(c)) => {
                 let shaped = convolve::shape(c, ir, self.rate);
                 k.set_impulse([&shaped[0], &shaped[1]], c.ir_gain_db);
+                for p in self.more.iter_mut() {
+                    if let Kind::Convolution(k) = &mut p.kind {
+                        k.set_impulse([&shaped[0], &shaped[1]], c.ir_gain_db);
+                    }
+                }
                 self.impulse = id;
             }
             (Kind::Cab(k), Builtin::Cab(_)) => {
-                k.set_taps(&cab::file_impulse(ir[0], self.rate));
+                let taps = cab::file_impulse(ir[0], self.rate);
+                k.set_taps(&taps);
+                for p in self.more.iter_mut() {
+                    if let Kind::Cab(k) = &mut p.kind {
+                        k.set_taps(&taps);
+                    }
+                }
                 self.impulse = id;
             }
             _ => {}
@@ -174,6 +194,11 @@ impl Fx {
     /// model's buffers.
     pub fn set_model(&mut self, id: u64, model: nam::Model) {
         if let Kind::Amp(k) = &mut self.kind {
+            for p in self.more.iter_mut() {
+                if let Kind::Amp(k) = &mut p.kind {
+                    k.set_model(model.clone());
+                }
+            }
             k.set_model(model);
             self.impulse = id;
         }
@@ -246,27 +271,11 @@ impl Fx {
     }
 
     fn apply(&mut self, settings: &Builtin) {
-        let (rate, bpm) = (self.rate, self.bpm);
-        match (&mut self.kind, settings) {
-            (Kind::Eq(k), Builtin::Eq(s)) => k.configure(s, rate),
-            (Kind::Multiband(k), Builtin::Multiband(s)) => k.configure(s, rate),
-            (Kind::Compressor(k), Builtin::Compressor(s)) => k.configure(s, rate),
-            (Kind::Gate(k), Builtin::Gate(s)) => k.configure(s, rate),
-            (Kind::Delay(k), Builtin::Delay(s)) => k.configure(s, rate, bpm),
-            (Kind::Reverb(k), Builtin::Reverb(s)) => k.configure(s, rate, bpm),
-            (Kind::Convolution(k), Builtin::Convolution(s)) => k.configure(s, rate, bpm),
-            (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
-            (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
-            (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
-            (Kind::Filter(k), Builtin::Filter(s)) => k.configure(s),
-            (Kind::Cab(k), Builtin::Cab(s)) => k.configure(s, rate),
-            (Kind::Amp(k), Builtin::Amp(s)) => k.configure(s),
-            (Kind::Motion(k), s) => {
-                if !k.configure(s, bpm) {
-                    return;
-                }
-            }
-            _ => return,
+        if !set(&mut self.kind, settings, self.rate, self.bpm) {
+            return;
+        }
+        for p in self.more.iter_mut() {
+            set(&mut p.kind, settings, self.rate, self.bpm);
         }
         self.running = *settings;
     }
@@ -280,6 +289,9 @@ impl Fx {
             std::mem::swap(&mut self.kind, &mut old.kind);
             std::mem::swap(&mut self.input, &mut old.input);
             std::mem::swap(&mut self.output, &mut old.output);
+            for (new, old) in self.more.iter_mut().zip(old.more.iter_mut()) {
+                std::mem::swap(new, old);
+            }
             if let (Some(new), Some(old)) = (self.mods.as_deref_mut(), old.mods.as_deref()) {
                 new.adopt(old);
             }
@@ -291,113 +303,120 @@ impl Fx {
     /// Run a block, with the MIDI that arrived in it (frame, message) and where the song is,
     /// updating modulation every [`modulate::CHUNK`] frames.
     pub fn run_block<E: IntoIterator<Item = (u32, [u8; 3])> + Clone>(&mut self, buf: &mut [f32], key: Option<&[f32]>, events: E, ctx: modulate::Ctx) {
-        match &mut self.kind {
-            Kind::Compressor(k) => k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing),
-            Kind::Gate(k) => k.cue(events.clone(), ctx.bpm, ctx.beats, ctx.playing),
-            Kind::Motion(_) | Kind::Saturation(_) | Kind::Filter(_) => {
-                for (_, [status, key, vel]) in events.clone() {
-                    if status & 0xF0 == 0x90 && vel > 0 {
-                        self.note(key);
-                    }
-                }
-            }
-            _ => {}
+        self.run_wide(buf, &mut [] as &mut [&mut [f32]], key, events, ctx);
+    }
+
+    /// [`Fx::run_block`] on a track wider than stereo: pair 1/2 in `buf` and the pairs after it
+    /// in `pairs`, each run by its own instance (see [`Fx::widen`]) with the same settings. The
+    /// dynamics link their detectors as REAPER's stock effects do: the limiter hears the loudest
+    /// channel on each side of every pair, so no channel gets past it, and the rest hear pair
+    /// 1/2 (or the key), so every pair moves together.
+    pub fn run_wide<P: AsMut<[f32]>, E: IntoIterator<Item = (u32, [u8; 3])> + Clone>(&mut self, buf: &mut [f32], pairs: &mut [P], key: Option<&[f32]>, events: E, ctx: modulate::Ctx) {
+        let wide = pairs.len().min(self.more.len());
+        for kind in std::iter::once(&mut self.kind).chain(self.more.iter_mut().take(wide).map(|p| &mut p.kind)) {
+            cue(kind, events.clone(), ctx);
         }
-        let Some(mut mods) = self.mods.take() else {
-            return match key {
-                Some(key) => self.process_keyed(buf, key),
-                None => self.process(buf),
-            };
-        };
         let frames = buf.len() / 2;
+        let link = if wide > 0 && key.is_none() { linking(&self.kind) } else { Link::None };
+        let mut mods = self.mods.take();
+        let step = if mods.is_some() || wide > 0 { modulate::CHUNK } else { frames.max(1) };
         let mut events = events.into_iter().peekable();
+        let mut heard = [0.0f32; modulate::CHUNK * 2];
         let mut at = 0;
         while at < frames {
-            let n = (frames - at).min(modulate::CHUNK);
-            while let Some(&(frame, msg)) = events.peek() {
-                if frame as usize >= at + n {
-                    break;
+            let n = (frames - at).min(step);
+            let (a, b) = (at * 2, (at + n) * 2);
+            let chunk = &mut buf[a..b];
+            let key = key.map(|k| &k[a..b]);
+            if let Some(m) = mods.as_deref_mut() {
+                while let Some(&(frame, msg)) = events.peek() {
+                    if frame as usize >= at + n {
+                        break;
+                    }
+                    m.message(msg);
+                    events.next();
                 }
-                mods.message(msg);
-                events.next();
+                let beats = ctx.beats + at as f64 / self.rate as f64 * ctx.bpm as f64 / 60.0;
+                m.tick(chunk, key, &modulate::Ctx { beats, ..ctx }, n);
+                if m.moves(&self.base, &self.running) {
+                    let applied = m.apply(&self.base);
+                    self.apply(&applied);
+                }
             }
-            let chunk = &mut buf[at * 2..(at + n) * 2];
-            let key = key.map(|k| &k[at * 2..(at + n) * 2]);
-            let beats = ctx.beats + at as f64 / self.rate as f64 * ctx.bpm as f64 / 60.0;
-            mods.tick(chunk, key, &modulate::Ctx { beats, ..ctx }, n);
-            if mods.moves(&self.base, &self.running) {
-                let applied = mods.apply(&self.base);
-                self.apply(&applied);
+            let linked = match link {
+                Link::None => None,
+                Link::Main => {
+                    heard[..b - a].copy_from_slice(chunk);
+                    Some(&heard[..b - a])
+                }
+                Link::Loudest => {
+                    let h = &mut heard[..b - a];
+                    h.copy_from_slice(chunk);
+                    for p in pairs.iter_mut().take(wide) {
+                        for (o, x) in h.iter_mut().zip(&p.as_mut()[a..b]) {
+                            if x.abs() > o.abs() {
+                                *o = *x;
+                            }
+                        }
+                    }
+                    Some(&*h)
+                }
+            };
+            let own = if link == Link::Loudest { linked } else { key };
+            process(&mut self.kind, (&mut self.input, &mut self.output), &self.running, chunk, own);
+            if let Some(h) = mods.as_deref_mut().and_then(|m| m.audition(n)) {
+                chunk.copy_from_slice(h);
             }
-            match key {
-                Some(key) => self.process_keyed(chunk, key),
-                None => self.process(chunk),
-            }
-            if let Some(heard) = mods.audition(n) {
-                chunk.copy_from_slice(heard);
+            for (pair, p) in self.more.iter_mut().zip(pairs.iter_mut()).take(wide) {
+                process(&mut pair.kind, (&mut pair.input, &mut pair.output), &self.running, &mut p.as_mut()[a..b], key.or(linked));
             }
             at += n;
         }
-        for (_, msg) in events {
-            mods.message(msg);
+        if let Some(m) = mods.as_deref_mut() {
+            for (_, msg) in events {
+                m.message(msg);
+            }
         }
-        self.mods = Some(mods);
+        self.mods = mods;
+    }
+
+    /// Run one instance for each channel pair of a track `pairs` pairs wide, the first being
+    /// this one. Off the audio thread: it builds them.
+    pub fn widen(&mut self, pairs: usize) {
+        let want = pairs.saturating_sub(1);
+        if self.more.len() == want {
+            return;
+        }
+        let running = self.running;
+        self.more = (0..want)
+            .map(|_| {
+                let f = Fx::new(&self.base, self.rate, self.bpm);
+                Pair { kind: f.kind, input: f.input, output: f.output }
+            })
+            .collect();
+        self.apply(&running);
+    }
+
+    /// How many channel pairs it runs on.
+    pub fn pairs(&self) -> usize {
+        1 + self.more.len()
     }
 
     /// A note started reaching the effect: the effects that retrigger start again and those
     /// that key track follow it.
     pub fn note(&mut self, key: u8) {
-        match &mut self.kind {
-            Kind::Motion(k) => k.note(key),
-            Kind::Saturation(k) => k.note(key),
-            Kind::Filter(k) => k.note(key),
-            _ => {}
+        for kind in std::iter::once(&mut self.kind).chain(self.more.iter_mut().map(|p| &mut p.kind)) {
+            note(kind, key);
         }
     }
 
     /// Run the effect with `key` driving its detector, for the effects that take one.
     pub fn process_keyed(&mut self, buf: &mut [f32], key: &[f32]) {
-        if !matches!(self.kind, Kind::Compressor(_) | Kind::Gate(_) | Kind::Eq(_) | Kind::Multiband(_) | Kind::Limiter(_) | Kind::DeEsser(_)) {
-            return self.process(buf);
-        }
-        let (input, output) = host_gains(&self.running);
-        ramp(buf, &mut self.input, input);
-        match &mut self.kind {
-            Kind::Compressor(k) => k.process_keyed(buf, Some(key)),
-            Kind::Gate(k) => k.process_keyed(buf, Some(key)),
-            Kind::Eq(k) => k.process_keyed(buf, Some(key)),
-            Kind::Multiband(k) => k.process_keyed(buf, Some(key)),
-            Kind::Limiter(k) => k.process_keyed(buf, Some(key)),
-            Kind::DeEsser(k) => k.process_keyed(buf, Some(key)),
-            _ => {}
-        }
-        ramp(buf, &mut self.output, output);
+        process(&mut self.kind, (&mut self.input, &mut self.output), &self.running, buf, Some(key));
     }
 
     pub fn process(&mut self, buf: &mut [f32]) {
-        let (input, output) = host_gains(&self.running);
-        ramp(buf, &mut self.input, input);
-        self.run(buf);
-        ramp(buf, &mut self.output, output);
-    }
-
-    fn run(&mut self, buf: &mut [f32]) {
-        match &mut self.kind {
-            Kind::Eq(k) => k.process(buf),
-            Kind::Multiband(k) => k.process(buf),
-            Kind::Compressor(k) => k.process(buf),
-            Kind::Gate(k) => k.process(buf),
-            Kind::Delay(k) => k.process(buf),
-            Kind::Reverb(k) => k.process(buf),
-            Kind::Convolution(k) => k.process(buf),
-            Kind::Limiter(k) => k.process(buf),
-            Kind::Saturation(k) => k.process(buf),
-            Kind::DeEsser(k) => k.process(buf),
-            Kind::Motion(k) => k.process(buf),
-            Kind::Filter(k) => k.process(buf),
-            Kind::Cab(k) => k.process(buf),
-            Kind::Amp(k) => k.process(buf),
-        }
+        process(&mut self.kind, (&mut self.input, &mut self.output), &self.running, buf, None);
     }
 
     /// Frames the effect delays its output by.
@@ -445,6 +464,103 @@ impl Fx {
         };
         (out, n)
     }
+}
+
+/// Configure one instance with `settings`, returning false when they don't fit it.
+fn set(kind: &mut Kind, settings: &Builtin, rate: f32, bpm: f32) -> bool {
+    match (kind, settings) {
+        (Kind::Eq(k), Builtin::Eq(s)) => k.configure(s, rate),
+        (Kind::Multiband(k), Builtin::Multiband(s)) => k.configure(s, rate),
+        (Kind::Compressor(k), Builtin::Compressor(s)) => k.configure(s, rate),
+        (Kind::Gate(k), Builtin::Gate(s)) => k.configure(s, rate),
+        (Kind::Delay(k), Builtin::Delay(s)) => k.configure(s, rate, bpm),
+        (Kind::Reverb(k), Builtin::Reverb(s)) => k.configure(s, rate, bpm),
+        (Kind::Convolution(k), Builtin::Convolution(s)) => k.configure(s, rate, bpm),
+        (Kind::Limiter(k), Builtin::Limiter(s)) => k.configure(s, rate),
+        (Kind::Saturation(k), Builtin::Saturation(s)) => k.configure(s, rate),
+        (Kind::DeEsser(k), Builtin::DeEsser(s)) => k.configure(s, rate),
+        (Kind::Filter(k), Builtin::Filter(s)) => k.configure(s),
+        (Kind::Cab(k), Builtin::Cab(s)) => k.configure(s, rate),
+        (Kind::Amp(k), Builtin::Amp(s)) => k.configure(s),
+        (Kind::Motion(k), s) => return k.configure(s, bpm),
+        _ => return false,
+    }
+    true
+}
+
+/// What the instances on the pairs past 1/2 of a wide track hear in their detectors.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// Each its own pair, as effects without a detector do.
+    None,
+    /// Pair 1/2, so every pair's gain moves together.
+    Main,
+    /// The loudest channel on each side of every pair, for a limiter.
+    Loudest,
+}
+
+fn linking(kind: &Kind) -> Link {
+    match kind {
+        Kind::Limiter(_) => Link::Loudest,
+        Kind::Compressor(_) | Kind::Gate(_) | Kind::Eq(_) | Kind::Multiband(_) | Kind::DeEsser(_) => Link::Main,
+        _ => Link::None,
+    }
+}
+
+/// Hand the block's MIDI to the dynamics that trigger from it and the effects that follow
+/// notes.
+fn cue<E: IntoIterator<Item = (u32, [u8; 3])> + Clone>(kind: &mut Kind, events: E, ctx: modulate::Ctx) {
+    match kind {
+        Kind::Compressor(k) => k.cue(events, ctx.bpm, ctx.beats, ctx.playing),
+        Kind::Gate(k) => k.cue(events, ctx.bpm, ctx.beats, ctx.playing),
+        Kind::Motion(_) | Kind::Saturation(_) | Kind::Filter(_) => {
+            for (_, [status, key, vel]) in events {
+                if status & 0xF0 == 0x90 && vel > 0 {
+                    note(kind, key);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn note(kind: &mut Kind, key: u8) {
+    match kind {
+        Kind::Motion(k) => k.note(key),
+        Kind::Saturation(k) => k.note(key),
+        Kind::Filter(k) => k.note(key),
+        _ => {}
+    }
+}
+
+/// Run one instance over `buf` with the host's gains around it as `running` sets them,
+/// `key` driving its detector when it takes one.
+fn process(kind: &mut Kind, (input, output): (&mut [f32; 2], &mut [f32; 2]), running: &Builtin, buf: &mut [f32], key: Option<&[f32]>) {
+    let (to_in, to_out) = host_gains(running);
+    ramp(buf, input, to_in);
+    match (kind, key) {
+        (Kind::Compressor(k), Some(key)) => k.process_keyed(buf, Some(key)),
+        (Kind::Gate(k), Some(key)) => k.process_keyed(buf, Some(key)),
+        (Kind::Eq(k), Some(key)) => k.process_keyed(buf, Some(key)),
+        (Kind::Multiband(k), Some(key)) => k.process_keyed(buf, Some(key)),
+        (Kind::Limiter(k), Some(key)) => k.process_keyed(buf, Some(key)),
+        (Kind::DeEsser(k), Some(key)) => k.process_keyed(buf, Some(key)),
+        (Kind::Eq(k), _) => k.process(buf),
+        (Kind::Multiband(k), _) => k.process(buf),
+        (Kind::Compressor(k), _) => k.process(buf),
+        (Kind::Gate(k), _) => k.process(buf),
+        (Kind::Delay(k), _) => k.process(buf),
+        (Kind::Reverb(k), _) => k.process(buf),
+        (Kind::Convolution(k), _) => k.process(buf),
+        (Kind::Limiter(k), _) => k.process(buf),
+        (Kind::Saturation(k), _) => k.process(buf),
+        (Kind::DeEsser(k), _) => k.process(buf),
+        (Kind::Motion(k), _) => k.process(buf),
+        (Kind::Filter(k), _) => k.process(buf),
+        (Kind::Cab(k), _) => k.process(buf),
+        (Kind::Amp(k), _) => k.process(buf),
+    }
+    ramp(buf, output, to_out);
 }
 
 pub(crate) fn db(db: f32) -> f32 {
