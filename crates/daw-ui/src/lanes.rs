@@ -6,6 +6,55 @@ use crate::media::ItemRef;
 use daw_core::project::{FixedLanes, LaneRecord};
 use daw_core::{Edit, TrackId};
 
+/// One of a fixed lane track's switches from REAPER's lane settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneOption {
+    AutoRemove,
+    AutoComp,
+    Big,
+    HideButtons,
+}
+
+impl LaneOption {
+    pub const ALL: [LaneOption; 4] = [LaneOption::AutoRemove, LaneOption::AutoComp, LaneOption::Big, LaneOption::HideButtons];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            LaneOption::AutoRemove => "auto-remove",
+            LaneOption::AutoComp => "auto-comp",
+            LaneOption::Big => "big",
+            LaneOption::HideButtons => "hide-buttons",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LaneOption::AutoRemove => "Automatically remove empty lanes at bottom",
+            LaneOption::AutoComp => "Automatically comp new recording",
+            LaneOption::Big => "Big lanes",
+            LaneOption::HideButtons => "Hide lane buttons",
+        }
+    }
+
+    pub fn flag(self, f: &mut FixedLanes) -> &mut bool {
+        match self {
+            LaneOption::AutoRemove => &mut f.auto_remove,
+            LaneOption::AutoComp => &mut f.auto_comp,
+            LaneOption::Big => &mut f.big,
+            LaneOption::HideButtons => &mut f.hide_buttons,
+        }
+    }
+
+    pub fn get(self, f: &FixedLanes) -> bool {
+        match self {
+            LaneOption::AutoRemove => f.auto_remove,
+            LaneOption::AutoComp => f.auto_comp,
+            LaneOption::Big => f.big,
+            LaneOption::HideButtons => f.hide_buttons,
+        }
+    }
+}
+
 impl State {
     /// Keep track `id`'s items on fixed lanes, or stop.
     pub fn toggle_fixed_lanes(&mut self, id: TrackId) {
@@ -52,6 +101,40 @@ impl State {
         self.change_lanes("Lanes mask lanes above", id, |f| f.mask = !f.mask);
     }
 
+    /// Turn lane option `o` of track `id` on or off.
+    pub fn toggle_lane_option(&mut self, id: TrackId, o: LaneOption) {
+        self.change_lanes(o.label(), id, |f| {
+            let on = o.flag(f);
+            *on = !*on;
+        });
+    }
+
+    /// How far down its lanes each track that removes empty lanes has items, to compare with
+    /// after an edit.
+    pub(crate) fn lanes_filled(&self) -> Vec<(TrackId, usize)> {
+        self.project.tracks.iter().filter(|t| t.fixed_lanes.as_ref().is_some_and(|f| f.auto_remove)).map(|t| (t.id, FixedLanes::filled(&t.items))).collect()
+    }
+
+    /// The edits that take away the lanes at the bottom of each track that items filled down to
+    /// where `before` says and the project now leaves empty, where the track removes empty lanes.
+    pub(crate) fn emptied_lanes(&self, before: &[(TrackId, usize)]) -> Vec<Edit> {
+        before
+            .iter()
+            .filter_map(|&(id, was)| {
+                let t = self.project.track(id)?;
+                let f = t.fixed_lanes.as_ref()?;
+                let keep = f.emptied(was, &t.items)?;
+                let mut lanes = f.clone();
+                lanes.lanes.truncate(keep);
+                lanes.comp.retain(|c| (c.lane as usize) < keep);
+                if !lanes.lanes.iter().any(|l| l.plays) {
+                    lanes.lanes[0].plays = true;
+                }
+                Some(Edit::FixedLanes { id, lanes: Some(lanes) })
+            })
+            .collect()
+    }
+
     /// Record new lanes at the bottom of track `id`, or in the first lane with room.
     pub fn toggle_lanes_at_bottom(&mut self, id: TrackId) {
         self.change_lanes("Record new lanes at the bottom", id, |f| f.at_bottom = !f.at_bottom);
@@ -77,21 +160,28 @@ impl State {
     /// top one unless it has another), over what was there, note the comp area, and play the
     /// comp lane alone.
     pub fn comp_from_lane(&mut self, r: ItemRef) {
-        let (Some((a, b)), Some(t)) = (self.selection.filter(|(a, b)| b > a), self.project.track(r.track)) else {
+        let Some((a, b)) = self.selection.filter(|(a, b)| b > a) else {
             self.notice = Some("Select a time range on an item's lane to comp it".into());
             return;
         };
-        let (Some(f), Some(from)) = (t.fixed_lanes.as_ref(), t.items.get(r.index).map(|i| i.lane)) else { return };
-        let onto = f.comp_on();
-        if from == onto {
-            return;
+        if let Some(from) = self.item(r).map(|i| i.lane) {
+            self.comp_swipe(r.track, from, (a, b));
         }
-        let items = t.comped(from, onto, (a, b));
-        let mut lanes = f.clone();
-        lanes.comp_lane = Some(onto);
-        lanes.add_comp((a, b), from);
-        lanes.solo(onto as usize);
-        self.edit("Comp from lane", Edit::Batch(vec![Edit::SetItems { track: r.track, items }, Edit::FixedLanes { id: r.track, lanes: Some(lanes) }]));
+    }
+
+    /// Comp the span `a..b` of lane `from` onto track `id`'s comp lane, as a swipe across the
+    /// lane's media does.
+    pub fn comp_swipe(&mut self, id: TrackId, from: u16, span: (f64, f64)) {
+        if let Some((items, lanes)) = self.project.track(id).and_then(|t| t.comp_area(from, span)) {
+            self.edit("Comp from lane", Edit::Batch(vec![Edit::SetItems { track: id, items }, Edit::FixedLanes { id, lanes: Some(lanes) }]));
+        }
+    }
+
+    /// Make track `id`'s comp area `k` cover `to` instead, recomping what it gives the comp lane.
+    pub fn move_comp_area(&mut self, id: TrackId, k: usize, to: daw_core::project::CompArea) {
+        if let Some((items, lanes)) = self.project.track(id).and_then(|t| t.recomp(k, to)) {
+            self.edit("Move comp area", Edit::Batch(vec![Edit::SetItems { track: id, items }, Edit::FixedLanes { id, lanes: Some(lanes) }]));
+        }
     }
 }
 
@@ -136,6 +226,32 @@ mod tests {
         assert_eq!(s.project.tracks[0].items.len(), 1, "the comp is one step");
         menus::run(&mut s, Cmd::FixedLanes);
         assert!(s.project.tracks[0].fixed_lanes.is_none());
+    }
+
+    #[test]
+    fn lanes_emptied_at_the_bottom_go_in_the_same_step_and_options_toggle() {
+        let mut s = State::new();
+        s.add_track();
+        let id = s.project.tracks[0].id;
+        s.edit("Lanes", Edit::FixedLanes { id, lanes: Some(FixedLanes::new(3)) });
+        s.edit("Items", Edit::SetItems { track: id, items: vec![daw_core::Item::audio("a.wav", 0.0, 1.0), daw_core::Item { lane: 2, ..daw_core::Item::audio("b.wav", 2.0, 1.0) }] });
+        s.selected = Some(id);
+        let r = ItemRef { track: id, index: 1 };
+        let lanes = |s: &State| s.project.tracks[0].fixed_lanes.as_ref().unwrap().lanes.len();
+        s.move_item_lane(r, -1);
+        assert_eq!(lanes(&s), 2, "the emptied bottom lane goes");
+        s.undo();
+        assert_eq!((lanes(&s), s.project.tracks[0].items[1].lane), (3, 2), "one undo step brings both back");
+        menus::run(&mut s, Cmd::parse("lane-option-auto-remove").unwrap());
+        s.move_item_lane(r, -1);
+        assert_eq!(lanes(&s), 3, "with auto removing off the lane stays");
+        menus::run(&mut s, Cmd::LaneAdd);
+        assert_eq!(lanes(&s), 4, "an empty lane added stays");
+        for o in ["big", "hide-buttons", "auto-comp"] {
+            menus::run(&mut s, Cmd::parse(&format!("lane-option-{o}")).unwrap());
+        }
+        let f = s.project.tracks[0].fixed_lanes.as_ref().unwrap();
+        assert!(!f.big && f.hide_buttons && !f.auto_comp && !f.auto_remove);
     }
 
     #[test]

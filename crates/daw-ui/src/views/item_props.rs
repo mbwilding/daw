@@ -341,9 +341,23 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         });
         col().gap(8.0).child(row().gap(8.0).center_y().child(text("Channel").font(BODY).color(TEXT_2()).w(60.0)).child(chan_picker)).child(ignore).children(fixed).children(source_length)
     });
+    let take_mix = take.map(|t| {
+        let take_field = |i: &mut Item, f: &dyn Fn(&mut daw_core::Take)| {
+            if let Some(t) = i.takes.get_mut(i.active_take) {
+                f(t);
+            }
+        };
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(number("props-take-volume", "Take volume", t.gain_db as f64, param("Take volume", -60.0, daw_core::mix::MAX_DB as f64, Unit::Db), (0.1, 0.0), move |s, v, g| s.change_props("Take volume", g, |i| take_field(i, &|t| t.gain_db = v as f32))))
+            .child(number("props-take-pan", "Take pan", t.balance as f64, param("Take pan", -1.0, 1.0, Unit::Percent), (0.005, 0.0), move |s, v, g| s.change_props("Take pan", g, |i| take_field(i, &|t| t.balance = v.clamp(-1.0, 1.0) as f32))))
+            .child(tick("props-take-polarity", t.polarity, "Invert polarity", move |s| s.change_props("Take polarity", Gesture::Step, |i| take_field(i, &|t| t.polarity = !t.polarity))))
+    });
     let take_rows = col()
         .gap(8.0)
         .child(row().gap(8.0).center_y().child(text("Take").font(BODY).color(TEXT_2()).w(60.0)).child(take_picker).child(name_field))
+        .children(take_mix)
         .children(audio.then(|| row().gap(8.0).center_y().child(text("Channels").font(BODY).color(TEXT_2()).w(60.0)).child(channel_picker)))
         .children(section_row)
         .children(source);
@@ -453,6 +467,16 @@ mod tests {
 
         type_into(&mut rt, "props-snap", "0.25", &mut t);
         assert_eq!(read(&mut rt, |s| s.item(r).unwrap().snap_offset), 0.25, "the snap offset is a field");
+
+        type_into(&mut rt, "props-take-volume", "-6", &mut t);
+        type_into(&mut rt, "props-take-pan", "-50", &mut t);
+        let take = read(&mut rt, |s| s.item(r).and_then(daw_core::Item::take).cloned().unwrap());
+        assert_eq!((take.gain_db, take.balance), (-6.0, -0.5), "take volume and pan are numbers");
+        let b = crate::cursor::rect(&rt, "props-take-polarity");
+        rt.pointer_down(b[0] + 4.0, b[1] + b[3] / 2.0);
+        rt.pointer_up(b[0] + 4.0, b[1] + b[3] / 2.0);
+        rt.frame(t + 1.0);
+        assert!(read(&mut rt, |s| s.item(r).unwrap().take().unwrap().polarity), "and polarity a switch");
     }
 
     #[test]

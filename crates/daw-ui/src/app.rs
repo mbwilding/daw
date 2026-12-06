@@ -187,6 +187,8 @@ pub struct State {
     pub renaming: Option<TrackId>,
     /// The item whose name is being edited in its title bar, in `rename`.
     pub renaming_item: Option<ItemRef>,
+    /// The take marker being renamed on its item, by its index, in `rename`.
+    pub renaming_take_marker: Option<(ItemRef, usize)>,
     /// The modulation source being renamed: the effect's owner, its slot and the source.
     pub renaming_source: Option<(Option<TrackId>, usize, usize)>,
     pub rename: TextEdit,
@@ -294,6 +296,10 @@ pub struct State {
     pub points: Option<views::curve::Picked>,
     pub item_grab: Option<views::curve::ItemGrab>,
     pub swipe: Option<Swipe>,
+    /// A swipe across a fixed lane's media comping it: the track, the lane and the span.
+    pub lane_swipe: Option<(TrackId, u16, (f64, f64))>,
+    /// A comp area being dragged or resized: the track, the area's index and where it would go.
+    pub comp_drag: Option<(TrackId, usize, daw_core::project::CompArea)>,
     pub drop_hover: Option<(Option<TrackId>, f64)>,
     /// The file being dragged from the browser, for its ghost on the timeline.
     pub drop_file: Option<std::path::PathBuf>,
@@ -356,6 +362,8 @@ pub struct State {
     pub transient_dialog: bool,
     /// The dynamic split dialog is open.
     pub split_dialog: bool,
+    /// Where dynamic split would cut while its dialog is open.
+    pub split_preview: Option<crate::transients::SplitPreview>,
     /// Preferences or Project settings, while open.
     pub prefs: Option<views::prefs::Prefs>,
     /// The page each of those windows was last left at.
@@ -378,6 +386,8 @@ pub struct State {
     pub recovery: Option<crate::autosave::Recovery>,
     pub autosave: crate::autosave::Autosave,
     pub recording: Option<crate::recording::Rec>,
+    /// A stopped take having its input FX printed.
+    pub printing: Option<crate::recording::Printing>,
     pub piano: crate::views::piano::Piano,
     /// What to draw as being recorded, in seconds.
     pub rec_span: Option<(f64, f64)>,
@@ -649,6 +659,7 @@ impl State {
             selected: None,
             renaming: None,
             renaming_item: None,
+            renaming_take_marker: None,
             renaming_source: None,
             rename: TextEdit::new(""),
             save_dialog: None,
@@ -706,6 +717,8 @@ impl State {
             points: None,
             item_grab: None,
             swipe: None,
+            lane_swipe: None,
+            comp_drag: None,
             drop_hover: None,
             drop_file: None,
             across_drag: None,
@@ -755,6 +768,7 @@ impl State {
             metronome_open: false,
             transient_dialog: false,
             split_dialog: false,
+            split_preview: None,
             prefs: None,
             prefs_page: [0; 2],
             item_props: None,
@@ -767,6 +781,7 @@ impl State {
             recovery: None,
             autosave: Default::default(),
             recording: None,
+            printing: None,
             piano: Default::default(),
             rec_span: None,
             live: Default::default(),
@@ -873,7 +888,13 @@ impl State {
     pub fn try_edit(&mut self, label: &str, edit: Edit) -> Result<(), daw_core::EditError> {
         self.capture_plugins();
         self.automate(&edit, false);
+        let filled = self.lanes_filled();
+        let depth = self.history.depth();
         self.history.apply(&mut self.project, label, edit)?;
+        let emptied = self.emptied_lanes(&filled);
+        if !emptied.is_empty() && self.history.apply(&mut self.project, label, Edit::Batch(emptied)).is_ok() {
+            self.history.squash(depth, label);
+        }
         self.sync();
         Ok(())
     }
@@ -1526,6 +1547,7 @@ impl State {
         self.selected = self.project.tracks.first().map(|t| t.id);
         self.renaming = None;
         self.renaming_item = None;
+        self.renaming_take_marker = None;
         self.renaming_source = None;
         self.item = None;
         self.item_drag = None;
@@ -1870,7 +1892,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.split_preview_tick() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -2098,7 +2120,7 @@ pub(crate) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.actions.is_none()
         && s.custom.is_none()
-        && !((s.renaming.is_some() || s.renaming_item.is_some()) && e.key == Key::Enter)
+        && !((s.renaming.is_some() || s.renaming_item.is_some() || s.renaming_take_marker.is_some()) && e.key == Key::Enter)
         && let Some(id) = crate::keys::find(&s.settings, e, tx)
     {
         views::menus::pick(s, &id, tx);

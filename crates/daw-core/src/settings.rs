@@ -280,6 +280,8 @@ pub enum SplitAction {
     Split,
     /// Pin each with a stretch marker.
     StretchMarkers,
+    /// Mark each with a transient guide, leaving the item whole.
+    TransientGuides,
 }
 
 /// REAPER's dynamic split settings: split items at transients and where a gate opens and closes.
@@ -309,6 +311,10 @@ pub struct DynamicSplit {
     pub remove_silence: bool,
     /// The fade in and out each new piece gets, in milliseconds.
     pub fade_ms: f32,
+    /// Make a MIDI item on a new track with a note for each slice, up the chromatic scale.
+    pub chromatic_midi: bool,
+    /// Give that track a Synthesiser playing the slices, each on its note.
+    pub slice_sampler: bool,
 }
 
 impl Default for DynamicSplit {
@@ -326,6 +332,8 @@ impl Default for DynamicSplit {
             extend_ms: 20.0,
             remove_silence: false,
             fade_ms: 1.0,
+            chromatic_midi: false,
+            slice_sampler: false,
         }
     }
 }

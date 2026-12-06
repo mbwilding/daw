@@ -1041,6 +1041,8 @@ pub struct Region {
     pub end: i64,
     pub offset: i64,
     pub gain: f32,
+    /// The left and right gains of its take's pan.
+    pub balance: [f32; 2],
     pub fade_in: f32,
     pub fade_out: f32,
     pub shapes: [daw_core::Fade; 2],
@@ -1064,7 +1066,7 @@ pub struct Region {
 
 impl Region {
     pub fn edges(&self) -> Edges<'_> {
-        Edges { start: self.start, end: self.end, gain: self.gain, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: self.declick, channels: self.channels, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
+        Edges { start: self.start, end: self.end, gain: self.gain, balance: self.balance, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: self.declick, channels: self.channels, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
     }
 
     /// The source frames it reads to play timeline frames `a` to `b`.
@@ -1084,6 +1086,7 @@ pub struct Edges<'a> {
     pub start: i64,
     pub end: i64,
     pub gain: f32,
+    pub balance: [f32; 2],
     pub fade_in: f32,
     pub fade_out: f32,
     pub shapes: [daw_core::Fade; 2],
@@ -1121,6 +1124,7 @@ pub struct ClickRegion {
     pub start: i64,
     pub end: i64,
     pub gain: f32,
+    pub balance: [f32; 2],
     pub fade_in: f32,
     pub fade_out: f32,
     pub shapes: [daw_core::Fade; 2],
@@ -1165,7 +1169,7 @@ impl ClickTone {
 
 impl ClickRegion {
     pub fn edges(&self) -> Edges<'_> {
-        Edges { start: self.start, end: self.end, gain: self.gain, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: false, channels: daw_core::ChannelMode::Normal, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
+        Edges { start: self.start, end: self.end, gain: self.gain, balance: self.balance, fade_in: self.fade_in, fade_out: self.fade_out, shapes: self.shapes, declick: false, channels: daw_core::ChannelMode::Normal, volume: self.volume.as_deref(), pan: self.pan.as_deref(), mute: self.mute.as_deref() }
     }
 
     /// Add its clicks for the block into `out` by output frame, as `span` reads the timeline,
@@ -1211,7 +1215,8 @@ fn click_region(i: &daw_core::Item, h: (f64, f64), tempo: &daw_core::TempoMap, s
     Some(ClickRegion {
         start: frames(i.position),
         end: frames(i.end()),
-        gain: mix::db_to_gain(i.gain_db),
+        gain: i.play_gain(),
+        balance: i.play_balance(),
         fade_in: (fi * sample_rate) as f32,
         fade_out: (fo * sample_rate) as f32,
         shapes: i.fade_shapes(),
@@ -1424,7 +1429,7 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let warp = i.warp();
                     let period = i.looped.then(|| warp.as_ref().map_or(clip.frames() as f64, |w| w.pos_at(clip.secs()) * sample_rate));
                     let live = crate::stretch::Live::new(i.id, warp, sample_rate, period, (start, offset), &clip);
-                    Some(Region { start, end: frames(i.end()), offset, live, gain: mix::db_to_gain(i.gain_db), shapes: i.fade_shapes(), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
+                    Some(Region { start, end: frames(i.end()), offset, live, gain: i.play_gain(), balance: i.play_balance(), shapes: i.fade_shapes(), fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();
             let clicks = if heard.iter().any(|h| h.item.click_source().is_some()) { heard.iter().filter_map(|h| click_region(&h.item, h.fades, &tempo, sample_rate, clips)).collect() } else { Vec::new() };

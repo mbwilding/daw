@@ -15,6 +15,8 @@ pub enum RazorDrag {
     Draw { base: Vec<Area>, track: TrackId, start: f64, lane: Option<u16>, secondary: bool },
     /// Moving or copying the areas, by points across and down.
     Move { dx: f32, dy: f32, copy: bool },
+    /// Drawing from `start` on one of track `track`'s automation lanes, the one moving `target`.
+    Envelope { base: Vec<Area>, track: TrackId, target: daw_core::Target, start: f64 },
 }
 
 impl State {
@@ -47,11 +49,34 @@ impl State {
         self.razor = out;
     }
 
+    /// Start drawing a razor area at `at` on track `track`'s automation lane for `target`, over
+    /// the areas there are with `add`, or in place of them.
+    pub fn razor_envelope_start(&mut self, track: TrackId, target: daw_core::Target, at: f64, add: bool) {
+        let base = if add { std::mem::take(&mut self.razor) } else { Vec::new() };
+        self.razor.clone_from(&base);
+        self.razor_drag = Some(RazorDrag::Envelope { base, track, target, start: at });
+        self.selected = Some(track);
+        self.item = None;
+        self.picked_items.clear();
+    }
+
+    /// Stretch the area being drawn on an automation lane to `at`.
+    pub fn razor_envelope_to(&mut self, at: f64) {
+        let Some(RazorDrag::Envelope { base, track, target, start }) = self.razor_drag.take() else { return };
+        let area = Area { envelope: Some(target), ..Area::new(track, start, at) };
+        let mut out: Vec<Area> = base.iter().filter(|o| !(o.track == track && o.envelope == Some(target) && o.start < area.end && o.end > area.start)).copied().collect();
+        if area.end - area.start > 1e-6 {
+            out.push(area);
+        }
+        self.razor = out;
+        self.razor_drag = Some(RazorDrag::Envelope { base, track, target, start });
+    }
+
     pub fn razor_delete(&mut self) {
         let areas = self.razor_areas();
         match razor::delete(&self.project, &areas) {
             Some(e) => {
-                let gaps: Vec<_> = areas.iter().filter(|a| a.end > a.start).map(|a| (a.track, a.lanes.filter(|l| l.0 == l.1).map(|l| l.0), daw_core::ripple::Gap::Cut(vec![(a.start, a.end)]))).collect();
+                let gaps: Vec<_> = areas.iter().filter(|a| a.end > a.start && a.envelope.is_none()).map(|a| (a.track, a.lanes.filter(|l| l.0 == l.1).map(|l| l.0), daw_core::ripple::Gap::Cut(vec![(a.start, a.end)]))).collect();
                 self.ripple_edit("Delete razor edit contents", e, &gaps, &[]);
                 self.razor.clear();
                 self.item = None;
@@ -125,5 +150,22 @@ mod tests {
         s.razor_move(5.0, 2, true);
         assert_eq!(spans(&s, 2), [(5.0, 6.0)]);
         assert_eq!(s.razor, [Area::new(ids[2], 5.0, 6.0)], "the area goes with what it held");
+    }
+
+    #[test]
+    fn an_area_drawn_on_an_automation_lane_holds_only_that_lane() {
+        let mut s = state();
+        let id = s.project.tracks[0].id;
+        let mut vol = daw_core::Lane::new(daw_core::Target::Volume);
+        vol.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 0.0), daw_core::Point::new(2.0, -12.0), daw_core::Point::new(4.0, 0.0)]);
+        s.project.tracks[0].automation = vec![vol];
+        s.razor_envelope_start(id, daw_core::Target::Volume, 1.0, false);
+        s.razor_envelope_to(3.0);
+        s.razor_drag = None;
+        assert_eq!(s.razor.len(), 1);
+        assert_eq!(s.razor[0].envelope, Some(daw_core::Target::Volume));
+        s.razor_delete();
+        assert_eq!(s.project.tracks[0].items.iter().map(|i| (i.position, i.end())).collect::<Vec<_>>(), [(0.0, 4.0)], "the item is left whole");
+        assert!(!s.project.tracks[0].automation[0].curve.points.iter().any(|p| p.at == 2.0), "the point inside goes");
     }
 }

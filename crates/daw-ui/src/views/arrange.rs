@@ -9,6 +9,7 @@ use crate::mouse::{self, Act};
 use crate::kit::{self, Gesture, chip, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::{Edit, Item, Project, Track, TrackId, mix};
+use daw_core::project::CompArea;
 use daw_media::Status;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -53,7 +54,7 @@ impl RowLayout {
     fn of(s: &State, t: &Track) -> Self {
         if let Some(f) = &t.fixed_lanes {
             let fixed = f.lanes.len().max(1);
-            let fixed_h = ((base_h(t) - 10.0) / fixed as f32).max(FIXED_H);
+            let fixed_h = if f.big { (base_h(t) - 10.0).max(FIXED_H) } else { ((base_h(t) - 10.0) / fixed as f32).max(FIXED_H) };
             let row_h = base_h(t).max(fixed as f32 * fixed_h + 10.0);
             return Self { wave_h: fixed_h - 4.0 - 18.0, takes: 0, lane_h: 0.0, row_h, track_h: spacer_h(t) + row_h + super::automation::height(t), fixed, fixed_h };
         }
@@ -1267,6 +1268,9 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .children(loop_notches(s, item, w, h))
         .children(stretch_rates(s, item, w))
         .children(stretch_markers(s, r, item, w, body_h, rows))
+        .children(take_markers(s, r, item, w, h, rows))
+        .children(snap_offset_mark(s, item, w, h))
+        .children(transient_marks(s, item, w, h))
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
@@ -1839,18 +1843,165 @@ fn stretch_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc
         .collect()
 }
 
+/// The playing take's markers, as REAPER draws them: a line through the item with its name in
+/// a tab at the top. Drag one to move it, double click to rename it, right click for its menu.
+fn take_markers(s: &State, r: ItemRef, item: &Item, w: f32, h: f32, rows: &Rc<[TrackId]>) -> Vec<El> {
+    let Some(take) = item.take().filter(|t| !t.markers.is_empty()) else { return Vec::new() };
+    let held = s.item_drag.filter(|d| d.item == r).and_then(|d| match d.mode {
+        DragMode::TakeMarker(k) => Some(k),
+        _ => None,
+    });
+    take.markers
+        .iter()
+        .enumerate()
+        .filter_map(|(k, m)| {
+            let x = len_w(s, item.source_to_time(m.at) - item.position);
+            if !(0.0..=w).contains(&x) {
+                return None;
+            }
+            let tone = m.color.map_or(AMBER(), rgb);
+            let renaming = s.renaming_take_marker == Some((r, k));
+            let label: El = if renaming {
+                kit::field::rename(kit::field::inline_small("rename-take-marker", &s.rename, |s: &mut State| &mut s.rename), |s: &mut State| s.finish_take_marker_rename(), |s: &mut State| s.renaming_take_marker = None)
+            } else {
+                text(if m.name.is_empty() { format!("{}", k + 1) } else { m.name.clone() }).font(TINY).color(INK()).truncate()
+            };
+            let name = if m.name.is_empty() { format!("Take marker {}", k + 1) } else { format!("Take marker {}", m.name) };
+            Some(
+                el().key(format!("take-marker-{}-{k}", item.id.0))
+                    .absolute(x - 3.0, 18.0)
+                    .size(if renaming { 120.0 } else { (w - x + 3.0).clamp(6.0, 90.0) }, h - 18.0)
+                    .child(el().absolute(2.5, 0.0).size(1.0, h - 18.0).fill(tone.alpha(if held == Some(k) { 1.0 } else { 0.8 })))
+                    .child(row().absolute(3.0, 0.0).h(13.0).px(3.0).max_w(86.0).radius(3.0).center_y().fill(tone.alpha(0.85)).child(label))
+                    .cursor(if held == Some(k) { Cursor::Grabbing } else { Cursor::ResizeEw })
+                    .role("slider")
+                    .label(format!("{name}: drag to move, double click to rename, right click for options"))
+                    .on_drag(drag_handler(r, DragMode::TakeMarker(k), rows.clone()))
+                    .on_double_press_tx(move |s: &mut State, tx: &mut Tx| s.start_take_marker_rename(r, k, tx))
+                    .on_secondary_press(move |s: &mut State, at, tx| take_marker_menu(s, r, k, at, tx)),
+            )
+        })
+        .collect()
+}
+
+fn take_marker_menu(_: &mut State, r: ItemRef, k: usize, at: rune_ui::PointerPress, tx: &mut Tx) {
+    let menu = PopupMenu::new().item(PopupItem::new("rename", "Rename take marker…")).item(PopupItem::new("delete", "Delete take marker"));
+    tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {
+        Some("rename") => s.start_take_marker_rename(r, k, tx),
+        Some("delete") => s.delete_take_marker(r, k),
+        _ => {}
+    });
+}
+
+/// The item's transient guides as broken lines, as REAPER draws them, and while the dynamic split
+/// dialog is open, where it would cut, with the closed gate dimmed when it removes silence.
+fn transient_marks(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
+    let guides = item.take().map_or(&[][..], |t| t.guides.as_slice());
+    let preview = s.split_preview(item.id);
+    if guides.is_empty() && preview.is_none() {
+        return None;
+    }
+    let x = |t: f64| len_w(s, t - item.position);
+    let mut sh = Shape::new();
+    for t in crate::transients::timeline(item, guides) {
+        let x = x(t);
+        let mut y = BAR_H;
+        while y < h {
+            sh = sh.rect([x - 0.5, y, 1.0, (h - y).min(4.0)], fg(0.55));
+            y += 7.0;
+        }
+    }
+    if let Some((cuts, spans)) = preview {
+        if !spans.is_empty() {
+            let mut from = item.position;
+            for &(a, b) in spans.iter().chain([&(item.end(), item.end())]) {
+                if a > from {
+                    sh = sh.rect([x(from), BAR_H, x(a) - x(from), h - BAR_H], SHADOW());
+                }
+                from = from.max(b);
+            }
+        }
+        for &t in cuts {
+            sh = sh.rect([x(t) - 1.0, BAR_H, 2.0, h - BAR_H], AMBER().alpha(0.9));
+        }
+    }
+    Some(canvas(sh.view_box(w, h)).absolute(0.0, 0.0).size(w, h).key(format!("transient-marks-{}", item.id.0)))
+}
+
+/// The item's snap offset, the point that lands on the grid when it moves, as a faint line.
+fn snap_offset_mark(s: &State, item: &Item, w: f32, h: f32) -> Option<El> {
+    let x = len_w(s, item.snap_offset);
+    (item.snap_offset > 0.0 && x < w).then(|| el().absolute(x, 18.0).size(1.0, h - 18.0).fill(fg(0.35)).label("Snap offset"))
+}
+
 fn edge(r: ItemRef, mode: DragMode, x: f32, h: f32, rows: &Rc<[TrackId]>) -> El {
     el().absolute(x, 0.0).size(EDGE, h).cursor(Cursor::ResizeEw).role("slider").label(if mode == DragMode::TrimStart { "Trim start" } else { "Trim end" }).on_drag(drag_handler(r, mode, rows.clone()))
+}
+
+/// The lane item `r` sits in when its track comps from it: it has a comp lane and `r` isn't on it.
+fn comp_source(s: &State, r: ItemRef) -> Option<u16> {
+    let f = s.project.track(r.track)?.fixed_lanes.as_ref()?;
+    let lane = s.item(r)?.lane;
+    f.comp_lane.filter(|&c| c != lane).map(|_| lane)
+}
+
+/// A drag across a fixed lane's media while its track comps: the span swept is comped onto the
+/// comp lane, as REAPER 7's swipe comping. A click picks the item as ever.
+fn lane_swipe(s: &mut State, r: ItemRef, lane: u16, d: &Drag, tx: &mut Tx) {
+    let x0 = s.item(r).map_or(0.0, |i| pos_x(s, i.position));
+    let span = |s: &State| {
+        let (a, b) = (secs_at(s, x0 + d.x - d.dx), secs_at(s, x0 + d.x));
+        (a.min(b), a.max(b))
+    };
+    match d.phase {
+        Phase::Down => {
+            s.razor.clear();
+            s.item_fresh = !s.item_selected(r);
+            if s.item_fresh && !crate::kit::double(d.clicks) {
+                item_pick(s, r, mouse::act_for(&s.settings, "item-click", tx.mods()), true);
+            }
+            s.item = Some(r);
+            s.selected = Some(r.track);
+            s.lane_swipe = Some((r.track, lane, span(s)));
+        }
+        Phase::Move => {
+            let span = span(s);
+            if let Some(w) = s.lane_swipe.as_mut() {
+                w.2 = span;
+            }
+        }
+        Phase::Up => {
+            let Some((track, lane, span)) = s.lane_swipe.take() else { return };
+            if d.cancelled() {
+                return;
+            }
+            if d.dx.abs() < 3.0 {
+                if !crate::kit::double(d.clicks) {
+                    let fresh = s.item_fresh;
+                    item_click(s, r, x0 + d.x, mouse::act_for(&s.settings, "item-click", tx.mods()), fresh);
+                }
+                return;
+            }
+            s.comp_swipe(track, lane, span);
+        }
+    }
 }
 
 fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut State, &mut Drag, &mut Tx) + 'static {
     move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
         use crate::mouse;
+        if mode == DragMode::Move
+            && (s.lane_swipe.is_some() || d.phase == Phase::Down && mouse::act(&s.settings, "item", mouse::combo(tx.mods())) == Act::Move)
+            && let Some(lane) = comp_source(s, r)
+        {
+            return lane_swipe(s, r, lane, d, tx);
+        }
         let place = match mode {
             DragMode::Move => Some("item"),
             DragMode::TrimStart | DragMode::TrimEnd => Some("edge"),
             DragMode::Marker(_) => Some("stretch"),
             DragMode::Rate(_) => Some("stretch-rate"),
+            DragMode::TakeMarker(_) => None,
             DragMode::FadeIn | DragMode::FadeOut => Some("fade"),
             DragMode::Xfade => Some("xfade"),
         };
@@ -1939,6 +2090,7 @@ fn drag_handler(r: ItemRef, mode: DragMode, rows: Rc<[TrackId]>) -> impl Fn(&mut
                     DragMode::FadeIn | DragMode::FadeOut => s.set_item("Fade item", r, next),
                     DragMode::Marker(_) => s.set_item("Move stretch marker", r, next),
                     DragMode::Rate(_) => s.set_item("Stretch marker rate", r, next),
+                    DragMode::TakeMarker(_) => s.set_item("Move take marker", r, next),
                     _ => s.trim_items(r, drag.act, mode == DragMode::TrimStart, next),
                 }
             }
@@ -2040,7 +2192,7 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
             next.pitch = ((item.pitch - d.dy as f64 * 0.01) * 100.0).round() / 100.0;
             return (d.item.track, next);
         }
-        DragMode::Move => next.position = snap(shift(item.position)),
+        DragMode::Move => next.position = (snap(shift(item.position + item.snap_offset)) - item.snap_offset).max(0.0),
         DragMode::TrimStart => next = edge_moved(s, d.act, true, item, snap(shift(item.position))),
         DragMode::TrimEnd => next = edge_moved(s, d.act, false, item, snap(shift(item.end()))),
         DragMode::FadeIn if d.act == Act::FadeCurve => next.fade_in_curve = (item.fade_in_curve - d.dy / 100.0).clamp(-1.0, 1.0),
@@ -2065,6 +2217,11 @@ fn drag_result(s: &State, d: ItemDrag, item: &Item, rows: &[TrackId], heights: &
                         next.stretch[k].pos = to.clamp(lo, hi);
                     }
                 }
+            }
+        }
+        DragMode::TakeMarker(k) => {
+            if let Some(m) = item.take().and_then(|t| t.markers.get(k)) {
+                next = crate::take_markers::moved(item, k, snap(shift(item.source_to_time(m.at))));
             }
         }
         DragMode::Rate(k) => {
@@ -2132,6 +2289,8 @@ pub fn stretch_menu(s: &State, item: &Item) -> PopupMenu {
         .item(PopupItem::new("stretch-transients", "Add stretch markers at transients").enabled(audio))
         .item(PopupItem::new("stretch-quantise", "Quantise stretch markers to grid").enabled(markers))
         .item(PopupItem::new("stretch-clear", "Remove stretch markers").enabled(markers))
+        .item(PopupItem::new("stretch-guides", "Calculate transient guides").enabled(audio))
+        .item(PopupItem::new("stretch-clear-guides", "Clear transient guides").enabled(item.take().is_some_and(|t| !t.guides.is_empty())))
         .separator()
         .submenu(format!("Rate ({}×)", item.rate), rates)
         .submenu(format!("Pitch ({:+} st)", item.pitch), pitches)
@@ -2363,7 +2522,7 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
             l = l.child(item_el(s, t, index, info, rows, fades[index], dragged));
         }
     }
-    if let Some(f) = &t.fixed_lanes {
+    if let Some(f) = t.fixed_lanes.as_ref().filter(|f| !f.hide_buttons) {
         for (k, lane) in f.lanes.iter().enumerate() {
             let name = f.name(k);
             l = l.child(
@@ -2416,6 +2575,18 @@ fn lane(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, dragged: Opt
     }
     for (k, p) in s.pending.iter().enumerate().filter(|(_, p)| p.track == Some(id)) {
         l = l.child(drop_ghost(s, &format!("pending-{k}"), &p.path, p.position, 0.0, 5.0, base_h(t)));
+    }
+    if let Some((_, lane, (a, b))) = s.lane_swipe.filter(|w| w.0 == id && info.layout.fixed > 0) {
+        let (x0, x1) = (pos_x(s, a), pos_x(s, b));
+        l = l.child(exact(
+            el().key(format!("lane-swipe-{}", id.0))
+                .motion(Spring::NONE)
+                .absolute(x0, 5.0 + lane as f32 * info.layout.fixed_h)
+                .size((x1 - x0).max(2.0), info.layout.fixed_h - 4.0)
+                .radius(4.0)
+                .fill(CYAN().alpha(0.16))
+                .border(1.5, CYAN().alpha(0.9)),
+        ));
     }
     if let Some(w) = s.swipe.filter(|w| w.track == id) {
         let (x0, x1) = (pos_x(s, w.span.0), pos_x(s, w.span.1));
@@ -2663,6 +2834,84 @@ fn razor_areas(s: &State, t: &Track, info: &RowInfo, rows: &Rc<[TrackId]>, mut l
     l
 }
 
+/// A razor drag on automation lane `lane`: Alt drag (as the arrange's empty space has it)
+/// draws an area on that lane alone, as REAPER's razor edits on envelope lanes. Returns whether
+/// it took the drag.
+pub(crate) fn razor_on_lane(s: &mut State, lane: super::curve::LaneId, d: &Drag, tx: &mut Tx) -> bool {
+    let super::curve::LaneId::Auto(Some(id), i) = lane else { return false };
+    match d.phase {
+        Phase::Down => {
+            let act = mouse::act(&s.settings, "empty", mouse::combo(tx.mods()));
+            let Some(target) = s.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.target).filter(|_| matches!(act, Act::Razor | Act::RazorAdd)) else { return false };
+            let at = secs_at(s, d.x);
+            s.razor_envelope_start(id, target, at, act == Act::RazorAdd);
+            true
+        }
+        _ if !matches!(s.razor_drag, Some(RazorDrag::Envelope { .. })) => false,
+        Phase::Move => {
+            let at = secs_at(s, d.x);
+            s.razor_envelope_to(at);
+            true
+        }
+        Phase::Up => {
+            s.razor_drag = None;
+            true
+        }
+    }
+}
+
+/// The razor areas over automation lane `lane`: those drawn on it, and those over its whole
+/// track. Dragging one drawn on it moves (or with Ctrl copies) its points along the timeline.
+pub(crate) fn lane_razors(s: &State, lane: super::curve::LaneId, h: f32) -> Vec<El> {
+    let super::curve::LaneId::Auto(Some(id), i) = lane else { return Vec::new() };
+    let Some(target) = s.project.track(id).and_then(|t| t.automation.get(i)).map(|l| l.target) else { return Vec::new() };
+    if s.razor.is_empty() {
+        return Vec::new();
+    }
+    let shift = match s.razor_drag {
+        Some(RazorDrag::Move { dx, .. }) => dx,
+        _ => 0.0,
+    };
+    s.razor_areas()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, a)| a.track == id && (a.envelope == Some(target) || a.envelope.is_none() && a.lanes.is_none()))
+        .map(|(k, a)| {
+            let (x0, x1) = (pos_x(s, a.start) + shift, pos_x(s, a.end) + shift);
+            let start = a.start;
+            el().key(format!("razor-env-{}-{i}-{k}", id.0))
+                .absolute(x0, 1.0)
+                .size((x1 - x0).max(2.0), h - 2.0)
+                .radius(3.0)
+                .fill(fg(0.16))
+                .border(1.0, fg(0.7))
+                .label("Razor edit area: drag to move what it holds, Ctrl drag to copy")
+                .cursor(Cursor::Grab)
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+                    Phase::Down => {
+                        let act = mouse::act(&s.settings, "razor", mouse::combo(tx.mods()));
+                        s.razor_drag = Some(RazorDrag::Move { dx: 0.0, dy: 0.0, copy: act.copies() });
+                    }
+                    Phase::Move => {
+                        if let Some(RazorDrag::Move { dx, .. }) = s.razor_drag.as_mut() {
+                            *dx = d.dx;
+                        }
+                    }
+                    Phase::Up => {
+                        let Some(RazorDrag::Move { copy, .. }) = s.razor_drag.take() else { return };
+                        if d.cancelled() || d.dx.abs() < 3.0 {
+                            return;
+                        }
+                        let free = mouse::act(&s.settings, "razor", mouse::combo(tx.mods())).free();
+                        let x = pos_x(s, start) + d.dx;
+                        let to = if free { secs_free(s, x) } else { secs_at(s, x) };
+                        s.razor_move(to - start, 0, copy);
+                    }
+                })
+        })
+        .collect()
+}
+
 /// What a fixed lane track's lanes show over its items: the parts later lanes mask, dimmed, and
 /// the comp lane's areas, marked on the lanes they came from.
 fn lane_marks(s: &State, t: &Track, f: &daw_core::project::FixedLanes, info: &RowInfo, mut l: El, first: f64, last: f64) -> El {
@@ -2689,12 +2938,69 @@ fn lane_marks(s: &State, t: &Track, f: &daw_core::project::FixedLanes, info: &Ro
         }
     }
     let onto = f.comp_on();
-    for (k, c) in f.comp.iter().enumerate().filter(|(_, c)| c.end >= first && c.start <= last) {
+    let id = t.id;
+    let lanes = f.lanes.len();
+    for (k, c) in f.comp.iter().enumerate() {
+        let c = s.comp_drag.filter(|d| d.0 == id && d.1 == k).map_or(*c, |d| d.2);
+        if c.end < first || c.start > last {
+            continue;
+        }
         let (x0, x1) = (pos_x(s, c.start), pos_x(s, c.end));
-        l = l.child(el().key(format!("comp-area-{}-{k}", t.id.0)).absolute(x0, lane_y(c.lane)).size((x1 - x0).max(2.0), fh - 4.0).radius(4.0).border(1.5, CYAN().alpha(0.7)).label(format!("Comp area: lane {} plays here on lane {}", f.name(c.lane as usize), f.name(onto as usize))));
-        l = l.child(el().key(format!("comp-mark-{}-{k}", t.id.0)).absolute(x0, lane_y(onto) + fh - 8.0).size((x1 - x0).max(2.0), 3.0).radius(1.5).fill(CYAN().alpha(0.8)));
+        let w = (x1 - x0).max(2.0);
+        let held = *f.comp.get(k).unwrap_or(&c);
+        let edge = |start: bool| {
+            el().absolute(if start { 0.0 } else { (w - 5.0).max(0.0) }, 0.0)
+                .size(5.0, fh - 4.0)
+                .cursor(Cursor::ResizeEw)
+                .role("slider")
+                .label(if start { "Comp area start: drag to recomp" } else { "Comp area end: drag to recomp" })
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                    let free = mouse::act(&s.settings, "edge", mouse::combo(tx.mods())).free();
+                    let x = pos_x(s, if start { held.start } else { held.end }) + d.dx;
+                    let at = if free { secs_free(s, x) } else { secs_at(s, x) };
+                    let to = if start { CompArea { start: at.min(held.end), ..held } } else { CompArea { end: at.max(held.start), ..held } };
+                    comp_drag(s, id, k, to, d);
+                })
+        };
+        l = l.child(
+            el().key(format!("comp-area-{}-{k}", id.0))
+                .absolute(x0, lane_y(c.lane))
+                .size(w, fh - 4.0)
+                .radius(4.0)
+                .fill(CYAN().alpha(0.06))
+                .border(1.5, CYAN().alpha(0.7))
+                .cursor(Cursor::Grab)
+                .role("button")
+                .label(format!("Comp area: lane {} plays here on lane {}; drag to move it, drag its edges to resize it", f.name(c.lane as usize), f.name(onto as usize)))
+                .child(edge(true))
+                .child(edge(false))
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
+                    let free = mouse::act(&s.settings, "item", mouse::combo(tx.mods())).free();
+                    let x = pos_x(s, held.start) + d.dx;
+                    let at = if free { secs_free(s, x) } else { secs_at(s, x) };
+                    let lane = (held.lane as i32 + (d.dy / fh).round() as i32).clamp(0, lanes as i32 - 1) as u16;
+                    let lane = if lane == onto { held.lane } else { lane };
+                    comp_drag(s, id, k, CompArea { start: at, end: at + (held.end - held.start), lane }, d);
+                }),
+        );
+        l = l.child(el().key(format!("comp-mark-{}-{k}", id.0)).absolute(x0, lane_y(onto) + fh - 8.0).size(w, 3.0).radius(1.5).fill(CYAN().alpha(0.8)));
     }
     l
+}
+
+/// Drag `d` taking track `id`'s comp area `k` to `to`, recomping when it lets go.
+fn comp_drag(s: &mut State, id: TrackId, k: usize, to: CompArea, d: &Drag) {
+    match d.phase {
+        Phase::Down => s.comp_drag = None,
+        Phase::Move if d.dx.abs() >= 3.0 || d.dy.abs() >= 3.0 || s.comp_drag.is_some() => s.comp_drag = Some((id, k, to)),
+        Phase::Move => {}
+        Phase::Up => {
+            let Some((id, k, to)) = s.comp_drag.take() else { return };
+            if !d.cancelled() {
+                s.move_comp_area(id, k, to);
+            }
+        }
+    }
 }
 
 /// A track's FX chain being dragged by its FX button.
@@ -3374,6 +3680,23 @@ mod tests {
         assert!((back.length - 8.0).abs() < 1e-9);
     }
 
+    #[test]
+    fn moving_an_item_snaps_its_snap_offset_to_the_grid() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        s.lives.lane_width.set(1000.0);
+        s.snap = true;
+        let r = ItemRef { track: s.project.tracks[0].id, index: 0 };
+        let rows: Vec<TrackId> = s.project.tracks.iter().map(|t| t.id).collect();
+        let heights = heights(&s, &rows);
+        let mut item = s.project.tracks[0].items[0].clone();
+        (item.position, item.snap_offset) = (0.3, 0.123);
+        let next = drag_result(&s, ItemDrag { item: r, mode: DragMode::Move, act: Act::Move, dx: 37.0, dy: 0.0 }, &item, &rows, &heights).1;
+        let point = next.position + item.snap_offset;
+        assert!((snap(&s, point) - point).abs() < 1e-9, "the snap offset lands on the grid: {point}");
+        assert!((snap(&s, next.position) - next.position).abs() > 1e-6, "not the item's start");
+    }
+
     /// A window on two tracks, the first with three fixed lanes and two items on its top lane.
     fn lane_window() -> (rune_ui::Runtime<State>, TrackId, TrackId, [daw_core::ItemId; 2]) {
         let mut s = State::new();
@@ -3463,6 +3786,68 @@ mod tests {
         assert!((spans[0].1 - start).abs() < 1e-6, "it leaves a gap where it was: {spans:?}");
         assert!(spans.iter().any(|s| (s.0 - start - 1.0).abs() < 1e-3 && (s.1 - end - 1.0).abs() < 1e-3), "the piece lands a second on: {spans:?}");
         assert_eq!(rt.state.razor.len(), 1, "the area goes with it");
+    }
+
+    #[test]
+    fn a_razor_drag_on_an_automation_lane_draws_an_area_on_that_lane_alone() {
+        let (mut rt, _, below, _) = lane_window();
+        let mut clock = 0.1;
+        crate::mouse::set(&mut rt.state.settings, "empty", "none", Act::Razor);
+        rt.update(|s, _| {
+            (s.snap, s.view, s.bars) = (false, 0.0, 3.0);
+            let mut vol = daw_core::Lane::new(daw_core::Target::Volume);
+            vol.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 0.0), daw_core::Point::new(4.0, 0.0)]);
+            s.edit("Lane", Edit::SetAutomation { id: below, lanes: vec![vol] });
+            s.edit("Show", Edit::ShowAutomation { id: below, on: true });
+        });
+        clock += 0.2;
+        rt.frame(clock);
+        let lane = crate::cursor::rect(&rt, &format!("auto-lane-{}-0", below.0));
+        let x = |s: &State, secs: f64| lane[0] + x_of(s, secs);
+        let (x0, x1) = (x(&rt.state, 0.5), x(&rt.state, 1.5));
+        drag(&mut rt, (x0, lane[1] + lane[3] / 2.0), (x1 - x0, 0.0), &mut clock);
+        let areas: Vec<_> = rt.state.razor.iter().map(|a| (a.track, a.envelope, (a.start * 1e3).round() / 1e3, (a.end * 1e3).round() / 1e3)).collect();
+        assert_eq!(areas, [(below, Some(daw_core::Target::Volume), 0.5, 1.5)]);
+        assert_eq!(rt.state.project.track(below).unwrap().automation[0].curve.points.len(), 2, "drawing adds no point");
+        assert!(crate::cursor::rect(&rt, &format!("razor-env-{}-0-0", below.0))[2] > 0.0, "the area shows on the lane");
+    }
+
+    #[test]
+    fn swiping_a_lanes_media_comps_it_and_dragging_a_comp_area_recomps() {
+        let (mut rt, id, _, _) = lane_window();
+        let mut clock = 0.1;
+        (rt.state.snap, rt.state.view, rt.state.bars) = (false, 0.0, 3.0);
+        let mut lanes = daw_core::project::FixedLanes::new(3);
+        lanes.comp_lane = Some(0);
+        rt.update(|s, _| {
+            s.edit("Lanes", Edit::FixedLanes { id, lanes: Some(lanes) });
+            s.edit("Items", Edit::SetItems { track: id, items: vec![Item { lane: 1, ..Item::audio("one.wav", 0.0, 6.0) }, Item { lane: 2, ..Item::audio("two.wav", 0.0, 6.0) }] });
+        });
+        clock += 0.2;
+        rt.frame(clock);
+        let one = rt.state.project.tracks[0].items[0].id;
+        let item = crate::cursor::rect(&rt, &format!("item-{}", one.0));
+        let lane = crate::cursor::rect(&rt, &format!("lane-{}", id.0));
+        let x = |s: &State, secs: f64| lane[0] + x_of(s, secs);
+        let (x0, x1) = (x(&rt.state, 1.0), x(&rt.state, 2.0));
+        drag(&mut rt, (x0, item[1] + item[3] / 2.0), (x1 - x0, 0.0), &mut clock);
+        let comp = |s: &State| s.project.tracks[0].items.iter().filter(|i| i.lane == 0).map(|i| (i.position, i.end(), i.take().unwrap().name.clone())).collect::<Vec<_>>();
+        let got = comp(&rt.state);
+        assert_eq!(got.len(), 1, "the swipe comps a piece onto the comp lane: {got:?}");
+        assert!((got[0].0 - 1.0).abs() < 1e-3 && (got[0].1 - 2.0).abs() < 1e-3 && got[0].2 == "one", "{got:?}");
+        assert_eq!(rt.state.project.tracks[0].items.iter().find(|i| i.id == one).map(|i| (i.position, i.length)), Some((0.0, 6.0)), "the source stays put");
+        let (ax, ay) = middle(&rt, &format!("comp-area-{}-0", id.0));
+        let fh = crate::cursor::rect(&rt, &format!("comp-area-{}-0", id.0))[3] + 4.0;
+        let two = x(&rt.state, 3.0) - x(&rt.state, 1.0);
+        drag(&mut rt, (ax, ay), (two, fh), &mut clock);
+        let got = comp(&rt.state);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!((got[0].0 - 3.0).abs() < 1e-3 && (got[0].1 - 4.0).abs() < 1e-3 && got[0].2 == "two", "moved two seconds on and a lane down: {got:?}");
+        let r = crate::cursor::rect(&rt, &format!("comp-area-{}-0", id.0));
+        let one = x(&rt.state, 5.0) - x(&rt.state, 4.0);
+        drag(&mut rt, (r[0] + r[2] - 2.0, r[1] + r[3] / 2.0), (one, 0.0), &mut clock);
+        let got = comp(&rt.state);
+        assert!((got[0].0 - 3.0).abs() < 1e-3 && (got[0].1 - 5.0).abs() < 1e-3, "its end drags out: {got:?}");
     }
 
     #[test]

@@ -58,6 +58,8 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
                 .child(super::chans::route_chip(&format!("{base}-parent-chans"), super::chans::Plug::Output(id), t.parent_chans))
                 .child(super::chans::channels_picker(&format!("{base}-channels"), Some(id), &t.name, t.channels)),
         )
+        .child(kit::caption("Playback offset"))
+        .child(play_offset(t, base))
         .child(kit::caption("Sends"))
         .children(sends)
         .children(t.sends.is_empty().then(|| text("No sends").font(SMALL).color(FAINT())))
@@ -68,6 +70,17 @@ pub fn body(s: &State, owner: Option<TrackId>, base: &str) -> El {
         .child(row().child(kit::text_button(&add_recv, "Add receive…", None).on_press_tx(move |s: &mut State, tx: &mut Tx| add_receive_menu(s, id, &add_recv, tx))))
         .child(outputs(s, Some(id), &t.output.pairs, base))
         .children(plugin_out(s, t, base))
+}
+
+/// Track `t`'s playback offset in milliseconds, as REAPER's routing window has it: its items
+/// and MIDI play early or late by it.
+fn play_offset(t: &Track, base: &str) -> El {
+    let id = t.id;
+    let max = daw_core::edit::MAX_PLAY_OFFSET * 1000.0;
+    let field = super::item_props::number(&format!("{base}-play-offset"), "Offset", t.play_offset * 1000.0, super::item_props::param("Playback offset", -max, max, daw_core::fx::Unit::Ms), (0.5, 0.0), move |s, v, g| {
+        s.gesture("Track playback offset", Edit::PlayOffset { id, secs: v / 1000.0 }, g);
+    });
+    row().gap(10.0).center_y().child(field).child(text("Plays the track's items and MIDI early (below 0) or late; automation stays put.").font(SMALL).color(FAINT()).wrap().max_w(420.0))
 }
 
 /// Where `t` plays, as a button that picks it.
@@ -351,6 +364,27 @@ mod tests {
         assert_eq!((x.mode, x.polarity, x.mono, x.signal, x.mute), (SendMode::PreFx, true, true, SendSignal::Both, true));
         pick_send(&mut s, drums, k, Some("remove"));
         assert!(s.project.track(drums).unwrap().sends.is_empty());
+    }
+
+    #[test]
+    fn the_routing_window_sets_the_playback_offset() {
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let id = s.project.tracks[0].id;
+        s.io_window = Some(Some(id));
+        let mut rt = crate::cursor::window(s);
+        let r = crate::cursor::rect(&rt, "io-play-offset");
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0);
+        for (k, key) in [rune_ui::Key::Enter, rune_ui::Key::Text("-25".into()), rune_ui::Key::Enter].into_iter().enumerate() {
+            rt.key(rune_ui::KeyEvent { key, mods: rune_ui::Mods::default() });
+            rt.frame(1.1 + k as f64 * 0.1);
+        }
+        let mut secs = 0.0;
+        rt.update(|s, _| secs = s.project.track(id).unwrap().play_offset);
+        assert!((secs + 0.025).abs() < 1e-9, "25 ms early: {secs}");
     }
 
     #[test]

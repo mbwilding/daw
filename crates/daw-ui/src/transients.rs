@@ -9,7 +9,7 @@ use daw_core::{Edit, Item, ItemId, TrackId};
 use daw_dsp::onset::{Features, Params};
 use daw_media::Clip;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -25,6 +25,9 @@ pub struct Found {
     pub material: Material,
     pub features: Features,
 }
+
+/// How long from a slice's start its velocity is measured over, in seconds.
+const ATTACK: f64 = 0.05;
 
 /// What a search started on a thread goes on to do once it's done.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +57,70 @@ struct Running {
 pub struct Transients {
     found: VecDeque<(Key, Arc<Found>)>,
     running: Vec<Running>,
+    /// Goes up whenever transients are found.
+    generation: u64,
+}
+
+/// Where dynamic split cuts an item and where its gate is open, on the timeline.
+struct Planned {
+    r: ItemRef,
+    at: Vec<f64>,
+    spans: Vec<(f64, f64)>,
+}
+
+/// A piece dynamic split made, as a chromatic MIDI item and a sampler use it.
+struct Slice {
+    position: f64,
+    length: f64,
+    path: Option<PathBuf>,
+    /// Where it starts in its source, in seconds.
+    from: f64,
+    peak: f32,
+}
+
+/// What a dynamic split made: how many cuts or marks, the track it put the slices' MIDI item
+/// on and whether that track got a sampler.
+#[derive(Debug, Default)]
+pub struct SplitDone {
+    pub cuts: usize,
+    pub track: Option<TrackId>,
+    pub sampler: bool,
+}
+
+type PreviewKey = (DynamicSplit, Detection, u64, u64, Vec<ItemRef>);
+
+/// The cuts dynamic split would make while its dialog is open, and what they were worked out for.
+pub struct SplitPreview {
+    key: PreviewKey,
+    items: Vec<(ItemId, Vec<f64>, Vec<(f64, f64)>)>,
+}
+
+impl SplitPreview {
+    pub fn items(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn cuts(&self) -> usize {
+        self.items.iter().map(|(_, at, _)| at.len()).sum()
+    }
+}
+
+/// A note's velocity for a slice whose attack peaks at `peak`: 1 at -48 dB, 127 at full scale.
+fn velocity(peak: f32) -> u8 {
+    let db = 20.0 * peak.max(1e-6).log10();
+    (((db + 48.0) / 48.0).clamp(0.0, 1.0) * 126.0 + 1.0).round() as u8
+}
+
+/// A Synthesiser playing `path` cut at `starts` (0 to 1 through it), each slice on its own key
+/// from `root` up, at its own speed and once through.
+fn slice_synth(path: PathBuf, starts: Vec<f32>, root: u8) -> daw_core::Synthesiser {
+    use daw_core::synthesiser::{LoopMode, Osc, OscMode, SliceMode, SlicePlay};
+    let mut s = daw_core::Synthesiser::default();
+    s.filters[0].on = false;
+    s.oscs[0] = Osc { on: true, mode: OscMode::Sample, loop_mode: LoopMode::Off, position: 0.0, random_phase: 0.0, slice_mode: SliceMode::Manual, slice_play: SlicePlay::Single, slice_root: root, ..s.oscs[0] };
+    s.oscs.audio[0] = Some(path);
+    s.oscs.slices[0] = starts;
+    s
 }
 
 impl Transients {
@@ -66,6 +133,7 @@ impl Transients {
             self.found.pop_front();
         }
         self.found.push_back((key, found));
+        self.generation += 1;
     }
 
     pub fn busy(&self) -> bool {
@@ -316,80 +384,95 @@ impl State {
         }
     }
 
-    /// Split the picked audio items, or pin them with stretch markers, at their transients and
-    /// where a gate opens and closes, as REAPER's dynamic split does. Returns how many cuts it
-    /// made, or none while transients are still being found.
-    pub fn dynamic_split(&mut self) -> Result<usize, String> {
-        let ds = self.settings.dynamic_split;
-        if !ds.at_transients && !ds.gated() {
-            return Err("Choose transients or the gate to split at".into());
-        }
+    /// Where dynamic split would cut each picked audio item as `ds` says, with where its gate is
+    /// open, and whether any item's transients are still being found on a thread.
+    fn split_plan(&mut self, ds: &DynamicSplit, then: Then) -> Result<(Vec<Planned>, bool), String> {
         let ids: Vec<ItemId> = self.selected_items().into_iter().filter_map(|r| self.item(r)).filter(|i| i.audio_path().is_some()).map(|i| i.id).collect();
         if ids.is_empty() {
             return Err("Select audio items to split".into());
         }
         let settings = self.settings.transients;
-        let mut found = Vec::with_capacity(ids.len());
-        for &id in &ids {
-            if ds.at_transients {
-                match self.item_transients(id, settings, false, Then::Split)? {
-                    Some(f) => found.push(Some(f)),
-                    None => return Ok(0),
-                }
-            } else {
-                found.push(None);
-            }
-        }
-        let mut by_track: Vec<(TrackId, Vec<(ItemId, Vec<Item>)>)> = Vec::new();
-        let mut stretched: Vec<(ItemRef, Vec<f64>)> = Vec::new();
-        let mut count = 0;
-        let fade = ds.fade_ms as f64 / 1000.0;
-        for (id, found) in ids.into_iter().zip(found) {
-            let Some((track, index)) = self.project.find_item(id) else { continue };
-            let Some(item) = self.item(ItemRef { track, index }) else { continue };
-            let hits = found.as_deref().map_or_else(Vec::new, |f| timeline(item, &f.times));
-            let spans = if ds.gated() { self.gate_spans(item, &ds)? } else { Vec::new() };
-            let at = cuts(item, &hits, &spans, &ds);
-            match ds.action {
-                SplitAction::StretchMarkers => {
-                    count += at.len();
-                    stretched.push((ItemRef { track, index }, at.iter().map(|&t| item.time_to_take(t)).collect()));
-                }
-                SplitAction::Split => {
-                    let made = pieces(item, &at, ds.remove_silence.then_some(spans.as_slice()), fade);
-                    if made.len() == 1 && made[0] == *item {
+        let mut out = Vec::with_capacity(ids.len());
+        let mut waiting = false;
+        for id in ids {
+            let found = match ds.at_transients {
+                true => match self.item_transients(id, settings, false, then)? {
+                    Some(f) => Some(f),
+                    None => {
+                        waiting = true;
                         continue;
                     }
-                    count += at.len();
-                    match by_track.iter_mut().find(|(t, _)| *t == track) {
-                        Some((_, v)) => v.push((id, made)),
-                        None => by_track.push((track, vec![(id, made)])),
+                },
+                false => None,
+            };
+            let Some((track, index)) = self.project.find_item(id) else { continue };
+            let r = ItemRef { track, index };
+            let Some(item) = self.item(r) else { continue };
+            let hits = found.as_deref().map_or_else(Vec::new, |f| timeline(item, &f.times));
+            let spans = if ds.gated() { self.gate_spans(item, ds)? } else { Vec::new() };
+            out.push(Planned { at: cuts(item, &hits, &spans, ds), spans, r });
+        }
+        Ok((out, waiting))
+    }
+
+    /// Split the picked audio items at their transients and where a gate opens and closes, or
+    /// mark them there with stretch markers or transient guides, as REAPER's dynamic split does,
+    /// and make a chromatic MIDI item of the slices, with a sampler playing them, when asked.
+    /// Makes nothing while transients are still being found.
+    pub fn dynamic_split(&mut self) -> Result<SplitDone, String> {
+        let ds = self.settings.dynamic_split;
+        if !ds.at_transients && !ds.gated() {
+            return Err("Choose transients or the gate to split at".into());
+        }
+        let (plan, waiting) = self.split_plan(&ds, Then::Split)?;
+        if waiting {
+            return Ok(SplitDone::default());
+        }
+        let fade = ds.fade_ms as f64 / 1000.0;
+        let mut edits = Vec::new();
+        let mut slices = Vec::new();
+        let mut by_track: Vec<(TrackId, Vec<(ItemId, Vec<Item>)>)> = Vec::new();
+        let mut count = 0;
+        for Planned { r, at, spans } in &plan {
+            let Some(item) = self.item(*r) else { continue };
+            let made = (ds.action == SplitAction::Split || ds.chromatic_midi).then(|| pieces(item, at, ds.remove_silence.then_some(spans.as_slice()), fade));
+            if ds.chromatic_midi {
+                slices.extend(made.iter().flatten().map(|p| self.slice(p)));
+            }
+            let before = count;
+            count += at.len();
+            match ds.action {
+                SplitAction::StretchMarkers => {
+                    let mut next = item.clone();
+                    let had = next.stretch.len();
+                    for &t in at {
+                        next.add_stretch_marker(item.time_to_take(t));
+                    }
+                    if next.stretch.len() != had {
+                        edits.extend(Edit::set_item(&self.project, r.track, r.index, next));
                     }
                 }
-            }
-        }
-        if ds.action == SplitAction::StretchMarkers {
-            let edits: Vec<Edit> = stretched
-                .into_iter()
-                .filter_map(|(r, at)| {
-                    let mut item = self.item(r)?.clone();
-                    let before = item.stretch.len();
-                    for p in at {
-                        item.add_stretch_marker(p);
+                SplitAction::TransientGuides => {
+                    let mut next = item.clone();
+                    let k = next.active_take;
+                    let Some(take) = next.takes.get_mut(k) else { continue };
+                    let had = take.guides.clone();
+                    take.guides.extend(at.iter().map(|&t| item.time_to_source(t)));
+                    take.guides.sort_by(f64::total_cmp);
+                    take.guides.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+                    if take.guides != had {
+                        edits.extend(Edit::set_item(&self.project, r.track, r.index, next));
                     }
-                    (item.stretch.len() != before).then(|| Edit::set_item(&self.project, r.track, r.index, item)).flatten()
-                })
-                .collect();
-            if edits.is_empty() {
-                return Err("Dynamic split found nothing to mark".into());
+                }
+                SplitAction::Split => match made {
+                    Some(made) if !(made.len() == 1 && made[0] == *item) => match by_track.iter_mut().find(|(t, _)| *t == r.track) {
+                        Some((_, v)) => v.push((item.id, made)),
+                        None => by_track.push((r.track, vec![(item.id, made)])),
+                    },
+                    _ => count = before,
+                },
             }
-            self.edit("Dynamic split stretch markers", Edit::Batch(edits));
-            return Ok(count);
         }
-        if by_track.is_empty() {
-            return Err("Dynamic split found nothing to split at".into());
-        }
-        let mut edits = Vec::with_capacity(by_track.len());
         for (track, changed) in by_track {
             let Some(t) = self.project.track(track) else { continue };
             let mut items = Vec::with_capacity(t.items.len() + count);
@@ -401,10 +484,155 @@ impl State {
             }
             edits.push(Edit::SetItems { track, items });
         }
-        self.edit("Dynamic split", Edit::Batch(edits));
-        self.item = None;
-        self.picked_items.clear();
-        Ok(count)
+        let below = plan.iter().filter_map(|p| self.project.index_of(p.r.track)).max().map(|i| self.project.tracks[i].id);
+        let mut done = SplitDone { cuts: count, ..SplitDone::default() };
+        if let Some(below) = below.filter(|_| ds.chromatic_midi) {
+            let (made, track, sampler) = self.slice_track(slices, below, ds.slice_sampler);
+            edits.extend(made);
+            (done.track, done.sampler) = (track, sampler);
+        }
+        if edits.is_empty() {
+            return Err(match ds.action {
+                SplitAction::Split => "Dynamic split found nothing to split at",
+                SplitAction::StretchMarkers => "Dynamic split found nothing to mark",
+                SplitAction::TransientGuides => "Dynamic split found no new transient guides",
+            }
+            .into());
+        }
+        let label = match ds.action {
+            SplitAction::Split => "Dynamic split",
+            SplitAction::StretchMarkers => "Dynamic split stretch markers",
+            SplitAction::TransientGuides => "Dynamic split transient guides",
+        };
+        self.edit(label, Edit::Batch(edits));
+        if ds.action == SplitAction::Split {
+            self.item = None;
+            self.picked_items.clear();
+        }
+        Ok(done)
+    }
+
+    /// Where piece `p` sits, what it plays and how loud its attack is, for a chromatic MIDI item
+    /// and a sampler.
+    fn slice(&self, p: &Item) -> Slice {
+        let from = p.time_to_source(p.position);
+        let to = p.time_to_source(p.end());
+        let peak = p.source_key().and_then(|k| self.media.get(&k)).map_or(1.0, |c| {
+            let rate = c.rate as f64;
+            let lo = from.min(to).max(0.0);
+            let b = (((lo + ATTACK).min(from.max(to)) * rate).ceil() as usize).min(c.frames());
+            let a = ((lo * rate) as usize).min(b);
+            c.mono(a..b).iter().fold(0.0f32, |m, x| m.max(x.abs()))
+        });
+        Slice { position: p.position, length: p.length, path: p.audio_path().map(Path::to_path_buf), from, peak: peak * p.play_gain().abs() }
+    }
+
+    /// A new track below `below` with a MIDI item holding a note for each of `slices`, going up
+    /// the chromatic scale as REAPER's "Create chromatic MIDI item from slices" does, and, when
+    /// `sampler` is set and they all play one file, a Synthesiser slicing that file so each note
+    /// plays its slice. Gives the edits, the new track and whether it got the sampler.
+    fn slice_track(&mut self, mut slices: Vec<Slice>, below: TrackId, sampler: bool) -> (Vec<Edit>, Option<TrackId>, bool) {
+        if slices.is_empty() {
+            return (Vec::new(), None, false);
+        }
+        slices.sort_by(|a, b| a.position.total_cmp(&b.position));
+        let n = slices.len();
+        let root: u8 = if n <= 92 { 36 } else { 0 };
+        let file = sampler.then(|| slices[0].path.clone()).flatten().filter(|p| slices.iter().all(|s| s.path.as_ref() == Some(p)));
+        let secs = file.as_ref().and_then(|p| self.media.get(p)).map(|c| c.secs()).filter(|s| *s > 0.0);
+        let mut order: Vec<usize> = (0..n).collect();
+        if secs.is_some() {
+            order.sort_by(|&a, &b| slices[a].from.total_cmp(&slices[b].from));
+        }
+        let mut keys = vec![0u8; n];
+        for (rank, &k) in order.iter().enumerate() {
+            keys[k] = (root as usize + rank).min(127) as u8;
+        }
+        let start = slices[0].position;
+        let end = slices.iter().map(|s| s.position + s.length).fold(start, f64::max);
+        let mut item = Item::midi(start, end - start, Vec::new());
+        let notes: Vec<daw_core::Note> = {
+            let clock = item.note_clock(&self.project.tempo);
+            slices
+                .iter()
+                .zip(&keys)
+                .map(|(s, &pitch)| {
+                    let a = clock.qn(s.position);
+                    daw_core::Note { start: a, length: (clock.qn(s.position + s.length) - a).max(1e-3), pitch, velocity: velocity(s.peak), id: 0, muted: false, channel: 0 }
+                })
+                .collect()
+        };
+        if let Some(take) = item.takes.first_mut() {
+            take.name = "Slices".into();
+            if let daw_core::Source::Midi { notes: n, .. } = &mut take.source {
+                *n = notes;
+            }
+        }
+        let mut track = self.project.new_track();
+        track.name = "Slices".into();
+        track.parent = self.project.track(below).and_then(|t| t.parent);
+        let with_sampler = match (file, secs) {
+            (Some(path), Some(secs)) => {
+                let starts = order.iter().map(|&k| (slices[k].from / secs).clamp(0.0, 1.0) as f32).collect();
+                track.fx.push(daw_core::FxSlot::instrument(daw_core::instrument::Instrument::Synthesiser(Box::new(slice_synth(path, starts, root)))));
+                true
+            }
+            _ => false,
+        };
+        let index = self.project.index_of(below).map_or(self.project.tracks.len(), |i| i + 1);
+        let id = track.id;
+        (vec![Edit::InsertTrack { index, track: Box::new(track) }, Edit::InsertItem { track: id, index: 0, item: Box::new(item) }], Some(id), with_sampler)
+    }
+
+    /// Where dynamic split would cut the picked items as the dialog is now set, worked out again
+    /// only when the settings, the project or the picked items change.
+    pub fn split_preview_tick(&mut self) -> bool {
+        if !self.split_dialog {
+            return std::mem::take(&mut self.split_preview).is_some();
+        }
+        let key = (self.settings.dynamic_split, self.settings.transients, self.history.revision(), self.transients.generation, self.selected_items());
+        if self.split_preview.as_ref().is_some_and(|p| p.key == key) {
+            return false;
+        }
+        let ds = self.settings.dynamic_split;
+        let (plan, waiting) = if ds.at_transients || ds.gated() { self.split_plan(&ds, Then::Nothing).unwrap_or_default() } else { Default::default() };
+        let items = plan.into_iter().filter_map(|p| Some((self.item(p.r)?.id, p.at, if ds.remove_silence { p.spans } else { Vec::new() }))).collect();
+        let _ = waiting;
+        self.split_preview = Some(SplitPreview { key, items });
+        true
+    }
+
+    /// The cuts dynamic split would make in item `id` and where its gate is open, while the
+    /// dialog is open.
+    pub fn split_preview(&self, id: ItemId) -> Option<(&[f64], &[(f64, f64)])> {
+        self.split_preview.as_ref()?.items.iter().find(|(i, _, _)| *i == id).map(|(_, at, spans)| (at.as_slice(), spans.as_slice()))
+    }
+
+    /// Mark item `r` with a transient guide at each of its transients, as REAPER's "Calculate
+    /// transient guides" does, or clear them.
+    pub fn transient_guides(&mut self, r: ItemRef, add: bool) -> Result<(), String> {
+        let id = self.item(r).ok_or("no item there")?.id;
+        let times = match add {
+            true => match self.item_transients(id, self.settings.transients, true, Then::Nothing)? {
+                Some(f) => f.times.clone(),
+                None => return Ok(()),
+            },
+            false => Vec::new(),
+        };
+        let Some(item) = self.item(r) else { return Ok(()) };
+        let (a, b) = source_span(item);
+        let lo = times.partition_point(|&t| t <= a);
+        let hi = times.partition_point(|&t| t < b);
+        let guides = times[lo..hi].to_vec();
+        if add && guides.is_empty() {
+            return Err("No transients found in this item".into());
+        }
+        self.change_item(if add { "Calculate transient guides" } else { "Clear transient guides" }, r, |i| {
+            if let Some(t) = i.takes.get_mut(i.active_take) {
+                t.guides = guides;
+            }
+        });
+        Ok(())
     }
 
     /// Where the gate is open over `item`, on the timeline.

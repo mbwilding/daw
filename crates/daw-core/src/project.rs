@@ -655,6 +655,19 @@ pub struct Take {
     /// Marks inside the take, at seconds of its source, so they stay with its sound.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<TakeMarker>,
+    /// The take's own volume in dB, on top of the item's, as REAPER's take volume.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub gain_db: f32,
+    /// The take's pan, from -1 (left) to 1 (right), as REAPER's take pan.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub balance: f32,
+    /// Plays with its polarity flipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub polarity: bool,
+    /// REAPER's transient guides: where its hits are, in seconds of its source, sorted, drawn
+    /// over the item without splitting or stretching it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<f64>,
 }
 
 /// A mark inside a take, as REAPER's take markers.
@@ -730,7 +743,7 @@ impl TakeEnv {
 
 impl Take {
     pub fn midi(notes: Vec<Note>) -> Self {
-        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new() }
+        Take { name: "MIDI".into(), source: Source::Midi { notes, cc: Vec::new(), pool: None, expression: Vec::new(), text: Vec::new(), tempo: None, length: 0.0 }, volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new() }
     }
 
     pub fn audio(path: impl Into<PathBuf>) -> Self {
@@ -749,7 +762,7 @@ impl Take {
     /// A take of the file at `path`, named after it.
     fn named(path: PathBuf, source: impl FnOnce(PathBuf) -> Source) -> Self {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new() }
+        Take { name, source: source(path), volume: None, pan: None, mute: None, pitch: None, fx: Vec::new(), fx_oversample: Default::default(), markers: Vec::new(), gain_db: 0.0, balance: 0.0, polarity: false, guides: Vec::new() }
     }
 }
 
@@ -1115,6 +1128,17 @@ impl Item {
 
     pub fn time_to_take(&self, secs: f64) -> f64 {
         secs - self.position + self.offset
+    }
+
+    /// Where on the timeline the moment `at` seconds into its playing take's source falls.
+    pub fn source_to_time(&self, at: f64) -> f64 {
+        self.take_to_time(self.take_secs(at))
+    }
+
+    /// The moment of its playing take's source heard at `secs` on the timeline.
+    pub fn time_to_source(&self, secs: f64) -> f64 {
+        let pos = self.time_to_take(secs);
+        self.warp().map_or(pos, |w| w.source_at(pos))
     }
 
     /// Set the rate, keeping the same stretch of the source in the item: its offset and
@@ -1495,6 +1519,21 @@ impl Item {
         self.takes.get(self.active_take)
     }
 
+    /// The gain it plays at: its volume and its playing take's, the take's polarity flipping it.
+    pub fn play_gain(&self) -> f32 {
+        let (db, flip) = self.take().map_or((0.0, false), |t| (t.gain_db, t.polarity));
+        let g = crate::mix::db_to_gain(self.gain_db + db);
+        if flip { -g } else { g }
+    }
+
+    /// The left and right gains its playing take's pan gives.
+    pub fn play_balance(&self) -> [f32; 2] {
+        match self.take().map_or(0.0, |t| t.balance) {
+            0.0 => [1.0; 2],
+            pan => crate::mix::pan_gains(pan),
+        }
+    }
+
     /// The stretch of its audio file its playing take plays, when it plays only a section.
     pub fn section(&self) -> Option<Section> {
         match &self.take()?.source {
@@ -1801,7 +1840,7 @@ pub const MAX_SPACER_H: f32 = 200.0;
 
 /// A track's fixed lanes, top first. Each item sits in one by its `lane`; lanes hold takes or
 /// alternatives to comp between, and only those that play are heard.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FixedLanes {
     pub lanes: Vec<FixedLane>,
     /// While several lanes play, an item on a later lane silences what earlier lanes hold
@@ -1825,6 +1864,27 @@ pub struct FixedLanes {
     /// The comp lane's areas, in time order: which lane each span of it came from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comp: Vec<CompArea>,
+    /// Lanes at the bottom left empty by an edit go, as REAPER's "auto-remove empty lanes at
+    /// bottom".
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub auto_remove: bool,
+    /// A new recording is comped onto the comp lane while there is one, unless REAPER's "do
+    /// not auto-comp new recording" turns this off.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub auto_comp: bool,
+    /// Each lane is as tall as the track would be (REAPER's big lanes), rather than the lanes
+    /// sharing its height.
+    #[serde(default = "crate::serde_util::yes", skip_serializing_if = "crate::serde_util::is_yes")]
+    pub big: bool,
+    /// The lanes' play buttons are hidden.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_buttons: bool,
+}
+
+impl Default for FixedLanes {
+    fn default() -> Self {
+        FixedLanes { lanes: Vec::new(), mask: false, record: LaneRecord::default(), record_into: None, at_bottom: false, comp_lane: None, comp: Vec::new(), auto_remove: true, auto_comp: true, big: true, hide_buttons: false }
+    }
 }
 
 /// What recording over items already on a fixed lane track does, as REAPER's "new recording
@@ -1918,24 +1978,30 @@ impl Track {
 
     /// Its items once the span `a..b` of lane `from` is copied onto lane `to`, over what that
     /// lane held there: how a comp is made from takes on fixed lanes.
-    pub fn comped(&self, from: u16, to: u16, (a, b): (f64, f64)) -> Vec<Item> {
-        let mut out = Vec::with_capacity(self.items.len() + 2);
-        for i in &self.items {
-            if i.lane == to {
-                out.extend(i.cut(a, b).0);
-                continue;
-            }
-            out.push(i.clone());
-            if i.lane == from
-                && let Some(mut c) = i.cut(a, b).1
-            {
-                c.id = ItemId(0);
-                c.lane = to;
-                out.push(c);
-            }
-        }
-        out
+    pub fn comped(&self, from: u16, to: u16, span: (f64, f64)) -> Vec<Item> {
+        comped(&self.items, from, to, span)
     }
+}
+
+/// `items` once the span `a..b` of lane `from` is copied onto lane `to`, over what that lane
+/// held there.
+pub fn comped(items: &[Item], from: u16, to: u16, (a, b): (f64, f64)) -> Vec<Item> {
+    let mut out = Vec::with_capacity(items.len() + 2);
+    for i in items {
+        if i.lane == to {
+            out.extend(i.cut(a, b).0);
+            continue;
+        }
+        out.push(i.clone());
+        if i.lane == from
+            && let Some(mut c) = i.cut(a, b).1
+        {
+            c.id = ItemId(0);
+            c.lane = to;
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn full_spread() -> [f32; 2] {

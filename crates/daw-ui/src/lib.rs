@@ -15,6 +15,7 @@ mod freeze;
 mod glue;
 mod keys;
 mod lanes;
+mod take_markers;
 mod mouse;
 mod navigate;
 mod palette;
