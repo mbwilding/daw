@@ -72,6 +72,52 @@ pub struct VideoSpec {
     /// The video's bit rate in kbit/s; none picks one from the size and frame rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "VideoCodec::is_default")]
+    pub codec: VideoCodec,
+}
+
+/// The codec a video render writes its pictures with, each one of FFmpeg's own encoders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoCodec {
+    /// H.264, with AAC sound.
+    #[default]
+    H264,
+    /// Motion JPEG: every frame a picture of its own, quick to cut.
+    Mjpeg,
+    /// FFV1: lossless.
+    Ffv1,
+    /// Apple ProRes 422 HQ.
+    ProRes,
+}
+
+impl VideoCodec {
+    pub const ALL: [VideoCodec; 4] = [VideoCodec::H264, VideoCodec::Mjpeg, VideoCodec::Ffv1, VideoCodec::ProRes];
+
+    fn is_default(&self) -> bool {
+        *self == VideoCodec::H264
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VideoCodec::H264 => "H.264",
+            VideoCodec::Mjpeg => "Motion JPEG",
+            VideoCodec::Ffv1 => "FFV1 (lossless)",
+            VideoCodec::ProRes => "ProRes 422 HQ",
+        }
+    }
+
+    /// Whether a file with extension `ext` can hold it: MP4 takes H.264 and Motion JPEG, MOV
+    /// and MKV everything.
+    pub fn fits(self, ext: &str) -> bool {
+        matches!(self, VideoCodec::H264 | VideoCodec::Mjpeg) || matches!(ext, "mov" | "mkv")
+    }
+
+    /// Its sound in a file with extension `ext`: AAC with H.264 or in MP4, otherwise 24-bit PCM
+    /// so a lossless or editing codec keeps its sound whole.
+    pub fn pcm_sound(self, ext: &str) -> bool {
+        self != VideoCodec::H264 && ext != "mp4"
+    }
 }
 
 fn width() -> u32 {
@@ -88,7 +134,7 @@ fn fps() -> f64 {
 
 impl Default for VideoSpec {
     fn default() -> Self {
-        VideoSpec { width: width(), height: height(), fps: fps(), keep_aspect: true, kbps: None }
+        VideoSpec { width: width(), height: height(), fps: fps(), keep_aspect: true, kbps: None, codec: VideoCodec::H264 }
     }
 }
 

@@ -1220,7 +1220,7 @@ fn render_video(c: &[u8]) -> Option<crate::video::VideoSpec> {
     let fps = c.get(32..36).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64).filter(|f| crate::video::FPS_RANGE.contains(f))?;
     let side = |v: Option<u32>| v.filter(|v| *v <= crate::video::MAX_SIDE);
     let kbps = field(2).filter(|k| !(c.starts_with(b"PMFF") || c.starts_with(b"FFMP")) && (16..=1_000_000).contains(k));
-    Some(crate::video::VideoSpec { width: side(field(5))?, height: side(field(6))?, fps: (fps * 1000.0).round() / 1000.0, keep_aspect: field(8).is_none_or(|k| k & 1 != 0), kbps })
+    Some(crate::video::VideoSpec { width: side(field(5))?, height: side(field(6))?, fps: (fps * 1000.0).round() / 1000.0, keep_aspect: field(8).is_none_or(|k| k & 1 != 0), kbps, codec: Default::default() })
 }
 
 /// Render tags from a `RENDER_METADATA` block: a `TAG` line for each, its scheme and field

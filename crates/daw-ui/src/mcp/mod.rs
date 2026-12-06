@@ -210,6 +210,11 @@ mod tests {
         assert!(!err, "{text}");
         let f = daw_media::Frames::open(&dir.join("Timeline.mp4")).unwrap();
         assert_eq!((f.info.width, f.info.height, f.info.fps), (96, 72, daw_media::video::Rational(10, 1)), "the image's size, the frame rate as asked");
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Cut"), "format": "mov", "tail": 0.0, "video": { "width": 64, "height": 48, "fps": 10.0, "codec": "pro_res" }, "wait": true }));
+        assert!(!err, "{text}");
+        assert_eq!(daw_media::Frames::open(&dir.join("Cut.mov")).unwrap().info.width, 64, "ProRes in a MOV");
+        let (err, text) = call(&mut s, "render", json!({ "path": dir.join("Wrong"), "format": "mp4", "tail": 0.0, "video": { "codec": "ffv1" }, "wait": true }));
+        assert!(err && text.contains("FFV1"), "{text}");
         let (err, text) = call(&mut s, "edit", json!({ "edit": { "ProjectVideo": { "video": { "size": [1280, 720], "resize_output": true } } } }));
         assert!(!err, "{text}");
         assert_eq!(s.project.video, daw_core::video::ProjectVideo { size: Some((1280, 720)), resize_output: true, ..Default::default() });
