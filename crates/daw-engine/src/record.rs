@@ -31,6 +31,24 @@ pub struct RecordPlan {
     pub from: i64,
     /// The loop range in frames, when passes become takes.
     pub looping: Option<(i64, i64)>,
+    /// How fast the timeline runs while recording, or `None` at 1.
+    pub speed: Option<Speed>,
+}
+
+/// How fast the timeline runs: the transport's rate, or the master's play rate lane where it
+/// has one. Input is recorded in real time, so a file covers more or less of the timeline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Speed {
+    pub rate: f64,
+    pub lane: Option<daw_core::Lane>,
+}
+
+impl Speed {
+    /// Timeline frames per real frame at timeline frame `at`, at `sample_rate`.
+    pub fn at(&self, at: f64, sample_rate: u32) -> f64 {
+        let r = self.lane.as_ref().and_then(|l| l.value_at(at / sample_rate as f64)).unwrap_or(self.rate);
+        r.clamp(daw_core::automation::RATE_MIN, daw_core::automation::RATE_MAX)
+    }
 }
 
 /// One track's recorded audio. Each loop pass is its own file, starting at the loop start;
@@ -40,7 +58,14 @@ pub struct Recording {
     pub track: TrackId,
     pub files: Vec<PathBuf>,
     pub position: i64,
+    /// Timeline frames it covers.
     pub length: i64,
+    /// Frames in its longest file: `length` at a rate of 1, fewer or more when the timeline ran
+    /// faster or slower than real time.
+    pub real: i64,
+    /// Where its files' frames fall along `length`, as (timeline frame, file frame) pairs from
+    /// its start, while a play rate lane moved the rate; empty at a steady rate.
+    pub warp: Vec<(i64, i64)>,
 }
 
 /// Frames summed into each peak of a live take.
@@ -257,8 +282,9 @@ struct Lane {
     count: i64,
     fresh: Vec<[f32; 2]>,
     open: Option<(PathBuf, Wav)>,
-    /// Finished files and how many frames of each were recorded rather than padding.
-    done: Vec<(PathBuf, i64)>,
+    /// Finished files, how many frames of each were recorded rather than padding, and how many
+    /// it holds.
+    done: Vec<(PathBuf, i64, i64)>,
 }
 
 struct Writer {
@@ -266,10 +292,17 @@ struct Writer {
     rate: u32,
     ch: usize,
     lanes: Vec<Lane>,
-    pos: Option<i64>,
+    /// The timeline frame the next input frame lands on, fractional while the rate isn't 1.
+    pos: Option<f64>,
     pass: usize,
     first: Option<i64>,
     real: i64,
+    /// Frames in the open files, padding included.
+    written: i64,
+    /// Where the file's frames fall on the timeline, from where it starts, while a lane moves.
+    warp: Vec<(i64, i64)>,
+    /// Where the open file starts on the timeline.
+    origin: i64,
     live: Live,
 }
 
@@ -288,7 +321,7 @@ impl Writer {
     fn new(plan: RecordPlan, rate: u32, ch: usize, live: Live) -> Self {
         let lanes = plan.targets.iter().cloned().map(|target| Lane { target, peak: [0.0; 2], count: 0, fresh: Vec::new(), open: None, done: Vec::new() }).collect();
         *live.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
-        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, live }
+        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, written: 0, warp: Vec::new(), origin: 0, live }
     }
 
     /// Hand the peaks summed so far to the live takes.
@@ -308,19 +341,28 @@ impl Writer {
         for lane in &mut self.lanes {
             if let Some((path, wav)) = lane.open.take() {
                 wav.finalize().map_err(std::io::Error::other)?;
-                lane.done.push((path, self.real));
+                lane.done.push((path, self.real, self.written));
             }
         }
         self.real = 0;
+        self.written = 0;
         Ok(())
     }
 
     fn open(&mut self, pos: i64) -> std::io::Result<()> {
-        let pad = match self.plan.looping {
-            Some((a, _)) if self.pass == 0 => (pos - a).max(0),
-            _ => 0,
+        let (pad, origin) = match self.plan.looping {
+            Some((a, _)) if self.pass == 0 => (((pos - a).max(0) as f64 / self.speed_at(pos as f64)).round() as i64, a),
+            Some((a, _)) => (0, a),
+            None => (0, pos),
         };
         self.first.get_or_insert(pos);
+        self.written = pad;
+        self.origin = origin;
+        self.warp.clear();
+        if self.plan.speed.as_ref().is_some_and(|s| s.lane.is_some()) {
+            self.warp.extend([(0, 0), (pos - origin, pad)]);
+            self.warp.dedup();
+        }
         self.publish();
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.clear();
@@ -348,11 +390,17 @@ impl Writer {
         Ok(())
     }
 
+    fn speed_at(&self, at: f64) -> f64 {
+        self.plan.speed.as_ref().map_or(1.0, |s| s.at(at, self.rate))
+    }
+
     fn samples(&mut self, start: i64, mut it: impl Iterator<Item = f32>) -> std::io::Result<()> {
         if start == i64::MIN {
             return Ok(());
         }
-        let mut pos = *self.pos.get_or_insert(start);
+        let mut at = *self.pos.get_or_insert(start as f64);
+        let warping = self.plan.speed.as_ref().is_some_and(|s| s.lane.is_some());
+        let every = (self.rate as i64 / 20).max(1);
         let mut frame = [0.0f32; MAX_INPUTS];
         'frames: loop {
             for s in frame.iter_mut().take(self.ch) {
@@ -361,15 +409,17 @@ impl Writer {
                     None => break 'frames,
                 }
             }
+            let pos = at.floor() as i64;
             if let Some((a, b)) = self.plan.looping
                 && pos >= b
             {
-                pos = a;
+                at = a as f64 + (at - b as f64).min((b - a) as f64 - 1.0).max(0.0);
                 self.close()?;
                 self.pass += 1;
             }
+            let pos = at.floor() as i64;
             if self.pass == 0 && pos < self.plan.from {
-                pos += 1;
+                at += self.speed_at(at);
                 continue;
             }
             if self.lanes.first().is_some_and(|l| l.open.is_none()) {
@@ -396,31 +446,46 @@ impl Writer {
                 }
             }
             self.real += 1;
-            pos += 1;
+            self.written += 1;
+            at += self.speed_at(at);
+            if warping && self.written % every == 0 {
+                self.warp.push((at.round() as i64 - self.origin, self.written));
+            }
         }
-        self.pos = Some(pos);
+        self.pos = Some(at);
         self.publish();
         Ok(())
     }
 
     fn finish(mut self) -> std::io::Result<Vec<Recording>> {
+        let end = self.pos.map(|p| p.round() as i64);
+        if let Some(end) = end
+            && self.warp.last().is_some_and(|w| w.1 < self.written)
+        {
+            self.warp.push((end - self.origin, self.written));
+        }
         self.close()?;
         let Some(first) = self.first else { return Ok(Vec::new()) };
+        let end = end.unwrap_or(first);
+        let warp = std::mem::take(&mut self.warp);
+        let pace = self.plan.looping.map_or(1.0, |(a, _)| self.speed_at(a as f64));
         let mut out = Vec::new();
         for lane in self.lanes {
             match self.plan.looping {
                 Some((a, b)) => {
                     let len = b - a;
                     let keep_all = lane.done.len() == 1;
-                    let (keep, drop): (Vec<_>, Vec<_>) = lane.done.into_iter().partition(|(_, real)| keep_all || *real >= (len / 10).max(1));
-                    for (p, _) in drop {
+                    let (keep, drop): (Vec<_>, Vec<_>) = lane.done.into_iter().partition(|(_, real, _)| keep_all || *real as f64 * pace >= (len / 10).max(1) as f64);
+                    for (p, ..) in drop {
                         let _ = std::fs::remove_file(p);
                     }
-                    out.push(Recording { track: lane.target.track, files: keep.into_iter().map(|(p, _)| p).collect(), position: a, length: len });
+                    let real = keep.iter().map(|d| d.2).max().unwrap_or(0);
+                    out.push(Recording { track: lane.target.track, files: keep.into_iter().map(|(p, ..)| p).collect(), position: a, length: len, real, warp: warp.clone() });
                 }
                 None => {
-                    let length = lane.done.first().map_or(0, |d| d.1);
-                    out.push(Recording { track: lane.target.track, files: lane.done.into_iter().map(|(p, _)| p).collect(), position: first, length });
+                    let real = lane.done.first().map_or(0, |d| d.1);
+                    let length = if self.plan.speed.is_some() { end - first } else { real };
+                    out.push(Recording { track: lane.target.track, files: lane.done.into_iter().map(|(p, ..)| p).collect(), position: first, length, real, warp: warp.clone() });
                 }
             }
         }
@@ -437,7 +502,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let target = RecordTarget { track: TrackId(7), left: 0, right: Some(1), dir: dir.clone(), name: "Vox".into() };
         let live = Live::default();
-        (Writer::new(RecordPlan { targets: vec![target], from: 1_000, looping }, 48_000, 2, live.clone()), live, dir)
+        (Writer::new(RecordPlan { targets: vec![target], from: 1_000, looping, speed: None }, 48_000, 2, live.clone()), live, dir)
     }
 
     #[test]
@@ -467,6 +532,47 @@ mod tests {
         assert_eq!(take.start, 0, "the second pass starts at the loop start");
         assert_eq!(take.peaks.len(), 4);
         w.finish().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn at_a_rate_audio_is_recorded_in_real_time_and_covers_the_timeline_it_passed() {
+        let rated = |looping, name: &str| {
+            let (mut w, ..) = writer(looping);
+            let dir = std::env::temp_dir().join("daw-live-tests").join(format!("{}-rate-{name}", std::process::id()));
+            w.lanes[0].target.dir = dir.clone();
+            (w, dir)
+        };
+        let (mut w, dir) = rated(None, "steady");
+        w.plan.speed = Some(Speed { rate: 2.0, lane: None });
+        w.samples(800, std::iter::repeat_n(0.3f32, 4_000 * 2)).unwrap();
+        let r = w.finish().unwrap();
+        assert_eq!(r[0].position, 1_000, "the count in still ends where the timeline reaches it");
+        assert_eq!((r[0].real, r[0].length), (3_900, 7_800), "each real frame passed two of the timeline");
+        assert!(r[0].warp.is_empty());
+        let got = hound::WavReader::open(&r[0].files[0]).unwrap().len();
+        assert_eq!(got, 3_900 * 2, "the file holds what was played, in real time");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (mut w, dir) = rated(Some((0, 9_600)), "loop");
+        w.plan.speed = Some(Speed { rate: 0.5, lane: None });
+        w.samples(2_400, std::iter::repeat_n(0.3f32, 30_000 * 2)).unwrap();
+        let r = w.finish().unwrap();
+        assert_eq!((r[0].length, r[0].real), (9_600, 19_200), "a whole pass at half speed takes twice as long");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (mut w, dir) = rated(None, "lane");
+        let mut lane = daw_core::Lane::new(daw_core::Target::PlayRate);
+        lane.curve = daw_core::Curve::new(vec![daw_core::Point::new(0.0, 1.0), daw_core::Point::new(1.0, 2.0)]);
+        lane.curve.points[0].shape = daw_core::Shape::Square;
+        w.plan.speed = Some(Speed { rate: 1.0, lane: Some(lane) });
+        w.samples(1_000, std::iter::repeat_n(0.3f32, 96_000 * 2)).unwrap();
+        let r = w.finish().unwrap();
+        let warp = &r[0].warp;
+        assert_eq!((warp[0], *warp.last().unwrap()), ((0, 0), (r[0].length, r[0].real)));
+        let at = |frame: i64| warp[warp.partition_point(|w| w.1 < frame)];
+        assert!((at(47_000).0 - 47_000).abs() < 2_400, "at 1 until the lane doubles a second in: {:?}", at(47_000));
+        assert_eq!(r[0].length, 47_000 + 49_000 * 2, "then each real frame passes two");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

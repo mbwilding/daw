@@ -68,14 +68,27 @@ pub fn measure(audio: &[f32], rate: u32) -> Levels {
     }
 }
 
-/// Bring the interleaved stereo `audio`, rendered at `rate`, to what `spec` asks: its rate and
-/// channels, fades, level and limit, and dither to its format's bits. `together` is the gain
-/// in dB an earlier file of the same render took, for normalising files alike. Returns the
-/// rate it's now at and the gain in dB normalising gave.
-pub fn finish(audio: &mut Vec<f32>, rate: u32, spec: &RenderSpec, together: Option<f32>) -> Result<(u32, f32), String> {
+/// What finishing did to a file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shaped {
+    /// The rate it's now at.
+    pub rate: u32,
+    /// The gain normalising gave, in dB.
+    pub gain: f32,
+    /// Seconds later than its span's start that it now starts: what trimming cut from the
+    /// front, less the silence padded there (negative when padding outweighs it).
+    pub shift: f64,
+}
+
+/// Bring the interleaved stereo `audio`, rendered at `rate`, to what `spec` asks: silence
+/// trimmed and padded, its rate and channels, fades, level and limit. Dither waits for the
+/// format each file is written in ([`dither_channels`]). `together` is the gain in dB an
+/// earlier file of the same render took, for normalising files alike.
+pub fn finish(audio: &mut Vec<f32>, rate: u32, spec: &RenderSpec, together: Option<f32>) -> Result<Shaped, String> {
+    let shift = trim_and_pad(audio, 2, rate, spec);
     let to = spec.format.rate_for(spec.rate.unwrap_or(rate));
     if to != rate {
-        *audio = daw_media::resample_stereo(audio, rate, to).map_err(|e| e.to_string())?;
+        *audio = daw_media::resample_stereo_with(audio, rate, to, spec.resample).map_err(|e| e.to_string())?;
     }
     let rate = to;
     if spec.mono {
@@ -98,18 +111,42 @@ pub fn finish(audio: &mut Vec<f32>, rate: u32, spec: &RenderSpec, together: Opti
     if let Some(ceiling) = spec.limit {
         limit(audio, rate, ceiling);
     }
-    if let (true, Some(bits)) = (spec.dither, spec.format.bits()) {
-        dither(audio, bits, spec.shaping, spec.mono);
-    }
-    Ok((rate, gain))
+    Ok(Shaped { rate, gain, shift })
 }
 
-/// [`finish`] for `audio` interleaved with `channels` channels, an even count: each pair goes
-/// through it on its own, normalised by one gain from every pair's lefts and rights summed.
-pub fn finish_wide(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &RenderSpec, together: Option<f32>) -> Result<(u32, f32), String> {
+/// Cut what's under `spec`'s thresholds from the ends of `audio` (interleaved with `channels`
+/// at `rate`), keeping at least one frame, then pad it with the silence it asks for. Returns
+/// the seconds its start moved later by.
+pub fn trim_and_pad(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &RenderSpec) -> f64 {
+    let channels = channels.max(1);
+    let loud = |db: f32| daw_core::mix::db_to_gain(db).max(1e-9);
+    let frames = audio.len() / channels;
+    let heard = |f: &[f32], at: f32| f.iter().any(|s| s.abs() > at);
+    let first = spec.trim_start.map_or(0, |db| audio.chunks_exact(channels).position(|f| heard(f, loud(db))).unwrap_or(frames.saturating_sub(1)));
+    let last = spec.trim_end.map_or(frames, |db| audio.chunks_exact(channels).rposition(|f| heard(f, loud(db))).map_or(first + 1, |k| k + 1).max(first + 1)).min(frames);
+    if last < frames {
+        audio.truncate(last * channels);
+    }
+    if first > 0 {
+        audio.drain(..first * channels);
+    }
+    let pad = |secs: f64| (secs.max(0.0) * rate as f64).round() as usize * channels;
+    let (before, after) = (pad(spec.pad_start), pad(spec.pad_end));
+    if before > 0 {
+        audio.splice(0..0, std::iter::repeat_n(0.0, before));
+    }
+    audio.extend(std::iter::repeat_n(0.0, after));
+    (first as f64 - (before / channels) as f64) / rate as f64
+}
+
+/// [`finish`] for `audio` interleaved with `channels` channels, an even count: trimmed as one,
+/// then each pair through it on its own, normalised by one gain from every pair's lefts and
+/// rights summed.
+pub fn finish_wide(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &RenderSpec, together: Option<f32>) -> Result<Shaped, String> {
     if channels <= 2 {
         return finish(audio, rate, spec, together);
     }
+    let shift = trim_and_pad(audio, channels, rate, spec);
     let pairs = channels / 2;
     let mut each: Vec<Vec<f32>> = (0..pairs).map(|p| audio.chunks_exact(channels).flat_map(|f| [f[2 * p], f[2 * p + 1]]).collect()).collect();
     let gain = match spec.normalise {
@@ -128,15 +165,40 @@ pub fn finish_wide(audio: &mut Vec<f32>, channels: usize, rate: u32, spec: &Rend
         },
         None => None,
     };
-    let spec = RenderSpec { mono: false, normalise: spec.normalise.map(|n| daw_core::render::Normalise { together: true, ..n }), ..spec.clone() };
-    let mut out = (rate, 0.0);
+    let spec = RenderSpec { mono: false, trim_start: None, trim_end: None, pad_start: 0.0, pad_end: 0.0, normalise: spec.normalise.map(|n| daw_core::render::Normalise { together: true, ..n }), ..spec.clone() };
+    let mut out = Shaped { rate, gain: 0.0, shift };
     for p in &mut each {
-        out = finish(p, rate, &spec, gain)?;
+        out = Shaped { shift, ..finish(p, rate, &spec, gain)? };
     }
     let frames = each[0].len() / 2;
     audio.clear();
     audio.extend((0..frames).flat_map(|i| each.iter().flat_map(move |p| [p[2 * i], p[2 * i + 1]])));
     Ok(out)
+}
+
+/// `audio` (interleaved with `channels`) as `spec`'s format writes it: dithered to its bits
+/// when asked, otherwise as it is.
+pub fn for_format<'a>(audio: &'a [f32], channels: usize, spec: &RenderSpec) -> std::borrow::Cow<'a, [f32]> {
+    match (spec.dither, spec.format.bits()) {
+        (true, Some(bits)) => {
+            let mut out = audio.to_vec();
+            dither_channels(&mut out, channels, bits, spec.shaping);
+            out.into()
+        }
+        _ => audio.into(),
+    }
+}
+
+/// Round interleaved `audio` with `channels` channels to `bits` with triangular dither, its
+/// noise shaped by `shaping`.
+pub fn dither_channels(audio: &mut [f32], channels: usize, bits: u8, shaping: Shaping) {
+    let channels = channels.max(1);
+    let mut d: Vec<daw_dsp::Ditherer> = (0..channels.div_ceil(2)).map(|_| daw_dsp::Ditherer::new(bits as u32, shaping)).collect();
+    for f in audio.chunks_exact_mut(channels) {
+        for (c, s) in f.iter_mut().enumerate() {
+            *s = d[c / 2].tick(c % 2, *s);
+        }
+    }
 }
 
 fn add(acc: &mut [f32], x: &[f32]) {
@@ -179,20 +241,6 @@ pub fn limit(audio: &mut Vec<f32>, rate: u32, ceiling_db: f32) {
     audio.truncate(len);
 }
 
-/// Round to `bits` with triangular dither, its noise shaped by `shaping`; with `mono`, both
-/// sides get the left's.
-pub fn dither(audio: &mut [f32], bits: u8, shaping: Shaping, mono: bool) {
-    let mut d = daw_dsp::Ditherer::new(bits as u32, shaping);
-    for f in audio.as_chunks_mut::<2>().0 {
-        for (c, s) in f.iter_mut().enumerate().take(if mono { 1 } else { 2 }) {
-            *s = d.tick(c, *s);
-        }
-        if mono {
-            f[1] = f[0];
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,8 +275,8 @@ mod tests {
         }
         let mut quiet = tone(0.1, 1.0);
         let spec = RenderSpec { normalise: Some(Normalise { measure: Measure::Peak, target: -1.0, only_louder: true, together: false }), ..Default::default() };
-        assert_eq!(finish(&mut quiet, RATE, &spec, None).unwrap().1, 0.0, "only louder leaves a quiet file alone");
-        assert_eq!(finish(&mut quiet, RATE, &RenderSpec { normalise: Some(Normalise { together: true, ..spec.normalise.unwrap() }), ..spec.clone() }, Some(-4.0)).unwrap().1, -4.0);
+        assert_eq!(finish(&mut quiet, RATE, &spec, None).unwrap().gain, 0.0, "only louder leaves a quiet file alone");
+        assert_eq!(finish(&mut quiet, RATE, &RenderSpec { normalise: Some(Normalise { together: true, ..spec.normalise.unwrap() }), ..spec.clone() }, Some(-4.0)).unwrap().gain, -4.0);
     }
 
     #[test]
@@ -250,15 +298,54 @@ mod tests {
     fn rate_mono_fades_and_dither_shape_the_file() {
         let mut audio: Vec<f32> = tone(0.5, 1.0).chunks(2).flat_map(|f| [f[0], 0.0]).collect();
         let spec = RenderSpec { rate: Some(44_100), mono: true, fade_in: 0.1, fade_out: 0.1, dither: true, format: RenderFormat::Wav16, ..Default::default() };
-        let (rate, _) = finish(&mut audio, RATE, &spec, None).unwrap();
+        let rate = finish(&mut audio, RATE, &spec, None).unwrap().rate;
         assert_eq!(rate, 44_100);
         assert!((audio.len() as i64 / 2 - 44_100).abs() < 50, "{}", audio.len() / 2);
         assert!(audio.chunks(2).all(|f| f[0] == f[1]), "mono is the same both sides");
+        let audio = for_format(&audio, 2, &spec).into_owned();
         assert!(audio[..20].iter().all(|s| s.abs() < 0.01) && audio[audio.len() - 20..].iter().all(|s| s.abs() < 0.01), "fades reach silence");
         let mid = &audio[44_100..44_200];
         assert!(mid.iter().any(|s| s.abs() > 0.2), "the middle stays");
         assert!(audio.iter().all(|v| (v * 32768.0 - (v * 32768.0).round()).abs() < 1e-3), "every sample lands on 16 bits");
-        let (rate, _) = finish(&mut tone(0.1, 0.1), RATE, &RenderSpec { format: RenderFormat::Opus, rate: Some(96_000), ..Default::default() }, None).unwrap();
+        let rate = finish(&mut tone(0.1, 0.1), RATE, &RenderSpec { format: RenderFormat::Opus, rate: Some(96_000), ..Default::default() }, None).unwrap().rate;
         assert_eq!(rate, 48_000, "Opus is 48 kHz whatever is asked");
+    }
+
+    #[test]
+    fn silence_is_trimmed_to_each_threshold_and_padded() {
+        let mut audio = vec![0.0f32; 2 * 4800];
+        audio.extend((0..4800).flat_map(|i| {
+            let v = 0.002 + 0.5 * (i as f32 / 4800.0);
+            [v, -v]
+        }));
+        audio.extend(vec![0.0005f32; 2 * 9600]);
+        let spec = RenderSpec { trim_start: Some(-60.0), trim_end: Some(-60.0), ..Default::default() };
+        let mut cut = audio.clone();
+        let shift = trim_and_pad(&mut cut, 2, RATE, &spec);
+        assert!((shift - 0.1).abs() < 1e-9, "a tenth of a second of silence went from the front: {shift}");
+        assert_eq!(cut.len(), 2 * 4800, "the quiet tail under -60 dBFS went too");
+        let spec = RenderSpec { trim_start: Some(-20.0), trim_end: None, pad_start: 0.05, pad_end: 0.25, ..Default::default() };
+        let mut cut = audio.clone();
+        let shift = trim_and_pad(&mut cut, 2, RATE, &spec);
+        let loud = (0..4800).position(|i| 0.002 + 0.5 * (i as f32 / 4800.0) > 0.1).unwrap();
+        assert!((shift - (4800 + loud) as f64 / 48_000.0 + 0.05).abs() < 1e-9, "{shift}");
+        assert!(cut[..2400 * 2].iter().all(|s| *s == 0.0) && cut[2400 * 2].abs() > 0.1, "padded with silence before the first loud frame");
+        assert_eq!(cut.len(), audio.len() - (4800 + loud) * 2 + 2 * (2400 + 12_000));
+        let mut silent = vec![0.0f32; 200];
+        trim_and_pad(&mut silent, 2, RATE, &RenderSpec { trim_start: Some(-90.0), trim_end: Some(-90.0), ..Default::default() });
+        assert_eq!(silent.len(), 2, "all silence keeps a frame");
+    }
+
+    #[test]
+    fn each_resample_mode_keeps_a_tone_and_its_length() {
+        use daw_core::render::Resample;
+        for mode in Resample::ALL {
+            let audio = tone(0.5, 1.0);
+            let out = daw_media::resample_stereo_with(&audio, RATE, 44_100, mode).unwrap();
+            assert!((out.len() as i64 / 2 - 44_100).abs() < 64, "{mode:?}: {}", out.len() / 2);
+            let mid = &out[20_000..60_000];
+            let rms = (mid.iter().map(|s| s * s).sum::<f32>() / mid.len() as f32).sqrt();
+            assert!((rms - 0.5 / std::f32::consts::SQRT_2).abs() < 0.03, "{mode:?} keeps the level: {rms}");
+        }
     }
 }

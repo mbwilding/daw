@@ -151,6 +151,9 @@ pub(crate) struct Shared {
     pub rate: AtomicU32,
     /// Playing faster or slower keeps the pitch rather than shifting it as tape would.
     pub keep_pitch: AtomicBool,
+    /// How fast the timeline is moving now, as f32 bits: the rate, or the play rate lane's
+    /// value at the playhead while rolling, so input lands where it was heard.
+    pub moving: AtomicU32,
     pub capturing: AtomicBool,
     pub rec_start: AtomicI64,
     pub overruns: AtomicU64,
@@ -238,6 +241,7 @@ impl Shared {
             recording: AtomicBool::new(false),
             rate: AtomicU32::new(1.0f32.to_bits()),
             keep_pitch: AtomicBool::new(true),
+            moving: AtomicU32::new(1.0f32.to_bits()),
             capturing: AtomicBool::new(false),
             rec_start: AtomicI64::new(i64::MIN),
             overruns: AtomicU64::new(0),
@@ -712,7 +716,18 @@ pub(crate) struct Ports {
 }
 
 /// Tracks whose output an offline render keeps, and what each has sent so far.
-type Capture = (Vec<daw_core::TrackId>, Vec<Vec<f32>>);
+/// Offline only: tracks whose output is kept, what was, and for each how a varied rate
+/// fits it into each block as it does the mix.
+struct Capture {
+    tracks: Vec<daw_core::TrackId>,
+    outs: Vec<Vec<f32>>,
+    varied: Vec<(Box<signalsmith_stretch::Stretch>, Box<Tape>)>,
+    /// Where each of `outs` stood before the block now being worked out.
+    marks: Vec<usize>,
+    scratch: Vec<f32>,
+}
+
+type Tape = [[f32; 2]; MAX_BLOCK + HELD];
 
 /// The audio thread's half of the engine. Never allocates, locks or blocks.
 pub struct Processor {
@@ -754,6 +769,9 @@ pub struct Processor {
     in_buf: [f32; MAX_BLOCK * MAX_INPUTS],
     in_ch: usize,
     primed: bool,
+    /// The block's input is already in `in_buf`, fitted to the timeline frames a varied rate
+    /// plays, so monitoring stays in real time.
+    input_ready: bool,
     rendered_from: i64,
     midi_in: rtrb::Consumer<LiveMidi>,
     midi_rec: rtrb::Producer<(i64, [u8; 3])>,
@@ -785,7 +803,7 @@ pub struct Processor {
     reads: [f64; VARIED_BLOCK + 1],
     /// Timeline frames the varispeed reads from: the last `HELD` of the block before, then
     /// this block's.
-    tape: Box<[[f32; 2]; MAX_BLOCK + HELD]>,
+    tape: Box<Tape>,
 }
 
 /// The most output frames a block at a varied rate makes: the timeline runs up to
@@ -801,6 +819,49 @@ fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
     let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
     let c3 = 0.5 * (d - a) + 1.5 * (b - c);
     ((c3 * t + c2) * t + c1) * t + b
+}
+
+/// The first `from` frames of `buf`, interleaved with `ch` channels, stretched or squeezed
+/// in place to `to` frames.
+fn fit_input(buf: &mut [f32; MAX_BLOCK * MAX_INPUTS], ch: usize, from: usize, to: usize) {
+    if from == to || from == 0 || ch == 0 {
+        return;
+    }
+    let src = *buf;
+    let step = from as f64 / to as f64;
+    for i in 0..to.min(buf.len() / ch) {
+        let x = i as f64 * step;
+        let (k, t) = (x as usize, x.fract() as f32);
+        let next = (k + 1).min(from - 1);
+        for c in 0..ch {
+            buf[i * ch + c] = src[k * ch + c] * (1.0 - t) + src[next * ch + c] * t;
+        }
+    }
+}
+
+/// One stereo signal through a varied block: the timeline frames in `src` made into the
+/// frames of `out`, each read where `reads` says, by `stretch` keeping the pitch or read off
+/// `tape` as tape speeding up and slowing down.
+fn vary(keep: bool, stretch: &mut signalsmith_stretch::Stretch, tape: &mut Tape, reads: &[f64], src: &[f32], out: &mut [f32]) {
+    let (m, n) = (src.len() / 2, out.len() / 2);
+    if keep {
+        stretch.set_transpose_factor(1.0, None);
+        stretch.process(src, out);
+        return;
+    }
+    for (k, f) in src.as_chunks::<2>().0.iter().enumerate() {
+        tape[HELD + k] = *f;
+    }
+    for i in 0..n {
+        let at = reads[i] + (HELD - 3) as f64;
+        let (k, t) = (at.floor() as usize, at.fract() as f32);
+        let p = |j: usize| tape[(k + j - 1).min(m + HELD - 1)];
+        let (a, b, c, d) = (p(0), p(1), p(2), p(3));
+        for ch in 0..2 {
+            out[i * 2 + ch] = hermite(a[ch], b[ch], c[ch], d[ch], t);
+        }
+    }
+    tape.copy_within(m..m + HELD, 0);
 }
 
 impl Processor {
@@ -841,6 +902,7 @@ impl Processor {
             in_buf: [0.0; MAX_BLOCK * MAX_INPUTS],
             in_ch: 0,
             primed: false,
+            input_ready: false,
             rendered_from: 0,
             midi_in,
             midi_rec,
@@ -866,13 +928,14 @@ impl Processor {
     /// Keep what each of `tracks` sends on after its fader and pan, as interleaved stereo. For
     /// offline rendering: keeping it allocates.
     pub fn capture(&mut self, tracks: Vec<daw_core::TrackId>) {
-        let outs = vec![Vec::new(); tracks.len()];
-        self.capture = Some(Box::new((tracks, outs)));
+        let n = tracks.len();
+        let varied = (0..n).map(|_| (Box::new(signalsmith_stretch::Stretch::preset_default(2, self.sample_rate as u32)), Box::new([[0.0; 2]; MAX_BLOCK + HELD]))).collect();
+        self.capture = Some(Box::new(Capture { tracks, outs: vec![Vec::new(); n], varied, marks: vec![0; n], scratch: Vec::new() }));
     }
 
     /// What [`Processor::capture`] has kept, in its order of tracks.
     pub fn captured(&mut self) -> Vec<Vec<f32>> {
-        self.capture.take().map_or_else(Vec::new, |c| c.1)
+        self.capture.take().map_or_else(Vec::new, |c| c.outs)
     }
 
     /// Set how far behind the callback its audio plays, so MIDI out lines up with it.
@@ -1053,10 +1116,12 @@ impl Processor {
         }
         let rate = f32::from_bits(self.shared.rate.load(Ordering::Relaxed)).clamp(MIN_RATE, MAX_RATE) as f64;
         let enveloped = self.graph.rate.is_some() && self.playing;
-        let varied = ((rate - 1.0).abs() > 1e-4 || enveloped) && (self.playing || self.count_in.is_some()) && self.capture.is_none() && !self.shared.recording.load(Ordering::Relaxed);
+        let varied = ((rate - 1.0).abs() > 1e-4 || enveloped) && (self.playing || self.count_in.is_some());
         if !varied {
             self.varied = None;
         }
+        let moving = if varied { self.rate_at(self.pos as f64, rate) } else { 1.0 };
+        self.shared.moving.store((moving as f32).to_bits(), Ordering::Relaxed);
         let mut done = 0;
         while done < frames {
             let n = if varied { (frames - done).min(VARIED_BLOCK) } else { (frames - done).min(MAX_BLOCK) };
@@ -1131,6 +1196,12 @@ impl Processor {
             self.stretch.reset();
             self.rate_carry = 0.0;
             self.tape.fill([0.0; 2]);
+            if let Some(c) = self.capture.as_deref_mut() {
+                for (st, tape) in &mut c.varied {
+                    st.reset();
+                    tape.fill([0.0; 2]);
+                }
+            }
             self.varied = Some(self.jumps);
         }
         let start = self.pos as f64;
@@ -1145,27 +1216,28 @@ impl Processor {
         for d in self.direct.iter_mut() {
             d[..m * 2].fill(0.0);
         }
+        if let Some(c) = self.capture.as_deref_mut() {
+            for (mark, out) in c.marks.iter_mut().zip(&c.outs) {
+                *mark = out.len();
+            }
+        }
+        if self.graph.monitoring && self.in_ch > 0 && m > 0 {
+            self.read_input(n);
+            fit_input(&mut self.in_buf, self.in_ch, n, m);
+            self.input_ready = true;
+        }
         self.block(m);
-        if keep {
-            self.stretch.set_transpose_factor(1.0, None);
-            self.stretch.process(&self.mix[..m * 2], &mut self.stretched[..n * 2]);
-            self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
-        } else {
-            for (k, f) in self.mix[..m * 2].as_chunks::<2>().0.iter().enumerate() {
-                self.tape[HELD + k] = *f;
+        self.input_ready = false;
+        vary(keep, &mut self.stretch, &mut self.tape, &self.reads[..=n], &self.mix[..m * 2], &mut self.stretched[..n * 2]);
+        self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
+        if let Some(c) = self.capture.as_deref_mut() {
+            for ((out, &mark), (st, tape)) in c.outs.iter_mut().zip(&c.marks).zip(&mut c.varied) {
+                out.resize(mark + m * 2, 0.0);
+                c.scratch.resize(n * 2, 0.0);
+                vary(keep, st, tape, &self.reads[..=n], &out[mark..], &mut c.scratch);
+                out.truncate(mark);
+                out.extend_from_slice(&c.scratch);
             }
-            for i in 0..n {
-                let at = self.reads[i] + (HELD - 3) as f64;
-                let (k, t) = (at.floor() as usize, at.fract() as f32);
-                let tape = &self.tape;
-                let p = |j: usize| tape[(k + j - 1).min(m + HELD - 1)];
-                let (a, b, c, d) = (p(0), p(1), p(2), p(3));
-                for ch in 0..2 {
-                    self.stretched[i * 2 + ch] = hermite(a[ch], b[ch], c[ch], d[ch], t);
-                }
-            }
-            self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
-            self.tape.copy_within(m..m + HELD, 0);
         }
         for d in self.direct.iter_mut().chain(self.wide.iter_mut()) {
             squeeze(d, m, n);
@@ -1297,7 +1369,12 @@ impl Processor {
             buf[..n * 2].fill(0.0);
         }
         if g.monitoring && self.in_ch > 0 {
-            self.read_input(n);
+            if !self.input_ready {
+                self.read_input(n);
+            } else if offset > 0 {
+                let ch = self.in_ch;
+                self.in_buf.copy_within(offset * ch..(offset + n) * ch, 0);
+            }
         }
         let g = &mut *self.graph;
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
@@ -1410,9 +1487,9 @@ impl Processor {
                     *sum += add;
                 }
                 if let Some(c) = self.capture.as_mut()
-                    && let Some(at) = c.0.iter().position(|t| *t == g.nodes[k].track)
+                    && let Some(at) = c.tracks.iter().position(|t| *t == g.nodes[k].track)
                 {
-                    c.1[at].extend_from_slice(&g.buffers[slot][..n * 2]);
+                    c.outs[at].extend_from_slice(&g.buffers[slot][..n * 2]);
                 }
                 let node = &mut g.nodes[k];
                 send_audio((&mut g.buffers, &mut g.extra), node, SendMode::PostFader, n, (t0, t1));

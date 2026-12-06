@@ -71,6 +71,7 @@ pub mod sfz;
 pub mod smf;
 pub mod synthesiser;
 pub mod render;
+pub mod wildcard;
 pub mod tempo;
 pub mod timebase;
 pub mod yaml;

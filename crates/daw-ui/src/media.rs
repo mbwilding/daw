@@ -874,7 +874,7 @@ impl State {
 
     /// Put a render in the queue with the project as it is now. Returns where it will go.
     pub fn queue_render(&mut self, spec: daw_core::render::RenderSpec, base: PathBuf) -> Result<Vec<PathBuf>, String> {
-        let jobs = daw_core::render::plan(&self.project, &spec, &base, &stamp())?;
+        let jobs = self.render_plan(&self.project, &spec, &base)?;
         self.capture_plugins();
         let name = base.file_stem().map_or_else(|| "Render".into(), |n| n.to_string_lossy().into_owned());
         let files: Vec<PathBuf> = jobs.into_iter().map(|j| j.path).collect();
@@ -918,6 +918,14 @@ impl State {
         }
     }
 
+    /// The files `spec` makes of `project`, named from `base` with the wildcards this window
+    /// knows: the project's file, the selected tracks and the transport's rate.
+    pub fn render_plan(&self, project: &daw_core::Project, spec: &daw_core::render::RenderSpec, base: &Path) -> Result<Vec<daw_core::render::Job>, String> {
+        let selected = self.selected_tracks();
+        let cx = daw_core::render::Context { stamp: stamp(), file: self.path.as_deref(), selected: &selected, play_rate: self.play_rate as f64 };
+        daw_core::render::plan_in(project, spec, base, &cx)
+    }
+
     /// The decoded audio of every file `projects` play, by path, or each one not ready yet.
     pub(crate) fn clips_for<'a>(&self, projects: impl IntoIterator<Item = &'a daw_core::Project>) -> Result<Clips, Vec<PathBuf>> {
         let mut clips = Clips::new();
@@ -938,7 +946,7 @@ impl State {
 
     /// The files `spec` makes of `project` and the audio they need, once it's all there.
     fn render_ready(&self, project: &daw_core::Project, spec: &daw_core::render::RenderSpec, base: &Path) -> Result<(Vec<daw_core::render::Job>, Clips), String> {
-        let jobs = daw_core::render::plan(project, spec, base, &stamp())?;
+        let jobs = self.render_plan(project, spec, base)?;
         if let Some(dir) = base.parent().filter(|d| !d.as_os_str().is_empty()).filter(|_| !spec.dry_run) {
             std::fs::create_dir_all(dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
         }
@@ -955,6 +963,9 @@ impl State {
         std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
+                if spec.speed.idle() {
+                    lower_priority();
+                }
                 let count = jobs.len() as f32;
                 let mut shown = 0u32;
                 let mut done_files = Vec::new();
@@ -973,28 +984,34 @@ impl State {
                     if finished[k] {
                         continue;
                     }
+                    let p = job.project(&project);
+                    let span = (job.start, job.end);
+                    let passes = if job.sound == StemSound::Track { 1 } else { job.tracks.len().max(1) };
+                    let pace = Pace::new(spec.speed.limit(), (project.played_secs(job.start.max(0.0), job.end) + spec.tail.max(0.0)) * passes as f64);
                     let mut step = |p: f32| {
+                        pace.wait(p / 0.85);
                         let pct = (((k as f32 + p) / count) * 100.0) as u32;
                         if pct > shown {
                             shown = pct;
                             tell(RenderMsg::Progress(pct as f32 / 100.0));
                         }
                     };
-                    let p = job.project(&project);
-                    let span = (job.start, job.end);
                     let fail = |e: String| RenderMsg::Done(Err(format!("{}: {e}", job.path.display())));
-                    let mut written: Vec<(usize, Vec<f32>, u16, u32, f32)> = Vec::new();
+                    let want = spec.job_channels(job, &p);
+                    let mut written: Vec<(usize, Vec<f32>, u16, daw_engine::finish::Shaped)> = Vec::new();
                     if one_pass(job) {
                         let group: Vec<usize> = (k..jobs.len()).filter(|&j| !finished[j] && one_pass(&jobs[j]) && (jobs[j].start, jobs[j].end) == span).collect();
                         let ids: Vec<_> = group.iter().filter_map(|&j| jobs[j].solo).collect();
                         let outs = daw_engine::render_stems(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, &ids, |x| step(x * 0.85));
                         for (&j, mut out) in group.iter().zip(outs) {
-                            let mono = spec.mono || jobs[j].mono_media(&project, &spec, channels_of);
+                            let want = spec.job_channels(&jobs[j], &p);
+                            let mono = want == 1 || (jobs[j].channels.is_none() && jobs[j].mono_media(&project, &spec, channels_of));
                             match finish_stem(&mut out, rate, &spec, mono, together) {
-                                Ok((at, gain)) => {
-                                    together.get_or_insert(gain);
+                                Ok(shaped) => {
+                                    together.get_or_insert(shaped.gain);
                                     let (audio, ch) = fold(out, mono);
-                                    written.push((j, audio, ch, at, gain));
+                                    let audio = if want > 2 { widen(&audio, 2, want) } else { audio };
+                                    written.push((j, audio, if want > 2 { want as u16 } else { ch }, shaped));
                                 }
                                 Err(e) => return tell(fail(e)),
                             }
@@ -1010,58 +1027,74 @@ impl State {
                             }).collect()
                         };
                         let mut lanes: Vec<Vec<f32>> = Vec::new();
-                        let (mut at, mut gain) = (rate, 0.0);
+                        let mut shaped = daw_engine::finish::Shaped { rate, gain: 0.0, shift: 0.0 };
+                        let unshifted = daw_core::render::RenderSpec { trim_start: None, trim_end: None, pad_start: 0.0, pad_end: 0.0, ..spec.clone() };
                         for (&t, mut out) in job.tracks.iter().zip(outs) {
                             let mono = spec.mono || (spec.mono_media && daw_core::render::mono_media(&project, t, job.sound != StemSound::Raw, None, channels_of));
-                            match finish_stem(&mut out, rate, &spec, mono, together) {
-                                Ok(f) => (at, gain) = f,
+                            match finish_stem(&mut out, rate, &unshifted, mono, together) {
+                                Ok(f) => shaped = f,
                                 Err(e) => return tell(fail(e)),
                             }
-                            together.get_or_insert(gain);
+                            together.get_or_insert(shaped.gain);
                             lanes.push(out.iter().step_by(2).copied().collect());
                             if !mono {
                                 lanes.push(out.iter().skip(1).step_by(2).copied().collect());
                             }
                         }
                         let frames = lanes.iter().map(Vec::len).max().unwrap_or(0);
-                        let audio: Vec<f32> = (0..frames).flat_map(|f| lanes.iter().map(move |l| l.get(f).copied().unwrap_or(0.0))).collect();
-                        written.push((k, audio, lanes.len() as u16, at, gain));
-                    } else if job.solo.is_none() && job.item.is_none() && spec.mix_channels(&p) > 2 {
-                        let mut out = daw_engine::render_master(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step(x * 0.85));
-                        let (wide, ch) = (p.master.pairs() as usize * 2, spec.mix_channels(&p));
-                        if ch < wide {
-                            out = out.chunks_exact(wide).flat_map(|f| &f[..ch]).copied().collect();
-                        }
-                        match daw_engine::finish::finish_wide(&mut out, ch, rate, &spec, together) {
-                            Ok((at, gain)) => {
-                                together.get_or_insert(gain);
-                                written.push((k, out, ch as u16, at, gain));
+                        let mut audio: Vec<f32> = (0..frames).flat_map(|f| lanes.iter().map(move |l| l.get(f).copied().unwrap_or(0.0))).collect();
+                        shaped.shift = daw_engine::finish::trim_and_pad(&mut audio, lanes.len(), shaped.rate, &spec);
+                        written.push((k, audio, lanes.len() as u16, shaped));
+                    } else if want > 2 {
+                        let out = daw_engine::render_master(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step(x * 0.85));
+                        let even = want.next_multiple_of(2);
+                        let mut out = widen(&out, p.master.pairs() as usize * 2, even);
+                        match daw_engine::finish::finish_wide(&mut out, even, rate, &spec, together) {
+                            Ok(shaped) => {
+                                together.get_or_insert(shaped.gain);
+                                let out = if even != want { widen(&out, even, want) } else { out };
+                                written.push((k, out, want as u16, shaped));
                             }
                             Err(e) => return tell(fail(e)),
                         }
                     } else {
                         let mut out = daw_engine::render_range(&p, rate, &catalog, |p| clips.get(p).cloned(), span, spec.tail, |x| step(x * 0.85));
-                        let mono = spec.mono || job.mono_media(&project, &spec, channels_of);
+                        let mono = want == 1 || (job.channels.is_none() && job.mono_media(&project, &spec, channels_of));
                         match finish_stem(&mut out, rate, &spec, mono, together) {
-                            Ok((at, gain)) => {
-                                together.get_or_insert(gain);
+                            Ok(shaped) => {
+                                together.get_or_insert(shaped.gain);
                                 let (audio, ch) = if job.solo.is_none() && spec.format.is_video() { (out, 2) } else { fold(out, mono) };
-                                written.push((k, audio, ch, at, gain));
+                                written.push((k, audio, ch, shaped));
                             }
                             Err(e) => return tell(fail(e)),
                         }
                     }
-                    for (j, audio, ch, at, gain) in written {
+                    for (j, audio, ch, shaped) in written {
                         finished[j] = true;
                         let job = &jobs[j];
+                        let at = shaped.rate;
                         let stereo = to_stereo(&audio, ch);
                         let levels = daw_engine::finish::measure(&stereo, at);
                         let heard = if j == k || !write_needs_project(&spec) { std::borrow::Cow::Borrowed(&p) } else { std::borrow::Cow::Owned(job.project(&project)) };
-                        if !spec.dry_run && let Err(e) = write_render(&heard, &spec, at, &audio, ch, job, |x| step(0.9 + x * 0.1)) {
-                            return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
+                        if !spec.dry_run {
+                            let out = Out { path: &job.path, start: job.start, end: job.end, shift: shaped.shift };
+                            if let Err(e) = write_render(&heard, &spec, at, &audio, ch, &out, |x| step(0.9 + x * 0.05)) {
+                                return tell(RenderMsg::Done(Err(format!("{}: {e}", job.path.display()))));
+                            }
+                            if let (Some(path), Some(sec)) = (&job.second, spec.secondary) {
+                                let second = sec.spec(&spec);
+                                let (audio, ch, at) = match for_secondary(&audio, ch, at, &second) {
+                                    Ok(x) => x,
+                                    Err(e) => return tell(RenderMsg::Done(Err(format!("{}: {e}", path.display())))),
+                                };
+                                let out = Out { path, ..out };
+                                if let Err(e) = write_render(&heard, &second, at, &audio, ch, &out, |x| step(0.95 + x * 0.05)) {
+                                    return tell(RenderMsg::Done(Err(format!("{}: {e}", path.display()))));
+                                }
+                            }
                         }
                         let secs = audio.len() as f64 / ch.max(1) as f64 / at as f64;
-                        done_files.push(Rendered { path: job.path.clone(), start: job.start, secs, levels, gain });
+                        done_files.push(Rendered { path: job.path.clone(), start: job.start + shaped.shift, secs, levels, gain: shaped.gain });
                     }
                 }
                 tell(RenderMsg::Done(Ok(Finished { files: done_files, dry_run: spec.dry_run, add: spec.add_to_project })));
@@ -1195,13 +1228,15 @@ fn local_now() -> daw_core::render::Stamp {
     daw_core::render::Stamp { year: (tm.tm_year + 1900) as u16, month: (tm.tm_mon + 1) as u8, day: tm.tm_mday as u8, hour: tm.tm_hour as u8, minute: tm.tm_min as u8, second: tm.tm_sec as u8 }
 }
 
-/// The markers and regions inside `job`, as cue points `rate` frames from its start.
-fn cues(project: &daw_core::Project, job: &daw_core::render::Job, rate: u32) -> Vec<daw_media::Cue> {
-    let frame = |t: f64| ((t - job.start) * rate as f64).round().max(0.0) as u32;
-    let inside = |t: f64| t >= job.start && t < job.end;
+/// The markers and regions inside `out`'s span, as cue points `rate` frames from where its
+/// file starts.
+fn cues(project: &daw_core::Project, out: &Out, rate: u32) -> Vec<daw_media::Cue> {
+    let from = out.start + out.shift;
+    let frame = |t: f64| ((t - from) * rate as f64).round().max(0.0) as u32;
+    let inside = |t: f64| t >= from.max(out.start) && t < out.end;
     let markers = project.markers.iter().filter(|m| inside(m.position)).map(|m| daw_media::Cue { frame: frame(m.position), frames: None, name: m.name.clone() });
-    let regions = project.regions.iter().filter(|r| r.end > job.start && r.start < job.end).map(|r| {
-        let (a, b) = (r.start.max(job.start), r.end.min(job.end));
+    let regions = project.regions.iter().filter(|r| r.end > from && r.start < out.end).map(|r| {
+        let (a, b) = (r.start.max(from), r.end.min(out.end));
         daw_media::Cue { frame: frame(a), frames: Some(frame(b) - frame(a)), name: r.name.clone() }
     });
     let mut all: Vec<_> = markers.chain(regions).collect();
@@ -1209,18 +1244,28 @@ fn cues(project: &daw_core::Project, job: &daw_core::render::Job, rate: u32) -> 
     all
 }
 
-/// Finish a stereo render for `spec`, as mono when `mono`. Returns its rate and the gain used.
-fn finish_stem(out: &mut Vec<f32>, rate: u32, spec: &daw_core::render::RenderSpec, mono: bool, together: Option<f32>) -> Result<(u32, f32), String> {
+/// Finish a stereo render for `spec`, as mono when `mono`.
+fn finish_stem(out: &mut Vec<f32>, rate: u32, spec: &daw_core::render::RenderSpec, mono: bool, together: Option<f32>) -> Result<daw_engine::finish::Shaped, String> {
     if mono == spec.mono {
-        return daw_engine::finish::finish(out, rate, spec, together).map_err(|e| e.to_string());
+        return daw_engine::finish::finish(out, rate, spec, together);
     }
     let spec = daw_core::render::RenderSpec { mono, ..spec.clone() };
-    daw_engine::finish::finish(out, rate, &spec, together).map_err(|e| e.to_string())
+    daw_engine::finish::finish(out, rate, &spec, together)
 }
 
 /// A finished stereo render as the channels it's written with: its left alone when `mono`.
 fn fold(out: Vec<f32>, mono: bool) -> (Vec<f32>, u16) {
     if mono { (out.into_iter().step_by(2).collect(), 1) } else { (out, 2) }
+}
+
+/// `audio` interleaved with `from` channels as `to` channels: the first `to` of them, and
+/// silence for any it lacks.
+fn widen(audio: &[f32], from: usize, to: usize) -> Vec<f32> {
+    let from = from.max(1);
+    if from == to {
+        return audio.to_vec();
+    }
+    audio.chunks_exact(from).flat_map(|f| (0..to).map(move |c| f.get(c).copied().unwrap_or(0.0))).collect()
 }
 
 /// `audio` with `channels` channels, mixed to stereo for measuring: each mono channel on both
@@ -1233,21 +1278,96 @@ fn to_stereo(audio: &[f32], channels: u16) -> std::borrow::Cow<'_, [f32]> {
     }
 }
 
+/// A finished file's sound as the secondary format `spec` takes it: at the rate it writes and
+/// in the channels it holds (stereo when it can't hold more). Returns the sound, its channels
+/// and its rate.
+fn for_secondary(audio: &[f32], channels: u16, rate: u32, spec: &daw_core::render::RenderSpec) -> Result<(Vec<f32>, u16, u32), String> {
+    let (audio, channels) = if channels > 2 && !spec.format.holds_many_channels() { (to_stereo(audio, channels).into_owned(), 2) } else { (audio.to_vec(), channels) };
+    let to = spec.format.rate_for(spec.rate.unwrap_or(rate));
+    if to == rate {
+        return Ok((audio, channels, rate));
+    }
+    let n = channels.max(1) as usize;
+    let mut pairs: Vec<Vec<f32>> = Vec::new();
+    for p in (0..n).step_by(2) {
+        let pair: Vec<f32> = audio.chunks_exact(n).flat_map(|f| [f[p], f.get(p + 1).copied().unwrap_or(f[p])]).collect();
+        pairs.push(daw_media::resample_stereo_with(&pair, rate, to, spec.resample).map_err(|e| e.to_string())?);
+    }
+    let frames = pairs.iter().map(|p| p.len() / 2).min().unwrap_or(0);
+    let out = (0..frames).flat_map(|i| (0..n).map({
+        let pairs = &pairs;
+        move |c| pairs[c / 2][i * 2 + c % 2]
+    })).collect();
+    Ok((out, channels, to))
+}
+
+/// Holds a render to a multiple of real time, as REAPER's limited render speeds.
+struct Pace {
+    limit: Option<f64>,
+    began: std::time::Instant,
+    /// Seconds of sound the whole job makes.
+    secs: f64,
+}
+
+impl Pace {
+    fn new(limit: Option<f64>, secs: f64) -> Self {
+        Pace { limit, began: std::time::Instant::now(), secs }
+    }
+
+    /// Wait until the share `done` of the job is due.
+    fn wait(&self, done: f32) {
+        let Some(x) = self.limit else { return };
+        let due = std::time::Duration::from_secs_f64((self.secs * done.clamp(0.0, 1.0) as f64 / x).max(0.0));
+        if let Some(rest) = due.checked_sub(self.began.elapsed()) {
+            std::thread::sleep(rest);
+        }
+    }
+}
+
+/// Run this thread at a low priority, for REAPER's idle render speeds.
+fn lower_priority() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10);
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
 /// Whether [`write_render`] reads the project the file hears: for cues or a video's pictures.
 fn write_needs_project(spec: &daw_core::render::RenderSpec) -> bool {
     (spec.cues && spec.format.takes_cues()) || spec.format.is_video()
 }
 
+/// Where a file goes and the span it holds: from `start` (moved `shift` by trimming and
+/// padding) to `end`.
+#[derive(Clone, Copy)]
+struct Out<'a> {
+    path: &'a Path,
+    start: f64,
+    end: f64,
+    shift: f64,
+}
+
 /// Write one rendered file as `spec` asks, `audio` being interleaved with `channels` channels
-/// at `rate`.
-fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec, rate: u32, audio: &[f32], channels: u16, job: &daw_core::render::Job, progress: impl FnMut(f32)) -> Result<(), String> {
+/// at `rate`, dithered to the format's bits when asked.
+fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec, rate: u32, audio: &[f32], channels: u16, out: &Out, progress: impl FnMut(f32)) -> Result<(), String> {
     use daw_core::render::RenderFormat as F;
     use daw_media::{Codec, WavFormat, write_audio, write_wav_with};
-    let title = job.path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+    let path = out.path;
+    let title = path.file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
     let tags = spec.metadata.tags(&title);
-    let cues = if spec.cues && spec.format.takes_cues() { cues(project, job, rate) } else { Vec::new() };
+    let cues = if spec.cues && spec.format.takes_cues() { cues(project, out, rate) } else { Vec::new() };
     let kbps = spec.kbps();
-    let path = &job.path;
+    let audio = daw_engine::finish::for_format(audio, channels as usize, spec);
+    let audio = &audio[..];
     let wav = |f: WavFormat| write_wav_with(path, rate, audio, channels, f, &tags, &cues).map_err(|e| e.to_string());
     let enc = |c: Codec, progress| write_audio(path, rate, audio, channels, c, &tags, progress).map_err(|e| e.to_string());
     match spec.format {
@@ -1262,7 +1382,7 @@ fn write_render(project: &daw_core::Project, spec: &daw_core::render::RenderSpec
         F::Aac => enc(Codec::Aac { kbps }, progress),
         F::Ogg => enc(Codec::Vorbis { kbps }, progress),
         F::Opus => enc(Codec::Opus { kbps }, progress),
-        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, &to_stereo(audio, channels), path, job.start, progress),
+        F::Mp4 | F::Mov | F::Mkv => crate::video::render(project, rate, &to_stereo(audio, channels), path, out.start + out.shift, progress),
     }
 }
 

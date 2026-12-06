@@ -356,7 +356,8 @@ where
                         let buf = &mut scratch[..chunk.len()];
                         convert(buf, chunk);
                         let at = captured + (done as f64 * 1e9 / rate as f64) as i64;
-                        let place = |(pos, played): (i64, u64)| pos + ((at - played as i64) as f64 * 1e-9 * rate as f64).round() as i64;
+                        let moving = f32::from_bits(shared.moving.load(std::sync::atomic::Ordering::Relaxed)) as f64;
+                        let place = |(pos, played): (i64, u64)| pos + ((at - played as i64) as f64 * 1e-9 * rate as f64 * moving).round() as i64;
                         capture.input_at(buf, channels, || shared.anchor.get().map(place), || shared.out_anchor.get().map(place));
                         done += chunk.len() / channels;
                     }

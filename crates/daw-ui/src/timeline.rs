@@ -32,7 +32,7 @@ impl State {
         let mut regions = self.project.regions.clone();
         let n = regions.len() + 1;
         let color = daw_core::PALETTE[(n - 1) % daw_core::PALETTE.len()];
-        regions.push(daw_core::project::Region { name: format!("Region {n}"), start, end, color, render: Vec::new() });
+        regions.push(daw_core::project::Region { name: format!("Region {n}"), start, end, color, render: Vec::new(), render_channels: Vec::new() });
         self.edit("Add region", Edit::SetRegions { regions });
         self.notice = Some(format!("Added region {n}"));
     }

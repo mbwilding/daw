@@ -29,7 +29,7 @@ pub use processor::{FLOW_SLOTS, MASTER_CHANNELS, MAX_RATE, MIN_RATE};
 pub use instrument::source_audio;
 pub use perf::{FxCost, Performance, TrackCost};
 pub use processor::{Captured, Feed, Lead, LiveMidi, Processor};
-pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording};
+pub use record::{LIVE_FRAMES, Live, LiveTake, MAX_INPUTS, RecordPlan, RecordTarget, Recording, Speed};
 pub use render::{TAIL_SECS, clips, interleaved_clip, needs_render, render, render_master, render_range, render_stems, subproject};
 pub use daw_host;
 
@@ -1156,6 +1156,23 @@ mod tests {
         assert!((rises(&out[9_600..86_400]) as f64 / 0.8 - 440.0).abs() < 6.0, "at tape pitch");
     }
 
+    #[test]
+    fn stems_follow_the_play_rate_lane_as_the_master_render_does() {
+        for keep in [false, true] {
+            let (mut p, clip) = tone_project(4.0);
+            p.master.automation.push(rate_lane(&[(0.0, 2.0), (2.0, 0.5), (4.0, 1.5)]));
+            p.preserve_pitch = keep;
+            let id = p.tracks[0].id;
+            let catalog = daw_host::Catalog::default();
+            let master = crate::render::render_range(&p, 48_000, &catalog, |_| Some(clip.clone()), (0.0, 4.0), 0.0, |_| {});
+            let stems = crate::render::render_stems(&p, 48_000, &catalog, |_| Some(clip.clone()), (0.0, 4.0), 0.0, &[id], |_| {});
+            assert_eq!(stems[0].len(), master.len(), "keep pitch {keep}: the stem runs as long as the master");
+            let worst = master.iter().zip(&stems[0]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(worst < if keep { 1e-2 } else { 1e-3 }, "keep pitch {keep}: the stem is the master's sound, frame for frame: {worst}");
+            assert!(peak(&stems[0]) > 0.3);
+        }
+    }
+
     pub(super) fn peak(buf: &[f32]) -> f32 {
         buf.iter().fold(0.0f32, |m, s| m.max(s.abs()))
     }
@@ -2090,7 +2107,7 @@ mod stream_tests {
         let mut capture = engine.capture.take().unwrap();
         let ramp: Vec<f32> = (0..4800).flat_map(|i| [i as f32 / 4800.0, -1.0]).collect();
         capture.input(&ramp[..2], 2, || None);
-        engine.record(RecordPlan { targets: vec![target(&dir, id, false)], from: 1000, looping: None }).unwrap();
+        engine.record(RecordPlan { targets: vec![target(&dir, id, false)], from: 1000, looping: None, speed: None }).unwrap();
         armed(&engine);
         capture.input(&ramp[..200], 2, || None);
         for block in ramp[200..].chunks(512) {
@@ -2118,7 +2135,7 @@ mod stream_tests {
         let (mut engine, _proc) = Engine::offline(&p, 48_000);
         let mut capture = engine.capture.take().unwrap();
         capture.input(&[0.0, 0.0], 2, || None);
-        engine.record(RecordPlan { targets: vec![target(&dir, id, true)], from: 0, looping: Some((0, 4800)) }).unwrap();
+        engine.record(RecordPlan { targets: vec![target(&dir, id, true)], from: 0, looping: Some((0, 4800)), speed: None }).unwrap();
         armed(&engine);
         let ramp: Vec<f32> = (0..12_000).flat_map(|i| [i as f32, 0.5]).collect();
         for block in ramp.chunks(1024) {

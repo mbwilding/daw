@@ -144,6 +144,9 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
         "RENDER_STEMS" => render.stems = int(v, 1).unwrap_or(0),
         "RENDER_DITHER" => render.dither = int(v, 1).unwrap_or(0),
         "RENDER_ADDTOPROJ" => render.add = int(v, 1).unwrap_or(0),
+        "RENDER_1X" => render.speed = int(v, 1),
+        "RENDER_RESAMPLE" => render.resample = int(v, 1),
+        "RENDER_TRIM" => render.trim = Some((num(v, 1).unwrap_or(0.0), num(v, 2).unwrap_or(0.0), num(v, 3).unwrap_or(0.0), num(v, 4).unwrap_or(0.0))),
         "RENDER_NORMALIZE" => render.normalise = int(v, 1).map(|f| (f, num(v, 2).unwrap_or(1.0), num(v, 3).unwrap_or(1.0), num(v, 4).unwrap_or(0.0), num(v, 5).unwrap_or(0.0))),
         "RENDER_FILE" => opened.render_folder = v.get(1).filter(|f| !f.is_empty()).map(|f| media_path(f, cx.dir)),
         "RENDER_PATTERN" => opened.render_pattern = v.get(1).filter(|f| !f.is_empty()).map(|f| f.to_string()),
@@ -178,7 +181,7 @@ pub fn read(text: &str, dir: &Path) -> Result<Project, String> {
     }
     let flags = tracks(proj, &cx, &mut p);
     if render.range.is_some() || render.fmt.is_some() {
-        let mut spec = render_spec(&render, selection, proj.chunk("RENDER_CFG").and_then(decode));
+        let mut spec = render_spec(&render, selection, proj.chunk("RENDER_CFG").and_then(decode), proj.chunk("RENDER_CFG2").and_then(decode));
         if render.stems & 3 != 0 {
             spec.stems = proj.chunks("TRACK").zip(&p.tracks).filter(|(c, _)| c.lines().any(|l| l.trim() == "SEL 1")).map(|(_, t)| t.id).collect();
         }
@@ -564,22 +567,28 @@ fn marker<'a>(v: &[&'a str], cx: &Cx, p: &mut Project, open: &mut Vec<(&'a str, 
         p.regions.push(r);
     } else {
         let color = colour(v.get(5).copied(), cx.bgr).unwrap_or(PALETTE[(p.regions.len() + open.len()) % PALETTE.len()]);
-        open.push((idx, Region { name, start: at, end: at, color, render: Vec::new() }));
+        open.push((idx, Region { name, start: at, end: at, color, render: Vec::new(), render_channels: Vec::new() }));
     }
 }
 
 /// The region render matrix: each region's `REGIONRENDER` block after its start, the tracks
-/// it renders by GUID, and the master mix (4) or every track (2) in its marker flags.
+/// it renders by GUID with the channel count each file is forced to (0 for the render's own),
+/// the master by its `MASTER_TRACKID` GUID, and the master mix (4) or every track (2) in its
+/// marker flags.
 fn region_matrix(proj: &Chunk, p: &mut Project) {
     use crate::project::RenderTarget;
-    let guids: HashMap<&str, TrackId> = proj
+    let mut guids: HashMap<&str, RenderTarget> = proj
         .chunks("TRACK")
         .zip(&p.tracks)
-        .filter_map(|(c, t)| c.lines().find_map(|l| l.strip_prefix("TRACKID ")).or(c.arg(0)).map(|g| (g.trim(), t.id)))
+        .filter_map(|(c, t)| c.lines().find_map(|l| l.strip_prefix("TRACKID ")).or(c.arg(0)).map(|g| (g.trim(), RenderTarget::Track(t.id))))
         .collect();
+    if let Some(g) = proj.lines().find_map(|l| l.strip_prefix("MASTER_TRACKID ")) {
+        guids.insert(g.trim(), RenderTarget::Master);
+    }
     let all: Vec<RenderTarget> = p.tracks.iter().map(|t| RenderTarget::Track(t.id)).collect();
     let mut seen: HashMap<String, (f64, String)> = HashMap::new();
-    let mut picks: Vec<((f64, String), Vec<RenderTarget>)> = Vec::new();
+    type Cells = (Vec<RenderTarget>, Vec<(RenderTarget, u16)>);
+    let mut picks: Vec<((f64, String), Cells)> = Vec::new();
     let mut buf = Vec::new();
     for n in &proj.nodes {
         match n {
@@ -600,21 +609,32 @@ fn region_matrix(proj: &Chunk, p: &mut Project) {
                 if flags & 2 != 0 {
                     targets.extend(all.iter().copied());
                 }
-                picks.push((key, targets));
+                picks.push((key, (targets, Vec::new())));
             }
             Node::Chunk(c) if c.name() == "REGIONRENDER" => {
                 let Some(key) = c.arg(0).and_then(|i| seen.get(i)) else { continue };
-                let Some((_, targets)) = picks.iter_mut().find(|(k, _)| k == key) else { continue };
-                targets.extend(c.lines().filter_map(|l| guids.get(l.strip_prefix("TRACK ")?.split_whitespace().next()?).map(|&id| RenderTarget::Track(id))));
+                let Some((_, (targets, channels))) = picks.iter_mut().find(|(k, _)| k == key) else { continue };
+                for line in c.lines() {
+                    let Some(rest) = line.strip_prefix("TRACK ") else { continue };
+                    let mut v = rest.split_whitespace();
+                    let Some(&target) = v.next().and_then(|g| guids.get(g)) else { continue };
+                    targets.push(target);
+                    if let Some(n) = v.next().and_then(|n| n.parse::<u16>().ok()).filter(|&n| n > 0) {
+                        channels.push((target, n.min(64)));
+                    }
+                }
             }
             _ => {}
         }
     }
-    for ((start, name), mut targets) in picks.into_iter().filter(|(_, t)| !t.is_empty()) {
+    for ((start, name), (mut targets, mut channels)) in picks.into_iter().filter(|(_, t)| !t.0.is_empty()) {
         targets.sort();
         targets.dedup();
+        channels.sort();
+        channels.dedup_by_key(|c| c.0);
         if let Some(r) = p.regions.iter_mut().find(|r| r.start == start && r.name == name && r.render.is_empty()) {
             r.render = targets;
+            r.render_channels = channels;
         }
     }
 }
@@ -1007,11 +1027,19 @@ struct RenderLines {
     /// `RENDER_NORMALIZE`: flags, the target and brickwall as gains, then the fade in and out
     /// in seconds.
     normalise: Option<(i64, f64, f64, f64, f64)>,
+    /// `RENDER_1X`: the render speed.
+    speed: Option<i64>,
+    /// `RENDER_RESAMPLE`: the resample mode (then the playback mode and whether FX run at
+    /// the project's rate, not used).
+    resample: Option<i64>,
+    /// `RENDER_TRIM`: the start and end trim thresholds as gains and the start and end pads in
+    /// seconds, each on when `RENDER_NORMALIZE`'s flags say.
+    trim: Option<(f64, f64, f64, f64)>,
 }
 
 /// Render settings from a project's render lines, the time selection and its format block.
-fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u8>>) -> crate::render::RenderSpec {
-    use crate::render::{Bounds, RenderFormat, StemSound};
+fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u8>>, cfg2: Option<Vec<u8>>) -> crate::render::RenderSpec {
+    use crate::render::{Bounds, StemSound};
     let (kind, start, end, tail_bits, tail_ms) = r.range.unwrap_or((1, 0.0, 0.0, 0, 0.0));
     let selected = selection.filter(|(a, b)| b > a);
     let bounds = match kind {
@@ -1071,44 +1099,64 @@ fn render_spec(r: &RenderLines, selection: Option<(f64, f64)>, cfg: Option<Vec<u
         spec.fade_in = if flags & 512 != 0 { fade_in.max(0.0) } else { 0.0 };
         spec.fade_out = if flags & 1024 != 0 { fade_out.max(0.0) } else { 0.0 };
     }
-    let bits = |c: &[u8]| c.get(4).copied();
-    let field = |c: &[u8], k: usize| u32_at(c, 4 + 4 * k);
+    if let Some((format, bitrate, cues)) = cfg.as_deref().and_then(render_format) {
+        (spec.format, spec.bitrate, spec.cues) = (format, bitrate, cues);
+    }
+    spec.secondary = cfg2.as_deref().and_then(render_format).map(|(format, bitrate, _)| crate::render::Secondary { format, bitrate });
+    if let Some(k) = r.speed {
+        spec.speed = crate::render::RenderSpeed::from_rpp(k);
+    }
+    if let Some(k) = r.resample {
+        spec.resample = crate::render::Resample::from_rpp(k);
+    }
+    if let (Some((flags, ..)), Some((start, end, pad_start, pad_end))) = (r.normalise, r.trim) {
+        let db = |g: f64| (20.0 * g.max(1e-9).log10()) as f32;
+        spec.trim_start = (flags & 16384 != 0).then(|| db(start));
+        spec.trim_end = (flags & 32768 != 0).then(|| db(end));
+        spec.pad_start = if flags & (1 << 16) != 0 { pad_start.clamp(0.0, 60.0) } else { 0.0 };
+        spec.pad_end = if flags & (2 << 16) != 0 { pad_end.clamp(0.0, 60.0) } else { 0.0 };
+    }
+    spec
+}
+
+/// The format a `RENDER_CFG` or `RENDER_CFG2` block holds: its kind and bits, the bit rate of
+/// a lossy one, and whether a WAV writes cues.
+fn render_format(c: &[u8]) -> Option<(crate::render::RenderFormat, Option<u32>, bool)> {
+    use crate::render::RenderFormat;
+    let bits = c.get(4).copied();
+    let field = |k: usize| u32_at(c, 4 + 4 * k);
     let kbps = |k: u32| Some(k).filter(|k| (8..=640).contains(k));
-    spec.format = match cfg.as_deref() {
-        Some(c) if c.starts_with(b"evaw") => {
-            spec.cues = c.get(5).is_some_and(|f| f & 8 != 0);
-            match bits(c) {
+    Some(match c {
+        _ if c.starts_with(b"evaw") => {
+            let format = match bits {
                 Some(8 | 16) => RenderFormat::Wav16,
                 Some(32 | 64) => RenderFormat::Wav32,
                 _ => RenderFormat::Wav24,
-            }
+            };
+            (format, None, c.get(5).is_some_and(|f| f & 8 != 0))
         }
-        Some(c) if c.starts_with(b"calf") => if bits(c) == Some(16) { RenderFormat::Flac16 } else { RenderFormat::Flac24 },
-        Some(c) if c.starts_with(b"ffia") => if bits(c) == Some(16) { RenderFormat::Aiff16 } else { RenderFormat::Aiff24 },
-        Some(c) if c.starts_with(b"l3pm") => {
-            spec.bitrate = match (field(c, 0), field(c, 3)) {
-                (_, Some(4)) => field(c, 6).and_then(kbps),
+        _ if c.starts_with(b"calf") => (if bits == Some(16) { RenderFormat::Flac16 } else { RenderFormat::Flac24 }, None, false),
+        _ if c.starts_with(b"ffia") => (if bits == Some(16) { RenderFormat::Aiff16 } else { RenderFormat::Aiff24 }, None, false),
+        _ if c.starts_with(b"l3pm") => {
+            let rate = match (field(0), field(3)) {
+                (_, Some(4)) => field(6).and_then(kbps),
                 (Some(32 | 64), _) => None,
                 (k, _) => k.and_then(kbps),
             };
-            RenderFormat::Mp3
+            (RenderFormat::Mp3, rate, false)
         }
-        Some(c) if c.starts_with(b"vggo") => {
-            spec.bitrate = match c.get(8) {
+        _ if c.starts_with(b"vggo") => {
+            let rate = match c.get(8) {
                 Some(1) => u32_at(c, 9).and_then(kbps),
                 Some(2) => u32_at(c, 13).and_then(kbps),
                 _ => None,
             };
-            RenderFormat::Ogg
+            (RenderFormat::Ogg, rate, false)
         }
-        Some(c) if c.starts_with(b"SggO") => {
-            spec.bitrate = c.get(4..8).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|k| k.is_finite()).map(|k| k.round() as u32).and_then(kbps);
-            RenderFormat::Opus
-        }
-        Some(c) if c.starts_with(b"PMFF") || c.starts_with(b"FFMP") => RenderFormat::Mp4,
-        _ => spec.format,
-    };
-    spec
+        _ if c.starts_with(b"SggO") => (RenderFormat::Opus, c.get(4..8).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|k| k.is_finite()).map(|k| k.round() as u32).and_then(kbps), false),
+        _ if c.starts_with(b"PMFF") || c.starts_with(b"FFMP") => (RenderFormat::Mp4, None, false),
+        _ => return None,
+    })
 }
 
 /// Render tags from a `RENDER_METADATA` block: a `TAG` line for each, its scheme and field
@@ -2578,7 +2626,14 @@ mod tests {
             RENDER_STEMS 1
             RENDER_DITHER 3
             RENDER_ADDTOPROJ 1
-            RENDER_NORMALIZE 1537 0.125893 0.891251 0.5 1 0 0
+            RENDER_NORMALIZE 247297 0.125893 0.891251 0.5 1 0 0
+            RENDER_1X 4 0
+            RENDER_RESAMPLE 3 0 1
+            RENDER_TRIM 0.0010000000 0.0100000000 0.250000 0.500000
+            MASTER_TRACKID {M}
+            <RENDER_CFG2
+              ZXZhdxAAAQ==
+            >
             <RENDER_METADATA
               TAG ID3:TIT2 \"Night drive\"
               TAG INFO:IART Someone
@@ -2588,7 +2643,8 @@ mod tests {
             >
             MARKER 1 0 Verse 5 0 1 R {A} 0
             <REGIONRENDER 1
-              TRACK {T2} 0
+              TRACK {T2} 1
+              TRACK {M} 6
             >
             MARKER 1 8 \"\" 1
             MARKER 2 8 Chorus 1 0 1 R {B} 0
@@ -2613,7 +2669,12 @@ mod tests {
         assert_eq!((r.metadata.title.as_str(), r.metadata.artist.as_str()), ("Night drive", "Someone"));
         use crate::project::RenderTarget;
         assert_eq!(p.regions[0].render, [RenderTarget::Master, RenderTarget::Track(p.tracks[1].id)]);
+        assert_eq!((p.regions[0].channels(RenderTarget::Master), p.regions[0].channels(RenderTarget::Track(p.tracks[1].id))), (Some(6), Some(1)), "the number after each track forces its channels");
         assert!(p.regions[1].render.is_empty());
+        use crate::render::{RenderSpeed, Resample, Secondary};
+        assert_eq!((r.speed, r.resample), (RenderSpeed::Idle1x, Resample::Sinc192));
+        assert_eq!((r.trim_start.map(f32::round), r.trim_end.map(f32::round), r.pad_start, r.pad_end), (Some(-60.0), Some(-40.0), 0.25, 0.5));
+        assert_eq!(r.secondary, Some(Secondary { format: RenderFormat::Wav16, bitrate: None }));
     }
 
     #[test]
@@ -2748,7 +2809,7 @@ mod tests {
             ",
         );
         assert_eq!(p.markers, [Marker { position: 1.5, name: "Verse one".into() }, Marker { position: 3.0, name: "Chorus".into() }]);
-        assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Rgb(0xFF0000), render: Vec::new() }]);
+        assert_eq!(p.regions, [Region { name: "Intro".into(), start: 0.0, end: 12.0, color: Rgb(0xFF0000), render: Vec::new(), render_channels: Vec::new() }]);
         assert!(p.looping);
         assert_eq!(p.loop_range, (4.0, 8.0));
     }

@@ -107,7 +107,7 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     for t in &mut project.tracks {
         t.output.pairs.clear();
     }
-    let enveloped = tracks.is_empty() && project.rate_lane().is_some();
+    let enveloped = project.rate_lane().is_some();
     let played = if enveloped { project.played_secs(start.max(0.0), end) } else { (end - start).max(0.0) };
     let frames = (played + tail.max(0.0)) * rate as f64;
     let frames = frames.ceil() as usize;
@@ -122,8 +122,8 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     engine.set_rate(1.0, project.preserve_pitch);
     engine.seek(start.max(0.0));
     engine.play();
-    let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t)).collect();
     let stretched = if enveloped && project.preserve_pitch { processor.stretch_latency() } else { 0 };
+    let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t) + stretched).collect();
     let lead = engine.latency() + stretched;
     let skip = latencies.iter().copied().fold(lead, usize::max);
     if !tracks.is_empty() {

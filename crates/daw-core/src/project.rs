@@ -1849,6 +1849,26 @@ pub struct Region {
     /// What the region render matrix renders for it: the master mix, tracks, or both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub render: Vec<RenderTarget>,
+    /// The channel count a matrix cell forces its file to, as REAPER's number in a cell: 1 for
+    /// mono, 2, 4, 6 and so on. What isn't listed takes the render's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub render_channels: Vec<(RenderTarget, u16)>,
+}
+
+impl Region {
+    /// The channels the matrix forces `target`'s file to here, if it does.
+    pub fn channels(&self, target: RenderTarget) -> Option<u16> {
+        self.render_channels.iter().find(|(t, _)| *t == target).map(|&(_, c)| c).filter(|&c| c > 0)
+    }
+
+    /// Force `target`'s file to `channels`, or with none, to the render's own.
+    pub fn set_channels(&mut self, target: RenderTarget, channels: Option<u16>) {
+        self.render_channels.retain(|(t, _)| *t != target);
+        if let Some(c) = channels.filter(|&c| c > 0) {
+            self.render_channels.push((target, c));
+            self.render_channels.sort();
+        }
+    }
 }
 
 /// Something the region render matrix can render for a region.

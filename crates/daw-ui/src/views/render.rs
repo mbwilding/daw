@@ -5,7 +5,7 @@ use crate::kit::{self, ghost_button, icon, label};
 use crate::theme::*;
 use daw_core::fx::Shaping;
 use daw_core::project::RenderTarget;
-use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, StemSound, WILDCARDS};
+use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, RenderSpeed, Resample, Secondary, StemSound, WILDCARDS};
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
 
@@ -123,6 +123,19 @@ impl State {
             }
         }
         self.edit("Region render matrix", daw_core::Edit::SetRegions { regions });
+    }
+
+    /// Force the channels region `k`'s file of `target` is rendered with (`None` for the
+    /// render's own), ticking it.
+    pub fn set_region_render_channels(&mut self, k: usize, target: RenderTarget, channels: Option<u16>) {
+        let mut regions = self.project.regions.clone();
+        let Some(r) = regions.get_mut(k) else { return };
+        if !r.render.contains(&target) {
+            r.render.push(target);
+            r.render.sort();
+        }
+        r.set_channels(target, channels);
+        self.edit("Region render channels", daw_core::Edit::SetRegions { regions });
     }
 
     /// The settings the dialog shows, with its stems turned into tracks.
@@ -468,6 +481,23 @@ fn bounds_column(s: &State, d: &RenderDialog) -> El {
         }, !p.markers.is_empty()))
 }
 
+/// The channel counts a matrix cell can force, as REAPER's matrix offers them.
+const MATRIX_CHANNELS: [(u16, &str); 6] = [(1, "Mono"), (2, "Stereo"), (4, "4 channels"), (6, "6 channels"), (8, "8 channels"), (16, "16 channels")];
+
+/// Thresholds silence is trimmed below, in dBFS.
+const TRIMS: [f32; 6] = [-120.0, -90.0, -72.0, -60.0, -48.0, -40.0];
+
+/// Seconds of silence a file can be padded with.
+const PADS: [f64; 7] = [0.0, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0];
+
+fn trim_picker(key: &str, v: Option<f32>, pick: fn(&mut RenderDialog, &str)) -> El {
+    picker(key, &v.map_or("Off".into(), |v| format!("{v} dBFS")), v.map_or("off".into(), |v| v.to_string()), |_, _| std::iter::once(("off".to_string(), "Off".to_string())).chain(TRIMS.iter().map(|&v| (v.to_string(), format!("{v} dBFS")))).collect(), pick)
+}
+
+fn pad_picker(key: &str, v: f64, pick: fn(&mut RenderDialog, &str)) -> El {
+    picker(key, &secs(v), v.to_string(), |_, _| PADS.iter().map(|&v| (v.to_string(), secs(v))).collect(), pick)
+}
+
 /// The region render matrix: a row for each region, a column for the master mix and each
 /// track, and a tick where the region renders it.
 fn matrix(s: &State) -> El {
@@ -484,9 +514,20 @@ fn matrix(s: &State) -> El {
                 RenderTarget::Master => format!("render-matrix-{k}-master"),
                 RenderTarget::Track(id) => format!("render-matrix-{k}-{}", id.0),
             };
-            let cell = row().key(key).size(26.0, 22.0).radius(6.0).role("switch").checked(on).label(format!("Render {tname} for {}", r.name));
+            let forced = r.channels(target);
+            let cell = row().key(key).size(26.0, 22.0).radius(6.0).center().role("switch").checked(on).label(format!("Render {tname} for {}", r.name)).help("Right click to force its channels");
             let cell = if on { cell.fill(color.alpha(0.85)).border(1.0, color).hover_fill(color) } else { cell.fill(fg(0.03)).border(1.0, fg(0.08)).hover_fill(fg(0.1)) };
-            row().w(COL).h(26.0).center().child(cell.on_press(move |s: &mut State| s.toggle_region_render(k, target)))
+            let cell = cell.children(forced.filter(|_| on).map(|n| text(n.to_string()).font(SMALL).color(TEXT())));
+            let cell = cell.on_press(move |s: &mut State| s.toggle_region_render(k, target)).on_secondary_press(move |s: &mut State, at, tx: &mut Tx| {
+                let current = s.project.regions.get(k).and_then(|r| r.channels(target)).map_or("auto".to_string(), |n| n.to_string());
+                let options = std::iter::once(("auto".to_string(), "The render's channels".to_string())).chain(MATRIX_CHANNELS.iter().map(|&(n, name)| (n.to_string(), name.to_string())));
+                tx.popup_menu(PopupMenu::picker(options, &current), at, move |s: &mut State, picked, _| {
+                    if let Some(id) = picked {
+                        s.set_region_render_channels(k, target, id.parse().ok());
+                    }
+                });
+            });
+            row().w(COL).h(26.0).center().child(cell)
         }))
     });
     let ticked = p.regions.iter().map(|r| r.render.len()).sum::<usize>();
@@ -510,7 +551,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     };
     let rate_note = (written != spec.rate.unwrap_or(project_rate)).then(|| format!("{} is written at {}", format.label(), khz(written)));
     let norm = spec.normalise;
-    let plan = s.render_choice().map(|(spec, base)| daw_core::render::plan(p, &spec, &base, &crate::media::stamp()));
+    let plan = s.render_choice().map(|(spec, base)| s.render_plan(p, &spec, &base));
     let ready = matches!(plan, Some(Ok(_)));
     let busy = s.rendering.is_some();
     let names: Vec<El> = match &plan {
@@ -648,6 +689,40 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
             }),
         ],
     );
+    let second = spec.secondary;
+    let second_lossy = second.is_some_and(|x| x.format.is_lossy() && !x.format.is_video());
+    let processing = pair(
+        vec![
+            field("Speed", picker("render-speed", spec.speed.label(), format!("{:?}", spec.speed), |_, _| RenderSpeed::ALL.iter().map(|v| (format!("{v:?}"), v.label().to_string())).collect(), |d, id| {
+                if let Some(v) = RenderSpeed::ALL.into_iter().find(|v| format!("{v:?}") == id) {
+                    d.spec.speed = v;
+                }
+            })),
+            field("Resample", picker("render-resample", spec.resample.label(), format!("{:?}", spec.resample), |_, _| Resample::ALL.iter().map(|v| (format!("{v:?}"), v.label().to_string())).collect(), |d, id| {
+                if let Some(v) = Resample::ALL.into_iter().find(|v| format!("{v:?}") == id) {
+                    d.spec.resample = v;
+                }
+            })),
+            field("Second format", picker("render-second", second.map_or("Off", |x| x.format.label()), second.map_or("off".into(), |x| format!("{:?}", x.format)), |_, _| std::iter::once(("off".to_string(), "Off".to_string())).chain(RenderFormat::ALL.iter().filter(|f| !f.is_video()).map(|f| (format!("{f:?}"), f.label().to_string()))).collect(), |d, id| {
+                d.spec.secondary = RenderFormat::ALL.into_iter().find(|f| format!("{f:?}") == id).map(|format| Secondary { format, bitrate: d.spec.secondary.and_then(|x| x.bitrate).filter(|k| format.bitrates().contains(k)) });
+            })),
+            field_if("Second bit rate", second_lossy, {
+                let kbps = second.map_or(0, |x| x.spec(spec).kbps());
+                let p = picker("render-second-bitrate", &format!("{kbps} kbps"), kbps.to_string(), |_, d| d.spec.secondary.map_or(Vec::new(), |x| x.format.bitrates().iter().map(|&k| (k.to_string(), format!("{k} kbps"))).collect()), |d, id| {
+                    if let Some(x) = d.spec.secondary.as_mut() {
+                        x.bitrate = id.parse().ok();
+                    }
+                });
+                if second_lossy { p } else { p.disabled(true) }
+            }),
+        ],
+        vec![
+            field("Trim silence at start", trim_picker("render-trim-start", spec.trim_start, |d, id| d.spec.trim_start = id.parse().ok())),
+            field("Trim silence at end", trim_picker("render-trim-end", spec.trim_end, |d, id| d.spec.trim_end = id.parse().ok())),
+            field("Pad start", pad_picker("render-pad-start", spec.pad_start, |d, id| d.spec.pad_start = id.parse().unwrap_or(0.0))),
+            field("Pad end", pad_picker("render-pad-end", spec.pad_end, |d, id| d.spec.pad_end = id.parse().unwrap_or(0.0))),
+        ],
+    );
     let options = pair(
         vec![
             toggle("render-cues", spec.cues && format.takes_cues(), if format.takes_cues() { "Markers and regions as cues" } else { "Markers and regions as cues (WAV)" }, format.takes_cues(), |d| d.spec.cues = !d.spec.cues),
@@ -674,6 +749,8 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
         .children(rate_note.map(|n| text(n).font(SMALL).color(DIM())))
         .child(section("Level"))
         .child(levels)
+        .child(section("Processing"))
+        .child(processing)
         .child(section("Tags"))
         .child(pair(vec![tag(0), tag(2), tag(4)], vec![tag(1), tag(3), tag(5)]))
         .child(section("Options"))
@@ -715,7 +792,7 @@ mod tests {
         let mut s = State::new();
         s.add_track();
         let id = s.project.tracks[0].id;
-        s.project.regions.push(daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 4.0, color: daw_core::PALETTE[0], render: Vec::new() });
+        s.project.regions.push(daw_core::project::Region { name: "Verse".into(), start: 0.0, end: 4.0, color: daw_core::PALETTE[0], render: Vec::new(), render_channels: Vec::new() });
         s.toggle_region_render(0, RenderTarget::Master);
         s.toggle_region_render(0, RenderTarget::Track(id));
         assert_eq!(s.project.regions[0].render, [RenderTarget::Master, RenderTarget::Track(id)]);
