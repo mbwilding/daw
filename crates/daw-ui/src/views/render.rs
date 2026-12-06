@@ -6,7 +6,7 @@ use crate::theme::*;
 use daw_core::fx::Shaping;
 use daw_core::project::{RenderRow, RenderTarget};
 use daw_core::render::{Bounds, Measure, Normalise, RenderFormat, RenderSpec, RenderSpeed, Resample, Secondary, StemSound, WILDCARDS};
-use daw_core::video::{RATES as FRAME_RATES, SIZES, VideoSpec};
+use daw_core::video::{RATES as FRAME_RATES, SIZES, VideoCodec, VideoSpec};
 use rune_ui::{El, PopupMenu, Tx, col, el, row, text, text_input};
 use std::path::{Path, PathBuf};
 
@@ -296,17 +296,38 @@ fn video_section(s: &State, spec: &RenderSpec) -> El {
         },
     );
     let kbps = spec.video.kbps;
+    let codec = spec.video.codec;
+    let codecs = picker("render-video-codec", codec.label(), format!("{codec:?}"), |_, d| VideoCodec::ALL.iter().filter(|c| c.fits(d.spec.format.extension())).map(|c| (format!("{c:?}"), c.label().to_string())).collect(), pick_codec);
     pair(
         vec![
             field("Size", size),
             field("Frame rate", rate),
             field("Fill from", presets),
+            field("Codec", codecs),
         ],
         vec![
             toggle("render-video-aspect", spec.video.keep_aspect, "Keep source aspect ratio", true, |d| d.spec.video.keep_aspect = !d.spec.video.keep_aspect),
             field("Video bit rate", picker("render-video-kbps", &kbps.map_or("Automatic".into(), |k| format!("{k} kbps")), kbps.map_or("auto".into(), |k| k.to_string()), |_, _| std::iter::once(("auto".to_string(), "Automatic".to_string())).chain(VIDEO_KBPS.iter().map(|k| (k.to_string(), format!("{k} kbps")))).collect(), |d, id| d.spec.video.kbps = id.parse().ok())),
         ],
     )
+}
+
+fn pick_codec(d: &mut RenderDialog, id: &str) {
+    if let Some(c) = VideoCodec::ALL.into_iter().find(|c| format!("{c:?}") == id) {
+        d.spec.video.codec = c;
+    }
+}
+
+fn pick_format(d: &mut RenderDialog, id: &str) {
+    if let Some(f) = RenderFormat::ALL.into_iter().find(|f| format!("{f:?}") == id) {
+        d.spec.format = f;
+        if !f.bitrates().contains(&d.spec.kbps()) {
+            d.spec.bitrate = None;
+        }
+        if !d.spec.video.codec.fits(f.extension()) {
+            d.spec.video.codec = VideoCodec::H264;
+        }
+    }
 }
 
 fn close(s: &mut State) {
@@ -730,14 +751,7 @@ pub fn view(s: &State, d: &RenderDialog) -> El {
     let dither_ok = format.bits().is_some();
     let output = pair(
         vec![
-            field("Format", picker("render-format", format.label(), format!("{format:?}"), |_, _| RenderFormat::ALL.iter().map(|f| (format!("{f:?}"), f.label().to_string())).collect(), |d, id| {
-                if let Some(f) = RenderFormat::ALL.into_iter().find(|f| format!("{f:?}") == id) {
-                    d.spec.format = f;
-                    if !f.bitrates().contains(&d.spec.kbps()) {
-                        d.spec.bitrate = None;
-                    }
-                }
-            })),
+            field("Format", picker("render-format", format.label(), format!("{format:?}"), |_, _| RenderFormat::ALL.iter().map(|f| (format!("{f:?}"), f.label().to_string())).collect(), pick_format)),
             field_if("Bit rate", lossy_audio, {
                 let p = picker("render-bitrate", &format!("{} kbps", spec.kbps()), spec.kbps().to_string(), |_, d| d.spec.format.bitrates().iter().map(|&k| (k.to_string(), format!("{k} kbps"))).collect(), |d, id| d.spec.bitrate = id.parse().ok());
                 if lossy_audio { p } else { p.disabled(true) }
@@ -954,5 +968,24 @@ mod tests {
         rt.update(|s, _| s.video_from(crate::video::VideoFrom::Cursor));
         assert!(rt.state.notice.as_deref().is_some_and(|n| n.contains("edit cursor")), "nothing to take it from says so");
         assert_eq!(rt.state.render_video[0].text, "800");
+    }
+
+    #[test]
+    fn the_codec_picker_offers_what_the_file_holds() {
+        use daw_core::render::RenderFormat;
+        use daw_core::video::VideoCodec;
+        let mut rt = crate::cursor::window(State::new());
+        rt.update(|s, tx| s.open_render_dialog(tx));
+        rt.update(|s, _| s.render_dialog.as_mut().unwrap().spec.format = RenderFormat::Mov);
+        rt.frame(0.1);
+        crate::cursor::rect(&rt, "render-video-codec");
+        let d = rt.state.render_dialog.as_mut().unwrap();
+        super::pick_codec(d, "ProRes");
+        assert_eq!(d.spec.video.codec, VideoCodec::ProRes);
+        super::pick_format(d, "Mp4");
+        assert_eq!((d.spec.format, d.spec.video.codec), (RenderFormat::Mp4, VideoCodec::H264), "MP4 can't hold ProRes");
+        super::pick_codec(d, "Mjpeg");
+        super::pick_format(d, "Mkv");
+        assert_eq!(rt.state.render_choice().unwrap().0.video.codec, VideoCodec::Mjpeg, "and the render takes it");
     }
 }

@@ -491,7 +491,7 @@ fn configure(chain: &mut [(usize, Stage)], settings: &[Option<daw_core::Builtin>
 /// the change without being built again.
 pub fn mix_only(a: &Project, b: &Project) -> bool {
     let slot = |x: &daw_core::FxSlot, y: &daw_core::FxSlot| {
-        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.wet == y.wet && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from && a.chans == b.chans) && x.out == y.out && x.out_chans == y.out_chans && x.pins == y.pins && x.format == y.format && x.oversample == y.oversample && x.container_oversample == y.container_oversample && x.plugin == y.plugin && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
+        x.id == y.id && x.key_pair == y.key_pair && x.bypass == y.bypass && x.wet == y.wet && x.impulse == y.impulse && x.model == y.model && instrument_light(&x.instrument, &y.instrument) && x.modulation.hears_notes() == y.modulation.hears_notes() && x.modulation.hears_key() == y.modulation.hears_key() && x.sidechain == y.sidechain && x.inputs.len() == y.inputs.len() && x.inputs.iter().zip(&y.inputs).all(|(a, b)| a.from == b.from && a.chans == b.chans) && x.out == y.out && x.out_chans == y.out_chans && x.pins == y.pins && x.format == y.format && x.oversample == y.oversample && x.container_oversample == y.container_oversample && x.plugin == y.plugin && x.mods == y.mods && x.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key())) == y.builtin.as_ref().map(|b| (std::mem::discriminant(b), b.latency_key()))
     };
     let chain = |x: &[daw_core::FxSlot], y: &[daw_core::FxSlot]| x.len() == y.len() && x.iter().zip(y).all(|(x, y)| slot(x, y));
     let track = |x: &daw_core::Track, y: &daw_core::Track| {
@@ -739,7 +739,7 @@ impl Send {
 }
 
 /// An automation lane the audio thread plays: volume, pan, mute, or a built-in effect's
-/// parameter. Plugin parameters are moved from the main thread, through the plugin.
+/// parameter. Plugin parameters are moved by their stage's [`crate::plugin_auto::PluginAuto`].
 pub struct Auto {
     pub lane: daw_core::Lane,
     /// For a parameter, its effect's place in [`Node::fx`] and the parameter's index.
@@ -841,7 +841,7 @@ pub enum Stage {
     /// A hosted plugin. It stays in the graph while bypassed so it keeps running state, and
     /// `run` is only filled for a new instance: a running one moves over from the old graph,
     /// from where `from` says it was: its node, or `None` for the master, and its stage.
-    Plugin { key: u64, bypass: bool, run: Option<daw_host::Processor>, from: Option<(Option<usize>, usize)> },
+    Plugin { key: u64, bypass: bool, run: Option<daw_host::Processor>, from: Option<(Option<usize>, usize)>, auto: Option<Box<crate::plugin_auto::PluginAuto>> },
 }
 
 /// Makes a processor for a newly added plugin slot on a track of so many channels, running at
@@ -856,7 +856,7 @@ pub fn chain(slots: &[daw_core::FxSlot], os: daw_core::fx::Oversampling, channel
         .iter()
         .enumerate()
         .filter_map(|(k, s)| match &s.plugin {
-            Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s, channels, s.rate_factor(os))?, from: None })),
+            Some(p) => Some((k, Stage::Plugin { key: p.instance, bypass: s.bypass, run: plugins(s, channels, s.rate_factor(os))?, from: None, auto: None })),
             None if s.bypass => None,
             None if s.instrument.is_some() => {
                 let v = Voices::new(s.instrument.as_ref()?, (rate * s.rate_factor(os) as f64) as f32, clips);
@@ -1140,14 +1140,13 @@ pub struct ClickRegion {
     pub longest: usize,
 }
 
-/// One of a click source's sounds: its sample when it has one that loaded, else a tone.
+/// One of a click source's sounds: its sample when it has one that loaded, else its tone
+/// worked out frame by frame when the graph is built, at its level.
 #[derive(Debug)]
 pub struct ClickTone {
-    /// Cycles a frame.
-    pub freq: f32,
     pub frames: usize,
     pub gain: f32,
-    pub shape: daw_core::click::ClickShape,
+    pub tone: Box<[f32]>,
     pub sample: Option<Arc<Clip>>,
 }
 
@@ -1162,7 +1161,10 @@ impl ClickTone {
             let [l, r] = read.get_or_insert_with(|| crate::instrument::Reader::new(c)).frame(x as usize)?;
             return Some([l * self.gain, r * self.gain]);
         }
-        let s = self.shape.value((x * self.freq as f64).fract() as f32) * self.gain;
+        let i = x as usize;
+        let a = self.tone.get(i).copied().unwrap_or(0.0);
+        let b = self.tone.get(i + 1).copied().unwrap_or(0.0);
+        let s = a + (b - a) * (x - i as f64) as f32;
         Some([s, s])
     }
 }
@@ -1206,8 +1208,10 @@ fn click_region(i: &daw_core::Item, h: (f64, f64), tempo: &daw_core::TempoMap, s
     let pitch = if c.preserve_pitch { 1.0 } else { 2f64.powf(i.pitch / 12.0) * if c.follow == daw_core::click::ClickFollow::Own { i.rate } else { 1.0 } };
     let sounds: [ClickTone; 4] = std::array::from_fn(|k| {
         let sample = c.sounds[k].sample.as_deref().and_then(clips).filter(|s| s.rate as f64 == sample_rate);
-        let frames = sample.as_ref().map_or_else(|| (c.tone_secs(k, pitch) * sample_rate).round() as usize, |s| s.frames());
-        ClickTone { freq: (c.sounds[k].pitch_hz as f64 * pitch / sample_rate) as f32, frames, gain: c.gain(k), shape: c.shape, sample }
+        let gain = c.gain(k);
+        let tone: Box<[f32]> = if sample.is_some() { Box::new([]) } else { c.tone(k, pitch, sample_rate).into_iter().map(|s| s * gain).collect() };
+        let frames = sample.as_ref().map_or(tone.len(), |s| s.frames());
+        ClickTone { frames, gain, tone, sample }
     });
     let mut clicks = Vec::new();
     c.each(i, tempo, i.position, i.end(), |k| clicks.push((frames(k.at), k.sound)));

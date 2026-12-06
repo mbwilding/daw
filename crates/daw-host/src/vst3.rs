@@ -677,6 +677,24 @@ impl crate::Driver for Driver {
         self.to_plain(id, audio)
     }
 
+    fn audio_value(&mut self, id: u32) -> crate::AudioValue {
+        let Some(c) = self.controller() else { return crate::AudioValue::Plain };
+        let steps = (0..unsafe { c.getParameterCount() })
+            .find_map(|i| {
+                let mut info: ParameterInfo = unsafe { std::mem::zeroed() };
+                (ok(unsafe { c.getParameterInfo(i, &mut info) }) && info.id == id).then_some(info.stepCount.max(0) as u32)
+            })
+            .unwrap_or(0);
+        crate::AudioValue::normalised(steps, |n| self.to_plain(id, n))
+    }
+
+    fn show_value(&mut self, id: u32, value: f64) {
+        let n = self.to_normal(id, value);
+        if let Some(c) = self.controller() {
+            unsafe { c.setParamNormalized(id, n) };
+        }
+    }
+
     fn text(&mut self, id: u32, value: f64) -> Option<String> {
         let c = self.controller()?;
         let mut s: String128 = [0; 128];
@@ -877,7 +895,7 @@ impl Editable for Driver {
 }
 
 const MAX_PARAMS: usize = 256;
-const MAX_POINTS: usize = 16;
+const MAX_POINTS: usize = 64;
 const MAX_EVENTS: usize = 512;
 
 /// One parameter's changes in a block.
@@ -1217,7 +1235,7 @@ impl Audio for Vst3Audio {
     }
 
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, key, frames } = io;
+        let Io { input, output, key, frames, params } = io;
         if !self.started {
             crate::audio::foreign(|| unsafe { self.inst.processor.setProcessing(1) });
             self.started = true;
@@ -1231,6 +1249,9 @@ impl Audio for Vst3Audio {
             && let Some((id, n)) = self.queue.next()
         {
             self.changes.add(id, 0, n);
+        }
+        for p in params {
+            self.changes.add(p.id, p.frame as i32, p.value);
         }
         let list = unsafe { &mut *self.events.list.get() };
         list.clear();

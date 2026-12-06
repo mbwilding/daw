@@ -103,11 +103,15 @@ pub(crate) fn decode_audio(path: &Path, rate: u32, [a, b]: [usize; 2], progress:
     };
     let mut resampler: Option<(resampling::Context, Sample, ChannelLayout, u32, ChannelLayout)> = None;
     let (mut converted, mut room) = (frame::Audio::empty(), 0);
-    let mut take = |frame: &frame::Audio, planes: &mut [Vec<f32>; 2]| -> Result<(), MediaError> {
+    let mut take = |frame: &mut frame::Audio, planes: &mut [Vec<f32>; 2]| -> Result<(), MediaError> {
         let layout = match frame.channel_layout() {
             l if l.channels() == frame.channels() as i32 && !l.is_empty() => l,
             _ => ChannelLayout::default(frame.channels() as i32),
         };
+        // PCM in a MOV comes without its layout; the resampler wants the one it was made with.
+        if frame.channel_layout() != layout {
+            frame.set_channel_layout(layout);
+        }
         if resampler.as_ref().is_none_or(|(_, f, l, r, _)| (*f, *l, *r) != (frame.format(), layout, frame.rate())) {
             // Mono stays mono and is copied to both sides, rather than mixed down 3 dB.
             let to = if picked { layout } else if layout.channels() == 1 { ChannelLayout::MONO } else { ChannelLayout::STEREO };
@@ -129,7 +133,7 @@ pub(crate) fn decode_audio(path: &Path, rate: u32, [a, b]: [usize; 2], progress:
         }
         while decoder.receive_frame(&mut decoded).is_ok() {
             (out.source_rate, out.channels) = (decoded.rate(), decoded.channels() as usize);
-            take(&decoded, &mut out.planes)?;
+            take(&mut decoded, &mut out.planes)?;
         }
         if let Ok(at) = u64::try_from(packet.position()) {
             out.report(at as f32 / size as f32, rate, progress);
@@ -137,7 +141,7 @@ pub(crate) fn decode_audio(path: &Path, rate: u32, [a, b]: [usize; 2], progress:
     }
     let _ = decoder.send_eof();
     while decoder.receive_frame(&mut decoded).is_ok() {
-        take(&decoded, &mut out.planes)?;
+        take(&mut decoded, &mut out.planes)?;
     }
     if let Some((mut ctx, .., to)) = resampler {
         loop {
@@ -344,22 +348,40 @@ pub struct VideoOut {
     pub fps: Rational,
     /// The video's kbit/s; none picks one from the size and frame rate.
     pub kbps: Option<u32>,
+    pub codec: VideoCodec,
+}
+
+pub use daw_core::video::VideoCodec;
+
+/// The encoder for `codec` and the pixels it takes.
+fn video_encoder(c: VideoCodec) -> Option<(ff::Codec, Pixel)> {
+    Some(match c {
+        VideoCodec::H264 => (encoder::find_by_name("libopenh264").or_else(|| encoder::find(codec::Id::H264)).or_else(|| encoder::find(codec::Id::MPEG4))?, Pixel::YUV420P),
+        VideoCodec::Mjpeg => (encoder::find(codec::Id::MJPEG)?, Pixel::YUVJ420P),
+        VideoCodec::Ffv1 => (encoder::find(codec::Id::FFV1)?, Pixel::YUV444P),
+        VideoCodec::ProRes => (encoder::find_by_name("prores_ks").or_else(|| encoder::find(codec::Id::PRORES))?, Pixel::YUV422P10LE),
+    })
 }
 
 /// Write `audio` (interleaved stereo at `rate`) with pictures from `picture`, which gets each
-/// frame's time and fills an RGBA buffer `width` × `height`, to a video file. H.264 and AAC.
+/// frame's time and fills an RGBA buffer `width` × `height`, to a video file in `out`'s codec,
+/// with AAC or, as [`VideoCodec::pcm_sound`] says, 24-bit PCM.
 pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut picture: impl FnMut(f64, &mut [u8]), mut progress: impl FnMut(f32)) -> Result<(), MediaError> {
     init();
     let (w, h) = (out.width.max(2) & !1, out.height.max(2) & !1);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if !out.codec.fits(&ext) {
+        return Err(MediaError::Unsupported(format!("{} can't go in a .{ext} file", out.codec.label())));
+    }
     let mut octx = ff::format::output(path).map_err(fail("can't write that kind of file"))?;
     let global = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
 
-    let vcodec = encoder::find_by_name("libopenh264").or_else(|| encoder::find(codec::Id::H264)).or_else(|| encoder::find(codec::Id::MPEG4)).ok_or_else(|| MediaError::Unsupported("no video encoder".into()))?;
+    let (vcodec, pixel) = video_encoder(out.codec).ok_or_else(|| MediaError::Unsupported(format!("no {} encoder", out.codec.label())))?;
     let frame_tb = Rational(out.fps.denominator(), out.fps.numerator());
     let mut venc = codec::context::Context::new_with_codec(vcodec).encoder().video().map_err(fail("video encoder"))?;
     venc.set_width(w);
     venc.set_height(h);
-    venc.set_format(Pixel::YUV420P);
+    venc.set_format(pixel);
     venc.set_time_base(frame_tb);
     venc.set_frame_rate(Some(out.fps));
     venc.set_bit_rate(out.kbps.map_or((w as f64 * h as f64 * f64::from(out.fps) * 0.12) as usize, |k| k as usize * 1000));
@@ -367,18 +389,24 @@ pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut pic
     if global {
         venc.set_flags(codec::Flags::GLOBAL_HEADER);
     }
-    let mut venc = venc.open_as(vcodec).map_err(fail("video encoder"))?;
+    let mut options = ff::Dictionary::new();
+    if out.codec == VideoCodec::ProRes {
+        options.set("profile", "3");
+    }
+    let mut venc = venc.open_as_with(vcodec, options).map_err(fail("video encoder"))?;
     let mut vst = octx.add_stream(vcodec).map_err(fail("video stream"))?;
     vst.set_parameters(&venc);
     vst.set_time_base(frame_tb);
     let vindex = vst.index();
 
-    let acodec = encoder::find(codec::Id::AAC).ok_or_else(|| MediaError::Unsupported("no AAC encoder".into()))?;
+    let pcm = out.codec.pcm_sound(&ext);
+    let (acodec, aformat) = if pcm { (encoder::find(codec::Id::PCM_S24LE), Sample::I32(sample::Type::Packed)) } else { (encoder::find(codec::Id::AAC), Sample::F32(sample::Type::Planar)) };
+    let acodec = acodec.ok_or_else(|| MediaError::Unsupported("no audio encoder".into()))?;
     let mut aenc = codec::context::Context::new_with_codec(acodec).encoder().audio().map_err(fail("audio encoder"))?;
     aenc.set_rate(rate as i32);
     aenc.set_channel_layout(ChannelLayout::STEREO);
-    aenc.set_format(Sample::F32(sample::Type::Planar));
-    aenc.set_bit_rate(256_000);
+    aenc.set_format(aformat);
+    aenc.set_bit_rate(if pcm { rate as usize * 48 } else { 256_000 });
     aenc.set_time_base(Rational(1, rate as i32));
     if global {
         aenc.set_flags(codec::Flags::GLOBAL_HEADER);
@@ -403,7 +431,7 @@ pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut pic
     };
     let fps = f64::from(out.fps);
     let count = ((frames_total as f64 / rate as f64) * fps).ceil().max(1.0) as i64;
-    let mut scaler = scaling::Context::get(Pixel::RGBA, w, h, Pixel::YUV420P, w, h, scaling::Flags::BILINEAR).map_err(fail("scaling"))?;
+    let mut scaler = scaling::Context::get(Pixel::RGBA, w, h, pixel, w, h, scaling::Flags::BILINEAR).map_err(fail("scaling"))?;
     let mut rgba = frame::Video::new(Pixel::RGBA, w, h);
     let mut buf = vec![0u8; w as usize * h as usize * 4];
     let mut sent_audio = 0usize;
@@ -421,13 +449,22 @@ pub fn write_video(path: &Path, rate: u32, audio: &[f32], out: VideoOut, mut pic
         let until = (((i + 1) as f64 / fps) * rate as f64) as usize;
         while sent_audio < frames_total.min(until) {
             let n = chunk.min(frames_total - sent_audio);
-            let mut f = frame::Audio::new(Sample::F32(sample::Type::Planar), chunk, ChannelLayout::STEREO);
+            let mut f = frame::Audio::new(aformat, chunk, ChannelLayout::STEREO);
             f.set_rate(rate);
-            for c in 0..2 {
-                let plane = f.plane_mut::<f32>(c);
-                plane.fill(0.0);
-                for (k, v) in plane[..n].iter_mut().enumerate() {
-                    *v = audio[(sent_audio + k) * 2 + c];
+            let part = &audio[sent_audio * 2..(sent_audio + n) * 2];
+            if pcm {
+                let bytes = f.data_mut(0);
+                bytes.fill(0);
+                for (d, v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(part) {
+                    *d = ((v.clamp(-1.0, 1.0) as f64 * 2_147_483_647.0) as i32).to_le_bytes();
+                }
+            } else {
+                for c in 0..2 {
+                    let plane = f.plane_mut::<f32>(c);
+                    plane.fill(0.0);
+                    for (k, v) in plane[..n].iter_mut().enumerate() {
+                        *v = part[k * 2 + c];
+                    }
                 }
             }
             f.set_pts(Some(sent_audio as i64));
@@ -452,13 +489,17 @@ mod tests {
     const COLOURS: [[u8; 3]; 3] = [[220, 30, 30], [30, 200, 40], [40, 60, 230]];
 
     fn made(name: &str) -> std::path::PathBuf {
+        made_with(name, VideoCodec::H264)
+    }
+
+    fn made_with(name: &str, codec: VideoCodec) -> std::path::PathBuf {
         let path = daw_core::scratch::path(&format!("daw-video-{name}"));
         let rate = 48_000;
         let audio: Vec<f32> = (0..rate as usize * 3).flat_map(|i| {
             let v = (i as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 0.5;
             [v, v]
         }).collect();
-        let out = VideoOut { width: 160, height: 90, fps: Rational(25, 1), kbps: None };
+        let out = VideoOut { width: 160, height: 90, fps: Rational(25, 1), kbps: None, codec };
         write_video(&path, rate, &audio, out, |t, buf| {
             let c = COLOURS[(t as usize).min(2)];
             for px in buf.as_chunks_mut::<4>().0 {
@@ -494,6 +535,29 @@ mod tests {
             assert!(planes[0].iter().fold(0.0f32, |m, v| m.max(v.abs())) > 0.4);
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// Motion JPEG, FFV1 and ProRes come from FFmpeg's own encoders, already in the build, in
+    /// each file that holds them, with their pictures and sound read back.
+    #[test]
+    fn each_codec_writes_and_reads_back_in_the_files_that_hold_it() {
+        for codec in VideoCodec::ALL {
+            for ext in RENDER_EXTENSIONS.iter().filter(|e| codec.fits(e)) {
+                let path = made_with(&format!("codec-{codec:?}.{ext}"), codec);
+                let mut f = Frames::open(&path).unwrap_or_else(|e| panic!("{codec:?} in {ext}: {e}"));
+                assert_eq!((f.info.width, f.info.height), (160, 90), "{codec:?} in {ext}");
+                for t in [0.5, 1.5, 2.5] {
+                    assert!(near(&f.at(t, (80, 80)).unwrap(), COLOURS[t as usize]), "{codec:?} in {ext} at {t}");
+                }
+                let d = decode_audio(&path, 48_000, [0, 1], &|_| {}).unwrap();
+                let peak = d.planes[0].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert!((peak - 0.5).abs() < 0.02, "{codec:?} in {ext}: {peak}");
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        assert!(!VideoCodec::ProRes.fits("mp4") && !VideoCodec::Ffv1.fits("mp4") && VideoCodec::Mjpeg.fits("mp4"));
+        let refused = write_video(&daw_core::scratch::path("daw-video-refused.mp4"), 48_000, &[0.0; 96_000], VideoOut { width: 16, height: 16, fps: Rational(25, 1), kbps: None, codec: VideoCodec::ProRes }, |_, _| {}, |_| {});
+        assert!(matches!(refused, Err(MediaError::Unsupported(_))));
     }
 
     #[test]

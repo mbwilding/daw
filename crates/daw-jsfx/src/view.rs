@@ -215,6 +215,11 @@ impl View {
         &self.inst.m.gfx.as_ref().expect("a view draws").frame
     }
 
+    /// Whether the code asked to draw at the screen's own pixels with `gfx_ext_retina`.
+    pub fn retina(&self) -> bool {
+        self.inst.m.vars.get(gfx::RETINA as usize).is_some_and(|&v| v > 0.0)
+    }
+
     /// The pointer the code asked for with `gfx_setcursor`, 0 for the usual one.
     pub fn cursor(&self) -> i32 {
         self.inst.m.gfx.as_ref().map_or(0, |g| g.cursor)

@@ -1,0 +1,250 @@
+//! Plugin parameters moved on the audio thread: automation lanes stamped to the frame inside
+//! each block, and REAPER's parameter modulation once a block, both handed to the plugin as
+//! timed changes without allocating. Each parameter's range and how its value becomes what the
+//! plugin's audio half takes are worked out on the main thread when the graph is built.
+
+use daw_host::{AudioValue, ParamPoint, Processor};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// How often a moving lane is read between its points, in frames at the project's rate.
+pub const STEP: usize = 16;
+
+/// A plugin parameter the audio thread moves.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub id: u32,
+    pub min: f64,
+    pub max: f64,
+    pub steps: u32,
+    pub to_audio: AudioValue,
+}
+
+impl Target {
+    /// What the audio half takes for `plain`, held in the parameter's range.
+    fn audio(&self, plain: f64) -> f64 {
+        self.to_audio.of(plain.clamp(self.min.min(self.max), self.max.max(self.min)))
+    }
+
+    /// The value at `t` of its range, from 0 to 1.
+    fn at(&self, t: f64) -> f64 {
+        let t = t.clamp(0.0, 1.0);
+        let t = if self.steps > 0 { (t * self.steps as f64).round() / self.steps as f64 } else { t };
+        self.min + (self.max - self.min) * t
+    }
+}
+
+struct LaneRun {
+    lane: daw_core::Lane,
+    target: Target,
+    last: f64,
+}
+
+struct ModRun {
+    m: daw_core::param_mod::ParamMod,
+    target: Target,
+    /// The linked parameter's value from 0 to 1, kept up by the main thread.
+    link: Option<Arc<AtomicU64>>,
+    follow: f64,
+    last: f64,
+}
+
+/// What moves one plugin's parameters.
+pub struct PluginAuto {
+    lanes: Box<[LaneRun]>,
+    mods: Box<[ModRun]>,
+    rate: f64,
+}
+
+/// Where the block is: seconds and quarter notes at its first frame, and its frames at the
+/// project's rate.
+#[derive(Clone, Copy, Debug)]
+pub struct At {
+    pub secs: f64,
+    pub qn: f64,
+    pub frames: usize,
+    /// How many frames late the plugin hears its sound, as when oversampled: its lanes are read
+    /// that much earlier, so a change meets the sound it was set against.
+    pub lead: f64,
+}
+
+/// A linked parameter's value, as the main thread last set it.
+pub fn link_cell() -> Arc<AtomicU64> {
+    Arc::new(AtomicU64::new(f64::NAN.to_bits()))
+}
+
+impl PluginAuto {
+    /// Lanes and modulators for a plugin at `rate`, each with its target, or none when it has
+    /// neither.
+    pub fn new(lanes: Vec<(daw_core::Lane, Target)>, mods: Vec<(daw_core::param_mod::ParamMod, Target, Option<Arc<AtomicU64>>)>, rate: f64) -> Option<Box<PluginAuto>> {
+        if lanes.is_empty() && mods.is_empty() {
+            return None;
+        }
+        Some(Box::new(PluginAuto {
+            lanes: lanes.into_iter().map(|(lane, target)| LaneRun { lane, target, last: f64::NAN }).collect(),
+            mods: mods.into_iter().map(|(m, target, link)| ModRun { m, target, link, follow: 0.0, last: f64::NAN }).collect(),
+            rate,
+        }))
+    }
+
+    /// Send everything again at the next block, as after a block the plugin didn't run.
+    pub fn forget(&mut self) {
+        self.lanes.iter_mut().for_each(|l| l.last = f64::NAN);
+        self.mods.iter_mut().for_each(|m| m.last = f64::NAN);
+    }
+
+    /// Hand `p` this block's changes, at its rate of `factor` times the project's: each lane
+    /// at its points and every [`STEP`] frames where it moves, each modulator once. `heard`
+    /// gives the level of a channel pair going into the plugin, in dB, for the audio control
+    /// signal.
+    pub fn run(&mut self, p: &mut Processor, at: At, factor: usize, heard: impl Fn(usize) -> f64) {
+        let rate = self.rate.max(1.0);
+        let frame = |f: usize| (f * factor) as u32;
+        let at = At { secs: at.secs - at.lead / rate, ..at };
+        for LaneRun { lane, target, last } in self.lanes.iter_mut() {
+            for f in frames_of(&lane.curve.points, at, rate) {
+                let Some(v) = lane.value_at(at.secs + f as f64 / rate) else { continue };
+                if (v - *last).abs() > 1e-9 || last.is_nan() {
+                    *last = v;
+                    p.schedule(ParamPoint { frame: frame(f), id: target.id, value: target.audio(v) });
+                }
+            }
+        }
+        let dt = at.frames as f64 / rate;
+        for m in self.mods.iter_mut() {
+            let signal = match &m.m.audio {
+                Some(a) => {
+                    m.follow = a.follow(m.follow, a.signal(heard(a.pair as usize)), dt);
+                    m.follow
+                }
+                None => 0.0,
+            };
+            let linked = m.link.as_ref().map(|c| f64::from_bits(c.load(Ordering::Relaxed))).filter(|v| !v.is_nan());
+            let v = m.target.at(m.m.value(at.secs, at.qn, signal, linked));
+            if (v - m.last).abs() > 1e-9 || m.last.is_nan() {
+                m.last = v;
+                p.schedule(ParamPoint { frame: 0, id: m.target.id, value: m.target.audio(v) });
+            }
+        }
+    }
+}
+
+/// A linked parameter the main thread keeps up: the plugin, the parameter's place in its
+/// list, and where its value goes.
+pub type Link = (u64, usize, Arc<AtomicU64>);
+
+/// Give each plugin stage in `g` what moves its parameters: the lanes of its track that name
+/// it and its modulators, with each parameter's range and audio value from `plugins`. Returns
+/// the linked parameters the main thread is to keep up.
+pub fn fill(g: &mut crate::graph::Graph, project: &daw_core::Project, rate: f64, plugins: &mut std::collections::HashMap<u64, daw_host::Plugin>) -> Vec<Link> {
+    let mut links = Vec::new();
+    let (nodes, master) = (&mut g.nodes, &mut g.master_fx);
+    let chains = nodes.iter_mut().filter_map(|n| Some((project.tracks.get(n.slot)?, &mut n.fx))).map(|(t, fx)| (&t.fx, &t.automation[..], fx));
+    for (slots, lanes, stages) in chains.chain(std::iter::once((&project.master.fx, &project.master.automation[..], master))) {
+        for (k, stage) in stages.iter_mut() {
+            let crate::graph::Stage::Plugin { key, auto, .. } = stage else { continue };
+            let Some(slot) = slots.get(*k) else { continue };
+            let Some(p) = plugins.get_mut(key) else { continue };
+            let target = |p: &mut daw_host::Plugin, id: u32| p.audio_target(id).map(|(_, i, to_audio)| Target { id, min: i.min, max: i.max, steps: i.steps, to_audio });
+            let own: Vec<(daw_core::Lane, Target)> = lanes
+                .iter()
+                .filter(|l| !l.off && !l.normalised && !l.is_empty())
+                .filter_map(|l| match l.target {
+                    daw_core::Target::Param { fx, param } if fx == slot.id => Some((l.clone(), target(p, param)?)),
+                    _ => None,
+                })
+                .collect();
+            let mut mods = Vec::new();
+            for m in slot.mods.iter().filter(|m| m.on) {
+                let Some(id) = p.params().get(m.param as usize).map(|i| i.id) else { continue };
+                let Some(t) = target(p, id) else { continue };
+                let link = m.link.and_then(|l| Some((slots.iter().find(|s| s.id == l.fx)?.plugin.as_ref()?.instance, l.param as usize))).map(|(key, param)| {
+                    let cell = link_cell();
+                    links.push((key, param, cell.clone()));
+                    cell
+                });
+                mods.push((m.clone(), t, link));
+            }
+            *auto = PluginAuto::new(own, mods, rate);
+        }
+    }
+    links
+}
+
+/// The frames of a block a lane is read at, in order: each of its points inside it, on the
+/// frame at or after it, and every [`STEP`] frames.
+fn frames_of(points: &[daw_core::curve::Point], at: At, rate: f64) -> impl Iterator<Item = usize> + '_ {
+    let end = at.secs + at.frames as f64 / rate;
+    let mut k = points.partition_point(|q| q.at <= at.secs);
+    let mut grid = 0;
+    std::iter::from_fn(move || {
+        let next = points.get(k).filter(|q| q.at < end).map(|q| (((q.at - at.secs) * rate).ceil() as usize).min(at.frames.saturating_sub(1)));
+        match next {
+            Some(n) if n <= grid => {
+                k += 1;
+                Some(n)
+            }
+            _ if grid < at.frames => {
+                grid += STEP;
+                Some(grid - STEP)
+            }
+            _ => None,
+        }
+    })
+}
+
+/// The peak of channel pair `pair` of a block, `buf` being 1/2 and `own` the pairs past it,
+/// in dB.
+pub fn pair_db(buf: &[f32], own: &[crate::graph::Buffer], pair: usize) -> f64 {
+    let src = if pair == 0 { Some(buf) } else { own.get(pair - 1).map(|b| &b[..buf.len()]) };
+    let peak = src.map_or(0.0, |s| s.iter().fold(0.0f32, |m, x| m.max(x.abs())));
+    daw_core::mix::gain_to_db(peak) as f64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use daw_core::curve::{Point, Shape};
+
+    fn target(id: u32) -> Target {
+        Target { id, min: -60.0, max: 12.0, steps: 0, to_audio: AudioValue::Plain }
+    }
+
+    #[test]
+    fn a_lane_is_read_on_its_points_frames_and_every_step() {
+        let rate = 48_000.0;
+        let points = [Point::new(0.0, -10.0).shaped(Shape::Square), Point::new(100.5 / rate, 0.0).shaped(Shape::Linear), Point::new(1.0, 12.0)];
+        let at = At { secs: 0.0, qn: 0.0, frames: 256, lead: 0.0 };
+        let seen: Vec<usize> = frames_of(&points, at, rate).collect();
+        assert!(seen.contains(&101), "the point at frame 100.5 is read at 101: {seen:?}");
+        assert_eq!(seen.len(), 256 / STEP + 1);
+        assert!(seen.windows(2).all(|w| w[0] <= w[1]), "in order: {seen:?}");
+        let later: Vec<usize> = frames_of(&points, At { secs: 0.5, ..at }, rate).collect();
+        assert_eq!(later.len(), 256 / STEP, "no points in this block");
+        assert!(PluginAuto::new(Vec::new(), Vec::new(), rate).is_none());
+    }
+
+    #[test]
+    fn modulation_follows_the_link_and_moves_once_a_block() {
+        let mut m = daw_core::param_mod::ParamMod::new(0, 0.5);
+        m.link = Some(daw_core::param_mod::ModLink { fx: 2, param: 0, offset: 0.0, scale: 0.5 });
+        let cell = link_cell();
+        let a = PluginAuto::new(Vec::new(), vec![(m, target(3), Some(cell.clone()))], 48_000.0).unwrap();
+        assert_eq!(a.mods[0].target.at(0.5), -24.0);
+        cell.store(1.0f64.to_bits(), Ordering::Relaxed);
+        let linked = f64::from_bits(cell.load(Ordering::Relaxed));
+        assert_eq!(a.mods[0].m.value(0.0, 0.0, 0.0, Some(linked)), 1.0);
+    }
+
+    #[test]
+    fn values_become_what_the_audio_half_takes() {
+        let t = Target { id: 0, min: 20.0, max: 20_000.0, steps: 0, to_audio: AudioValue::normalised(0, |n| 20.0 * 1000f64.powf(n)) };
+        assert!((t.audio(632.455_532) - 0.5).abs() < 1e-3, "a log range reads back from its table");
+        assert!((t.audio(1e9) - 1.0).abs() < 1e-12, "held in range");
+        let lin = AudioValue::normalised(0, |n| -60.0 + 72.0 * n);
+        assert!(matches!(&lin, AudioValue::Normalised { at, .. } if at.len() == 2), "a straight line keeps two points");
+        assert!((lin.of(-24.0) - 0.5).abs() < 1e-12);
+        let stepped = AudioValue::normalised(2, |n| (n * 2.0).round());
+        assert_eq!((stepped.of(0.9), stepped.of(1.2), stepped.of(2.0)), (0.5, 0.5, 1.0));
+    }
+}

@@ -194,7 +194,7 @@ pub fn render(project: &Project, video: &VideoSpec, rate: u32, audio: &[f32], pa
     let (num, den) = video.fps_ratio();
     let resize = project.video.resize_box();
     let mut open: HashMap<PathBuf, Option<Frames>> = HashMap::new();
-    let out = daw_media::VideoOut { width: size.0, height: size.1, fps: daw_media::video::Rational(num, den), kbps: video.kbps };
+    let out = daw_media::VideoOut { width: size.0, height: size.1, fps: daw_media::video::Rational(num, den), kbps: video.kbps, codec: video.codec };
     daw_media::write_video(
         path,
         rate,
@@ -264,7 +264,7 @@ mod tests {
 
     /// A second of `colour` at `size` and `fps`.
     fn clip(path: &Path, size: (u32, u32), fps: i32, colour: [u8; 3]) {
-        let out = daw_media::VideoOut { width: size.0, height: size.1, fps: daw_media::video::Rational(fps, 1), kbps: None };
+        let out = daw_media::VideoOut { width: size.0, height: size.1, fps: daw_media::video::Rational(fps, 1), kbps: None, codec: Default::default() };
         let [r, g, b] = colour;
         daw_media::write_video(path, 48_000, &vec![0.0; 48_000 * 4], out, |_, buf| buf.as_chunks_mut::<4>().0.fill([r, g, b, 255]), |_| {}).unwrap();
     }

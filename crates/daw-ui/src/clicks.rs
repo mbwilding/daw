@@ -103,21 +103,32 @@ fn measure(s: &State, item: &Item, c: &ClickSource) -> usize {
             t.signature(t.to_bars(item.position).floor()).0
         }
     };
-    let speed = if c.follow == ClickFollow::Project { ClickSpeed::One } else { c.speed };
-    ((num.max(1) as f64 * speed.per_beat()).ceil() as usize).min(ClickSource::NUM.1 as usize * 4)
+    let speed = if c.follow == ClickFollow::Project { s.project.tempo.click_speed } else { c.speed };
+    daw_core::click::measure_clicks(num, speed).min(ClickSource::NUM.1 as usize * 4)
 }
 
-/// The pattern spelt out for a measure of `n` clicks, as it plays.
-fn spelt(c: &ClickSource, n: usize) -> Vec<u8> {
-    let p = c.pattern.as_bytes();
-    (0..n)
-        .map(|i| match p.len() {
-            0 => b'B',
-            l if n.is_multiple_of(l) => p[i % l],
-            l if i < l => p[i],
-            _ => b'B',
+/// `pattern` spelt out for a measure of `n` clicks, as it plays.
+pub fn spelt(pattern: Option<&[u8]>, n: usize) -> Vec<u8> {
+    (0..n).map(|i| daw_core::click::letter(pattern, i, n)).collect()
+}
+
+/// A cell for each click of a measure spelt out as `letters`, pressing one stepping it through
+/// sounds A to D and none and handing `set` the pattern it makes.
+pub fn cells(key: &str, letters: &[u8], set: fn(&mut State, String)) -> El {
+    row().gap(2.0).wrap().children(letters.iter().enumerate().map(|(k, &l)| {
+        let accent = match l {
+            b'A' => Some(VIOLET()),
+            b'B' => Some(CYAN()),
+            b'C' | b'D' => Some(AMBER()),
+            _ => None,
+        };
+        let all = letters.to_vec();
+        kit::text_button(&format!("{key}-{k}"), &(l as char).to_string(), accent).help("Press to step through sounds A to D and none").on_press(move |s: &mut State| {
+            let mut p = all.clone();
+            p[k] = next_letter(p[k]);
+            set(s, String::from_utf8(p).unwrap_or_default());
         })
-        .collect()
+    }))
 }
 
 /// The next sound a pattern cell steps to when pressed.
@@ -155,29 +166,14 @@ pub fn properties(s: &State, item: &Item, c: &ClickSource) -> El {
             .child(kit::field::tick("click-compound", c.den == 8, false, "Compound meter", true, |s: &mut State| s.change_click("Compound meter", Gesture::Step, |c| c.den = if c.den == 8 { 4 } else { 8 })))
     });
     let n = measure(s, item, c);
-    let letters = spelt(c, n);
+    let letters = spelt(Some(c.pattern.as_bytes()), n);
     let cells = (c.follow != ClickFollow::Project).then(|| {
-        let cells = letters.iter().enumerate().map(|(k, &l)| {
-            let accent = match l {
-                b'A' => Some(VIOLET()),
-                b'B' => Some(CYAN()),
-                b'C' | b'D' => Some(AMBER()),
-                _ => None,
-            };
-            let all = letters.clone();
-            kit::text_button(&format!("click-cell-{k}"), &(l as char).to_string(), accent).help("Press to step through sounds A to D and none").on_press(move |s: &mut State| {
-                let mut p = all.clone();
-                p[k] = next_letter(p[k]);
-                let p = String::from_utf8(p).unwrap_or_default();
-                s.change_click("Click pattern", Gesture::Step, |c| c.pattern = p);
-            })
-        });
         row()
             .w_full()
             .gap(8.0)
             .center_y()
             .child(picker("click-speed", &ClickSpeed::ALL, c.speed, ClickSpeed::label, 70.0, |c, x| c.speed = x))
-            .child(row().gap(2.0).wrap().children(cells))
+            .child(cells("click-cell", &letters, |s, p| s.change_click("Click pattern", Gesture::Step, |c| c.pattern = p)))
     });
     let (vlo, vhi) = ClickSource::VOLUME;
     let levels = row()

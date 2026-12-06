@@ -854,7 +854,7 @@ impl Audio for ClapAudio {
     }
 
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, key, frames } = io;
+        let Io { input, output, key, frames, params } = io;
         if !self.started {
             self.started = crate::audio::foreign(|| unsafe { self.inst.p().start_processing.is_none_or(|s| s(self.inst.plugin)) });
         }
@@ -872,11 +872,19 @@ impl Audio for ClapAudio {
         {
             self.params.push(param_event(id, v, 0));
         }
+        let last = frames.saturating_sub(1) as u32;
+        for p in params.iter().take(MAX_EVENTS - self.params.len()) {
+            self.params.push(param_event(p.id, p.value, p.frame.min(last)));
+        }
         self.notes.clear();
         self.expressions.clear();
-        self.events.list.extend(self.params.iter().map(|e| &e.header as *const _));
+        let mut sent = 0;
         for e in events.iter().take(MAX_EVENTS) {
-            let time = e.frame.min(frames.saturating_sub(1) as u32);
+            let time = e.frame.min(last);
+            while let Some(p) = self.params.get(sent).filter(|p| p.header.time <= time) {
+                self.events.list.push(&p.header as *const _);
+                sent += 1;
+            }
             let header = |type_, size: usize| clap_event_header { size: size as u32, time, space_id: CLAP_CORE_EVENT_SPACE_ID, type_, flags: 0 };
             let at = match self.native.then(|| native(e.data)).flatten() {
                 Some(Native::Note(type_, channel, key, velocity)) => {
@@ -894,6 +902,7 @@ impl Audio for ClapAudio {
             };
             self.events.list.push(at);
         }
+        self.events.list.extend(self.params[sent..].iter().map(|e| &e.header as *const _));
         let ok = self.started && {
             let inp = event_list(&self.events);
             let out = clap_output_events { ctx: &mut self.queue as *mut AudioEnd as *mut c_void, try_push: Some(report) };

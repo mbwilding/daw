@@ -51,6 +51,8 @@ pub struct State {
     pub fx_place: Option<crate::views::blocks::Place>,
     /// The pin connector or cable whose channels show under the blocks.
     pub routing: Option<crate::views::pins::Routing>,
+    /// Which 16 channels and which 16 pins (or channels fed) the routing grids show.
+    pub routing_page: [usize; 2],
     /// The chain being kept as a rig, and the name typed for it.
     pub rig_naming: Option<(Option<TrackId>, rune_ui::TextEdit)>,
     /// A capture being recorded and trained, and the one being set up.
@@ -582,6 +584,7 @@ impl State {
             fx_focus: Some(0),
             fx_place: None,
             routing: None,
+            routing_page: [0; 2],
             rig_naming: None,
             capture: None,
             capture_setup: None,

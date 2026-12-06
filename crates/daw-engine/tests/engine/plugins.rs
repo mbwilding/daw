@@ -500,3 +500,89 @@ fn a_plugins_note_names_are_found_on_its_chain_and_followed_as_they_change() {
     bypassed[0].bypass = true;
     assert!(engine.plugin_note_names(&bypassed).is_none(), "a bypassed plugin names nothing");
 }
+
+/// A plugin parameter's lane is played on the audio thread, stamped to the frame: a square step
+/// of the gain from 0 to -60 dB half way between frames 1000 and 1001 lands on frame 1001, in
+/// a block of its own and when the plugin runs oversampled.
+#[test]
+fn plugin_automation_lands_on_its_frame_inside_a_block() {
+    use daw_core::curve::Shape;
+    use daw_core::fx::Oversampling;
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let rate = 48_000usize;
+    let clip = Arc::new(Clip::from_planes("dc.wav", rate as u32, [vec![1.0; rate], vec![1.0; rate]]));
+    for os in [Oversampling::Off, Oversampling::X4] {
+        let mut project = Project { metronome: false, ..Default::default() };
+        let mut t = project.new_track();
+        t.items.push(Item::audio("dc.wav", 0.0, 1.0));
+        let r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+        let slot = FxSlot { oversample: os, ..FxSlot::plugin(&info.name, PluginFormat::Clap, r) };
+        t.fx.push(slot);
+        FxSlot::number(&mut t.fx);
+        let fx = t.fx[0].id;
+        let mut lane = Lane::new(Target::Param { fx, param: 0 });
+        lane.curve = Curve::new(vec![Point::new(0.0, 0.0).shaped(Shape::Square), Point::new(1000.5 / rate as f64, -60.0).shaped(Shape::Square)]);
+        t.automation.push(lane);
+        project.tracks.push(t);
+        let rendered = daw_engine::render_range(&project, rate as u32, &catalog, |_| Some(clip.clone()), (0.0, 0.05), 0.0, |_| {});
+        let left: Vec<f32> = rendered.iter().step_by(2).copied().collect();
+        if os == Oversampling::Off {
+            assert!((left[1000] - 1.0).abs() < 1e-3, "0 dB up to frame 1000: {}", left[1000]);
+            assert!((left[1001] - 0.001).abs() < 1e-4, "-60 dB from frame 1001: {}", left[1001]);
+        } else {
+            assert!((left[900] - 1.0).abs() < 1e-2, "{os:?}: 0 dB before: {}", left[900]);
+            assert!((left[1100] - 0.001).abs() < 1e-3, "{os:?}: -60 dB after: {}", left[1100]);
+            let half = (900..1100).find(|&i| left[i] < 0.5).unwrap();
+            assert!((998..=1004).contains(&half), "{os:?}: the step comes down at its frame, not a block's: {half}");
+        }
+        assert!((left[2000] - 0.001).abs() < 1e-4);
+        let mut m = daw_core::param_mod::ParamMod::new(1, 0.0);
+        m.lfo = Some(daw_core::param_mod::ModLfo { shape: daw_core::param_mod::LfoShape::Square, speed: 40.0, sync: false, phase: 0.0, strength: 1.0, direction: daw_core::param_mod::Direction::Up });
+        project.tracks[0].fx[0].mods.push(m);
+        let (mut engine, mut proc) = Engine::offline(&project, rate as u32);
+        engine.set_catalog(catalog.clone());
+        engine.sync(&project, |_| Some(clip.clone()));
+        engine.play();
+        let mut out = vec![0.0f32; 256 * 2];
+        for _ in 0..16 {
+            assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+        }
+        assert!(out[0].abs() < 0.01, "{os:?}: the lane plays live too: {}", out[0]);
+    }
+}
+
+/// Parameter modulation runs on the audio thread once a block, on a track's chain and on a
+/// take's: a square LFO at 1 Hz moves the gain from its base of -24 dB up half the range, to
+/// +12 dB, for the second half of each second, with nothing moving it from the main thread.
+#[test]
+fn parameter_modulation_runs_a_block_at_a_time_on_track_and_take_chains() {
+    use daw_core::param_mod::{Direction, LfoShape, ModLfo, ParamMod};
+    let path = installed();
+    let info = daw_host::describe(Format::Clap, &path).unwrap().remove(0);
+    let catalog = Catalog { plugins: vec![info.clone()], ..Default::default() };
+    let rate = 48_000usize;
+    let clip = Arc::new(Clip::from_planes("dc.wav", rate as u32, [vec![1.0; rate], vec![1.0; rate]]));
+    for on_take in [false, true] {
+        let mut project = Project { metronome: false, ..Default::default() };
+        let mut t = project.new_track();
+        t.items.push(Item::audio("dc.wav", 0.0, 1.0));
+        let r = PluginRef::new(&info.id, &info.vendor, Some(path.clone()));
+        let mut slot = FxSlot::plugin(&info.name, PluginFormat::Clap, r);
+        let mut m = ParamMod::new(0, 0.5);
+        m.lfo = Some(ModLfo { shape: LfoShape::Square, speed: 1.0, sync: false, phase: 0.0, strength: 0.5, direction: Direction::Up });
+        slot.mods.push(m);
+        if on_take {
+            t.items[0].takes[0].fx.push(slot);
+        } else {
+            t.fx.push(slot);
+        }
+        project.tracks.push(t);
+        let rendered = daw_engine::render_range(&project, rate as u32, &catalog, |_| Some(clip.clone()), (0.0, 1.0), 0.0, |_| {});
+        let left: Vec<f32> = rendered.iter().step_by(2).copied().collect();
+        let db = |x: f32| 20.0 * x.log10();
+        assert!((db(left[rate / 4]) + 24.0).abs() < 0.1, "take {on_take}: the base: {}", db(left[rate / 4]));
+        assert!((db(left[rate * 3 / 4]) - 12.0).abs() < 0.1, "take {on_take}: the square's top: {}", db(left[rate * 3 / 4]));
+    }
+}

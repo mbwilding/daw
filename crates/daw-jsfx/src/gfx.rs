@@ -615,6 +615,9 @@ pub struct Input {
     pub held: Vec<u32>,
     pub focused: bool,
     pub hovered: bool,
+    /// Pixels a point on the screen it shows on, which `gfx_ext_retina` reads once the code
+    /// sets it.
+    pub scale: f64,
 }
 
 /// `mouse_cap`'s bits.
@@ -687,6 +690,9 @@ impl Gfx {
         v[MOUSE_CAP as usize] = input.cap as f64;
         v[MOUSE_WHEEL as usize] += input.wheel;
         v[MOUSE_HWHEEL as usize] += input.hwheel;
+        if v[RETINA as usize] > 0.0 {
+            v[RETINA as usize] = input.scale.max(1.0);
+        }
         let clear = v[CLEAR as usize];
         if clear > -1.0 {
             let c = clear as u32;
@@ -715,6 +721,9 @@ impl Gfx {
     fn load(&mut self, name: &str) -> Option<Image> {
         let path = self.dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())?;
         let bytes = std::fs::read(path).ok()?;
+        if bytes.starts_with(&[0xFF, 0xD8]) {
+            return jpeg(&bytes);
+        }
         let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
         dec.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
         let mut reader = dec.read_info().ok()?;
@@ -729,18 +738,33 @@ impl Gfx {
         Some(Image { w, h, px })
     }
 
-    /// Load the PNG files the effect's `filename:` lines name into the images of the same
-    /// number.
+    /// Load the PNG and JPEG files the effect's `filename:` lines name into the images of the
+    /// same number.
     pub fn preload(&mut self) {
         for (i, name) in self.filenames.clone() {
+            let lower = name.to_ascii_lowercase();
             if (i as usize) < IMAGES
-                && name.to_ascii_lowercase().ends_with(".png")
+                && [".png", ".jpg", ".jpeg"].iter().any(|e| lower.ends_with(e))
                 && let Some(img) = self.load(&name)
             {
                 self.images[i as usize] = img;
             }
         }
     }
+}
+
+/// A JPEG file's pixels, opaque.
+fn jpeg(bytes: &[u8]) -> Option<Image> {
+    use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let buf = dec.decode().ok()?;
+    let info = dec.info()?;
+    let (w, h) = (info.width as usize, info.height as usize);
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || buf.len() < w * h * 4 {
+        return None;
+    }
+    Some(Image { w, h, px: buf.chunks_exact(4).take(w * h).map(|c| [c[0], c[1], c[2], 255]).collect() })
 }
 
 /// Run a drawing function. Without a [`Gfx`] it only reads its arguments.

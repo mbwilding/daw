@@ -1939,9 +1939,9 @@ fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
             change(s, "Pin connector", &mut |fx| {
                 let n = crate::views::pins::pin_count(&fx[k], width);
                 let straight = daw_core::chans::Pins::straight(n, n);
-                let pins = match (a.ins, a.outs) {
+                let pins = match (a.ins.clone(), a.outs.clone()) {
                     (None, None) => None,
-                    (ins, outs) => Some(daw_core::chans::Pins { ins: ins.unwrap_or(straight.ins), outs: outs.unwrap_or(straight.outs) }),
+                    (ins, outs) => Some(daw_core::chans::Pins { ins: ins.unwrap_or_else(|| straight.ins.clone()), outs: outs.unwrap_or_else(|| straight.outs.clone()) }),
                 };
                 fx[k].pins = pins.filter(|p| *p != straight);
                 Ok(())
@@ -1961,7 +1961,7 @@ fn fx_graph(s: &mut State, a: FxGraph, _: &mut Ctx) -> Result<Value, String> {
             }
             let width = s.chain_width(owner);
             change(s, "Cable channels", &mut |fx| {
-                crate::views::pins::set_cable_chans(fx, from, a.to, a.chans.filter(|m| *m != daw_core::chans::ChanMap::straight(width)));
+                crate::views::pins::set_cable_chans(fx, from, a.to, a.chans.clone().filter(|m| *m != daw_core::chans::ChanMap::straight(width)));
                 Ok(())
             })?;
         }

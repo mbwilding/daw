@@ -332,13 +332,14 @@ struct Click {
 }
 
 impl Click {
-    fn trigger(&mut self, downbeat: bool, spec: &crate::graph::ClickSpec) {
+    /// Start sound `sound` of the metronome's pattern: A is the accent, the others the beat.
+    fn trigger(&mut self, sound: u8, spec: &crate::graph::ClickSpec) {
         self.at = 0;
-        self.voice = if downbeat && spec.accent { 0 } else { 1 };
+        self.voice = if sound == 0 && spec.accent { 0 } else { 1 };
     }
 
     /// Add the click into interleaved stereo `out`, starting a beat at each trigger's frame.
-    fn add(&mut self, spec: &crate::graph::ClickSpec, triggers: &[(usize, bool)], out: &mut [f32]) {
+    fn add(&mut self, spec: &crate::graph::ClickSpec, triggers: &[(usize, u8)], out: &mut [f32]) {
         let mut next = 0;
         let mut read = None;
         for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
@@ -466,6 +467,9 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
             spans[j].up(buf, own);
         }
         if !runs {
+            if let crate::graph::Stage::Plugin { auto: Some(a), .. } = stage {
+                a.forget();
+            }
             break 'stage;
         }
         let began = Instant::now();
@@ -474,6 +478,10 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
         let share = wet.get(i).copied().unwrap_or(1.0);
         let over = over.as_deref_mut();
         let factor = over.as_ref().map_or(1, |o| o.factor());
+        if let crate::graph::Stage::Plugin { run: Some(p), auto: Some(a), .. } = stage {
+            let at = crate::plugin_auto::At { secs: transport.seconds, qn: ctx.beats, frames, lead: over.as_ref().map_or(0.0, |o| o.lead()) };
+            a.run(p, at, factor, |pair| crate::plugin_auto::pair_db(buf, own, pair));
+        }
         let mut dry = dry.as_deref_mut().filter(|_| share < 1.0);
         match (span, over) {
             (Some(j), Some(o)) => {
@@ -1602,26 +1610,21 @@ impl Processor {
                 }
             }
         }
-        let mut triggers = [(usize::MAX, false); 8];
+        let mut triggers = [(usize::MAX, 0u8); 8];
         let rolling = if self.shared.recording.load(Ordering::Relaxed) { g.click.record } else { g.click.playback };
         let clock = self.count_in.unwrap_or(self.pos);
         if ((self.playing && g.metronome && rolling) || self.count_in.is_some()) && g.sample_rate > 0.0 {
             let rate = g.sample_rate;
-            let mut qn = g.tempo.qn_at(clock as f64 / rate);
-            let mut k = 0;
-            while k < triggers.len() {
-                let (beat, down) = g.tempo.next_beat(qn);
-                let beat_pos = (g.tempo.secs_at(beat) * rate).round() as i64;
+            let (qa, qb) = (g.tempo.qn_at((clock as f64 - 0.5) / rate), g.tempo.qn_at((clock + moved) as f64 / rate));
+            let (quiet, mut k) = (self.quiet_beat, 0);
+            daw_core::click::metronome(&g.tempo, qa, qb, |q, sound| {
+                let beat_pos = (g.tempo.secs_at(q) * rate).round() as i64;
                 let at = beat_pos - clock;
-                if at >= moved {
-                    break;
-                }
-                if at >= 0 && self.quiet_beat != Some(beat_pos) {
-                    triggers[k] = (span.frame_past(at as f64).min(n - 1), down);
+                if k < triggers.len() && (0..moved).contains(&at) && quiet != Some(beat_pos) {
+                    triggers[k] = (span.frame_past(at as f64).min(n - 1), sound);
                     k += 1;
                 }
-                qn = beat + 1e-6;
-            }
+            });
         }
         self.power_frames += n as u32;
         let (m0, m1) = if g.master_auto.is_empty() { (g.master, g.master) } else { (g.master_stage.gains_at(&g.master_auto, t0), g.master_stage.gains_at(&g.master_auto, t1)) };

@@ -5,6 +5,7 @@ use crate::kit::{self, Gesture, NumberRange, label};
 use crate::theme::*;
 use crate::views::instrument::knob;
 use daw_core::Wave;
+use daw_core::click::{ClickPattern, ClickSpeed};
 use daw_core::settings::{ClickSound, LeadIn, Metronome};
 use rune_ui::{Align, El, Side, Tx, col, row, text};
 use std::path::Path;
@@ -48,6 +49,16 @@ impl State {
                     self.sync();
                 }
             }
+        }
+    }
+
+    /// Change the project metronome's pattern or speed, which belong to the project's tempo map
+    /// as REAPER's do, so everyone in a session hears the same.
+    pub fn metronome_pattern(&mut self, change: impl FnOnce(&mut daw_core::Tempo)) {
+        let mut t = self.project.tempo.clone();
+        change(&mut t);
+        if t != self.project.tempo {
+            self.edit("Metronome pattern", daw_core::Edit::SetTempo { tempo: Box::new(t), retime: false });
         }
     }
 
@@ -140,6 +151,21 @@ fn lead(id: &'static str, name: &str, l: LeadIn, pick: fn(&mut Metronome) -> &mu
 
 const WAVES: [(Wave, &str); 4] = [(Wave::Sine, "Sine"), (Wave::Triangle, "Triangle"), (Wave::Square, "Square"), (Wave::Saw, "Saw")];
 
+const SPEEDS: [(ClickSpeed, &str); 4] = [(ClickSpeed::Half, "0.5x"), (ClickSpeed::One, "1x"), (ClickSpeed::Two, "2x"), (ClickSpeed::Four, "4x")];
+
+/// The project's pattern from its start, a cell a click of its first bar, at its speed. A time
+/// signature change can set its own, through MCP's `SetTempo`.
+fn pattern(s: &State) -> El {
+    let t = &s.project.tempo;
+    let n = daw_core::click::measure_clicks(t.num, t.click_speed);
+    let letters = crate::clicks::spelt(t.pattern.as_ref().map(ClickPattern::as_bytes), n);
+    col()
+        .gap(8.0)
+        .child(label("Pattern, for this project"))
+        .child(kit::segmented(&SPEEDS, t.click_speed, |s: &mut State, x| s.metronome_pattern(|t| t.click_speed = x)))
+        .child(crate::clicks::cells("metronome-cell", &letters, |s, p| s.metronome_pattern(|t| t.pattern = Some(ClickPattern::new(&p)))))
+}
+
 pub fn view(s: &State) -> El {
     let m = &s.settings.metronome;
     let (vlo, vhi) = Metronome::VOLUME;
@@ -165,6 +191,7 @@ pub fn view(s: &State) -> El {
         .children(tones.then(|| col().gap(8.0).child(label("Tone")).child(waves)))
         .child(voice(s, true))
         .child(voice(s, false))
+        .child(pattern(s))
         .child(
             col()
                 .gap(4.0)
@@ -197,5 +224,20 @@ mod lead_tests {
         assert_eq!(s.lead(4.0, false), daw_engine::Lead { pre_roll: 0, count_in: 2 * bar as i64 });
         assert_eq!(s.lead(5.0, true), daw_engine::Lead { pre_roll: bar as i64, count_in: 0 });
         assert_eq!(s.lead(0.5, true), daw_engine::Lead { pre_roll: 24_000, count_in: 0 }, "a pre-roll can't start before the project");
+    }
+
+    /// The metronome's pattern and speed are the project's, set as one undo step each.
+    #[test]
+    fn the_metronome_pattern_belongs_to_the_project() {
+        let mut s = State::new();
+        s.metronome_pattern(|t| t.click_speed = ClickSpeed::Half);
+        s.metronome_pattern(|t| t.pattern = Some(ClickPattern::new("A.")));
+        assert_eq!((s.project.tempo.click_speed, s.project.tempo.pattern.map(|p| p.as_str().to_string())), (ClickSpeed::Half, Some("A.".into())));
+        s.undo();
+        assert_eq!(s.project.tempo.pattern, None);
+        s.undo();
+        assert_eq!(s.project.tempo.click_speed, ClickSpeed::One);
+        let letters = crate::clicks::spelt(Some(b"A.".as_slice()), daw_core::click::measure_clicks(4, ClickSpeed::Two));
+        assert_eq!(letters, b"A.A.A.A.");
     }
 }

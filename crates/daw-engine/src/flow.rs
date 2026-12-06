@@ -3,7 +3,7 @@
 //! paths with different latency, and each stage's pin connector.
 
 use crate::graph::{Buffer, Delay, MAX_BLOCK, Stage};
-use daw_core::chans::{ChanMap, PIN_CHANNELS, Pins};
+use daw_core::chans::{ChanBits, ChanMap, channels, first};
 use daw_core::flow::{From, outputs, sources};
 
 /// One sound a stage hears: a stage's output, or the chain's input at `from == stages`.
@@ -18,7 +18,9 @@ pub struct Tap {
 
 /// A stage's pin connector, with how many pins it has each way.
 struct StagePins {
-    pins: Pins,
+    ins_of: ChanMap,
+    /// For each channel, the output pins playing to it.
+    outs_to: ChanMap,
     ins: usize,
     outs: usize,
 }
@@ -68,8 +70,8 @@ fn plan(slots: &[daw_core::FxSlot], staged: &[usize]) -> (Vec<Taps>, Taps) {
         for (f, l) in sources(slots, k) {
             let g = daw_core::mix::db_to_gain(l.gain_db);
             match f {
-                From::Input => add(&mut h, n, g, l.chans),
-                From::Slot(j) => out_of[j].iter().for_each(|&(s, x, c)| add(&mut h, s, x * g, ChanMap::after(l.chans, c))),
+                From::Input => add(&mut h, n, g, l.chans.clone()),
+                From::Slot(j) => out_of[j].iter().for_each(|(s, x, c)| add(&mut h, *s, x * g, ChanMap::after(l.chans.as_ref(), c.as_ref()))),
             }
         }
         out_of.push(match staged.iter().position(|j| *j == k) {
@@ -81,7 +83,7 @@ fn plan(slots: &[daw_core::FxSlot], staged: &[usize]) -> (Vec<Taps>, Taps) {
     let mut outs = Vec::new();
     for (k, o) in outputs(slots).into_iter().enumerate() {
         if o {
-            out_of[k].iter().for_each(|&(s, x, c)| add(&mut outs, s, x, ChanMap::after(slots[k].out_chans, c)));
+            out_of[k].iter().for_each(|(s, x, c)| add(&mut outs, *s, *x, ChanMap::after(slots[k].out_chans.as_ref(), c.as_ref())));
         }
     }
     (staged.iter().map(|k| std::mem::take(&mut heard[*k])).collect(), outs)
@@ -105,7 +107,7 @@ pub fn build(slots: &[daw_core::FxSlot], chain: &[(usize, Stage)], pairs: usize)
         .iter()
         .map(|(k, stage)| {
             let n = pin_counts(stage, pairs * 2);
-            slots.get(*k).and_then(|s| s.pins).map(|pins| StagePins { pins, ins: n, outs: n })
+            slots.get(*k).and_then(|s| s.pins.as_ref()).map(|p| StagePins { ins_of: p.ins.clone(), outs_to: p.outs.flipped(), ins: n, outs: n })
         })
         .collect();
     let pinned = pins.iter().any(Option::is_some);
@@ -180,8 +182,8 @@ fn mix_chan(dst: &mut [f32], d: usize, src: &[f32], c: usize, gain: f32) {
 }
 
 /// The channels set in `bits` below `width`.
-fn bits(bits: u16, width: usize) -> impl Iterator<Item = usize> {
-    (0..width.min(PIN_CHANNELS)).filter(move |c| bits & (1 << c) != 0)
+fn bits(bits: ChanBits, width: usize) -> impl Iterator<Item = usize> {
+    channels(bits & first(width))
 }
 
 impl Flow {
@@ -243,7 +245,7 @@ impl Flow {
                 }
                 None => from,
             };
-            match t.chans {
+            match &t.chans {
                 None => {
                     for (p, s) in src.iter().enumerate() {
                         if let Some(d) = pair_mut(buf, own, p) {
@@ -256,10 +258,6 @@ impl Flow {
                 Some(m) => {
                     for d in 0..pairs * 2 {
                         let Some(dst) = pair_mut(buf, own, d / 2) else { continue };
-                        if d >= PIN_CHANNELS {
-                            mix_chan(dst, d, &src[d / 2][..len], d, t.gain);
-                            continue;
-                        }
                         for c in bits(m.get(d), pairs * 2) {
                             mix_chan(dst, d, &src[c / 2][..len], c, t.gain);
                         }
@@ -312,11 +310,7 @@ impl Flow {
             if p >= sp.ins {
                 continue;
             }
-            if p >= PIN_CHANNELS {
-                mix_chan(dst, p, &self.held[p / 2][..len], p, 1.0);
-                continue;
-            }
-            for c in bits(sp.pins.ins.get(p), width) {
+            for c in bits(sp.ins_of.get(p), width) {
                 mix_chan(dst, p, &self.held[c / 2][..len], c, 1.0);
             }
         }
@@ -328,22 +322,14 @@ impl Flow {
         let Some(Some(sp)) = self.pins.get(stage) else { return };
         let len = buf.len();
         let width = self.pairs * 2;
-        let outs = sp.pins.outs.flipped();
         for c in 0..width {
-            let past = c >= PIN_CHANNELS;
-            let from = if past { (c < sp.outs) as u16 } else { outs.get(c) & if sp.outs >= PIN_CHANNELS { u16::MAX } else { (1u16 << sp.outs) - 1 } };
+            let from = sp.outs_to.get(c) & first(sp.outs);
             if from == 0 {
                 continue;
             }
             let h = &mut self.held[c / 2][..len];
             for f in h.as_chunks_mut::<2>().0 {
                 f[c & 1] = 0.0;
-            }
-            if past {
-                if let Some(src) = pair(buf, own, c / 2) {
-                    mix_chan(h, c, src, c, 1.0);
-                }
-                continue;
             }
             for q in bits(from, width) {
                 if let Some(src) = pair(buf, own, q / 2) {
@@ -363,6 +349,7 @@ impl Flow {
 mod tests {
     use super::*;
     use daw_core::FxSlot;
+    use daw_core::chans::Pins;
     use daw_core::flow::{branch, set_chans};
     use daw_core::fx::Builtin;
 
@@ -462,6 +449,45 @@ mod tests {
         }
         f.pins_out(0, &mut buf, &mut own);
         assert_eq!(read(&buf, &own), [1.0, 2.0, 30.0, 40.0], "they play back onto 3 and 4, and 1 and 2 pass by");
+    }
+
+    #[test]
+    fn pins_and_cables_reach_past_channel_16_without_allocating() {
+        let pairs = 20;
+        let mut slots = vec![utility(0.0), utility(0.0)];
+        let mut pins = Pins::straight(2, 2);
+        pins.ins.put(0, 1 << 33);
+        pins.outs.put(0, 1 << 37);
+        slots[0].pins = Some(pins);
+        branch(&mut slots, From::Input, utility(0.0));
+        let mut m = ChanMap::straight(pairs * 2);
+        m.put(30, 1 << 39);
+        set_chans(&mut slots, From::Slot(0), 1, Some(m));
+        let mut f = build(&slots, &stages(&slots), pairs).unwrap();
+        f.align(&[0, 0, 0]);
+        let mut buf = [0.0f32; 8];
+        let mut own = vec![[0.0f32; MAX_BLOCK * 2]; pairs - 1];
+        let fill = |buf: &mut [f32; 8], own: &mut [Buffer]| {
+            for c in 0..pairs * 2 {
+                let b = if c < 2 { &mut buf[..] } else { &mut own[c / 2 - 1][..8] };
+                for fr in b.as_chunks_mut::<2>().0 {
+                    fr[c & 1] = c as f32 + 1.0;
+                }
+            }
+        };
+        let read = |buf: &[f32; 8], own: &[Buffer], c: usize| if c < 2 { buf[c] } else { own[c / 2 - 1][c & 1] };
+        fill(&mut buf, &mut own);
+        assert_no_alloc::assert_no_alloc(|| {
+            f.start(&buf, &own);
+            f.gather(Some(0), &mut buf, &mut own);
+            f.pins_in(0, &mut buf, &mut own);
+        });
+        assert_eq!((read(&buf, &own, 0), read(&buf, &own, 1), read(&buf, &own, 33)), (34.0, 2.0, 0.0), "pin 1 hears channel 34");
+        assert_no_alloc::assert_no_alloc(|| f.pins_out(0, &mut buf, &mut own));
+        assert_eq!((read(&buf, &own, 37), read(&buf, &own, 0), read(&buf, &own, 1)), (34.0, 1.0, 2.0), "pin 1 plays to channel 38, and 1 passes by");
+        f.keep(0, &buf, &own);
+        assert_no_alloc::assert_no_alloc(|| f.gather(Some(1), &mut buf, &mut own));
+        assert_eq!((read(&buf, &own, 30), read(&buf, &own, 29)), (40.0, 30.0), "the cable feeds channel 31 from 40 and leaves 30 as it was");
     }
 
     #[test]

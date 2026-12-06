@@ -506,10 +506,13 @@ fn render(u: AudioUnit, ts: &TimeStamp, bus: u32, frames: usize, outs: &mut [Box
 
 impl Audio for AuAudio {
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, frames, key } = io;
+        let Io { input, output, frames, key, params } = io;
         let u = self.inst.unit;
         while let Some((id, v)) = self.queue.next() {
             crate::audio::foreign(|| unsafe { AudioUnitSetParameter(u, id, GLOBAL, 0, v as f32, 0) });
+        }
+        for p in params {
+            crate::audio::foreign(|| unsafe { AudioUnitSetParameter(u, p.id, GLOBAL, 0, p.value as f32, p.frame) });
         }
         for e in events {
             crate::audio::foreign(|| unsafe { MusicDeviceMIDIEvent(u, e.data[0] as u32, e.data[1] as u32, e.data[2] as u32, e.frame) });

@@ -1,7 +1,7 @@
 //! Channel routing under the blocks: a block's pin connector, as REAPER's, a grid of the
 //! channels it sits on against its input pins and its output pins, and the channels a cable
 //! carries from one block into another, a grid of the channels it hears against the ones it
-//! feeds.
+//! feeds. A wide track shows 16 channels and 16 pins at a time, paged.
 
 use crate::app::State;
 use crate::kit::{Gesture, caption, text_button};
@@ -23,6 +23,9 @@ pub enum Routing {
 const CELL: f32 = 22.0;
 const LABEL_W: f32 = 44.0;
 
+/// How many channels or pins a grid shows at once.
+pub const PAGE: usize = 16;
+
 /// How many pins a slot has each way: a plugin is as wide as its chain, a built-in is stereo.
 pub fn pin_count(slot: &FxSlot, width: usize) -> usize {
     if slot.plugin.is_some() { width } else { 2 }
@@ -32,7 +35,7 @@ pub fn pin_count(slot: &FxSlot, width: usize) -> usize {
 pub fn cable_chans(chain: &[FxSlot], from: From, to: Option<usize>) -> Option<ChanMap> {
     match (to, from) {
         (Some(t), _) => flow::sources(chain, t).find(|(f, _)| *f == from).and_then(|(_, l)| l.chans),
-        (None, From::Slot(k)) => chain.get(k)?.out_chans,
+        (None, From::Slot(k)) => chain.get(k)?.out_chans.clone(),
         (None, From::Input) => None,
     }
 }
@@ -48,6 +51,12 @@ pub fn set_cable_chans(chain: &mut Vec<FxSlot>, from: From, to: Option<usize>, c
         }
         (None, From::Input) => {}
     }
+}
+
+/// The part of `0..n` page `page` covers.
+fn paged(page: usize, n: usize) -> std::ops::Range<usize> {
+    let start = (page * PAGE).min(n.saturating_sub(1) / PAGE * PAGE);
+    start..(start + PAGE).min(n)
 }
 
 impl State {
@@ -66,11 +75,12 @@ impl State {
         self.change_chain(owner, "Pin connector", Gesture::Step, |fx| {
             let Some(slot) = fx.get_mut(k) else { return };
             let n = pin_count(slot, width);
-            let mut pins = slot.pins.unwrap_or(Pins::straight(n, n));
+            let straight = Pins::straight(n, n);
+            let mut pins = slot.pins.take().unwrap_or_else(|| straight.clone());
             let map = if output { &mut pins.outs } else { &mut pins.ins };
             let on = map.get(p) & (1 << c) == 0;
             map.set(p, c, on);
-            slot.pins = (pins != Pins::straight(n, n)).then_some(pins);
+            slot.pins = (pins != straight).then_some(pins);
         });
     }
 
@@ -81,10 +91,11 @@ impl State {
         }
         let width = self.chain_width(owner);
         self.change_chain(owner, "Cable channels", Gesture::Step, |fx| {
-            let mut m = cable_chans(fx, from, to).unwrap_or(ChanMap::straight(width));
+            let straight = ChanMap::straight(width);
+            let mut m = cable_chans(fx, from, to).unwrap_or_else(|| straight.clone());
             let on = m.get(d) & (1 << c) == 0;
             m.set(d, c, on);
-            set_cable_chans(fx, from, to, (m != ChanMap::straight(width)).then_some(m));
+            set_cable_chans(fx, from, to, (m != straight).then_some(m));
         });
     }
 
@@ -107,12 +118,13 @@ fn cell(key: String, on: bool, color: Color, label: String, press: impl Fn(&mut 
     row().size(CELL, CELL).center().child(face.on_press(press))
 }
 
-/// A grid of `rows` against `cols`, `on(row, col)` lighting a cell and `press` toggling it.
-fn grid(key: &str, title: &str, rows: (&str, usize), cols: (&str, usize), color: Color, on: impl Fn(usize, usize) -> bool, press: impl Fn(&mut State, usize, usize) + Clone + 'static) -> El {
-    let head = row().child(el().w(LABEL_W)).children((0..cols.1).map(|c| text(format!("{}{}", cols.0, c + 1)).font(TINY).color(DIM()).w(CELL).align(rune_ui::Align::Center)));
-    let body = (0..rows.1).map(|r| {
+/// A grid of the `rows` against the `cols` ranges, `on(row, col)` lighting a cell and `press`
+/// toggling it.
+fn grid(key: &str, title: &str, rows: (&str, std::ops::Range<usize>), cols: (&str, std::ops::Range<usize>), color: Color, on: impl Fn(usize, usize) -> bool, press: impl Fn(&mut State, usize, usize) + Clone + 'static) -> El {
+    let head = row().child(el().w(LABEL_W)).children(cols.1.clone().map(|c| text(format!("{}{}", cols.0, c + 1)).font(TINY).color(DIM()).w(CELL).align(rune_ui::Align::Center)));
+    let body = rows.1.map(|r| {
         let label = text(format!("{}{}", rows.0, r + 1)).font(TINY).color(DIM()).w(LABEL_W);
-        row().center_y().child(label).children((0..cols.1).map(|c| {
+        row().center_y().child(label).children(cols.1.clone().map(|c| {
             let press = press.clone();
             cell(format!("{key}-{r}-{c}"), on(r, c), color, format!("{title}: {}{} and {}{}", rows.0, r + 1, cols.0, c + 1), move |s: &mut State| press(s, r, c))
         }))
@@ -120,41 +132,65 @@ fn grid(key: &str, title: &str, rows: (&str, usize), cols: (&str, usize), color:
     col().gap(2.0).child(caption(title)).child(head).children(body)
 }
 
-/// The routing panel for what `s.routing` names in `owner`'s chain, if anything: the first
-/// [`PIN_CHANNELS`] of a wider track, the rest going their own way.
+/// Buttons stepping page `which` of `s.routing_page` through `n` channels or pins, named by
+/// `what`, or nothing when `n` fits one page.
+fn pager(which: usize, what: &str, page: usize, n: usize) -> Option<El> {
+    if n <= PAGE {
+        return None;
+    }
+    let shown = paged(page, n);
+    let last = (n - 1) / PAGE;
+    let step = move |by: isize| move |s: &mut State| s.routing_page[which] = (shown.start / PAGE).saturating_add_signed(by).min(last);
+    Some(
+        row()
+            .gap(4.0)
+            .center_y()
+            .child(text_button(&format!("routing-page-{which}-back"), "‹", None).on_press(step(-1)))
+            .child(text(format!("{what} {}–{} of {n}", shown.start + 1, shown.end)).font(SMALL).color(TEXT_2()))
+            .child(text_button(&format!("routing-page-{which}-on"), "›", None).on_press(step(1))),
+    )
+}
+
+/// The routing panel for what `s.routing` names in `owner`'s chain, if anything.
 pub fn view(s: &State, owner: Option<TrackId>) -> Option<El> {
     let routing = s.routing?;
     let chain = s.chain(owner);
-    let full = s.chain_width(owner);
-    let width = full.min(PIN_CHANNELS);
+    let width = s.chain_width(owner);
+    let rows = paged(s.routing_page[0], width);
     let name = |f: From| match f {
         From::Input => "Input".to_string(),
         From::Slot(j) => chain.get(j).map_or_else(String::new, |x| x.name.clone()),
     };
-    let (title, body) = match routing {
+    let (title, body, n) = match routing {
         Routing::Pins(k) => {
             let slot = chain.get(k)?;
-            let n = pin_count(slot, full).min(PIN_CHANNELS);
-            let pins = slot.pins.unwrap_or(Pins::straight(n, n));
-            let ins = grid("pins-in", "Input pins", ("Ch ", width), ("", n), CYAN(), move |c, p| pins.ins.get(p) & (1 << c) != 0, move |s: &mut State, c, p| s.toggle_pin(owner, k, false, p, c));
-            let outs = grid("pins-out", "Output pins", ("Ch ", width), ("", n), AMBER(), move |c, q| pins.outs.get(q) & (1 << c) != 0, move |s: &mut State, c, q| s.toggle_pin(owner, k, true, q, c));
-            (format!("Pin connector · {}", slot.name), row().gap(24.0).child(ins).child(outs))
+            let n = pin_count(slot, width);
+            let cols = paged(s.routing_page[1], n);
+            let pins = slot.pins.clone().unwrap_or_else(|| Pins::straight(n, n));
+            let Pins { ins, outs } = pins;
+            let ins = grid("pins-in", "Input pins", ("Ch ", rows.clone()), ("", cols.clone()), CYAN(), move |c, p| ins.get(p) & (1 << c) != 0, move |s: &mut State, c, p| s.toggle_pin(owner, k, false, p, c));
+            let outs = grid("pins-out", "Output pins", ("Ch ", rows), ("", cols), AMBER(), move |c, q| outs.get(q) & (1 << c) != 0, move |s: &mut State, c, q| s.toggle_pin(owner, k, true, q, c));
+            (format!("Pin connector · {}", slot.name), row().gap(24.0).child(ins).child(outs), n)
         }
         Routing::Cable(from, to) => {
             if to.is_some_and(|t| t >= chain.len()) || matches!(from, From::Slot(j) if j >= chain.len()) {
                 return None;
             }
-            let m = cable_chans(chain, from, to).unwrap_or(ChanMap::straight(width));
+            let m = cable_chans(chain, from, to).unwrap_or_else(|| ChanMap::straight(width));
             let into = to.map_or_else(|| "Output".to_string(), |t| name(From::Slot(t)));
-            let g = grid("cable-chans", "Channels heard, by channel fed", ("Ch ", width), ("", width), TEAL(), move |c, d| m.get(d) & (1 << c) != 0, move |s: &mut State, c, d| s.toggle_cable_chan(owner, from, to, d, c));
-            (format!("Channels · {} into {into}", name(from)), row().child(g))
+            let cols = paged(s.routing_page[1], width);
+            let g = grid("cable-chans", "Channels heard, by channel fed", ("Ch ", rows), ("", cols), TEAL(), move |c, d| m.get(d) & (1 << c) != 0, move |s: &mut State, c, d| s.toggle_cable_chan(owner, from, to, d, c));
+            (format!("Channels · {} into {into}", name(from)), row().child(g), width)
         }
     };
+    let cols_what = if matches!(routing, Routing::Pins(_)) { "Pins" } else { "Fed" };
     let header = row()
         .gap(8.0)
         .center_y()
         .child(text(title).font(BODY).color(TEXT()).truncate().min_w(0.0))
         .child(el().grow(1.0))
+        .children(pager(0, "Channels", s.routing_page[0], width))
+        .children(pager(1, cols_what, s.routing_page[1], n))
         .child(text_button("routing-reset", "Each to its own", None).on_press(move |s: &mut State| s.reset_routing(owner, routing)))
         .child(text_button("routing-close", "Close", None).on_press(|s: &mut State| s.routing = None));
     Some(col().key("routing").w_full().gap(8.0).padding(10.0).radius(10.0).fill(fg(0.025)).border(1.0, fg(0.07)).child(header).child(row().key("routing-grids").w_full().scroll(rune_ui::ScrollSpec::default()).child(body)))
@@ -172,7 +208,7 @@ mod tests {
         s.add_fx(id, "Utility");
         s.add_fx(id, "EQ");
         s.toggle_pin(id, 0, false, 0, 1);
-        let pins = s.chain(id)[0].pins.expect("a pin connector once a route changes");
+        let pins = s.chain(id)[0].pins.clone().expect("a pin connector once a route changes");
         assert_eq!((pins.ins.get(0), pins.outs), (0b11, ChanMap::straight(2)), "pin 1 hears channels 1 and 2");
         s.toggle_pin(id, 0, false, 0, 1);
         assert_eq!(s.chain(id)[0].pins, None, "back to each on its own is no pin connector");
@@ -181,12 +217,33 @@ mod tests {
         assert_eq!((m.get(0), m.get(1)), (0b11, 0b10));
         assert!(!flow::is_plain(s.chain(id)), "a cable with a map makes the chain a graph");
         s.toggle_cable_chan(id, From::Slot(1), None, 1, 1);
-        assert_eq!(s.chain(id)[1].out_chans.map(|m| m.get(1)), Some(0), "the output can lose a channel");
+        assert_eq!(s.chain(id)[1].out_chans.as_ref().map(|m| m.get(1)), Some(0), "the output can lose a channel");
         s.routing = Some(Routing::Cable(From::Slot(0), Some(1)));
         assert!(view(&s, id).is_some());
         s.reset_routing(id, Routing::Cable(From::Slot(0), Some(1)));
         assert_eq!(cable_chans(s.chain(id), From::Slot(0), Some(1)), None);
         s.undo();
         assert!(cable_chans(s.chain(id), From::Slot(0), Some(1)).is_some(), "each change is one step");
+    }
+
+    #[test]
+    fn a_wide_tracks_routing_reaches_its_last_channel_a_page_at_a_time() {
+        assert_eq!(paged(0, 2), 0..2);
+        assert_eq!(paged(1, 40), 16..32);
+        assert_eq!(paged(9, 40), 32..40, "a page past the end shows the last");
+        let mut s = State::new();
+        crate::demo::items(&mut s);
+        let t = s.project.tracks[0].id;
+        s.edit("Channels", daw_core::Edit::Channels { id: t, channels: 128 });
+        let id = Some(t);
+        assert_eq!(s.chain_width(id), 128);
+        s.add_fx(id, "Utility");
+        s.add_fx(id, "EQ");
+        s.toggle_cable_chan(id, From::Slot(0), Some(1), 120, 5);
+        let m = cable_chans(s.chain(id), From::Slot(0), Some(1)).expect("a map reaching channel 121");
+        assert_eq!((m.get(120), m.entries()), (1 << 120 | 1 << 5, 1), "the one changed channel is all it keeps");
+        s.routing = Some(Routing::Cable(From::Slot(0), Some(1)));
+        s.routing_page = [7, 0];
+        assert!(view(&s, id).is_some());
     }
 }

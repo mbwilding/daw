@@ -12,6 +12,7 @@ mod midi_out;
 mod over;
 pub mod models;
 mod perf;
+mod plugin_auto;
 mod pool;
 mod processor;
 mod reamp;
@@ -106,6 +107,8 @@ pub struct Engine {
     /// Each modulated plugin parameter's audio follower, by instance and parameter: its value
     /// and when it was last moved.
     followers: HashMap<(u64, u32), (f64, f64)>,
+    /// The linked parameters the audio thread's modulators read, kept up from here.
+    links: Vec<plugin_auto::Link>,
     /// Stretchers back from retired graphs, for the next graph's stretched items.
     spares: stretch::Spares,
     /// Stretchers each track of the running graph lacks for a play rate keeping the pitch.
@@ -236,6 +239,7 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         plugins_changed: false,
         names_changed: false,
         followers: HashMap::new(),
+        links: Vec::new(),
         spares: stretch::Spares::default(),
         short: Vec::new(),
         lane: false,
@@ -435,6 +439,7 @@ impl Engine {
         };
         graph::compensate(&mut g, &mut latency);
         self.costs = perf::Costs::of(&g, &mut latency);
+        self.links = plugin_auto::fill(&mut g, project, rate, hosted);
         self.latency = g.latency;
         self.track_latency = g.nodes.iter().map(|n| (n.track, n.latency)).collect();
         hosted.retain(|k, _| seen.contains(k));
@@ -588,8 +593,9 @@ impl Engine {
         self.plugins.get_mut(&key)
     }
 
-    /// Move plugin parameters to where their automation is at `secs`. The audio thread plays
-    /// every other kind of automation itself.
+    /// Show plugin parameters where their automation and modulation have them at `secs`, and
+    /// keep up the linked parameters modulation reads. The audio thread moves them itself,
+    /// stamped to the frame.
     pub fn automate_plugins(&mut self, project: &daw_core::Project, secs: f64) {
         for t in &project.tracks {
             for l in &t.automation {
@@ -599,8 +605,12 @@ impl Engine {
                 }
                 let Some(key) = t.fx.iter().find(|s| s.id == fx).and_then(|s| s.plugin.as_ref()).map(|r| r.instance) else { continue };
                 let (Some(v), Some(p)) = (l.value_at(secs), self.plugins.get_mut(&key)) else { continue };
-                p.automate_id(param, v);
+                p.show_id(param, v);
             }
+        }
+        for (key, param, cell) in &self.links {
+            let v = self.plugins.get(key).and_then(|p| p.normalised(*param)).unwrap_or(f64::NAN);
+            cell.store(v.to_bits(), Ordering::Relaxed);
         }
         self.modulate_plugins(project, secs);
     }
@@ -630,7 +640,7 @@ impl Engine {
                         f.0
                     });
                     if let Some(p) = self.plugins.get_mut(&key) {
-                        p.modulate(m.param as usize, m.value(secs, qn, signal, linked));
+                        p.show_normalised(m.param as usize, m.value(secs, qn, signal, linked));
                     }
                 }
             }

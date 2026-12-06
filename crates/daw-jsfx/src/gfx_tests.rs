@@ -203,3 +203,44 @@ fn reapers_drawing_effects_draw() {
     assert!(broken.is_empty(), "{broken:#?}");
     assert!(drew * 10 >= files.len() * 9, "{drew} of {} drew something", files.len());
 }
+
+/// A 16 by 8 JPEG, red on the left half and blue on the right, made with ImageMagick.
+const JPEG: [u8; 292] = [
+    255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67,
+    0, 2, 1, 1, 1, 1, 1, 2, 1, 1, 1, 2, 2, 2, 2, 2, 4, 3, 2, 2, 2, 2, 5, 4,
+    4, 3, 4, 6, 5, 6, 6, 6, 5, 6, 6, 6, 7, 9, 8, 6, 7, 9, 7, 6, 6, 8, 11, 8,
+    9, 10, 10, 10, 10, 10, 6, 8, 11, 12, 11, 10, 12, 9, 10, 10, 10, 255, 219, 0, 67, 1, 2, 2,
+    2, 2, 2, 2, 5, 3, 3, 5, 10, 7, 6, 7, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 255, 192, 0, 17, 8, 0, 8, 0, 16, 3,
+    1, 17, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 8, 255, 196, 0, 20, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 255, 196, 0, 22, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 10, 8, 9, 255, 196, 0, 20, 17, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0, 23, 165, 54, 254, 8, 101, 80,
+    53, 239, 255, 217,
+];
+
+#[test]
+fn jpeg_images_load_and_retina_reads_the_screens_scale() {
+    let dir = daw_core::scratch::path("daw-jsfx-jpeg");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pic.jpg"), JPEG).unwrap();
+    let path = dir.join("effect.jsfx");
+    let make = |retina: &str| {
+        let text = format!("desc:Pic\nfilename:0,pic.jpg\n@init\n{retina}\nloaded = gfx_loadimg(1, \"pic.jpg\");\n@gfx 16 8\ngfx_getimgdim(0, w, h);\ngfx_x = gfx_y = 0;\ngfx_blit(1, 1, 0);\nscale = gfx_ext_retina;\n");
+        View::new(Arc::new(Program::compile(&text, Some(&path), &[]).unwrap()), 48000.0, None, crate::GFX_WINDOW)
+    };
+    let mut v = make("gfx_ext_retina = 1;");
+    v.frame(32, 16, &Input { scale: 2.0, ..Input::default() });
+    assert!(v.retina());
+    assert_eq!((v.var("w"), v.var("h"), v.var("loaded"), v.var("scale")), (Some(16.0), Some(8.0), Some(1.0), Some(2.0)), "filename: and gfx_loadimg both read it");
+    let img = v.image();
+    let (left, right) = (img.px[4 * img.w + 2], img.px[4 * img.w + 13]);
+    assert!(left[0] > 200 && left[2] < 60 && right[2] > 200 && right[0] < 60, "{left:?} {right:?}");
+    let mut plain = make("");
+    plain.frame(16, 8, &Input { scale: 2.0, ..Input::default() });
+    assert!(!plain.retina());
+    assert_eq!(plain.var("scale"), Some(0.0), "without asking, it draws at points");
+}

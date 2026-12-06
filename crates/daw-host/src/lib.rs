@@ -23,7 +23,7 @@ mod vst3;
 #[cfg(all(feature = "au", target_os = "macos"))]
 mod au;
 
-pub use audio::{Event, Key, MAX_WIDTH, Processor, SYSEX, Transport, sysex_at};
+pub use audio::{AudioValue, Event, Key, MAX_POINTS, MAX_WIDTH, ParamPoint, Processor, SYSEX, Transport, sysex_at};
 pub use catalog::{Catalog, Failed, Seen, candidates, describe, scan, search_paths, update};
 pub use daw_core::PluginFormat as Format;
 pub use editor::{Picture, Place, set_dark};
@@ -138,6 +138,14 @@ pub(crate) trait Driver {
     fn set_value(&mut self, id: u32, value: f64, active: bool) -> Option<f64>;
     /// Wait until every change set so far will reach the audio half's next block.
     fn settle(&mut self) {}
+    /// How a parameter's value becomes what the audio half takes, for changes the audio
+    /// thread works out itself.
+    fn audio_value(&mut self, _id: u32) -> AudioValue {
+        AudioValue::Plain
+    }
+    /// Show a value the audio half has been given at its own frame, as automation moves it,
+    /// without passing it on again.
+    fn show_value(&mut self, _id: u32, _value: f64) {}
     /// A value the audio half reported, as the main thread shows it.
     fn plain(&mut self, _id: u32, audio: f64) -> f64 {
         audio
@@ -206,6 +214,8 @@ pub trait Gfx {
     fn choose(&mut self, id: usize);
     /// The pointer it asked for, 0 for the usual one.
     fn cursor(&self) -> i32;
+    /// Whether it draws at the screen's own pixels (`gfx_ext_retina`) rather than at points.
+    fn retina(&self) -> bool;
 }
 
 /// A plugin window that another process opens and closes.

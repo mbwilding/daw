@@ -22,6 +22,7 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
             for i in &mut t.items {
                 i.position += t.play_offset;
             }
+            t.play_offset = 0.0;
         }
         if takes(t) {
             let heard: Vec<_> = t
@@ -36,18 +37,18 @@ pub fn playable(p: &Project) -> Cow<'_, Project> {
             t.fixed_lanes = None;
             let start = extra.len();
             let mut kept = Vec::with_capacity(heard.len());
-            for i in heard {
-                let Some(fx) = i.take().map(|k| &k.fx).filter(|fx| !fx.is_empty()) else {
+            for mut i in heard {
+                let Some(k) = i.takes.get_mut(i.active_take).filter(|k| !k.fx.is_empty()) else {
                     kept.push(i);
                     continue;
                 };
+                let (fx, over) = (std::mem::take(&mut k.fx), k.fx_oversample);
                 let id = i.id.chain();
                 match extra[start..].iter_mut().find(|c: &&mut Track| c.id == id) {
                     Some(c) => c.items.push(i),
                     None => {
                         let mut c = inside(t, id, "take FX");
-                        c.fx = fx.clone();
-                        c.fx_oversample = i.take().map_or_else(Default::default, |k| k.fx_oversample);
+                        (c.fx, c.fx_oversample) = (fx, over);
                         c.items = vec![i];
                         extra.push(c);
                     }
@@ -80,6 +81,25 @@ mod tests {
 
     fn reverb() -> FxSlot {
         FxSlot::builtin(crate::fx::Builtin::new("Reverb").unwrap())
+    }
+
+    /// The project as played plays the same again, as a render of it does.
+    #[test]
+    fn playing_whats_played_changes_nothing() {
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        t.items.push(Item::audio("a.wav", 1.0, 4.0));
+        t.items[0].takes[0].fx.push(reverb());
+        t.play_offset = 0.5;
+        p.tracks.push(t);
+        p.assign_item_ids();
+        let once = playable(&p).into_owned();
+        assert_eq!(once.tracks.len(), 2);
+        assert_eq!(once.tracks[1].items[0].position, 1.5);
+        let twice = playable(&once);
+        assert_eq!(twice.tracks.len(), 2);
+        assert_eq!(twice.tracks[1].items[0].position, 1.5);
+        assert_eq!(twice.tracks[1].fx.len(), 1);
     }
 
     #[test]
