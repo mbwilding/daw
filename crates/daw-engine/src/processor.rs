@@ -154,6 +154,9 @@ pub(crate) struct Shared {
     /// How fast the timeline is moving now, as f32 bits: the rate, or the play rate lane's
     /// value at the playhead while rolling, so input lands where it was heard.
     pub moving: AtomicU32,
+    /// How far what's heard at a rate keeping the pitch trails the timeline, as the stretcher
+    /// delays it: timeline frames in the high half, output frames in the low.
+    pub late: AtomicU64,
     pub capturing: AtomicBool,
     pub rec_start: AtomicI64,
     pub overruns: AtomicU64,
@@ -242,6 +245,7 @@ impl Shared {
             rate: AtomicU32::new(1.0f32.to_bits()),
             keep_pitch: AtomicBool::new(true),
             moving: AtomicU32::new(1.0f32.to_bits()),
+            late: AtomicU64::new(0),
             capturing: AtomicBool::new(false),
             rec_start: AtomicI64::new(i64::MIN),
             overruns: AtomicU64::new(0),
@@ -769,9 +773,9 @@ pub struct Processor {
     in_buf: [f32; MAX_BLOCK * MAX_INPUTS],
     in_ch: usize,
     primed: bool,
-    /// The block's input is already in `in_buf`, fitted to the timeline frames a varied rate
-    /// plays, so monitoring stays in real time.
-    input_ready: bool,
+    /// A varied block is working out the timeline without the tracks that hear input, which
+    /// run on their own in real time after it, as REAPER's monitoring does.
+    live_apart: bool,
     rendered_from: i64,
     midi_in: rtrb::Consumer<LiveMidi>,
     midi_rec: rtrb::Producer<(i64, [u8; 3])>,
@@ -812,6 +816,9 @@ const VARIED_BLOCK: usize = MAX_BLOCK / MAX_RATE as usize;
 /// Timeline frames the varispeed keeps from one block for the next, to interpolate across.
 const HELD: usize = 4;
 
+/// Timeline frames what's heard at a rate as tape trails the timeline, read between frames.
+pub(crate) const TAPE_LATE: f64 = (HELD - 1) as f64;
+
 /// The value at `t` between `b` and `c`, through `a` before and `d` after: a cubic Hermite
 /// curve, as tape speeding up and slowing down reads between samples.
 fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
@@ -819,24 +826,6 @@ fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
     let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
     let c3 = 0.5 * (d - a) + 1.5 * (b - c);
     ((c3 * t + c2) * t + c1) * t + b
-}
-
-/// The first `from` frames of `buf`, interleaved with `ch` channels, stretched or squeezed
-/// in place to `to` frames.
-fn fit_input(buf: &mut [f32; MAX_BLOCK * MAX_INPUTS], ch: usize, from: usize, to: usize) {
-    if from == to || from == 0 || ch == 0 {
-        return;
-    }
-    let src = *buf;
-    let step = from as f64 / to as f64;
-    for i in 0..to.min(buf.len() / ch) {
-        let x = i as f64 * step;
-        let (k, t) = (x as usize, x.fract() as f32);
-        let next = (k + 1).min(from - 1);
-        for c in 0..ch {
-            buf[i * ch + c] = src[k * ch + c] * (1.0 - t) + src[next * ch + c] * t;
-        }
-    }
 }
 
 /// One stereo signal through a varied block: the timeline frames in `src` made into the
@@ -867,6 +856,8 @@ fn vary(keep: bool, stretch: &mut signalsmith_stretch::Stretch, tape: &mut Tape,
 impl Processor {
     pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
         let Ports { commands, garbage, feed, taps, watch_taps, other_taps, input, midi_in, midi_rec, live_rec, midi_out } = ports;
+        let stretch = Box::new(signalsmith_stretch::Stretch::preset_default(2, sample_rate as u32));
+        shared.late.store(((stretch.input_latency() as u64) << 32) | stretch.output_latency() as u64, Ordering::Relaxed);
         Self {
             graph,
             spare: None,
@@ -902,7 +893,7 @@ impl Processor {
             in_buf: [0.0; MAX_BLOCK * MAX_INPUTS],
             in_ch: 0,
             primed: false,
-            input_ready: false,
+            live_apart: false,
             rendered_from: 0,
             midi_in,
             midi_rec,
@@ -916,7 +907,7 @@ impl Processor {
             direct: Box::new([[0.0; MAX_BLOCK * 2]; crate::graph::OUT_PAIRS]),
             capture: None,
             reamp: None,
-            stretch: Box::new(signalsmith_stretch::Stretch::preset_default(2, sample_rate as u32)),
+            stretch,
             stretched: [0.0; MAX_BLOCK * 2],
             rate_carry: 0.0,
             varied: None,
@@ -1221,13 +1212,13 @@ impl Processor {
                 *mark = out.len();
             }
         }
-        if self.graph.monitoring && self.in_ch > 0 && m > 0 {
+        let live = self.graph.monitoring && self.in_ch > 0;
+        if live {
             self.read_input(n);
-            fit_input(&mut self.in_buf, self.in_ch, n, m);
-            self.input_ready = true;
         }
+        self.live_apart = live;
         self.block(m);
-        self.input_ready = false;
+        self.live_apart = false;
         vary(keep, &mut self.stretch, &mut self.tape, &self.reads[..=n], &self.mix[..m * 2], &mut self.stretched[..n * 2]);
         self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
         if let Some(c) = self.capture.as_deref_mut() {
@@ -1242,6 +1233,79 @@ impl Processor {
         for d in self.direct.iter_mut().chain(self.wide.iter_mut()) {
             squeeze(d, m, n);
         }
+        if live {
+            self.live_tracks(n);
+        }
+    }
+
+    /// The tracks that hear input, through `n` frames of real time: the input as it's played,
+    /// at its own pitch, through each one's effects and fader, added to what the master and
+    /// the hardware outputs send after the varied timeline. Their items aren't heard while
+    /// the rate varies, and they skip their folders, sends and the master's effects, which run
+    /// in timeline time.
+    fn live_tracks(&mut self, n: usize) {
+        let g = &mut *self.graph;
+        let live = &mut self.stretched[..n * 2];
+        live.fill(0.0);
+        let input = Some((&self.in_buf[..n * self.in_ch], self.in_ch));
+        let t0 = self.pos as f64 / g.sample_rate;
+        let watch = self.shared.watch.load(Ordering::Relaxed);
+        let compared = self.shared.other.load(Ordering::Relaxed);
+        let ctx = daw_dsp::modulate::Ctx { bpm: g.tempo.bpm_at(t0) as f32, beats: g.tempo.qn_at(t0), playing: self.playing };
+        let (num, den) = g.tempo.signature(g.tempo.bar_at_qn(ctx.beats));
+        let transport = daw_host::Transport { tempo: g.tempo.bpm_at(t0), playing: self.playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
+        for k in 0..g.nodes.len() {
+            if g.nodes[k].input.is_none() {
+                continue;
+            }
+            let slot = g.nodes[k].slot;
+            g.buffers[slot][..n * 2].fill(0.0);
+            for e in g.extra[slot].iter_mut() {
+                e[..n * 2].fill(0.0);
+            }
+            let node = &mut g.nodes[k];
+            let buf = &mut g.buffers[slot][..n * 2];
+            self.misses += sources(node, buf, false, (self.pos, self.pos), self.fade, input);
+            if !node.auto.is_empty() {
+                node.automate_fx(t0);
+            }
+            let code = watch_code(Some(slot), 0);
+            let out = (watch >> 32 == code >> 32).then_some(&mut self.watch_taps);
+            let other = (compared >> 32 == code >> 32).then_some(&mut self.other_taps);
+            let cells = &g.costs[node.cost..=node.cost + node.fx.len()];
+            let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
+            node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over), node.flow.as_deref_mut(), buf, (&node.keys, &g.taps, (slot, &mut g.extra[slot][..])), (&node.events, ctx, &transport), watch, code, (out, other), &self.shared, &cells[1..], sent);
+            node.events.clear();
+            let gain = if node.automated() { node.gain_at(t0) } else if node.audible { node.gain } else { daw_core::strip::SILENT };
+            let m = through(buf, &gain, &gain);
+            let held = &mut self.peaks[slot];
+            *held = [held[0].max(m.post[0]), held[1].max(m.post[1])];
+            let pre = &mut self.pre_peaks[slot];
+            *pre = [pre[0].max(m.pre[0]), pre[1].max(m.pre[1])];
+            let node = &g.nodes[k];
+            let up = node.parent_chans.0;
+            if (node.parent.is_some() || node.to_master)
+                && let Some(src) = chan((&g.buffers, &g.extra), slot, up)
+            {
+                add_into(live, &src[..n * 2]);
+            }
+            for &(k, gain, from) in &node.hw {
+                let Some(src) = chan((&g.buffers, &g.extra), slot, from) else { continue };
+                for (d, s) in self.direct[k][..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0) {
+                    d[0] += s[0] * gain[0];
+                    d[1] += s[1] * gain[1];
+                }
+            }
+        }
+        let m = if g.master_auto.is_empty() { g.master } else { g.master_stage.gains_at(&g.master_auto, t0) };
+        through(live, &m, &m);
+        for (frame, add) in self.mix[..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(live.as_chunks::<2>().0) {
+            frame[0] += add[0];
+            frame[1] += add[1];
+            self.master_peak[0] = self.master_peak[0].max(frame[0].abs());
+            self.master_peak[1] = self.master_peak[1].max(frame[1].abs());
+        }
+        self.master_wide[..2].copy_from_slice(&self.master_peak);
     }
 
     fn commands(&mut self) {
@@ -1368,20 +1432,16 @@ impl Processor {
         for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())).chain(g.master_extra.iter_mut()) {
             buf[..n * 2].fill(0.0);
         }
-        if g.monitoring && self.in_ch > 0 {
-            if !self.input_ready {
-                self.read_input(n);
-            } else if offset > 0 {
-                let ch = self.in_ch;
-                self.in_buf.copy_within(offset * ch..(offset + n) * ch, 0);
-            }
+        let apart = self.live_apart;
+        if g.monitoring && self.in_ch > 0 && !apart {
+            self.read_input(n);
         }
         let g = &mut *self.graph;
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
         mix.fill(0.0);
         let (pos, end, fade, playing) = (self.pos, self.pos + n as i64, self.fade, self.playing);
         {
-            let input = (g.monitoring && self.in_ch > 0).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
+            let input = (g.monitoring && self.in_ch > 0 && !apart).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
             let misses = AtomicU64::new(0);
             let nodes = Shards::new(&mut g.nodes);
             let buffers = Shards::new(&mut g.buffers);
@@ -1390,6 +1450,9 @@ impl Processor {
                 let began = Instant::now();
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
+                if apart && node.input.is_some() {
+                    return;
+                }
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
                 misses.fetch_add(sources(node, buf, playing, (pos, end), fade, input), Ordering::Relaxed);
                 costs[node.cost].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1422,6 +1485,9 @@ impl Processor {
                     let began = Instant::now();
                     // SAFETY: as above; only the watched node's chain reaches the watch taps.
                     let node = unsafe { nodes.get(i) };
+                    if apart && node.input.is_some() {
+                        return;
+                    }
                     let slot = node.slot;
                     let buf = unsafe { &mut buffers.get(slot)[..n * 2] };
                     // SAFETY: as the buffers; each node has its own slot.
@@ -1450,6 +1516,9 @@ impl Processor {
             }
             for k in from..to {
                 let node = &mut g.nodes[k];
+                if apart && node.input.is_some() {
+                    continue;
+                }
                 let (g0, g1) = if !node.automated() {
                     let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
                     (gain, gain)
