@@ -324,6 +324,8 @@ pub struct State {
     pub freezing: Option<crate::freeze::Freezing>,
     /// Picked items being glued: their audio rendering on a thread.
     pub gluing: Option<crate::glue::Gluing>,
+    /// Items' transients, kept and being found.
+    pub transients: crate::transients::Transients,
     /// REAPER sub-projects rendering, by the path of the render they stand for.
     pub subprojects: std::collections::HashMap<PathBuf, std::sync::mpsc::Receiver<Result<std::sync::Arc<daw_media::Clip>, String>>>,
     pub matching: Option<crate::eqmatch::Matching>,
@@ -334,6 +336,10 @@ pub struct State {
     pub audio_dialog: Option<views::audio::AudioDialog>,
     /// The metronome's settings show under its toolbar button.
     pub metronome_open: bool,
+    /// The transient detection settings dialog is open.
+    pub transient_dialog: bool,
+    /// The dynamic split dialog is open.
+    pub split_dialog: bool,
     /// The item properties window, while open.
     pub item_props: Option<views::itemprops::ItemProps>,
     /// The routing window, open for a track or the master with `None`.
@@ -681,12 +687,15 @@ impl State {
             render_queue_running: false,
             freezing: None,
             gluing: None,
+            transients: Default::default(),
             subprojects: std::collections::HashMap::new(),
             matching: None,
             settings: Settings::default(),
             settings_loaded: false,
             audio_dialog: None,
             metronome_open: false,
+            transient_dialog: false,
+            split_dialog: false,
             item_props: None,
             io_window: None,
             about: None,
@@ -1748,7 +1757,7 @@ pub(crate) fn tick(s: &mut State, t: f64) -> bool {
     s.autosave_tick();
     s.fit_piano();
     let mut rebuild = s.notice_tick(t) | s.pace_effects(dt) | s.collab_tick(t);
-    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
+    rebuild |= s.media_poll() | s.render_poll() | s.freeze_poll() | s.glue_poll() | s.transients_poll() | s.subproject_poll() | s.resolve_param_lanes() | s.eq_match_poll() | s.palette_poll() | s.panels_poll() | s.record_poll() | s.plugin_scan_poll() | s.code_poll() | s.capture_poll() | s.models_poll() | s.browser.poll() | s.pictures_poll() | s.thumbs.poll();
     let routing = s.ease_slots(dt);
     rebuild |= routing;
     if s.engine.is_some() {
@@ -1930,8 +1939,8 @@ fn copy_feed(to: &mut daw_engine::Feed, from: &daw_engine::Feed) {
 }
 
 /// Space plays and stops, and Enter pauses, wherever focus is, ahead of a focused button that would otherwise
-/// take it as a press. Text fields keep it for typing. Tab is kept for a binding of its own,
-/// except in a dialog, where it walks the dialog's controls.
+/// take it as a press. Text fields keep it for typing. Tab runs its binding, moving to the next
+/// transient as REAPER's does, except in a dialog, where it walks the dialog's controls.
 pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.is_command('s') && !e.mods.shift && !e.mods.alt && s.code_owns_save() {
         s.save_code();
@@ -1941,6 +1950,11 @@ pub(crate) fn on_key_capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if e.key == Key::Tab && !e.mods.alt && !e.mods.cmd && !s.dialog_open() {
+        if !tx.text_focused()
+            && let Some(id) = crate::keys::find(&s.settings, e, tx)
+        {
+            views::menus::pick(s, &id, tx);
+        }
         return true;
     }
     if tx.text_focused() || s.actions.is_some() || s.custom.is_some() {

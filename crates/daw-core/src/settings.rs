@@ -150,6 +150,167 @@ pub struct Settings {
     /// Which of a following track's items a media edit on its lead reaches.
     #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
     pub media_match: crate::group::MediaMatch,
+    /// How transients are found, for stretch markers, Tab to transient and dynamic split.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub transients: Transients,
+    /// How dynamic split was last set.
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_default")]
+    pub dynamic_split: DynamicSplit,
+}
+
+/// What kind of sound transients are looked for in, which picks the detector.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Material {
+    /// Worked out from the sound itself.
+    #[default]
+    Auto,
+    Drums,
+    /// A guitar's DI or a clean guitar.
+    Guitar,
+    /// A bass's DI or a clean bass.
+    Bass,
+    /// Anything else: vocals, keys, a mix.
+    General,
+}
+
+impl Material {
+    pub const ALL: [Material; 5] = [Material::Auto, Material::Drums, Material::Guitar, Material::Bass, Material::General];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Material::Auto => "auto",
+            Material::Drums => "drums",
+            Material::Guitar => "guitar",
+            Material::Bass => "bass",
+            Material::General => "general",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Material::Auto => "Auto",
+            Material::Drums => "Drums",
+            Material::Guitar => "Guitar",
+            Material::Bass => "Bass",
+            Material::General => "General",
+        }
+    }
+
+    pub fn parse(key: &str) -> Option<Material> {
+        Material::ALL.into_iter().find(|m| m.key() == key)
+    }
+}
+
+/// REAPER's transient detection settings, with the kind of sound to look for.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct Transients {
+    /// How readily a change counts as a transient, in percent: 0 takes only the clearest.
+    pub sensitivity: f32,
+    /// Hits quieter than this, in dBFS, are left out.
+    pub threshold_db: f32,
+    /// Put each transient on the zero crossing nearest its start.
+    pub zero_crossings: bool,
+    pub material: Material,
+}
+
+impl Default for Transients {
+    fn default() -> Self {
+        Transients { sensitivity: 50.0, threshold_db: -40.0, zero_crossings: true, material: Material::Auto }
+    }
+}
+
+impl Transients {
+    pub const SENSITIVITY: (f32, f32) = (0.0, 100.0);
+    pub const THRESHOLD: (f32, f32) = (-90.0, 0.0);
+
+    /// Its values brought into range.
+    pub fn clamped(mut self) -> Self {
+        self.sensitivity = self.sensitivity.clamp(Self::SENSITIVITY.0, Self::SENSITIVITY.1);
+        self.threshold_db = self.threshold_db.clamp(Self::THRESHOLD.0, Self::THRESHOLD.1);
+        self
+    }
+}
+
+/// What dynamic split does with the places it finds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitAction {
+    /// Split the items there.
+    #[default]
+    Split,
+    /// Pin each with a stretch marker.
+    StretchMarkers,
+}
+
+/// REAPER's dynamic split settings: split items at transients and where a gate opens and closes.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
+pub struct DynamicSplit {
+    pub action: SplitAction,
+    /// Split at transients, found as the transient detection settings say.
+    pub at_transients: bool,
+    /// Split where the gate opens.
+    pub gate_opens: bool,
+    /// Split where the gate closes.
+    pub gate_closes: bool,
+    /// The level the gate opens at, in dBFS.
+    pub gate_threshold_db: f32,
+    /// How far under the threshold the level must fall for the gate to close, in dB.
+    pub hysteresis_db: f32,
+    /// Quiet shorter than this doesn't close the gate, in milliseconds.
+    pub min_silence_ms: f32,
+    /// No piece is shorter than this, in milliseconds.
+    pub min_length_ms: f32,
+    /// The gate opens this long before the level crosses the threshold, in milliseconds.
+    pub pre_open_ms: f32,
+    /// The gate stays open this long after the level falls, in milliseconds.
+    pub extend_ms: f32,
+    /// Drop the pieces where the gate is closed.
+    pub remove_silence: bool,
+    /// The fade in and out each new piece gets, in milliseconds.
+    pub fade_ms: f32,
+}
+
+impl Default for DynamicSplit {
+    fn default() -> Self {
+        DynamicSplit {
+            action: SplitAction::Split,
+            at_transients: true,
+            gate_opens: false,
+            gate_closes: false,
+            gate_threshold_db: -40.0,
+            hysteresis_db: -6.0,
+            min_silence_ms: 100.0,
+            min_length_ms: 50.0,
+            pre_open_ms: 2.0,
+            extend_ms: 20.0,
+            remove_silence: false,
+            fade_ms: 1.0,
+        }
+    }
+}
+
+impl DynamicSplit {
+    pub const THRESHOLD: (f32, f32) = (-90.0, 0.0);
+    pub const HYSTERESIS: (f32, f32) = (-40.0, 0.0);
+    pub const MS: (f32, f32) = (0.0, 2000.0);
+
+    /// Its values brought into range.
+    pub fn clamped(mut self) -> Self {
+        self.gate_threshold_db = self.gate_threshold_db.clamp(Self::THRESHOLD.0, Self::THRESHOLD.1);
+        self.hysteresis_db = self.hysteresis_db.clamp(Self::HYSTERESIS.0, Self::HYSTERESIS.1);
+        for v in [&mut self.min_silence_ms, &mut self.min_length_ms, &mut self.pre_open_ms, &mut self.extend_ms, &mut self.fade_ms] {
+            *v = v.clamp(Self::MS.0, Self::MS.1);
+        }
+        self
+    }
+
+    /// Whether the gate is used at all.
+    pub fn gated(&self) -> bool {
+        self.gate_opens || self.gate_closes || self.remove_silence
+    }
 }
 
 /// How much blur and glow the window draws.

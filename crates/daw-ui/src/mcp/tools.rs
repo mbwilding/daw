@@ -77,7 +77,9 @@ fn make() -> Vec<Tool> {
         tool("eq_match", "Shape a track like another, or like an audio file: render the track's sound up to an EQ in its chain and the reference track's sound (or decode the file), compare their average spectra, and add bells to that EQ that make up the difference in shape (not level), up to `bands` of them (8 when not given; fewer follow only the main shape, more the smallest differences). One undo step. Runs in the background unless `wait` is set; get_state's notice says when it's done.", eq_match),
         tool("comp", "Choose which take plays: for a stretch of a track, splitting its items at the edges (as swiping across a take lane does), or for one whole item. Takes count from 0, as active_take in get_state.", comp),
         tool("razor", "Razor edits, as REAPER's: areas of time on tracks (or, on a track with fixed lanes, on some of its lanes) whose items and automation change together. set the areas (each person's own, never shared), add to them, or clear them; then delete what they hold, split the items they cross at their edges, or move or copy what they hold by `secs` and `rows` down the shown tracks (automation lines come along; the areas follow). With item grouping on, an area on a track that leads a group's media edits reaches the same time on its followers. Each change is one undo step. Answers the areas.", razor),
-        tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command). Returns the hits' times on the timeline and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
+        tool("transients", "Find the hits in an audio item and pin each with a stretch marker, so they can be moved or quantised (the stretch-quantise command), or with find_only just find them. They're found as the transient detection settings say (the transient_settings tool), which can be overridden for this search. The detector suits the sound: drums, guitar (picks on ringing and palm muted strings, a 32nd at the tempo apart, string noise left out), bass (new notes at the same level and legato pitch changes) or general, chosen from the sound by auto. Returns the hits' times on the timeline, the detector used and what it measured, and the item's stretch markers. Rate, pitch and markers can also be set with the edit tool's SetItem.", transients),
+        tool("transient_settings", "Read or change the transient detection settings, as REAPER's dialog has them, kept for this person: sensitivity in percent, threshold in dBFS, moving each transient to a zero crossing, and the detector (auto, drums, guitar, bass or general). Stretch markers at transients, Tab to transient (the transient-next and transient-prev commands) and dynamic split use them. Give only what changes; answers every setting and, once found, what the detector made of the selected item.", transient_settings),
+        tool("dynamic_split", "Dynamic split, as REAPER's: split the selected audio items (or one given by track and item) at their transients, where a gate opens and where it closes, or add stretch markers there instead. The gate opens at its threshold and closes once the level falls by the hysteresis for the least silence, opening early by pre_open_ms and staying open extend_ms; remove_silence drops the pieces the gate is closed in. No piece is shorter than min_length_ms and each new edge gets a fade of fade_ms. Settings given are kept, as the dialog keeps them. One undo step. Answers how many cuts it made.", dynamic_split),
         tool("file", "New project, open or save a project file, or render the project to a WAV file or, with a .mp4, .mov or .mkv path, a video with the timeline's pictures.", file),
         tool("render", "Render as the Render dialog does: the whole project, the loop, a time range, a custom range, each region (or each one overlapping a range, `regions_in`), from each marker to the next, or the selected items as a file, the master mix and stems of chosen tracks (`stem_sound`: through_master soloed through the master, track for each track's output after its fader and pan in one pass, or raw for just the items with no effects, fader, pan, sends or automation; `mono_media` writes a stem of only mono audio as mono; `one_file` puts the stems in one multichannel WAV, FLAC or AIFF), as WAV, FLAC, AIFF, MP3, AAC, Ogg Vorbis, Opus or video. Set the sample rate, mono or every channel of a wide master (`all_channels`), tail, fades, normalising (peak, true peak, LUFS-I, loudest short-term or momentary, RMS; only down; one gain for every file), a true peak limit, dither and noise shaping, tags, WAV cues from markers and regions, adding the files to the project, keeping existing files, or a dry run that only measures. `matrix` renders the region render matrix instead: for each region, the master and tracks its `render` list ticks (set with edit SetRegions). `path` names the files and may hold REAPER's wildcards ($project $track $tracknumber $folders $region $regionnumber $marker $item $itemnumber $filenumber $timelineorder $start $length $tempo $timesignature $format $samplerate $date $time $year $month $day and more; a `/` makes folders), cased by how the wildcard is written, with `[01]` padding, `[<N]` limits and `<XY>` replacing; stems and regions add their names after a dash when it doesn't place them. Runs in the background unless `wait` is set, which also answers with each file's levels; get_state's `rendering` says when it's busy. A render asked for while another runs, or with `queue` set, joins the render queue (get_state's `render_queue`), each with the project as it was then.", render),
         tool("render_queue", "Run the render queue (each render after the last, after any running now), clear it, or take one render out by its index from 0.", render_queue),
@@ -989,17 +991,127 @@ pub struct TransientsArgs {
     track: u64,
     /// The item's index on the track.
     item: usize,
-    /// From 0, only the clearest hits, to 1, nearly every change. 0.5 when left out.
+    /// Only find them: leave the item's stretch markers as they are.
+    #[serde(default)]
+    find_only: bool,
+    /// For this search only, in place of the kept transient detection settings: sensitivity in
+    /// percent, threshold in dBFS, zero crossings and the kind of sound.
     #[serde(default)]
     sensitivity: Option<f32>,
+    #[serde(default)]
+    threshold_db: Option<f32>,
+    #[serde(default)]
+    zero_crossings: Option<bool>,
+    #[serde(default)]
+    material: Option<daw_core::settings::Material>,
+}
+
+/// What the detector made of a sound, for answers.
+fn found_json(f: &crate::transients::Found) -> Value {
+    let x = &f.features;
+    let round = |v: f32, k: f32| (v * k).round() / k;
+    json!({
+        "detector": f.material,
+        "features": {
+            "centroid_hz": round(x.centroid_hz, 1.0),
+            "low_ratio": round(x.low_ratio, 1000.0),
+            "high_ratio": round(x.high_ratio, 1000.0),
+            "high_flatness": round(x.high_flatness, 1000.0),
+            "crest_db": round(x.crest_db, 10.0),
+            "pitchedness": round(x.pitchedness, 1000.0),
+            "pitch_hz": round(x.pitch_hz, 10.0),
+            "onsets_per_sec": round(x.density, 10.0),
+        },
+    })
 }
 
 fn transients(s: &mut State, a: TransientsArgs, _: &mut Ctx) -> Result<Value, String> {
     let id = one_track(s, a.track)?;
     let r = crate::media::ItemRef { track: id, index: a.item };
-    let times = s.stretch_at_transients(r, a.sensitivity.unwrap_or(crate::media::TRANSIENT_SENSITIVITY))?;
+    let item = s.item(r).ok_or_else(|| format!("no item {} on track {}", a.item, a.track))?.id;
+    let mut settings = s.settings.transients;
+    settings.sensitivity = a.sensitivity.unwrap_or(settings.sensitivity);
+    settings.threshold_db = a.threshold_db.unwrap_or(settings.threshold_db);
+    settings.zero_crossings = a.zero_crossings.unwrap_or(settings.zero_crossings);
+    settings.material = a.material.unwrap_or(settings.material);
+    let found = s.item_transients(item, settings, true, crate::transients::Then::Nothing)?.ok_or("the search didn't finish")?;
+    let times = match s.item(r) {
+        Some(i) if a.find_only => crate::transients::timeline(i, &found.times),
+        _ => s.pin_transients(r, &found.times)?,
+    };
     let markers = s.item(r).map(|i| serde_json::to_value(&i.stretch).unwrap_or_default()).unwrap_or_default();
-    Ok(json!({ "transients": times, "stretch": markers }))
+    let mut out = found_json(&found);
+    out["transients"] = json!(times);
+    out["stretch"] = markers;
+    out["settings"] = serde_json::to_value(settings).unwrap_or_default();
+    Ok(out)
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct TransientSettingsArgs {
+    /// How readily a change counts, in percent: 0 takes only the clearest hits.
+    #[serde(default)]
+    sensitivity: Option<f32>,
+    /// Hits quieter than this, in dBFS, are left out.
+    #[serde(default)]
+    threshold_db: Option<f32>,
+    /// Put each transient on the zero crossing nearest its start.
+    #[serde(default)]
+    zero_crossings: Option<bool>,
+    /// The detector: auto picks from each item's sound.
+    #[serde(default)]
+    material: Option<daw_core::settings::Material>,
+    /// Go back to the defaults first.
+    #[serde(default)]
+    reset: bool,
+}
+
+fn transient_settings(s: &mut State, a: TransientSettingsArgs, _: &mut Ctx) -> Result<Value, String> {
+    let mut t = if a.reset { daw_core::settings::Transients::default() } else { s.settings.transients };
+    t.sensitivity = a.sensitivity.unwrap_or(t.sensitivity);
+    t.threshold_db = a.threshold_db.unwrap_or(t.threshold_db);
+    t.zero_crossings = a.zero_crossings.unwrap_or(t.zero_crossings);
+    t.material = a.material.unwrap_or(t.material);
+    s.set_transient_settings(t);
+    let mut out = serde_json::to_value(s.settings.transients).map_err(|e| e.to_string())?;
+    if let Some(found) = s.item.and_then(|r| s.item(r)).and_then(|i| s.found_transients(i.id)) {
+        out["selected_item"] = found_json(&found);
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DynamicSplitArgs {
+    /// Act on this track's item `item` (selecting it) rather than the selected items.
+    #[serde(default)]
+    track: Option<u64>,
+    #[serde(default)]
+    item: Option<usize>,
+    /// Settings to keep and use, as the dialog keeps them; left out uses the kept ones.
+    #[serde(default)]
+    settings: Option<daw_core::settings::DynamicSplit>,
+}
+
+fn dynamic_split(s: &mut State, a: DynamicSplitArgs, _: &mut Ctx) -> Result<Value, String> {
+    if let Some(d) = a.settings {
+        s.set_dynamic_split(d);
+    }
+    if let (Some(track), Some(index)) = (a.track, a.item) {
+        let r = crate::media::ItemRef { track: one_track(s, track)?, index };
+        s.item(r).ok_or_else(|| format!("no item {index} on track {track}"))?;
+        s.item = Some(r);
+        s.selected = Some(r.track);
+        s.picked_items.clear();
+    }
+    let ids: Vec<daw_core::ItemId> = s.selected_items().into_iter().filter_map(|r| s.item(r)).map(|i| i.id).collect();
+    let detection = s.settings.transients;
+    if s.settings.dynamic_split.at_transients {
+        for &id in &ids {
+            s.item_transients(id, detection, true, crate::transients::Then::Nothing)?;
+        }
+    }
+    let cuts = s.dynamic_split()?;
+    Ok(json!({ "cuts": cuts, "settings": s.settings.dynamic_split, "transient_settings": detection }))
 }
 
 #[derive(Deserialize, JsonSchema)]

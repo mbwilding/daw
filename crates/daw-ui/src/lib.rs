@@ -43,6 +43,7 @@ mod spacers;
 mod recording;
 mod timeline;
 mod tracksel;
+mod transients;
 mod itemsel;
 pub mod kit;
 pub mod theme;

@@ -195,6 +195,16 @@ impl Clip {
         (!p.is_null()).then(|| unsafe { Box::from_raw(p) })
     }
 
+    /// Frames `range` mixed to one channel, reading a streamed clip's pages as needed.
+    pub fn mono(self: &Arc<Self>, range: std::ops::Range<usize>) -> Vec<f32> {
+        let range = range.start.min(self.frames)..range.end.min(self.frames);
+        let pinned = self.pin();
+        let _ = self.ensure(range.clone());
+        let out = range.map(|i| self.frame(i).map_or(0.0, |[l, r]| (l + r) * 0.5)).collect();
+        drop(pinned);
+        out
+    }
+
     /// Keep every loaded page in memory until the guard drops, for readers outside the
     /// audio thread such as an offline render.
     pub fn pin(self: &Arc<Self>) -> Pinned {
