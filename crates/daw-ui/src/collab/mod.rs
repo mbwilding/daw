@@ -14,7 +14,8 @@ pub use proxy::engine_view;
 use proxy::upto as proxy_upto;
 
 use crate::app::State;
-use daw_core::sync::{diff, edit_paths, project_paths};
+use daw_core::paths::{edit_files_mut, files_mut};
+use daw_core::sync::diff;
 use daw_core::{Edit, Project, TrackId};
 use net::{Conn, Event, Invite, Sink};
 use proto::{Hello, Msg, Person, Presence};
@@ -239,9 +240,9 @@ impl Collab {
     /// Point the host's paths in `e` at this computer's copies.
     fn localise(&mut self, e: &mut Edit) {
         let mut found = Vec::new();
-        edit_paths(e, &mut |p| found.push(p.clone()));
+        edit_files_mut(e, &mut |p| found.push(p.clone()));
         let map: HashMap<PathBuf, PathBuf> = found.into_iter().map(|p| (p.clone(), self.local_path(&p))).collect();
-        edit_paths(e, &mut |p| {
+        edit_files_mut(e, &mut |p| {
             if let Some(l) = map.get(p) {
                 *p = l.clone();
             }
@@ -453,7 +454,7 @@ impl State {
         for b in pending.iter_mut().filter(|b| !b.sent) {
             let mut paths = Vec::new();
             for e in &mut b.edits {
-                edit_paths(e, &mut |p| paths.push(p.clone()));
+                edit_files_mut(e, &mut |p| paths.push(p.clone()));
             }
             let unknown: Vec<PathBuf> = paths.into_iter().filter(|p| !c.host_of.contains_key(p)).collect();
             if !unknown.is_empty() {
@@ -470,7 +471,7 @@ impl State {
             }
             let mut edits = b.edits.clone();
             for e in &mut edits {
-                edit_paths(e, &mut |p| {
+                edit_files_mut(e, &mut |p| {
                     if let Some(h) = c.host_of.get(p) {
                         *p = h.clone();
                     }
@@ -689,9 +690,9 @@ impl State {
         c.me = me;
         c.people = people;
         let mut found = Vec::new();
-        project_paths(&mut project, &mut |p| found.push(p.clone()));
+        files_mut(&mut project, &mut |p| found.push(p.clone()));
         let map: HashMap<PathBuf, PathBuf> = found.into_iter().map(|p| (p.clone(), c.local_path(&p))).collect();
-        project_paths(&mut project, &mut |p| {
+        files_mut(&mut project, &mut |p| {
             if let Some(l) = map.get(p) {
                 *p = l.clone();
             }
@@ -719,7 +720,7 @@ impl State {
             Role::Host { guests, .. } => {
                 let Some(g) = guests.iter().find(|g| g.peer == from) else { return false };
                 for e in &mut edits {
-                    edit_paths(e, &mut |p| {
+                    edit_files_mut(e, &mut |p| {
                         if let Some(h) = g.uploads.get(&*p.to_string_lossy()) {
                             *p = h.clone();
                         }

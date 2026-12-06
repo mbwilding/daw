@@ -433,7 +433,7 @@ mod tests {
         assert!(daw_engine::models::load(&key).is_some());
         let mut slot = s.chain(id)[0].clone();
         let mut seen = 0;
-        daw_core::sync::slot_paths(&mut slot, &mut |_| seen += 1);
+        daw_core::paths::slot_files_mut(&mut slot, &mut |_| seen += 1);
         assert_eq!(seen, 0, "every copy of the app has it");
     }
 }

@@ -1,5 +1,6 @@
+use crate::paths;
 use crate::project::Project;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum FileError {
@@ -13,32 +14,85 @@ pub enum FileError {
 
 pub const EXTENSION: &str = "daw";
 
-/// The project as YAML.
+/// Files a project named that weren't where it said, as where it said and where they are.
+pub type Found = Vec<(PathBuf, PathBuf)>;
+
+/// The project as YAML, its paths as they are.
 pub fn to_string(project: &Project) -> Result<String, FileError> {
     crate::yaml::to_string(project).map_err(FileError::Encode)
+}
+
+/// The project as its file at `path` holds it: media in the file's folder, or a folder inside
+/// it, is named from there with forward slashes, so the folder can move, or open on another
+/// system, and still find it. Media elsewhere keeps its absolute path, as REAPER does.
+pub fn to_string_at(project: &Project, path: &Path) -> Result<String, FileError> {
+    let dir = folder(path)?;
+    let mut named = project.clone();
+    paths::files_mut(&mut named, &mut |f| {
+        if let Some(r) = paths::relative(f, &dir) {
+            *f = PathBuf::from(r);
+        }
+    });
+    to_string(&named)
 }
 
 pub fn from_str(text: &str) -> Result<Project, FileError> {
     serde_yaml_ng::from_str(text).map_err(|e| FileError::Decode(e.to_string()))
 }
 
-pub fn save(project: &Project, path: &Path) -> Result<(), FileError> {
-    let text = to_string(project)?;
+/// The folder a project file at `path` is in, absolute.
+pub fn folder(path: &Path) -> std::io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    Ok(path.parent().map(Path::to_path_buf).unwrap_or(path))
+}
+
+fn write(text: &str, path: &Path) -> Result<(), FileError> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
+/// Save the project as its own file, its media named from the file's folder.
+pub fn save(project: &Project, path: &Path) -> Result<(), FileError> {
+    write(&to_string_at(project, path)?, path)
+}
+
+/// Save a copy kept away from the project's folder, such as an autosave: every path stays
+/// absolute so it finds the media wherever it's kept, as REAPER's saved copies do.
+pub fn save_copy(project: &Project, path: &Path) -> Result<(), FileError> {
+    write(&to_string(project)?, path)
+}
+
 pub fn load(path: &Path) -> Result<Project, FileError> {
+    read(path).map(|(p, _)| p)
+}
+
+/// Read the project at `path`. Paths named from its folder become absolute again, so the
+/// project in memory holds only absolute paths, and a file that isn't where it says is looked
+/// for by name in the folder and those inside it, the project then pointing at what's found.
+pub fn read(path: &Path) -> Result<(Project, Found), FileError> {
+    read_in(path, &folder(path)?)
+}
+
+/// Read the project at `path` as though it were kept in `dir`: for a copy kept elsewhere,
+/// such as an autosave, whose missing media is looked for in the project's own folder.
+pub fn read_in(path: &Path, dir: &Path) -> Result<(Project, Found), FileError> {
     let mut p = from_str(&std::fs::read_to_string(path)?)?;
     p.assign_item_ids();
-    Ok(p)
+    paths::files_mut(&mut p, &mut |f| *f = paths::absolute(f, dir));
+    let found = paths::relink(&mut p, &paths::Finder::new(dir));
+    Ok((p, found))
 }
 
 /// A project file of ours, or a REAPER project read into one.
 pub fn open(path: &Path) -> Result<Project, FileError> {
-    if crate::rpp::is_rpp(path) { crate::rpp::load(path) } else { load(path) }
+    open_found(path).map(|(p, _)| p)
+}
+
+/// [`open`], with the files of ours that were found by name. REAPER's are found as it's read.
+pub fn open_found(path: &Path) -> Result<(Project, Found), FileError> {
+    if crate::rpp::is_rpp(path) { crate::rpp::load(path).map(|p| (p, Found::new())) } else { read(path) }
 }
 
 /// Whether `path` is a project this app opens: its own, or REAPER's.
@@ -75,5 +129,144 @@ mod tests {
     #[test]
     fn bad_files_report_an_error() {
         assert!(matches!(from_str("not a project"), Err(FileError::Decode(_))));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("daw-file-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn media(p: &Project) -> Vec<PathBuf> {
+        p.media().map(Path::to_path_buf).collect()
+    }
+
+    /// The paths as the file at `path` names them.
+    fn named(path: &Path) -> Vec<PathBuf> {
+        media(&from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+    }
+
+    /// A file on another drive, or volume, that isn't there.
+    fn other_drive() -> PathBuf {
+        if cfg!(windows) { PathBuf::from("Q:\\Samples\\snare.wav") } else { PathBuf::from("/Volumes/Other/Samples/snare.wav") }
+    }
+
+    /// A project in `root/Song` playing a file in its folder, one in a folder inside it, one in
+    /// the folder above and one on another drive.
+    fn song(root: &Path) -> (PathBuf, Project) {
+        let dir = root.join("Song");
+        std::fs::create_dir_all(dir.join("Audio").join("Takes")).unwrap();
+        std::fs::write(dir.join("kick.wav"), b"k").unwrap();
+        std::fs::write(dir.join("Audio").join("Takes").join("gtr.wav"), b"g").unwrap();
+        std::fs::write(root.join("loop.wav"), b"l").unwrap();
+        let mut p = Project::default();
+        let mut t = p.new_track();
+        for (k, f) in [dir.join("kick.wav"), dir.join("Audio").join("Takes").join("gtr.wav"), root.join("loop.wav"), other_drive()].into_iter().enumerate() {
+            t.items.push(crate::project::Item::audio(f, k as f64, 1.0));
+        }
+        p.tracks.push(t);
+        (dir.join("Song.daw"), p)
+    }
+
+    #[test]
+    fn media_in_the_folder_is_saved_from_it_and_the_rest_stays_absolute() {
+        let root = scratch("save");
+        let (file, p) = song(&root);
+        save(&p, &file).unwrap();
+        assert_eq!(named(&file), [PathBuf::from("kick.wav"), PathBuf::from("Audio/Takes/gtr.wav"), root.join("loop.wav"), other_drive()]);
+        let (back, found) = read(&file).unwrap();
+        assert_eq!(media(&back), media(&p), "absolute again in memory");
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn every_path_a_project_holds_is_saved_from_its_folder_and_read_back() {
+        let dir = scratch("every");
+        let (p, n) = crate::paths::tests::every_path(&dir);
+        let file = dir.join("Every.daw");
+        save(&p, &file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains(&*dir.to_string_lossy()), "every path is named from the folder:\n{text}");
+        let mut raw = from_str(&text).unwrap();
+        let mut relative = 0;
+        crate::paths::files_mut(&mut raw, &mut |f| relative += usize::from(f.is_relative()));
+        assert_eq!(relative, n);
+        let mut want = p;
+        want.assign_item_ids();
+        assert_eq!(load(&file).unwrap(), want);
+    }
+
+    #[test]
+    fn moving_the_project_folder_keeps_every_link_inside_it() {
+        let root = scratch("move");
+        let (file, p) = song(&root);
+        save(&p, &file).unwrap();
+        let moved = root.join("Moved");
+        std::fs::rename(root.join("Song"), &moved).unwrap();
+        let (back, found) = read(&moved.join("Song.daw")).unwrap();
+        assert_eq!(media(&back), [moved.join("kick.wav"), moved.join("Audio").join("Takes").join("gtr.wav"), root.join("loop.wav"), other_drive()]);
+        assert!(back.media().take(3).all(Path::exists));
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn saving_somewhere_new_names_media_from_there() {
+        let root = scratch("save-as");
+        let (_, p) = song(&root);
+        let above = root.join("Mix.daw");
+        save(&p, &above).unwrap();
+        assert_eq!(named(&above), [PathBuf::from("Song/kick.wav"), PathBuf::from("Song/Audio/Takes/gtr.wav"), PathBuf::from("loop.wav"), other_drive()]);
+        let inside = root.join("Song").join("Audio").join("Takes").join("Take.daw");
+        save(&p, &inside).unwrap();
+        assert_eq!(named(&inside), [root.join("Song").join("kick.wav"), PathBuf::from("gtr.wav"), root.join("loop.wav"), other_drive()], "files above the new folder stay absolute");
+        let away = root.join("Elsewhere").join("Away.daw");
+        std::fs::create_dir_all(away.parent().unwrap()).unwrap();
+        save(&p, &away).unwrap();
+        assert_eq!(named(&away), media(&p));
+        for f in [above, inside, away] {
+            assert_eq!(media(&load(&f).unwrap()), media(&p), "{}", f.display());
+        }
+    }
+
+    #[test]
+    fn a_file_that_moved_is_found_by_name_and_saved_where_it_was_found() {
+        let root = scratch("found");
+        let (file, p) = song(&root);
+        save(&p, &file).unwrap();
+        let dir = root.join("Song");
+        std::fs::create_dir_all(dir.join("Old")).unwrap();
+        std::fs::rename(dir.join("Audio").join("Takes").join("gtr.wav"), dir.join("Old").join("gtr.wav")).unwrap();
+        let (back, found) = read(&file).unwrap();
+        assert_eq!(found, [(dir.join("Audio").join("Takes").join("gtr.wav"), dir.join("Old").join("gtr.wav"))]);
+        assert_eq!(media(&back)[1], dir.join("Old").join("gtr.wav"));
+        assert_eq!(media(&back)[3], other_drive(), "nothing of that name, so it stays missing");
+        save(&back, &file).unwrap();
+        assert_eq!(named(&file)[1], PathBuf::from("Old/gtr.wav"));
+    }
+
+    #[test]
+    fn either_separator_reads_on_every_system() {
+        let root = scratch("separators");
+        let (file, p) = song(&root);
+        let text = to_string_at(&p, &file).unwrap();
+        assert!(text.contains("path: Audio/Takes/gtr.wav"), "forward slashes, so Windows, macOS and Linux all read it:\n{text}");
+        std::fs::write(&file, text.replace("path: Audio/Takes/gtr.wav", "path: Audio\\Takes\\gtr.wav")).unwrap();
+        assert_eq!(media(&load(&file).unwrap()), media(&p));
+    }
+
+    #[test]
+    fn a_copy_kept_elsewhere_keeps_absolute_paths_and_looks_in_the_project_folder() {
+        let root = scratch("copy");
+        let (_, p) = song(&root);
+        let copy = root.join("autosave").join("autosave.daw");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        save_copy(&p, &copy).unwrap();
+        assert_eq!(named(&copy), media(&p));
+        let dir = root.join("Song");
+        std::fs::rename(dir.join("kick.wav"), dir.join("Audio").join("kick.wav")).unwrap();
+        let (back, found) = read_in(&copy, &dir).unwrap();
+        assert_eq!(media(&back)[0], dir.join("Audio").join("kick.wav"));
+        assert_eq!(found.len(), 1);
     }
 }

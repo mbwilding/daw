@@ -409,67 +409,6 @@ fn reorder<'x, T, K: Eq + Hash>(a: &'x [T], b: &'x [T], id: impl Fn(&T) -> K, sa
     }
 }
 
-/// Every media file an item plays, to rewrite where it is.
-pub fn item_paths(i: &mut Item, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
-    for take in &mut i.takes {
-        match &mut take.source {
-            crate::project::Source::Audio { path, .. } | crate::project::Source::Image { path } => f(path),
-            crate::project::Source::Click(c) => c.samples_mut().for_each(&mut *f),
-            crate::project::Source::Midi { .. } => {}
-        }
-    }
-}
-
-pub fn slot_paths(s: &mut FxSlot, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
-    if let Some(p) = s.impulse.as_mut().filter(|p| !crate::builtin::is_builtin(p)) {
-        f(p);
-    }
-    if let Some(p) = s.model.as_mut().filter(|p| !crate::builtin::is_builtin(p)) {
-        f(p);
-    }
-    if let Some(i) = s.instrument.as_mut() {
-        for p in i.files_mut() {
-            f(p);
-        }
-    }
-}
-
-pub fn track_paths(t: &mut Track, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
-    for i in &mut t.items {
-        item_paths(i, f);
-    }
-    for s in &mut t.fx {
-        slot_paths(s, f);
-    }
-    if let Some(z) = t.frozen.as_mut() {
-        f(&mut z.path);
-    }
-}
-
-/// Every media file the project uses.
-pub fn project_paths(p: &mut Project, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
-    for t in &mut p.tracks {
-        track_paths(t, f);
-    }
-    for s in &mut p.master.fx {
-        slot_paths(s, f);
-    }
-}
-
-/// Every media file an edit names.
-pub fn edit_paths(e: &mut Edit, f: &mut dyn FnMut(&mut std::path::PathBuf)) {
-    match e {
-        Edit::InsertTrack { track, .. } => track_paths(track, f),
-        Edit::SetItems { items, .. } => items.iter_mut().for_each(|i| item_paths(i, f)),
-        Edit::InsertItem { item, .. } | Edit::SetItem { item, .. } | Edit::PutItem { item, .. } => item_paths(item, f),
-        Edit::SetFx { fx, .. } => fx.iter_mut().for_each(|s| slot_paths(s, f)),
-        Edit::PutSlot { slot, .. } => slot_paths(slot, f),
-        Edit::Freeze { frozen: Some(z), .. } => f(&mut z.path),
-        Edit::Batch(steps) => steps.iter_mut().for_each(|s| edit_paths(s, f)),
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

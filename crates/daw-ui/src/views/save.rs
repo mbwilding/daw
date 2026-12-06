@@ -140,3 +140,37 @@ pub fn view(s: &State, d: &SaveDialog) -> El {
         ]));
     kit::scrim("save-scrim", card, close)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_project_folder_moves_with_its_media_and_finds_what_moved_inside_it() {
+        let root = std::env::temp_dir().join(format!("daw-save-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("kick.wav"), b"k").unwrap();
+        let mut s = State::new();
+        s.add_track();
+        s.project.tracks[0].items.push(daw_core::Item::audio(root.join("kick.wav"), 0.0, 1.0));
+        let saved = s.save_project_as(&root, "Night", true, MediaMode::Copy).unwrap();
+        let dir = root.join("Night");
+        assert_eq!(saved, dir.join("Night.daw"));
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains("path: Audio/kick.wav"), "copied in and named from the project's folder:\n{text}");
+
+        let moved = root.join("Moved");
+        std::fs::rename(&dir, &moved).unwrap();
+        std::fs::create_dir_all(moved.join("Drums")).unwrap();
+        std::fs::rename(moved.join("Audio").join("kick.wav"), moved.join("Drums").join("kick.wav")).unwrap();
+        let mut s = State::new();
+        s.try_open(&moved.join("Night.daw")).unwrap();
+        assert_eq!(s.project.media().collect::<Vec<_>>(), [moved.join("Drums").join("kick.wav").as_path()]);
+        assert!(s.notice.as_deref().is_some_and(|n| n.contains("found 1 moved file")), "{:?}", s.notice);
+        assert!(s.history.dirty(), "saving keeps where it was found");
+        s.try_save(&moved.join("Night.daw")).unwrap();
+        assert!(std::fs::read_to_string(moved.join("Night.daw")).unwrap().contains("path: Drums/kick.wav"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
