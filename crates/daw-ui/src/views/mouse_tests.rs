@@ -114,6 +114,24 @@ fn fade_handles_drag_unsnapped_ctrl_click_the_shape_and_alt_click_remove() {
 }
 
 #[test]
+fn a_fade_takes_the_mouse_along_its_curve_as_well_as_at_its_handle() {
+    let (mut rt, id, _) = setup();
+    let mut clock = 1.0;
+    let a = ItemRef { track: id, index: 0 };
+    rt.update(|s, _| {
+        let items = vec![Item { fade_in: 1.2, ..s.item(a).unwrap().clone() }, Item::audio("b.wav", 6.0, 1.0)];
+        s.edit("Fade", Edit::SetItems { track: id, items });
+    });
+    settle(&mut rt, &mut clock);
+    let curve: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| k.starts_with("fade-in-curve-")).collect();
+    assert!(curve.len() >= 3, "a long fade can be taken along its curve: {curve:?}");
+    let by = second(&rt, id) * 0.3;
+    drag_with(&mut rt, curve[curve.len() / 2].as_str(), (by, 0.0), none(), &mut clock);
+    let f = rt.state.item(a).unwrap().fade_in;
+    assert!(f > 1.4 && f < 1.6, "dragging the curve moves the fade: {f}");
+}
+
+#[test]
 fn empty_space_clicks_keep_the_time_selection_shift_moves_it_and_ctrl_draws_copies() {
     let (mut rt, id, below) = setup();
     let mut clock = 1.0;

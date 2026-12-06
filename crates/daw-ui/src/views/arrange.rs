@@ -1243,6 +1243,7 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .opacity(if leaving { 0.3 } else if moved.is_some() { 0.85 } else { 1.0 })
         .cursor(if dragging.is_some_and(|d| d.mode == DragMode::Move) { Cursor::Grabbing } else { Cursor::Default })
         .role("button")
+        .hover_group_pointer()
         .label(format!("{name}: drag to move, right click for options"))
         .child(
             row()
@@ -1267,8 +1268,8 @@ fn item_el(s: &State, t: &Track, index: usize, info: &RowInfo, rows: &Rc<[TrackI
         .child(fades(item, if dragging.is_some() { (item.fade_in, item.fade_out) } else { fades_now }, w, h, color))
         .child(edge(r, DragMode::TrimStart, 0.0, h, rows))
         .child(edge(r, DragMode::TrimEnd, (w - EDGE).max(0.0), h, rows))
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, len_w(s, item.fade_in), w, rows)))
-        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, w - len_w(s, item.fade_out), w, rows)))
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeIn, item.fade_in_shape, len_w(s, item.fade_in), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeIn), rows)).into_iter().flatten())
+        .children((w >= 30.0).then(|| fade_handle(r, DragMode::FadeOut, item.fade_out_shape, w - len_w(s, item.fade_out), w, h, dragging.is_some_and(|d| d.mode == DragMode::FadeOut), rows)).into_iter().flatten())
         .on_drag(drag_handler(r, DragMode::Move, rows.clone()))
         .on_double_press_tx(move |s: &mut State, tx: &mut Tx| match mouse::act_for(&s.settings, "item-double", tx.mods()) {
             Act::Open => {
@@ -1445,51 +1446,73 @@ const EDGE: f32 = 6.0;
 /// Height of an item's name bar, above its waveform.
 const BAR_H: f32 = 18.0;
 
-/// Shading over the faded parts of an item's waveform, following each fade's shape.
+/// Points along a fade's curve over an item `h` tall, from its silent end at the item's edge
+/// `from` to full level `len` points in, `dir` the way in.
+fn fade_curve(shape: daw_core::FadeShape, from: f32, dir: f32, len: f32, h: f32, steps: usize) -> impl Iterator<Item = [f32; 2]> {
+    (0..=steps).map(move |k| {
+        let t = k as f32 / steps as f32;
+        [from + dir * len * t, h * (1.0 - shape.gain(t))]
+    })
+}
+
+/// Shading over the faded parts of an item, top to bottom as REAPER draws it, following each
+/// fade's shape.
 fn fades(item: &Item, (fade_in, fade_out): (f64, f64), w: f32, h: f32, color: Color) -> El {
     let shade = INK().alpha(0.45);
     let line = color.mix(fg(1.0), 0.6);
     let span = |secs: f64| (secs / item.length.max(1e-9)) as f32 * w;
     let (fi, fo) = (span(fade_in), span(fade_out));
-    let body = (h - BAR_H).max(1.0);
     let mut shape = Shape::new();
-    let steps = 32;
-    let y = |k: usize, s: daw_core::FadeShape| BAR_H + body * (1.0 - s.gain(k as f32 / steps as f32));
     for (len, from, dir, s) in [(fi, 0.0, 1.0, item.fade_in_shape), (fo, w, -1.0, item.fade_out_shape)] {
         if len <= 1.0 {
             continue;
         }
-        let edge: Vec<[f32; 2]> = (0..=steps).map(|k| [from + dir * len * k as f32 / steps as f32, y(k, s)]).collect();
+        let edge: Vec<[f32; 2]> = fade_curve(s, from, dir, len, h, 32).collect();
         let mut area = edge.clone();
-        area.push([from, BAR_H]);
+        area.push([from, 0.0]);
         shape = shape.fill_path(&Path::new().polygon(area).close(), shade).stroke(edge, 1.5, line);
     }
     canvas(shape.view_box(w.max(1.0), h)).absolute(0.0, 0.0).size(w.max(1.0), h)
 }
 
-/// The dot on the line under an item's name where a fade meets full level: drag it to change
-/// the fade, right click it for the fade's shape. It keeps clear of the rounded corners.
-fn fade_handle(r: ItemRef, mode: DragMode, at: f32, w: f32, rows: &Rc<[TrackId]>) -> El {
-    const D: f32 = 9.0;
+/// Where a fade takes the mouse, as REAPER's hit zones do: the handle at the item's top where
+/// the fade meets full level (its top corner when there's no fade), shown while the item is
+/// hovered or the fade is dragged, and the fade's curve itself. Drag either to change the fade,
+/// right click for its shape.
+fn fade_handle(r: ItemRef, mode: DragMode, shape: daw_core::FadeShape, at: f32, w: f32, h: f32, shown: bool, rows: &Rc<[TrackId]>) -> Vec<El> {
+    const HIT: f32 = 12.0;
+    const DOT: f32 = 7.0;
+    const STEP: f32 = 8.0;
     let out = mode == DragMode::FadeOut;
-    let x = at.clamp(8.0, (w - 8.0).max(8.0)) - D / 2.0;
-    el().key(format!("fade-{}", if out { "out" } else { "in" }))
-        .absolute(x, BAR_H - D / 2.0)
-        .size(D, D)
-        .radius(D / 2.0)
-        .fill(fg(0.55))
-        .border(1.5, INK().alpha(0.5))
-        .hover_fill(fg(1.0))
-        .cursor(Cursor::ResizeEw)
+    let name = if out { "out" } else { "in" };
+    let grab = move |e: El, rows: &Rc<[TrackId]>| {
+        e.cursor(Cursor::ResizeEw)
+            .on_drag(drag_handler(r, mode, rows.clone()))
+            .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
+                if mouse::act_for(&s.settings, "fade-double", tx.mods()) == Act::FadeProps {
+                    s.open_item_props(r);
+                }
+            })
+            .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| fade_menu(s, r, out, at, tx))
+    };
+    let x = at.clamp(HIT / 2.0, (w - HIT / 2.0).max(HIT / 2.0));
+    let dot = el().absolute((HIT - DOT) / 2.0, 1.0).size(DOT, DOT).radius(2.0).fill(fg(0.9)).border(1.0, INK().alpha(0.6));
+    let dot = if shown { dot } else { dot.group_opacity(0.0, 1.0) };
+    let handle = el()
+        .key(format!("fade-{name}"))
+        .absolute(x - HIT / 2.0, 0.0)
+        .size(HIT, HIT)
         .role("slider")
         .label(if out { "Fade out: drag to change, right click for its shape" } else { "Fade in: drag to change, right click for its shape" })
-        .on_drag(drag_handler(r, mode, rows.clone()))
-        .on_double_press_tx(move |s: &mut State, tx: &mut Tx| {
-            if mouse::act_for(&s.settings, "fade-double", tx.mods()) == Act::FadeProps {
-                s.open_item_props(r);
-            }
-        })
-        .on_secondary_press(move |s: &mut State, at, tx: &mut Tx| fade_menu(s, r, out, at, tx))
+        .child(dot);
+    let len = if out { w - at } else { at };
+    let (from, dir) = if out { (w, -1.0) } else { (0.0, 1.0) };
+    let steps = (len / STEP).floor().clamp(0.0, 48.0) as usize;
+    let curve = fade_curve(shape, from, dir, len, h, steps.max(1))
+        .enumerate()
+        .filter(|(_, [px, py])| steps > 1 && (px - from).abs() > EDGE + 2.0 && ((px - at).abs() > HIT / 2.0 || *py > HIT))
+        .map(|(k, [px, py])| grab(el().key(format!("fade-{name}-curve-{k}")).absolute(px - STEP / 2.0, (py - STEP / 2.0).max(0.0)).size(STEP, STEP), rows));
+    curve.chain(std::iter::once(grab(handle, rows))).collect()
 }
 
 fn fade_menu(s: &mut State, r: ItemRef, out: bool, at: rune_ui::PointerPress, tx: &mut Tx) {
