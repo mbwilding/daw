@@ -185,6 +185,35 @@ impl Plugin {
         }
     }
 
+    /// What the audio thread needs to move parameter `id` itself: its place in the list, its
+    /// range and steps, and how its value becomes what the audio half takes.
+    pub fn audio_target(&mut self, id: u32) -> Option<(usize, ParamInfo, crate::AudioValue)> {
+        let index = *self.by_id.get(&id)?;
+        let p = self.params[index].clone();
+        Some((index, p, self.driver.audio_value(id)))
+    }
+
+    /// Show a value the audio thread gave parameter `id` itself, as automation and modulation
+    /// move it, without passing it on or marking the plugin changed.
+    pub fn show_id(&mut self, id: u32, value: f64) -> bool {
+        let Some(&index) = self.by_id.get(&id) else { return false };
+        let p = &self.params[index];
+        let v = value.clamp(p.min.min(p.max), p.max.max(p.min));
+        if (self.values[index] - v).abs() > 1e-9 {
+            self.values[index] = v;
+            self.driver.show_value(id, v);
+        }
+        true
+    }
+
+    /// [`Plugin::show_id`] by its place in the list, at `t` of its range.
+    pub fn show_normalised(&mut self, index: usize, t: f64) {
+        if let Some(p) = self.params.get(index) {
+            let (id, v) = (p.id, p.denormalise(t));
+            self.show_id(id, v);
+        }
+    }
+
     /// A parameter's value from 0 to 1 across its range, by its place in the list.
     pub fn normalised(&self, index: usize) -> Option<f64> {
         Some(self.params.get(index)?.normalise(*self.values.get(index)?))

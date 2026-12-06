@@ -466,6 +466,9 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
             spans[j].up(buf, own);
         }
         if !runs {
+            if let crate::graph::Stage::Plugin { auto: Some(a), .. } = stage {
+                a.forget();
+            }
             break 'stage;
         }
         let began = Instant::now();
@@ -474,6 +477,10 @@ fn run_chain((chain, wet, overs): (&mut [(usize, crate::graph::Stage)], &[f32], 
         let share = wet.get(i).copied().unwrap_or(1.0);
         let over = over.as_deref_mut();
         let factor = over.as_ref().map_or(1, |o| o.factor());
+        if let crate::graph::Stage::Plugin { run: Some(p), auto: Some(a), .. } = stage {
+            let at = crate::plugin_auto::At { secs: transport.seconds, qn: ctx.beats, frames, lead: over.as_ref().map_or(0.0, |o| o.lead()) };
+            a.run(p, at, factor, |pair| crate::plugin_auto::pair_db(buf, own, pair));
+        }
         let mut dry = dry.as_deref_mut().filter(|_| share < 1.0);
         match (span, over) {
             (Some(j), Some(o)) => {

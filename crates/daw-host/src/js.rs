@@ -161,6 +161,10 @@ impl crate::Driver for Driver {
         self.index(id).map(|i| self.values[i])
     }
 
+    fn show_value(&mut self, id: u32, value: f64) {
+        let _ = self.set_value(id, value, true);
+    }
+
     fn set_value(&mut self, id: u32, value: f64, _active: bool) -> Option<f64> {
         let i = self.index(id)?;
         let before = self.values[i];
@@ -424,6 +428,9 @@ impl Audio for JsAudio {
         }
         while let Some((id, v)) = self.queue.next() {
             self.inst.set_slider(id, v);
+        }
+        for p in io.params {
+            self.inst.set_slider(p.id, p.value);
         }
         while let Ok((id, data)) = self.files.pop() {
             self.inst.set_slider_file(id, data);

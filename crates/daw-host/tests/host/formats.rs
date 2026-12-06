@@ -525,3 +525,56 @@ fn a_clap_editor_embeds_in_the_app_window_and_pops_out() {
     drop(plugin);
     unsafe { DestroyWindow(app) };
 }
+
+/// A change the audio thread works out lands on its own frame: the gain drops from 0 to -60 dB
+/// at frame 100 of a block, in the value the format's audio half takes, and the host's side
+/// of handing it over doesn't allocate.
+fn timed(format: Format, apart: bool) {
+    let path = installed(format, if apart { "-timed-apart" } else { "-timed" });
+    let info = daw_host::describe(format, &path).unwrap().remove(0);
+    let mut plugin = open(&info, apart);
+    let (index, gain, to_audio) = plugin.audio_target(0).expect("the gain");
+    assert_eq!(index, 0);
+    assert_eq!(matches!(to_audio, daw_host::AudioValue::Normalised { .. }), format == Format::Vst3, "only VST3 takes values from 0 to 1 from the host");
+    let mut p = start(&mut plugin, 48_000.0, 512);
+    plugin.set(0, if format == Format::Vst2 { 60.0 / 72.0 } else { 0.0 });
+    plugin.settle();
+    run(&mut p, 1.0);
+    let mut buf = vec![1.0f32; 256 * 2];
+    guarded(|| {
+        assert!(p.schedule(daw_host::ParamPoint { frame: 100, id: 0, value: to_audio.of(gain.min) }));
+        p.process(&mut buf, &[]);
+    });
+    assert!((buf[99 * 2] - 1.0).abs() < 1e-3, "{format:?}: still 0 dB before: {}", buf[99 * 2]);
+    assert!((buf[100 * 2] - 0.001).abs() < 1e-4, "{format:?}: -60 dB from frame 100: {}", buf[100 * 2]);
+    assert!((buf[255 * 2 + 1] - 0.001).abs() < 1e-4);
+    assert!((run(&mut p, 1.0) - 0.001).abs() < 1e-4, "{format:?}: and it stays there");
+}
+
+#[test]
+fn clap_parameter_changes_land_on_their_frame() {
+    timed(Format::Clap, false);
+}
+
+#[test]
+fn clap_parameter_changes_land_on_their_frame_in_its_own_process() {
+    timed(Format::Clap, true);
+}
+
+#[cfg(feature = "vst3")]
+#[test]
+fn vst3_parameter_changes_land_on_their_frame() {
+    timed(Format::Vst3, false);
+}
+
+#[cfg(feature = "vst3")]
+#[test]
+fn vst3_parameter_changes_land_on_their_frame_in_its_own_process() {
+    timed(Format::Vst3, true);
+}
+
+#[cfg(feature = "vst2")]
+#[test]
+fn vst2_parameter_changes_split_the_block_where_they_fall() {
+    timed(Format::Vst2, false);
+}

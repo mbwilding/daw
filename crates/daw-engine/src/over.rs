@@ -81,6 +81,12 @@ impl Over {
         self.factor
     }
 
+    /// How late the effect hears its sound, in frames at the rate it comes in at: the way up,
+    /// half of going up and back down.
+    pub fn lead(&self) -> f64 {
+        self.pairs.first().map_or(0, Oversampler::latency) as f64 / 2.0
+    }
+
     /// The whole delay in frames at the rate its sound comes in at (the project's, or its
     /// span's): going up and back down, and the effect's own `raw` frames at its rate.
     pub fn latency(&self, raw: usize) -> usize {

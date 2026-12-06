@@ -181,6 +181,10 @@ mod op {
     pub const SETTLE: u8 = 15;
     pub const DEACTIVATE: u8 = 16;
     pub const NOTE_NAMES: u8 = 17;
+    /// How a parameter's value becomes what the audio half takes.
+    pub const AUDIO_VALUE: u8 = 18;
+    /// Show a value the audio half was given, with no reply.
+    pub const SHOW: u8 = 19;
 }
 
 // Shared memory and the wake signal.
@@ -196,7 +200,9 @@ struct Ev {
 #[derive(Clone, Copy)]
 struct Pv {
     id: u32,
-    _pad: u32,
+    /// The frame it changes at, for a change worked out on the audio thread; main thread
+    /// changes come first, at the start.
+    frame: u32,
     v: f64,
 }
 
@@ -210,6 +216,8 @@ struct Header {
     keyed: u32,
     events: u32,
     params_in: u32,
+    /// How many of `param_in` come from the main thread, before the timed ones.
+    params_queued: u32,
     params_out: u32,
     event: [Ev; MAX_EVENTS],
     param_in: [Pv; MAX_PARAMS],
@@ -581,6 +589,24 @@ impl Driver for Remote {
         Some(self.call(W::new(op::SET_VALUE).u32(id).f64(value).bool(active)).ok().and_then(|b| R(&b).f64().ok()).unwrap_or(value))
     }
 
+    fn audio_value(&mut self, id: u32) -> crate::AudioValue {
+        let read = |b: Vec<u8>| -> Result<crate::AudioValue> {
+            let mut r = R(&b);
+            if !r.bool()? {
+                return Ok(crate::AudioValue::Plain);
+            }
+            let stepped = r.bool()?;
+            let n = r.u32()? as usize;
+            let at = (0..n.min(1024)).map(|_| r.f64()).collect::<Result<Vec<_>>>()?;
+            Ok(crate::AudioValue::Normalised { at: at.into_boxed_slice(), stepped })
+        };
+        self.call(W::new(op::AUDIO_VALUE).u32(id)).and_then(read).unwrap_or_default()
+    }
+
+    fn show_value(&mut self, id: u32, value: f64) {
+        self.tell(W::new(op::SHOW).u32(id).f64(value));
+    }
+
     fn plain(&mut self, id: u32, audio: f64) -> f64 {
         self.call(W::new(op::PLAIN).u32(id).f64(audio)).ok().and_then(|b| R(&b).f64().ok()).unwrap_or(audio)
     }
@@ -709,7 +735,7 @@ unsafe impl Send for RemoteAudio {}
 
 impl Audio for RemoteAudio {
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, key, frames } = io;
+        let Io { input, output, key, frames, params } = io;
         let dry = |output: &mut [&mut [f32]]| {
             for (o, i) in output.iter_mut().zip(input) {
                 o.copy_from_slice(i);
@@ -745,7 +771,12 @@ impl Audio for RemoteAudio {
             let mut p = 0;
             while p < MAX_PARAMS {
                 let Some((id, v)) = self.queue.next() else { break };
-                hd.param_in[p] = Pv { id, _pad: 0, v };
+                hd.param_in[p] = Pv { id, frame: 0, v };
+                p += 1;
+            }
+            hd.params_queued = p as u32;
+            for c in params.iter().take(MAX_PARAMS - p) {
+                hd.param_in[p] = Pv { id: c.id, frame: c.frame, v: c.value };
                 p += 1;
             }
             hd.params_in = p as u32;
@@ -821,6 +852,7 @@ pub fn serve() -> i32 {
     loop {
         match calls.recv_timeout(Duration::from_millis(10)) {
             Ok(call) if call.first() == Some(&op::NUDGE) => host.nudge(&call[1..]),
+            Ok(call) if call.first() == Some(&op::SHOW) => host.show(&call[1..]),
             Ok(call) => {
                 let reply = match host.handle(&call) {
                     Ok(w) => {
@@ -873,6 +905,13 @@ impl Host {
         self.driver.as_mut().ok_or_else(|| Error("no plugin is open".into()))
     }
 
+    fn show(&mut self, call: &[u8]) {
+        let mut r = R(call);
+        if let (Ok(id), Ok(v), Some(d)) = (r.u32(), r.f64(), self.driver.as_mut()) {
+            d.show_value(id, v);
+        }
+    }
+
     fn nudge(&mut self, call: &[u8]) {
         let mut r = R(call);
         let (Ok(id), Ok(v)) = (r.u32(), r.f64()) else { return };
@@ -907,6 +946,10 @@ impl Host {
                 let (id, v, active) = (r.u32()?, r.f64()?, r.bool()?);
                 w.f64(self.driver()?.set_value(id, v, active).unwrap_or(v))
             }
+            op::AUDIO_VALUE => match self.driver()?.audio_value(r.u32()?) {
+                crate::AudioValue::Plain => w.bool(false),
+                crate::AudioValue::Normalised { at, stepped } => at.iter().fold(w.bool(true).bool(stepped).u32(at.len() as u32), |w, v| w.f64(*v)),
+            },
             op::PLAIN => {
                 let (id, v) = (r.u32()?, r.f64()?);
                 w.f64(self.driver()?.plain(id, v))
@@ -987,6 +1030,7 @@ impl Host {
                 let h = s.header();
                 let mut done = 0u64;
                 let mut events: Vec<Event> = Vec::with_capacity(MAX_EVENTS);
+                let mut points: Vec<crate::ParamPoint> = Vec::with_capacity(MAX_PARAMS);
                 loop {
                     g.wait();
                     let hd = unsafe { &mut *h };
@@ -997,9 +1041,12 @@ impl Host {
                     if go == done {
                         continue;
                     }
-                    for pv in &hd.param_in[..(hd.params_in as usize).min(MAX_PARAMS)] {
+                    let (queued, all) = ((hd.params_queued as usize).min(MAX_PARAMS), (hd.params_in as usize).min(MAX_PARAMS));
+                    for pv in &hd.param_in[..queued.min(all)] {
                         main.send(pv.id, pv.v);
                     }
+                    points.clear();
+                    points.extend(hd.param_in[queued.min(all)..all].iter().map(|pv| crate::ParamPoint { frame: pv.frame, id: pv.id, value: pv.v }));
                     while let Ok((id, v)) = nudged.pop() {
                         main.send(id, v);
                     }
@@ -1009,7 +1056,7 @@ impl Host {
                     let ch = |k: usize| unsafe { std::slice::from_raw_parts_mut(s.channel(k, max), frames) };
                     let ins: [&[f32]; WIDE] = std::array::from_fn(|c| if c < width { &*ch(c) } else { &[] });
                     let mut outs: [&mut [f32]; WIDE] = std::array::from_fn(|c| if c < width { ch(out_at(wide) + c) } else { Default::default() });
-                    let io = Io { input: &ins[..width], output: &mut outs[..width], key: (hd.keyed != 0).then(|| [&*ch(key_at(wide)), &*ch(key_at(wide) + 1)]), frames };
+                    let io = Io { input: &ins[..width], output: &mut outs[..width], key: (hd.keyed != 0).then(|| [&*ch(key_at(wide)), &*ch(key_at(wide) + 1)]), frames, params: &points };
                     audio.process(io, &events);
                     for k in 0..pairs {
                         for c in 0..2 {
@@ -1020,7 +1067,7 @@ impl Host {
                     }
                     let mut n = 0;
                     for (id, v) in main.received().take(MAX_PARAMS) {
-                        hd.param_out[n] = Pv { id, _pad: 0, v };
+                        hd.param_out[n] = Pv { id, frame: 0, v };
                         n += 1;
                     }
                     hd.params_out = n as u32;

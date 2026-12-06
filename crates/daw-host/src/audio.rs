@@ -31,6 +31,65 @@ pub fn sysex_at(bytes: &[u8], at: usize) -> &[u8] {
 /// Room for one block's SysEx bytes: as far as [`Event::sysex`] can point.
 pub const SYSEX: usize = 1 << 16;
 
+/// A parameter change at a frame within the next block, in the value the plugin's audio half
+/// takes ([`AudioValue::of`] the value the project holds).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParamPoint {
+    pub frame: u32,
+    pub id: u32,
+    pub value: f64,
+}
+
+/// The most parameter changes one block carries.
+pub const MAX_POINTS: usize = 1024;
+
+/// How a parameter's value as the project holds it becomes the value its plugin's audio half
+/// takes, worked out on the main thread so the audio thread can do it without the plugin.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum AudioValue {
+    /// The same value, as CLAP, VST2, AU and JS effects take.
+    #[default]
+    Plain,
+    /// From 0 to 1 across the range, as VST3 takes: the value held at evenly spaced points from
+    /// 0 to 1, read back between them, or snapped to the nearest when the parameter has steps.
+    Normalised { at: Box<[f64]>, stepped: bool },
+}
+
+impl AudioValue {
+    /// The points a [`AudioValue::Normalised`] keeps of `plain`, the value held at a point
+    /// from 0 to 1: as few as describe it, two for a straight line.
+    pub fn normalised(steps: u32, plain: impl Fn(f64) -> f64) -> AudioValue {
+        let stepped = (1..=256).contains(&steps);
+        let n = if stepped { steps as usize + 1 } else { 129 };
+        let at: Vec<f64> = (0..n).map(|k| plain(k as f64 / (n - 1) as f64)).collect();
+        let (a, b) = (at[0], at[n - 1]);
+        let span = (b - a).abs().max(1e-12);
+        let straight = !stepped && at.iter().enumerate().all(|(k, v)| (v - (a + (b - a) * k as f64 / (n - 1) as f64)).abs() <= span * 1e-6);
+        AudioValue::Normalised { at: if straight { vec![a, b] } else { at }.into_boxed_slice(), stepped }
+    }
+
+    /// What the audio half takes for `plain`.
+    pub fn of(&self, plain: f64) -> f64 {
+        let AudioValue::Normalised { at, stepped } = self else { return plain };
+        let n = at.len();
+        if n < 2 {
+            return 0.0;
+        }
+        let rising = at[n - 1] >= at[0];
+        let k = at.partition_point(|&v| if rising { v < plain } else { v > plain });
+        let t = match k {
+            0 => 0.0,
+            k if k >= n => (n - 1) as f64,
+            k => {
+                let (lo, hi) = (at[k - 1], at[k]);
+                let f = if hi != lo { ((plain - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
+                if *stepped { (k - 1) as f64 + f.round() } else { (k - 1) as f64 + f }
+            }
+        };
+        t / (n - 1) as f64
+    }
+}
+
 /// Where the project is in time at a block's first frame, for plugins that follow it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transport {
@@ -74,6 +133,8 @@ pub(crate) struct Io<'a, 'b> {
     pub output: &'b mut [&'a mut [f32]],
     pub key: Option<[&'a [f32]; 2]>,
     pub frames: usize,
+    /// Parameter changes within the block, in frame order, after those from the main thread.
+    pub params: &'b [ParamPoint],
 }
 
 /// Put a signal in a port's channels: each channel its own, both of a pair mixed down for a
@@ -178,6 +239,9 @@ pub struct Processor {
     /// Room to leave SysEx out of the events for a plugin that doesn't take it.
     plain: Box<[Event]>,
     takes_sysex: bool,
+    /// Parameter changes for the next call, by frame, and how many.
+    points: Box<[ParamPoint]>,
+    scheduled: usize,
     stopped: bool,
     /// Held while the processor lives, so the plugin knows when it may stop and start again.
     _alive: std::sync::Arc<()>,
@@ -194,7 +258,7 @@ impl Processor {
         let midi = audio.midi_out().map(|_| (events(), 0));
         let takes_sysex = audio.sysex_in(&[]);
         let sysex = midi.as_ref().map(|_| (vec![0; SYSEX].into_boxed_slice(), 0));
-        Processor { audio, input: (0..width).map(|_| buf()).collect(), output: (0..width).map(|_| buf()).collect(), key: [buf(), buf()], keyed, extra, midi, sysex, plain: events(), takes_sysex, stopped: false, _alive: alive }
+        Processor { audio, input: (0..width).map(|_| buf()).collect(), output: (0..width).map(|_| buf()).collect(), key: [buf(), buf()], keyed, extra, midi, sysex, plain: events(), takes_sysex, points: vec![ParamPoint { frame: 0, id: 0, value: 0.0 }; MAX_POINTS].into_boxed_slice(), scheduled: 0, stopped: false, _alive: alive }
     }
 
     /// How many of the track's channels the plugin takes: 2 for stereo, more for a main bus
@@ -212,6 +276,22 @@ impl Processor {
     /// first `max_frames` of the last call.
     pub fn extra(&self, pair: usize) -> Option<&[f32]> {
         self.extra.get(pair).map(|b| &b[..])
+    }
+
+    /// Change a parameter at a frame of the next call, at the rate the plugin runs. Returns
+    /// false when the call has as many changes as it can take.
+    pub fn schedule(&mut self, point: ParamPoint) -> bool {
+        if self.scheduled >= self.points.len() {
+            return false;
+        }
+        let mut k = self.scheduled;
+        while k > 0 && self.points[k - 1].frame > point.frame {
+            self.points[k] = self.points[k - 1];
+            k -= 1;
+        }
+        self.points[k] = point;
+        self.scheduled += 1;
+        true
     }
 
     /// Whether the plugin takes a sidechain key.
@@ -241,6 +321,7 @@ impl Processor {
     /// take SysEx hears the rest.
     pub fn process_with_sysex<P: AsMut<[f32]> + AsRef<[f32]>>(&mut self, buf: &mut [f32], pairs: &mut [P], events: &[Event], sysex: &[u8], key: Key) {
         crate::threads::mark_audio();
+        let points = std::mem::replace(&mut self.scheduled, 0);
         if self.stopped {
             return;
         }
@@ -270,8 +351,15 @@ impl Processor {
         if let Some((_, len)) = &mut self.sysex {
             *len = 0;
         }
+        let mut next_point = 0;
         for (n, chunk) in buf.chunks_mut(max * 2).enumerate() {
             let frames = chunk.len() / 2;
+            let start = (n * max) as u32;
+            let first_point = next_point;
+            while next_point < points && self.points[next_point].frame < start + frames as u32 {
+                self.points[next_point].frame -= start;
+                next_point += 1;
+            }
             let at = n * max * 2..n * max * 2 + frames * 2;
             for c in 0..width {
                 let src: &[f32] = if c < 2 { chunk } else { &pairs[c / 2 - 1].as_ref()[at.clone()] };
@@ -295,7 +383,7 @@ impl Processor {
             let ins: [&[f32]; MAX_WIDTH] = std::array::from_fn(|c| self.input.get(c).map_or(&[][..], |b| &b[..frames]));
             let mut outs = self.output.iter_mut();
             let mut outs: [&mut [f32]; MAX_WIDTH] = std::array::from_fn(|_| outs.next().map_or(Default::default(), |b| &mut b[..frames]));
-            let io = Io { input: &ins[..all], output: &mut outs[..all], key: key.map(|_| [&self.key[0][..frames], &self.key[1][..frames]]), frames };
+            let io = Io { input: &ins[..all], output: &mut outs[..all], key: key.map(|_| [&self.key[0][..frames], &self.key[1][..frames]]), frames, params: &self.points[first_point..next_point] };
             self.audio.process(io, events);
             events = &[];
             if let (Some((kept, len)), Some(out)) = (&mut self.midi, self.audio.midi_out()) {

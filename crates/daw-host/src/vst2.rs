@@ -390,6 +390,9 @@ struct Vst2Audio {
     outs: Vec<Box<[f32]>>,
     in_ptrs: Vec<*const f32>,
     out_ptrs: Vec<*mut f32>,
+    /// The pointers moved along to a part of the block, when parameter changes split it.
+    part_in: Vec<*const f32>,
+    part_out: Vec<*mut f32>,
     midi: Box<[v::MidiEvent]>,
     list: Box<EventList>,
     /// How many of the track's channels the plugin's first outputs take.
@@ -411,7 +414,8 @@ impl Vst2Audio {
         for (slot, e) in list.events.iter_mut().zip(midi.iter_mut()) {
             *slot = e;
         }
-        Vst2Audio { inst, queue, started: false, ins, outs, in_ptrs, out_ptrs, midi, list, width }
+        let (part_in, part_out) = (vec![std::ptr::null(); ins.len()], vec![std::ptr::null_mut(); outs.len()]);
+        Vst2Audio { inst, queue, started: false, ins, outs, in_ptrs, out_ptrs, part_in, part_out, midi, list, width }
     }
 }
 
@@ -433,8 +437,10 @@ impl Audio for Vst2Audio {
         self.outs.get(self.width + pair * 2 + ch).map(|b| &b[..])
     }
 
+    /// Parameter changes split the block where they fall, as VST2 has no way to time them: each
+    /// part runs with the changes at its start set first and its own MIDI.
     fn process(&mut self, io: Io, events: &[Event]) {
-        let Io { input, output, key, frames } = io;
+        let Io { input, output, key, frames, params } = io;
         let e = self.inst.e();
         if self.keyed() {
             crate::audio::fill(&mut self.ins[2..4], key.as_ref().map(|k| &k[..]), frames);
@@ -446,23 +452,42 @@ impl Audio for Vst2Audio {
         while let Some((id, value)) = self.queue.next() {
             unsafe { (e.set_parameter)(self.inst.effect, id as i32, value as f32) };
         }
-        let n = events.len().min(MAX_EVENTS);
-        if n > 0 {
-            for (m, ev) in self.midi.iter_mut().zip(events) {
-                m.delta_frames = ev.frame as i32;
-                m.data = [ev.data[0], ev.data[1], ev.data[2], 0];
-            }
-            self.list.count = n as i32;
-            self.inst.call(op::PROCESS_EVENTS, 0, 0, &mut *self.list as *mut EventList as *mut c_void, 0.0);
-        }
         let main = self.width.min(self.ins.len());
         crate::audio::fill(&mut self.ins[..main], Some(input), frames);
         for o in &mut self.outs {
             o[..frames].fill(0.0);
         }
         let f = if e.flags & flags::CAN_REPLACING != 0 { e.process_replacing } else { e.process };
-        if let Some(f) = f {
-            crate::audio::foreign(|| unsafe { f(self.inst.effect, self.in_ptrs.as_ptr(), self.out_ptrs.as_mut_ptr(), frames as i32) });
+        let events = &events[..events.len().min(MAX_EVENTS)];
+        let (mut start, mut p, mut sent) = (0usize, 0usize, 0usize);
+        while start < frames {
+            while let Some(c) = params.get(p).filter(|c| (c.frame as usize) <= start) {
+                unsafe { (e.set_parameter)(self.inst.effect, c.id as i32, c.value as f32) };
+                p += 1;
+            }
+            let end = params.get(p).map_or(frames, |c| (c.frame as usize).clamp(start + 1, frames));
+            let mut n = 0;
+            while let Some(ev) = events.get(sent).filter(|ev| (ev.frame as usize) < end || end == frames) {
+                let m = &mut self.midi[n];
+                m.delta_frames = ev.frame.saturating_sub(start as u32) as i32;
+                m.data = [ev.data[0], ev.data[1], ev.data[2], 0];
+                n += 1;
+                sent += 1;
+            }
+            if n > 0 {
+                self.list.count = n as i32;
+                self.inst.call(op::PROCESS_EVENTS, 0, 0, &mut *self.list as *mut EventList as *mut c_void, 0.0);
+            }
+            for (d, s) in self.part_in.iter_mut().zip(&self.in_ptrs) {
+                *d = unsafe { s.add(start) };
+            }
+            for (d, s) in self.part_out.iter_mut().zip(&self.out_ptrs) {
+                *d = unsafe { s.add(start) };
+            }
+            if let Some(f) = f {
+                crate::audio::foreign(|| unsafe { f(self.inst.effect, self.part_in.as_ptr(), self.part_out.as_mut_ptr(), (end - start) as i32) });
+            }
+            start = end;
         }
         crate::audio::drain(Some(&self.outs[..]), input, output, frames);
     }

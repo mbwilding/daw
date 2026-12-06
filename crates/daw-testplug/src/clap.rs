@@ -1,4 +1,4 @@
-use crate::{GAIN_RANGE, MODE, Settings};
+use crate::{GAIN, GAIN_RANGE, MODE, Settings};
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
@@ -86,8 +86,15 @@ unsafe extern "C" fn start(_: *const clap_plugin) -> bool {
 unsafe extern "C" fn stop(_: *const clap_plugin) {}
 unsafe extern "C" fn reset(_: *const clap_plugin) {}
 
-/// Apply parameter changes, and return the MIDI messages with their frames.
-fn apply(s: &Settings, events: *const clap_input_events) -> impl Iterator<Item = (u32, [u8; 3])> {
+/// What an event does at its frame: a MIDI message, or the gain moving there.
+enum Change {
+    Midi([u8; 3]),
+    Gain(f64),
+}
+
+/// Apply parameter changes other than the gain, and return the MIDI messages and gain changes
+/// with their frames.
+fn apply(s: &Settings, events: *const clap_input_events) -> impl Iterator<Item = (u32, Change)> {
     let ev = unsafe { events.as_ref() };
     let n = ev.map_or(0, |ev| unsafe { ev.size.map_or(0, |f| f(events)) });
     (0..n).filter_map(move |i| {
@@ -99,14 +106,17 @@ fn apply(s: &Settings, events: *const clap_input_events) -> impl Iterator<Item =
         match h.type_ {
             CLAP_EVENT_PARAM_VALUE => {
                 let v = unsafe { &*(e as *const clap_event_param_value) };
+                if v.param_id == GAIN {
+                    return Some((h.time, Change::Gain(v.value)));
+                }
                 s.set(v.param_id, v.value);
                 None
             }
-            CLAP_EVENT_MIDI => Some((h.time, unsafe { (*(e as *const clap_event_midi)).data })),
+            CLAP_EVENT_MIDI => Some((h.time, Change::Midi(unsafe { (*(e as *const clap_event_midi)).data }))),
             CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF => {
                 let n = unsafe { &*(e as *const clap_event_note) };
                 let on = h.type_ == CLAP_EVENT_NOTE_ON;
-                Some((h.time, [if on { 0x90 } else { 0x80 } | (n.channel as u8 & 0x0F), n.key as u8, if on { (n.velocity * 127.0).round().max(1.0) as u8 } else { 0 }]))
+                Some((h.time, Change::Midi([if on { 0x90 } else { 0x80 } | (n.channel as u8 & 0x0F), n.key as u8, if on { (n.velocity * 127.0).round().max(1.0) as u8 } else { 0 }])))
             }
             CLAP_EVENT_NOTE_EXPRESSION => {
                 let x = unsafe { &*(e as *const clap_event_note_expression) };
@@ -135,11 +145,21 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let pr = unsafe { &*pr };
     let mut midi = [(0u32, [0u8; 3]); 64];
     let mut count = 0;
+    let mut gains = [(0u32, 0f64); 64];
+    let mut moves = 0;
     let mode = s.get(MODE);
-    for m in apply(s, pr.in_events) {
-        if count < midi.len() {
-            midi[count] = m;
-            count += 1;
+    let start_gain = s.get(GAIN);
+    for (at, c) in apply(s, pr.in_events) {
+        match c {
+            Change::Midi(m) if count < midi.len() => {
+                midi[count] = (at, m);
+                count += 1;
+            }
+            Change::Gain(v) if moves < gains.len() => {
+                gains[moves] = (at, v);
+                moves += 1;
+            }
+            _ => {}
         }
     }
     if s.get(MODE) != mode {
@@ -148,7 +168,6 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
             unsafe { ask(host) };
         }
     }
-    let g = s.factor();
     let lift = s.tuning() as f32 * 0.01;
     let n = pr.frames_count as usize;
     let me = this(p);
@@ -162,12 +181,23 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
             let dst = std::slice::from_raw_parts_mut(*o.data32.add(c), n);
             let mut h = s.held.load(std::sync::atomic::Ordering::Relaxed);
             let mut next = 0;
+            s.set(GAIN, start_gain);
+            let mut g = s.factor();
+            let mut moved = 0;
             for (f, (d, x)) in dst.iter_mut().zip(src).enumerate() {
                 while next < count && midi[next].0 as usize <= f {
                     h = held_change(h, midi[next].1);
                     next += 1;
                 }
+                while moved < moves && gains[moved].0 as usize <= f {
+                    s.set(GAIN, gains[moved].1);
+                    g = s.factor();
+                    moved += 1;
+                }
                 *d = x * g + h as f32 * 0.25 + lift;
+            }
+            if moves > 0 {
+                s.set(GAIN, gains[moves - 1].1);
             }
             if pr.audio_outputs_count >= 2 {
                 let x = &*pr.audio_outputs.add(1);

@@ -170,13 +170,24 @@ impl IAudioProcessorTrait for Processor {
     }
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let d = unsafe { &*data };
+        let mut gains = [(0i32, 0f64); 64];
+        let mut moves = 0;
+        let start_gain = self.settings.get(GAIN);
         if let Some(changes) = unsafe { ComRef::from_raw(d.inputParameterChanges) } {
             for i in 0..unsafe { changes.getParameterCount() } {
                 let Some(q) = (unsafe { ComRef::from_raw(changes.getParameterData(i)) }) else { continue };
                 let id = unsafe { q.getParameterId() };
-                let (mut offset, mut value) = (0, 0.0);
-                if unsafe { q.getPoint(q.getPointCount() - 1, &mut offset, &mut value) } == kResultOk {
-                    self.settings.set(id, plain(id, value));
+                for k in 0..unsafe { q.getPointCount() } {
+                    let (mut offset, mut value) = (0, 0.0);
+                    if unsafe { q.getPoint(k, &mut offset, &mut value) } != kResultOk {
+                        continue;
+                    }
+                    if id == GAIN && moves < gains.len() {
+                        gains[moves] = (offset, plain(id, value));
+                        moves += 1;
+                    } else if id != GAIN {
+                        self.settings.set(id, plain(id, value));
+                    }
                 }
             }
         }
@@ -207,7 +218,6 @@ impl IAudioProcessorTrait for Processor {
         if d.numInputs < 1 || d.numOutputs < 1 {
             return kResultOk;
         }
-        let g = self.settings.factor();
         let lift = self.settings.held.load(std::sync::atomic::Ordering::Relaxed) as f32 * 0.25 + self.settings.tuning() as f32 * 0.01;
         let n = d.numSamples as usize;
         unsafe {
@@ -215,8 +225,19 @@ impl IAudioProcessorTrait for Processor {
             for c in 0..o.numChannels.min(i.numChannels).max(0) as usize {
                 let src = std::slice::from_raw_parts(*i.__field0.channelBuffers32.add(c), n);
                 let dst = std::slice::from_raw_parts_mut(*o.__field0.channelBuffers32.add(c), n);
-                for (d, s) in dst.iter_mut().zip(src) {
+                self.settings.set(GAIN, start_gain);
+                let mut g = self.settings.factor();
+                let mut moved = 0;
+                for (f, (d, s)) in dst.iter_mut().zip(src).enumerate() {
+                    while moved < moves && gains[moved].0 as usize <= f {
+                        self.settings.set(GAIN, gains[moved].1);
+                        g = self.settings.factor();
+                        moved += 1;
+                    }
                     *d = s * g + lift;
+                }
+                if moves > 0 {
+                    self.settings.set(GAIN, gains[moves - 1].1);
                 }
                 if d.numOutputs >= 2 {
                     let x = &*d.outputs.add(1);
