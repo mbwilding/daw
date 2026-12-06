@@ -139,6 +139,26 @@ The menu bar, left to right. In a narrow window they fold into one menu, so ever
 | Zoom > Zoom in | `zoom-in` |
 | Zoom > Zoom out | `zoom-out` |
 | Zoom > Zoom to project | `zoom-fit` |
+| Zoom > Zoom in vertically | `zoom-taller` |
+| Zoom > Zoom out vertically | `zoom-shorter` |
+| Navigate > Go to next track | `track-next` |
+| Navigate > Go to previous track | `track-prev` |
+| Navigate > Go to next track, leaving other tracks selected | `track-next-add` |
+| Navigate > Go to previous track, leaving other tracks selected | `track-prev-add` |
+| Navigate > Move edit cursor right one pixel | `cursor-right` |
+| Navigate > Move edit cursor left one pixel | `cursor-left` |
+| Navigate > Move edit cursor right, making a time selection | `cursor-right-select` |
+| Navigate > Move edit cursor left, making a time selection | `cursor-left-select` |
+| Navigate > Fast forward a little | `forward` |
+| Navigate > Rewind a little | `rewind` |
+| Navigate > Move edit cursor to next grid line | `cursor-right-grid` |
+| Navigate > Move edit cursor to previous grid line | `cursor-left-grid` |
+| Navigate > Scroll view left | `scroll-left` |
+| Navigate > Scroll view right | `scroll-right` |
+| Navigate > Scroll view up | `scroll-up` |
+| Navigate > Scroll view down | `scroll-down` |
+| Navigate > Nudge track volume up | `track-volume-up` |
+| Navigate > Nudge track volume down | `track-volume-down` |
 
 ### Insert
 
@@ -456,6 +476,34 @@ Options > Preferences… (`preferences`, Ctrl+P). Pages on the left, a search bo
 | A stretch marker's rate, at its top: each key combination > each action | `mouse:stretch-rate:{keys}:{action}` |
 | Inside razor edit areas: each key combination > each action | `mouse:razor:{keys}:{action}` |
 | A MIDI source loop end marker: each key combination > each action | `mouse:midi-loop:{keys}:{action}` |
+| A click in a track's empty space: each key combination > each action | `mouse:empty-click:{keys}:{action}` |
+| A double click on a track's panel: each key combination > each action | `mouse:tcp-double:{keys}:{action}` |
+| A click on an item: each key combination > each action | `mouse:item-click:{keys}:{action}` |
+| A double click on an item: each key combination > each action | `mouse:item-double:{keys}:{action}` |
+| An item's fade: each key combination > each action | `mouse:fade:{keys}:{action}` |
+| A click on an item's fade: each key combination > each action | `mouse:fade-click:{keys}:{action}` |
+| A double click on an item's fade: each key combination > each action | `mouse:fade-double:{keys}:{action}` |
+| The ruler: each key combination > each action | `mouse:ruler:{keys}:{action}` |
+| A click in the ruler: each key combination > each action | `mouse:ruler-click:{keys}:{action}` |
+| A double click in the ruler: each key combination > each action | `mouse:ruler-double:{keys}:{action}` |
+| A marker: each key combination > each action | `mouse:marker:{keys}:{action}` |
+| A region: each key combination > each action | `mouse:region:{keys}:{action}` |
+| A region's edge: each key combination > each action | `mouse:region-edge:{keys}:{action}` |
+| A click on a marker or region: each key combination > each action | `mouse:mark-click:{keys}:{action}` |
+| A double click on a marker or region: each key combination > each action | `mouse:mark-double:{keys}:{action}` |
+| A tempo or time signature marker: each key combination > each action | `mouse:tempo:{keys}:{action}` |
+| An envelope point: each key combination > each action | `mouse:env-point:{keys}:{action}` |
+| A double click on an envelope point: each key combination > each action | `mouse:env-point-double:{keys}:{action}` |
+| An envelope segment: each key combination > each action | `mouse:env-segment:{keys}:{action}` |
+| A double click on an envelope segment: each key combination > each action | `mouse:env-segment-double:{keys}:{action}` |
+| An envelope lane's empty space: each key combination > each action | `mouse:env-lane:{keys}:{action}` |
+| A MIDI note: each key combination > each action | `mouse:midi-note:{keys}:{action}` |
+| A click on a MIDI note: each key combination > each action | `mouse:midi-note-click:{keys}:{action}` |
+| A double click on a MIDI note: each key combination > each action | `mouse:midi-note-double:{keys}:{action}` |
+| A MIDI note's edge: each key combination > each action | `mouse:midi-note-edge:{keys}:{action}` |
+| The piano roll's empty space: each key combination > each action | `mouse:midi-roll:{keys}:{action}` |
+| A click in the piano roll's empty space: each key combination > each action | `mouse:midi-roll-click:{keys}:{action}` |
+| A double click in the piano roll's empty space: each key combination > each action | `mouse:midi-roll-double:{keys}:{action}` |
 
 ### Appearance
 
@@ -766,10 +814,18 @@ The Track menu, then:
 | Item | Cmd |
 | --- | --- |
 | Go to marker | `go` (local) |
+| Edit marker… | `edit` (local) |
 | Remove marker | `delete` (local) |
 | Marker timebase > Project default (Time) | `marker-timebase-project` (local) |
 | Marker timebase > Time | `marker-timebase-time` (local) |
 | Marker timebase > Beats | `marker-timebase-beats` (local) |
+
+### Tempo marker
+
+| Item | Cmd |
+| --- | --- |
+| Edit tempo marker… | `edit` (local) |
+| Remove tempo marker | `delete` (local) |
 
 ### Region
 

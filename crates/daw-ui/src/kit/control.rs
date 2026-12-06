@@ -33,16 +33,30 @@ pub fn hold_alone(on: bool) {
     ALONE.set(on);
 }
 
+thread_local! {
+    static FINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// How much less a control moves under Ctrl (⌘), as REAPER's fine adjustment.
+const FINE_BY: f32 = 0.1;
+
 fn drag<S: 'static, T: Copy + 'static>(e: El, start: f32, from: impl Fn(f32, &Drag) -> T + 'static, initial: T, on: OnChange<S, T>) -> El {
+    let moved = move |d: &Drag| {
+        let k = if FINE.get() { FINE_BY } else { 1.0 };
+        let mut d = *d;
+        (d.dx, d.dy) = (d.dx * k, d.dy * k);
+        from(d.data, &d)
+    };
     e.cursor(Cursor::ResizeNs).on_drag(move |s: &mut S, d: &mut Drag, tx| match d.phase {
         Phase::Down => {
             d.data = start;
             ALONE.set(tx.mods().shift);
+            FINE.set(tx.mods().cmd || tx.mods().ctrl);
             on(s, initial, Gesture::Begin);
         }
-        Phase::Move => on(s, from(d.data, d), Gesture::Update),
+        Phase::Move => on(s, moved(d), Gesture::Update),
         Phase::Up if d.cancelled() => on(s, initial, Gesture::Cancel),
-        Phase::Up => on(s, from(d.data, d), Gesture::Commit),
+        Phase::Up => on(s, moved(d), Gesture::Commit),
     })
 }
 

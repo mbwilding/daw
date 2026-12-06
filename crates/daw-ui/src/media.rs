@@ -539,6 +539,21 @@ impl State {
         self.change_item("Fade shape", r, |i| if out { i.fade_out_shape = shape } else { i.fade_in_shape = shape });
     }
 
+    /// Give item `r`'s fade the next shape in the list, or the one before it when `back`.
+    pub fn step_fade_shape(&mut self, r: ItemRef, out: bool, back: bool) {
+        use daw_core::FadeShape;
+        let Some(i) = self.item(r) else { return };
+        let now = if out { i.fade_out_shape } else { i.fade_in_shape };
+        let k = FadeShape::ALL.iter().position(|&f| f == now).unwrap_or(0);
+        let n = FadeShape::ALL.len();
+        self.set_fade_shape(r, out, FadeShape::ALL[if back { (k + n - 1) % n } else { (k + 1) % n }]);
+    }
+
+    /// Take item `r`'s fade away.
+    pub fn delete_fade(&mut self, r: ItemRef, out: bool) {
+        self.change_item("Remove fade", r, |i| if out { i.fade_out = 0.0 } else { i.fade_in = 0.0 });
+    }
+
     pub fn set_item_color(&mut self, r: ItemRef, color: Option<Rgb>) {
         self.change_item("Item colour", r, |i| i.color = color);
     }
@@ -602,7 +617,11 @@ impl State {
     }
 
     fn stretch_marker_at_cursor(&mut self, r: ItemRef) {
-        let at = self.cursor;
+        self.stretch_marker_at(r, self.cursor);
+    }
+
+    /// Pin item `r` with a stretch marker at `at` seconds on the timeline.
+    pub fn stretch_marker_at(&mut self, r: ItemRef, at: f64) {
         let Some(item) = self.item(r) else { return };
         if !(item.position < at && at < item.end()) {
             self.notice = Some("Put the edit cursor inside the item to add a stretch marker".into());

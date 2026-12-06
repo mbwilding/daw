@@ -76,6 +76,16 @@ pub struct CurveDrag {
     moved: bool,
     /// The scale as the drag began, kept so the lane doesn't rescale under the pointer.
     spec: Spec,
+    /// What the drag does, from the mouse modifiers: a point's, a segment's or the lane's.
+    act: crate::mouse::Act,
+    /// The points drawn so far, for a freehand drag.
+    drawn: Vec<Point>,
+}
+
+impl CurveDrag {
+    fn new(lane: LaneId, index: usize, group: Vec<usize>, base: Vec<Point>, spec: Spec, act: crate::mouse::Act) -> CurveDrag {
+        CurveDrag { lane, index, group, tension: false, base, added: false, moved: false, spec, act, drawn: Vec::new() }
+    }
 }
 
 const PAD: f32 = 7.0;
@@ -215,6 +225,16 @@ fn bar_of(t: &Tempo, axis: Axis, at: f64) -> f64 {
     match axis {
         Axis::Qn => t.bar_at_qn(at),
         Axis::Secs => t.to_bars(at),
+    }
+}
+
+/// The position for a bar, off the grid.
+fn at_free(s: &State, axis: Axis, bar: f64) -> f64 {
+    let t = &s.project.tempo;
+    let qn = t.qn_at_bar(bar).max(0.0);
+    match axis {
+        Axis::Qn => qn,
+        Axis::Secs => t.secs_at(qn),
     }
 }
 
@@ -378,59 +398,122 @@ fn circle([x, y]: [f32; 2], r: f32) -> Vec<[f32; 2]> {
 }
 
 fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
+    use crate::mouse::{Act, act_for};
     let spec = s.lane_spec(lane);
     let f = frame(s, lane, spec, d.w, d.h);
+    let gap = match spec.axis {
+        Axis::Qn => 1.0 / 64.0,
+        Axis::Secs => 0.001,
+    };
     match d.phase {
         Phase::Down => {
             let base = s.lane_points(lane).into_owned();
             let t = &s.project.tempo;
             let mods = tx.mods();
+            let double = crate::kit::double(d.clicks);
             let handle = (0..base.len()).find(|&i| f.handle(t, &base, i).is_some_and(|[x, y]| (x - d.x).hypot(y - d.y) <= HIT));
-            if let Some(index) = handle {
-                s.curve_drag = Some(CurveDrag { lane, index, group: vec![index], tension: true, base: base.clone(), added: false, moved: false, spec });
+            if let (Some(index), false) = (handle, double) {
+                s.curve_drag = Some(CurveDrag { tension: true, ..CurveDrag::new(lane, index, vec![index], base.clone(), spec, Act::Curve) });
                 s.lane_set(lane, base, Gesture::Begin);
                 return;
             }
+            let fixed = |i: usize| spec.fixed_first && i == 0;
             if let Some(index) = f.hit(t, &base, d.x, d.y) {
-                if crate::kit::double(d.clicks) && !mods.shift && !mods.cmd {
-                    if !(spec.fixed_first && index == 0) {
+                let act = act_for(&s.settings, if double { "env-point-double" } else { "env-point" }, mods);
+                match act {
+                    Act::Reset if double && lane == LaneId::Tempo && index > 0 => s.edit_mark(super::marks::Mark::Tempo(index), Some(tx)),
+                    Act::Reset => {
+                        let mut pts = base;
+                        pts[index].value = spec.rest.unwrap_or(pts[index].value);
+                        s.lane_set(lane, pts, Gesture::Step);
+                    }
+                    Act::Delete if !fixed(index) => {
                         let mut pts = base;
                         pts.remove(index);
                         s.points = None;
                         s.lane_set(lane, pts, Gesture::Step);
                     }
-                    return;
-                }
-                let mut picked = s.picked_points(lane).to_vec();
-                let go = crate::kit::pick(&mut picked, index, mods, |a, b| (a.min(b)..=a.max(b)).collect());
-                s.pick_points(lane, picked.clone());
-                if !go {
-                    return;
-                }
-                s.curve_drag = Some(CurveDrag { lane, index, group: picked, tension: false, base: base.clone(), added: false, moved: false, spec });
-                s.lane_set(lane, base, Gesture::Begin);
-                return;
-            }
-            if mods.shift || mods.cmd {
-                let kept = s.picked_points(lane).to_vec();
-                s.pick_points(lane, kept);
-                if let Some(p) = s.points.as_mut() {
-                    p.marquee = Some(([d.x, d.y, d.x, d.y], true));
+                    _ if double => {}
+                    Act::CopyFree => {
+                        let mut pts = base;
+                        let copy = pts[index];
+                        pts.insert(index + 1, copy);
+                        s.pick_points(lane, vec![index + 1]);
+                        s.curve_drag = Some(CurveDrag { added: true, ..CurveDrag::new(lane, index + 1, vec![index + 1], pts.clone(), spec, act) });
+                        s.lane_set(lane, pts, Gesture::Begin);
+                    }
+                    Act::Delete => {}
+                    _ => {
+                        let mut picked = s.picked_points(lane).to_vec();
+                        let go = if matches!(act, Act::Move | Act::MoveFree | Act::Freehand) {
+                            crate::kit::pick(&mut picked, index, mods, |a, b| (a.min(b)..=a.max(b)).collect())
+                        } else {
+                            if !picked.contains(&index) {
+                                picked = vec![index];
+                            }
+                            true
+                        };
+                        s.pick_points(lane, picked.clone());
+                        if go {
+                            s.curve_drag = Some(CurveDrag::new(lane, index, picked, base.clone(), spec, act));
+                            s.lane_set(lane, base, Gesture::Begin);
+                        }
+                    }
                 }
                 return;
             }
             let at = at_of(s, spec.axis, f.bar(d.x));
-            if spec.fixed_first && at <= 0.0 {
-                return;
+            let free = at_free(s, spec.axis, f.bar(d.x));
+            let seg = stretch(&base, free).filter(|&i| i + 1 < base.len() && daw_core::curve::value_at(&base, free).is_some_and(|v| (f.y(v) - d.y).abs() <= HIT));
+            let act = match (seg, double) {
+                (Some(_), true) => act_for(&s.settings, "env-segment-double", mods),
+                (Some(_), false) => act_for(&s.settings, "env-segment", mods),
+                (None, true) => Act::Insert,
+                (None, false) => act_for(&s.settings, "env-lane", mods),
+            };
+            match act {
+                Act::ResetCurve => {
+                    if let Some(i) = seg {
+                        let mut pts = base;
+                        pts[i].tension = 0.0;
+                        s.lane_set(lane, pts, Gesture::Step);
+                    }
+                }
+                Act::Marquee | Act::MarqueeAdd => {
+                    let kept = if act == Act::MarqueeAdd { s.picked_points(lane).to_vec() } else { Vec::new() };
+                    s.pick_points(lane, kept);
+                    if let Some(p) = s.points.as_mut() {
+                        p.marquee = Some(([d.x, d.y, d.x, d.y], true));
+                    }
+                }
+                Act::MoveSegment | Act::MoveSegmentKeepEdges | Act::MoveSegmentFine | Act::Curve => {
+                    let Some(i) = seg else { return };
+                    s.pick_points(lane, vec![i, i + 1]);
+                    s.curve_drag = Some(CurveDrag::new(lane, i, vec![i, i + 1], base.clone(), spec, act));
+                    s.lane_set(lane, base, Gesture::Begin);
+                }
+                Act::Freehand => {
+                    let value = f.value(d.y);
+                    let mut cd = CurveDrag { added: true, ..CurveDrag::new(lane, 0, Vec::new(), base.clone(), spec, act) };
+                    cd.drawn.push(Point { at: free, value: if spec.toggle { value.round() } else { value }, shape: Ease::Linear, tension: 0.0 });
+                    s.curve_drag = Some(cd);
+                    s.lane_set(lane, base, Gesture::Begin);
+                }
+                Act::Insert if !(spec.fixed_first && at <= 0.0) => {
+                    let shape = stretch(&base, at).and_then(|i| base.get(i)).map_or(Ease::Linear, |p| p.shape);
+                    let mut pts = base.clone();
+                    let index = pts.partition_point(|p| p.at <= at);
+                    let (value, shape) = if spec.toggle { (f.value(d.y).round(), Ease::Square) } else { (f.value(d.y), shape) };
+                    pts.insert(index, Point { at, value, shape, tension: 0.0 });
+                    s.pick_points(lane, vec![index]);
+                    s.curve_drag = Some(CurveDrag { added: true, ..CurveDrag::new(lane, index, vec![index], pts.clone(), spec, Act::Move) });
+                    s.lane_set(lane, pts, if double { Gesture::Step } else { Gesture::Begin });
+                    if double {
+                        s.curve_drag = None;
+                    }
+                }
+                _ => {}
             }
-            let shape = stretch(&base, at).and_then(|i| base.get(i)).map_or(Ease::Linear, |p| p.shape);
-            let mut pts = base.clone();
-            let index = pts.partition_point(|p| p.at <= at);
-            let (value, shape) = if spec.toggle { (f.value(d.y).round(), Ease::Square) } else { (f.value(d.y), shape) };
-            pts.insert(index, Point { at, value, shape, tension: 0.0 });
-            s.pick_points(lane, vec![index]);
-            s.curve_drag = Some(CurveDrag { lane, index, group: vec![index], tension: false, base: pts.clone(), added: true, moved: false, spec });
-            s.lane_set(lane, pts, Gesture::Begin);
         }
         Phase::Move => {
             if let Some((m, _)) = s.points.as_mut().filter(|p| p.lane == lane).and_then(|p| p.marquee.as_mut()) {
@@ -443,16 +526,52 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
             if !cd.moved {
                 return;
             }
-            let (index, tension, mut pts, group) = (cd.index, cd.tension, cd.base.clone(), cd.group.clone());
             let t = s.project.tempo.clone();
+            let toggle = |v: f64| if spec.toggle { v.round() } else { v };
+            if cd.act == Act::Freehand {
+                let free = at_free(s, spec.axis, f.bar(d.x)).max(0.0);
+                let value = toggle(f.value(d.y));
+                let cd = s.curve_drag.as_mut().expect("held");
+                if cd.drawn.last().is_none_or(|p| (p.at - free).abs() >= gap) {
+                    cd.drawn.push(Point { at: free, value, shape: Ease::Linear, tension: 0.0 });
+                }
+                let (lo, hi) = cd.drawn.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.at), hi.max(p.at)));
+                let mut drawn = cd.drawn.clone();
+                drawn.sort_by(|a, b| a.at.total_cmp(&b.at));
+                drawn.dedup_by(|a, b| (a.at - b.at).abs() < gap);
+                let mut pts: Vec<Point> = cd.base.iter().enumerate().filter(|&(i, p)| (spec.fixed_first && i == 0) || p.at < lo - gap || p.at > hi + gap).map(|(_, p)| *p).collect();
+                if spec.fixed_first && drawn.first().is_some_and(|p| p.at <= gap) {
+                    drawn.remove(0);
+                }
+                for p in drawn {
+                    let k = pts.partition_point(|q| q.at <= p.at);
+                    pts.insert(k, p);
+                }
+                s.lane_set(lane, pts, Gesture::Update);
+                return;
+            }
+            let (index, tension, mut pts, group, act) = (cd.index, cd.tension, cd.base.clone(), cd.group.clone(), cd.act);
+            let (mut dx, mut dy) = (d.dx, d.dy);
+            match act {
+                Act::OneAxis if dx.abs() > dy.abs() => dy = 0.0,
+                Act::OneAxis => dx = 0.0,
+                Act::Fine | Act::MoveSegmentFine => (dx, dy) = (0.0, dy * 0.1),
+                Act::MoveSegment | Act::MoveSegmentKeepEdges => dx = 0.0,
+                _ => {}
+            }
+            let at_x = |s: &State, x: f32| if act.free() || act == Act::CopyFree { at_free(s, spec.axis, f.bar(x)) } else { at_of(s, spec.axis, f.bar(x)) };
+            if act == Act::Curve && !tension {
+                let (a, b) = (pts[index], pts[index + 1]);
+                let sign = if b.value >= a.value { 1.0 } else { -1.0 };
+                pts[index].shape = Ease::Bezier;
+                pts[index].tension = (a.tension + sign * d.dy as f64 / 60.0).clamp(-1.0, 1.0);
+                s.lane_set(lane, pts, Gesture::Update);
+                return;
+            }
             if !tension && group.len() > 1 {
-                let gap = match spec.axis {
-                    Axis::Qn => 1.0 / 64.0,
-                    Axis::Secs => 0.001,
-                };
                 let held = |i: usize| group.contains(&i) && !(spec.fixed_first && i == 0);
                 let lead = pts[index];
-                let want = at_of(s, spec.axis, f.bar(f.x(&t, lead.at) + d.dx)) - lead.at;
+                let want = if dx == 0.0 { 0.0 } else { at_x(s, f.x(&t, lead.at) + dx) - lead.at };
                 let (mut lo, mut hi) = (f64::MIN, f64::MAX);
                 for i in (0..pts.len()).filter(|&i| held(i)) {
                     lo = lo.max(-pts[i].at);
@@ -466,8 +585,7 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
                 let by = if group.iter().any(|&i| held(i)) { want.clamp(lo, hi.max(lo)) } else { 0.0 };
                 for &i in &group {
                     let p = pts[i];
-                    let value = f.value(f.y(p.value) + d.dy);
-                    pts[i] = Point { at: if held(i) { p.at + by } else { p.at }, value: if spec.toggle { value.round() } else { value }, ..p };
+                    pts[i] = Point { at: if held(i) { p.at + by } else { p.at }, value: toggle(f.value(f.y(p.value) + dy)), ..p };
                 }
                 s.lane_set(lane, pts, Gesture::Update);
                 return;
@@ -478,19 +596,10 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
                 pts[index].tension = (a.tension + sign * d.dy as f64 / 60.0).clamp(-1.0, 1.0);
             } else {
                 let p = pts[index];
-                let gap = match spec.axis {
-                    Axis::Qn => 1.0 / 64.0,
-                    Axis::Secs => 0.001,
-                };
                 let lo = if index == 0 { 0.0 } else { pts[index - 1].at + gap };
                 let hi = pts.get(index + 1).map_or(f64::MAX, |n| n.at - gap);
-                let at = if spec.fixed_first && index == 0 {
-                    0.0
-                } else {
-                    at_of(s, spec.axis, f.bar(f.x(&t, p.at) + d.dx)).clamp(lo, hi.max(lo))
-                };
-                let value = f.value(f.y(p.value) + d.dy);
-                pts[index] = Point { at, value: if spec.toggle { value.round() } else { value }, ..p };
+                let at = if (spec.fixed_first && index == 0) || dx == 0.0 { p.at } else { at_x(s, f.x(&t, p.at) + dx).clamp(lo, hi.max(lo)) };
+                pts[index] = Point { at, value: toggle(f.value(f.y(p.value) + dy)), ..p };
             }
             s.lane_set(lane, pts, Gesture::Update);
         }
@@ -511,7 +620,8 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
             }
             let Some(cd) = s.curve_drag.take() else { return };
             let pts = s.lane_points(lane).into_owned();
-            s.lane_set(lane, pts, if cd.added || cd.moved { Gesture::Commit } else { Gesture::Cancel });
+            let keep = cd.moved || (cd.added && cd.act != Act::Freehand && cd.act != Act::CopyFree);
+            s.lane_set(lane, pts, if keep { Gesture::Commit } else { Gesture::Cancel });
         }
     }
 }
@@ -942,5 +1052,58 @@ mod tests {
         assert_eq!(stretch(&pts, 2.0), Some(0));
         assert_eq!(stretch(&pts, 5.0), Some(1));
         assert_eq!(stretch(&pts, -1.0), None);
+    }
+
+    #[test]
+    fn envelope_points_segments_and_lanes_take_reapers_mouse_modifiers() {
+        use crate::cursor::{click_with, double_with, drag_with, mods};
+        let mut s = State::new();
+        s.settings.show_master = true;
+        s.add_lane(None, daw_core::Target::Volume);
+        let lane = LaneId::Auto(None, 0);
+        s.lane_set(lane, vec![Point::new(1.0, -12.0), Point::new(3.0, -12.0), Point::new(5.0, -6.0)], Gesture::Step);
+        s.snap = false;
+        let mut rt = crate::cursor::window(s);
+        let mut clock = 1.0;
+        let key = "auto-lane-master-0";
+        let r = crate::cursor::rect(&rt, key);
+        let f = |rt: &rune_ui::Runtime<State>| frame(&rt.state, lane, rt.state.lane_spec(lane), r[2], r[3]);
+        let at = |rt: &rune_ui::Runtime<State>, i: usize| {
+            let (f, p) = (f(rt), rt.state.lane_points(lane)[i]);
+            (r[0] + f.x(&rt.state.project.tempo, p.at), r[1] + f.y(p.value))
+        };
+        let pts = |rt: &rune_ui::Runtime<State>| rt.state.lane_points(lane).into_owned();
+        let low = (r[0] + r[2] * 0.02, r[1] + r[3] - 4.0);
+        click_with(&mut rt, low, rune_ui::Mods::default(), &mut clock);
+        assert_eq!(pts(&rt).len(), 3, "a click in the lane adds no point");
+        click_with(&mut rt, low, mods(false, false, true), &mut clock);
+        assert_eq!(pts(&rt).len(), 4, "Shift click does");
+        let added = pts(&rt).iter().position(|p| p.value < -30.0).unwrap();
+        let first = at(&rt, added);
+        click_with(&mut rt, first, mods(false, true, false), &mut clock);
+        assert_eq!(pts(&rt).len(), 3, "Alt click removes a point");
+        let mid = {
+            let (a, b) = (at(&rt, 0), at(&rt, 1));
+            ((a.0 + b.0) / 2.0, a.1)
+        };
+        let was = pts(&rt);
+        drag_with(&mut rt, mid, (0.0, -10.0), rune_ui::Mods::default(), &mut clock);
+        let now = pts(&rt);
+        assert!(now[0].value > was[0].value && (now[0].value - now[1].value).abs() < 1e-9 && now[0].at == was[0].at, "dragging a segment moves it up: {now:?}");
+        let p = at(&rt, 2);
+        let was = pts(&rt);
+        drag_with(&mut rt, p, (20.0, 6.0), mods(true, false, true), &mut clock);
+        let now = pts(&rt);
+        assert!(now[2].at > was[2].at && now[2].value == was[2].value, "Ctrl Shift drag keeps to one axis: {now:?}");
+        let p = at(&rt, 2);
+        let was = pts(&rt);
+        drag_with(&mut rt, p, (20.0, 20.0), mods(true, true, false), &mut clock);
+        let now = pts(&rt);
+        let coarse = f(&rt).value(f(&rt).y(was[2].value) + 20.0);
+        assert!(now[2].at == was[2].at && now[2].value < was[2].value && now[2].value > coarse, "Ctrl Alt drag moves it up or down finely: {now:?}");
+        let p = at(&rt, 2);
+        double_with(&mut rt, p, rune_ui::Mods::default(), &mut clock);
+        let rest = rt.state.lane_spec(lane).rest.unwrap();
+        assert_eq!(pts(&rt)[2].value, rest, "a double click resets it");
     }
 }

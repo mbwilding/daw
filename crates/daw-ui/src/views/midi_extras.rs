@@ -18,6 +18,12 @@ pub enum AskFor {
     NoteName { track: TrackId, pitch: u8, channel: Option<u8> },
     /// A text event to add, or to change when it has an index (emptied, it goes).
     Text { item: ItemRef, index: Option<usize>, beat: f64, kind: TextKind },
+    /// A marker's name, by its place.
+    Marker(usize),
+    /// A region's name, by its place.
+    Region(usize),
+    /// The tempo and time signature of the tempo marker at this many quarter notes.
+    Tempo(f64),
 }
 
 /// A question asked in a small dialog, answered with a line of text.
@@ -248,7 +254,7 @@ impl State {
         std::fs::write(path, bytes).map_err(|e| format!("Couldn't write {}: {e}", path.display()))
     }
 
-    fn ask(&mut self, title: &str, start: &str, what: AskFor, tx: Option<&mut Tx>) {
+    pub(crate) fn ask(&mut self, title: &str, start: &str, what: AskFor, tx: Option<&mut Tx>) {
         self.ask = Some(Ask { title: title.into(), edit: rune_ui::TextEdit::new(start), what });
         if let Some(tx) = tx {
             tx.focus("ask-text", true);
@@ -292,6 +298,9 @@ impl State {
         match a.what {
             AskFor::NoteName { track, pitch, channel } => self.rename_note_on(track, pitch, channel, &answer),
             AskFor::Text { item, index, beat, kind } => self.set_text_event(item, index, TextEvent::new(beat, kind, answer)),
+            AskFor::Marker(i) => self.rename_marker(i, &answer),
+            AskFor::Region(i) => self.rename_region(i, &answer),
+            AskFor::Tempo(qn) => self.set_tempo_marker(qn, &answer),
         }
     }
 

@@ -173,23 +173,18 @@ fn editing(s: &State) -> Vec<Row> {
 }
 
 fn mouse(s: &State) -> Vec<Row> {
-    use crate::mouse::{COMBOS, PLACES, act, combo_label};
+    use crate::mouse::{Act, COMBOS, PLACES, act, combo_label};
     PLACES
         .iter()
-        .flat_map(|(place, name, acts)| {
+        .flat_map(|p| {
             let combos = COMBOS.iter().map(move |combo| {
-                let now = act(&s.settings, place, combo);
-                let menu = acts.iter().fold(PopupMenu::new(), |m, a| m.item(PopupItem::new(format!("mouse:{place}:{combo}:{}", a.id()), a.label()).checked(*a == now)));
-                Row::Choice { title: format!("{}: {}", name_short(name), combo_label(combo)), menu, enabled: true }
+                let now = act(&s.settings, p.id, combo);
+                let menu = std::iter::once(Act::None).chain(p.acts.iter().copied()).fold(PopupMenu::new(), |m, a| m.item(PopupItem::new(format!("mouse:{}:{combo}:{}", p.id, a.id()), a.label()).checked(a == now)));
+                Row::Choice { title: format!("{}: {}", p.name, combo_label(combo)), menu, enabled: true }
             });
-            std::iter::once(Row::Group(name)).chain(combos)
+            std::iter::once(Row::Group(p.name)).chain(combos)
         })
         .collect()
-}
-
-/// A place's name without "Dragging", to keep each choice's title short but unique.
-fn name_short(name: &str) -> &str {
-    name.strip_prefix("Dragging ").unwrap_or(name)
 }
 
 fn appearance(s: &State) -> Vec<Row> {

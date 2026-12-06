@@ -16,6 +16,7 @@ mod glue;
 mod keys;
 mod lanes;
 mod mouse;
+mod navigate;
 mod palette;
 mod scripts;
 mod shaders;

@@ -1,0 +1,190 @@
+# Mouse modifiers and arrow keys
+
+What each click and drag does with each modifier held, next to REAPER 7.86's stock defaults (read from a fresh REAPER config's mouse modifier list and its action list, not from memory). Ctrl means ⌘ on macOS. Every context REAPER lets you change is a place in Preferences > Mouse modifiers, and each choice is a command (`mouse:{place}:{keys}:{action}`, keys being `none`, `shift`, `mod`, `alt`, `mod+shift`, `alt+shift`, `mod+alt` or `mod+alt+shift`), so MCP's `command` tool reads and sets them too. `crates/daw-ui/src/mouse.rs` holds the table; its test checks the defaults below.
+
+Status: **same** matches REAPER; **differs** is deliberate, with the reason; **missing** is a REAPER action we don't have yet (the key does nothing, or what the "ours" column says).
+
+## Ruler
+
+| Context | Input | REAPER default | Ours | Status |
+| --- | --- | --- | --- | --- |
+| Ruler (`ruler`) | drag | Edit loop point (making new ones away from them) | Same: the edges move, the bar moves them, elsewhere makes new loop points | same |
+| | Shift drag | Move loop points | Same | same |
+| | Ctrl drag / Ctrl+Shift drag | The same ignoring snap | Same | same |
+| | Alt, Alt+Shift, Ctrl+Alt, Ctrl+Alt+Shift drag | The same, moving the time selection with them | The same: loop points and the time selection are always one in this app | same |
+| Ruler (`ruler-click`) | click | Move edit cursor | Same | same |
+| | Shift click | Extend loop points | Same | same |
+| | Ctrl click / Ctrl+Shift click | Move edit cursor / extend loop points ignoring snap | Same | same |
+| | Alt click | Seek playback without moving the edit cursor | Same | same |
+| | Ctrl+Alt click | Clear loop points | Same | same |
+| Ruler (`ruler-double`) | double click | Set loop points to region | Same | same |
+| | Ctrl / Alt double click | Time selection to region / both | Loop points, which are the time selection | same |
+| Edit cursor handle | drag, Ctrl, Alt, Ctrl+Alt | Jog, scrub, looped jog and scrub | Nothing | missing: no edit cursor handle or scrubbing yet |
+
+## Markers, regions, tempo and time signature markers
+
+| Context | Input | REAPER default | Ours | Status |
+| --- | --- | --- | --- | --- |
+| Marker (`marker`) | drag | Move marker | Same; picked markers move together | same (was: moved, no modifiers) |
+| | Shift drag | Move ignoring snap | Same | same (new) |
+| | Ctrl drag / Ctrl+Shift drag | Copy marker / ignoring snap | Same | same (new) |
+| | Alt drag | Move marker between lanes | Nothing | missing: no ruler lanes |
+| Region (`region`) | drag | Move region and its contents | Same: items, razor shift of every shown track, one undo step | same (new) |
+| | Shift drag | The same ignoring snap | Same | same (new) |
+| | Ctrl drag / Ctrl+Shift drag | Copy region and contents / ignoring snap | Same | same (new) |
+| | Alt drag / Shift+Alt drag | Move the region alone / ignoring snap | Same | same (new) |
+| | Ctrl+Alt / Ctrl+Alt+Shift drag | Copy the region alone / ignoring snap | Same | same (new) |
+| Region edge (`region-edge`) | drag / Shift drag | Move edge / ignoring snap | Same | same (new) |
+| Marker or region (`mark-click`) | click | Select (a marker also moves the edit cursor) | Same | same (new) |
+| | Shift click | Add to selection | Same | same (new) |
+| | Ctrl click | Toggle selection | Same | same (new) |
+| | Alt click | Delete | Same; Delete removes every picked marker and region | same (new) |
+| Marker or region (`mark-double`) | double click | Edit marker, or set loop points to region | Same: a marker asks for its name | same (was: region rename) |
+| | Shift double click | Edit marker or region | Same | same (new) |
+| | Ctrl, Shift+Alt, Ctrl+Alt double click | Time selection, loop points, or both, to the region | Loop points to the region (the same thing here) | same |
+| Tempo or time signature marker (`tempo`) | drag / Shift drag | Move / ignoring snap | Same, keeping both tempos | same (new: markers now show in the ruler, violet, left of the bar numbers) |
+| | Ctrl drag | Adjust the previous tempo, so the marker stays on its beat | Same | same (new) |
+| | Ctrl+Alt drag | Adjust previous and current tempo | Same | same (new) |
+| | double click | Edit tempo marker | Same: asks for "bpm num/den gradual" | same (new) |
+| | right click | Tempo marker menu | Edit and remove | same |
+
+A time signature change without a tempo point beside it drags by bars. A combined tempo and signature marker moves its tempo point; its signature stays on its bar (REAPER moves both).
+
+## Track empty space and track panel
+
+| Context | Input | REAPER default | Ours | Status |
+| --- | --- | --- | --- | --- |
+| Track (`empty`) | drag | Select time | Same | same |
+| | Shift drag | Move time selection | Same | same (new) |
+| | Ctrl drag / Ctrl+Shift drag | Draw a copy of the selected item / ignoring snap | Same: copies laid end to end over the drag; with no item selected, a new MIDI item | same (new) |
+| | Ctrl+Alt drag / Ctrl+Alt+Shift drag | Draw a pooled copy / ignoring snap | Same | same (was: draw a MIDI item) |
+| | Alt drag / Alt+Shift drag | (unbound) | Razor area / add a razor area | differs: REAPER razors with Alt right drag, which we also have; Alt left drag is a shortcut for it |
+| | double click | (unbound) | A one bar MIDI item | differs: kept as before, nothing in REAPER uses it |
+| Track (`empty-click`) | click | Deselect items and move edit cursor | Same, keeping the time selection | same (was: cleared the time selection) |
+| | Shift click | Extend time selection | Same | same (new) |
+| | Ctrl / Ctrl+Shift click | The same ignoring snap | Same | same (new) |
+| | Alt click | Deselect items | Same | same (new) |
+| | Ctrl+Alt click | Clear time selection | Same | same (new) |
+| Track control panel (`tcp-double`) | double click | Select all items on the track | Same; on the name it renames, as REAPER's | same (was: rename anywhere) |
+| | Shift / Ctrl double click | Add / toggle the track's items | Same | same (new) |
+| Arrange | right drag, middle drag, middle click | Marquee, razor, zoom, hand scroll, jog | Alt right drag razors; the rest is unbound | missing: rune has no right or middle button drag |
+
+## Items, edges, fades and stretch markers
+
+| Context | Input | REAPER default | Ours | Status |
+| --- | --- | --- | --- | --- |
+| Item (`item`) | drag | Move | Same | same |
+| | Shift drag | Move ignoring snap | Same | same |
+| | Ctrl drag / Ctrl+Shift drag | Copy / ignoring snap | Same | same |
+| | Alt drag | Move contents ignoring snap | Same | same (was: keep on its track) |
+| | Shift+Alt drag | Adjust take pitch (fine) | Same, a cent a point | same (was: keep in time) |
+| | Ctrl+Alt drag | Render item to new file | Nothing | missing |
+| | Ctrl+Alt+Shift drag | Copy, pooling MIDI | Copy | differs: copies aren't pooled by this drag yet |
+| Item (`item-click`) | click | Select and move edit cursor | Same | same (was: select only) |
+| | Shift click | Add to selection, or extend the time selection if already selected | Same | same (was: range) |
+| | Ctrl click | Toggle selection | Same | same |
+| | Ctrl+Shift click | Select and move edit cursor ignoring snap | Same | same (new) |
+| | Alt click | Select ignoring grouping | Same | same (new) |
+| | Shift+Alt click | Razor the item | Same | same (new) |
+| | Ctrl+Alt click | Add stretch marker | Same | same (new) |
+| Item (`item-double`) | double click | Open (MIDI editor or properties) | Same | same |
+| | Shift / Ctrl double click | Time selection / loop points to the item | Same (one thing here) | same (new) |
+| | Alt, Shift+Alt, Ctrl+Alt double click | External editor, take list, comps | Nothing | missing |
+| Item edge (`edge`) | every combination | Trim, ignoring snap, ignoring selection, stretch | Same | same |
+| Fade (`fade`) | drag | Move fade ignoring snap | Same | same (was: always ignored snap) |
+| | Shift, Ctrl and the rest | Crossfade variants, ignoring selection and grouping | Move fade (ignoring selection) | differs: fades don't edit crossfade pairs together yet |
+| Fade (`fade-click`) | Ctrl click / Ctrl+Shift click | Next shape / previous shape | Same | same (new) |
+| | Alt click | Delete fade | Same | same (new) |
+| Fade (`fade-double`) | double click | Crossfade editor | Item properties | differs: no crossfade editor yet |
+| Stretch marker and rate (`stretch`, `stretch-rate`) | every combination | REAPER's | Same | same |
+| Razor area (`razor`) | drag / Shift / Ctrl / Ctrl+Shift | Move, ignoring snap, copy | Same | same |
+
+## Envelopes and automation
+
+| Context | Input | REAPER default | Ours | Status |
+| --- | --- | --- | --- | --- |
+| Envelope point (`env-point`) | drag | Move | Same | same |
+| | Shift drag | Move ignoring snap | Same (a Shift click still picks a run) | same |
+| | Ctrl drag | Freehand draw | Same (a Ctrl click still toggles the pick) | same (new) |
+| | Ctrl+Shift drag | Move in one direction only | Same | same (new) |
+| | Alt click | Delete point | Same | same (was: double click deleted) |
+| | Shift+Alt click | Reset point to default | Same | same (new) |
+| | Ctrl+Alt drag | Move vertically, finely | Same | same (new) |
+| | Ctrl+Alt+Shift drag | Copy point ignoring snap | Same | same (new) |
+| Envelope point (`env-point-double`) | double click | Reset to default | Same; on the tempo lane it edits the tempo marker | same (was: delete) |
+| | Ctrl double click | Point editor | Nothing | missing |
+| Envelope segment (`env-segment`) | drag | Move segment | Same, up and down | same (new) |
+| | Shift drag | Insert point | Same | same (new) |
+| | Ctrl drag | Freehand draw | Same | same (new) |
+| | Alt drag | Curvature | Same (makes it a bezier) | same (new) |
+| | Shift+Alt drag | Move segment preserving edge points | Move segment | differs: edge points aren't added yet |
+| | Ctrl+Alt drag | Move segment finely | Same | same (new) |
+| Envelope segment (`env-segment-double`) | Alt double click | Reset curvature | Same | same (new) |
+| Envelope lane (`env-lane`) | drag | Marquee (REAPER: right drag) | Marquee | differs: rune has no right drag |
+| | click | Deselect points | Same | same (was: added a point) |
+| | Shift click or drag | Insert point | Same | same (new) |
+| | Ctrl drag | Freehand draw | Same | same (new) |
+| | Alt drag | Draw a pooled automation item copy | Marquee adding to the pick | differs: the automation item menu does this |
+| | double click | (unbound) | Insert point | differs: a convenience nothing in REAPER uses |
+
+## MIDI editor
+
+| Context | Input | REAPER default | Ours | Status |
+| --- | --- | --- | --- | --- |
+| Note (`midi-note`) | drag | Move | Same | same |
+| | Shift drag | Move ignoring snap | Same | same (new) |
+| | Ctrl drag | Copy | Same | same (new) |
+| | Ctrl+Shift drag | Move in one direction only | Same | same (new) |
+| | Alt drag | Edit velocity | Same | same (new) |
+| Note (`midi-note-click`) | click | Select | Same | same |
+| | Shift click | Select a range | Same | same |
+| | Ctrl click | Toggle | Same | same |
+| | Alt click / Ctrl+Shift click | Select and move edit cursor / ignoring snap | Same | same (new) |
+| | Shift+Alt click | Select every note in the measure | Same | same (new) |
+| | Ctrl+Alt click | Select it and every later note | Same | same (new) |
+| Note (`midi-note-double`) | double click | Erase note | Same | same |
+| Note edge (`midi-note-edge`) | drag / Shift drag | Move edge / ignoring snap | Same | same |
+| | Ctrl drag / Ctrl+Shift drag | Ignoring selection / both | Same | same (new) |
+| | Alt drag / Shift+Alt drag | Stretch the selected notes / ignoring snap | Same | same (new) |
+| Piano roll (`midi-roll`) | drag | Insert note, drag to extend or change pitch | Same | same |
+| | Shift drag | The same ignoring snap | Same | same (was: marquee) |
+| | Ctrl drag | Copy the selected notes to where it starts | Same | same (new) |
+| | Alt drag | Erase notes | Same, one undo step | same (new) |
+| | Ctrl+Shift drag | (unbound) | Marquee (REAPER: right drag) | differs: rune has no right drag |
+| | Shift+Alt, Ctrl+Alt, Ctrl+Alt+Shift drag | Paint notes, a line, chords | Nothing | missing |
+| Piano roll (`midi-roll-click`) | click | Deselect and move edit cursor | A note goes in on the press, as the drag does, and the rest stays as REAPER's | differs: a click adds a note, as it always has here |
+| | Ctrl click | Move edit cursor ignoring snap | Same | same (new) |
+| | Alt click | Deselect all | Same | same (new) |
+| | Shift+Alt / Ctrl+Alt+Shift click | Insert note ignoring snap / insert note | Same | same (new) |
+| Piano roll (`midi-roll-double`) | double click / Shift double click | Insert note / ignoring snap | Same | same |
+| MIDI loop end (`midi-loop`) | every combination | REAPER's | Same | same |
+| Controller lanes | every combination | REAPER's long list | Ctrl and Shift pick, drag moves | missing: not yet in the mouse modifiers |
+
+## Faders and knobs
+
+| Context | Input | REAPER default | Ours | Status |
+| --- | --- | --- | --- | --- |
+| Fader, pan and value knobs | drag | Adjust | Same | same |
+| | Ctrl drag | Fine adjust | Same, a tenth as far | same (new) |
+| | Shift drag | (unbound) | Only this track, not its group or the others selected | differs: kept, REAPER uses grouping options for this |
+| | double click | Reset | Same | same |
+| | wheel / Ctrl wheel | Adjust / fine | The wheel scrolls or zooms the view | missing: left until the arrange wheel work settles |
+| Mixer control panel | double click | Zoom view to track | Nothing | missing |
+
+## Arrow keys
+
+REAPER 7.86's stock keys, read from its action list with no `reaper-kb.ini`. Plain Up and Down zoom; going up and down the tracks is Ctrl+Alt+Up and Down. Each is a command in View > Navigate (or View > Zoom), so keys rebind and MCP runs them. A focused text field, a focused fader or knob, and the open piano roll take arrows first.
+
+| Keys | REAPER action | Ours | Status |
+| --- | --- | --- | --- |
+| Up / Down | View: zoom in / out horizontal | `zoom-in` / `zoom-out` | same (new) |
+| Left / Right | Move edit cursor left / right one pixel | `cursor-left` / `cursor-right` | same (new) |
+| Shift+Left / Shift+Right | Move cursor, creating a time selection | `cursor-left-select` / `cursor-right-select` | same (new) |
+| Ctrl+Left / Ctrl+Right | Rewind / fast forward a little | `rewind` / `forward`, a twentieth of the view | same (new) |
+| Ctrl+Shift+Left / Ctrl+Shift+Right | Move edit cursor to the grid division | `cursor-left-grid` / `cursor-right-grid` | same (new) |
+| Alt+arrows | Scroll the view | `scroll-left`, `scroll-right`, `scroll-up`, `scroll-down` | same (new) |
+| Ctrl+Up / Ctrl+Down | Nudge track volume up / down | `track-volume-up` / `track-volume-down`, a decibel | same (new) |
+| Ctrl+Shift+Up / Down, Page Up / Down | Zoom in / out vertically | `zoom-taller` / `zoom-shorter` | same (new) |
+| Ctrl+Alt+Down / Ctrl+Alt+Up | Go to next / previous track | `track-next` / `track-prev`, scrolled just into view | same (new) |
+| Ctrl+Alt+Shift+Down / Up | The same, leaving other tracks selected | `track-next-add` / `track-prev-add` | same (new) |
+| Shift+Up / Shift+Down | Peaks zoom | Nothing | missing: no waveform zoom yet |

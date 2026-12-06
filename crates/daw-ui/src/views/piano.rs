@@ -7,7 +7,8 @@ use crate::app::{Dock, State};
 use crate::kit::{chip, empty_state, icon, text_button};
 use crate::media::ItemRef;
 use crate::theme::*;
-use daw_core::{Cc, Expr, ExprPoint, Item, Note, NoteExpression, note_name};
+use crate::kit::Gesture;
+use daw_core::{Cc, Edit, Expr, ExprPoint, Item, Note, NoteExpression, note_name};
 use daw_midi::{Chord, Key as MusicKey, Scale};
 use rune_ui::{Cursor, Drag, El, Key, KeyEvent, Phase, PopupItem, PopupMenu, Shape, Tx, WheelEvent, canvas, col, el, row, text};
 use std::borrow::Cow;
@@ -75,6 +76,10 @@ pub struct NoteDrag {
     pub notes: Vec<Note>,
     pub sounding: Vec<u8>,
     pub label: &'static str,
+    /// What the drag does, from the mouse modifiers.
+    pub act: crate::mouse::Act,
+    /// The note's click, to run when it's let go without moving.
+    pub click: Option<crate::mouse::Act>,
 }
 
 /// A note's expression curve being drawn.
@@ -148,6 +153,8 @@ pub struct Piano {
     pub chord: Chord,
     /// The note the last click added, so a double click there keeps it.
     pub added: Option<Note>,
+    /// Alt is held over the notes, taking away each one the pointer passes.
+    pub erasing: bool,
     pub ghosts: bool,
     pub lane: Lane,
     /// The shape new controller points take, and its tension for a bezier.
@@ -170,7 +177,7 @@ pub struct Piano {
 
 impl Default for Piano {
     fn default() -> Self {
-        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
+        Piano { low: 48, drag: None, cc_drag: None, expr_drag: None, bend_range: 2.0, marquee: None, marquee_roll: Roll::Dock, inline: None, inline_low: 48, selected: Vec::new(), velocity: 100, length: None, key: None, fitted: None, added: None, erasing: false, chord: Chord::Single, ghosts: true, lane: Lane::Velocity, cc_shape: (daw_core::Shape::Square, 0.0), rows: RowView::All, first: 0, channel: 0, cc_selected: Vec::new(), cc_marquee: None, row_drag: None, loop_drag: None }
     }
 }
 
@@ -422,49 +429,86 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
     let f = frame_in(s, item, [d.w, d.h], roll);
     match d.phase {
         Phase::Down => {
+            use crate::mouse::{Act, act_for};
             let list = item.notes().unwrap_or(&[]).to_vec();
             let (x, y) = (d.start_x, d.start_y);
             let mods = tx.mods();
-            let shift = mods.shift || mods.cmd;
-            if crate::kit::double(d.clicks) && !shift {
-                if let Some((index, _)) = hit(&f, &list, x, y)
-                    && s.piano.added.take() != Some(list[index])
-                {
-                    let kept = list.iter().enumerate().filter(|&(i, _)| i != index).map(|(_, n)| *n).collect();
-                    store(s, r, "Delete note", kept, Vec::new());
+            s.piano.erasing = false;
+            if crate::kit::double(d.clicks) {
+                match hit(&f, &list, x, y) {
+                    Some((index, _)) => {
+                        if act_for(&s.settings, "midi-note-double", mods) == Act::Delete && s.piano.added.take() != Some(list[index]) {
+                            let kept = list.iter().enumerate().filter(|&(i, _)| i != index).map(|(_, n)| *n).collect();
+                            store(s, r, "Delete note", kept, Vec::new());
+                        }
+                    }
+                    None => {
+                        let act = act_for(&s.settings, "midi-roll-double", mods);
+                        if matches!(act, Act::InsertNote | Act::InsertNoteFree) {
+                            let drag = insert_drag(s, &f, r, list, x, y, act.free());
+                            s.piano.drag = Some(drag);
+                            finish(s, false);
+                        }
+                    }
                 }
                 return;
             }
             s.piano.added = None;
             let drag = match hit(&f, &list, x, y) {
                 Some((index, edge)) => {
-                    if !pick_note(&mut s.piano.selected, &list, index, mods) {
-                        return;
+                    let act = act_for(&s.settings, if edge { "midi-note-edge" } else { "midi-note" }, mods);
+                    let click = act_for(&s.settings, "midi-note-click", mods);
+                    if !s.piano.selected.contains(&index) {
+                        note_pick(s, &list, index, click, mods);
                     }
                     s.piano.channel = list[index].channel;
-                    let mode = if edge { NoteMode::Resize } else { NoteMode::Move };
-                    NoteDrag { item: r, lead: index, group: s.piano.selected.clone(), mode, original: list.clone(), notes: list, sounding: Vec::new(), label: if edge { "Resize notes" } else { "Move notes" } }
-                }
-                None if shift => {
-                    s.piano.marquee = Some([x, y, x, y]);
-                    s.piano.marquee_roll = roll;
-                    return;
-                }
-                None => {
-                    let beat = f.beat_at(x);
-                    let start = match f.period {
-                        Some(len) => (snap_down(s, &f, beat) - (beat / len).floor() * len).clamp(0.0, (len - 1e-6).max(0.0)),
-                        None => snap_down(s, &f, beat).max(0.0),
+                    let alone = matches!(act, Act::TrimAlone | Act::TrimAloneFree);
+                    let group = if alone { vec![index] } else { s.piano.selected.clone() };
+                    let mode = match act {
+                        _ if edge => NoteMode::Resize,
+                        Act::Velocity => NoteMode::Velocity,
+                        _ => NoteMode::Move,
                     };
-                    let pitches = daw_midi::chord(in_key(s, f.pitch_at(y)), s.piano.chord, s.project.key);
-                    let mut notes = list.clone();
-                    let first = notes.len();
-                    let length = s.piano.length.unwrap_or_else(|| step(s));
-                    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0, muted: false, channel: s.piano.channel }));
-                    let group: Vec<usize> = (first..notes.len()).collect();
-                    s.piano.selected = group.clone();
-                    NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" } }
+                    let label = match act {
+                        _ if edge && act.stretches() => "Stretch notes",
+                        _ if edge => "Resize notes",
+                        Act::Copy | Act::CopyFree => "Copy notes",
+                        Act::Velocity => "Velocity",
+                        _ => "Move notes",
+                    };
+                    NoteDrag { item: r, lead: index, group, mode, original: list.clone(), notes: list, sounding: Vec::new(), label, act, click: Some(click) }
                 }
+                None => match act_for(&s.settings, "midi-roll", mods) {
+                    Act::Marquee => {
+                        s.piano.marquee = Some([x, y, x, y]);
+                        s.piano.marquee_roll = roll;
+                        return;
+                    }
+                    Act::Erase => {
+                        s.piano.erasing = true;
+                        erase_at(s, &f, r, x, y, "Erase notes", Gesture::Begin);
+                        return;
+                    }
+                    Act::CopySelected if !s.piano.selected.is_empty() => {
+                        let at = snap(s, &f, f.beat_at(x)).max(0.0);
+                        let pitch = f.pitch_at(y);
+                        let picked: Vec<Note> = s.piano.selected.iter().filter_map(|&i| list.get(i).copied()).collect();
+                        let (first, lead) = picked.iter().enumerate().min_by(|a, b| a.1.start.total_cmp(&b.1.start)).map(|(k, n)| (n.start, k)).unwrap_or((0.0, 0));
+                        let lead_pitch = picked.get(lead).map_or(pitch, |n| n.pitch);
+                        let mut notes = list.clone();
+                        let from = notes.len();
+                        notes.extend(picked.iter().map(|n| Note { start: n.start - first + at, pitch: (n.pitch as i32 + pitch as i32 - lead_pitch as i32).clamp(0, 127) as u8, id: 0, ..*n }));
+                        let group: Vec<usize> = (from..notes.len()).collect();
+                        s.piano.selected = group.clone();
+                        NoteDrag { item: r, lead: from + lead, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: "Copy notes", act: Act::Move, click: None }
+                    }
+                    Act::InsertNote | Act::InsertNoteFree => insert_drag(s, &f, r, list, x, y, act_for(&s.settings, "midi-roll", mods).free()),
+                    _ => {
+                        let click = act_for(&s.settings, "midi-roll-click", mods);
+                        roll_click(s, &f, r, list, x, y, click);
+                        return;
+                    }
+                },
             };
             let created = drag.label.starts_with("Add");
             let sounding: Vec<u8> = if created || drag.mode == NoteMode::Move { drag.group.iter().filter_map(|&i| drag.notes.get(i).map(|n| n.pitch)).collect() } else { Vec::new() };
@@ -472,16 +516,42 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             s.piano.drag = Some(NoteDrag { sounding, ..drag });
         }
         Phase::Move => {
+            use crate::mouse::Act;
             if let Some(m) = s.piano.marquee.as_mut() {
                 m[2] = d.x;
                 m[3] = d.y;
                 return;
             }
+            if s.piano.erasing {
+                erase_at(s, &f, r, d.x, d.y, "Erase notes", Gesture::Update);
+                return;
+            }
             let step = step(s);
             let Some(mut drag) = s.piano.drag.take() else { return };
             let lead = drag.original[drag.lead];
-            let moved = (d.dx / f.per_beat) as f64;
+            let (mut dx, mut dy) = (d.dx, d.dy);
+            if drag.act == Act::OneAxis {
+                if dx.abs() > dy.abs() { dy = 0.0 } else { dx = 0.0 }
+            }
+            let moved = (dx / f.per_beat) as f64;
+            let snap = |s: &State, f: &Frame, beat: f64| if drag.act.free() { beat } else { snap(s, f, beat) };
             match drag.mode {
+                NoteMode::Velocity => {
+                    for &i in &drag.group {
+                        drag.notes[i].velocity = (drag.original[i].velocity as f32 - dy * 0.5).round().clamp(1.0, 127.0) as u8;
+                    }
+                }
+                NoteMode::Resize if drag.act.stretches() => {
+                    let first = drag.group.iter().map(|&i| drag.original[i].start).fold(f64::MAX, f64::min);
+                    let end = lead.start + lead.length;
+                    let to = snap(s, &f, end + moved).max(first + step);
+                    let k = (to - first) / (end - first).max(1e-9);
+                    for &i in &drag.group {
+                        let o = drag.original[i];
+                        drag.notes[i].start = first + (o.start - first) * k;
+                        drag.notes[i].length = (o.length * k).max(step / 4.0);
+                    }
+                }
                 NoteMode::Move => {
                     let shift = snap(s, &f, lead.start + moved).max(0.0) - lead.start;
                     let earliest = drag.group.iter().map(|&i| drag.original[i].start).fold(f64::MAX, f64::min);
@@ -490,7 +560,7 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                     let shift = f.period.map_or(shift, |len| shift.min(len - 1e-6 - latest));
                     let places = drag.group.iter().filter_map(|&i| f.index_of(drag.original[i].pitch));
                     let (top, bottom) = places.fold((f.count as i64, 0i64), |(t, b), k| (t.min(k as i64), b.max(k as i64)));
-                    let rows = (-(d.dy / f.row).round() as i64).clamp(bottom - (f.count as i64 - 1), top.max(0));
+                    let rows = (-(dy / f.row).round() as i64).clamp(bottom - (f.count as i64 - 1), top.max(0));
                     for &i in &drag.group {
                         let o = drag.original[i];
                         drag.notes[i].start = o.start + shift;
@@ -505,7 +575,6 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
                         drag.notes[i].length = (drag.original[i].length + stretch).max(step);
                     }
                 }
-                NoteMode::Velocity => {}
             }
             let now: Vec<u8> = if drag.sounding.is_empty() { Vec::new() } else { drag.group.iter().map(|&i| drag.notes[i].pitch).collect() };
             if now != drag.sounding {
@@ -516,6 +585,26 @@ fn grid_drag_in(s: &mut State, d: &mut Drag, tx: &mut Tx, roll: Roll) {
             s.piano.drag = Some(drag);
         }
         Phase::Up => {
+            if s.piano.erasing {
+                let still = d.dx.abs() < 3.0 && d.dy.abs() < 3.0;
+                let (list, item) = (item.notes().unwrap_or(&[]).to_vec(), Box::new(item.clone()));
+                s.piano.erasing = false;
+                s.gesture("Erase notes", Edit::SetItem { track: r.track, index: r.index, item }, if d.cancelled() || still { Gesture::Cancel } else { Gesture::Commit });
+                if still && !d.cancelled() {
+                    let click = crate::mouse::act_for(&s.settings, "midi-roll-click", tx.mods());
+                    roll_click(s, &f, r, list, d.x, d.y, click);
+                }
+                return;
+            }
+            if d.dx.abs() < 3.0 && d.dy.abs() < 3.0 && !d.cancelled()
+                && let Some(drag) = s.piano.drag.as_ref().filter(|g| g.notes == g.original)
+                && let Some(click) = drag.click
+            {
+                let (lead, list) = (drag.lead, drag.original.clone());
+                finish(s, false);
+                note_click(s, &f, r, &list, lead, click, tx.mods());
+                return;
+            }
             let Some([x0, y0, x1, y1]) = s.piano.marquee else { return finish(s, d.cancelled()) };
             let (a, b) = (f.beat_at(x0.min(x1)), f.beat_at(x0.max(x1)));
             let rows = f.index_at(y0.min(y1))..=f.index_at(y0.max(y1));
@@ -545,6 +634,101 @@ fn store(s: &mut State, r: ItemRef, label: &str, mut notes: Vec<Note>, selected:
     s.set_item(label, r, item);
 }
 
+/// A note added where a press in empty space at `x`, `y` lands, ready to drag longer or to
+/// another pitch: on the grid unless `free`.
+fn insert_drag(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, x: f32, y: f32, free: bool) -> NoteDrag {
+    let beat = f.beat_at(x);
+    let down = |s: &State, b: f64| if free { b } else { snap_down(s, f, b) };
+    let start = match f.period {
+        Some(len) => (down(s, beat) - (beat / len).floor() * len).clamp(0.0, (len - 1e-6).max(0.0)),
+        None => down(s, beat).max(0.0),
+    };
+    let pitches = daw_midi::chord(in_key(s, f.pitch_at(y)), s.piano.chord, s.project.key);
+    let mut notes = list;
+    let first = notes.len();
+    let length = s.piano.length.unwrap_or_else(|| step(s));
+    notes.extend(pitches.iter().map(|&pitch| Note { start, length, pitch, velocity: s.piano.velocity, id: 0, muted: false, channel: s.piano.channel }));
+    let group: Vec<usize> = (first..notes.len()).collect();
+    s.piano.selected = group.clone();
+    let act = if free { crate::mouse::Act::MoveFree } else { crate::mouse::Act::Move };
+    NoteDrag { item: r, lead: first, group, mode: NoteMode::Move, original: notes.clone(), notes, sounding: Vec::new(), label: if pitches.len() > 1 { "Add chord" } else { "Add note" }, act, click: None }
+}
+
+/// Select note `index` of `list` as REAPER's MIDI note left click `act` picks it.
+fn note_pick(s: &mut State, list: &[Note], index: usize, act: crate::mouse::Act, mods: rune_ui::Mods) {
+    use crate::mouse::Act;
+    let plain = rune_ui::Mods::default();
+    let m = match act {
+        Act::PickRange => rune_ui::Mods { shift: true, ..plain },
+        Act::PickToggle => rune_ui::Mods { cmd: true, ctrl: true, ..plain },
+        _ => plain,
+    };
+    let _ = mods;
+    pick_note(&mut s.piano.selected, list, index, m);
+}
+
+/// A click on note `lead` of `list` that didn't move it, as REAPER's MIDI note left click.
+fn note_click(s: &mut State, f: &Frame, r: ItemRef, list: &[Note], lead: usize, act: crate::mouse::Act, mods: rune_ui::Mods) {
+    use crate::mouse::Act;
+    let Some(n) = list.get(lead).copied() else { return };
+    match act {
+        Act::PickToggle => {
+            pick_note(&mut s.piano.selected, list, lead, rune_ui::Mods { cmd: true, ctrl: true, ..Default::default() });
+        }
+        Act::PickRange => {}
+        Act::SelectMeasure => {
+            let t = &s.project.tempo;
+            let bar = t.bar_at_qn(f.anchor + n.start).floor();
+            let (a, b) = (t.qn_at_bar(bar) - f.anchor, t.qn_at_bar(bar + 1.0) - f.anchor);
+            s.piano.selected = list.iter().enumerate().filter(|(_, m)| m.start >= a - 1e-9 && m.start < b - 1e-9).map(|(i, _)| i).collect();
+        }
+        Act::SelectLater => s.piano.selected = list.iter().enumerate().filter(|(_, m)| m.start >= n.start - 1e-9).map(|(i, _)| i).collect(),
+        _ => note_pick(s, list, lead, act, mods),
+    }
+    if matches!(act, Act::SelectCursor | Act::SelectCursorFree) {
+        let at = s.project.tempo.secs_at(f.anchor + n.start);
+        s.seek(at);
+    }
+    let _ = r;
+}
+
+/// A click in empty space at `x`, `y` that didn't drag, as REAPER's piano roll left click.
+fn roll_click(s: &mut State, f: &Frame, r: ItemRef, list: Vec<Note>, x: f32, y: f32, act: crate::mouse::Act) {
+    use crate::mouse::Act;
+    match act {
+        Act::CursorDeselect | Act::CursorDeselectFree => {
+            s.piano.selected.clear();
+            let beat = if act.free() { f.beat_at(x) } else { snap(s, f, f.beat_at(x)) };
+            let at = s.project.tempo.secs_at(f.anchor + beat.max(0.0));
+            s.seek(at);
+        }
+        Act::Deselect => s.piano.selected.clear(),
+        Act::InsertNote | Act::InsertNoteFree => {
+            let drag = insert_drag(s, f, r, list, x, y, act.free());
+            s.piano.drag = Some(drag);
+            finish(s, false);
+        }
+        _ => {}
+    }
+}
+
+/// Take away the notes under `x`, `y`, as a drag erasing them goes.
+fn erase_at(s: &mut State, f: &Frame, r: ItemRef, x: f32, y: f32, label: &str, g: Gesture) {
+    let Some(mut item) = s.item(r).cloned() else { return };
+    let Some((index, _)) = item.notes().and_then(|n| hit(f, n, x, y)) else {
+        if g == Gesture::Begin {
+            s.gesture(label, Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) }, g);
+        }
+        return;
+    };
+    if let Some((list, expr)) = item.expression_mut() {
+        list.remove(index);
+        daw_core::expression::tidy(list, expr);
+    }
+    s.piano.selected.clear();
+    s.gesture(label, Edit::SetItem { track: r.track, index: r.index, item: Box::new(item) }, g);
+}
+
 fn finish(s: &mut State, cancelled: bool) {
     let Some(drag) = s.piano.drag.take() else { return };
     sound_all(s, drag.item, &drag.sounding, 0);
@@ -560,6 +744,12 @@ fn finish(s: &mut State, cancelled: bool) {
         return;
     }
     let selected = s.piano.selected.clone();
+    if drag.act.copies() {
+        let mut notes = drag.original.clone();
+        let from = notes.len();
+        notes.extend(drag.group.iter().map(|&i| Note { id: 0, ..drag.notes[i] }));
+        return store(s, drag.item, drag.label, notes, (from..from + drag.group.len()).collect());
+    }
     store(s, drag.item, drag.label, drag.notes, selected);
 }
 
@@ -719,7 +909,7 @@ fn velocity_drag(s: &mut State, d: &mut Drag) {
             for &i in &group {
                 notes[i].velocity = level(d.start_y);
             }
-            s.piano.drag = Some(NoteDrag { item: r, lead: index, group, mode: NoteMode::Velocity, original: list, notes, sounding: Vec::new(), label: "Velocity" });
+            s.piano.drag = Some(NoteDrag { item: r, lead: index, group, mode: NoteMode::Velocity, original: list, notes, sounding: Vec::new(), label: "Velocity", act: crate::mouse::Act::Velocity, click: None });
         }
         Phase::Move => {
             if let Some(drag) = s.piano.drag.as_mut() {
@@ -2072,5 +2262,51 @@ wide world"), "it reads back as it was written");
             s.undo();
         });
         assert!(read(&mut rt, |s| target(s).unwrap().1.text().is_empty()), "one undo step takes them all away");
+    }
+
+    #[test]
+    fn notes_and_the_roll_take_reapers_mouse_modifiers() {
+        let mut s = with_item(vec![note(0.0, 60, 0), note(2.0, 64, 0), note(4.0, 67, 0)], Vec::new());
+        s.snap = false;
+        crate::views::menus::run(&mut s, crate::views::menus::Cmd::NoteRows(RowView::Used));
+        let mut rt = window(s);
+        let g = rect(&rt, "piano-grid");
+        let y = |row: usize| g[1] + row as f32 * ROW + ROW / 2.0;
+        let x = |beat: f64| g[0] + (beat / 8.0) as f32 * g[2];
+        let all = |rt: &mut rune_ui::Runtime<State>| read(rt, |s| target(s).unwrap().1.notes().unwrap().to_vec());
+        let ctrl = mods(true, false);
+        let alt = rune_ui::Mods { alt: true, ..Default::default() };
+
+        drag(&mut rt, [x(2.5), y(1)], [x(5.5), y(1)], ctrl, 0.1);
+        let n = all(&mut rt);
+        assert!(n.len() == 4 && n.iter().filter(|n| n.pitch == 64).count() == 2, "Ctrl drag copies a note: {n:?}");
+        rt.update(|s, _| s.undo());
+
+        drag(&mut rt, [x(2.5), y(1)], [x(2.5), y(1) - 40.0], alt, 1.0);
+        let v = all(&mut rt).iter().find(|n| n.pitch == 64).unwrap().velocity;
+        assert!(v > 100 && all(&mut rt).len() == 3, "Alt drag changes its velocity: {v}");
+
+        click(&mut rt, [x(4.5), y(0)], alt, 2.0);
+        assert!(read(&mut rt, |s| s.cursor) > 0.0, "Alt click selects it and moves the edit cursor");
+        assert_eq!(read(&mut rt, |s| s.piano.selected.len()), 1);
+
+        click(&mut rt, [x(7.0), y(2)], alt, 3.0);
+        assert!(read(&mut rt, |s| s.piano.selected.is_empty()) && all(&mut rt).len() == 3, "Alt click in empty space deselects and adds nothing");
+
+        drag(&mut rt, [x(1.5), y(2)], [x(0.2), y(2)], alt, 4.0);
+        assert!(!all(&mut rt).iter().any(|n| n.pitch == 60), "Alt drag erases what it passes");
+        rt.update(|s, _| s.undo());
+        assert!(all(&mut rt).iter().any(|n| n.pitch == 60), "in one step");
+
+        drag(&mut rt, [x(1.5), y(0) - 4.0], [x(4.6), y(1) + 4.0], mods(true, true), 5.0);
+        assert_eq!(read(&mut rt, |s| s.piano.selected.len()), 2, "Ctrl Shift drags a box to select");
+
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+        for _ in 0..2 {
+            rt.pointer_down(x(4.5), y(0));
+            rt.pointer_up(x(4.5), y(0));
+        }
+        rt.frame(6.0);
+        assert!(!all(&mut rt).iter().any(|n| n.pitch == 67), "a double click erases a note");
     }
 }

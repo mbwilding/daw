@@ -580,6 +580,16 @@ fn command(s: &mut State, a: CommandArgs, cx: &mut Ctx) -> Result<Value, String>
             return Err("this asks for text: use midi_text or note_names".into());
         }
         Ran::Ui(Ui::Midi(_)) => return Err("this asks for a file or the clipboard: use note_names, lyrics or export_midi with a path or text".into()),
+        Ran::Ui(Ui::Reveal(id)) => {
+            if let Some(tx) = cx.tx.as_deref_mut() {
+                tx.scroll_into_view(format!("lane-{}", id.0));
+            }
+        }
+        Ran::Ui(Ui::ScrollDown(by)) => {
+            if let Some(tx) = cx.tx.as_deref_mut() {
+                tx.scroll_to_y("rows", (s.lives.rows_y.get() + by).max(0.0));
+            }
+        }
         Ran::Ui(Ui::RenderMatrix) => return Err("use the render tool with matrix set, and edit SetRegions to tick what each region renders".into()),
     }
     Ok(json!({ "done": id, "notice": s.notice }))
