@@ -102,6 +102,7 @@ fn make() -> Vec<Tool> {
         tool("console", "Read the app's log, newest last, with the audio engine's load, late blocks and dropouts, as the Console panel shows in debug builds. Filter by level or text, or clear it.", console),
         tool("loudness", "The loudness of the effect open in the effects panel (focus one with the view tool), as the limiter's loudness meter reads it: momentary, short-term and integrated LUFS, true peak in dBTP, the loudest momentary and short-term readings, the loudness range (LRA) in LU and the peak to loudness ratio, since the readings were last reset. Reset them, or hold them where they are. Starting them again with each playback is the limiter's meter.auto_reset, set with edit SetFx.", loudness),
         tool("performance", "Where the audio engine's time goes since the last reading, as the Performance panel shows: its load and longest block (shares of each block's time), latency from the buffer and from plugins, dropouts and late reads, then each track and the master with its share of one core, the latency its effects add, how long it's held back to line up with other tracks, and each effect's share and latency. Times are in milliseconds.", performance),
+        tool("about", "How this daw was built, as Help > About shows it: the version, the git commit (commit_label ends in -dirty when the tree had changes), the build date and profile (debug, fast or release), the Rust compiler, the target, and a report to paste into a bug report.", about),
         tool("headless", "Run the daw without its window, with the same project, engine and tools. Only call this when the user asks to work without the window: when no window is open the other tools say so, and the user should usually open daw instead. Optionally open a project.", headless),
         tool("settings", "Read the app settings (audio device, recording), or replace them, which reopens the audio device.", settings),
         tool("midi_learn", "This machine's MIDI controllers mapped to built-in effect and instrument parameters, as right-clicking a dial and choosing Learn MIDI does: list them, set one (a controller to a parameter, each kept to one mapping, with the part of the parameter's range it covers and whether it's inverted), remove one, or learn (the next controller moved maps to the parameter). Mapped controllers move their parameters as dragging the dial does: shared with collaborators and written by automation, one undo step per movement. The mappings stay on this machine.", midi_learn),
@@ -2121,6 +2122,16 @@ pub struct HeadlessArgs {
     /// A project to open.
     #[serde(default)]
     project: Option<PathBuf>,
+}
+
+fn about(_: &mut State, _: Nothing, _: &mut Ctx) -> Result<Value, String> {
+    let b = crate::about::build();
+    let mut v = serde_json::to_value(b).map_err(|e| e.to_string())?;
+    v["commit_label"] = json!(b.commit_label());
+    v["os"] = json!(std::env::consts::OS);
+    v["arch"] = json!(std::env::consts::ARCH);
+    v["report"] = json!(b.report());
+    Ok(v)
 }
 
 fn headless(s: &mut State, a: HeadlessArgs, cx: &mut Ctx) -> Result<Value, String> {

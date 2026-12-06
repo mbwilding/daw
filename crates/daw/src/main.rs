@@ -145,7 +145,19 @@ fn set_icon() {
     let _ = rune_ui::set_app_icon(&include_bytes!(concat!(env!("OUT_DIR"), "/icon.png"))[..]);
 }
 
+/// How this binary was built, as build.rs found it, for the About page and MCP.
+const BUILD: daw_ui::about::Build = daw_ui::about::Build {
+    version: daw_core::VERSION,
+    commit: env!("DAW_COMMIT"),
+    dirty: matches!(env!("DAW_DIRTY").as_bytes(), b"true"),
+    date: env!("DAW_BUILD_DATE"),
+    profile: env!("DAW_PROFILE"),
+    rustc: env!("DAW_RUSTC"),
+    target: env!("DAW_TARGET"),
+};
+
 fn main() -> ExitCode {
+    daw_ui::about::set_build(BUILD);
     set_icon();
     daw_ui::filetype::set_icon_png(include_bytes!(concat!(env!("OUT_DIR"), "/icon.png")));
     daw_ui::console::init();
@@ -194,6 +206,17 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn the_build_is_described() {
+        assert!(!BUILD.commit.is_empty() && BUILD.commit != "unknown", "{BUILD:?}");
+        let date: Vec<_> = BUILD.date.split('-').collect();
+        assert!(matches!(date[..], [y, m, d] if y.len() == 4 && m.len() == 2 && d.len() == 2 && BUILD.date.chars().all(|c| c.is_ascii_digit() || c == '-')), "{}", BUILD.date);
+        assert_eq!(BUILD.profile, "debug", "tests build in the dev profile, under target/debug");
+        assert!(BUILD.rustc.starts_with("rustc "), "{}", BUILD.rustc);
+        assert!(BUILD.target.contains('-'), "{}", BUILD.target);
+        assert!(BUILD.report().lines().count() >= 6);
     }
 
     #[test]

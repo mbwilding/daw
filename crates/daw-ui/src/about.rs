@@ -11,6 +11,56 @@ include!(concat!(env!("OUT_DIR"), "/crates.rs"));
 
 pub const LICENCE: &str = include_str!("../../../LICENSE");
 
+/// How this binary was built: the `daw` binary's build script finds it and hands it over at
+/// startup with [`set_build`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Build {
+    pub version: &'static str,
+    /// The git commit, short.
+    pub commit: &'static str,
+    /// Whether tracked files had changes the commit doesn't hold.
+    pub dirty: bool,
+    /// The day it was built, as YYYY-MM-DD in UTC.
+    pub date: &'static str,
+    /// The cargo profile: debug, fast or release.
+    pub profile: &'static str,
+    /// The compiler's own `rustc --version`.
+    pub rustc: &'static str,
+    pub target: &'static str,
+}
+
+static BUILD: std::sync::OnceLock<Build> = std::sync::OnceLock::new();
+
+pub fn set_build(b: Build) {
+    let _ = BUILD.set(b);
+}
+
+/// This binary's build, or what the library knows by itself when nothing handed it over, as in
+/// its own tests.
+pub fn build() -> Build {
+    BUILD.get().copied().unwrap_or(Build {
+        version: daw_core::VERSION,
+        commit: "unknown",
+        dirty: false,
+        date: "unknown",
+        profile: if cfg!(debug_assertions) { "debug" } else { "release" },
+        rustc: "unknown",
+        target: "unknown",
+    })
+}
+
+impl Build {
+    /// The commit with `-dirty` after it when the tree had changes.
+    pub fn commit_label(&self) -> String {
+        if self.dirty { format!("{}-dirty", self.commit) } else { self.commit.to_string() }
+    }
+
+    /// Every field on its own line, to paste into a bug report.
+    pub fn report(&self) -> String {
+        format!("daw {}\nCommit: {}\nBuilt: {} ({})\nRust: {}\nTarget: {}\nOS: {} {}", self.version, self.commit_label(), self.date, self.profile, self.rustc, self.target, std::env::consts::OS, std::env::consts::ARCH)
+    }
+}
+
 /// One thing daw includes: its name, version, licence, where to get it, and its licence texts.
 pub struct Part {
     pub name: &'static str,

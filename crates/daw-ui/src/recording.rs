@@ -211,7 +211,7 @@ impl State {
             self.notice = Some(if count == 1 { "Recorded 1 track".into() } else { format!("Recorded {count} tracks") });
         }
         if dropouts > 0 {
-            self.notice = Some(format!("The audio input dropped samples {dropouts} time(s) while recording; a larger buffer in Options › Audio device may help"));
+            self.notice = Some(format!("The audio input dropped samples {dropouts} time(s) while recording; a larger buffer in Preferences > Audio > Audio device settings may help"));
         }
         if overruns > 0 {
             self.notice = Some(format!("The disk fell behind {overruns} times while recording; the take has gaps"));

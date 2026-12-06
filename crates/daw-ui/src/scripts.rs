@@ -31,7 +31,7 @@ struct Ctx {
     out: Outcome,
 }
 
-const EXAMPLE: &str = r#"// A script is an action: run it from Edit > Scripts or the action list, or give it keys.
+const EXAMPLE: &str = r#"// A script is an action: run it from Actions > Scripts or the action list, or give it keys.
 // Its edits undo as one step. What it can call:
 //   tracks()          each track as #{ id, name, volume, pan, mute, solo }
 //   project()         the whole project, as the project file has it
@@ -278,7 +278,7 @@ fn panel_of(name: &str, got: Result<(Outcome, Dynamic, Rc<Project>), String>) ->
 
 const PANEL_EXAMPLE: &str = r#"// A panel script: panel() gives the controls the Scripts panel shows, read again whenever the
 // project changes. Each control calls a function below. Everything a script can call works here:
-// see the top of a new script from Edit > Scripts for the list.
+// see the top of a new script from Actions > Scripts for the list.
 //   #{ text: "..." }                                       a line of text
 //   #{ button: "Label", calls: "fn_name" }                  calls fn_name()
 //   #{ slider: "Label", min: 0, max: 1, value: 0.5, calls: "fn_name" }  calls fn_name(value) as it moves

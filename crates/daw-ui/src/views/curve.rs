@@ -516,12 +516,12 @@ fn drag(s: &mut State, lane: LaneId, d: &mut Drag, tx: &mut Tx) {
     }
 }
 
-fn shape_menu(current: Option<Point>, can_delete: bool, count: usize) -> PopupMenu {
-    let mut m = PopupMenu::new();
-    for shape in Ease::ALL {
-        m = m.item(PopupItem::new(format!("shape-{shape:?}"), shape.label()).checked(current.is_some_and(|p| p.shape == shape)).enabled(current.is_some()));
-    }
-    m.separator().item(PopupItem::new("delete", if count > 1 { format!("Remove {count} points") } else { "Remove point".into() }).enabled(can_delete))
+/// A point's shape and removing it, as REAPER's envelope point menu starts.
+pub fn shape_menu(current: Option<Point>, can_delete: bool, count: usize) -> PopupMenu {
+    let shapes = Ease::ALL.into_iter().fold(PopupMenu::new(), |m, shape| m.item(PopupItem::new(format!("shape-{shape:?}"), shape.label()).checked(current.is_some_and(|p| p.shape == shape))));
+    PopupMenu::new()
+        .submenu_enabled("Point shape", shapes, current.is_some())
+        .item(PopupItem::new("delete", if count > 1 { format!("Remove {count} points") } else { "Remove point".into() }).enabled(can_delete))
 }
 
 fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
@@ -561,9 +561,10 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
             menu = menu.submenu("Time signature here (partial measure)", picker("sig-here-"));
         }
     }
-    if let LaneId::Auto(..) = lane {
-        let label = if s.selection.is_some_and(|(a, b)| b > a) { "Insert automation item over the selection" } else { "Insert automation item" };
-        menu = menu.separator().item(PopupItem::new("auto-item-insert", label));
+    if let LaneId::Auto(id, i) = lane
+        && let Some(l) = s.project.lanes(id).and_then(|l| l.get(i))
+    {
+        menu = super::menus::append(menu.separator(), &super::automation::lane_menu(l, false, s.selection.is_some_and(|(a, b)| b > a)));
     }
     let shaped = picked;
     tx.popup_menu(crate::keys::hint(&s.settings, menu), e.window(), move |s: &mut State, picked, _| {
@@ -581,9 +582,9 @@ fn context(s: &mut State, lane: LaneId, e: PointerEvent, tx: &mut Tx) {
                 }
             }
             s.lane_set(lane, pts, Gesture::Step);
-        } else if picked == "auto-item-insert" {
+        } else if picked == "auto-item-insert" || picked.starts_with("lane-") {
             if let LaneId::Auto(id, i) = lane {
-                s.insert_auto_item(id, i, at);
+                s.lane_option(id, i, picked, at);
             }
         } else if picked == "sig-remove" {
             s.set_signature(bar_qn, None);
@@ -790,13 +791,14 @@ fn item_menu(s: &mut State, lane: LaneId, at: rune_ui::PointerPress, tx: &mut Tx
     let LaneId::AutoItem(id, i, k) = lane else { return };
     let Some(it) = s.auto_item(id, i, k) else { return };
     let menu = PopupMenu::new()
-        .item(PopupItem::new("dup", "Duplicate"))
-        .item(PopupItem::new("dup-pooled", if it.pool.is_some() { "Duplicate pooled (linked)" } else { "Duplicate pooled" }))
-        .item(PopupItem::new("unpool", "Unlink from its pool").enabled(it.pool.is_some()))
-        .item(PopupItem::new("fit", "Stop repeating the pattern").enabled(it.span < it.length - 1e-6))
+        .item(PopupItem::new("dup-pooled", if it.pool.is_some() { "Create pooled duplicate (linked)" } else { "Create pooled duplicate" }))
+        .item(PopupItem::new("dup", "Create unpooled duplicate"))
+        .item(PopupItem::new("unpool", "Remove from pool").enabled(it.pool.is_some()))
         .separator()
+        .item(PopupItem::new("fit", "Stop repeating the pattern").enabled(it.span < it.length - 1e-6))
         .item(PopupItem::new("glue", "Glue into the lane"))
-        .item(PopupItem::new("remove", "Remove"));
+        .separator()
+        .item(PopupItem::new("remove", "Remove automation item"));
     tx.popup_menu(crate::keys::hint(&s.settings, menu), at, move |s: &mut State, picked, _| {
         let Some(picked) = picked else { return };
         let Some(mut lanes) = s.project.lanes(id).map(<[_]>::to_vec) else { return };

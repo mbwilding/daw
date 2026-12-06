@@ -43,7 +43,7 @@ impl Pref {
         Pref::ALL.into_iter().find(|p| p.id() == id)
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Pref::Flow => "Show modulation flow",
             Pref::Collapse => "Open one modulation source at a time",
@@ -51,7 +51,7 @@ impl Pref {
         }
     }
 
-    fn on(self, s: &State) -> bool {
+    pub fn on(self, s: &State) -> bool {
         match self {
             Pref::Flow => !s.settings.hide_mod_flow,
             Pref::Collapse => !s.settings.keep_mod_open,

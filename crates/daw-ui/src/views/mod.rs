@@ -35,6 +35,7 @@ pub mod multiband;
 pub mod menus;
 pub mod metronome;
 pub mod loopdefaults;
+pub mod prefs;
 pub mod transients;
 pub mod midiextras;
 pub mod midiimport;
@@ -211,7 +212,7 @@ impl State {
     pub fn dialog_open(&self) -> bool {
         self.metronome_open
             || self.transient_dialog
-            || self.loop_defaults_dialog
+            || self.prefs.is_some()
             || self.split_dialog
             || self.item_props.is_some()
             || self.io_window.is_some()
@@ -227,6 +228,27 @@ impl State {
             || self.ask.is_some()
             || self.midi_export.is_some()
             || self.lyrics_editor.is_some()
+    }
+
+    /// Enter in a dialog presses its default button, as REAPER's dialogs do: the topmost
+    /// dialog's OK, Split or Close. False when the topmost dialog has none.
+    pub fn dialog_enter(&mut self) -> bool {
+        if self.metronome_open {
+            self.metronome_open = false;
+        } else if self.transient_dialog {
+            self.transient_dialog = false;
+        } else if self.split_dialog {
+            self.run_dynamic_split();
+        } else if self.item_props.is_some() {
+            self.item_props_ok();
+        } else if self.about.is_some() {
+            self.about = None;
+        } else if self.prefs.is_some() {
+            self.prefs_ok();
+        } else {
+            return false;
+        }
+        true
     }
 
     /// Options for choosing an audio file, starting in the browser's folder.
@@ -377,6 +399,9 @@ pub fn root(s: &State, z: Sizes) -> El {
             ),
         );
     }
+    if let Some(p) = &s.prefs {
+        root = root.child(prefs::view(s, p));
+    }
     if s.metronome_open {
         root = root.child(metronome::view(s));
     }
@@ -385,9 +410,6 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if s.split_dialog {
         root = root.child(transients::split_view(s));
-    }
-    if s.loop_defaults_dialog {
-        root = root.child(loopdefaults::view(s));
     }
     if let Some(p) = &s.item_props {
         root = root.child(itemprops::view(s, p));

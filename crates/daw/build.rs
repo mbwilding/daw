@@ -141,8 +141,63 @@ fn ico(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
     head
 }
 
+/// Runs a program and gives back the first line it prints, if it ran and succeeded.
+fn first_line(program: &str, args: &[&str], dir: &Path) -> Option<String> {
+    let out = std::process::Command::new(program).args(args).current_dir(dir).output().ok().filter(|o| o.status.success())?;
+    String::from_utf8(out.stdout).ok()?.lines().next().map(|l| l.trim().to_string())
+}
+
+/// Days since 1970-01-01 as a year, month and day, by Howard Hinnant's civil from days.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// What the About page and MCP say about this build: its commit and whether the tree had
+/// changes, when it was built, its profile, Rust and target. The script reruns when the sources
+/// or the checked out commit change, so the dirty marker stays honest.
+fn build_info() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for watched in ["crates", "docs", "Cargo.toml", "Cargo.lock"] {
+        println!("cargo:rerun-if-changed={}", root.join(watched).display());
+    }
+    let git = |args: &[&str]| first_line("git", args, &root);
+    if let Some(dir) = git(&["rev-parse", "--git-dir"]) {
+        let dir = root.join(dir);
+        println!("cargo:rerun-if-changed={}", dir.join("HEAD").display());
+        println!("cargo:rerun-if-changed={}", dir.join("index").display());
+    }
+    if let (Some(head), Some(common)) = (git(&["symbolic-ref", "-q", "HEAD"]), git(&["rev-parse", "--git-common-dir"])) {
+        let common = root.join(common);
+        println!("cargo:rerun-if-changed={}", common.join(head).display());
+        println!("cargo:rerun-if-changed={}", common.join("packed-refs").display());
+    }
+    let commit = git(&["rev-parse", "--short=10", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    let dirty = std::process::Command::new("git").args(["status", "--porcelain", "--untracked-files=no"]).current_dir(&root).output().ok().filter(|o| o.status.success()).is_some_and(|o| !o.stdout.is_empty());
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let secs = std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.parse::<i64>().ok()).unwrap_or_else(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64));
+    let (y, m, d) = civil(secs.div_euclid(86_400));
+    let out = std::env::var("OUT_DIR").unwrap_or_default();
+    let build = Path::new(&out).ancestors().find(|p| p.file_name().is_some_and(|n| n == "build"));
+    let profile = build.and_then(Path::parent).and_then(Path::file_name).map_or("unknown".into(), |n| n.to_string_lossy().into_owned());
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let rust = first_line(&rustc, &["--version"], &root).unwrap_or_else(|| "unknown".into());
+    let target = std::env::var("TARGET").unwrap_or_else(|_| "unknown".into());
+    for (key, value) in [("DAW_COMMIT", commit), ("DAW_DIRTY", dirty.to_string()), ("DAW_BUILD_DATE", format!("{y:04}-{m:02}-{d:02}")), ("DAW_PROFILE", profile), ("DAW_RUSTC", rust), ("DAW_TARGET", target)] {
+        println!("cargo:rustc-env={key}={value}");
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    build_info();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
