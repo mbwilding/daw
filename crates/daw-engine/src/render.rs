@@ -122,9 +122,8 @@ fn run(project: &Project, rate: u32, catalog: &daw_host::Catalog, clips: impl Fn
     engine.set_rate(1.0, project.preserve_pitch);
     engine.seek(start.max(0.0));
     engine.play();
-    let stretched = if enveloped && project.preserve_pitch { processor.stretch_latency() } else { 0 };
-    let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t) + stretched).collect();
-    let lead = engine.latency() + stretched;
+    let latencies: Vec<usize> = tracks.iter().map(|&t| engine.track_latency(t)).collect();
+    let lead = engine.latency();
     let skip = latencies.iter().copied().fold(lead, usize::max);
     if !tracks.is_empty() {
         processor.capture(tracks.to_vec());

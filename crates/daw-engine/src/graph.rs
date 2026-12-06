@@ -991,7 +991,7 @@ impl Graph {
 pub struct Places {
     nodes: HashMap<TrackId, usize>,
     plugins: HashMap<u64, (Option<usize>, usize)>,
-    /// Where each stretched item is among its track's items.
+    /// Where each audio item is among its track's items.
     items: HashMap<daw_core::ItemId, usize>,
 }
 
@@ -1001,9 +1001,7 @@ impl Places {
         for (k, n) in g.nodes.iter().enumerate() {
             p.nodes.entry(n.track).or_insert(k);
             for (j, r) in n.items.iter().enumerate() {
-                if let Some(l) = &r.live {
-                    p.items.insert(l.item, j);
-                }
+                p.items.insert(r.live.item, j);
             }
         }
         let chains = g.nodes.iter().enumerate().map(|(k, n)| (Some(k), &n.fx)).chain([(None, &g.master_fx)]);
@@ -1021,8 +1019,8 @@ impl Places {
     pub fn link(&self, g: &mut Graph) {
         for n in &mut g.nodes {
             n.prev = self.nodes.get(&n.track).copied();
-            for l in n.items.iter_mut().filter_map(|r| r.live.as_deref_mut()) {
-                l.from = self.items.get(&l.item).copied();
+            for r in n.items.iter_mut() {
+                r.live.from = self.items.get(&r.live.item).copied();
             }
         }
         for s in g.stages() {
@@ -1056,25 +1054,25 @@ pub struct Region {
     pub channels: daw_core::ChannelMode,
     /// Plays the clip over again to its end.
     pub looped: bool,
-    /// Stretched or pitch shifted as it plays, along its warp: `offset` then counts along the
-    /// stretched take.
-    pub live: Option<Box<crate::stretch::Live>>,
+    /// How it plays: as it is, or stretched or pitch shifted along its warp, when `offset`
+    /// counts along the stretched take; and at the play rate.
+    pub live: Box<crate::stretch::Live>,
 }
 
 impl Region {
     /// The source frames it reads to play timeline frames `a` to `b`.
     pub fn source_span(&self, a: i64, b: i64) -> (usize, usize) {
-        crate::stretch::source_range(self.live.as_ref().map(|l| &l.map), (self.start, self.offset), (a, b), self.clip.frames())
+        crate::stretch::source_range(Some(&self.live.map), (self.start, self.offset), (a, b), self.clip.frames())
     }
 
     /// Frames before its start that it begins working out its sound.
     pub fn lead(&self) -> i64 {
-        self.live.as_ref().map_or(0, |l| l.lead())
+        self.live.lead()
     }
 
     /// The left and right gain its take envelopes give at timeline frame `at`.
-    pub fn envelope_gains(&self, at: i64) -> [f32; 2] {
-        let x = (at - self.start) as f64;
+    pub fn envelope_gains(&self, at: f64) -> [f32; 2] {
+        let x = at - self.start as f64;
         let level = self.volume.as_ref().and_then(|v| v.value_at(x)).map_or(1.0, |db| daw_core::mix::db_to_gain(db as f32));
         let level = if self.mute.as_ref().and_then(|m| m.value_at(x)).is_some_and(|m| m >= 0.5) { 0.0 } else { level };
         match self.pan.as_ref().and_then(|p| p.value_at(x)) {
@@ -1274,10 +1272,9 @@ pub fn compile(project: &Project, sample_rate: f64, generation: u64, clips: &dyn
                     let clip = clips(&i.source_key()?).filter(|c| c.rate as f64 == sample_rate)?;
                     let (fi, fo) = h.fades;
                     let (start, offset) = (frames(i.position), frames(i.offset).max(0));
-                    let live = i.warp().map(|w| {
-                        let period = i.looped.then(|| w.pos_at(clip.secs()) * sample_rate);
-                        crate::stretch::Live::new(i.id, w, sample_rate, period, (start, offset), &clip)
-                    });
+                    let warp = i.warp();
+                    let period = i.looped.then(|| warp.as_ref().map_or(clip.frames() as f64, |w| w.pos_at(clip.secs()) * sample_rate));
+                    let live = crate::stretch::Live::new(i.id, warp, sample_rate, period, (start, offset), &clip);
                     Some(Region { start, end: frames(i.end()), offset, live, gain: mix::db_to_gain(i.gain_db), shapes: [i.fade_in_shape, i.fade_out_shape], fade_in: (fi * sample_rate) as f32, fade_out: (fo * sample_rate) as f32, declick: t.frozen.is_none(), channels: i.channels, clip, volume: region_curve(i, daw_core::TakeEnv::Volume, sample_rate), pan: region_curve(i, daw_core::TakeEnv::Pan, sample_rate), mute: region_curve(i, daw_core::TakeEnv::Mute, sample_rate), looped: i.looped })
                 })
                 .collect();

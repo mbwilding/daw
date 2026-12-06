@@ -1,6 +1,10 @@
-//! Audio items played stretched or pitch shifted live, as REAPER plays them: Signalsmith Stretch
-//! follows an item's [`Warp`] block by block, and a rate change that lets the pitch follow it
-//! is resampled. Stretchers are made off the audio thread and lent to items as they play.
+//! Audio items played at a rate, stretched or pitch shifted live, as REAPER plays them:
+//! Signalsmith Stretch follows an item's [`Warp`] and the project's play rate block by block,
+//! and a rate that lets the pitch follow it is resampled. Stretchers are made off the audio
+//! thread and lent to items as they play.
+//!
+//! The graph runs in real time whatever the play rate: only reading media follows it, so live
+//! input and everything after the items sounds as it does at 1.
 //!
 //! An item's source is read ahead by the stretcher's latency, so what comes out lines up with
 //! the timeline and needs no compensating. A stretcher starts its output latency before the
@@ -15,6 +19,72 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 /// The most source frames a stretcher takes in one step, past its preroll.
 const SPAN: usize = MAX_BLOCK * 24;
+
+/// How near, in timeline frames, a block's start must be to where the last one ended to carry
+/// on from it.
+const JOIN: f64 = 1e-3;
+
+/// Where each output frame of a block reads the timeline, as the play rate moves it. The graph
+/// runs in real time; only reading media follows the rate.
+#[derive(Clone, Copy, Debug)]
+pub struct Span<'a> {
+    /// The timeline frame `at` counts from.
+    pub pos: i64,
+    /// Where output frame `i` reads the timeline, in frames past `pos`, with one more for where
+    /// the next block starts.
+    pub at: &'a [f64],
+    /// Plays at 1, `at[i]` being `i`.
+    pub unit: bool,
+    /// A rate other than 1 keeps the pitch, rather than letting it follow as tape does.
+    pub keep: bool,
+}
+
+impl Span<'_> {
+    pub fn frames(&self) -> usize {
+        self.at.len() - 1
+    }
+
+    /// The timeline frame output frame `i` reads.
+    #[inline]
+    pub fn time(&self, i: usize) -> f64 {
+        self.pos as f64 + self.at[i]
+    }
+
+    /// Timeline frames per output frame across the block.
+    pub fn rate(&self) -> f64 {
+        let n = self.frames();
+        if self.unit || n == 0 { 1.0 } else { (self.at[n] - self.at[0]) / n as f64 }
+    }
+
+    /// The first output frame reading `j` frames past `pos` or later, or `frames()` for none.
+    pub fn frame_past(&self, j: f64) -> usize {
+        let n = self.frames();
+        if self.unit {
+            return j.ceil().clamp(0.0, n as f64) as usize;
+        }
+        self.at[..n].partition_point(|&x| x < j)
+    }
+
+    /// The first output frame reading timeline frame `t` or later, or `frames()` for none.
+    pub fn frame(&self, t: f64) -> usize {
+        self.frame_past(t - self.pos as f64)
+    }
+
+    /// Whole timeline frames the block moves the playhead.
+    pub fn moved(&self) -> i64 {
+        self.at[self.frames()].floor() as i64
+    }
+}
+
+/// Fade `new` in over `old` across their length, equal power.
+fn crossfade(new: &mut [f32], old: &[f32]) {
+    let n = new.len() / 2;
+    for (k, (f, o)) in new.as_chunks_mut::<2>().0.iter_mut().zip(old.as_chunks::<2>().0).enumerate() {
+        let x = (k + 1) as f32 / n as f32 * std::f32::consts::FRAC_PI_2;
+        let (g_old, g_new) = (x.cos(), x.sin());
+        *f = [f[0] * g_new + o[0] * g_old, f[1] * g_new + o[1] * g_old];
+    }
+}
 
 /// A stretcher's delays at a sample rate, and the source it's primed with, in frames.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +128,12 @@ impl Voice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
-    Stretch,
+    /// Plays its source as it is.
+    Plain,
+    /// Its own rate lets the pitch follow.
     Resample,
+    /// Stretch markers, a pitch shift or a rate keeping the pitch.
+    Stretch,
 }
 
 /// How an item's timeline maps to its source, for reading the right part of the source ahead.
@@ -71,13 +145,15 @@ pub struct Map {
     pub rate: f64,
     /// Source frames read either side of what plays.
     pub margin: i64,
+    /// The take plays its source as it is.
+    pub plain: bool,
 }
 
 impl Map {
     /// Frames along the stretched take that timeline frame `t` plays, for an item starting at
     /// `start` that is `offset` frames into its take.
-    fn take(&self, t: i64, (start, offset): (i64, i64)) -> f64 {
-        let p = (offset + t - start) as f64;
+    fn take(&self, t: f64, (start, offset): (i64, i64)) -> f64 {
+        let p = offset as f64 + t - start as f64;
         match self.period {
             Some(per) if p >= 0.0 && per > 0.0 => p.rem_euclid(per),
             _ => p,
@@ -93,24 +169,28 @@ impl Map {
         self.warp.speed_at(q / self.rate)
     }
 
-    fn transpose(&self, q: f64) -> f32 {
-        self.warp.transpose_at(q / self.rate) as f32
+    fn transpose(&self, q: f64) -> f64 {
+        self.warp.transpose_at(q / self.rate)
     }
 }
 
 /// The source frames an item reads to play timeline frames `a` to `b`, given how its timeline
-/// maps to its source when it's stretched.
+/// maps to its source.
 pub fn source_range(map: Option<&Map>, (start, offset): (i64, i64), (a, b): (i64, i64), frames: usize) -> (usize, usize) {
-    let Some(m) = map else { return ((offset + a - start).max(0) as usize, (offset + b - start).max(0) as usize) };
+    let plain = |margin: i64| (((offset + a - start) - margin).max(0) as usize, ((offset + b - start) + margin).max(0) as usize);
+    let Some(m) = map else { return plain(0) };
+    if m.plain {
+        return plain(m.margin);
+    }
     if m.period.is_some() {
         return (0, frames);
     }
-    let (x, y) = (m.source(m.take(a, (start, offset))), m.source(m.take(b, (start, offset))));
+    let (x, y) = (m.source(m.take(a as f64, (start, offset))), m.source(m.take(b as f64, (start, offset))));
     let (lo, hi) = (x.min(y).floor() as i64 - m.margin, x.max(y).ceil() as i64 + m.margin);
     (lo.max(0) as usize, hi.max(0) as usize)
 }
 
-/// A stretched or pitch shifted item's playing state, kept from graph to graph.
+/// An audio item's playing state, kept from graph to graph.
 pub struct Live {
     pub item: ItemId,
     pub map: Map,
@@ -123,45 +203,65 @@ pub struct Live {
     pub from: Option<usize>,
     voice: Option<Box<Voice>>,
     /// The timeline frame the voice's output carries on from, or `None` until it's primed.
-    next: Option<i64>,
+    next: Option<f64>,
     /// The source frame its input has reached.
     head: i64,
     /// Source frames per output frame it was fed at last.
     speed: f64,
     /// The `key` the voice's sound follows.
     played: u64,
+    /// Where the last block it was heard in ended on the timeline, and whether its stretcher
+    /// played it, to fade between the two when that changes.
+    heard: Option<(f64, bool)>,
 }
 
 impl Live {
-    /// How `item` plays along `warp` at `rate`, from `clip`, `period` frames of stretched take
-    /// before it repeats when it loops.
-    pub fn new(item: ItemId, warp: Warp, rate: f64, period: Option<f64>, (start, offset): (i64, i64), clip: &Arc<Clip>) -> Box<Live> {
+    /// How `item` plays along `warp` (or as it is with none), from `clip`, `period` frames of
+    /// stretched take before it repeats when it loops.
+    pub fn new(item: ItemId, warp: Option<Warp>, rate: f64, period: Option<f64>, (start, offset): (i64, i64), clip: &Arc<Clip>) -> Box<Live> {
+        let plain = warp.is_none();
+        let warp = warp.unwrap_or_else(|| Warp::new(&[], 1.0, 0.0, true));
         let bent = warp.bend.points.iter().any(|p| p.value != 0.0);
-        let mode = if !warp.preserve_pitch && warp.semitones == 0.0 && !bent { Mode::Resample } else { Mode::Stretch };
-        if mode == Mode::Resample {
-            LazyLock::force(&KERNEL);
-        }
+        let mode = match () {
+            _ if plain => Mode::Plain,
+            _ if !warp.preserve_pitch && warp.semitones == 0.0 && !bent => Mode::Resample,
+            _ => Mode::Stretch,
+        };
+        LazyLock::force(&KERNEL);
         let lat = latency(rate as u32);
         let mut h = Fnv(0xcbf2_9ce4_8422_2325);
         for v in [warp.key(), (start - offset) as u64, period.map_or(u64::MAX, f64::to_bits), Arc::as_ptr(clip) as usize as u64] {
             h.put(v);
         }
-        let margin = (lat.preroll + lat.input + lat.output * 4) as i64;
-        Box::new(Live { item, map: Map { warp: Arc::new(warp), period, rate, margin }, mode, lat, key: h.0, from: None, voice: None, next: None, head: 0, speed: 1.0, played: 0 })
+        let margin = (lat.preroll + lat.input + lat.output * crate::processor::MAX_RATE as usize) as i64;
+        Box::new(Live { item, map: Map { warp: Arc::new(warp), period, rate, margin, plain }, mode, lat, key: h.0, from: None, voice: None, next: None, head: 0, speed: 1.0, played: 0, heard: None })
     }
 
-    /// Frames before the item starts that its stretcher runs, to start on time.
+    /// Frames before the item starts that its stretcher may run, to start on time at the
+    /// fastest play rate.
     pub fn lead(&self) -> i64 {
-        if self.mode == Mode::Stretch { self.lat.output as i64 } else { 0 }
+        (self.lat.output as f64 * crate::processor::MAX_RATE as f64).ceil() as i64
     }
 
+    /// Stretched by its own warp, whatever the play rate.
     pub fn stretches(&self) -> bool {
         self.mode == Mode::Stretch
+    }
+
+    /// Plays its source as it is, with no stretcher to let go of: at 1 it's read straight.
+    pub fn plain(&self) -> bool {
+        self.mode == Mode::Plain && self.voice.is_none()
+    }
+
+    /// It was read straight up to timeline frame `t`.
+    pub fn mark(&mut self, t: f64) {
+        self.heard = Some((t, false));
     }
 
     /// Carry on from `old`, this item's state in the graph being replaced: its stretcher keeps
     /// playing, and a change in what it plays crossfades on the next block.
     pub fn take_over(&mut self, old: &mut Live) {
+        self.heard = old.heard;
         if old.voice.is_none() || self.voice.is_some() {
             return;
         }
@@ -184,95 +284,122 @@ impl Live {
         self.voice.take()
     }
 
-    /// Play the block from timeline frame `pos` to `stop` of an item spanning `start` to `end`,
-    /// `offset` frames into its take, writing frame `t` at `out[(t - pos) * 2]`. Returns the
-    /// frames it wrote. Stretchers come from `pool` and go back to it.
-    pub fn play(&mut self, clip: &Clip, (start, end, offset): (i64, i64, i64), (pos, stop): (i64, i64), pool: &mut Vec<Box<Voice>>, out: &mut [f32]) -> (i64, i64) {
-        let (last, first) = (stop.min(end), pos.max(start));
-        if self.mode == Mode::Resample {
-            self.idle(pool);
-            self.resample(clip, (start, offset), (first, last), pos, out);
+    /// Play a block of an item spanning timeline frames `start` to `end`, `offset` frames into
+    /// its take, writing output frame `i` at `out[i * 2]`, each reading the timeline where
+    /// `span` says. Returns the output frames it wrote. Stretchers come from `pool` and go back
+    /// to it: one is used where the item's own warp needs it, or where the play rate isn't 1
+    /// and keeps the pitch; otherwise the source is resampled, the pitch following the rate.
+    pub fn play(&mut self, clip: &Clip, (start, end, offset): (i64, i64, i64), span: &Span, pool: &mut Vec<Box<Voice>>, out: &mut [f32]) -> (usize, usize) {
+        let n = span.frames();
+        let (first, last) = (span.frame(start as f64), span.frame(end as f64));
+        let at = (start, offset);
+        let joined = self.heard.filter(|h| (h.0 - span.time(0)).abs() < JOIN).map(|h| h.1);
+        let heard = (first < last).then(|| span.time(n));
+        self.heard = heard.map(|t| (t, false));
+        let wants = self.mode == Mode::Stretch || (span.keep && !span.unit);
+        if !wants || (self.voice.is_none() && pool.is_empty()) {
+            let mut old = [0.0f32; MAX_BLOCK * 2];
+            let mut leaving = false;
+            if let Some(mut v) = self.voice.take() {
+                leaving = joined == Some(true) && first < last;
+                if leaving {
+                    self.coast(&mut v, clip, &mut old[..n * 2]);
+                }
+                self.voice = Some(v);
+                self.idle(pool);
+            }
+            self.resample(clip, at, span, (first, last), out);
+            if leaving {
+                crossfade(&mut out[first * 2..last * 2], &old[first * 2..last * 2]);
+            }
             return (first, last);
         }
-        let t0 = pos.max(start - self.lead());
-        if t0 >= last {
+        let rate = span.rate();
+        let ahead = self.lat.output as f64 * rate;
+        let pitch = if span.keep { 1.0 } else { rate };
+        let s0 = span.frame(start as f64 - ahead);
+        if s0 >= last {
             return (first, first);
         }
-        let mut v = match self.voice.take() {
-            Some(v) => v,
-            None => {
-                self.next = None;
-                match pool.pop() {
-                    Some(v) => v,
-                    None => return (first, first),
-                }
-            }
+        let Some(mut v) = self.voice.take().or_else(|| {
+            self.next = None;
+            pool.pop()
+        }) else {
+            return (first, first);
         };
-        let at = (start, offset);
-        let n = (last - t0) as usize;
-        let dst = &mut out[(t0 - pos) as usize * 2..(last - pos) as usize * 2];
-        match self.next {
-            Some(t) if t == t0 && self.played == self.key => self.run(&mut v, clip, at, t0, dst),
-            Some(t) if t == t0 => {
-                let mut old = [0.0f32; MAX_BLOCK * 2];
-                self.coast(&mut v, clip, &mut old[..n * 2]);
-                self.prime(&mut v, clip, at, t0);
-                self.run(&mut v, clip, at, t0, dst);
-                for (k, (f, o)) in dst.as_chunks_mut::<2>().0.iter_mut().zip(old.as_chunks::<2>().0).enumerate() {
-                    let x = (k + 1) as f32 / n as f32 * std::f32::consts::FRAC_PI_2;
-                    let (g_old, g_new) = (x.cos(), x.sin());
-                    *f = [f[0] * g_new + o[0] * g_old, f[1] * g_new + o[1] * g_old];
-                }
+        let m = last - s0;
+        let (ta, tb) = (span.time(s0), span.time(last));
+        let close = self.next.is_some_and(|t| (t - ta).abs() < JOIN);
+        let dst = &mut out[s0 * 2..last * 2];
+        if close && self.played == self.key {
+            self.run(&mut v, clip, at, (ta, tb), (ahead, pitch), dst);
+        } else if close {
+            let mut old = [0.0f32; MAX_BLOCK * 2];
+            self.coast(&mut v, clip, &mut old[..m * 2]);
+            self.prime(&mut v, clip, at, ta, (ahead, rate, pitch));
+            self.run(&mut v, clip, at, (ta, tb), (ahead, pitch), dst);
+            crossfade(dst, &old[..m * 2]);
+        } else {
+            let entering = joined == Some(false);
+            let mut old = [0.0f32; MAX_BLOCK * 2];
+            if entering {
+                self.resample(clip, at, span, (first, last), &mut old);
             }
-            _ => {
-                self.prime(&mut v, clip, at, t0);
-                self.run(&mut v, clip, at, t0, dst);
+            self.prime(&mut v, clip, at, ta, (ahead, rate, pitch));
+            self.run(&mut v, clip, at, (ta, tb), (ahead, pitch), dst);
+            if entering {
+                crossfade(&mut out[first * 2..last * 2], &old[first * 2..last * 2]);
             }
         }
-        out[(t0 - pos) as usize * 2..(first.min(last) - pos) as usize * 2].fill(0.0);
+        out[s0 * 2..first.min(last) * 2].fill(0.0);
         self.voice = Some(v);
+        self.heard = heard.map(|t| (t, true));
         (first, last)
     }
 
-    /// Start the stretcher so its next output is timeline frame `t`. Before the item's lead it
-    /// starts there; later, it starts a latency earlier and works that out at once, so the
-    /// first frame it plays is full and in phase.
-    fn prime(&mut self, v: &mut Voice, clip: &Clip, at: (i64, i64), t: i64) {
-        let (lin, lout) = (self.lat.input as i64, self.lat.output as i64);
-        let warm = t > at.0 - lout;
-        let from = if warm { t - lout } else { t };
+    /// Start the stretcher so its next output is timeline frame `t`, reading `ahead` timeline
+    /// frames ahead at `rate` timeline frames per output frame, its pitch moved by `pitch`.
+    /// Before the item's lead it starts there; later, it starts a latency earlier and works
+    /// that out at once, so the first frame it plays is full and in phase.
+    fn prime(&mut self, v: &mut Voice, clip: &Clip, at: (i64, i64), t: f64, (ahead, rate, pitch): (f64, f64, f64)) {
+        let lin = self.lat.input as i64;
+        let warm = t > at.0 as f64 - ahead;
+        let from = if warm { t - ahead } else { t };
         let q = self.map.take(from, at);
-        let head = self.map.source(q + lout as f64).round() as i64 + lin;
+        let head = self.map.source(q + ahead).round() as i64 + lin;
         let n = self.lat.preroll;
         v.st.reset();
         clip.read(head - n as i64, &mut v.input[..n * 2]);
-        v.st.set_transpose_factor(self.map.transpose(q + lout as f64), None);
-        let speed = self.map.speed(q);
+        v.st.set_transpose_factor((self.map.transpose(q + ahead) * pitch) as f32, None);
+        let speed = self.map.speed(q) * rate;
         v.st.seek(&v.input[..n * 2], speed);
         (self.head, self.speed, self.next, self.played) = (head, speed, Some(from), self.key);
         let mut scratch = [0.0f32; MAX_BLOCK * 2];
-        let mut at_t = from;
-        while at_t < t {
-            let k = ((t - at_t) as usize).min(MAX_BLOCK);
-            self.run(v, clip, at, at_t, &mut scratch[..k * 2]);
-            at_t += k as i64;
+        let total = if warm { self.lat.output } else { 0 };
+        let mut done = 0;
+        while done < total {
+            let k = (total - done).min(MAX_BLOCK);
+            let (a, b) = (from + done as f64 * rate, from + (done + k) as f64 * rate);
+            self.run(v, clip, at, (a, b), (ahead, pitch), &mut scratch[..k * 2]);
+            done += k;
         }
+        self.next = Some(t);
     }
 
-    /// Fill `out` with the stretcher's output from timeline frame `t` on, feeding it the source
-    /// that plays a latency later.
-    fn run(&mut self, v: &mut Voice, clip: &Clip, at: (i64, i64), t: i64, out: &mut [f32]) {
-        let (lin, lout) = (self.lat.input as i64, self.lat.output as f64);
+    /// Fill `out` with the stretcher's output across timeline frames `ta` to `tb`, feeding it
+    /// the source that plays `ahead` timeline frames later.
+    fn run(&mut self, v: &mut Voice, clip: &Clip, at: (i64, i64), (ta, tb): (f64, f64), (ahead, pitch): (f64, f64), out: &mut [f32]) {
+        let lin = self.lat.input as i64;
         let n = out.len() / 2;
-        let end = self.map.take(t + n as i64, at);
-        let target = self.map.source(end + lout).round() as i64 + lin;
-        let mid = self.map.take(t + n as i64 / 2, at) + lout;
-        v.st.set_transpose_factor(self.map.transpose(mid), None);
+        let end = self.map.take(tb, at);
+        let target = self.map.source(end + ahead).round() as i64 + lin;
+        let mid = self.map.take(ta + ((tb - ta) / 2.0).floor(), at) + ahead;
+        v.st.set_transpose_factor((self.map.transpose(mid) * pitch) as f32, None);
         let need = target - self.head;
         if need < 0 || need as usize > v.input.len() / 2 {
             let m = self.lat.preroll;
             clip.read(target - m as i64, &mut v.input[..m * 2]);
-            self.speed = self.map.speed(mid);
+            self.speed = self.map.speed(mid) * (tb - ta) / n.max(1) as f64;
             v.st.seek(&v.input[..m * 2], self.speed);
             v.st.process(&v.input[..0], out);
         } else {
@@ -282,7 +409,7 @@ impl Live {
             self.speed = k as f64 / n as f64;
         }
         self.head = target;
-        self.next = Some(t + n as i64);
+        self.next = Some(tb);
     }
 
     /// Fill `out` with what the stretcher would have played next, carrying on as it was, for
@@ -294,34 +421,34 @@ impl Live {
         self.head += k as i64;
     }
 
-    /// Timeline frames `a` to `b` read from the source at its speed, so the pitch follows it.
-    fn resample(&self, clip: &Clip, at: (i64, i64), (a, b): (i64, i64), pos: i64, out: &mut [f32]) {
+    /// Output frames `a` to `b` read from the source where `span` reads the timeline, so the
+    /// pitch follows the item's rate and the play rate.
+    fn resample(&self, clip: &Clip, at: (i64, i64), span: &Span, (a, b): (usize, usize), out: &mut [f32]) {
         if a >= b {
             return;
         }
         let m = &self.map;
-        let speed = m.speed(m.take((a + b) / 2, at)).abs();
+        let speed = (m.speed(m.take(span.time((a + b) / 2), at)) * span.rate()).abs();
         let scale = speed.clamp(1.0, MAX_SCALE);
         let reach = (HALF as f64 * scale).ceil() as i64;
         let mut page = Pager::default();
-        for t in a..b {
-            let x = m.source(m.take(t, at));
+        for i in a..b {
+            let x = m.source(m.take(span.time(i), at));
             let base = x.floor() as i64;
             let (mut l, mut r, mut sum) = (0.0f32, 0.0f32, 0.0f32);
-            for i in base - reach + 1..=base + reach {
-                let w = kernel(((i as f64 - x).abs() / scale) as f32);
+            for k in base - reach + 1..=base + reach {
+                let w = kernel(((k as f64 - x).abs() / scale) as f32);
                 if w == 0.0 {
                     continue;
                 }
-                let [fl, fr] = page.frame(clip, i);
+                let [fl, fr] = page.frame(clip, k);
                 l += fl * w;
                 r += fr * w;
                 sum += w;
             }
-            let k = (t - pos) as usize * 2;
             let g = if sum > 1e-6 { 1.0 / sum } else { 0.0 };
-            out[k] = l * g;
-            out[k + 1] = r * g;
+            out[i * 2] = l * g;
+            out[i * 2 + 1] = r * g;
         }
     }
 }
@@ -335,16 +462,17 @@ impl std::fmt::Debug for Live {
 /// Moves stretchers from the items of the graph being replaced to the same items in `new`.
 pub fn adopt(new: &mut [crate::graph::Region], old: &mut [crate::graph::Region]) {
     for r in new.iter_mut() {
-        let Some(live) = r.live.as_deref_mut() else { continue };
-        let Some(o) = live.from.and_then(|k| old.get_mut(k)).and_then(|o| o.live.as_deref_mut()).filter(|o| o.item == live.item) else { continue };
+        let live = &mut *r.live;
+        let Some(o) = live.from.and_then(|k| old.get_mut(k)).map(|o| &mut *o.live).filter(|o| o.item == live.item) else { continue };
         live.take_over(o);
     }
 }
 
 /// How many stretchers a track's items need at once: the most whose runs, from their lead to
-/// their end, overlap.
-pub fn needed(items: &[crate::graph::Region]) -> usize {
-    let mut edges: Vec<(i64, i32)> = items.iter().filter_map(|r| r.live.as_deref().filter(|l| l.stretches()).map(|l| (r.start - l.lead(), r.end))).flat_map(|(a, b)| [(a, 1), (b, -1)]).collect();
+/// their end, overlap. Only those stretched by their own warp count, unless `all`: at a play
+/// rate other than 1 that keeps the pitch, every item is stretched.
+pub fn needed(items: &[crate::graph::Region], all: bool) -> usize {
+    let mut edges: Vec<(i64, i32)> = items.iter().filter(|r| all || r.live.stretches()).map(|r| (r.start - r.lead(), r.end)).flat_map(|(a, b)| [(a, 1), (b, -1)]).collect();
     edges.sort_unstable();
     let (mut now, mut most) = (0i32, 0i32);
     for (_, d) in edges {
@@ -361,20 +489,38 @@ pub struct Spares {
 }
 
 impl Spares {
-    /// Give each of `g`'s tracks the stretchers its items need, from those kept or new ones.
-    pub fn fill(&mut self, g: &mut crate::graph::Graph) {
+    /// Give each of `g`'s tracks the stretchers its items need, from those kept or new ones:
+    /// enough for every item when `all`, as a play rate keeping the pitch needs. Returns how
+    /// many more each track would need for that, with room made for them.
+    pub fn fill(&mut self, g: &mut crate::graph::Graph, all: bool) -> Vec<usize> {
         let rate = g.sample_rate as u32;
         self.list.retain(|v| v.rate == rate);
+        let mut short = Vec::with_capacity(g.nodes.len());
         for node in &mut g.nodes {
-            let want = needed(&node.items);
-            if want == 0 {
+            let most = needed(&node.items, true);
+            let want = if all { most } else { needed(&node.items, false) };
+            short.push(most - want);
+            if most == 0 {
                 continue;
             }
-            let lives = node.items.iter().filter(|r| r.live.is_some()).count();
-            node.voices.reserve_exact(want + lives);
+            node.voices.reserve_exact(most + node.items.len());
             for _ in 0..want {
                 node.voices.push(self.list.pop().unwrap_or_else(|| Voice::new(rate)));
             }
+        }
+        short
+    }
+
+    /// Stretchers for each track, `short` of them, from those kept or new ones.
+    pub fn make(&mut self, short: &[usize], rate: u32) -> Vec<Vec<Box<Voice>>> {
+        self.list.retain(|v| v.rate == rate);
+        short.iter().map(|&k| (0..k).map(|_| self.list.pop().unwrap_or_else(|| Voice::new(rate))).collect()).collect()
+    }
+
+    /// Keep stretchers the audio thread handed back.
+    pub fn keep(&mut self, lists: &mut [Vec<Box<Voice>>]) {
+        for l in lists {
+            self.list.append(l);
         }
     }
 
@@ -382,7 +528,7 @@ impl Spares {
     pub fn reclaim(&mut self, g: &mut crate::graph::Graph) {
         for node in &mut g.nodes {
             self.list.append(&mut node.voices);
-            self.list.extend(node.items.iter_mut().filter_map(|r| r.live.as_deref_mut()?.reclaim()));
+            self.list.extend(node.items.iter_mut().filter_map(|r| r.live.reclaim()));
         }
     }
 
@@ -390,6 +536,13 @@ impl Spares {
     pub fn len(&self) -> usize {
         self.list.len()
     }
+}
+
+/// Stretchers for the tracks of the running graph, when the play rate comes to keep the pitch
+/// and every item needs one. Goes back empty, or full when the graph had moved on.
+pub struct TopUp {
+    pub generation: u64,
+    pub lists: Vec<Vec<Box<Voice>>>,
 }
 
 /// Reads frames of a clip, keeping the page it's on.
@@ -425,7 +578,7 @@ const HALF: usize = 8;
 /// Steps of the kernel table per frame.
 const STEPS: usize = 512;
 /// The most the resampler widens its kernel to filter a source played faster.
-const MAX_SCALE: f64 = 4.0;
+const MAX_SCALE: f64 = 16.0;
 
 /// A Kaiser windowed sinc from 0 to `HALF` frames out.
 static KERNEL: LazyLock<Box<[f32]>> = LazyLock::new(|| {

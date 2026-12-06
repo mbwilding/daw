@@ -333,3 +333,39 @@ fn many_stretched_items_and_loops_play_without_allocating() {
     }
     assert!(loud > 0.1, "{loud}");
 }
+
+#[test]
+fn the_play_rate_reads_items_at_the_rate_without_allocating_or_clicking() {
+    let src = sine(220.0, 20.0);
+    let mut stretched = item(0.0, 20.0);
+    stretched.pitch = 3.0;
+    let mut tape = item(0.0, 10.0);
+    tape.set_rate(0.8);
+    tape.preserve_pitch = false;
+    let changing = |p: &Project| {
+        let (mut engine, mut proc): (Engine, Processor) = Engine::offline(p, RATE);
+        engine.sync(p, |_| Some(src.clone()));
+        engine.play();
+        let mut out = vec![0.0f32; 480];
+        let mut left = Vec::new();
+        for (rate, keep) in [(1.0, true), (0.5, true), (0.5, false), (2.0, true), (1.0, true), (0.37, true), (1.0, false), (3.1, false)] {
+            engine.set_rate(rate, keep);
+            for _ in 0..40 {
+                assert_no_alloc::assert_no_alloc(|| proc.process(&mut out, 2));
+                engine.poll();
+                left.extend(out.iter().step_by(2).map(|s| s / centre()));
+            }
+        }
+        left
+    };
+    let mut p = project(vec![item(0.0, 20.0), stretched, tape]);
+    p.loop_range = (2.0, 3.0);
+    p.looping = true;
+    changing(&p);
+    p.tracks.truncate(1);
+    let left = changing(&p);
+    let jump = left.windows(2).skip(2_400).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+    assert!(jump < 0.06, "a plain sine changing rate, kept pitch or tape, and looping, never jumps: {jump}");
+    let quiet = left.chunks(480).skip(5).map(|c| c.iter().fold(0.0f32, |m, s| m.max(s.abs()))).fold(1.0f32, f32::min);
+    assert!(quiet > 0.2, "nor drops out: {quiet}");
+}

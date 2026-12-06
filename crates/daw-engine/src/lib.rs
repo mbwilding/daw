@@ -106,6 +106,10 @@ pub struct Engine {
     followers: HashMap<(u64, u32), (f64, f64)>,
     /// Stretchers back from retired graphs, for the next graph's stretched items.
     spares: stretch::Spares,
+    /// Stretchers each track of the running graph lacks for a play rate keeping the pitch.
+    short: Vec<usize>,
+    /// The running graph has a play rate lane.
+    lane: bool,
 }
 
 struct Built {
@@ -227,6 +231,8 @@ fn parts(project: &Project, info: DeviceInfo) -> Parts {
         names_changed: false,
         followers: HashMap::new(),
         spares: stretch::Spares::default(),
+        short: Vec::new(),
+        lane: false,
     };
     Parts { engine, processor, taps, watch_taps, other_taps, analysis_in }
 }
@@ -443,7 +449,8 @@ impl Engine {
             s.graph(&g);
         }
         self.places.link(&mut g);
-        self.spares.fill(&mut g);
+        self.lane = g.rate.is_some();
+        self.short = self.spares.fill(&mut g, self.every_item_stretches());
         g.leave_behind(|key| self.renegotiate.contains_key(&key));
         self.places = graph::Places::of(&g);
         let staged = graph::Staged::of(&g, playable.tracks.len());
@@ -502,8 +509,10 @@ impl Engine {
             }
         }
         while let Ok(g) = self.garbage.pop() {
-            if let Garbage::Graph(mut g) = g {
-                self.spares.reclaim(&mut g);
+            match g {
+                Garbage::Graph(mut g) => self.spares.reclaim(&mut g),
+                Garbage::Voices(mut v) => self.spares.keep(&mut v.lists),
+                _ => {}
             }
         }
     }
@@ -1033,10 +1042,24 @@ impl Engine {
 
     /// Play the project `rate` times as fast, keeping its pitch or letting it follow as tape
     /// does, as Reaper's play rate. The master's play rate lane takes over from `rate` while
-    /// it plays. Recording plays at 1.
-    pub fn set_rate(&self, rate: f32, keep_pitch: bool) {
+    /// it plays. Only media follows the rate: the effects, routing and live input run in real
+    /// time. Keeping the pitch, every item needs a stretcher, which the running graph is given
+    /// the first time.
+    pub fn set_rate(&mut self, rate: f32, keep_pitch: bool) {
         self.shared.rate.store(rate.clamp(MIN_RATE, MAX_RATE).to_bits(), Ordering::Relaxed);
         self.shared.keep_pitch.store(keep_pitch, Ordering::Relaxed);
+        if self.every_item_stretches() && self.short.iter().any(|&k| k > 0) {
+            let lists = self.spares.make(&self.short, self.sample_rate() as u32);
+            self.short.fill(0);
+            self.send(Command::Voices(Box::new(stretch::TopUp { generation: self.generation, lists })));
+        }
+    }
+
+    /// Whether the play rate, as it's set, stretches every item: it keeps the pitch and isn't
+    /// 1, or the master's play rate lane may move it.
+    fn every_item_stretches(&self) -> bool {
+        let rate = f32::from_bits(self.shared.rate.load(Ordering::Relaxed));
+        self.shared.keep_pitch.load(Ordering::Relaxed) && ((rate - 1.0).abs() > 1e-4 || self.lane)
     }
 
     pub fn secs(&mut self) -> f64 {
@@ -1108,7 +1131,7 @@ mod tests {
         assert!((engine.secs() - 2.5).abs() < 0.01, "{}", engine.secs());
     }
 
-    fn rate_lane(points: &[(f64, f64)]) -> daw_core::Lane {
+    pub(super) fn rate_lane(points: &[(f64, f64)]) -> daw_core::Lane {
         let mut lane = daw_core::Lane::new(daw_core::Target::PlayRate);
         lane.curve = daw_core::Curve::new(points.iter().map(|&(at, v)| daw_core::Point::new(at, v)).collect());
         lane
@@ -2338,6 +2361,177 @@ mod stream_tests {
             let heard = run(&mut proc, 480);
             let loudest = heard.chunks(2).enumerate().max_by(|a, b| a.1[0].abs().total_cmp(&b.1[0].abs())).unwrap().0;
             assert_eq!(loudest, 100, "keep pitch {keep}: the input is heard straight away, not after the stretcher");
+        }
+    }
+
+    /// What comes out of a monitored input heard through its track's effects, a send to a
+    /// reverb bus, a folder with effects and the master's effects, played along at `rate`.
+    fn monitored_through_the_mix(rate: f32, keep: bool) -> Vec<f32> {
+        let mut p = Project { metronome: false, preserve_pitch: keep, ..Default::default() };
+        let mut folder = p.new_track();
+        folder.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Compressor").unwrap()));
+        let mut bus = p.new_track();
+        bus.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Reverb").unwrap()));
+        let mut t = p.new_track();
+        t.parent = Some(folder.id);
+        t.armed = true;
+        t.monitor = true;
+        t.input = daw_core::Input { channel: 0, stereo: false };
+        t.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("EQ").unwrap()));
+        t.sends.push(daw_core::TrackSend::new(bus.id));
+        p.tracks.extend([folder, t, bus]);
+        p.master.fx.push(daw_core::FxSlot::builtin(daw_core::Builtin::new("Limiter").unwrap()));
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        let mut capture = engine.capture.take().unwrap();
+        capture.input(&[], 2, || None);
+        engine.set_rate(rate, keep);
+        engine.play();
+        let played = |i: usize| {
+            let t = i as f32 / 48_000.0;
+            let notes = (t * std::f32::consts::TAU * 330.0).sin() * 0.3 + (t * std::f32::consts::TAU * 1_250.0).sin() * 0.1;
+            if i < 48_000 && i % 9_600 < 2_400 { notes } else { 0.0 }
+        };
+        let mut out = Vec::new();
+        for k in 0..200 {
+            let block: Vec<f32> = (k * 480..(k + 1) * 480).flat_map(|i| [played(i), 0.0]).collect();
+            capture.input(&block, 2, || None);
+            out.extend(run(&mut proc, 480));
+        }
+        out
+    }
+
+    #[test]
+    fn monitored_input_through_sends_folders_and_the_master_sounds_at_a_rate_as_at_1x() {
+        for keep in [true, false] {
+            let at_1 = monitored_through_the_mix(1.0, keep);
+            let slow = monitored_through_the_mix(0.5, keep);
+            assert!(peak(&at_1) > 0.1, "keep pitch {keep}: the input is heard");
+            assert!(peak(&at_1[60_000 * 2..]) > 1e-3, "keep pitch {keep}: the reverb bus rings on after it");
+            let worst = at_1.iter().zip(&slow).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert_eq!(worst, 0.0, "keep pitch {keep}: at 0.5x it's the same, sample for sample");
+        }
+    }
+
+    /// A note played live into an armed synthesiser while the project plays at `rate`.
+    fn live_note(rate: f32) -> Vec<f32> {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut t = p.new_track();
+        t.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        t.armed = true;
+        p.tracks.push(t);
+        let (mut engine, mut proc) = Engine::offline(&p, 48_000);
+        engine.sync(&p, |_| None);
+        engine.set_rate(rate, true);
+        engine.play();
+        run(&mut proc, 480);
+        assert!(peak(&run(&mut proc, 480)) == 0.0);
+        engine.midi_in.lock().unwrap().push(LiveMidi { track: 0, message: [0x90, 69, 100] }).unwrap();
+        run(&mut proc, 9_600)
+    }
+
+    #[test]
+    fn a_live_note_to_an_armed_synth_at_a_rate_plays_at_its_own_pitch_when_it_is_played() {
+        let (at_1, slow) = (live_note(1.0), live_note(0.5));
+        assert_eq!(at_1, slow, "at 0.5x it's the same as at 1x, sample for sample");
+        let first = slow.chunks(2).position(|f| f[0] != 0.0).unwrap();
+        assert!(first < 4, "it sounds on the frame it was played: {first}");
+        let (own, rated) = (strength(&slow[4_800..], 440.0), strength(&slow[4_800..], 220.0));
+        assert!(own > rated * 4.0, "at its own pitch: {own} at 440 Hz against {rated} at 220 Hz");
+    }
+
+    /// The middle of the energy in the left of interleaved stereo `buf` from `a` to `b`
+    /// seconds, in seconds.
+    fn centre(buf: &[f32], (a, b): (f64, f64)) -> f64 {
+        let (i, j) = ((a.max(0.0) * 48_000.0) as usize, ((b * 48_000.0) as usize).min(buf.len() / 2));
+        let (mut sum, mut moment) = (0.0f64, 0.0f64);
+        for (k, f) in buf[i * 2..j * 2].chunks(2).enumerate() {
+            let e = (f[0] as f64).powi(2);
+            sum += e;
+            moment += e * (i + k) as f64;
+        }
+        moment / sum.max(1e-30) / 48_000.0
+    }
+
+    /// A clip of 3 kHz bursts every `every` frames for `secs`.
+    fn bursts(name: &str, every: usize, secs: usize) -> Arc<Clip> {
+        let mut wave = vec![0.0f32; secs * 48_000];
+        for (i, s) in wave.iter_mut().enumerate() {
+            let k = i % every;
+            if k < 720 {
+                *s = (k as f32 * std::f32::consts::TAU * 3_000.0 / 48_000.0).sin() * 0.5;
+            }
+        }
+        Arc::new(Clip::from_planes(name, 48_000, [wave.clone(), wave]))
+    }
+
+    #[test]
+    fn items_stay_lined_up_with_each_other_and_the_playhead_at_any_rate() {
+        let mut p = Project { metronome: false, ..Default::default() };
+        let mut plain = p.new_track();
+        plain.items.push(daw_core::Item::audio("plain.wav", 0.0, 8.0));
+        let mut kept = p.new_track();
+        let mut item = daw_core::Item::audio("kept.wav", 0.0, 8.0);
+        item.pitch = 12.0;
+        item.preserve_pitch = true;
+        kept.items.push(item);
+        let mut tape = p.new_track();
+        let mut item = daw_core::Item::audio("tape.wav", 0.0, 10.0);
+        item.set_rate(1.25);
+        item.preserve_pitch = false;
+        tape.items.push(item);
+        let mut synth = p.new_track();
+        synth.fx.push(daw_core::FxSlot::instrument(daw_core::Instrument::Synthesiser(Default::default())));
+        let notes = (0..8).map(|k| daw_core::Note { start: k as f64, length: 0.2, pitch: 81, velocity: 127, id: k, muted: false, channel: 0 }).collect();
+        synth.items.push(daw_core::Item::midi(0.0, 8.0, notes));
+        let ids = [plain.id, kept.id, tape.id, synth.id];
+        p.tracks.extend([plain, kept, tape, synth]);
+        let clips = [("plain.wav", bursts("plain.wav", 6_000, 8)), ("kept.wav", bursts("kept.wav", 6_000, 8)), ("tape.wav", bursts("tape.wav", 7_500, 10))];
+        let clip = |path: &Path| clips.iter().find(|(name, _)| path.ends_with(name)).map(|(_, c)| c.clone());
+        let heard = |p: &Project, rate: f32, keep: bool| {
+            let (mut engine, mut proc) = Engine::offline(p, 48_000);
+            engine.sync(p, clip);
+            engine.set_rate(rate, keep);
+            proc.capture(ids.to_vec());
+            engine.play();
+            for _ in 0..300 {
+                run(&mut proc, 480);
+            }
+            proc.captured()
+        };
+        let sounds = |stem: &[f32], at: f64| {
+            let level = peak(stem) * 0.4;
+            let from = ((at - 0.02) * 48_000.0) as usize;
+            stem.chunks(2).skip(from).take(4_800).position(|f| f[0].abs() > level).map(|i| (from + i) as f64 / 48_000.0)
+        };
+        let synth_delay = sounds(&heard(&p, 1.0, true)[3], 0.5).unwrap() - 0.5;
+        let lane = super::tests::rate_lane(&[(0.0, 0.5), (4.0, 2.0)]);
+        for (rate, lane) in [(0.5, None), (2.0, None), (1.0, Some(lane))] {
+            let mut p = p.clone();
+            p.master.automation.extend(lane.clone());
+            let out_secs = |t: f64| if lane.is_some() { p.played_secs(0.0, t) } else { t / rate as f64 };
+            for keep in [true, false] {
+                let stems = heard(&p, rate, keep);
+                let what = format!("rate {rate}, lane {}, keep pitch {keep}", lane.is_some());
+                let secs = stems[0].len() as f64 / 96_000.0;
+                for (k, stem) in stems[..3].iter().enumerate() {
+                    let half = [720.0, 720.0, 576.0][k] / 96_000.0;
+                    let slack = if keep || k == 1 { 0.004 } else { 0.0002 };
+                    let mut worst = 0.0f64;
+                    for j in (1..64).take_while(|&j| out_secs((j as f64 + 0.5) * 0.125) < secs) {
+                        let t = j as f64 * 0.125;
+                        let (want, got) = (out_secs(t + half), centre(stem, (out_secs(t - 0.0625), out_secs(t + 0.0625))));
+                        worst = worst.max((got - want).abs());
+                    }
+                    assert!(worst < slack, "{what}, track {k}: each burst is heard where the playhead puts it, {worst} s out at worst");
+                }
+                let notes: Vec<f64> = (1..8).map(|j| out_secs(j as f64 * 0.5)).take_while(|&at| at + 0.1 < secs).collect();
+                assert!(notes.len() >= 2, "{what}");
+                for want in notes {
+                    let got = sounds(&stems[3], want).map(|at| at - synth_delay);
+                    assert!(got.is_some_and(|at| (at - want).abs() < 0.001), "{what}: the note due at {want} s by the playhead is heard at {got:?}");
+                }
+            }
         }
     }
 

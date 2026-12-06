@@ -221,15 +221,7 @@ impl Session {
                 shared.rec_start.store(i64::MIN, Ordering::Relaxed);
                 shared.recording.store(true, Ordering::Release);
                 let ch = (shared.in_channels.load(Ordering::Relaxed) as usize).clamp(1, MAX_INPUTS);
-                let late = match (plan.speed.is_some() && plan.looping.is_none(), shared.keep_pitch.load(Ordering::Relaxed)) {
-                    (false, _) => (0.0, 0.0),
-                    (true, false) => (crate::processor::TAPE_LATE, 0.0),
-                    (true, true) => {
-                        let late = shared.late.load(Ordering::Relaxed);
-                        ((late >> 32) as f64, (late & u32::MAX as u64) as f64)
-                    }
-                };
-                let mut w = Writer::new(plan, rate, ch, live, late);
+                let mut w = Writer::new(plan, rate, ch, live);
                 let mut stopping_since: Option<Instant> = None;
                 let result = loop {
                     let n = ring.slots() / ch * ch;
@@ -312,9 +304,6 @@ struct Writer {
     /// Where the open file starts on the timeline.
     origin: i64,
     live: Live,
-    /// How far what the player hears trails the timeline at a rate: timeline frames, and
-    /// output frames that cover the rate's worth of timeline each.
-    late: (f64, f64),
 }
 
 fn safe(name: &str) -> String {
@@ -329,10 +318,10 @@ fn next_free(dir: &Path, name: &str) -> PathBuf {
 }
 
 impl Writer {
-    fn new(plan: RecordPlan, rate: u32, ch: usize, live: Live, late: (f64, f64)) -> Self {
+    fn new(plan: RecordPlan, rate: u32, ch: usize, live: Live) -> Self {
         let lanes = plan.targets.iter().cloned().map(|target| Lane { target, peak: [0.0; 2], count: 0, fresh: Vec::new(), open: None, done: Vec::new() }).collect();
         *live.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
-        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, written: 0, warp: Vec::new(), origin: 0, live, late }
+        Self { plan, rate, ch, lanes, pos: None, pass: 0, first: None, real: 0, written: 0, warp: Vec::new(), origin: 0, live }
     }
 
     /// Hand the peaks summed so far to the live takes.
@@ -405,12 +394,6 @@ impl Writer {
         self.plan.speed.as_ref().map_or(1.0, |s| s.at(at, self.rate))
     }
 
-    /// The timeline frame heard while the transport is at `at`, which is what the player
-    /// played against.
-    fn heard(&self, at: f64) -> f64 {
-        at - self.late.0 - self.late.1 * self.speed_at(at)
-    }
-
     fn samples(&mut self, start: i64, mut it: impl Iterator<Item = f32>) -> std::io::Result<()> {
         if start == i64::MIN {
             return Ok(());
@@ -434,7 +417,7 @@ impl Writer {
                 self.close()?;
                 self.pass += 1;
             }
-            let pos = self.heard(at).floor() as i64;
+            let pos = at.floor() as i64;
             if self.pass == 0 && pos < self.plan.from {
                 at += self.speed_at(at);
                 continue;
@@ -466,7 +449,7 @@ impl Writer {
             self.written += 1;
             at += self.speed_at(at);
             if warping && self.written % every == 0 {
-                self.warp.push((self.heard(at).round() as i64 - self.origin, self.written));
+                self.warp.push((at.round() as i64 - self.origin, self.written));
             }
         }
         self.pos = Some(at);
@@ -475,7 +458,7 @@ impl Writer {
     }
 
     fn finish(mut self) -> std::io::Result<Vec<Recording>> {
-        let end = self.pos.map(|p| self.heard(p).round() as i64);
+        let end = self.pos.map(|p| p.round() as i64);
         if let Some(end) = end
             && self.warp.last().is_some_and(|w| w.1 < self.written)
         {
@@ -519,7 +502,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let target = RecordTarget { track: TrackId(7), left: 0, right: Some(1), dir: dir.clone(), name: "Vox".into() };
         let live = Live::default();
-        (Writer::new(RecordPlan { targets: vec![target], from: 1_000, looping, speed: None }, 48_000, 2, live.clone(), (0.0, 0.0)), live, dir)
+        (Writer::new(RecordPlan { targets: vec![target], from: 1_000, looping, speed: None }, 48_000, 2, live.clone()), live, dir)
     }
 
     #[test]

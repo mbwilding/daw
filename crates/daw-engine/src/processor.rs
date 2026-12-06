@@ -2,6 +2,7 @@ use crate::graph::{Graph, MAX_BLOCK, MAX_TRACKS};
 use daw_core::SendMode;
 use crate::midi_out::OutMidi;
 use crate::record::{Anchor, MAX_INPUTS};
+use crate::stretch::Span;
 use daw_media::{Clip, PAGE};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -11,32 +12,10 @@ use std::time::Instant;
 pub const MIN_RATE: f32 = 0.25;
 pub const MAX_RATE: f32 = 4.0;
 
-/// Stretch or squash the first `from` stereo frames of `buf` to fill `to`, without keeping
-/// the pitch: for device outputs, which play beside the master at another rate.
 /// How many device output pairs the graph plays to: past the last the master or a track uses.
 fn out_used(g: &crate::graph::Graph) -> usize {
     let master = g.master_outs.iter().rposition(Option::is_some).map_or(0, |k| k + 1);
     g.nodes.iter().flat_map(|n| &n.hw).map(|h| h.0 + 1).fold(master, usize::max)
-}
-
-fn squeeze(buf: &mut [f32; MAX_BLOCK * 2], from: usize, to: usize) {
-    if from == to || to == 0 {
-        return;
-    }
-    if from == 0 {
-        buf[..to * 2].fill(0.0);
-        return;
-    }
-    let step = from as f64 / to as f64;
-    let src = *buf;
-    for i in 0..to {
-        let x = i as f64 * step;
-        let (k, t) = (x as usize, (x.fract()) as f32);
-        let next = (k + 1).min(from - 1);
-        for c in 0..2 {
-            buf[i * 2 + c] = src[k * 2 + c] * (1.0 - t) + src[next * 2 + c] * t;
-        }
-    }
 }
 
 pub enum Command {
@@ -51,6 +30,8 @@ pub enum Command {
     Seek(i64),
     Preview(Option<Arc<Clip>>),
     Reamp(Box<crate::reamp::Out>),
+    /// Stretchers for the running graph's tracks, as a play rate keeping the pitch needs.
+    Voices(Box<crate::stretch::TopUp>),
 }
 
 /// What plays before the transport rolls from where it is, in frames: the project from
@@ -88,6 +69,7 @@ pub enum Garbage {
     Mix(#[allow(dead_code)] Box<crate::graph::Mix>),
     Clip(#[allow(dead_code)] Arc<Clip>),
     Reamp(#[allow(dead_code)] Box<crate::reamp::Out>),
+    Voices(Box<crate::stretch::TopUp>),
 }
 
 /// The most channels the master carries.
@@ -160,9 +142,6 @@ pub(crate) struct Shared {
     /// How fast the timeline is moving now, as f32 bits: the rate, or the play rate lane's
     /// value at the playhead while rolling, so input lands where it was heard.
     pub moving: AtomicU32,
-    /// How far what's heard at a rate keeping the pitch trails the timeline, as the stretcher
-    /// delays it: timeline frames in the high half, output frames in the low.
-    pub late: AtomicU64,
     pub capturing: AtomicBool,
     pub rec_start: AtomicI64,
     pub overruns: AtomicU64,
@@ -251,7 +230,6 @@ impl Shared {
             rate: AtomicU32::new(1.0f32.to_bits()),
             keep_pitch: AtomicBool::new(true),
             moving: AtomicU32::new(1.0f32.to_bits()),
-            late: AtomicU64::new(0),
             capturing: AtomicBool::new(false),
             rec_start: AtomicI64::new(i64::MIN),
             overruns: AtomicU64::new(0),
@@ -290,7 +268,7 @@ const RELEASE: [[u8; 3]; 2] = [[0xB0, 64, 0], [0xB0, 123, 0]];
 
 /// The fade at `frames` into a fade `over` frames long, or none.
 #[inline]
-fn edge(frames: i64, over: f32, shape: daw_core::FadeShape) -> f32 {
+fn edge(frames: f64, over: f32, shape: daw_core::FadeShape) -> f32 {
     if over > 0.0 && (frames as f32) < over { shape.gain(frames as f32 / over) } else { 1.0 }
 }
 
@@ -678,79 +656,83 @@ impl<T> Shard<T> {
 
 /// The most frames a take envelope's gain is held straight across, so its steps and mutes
 /// don't click.
-const ENVELOPE_STEP: i64 = 32;
+const ENVELOPE_STEP: usize = 32;
 
-/// Frames `t` to `t + run` of item `r` added into the block from `pos`, read from `src` from
-/// frame `j`, with its gain, fades and take envelopes. `fade` is the shortest edge fade.
-#[allow(clippy::too_many_arguments)]
-fn add_item(r: &crate::graph::Region, buf: &mut [f32], pos: i64, fade: f32, (t, run): (i64, i64), src: &[f32], j: usize) {
+/// Output frames `i` to `i + run` of item `r` added into the block, read from `src` from frame
+/// `j`, with its gain, fades and take envelopes where `span` reads the timeline. `fade` is the
+/// shortest edge fade.
+fn add_item(r: &crate::graph::Region, buf: &mut [f32], span: &Span, fade: f32, (i, run): (usize, usize), src: &[f32], j: usize) {
     let floor = if r.declick { fade } else { 0.0 };
     let (fi, fo) = (r.fade_in.max(floor), r.fade_out.max(floor));
     let enveloped = r.volume.is_some() || r.pan.is_some() || r.mute.is_some();
     let step = if enveloped { ENVELOPE_STEP } else { run };
+    let (start, last) = (r.start as f64, (r.end - 1) as f64);
     let mut done = 0;
     while done < run {
         let n = step.min(run - done);
-        let t = t + done;
-        let (ga, gb) = if enveloped { (r.envelope_gains(t), r.envelope_gains(t + n)) } else { ([1.0; 2], [1.0; 2]) };
+        let o = i + done;
+        let (ga, gb) = if enveloped { (r.envelope_gains(span.time(o)), r.envelope_gains(span.time(o + n))) } else { ([1.0; 2], [1.0; 2]) };
         let dg = [(gb[0] - ga[0]) / n as f32, (gb[1] - ga[1]) / n as f32];
         for k in 0..n {
-            let tk = t + k;
-            let gain = r.gain * edge(tk - r.start, fi, r.shapes[0]) * edge(r.end - 1 - tk, fo, r.shapes[1]);
-            let (i, s) = ((tk - pos) as usize * 2, (j + (done + k) as usize) * 2);
+            let tk = span.time(o + k);
+            let gain = r.gain * edge(tk - start, fi, r.shapes[0]) * edge(last - tk, fo, r.shapes[1]);
+            let (b, s) = ((o + k) * 2, (j + done + k) * 2);
             let [l, rr] = r.channels.apply([src[s], src[s + 1]]);
-            buf[i] += l * gain * (ga[0] + dg[0] * k as f32);
-            buf[i + 1] += rr * gain * (ga[1] + dg[1] * k as f32);
+            buf[b] += l * gain * (ga[0] + dg[0] * k as f32);
+            buf[b + 1] += rr * gain * (ga[1] + dg[1] * k as f32);
         }
         done += n;
     }
 }
 
-/// A track's own sound for the block: its items and input, held back by its source delay, and
-/// its MIDI for the chain. Returns how many pages weren't ready.
-fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, (pos, end): (i64, i64), fade: f32, input: Option<(&[f32], usize)>) -> u64 {
+/// A track's own sound for the block: its items read where `span` puts the timeline, and its
+/// input as it comes, held back by its source delay, and its MIDI for the chain. Returns how
+/// many pages weren't ready.
+fn sources(node: &mut crate::graph::Node, buf: &mut [f32], playing: bool, span: &Span, fade: f32, input: Option<(&[f32], usize)>) -> u64 {
     let mut misses = 0;
+    let n = span.frames();
+    let (pos, end) = (span.pos, span.time(n).ceil() as i64);
     if playing {
         let crate::graph::Node { items, voices, .. } = node;
         for r in items.iter_mut() {
             if r.end <= pos || r.start - r.lead() >= end {
-                if let Some(l) = r.live.as_deref_mut() {
-                    l.idle(voices);
-                }
+                r.live.idle(voices);
                 continue;
             }
-            if let Some(l) = r.live.as_deref_mut() {
-                let mut got = [0.0f32; MAX_BLOCK * 2];
-                let (a, b) = l.play(&r.clip, (r.start, r.end, r.offset), (pos, end), voices, &mut got);
-                if a < b {
-                    add_item(r, buf, pos, fade, (a, b - a), &got, (a - pos) as usize);
+            if span.unit && r.live.plain() {
+                let frames = r.clip.frames();
+                let (mut t, stop) = (r.start.max(pos), r.end.min(end));
+                if t < stop {
+                    r.live.mark(end as f64);
                 }
-                continue;
-            }
-            let frames = r.clip.frames();
-            let (mut t, stop) = (r.start.max(pos), r.end.min(end));
-            while t < stop {
-                let mut src = (r.offset + t - r.start).max(0) as usize;
-                if src >= frames {
-                    if !r.looped || frames == 0 {
-                        break;
+                while t < stop {
+                    let mut src = (r.offset + t - r.start).max(0) as usize;
+                    if src >= frames {
+                        if !r.looped || frames == 0 {
+                            break;
+                        }
+                        src %= frames;
                     }
-                    src %= frames;
+                    let at = src % PAGE;
+                    let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
+                    match r.clip.page(src / PAGE) {
+                        Some(page) => add_item(r, buf, span, fade, ((t - pos) as usize, run as usize), &page.0, at),
+                        None => misses += 1,
+                    }
+                    t += run;
                 }
-                let at = src % PAGE;
-                let run = ((PAGE - at).min(frames - src) as i64).min(stop - t);
-                match r.clip.page(src / PAGE) {
-                    Some(page) => add_item(r, buf, pos, fade, (t, run), &page.0, at),
-                    None => misses += 1,
-                }
-                t += run;
+                continue;
+            }
+            let mut got = [0.0f32; MAX_BLOCK * 2];
+            let (a, b) = r.live.play(&r.clip, (r.start, r.end, r.offset), span, voices, &mut got);
+            if a < b {
+                add_item(r, buf, span, fade, (a, b - a), &got, a);
             }
         }
-    }
-    if playing {
-        for e in crate::graph::window(&node.midi, pos, end) {
+        let last = n.saturating_sub(1);
+        for e in crate::graph::window(&node.midi, pos, pos + span.moved()) {
             if node.events.len() < node.events.capacity() {
-                node.events.push(daw_host::Event { frame: (e.frame - pos) as u32, data: e.message });
+                node.events.push(daw_host::Event { frame: span.frame(e.frame as f64).min(last) as u32, data: e.message });
             }
         }
     }
@@ -787,19 +769,11 @@ pub(crate) struct Ports {
     pub midi_out: rtrb::Producer<OutMidi>,
 }
 
-/// Tracks whose output an offline render keeps, and what each has sent so far.
-/// Offline only: tracks whose output is kept, what was, and for each how a varied rate
-/// fits it into each block as it does the mix.
+/// Offline only: tracks whose output is kept, and what each has sent so far.
 struct Capture {
     tracks: Vec<daw_core::TrackId>,
     outs: Vec<Vec<f32>>,
-    varied: Vec<(Box<signalsmith_stretch::Stretch>, Box<Tape>)>,
-    /// Where each of `outs` stood before the block now being worked out.
-    marks: Vec<usize>,
-    scratch: Vec<f32>,
 }
-
-type Tape = [[f32; 2]; MAX_BLOCK + HELD];
 
 /// The audio thread's half of the engine. Never allocates, locks or blocks.
 pub struct Processor {
@@ -841,9 +815,6 @@ pub struct Processor {
     in_buf: [f32; MAX_BLOCK * MAX_INPUTS],
     in_ch: usize,
     primed: bool,
-    /// A varied block is working out the timeline without the tracks that hear input, which
-    /// run on their own in real time after it, as REAPER's monitoring does.
-    live_apart: bool,
     rendered_from: i64,
     midi_in: rtrb::Consumer<LiveMidi>,
     midi_rec: rtrb::Producer<(i64, [u8; 3])>,
@@ -866,68 +837,19 @@ pub struct Processor {
     capture: Option<Box<Capture>>,
     /// A signal playing out of one channel into gear on a loop.
     reamp: Option<Box<crate::reamp::Out>>,
-    /// Fits what plays at a rate other than 1 back into each block.
-    stretch: Box<signalsmith_stretch::Stretch>,
-    stretched: [f32; MAX_BLOCK * 2],
     /// The part of a timeline frame owed to the next block at a rate other than 1.
     rate_carry: f64,
-    /// The transport move the stretcher last started from, or `None` while playing at 1.
-    varied: Option<u64>,
-    /// Where each output frame of a block reads the timeline, in frames from the block's start.
-    reads: [f64; VARIED_BLOCK + 1],
-    /// Timeline frames the varispeed reads from: the last `HELD` of the block before, then
-    /// this block's.
-    tape: Box<Tape>,
-}
-
-/// The most output frames a block at a varied rate makes: the timeline runs up to
-/// `MAX_RATE` times as fast through a block of at most `MAX_BLOCK` frames.
-const VARIED_BLOCK: usize = MAX_BLOCK / MAX_RATE as usize;
-/// Timeline frames the varispeed keeps from one block for the next, to interpolate across.
-const HELD: usize = 4;
-
-/// Timeline frames what's heard at a rate as tape trails the timeline, read between frames.
-pub(crate) const TAPE_LATE: f64 = (HELD - 1) as f64;
-
-/// The value at `t` between `b` and `c`, through `a` before and `d` after: a cubic Hermite
-/// curve, as tape speeding up and slowing down reads between samples.
-fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
-    let c1 = 0.5 * (c - a);
-    let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
-    let c3 = 0.5 * (d - a) + 1.5 * (b - c);
-    ((c3 * t + c2) * t + c1) * t + b
-}
-
-/// One stereo signal through a varied block: the timeline frames in `src` made into the
-/// frames of `out`, each read where `reads` says, by `stretch` keeping the pitch or read off
-/// `tape` as tape speeding up and slowing down.
-fn vary(keep: bool, stretch: &mut signalsmith_stretch::Stretch, tape: &mut Tape, reads: &[f64], src: &[f32], out: &mut [f32]) {
-    let (m, n) = (src.len() / 2, out.len() / 2);
-    if keep {
-        stretch.set_transpose_factor(1.0, None);
-        stretch.process(src, out);
-        return;
-    }
-    for (k, f) in src.as_chunks::<2>().0.iter().enumerate() {
-        tape[HELD + k] = *f;
-    }
-    for i in 0..n {
-        let at = reads[i] + (HELD - 3) as f64;
-        let (k, t) = (at.floor() as usize, at.fract() as f32);
-        let p = |j: usize| tape[(k + j - 1).min(m + HELD - 1)];
-        let (a, b, c, d) = (p(0), p(1), p(2), p(3));
-        for ch in 0..2 {
-            out[i * 2 + ch] = hermite(a[ch], b[ch], c[ch], d[ch], t);
-        }
-    }
-    tape.copy_within(m..m + HELD, 0);
+    /// The transport move `rate_carry` follows on from.
+    carried: u64,
+    /// Where each output frame of a block reads the timeline, in frames past the playhead, and
+    /// one more for where the next block starts. The graph runs in real time at any rate; only
+    /// media, MIDI, automation and the tempo follow this.
+    reads: [f64; MAX_BLOCK + 1],
 }
 
 impl Processor {
     pub(crate) fn new(graph: Box<Graph>, ports: Ports, shared: Arc<Shared>, sample_rate: f32) -> Self {
         let Ports { commands, garbage, feed, taps, watch_taps, other_taps, input, midi_in, midi_rec, live_rec, midi_out } = ports;
-        let stretch = Box::new(signalsmith_stretch::Stretch::preset_default(2, sample_rate as u32));
-        shared.late.store(((stretch.input_latency() as u64) << 32) | stretch.output_latency() as u64, Ordering::Relaxed);
         Self {
             graph,
             spare: None,
@@ -963,7 +885,6 @@ impl Processor {
             in_buf: [0.0; MAX_BLOCK * MAX_INPUTS],
             in_ch: 0,
             primed: false,
-            live_apart: false,
             rendered_from: 0,
             midi_in,
             midi_rec,
@@ -978,12 +899,9 @@ impl Processor {
             direct_used: crate::graph::OUT_PAIRS,
             capture: None,
             reamp: None,
-            stretch,
-            stretched: [0.0; MAX_BLOCK * 2],
             rate_carry: 0.0,
-            varied: None,
-            reads: [0.0; VARIED_BLOCK + 1],
-            tape: Box::new([[0.0; 2]; MAX_BLOCK + HELD]),
+            carried: 0,
+            reads: [0.0; MAX_BLOCK + 1],
         }
     }
 
@@ -991,8 +909,7 @@ impl Processor {
     /// offline rendering: keeping it allocates.
     pub fn capture(&mut self, tracks: Vec<daw_core::TrackId>) {
         let n = tracks.len();
-        let varied = (0..n).map(|_| (Box::new(signalsmith_stretch::Stretch::preset_default(2, self.sample_rate as u32)), Box::new([[0.0; 2]; MAX_BLOCK + HELD]))).collect();
-        self.capture = Some(Box::new(Capture { tracks, outs: vec![Vec::new(); n], varied, marks: vec![0; n], scratch: Vec::new() }));
+        self.capture = Some(Box::new(Capture { tracks, outs: vec![Vec::new(); n] }));
     }
 
     /// What [`Processor::capture`] has kept, in its order of tracks.
@@ -1029,11 +946,6 @@ impl Processor {
     /// Where the timeline is, in frames.
     pub fn position(&self) -> i64 {
         self.pos
-    }
-
-    /// Frames the stretcher holds back when the play rate keeps the pitch.
-    pub fn stretch_latency(&self) -> usize {
-        self.stretch.input_latency() + self.stretch.output_latency()
     }
 
     /// Whether the transport is rolling, and where the last `process` call started rendering,
@@ -1181,21 +1093,23 @@ impl Processor {
         let rate = f32::from_bits(self.shared.rate.load(Ordering::Relaxed)).clamp(MIN_RATE, MAX_RATE) as f64;
         let enveloped = self.graph.rate.is_some() && self.playing;
         let varied = ((rate - 1.0).abs() > 1e-4 || enveloped) && (self.playing || self.count_in.is_some());
-        if !varied {
-            self.varied = None;
+        if !varied || self.carried != self.jumps {
+            self.rate_carry = 0.0;
+            self.carried = self.jumps;
         }
         let moving = if varied { self.rate_at(self.pos as f64, rate) } else { 1.0 };
         self.shared.moving.store((moving as f32).to_bits(), Ordering::Relaxed);
         let mut done = 0;
         while done < frames {
-            let n = if varied { (frames - done).min(VARIED_BLOCK) } else { (frames - done).min(MAX_BLOCK) };
+            let n = (frames - done).min(MAX_BLOCK);
+            for d in self.direct.iter_mut().take(self.direct_used) {
+                d[..n * 2].fill(0.0);
+            }
+            self.plan(n, varied.then_some(rate));
+            self.block(n, !varied);
             if varied {
-                self.varied_block(n, rate);
-            } else {
-                for d in self.direct.iter_mut().take(self.direct_used) {
-                    d[..n * 2].fill(0.0);
-                }
-                self.block(n);
+                let end = self.reads[n];
+                self.rate_carry = end - end.floor();
             }
             self.clock += n as i64;
             let dst = &mut out[done * channels..(done + n) * channels];
@@ -1250,23 +1164,15 @@ impl Processor {
         lane.value_at(at / self.graph.sample_rate).map_or(rate, |r| r.clamp(daw_core::automation::RATE_MIN, MAX_RATE as f64))
     }
 
-    /// `n` frames of the project played at `rate`, or as the master's play rate lane says
-    /// frame by frame: as many frames of the timeline as the rate takes, fitted into `n` by
-    /// the stretcher keeping the pitch, or read as tape speeding up and slowing down.
-    fn varied_block(&mut self, n: usize, rate: f64) {
-        let keep = self.shared.keep_pitch.load(Ordering::Relaxed);
-        if self.varied != Some(self.jumps) {
-            self.stretch.reset();
-            self.rate_carry = 0.0;
-            self.tape.fill([0.0; 2]);
-            if let Some(c) = self.capture.as_deref_mut() {
-                for (st, tape) in &mut c.varied {
-                    st.reset();
-                    tape.fill([0.0; 2]);
-                }
+    /// Where each of the next `n` output frames reads the timeline: a frame each at 1, or as
+    /// fast as the transport's `rate` or the master's play rate lane says frame by frame.
+    fn plan(&mut self, n: usize, rate: Option<f64>) {
+        let Some(rate) = rate else {
+            for (i, x) in self.reads[..=n].iter_mut().enumerate() {
+                *x = i as f64;
             }
-            self.varied = Some(self.jumps);
-        }
+            return;
+        };
         let start = self.pos as f64;
         let mut x = self.rate_carry;
         for i in 0..n {
@@ -1274,111 +1180,20 @@ impl Processor {
             x += self.rate_at(start + x, rate);
         }
         self.reads[n] = x;
-        let m = (x.floor() as usize).min(MAX_BLOCK);
-        self.rate_carry = x - m as f64;
-        for d in self.direct.iter_mut().take(self.direct_used) {
-            d[..m * 2].fill(0.0);
-        }
-        if let Some(c) = self.capture.as_deref_mut() {
-            for (mark, out) in c.marks.iter_mut().zip(&c.outs) {
-                *mark = out.len();
-            }
-        }
-        let live = self.graph.monitoring && self.in_ch > 0;
-        if live {
-            self.read_input(n);
-        }
-        self.live_apart = live;
-        self.block(m);
-        self.live_apart = false;
-        vary(keep, &mut self.stretch, &mut self.tape, &self.reads[..=n], &self.mix[..m * 2], &mut self.stretched[..n * 2]);
-        self.mix[..n * 2].copy_from_slice(&self.stretched[..n * 2]);
-        if let Some(c) = self.capture.as_deref_mut() {
-            for ((out, &mark), (st, tape)) in c.outs.iter_mut().zip(&c.marks).zip(&mut c.varied) {
-                out.resize(mark + m * 2, 0.0);
-                c.scratch.resize(n * 2, 0.0);
-                vary(keep, st, tape, &self.reads[..=n], &out[mark..], &mut c.scratch);
-                out.truncate(mark);
-                out.extend_from_slice(&c.scratch);
-            }
-        }
-        let wide = self.graph.master_extra.len();
-        for d in self.direct.iter_mut().take(self.direct_used).chain(self.wide.iter_mut().take(wide)) {
-            squeeze(d, m, n);
-        }
-        if live {
-            self.live_tracks(n);
-        }
     }
 
-    /// The tracks that hear input, through `n` frames of real time: the input as it's played,
-    /// at its own pitch, through each one's effects and fader, added to what the master and
-    /// the hardware outputs send after the varied timeline. Their items aren't heard while
-    /// the rate varies, and they skip their folders, sends and the master's effects, which run
-    /// in timeline time.
-    fn live_tracks(&mut self, n: usize) {
-        let g = &mut *self.graph;
-        let live = &mut self.stretched[..n * 2];
-        live.fill(0.0);
-        let input = Some((&self.in_buf[..n * self.in_ch], self.in_ch));
-        let t0 = self.pos as f64 / g.sample_rate;
-        let watch = self.shared.watch.load(Ordering::Relaxed);
-        let compared = self.shared.other.load(Ordering::Relaxed);
-        let ctx = daw_dsp::modulate::Ctx { bpm: g.tempo.bpm_at(t0) as f32, beats: g.tempo.qn_at(t0), playing: self.playing };
-        let (num, den) = g.tempo.signature(g.tempo.bar_at_qn(ctx.beats));
-        let transport = daw_host::Transport { tempo: g.tempo.bpm_at(t0), playing: self.playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
-        for k in 0..g.nodes.len() {
-            if g.nodes[k].input.is_none() {
-                continue;
-            }
-            let slot = g.nodes[k].slot;
-            g.buffers[slot][..n * 2].fill(0.0);
-            for e in g.extra[slot].iter_mut() {
-                e[..n * 2].fill(0.0);
-            }
-            let node = &mut g.nodes[k];
-            let buf = &mut g.buffers[slot][..n * 2];
-            self.misses += sources(node, buf, false, (self.pos, self.pos), self.fade, input);
-            if !node.auto.is_empty() {
-                node.automate_fx(t0);
-            }
-            let code = watch_code(Some(slot), 0);
-            let out = (watch >> 32 == code >> 32).then_some(&mut self.watch_taps);
-            let other = (compared >> 32 == code >> 32).then_some(&mut self.other_taps);
-            let cells = &g.costs[node.cost..=node.cost + node.fx.len()];
-            let sent = node.out.is_some().then_some((&mut node.sent, &mut node.sent_sysex));
-            node.passes_midi = run_chain((&mut node.fx, &node.wet, &mut node.over), node.flow.as_deref_mut(), buf, (&node.keys, &g.taps, (slot, &mut g.extra[slot][..])), (&node.events, ctx, &transport), watch, code, (out, other), &self.shared, &cells[1..], sent);
-            node.events.clear();
-            let gain = if node.automated() { node.gain_at(t0) } else if node.audible { node.gain } else { daw_core::strip::SILENT };
-            let m = through(buf, &gain, &gain);
-            let held = &mut self.peaks[slot];
-            *held = [held[0].max(m.post[0]), held[1].max(m.post[1])];
-            let pre = &mut self.pre_peaks[slot];
-            *pre = [pre[0].max(m.pre[0]), pre[1].max(m.pre[1])];
-            let node = &g.nodes[k];
-            let up = node.parent_chans.0;
-            if (node.parent.is_some() || node.to_master)
-                && let Some(src) = chan((&g.buffers, &g.extra), slot, up)
-            {
-                add_into(live, &src[..n * 2]);
-            }
-            for &(k, gain, from) in &node.hw {
-                let Some(src) = chan((&g.buffers, &g.extra), slot, from) else { continue };
-                for (d, s) in self.direct[k][..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(src[..n * 2].as_chunks::<2>().0) {
-                    d[0] += s[0] * gain[0];
-                    d[1] += s[1] * gain[1];
-                }
-            }
+    /// The first of the block's `n` output frames reading `j` timeline frames past its start
+    /// or later, or `n` for none.
+    fn reads_past(&self, j: i64, n: usize, unit: bool) -> usize {
+        Span { pos: 0, at: &self.reads[..=n], unit, keep: false }.frame_past(j as f64)
+    }
+
+    /// Count the output frames from `from` to the block's end, `n`, from `by` timeline frames
+    /// further on, where the timeline jumps or starts rolling.
+    fn shift(&mut self, from: usize, n: usize, by: i64) {
+        for x in &mut self.reads[from..=n] {
+            *x -= by as f64;
         }
-        let m = if g.master_auto.is_empty() { g.master } else { g.master_stage.gains_at(&g.master_auto, t0) };
-        through(live, &m, &m);
-        for (frame, add) in self.mix[..n * 2].as_chunks_mut::<2>().0.iter_mut().zip(live.as_chunks::<2>().0) {
-            frame[0] += add[0];
-            frame[1] += add[1];
-            self.master_peak[0] = self.master_peak[0].max(frame[0].abs());
-            self.master_peak[1] = self.master_peak[1].max(frame[1].abs());
-        }
-        self.master_wide[..2].copy_from_slice(&self.master_peak);
     }
 
     fn commands(&mut self) {
@@ -1388,7 +1203,7 @@ impl Processor {
             self.spare = Some(old);
         }
         while let Ok(command) = self.commands.peek() {
-            if matches!(command, Command::Graph(_) | Command::Mix(_) | Command::Preview(_) | Command::Reamp(_)) && self.spare.is_some() {
+            if matches!(command, Command::Graph(_) | Command::Mix(_) | Command::Preview(_) | Command::Reamp(_) | Command::Voices(_)) && self.spare.is_some() {
                 break;
             }
             match self.commands.pop() {
@@ -1422,6 +1237,18 @@ impl Processor {
                     if let Some(old) = self.reamp.replace(out) {
                         self.discard(Garbage::Reamp(old));
                     }
+                }
+                Ok(Command::Voices(mut v)) => {
+                    if v.generation == self.graph.generation {
+                        for (node, list) in self.graph.nodes.iter_mut().zip(v.lists.iter_mut()) {
+                            while node.voices.len() < node.voices.capacity()
+                                && let Some(voice) = list.pop()
+                            {
+                                node.voices.push(voice);
+                            }
+                        }
+                    }
+                    self.discard(Garbage::Voices(v));
                 }
                 Ok(Command::Play(lead)) => {
                     if !self.playing && self.count_in.is_none() {
@@ -1472,49 +1299,66 @@ impl Processor {
         }
     }
 
-    fn block(&mut self, n: usize) {
+    /// `n` output frames, `unit` when each reads a timeline frame of its own.
+    fn block(&mut self, n: usize, unit: bool) {
         if let Some(clock) = self.count_in {
-            let left = (self.pos - clock).clamp(0, n as i64) as usize;
-            self.segment(0, left);
+            let j = self.pos - clock;
+            let left = self.reads_past(j, n, unit);
+            self.segment(0, left, unit);
             if left == n {
                 return;
             }
             self.count_in = None;
             self.roll();
-            return self.segment(left, n - left);
+            self.shift(left, n, j);
+            return self.segment(left, n - left, unit);
         }
         let (looping, (a, b)) = (self.graph.looping, self.graph.loop_range);
         let looping = looping && !(self.graph.loop_whole && self.shared.recording.load(Ordering::Relaxed));
-        if self.playing && looping && self.pos < b && self.pos + n as i64 >= b {
-            let first = (b - self.pos) as usize;
-            self.segment(0, first);
+        if self.playing && looping && self.pos < b && self.pos as f64 + self.reads[n] >= b as f64 {
+            let to_end = b - self.pos;
+            let first = self.reads_past(to_end, n, unit);
+            self.segment(0, first, unit);
             self.release_all(first);
             self.pos = a;
             self.chase();
-            self.segment(first, n - first);
+            self.shift(first, n, to_end);
+            self.segment(first, n - first, unit);
         } else {
-            self.segment(0, n);
+            self.segment(0, n, unit);
         }
     }
 
-    fn segment(&mut self, offset: usize, n: usize) {
+    /// Output frames `offset` to `offset + n` of the block, through the whole graph in real
+    /// time, with media, MIDI, automation and the tempo where `reads` puts the timeline.
+    fn segment(&mut self, offset: usize, n: usize, unit: bool) {
+        let mut reads = [0.0f64; MAX_BLOCK + 1];
+        reads[..=n].copy_from_slice(&self.reads[offset..=offset + n]);
+        let span = Span { pos: self.pos, at: &reads[..=n], unit, keep: self.shared.keep_pitch.load(Ordering::Relaxed) };
+        let moved = span.moved();
         if n == 0 {
+            if self.playing {
+                self.pos += moved;
+            }
+            if let Some(c) = self.count_in.as_mut() {
+                *c += moved;
+            }
             return;
         }
         let g = &mut *self.graph;
         for buf in g.buffers.iter_mut().chain(g.extra.iter_mut().flat_map(|e| e.iter_mut())).chain(g.master_extra.iter_mut()) {
             buf[..n * 2].fill(0.0);
         }
-        let apart = self.live_apart;
-        if g.monitoring && self.in_ch > 0 && !apart {
+        if g.monitoring && self.in_ch > 0 {
             self.read_input(n);
         }
         let g = &mut *self.graph;
         let mix = &mut self.mix[offset * 2..(offset + n) * 2];
         mix.fill(0.0);
-        let (pos, end, fade, playing) = (self.pos, self.pos + n as i64, self.fade, self.playing);
+        let (pos, end, fade, playing) = (self.pos, self.pos + moved, self.fade, self.playing);
         {
-            let input = (g.monitoring && self.in_ch > 0 && !apart).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
+            let input = (g.monitoring && self.in_ch > 0).then_some((&self.in_buf[..n * self.in_ch], self.in_ch));
+            let span = &span;
             let misses = AtomicU64::new(0);
             let nodes = Shards::new(&mut g.nodes);
             let buffers = Shards::new(&mut g.buffers);
@@ -1523,24 +1367,22 @@ impl Processor {
                 let began = Instant::now();
                 // SAFETY: each index is one node, and each node has a buffer of its own.
                 let node = unsafe { nodes.get(i) };
-                if apart && node.input.is_some() {
-                    return;
-                }
                 let buf = unsafe { &mut buffers.get(node.slot)[..n * 2] };
-                misses.fetch_add(sources(node, buf, playing, (pos, end), fade, input), Ordering::Relaxed);
+                misses.fetch_add(sources(node, buf, playing, span, fade, input), Ordering::Relaxed);
                 costs[node.cost].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
             });
             self.misses += misses.into_inner();
         }
-        let (t0, t1) = (self.pos as f64 / g.sample_rate, (self.pos + n as i64) as f64 / g.sample_rate);
+        let (t0, t1) = (pos as f64 / g.sample_rate, end as f64 / g.sample_rate);
         if g.midi_sends {
             send_midi(&mut g.nodes, t0);
         }
         let watch = self.shared.watch.load(Ordering::Relaxed);
         let compared = self.shared.other.load(Ordering::Relaxed);
-        let ctx = daw_dsp::modulate::Ctx { bpm: g.tempo.bpm_at(t0) as f32, beats: g.tempo.qn_at(t0), playing };
+        let bpm = g.tempo.bpm_at(t0) * span.rate();
+        let ctx = daw_dsp::modulate::Ctx { bpm: bpm as f32, beats: g.tempo.qn_at(t0), playing };
         let (num, den) = g.tempo.signature(g.tempo.bar_at_qn(ctx.beats));
-        let transport = daw_host::Transport { tempo: g.tempo.bpm_at(t0), playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
+        let transport = daw_host::Transport { tempo: bpm, playing, seconds: t0, beats: ctx.beats, ts_num: num as f64, ts_denom: den as f64 };
         let transport = &transport;
         let mut from = 0;
         for &to in &g.levels {
@@ -1558,9 +1400,6 @@ impl Processor {
                     let began = Instant::now();
                     // SAFETY: as above; only the watched node's chain reaches the watch taps.
                     let node = unsafe { nodes.get(i) };
-                    if apart && node.input.is_some() {
-                        return;
-                    }
                     let slot = node.slot;
                     let buf = unsafe { &mut buffers.get(slot)[..n * 2] };
                     // SAFETY: as the buffers; each node has its own slot.
@@ -1589,9 +1428,6 @@ impl Processor {
             }
             for k in from..to {
                 let node = &mut g.nodes[k];
-                if apart && node.input.is_some() {
-                    continue;
-                }
                 let (g0, g1) = if !node.automated() {
                     let gain = if node.audible { node.gain } else { daw_core::strip::SILENT };
                     (gain, gain)
@@ -1696,7 +1532,8 @@ impl Processor {
                 }
             } else if playing {
                 for e in crate::graph::window(&node.midi, pos, end) {
-                    let _ = self.midi_out.push(OutMidi { port, clock: clock + (e.frame - pos), message: [status(e.message[0]), e.message[1], e.message[2]] });
+                    let at = span.frame(e.frame as f64).min(n - 1) as i64;
+                    let _ = self.midi_out.push(OutMidi { port, clock: clock + at, message: [status(e.message[0]), e.message[1], e.message[2]] });
                 }
             }
         }
@@ -1711,11 +1548,11 @@ impl Processor {
                 let (beat, down) = g.tempo.next_beat(qn);
                 let beat_pos = (g.tempo.secs_at(beat) * rate).round() as i64;
                 let at = beat_pos - clock;
-                if at >= n as i64 {
+                if at >= moved {
                     break;
                 }
                 if at >= 0 && self.quiet_beat != Some(beat_pos) {
-                    triggers[k] = (at as usize, down);
+                    triggers[k] = (span.frame_past(at as f64).min(n - 1), down);
                     k += 1;
                 }
                 qn = beat + 1e-6;
@@ -1760,10 +1597,10 @@ impl Processor {
         crate::record::push(&mut self.taps, mix.len() & !1, mix.iter().copied());
         self.click.add(&g.click, &triggers, mix);
         if self.playing {
-            self.pos += n as i64;
+            self.pos += moved;
         }
         if let Some(c) = self.count_in.as_mut() {
-            *c += n as i64;
+            *c += moved;
         }
         if let Some(c) = &self.preview {
             self.preview_at += audition;

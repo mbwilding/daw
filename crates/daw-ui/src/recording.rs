@@ -563,11 +563,13 @@ mod tests {
     }
 
     /// Check a take recorded along at a rate: on the grid where it was played, and played back
-    /// at the pitch it was played at, or as tape faster and higher.
+    /// at the pitch it was played at, or as tape faster and higher. Kept pitch plays back
+    /// through the stretcher, whose 120 ms window smears a click's start earlier by up to about
+    /// 6 ms, depending on where it falls among the stretcher's frames.
     fn lines_up(a: &Along, keep: bool, what: &str) {
         assert!(a.placed.len() >= 10 && a.played.len() >= 10, "{what}: {:?} {:?}", a.placed, a.played);
         assert!(off_the_grid(&a.placed) < 0.001, "{what}: each click sits on the backing's it was played against: {:?}", a.placed);
-        let slack = if keep { 0.0035 } else { 0.0005 };
+        let slack = if keep { 0.0065 } else { 0.0005 };
         assert!(off_the_grid(&a.played) < slack, "{what}: and is heard there at 1.0x: {:?}", a.played);
         let (low, high) = a.pitch;
         if keep {

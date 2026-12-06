@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// How far ahead of and behind the playhead pages stay loaded, in seconds.
+/// How far ahead of and behind the playhead pages stay loaded, in seconds; ahead is heard
+/// seconds, so it reaches further along the timeline at a faster play rate.
 const AHEAD: f64 = 4.0;
 const BEHIND: f64 = 0.5;
 
@@ -49,7 +50,7 @@ impl Streamer {
     }
 
     pub fn graph(&self, g: &Graph) {
-        let spans: Arc<[Span]> = g.nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(|r| Span { clip: r.clip.clone(), start: r.start, end: r.end, offset: r.offset, lead: r.lead(), map: r.live.as_ref().map(|l| l.map.clone()) }).collect();
+        let spans: Arc<[Span]> = g.nodes.iter().flat_map(|n| &n.items).filter(|r| r.clip.is_streamed()).map(|r| Span { clip: r.clip.clone(), start: r.start, end: r.end, offset: r.offset, lead: r.lead(), map: Some(r.live.map.clone()) }).collect();
         let looping = g.looping.then_some(g.loop_range);
         self.update(|w| {
             w.spans = spans;
@@ -82,7 +83,7 @@ impl Drop for Streamer {
 }
 
 fn run(want: &(Mutex<Want>, Condvar), shared: &Shared, rate: f64) {
-    let (ahead, behind) = ((AHEAD * rate) as i64, (BEHIND * rate) as i64);
+    let behind = (BEHIND * rate) as i64;
     let key = |c: &Arc<Clip>| Arc::as_ptr(c) as usize;
     let mut known: HashMap<usize, Arc<Clip>> = HashMap::new();
     let mut retired: Vec<(u64, Box<Page>)> = Vec::new();
@@ -98,6 +99,8 @@ fn run(want: &(Mutex<Want>, Condvar), shared: &Shared, rate: f64) {
             (w.spans.clone(), w.preview.clone(), w.looping, w.cursor)
         };
         let pos = shared.pos.load(Ordering::Relaxed);
+        let moving = f32::from_bits(shared.moving.load(Ordering::Relaxed)).max(1.0) as f64;
+        let ahead = (AHEAD * rate * moving) as i64;
         let windows = [Some((pos - behind, pos + ahead)), Some((cursor - behind, cursor + ahead)), looping.map(|(a, _)| (a, a + ahead))];
         needed.clear();
         for (w0, w1) in windows.into_iter().flatten() {
