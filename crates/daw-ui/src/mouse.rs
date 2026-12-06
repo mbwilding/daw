@@ -1,173 +1,185 @@
-//! Mouse modifiers: what dragging does with each set of keys held, per place, kept in the
-//! settings as "place:keys" to an action.
+//! Mouse modifiers, as REAPER's Preferences > Editing behavior > Mouse modifiers: what a
+//! click, drag or double click does with each set of keys held, per place, kept in the
+//! settings as "place:keys" to an action. The defaults are REAPER 7's.
 
 use daw_core::Settings;
 use rune_ui::Mods;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Act {
-    Move,
-    MoveFree,
-    Copy,
-    CopyFree,
-    TimeOnly,
-    TrackOnly,
-    Trim,
-    TrimFree,
-    TrimAlone,
-    TrimAloneFree,
-    Stretch,
-    StretchFree,
-    StretchAlone,
-    StretchAloneFree,
-    Marker,
-    MarkerFree,
-    Contents,
-    Pair,
-    PairFree,
-    RateRipple,
-    Rate,
-    RateContents,
-    RateContentsRipple,
-    RateBothRipple,
-    RateBoth,
-    RateBothContents,
-    SelectTime,
-    DrawMidi,
-    DrawMidiFree,
-    Razor,
-    RazorAdd,
-    EditLoop,
-    EditLoopFree,
-    StretchLoop,
-    StretchLoopFree,
+macro_rules! acts {
+    ($($v:ident $id:literal $label:literal,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Act {
+            $($v,)*
+        }
+
+        impl Act {
+            pub const ALL: &'static [Act] = &[$(Act::$v,)*];
+
+            pub fn id(self) -> &'static str {
+                match self {
+                    $(Act::$v => $id,)*
+                }
+            }
+
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(Act::$v => $label,)*
+                }
+            }
+        }
+    };
+}
+
+acts! {
+    None "none" "No action",
+    Move "move" "Move",
+    MoveFree "move-free" "Move, ignoring snap",
+    Copy "copy" "Copy",
+    CopyFree "copy-free" "Copy, ignoring snap",
+    TimeOnly "time-only" "Move in time only",
+    TrackOnly "track-only" "Move to another track only",
+    Slip "slip" "Move the contents, ignoring snap",
+    Pitch "pitch" "Adjust take pitch (fine)",
+    Trim "trim" "Move edge",
+    TrimFree "trim-free" "Move edge, ignoring snap",
+    TrimAlone "trim-alone" "Move edge, ignoring selection and grouping",
+    TrimAloneFree "trim-alone-free" "Move edge, ignoring snap, selection and grouping",
+    Stretch "stretch" "Stretch",
+    StretchFree "stretch-free" "Stretch, ignoring snap",
+    StretchAlone "stretch-alone" "Stretch, ignoring selection and grouping",
+    StretchAloneFree "stretch-alone-free" "Stretch, ignoring snap, selection and grouping",
+    Marker "marker" "Move stretch marker",
+    MarkerFree "marker-free" "Move stretch marker, ignoring snap",
+    Contents "contents" "Move the contents under the marker",
+    Pair "pair" "Move stretch marker pair",
+    PairFree "pair-free" "Move stretch marker pair, ignoring snap",
+    RateRipple "rate-ripple" "Edit rate, ripple markers",
+    Rate "rate" "Edit rate",
+    RateContents "rate-contents" "Edit rate, keeping the markers where they are",
+    RateContentsRipple "rate-contents-ripple" "Edit rate, move contents under marker, ripple markers",
+    RateBothRipple "rate-both-ripple" "Edit rates on both sides, ripple markers",
+    RateBoth "rate-both" "Edit rates on both sides",
+    RateBothContents "rate-both-contents" "Edit rates on both sides, keeping the markers where they are",
+    RateBothContentsRipple "rate-both-contents-ripple" "Edit rates on both sides, move contents under marker, ripple markers",
+    SelectTime "select-time" "Select time",
+    MoveSelection "move-selection" "Move time selection",
+    DrawCopy "draw-copy" "Draw a copy of the selected item (a new MIDI item with none)",
+    DrawCopyFree "draw-copy-free" "Draw a copy of the selected item, ignoring snap",
+    DrawCopyPooled "draw-copy-pooled" "Draw a copy of the selected item, pooling MIDI",
+    DrawCopyPooledFree "draw-copy-pooled-free" "Draw a copy of the selected item, ignoring snap, pooling MIDI",
+    DrawMidi "draw-midi" "Draw a new MIDI item",
+    DrawMidiFree "draw-midi-free" "Draw a new MIDI item, ignoring snap",
+    Razor "razor" "Draw a razor edit area",
+    RazorAdd "razor-add" "Add a razor edit area",
+    EditLoop "edit-loop" "Edit MIDI source loop length",
+    EditLoopFree "edit-loop-free" "Edit MIDI source loop length, ignoring snap",
+    StretchLoop "stretch-loop" "Stretch MIDI source loop length",
+    StretchLoopFree "stretch-loop-free" "Stretch MIDI source loop length, ignoring snap",
+    CursorDeselect "cursor-deselect" "Deselect all items and move edit cursor",
+    CursorDeselectFree "cursor-deselect-free" "Deselect all items and move edit cursor, ignoring snap",
+    ExtendSelection "extend-selection" "Extend time selection",
+    ExtendSelectionFree "extend-selection-free" "Extend time selection, ignoring snap",
+    Deselect "deselect" "Deselect all",
+    ClearSelection "clear-selection" "Clear time selection",
+    SelectCursor "select-cursor" "Select and move edit cursor",
+    SelectCursorFree "select-cursor-free" "Select and move edit cursor, ignoring snap",
+    Pick "pick" "Select",
+    PickAdd "pick-add" "Add to selection",
+    PickToggle "pick-toggle" "Toggle selection",
+    PickRange "pick-range" "Add a range to selection",
+    SelectAlone "select-alone" "Select, ignoring grouping",
+    SelectMeasure "select-measure" "Select everything in the measure",
+    SelectLater "select-later" "Select it and everything later",
+    RazorItem "razor-item" "Select razor edit area",
+    AddStretchMarker "add-stretch-marker" "Add stretch marker",
+    Open "open" "MIDI: open in editor, audio: show item properties",
+    SelectionToItem "selection-to-item" "Set time selection and loop points to item",
+    Fade "fade" "Move fade",
+    FadeFree "fade-free" "Move fade, ignoring snap",
+    FadeAlone "fade-alone" "Move fade, ignoring selection and grouping",
+    FadeAloneFree "fade-alone-free" "Move fade, ignoring snap, selection and grouping",
+    NextShape "next-shape" "Set fade to next shape",
+    PrevShape "prev-shape" "Set fade to previous shape",
+    DeleteFade "delete-fade" "Delete fade",
+    FadeProps "fade-props" "Show the fades in item properties",
+    LoopEdit "loop-edit" "Edit loop point",
+    LoopEditFree "loop-edit-free" "Edit loop point, ignoring snap",
+    LoopMove "loop-move" "Move loop points",
+    LoopMoveFree "loop-move-free" "Move loop points, ignoring snap",
+    Cursor "cursor" "Move edit cursor",
+    CursorFree "cursor-free" "Move edit cursor, ignoring snap",
+    LoopExtend "loop-extend" "Extend loop points",
+    LoopExtendFree "loop-extend-free" "Extend loop points, ignoring snap",
+    Seek "seek" "Seek playback without moving edit cursor",
+    ClearLoop "clear-loop" "Clear loop points",
+    LoopRegion "loop-region" "Set loop points and time selection to it",
+    Delete "delete" "Delete",
+    LoopOrEdit "loop-or-edit" "Set loop points to region, or edit marker",
+    EditMark "edit-mark" "Edit",
+    MoveContents "move-contents" "Move region and contents",
+    MoveContentsFree "move-contents-free" "Move region and contents, ignoring snap",
+    CopyContents "copy-contents" "Copy region and contents",
+    CopyContentsFree "copy-contents-free" "Copy region and contents, ignoring snap",
+    TempoPrev "tempo-prev" "Move tempo marker, adjusting previous tempo",
+    TempoBoth "tempo-both" "Move tempo marker, adjusting previous and current tempo",
+    Freehand "freehand" "Freehand draw, ignoring snap",
+    OneAxis "one-axis" "Move on one axis only",
+    Reset "reset" "Reset to default value",
+    Fine "fine" "Move vertically (fine)",
+    Insert "insert" "Insert point",
+    MoveSegment "move-segment" "Move segment",
+    MoveSegmentKeepEdges "move-segment-keep-edges" "Move segment, preserving edge points",
+    MoveSegmentFine "move-segment-fine" "Move segment (fine)",
+    Curve "curve" "Edit segment curvature",
+    ResetCurve "reset-curve" "Reset segment curvature",
+    Marquee "marquee" "Marquee select points",
+    MarqueeAdd "marquee-add" "Marquee add to point selection",
+    TrackItems "track-items" "Select all items on track",
+    TrackItemsAdd "track-items-add" "Add all items on track to selection",
+    TrackItemsToggle "track-items-toggle" "Toggle selection for all items on track",
+    Velocity "velocity" "Edit note velocity",
+    InsertNote "insert-note" "Insert note, drag to extend or change pitch",
+    InsertNoteFree "insert-note-free" "Insert note ignoring snap, drag to extend or change pitch",
+    CopySelected "copy-selected" "Copy selected notes",
+    Erase "erase" "Erase notes",
 }
 
 impl Act {
-    pub const ALL: [Act; 35] = [
-        Act::Move,
-        Act::MoveFree,
-        Act::Copy,
-        Act::CopyFree,
-        Act::TimeOnly,
-        Act::TrackOnly,
-        Act::Trim,
-        Act::TrimFree,
-        Act::TrimAlone,
-        Act::TrimAloneFree,
-        Act::Stretch,
-        Act::StretchFree,
-        Act::StretchAlone,
-        Act::StretchAloneFree,
-        Act::Marker,
-        Act::MarkerFree,
-        Act::Contents,
-        Act::Pair,
-        Act::PairFree,
-        Act::RateRipple,
-        Act::Rate,
-        Act::RateContents,
-        Act::RateContentsRipple,
-        Act::RateBothRipple,
-        Act::RateBoth,
-        Act::RateBothContents,
-        Act::SelectTime,
-        Act::DrawMidi,
-        Act::DrawMidiFree,
-        Act::Razor,
-        Act::RazorAdd,
-        Act::EditLoop,
-        Act::EditLoopFree,
-        Act::StretchLoop,
-        Act::StretchLoopFree,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Act::Move => "move",
-            Act::MoveFree => "move-free",
-            Act::Copy => "copy",
-            Act::CopyFree => "copy-free",
-            Act::TimeOnly => "time-only",
-            Act::TrackOnly => "track-only",
-            Act::Trim => "trim",
-            Act::TrimFree => "trim-free",
-            Act::TrimAlone => "trim-alone",
-            Act::TrimAloneFree => "trim-alone-free",
-            Act::Stretch => "stretch",
-            Act::StretchFree => "stretch-free",
-            Act::StretchAlone => "stretch-alone",
-            Act::StretchAloneFree => "stretch-alone-free",
-            Act::Marker => "marker",
-            Act::MarkerFree => "marker-free",
-            Act::Contents => "contents",
-            Act::Pair => "pair",
-            Act::PairFree => "pair-free",
-            Act::RateRipple => "rate-ripple",
-            Act::Rate => "rate",
-            Act::RateContents => "rate-contents",
-            Act::RateContentsRipple => "rate-contents-ripple",
-            Act::RateBothRipple => "rate-both-ripple",
-            Act::RateBoth => "rate-both",
-            Act::RateBothContents => "rate-both-contents",
-            Act::SelectTime => "select-time",
-            Act::DrawMidi => "draw-midi",
-            Act::DrawMidiFree => "draw-midi-free",
-            Act::Razor => "razor",
-            Act::RazorAdd => "razor-add",
-            Act::EditLoop => "edit-loop",
-            Act::EditLoopFree => "edit-loop-free",
-            Act::StretchLoop => "stretch-loop",
-            Act::StretchLoopFree => "stretch-loop-free",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Act::Move => "Move",
-            Act::MoveFree => "Move, ignoring snap",
-            Act::Copy => "Copy",
-            Act::CopyFree => "Copy, ignoring snap",
-            Act::TimeOnly => "Move in time only",
-            Act::TrackOnly => "Move to another track only",
-            Act::Trim => "Move edge",
-            Act::TrimFree => "Move edge, ignoring snap",
-            Act::TrimAlone => "Move edge, ignoring selection and grouping",
-            Act::TrimAloneFree => "Move edge, ignoring snap, selection and grouping",
-            Act::Stretch => "Stretch item",
-            Act::StretchFree => "Stretch item, ignoring snap",
-            Act::StretchAlone => "Stretch item, ignoring selection and grouping",
-            Act::StretchAloneFree => "Stretch item, ignoring snap, selection and grouping",
-            Act::Marker => "Move stretch marker",
-            Act::MarkerFree => "Move stretch marker, ignoring snap",
-            Act::Contents => "Move the contents under the marker",
-            Act::Pair => "Move stretch marker pair",
-            Act::PairFree => "Move stretch marker pair, ignoring snap",
-            Act::RateRipple => "Edit rate, ripple markers",
-            Act::Rate => "Edit rate",
-            Act::RateContents => "Edit rate, move contents under marker",
-            Act::RateContentsRipple => "Edit rate, move contents under marker, ripple markers",
-            Act::RateBothRipple => "Edit rates on both sides, ripple markers",
-            Act::RateBoth => "Edit rates on both sides",
-            Act::RateBothContents => "Edit rates on both sides, move contents under marker",
-            Act::SelectTime => "Select time",
-            Act::DrawMidi => "Draw a new MIDI item",
-            Act::DrawMidiFree => "Draw a new MIDI item, ignoring snap",
-            Act::Razor => "Draw a razor edit area",
-            Act::RazorAdd => "Add a razor edit area",
-            Act::EditLoop => "Edit MIDI source loop length",
-            Act::EditLoopFree => "Edit MIDI source loop length, ignoring snap",
-            Act::StretchLoop => "Stretch MIDI source loop length",
-            Act::StretchLoopFree => "Stretch MIDI source loop length, ignoring snap",
-        }
-    }
-
     pub fn parse(id: &str) -> Option<Act> {
-        Act::ALL.into_iter().find(|a| a.id() == id)
+        Act::ALL.iter().copied().find(|a| a.id() == id)
     }
 
     pub fn free(self) -> bool {
-        matches!(self, Act::MoveFree | Act::CopyFree | Act::TrimFree | Act::TrimAloneFree | Act::StretchFree | Act::StretchAloneFree | Act::MarkerFree | Act::PairFree | Act::DrawMidiFree | Act::EditLoopFree | Act::StretchLoopFree)
+        matches!(
+            self,
+            Act::MoveFree
+                | Act::CopyFree
+                | Act::Slip
+                | Act::TrimFree
+                | Act::TrimAloneFree
+                | Act::StretchFree
+                | Act::StretchAloneFree
+                | Act::MarkerFree
+                | Act::PairFree
+                | Act::DrawCopyFree
+                | Act::DrawCopyPooledFree
+                | Act::DrawMidiFree
+                | Act::EditLoopFree
+                | Act::StretchLoopFree
+                | Act::CursorDeselectFree
+                | Act::ExtendSelectionFree
+                | Act::SelectCursorFree
+                | Act::FadeFree
+                | Act::FadeAloneFree
+                | Act::LoopEditFree
+                | Act::LoopMoveFree
+                | Act::CursorFree
+                | Act::LoopExtendFree
+                | Act::MoveContentsFree
+                | Act::CopyContentsFree
+                | Act::Freehand
+                | Act::InsertNoteFree
+        )
     }
 
     /// An edge drag that changes the item's rate to fit, rather than trimming it.
@@ -175,9 +187,9 @@ impl Act {
         matches!(self, Act::Stretch | Act::StretchFree | Act::StretchAlone | Act::StretchAloneFree)
     }
 
-    /// An edge drag that leaves the other selected and grouped items as they are.
+    /// An edit that leaves the other selected and grouped things as they are.
     pub fn alone(self) -> bool {
-        matches!(self, Act::TrimAlone | Act::TrimAloneFree | Act::StretchAlone | Act::StretchAloneFree)
+        matches!(self, Act::TrimAlone | Act::TrimAloneFree | Act::StretchAlone | Act::StretchAloneFree | Act::FadeAlone | Act::FadeAloneFree | Act::SelectAlone)
     }
 
     /// How dragging a stretch marker's rate changes the markers.
@@ -189,69 +201,90 @@ impl Act {
             Act::RateBothRipple => (true, false, true),
             Act::RateBoth => (true, false, false),
             Act::RateBothContents => (true, true, false),
+            Act::RateBothContentsRipple => (true, true, true),
             _ => (false, false, true),
         };
         daw_core::RateEdit { both, contents, ripple }
     }
 
+    /// Whether a drag in empty space with it draws a new item or copies of the selected one.
+    pub fn draws(self) -> bool {
+        matches!(self, Act::DrawCopy | Act::DrawCopyFree | Act::DrawCopyPooled | Act::DrawCopyPooledFree | Act::DrawMidi | Act::DrawMidiFree)
+    }
+
     pub fn copies(self) -> bool {
-        matches!(self, Act::Copy | Act::CopyFree)
+        matches!(self, Act::Copy | Act::CopyFree | Act::CopyContents | Act::CopyContentsFree)
     }
 }
 
-/// The places a drag can start: id, name, and what it can do there.
-pub const PLACES: [(&str, &str, &[Act]); 7] = [
-    ("empty", "Dragging in a track's empty space", &[Act::SelectTime, Act::DrawMidi, Act::DrawMidiFree, Act::Razor, Act::RazorAdd]),
-    ("item", "Dragging an item", &[Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree, Act::TimeOnly, Act::TrackOnly]),
-    ("edge", "Dragging an item's edge", &[Act::Trim, Act::TrimFree, Act::TrimAlone, Act::TrimAloneFree, Act::Stretch, Act::StretchFree, Act::StretchAlone, Act::StretchAloneFree]),
-    ("stretch", "Dragging a stretch marker", &[Act::Marker, Act::MarkerFree, Act::Contents, Act::Pair, Act::PairFree]),
-    ("stretch-rate", "Dragging a stretch marker's rate, at its top", &[Act::RateRipple, Act::Rate, Act::RateContents, Act::RateContentsRipple, Act::RateBothRipple, Act::RateBoth, Act::RateBothContents]),
-    ("razor", "Dragging inside razor edit areas", &[Act::Move, Act::MoveFree, Act::Copy, Act::CopyFree]),
-    ("midi-loop", "Dragging a MIDI source loop end marker", &[Act::EditLoop, Act::EditLoopFree, Act::StretchLoop, Act::StretchLoopFree]),
-];
+/// Where a mouse action starts and what it can do there, with REAPER's default for each of
+/// [`COMBOS`] in order.
+pub struct Place {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub acts: &'static [Act],
+    pub defaults: [Act; 8],
+}
 
-/// The sets of keys that can change a drag, by id.
-pub const COMBOS: [&str; 7] = ["none", "shift", "mod", "alt", "mod+shift", "alt+shift", "mod+alt"];
+const fn place(id: &'static str, name: &'static str, acts: &'static [Act], defaults: [Act; 8]) -> Place {
+    Place { id, name, acts, defaults }
+}
+
+pub use table::PLACES;
+
+mod table {
+    use super::{Act::*, Place, place};
+
+    /// Every place, in the order the preferences list them.
+    pub const PLACES: &[Place] = &[
+        place("empty", "Track left drag", &[SelectTime, MoveSelection, DrawCopy, DrawCopyFree, DrawCopyPooled, DrawCopyPooledFree, DrawMidi, DrawMidiFree, Razor, RazorAdd], [SelectTime, MoveSelection, DrawCopy, Razor, DrawCopyFree, RazorAdd, DrawCopyPooled, DrawCopyPooledFree]),
+        place("empty-click", "Track left click", &[CursorDeselect, CursorDeselectFree, ExtendSelection, ExtendSelectionFree, Deselect, ClearSelection], [CursorDeselect, ExtendSelection, CursorDeselectFree, Deselect, ExtendSelectionFree, None, ClearSelection, None]),
+        place("tcp-double", "Track control panel double click", &[TrackItems, TrackItemsAdd, TrackItemsToggle], [TrackItems, TrackItemsAdd, TrackItemsToggle, None, None, None, None, None]),
+        place("item", "Media item left drag", &[Move, MoveFree, Copy, CopyFree, TimeOnly, TrackOnly, Slip, Pitch], [Move, MoveFree, Copy, Slip, CopyFree, Pitch, None, Copy]),
+        place("item-click", "Media item left click", &[SelectCursor, SelectCursorFree, Pick, PickAdd, PickToggle, PickRange, SelectAlone, RazorItem, AddStretchMarker], [SelectCursor, PickAdd, PickToggle, SelectAlone, SelectCursorFree, RazorItem, AddStretchMarker, None]),
+        place("item-double", "Media item double click", &[Open, SelectionToItem], [Open, SelectionToItem, SelectionToItem, None, None, None, None, None]),
+        place("edge", "Media item edge left drag", &[Trim, TrimFree, TrimAlone, TrimAloneFree, Stretch, StretchFree, StretchAlone, StretchAloneFree], [Trim, TrimFree, TrimAlone, Stretch, TrimAloneFree, StretchFree, StretchAlone, StretchAloneFree]),
+        place("fade", "Media item fade left drag", &[Fade, FadeFree, FadeAlone, FadeAloneFree], [FadeFree, FadeFree, FadeAloneFree, FadeFree, FadeAloneFree, FadeFree, FadeFree, FadeAloneFree]),
+        place("fade-click", "Media item fade left click", &[NextShape, PrevShape, DeleteFade], [None, None, NextShape, DeleteFade, PrevShape, None, None, None]),
+        place("fade-double", "Media item fade double click", &[FadeProps], [FadeProps, None, None, None, None, None, None, None]),
+        place("stretch", "Media item stretch marker left drag", &[Marker, MarkerFree, Contents, Pair, PairFree], [Marker, MarkerFree, Marker, Contents, MarkerFree, Pair, Contents, PairFree]),
+        place("stretch-rate", "Media item stretch marker rate left drag", &[RateRipple, Rate, RateContents, RateContentsRipple, RateBothRipple, RateBoth, RateBothContents, RateBothContentsRipple], [RateRipple, Rate, RateContents, RateBothRipple, RateContentsRipple, RateBoth, RateBothContents, RateBothContentsRipple]),
+        place("razor", "Razor edit area left drag", &[Move, MoveFree, Copy, CopyFree], [Move, MoveFree, Copy, Move, CopyFree, MoveFree, Copy, CopyFree]),
+        place("midi-loop", "MIDI source loop end marker left drag", &[EditLoop, EditLoopFree, StretchLoop, StretchLoopFree], [EditLoop, EditLoopFree, None, StretchLoop, None, StretchLoopFree, None, None]),
+        place("ruler", "Ruler left drag", &[LoopEdit, LoopEditFree, LoopMove, LoopMoveFree], [LoopEdit, LoopMove, LoopEditFree, LoopEdit, LoopMoveFree, LoopMove, LoopEditFree, LoopMoveFree]),
+        place("ruler-click", "Ruler left click", &[Cursor, CursorFree, LoopExtend, LoopExtendFree, Seek, ClearLoop], [Cursor, LoopExtend, CursorFree, Seek, LoopExtendFree, None, ClearLoop, None]),
+        place("ruler-double", "Ruler double click", &[LoopRegion], [LoopRegion, None, LoopRegion, LoopRegion, None, None, None, None]),
+        place("marker", "Marker left drag", &[Move, MoveFree, Copy, CopyFree], [Move, MoveFree, Copy, None, CopyFree, None, None, None]),
+        place("region", "Region left drag", &[MoveContents, MoveContentsFree, CopyContents, CopyContentsFree, Move, MoveFree, Copy, CopyFree], [MoveContents, MoveContentsFree, CopyContents, Move, CopyContentsFree, MoveFree, Copy, CopyFree]),
+        place("region-edge", "Region edge left drag", &[Trim, TrimFree], [Trim, TrimFree, None, None, None, None, None, None]),
+        place("mark-click", "Region/marker left click", &[Pick, PickAdd, PickToggle, Delete], [Pick, PickAdd, PickToggle, Delete, None, None, None, None]),
+        place("mark-double", "Region/marker double click", &[LoopOrEdit, EditMark, LoopRegion], [LoopOrEdit, EditMark, LoopRegion, None, None, LoopRegion, LoopRegion, None]),
+        place("tempo", "Tempo/time signature marker left drag", &[Move, MoveFree, TempoPrev, TempoBoth], [Move, MoveFree, TempoPrev, None, None, None, TempoBoth, None]),
+        place("env-point", "Envelope point left drag", &[Move, MoveFree, Freehand, OneAxis, Delete, Reset, Fine, CopyFree], [Move, MoveFree, Freehand, Delete, OneAxis, Reset, Fine, CopyFree]),
+        place("env-point-double", "Envelope point double click", &[Reset, Delete], [Reset, None, None, None, None, None, None, None]),
+        place("env-segment", "Envelope segment left drag", &[MoveSegment, Insert, Freehand, Curve, MoveSegmentKeepEdges, MoveSegmentFine], [MoveSegment, Insert, Freehand, Curve, MoveSegment, MoveSegmentKeepEdges, MoveSegmentFine, None]),
+        place("env-segment-double", "Envelope segment double click", &[ResetCurve, Insert], [None, None, None, ResetCurve, None, None, None, None]),
+        place("env-lane", "Envelope lane left drag", &[Marquee, MarqueeAdd, Insert, Freehand], [Marquee, Insert, Freehand, MarqueeAdd, None, None, None, None]),
+        place("midi-note", "MIDI note left drag", &[Move, MoveFree, Copy, CopyFree, OneAxis, Velocity], [Move, MoveFree, Copy, Velocity, OneAxis, None, None, None]),
+        place("midi-note-click", "MIDI note left click", &[Pick, PickRange, PickToggle, SelectCursor, SelectCursorFree, SelectMeasure, SelectLater], [Pick, PickRange, PickToggle, SelectCursor, SelectCursorFree, SelectMeasure, SelectLater, None]),
+        place("midi-note-double", "MIDI note double click", &[Delete], [Delete, None, None, None, None, None, None, None]),
+        place("midi-note-edge", "MIDI note edge left drag", &[Trim, TrimFree, TrimAlone, TrimAloneFree, Stretch, StretchFree], [Trim, TrimFree, TrimAlone, Stretch, TrimAloneFree, StretchFree, None, None]),
+        place("midi-roll", "MIDI piano roll left drag", &[InsertNote, InsertNoteFree, CopySelected, Erase, Marquee], [InsertNote, InsertNoteFree, CopySelected, Erase, Marquee, None, None, None]),
+        place("midi-roll-click", "MIDI piano roll left click", &[CursorDeselect, CursorDeselectFree, Deselect, InsertNote, InsertNoteFree], [CursorDeselect, None, CursorDeselectFree, Deselect, None, InsertNoteFree, None, InsertNote]),
+        place("midi-roll-double", "MIDI piano roll double click", &[InsertNote, InsertNoteFree], [InsertNote, InsertNoteFree, None, None, None, None, None, None]),
+    ];
+}
+
+/// The sets of keys that can change a mouse action, by id, in REAPER's order.
+pub const COMBOS: [&str; 8] = ["none", "shift", "mod", "alt", "mod+shift", "alt+shift", "mod+alt", "mod+alt+shift"];
+
+fn find(place: &str) -> Option<&'static Place> {
+    PLACES.iter().find(|p| p.id == place)
+}
 
 fn default(place: &str, combo: &str) -> Act {
-    match (place, combo) {
-        ("empty", "mod+alt") => Act::DrawMidi,
-        ("empty", "alt") => Act::Razor,
-        ("empty", "alt+shift") => Act::RazorAdd,
-        ("empty", _) => Act::SelectTime,
-        ("razor", "shift") => Act::MoveFree,
-        ("razor", "mod") => Act::Copy,
-        ("razor", "mod+shift") => Act::CopyFree,
-        ("razor", _) => Act::Move,
-        ("item", "shift") => Act::MoveFree,
-        ("item", "mod") => Act::Copy,
-        ("item", "mod+shift") => Act::CopyFree,
-        ("item", "alt") => Act::TimeOnly,
-        ("item", "alt+shift") => Act::TrackOnly,
-        ("item", _) => Act::Move,
-        ("stretch", "shift" | "mod+shift") => Act::MarkerFree,
-        ("stretch", "alt" | "mod+alt") => Act::Contents,
-        ("stretch", "alt+shift") => Act::Pair,
-        ("stretch", _) => Act::Marker,
-        ("stretch-rate", "shift") => Act::Rate,
-        ("stretch-rate", "mod") => Act::RateContents,
-        ("stretch-rate", "mod+shift") => Act::RateContentsRipple,
-        ("stretch-rate", "alt") => Act::RateBothRipple,
-        ("stretch-rate", "alt+shift") => Act::RateBoth,
-        ("stretch-rate", "mod+alt") => Act::RateBothContents,
-        ("stretch-rate", _) => Act::RateRipple,
-        ("midi-loop", "shift" | "mod+shift") => Act::EditLoopFree,
-        ("midi-loop", "alt") => Act::StretchLoop,
-        ("midi-loop", "alt+shift") => Act::StretchLoopFree,
-        ("midi-loop", _) => Act::EditLoop,
-        (_, "shift") => Act::TrimFree,
-        (_, "mod") => Act::TrimAlone,
-        (_, "mod+shift") => Act::TrimAloneFree,
-        (_, "alt") => Act::Stretch,
-        (_, "alt+shift") => Act::StretchFree,
-        (_, "mod+alt") => Act::StretchAlone,
-        _ => Act::Trim,
-    }
+    let k = COMBOS.iter().position(|c| *c == combo).unwrap_or(0);
+    find(place).map_or(Act::None, |p| p.defaults[k])
 }
 
 /// The keys held, as one of [`COMBOS`].
@@ -263,7 +296,8 @@ pub fn combo(m: Mods) -> &'static str {
         (false, true, false) => "alt",
         (true, false, true) => "mod+shift",
         (false, true, true) => "alt+shift",
-        _ => "mod+alt",
+        (true, true, false) => "mod+alt",
+        (true, true, true) => "mod+alt+shift",
     }
 }
 
@@ -288,14 +322,18 @@ pub fn key(place: &str, combo: &str) -> String {
     format!("{place}:{combo}")
 }
 
-/// What dragging in `place` with `combo` held does.
+/// What `place` does with `combo` held.
 pub fn act(settings: &Settings, place: &str, combo: &str) -> Act {
-    let allowed = PLACES.iter().find(|(p, ..)| *p == place).map_or(&[][..], |(.., a)| *a);
-    settings.mouse.get(&key(place, combo)).and_then(|a| Act::parse(a)).filter(|a| allowed.contains(a)).unwrap_or_else(|| default(place, combo))
+    let allowed = find(place).map_or(&[][..], |p| p.acts);
+    settings.mouse.get(&key(place, combo)).and_then(|a| Act::parse(a)).filter(|a| *a == Act::None || allowed.contains(a)).unwrap_or_else(|| default(place, combo))
 }
 
-/// Make dragging in `place` with `combo` held do `act`, dropping it from the settings when
-/// it's the default.
+/// What `place` does with the keys of `m` held.
+pub fn act_for(settings: &Settings, place: &str, m: Mods) -> Act {
+    act(settings, place, combo(m))
+}
+
+/// Make `place` do `act` with `combo` held, dropping it from the settings when it's the default.
 pub fn set(settings: &mut Settings, place: &str, combo: &str, act: Act) {
     let k = key(place, combo);
     if act == default(place, combo) {
@@ -309,13 +347,14 @@ pub fn set(settings: &mut Settings, place: &str, combo: &str, act: Act) {
 pub fn parse_id(id: &str) -> Option<(&'static str, &'static str, Act)> {
     let mut parts = id.strip_prefix("mouse:")?.splitn(3, ':');
     let (p, c, a) = (parts.next()?, parts.next()?, Act::parse(parts.next()?)?);
-    let (place, _, allowed) = PLACES.iter().find(|(x, ..)| *x == p)?;
+    let place = find(p)?;
     let combo = COMBOS.iter().find(|x| **x == c)?;
-    allowed.contains(&a).then_some((*place, *combo, a))
+    (a == Act::None || place.acts.contains(&a)).then_some((place.id, *combo, a))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Act::*;
     use super::*;
 
     #[test]
@@ -326,15 +365,53 @@ mod tests {
         assert_eq!((act(&s, "edge", "mod"), act(&s, "edge", "alt"), act(&s, "edge", "alt+shift"), act(&s, "edge", "mod+alt")), (Act::TrimAlone, Act::Stretch, Act::StretchFree, Act::StretchAlone), "REAPER's media item edge defaults");
         set(&mut s, "item", "alt", Act::CopyFree);
         assert_eq!(act(&s, "item", "alt"), Act::CopyFree);
-        set(&mut s, "item", "alt", Act::TimeOnly);
+        set(&mut s, "item", "alt", Act::Slip);
         assert!(s.mouse.is_empty());
         assert_eq!(parse_id("mouse:edge:mod:trim-free"), Some(("edge", "mod", Act::TrimFree)));
-        assert_eq!(parse_id("mouse:edge:mod:copy"), None, "an edge can't copy");
+        assert_eq!(parse_id("mouse:edge:mod:copy"), Option::None, "an edge can't copy");
+        assert_eq!(parse_id("mouse:edge:mod:none"), Some(("edge", "mod", Act::None)), "anything can do nothing");
         assert_eq!(combo(Mods { cmd: true, shift: true, ..Default::default() }), "mod+shift");
+        assert_eq!(combo(Mods { ctrl: true, alt: true, shift: true, ..Default::default() }), "mod+alt+shift");
         assert_eq!((act(&s, "stretch", "alt"), act(&s, "stretch", "alt+shift")), (Act::Contents, Act::Pair));
         assert_eq!(act(&s, "stretch-rate", "none").rate_edit(), daw_core::RateEdit { ripple: true, ..Default::default() });
         assert_eq!(act(&s, "stretch-rate", "mod").rate_edit(), daw_core::RateEdit { contents: true, ..Default::default() });
-        assert_eq!(parse_id("mouse:stretch:none:trim"), None);
+        assert_eq!(parse_id("mouse:stretch:none:trim"), Option::None);
         assert_eq!((act(&s, "empty", "alt"), act(&s, "empty", "alt+shift"), act(&s, "razor", "mod")), (Act::Razor, Act::RazorAdd, Act::Copy));
+    }
+
+    /// REAPER 7.86's defaults, read from its generated list of mouse modifiers.
+    #[test]
+    fn each_place_defaults_as_reaper_does() {
+        let s = Settings::default();
+        let row = |place: &str| COMBOS.map(|c| act(&s, place, c));
+        assert_eq!(row("ruler"), [LoopEdit, LoopMove, LoopEditFree, LoopEdit, LoopMoveFree, LoopMove, LoopEditFree, LoopMoveFree]);
+        assert_eq!(row("ruler-click"), [Cursor, LoopExtend, CursorFree, Seek, LoopExtendFree, None, ClearLoop, None]);
+        assert_eq!(row("ruler-double")[0], LoopRegion);
+        assert_eq!(row("marker"), [Move, MoveFree, Copy, None, CopyFree, None, None, None]);
+        assert_eq!(row("mark-click")[..4], [Pick, PickAdd, PickToggle, Delete]);
+        assert_eq!(row("mark-double"), [LoopOrEdit, EditMark, LoopRegion, None, None, LoopRegion, LoopRegion, None]);
+        assert_eq!(row("region"), [MoveContents, MoveContentsFree, CopyContents, Move, CopyContentsFree, MoveFree, Copy, CopyFree]);
+        assert_eq!(row("region-edge")[..2], [Trim, TrimFree]);
+        assert_eq!(row("tempo"), [Move, MoveFree, TempoPrev, None, None, None, TempoBoth, None]);
+        assert_eq!(row("env-point"), [Move, MoveFree, Freehand, Delete, OneAxis, Reset, Fine, CopyFree]);
+        assert_eq!(row("env-segment"), [MoveSegment, Insert, Freehand, Curve, MoveSegment, MoveSegmentKeepEdges, MoveSegmentFine, None]);
+        assert_eq!(row("env-point-double")[0], Reset);
+        assert_eq!(row("env-segment-double")[3], ResetCurve);
+        assert_eq!(row("item")[..6], [Move, MoveFree, Copy, Slip, CopyFree, Pitch]);
+        assert_eq!(row("item-click")[..7], [SelectCursor, PickAdd, PickToggle, SelectAlone, SelectCursorFree, RazorItem, AddStretchMarker]);
+        assert_eq!(row("empty")[..3], [SelectTime, MoveSelection, DrawCopy]);
+        assert_eq!(row("empty-click")[..7], [CursorDeselect, ExtendSelection, CursorDeselectFree, Deselect, ExtendSelectionFree, None, ClearSelection]);
+        assert_eq!(row("fade-click")[..5], [None, None, NextShape, DeleteFade, PrevShape]);
+        assert_eq!(row("midi-note")[..5], [Move, MoveFree, Copy, Velocity, OneAxis]);
+        assert_eq!(row("midi-note-double")[0], Delete);
+        assert_eq!(row("midi-roll")[..4], [InsertNote, InsertNoteFree, CopySelected, Erase]);
+        assert_eq!(row("midi-roll-click")[..4], [CursorDeselect, None, CursorDeselectFree, Deselect]);
+        for p in PLACES {
+            assert!(p.defaults.iter().all(|a| *a == None || p.acts.contains(a)), "{}'s defaults are among its choices", p.id);
+            let ids: std::collections::HashSet<&str> = PLACES.iter().map(|p| p.id).collect();
+            assert_eq!(ids.len(), PLACES.len());
+        }
+        let ids: std::collections::HashSet<&str> = Act::ALL.iter().map(|a| a.id()).collect();
+        assert_eq!(ids.len(), Act::ALL.len(), "every action has its own id");
     }
 }

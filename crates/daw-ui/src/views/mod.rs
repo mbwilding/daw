@@ -31,6 +31,9 @@ pub mod filter;
 pub mod groups;
 pub mod instances;
 pub mod item_props;
+pub mod marks;
+#[cfg(test)]
+mod mouse_tests;
 pub mod multiband;
 pub mod menus;
 pub mod metronome;

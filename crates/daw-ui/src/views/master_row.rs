@@ -156,7 +156,9 @@ mod tests {
             crate::cursor::rect(&rt, key);
         }
         let r = crate::cursor::rect(&rt, "auto-lane-master-0");
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods { shift: true, ..Default::default() }));
         click(&mut rt, [r[0] + r[2] * 0.3, r[1] + r[3] / 2.0], 0.1);
+        rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
         let r = crate::cursor::rect(&rt, "hfader-master");
         let at = [r[0] + r[2] * (1.0 - crate::kit::scale::db_to_top(0.0)), r[1] + r[3] / 2.0];
         rt.pointer_move(at[0], at[1]);
@@ -173,7 +175,7 @@ mod tests {
         click(&mut rt, [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0], 1.1);
         rt.update(|s, _| {
             let m = &s.project.master;
-            assert_eq!(m.automation[0].curve.points.len(), 1, "a click on the lane adds a point");
+            assert_eq!(m.automation[0].curve.points.len(), 1, "a Shift click on the lane adds a point, as REAPER's");
             assert!(m.volume_db < -1.0, "{}", m.volume_db);
             assert!(!m.show_automation, "the chip hides the lanes");
         });

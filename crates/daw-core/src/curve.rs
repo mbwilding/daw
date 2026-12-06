@@ -101,19 +101,7 @@ impl Curve {
     /// The value at `at`: the first point's before it, the last point's after it, `None` with
     /// no points.
     pub fn value_at(&self, at: f64) -> Option<f64> {
-        let p = &self.points;
-        let first = p.first()?;
-        if at <= first.at {
-            return Some(first.value);
-        }
-        let i = p.partition_point(|q| q.at <= at);
-        let Some(b) = p.get(i) else { return p.last().map(|q| q.value) };
-        let a = &p[i - 1];
-        let span = b.at - a.at;
-        if span <= 0.0 {
-            return Some(b.value);
-        }
-        Some(a.value + (b.value - a.value) * a.shape.ease(a.tension, (at - a.at) / span))
+        value_at(&self.points, at)
     }
 
     /// Put `p` in order and return its index.
@@ -127,6 +115,23 @@ impl Curve {
     pub fn sort(&mut self) {
         self.points.sort_by(|a, b| a.at.total_cmp(&b.at));
     }
+}
+
+/// The value of the line through `p` at `at`: the first point's before it, the last point's
+/// after it, `None` with no points.
+pub fn value_at(p: &[Point], at: f64) -> Option<f64> {
+    let first = p.first()?;
+    if at <= first.at {
+        return Some(first.value);
+    }
+    let i = p.partition_point(|q| q.at <= at);
+    let Some(b) = p.get(i) else { return p.last().map(|q| q.value) };
+    let a = &p[i - 1];
+    let span = b.at - a.at;
+    if span <= 0.0 {
+        return Some(b.value);
+    }
+    Some(a.value + (b.value - a.value) * a.shape.ease(a.tension, (at - a.at) / span))
 }
 
 #[cfg(test)]

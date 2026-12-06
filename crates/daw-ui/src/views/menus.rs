@@ -203,7 +203,16 @@ fn view_menu(s: &State) -> PopupMenu {
         )
         .submenu("MIDI editor note rows", rows_menu(s))
         .separator()
-        .submenu("Zoom", PopupMenu::new().item(item("zoom-in", "Zoom in")).item(item("zoom-out", "Zoom out")).item(item("zoom-fit", "Zoom to project")))
+        .submenu(
+            "Zoom",
+            PopupMenu::new()
+                .item(item("zoom-in", "Zoom in"))
+                .item(item("zoom-out", "Zoom out"))
+                .item(item("zoom-fit", "Zoom to project"))
+                .item(item("zoom-taller", "Zoom in vertically"))
+                .item(item("zoom-shorter", "Zoom out vertically")),
+        )
+        .submenu("Navigate", crate::navigate::ALL.iter().filter(|(id, _)| !id.starts_with("zoom-")).fold(PopupMenu::new(), |m, (id, title)| m.item(item(id, title))))
 }
 
 /// How the mixer lays its strips out, for the View menu and the mixer's right click menus.
@@ -516,6 +525,7 @@ pub enum Cmd {
     Automation,
     Dock(Dock),
     Zoom(f32),
+    Nav(crate::navigate::Nav),
     ZoomFit,
     AddTrack,
     Loop,
@@ -884,6 +894,7 @@ impl Cmd {
             "zoom-in" => Cmd::Zoom(0.5),
             "zoom-out" => Cmd::Zoom(2.0),
             "zoom-fit" => Cmd::ZoomFit,
+            n if crate::navigate::Nav::parse(n).is_some() => Cmd::Nav(crate::navigate::Nav::parse(n)?),
             "add-track" | "track-add" => Cmd::AddTrack,
             "loop" => Cmd::Loop,
             "loop-to-selection" => Cmd::LoopToSelection,
@@ -1162,6 +1173,10 @@ pub enum Ui {
     CopyText(String),
     Midi(MidiUi),
     RenderMatrix,
+    /// Scroll the track list just enough to show this track.
+    Reveal(daw_core::TrackId),
+    /// Scroll the track list this many points down.
+    ScrollDown(f32),
 }
 
 /// The MIDI extras' commands that need the window: file dialogs, the clipboard and focus.
@@ -1308,6 +1323,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
             s.zoom(by, if (0.0..=w).contains(&cursor) { cursor } else { w / 2.0 });
             return Ran::Ui(Ui::Instant);
         }
+        Cmd::Nav(n) => return s.navigate(n),
         Cmd::ZoomFit => {
             s.zoom_to_fit();
             return Ran::Ui(Ui::Instant);
@@ -1430,6 +1446,7 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::DeleteSelected => {
             if !s.razor.is_empty() {
                 s.razor_delete();
+            } else if s.delete_picked_marks() {
             } else if s.item.is_some() {
                 s.delete_items();
             } else {
@@ -1819,6 +1836,8 @@ pub fn finish(s: &mut State, ui: Ui, tx: &mut Tx) {
         Ui::CopyText(text) => tx.copy(text),
         Ui::Midi(m) => super::midi_extras::finish(s, m, tx),
         Ui::RenderMatrix => s.open_render_matrix(tx),
+        Ui::Reveal(id) => tx.scroll_into_view(format!("lane-{}", id.0)),
+        Ui::ScrollDown(by) => tx.scroll_to_y("rows", (s.lives.rows_y.get() + by).max(0.0)),
         Ui::PaletteFile => {
             if let Some(f) = s.settings.palette.as_ref().and_then(|n| Some(crate::palette::folder()?.join(format!("{n}.yaml")))) {
                 let _ = tx.open_path(f);

@@ -78,6 +78,7 @@ impl State {
     /// A click on item `r` with `mods`, as tracks and notes take one.
     pub fn click_item(&mut self, r: ItemRef, mods: Mods) {
         let Some(id) = self.item(r).map(|i| i.id) else { return };
+        self.marks_picked.clear();
         let mut now: Vec<ItemId> = self.selected_items().iter().filter_map(|&x| self.item(x).map(|i| i.id)).collect();
         if mods.shift
             && let Some(from) = self.item.and_then(|x| self.item(x).map(|i| (x.track, i.position, i.end())))
@@ -112,6 +113,38 @@ impl State {
             self.selected = Some(r.track);
         }
         self.picked_items = if now.len() > 1 { now } else { Vec::new() };
+    }
+
+    /// Select every item on track `id` as REAPER's track control panel double click `act`
+    /// does: only them, adding them, or toggling them.
+    pub fn track_items_double(&mut self, id: TrackId, act: crate::mouse::Act) {
+        use crate::mouse::Act;
+        let Some(t) = self.project.track(id) else { return };
+        let on: Vec<ItemId> = t.items.iter().map(|i| i.id).collect();
+        let mut now: Vec<ItemId> = self.selected_items().iter().filter_map(|&x| self.item(x).map(|i| i.id)).collect();
+        match act {
+            Act::TrackItems => now = on,
+            Act::TrackItemsAdd => now.extend(on.into_iter().filter(|i| !now.contains(i)).collect::<Vec<_>>()),
+            Act::TrackItemsToggle => {
+                for i in on {
+                    match now.iter().position(|&x| x == i) {
+                        Some(k) => {
+                            now.remove(k);
+                        }
+                        None => now.push(i),
+                    }
+                }
+            }
+            _ => return,
+        }
+        self.pick_items(&now);
+        self.selected = Some(id);
+    }
+
+    /// Leave no item selected.
+    pub fn deselect_items(&mut self) {
+        self.item = None;
+        self.picked_items.clear();
     }
 
     /// Pick items `ids`, as Ctrl-clicking each in turn does; the last leads.

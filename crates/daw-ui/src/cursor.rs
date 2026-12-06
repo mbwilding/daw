@@ -47,6 +47,81 @@ pub fn rect(rt: &rune_ui::Runtime<State>, key: &str) -> [f32; 4] {
     rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect
 }
 
+/// The middle of the element keyed `key`.
+#[cfg(test)]
+pub fn middle(rt: &rune_ui::Runtime<State>, key: &str) -> (f32, f32) {
+    let r = rect(rt, key);
+    (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+}
+
+/// Keys held as tests press: Ctrl (and ⌘), Alt and Shift.
+#[cfg(test)]
+pub fn mods(ctrl: bool, alt: bool, shift: bool) -> rune_ui::Mods {
+    rune_ui::Mods { cmd: ctrl, ctrl, alt, shift, ..Default::default() }
+}
+
+/// Where a test points: the middle of an element by its key, or a point.
+#[cfg(test)]
+pub trait Spot {
+    fn spot(&self, rt: &rune_ui::Runtime<State>) -> (f32, f32);
+}
+
+#[cfg(test)]
+impl Spot for &str {
+    fn spot(&self, rt: &rune_ui::Runtime<State>) -> (f32, f32) {
+        middle(rt, self)
+    }
+}
+
+#[cfg(test)]
+impl Spot for (f32, f32) {
+    fn spot(&self, _: &rune_ui::Runtime<State>) -> (f32, f32) {
+        *self
+    }
+}
+
+/// A click at `at` with `m` held, then a pause so the next isn't a double click.
+#[cfg(test)]
+pub fn click_with(rt: &mut rune_ui::Runtime<State>, at: impl Spot, m: rune_ui::Mods, clock: &mut f64) {
+    let (x, y) = at.spot(rt);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(m));
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    *clock += 0.6;
+    rt.frame(*clock);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+}
+
+/// A double click at `at` with `m` held.
+#[cfg(test)]
+pub fn double_with(rt: &mut rune_ui::Runtime<State>, at: impl Spot, m: rune_ui::Mods, clock: &mut f64) {
+    let (x, y) = at.spot(rt);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(m));
+    for _ in 0..2 {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+    }
+    *clock += 0.6;
+    rt.frame(*clock);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+}
+
+/// A drag from `at` by (`dx`, `dy`) with `m` held.
+#[cfg(test)]
+pub fn drag_with(rt: &mut rune_ui::Runtime<State>, at: impl Spot, (dx, dy): (f32, f32), m: rune_ui::Mods, clock: &mut f64) {
+    let (x, y) = at.spot(rt);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(m));
+    rt.pointer_down(x, y);
+    for k in 1..=8 {
+        rt.pointer_move(x + dx * k as f32 / 8.0, y + dy * k as f32 / 8.0);
+        rt.frame(*clock + k as f64 * 0.016);
+    }
+    rt.pointer_up(x + dx, y + dy);
+    *clock += 0.6;
+    rt.frame(*clock);
+    rt.physical_input(rune_ui::PhysicalInput::Modifiers(rune_ui::Mods::default()));
+}
+
 impl State {
     /// The shape picked for the pointer over `surface`, while it is there.
     pub fn hovered(&self, surface: &str) -> Option<Cursor> {

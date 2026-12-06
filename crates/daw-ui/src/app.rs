@@ -89,6 +89,11 @@ pub struct State {
     /// A MIDI item being drawn in a track's empty space: its track, and where the drag began
     /// and is now, in seconds.
     pub midi_draw: Option<(daw_core::TrackId, f64, f64)>,
+    /// What the drawn span gets instead of a new MIDI item: copies of this item, pooled when
+    /// set, as REAPER's Ctrl drag in empty space.
+    pub draw_copy: Option<(ItemRef, bool)>,
+    /// The track whose name the pointer is over, so a double click there renames it.
+    pub name_hover: Option<TrackId>,
     /// Where in time a track's empty space was right clicked, for its menu's new MIDI item.
     pub context_at: Option<f64>,
     /// A built-in effect's display handle being dragged, and the effect as it was before.
@@ -307,7 +312,10 @@ pub struct State {
     pub picture_run: Option<std::sync::mpsc::Receiver<crate::pictures::Progress>>,
     pub selection: Option<(f64, f64)>,
     /// A marker being dragged and how far, in points.
-    pub marker_drag: Option<(usize, f32)>,
+    /// The marker, region or tempo marker being dragged.
+    pub mark_drag: Option<views::marks::MarkDrag>,
+    /// The markers and regions picked by clicking them, this person's own.
+    pub marks_picked: Vec<views::marks::Mark>,
     pub loop_drag: Option<crate::views::arrange::LoopDrag>,
     /// Where in the lane the playhead was when its handle was grabbed.
     pub scrub: Option<f32>,
@@ -427,6 +435,8 @@ pub struct TimeDrag {
     pub moved: bool,
     /// When the view last followed it.
     pub last: Option<f64>,
+    /// The time selection as it was, when the drag moves it rather than making one.
+    pub shift: Option<(f64, f64)>,
 }
 
 /// What a wheel over the timeline does.
@@ -566,6 +576,8 @@ impl State {
             razor_drag: None,
             mix_from: Vec::new(),
             midi_draw: None,
+            draw_copy: None,
+            name_hover: None,
             context_at: None,
             fx_grab: None,
             fx_listen: None,
@@ -685,7 +697,8 @@ impl State {
             thumbs: crate::video::Thumbs::new(None),
             picture_run: None,
             selection: None,
-            marker_drag: None,
+            mark_drag: None,
+            marks_picked: Vec::new(),
             loop_drag: None,
             scrub: None,
             track_drag: None,
@@ -1491,7 +1504,8 @@ impl State {
         self.razor.clear();
         self.razor_drag = None;
         self.selection = None;
-        self.marker_drag = None;
+        self.mark_drag = None;
+        self.marks_picked.clear();
         self.subprojects.clear();
         self.pending.clear();
         self.playing = false;
