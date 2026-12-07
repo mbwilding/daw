@@ -73,13 +73,13 @@ pub struct Ripple {
     #[serde(default)]
     pub lanes: bool,
     /// Automation gets points at a ripple's edges, so a line keeps its value up to the edit.
-    #[serde(default)]
+    #[serde(default = "crate::serde_util::yes")]
     pub edge_points: bool,
 }
 
 impl Default for Ripple {
     fn default() -> Self {
-        Ripple { mode: Mode::Off, markers: true, tempo: false, envelopes: true, edges: false, lanes: false, edge_points: false }
+        Ripple { mode: Mode::Off, markers: true, tempo: false, envelopes: true, edges: false, lanes: false, edge_points: true }
     }
 }
 
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn per_track_closes_the_gap_on_its_track_and_moves_its_automation() {
         let p = project();
-        let r = Ripple { mode: Mode::PerTrack, ..Ripple::default() };
+        let r = Ripple { mode: Mode::PerTrack, edge_points: false, ..Ripple::default() };
         let q = delete(&p, &r, &[ItemId(101)]);
         assert_eq!(positions(&q, 0), [0.0, 6.0]);
         assert_eq!(positions(&q, 1), [0.0, 4.0, 8.0], "other tracks stay");
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn all_tracks_moves_everything_later_as_its_options_say() {
         let p = project();
-        let r = Ripple { mode: Mode::AllTracks, tempo: true, ..Ripple::default() };
+        let r = Ripple { mode: Mode::AllTracks, tempo: true, edge_points: false, ..Ripple::default() };
         let q = delete(&p, &r, &[ItemId(101)]);
         assert_eq!(positions(&q, 0), [0.0, 6.0]);
         assert_eq!(positions(&q, 1), [0.0, 4.0, 6.0], "the item at the cut's start stays; later ones close up");

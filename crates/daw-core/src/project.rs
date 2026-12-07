@@ -545,41 +545,120 @@ fn four() -> u32 {
     4
 }
 
-/// Which MIDI channel an item plays, as REAPER's take channel: every channel as it is, only
-/// one channel's events, or every event moved onto one channel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "mode", content = "channel")]
-pub enum MidiChannel {
-    #[default]
-    All,
-    /// Play only events on this channel, 0 to 15.
-    Only(u8),
-    /// Play every event on this channel, 0 to 15.
-    Force(u8),
+/// Which MIDI channels an item plays and where, as REAPER's MIDI item properties: only the
+/// channels it lets through ("Only play channels"), each as it is or all moved onto one
+/// ("Send as channel").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MidiChannel {
+    /// The channels it plays, channel 1 in bit 0.
+    #[serde(default = "every_channel", skip_serializing_if = "is_every_channel")]
+    pub only: u16,
+    /// Every event it plays moved onto this channel, 0 to 15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<u8>,
+}
+
+fn every_channel() -> u16 {
+    u16::MAX
+}
+
+fn is_every_channel(m: &u16) -> bool {
+    *m == u16::MAX
+}
+
+impl Default for MidiChannel {
+    fn default() -> Self {
+        MidiChannel::ALL
+    }
 }
 
 impl MidiChannel {
-    /// The channel an event on `channel` plays on, or none when it's filtered out.
-    pub fn map(self, channel: u8) -> Option<u8> {
-        match self {
-            MidiChannel::All => Some(channel & 0x0F),
-            MidiChannel::Only(c) => (channel & 0x0F == c & 0x0F).then_some(channel & 0x0F),
-            MidiChannel::Force(c) => Some(c & 0x0F),
-        }
+    pub const ALL: MidiChannel = MidiChannel { only: u16::MAX, send: None };
+
+    /// Only events on channel `c` (0 to 15), as they are.
+    pub fn only(c: u8) -> Self {
+        MidiChannel { only: 1 << (c & 0x0F), send: None }
     }
 
-    /// Every choice: all channels, then each channel alone, then everything on each.
-    pub fn choices() -> impl Iterator<Item = MidiChannel> {
-        std::iter::once(MidiChannel::All).chain((0..16).map(MidiChannel::Only)).chain((0..16).map(MidiChannel::Force))
+    /// Every event, moved onto channel `c` (0 to 15).
+    pub fn force(c: u8) -> Self {
+        MidiChannel { only: u16::MAX, send: Some(c & 0x0F) }
+    }
+
+    /// From REAPER's `FILTER` (the channels played, a bit each) and `OUTCH` (the channel
+    /// sent on, from 1) lines of a MIDI source.
+    pub fn from_rpp(filter: Option<i64>, send: Option<i64>) -> Self {
+        MidiChannel { only: filter.map_or(u16::MAX, |f| (f & 0xFFFF) as u16), send: send.filter(|c| (1..=16).contains(c)).map(|c| (c - 1) as u8) }
+    }
+
+    /// The channel an event on `channel` plays on, or none when it's filtered out.
+    pub fn map(self, channel: u8) -> Option<u8> {
+        let c = channel & 0x0F;
+        self.plays(c).then(|| self.send.map_or(c, |s| s & 0x0F))
+    }
+
+    pub fn plays(self, channel: u8) -> bool {
+        self.only >> (channel & 0x0F) & 1 != 0
+    }
+
+    /// The channels played, with `channel` turned on or off.
+    pub fn toggled(self, channel: u8) -> Self {
+        MidiChannel { only: self.only ^ 1 << (channel & 0x0F), ..self }
     }
 
     pub fn label(self) -> String {
-        match self {
-            MidiChannel::All => "All channels".into(),
-            MidiChannel::Only(c) => format!("Only channel {}", c + 1),
-            MidiChannel::Force(c) => format!("Everything on channel {}", c + 1),
+        let only = match self.only {
+            u16::MAX => "All channels".to_string(),
+            0 => "No channels".to_string(),
+            m => format!("Channels {}", channel_list(m)),
+        };
+        match self.send {
+            Some(c) => format!("{only}, sent on channel {}", c + 1),
+            None => only,
         }
     }
+}
+
+/// Channels as REAPER's MIDI item properties write them, counted from 1: `1,3-5,16`.
+pub fn channel_list(mask: u16) -> String {
+    let mut out = String::new();
+    let mut c = 0;
+    while c < 16 {
+        if mask >> c & 1 == 0 {
+            c += 1;
+            continue;
+        }
+        let from = c;
+        while c + 1 < 16 && mask >> (c + 1) & 1 != 0 {
+            c += 1;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        if c > from {
+            out.push_str(&format!("{}-{}", from + 1, c + 1));
+        } else {
+            out.push_str(&(from + 1).to_string());
+        }
+        c += 1;
+    }
+    out
+}
+
+/// Channels read from a list like `1,3-5,16`, or none when it names no channel from 1 to 16.
+pub fn parse_channel_list(text: &str) -> Option<u16> {
+    let mut mask = 0u16;
+    for part in text.split([',', ' ']).filter(|p| !p.is_empty()) {
+        let (a, b) = part.split_once('-').unwrap_or((part, part));
+        let (a, b) = (a.trim().parse::<u8>().ok()?, b.trim().parse::<u8>().ok()?);
+        if !(1..=16).contains(&a) || !(a..=16).contains(&b) {
+            return None;
+        }
+        for c in a..=b {
+            mask |= 1 << (c - 1);
+        }
+    }
+    (mask != 0).then_some(mask)
 }
 
 /// Still pictures that can go on the timeline.
@@ -1198,7 +1277,7 @@ impl Item {
 
     pub fn audio(path: impl Into<PathBuf>, position: f64, length: f64) -> Self {
         let path = path.into();
-        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::All, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), fade_in_curve: 0.0, fade_out_curve: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
+        Self { id: ItemId(0), timebase: None, channels: ChannelMode::Normal, midi_channel: MidiChannel::ALL, position, length, offset: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, fade_in_shape: FadeShape::default(), fade_out_shape: FadeShape::default(), fade_in_curve: 0.0, fade_out_curve: 0.0, takes: vec![Take::audio(path)], active_take: 0, muted: false, color: None, rate: 1.0, pitch: 0.0, preserve_pitch: true, stretch: Vec::new(), looped: false, lane: 0, reversed: None, locked: false, snap_offset: 0.0, notes: String::new(), group: 0 }
     }
 
     pub fn midi(position: f64, length: f64, notes: Vec<Note>) -> Self {

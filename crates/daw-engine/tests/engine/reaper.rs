@@ -380,7 +380,7 @@ fn real_projects_with_looped_items_open_with_them_repeating() {
                     let mut alone = Project { metronome: false, tempo: p.tempo.clone(), ..Default::default() };
                     let mut t = alone.new_track();
                     t.fx.push(daw_core::FxSlot::instrument(Instrument::Synthesiser(Default::default())));
-                    t.items.push(Item { muted: false, midi_channel: daw_core::MidiChannel::All, ..i.clone() });
+                    t.items.push(Item { muted: false, midi_channel: daw_core::MidiChannel::ALL, ..i.clone() });
                     alone.tracks.push(t);
                     alone.assign_item_ids();
                     let out = render_range(&alone, RATE, &Default::default(), |_: &Path| None, (lp, (lp + 0.25).min(i.end())), 0.0, |_| {});

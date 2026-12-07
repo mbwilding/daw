@@ -34,6 +34,7 @@ macro_rules! fields {
 pub mod automation;
 pub mod blob;
 pub mod builtin;
+pub mod cc_lfo;
 pub mod click;
 pub mod curve;
 pub mod edit;
@@ -61,6 +62,7 @@ pub mod plugin;
 pub mod preset;
 pub mod project;
 pub mod razor;
+pub mod reaper_config;
 pub mod ripple;
 pub mod rpp;
 pub mod scale;

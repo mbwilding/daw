@@ -31,6 +31,7 @@ pub mod filter;
 pub mod groups;
 pub mod instances;
 pub mod item_props;
+pub mod cc_lfo;
 pub mod crossfade;
 pub mod point_editor;
 pub mod marks;
@@ -222,6 +223,7 @@ impl State {
             || self.prefs.is_some()
             || self.split_dialog
             || self.item_props.is_some()
+            || self.cc_lfo.is_some()
             || self.xfade_editor.is_some()
             || self.point_editor.is_some()
             || self.io_window.is_some()
@@ -252,6 +254,8 @@ impl State {
             self.run_dynamic_split();
         } else if self.item_props.is_some() {
             self.item_props_ok();
+        } else if self.cc_lfo.is_some() {
+            self.cc_lfo_ok();
         } else if self.xfade_editor.is_some() {
             self.crossfade_editor_ok();
         } else if self.point_editor.is_some() {
@@ -404,6 +408,9 @@ pub fn root(s: &State, z: Sizes) -> El {
     }
     if let Some(p) = &s.item_props {
         root = root.child(item_props::view(s, p));
+    }
+    if let Some(l) = &s.cc_lfo {
+        root = root.child(cc_lfo::view(s, l));
     }
     if let Some(e) = &s.xfade_editor {
         root = root.child(crossfade::view(s, e));

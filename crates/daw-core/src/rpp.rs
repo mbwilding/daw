@@ -2013,6 +2013,8 @@ struct Midi {
     fixed: Option<crate::SourceTempo>,
     /// Its REAPER pool, as [`pool_key`] gives it.
     pool: Option<u64>,
+    /// The channels it plays and the one it sends on, which pooled copies keep each their own.
+    channel: crate::MidiChannel,
 }
 
 /// One take of an item, as REAPER keeps it.
@@ -2186,6 +2188,9 @@ fn item(c: &Chunk, cx: &Cx) -> Option<Item> {
     item.timebase = timebase_of;
     item.channels = a.channels;
     item.lane = ypos.filter(|&(_, h)| h > 1e-6).map_or(0, |(top, h)| (top / h).round().clamp(0.0, crate::project::MAX_FIXED_LANES as f64 - 1.0) as u16);
+    if let Some((Src::Midi(m), _)) = &a.source {
+        item.midi_channel = m.channel;
+    }
     let midi_length = a.source.as_ref().and_then(|(s, _)| match s {
         Src::Midi(m) => Some(m.len),
         _ => None,
@@ -2408,6 +2413,16 @@ fn media_path(file: &str, cx: &Cx) -> PathBuf {
 /// project, or the MIDI file it reads, every track of it together.
 fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     let pool = pool_id(c);
+    let (mut filter, mut send) = (None, None);
+    for line in c.lines().filter(|l| l.trim_start().starts_with(['F', 'O'])) {
+        let v: Vec<&str> = tokens(line).collect();
+        match v.first().copied() {
+            Some("FILTER") => filter = int(&v, 1),
+            Some("OUTCH") => send = int(&v, 1),
+            _ => {}
+        }
+    }
+    let channel = crate::MidiChannel::from_rpp(filter, send);
     let c = match pool.and_then(|id| cx.pools.get(id)) {
         Some(data) if !has_events(c) => *data,
         _ => c,
@@ -2482,7 +2497,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
         }
     }
     if let Some(path) = file {
-        return midi_file(&path, fixed);
+        return midi_file(&path, fixed).map(|m| Midi { channel, ..m });
     }
     for ((channel, pitch), queue) in held {
         for (on, velocity, muted) in queue {
@@ -2491,7 +2506,7 @@ fn midi(c: &Chunk, cx: &Cx) -> Option<Midi> {
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     crate::midi_text::sort(&mut text);
-    Some(Midi { notes, cc, text, len: tick as f64 / per_qn, fixed, pool: pool.map(pool_key) })
+    Some(Midi { notes, cc, text, len: tick as f64 / per_qn, fixed, pool: pool.map(pool_key), channel })
 }
 
 /// A controller with the shape REAPER saved on the `ENV` line after it: 0 square, 1 linear,
@@ -2539,7 +2554,7 @@ fn midi_file(path: &Path, fixed: Option<crate::SourceTempo>) -> Option<Midi> {
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     cc.sort_by(|a, b| a.beat.total_cmp(&b.beat));
     crate::midi_text::sort(&mut text);
-    Some(Midi { notes, cc, text, len: smf.length, fixed, pool: None })
+    Some(Midi { notes, cc, text, len: smf.length, fixed, pool: None, channel: crate::MidiChannel::ALL })
 }
 
 /// A MIDI source placed in its item: its beats from `origin_secs`, where REAPER starts it,
@@ -2854,6 +2869,24 @@ mod tests {
         assert_eq!((cc[0].channel, cc[0].controller, cc[0].shape, cc[0].tension), (2, 74, crate::curve::Shape::Bezier, 0.5));
         assert_eq!(cc[1].shape, crate::curve::Shape::Square);
         assert_eq!(i.text(), [crate::midi_text::TextEvent::new(0.0, crate::midi_text::TextKind::Lyric, "Hel")]);
+    }
+
+    #[test]
+    fn a_midi_items_play_channels_and_send_channel_come_in() {
+        let item = |lines: &str| {
+            let p = project(&format!("<TRACK\n<ITEM\nPOSITION 0\nLENGTH 1\n<SOURCE MIDI\nHASDATA 1 960 QN\nE 0 92 3c 64\nE 960 82 3c 00\n{lines}\n>\n>\n>"));
+            p.tracks[0].items[0].midi_channel
+        };
+        use crate::MidiChannel;
+        assert_eq!(item(""), MidiChannel::ALL);
+        assert_eq!(item("FILTER 32773"), MidiChannel { only: 0x8005, send: None }, "REAPER 7.86 saved channels 1, 3 and 16 as 32773");
+        assert_eq!(item("OUTCH 5"), MidiChannel::force(4), "OUTCH counts from 1");
+        let both = item("TRANSPOSE 3\nFILTER 2\nOUTCH 10");
+        assert_eq!(both, MidiChannel { only: 2, send: Some(9) });
+        assert_eq!((both.map(0), both.map(1)), (None, Some(9)), "channel 2 alone plays, on channel 10");
+        assert_eq!(crate::project::channel_list(0x8005 | 0x38), "1,3-6,16");
+        assert_eq!(crate::project::parse_channel_list("1, 3-6,16"), Some(0x803D));
+        assert_eq!(crate::project::parse_channel_list("0"), None);
     }
 
     #[test]

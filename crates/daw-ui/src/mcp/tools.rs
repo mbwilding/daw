@@ -97,6 +97,7 @@ fn make() -> Vec<Tool> {
         tool("import_audio", "Add audio, video, image or MIDI files to the project, on a track or on new tracks. A video's sound plays and its picture shows; an image shows for 5 seconds. A MIDI file's notes keep their beats; as REAPER asks, `midi` says whether to take its tempo map and markers and whether each of its tracks goes on a track of its own (all yes when left out).", import_audio),
         tool("view", "Change what the window shows: docked panel, selected track, focused effect, edit cursor and time selection.", view),
         tool("recent", "The projects opened or saved lately, newest first, and how many are kept (50 unless set). Open one by index or path, remove one, clear the list, or set how many to keep (0 keeps none).", recent),
+        tool("cc_lfo", "Draw an LFO in a MIDI item's CC lane, as REAPER's CC lane LFO (the CC lane menu's LFO…, the cc-lfo command, opens its window): a sine, triangle, saw or square wave of controller points across the time selection within the MIDI editor's item (or the selected MIDI item), or the whole item, replacing the points there. baseline, amplitude, phase and pulse_width run 0 to 1; cycles is the frequency across the length; freq_skew, amp_skew and tilt run -1 to 1. One undo step.", cc_lfo),
         tool("loop_defaults", "Read or change REAPER's item loop defaults, kept for every project: whether new imported, MIDI, recorded and glued items loop their source, whether a time selection auto punch recording makes a loopable section, and whether edge drags of unlooped items stop at their source's start and end. Give only the fields to change.", loop_defaults),
         tool("metronome", "Read or change how the metronome sounds, for every project: volume, the first beat's and other beats' pitch or sample, tone length and wave, accenting the first beat, and whether it plays during playback and recording. Give only the fields to change. It plays straight to the output, past the master bus and analyser. Turning it on or off for the project is the `metronome` command.", metronome),
         tool("layout", "How the app's panels are arranged, as Reaper's screensets: give a panel a window of its own (float) or dock it again, resize the browser and the docked panels, and save, apply, delete or reset named layouts. Every action returns the arrangement now and the saved layouts.", layout),
@@ -2217,6 +2218,40 @@ pub struct ClickArgs {
     pitch_hz: Option<f32>,
     #[serde(default)]
     sample: Option<PathBuf>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CcLfoArgs {
+    /// The wave. Fields left out take REAPER-like defaults: a sine on the middle value
+    /// swinging half the range, 4 cycles.
+    #[serde(default)]
+    lfo: daw_core::cc_lfo::Lfo,
+    /// The controller drawn in, 0 to 127 or 128 for pitch bend; the MIDI editor's CC lane when
+    /// left out.
+    #[serde(default)]
+    controller: Option<u8>,
+    /// The MIDI channel, 0 to 15; the MIDI editor's channel when left out.
+    #[serde(default)]
+    channel: Option<u8>,
+    /// Across the whole item, rather than the time selection within it.
+    #[serde(default)]
+    whole_item: bool,
+}
+
+fn cc_lfo(s: &mut State, a: CcLfoArgs, _: &mut Ctx) -> Result<Value, String> {
+    let r = s.midi_item().ok_or("Open or select a MIDI item first")?;
+    let controller = match (a.controller, s.piano.lane) {
+        (Some(c), _) if c <= daw_core::Cc::PITCH_BEND => c,
+        (Some(c), _) => return Err(format!("{c} isn't a controller from 0 to 128")),
+        (None, crate::views::piano::Lane::Cc(c)) => c,
+        (None, _) => return Err("Give a controller, or show a CC lane in the MIDI editor".into()),
+    };
+    let span = s.cc_lfo_span(r, a.whole_item).or_else(|| s.cc_lfo_span(r, true)).ok_or("The item has no length to draw in")?;
+    let base = s.item(r).map(|i| i.cc().to_vec()).unwrap_or_default();
+    let channel = a.channel.unwrap_or(s.piano.channel) & 0x0F;
+    s.draw_cc_lfo(r, &base, (controller, channel), &a.lfo, span);
+    let points = s.item(r).map_or(0, |i| i.cc().iter().filter(|c| c.controller == controller && c.channel == channel && c.beat >= span.0 - 1e-9 && c.beat <= span.1 + 1e-9).count());
+    Ok(json!({ "controller": controller, "channel": channel, "from_beat": span.0, "to_beat": span.1, "points": points }))
 }
 
 #[derive(Deserialize, JsonSchema)]

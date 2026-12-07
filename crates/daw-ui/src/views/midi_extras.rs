@@ -28,6 +28,8 @@ pub enum AskFor {
     CcValue { item: ItemRef, index: usize },
     /// An effect's name in its chain, as REAPER's Rename FX instance.
     FxName { owner: Option<TrackId>, slot: usize },
+    /// A controller's name on a track, for every channel, as REAPER's Rename CC lane.
+    CcName { track: TrackId, number: u8 },
 }
 
 /// A question asked in a small dialog, answered with a line of text.
@@ -395,6 +397,12 @@ impl State {
                 }
             }),
             AskFor::FxName { .. } => {}
+            AskFor::CcName { track, number } => {
+                let Some(t) = self.project.track(track) else { return };
+                let mut names = t.note_names.clone();
+                note_names::set_cc(&mut names, None, number, &answer);
+                self.set_note_names("Rename CC lane", track, names);
+            }
         }
     }
 

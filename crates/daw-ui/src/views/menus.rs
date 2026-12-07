@@ -717,6 +717,18 @@ pub enum Cmd {
     CcProperties,
     CcDelete,
     CcSelectNone,
+    /// REAPER's Apply LFO to last touched CC lane…: a wave drawn across the time selection or
+    /// the item.
+    CcLfo,
+    /// REAPER's Rename last clicked CC lane…: the controller's name on the track.
+    CcRenameLane,
+    /// Move the picked CC points a pixel left (-1) or right, as REAPER's Nudge events.
+    CcNudge(i8),
+    /// Move the picked CC points a grid step left (-1) or right.
+    CcMoveGrid(i8),
+    /// Raise (1) or lower (-1) the picked CC points' values a little, as REAPER's Increase and
+    /// Decrease value a little bit for CC events.
+    CcValue(i8),
     /// Edit the track's lyrics a measure a line, as REAPER's lyrics window.
     LyricsEdit,
     /// Put the lyrics on the clipboard on the open item's notes.
@@ -1072,6 +1084,14 @@ impl Cmd {
             m if m.starts_with("cc-shape-") => Cmd::CcShape(daw_core::Shape::ALL.into_iter().find(|sh| cc_shape_id(*sh) == m)?),
             "cc-delete" => Cmd::CcDelete,
             "cc-select-none" => Cmd::CcSelectNone,
+            "cc-lfo" => Cmd::CcLfo,
+            "cc-rename-lane" => Cmd::CcRenameLane,
+            "cc-nudge-left" => Cmd::CcNudge(-1),
+            "cc-nudge-right" => Cmd::CcNudge(1),
+            "cc-move-left" => Cmd::CcMoveGrid(-1),
+            "cc-move-right" => Cmd::CcMoveGrid(1),
+            "cc-value-up" => Cmd::CcValue(1),
+            "cc-value-down" => Cmd::CcValue(-1),
             "lyrics-edit" => Cmd::LyricsEdit,
             "lyrics-paste" => Cmd::LyricsPaste,
             "lyrics-load" => Cmd::LyricsLoad,
@@ -1579,6 +1599,16 @@ pub fn run(s: &mut State, cmd: Cmd) -> Ran {
         Cmd::CcProperties => s.ask_cc_properties(),
         Cmd::CcDelete => s.delete_cc(),
         Cmd::CcSelectNone => s.piano.cc_selected.clear(),
+        Cmd::CcLfo => s.open_cc_lfo(),
+        Cmd::CcRenameLane => {
+            s.ask_cc_lane_name(None);
+            if s.ask.is_some() {
+                return Ran::Ui(Ui::Midi(MidiUi::Ask));
+            }
+        }
+        Cmd::CcNudge(dir) => s.nudge_cc(dir as f64 * s.piano_pixel()),
+        Cmd::CcMoveGrid(dir) => s.nudge_cc(dir as f64 * s.grid.qn()),
+        Cmd::CcValue(by) => s.nudge_cc_values(by as i16),
         Cmd::LyricsEdit => s.open_lyrics_editor(),
         Cmd::TrackLyrics(import) => s.open_track_lyrics(import),
         Cmd::ProjectNotes => s.open_notes(None),
@@ -2178,14 +2208,24 @@ fn cc_menu(s: &State) -> PopupMenu {
     let lane = matches!(s.piano.lane, crate::views::piano::Lane::Cc(_));
     let any = !s.piano.cc_selected.is_empty();
     let default = daw_core::Shape::ALL.iter().fold(PopupMenu::new(), |m, sh| m.item(item(&format!("cc-default-{}", &cc_shape_id(*sh)[3..]), sh.label()).checked(s.piano.cc_shape.0 == *sh)));
+    let named = matches!(s.piano.lane, crate::views::piano::Lane::Cc(n) if n < 128);
     PopupMenu::new()
         .item(item("cc-select-all", "Select all events in lane").enabled(lane))
         .item(item("cc-select-none", "Unselect all events in lane").enabled(any))
         .item(item("cc-delete", "Delete selected events").enabled(any))
         .item(item("cc-properties", "Event properties…").enabled(s.piano.cc_selected.len() == 1))
+        .item(item("cc-lfo", "LFO…").enabled(lane && crate::views::piano::target(s).is_some()))
+        .item(item("cc-rename-lane", "Rename lane…").enabled(named))
         .separator()
         .submenu_enabled("CC curve shape", cc_shape_menu(s), lane)
         .submenu_enabled("Default CC curve shape", default, lane)
+        .separator()
+        .item(item("cc-nudge-left", "Nudge events left").enabled(any))
+        .item(item("cc-nudge-right", "Nudge events right").enabled(any))
+        .item(item("cc-move-left", "Move events left by grid").enabled(any))
+        .item(item("cc-move-right", "Move events right by grid").enabled(any))
+        .item(item("cc-value-up", "Increase value a little bit").enabled(any))
+        .item(item("cc-value-down", "Decrease value a little bit").enabled(any))
 }
 
 /// The shapes of CC points: given to new points, and to the picked ones, those in the time

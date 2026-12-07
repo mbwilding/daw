@@ -104,6 +104,14 @@ pub fn set(names: &mut Vec<NoteName>, channel: Option<u8>, number: u8, name: &st
     tidy(names);
 }
 
+/// Name controller `number` on `channel` (every channel with none), or take its name away
+/// with an empty one.
+pub fn set_cc(names: &mut Vec<NoteName>, channel: Option<u8>, number: u8, name: &str) {
+    names.retain(|n| !(n.number == number && n.cc && n.channel == channel));
+    names.push(NoteName::cc(channel, number, name));
+    tidy(names);
+}
+
 /// Names read from a REAPER note name file: `# comments`, then a line for each name, a note
 /// number or `CC` and a controller number, a space and the name. Anything else is skipped.
 pub fn parse(text: &str) -> Vec<NoteName> {

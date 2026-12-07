@@ -317,10 +317,21 @@ pub fn view(s: &State, props: &ItemProps) -> El {
     });
     let midi = item.notes().is_some().then(|| {
         let chan = item.midi_channel;
-        let chan_picker = kit::picker("props-midi-channel", &chan.label(), 220.0, move |_: &State| PopupMenu::picker(daw_core::MidiChannel::choices().map(|c| (format!("{c:?}"), c.label())), &format!("{chan:?}")), |s: &mut State, id| {
-            if let Some(c) = daw_core::MidiChannel::choices().find(|c| format!("{c:?}") == id) {
-                s.change_props("Item MIDI channel", Gesture::Step, |i| i.midi_channel = c);
-            }
+        let only_all = tick("props-midi-only", chan.only != u16::MAX, "Only play channels", |s| {
+            s.change_props("Item MIDI channels", Gesture::Step, |i| i.midi_channel.only = if i.midi_channel.only == u16::MAX { 1 } else { u16::MAX })
+        });
+        let chips = (chan.only != u16::MAX).then(|| {
+            row().gap(2.0).children((0..16u8).map(|c| {
+                kit::chip(&format!("props-midi-only-{}", c + 1), &(c + 1).to_string(), chan.plays(c), VIOLET(), format!("Play channel {}", c + 1), 24.0).on_press(move |s: &mut State| s.change_props("Item MIDI channels", Gesture::Step, |i| i.midi_channel = i.midi_channel.toggled(c)))
+            }))
+        });
+        let send_label = chan.send.map_or_else(|| "Each on its own".to_string(), |c| format!("Channel {}", c + 1));
+        let send_ids = std::iter::once(("props-send-none".to_string(), "Each on its own".to_string())).chain((1..=16).map(|c| (format!("props-send-{c}"), format!("Channel {c}"))));
+        let send_ids: Vec<(String, String)> = send_ids.collect();
+        let picked = chan.send.map_or_else(|| "props-send-none".to_string(), |c| format!("props-send-{}", c + 1));
+        let send_picker = kit::picker("props-midi-send", &send_label, 140.0, move |_: &State| PopupMenu::picker(send_ids.clone(), &picked), |s: &mut State, id| {
+            let send = id.strip_prefix("props-send-").and_then(|c| c.parse::<u8>().ok()).filter(|c| (1..=16).contains(c)).map(|c| c - 1);
+            s.change_props("Item MIDI send channel", Gesture::Step, |i| i.midi_channel.send = send);
         });
         let own = item.source_tempo();
         let here = {
@@ -339,7 +350,14 @@ pub fn view(s: &State, props: &ItemProps) -> El {
         let source_length = item.midi_loop().map(|beats| {
             number("props-midi-length", "Loop length", beats, param("Loop length", 1.0 / 64.0, 1e5, Unit::Plain), (0.01, beats), |s, v, g| s.change_props("MIDI source loop length", g, |i| i.set_midi_length(v.max(1.0 / 64.0))))
         });
-        col().gap(8.0).child(row().gap(8.0).center_y().child(text("Channel").font(BODY).color(TEXT_2()).w(60.0)).child(chan_picker)).child(ignore).children(fixed).children(source_length)
+        col()
+            .gap(8.0)
+            .child(only_all)
+            .children(chips)
+            .child(row().gap(8.0).center_y().child(text("Send as").font(BODY).color(TEXT_2()).w(60.0)).child(send_picker))
+            .child(ignore)
+            .children(fixed)
+            .children(source_length)
     });
     let take_mix = take.map(|t| {
         let take_field = |i: &mut Item, f: &dyn Fn(&mut daw_core::Take)| {
@@ -477,6 +495,33 @@ mod tests {
         rt.pointer_up(b[0] + 4.0, b[1] + b[3] / 2.0);
         rt.frame(t + 1.0);
         assert!(read(&mut rt, |s| s.item(r).unwrap().take().unwrap().polarity), "and polarity a switch");
+    }
+
+    #[test]
+    fn a_midi_items_play_channels_and_send_channel_are_switches() {
+        let mut s = State::new();
+        s.add_track();
+        s.new_midi_item();
+        let r = s.item.unwrap();
+        s.open_item_props(r);
+        let mut rt = crate::cursor::window(s);
+        let press = |rt: &mut Runtime<State>, key: &str, t: f64| {
+            let b = crate::cursor::rect(rt, key);
+            rt.pointer_down(b[0] + 4.0, b[1] + b[3] / 2.0);
+            rt.pointer_up(b[0] + 4.0, b[1] + b[3] / 2.0);
+            rt.frame(t);
+        };
+        let chan = |rt: &mut Runtime<State>| read(rt, |s| s.item(r).unwrap().midi_channel);
+        press(&mut rt, "props-midi-only", 0.5);
+        assert_eq!(chan(&mut rt), daw_core::MidiChannel::only(0), "Only play channels starts with channel 1");
+        press(&mut rt, "props-midi-only-3", 1.0);
+        assert_eq!(chan(&mut rt).only, 0b101);
+        press(&mut rt, "props-midi-only-1", 1.5);
+        assert_eq!((chan(&mut rt).only, chan(&mut rt).label()), (0b100, "Channels 3".to_string()));
+        rt.update(|s, _| s.change_props("Item MIDI send channel", crate::kit::Gesture::Step, |i| i.midi_channel.send = Some(9)));
+        assert_eq!(chan(&mut rt).map(2), Some(9), "channel 3 plays, sent on channel 10");
+        press(&mut rt, "props-midi-only", 2.0);
+        assert_eq!(chan(&mut rt), daw_core::MidiChannel::force(9), "unticked, every channel plays again");
     }
 
     #[test]

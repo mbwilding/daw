@@ -973,6 +973,29 @@ mod tests {
     }
 
     #[test]
+    fn an_lfo_draws_in_a_cc_lane_and_the_cc_lane_commands_run() {
+        let mut s = State::new();
+        let (err, _) = call(&mut s, "cc_lfo", json!({}));
+        assert!(err, "with no MIDI item it says so");
+        s.add_track();
+        s.new_midi_item();
+        let (err, text) = call(&mut s, "cc_lfo", json!({ "controller": 11, "whole_item": true, "lfo": { "shape": "square", "cycles": 2 } }));
+        assert!(!err, "{text}");
+        let out: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!((out["controller"].as_u64(), out["points"].as_u64()), (Some(11), Some(5)), "{text}");
+        let item = s.item(s.item.unwrap()).unwrap();
+        assert!(item.cc().iter().all(|c| c.controller == 11 && (c.value == 127 || c.value == 0)));
+        s.undo();
+        assert!(s.item(s.item.unwrap()).unwrap().cc().is_empty(), "one undo step");
+        s.piano.lane = crate::views::piano::Lane::Cc(1);
+        for id in ["cc-lfo", "cc-nudge-left", "cc-move-right", "cc-value-up", "cc-value-down"] {
+            let (err, text) = call(&mut s, "command", json!({ "id": id }));
+            assert!(!err, "{id}: {text}");
+        }
+        assert!(s.cc_lfo.is_some(), "the cc-lfo command opens the LFO window");
+    }
+
+    #[test]
     fn item_loop_defaults_change_in_parts_and_loop_menu_commands_run() {
         let mut s = State::new();
         let (err, text) = call(&mut s, "loop_defaults", json!({ "midi": false, "limit_edges": true }));

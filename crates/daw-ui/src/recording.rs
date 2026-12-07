@@ -340,19 +340,29 @@ impl State {
             item.set_midi_length(beats);
         }
         item.active_take = item.takes.len() - 1;
-        item.looped = self.settings.loop_defaults.midi;
+        item.looped = self.settings.loop_defaults.recorded;
         let Some(item) = self.punched(item, rec) else { return Vec::new() };
         rec.midi
             .iter()
             .filter_map(|&track| {
                 let mut item = item.clone();
-                let name = self.project.track(track).map(|t| t.name.clone()).unwrap_or_default();
+                let name = self.midi_take_name(track);
                 for take in &mut item.takes {
-                    take.name = name.clone();
+                    take.name.clone_from(&name);
                 }
                 self.layered(track, item)
             })
             .collect()
+    }
+
+    /// The name REAPER gives a new in-project MIDI take, recorded or drawn: its default
+    /// wildcards `$tracknumber-$track-MIDI`, or `$tracknumber-MIDI` on a track with no name.
+    pub(crate) fn midi_take_name(&self, track: TrackId) -> String {
+        let number = self.project.tracks.iter().position(|t| t.id == track).map_or(0, |i| i + 1);
+        match self.project.track(track).map(|t| t.name.trim()).filter(|n| !n.is_empty()) {
+            Some(name) => format!("{number:02}-{name}-MIDI"),
+            None => format!("{number:02}-MIDI"),
+        }
     }
 
     fn audio_edits(&mut self, list: Vec<Recording>, rate: f64, rec: &Rec) -> Vec<Edit> {
@@ -766,15 +776,21 @@ mod tests {
     }
 
     #[test]
-    fn recorded_midi_is_named_after_its_track_and_items_rename() {
+    fn recorded_midi_is_named_and_looped_as_reaper_does_and_items_rename() {
         let (mut s, id) = one_track();
         s.edit("Name", Edit::Rename { id, name: "Keys".into() });
         let r = Rec { midi: vec![id], from: 0.0, stopped_at: 48_000, events: vec![(0, [0x90, 60, 100]), (24_000, [0x80, 60, 0])], ..Default::default() };
+        s.settings.loop_defaults.midi = true;
+        s.settings.loop_defaults.recorded = false;
         let edits = s.midi_edits(&r, 48_000.0);
         assert!(!edits.is_empty());
         s.edit("Record", Edit::Batch(edits));
         let item = &s.project.tracks[0].items[0];
-        assert_eq!(item.take().unwrap().name, "Keys");
+        assert_eq!(item.take().unwrap().name, "01-Keys-MIDI", "REAPER 7.86 names it $tracknumber-$track-MIDI");
+        assert!(!item.looped, "recorded MIDI follows the recorded items default, as REAPER's does");
+        s.edit("Name", Edit::Rename { id, name: String::new() });
+        assert_eq!(s.midi_take_name(id), "01-MIDI");
+        s.edit("Name", Edit::Rename { id, name: "Keys".into() });
         let r = crate::media::ItemRef { track: id, index: 0 };
         s.renaming_item = Some(r);
         s.rename = rune_ui::TextEdit::new("  Hook  ".to_string());
@@ -782,7 +798,7 @@ mod tests {
         assert_eq!(s.item(r).unwrap().take().unwrap().name, "Hook");
         assert_eq!(s.renaming_item, None);
         s.undo();
-        assert_eq!(s.item(r).unwrap().take().unwrap().name, "Keys", "a rename undoes");
+        assert_eq!(s.item(r).unwrap().take().unwrap().name, "01-Keys-MIDI", "a rename undoes");
     }
 
     #[test]
